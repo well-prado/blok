@@ -1,0 +1,19 @@
+# Worker build outputs (named dist/ so the repo-root Biome config, which
+# ignores every `dist` directory, never scans cargo's fingerprint JSON).
+workers/go/dist/
+workers/rust/dist/
+workers/rust/target/
+
+# Python venv for the python3 worker (named like blokctl's, which Biome ignores)
+workers/python3/python3_runtime/
+workers/python3/.venv/
+__pycache__/
+
+# Worker PIDs, logs, bytecode caches
+workers/.run/
+
+# Smoke runs are for checking harnesses, never for comparing cores
+results/smoke-*
+
+# First full run, taken while the machine was loaded; not comparable
+results/rounds/r0-noisy/

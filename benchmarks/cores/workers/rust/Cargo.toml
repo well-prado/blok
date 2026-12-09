@@ -1,0 +1,26 @@
+[package]
+name = "blok-bench-echo-worker"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Echo worker for the cross-core benchmark (benchmarks/cores/SPEC.md), built on this repo's Rust SDK"
+
+# Standalone crate: not part of any parent workspace.
+[workspace]
+
+[[bin]]
+name = "echo-worker"
+path = "src/main.rs"
+
+[dependencies]
+# This repo's own Rust SDK, as a path dependency, with the gRPC transport
+# (`blokctl dev` builds the SDK with `--features grpc` the same way).
+blok-rs = { path = "../../../../sdks/rust", features = ["grpc"] }
+async-trait = "0.1"
+schemars = "0.8"
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["full"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.release]
+opt-level = 3

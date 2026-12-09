@@ -1,0 +1,4 @@
+# Build output goes to dist/ so the repo-root Biome config (which ignores any
+# `dist` directory) never scans cargo fingerprint JSON.
+[build]
+target-dir = "dist"
