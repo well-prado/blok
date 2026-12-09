@@ -130,7 +130,7 @@ describe("RuntimeAdapterNode", () => {
 		// ctx side-channel, never inside the returned `data` / persisted state —
 		// otherwise it leaks a spurious `contentType` key into the HTTP body and
 		// `ctx.state.<id>`. See specs/blok-framework-fixes/05-cross-runtime-live-test.md
-		// Finding #2.
+		// Finding #2 (tag `v2.5.5-antes-da-limpeza`).
 		const withContentType = (data: unknown, contentType: string): ExecutionResult => ({
 			success: true,
 			data,

@@ -20,9 +20,7 @@ blok/
 ├── apps/studio/             # @blokjs/studio - trace visualization UI
 ├── packages/
 │   ├── cli/                 # blokctl
-│   ├── client/              # typed client
-│   ├── lsp-server/
-│   └── vscode-extension/
+│   └── client/              # typed client
 ├── sdks/                    # language SDKs
 ├── triggers/                # http, mcp, grpc, webhook, websocket, sse, cron, pubsub, worker
 ├── nodes/                   # built-in nodes

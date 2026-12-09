@@ -1385,16 +1385,6 @@ describe("validateTriggerConfig", () => {
 // would silently drop the recursive `z.lazy` step kinds from the output).
 describe("#304 — published schema anti-drift", () => {
 	const canonicalPath = resolve(__dirname, "..", "schemas", "workflow.v2.json");
-	const vscodeCopyPath = resolve(
-		__dirname,
-		"..",
-		"..",
-		"..",
-		"packages",
-		"vscode-extension",
-		"schemas",
-		"workflow.v2.json",
-	);
 
 	it("checked-in schema is byte-identical to a fresh in-memory generation", () => {
 		// Match how `scripts/build-schema.ts` serializes (tab indent + trailing newline).
@@ -1416,10 +1406,6 @@ describe("#304 — published schema anti-drift", () => {
 		const onDisk = JSON.parse(readFileSync(canonicalPath, "utf8")) as Record<string, unknown>;
 		const { $schema, $id, title, description, ...onDiskInner } = onDisk;
 		expect(onDiskInner).toEqual(regeneratedInner);
-	});
-
-	it("bundled VS Code copy matches the canonical schema byte-for-byte", () => {
-		expect(readFileSync(vscodeCopyPath, "utf8")).toBe(readFileSync(canonicalPath, "utf8"));
 	});
 
 	it("carries the stable $id identifier", () => {

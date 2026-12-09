@@ -3,11 +3,6 @@
  * workflow envelope, sourced from `WorkflowV2Schema` (Zod). One generator,
  * one artifact (the consolidation — S1 §7.4). Consumed by:
  *
- * - The Blok VS Code extension (`packages/vscode-extension/schemas/workflow.v2.json`)
- *   — provides inline docs + autocomplete for `.json` workflow files. VS Code
- *   can't resolve a node `exports` path for `json.schemas`, so the extension
- *   gets a bundled copy written here at build time; the anti-drift test keeps
- *   it honest.
  * - `@blokjs/helper/schema` (the package export) — any tool that consumes
  *   JSON Schema can validate and autocomplete v2 workflows.
  *
@@ -15,7 +10,6 @@
  *
  *   core/workflow-helper/schemas/workflow.v2.json   (checked in, ships via package)
  *   core/workflow-helper/dist/workflow.schema.json  (build artifact)
- *   packages/vscode-extension/schemas/workflow.v2.json (bundled into the extension)
  *
  * Schemas already carry `.describe(...)` on every v2 field, so the generated
  * output includes inline documentation strings for every property. No manual
@@ -71,7 +65,6 @@ if (import.meta.main) {
 	const targets = [
 		resolve(import.meta.dirname, "..", "schemas", "workflow.v2.json"),
 		resolve(import.meta.dirname, "..", "dist", "workflow.schema.json"),
-		resolve(import.meta.dirname, "..", "..", "..", "packages", "vscode-extension", "schemas", "workflow.v2.json"),
 	];
 
 	for (const targetPath of targets) {

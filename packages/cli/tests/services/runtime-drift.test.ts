@@ -35,9 +35,6 @@ describe("JavaScript runtime identifiers do not drift", () => {
 	});
 
 	it.each([
-		["packages/lsp-server/src/constants.ts", "LSP completion list"],
-		["packages/vscode-extension/schemas/workflow.v2.json", "VS Code workflow schema"],
-		["packages/vscode-extension/snippets/workflow.json", "VS Code snippets"],
 		["core/workflow-helper/schemas/workflow.v2.json", "workflow-helper schema"],
 		["docs/d/cli/runtimes.mdx", "runtime selection docs"],
 		["docs/d/cli/runtime-troubleshooting.mdx", "runtime troubleshooting docs"],

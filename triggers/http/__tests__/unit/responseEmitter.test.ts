@@ -135,7 +135,8 @@ describe("normalizeResponseEnvelope — runtime.* contentType leak fix", () => {
 	// Regression: a `runtime.*` node leaves its raw return value on
 	// `ctx.response`; the content-type must travel ALONGSIDE it (→ header),
 	// never get written into the body as a spurious `contentType` key.
-	// See specs/blok-framework-fixes/05-cross-runtime-live-test.md Finding #2.
+	// See specs/blok-framework-fixes/05-cross-runtime-live-test.md Finding #2
+	// (tag `v2.5.5-antes-da-limpeza`).
 
 	describe("pure normalization", () => {
 		it("wraps a raw object payload without mutating it (no contentType key added to the body)", () => {

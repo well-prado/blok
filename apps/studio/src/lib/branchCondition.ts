@@ -2,7 +2,8 @@
  * Phase 5.3 — branch `when` structural editor: pure lowering/parsing, no
  * React.
  *
- * ADR 0004 (`specs/blok-vision/adr/0004-branch-when-lowering.md`) is the
+ * ADR 0004 (`specs/blok-vision/adr/0004-branch-when-lowering.md`, kept in the
+ * tag `v2.5.5-antes-da-limpeza`) is the
  * frozen contract: `@blokjs/if-else` evaluates `when` as RAW JavaScript via
  * `Function("ctx", ...)`. Unlike step *inputs* (which use the `js/` mapper
  * prefix — see `upstreamSources.ts`), a branch condition must be a bare

@@ -16,7 +16,8 @@
  *                   no-schema degrades to `Handle<unknown>`, never `any`.
  *
  * See `specs/blok-vision/adr/0007-handle-proxy-soundness.md` and
- * `specs/blok-vision/adr/0006-define-node-handle-types.md`.
+ * `specs/blok-vision/adr/0006-define-node-handle-types.md` (both kept in the
+ * tag `v2.5.5-antes-da-limpeza`).
  */
 
 /**
