@@ -221,13 +221,10 @@ const REGISTRY: Record<ObservabilityModuleId, ObservabilityModuleDescriptor> = {
 	alerting: {
 		id: "alerting",
 		label: "Alerting rules",
-		description: "Prometheus alert rules + Helm PrometheusRule",
+		description: "Prometheus alert rules",
 		dependencies: ["metrics"],
 		envBlock: () =>
-			[
-				"# Alerting (alerting module). Rules live in infra/metrics/rules + the Helm PrometheusRule.",
-				"BLOK_ALERTING_ENABLED=true",
-			].join("\n"),
+			["# Alerting (alerting module). Rules live in infra/metrics/rules.", "BLOK_ALERTING_ENABLED=true"].join("\n"),
 		infraFiles: [],
 		// Alertmanager fans out firing alerts; obs-stack (full) owns its config.
 		composeServices: ["alertmanager"],

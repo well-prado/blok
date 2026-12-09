@@ -20,11 +20,6 @@
 #     codemod's own test suite. Its job is detecting and rewriting exactly
 #     this shape in old workflow files, so its fixtures must contain the
 #     literal shape as INPUT to prove the codemod still catches it.
-# `specs/**` is also excluded: it's the redesign's dated planning/ADR archive
-# (design discussions, adversarial validation reports) — a historical record
-# of why $ was built and then removed, not an authoring surface. Issue #689's
-# docs-purge list (docs/, documentation/, examples/, templates/, README,
-# CLAUDE.md/AGENTS.md, editor packages) does not include specs/.
 #
 # Run directly: bash scripts/check-no-dollar-proxy.sh
 # Wired into: bun run check:no-dollar-proxy, scripts/ci-local.sh gates(),
@@ -54,16 +49,10 @@ ALLOWED_FILES=(
 	"docs/c/migration-guides/dollar-proxy-removal.mdx"
 	"packages/cli/tests/commands/migrate/refs.test.ts"
 )
-ALLOWED_DIRS=(
-	"specs"
-)
 
 pathspec=(".")
 for f in "${ALLOWED_FILES[@]}"; do
 	pathspec+=(":(exclude)$f")
-done
-for d in "${ALLOWED_DIRS[@]}"; do
-	pathspec+=(":(exclude)$d/**")
 done
 
 if hits="$(git grep "${GIT_GREP_FLAGS[@]}" "$PATTERN" -- "${pathspec[@]}")"; then

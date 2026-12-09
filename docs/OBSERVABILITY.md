@@ -260,32 +260,6 @@ thresholds and `for:` windows to your SLOs.
 > before its run starts. A dedicated boot-error **alert rule** is a follow-up —
 > the metric is live but no alert is wired in `blok-alerts.yml` yet.
 
-### On Kubernetes (Helm)
-
-The chart at `infra/helm/blok/` ships a subset of these rules as a
-`PrometheusRule` CRD plus a `ServiceMonitor` (both require the Prometheus
-Operator). Both are gated on `monitoring.enabled`:
-
-```yaml
-# values.yaml
-monitoring:
-  enabled: true
-  serviceMonitor:
-    enabled: true
-    interval: 30s
-    path: /metrics
-  prometheus:
-    enabled: true          # adds Prometheus scrape annotations to the Service
-  prometheusRule:
-    enabled: true          # renders Blok's default alerts as a PrometheusRule
-    labels: {}             # match your Prometheus' ruleSelector
-    additionalGroups: []   # append your own rule groups
-```
-
-The Helm `PrometheusRule` mirrors `blok-alerts.yml`'s core groups
-(availability / errors / saturation). Append deployment-specific rules via
-`monitoring.prometheusRule.additionalGroups`.
-
 ---
 
 ## blokctl observability commands

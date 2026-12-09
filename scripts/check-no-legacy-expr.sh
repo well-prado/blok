@@ -2,7 +2,7 @@
 # `js/ctx....` strings and `${ctx....}` interpolation are the runtime WIRE
 # FORMAT — what the load-boundary lowering pass (`lowerRefs`) emits, not an
 # authoring API (issue #690, ADR 0001). This is the CI gate that keeps them off
-# the public authoring surface: docs, templates, examples, editor tooling, and
+# the public authoring surface: docs, templates, examples, and
 # the agent-facing repo guides.
 #
 # Sibling of scripts/check-no-dollar-proxy.sh — same structure, same portable
@@ -93,14 +93,8 @@ SKIP_CONTROL_KEY='(concurrencyKey|idempotencyKey|debounceKey|subworkflow|express
 # specs, CHANGELOG) legitimately contains the wire format.
 INCLUDE_PATHS=(
 	"docs"
-	"documentation"
 	"templates"
 	"examples"
-	"packages/vscode-extension"
-	"packages/lsp-server"
-	"packages/syntax"
-	"packages/intellij-plugin"
-	"packages/neovim-plugin"
 	"README.md"
 	"CLAUDE.md"
 	"AGENTS.md"
@@ -122,9 +116,6 @@ ALLOWED_FILES=(
 	# Dated release notes. A past entry truthfully describing what shipped at
 	# that version is not an authoring surface.
 	"docs/changelog.mdx"
-	# The VS Code diagnostics suite. Its fixtures must contain the legacy shapes
-	# as INPUT to prove the validator still accepts workflows in the wild.
-	"packages/vscode-extension/src/__tests__/WorkflowDiagnostics.test.ts"
 )
 ALLOWED_DIRS=(
 	# Before/after migration guides — intentionally full of the legacy shapes.

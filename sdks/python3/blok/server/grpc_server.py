@@ -66,7 +66,7 @@ logger = logging.getLogger("blok.grpc")
 # =============================================================================
 #
 # When ``BLOK_BLOB_DIR`` names a directory this process shares with the runner
-# (same host in dev; a shared ``emptyDir`` in the Helm chart), the runner may
+# (same host in dev; a shared ``emptyDir`` in Kubernetes), the runner may
 # replace an oversized ``inputs`` payload with a small JSON sentinel:
 #
 #     {"$blokBlob": {"id": "<runId>/<uuid>.json", "bytes": 297812344,

@@ -216,7 +216,6 @@ export {
 	enforceStepOutput,
 } from "./enforcement/AgentEnforcement";
 export { EnforcementViolationError } from "@blokjs/shared";
-export { SqliteInteractionStore } from "./policy/SqliteInteractionStore";
 export { MemorySessionStore } from "./session/MemorySessionStore";
 export { PostgresSessionStore, type SessionPgClient, type SessionPgResult } from "./session/PostgresSessionStore";
 export { SqliteSessionStore } from "./session/SqliteSessionStore";

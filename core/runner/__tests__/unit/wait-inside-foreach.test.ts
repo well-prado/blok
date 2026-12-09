@@ -195,12 +195,9 @@ describe("v0.6 Phase 2 · sequential forEach with wait inside iteration body", (
 		// result array — one entry. The shape of the entry depends on
 		// the iteration body's last step (childCtx.response after the
 		// wait satisfies); we only assert the length here so the test
-		// stays robust to fixture choices. The semantic shape (e.g.
-		// `state["record-job"]` containing real job data) is exercised
-		// via the smoke gate against the real `v05-async-job-poller`
-		// workflow, where production `@blokjs/expr` writes step outputs
-		// through `applyStepOutput` so iteration bodies see prior step
-		// outputs in `ctx.state` after rehydrate.
+		// stays robust to fixture choices. Since the v0.5 smoke gate was
+		// removed, nothing checks the semantic shape (e.g. `state["record-job"]`
+		// holding real job data from `v05-async-job-poller`).
 		expect(cursor?.completedResults).toHaveLength(1);
 
 		// Re-entry — iteration 1 satisfies + iteration 2 wait fires.
