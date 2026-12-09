@@ -244,3 +244,9 @@ tests/e2e/cross-runtime/.blobs/
 # `gen app-types --watch` scratch project (pagesTypes.test.ts; removed on
 # teardown, ignored so a crashed run cannot leave it staged)
 packages/cli/tests/fixtures/tmp-watch-*/
+
+# Brain (tools/brain): the generated map never goes into git; it shows the security structure of the system.
+tools/brain/.brain/
+tools/brain/node_modules/
+# Its lockfile stays in git: the `brain` scripts install with `npm ci`, which needs it.
+!tools/brain/package-lock.json
