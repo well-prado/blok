@@ -100,15 +100,22 @@ describe("HttpTrigger — non-HTTP-triggered scanned workflows reach the Workflo
 		rmSync(projectDir, { recursive: true, force: true });
 	});
 
-	it("builder-shaped workflows with only non-HTTP triggers mount on every sibling trigger", async () => {
+	type Siblings = {
+		WebSocketTrigger: typeof WebSocketTrigger;
+		SSETrigger: typeof SSETrigger;
+		WebhookTrigger: typeof WebhookTrigger;
+		McpTrigger: typeof McpTrigger;
+	};
+
+	async function bootAndLog(sibling: Siblings): Promise<string> {
 		const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 		const app = new Hono<AppBindings>();
 		const http = new HttpTrigger(app);
 		const siblings = [
-			new WebSocketTrigger(app, http),
-			new SSETrigger(app, http),
-			new WebhookTrigger(app, http),
-			new McpTrigger(app, http),
+			new sibling.WebSocketTrigger(app, http),
+			new sibling.SSETrigger(app, http),
+			new sibling.WebhookTrigger(app, http),
+			new sibling.McpTrigger(app, http),
 		];
 		for (const t of siblings) {
 			t.setNodeMap(http.getNodeMap());
@@ -117,11 +124,11 @@ describe("HttpTrigger — non-HTTP-triggered scanned workflows reach the Workflo
 		await http.listen();
 		const logged = logSpy.mock.calls.map((args) => args.join(" ")).join("\n");
 		for (const t of siblings) await t.stop();
+		return logged;
+	}
 
-		expect(WorkflowRegistry.getInstance().get("mcp-greeter")?.sourcePath).toBe(
-			join(projectDir, "src", "workflows", "tools", "greet.ts"),
-		);
-		expect(logged).not.toContain("no workflows with trigger.mcp found");
+	function expectEverySiblingMounted(logged: string): void {
+		expect(logged).not.toMatch(/no workflows with trigger\.(websocket|sse|webhook|mcp) found/);
 		// The group exists only because `mcp-greeter` reached the registry; the
 		// count also includes the dev-only Inertia builtin tools (#1019).
 		const tools = Number(logged.match(/server \\?"blok-test\\?" at \/mcp — (\d+) tool\(s\)/)?.[1] ?? 0);
@@ -129,5 +136,42 @@ describe("HttpTrigger — non-HTTP-triggered scanned workflows reach the Workflo
 		expect(logged).toMatch(/\[blok\]\[ws\]\s+GET\s+\/ws\/echo\s+←\s+ws-echo/);
 		expect(logged).toMatch(/\[blok\]\[sse\]\s+GET\s+\/events\/feed\s+←\s+sse-feed/);
 		expect(logged).toMatch(/\[blok\]\[webhook\]\s+POST\s+\/webhooks\/stripe\s+←\s+stripe-hook/);
+	}
+
+	it("builder-shaped workflows with only non-HTTP triggers mount on every sibling trigger", async () => {
+		const logged = await bootAndLog({ WebSocketTrigger, SSETrigger, WebhookTrigger, McpTrigger });
+
+		expect(WorkflowRegistry.getInstance().get("mcp-greeter")?.sourcePath).toBe(
+			join(projectDir, "src", "workflows", "tools", "greet.ts"),
+		);
+		expectEverySiblingMounted(logged);
+	});
+
+	// The scaffold copies HttpTrigger into the project, so it imports the
+	// project's top-level @blokjs/runner, while bun nests another copy of
+	// @blokjs/runner under each `file:`-linked trigger package. Each copy had
+	// its own WorkflowRegistry: the scanned workflows went into the HTTP one
+	// and the sibling triggers walked an empty one (/ws/echo never opened,
+	// /webhooks/stripe and /mcp answered 404).
+	it("sibling triggers loaded with another copy of @blokjs/runner still see the scanned workflows", async () => {
+		vi.resetModules();
+		const [ws, sse, webhook, mcp, runnerCopy] = await Promise.all([
+			import("@blokjs/trigger-websocket"),
+			import("@blokjs/trigger-sse"),
+			import("@blokjs/trigger-webhook"),
+			import("@blokjs/trigger-mcp"),
+			import("@blokjs/runner"),
+		]);
+		expect(runnerCopy.WorkflowRegistry).not.toBe(WorkflowRegistry);
+
+		const logged = await bootAndLog({
+			WebSocketTrigger: ws.default,
+			SSETrigger: sse.default,
+			WebhookTrigger: webhook.default,
+			McpTrigger: mcp.default,
+		});
+
+		expectEverySiblingMounted(logged);
+		expect(runnerCopy.WorkflowRegistry.getInstance().has("ws-echo")).toBe(true);
 	});
 });
