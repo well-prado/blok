@@ -58,10 +58,6 @@ function resolveEntry(dir: string): string | null {
 	if (existsSync(nested)) return nested;
 	const flat = join(ROOT, dir, "index.ts");
 	if (existsSync(flat)) return flat;
-	// Asset-only packages (no TS at all — e.g. @blokjs/syntax ships TextMate
-	// grammars, added to PUBLISHABLE by #697) have no source entry to import.
-	// Skip with a note rather than fail: the packed-artifact gate (#696) still
-	// covers whatever such a package DOES ship.
 	return null;
 }
 
@@ -83,7 +79,7 @@ async function main(): Promise<void> {
 
 		const entry = resolveEntry(dir);
 		if (entry === null) {
-			skipped++;
+			failures.push({ name, entry: dir, error: "no src/index.ts or index.ts" });
 			continue;
 		}
 		try {

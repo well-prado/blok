@@ -523,7 +523,7 @@ async function main() {
 
 	// ADR 0014 — the claim-check directory the runner and every sidecar share.
 	// Every child below inherits `process.env`, so setting it here is all the
-	// wiring dev needs; in K8s the Helm chart mounts one emptyDir instead.
+	// wiring dev needs; in Kubernetes, mount one shared emptyDir instead.
 	process.env.BLOK_BLOB_DIR ||= path.join(REPO_ROOT, ".blok/blobs");
 
 	// Pick which profiles to run.

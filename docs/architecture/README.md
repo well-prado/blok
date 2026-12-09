@@ -4,9 +4,13 @@ This directory is the canonical home for repository-wide architecture.
 Implementation issues and pull requests may refine an accepted decision, but
 they must not silently contradict it.
 
+ADR 0001 to ADR 0015, which code comments cite by number, and the agent harness
+ADRs were removed in the cleanup. They are kept in the tag
+`v2.5.5-antes-da-limpeza`, under `specs/blok-vision/adr/` and
+`docs/architecture/agent-harness/adr/`.
+
 ## Architecture programs
 
-- [Coding harness and enforced agent workflows](agent-harness/README.md)
 - [Observability](observability.md)
 - [Security model](security-model.md)
 - [Trigger system](trigger-system.md)

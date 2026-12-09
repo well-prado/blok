@@ -15,7 +15,7 @@
  * no new RPC, nothing to implement in seven languages beyond a file read.
  *
  * Enabled only when `BLOK_BLOB_DIR` points at a directory the runner and the
- * sidecar both see (same host in dev; a shared `emptyDir` in the Helm chart).
+ * sidecar both see (same host in dev; a shared volume such as an `emptyDir` in Kubernetes).
  * Unset → {@link blobStoreFromEnv} returns `null` and every call stays inline,
  * exactly as before.
  */

@@ -9,7 +9,7 @@
  *   - getStats() observability
  *
  * End-to-end protocol tests (real socket upgrade + message round-trip)
- * are covered by the v05-smoke gate against a real http.Server.
+ * live in WebSocketTrigger.integration.test.ts.
  */
 
 import { WorkflowRegistry } from "@blokjs/runner";

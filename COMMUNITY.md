@@ -62,7 +62,6 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for detailed contribution guidelines.
 - **Trigger adapters** — New queue/pubsub provider integrations
 - **Documentation** — Tutorials, examples, translations
 - **Testing** — Integration tests, load tests, chaos tests
-- **IDE plugins** — VS Code, IntelliJ, Neovim improvements
 
 ## Code of Conduct
 

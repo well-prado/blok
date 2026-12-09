@@ -2,7 +2,7 @@
 # `js/ctx....` strings and `${ctx....}` interpolation are the runtime WIRE
 # FORMAT — what the load-boundary lowering pass (`lowerRefs`) emits, not an
 # authoring API (issue #690, ADR 0001). This is the CI gate that keeps them off
-# the public authoring surface: docs, templates, examples, editor tooling, and
+# the public authoring surface: docs, templates, examples, and
 # the agent-facing repo guides.
 #
 # Sibling of scripts/check-no-dollar-proxy.sh — same structure, same portable

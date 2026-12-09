@@ -380,8 +380,8 @@ function main(): void {
 		// of ESM) are expected-and-intended misses, not defects, and what this
 		// gate is for is the third column — node16-from-ESM — where an
 		// unfollowable specifier inside a `.d.ts` shows up as an internal
-		// resolution error. A genuinely CJS publishable package (#697 —
-		// @blokjs/lsp-server has no `"type"` field) gets the full default
+		// resolution error. A genuinely CJS publishable package (no `"type"`
+		// field) gets the full default
 		// "strict" profile instead: esm-only would IGNORE its node10/node16-cjs
 		// resolutions rather than check them, which is a false pass for the exact
 		// module kind that package actually ships.

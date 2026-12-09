@@ -112,7 +112,7 @@ interface CliFlags {
 
 const HELP = `Usage: bun run release [flags]
 
-Publishes the 29 Blok public packages to npm in dependency order using a
+Publishes the Blok public packages to npm in dependency order using a
 single batched OTP. Runs pre-flight checks before publishing.
 
 Flags:
