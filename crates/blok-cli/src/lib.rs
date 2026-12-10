@@ -15,7 +15,8 @@ use blok_domain::BlokError;
 use blok_engine::HostBinaryProbe;
 use clap::{Parser, Subcommand};
 
-use crate::commands::dev::cmd_dev;
+use crate::commands::deploy::cmd_deploy_init;
+use crate::commands::dev::{ServeOptions, cmd_dev, cmd_serve};
 use crate::commands::runtime::{
     cmd_doctor, cmd_init, cmd_runtime_add, cmd_runtime_list, cmd_runtime_remove,
 };
@@ -147,6 +148,50 @@ pub enum Command {
         #[arg(long)]
         studio_dir: Option<PathBuf>,
     },
+    /// Start the production / serverless Blok 3 HTTP server (HS256 JWT auth, `PORT` env, `SIGTERM` graceful drain).
+    Serve {
+        #[arg(long, default_value = "0.0.0.0")]
+        host: String,
+        /// Listen port (defaults to `$PORT` env var or `8080`).
+        #[arg(long)]
+        port: Option<u16>,
+        /// PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
+        #[arg(long)]
+        db: Option<String>,
+        /// Use ephemeral in-memory storage (stateless serverless deployments).
+        #[arg(long)]
+        memory: bool,
+        /// HS256 JWT signing secret (defaults to `BLOK_JWT_SECRET` env; required if any route enforces auth).
+        #[arg(long)]
+        jwt_secret: Option<String>,
+        /// Opt-in to serving Studio API / UI in production.
+        #[arg(long)]
+        studio: bool,
+        /// Optional path to built `apps/studio/dist` static SPA directory.
+        #[arg(long)]
+        studio_dir: Option<PathBuf>,
+    },
+    /// Generate serverless scale-to-zero deployment files (`keda`, `cloudrun`, `fly`, `aws-lambda`).
+    Deploy {
+        #[command(subcommand)]
+        action: DeployAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DeployAction {
+    /// Generate a minimal runtime-aware `Dockerfile` and scale-to-zero serverless manifests.
+    Init {
+        /// Deployment target: `keda`, `cloudrun`, `fly`, or `aws-lambda`.
+        #[arg(long, default_value = "keda")]
+        target: String,
+        /// Container image reference (e.g. `ghcr.io/org/app:latest`).
+        #[arg(long)]
+        image: Option<String>,
+        /// Public host domain for KEDA `HTTPScaledObject` routing.
+        #[arg(long)]
+        domain: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -275,6 +320,26 @@ pub async fn execute_cli(
             target: MigrateTarget::V2 { input, out },
         } => cmd_migrate_v2(&input, out.as_deref()),
         Command::Run { id, input, run_id } => cmd_run(dir, &id, &input, run_id, probe).await,
+        Command::Dev { .. } | Command::Serve { .. } => {
+            dispatch_server(dir, cli.command, probe).await
+        }
+        Command::Deploy {
+            action:
+                DeployAction::Init {
+                    target,
+                    image,
+                    domain,
+                },
+        } => cmd_deploy_init(dir, &target, image.as_deref(), domain.as_deref()),
+    }
+}
+
+async fn dispatch_server(
+    dir: &Path,
+    command: Command,
+    probe: &dyn HostBinaryProbe,
+) -> Result<String, BlokError> {
+    match command {
         Command::Dev {
             host,
             port,
@@ -293,6 +358,33 @@ pub async fn execute_cli(
             )
             .await
         }
+        Command::Serve {
+            host,
+            port,
+            db,
+            memory,
+            jwt_secret,
+            studio,
+            studio_dir,
+        } => {
+            let resolved_port = port
+                .or_else(|| std::env::var("PORT").ok().and_then(|v| v.parse().ok()))
+                .unwrap_or(8080);
+            let opts = ServeOptions {
+                host,
+                port: resolved_port,
+                db,
+                memory,
+                jwt_secret,
+                enable_studio: studio,
+                studio_dir,
+            };
+            cmd_serve(dir, &opts, probe).await
+        }
+        _ => Err(BlokError::unexpected(
+            "unexpected command in dispatch_server",
+            "cli",
+        )),
     }
 }
 

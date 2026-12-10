@@ -12,12 +12,13 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use blok_cli::commands::dev::build_project_dev_server;
+use blok_cli::commands::dev::{build_project_dev_server, build_project_prod_server};
 use blok_cli::{Cli, execute_cli};
 use blok_domain::HostOs;
 use blok_engine::{FakeBinaryProbe, HostBinaryProbe};
+use blok_http::sign_jwt_hs256;
 use clap::Parser;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tower::ServiceExt;
 
 fn fresh_dir(label: &str) -> PathBuf {
@@ -352,6 +353,91 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_openapi_and_m
         .await
         .unwrap();
     assert_eq!(openapi_res.status(), StatusCode::OK);
+
+    // 13. Production `blokctl serve`: fail-closed without JWT secret, rejects `dev:` token, accepts valid HS256 JWT!
+    let prod_probe = Arc::new(
+        FakeBinaryProbe::new(HostOs::MacOs)
+            .with_binary("node", "v22.14.0")
+            .with_binary("python3", "Python 3.12.5"),
+    ) as Arc<dyn HostBinaryProbe>;
+    let missing_auth =
+        build_project_prod_server(&dir, None, false, None, Arc::clone(&prod_probe)).unwrap_err();
+    assert_eq!(missing_auth.code, "missing_authenticator");
+
+    let prod_app =
+        build_project_prod_server(&dir, Some("prod-super-secret"), false, None, prod_probe)
+            .unwrap()
+            .into_router();
+
+    // Studio disabled by default in production `serve`
+    let prod_studio = prod_app
+        .clone()
+        .oneshot(Request::get("/__blok/health").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(prod_studio.status(), StatusCode::NOT_FOUND);
+
+    // Dev bearer token MUST be rejected in production (401)
+    let dev_tok_rejected = prod_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/auth/me")
+                .header("authorization", "Bearer dev:hacker")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dev_tok_rejected.status(), StatusCode::UNAUTHORIZED);
+
+    // Valid HS256 JWT passes production auth and executes `/auth/me`!
+    let valid_jwt = sign_jwt_hs256(
+        b"prod-super-secret",
+        &json!({ "sub": "usr_prod_42", "roles": ["admin"], "exp": 4_102_444_800_u64 }),
+    );
+    let prod_me = prod_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/auth/me")
+                .header("authorization", format!("Bearer {valid_jwt}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(prod_me.status(), StatusCode::OK);
+    let prod_me_json: Value = serde_json::from_slice(
+        &axum::body::to_bytes(prod_me.into_body(), 64 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(prod_me_json["subject"], "usr_prod_42");
+
+    // 14. `blokctl deploy init` generates runtime-aware Dockerfile + KEDA, Cloud Run, Fly.io, and AWS Lambda manifests!
+    for target in ["keda", "cloudrun", "fly", "aws-lambda"] {
+        let out = run_args(&dir, &["deploy", "init", "--target", target], &probe)
+            .await
+            .unwrap();
+        assert!(out.contains(&format!("target: {target}")));
+    }
+    let dockerfile = std::fs::read_to_string(dir.join("Dockerfile")).unwrap();
+    assert!(dockerfile.contains("python3"));
+    assert!(dockerfile.contains("blokctl\", \"serve\""));
+    let keda_http =
+        std::fs::read_to_string(dir.join("deploy/keda/http-scaled-object.yaml")).unwrap();
+    assert!(keda_http.contains("kind: HTTPScaledObject"));
+    assert!(keda_http.contains("min: 0"));
+    assert!(dir.join("deploy/keda/queue-scaled-object.yaml").is_file());
+    assert!(dir.join("deploy/cloudrun/service.yaml").is_file());
+    let fly = std::fs::read_to_string(dir.join("fly.toml")).unwrap();
+    assert!(fly.contains("auto_stop_machines = \"stop\""));
+    assert!(dir.join("Dockerfile.lambda").is_file());
+    assert!(dir.join("deploy/aws-lambda/template.yaml").is_file());
 
     let _ = std::fs::remove_dir_all(&dir);
 }

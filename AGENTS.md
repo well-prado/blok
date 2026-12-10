@@ -33,7 +33,7 @@ crates/
 │   └── blok-ffi/            # Shared foreign kernel bridge (snake_case <-> camelCase)
 └── Ring 4 (Composition Roots & Distribution)
     ├── blok-server/         # Axum Composition Root (HTTP + OpenAPI + MCP + Studio /__blok/* + static UI)
-    ├── blok-cli/            # Native `blokctl` binary (init, new, runtime, blocks, add/upgrade/remove, install, publish, check, doctor, dev, run, openapi, migrate)
+    ├── blok-cli/            # Native `blokctl` binary (init, new, runtime, blocks, add/upgrade/remove, install, publish, check, doctor, dev, serve, deploy, run, openapi, migrate)
     ├── blok-napi/           # Thin N-API binding (`@blokjs/kernel` for Node.js & Bun)
     └── blok-pyo3/           # Thin PyO3 binding (`blok-kernel` for Python 3 & FastAPI)
 ```

@@ -263,3 +263,20 @@ blokctl dev --port 3000    # Live server: HTTP + OpenAPI (/openapi.json) + MCP (
 ```
 
 In `blokctl dev`, test authenticated routes with `Authorization: Bearer dev:<subject>` (requests without a bearer token fail closed with `401`). Inspect live runs and metrics at `GET /__blok/runs` and `GET /__blok/metrics`.
+
+---
+
+## Step 6 — Serverless Scale-to-Zero Production Deployment
+
+When deploying to production or serverless platforms:
+
+1. Generate a minimal `Dockerfile` tailored strictly to the runtimes enabled in `blok.json` plus scale-to-zero manifests:
+   ```bash
+   blokctl deploy init --target keda         # Kubernetes/EKS + KEDA HTTPScaledObject (min: 0) + Queue ScaledObject
+   blokctl deploy init --target cloudrun     # Google Cloud Run (minScale: 0)
+   blokctl deploy init --target fly          # Fly.io (auto_stop_machines = "stop", min_machines_running = 0)
+   blokctl deploy init --target aws-lambda   # AWS Lambda + Lambda Web Adapter + SAM template
+   ```
+2. Run in production using `blokctl serve` (never `blokctl dev`):
+   - Reads `PORT` (default `8080`), `DATABASE_URL` (PostgreSQL or SQLite), and `BLOK_JWT_SECRET` (HS256 JWT bearer verification; fails closed on boot if any route requires auth and no secret is provided).
+   - Rejects `Bearer dev:*` tokens, disables Studio by default (enable only with `--studio`), and drains in-flight requests cleanly on `SIGTERM` / `SIGINT`.

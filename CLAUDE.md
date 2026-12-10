@@ -22,7 +22,9 @@ blokctl install @blok/stripe --require-provenance        # Install Layer 1 SRI-v
 blokctl new node <domain/name@1> --runtime python3       # Scaffold closed contract + .mjs/.ts/.py handler
 blokctl new workflow <name> --node <domain/name@1>       # Scaffold workflow wired to .blok/project-workflow.schema.json
 blokctl check && blokctl doctor                          # Static type/auth/effect check + SRI & host runtime check
-blokctl dev --port 3000                                  # HTTP + OpenAPI + MCP + Studio (/__blok) + SQLite (.blok/dev.sqlite)
+blokctl dev --port 3000                                  # Dev: HTTP + OpenAPI + MCP + Studio (/__blok) + SQLite (.blok/dev.sqlite)
+blokctl serve --port 8080 --db postgres://...            # Production/Serverless: HS256 JWT (BLOK_JWT_SECRET), SIGTERM drain
+blokctl deploy init --target keda|cloudrun|fly|aws-lambda # Minimal runtime-aware Dockerfile + scale-to-zero manifests
 ```
 
 ### Blok 3 Authoring Rules (Must Follow)

@@ -62,7 +62,9 @@ Scaffold with `blokctl new workflow <name> --method POST --path /<route> --node 
 blokctl check              # Static contract, path, auth, and transaction check + schema regen
 blokctl doctor             # Verify host runtimes, blok.lock SRI digests, and workflows
 blokctl openapi            # Preview OpenAPI 3.1 spec
-blokctl dev --port 3000    # Run HTTP + OpenAPI + MCP + Studio (/__blok) with SQLite (.blok/dev.sqlite)
+blokctl dev --port 3000    # Local dev: HTTP + OpenAPI + MCP + Studio (/__blok) + SQLite (.blok/dev.sqlite)
+blokctl serve --port 8080  # Production/Serverless: HS256 JWT (BLOK_JWT_SECRET), DATABASE_URL, SIGTERM drain
+blokctl deploy init --target keda|cloudrun|fly|aws-lambda  # Runtime-minimal Dockerfile + scale-to-zero manifests
 ```
 "#;
 
@@ -81,7 +83,9 @@ blokctl new node <domain/name@1> --runtime nodejs|bun|python3
 blokctl new workflow <name> --method POST --path /<route> --node <domain/name@1>
 blokctl connection add <provider> --name <alias> --field key=val
 blokctl check && blokctl doctor
-blokctl dev --port 3000                                  # HTTP + OpenAPI + MCP + Studio (/__blok) + SQLite
+blokctl dev --port 3000                                  # Local dev + Studio (/__blok) + SQLite
+blokctl serve --port 8080                                # Production/Serverless (BLOK_JWT_SECRET, DATABASE_URL, SIGTERM)
+blokctl deploy init --target keda|cloudrun|fly|aws-lambda # Generate Dockerfile + scale-to-zero manifests
 ```
 
 ## Non-Negotiable Rules

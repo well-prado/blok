@@ -57,7 +57,7 @@ chrono-tz = "0.10"
 regex = "1"
 
 # Ring 2 (Application / Engine)
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "process", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "process", "io-util", "signal"] }
 async-trait = "0.1"
 futures = "0.3"
 tracing = "0.1"

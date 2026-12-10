@@ -3,6 +3,7 @@
 //! Shared across Axum (`blok-server`), Fastify/Hono/Express (`blok-napi`), and `FastAPI` (`blok-pyo3`).
 
 pub mod handler;
+pub mod jwt;
 pub mod openapi;
 pub mod signature;
 
@@ -10,5 +11,6 @@ pub use handler::{
     AnswerOptions, Authenticator, HeaderValue, HttpAnswer, HttpBinding, HttpRequest, answer,
     http_binding, validate_auth_bindings,
 };
+pub use jwt::{JwtHs256Authenticator, sign_jwt_hs256};
 pub use openapi::openapi_document;
 pub use signature::{sign_hmac_hex, verify_signature};

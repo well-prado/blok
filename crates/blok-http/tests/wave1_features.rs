@@ -411,3 +411,54 @@ fn static_checker_blocks_external_effects_inside_transaction_and_unbound_connect
             .any(|p| p.contains("requires connection \"stripe\""))
     );
 }
+
+#[tokio::test]
+async fn jwt_hs256_authenticator_validates_signature_exp_nbf_and_rejects_alg_none() {
+    use blok_engine::FixedClock;
+    use blok_http::{JwtHs256Authenticator, sign_jwt_hs256};
+
+    let clock = Arc::new(FixedClock::new(1_700_000_000_000));
+    let auth = JwtHs256Authenticator::new(b"top-secret".to_vec()).with_clock(clock);
+
+    // Valid token with roles, tenant_id, and scope
+    let valid = sign_jwt_hs256(
+        b"top-secret",
+        &json!({
+            "sub": "user_7",
+            "tenant_id": "acme",
+            "roles": ["admin"],
+            "scope": "orders:read orders:write",
+            "exp": 1_700_003_600_u64,
+            "nbf": 1_699_999_000_u64
+        }),
+    );
+    let p = auth.verify_token(&valid).unwrap();
+    assert_eq!(p.subject, "user_7");
+    assert_eq!(p.tenant_id.as_deref(), Some("acme"));
+    assert_eq!(p.roles, vec!["admin"]);
+    assert_eq!(p.scopes, vec!["orders:read", "orders:write"]);
+
+    // Wrong secret rejected
+    let wrong_sig = sign_jwt_hs256(b"other-secret", &json!({ "sub": "user_7" }));
+    assert!(auth.verify_token(&wrong_sig).is_none());
+
+    // Expired token rejected
+    let expired = sign_jwt_hs256(
+        b"top-secret",
+        &json!({ "sub": "user_7", "exp": 1_699_999_999_u64 }),
+    );
+    assert!(auth.verify_token(&expired).is_none());
+
+    // Not-yet-valid token rejected
+    let future = sign_jwt_hs256(
+        b"top-secret",
+        &json!({ "sub": "user_7", "nbf": 1_700_000_100_u64 }),
+    );
+    assert!(auth.verify_token(&future).is_none());
+
+    // `alg: none` attack rejected
+    assert!(
+        auth.verify_token("eyJhbGciOiJub25lIn0.eyJzdWIiOiJhZG1pbiJ9.")
+            .is_none()
+    );
+}

@@ -153,7 +153,7 @@ fn is_recent(seconds: &str, now_ms: u64) -> bool {
 }
 
 /// Standard RFC 2104 HMAC-SHA256 over `prefix || body`.
-fn hmac_sha256(key: &[u8], prefix: &[u8], body: &[u8]) -> [u8; 32] {
+pub(crate) fn hmac_sha256(key: &[u8], prefix: &[u8], body: &[u8]) -> [u8; 32] {
     let mut k_pad = [0u8; SHA256_BLOCK_LEN];
     if key.len() > SHA256_BLOCK_LEN {
         let hashed = Sha256::digest(key);
@@ -192,7 +192,7 @@ pub fn sign_hmac_hex(secret: &[u8], body: &[u8]) -> String {
     out
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && bool::from(a.ct_eq(b))
 }
 
