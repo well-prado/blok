@@ -1,4 +1,4 @@
-//! E2E tests for all 8 Laravel-style LEGO blocks + live HTTP Registry `publish` & `install_remote`.
+//! E2E tests for all 8 official modular blocks + live HTTP Registry `publish` & `install_remote`.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -29,7 +29,7 @@ fn fresh_temp_dir(label: &str) -> PathBuf {
 }
 
 #[test]
-fn all_eight_laravel_style_lego_blocks_eject_and_pass_static_checker() {
+fn all_eight_official_modular_blocks_eject_and_pass_static_checker() {
     let dir = fresh_temp_dir("all8");
     let catalog = builtin_block_catalog();
     assert_eq!(catalog.len(), 8);

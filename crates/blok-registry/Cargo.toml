@@ -1,6 +1,6 @@
 [package]
 name = "blok-registry"
-description = "Two-layer Blok Marketplace engine: Layer 1 SRI-verified WASI/package installer (blok.lock) and Layer 2 shadcn/LEGO block ejection with 3-way merge (Ring 3)."
+description = "Two-layer Blok Marketplace engine: Layer 1 SRI-verified WASI/package installer (blok.lock) and Layer 2 ejectable modular blocks with 3-way merge (Ring 3)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

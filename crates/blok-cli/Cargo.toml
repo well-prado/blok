@@ -1,6 +1,6 @@
 [package]
 name = "blok-cli"
-description = "Native Rust blokctl CLI: modular pluggable runtime setup & doctor, zero-Java workflow check, OpenAPI 3.1, two-layer Marketplace (WASI + LEGO blocks), v2 migration, and dev server (Ring 4)."
+description = "Native Rust blokctl CLI: modular pluggable runtime setup & doctor, zero-Java workflow check, OpenAPI 3.1, two-layer Marketplace (WASI + modular blocks), v2 migration, and dev server (Ring 4)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

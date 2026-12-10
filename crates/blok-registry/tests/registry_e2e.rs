@@ -1,6 +1,6 @@
 //! End-to-end tests for `blok-registry`:
 //! 1. Layer 1 SRI SHA-256 verification, tampering rejection, provenance gate, and `blok.lock`.
-//! 2. Layer 2 LEGO block eject (`@blok/auth`), clean 3-way merge upgrade, conflict markers, and safe removal.
+//! 2. Layer 2 modular block eject (`@blok/auth`), clean 3-way merge upgrade, conflict markers, and safe removal.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -64,7 +64,7 @@ fn layer1_install_enforces_sri_provenance_and_verifies_blok_lock() {
 }
 
 #[test]
-fn layer2_lego_block_eject_three_way_merge_and_safe_remove() {
+fn layer2_modular_block_eject_three_way_merge_and_safe_remove() {
     let dir = fresh_temp_dir("layer2");
     let v1 = find_builtin_block("@blok/auth").unwrap();
 

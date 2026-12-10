@@ -130,10 +130,10 @@ pub async fn cmd_publish(
     ))
 }
 
-/// `blokctl blocks list` — lists all official Laravel-style ejectable LEGO blocks.
+/// `blokctl blocks list` — lists all official ejectable modular blocks.
 pub fn cmd_blocks_list() -> String {
     use std::fmt::Write as _;
-    let mut out = String::from("Official Blok LEGO Blocks (Layer 2 — ejectable source):\n");
+    let mut out = String::from("Official Blok Modular Blocks (Layer 2 — ejectable source):\n");
     for block in builtin_block_catalog() {
         let _ = writeln!(
             &mut out,
@@ -147,7 +147,7 @@ pub fn cmd_blocks_list() -> String {
     out
 }
 
-/// `blokctl add block <@blok/name> [--db memory|sql|drizzle] [--force]` — Layer 2 LEGO eject.
+/// `blokctl add block <@blok/name> [--db memory|sql|drizzle] [--force]` — Layer 2 modular block eject.
 pub fn cmd_add_block(
     project_dir: &Path,
     block_name: &str,

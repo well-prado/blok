@@ -89,7 +89,7 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_openapi_and_m
         .await
         .unwrap();
 
-    // 5. Layer 2 Marketplace: list all 8 Laravel-style LEGO blocks + eject `@blok/auth`, `@blok/storage`, `@blok/teams`
+    // 5. Layer 2 Marketplace: list all 8 official modular blocks + eject `@blok/auth`, `@blok/storage`, `@blok/teams`
     let blocks_out = run_args(&dir, &["blocks", "list"], &probe).await.unwrap();
     for expected in [
         "@blok/auth",
@@ -241,7 +241,7 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_openapi_and_m
     assert_eq!(py_json["ok"], true);
     assert_eq!(py_json["echo"]["v"], 42);
 
-    // 12. `blokctl dev` server executes starter + ejected LEGO blocks LIVE (Node.js + Python 3 + WASI)!
+    // 12. `blokctl dev` server executes starter + ejected modular blocks LIVE (Node.js + Python 3 + WASI)!
     let dev_probe = Arc::new(
         FakeBinaryProbe::new(HostOs::MacOs)
             .with_binary("node", "v22.14.0")

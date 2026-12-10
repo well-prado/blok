@@ -2,7 +2,7 @@ name: Rust Core CI
 
 on:
   push:
-    branches: [main, "docs/blok-lego"]
+    branches: [main]
     paths:
       - "Cargo.toml"
       - "Cargo.lock"

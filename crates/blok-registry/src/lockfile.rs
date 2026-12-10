@@ -1,4 +1,4 @@
-//! Deterministic lockfile (`blok.lock`) and LEGO block manifest (`blocks/<slug>.block.json`) models.
+//! Deterministic lockfile (`blok.lock`) and modular block manifest (`blocks/<slug>.block.json`) models.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -85,7 +85,7 @@ impl BlokLockfile {
     }
 }
 
-/// Tracking manifest for an ejected Layer 2 LEGO block (`blocks/<slug>.block.json`).
+/// Tracking manifest for an ejected Layer 2 modular block (`blocks/<slug>.block.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BlockInstallManifest {

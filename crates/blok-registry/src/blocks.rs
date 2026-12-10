@@ -1,4 +1,4 @@
-//! Laravel-inspired official LEGO block catalog (8 modular ejectable blocks).
+//! Official modular block catalog (8 ejectable source blocks).
 //!
 //! Each block ejects clean, 100% editable JSON workflows + node contracts passing `blokctl check`
 //! and `OpenAPI` 3.1 generation out of the box.
@@ -7,7 +7,7 @@ use blok_domain::RUNTIME_WASI;
 
 use crate::layer2::{BlockFile, BlockTemplate};
 
-/// Built-in Laravel-inspired LEGO block catalog (8 official blocks).
+/// Built-in modular block catalog (8 official blocks).
 pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
     vec![
         auth_block_template("1.0.0"),
@@ -21,7 +21,7 @@ pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
     ]
 }
 
-/// Looks up a built-in LEGO block by full name (`@blok/auth`) or slug (`auth`).
+/// Looks up a built-in modular block by full name (`@blok/auth`) or slug (`auth`).
 pub fn find_builtin_block(query: &str) -> Option<BlockTemplate> {
     let q = query.trim();
     builtin_block_catalog()
@@ -59,7 +59,7 @@ fn auth_block_template(version: &str) -> BlockTemplate {
         "@blok/auth",
         "auth",
         version,
-        "Authentication LEGO block (Laravel Sanctum/Breeze): login & /auth/me with AuthPolicy.",
+        "Authentication modular block: login & /auth/me with declarative AuthPolicy.",
         &["memory", "sql", "drizzle"],
         &[
             (
@@ -80,7 +80,7 @@ fn billing_block_template(version: &str) -> BlockTemplate {
         "@blok/billing",
         "billing",
         version,
-        "Billing & checkout LEGO block (Laravel Cashier): invoices & Stripe webhook receiver.",
+        "Billing & checkout modular block: invoices & payment webhook receiver.",
         &["memory", "sql"],
         &[
             (
@@ -98,7 +98,7 @@ fn notifications_block_template(version: &str) -> BlockTemplate {
         "@blok/notifications",
         "notifications",
         version,
-        "Multi-channel notification LEGO block (Laravel Notifications): email/webhook/in-app.",
+        "Multi-channel notification modular block: email, webhook, and in-app delivery.",
         &["memory", "sql"],
         &[
             (
@@ -116,7 +116,7 @@ fn storage_block_template(version: &str) -> BlockTemplate {
         "@blok/storage",
         "storage",
         version,
-        "Object storage LEGO block (Laravel Filesystem): presigned upload & delete (S3/R2/local).",
+        "Object storage modular block: presigned upload & delete (S3/R2/local).",
         &["s3", "r2", "local"],
         &[
             (
@@ -134,7 +134,7 @@ fn queue_block_template(version: &str) -> BlockTemplate {
         "@blok/queue",
         "queue",
         version,
-        "Background queue LEGO block (Laravel Horizon): durable job enqueue & retry.",
+        "Background queue modular block: durable job enqueue & retry.",
         &["memory", "sql", "nats"],
         &[
             ("nodes/queue/enqueue.contract.json", QUEUE_ENQUEUE_CONTRACT),
@@ -149,7 +149,7 @@ fn mail_block_template(version: &str) -> BlockTemplate {
         "@blok/mail",
         "mail",
         version,
-        "Transactional email LEGO block (Laravel Mail): template rendering & delivery.",
+        "Transactional email modular block: template rendering & delivery.",
         &["resend", "smtp"],
         &[
             ("nodes/mail/send.contract.json", MAIL_SEND_CONTRACT),
@@ -164,7 +164,7 @@ fn webhooks_block_template(version: &str) -> BlockTemplate {
         "@blok/webhooks",
         "webhooks",
         version,
-        "Signed outbound & verified inbound webhooks LEGO block with HMAC protection.",
+        "Signed outbound & verified inbound webhooks modular block with HMAC protection.",
         &["memory", "sql"],
         &[
             (
@@ -182,7 +182,7 @@ fn teams_block_template(version: &str) -> BlockTemplate {
         "@blok/teams",
         "teams",
         version,
-        "Multi-tenant teams & RBAC LEGO block (Laravel Jetstream Teams) using ${auth.*}.",
+        "Multi-tenant teams & RBAC modular block using ${auth.*}.",
         &["memory", "sql", "drizzle"],
         &[
             ("nodes/teams/create.contract.json", TEAMS_CREATE_CONTRACT),

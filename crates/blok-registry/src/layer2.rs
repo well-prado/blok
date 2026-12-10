@@ -1,4 +1,4 @@
-//! Layer 2 Marketplace: Laravel/shadcn-style ejectable LEGO blocks (`add`, `upgrade` 3-way merge, `remove`).
+//! Layer 2 Marketplace: ejectable modular blocks (`add`, `upgrade` 3-way merge, `remove`).
 //!
 //! Blocks eject clean, editable JSON workflows and node contracts directly into the user's
 //! repository, tracking original file digests in `blocks/<slug>.block.json` and base snapshots
@@ -13,7 +13,7 @@ use crate::integrity::compute_digest;
 use crate::lockfile::{BlockInstallManifest, io_err};
 use crate::merge::merge_three_way;
 
-/// Single file emitted by an ejectable LEGO block template.
+/// Single file emitted by an ejectable modular block template.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockFile {
     pub relative_path: String,
@@ -58,7 +58,7 @@ pub struct RemoveBlockReport {
     pub kept_modified: Vec<String>,
 }
 
-/// Ejects a LEGO block into `project_dir`, recording digests in `blocks/<slug>.block.json`.
+/// Ejects a modular block into `project_dir`, recording digests in `blocks/<slug>.block.json`.
 pub fn add_block(
     project_dir: &Path,
     template: &BlockTemplate,
@@ -131,7 +131,7 @@ pub fn add_block(
     })
 }
 
-/// Upgrades an already-ejected LEGO block using 3-way merge so user edits are preserved.
+/// Upgrades an already-ejected modular block using 3-way merge so user edits are preserved.
 pub fn upgrade_block(
     project_dir: &Path,
     slug: &str,
@@ -204,7 +204,7 @@ pub fn upgrade_block(
     })
 }
 
-/// Safely removes an ejected LEGO block, protecting user-modified files unless `force == true`.
+/// Safely removes an ejected modular block, protecting user-modified files unless `force == true`.
 pub fn remove_block(
     project_dir: &Path,
     slug: &str,

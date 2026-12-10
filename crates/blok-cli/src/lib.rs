@@ -92,22 +92,22 @@ pub enum Command {
         #[arg(long)]
         token: Option<String>,
     },
-    /// Browse the official Laravel-style Layer 2 LEGO block catalog.
+    /// Browse the official Layer 2 modular block catalog.
     Blocks {
         #[command(subcommand)]
         action: BlocksAction,
     },
-    /// Eject a Layer 2 LEGO block (`@blok/auth`, `@blok/billing`, `@blok/storage`, `@blok/teams`, ...).
+    /// Eject a Layer 2 modular block (`@blok/auth`, `@blok/billing`, `@blok/storage`, `@blok/teams`, ...).
     Add {
         #[command(subcommand)]
         target: BlockAddTarget,
     },
-    /// Upgrade an ejected Layer 2 LEGO block via lossless 3-way merge.
+    /// Upgrade an ejected Layer 2 modular block via lossless 3-way merge.
     Upgrade {
         #[command(subcommand)]
         target: BlockTarget,
     },
-    /// Safely remove an ejected Layer 2 LEGO block (protects user-modified files).
+    /// Safely remove an ejected Layer 2 modular block (protects user-modified files).
     Remove {
         #[command(subcommand)]
         target: BlockRemoveTarget,

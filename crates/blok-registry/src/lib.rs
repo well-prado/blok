@@ -3,7 +3,7 @@
 //! - **Layer 1 (`layer1` + `http_client`)**: immutable versioned packages (WASI 0.2 `.wasm`
 //!   components / nodes) fetched over HTTPS/HTTP CDN or local mirror, verified by SRI SHA-256 +
 //!   optional Sigstore provenance, pinned in `blok.lock`, and publishable via `HttpRegistryClient`.
-//! - **Layer 2 (`layer2` + `blocks`)**: 8 Laravel/shadcn-style ejectable LEGO blocks
+//! - **Layer 2 (`layer2` + `blocks`)**: 8 official ejectable modular blocks
 //!   (`@blok/auth`, `@blok/billing`, `@blok/notifications`, `@blok/storage`, `@blok/queue`,
 //!   `@blok/mail`, `@blok/webhooks`, `@blok/teams`) tracked in `blocks/<slug>.block.json` with
 //!   lossless 3-way merge upgrades and safe removal.
