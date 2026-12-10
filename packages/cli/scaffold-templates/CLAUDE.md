@@ -1,5 +1,10 @@
 # CLAUDE.md — Blok quick reference
 
+> **Blok 3 Note:** If this project has a root `blok.json` (native Rust `blokctl`),
+> use `blokctl blocks list`, `blokctl add block`, `blokctl new node|workflow`,
+> `blokctl check`, `blokctl doctor`, and `blokctl dev` (see root `AGENTS.md` or the
+> `blok-builder` skill). The quick reference below applies to legacy `@blokjs/core` TS projects.
+
 This is the **terse operational reference**. For the full authoring guide — every trigger,
 node + workflow rules, control flow, reliability, and examples — **read `AGENTS.md`** in this
 project root. Before writing any workflow, read **`.blok/config.json`** to see which triggers

@@ -1,0 +1,265 @@
+---
+name: blok-builder
+description: >-
+  Build modular applications, custom nodes, and declarative workflows with the Blok 3
+  Rust core (`blokctl`). Use whenever creating a new Blok project, choosing built-in
+  ready-made modular blocks or WASI 0.2 packages for an application, authoring Node.js,
+  Bun, Python 3, WASI, or gRPC nodes, wiring HTTP/Cron/Queue/Webhook/MCP workflows,
+  managing S10 connections, or debugging `blokctl check`, `doctor`, and `dev`.
+---
+
+# Blok 3 Application, Node & Workflow Builder
+
+You are building on the **Blok 3 native Rust core** (`blokctl`). Always follow this
+5-step procedure so every project is modular, statically checked, secure by default,
+and reuses official built-in blocks instead of reinventing common infrastructure.
+
+---
+
+## Step 1 — Check Built-In Ready-to-Use Blocks & Packages FIRST
+
+Before writing any custom node for common backend capabilities, inspect what Blok 3
+already ships out of the box (`blokctl blocks list`):
+
+### A. Official Ejectable Modular Blocks (Layer 2 — full editable source)
+
+When ejected via `blokctl add block <name> --db <adapter>`, these write closed node
+contracts, starter executable handlers, and checked workflows straight into your repo
+(and can later be upgraded cleanly with 3-way merge via `blokctl upgrade block <name>`).
+
+| Block | Command | Ready-to-Use Node IDs | Included HTTP Routes | Adapters |
+|---|---|---|---|---|
+| `@blok/auth` | `blokctl add block @blok/auth --db sql` | `auth/verify-credentials@1`, `auth/profile@1` | `POST /auth/login` (401 on `invalid_credentials`), `GET /auth/me` (`auth: required`) | `memory`, `sql`, `drizzle` |
+| `@blok/billing` | `blokctl add block @blok/billing --db sql` | `billing/record-invoice@1` | `POST /billing/checkout` (201) | `memory`, `sql` |
+| `@blok/notifications` | `blokctl add block @blok/notifications --db sql` | `notifications/dispatch@1` | `POST /notifications/send` (202) | `memory`, `sql` |
+| `@blok/storage` | `blokctl add block @blok/storage --db s3` | `storage/presign-upload@1` | `POST /storage/presign` (200) | `s3`, `r2`, `local` |
+| `@blok/queue` | `blokctl add block @blok/queue --db sql` | `queue/enqueue-job@1` | `POST /queues/:queue/jobs` (202) | `memory`, `sql`, `nats` |
+| `@blok/mail` | `blokctl add block @blok/mail --db resend` | `mail/send-template@1` | `POST /mail/send` (202) | `resend`, `smtp` |
+| `@blok/webhooks` | `blokctl add block @blok/webhooks --db sql` | `webhooks/deliver@1` | `POST /webhooks/deliver` (200, idempotent, 3 retries) | `memory`, `sql` |
+| `@blok/teams` | `blokctl add block @blok/teams --db sql` | `teams/create@1` | `POST /teams` (201, `auth: required`) | `memory`, `sql`, `drizzle` |
+
+### B. Official Sandboxed WASI 0.2 Packages (Layer 1 — `blok.lock` SRI-verified)
+
+Run inside the built-in Wasmtime 29 sandbox with zero host runtime dependencies:
+
+| Package | Command | Node ID | Input / Output |
+|---|---|---|---|
+| `@blok/stripe` | `blokctl install @blok/stripe --require-provenance` | `stripe/charge@1` | `{ amount: integer }` → `{ chargeId: string, status: string }` |
+
+### C. Quick Selection Matrix by Application Type
+
+Match the user's app description to the right starter blocks immediately:
+
+- **B2B Multi-Tenant SaaS:** `@blok/auth` + `@blok/teams` + `@blok/billing` + `@blok/mail` + `@blok/stripe` (WASI)
+- **E-commerce / Digital Checkout:** `@blok/auth` + `@blok/billing` + `@blok/stripe` (WASI) + `@blok/notifications` + `@blok/webhooks` + `@blok/queue`
+- **Media / File / AI Processing App:** `@blok/auth` + `@blok/storage` (`s3`/`r2`) + `@blok/queue` + custom `runtime.python3` or `runtime.bun` processing nodes
+- **Integration / Webhook Automation Hub:** `@blok/webhooks` + `@blok/queue` + `@blok/notifications` + custom connector nodes with S10 connections
+- **Internal API / Microservice:** `blokctl init` + `@blok/auth` (if authenticated) + domain-specific custom nodes
+
+---
+
+## Step 2 — Probe & Enable Pluggable Runtimes
+
+Runtimes in Blok 3 are modular and opt-in per project (`blok.json`):
+
+```bash
+blokctl runtime list
+```
+
+Choose the narrowest runtime for each node:
+
+| Runtime ID | Execution Model | When to Pick It |
+|---|---|---|
+| `runtime.wasi` | Built-in Wasmtime 29 sandbox (~27 µs, zero host deps) | Third-party/Marketplace packages, pure transforms, connectors needing strict isolation |
+| `runtime.nodejs` | Persistent Node.js worker (`.mjs`/`.js`, 1 shared PID) | App business logic & starter modular blocks using Node ecosystem |
+| `runtime.bun` | Persistent Bun worker (`.ts`, 1 shared PID) | TypeScript nodes without a build step |
+| `runtime.python3` | Persistent Python 3 worker (`.py`, 1 shared PID) | AI/ML, scoring, analytics, data pipelines |
+| `runtime.go`, `runtime.rust`, `runtime.java`, `runtime.kotlin`, `runtime.csharp`, `runtime.php`, `runtime.ruby`, `runtime.elixir`, `runtime.swift`, `runtime.dart` | Persistent gRPC sidecar (`blok.runtime.v1`) | High-throughput or language-specific services |
+
+Initialize or add runtimes:
+
+```bash
+blokctl init <project-name> --runtimes runtime.wasi,runtime.nodejs,runtime.python3
+# Or add later (fails closed with OS install commands if missing/outdated):
+blokctl runtime add runtime.python3
+```
+
+---
+
+## Step 3 — Author Custom Nodes (Best Practices)
+
+Always scaffold first so the contract, handler, and `.blok/project-workflow.schema.json` stay in sync:
+
+```bash
+blokctl new node <domain>/<name>@1 --runtime nodejs   # creates .contract.json + .mjs
+blokctl new node <domain>/<name>@1 --runtime bun      # creates .contract.json + .ts
+blokctl new node <domain>/<name>@1 --runtime python3  # creates .contract.json + .py
+```
+
+### Contract Rules (`nodes/<domain>/<name>.contract.json`)
+
+```json
+{
+  "id": "orders/create@1",
+  "description": "Validates and persists a customer order.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "customerId": { "type": "string" },
+      "amountCents": { "type": "integer", "minimum": 1 }
+    },
+    "required": ["customerId", "amountCents"]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "orderId": { "type": "string" },
+      "status": { "type": "string" }
+    },
+    "required": ["orderId", "status"],
+    "additionalProperties": false
+  },
+  "errors": ["insufficient_stock", "invalid_amount"],
+  "effects": ["db"],
+  "idempotent": false,
+  "retries": 0,
+  "connections": {
+    "payments": { "provider": "stripe", "optional": false }
+  }
+}
+```
+
+**Mandatory Node Guardrails:**
+1. **Closed output schema:** ALWAYS set `"additionalProperties": false` on `output` so `blokctl check` catches typos in downstream workflows statically.
+2. **Explicit business errors:** Declare every expected domain error in `"errors": [...]`. Inside JS/TS throw `Object.assign(new Error("..."), { code: "insufficient_stock" })`; inside Python raise a custom exception with `err.code = "insufficient_stock"`. Undeclared errors become `500 unexpected`.
+3. **Explicit effects:** Declare `"effects"` truthfully (`"db"`, `"network"`, `"email"`, `"filesystem"`). Never mark a side-effecting node as pure.
+4. **S10 Managed Connections (ZERO `process.env` / `os.environ`):** Declare external credentials under `"connections"` and configure them with:
+   ```bash
+   blokctl connection add stripe --name prod-stripe --field apiKey=sk_...
+   ```
+   Read them via `ctx.connections.payments.apiKey` (JS/TS) or `ctx["connections"]["payments"]["apiKey"]` (Python).
+5. **Single purpose & JSON-only I/O:** Keep each node focused on one responsibility; return plain JSON-serializable objects matching `output`.
+6. **Logging:** `console.log` / `print` are automatically redirected to `stderr` by the persistent worker so they never corrupt the NDJSON channel.
+
+### Handler Templates
+
+**Node.js ESM (`nodes/orders/create.mjs`):**
+```js
+export default async function execute(input, ctx) {
+  if (input.amountCents <= 0) {
+    const err = new Error("Amount must be positive.");
+    err.code = "invalid_amount";
+    throw err;
+  }
+  const _apiKey = ctx.connections?.payments?.apiKey;
+  return { orderId: `ord_${Date.now()}`, status: "created" };
+}
+```
+
+**Bun TypeScript (`nodes/orders/create.ts`):**
+```ts
+export default async function execute(
+  input: { customerId: string; amountCents: number },
+  ctx: { connections?: Record<string, Record<string, string>> },
+): Promise<{ orderId: string; status: string }> {
+  return { orderId: `ord_${input.customerId}_${Date.now()}`, status: "created" };
+}
+```
+
+**Python 3 (`nodes/analytics/score.py`):**
+```python
+class BlokNodeError(Exception):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+def execute(input, ctx):
+    if input.get("amountCents", 0) < 0:
+        raise BlokNodeError("invalid_amount", "Negative amount is not allowed")
+    return {"score": 95, "tier": "high"}
+```
+
+---
+
+## Step 4 — Compose Declarative Workflows (`workflows/<name>.json`)
+
+Scaffold a workflow with:
+
+```bash
+blokctl new workflow CreateOrder --method POST --path /orders --node orders/create@1
+```
+
+### Canonical Workflow Example (Auth + Multi-Runtime + S10 + Error Mapping + Undo)
+
+```json
+{
+  "$schema": "../.blok/project-workflow.schema.json",
+  "name": "CreateOrder",
+  "description": "Creates an order, charges via WASI Stripe, and scores in Python.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/orders",
+      "status": 201,
+      "auth": { "mode": "required" },
+      "errors": {
+        "insufficient_stock": 409,
+        "invalid_amount": 400
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "order",
+      "node": "orders/create@1",
+      "connect": { "payments": "prod-stripe" },
+      "inputs": {
+        "customerId": "${auth.subject}",
+        "amountCents": "${request.body.amountCents}"
+      }
+    },
+    {
+      "name": "charge",
+      "node": "stripe/charge@1",
+      "inputs": { "amount": "${request.body.amountCents}" }
+    },
+    {
+      "name": "risk",
+      "node": "analytics/score@1",
+      "inputs": { "amountCents": "${request.body.amountCents}" }
+    }
+  ],
+  "result": {
+    "orderId": "${order.orderId}",
+    "chargeId": "${charge.chargeId}",
+    "riskTier": "${risk.tier}"
+  }
+}
+```
+
+### Workflow Rules (Enforced Statically by `blokctl check`)
+
+1. **Schema binding:** Always keep `"$schema": "../.blok/project-workflow.schema.json"`.
+2. **Interpolation syntax:** Use `${request.body.*}`, `${request.params.*}`, `${request.query.*}`, `${request.headers.*}`, `${auth.subject}`, `${auth.tenantId}`, `${<stepName>.<field>}`. Never use legacy `"js/ctx..."` or `${ctx...}` strings (migrate legacy v2 files with `blokctl migrate v2 <file>`).
+3. **Auth safety:** Any reference to `${auth.*}` REQUIRES `"auth": { "mode": "required" }` on the trigger — public routes referencing `${auth.*}` fail `blokctl check`.
+4. **S10 connection binding:** If a node declares a required connection handle (`payments`), the step MUST bind it in `"connect": { "payments": "<saved-alias>" }`.
+5. **Transactions & side effects:** Never place a node with external effects (`network`, `email`) inside a `transaction` block — use `undo` compensation steps or enqueue async work via `@blok/queue`.
+6. **Webhooks & Signatures:** For inbound provider webhooks, configure `"signature"` (`stripe`, `github`, `slack`, `hmac`) on the HTTP trigger; never verify signatures manually inside business nodes.
+7. **Durable Waits & Scheduling:** Use `wait` steps for durable pauses (persisted in SQLite/PostgreSQL and resumed via `POST /__blok/runs/:id/replay` or wakeup pollers) and `cron` / `queue` triggers for background work.
+
+---
+
+## Step 5 — Mandatory Verification Loop
+
+Never finish a change without running these commands and confirming exit code `0`:
+
+```bash
+blokctl check              # Static contract, reference, auth, connection, and transaction check
+blokctl doctor             # Verifies host runtimes, blok.lock SRI integrity, and all workflows
+blokctl openapi            # Confirms OpenAPI 3.1 contract matches expected routes & errors
+blokctl run <id> --input '{}'   # Fast direct execution test of a node or workflow
+blokctl dev --port 3000    # Live server: HTTP + OpenAPI (/openapi.json) + MCP (/mcp) + Studio (/__blok) + SQLite (.blok/dev.sqlite)
+```
+
+In `blokctl dev`, test authenticated routes with `Authorization: Bearer dev:<subject>` (requests without a bearer token fail closed with `401`). Inspect live runs and metrics at `GET /__blok/runs` and `GET /__blok/metrics`.

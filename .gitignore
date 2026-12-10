@@ -223,8 +223,9 @@ pnpm-lock.yaml
 # Migration backups (e.g. blokctl migrate workflows writes <name>.json.bak)
 *.bak
 
-# Claude Code agent + skill state (user-local tooling, not project code)
-.agents/
+# Claude Code agent + skill state (version official shared skills under .agents/skills/)
+.agents/*
+!.agents/skills/
 .claude/skills/mintlify*
 .claude/worktrees/
 skills-lock.json

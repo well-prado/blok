@@ -55,6 +55,8 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_openapi_and_m
     .unwrap();
     assert!(init_out.contains("Initialized Blok project \"acme-shop\""));
     assert!(dir.join("blok.json").exists());
+    assert!(dir.join("AGENTS.md").exists());
+    assert!(dir.join("CLAUDE.md").exists());
     assert!(dir.join(".blok/project-workflow.schema.json").exists());
 
     // 2. `runtime list` displays READY for node/python3/wasi and MISSING with install command for ruby

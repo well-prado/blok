@@ -1,9 +1,39 @@
 # CLAUDE.md - Blok quick reference
 
-Read `AGENTS.md` for the full repo guide. Keep this file and
+Read `AGENTS.md` (and `.claude/skills/blok-builder/SKILL.md`) for the full repo
+and Blok 3 authoring guide. Keep this file, `AGENTS.md`, and
 `docs/d/fundamentals/context-and-state.mdx` in sync when authoring rules change.
 
-## Commands
+## Blok 3 Rust Core (Primary)
+
+```bash
+# Local CI & workspace checks (no GitHub Actions required)
+./scripts/ci-rust-local.sh
+cargo fmt --all --check
+cargo clippy --offline --workspace --all-targets -- -D warnings
+cargo test --offline --workspace
+
+# Building modular apps with native blokctl
+blokctl runtime list                                     # Probe host OS runtimes (16 pluggable runtimes)
+blokctl init <app> --runtimes runtime.wasi,runtime.nodejs,runtime.python3
+blokctl blocks list                                      # Inspect 8 official ejectable modular blocks
+blokctl add block @blok/auth --db sql                    # Eject modular block (also: billing, notifications, storage, queue, mail, webhooks, teams)
+blokctl install @blok/stripe --require-provenance        # Install Layer 1 SRI-verified WASI 0.2 package into blok.lock
+blokctl new node <domain/name@1> --runtime python3       # Scaffold closed contract + .mjs/.ts/.py handler
+blokctl new workflow <name> --node <domain/name@1>       # Scaffold workflow wired to .blok/project-workflow.schema.json
+blokctl check && blokctl doctor                          # Static type/auth/effect check + SRI & host runtime check
+blokctl dev --port 3000                                  # HTTP + OpenAPI + MCP + Studio (/__blok) + SQLite (.blok/dev.sqlite)
+```
+
+### Blok 3 Authoring Rules (Must Follow)
+
+- **Reuse built-in blocks first:** `@blok/auth`, `@blok/billing`, `@blok/notifications`, `@blok/storage`, `@blok/queue`, `@blok/mail`, `@blok/webhooks`, `@blok/teams` (Layer 2 ejectable source) and `@blok/stripe` (Layer 1 WASI 0.2).
+- **Closed contracts:** every node has `nodes/<domain>/<name>.contract.json` with `"additionalProperties": false` on `output`, explicit `"errors"` codes, explicit `"effects"`, and `"connections"` for external secrets (never `process.env`/`os.environ`).
+- **Local handlers:** `.mjs`/`.ts` export `default async function execute(input, ctx)`, `.py` defines `def execute(input, ctx)`. They execute in persistent workers (one process per runtime). Throw an error with `.code = "<declared>"` for business errors.
+- **Workflows (`workflows/<name>.json`):** reference `"$schema": "../.blok/project-workflow.schema.json"`; use `${request.body.*}`, `${auth.subject}`, `${stepName.field}`; never use `${auth.*}` without `"auth": { "mode": "required" }`; never call external-effect nodes inside `transaction`.
+- **Rust core boundaries:** `blok-domain` (Ring 1) and `blok-engine` (Ring 2) must stay free of `reqwest`/`axum`/`sqlx`/`wasmtime`/`tonic`; zero `unwrap`/`expect`/`panic` in `src/`; max 65 lines/fn; zero `process::exit()` in CLI commands.
+
+## Legacy TypeScript Commands
 
 ```bash
 bun install

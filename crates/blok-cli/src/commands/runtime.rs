@@ -10,6 +10,7 @@ use blok_domain::{
 use blok_engine::{HostBinaryProbe, RuntimeManager};
 use blok_registry::verify_lockfile_integrity;
 
+use crate::agent_docs::write_project_agent_docs;
 use crate::project::{
     BlokProjectConfig, cli_io, load_project_units, write_dynamic_workflow_schema,
 };
@@ -120,6 +121,7 @@ pub fn cmd_init(
         ".blok/connections.secret.json\n.blok/packages/\n.blok/*.sqlite*\ntarget/\n",
     )
     .map_err(|e| cli_io("write .gitignore", &e))?;
+    write_project_agent_docs(project_dir)?;
 
     let loaded = load_project_units(project_dir)?;
     write_dynamic_workflow_schema(project_dir, &loaded.contracts)?;

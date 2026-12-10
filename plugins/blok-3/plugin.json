@@ -1,0 +1,12 @@
+{
+  "name": "blok-3",
+  "displayName": "Blok 3 Builder",
+  "version": "3.0.0",
+  "description": "Build modular multi-runtime apps, nodes, and declarative workflows on the Blok 3 Rust core (blokctl), reusing built-in modular blocks and WASI 0.2 packages.",
+  "repository": "https://github.com/well-prado/blok",
+  "suggestedPrompts": [
+    "Create a new Blok 3 SaaS project with auth, teams, billing, and a Python scoring node",
+    "Add a new custom node and HTTP workflow with closed contracts and run blokctl check",
+    "Which built-in Blok 3 modular blocks should I use for my application architecture?"
+  ]
+}

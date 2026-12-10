@@ -23,11 +23,19 @@ pnpm test:dev     # Watch mode
 
 ## Data Flow
 
-Studio connects to the runner's `/__blok/*` endpoints:
+Studio connects to `/__blok/*` endpoints served natively by the Rust `blok-server`
+(`blokctl dev --studio-dir apps/studio/dist`) or the legacy TypeScript runner:
 
 ```
-Runner (Express) → /__blok/runs        → useRuns() hook
-                 → /__blok/runs/:id     → useRunDetail(id) hook
+blok-server (Rust Axum) → /__blok/health          → Studio health & engine metadata
+                        → /__blok/workflows       → Workflow catalog + /__blok/workflows/:name
+                        → /__blok/nodes           → Loaded NodeContract catalog
+                        → /__blok/runs            → useRuns() hook (persisted via TraceStore / SQLite / Postgres)
+                        → /__blok/runs/:id        → useRunDetail(id) + /__blok/runs/:id/spans + /replay
+                        → /__blok/metrics         → Aggregated run metrics
+                        → /__blok/runtimes        → Pluggable host runtime readiness
+                        → /__blok/{saved-filters,webhooks,dashboards} → StudioMetadataStore CRUD
+```
                  → /__blok/runs/:id/stream → useGlobalStream() (SSE)
                  → /__blok/workflows    → useWorkflows() hook
                  → /__blok/metrics      → useMetrics() hook

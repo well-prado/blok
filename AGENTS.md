@@ -1,37 +1,124 @@
 # Blok Framework
 
-Blok is a TypeScript-first workflow orchestration framework. It runs
-declarative workflows across NodeJS, Python3, Go, Rust, Java, Kotlin, C#, PHP, Ruby, Swift, and Dart
-runtimes. This monorepo uses Bun, TypeScript, Hono, Vitest, Nx, and Biome.
+Blok is a modular, multi-runtime workflow orchestration framework built around a
+**native Rust core (`Blok 3`, `crates/`)** with Clean Architecture, WASI 0.2
+sandboxing, persistent local workers (`nodejs`, `bun`, `python3`), gRPC sidecars
+for 16 pluggable runtimes, a two-layer Marketplace (SRI-verified WASI packages +
+ejectable modular blocks), and thin native bindings for Node.js/Bun (`@blokjs/kernel`)
+and Python 3 (`blok-kernel`). Legacy TypeScript packages (`core/`, `packages/`)
+remain in the repo for backward compatibility.
 
-Keep this file, `CLAUDE.md`, and
-`docs/d/fundamentals/context-and-state.mdx` in sync when workflow authoring
-rules change.
+Keep this file, `CLAUDE.md`, `.agents/skills/blok-builder/SKILL.md`, and
+`docs/d/fundamentals/context-and-state.mdx` in sync when authoring rules change.
 
-## Monorepo Structure
+## Blok 3 Rust Core (Primary Architecture)
+
+### Clean Architecture — 4 Rings (Strict Dependency Rule)
+
+```txt
+crates/
+├── Ring 1 (Pure Domain — zero I/O, zero async, zero infra deps)
+│   └── blok-domain/         # Canonical IR, BlokError, JsonSchema, ${path}/expr, Cron+DST, static checker, 16-runtime catalog
+├── Ring 2 (Application / Engine — depends ONLY on blok-domain)
+│   └── blok-engine/         # StepLayer pipeline, 6 segregated ISP store traits, durable wait/resume/undo, TraceStore capture, RuntimeManager
+├── Ring 3 (Adapters & Ports)
+│   ├── blok-http/           # 4-scheme HMAC, AuthPolicy, answer(), OpenAPI 3.1
+│   ├── blok-proto/          # Canonical protobuf/gRPC definitions (blok.runtime.v1)
+│   ├── blok-runtime-wasm/   # Wasmtime 29 WASI 0.2 sandbox (fuel/epoch/memory caps, SRI + capability allowlist)
+│   ├── blok-runtime-grpc/   # Tonic gRPC sidecar client + ADR 0014 blob-v1 Claim-Check
+│   ├── blok-store-memory/   # In-memory implementation of all 6 ISP traits + shared LSP conformance suite
+│   ├── blok-store-sql/      # Unified ANSI SQLite + PostgreSQL store (sqlx::AnyPool)
+│   ├── blok-triggers/       # Axum HTTP, Cron, Queue worker, MCP JSON-RPC 2.0, SystemBinaryProbe, PersistentLocalWorker (node/bun/python3)
+│   ├── blok-registry/       # Two-layer Marketplace: Layer 1 HTTP/SRI/provenance + Layer 2 8 ejectable modular blocks + 3-way merge
+│   └── blok-ffi/            # Shared foreign kernel bridge (snake_case <-> camelCase)
+└── Ring 4 (Composition Roots & Distribution)
+    ├── blok-server/         # Axum Composition Root (HTTP + OpenAPI + MCP + Studio /__blok/* + static UI)
+    ├── blok-cli/            # Native `blokctl` binary (init, new, runtime, blocks, add/upgrade/remove, install, publish, check, doctor, dev, run, openapi, migrate)
+    ├── blok-napi/           # Thin N-API binding (`@blokjs/kernel` for Node.js & Bun)
+    └── blok-pyo3/           # Thin PyO3 binding (`blok-kernel` for Python 3 & FastAPI)
+```
+
+### Rust Core Hard Rules
+
+- **Ring purity:** `blok-domain` and `blok-engine` must NEVER depend on `reqwest`, `axum`, `sqlx`, `wasmtime`, or `tonic`.
+- **Clean Code & Safety:** `#![forbid(unsafe_code)]` in Rings 1–3; zero `unwrap()`, `expect()`, `panic!()`, `todo!()`, `unimplemented!()`, or `dbg!()` in library `src/`; max 65 lines per function (`clippy.toml`); zero `process::exit()` inside CLI commands.
+- **No process-per-step:** local runtimes (`node`, `bun`, `python3`) run inside `PersistentLocalWorker` (one lazy long-lived child process per runtime).
+- **Local CI Gate (mirrors GitHub Actions):** run `./scripts/ci-rust-local.sh` (fmt, strict clippy `-D warnings`, Ring 1–2 purity, workspace tests, live TCP gRPC, live HTTP Registry, ephemeral PostgreSQL, and 312-case conformance across Node, Bun, and Python 3).
+
+### Blok 3 Authoring Surface (Projects Created with `blokctl`)
+
+Every Blok 3 project uses language-neutral JSON contracts + canonical JSON workflows + modular runtimes:
+
+1. **Node Contract (`nodes/<domain>/<name>.contract.json`):**
+   - Closed JSON Schema output (`"additionalProperties": false`).
+   - Declare all business error codes in `"errors": [...]` and external side effects in `"effects": [...]`.
+   - Declare external credentials in `"connections": { "<handle>": { "provider": "..." } }` — never read secrets from `process.env` or `os.environ`.
+2. **Node Handler (sibling to the contract):**
+   - **Node.js ESM (`<name>.mjs`) / Bun TS (`<name>.ts`):** `export default async function execute(input, ctx) { ... }`
+   - **Python 3 (`<name>.py`):** `def execute(input, ctx): ...`
+   - **WASI 0.2 (`blok.lock`):** installed via `blokctl install @scope/pkg` (runs inside Wasmtime sandbox, zero host runtime required).
+   - **gRPC sidecar:** configured via `blok.json` for Go, Rust, Java, Kotlin, C#, PHP, Ruby, Elixir, Swift, Dart.
+   - To emit a declared business error from JS/Python, throw an error with `.code = "<declared_code>"`; the engine maps it to the workflow's HTTP `errors` status table.
+3. **Workflow (`workflows/<name>.json`):**
+   - Always include `"$schema": "../.blok/project-workflow.schema.json"` (auto-regenerated by `blokctl init`, `new`, `add`, `install`, `check`).
+   - Use `${request.body.*}`, `${request.params.*}`, `${request.query.*}`, `${auth.subject}`, `${<stepName>.<field>}`.
+   - Never reference `${auth.*}` on a public route — always set `"auth": { "mode": "required" }` (enforced statically by `blokctl check`).
+   - Never invoke nodes with external effects (`"network"`, `"email"`, etc.) inside a `transaction` block — use durable `undo` or outbox/queue instead.
+   - Use `blokctl check` and `blokctl doctor` after every edit, and run with `blokctl dev` (durable SQLite at `.blok/dev.sqlite` by default, or `--db postgres://...`).
+
+### Built-In Ready-to-Use Blocks & Packages (Reuse Before Building!)
+
+Before authoring custom nodes from scratch, check the built-in catalog (`blokctl blocks list`):
+
+| App Need / Use Case | Ready-to-Use Module | Command | Included Nodes & Routes | Adapters |
+|---|---|---|---|---|
+| Login, sessions, current user, auth guard | `@blok/auth` | `blokctl add block @blok/auth --db sql` | `auth/verify-credentials@1`, `auth/profile@1` · `POST /auth/login`, `GET /auth/me` | `memory`, `sql`, `drizzle` |
+| Checkout, invoices, billing records | `@blok/billing` | `blokctl add block @blok/billing --db sql` | `billing/record-invoice@1` · `POST /billing/checkout` | `memory`, `sql` |
+| Multi-channel user alerts (email/webhook/in-app) | `@blok/notifications` | `blokctl add block @blok/notifications --db sql` | `notifications/dispatch@1` · `POST /notifications/send` | `memory`, `sql` |
+| File uploads, presigned URLs (S3/R2/local) | `@blok/storage` | `blokctl add block @blok/storage --db s3` | `storage/presign-upload@1` · `POST /storage/presign` | `s3`, `r2`, `local` |
+| Background jobs, async queues | `@blok/queue` | `blokctl add block @blok/queue --db sql` | `queue/enqueue-job@1` · `POST /queues/:queue/jobs` | `memory`, `sql`, `nats` |
+| Transactional emails & templates | `@blok/mail` | `blokctl add block @blok/mail --db resend` | `mail/send-template@1` · `POST /mail/send` | `resend`, `smtp` |
+| Outbound signed webhooks with retries | `@blok/webhooks` | `blokctl add block @blok/webhooks --db sql` | `webhooks/deliver@1` · `POST /webhooks/deliver` | `memory`, `sql` |
+| Multi-tenant workspaces/teams + RBAC | `@blok/teams` | `blokctl add block @blok/teams --db sql` | `teams/create@1` · `POST /teams` (`auth: required`) | `memory`, `sql`, `drizzle` |
+| Sandboxed Stripe charge (WASI 0.2 Layer 1) | `@blok/stripe` | `blokctl install @blok/stripe --require-provenance` | `stripe/charge@1` (runs in Wasmtime, zero host deps) | `runtime.wasi` |
+
+> **Modular pluggable runtimes:** Always run `blokctl runtime list` first. Projects opt into runtimes in `blok.json`; if a required host runtime is missing or outdated, `blokctl` fails closed with OS-specific install commands.
+
+---
+
+## Legacy TypeScript Monorepo Structure (`core/`, `packages/`)
 
 ```txt
 blok/
+├── crates/                  # Blok 3 Rust core (primary)
 ├── core/
-│   ├── core/                # @blokjs/core - public authoring surface
-│   ├── runner/              # @blokjs/runner - execution engine
+│   ├── core/                # @blokjs/core - TS public authoring surface
+│   ├── runner/              # @blokjs/runner - TS execution engine
 │   ├── shared/              # @blokjs/shared - shared runtime types
 │   └── workflow-helper/     # @blokjs/helper - legacy/object workflow DSL + schemas
-├── apps/studio/             # @blokjs/studio - trace visualization UI
+├── apps/studio/             # @blokjs/studio - trace visualization UI (served by blok-server at /__blok)
 ├── packages/
-│   ├── cli/                 # blokctl
+│   ├── cli/                 # legacy TS blokctl
 │   ├── client/              # typed client
 │   ├── lsp-server/
 │   └── vscode-extension/
 ├── sdks/                    # language SDKs
 ├── triggers/                # http, mcp, grpc, webhook, websocket, sse, cron, pubsub, worker
-├── nodes/                   # built-in nodes
+├── nodes/                   # legacy built-in TS nodes (@blokjs/api-call, @blokjs/helpers, etc.)
 └── runtimes/                # runtime process definitions
 ```
 
 ## Development Commands
 
 ```bash
+# Blok 3 Rust Core (primary)
+./scripts/ci-rust-local.sh                       # Full 7-stage local CI (fmt, clippy, ring purity, tests, TCP gRPC, HTTP Registry, Postgres, Node/Bun/Python conformance)
+cargo fmt --all --check
+cargo clippy --offline --workspace --all-targets -- -D warnings
+cargo test --offline --workspace
+cargo build --release -p blok-cli --bin blokctl  # Build native blokctl binary
+
+# Legacy TypeScript workspace
 bun install
 bun run build
 bun run test

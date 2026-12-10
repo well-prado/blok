@@ -4,6 +4,7 @@
 //! accepts `HostBinaryProbe` via DIP for deterministic testing across simulated host OSes.
 #![forbid(unsafe_code)]
 
+pub mod agent_docs;
 pub mod commands;
 pub mod migrate_v2;
 pub mod project;
