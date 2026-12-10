@@ -5,6 +5,11 @@
 
 use blok_domain::RUNTIME_WASI;
 
+use crate::block_handlers::{
+    AUTH_PROFILE_HANDLER, AUTH_VERIFY_HANDLER, BILLING_INVOICE_HANDLER, MAIL_SEND_HANDLER,
+    NOTIF_DISPATCH_HANDLER, QUEUE_ENQUEUE_HANDLER, STORAGE_PRESIGN_HANDLER, TEAMS_CREATE_HANDLER,
+    WEBHOOK_DELIVER_HANDLER,
+};
 use crate::layer2::{BlockFile, BlockTemplate};
 
 /// Built-in modular block catalog (8 official blocks).
@@ -508,69 +513,5 @@ const TEAMS_CREATE_WORKFLOW: &str = r#"{
       "inputs": { "ownerId": "${auth.subject}", "name": "${request.body.name}" }
     }
   ]
-}
-"#;
-
-const AUTH_VERIFY_HANDLER: &str = r#"// Starter handler for @blok/auth (adapter: {{ADAPTER}}). Customize freely!
-export default async function execute(input) {
-  if (!input.email || !input.password || input.password.length < 4) {
-    const err = new Error("Invalid email or password.");
-    err.code = "invalid_credentials";
-    throw err;
-  }
-  const userId = `usr_${Buffer.from(input.email).toString("hex").slice(0, 12)}`;
-  return { userId, token: `dev:${userId}` };
-}
-"#;
-
-const AUTH_PROFILE_HANDLER: &str = r#"// Starter handler for @blok/auth profile (adapter: {{ADAPTER}}). Customize freely!
-export default async function execute(input) {
-  return { subject: input.subject, adapter: "{{ADAPTER}}" };
-}
-"#;
-
-const BILLING_INVOICE_HANDLER: &str = r"// Starter handler for @blok/billing (adapter: {{ADAPTER}}). Customize freely!
-export default async function execute(input) {
-  return { invoiceId: `inv_{{ADAPTER}}_${input.amount}_${Date.now()}` };
-}
-";
-
-const NOTIF_DISPATCH_HANDLER: &str = r"// Starter handler for @blok/notifications (adapter: {{ADAPTER}}). Customize freely!
-export default async function execute(_input) {
-  return { delivered: true };
-}
-";
-
-const STORAGE_PRESIGN_HANDLER: &str = r"// Starter handler for @blok/storage (adapter: {{ADAPTER}}). Customize freely!
-export default async function execute(input) {
-  return {
-    uploadUrl: `https://storage.local/{{ADAPTER}}/${encodeURIComponent(input.key)}?sig=dev`,
-    expiresInSec: 900,
-  };
-}
-";
-
-const QUEUE_ENQUEUE_HANDLER: &str = r"// Starter handler for @blok/queue (adapter: {{ADAPTER}}). Customize freely!
-export default async function execute(input) {
-  return { jobId: `job_${input.queue}_${Date.now()}` };
-}
-";
-
-const MAIL_SEND_HANDLER: &str = r"// Starter handler for @blok/mail (adapter: {{ADAPTER}}). Customize freely!
-export default async function execute(input) {
-  return { messageId: `msg_{{ADAPTER}}_${input.template}_${Date.now()}` };
-}
-";
-
-const WEBHOOK_DELIVER_HANDLER: &str = r"// Starter handler for @blok/webhooks (adapter: {{ADAPTER}}). Customize freely!
-export default async function execute(input) {
-  return { deliveryId: `whd_${input.event}_${Date.now()}`, status: 200 };
-}
-";
-
-const TEAMS_CREATE_HANDLER: &str = r#"// Starter handler for @blok/teams (adapter: {{ADAPTER}}). Customize freely!
-export default async function execute(input) {
-  const slug = input.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-  return { teamId: `team_${slug || "org"}_${Date.now()}`, name: input.name };
 }
 "#;

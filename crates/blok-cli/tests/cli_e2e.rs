@@ -308,7 +308,7 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_openapi_and_m
                 .uri("/auth/login")
                 .header("content-type", "application/json")
                 .body(Body::from(
-                    r#"{"email":"dev@blok.dev","password":"secret"}"#,
+                    r#"{"email":"dev@blok.dev","password":"secret123"}"#,
                 ))
                 .unwrap(),
         )
@@ -993,4 +993,189 @@ async fn all_13_language_scaffolds_and_live_grpc_sidecar_runtime_execution() {
     let _ = shutdown_tx.send(());
     let _ = server_handle.await;
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn all_eight_official_layer2_blocks_execute_real_production_logic() {
+    let dir = fresh_dir("all-8-blocks");
+    let probe = FakeBinaryProbe::new(HostOs::MacOs).with_binary("bun", "1.4.5");
+    run_args(
+        &dir,
+        &["init", "blocks-prod", "--runtimes", "runtime.bun"],
+        &probe,
+    )
+    .await
+    .unwrap();
+    for (block, db) in [
+        ("@blok/auth", "sql"),
+        ("@blok/billing", "sql"),
+        ("@blok/notifications", "sql"),
+        ("@blok/storage", "s3"),
+        ("@blok/queue", "sql"),
+        ("@blok/mail", "resend"),
+        ("@blok/webhooks", "sql"),
+        ("@blok/teams", "sql"),
+    ] {
+        run_args(&dir, &["add", "block", block, "--db", db], &probe)
+            .await
+            .unwrap();
+    }
+    run_args(&dir, &["check"], &probe).await.unwrap();
+
+    // Live webhook receiver for @blok/webhooks HMAC-SHA256 verification
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hook_port = listener.local_addr().unwrap().port();
+    let got_sig = Arc::new(std::sync::Mutex::new(String::new()));
+    let got_sig_srv = Arc::clone(&got_sig);
+    let hook_task = tokio::spawn(async move {
+        let app = axum::Router::new().route(
+            "/hook",
+            axum::routing::post(move |headers: axum::http::HeaderMap| {
+                let sig = headers
+                    .get("x-blok-signature")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_owned();
+                *got_sig_srv.lock().unwrap() = sig;
+                async { axum::http::StatusCode::OK }
+            }),
+        );
+        let _ = axum::serve(listener, app).await;
+    });
+
+    verify_auth_and_data_blocks(&dir, &probe).await;
+    verify_io_blocks(&dir, &probe, hook_port, &got_sig).await;
+    verify_teams_block_live(&dir).await;
+    hook_task.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+async fn verify_teams_block_live(dir: &std::path::Path) {
+    let dev_probe = Arc::new(FakeBinaryProbe::new(HostOs::MacOs).with_binary("bun", "1.4.5"))
+        as Arc<dyn HostBinaryProbe>;
+    let app = build_project_dev_server(dir, None, dev_probe)
+        .await
+        .unwrap()
+        .into_router();
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/teams")
+                .header("authorization", "Bearer dev:usr_owner1")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"name":"Acme Core"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let body: Value =
+        serde_json::from_slice(&axum::body::to_bytes(res.into_body(), 8192).await.unwrap())
+            .unwrap();
+    assert!(body["teamId"].as_str().unwrap().starts_with("team_"));
+}
+
+async fn run_wf_json(dir: &Path, wf: &str, input: &str, probe: &FakeBinaryProbe) -> Value {
+    let raw = run_args(dir, &["run", wf, "--input", input], probe)
+        .await
+        .unwrap();
+    serde_json::from_str(&raw).unwrap()
+}
+
+async fn verify_auth_and_data_blocks(dir: &Path, probe: &FakeBinaryProbe) {
+    let creds = r#"{"body":{"email":"a@b.dev","password":"password123"}}"#;
+    let login1 = run_wf_json(dir, "workflows/auth-login@1", creds, probe).await;
+    let login2 = run_wf_json(dir, "workflows/auth-login@1", creds, probe).await;
+    assert_eq!(login1["userId"], login2["userId"]);
+    let bad = run_args(
+        dir,
+        &[
+            "run",
+            "workflows/auth-login@1",
+            "--input",
+            r#"{"body":{"email":"a@b.dev","password":"wrong-password"}}"#,
+        ],
+        probe,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(bad.code, "invalid_credentials");
+
+    let inv = run_wf_json(
+        dir,
+        "workflows/billing-checkout@1",
+        r#"{"body":{"amount":4999}}"#,
+        probe,
+    )
+    .await;
+    assert!(inv["invoiceId"].as_str().unwrap().starts_with("inv_"));
+    let notif = run_wf_json(
+        dir,
+        "workflows/notifications-send@1",
+        r#"{"body":{"recipient":"a@b.dev","message":"hi"}}"#,
+        probe,
+    )
+    .await;
+    assert_eq!(notif["delivered"], true);
+}
+
+async fn verify_io_blocks(
+    dir: &Path,
+    probe: &FakeBinaryProbe,
+    hook_port: u16,
+    got_sig: &Arc<std::sync::Mutex<String>>,
+) {
+    let presign = run_wf_json(
+        dir,
+        "workflows/storage-upload@1",
+        r#"{"body":{"key":"docs/a.pdf","contentType":"application/pdf"}}"#,
+        probe,
+    )
+    .await;
+    assert!(presign["uploadUrl"].as_str().unwrap().contains("sig="));
+    assert!(
+        run_args(
+            dir,
+            &[
+                "run",
+                "workflows/storage-upload@1",
+                "--input",
+                r#"{"body":{"key":"../etc/passwd"}}"#,
+            ],
+            probe,
+        )
+        .await
+        .is_err()
+    );
+
+    let job = run_wf_json(
+        dir,
+        "workflows/queue-enqueue@1",
+        r#"{"params":{"queue":"emails"},"body":{"to":"a@b.dev"}}"#,
+        probe,
+    )
+    .await;
+    assert!(job["jobId"].as_str().unwrap().starts_with("job_"));
+    assert!(dir.join(".blok/dev.sqlite").is_file());
+
+    let mail = run_wf_json(
+        dir,
+        "workflows/mail-send@1",
+        r#"{"body":{"to":"a@b.dev","template":"welcome","subject":"Hello"}}"#,
+        probe,
+    )
+    .await;
+    let msg_id = mail["messageId"].as_str().unwrap();
+    assert!(
+        dir.join(format!(".blok/mail-outbox/{msg_id}.eml"))
+            .is_file()
+    );
+
+    let wh_in = format!(
+        r#"{{"body":{{"url":"http://127.0.0.1:{hook_port}/hook","event":"order.paid","payload":{{"id":1}}}}}}"#
+    );
+    let wh = run_wf_json(dir, "workflows/webhooks-deliver@1", &wh_in, probe).await;
+    assert_eq!(wh["status"], 200);
+    assert!(got_sig.lock().unwrap().starts_with("t="));
 }

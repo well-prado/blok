@@ -9,6 +9,7 @@
 //!   lossless 3-way merge upgrades and safe removal.
 #![forbid(unsafe_code)]
 
+mod block_handlers;
 pub mod blocks;
 pub mod http_client;
 pub mod integrity;
