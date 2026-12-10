@@ -51,7 +51,7 @@ def execute(input, ctx):
 "#;
 
 const STARTER_WORKFLOW: &str = r#"{
-  "$schema": "../.blok/project-workflow.schema.json",
+  "$schema": "../../../.blok/project-workflow.schema.json",
   "name": "Hello",
   "description": "Starter HTTP workflow.",
   "version": "1.0.0",
@@ -89,10 +89,10 @@ pub fn cmd_init(
         )
         .with_remediation("Pass --force to reinitialize and overwrite blok.json."));
     }
-    std::fs::create_dir_all(project_dir.join("nodes/demo"))
-        .map_err(|e| cli_io("mkdir nodes/demo", &e))?;
-    std::fs::create_dir_all(project_dir.join("workflows"))
-        .map_err(|e| cli_io("mkdir workflows", &e))?;
+    std::fs::create_dir_all(project_dir.join("nodes/v1/greet"))
+        .map_err(|e| cli_io("mkdir nodes/v1/greet", &e))?;
+    std::fs::create_dir_all(project_dir.join("workflows/v1/hello"))
+        .map_err(|e| cli_io("mkdir workflows/v1/hello", &e))?;
 
     let mut rt_cfg = ProjectRuntimeConfig::default();
     let mut warnings = Vec::new();
@@ -145,13 +145,16 @@ pub fn cmd_init(
 
 fn write_starter_files(project_dir: &Path, rt_cfg: &ProjectRuntimeConfig) -> Result<(), BlokError> {
     std::fs::write(
-        project_dir.join("nodes/demo/greet.contract.json"),
+        project_dir.join("nodes/v1/greet/greet.contract.json"),
         STARTER_CONTRACT,
     )
     .map_err(|e| cli_io("write starter contract", &e))?;
     write_starter_handler(project_dir, rt_cfg)?;
-    std::fs::write(project_dir.join("workflows/hello.json"), STARTER_WORKFLOW)
-        .map_err(|e| cli_io("write starter workflow", &e))?;
+    std::fs::write(
+        project_dir.join("workflows/v1/hello/hello.json"),
+        STARTER_WORKFLOW,
+    )
+    .map_err(|e| cli_io("write starter workflow", &e))?;
     std::fs::write(
         project_dir.join(".gitignore"),
         ".blok/connections.secret.json\n.blok/packages/\n.blok/*.sqlite*\ntarget/\n",
@@ -165,11 +168,11 @@ fn write_starter_handler(
     rt_cfg: &ProjectRuntimeConfig,
 ) -> Result<(), BlokError> {
     let (file, content) = if rt_cfg.enabled.contains_key(RUNTIME_BUN) {
-        ("nodes/demo/greet.ts", STARTER_HANDLER_TS)
+        ("nodes/v1/greet/greet.ts", STARTER_HANDLER_TS)
     } else if rt_cfg.enabled.contains_key(RUNTIME_PYTHON3) && rt_cfg.enabled.len() <= 2 {
-        ("nodes/demo/greet.py", STARTER_HANDLER_PY)
+        ("nodes/v1/greet/greet.py", STARTER_HANDLER_PY)
     } else {
-        ("nodes/demo/greet.mjs", STARTER_HANDLER_JS)
+        ("nodes/v1/greet/greet.mjs", STARTER_HANDLER_JS)
     };
     std::fs::write(project_dir.join(file), content).map_err(|e| cli_io("write starter handler", &e))
 }

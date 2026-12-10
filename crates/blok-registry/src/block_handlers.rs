@@ -7,11 +7,21 @@
 pub(crate) const AUTH_VERIFY_HANDLER: &str = r#"// Official @blok/auth credential verifier (adapter: {{ADAPTER}}).
 // Uses salted scrypt password hashing + timing-safe compare + HS256 JWT signing.
 import { createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+function findProjectRoot(url) {
+  let dir = dirname(fileURLToPath(url));
+  for (let i = 0; i < 8; i += 1) {
+    if (existsSync(resolve(dir, "blok.json"))) return dir;
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return process.cwd();
+}
+const PROJECT_ROOT = findProjectRoot(import.meta.url);
 let cachedDb;
 
 async function openDb(ctx) {
@@ -89,11 +99,21 @@ export default async function execute(input, ctx) {
 "#;
 
 pub(crate) const AUTH_PROFILE_HANDLER: &str = r#"// Official @blok/auth profile loader (adapter: {{ADAPTER}}).
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+function findProjectRoot(url) {
+  let dir = dirname(fileURLToPath(url));
+  for (let i = 0; i < 8; i += 1) {
+    if (existsSync(resolve(dir, "blok.json"))) return dir;
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return process.cwd();
+}
+const PROJECT_ROOT = findProjectRoot(import.meta.url);
 let cachedDb;
 
 async function openDb(ctx) {
@@ -127,11 +147,21 @@ export default async function execute(input, ctx) {
 
 pub(crate) const BILLING_INVOICE_HANDLER: &str = r#"// Official @blok/billing durable invoice recorder (adapter: {{ADAPTER}}).
 import { randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+function findProjectRoot(url) {
+  let dir = dirname(fileURLToPath(url));
+  for (let i = 0; i < 8; i += 1) {
+    if (existsSync(resolve(dir, "blok.json"))) return dir;
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return process.cwd();
+}
+const PROJECT_ROOT = findProjectRoot(import.meta.url);
 let cachedDb;
 
 async function openDb(ctx) {
@@ -177,11 +207,21 @@ export default async function execute(input, ctx) {
 pub(crate) const NOTIF_DISPATCH_HANDLER: &str = r#"// Official @blok/notifications dispatcher (adapter: {{ADAPTER}}).
 // Persists alerts durably in SQLite and dispatches live HTTP webhook alerts when recipient is a URL.
 import { randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+function findProjectRoot(url) {
+  let dir = dirname(fileURLToPath(url));
+  for (let i = 0; i < 8; i += 1) {
+    if (existsSync(resolve(dir, "blok.json"))) return dir;
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return process.cwd();
+}
+const PROJECT_ROOT = findProjectRoot(import.meta.url);
 let cachedDb;
 
 async function openDb(ctx) {
@@ -261,11 +301,21 @@ pub(crate) const QUEUE_ENQUEUE_HANDLER: &str = r#"// Official @blok/queue durabl
 // Inserts jobs directly into Blok 3's canonical `blok_dispatch` table so `blokctl serve --workers`
 // claims and executes them durably with retries and concurrency leases.
 import { randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+function findProjectRoot(url) {
+  let dir = dirname(fileURLToPath(url));
+  for (let i = 0; i < 8; i += 1) {
+    if (existsSync(resolve(dir, "blok.json"))) return dir;
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return process.cwd();
+}
+const PROJECT_ROOT = findProjectRoot(import.meta.url);
 let cachedDb;
 
 async function openDispatchDb(ctx) {
@@ -316,11 +366,21 @@ pub(crate) const MAIL_SEND_HANDLER: &str = r#"// Official @blok/mail transaction
 // Sends via Resend API when `ctx.connections.mail.apiKey` is bound; otherwise writes durable `.eml`
 // outbox files under `.blok/mail-outbox/` for local dev inspection.
 import { randomUUID } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+function findProjectRoot(url) {
+  let dir = dirname(fileURLToPath(url));
+  for (let i = 0; i < 8; i += 1) {
+    if (existsSync(resolve(dir, "blok.json"))) return dir;
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return process.cwd();
+}
+const PROJECT_ROOT = findProjectRoot(import.meta.url);
 
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -365,11 +425,21 @@ export default async function execute(input, ctx) {
 pub(crate) const WEBHOOK_DELIVER_HANDLER: &str = r#"// Official @blok/webhooks HMAC-SHA256 outbound delivery handler (adapter: {{ADAPTER}}).
 // Signs the payload with `X-Blok-Signature: t=<ts>,v1=<hex>`, POSTs via fetch, and audits in SQLite.
 import { createHmac, randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+function findProjectRoot(url) {
+  let dir = dirname(fileURLToPath(url));
+  for (let i = 0; i < 8; i += 1) {
+    if (existsSync(resolve(dir, "blok.json"))) return dir;
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return process.cwd();
+}
+const PROJECT_ROOT = findProjectRoot(import.meta.url);
 let cachedDb;
 
 async function openDb(ctx) {
@@ -431,11 +501,21 @@ export default async function execute(input, ctx) {
 pub(crate) const TEAMS_CREATE_HANDLER: &str = r#"// Official @blok/teams multi-tenant workspace & RBAC creator (adapter: {{ADAPTER}}).
 // Persists the team and binds `ownerId` with `owner` role atomically in SQLite.
 import { randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+function findProjectRoot(url) {
+  let dir = dirname(fileURLToPath(url));
+  for (let i = 0; i < 8; i += 1) {
+    if (existsSync(resolve(dir, "blok.json"))) return dir;
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return process.cwd();
+}
+const PROJECT_ROOT = findProjectRoot(import.meta.url);
 let cachedDb;
 
 async function openDb(ctx) {

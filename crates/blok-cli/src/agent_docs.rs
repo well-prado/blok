@@ -30,27 +30,37 @@ before creating or editing nodes, workflows, or runtimes.
 | Multi-tenant teams / workspaces | `@blok/teams` | `blokctl add block @blok/teams --db sql` | `teams/create@1` · `POST /teams` (`auth: required`) |
 | Sandboxed Stripe charge (WASI 0.2) | `@blok/stripe` | `blokctl install @blok/stripe --require-provenance` | `stripe/charge@1` (runs in Wasmtime, zero host deps) |
 
-## 2. Authoring Custom Nodes
+## 2. Authoring Custom Nodes (Canonical Version-First Folder Layout)
 
 Scaffold a node with `blokctl new node <domain/name@1> --runtime <nodejs|bun|python3|go|rust|java|kotlin|csharp|php|ruby|elixir|swift|dart>`.
-Every node is a sibling pair under `nodes/<domain>/`:
+Every node lives in its own dedicated folder under `nodes/v<major>/`:
 
-- **`<name>.contract.json`** — language-neutral contract:
+- **≤ 20 nodes in the project:** `nodes/v1/<node-name>/<node-name>.contract.json` + `<node-name>.<ext>` (+ any helper files belonging to that node).
+- **> 20 nodes in the project (or official domain blocks):** `nodes/v1/<group>/<node-name>/<node-name>.contract.json` + `<node-name>.<ext>` (+ sibling files).
+
+Each node folder holds:
+
+- **`<node-name>.contract.json`** — language-neutral contract:
   - Always set `"additionalProperties": false` on `output` (closed schema).
   - Declare every business error code in `"errors": [...]`.
   - Declare external side effects in `"effects": ["db" | "network" | "email"]`.
   - Declare external secrets in `"connections": { "<handle>": { "provider": "..." } }` — never read secrets from `process.env` or `os.environ`; read `ctx.connections.<handle>.<field>` instead (`blokctl connection add`).
-- **Handler (`<name>.mjs`, `<name>.ts`, or `<name>.py`):**
+- **Handler (`<node-name>.mjs`, `<node-name>.ts`, or `<node-name>.py`):**
   - JS/TS: `export default async function execute(input, ctx) { return { ... }; }`
   - Python: `def execute(input, ctx): return { ... }`
   - Business errors: throw an error with `.code = "<declared_error_code>"`.
   - Handlers run inside persistent per-runtime workers (one process per runtime).
 
-## 3. Authoring Workflows (`workflows/<name>.json`)
+## 3. Authoring Workflows (Canonical Version-First Folder Layout)
 
-Scaffold with `blokctl new workflow <name> --method POST --path /<route> --node <domain/name@1>`.
+JSON workflows follow the **same** version-first folder convention as nodes, with collision-free canonical IDs derived from their folder path:
 
-- Always include `"$schema": "../.blok/project-workflow.schema.json"`.
+- **≤ 20 workflows in the project:** `workflows/v1/<workflow-name>/<workflow-name>.json` (`"$schema": "../../../.blok/project-workflow.schema.json"`, ID `workflows/<workflow-name>@1`).
+- **> 20 workflows in the project (grouped by domain):** `workflows/v1/<group>/<workflow-name>/<workflow-name>.json` (`"$schema": "../../../../.blok/project-workflow.schema.json"`, ID `workflows/<group>/<workflow-name>@1`).
+
+Scaffold with `blokctl new workflow <name|group/name> --method POST --path /<route> --node <domain/name@1>`.
+
+- Always include the relative `"$schema"` pointing to `.blok/project-workflow.schema.json`.
 - Reference values with `${request.body.*}`, `${request.params.*}`, `${request.query.*}`, `${auth.subject}`, `${<stepName>.<field>}`.
 - **Auth rule:** any workflow reading `${auth.*}` MUST set `"auth": { "mode": "required" }` (enforced statically by `blokctl check`).
 - **Transactions:** never call nodes with external effects (`network`, `email`) inside `transaction`; use `undo` compensation or `@blok/queue` instead.
@@ -83,7 +93,7 @@ blokctl add block @blok/<auth|billing|notifications|storage|queue|mail|webhooks|
 blokctl install @blok/stripe --require-provenance        # Install Layer 1 WASI 0.2 package
 blokctl runtime add <lang> --endpoint http://127.0.0.1:<port>  # Connect any Blok gRPC sidecar runtime
 blokctl new node <domain/name@1> --runtime <nodejs|bun|python3|go|rust|java|kotlin|csharp|php|ruby|elixir|swift|dart>
-blokctl new workflow <name> --method POST --path /<route> --node <domain/name@1>
+blokctl new workflow <name|group/name> --method POST --path /<route> --node <domain/name@1>
 blokctl connection add <provider> --name <alias> --field key=val
 blokctl check && blokctl doctor
 blokctl dev --port 3000                                  # Local dev + Studio (/__blok) + SQLite
@@ -95,6 +105,7 @@ blokctl monitor --host http://127.0.0.1:3000 [--once]     # Real-time terminal m
 
 ## Non-Negotiable Rules
 
+- Follow the canonical `v1/` folder layout: `nodes/v1/<node>/` and `workflows/v1/<wf>/` for ≤ 20 items, or `nodes/v1/<group>/<node>/` and `workflows/v1/<group>/<wf>/` for > 20 items.
 - Reuse built-in `@blok/*` blocks before creating auth, billing, storage, queue, mail, notifications, webhooks, or teams from scratch.
 - Keep node `output` schemas closed (`"additionalProperties": false`) and declare every business error in `"errors"`.
 - Read external secrets from `ctx.connections` (configured via `blokctl connection add`), never `process.env` / `os.environ`.

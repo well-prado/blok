@@ -249,7 +249,7 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_openapi_and_m
     )
     .await
     .unwrap();
-    assert!(dir.join("nodes/calc/echo.py").is_file());
+    assert!(dir.join("nodes/v1/echo/echo.py").is_file());
     run_args(
         &dir,
         &["new", "workflow", "CalcEcho", "--node", "calc/echo@1"],
@@ -874,11 +874,12 @@ async fn all_13_language_scaffolds_and_live_grpc_sidecar_runtime_execution() {
             .await
             .unwrap();
         assert!(
-            dir.join(format!("nodes/poly/echo-{lang}.contract.json"))
+            dir.join(format!("nodes/v1/echo-{lang}/echo-{lang}.contract.json"))
                 .is_file()
         );
         assert!(
-            dir.join(format!("nodes/poly/echo-{lang}.{ext}")).is_file(),
+            dir.join(format!("nodes/v1/echo-{lang}/echo-{lang}.{ext}"))
+                .is_file(),
             "missing handler for {lang} (.{ext})"
         );
         if is_sidecar {
@@ -1085,14 +1086,14 @@ async fn run_wf_json(dir: &Path, wf: &str, input: &str, probe: &FakeBinaryProbe)
 
 async fn verify_auth_and_data_blocks(dir: &Path, probe: &FakeBinaryProbe) {
     let creds = r#"{"body":{"email":"a@b.dev","password":"password123"}}"#;
-    let login1 = run_wf_json(dir, "workflows/auth-login@1", creds, probe).await;
-    let login2 = run_wf_json(dir, "workflows/auth-login@1", creds, probe).await;
+    let login1 = run_wf_json(dir, "workflows/auth/login@1", creds, probe).await;
+    let login2 = run_wf_json(dir, "workflows/auth/login@1", creds, probe).await;
     assert_eq!(login1["userId"], login2["userId"]);
     let bad = run_args(
         dir,
         &[
             "run",
-            "workflows/auth-login@1",
+            "workflows/auth/login@1",
             "--input",
             r#"{"body":{"email":"a@b.dev","password":"wrong-password"}}"#,
         ],
@@ -1104,7 +1105,7 @@ async fn verify_auth_and_data_blocks(dir: &Path, probe: &FakeBinaryProbe) {
 
     let inv = run_wf_json(
         dir,
-        "workflows/billing-checkout@1",
+        "workflows/billing/checkout@1",
         r#"{"body":{"amount":4999}}"#,
         probe,
     )
@@ -1112,7 +1113,7 @@ async fn verify_auth_and_data_blocks(dir: &Path, probe: &FakeBinaryProbe) {
     assert!(inv["invoiceId"].as_str().unwrap().starts_with("inv_"));
     let notif = run_wf_json(
         dir,
-        "workflows/notifications-send@1",
+        "workflows/notifications/send@1",
         r#"{"body":{"recipient":"a@b.dev","message":"hi"}}"#,
         probe,
     )
@@ -1128,7 +1129,7 @@ async fn verify_io_blocks(
 ) {
     let presign = run_wf_json(
         dir,
-        "workflows/storage-upload@1",
+        "workflows/storage/upload@1",
         r#"{"body":{"key":"docs/a.pdf","contentType":"application/pdf"}}"#,
         probe,
     )
@@ -1139,7 +1140,7 @@ async fn verify_io_blocks(
             dir,
             &[
                 "run",
-                "workflows/storage-upload@1",
+                "workflows/storage/upload@1",
                 "--input",
                 r#"{"body":{"key":"../etc/passwd"}}"#,
             ],
@@ -1151,7 +1152,7 @@ async fn verify_io_blocks(
 
     let job = run_wf_json(
         dir,
-        "workflows/queue-enqueue@1",
+        "workflows/queue/enqueue@1",
         r#"{"params":{"queue":"emails"},"body":{"to":"a@b.dev"}}"#,
         probe,
     )
@@ -1161,7 +1162,7 @@ async fn verify_io_blocks(
 
     let mail = run_wf_json(
         dir,
-        "workflows/mail-send@1",
+        "workflows/mail/send@1",
         r#"{"body":{"to":"a@b.dev","template":"welcome","subject":"Hello"}}"#,
         probe,
     )
@@ -1175,7 +1176,96 @@ async fn verify_io_blocks(
     let wh_in = format!(
         r#"{{"body":{{"url":"http://127.0.0.1:{hook_port}/hook","event":"order.paid","payload":{{"id":1}}}}}}"#
     );
-    let wh = run_wf_json(dir, "workflows/webhooks-deliver@1", &wh_in, probe).await;
+    let wh = run_wf_json(dir, "workflows/webhooks/deliver@1", &wh_in, probe).await;
     assert_eq!(wh["status"], 200);
     assert!(got_sig.lock().unwrap().starts_with("t="));
+}
+
+#[tokio::test]
+async fn versioned_folder_layout_auto_groups_above_20_nodes_and_dedups_nested_workflows() {
+    let dir = fresh_dir("v1-layout");
+    let probe = FakeBinaryProbe::new(HostOs::MacOs).with_binary("bun", "1.4.5");
+    run_args(
+        &dir,
+        &["init", "layout-app", "--runtimes", "runtime.bun"],
+        &probe,
+    )
+    .await
+    .unwrap();
+    assert!(dir.join("nodes/v1/greet/greet.contract.json").is_file());
+    assert!(dir.join("workflows/v1/hello/hello.json").is_file());
+
+    // Add 19 more nodes (total reaches 20: still flat `nodes/v1/<name>/`)
+    for i in 1..=19 {
+        let id = format!("core/n{i}@1");
+        run_args(&dir, &["new", "node", &id, "--runtime", "bun"], &probe)
+            .await
+            .unwrap();
+        assert!(
+            dir.join(format!("nodes/v1/n{i}/n{i}.contract.json"))
+                .is_file()
+        );
+    }
+
+    // 21st node (> 20 nodes): automatically grouped under `nodes/v1/<group>/<name>/`!
+    run_args(
+        &dir,
+        &["new", "node", "issues/create@1", "--runtime", "bun"],
+        &probe,
+    )
+    .await
+    .unwrap();
+    assert!(
+        dir.join("nodes/v1/issues/create/create.contract.json")
+            .is_file()
+    );
+    assert!(dir.join("nodes/v1/issues/create/create.ts").is_file());
+
+    // Two grouped JSON workflows with the SAME leaf filename (`create.json`) must not collide!
+    run_args(
+        &dir,
+        &[
+            "new",
+            "workflow",
+            "issues/create",
+            "--path",
+            "/issues",
+            "--node",
+            "issues/create@1",
+        ],
+        &probe,
+    )
+    .await
+    .unwrap();
+    run_args(
+        &dir,
+        &[
+            "new",
+            "workflow",
+            "cycles/create",
+            "--path",
+            "/cycles",
+            "--node",
+            "issues/create@1",
+        ],
+        &probe,
+    )
+    .await
+    .unwrap();
+    assert!(dir.join("workflows/v1/issues/create/create.json").is_file());
+    assert!(dir.join("workflows/v1/cycles/create/create.json").is_file());
+
+    let check_out = run_args(&dir, &["check"], &probe).await.unwrap();
+    assert!(check_out.contains("Check OK: 3 workflow(s) validated against 21 contract(s)"));
+
+    let res = run_wf_json(
+        &dir,
+        "workflows/cycles/create@1",
+        r#"{"body":{"ok":true}}"#,
+        &probe,
+    )
+    .await;
+    assert_eq!(res["ok"], true);
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

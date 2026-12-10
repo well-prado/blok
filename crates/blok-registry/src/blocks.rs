@@ -68,14 +68,20 @@ fn auth_block_template(version: &str) -> BlockTemplate {
         &["memory", "sql", "drizzle"],
         &[
             (
-                "nodes/auth/verify-credentials.contract.json",
+                "nodes/v1/auth/verify-credentials/verify-credentials.contract.json",
                 AUTH_VERIFY_CONTRACT,
             ),
-            ("nodes/auth/verify-credentials.mjs", AUTH_VERIFY_HANDLER),
-            ("nodes/auth/profile.contract.json", AUTH_PROFILE_CONTRACT),
-            ("nodes/auth/profile.mjs", AUTH_PROFILE_HANDLER),
-            ("workflows/auth-login.json", AUTH_LOGIN_WORKFLOW),
-            ("workflows/auth-me.json", AUTH_ME_WORKFLOW),
+            (
+                "nodes/v1/auth/verify-credentials/verify-credentials.mjs",
+                AUTH_VERIFY_HANDLER,
+            ),
+            (
+                "nodes/v1/auth/profile/profile.contract.json",
+                AUTH_PROFILE_CONTRACT,
+            ),
+            ("nodes/v1/auth/profile/profile.mjs", AUTH_PROFILE_HANDLER),
+            ("workflows/v1/auth/login/login.json", AUTH_LOGIN_WORKFLOW),
+            ("workflows/v1/auth/me/me.json", AUTH_ME_WORKFLOW),
         ],
     )
 }
@@ -89,11 +95,17 @@ fn billing_block_template(version: &str) -> BlockTemplate {
         &["memory", "sql"],
         &[
             (
-                "nodes/billing/record-invoice.contract.json",
+                "nodes/v1/billing/record-invoice/record-invoice.contract.json",
                 BILLING_INVOICE_CONTRACT,
             ),
-            ("nodes/billing/record-invoice.mjs", BILLING_INVOICE_HANDLER),
-            ("workflows/billing-checkout.json", BILLING_CHECKOUT_WORKFLOW),
+            (
+                "nodes/v1/billing/record-invoice/record-invoice.mjs",
+                BILLING_INVOICE_HANDLER,
+            ),
+            (
+                "workflows/v1/billing/checkout/checkout.json",
+                BILLING_CHECKOUT_WORKFLOW,
+            ),
         ],
     )
 }
@@ -107,11 +119,17 @@ fn notifications_block_template(version: &str) -> BlockTemplate {
         &["memory", "sql"],
         &[
             (
-                "nodes/notifications/dispatch.contract.json",
+                "nodes/v1/notifications/dispatch/dispatch.contract.json",
                 NOTIF_DISPATCH_CONTRACT,
             ),
-            ("nodes/notifications/dispatch.mjs", NOTIF_DISPATCH_HANDLER),
-            ("workflows/notifications-send.json", NOTIF_SEND_WORKFLOW),
+            (
+                "nodes/v1/notifications/dispatch/dispatch.mjs",
+                NOTIF_DISPATCH_HANDLER,
+            ),
+            (
+                "workflows/v1/notifications/send/send.json",
+                NOTIF_SEND_WORKFLOW,
+            ),
         ],
     )
 }
@@ -125,11 +143,17 @@ fn storage_block_template(version: &str) -> BlockTemplate {
         &["s3", "r2", "local"],
         &[
             (
-                "nodes/storage/presign.contract.json",
+                "nodes/v1/storage/presign/presign.contract.json",
                 STORAGE_PRESIGN_CONTRACT,
             ),
-            ("nodes/storage/presign.mjs", STORAGE_PRESIGN_HANDLER),
-            ("workflows/storage-upload.json", STORAGE_UPLOAD_WORKFLOW),
+            (
+                "nodes/v1/storage/presign/presign.mjs",
+                STORAGE_PRESIGN_HANDLER,
+            ),
+            (
+                "workflows/v1/storage/upload/upload.json",
+                STORAGE_UPLOAD_WORKFLOW,
+            ),
         ],
     )
 }
@@ -142,9 +166,15 @@ fn queue_block_template(version: &str) -> BlockTemplate {
         "Background queue modular block: durable job enqueue & retry.",
         &["memory", "sql", "nats"],
         &[
-            ("nodes/queue/enqueue.contract.json", QUEUE_ENQUEUE_CONTRACT),
-            ("nodes/queue/enqueue.mjs", QUEUE_ENQUEUE_HANDLER),
-            ("workflows/queue-enqueue.json", QUEUE_ENQUEUE_WORKFLOW),
+            (
+                "nodes/v1/queue/enqueue/enqueue.contract.json",
+                QUEUE_ENQUEUE_CONTRACT,
+            ),
+            ("nodes/v1/queue/enqueue/enqueue.mjs", QUEUE_ENQUEUE_HANDLER),
+            (
+                "workflows/v1/queue/enqueue/enqueue.json",
+                QUEUE_ENQUEUE_WORKFLOW,
+            ),
         ],
     )
 }
@@ -157,9 +187,9 @@ fn mail_block_template(version: &str) -> BlockTemplate {
         "Transactional email modular block: template rendering & delivery.",
         &["resend", "smtp"],
         &[
-            ("nodes/mail/send.contract.json", MAIL_SEND_CONTRACT),
-            ("nodes/mail/send.mjs", MAIL_SEND_HANDLER),
-            ("workflows/mail-send.json", MAIL_SEND_WORKFLOW),
+            ("nodes/v1/mail/send/send.contract.json", MAIL_SEND_CONTRACT),
+            ("nodes/v1/mail/send/send.mjs", MAIL_SEND_HANDLER),
+            ("workflows/v1/mail/send/send.json", MAIL_SEND_WORKFLOW),
         ],
     )
 }
@@ -173,11 +203,17 @@ fn webhooks_block_template(version: &str) -> BlockTemplate {
         &["memory", "sql"],
         &[
             (
-                "nodes/webhooks/deliver.contract.json",
+                "nodes/v1/webhooks/deliver/deliver.contract.json",
                 WEBHOOK_DELIVER_CONTRACT,
             ),
-            ("nodes/webhooks/deliver.mjs", WEBHOOK_DELIVER_HANDLER),
-            ("workflows/webhooks-deliver.json", WEBHOOK_DELIVER_WORKFLOW),
+            (
+                "nodes/v1/webhooks/deliver/deliver.mjs",
+                WEBHOOK_DELIVER_HANDLER,
+            ),
+            (
+                "workflows/v1/webhooks/deliver/deliver.json",
+                WEBHOOK_DELIVER_WORKFLOW,
+            ),
         ],
     )
 }
@@ -190,9 +226,15 @@ fn teams_block_template(version: &str) -> BlockTemplate {
         "Multi-tenant teams & RBAC modular block using ${auth.*}.",
         &["memory", "sql", "drizzle"],
         &[
-            ("nodes/teams/create.contract.json", TEAMS_CREATE_CONTRACT),
-            ("nodes/teams/create.mjs", TEAMS_CREATE_HANDLER),
-            ("workflows/teams-create.json", TEAMS_CREATE_WORKFLOW),
+            (
+                "nodes/v1/teams/create/create.contract.json",
+                TEAMS_CREATE_CONTRACT,
+            ),
+            ("nodes/v1/teams/create/create.mjs", TEAMS_CREATE_HANDLER),
+            (
+                "workflows/v1/teams/create/create.json",
+                TEAMS_CREATE_WORKFLOW,
+            ),
         ],
     )
 }
@@ -235,7 +277,7 @@ const AUTH_PROFILE_CONTRACT: &str = r#"{
 "#;
 
 const AUTH_LOGIN_WORKFLOW: &str = r#"{
-  "$schema": "../.blok/project-workflow.schema.json",
+  "$schema": "../../../../.blok/project-workflow.schema.json",
   "name": "AuthLogin",
   "description": "Signs in a user using the {{ADAPTER}} auth block.",
   "version": "1.0.0",
@@ -253,7 +295,7 @@ const AUTH_LOGIN_WORKFLOW: &str = r#"{
 "#;
 
 const AUTH_ME_WORKFLOW: &str = r#"{
-  "$schema": "../.blok/project-workflow.schema.json",
+  "$schema": "../../../../.blok/project-workflow.schema.json",
   "name": "AuthMe",
   "description": "Returns the currently authenticated principal ({{ADAPTER}}).",
   "version": "1.0.0",
@@ -285,7 +327,7 @@ const BILLING_INVOICE_CONTRACT: &str = r#"{
 "#;
 
 const BILLING_CHECKOUT_WORKFLOW: &str = r#"{
-  "$schema": "../.blok/project-workflow.schema.json",
+  "$schema": "../../../../.blok/project-workflow.schema.json",
   "name": "BillingCheckout",
   "description": "Records an invoice using the {{ADAPTER}} billing block.",
   "version": "1.0.0",
@@ -319,7 +361,7 @@ const NOTIF_DISPATCH_CONTRACT: &str = r#"{
 "#;
 
 const NOTIF_SEND_WORKFLOW: &str = r#"{
-  "$schema": "../.blok/project-workflow.schema.json",
+  "$schema": "../../../../.blok/project-workflow.schema.json",
   "name": "NotificationsSend",
   "description": "Sends a notification ({{ADAPTER}}).",
   "version": "1.0.0",
@@ -353,7 +395,7 @@ const STORAGE_PRESIGN_CONTRACT: &str = r#"{
 "#;
 
 const STORAGE_UPLOAD_WORKFLOW: &str = r#"{
-  "$schema": "../.blok/project-workflow.schema.json",
+  "$schema": "../../../../.blok/project-workflow.schema.json",
   "name": "StoragePresignUpload",
   "description": "Issues a presigned object upload URL ({{ADAPTER}}).",
   "version": "1.0.0",
@@ -387,7 +429,7 @@ const QUEUE_ENQUEUE_CONTRACT: &str = r#"{
 "#;
 
 const QUEUE_ENQUEUE_WORKFLOW: &str = r#"{
-  "$schema": "../.blok/project-workflow.schema.json",
+  "$schema": "../../../../.blok/project-workflow.schema.json",
   "name": "QueueEnqueue",
   "description": "Pushes a background job to a named queue ({{ADAPTER}}).",
   "version": "1.0.0",
@@ -421,7 +463,7 @@ const MAIL_SEND_CONTRACT: &str = r#"{
 "#;
 
 const MAIL_SEND_WORKFLOW: &str = r#"{
-  "$schema": "../.blok/project-workflow.schema.json",
+  "$schema": "../../../../.blok/project-workflow.schema.json",
   "name": "MailSend",
   "description": "Sends a transactional email ({{ADAPTER}}).",
   "version": "1.0.0",
@@ -461,7 +503,7 @@ const WEBHOOK_DELIVER_CONTRACT: &str = r#"{
 "#;
 
 const WEBHOOK_DELIVER_WORKFLOW: &str = r#"{
-  "$schema": "../.blok/project-workflow.schema.json",
+  "$schema": "../../../../.blok/project-workflow.schema.json",
   "name": "WebhooksDeliver",
   "description": "Delivers a signed outbound webhook ({{ADAPTER}}).",
   "version": "1.0.0",
@@ -499,7 +541,7 @@ const TEAMS_CREATE_CONTRACT: &str = r#"{
 "#;
 
 const TEAMS_CREATE_WORKFLOW: &str = r#"{
-  "$schema": "../.blok/project-workflow.schema.json",
+  "$schema": "../../../../.blok/project-workflow.schema.json",
   "name": "TeamsCreate",
   "description": "Creates a team for the authenticated user ({{ADAPTER}}).",
   "version": "1.0.0",

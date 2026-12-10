@@ -21,7 +21,7 @@ blokctl blocks list                                      # Inspect 8 official ej
 blokctl add block @blok/auth --db sql                    # Eject modular block (also: billing, notifications, storage, queue, mail, webhooks, teams)
 blokctl install @blok/stripe --require-provenance        # Install Layer 1 SRI-verified WASI 0.2 package into blok.lock
 blokctl new node <domain/name@1> --runtime <lang>        # Scaffold closed contract + starter handler (13 languages: nodejs/bun/python3 + 10 gRPC sidecars)
-blokctl new workflow <name> --node <domain/name@1>       # Scaffold workflow wired to .blok/project-workflow.schema.json
+blokctl new workflow <name|group/name> --node <domain/name@1>  # Scaffold versioned workflow (workflows/v1/...) wired to .blok/project-workflow.schema.json
 blokctl check && blokctl doctor                          # Static type/auth/effect check + SRI & host runtime check
 blokctl dev --port 3000                                  # Dev: HTTP + OpenAPI + MCP + Studio (/__blok) + SQLite (.blok/dev.sqlite)
 blokctl serve --port 8080 --db postgres://...            # Production/Serverless: HS256 JWT (BLOK_JWT_SECRET), SIGTERM drain
@@ -33,9 +33,12 @@ blokctl monitor --host http://127.0.0.1:3000 [--once]     # Live terminal monito
 ### Blok 3 Authoring Rules (Must Follow)
 
 - **Reuse built-in blocks first:** `@blok/auth`, `@blok/billing`, `@blok/notifications`, `@blok/storage`, `@blok/queue`, `@blok/mail`, `@blok/webhooks`, `@blok/teams` (Layer 2 ejectable source) and `@blok/stripe` (Layer 1 WASI 0.2).
-- **Closed contracts:** every node has `nodes/<domain>/<name>.contract.json` with `"additionalProperties": false` on `output`, explicit `"errors"` codes, explicit `"effects"`, and `"connections"` for external secrets (never `process.env`/`os.environ`).
+- **Canonical `v1/` folder layout (Nodes & JSON Workflows):**
+  - **≤ 20 items:** `nodes/v1/<node>/<node>.{contract.json,ext}` and `workflows/v1/<wf>/<wf>.json` (`"$schema": "../../../.blok/project-workflow.schema.json"`).
+  - **> 20 items (or official domain blocks):** `nodes/v1/<group>/<node>/<node>.{contract.json,ext}` and `workflows/v1/<group>/<wf>/<wf>.json` (`"$schema": "../../../../.blok/project-workflow.schema.json"`). Nested workflow IDs are collision-free (`workflows/<group>/<wf>@1`).
+- **Closed contracts:** every node contract sets `"additionalProperties": false` on `output`, explicit `"errors"` codes, explicit `"effects"`, and `"connections"` for external secrets (never `process.env`/`os.environ`).
 - **Local handlers:** `.mjs`/`.ts` export `default async function execute(input, ctx)`, `.py` defines `def execute(input, ctx)`. They execute in persistent workers (one process per runtime). Throw an error with `.code = "<declared>"` for business errors.
-- **Workflows (`workflows/<name>.json`):** reference `"$schema": "../.blok/project-workflow.schema.json"`; use `${request.body.*}`, `${auth.subject}`, `${stepName.field}`; never use `${auth.*}` without `"auth": { "mode": "required" }`; never call external-effect nodes inside `transaction`.
+- **Workflows:** always reference the relative `"$schema"` to `.blok/project-workflow.schema.json`; use `${request.body.*}`, `${auth.subject}`, `${stepName.field}`; never use `${auth.*}` without `"auth": { "mode": "required" }`; never call external-effect nodes inside `transaction`.
 - **Rust core boundaries:** `blok-domain` (Ring 1) and `blok-engine` (Ring 2) must stay free of `reqwest`/`axum`/`sqlx`/`wasmtime`/`tonic`; zero `unwrap`/`expect`/`panic` in `src/`; max 65 lines/fn; zero `process::exit()` in CLI commands.
 
 ## Legacy TypeScript Commands

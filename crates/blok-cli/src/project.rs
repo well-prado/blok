@@ -132,8 +132,9 @@ pub fn load_project_units(project_dir: &Path) -> Result<LoadedProject, BlokError
         .map(|p| p.defaults.http_errors)
         .unwrap_or_default();
 
+    let wf_root = project_dir.join("workflows");
     let mut wf_files = Vec::new();
-    collect_files_with_suffix(&project_dir.join("workflows"), ".json", &mut wf_files)?;
+    collect_files_with_suffix(&wf_root, ".json", &mut wf_files)?;
     for path in wf_files {
         let raw = std::fs::read_to_string(&path).map_err(|e| cli_io("read workflow", &e))?;
         let mut wf: Workflow = serde_json::from_str(&raw).map_err(|e| {
@@ -149,11 +150,8 @@ pub fn load_project_units(project_dir: &Path) -> Result<LoadedProject, BlokError
                 http.errors.entry(code.clone()).or_insert(*status);
             }
         }
-        let stem = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("workflow");
-        let id = workflow_id(stem, &wf);
+        let key = workflow_key_from_path(&wf_root, &path);
+        let id = workflow_id(&key, &wf);
         loaded.workflows.push((id, wf));
     }
 
@@ -303,6 +301,41 @@ fn collect_files_with_suffix(
     Ok(())
 }
 
+/// Derives a collision-free canonical workflow key from its relative path under `workflows/`.
+///
+/// Supports flat (`workflows/hello.json`), versioned (`workflows/v1/hello/hello.json`), and
+/// domain-grouped (`workflows/v1/issues/create/create.json` or `workflows/v1/issues/create.json`):
+/// - Strips a leading `v<N>` version folder (version lives in `@<major>`)
+/// - Deduplicates `<name>/<name>.json` -> `<name>`
+pub(crate) fn workflow_key_from_path(workflows_root: &Path, file_path: &Path) -> String {
+    let rel = file_path.strip_prefix(workflows_root).unwrap_or(file_path);
+    let mut parts: Vec<String> = rel
+        .components()
+        .filter_map(|c| c.as_os_str().to_str().map(ToOwned::to_owned))
+        .collect();
+    if let Some(last) = parts.last_mut()
+        && let Some(stripped) = last.strip_suffix(".json")
+    {
+        *last = stripped.to_owned();
+    }
+    if parts.len() > 1 && is_version_segment(&parts[0]) {
+        parts.remove(0);
+    }
+    if parts.len() >= 2 && parts[parts.len() - 1] == parts[parts.len() - 2] {
+        parts.pop();
+    }
+    if parts.is_empty() {
+        "workflow".to_owned()
+    } else {
+        parts.join("/")
+    }
+}
+
+fn is_version_segment(seg: &str) -> bool {
+    seg.strip_prefix('v')
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+}
+
 pub(crate) fn cli_io(op: &str, err: &std::io::Error) -> BlokError {
     BlokError::new(
         "cli_io_error",
@@ -343,5 +376,29 @@ mod tests {
         assert_eq!(http.errors.get("not_found"), Some(&404));
         assert_eq!(http.errors.get("forbidden"), Some(&401));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nested_versioned_workflows_derive_unique_canonical_ids() {
+        let root = Path::new("/app/workflows");
+        assert_eq!(
+            workflow_key_from_path(root, Path::new("/app/workflows/hello.json")),
+            "hello"
+        );
+        assert_eq!(
+            workflow_key_from_path(root, Path::new("/app/workflows/v1/hello/hello.json")),
+            "hello"
+        );
+        assert_eq!(
+            workflow_key_from_path(
+                root,
+                Path::new("/app/workflows/v1/issues/create/create.json")
+            ),
+            "issues/create"
+        );
+        assert_eq!(
+            workflow_key_from_path(root, Path::new("/app/workflows/v1/cycles/create.json")),
+            "cycles/create"
+        );
     }
 }

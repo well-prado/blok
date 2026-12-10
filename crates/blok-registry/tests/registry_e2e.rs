@@ -72,10 +72,10 @@ fn layer2_modular_block_eject_three_way_merge_and_safe_remove() {
     let add_report = add_block(&dir, &v1, "sql", false).unwrap();
     assert_eq!(add_report.written_files.len(), 6);
     assert!(dir.join("blocks/auth.block.json").exists());
-    assert!(dir.join("workflows/auth-me.json").exists());
+    assert!(dir.join("workflows/v1/auth/me/me.json").exists());
 
-    // 2. User customizes line 4 of `workflows/auth-login.json`
-    let login_path = dir.join("workflows/auth-login.json");
+    // 2. User customizes line 4 of `workflows/v1/auth/login/login.json`
+    let login_path = dir.join("workflows/v1/auth/login/login.json");
     let original = std::fs::read_to_string(&login_path).unwrap();
     let user_edited = original.replace("AuthLogin", "MyCompanyLogin");
     std::fs::write(&login_path, &user_edited).unwrap();
@@ -97,7 +97,7 @@ fn layer2_modular_block_eject_three_way_merge_and_safe_remove() {
     assert_eq!(up.conflicts.len(), 0);
     assert!(
         up.merged_auto
-            .contains(&"workflows/auth-login.json".to_owned())
+            .contains(&"workflows/v1/auth/login/login.json".to_owned())
     );
     let merged_login = std::fs::read_to_string(&login_path).unwrap();
     assert!(merged_login.contains("MyCompanyLogin"));
@@ -113,7 +113,7 @@ fn layer2_modular_block_eject_three_way_merge_and_safe_remove() {
     let rem = remove_block(&dir, "auth", false).unwrap();
     assert!(
         rem.kept_modified
-            .contains(&"workflows/auth-login.json".to_owned())
+            .contains(&"workflows/v1/auth/login/login.json".to_owned())
     );
     assert!(login_path.exists());
 
@@ -122,7 +122,7 @@ fn layer2_modular_block_eject_three_way_merge_and_safe_remove() {
     assert!(
         rem_force
             .removed_files
-            .contains(&"workflows/auth-login.json".to_owned())
+            .contains(&"workflows/v1/auth/login/login.json".to_owned())
     );
     assert!(!login_path.exists());
 

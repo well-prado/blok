@@ -48,10 +48,21 @@ fn all_eight_official_modular_blocks_eject_and_pass_static_checker() {
             serde_json::from_str(&std::fs::read_to_string(&entry).unwrap()).unwrap();
         contracts.insert(c.id.clone(), c);
     }
-    for entry in walk_json_files(&dir.join("workflows")) {
+    let wf_root = dir.join("workflows");
+    for entry in walk_json_files(&wf_root) {
         let wf: Workflow = serde_json::from_str(&std::fs::read_to_string(&entry).unwrap()).unwrap();
-        let stem = entry.file_stem().unwrap().to_str().unwrap();
-        workflows.push((workflow_id(stem, &wf), wf));
+        let rel = entry.strip_prefix(&wf_root).unwrap().with_extension("");
+        let mut parts: Vec<String> = rel
+            .components()
+            .filter_map(|c| c.as_os_str().to_str().map(str::to_owned))
+            .collect();
+        if parts.first().is_some_and(|p| p.starts_with('v')) {
+            parts.remove(0);
+        }
+        if parts.len() >= 2 && parts[parts.len() - 1] == parts[parts.len() - 2] {
+            parts.pop();
+        }
+        workflows.push((workflow_id(&parts.join("/"), &wf), wf));
     }
 
     assert_eq!(contracts.len(), 9);

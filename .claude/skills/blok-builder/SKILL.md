@@ -99,7 +99,16 @@ blokctl new node <domain>/<name>@1 --runtime python3  # creates .contract.json +
 blokctl new node <domain>/<name>@1 --runtime go       # also supports rust, java, kotlin, csharp, php, ruby, elixir, swift, dart (gRPC sidecars)
 ```
 
-### Contract Rules (`nodes/<domain>/<name>.contract.json`)
+### Canonical Version-First Node Folder Layout
+
+Every node lives in its own dedicated folder under `nodes/v<major>/`, co-locating its `.contract.json`, handler, and any node-specific helper files:
+
+- **≤ 20 nodes in project:** `nodes/v1/<node-name>/<node-name>.contract.json` + `<node-name>.<ext>`
+- **> 20 nodes in project (or official domain blocks):** `nodes/v1/<group>/<node-name>/<node-name>.contract.json` + `<node-name>.<ext>`
+
+`blokctl new node` automatically switches from flat `nodes/v1/<name>/` to grouped `nodes/v1/<group>/<name>/` once the project has more than 20 nodes.
+
+### Contract Rules (`nodes/v1/[<group>/]<name>/<name>.contract.json`)
 
 ```json
 {
@@ -146,7 +155,7 @@ blokctl new node <domain>/<name>@1 --runtime go       # also supports rust, java
 
 ### Handler Templates
 
-**Node.js ESM (`nodes/orders/create.mjs`):**
+**Node.js ESM (`nodes/v1/create/create.mjs` or `nodes/v1/orders/create/create.mjs`):**
 ```js
 export default async function execute(input, ctx) {
   if (input.amountCents <= 0) {
@@ -159,7 +168,7 @@ export default async function execute(input, ctx) {
 }
 ```
 
-**Bun TypeScript (`nodes/orders/create.ts`):**
+**Bun TypeScript (`nodes/v1/create/create.ts` or `nodes/v1/orders/create/create.ts`):**
 ```ts
 export default async function execute(
   input: { customerId: string; amountCents: number },
@@ -169,7 +178,7 @@ export default async function execute(
 }
 ```
 
-**Python 3 (`nodes/analytics/score.py`):**
+**Python 3 (`nodes/v1/score/score.py` or `nodes/v1/analytics/score/score.py`):**
 ```python
 class BlokNodeError(Exception):
     def __init__(self, code: str, message: str):
@@ -184,19 +193,26 @@ def execute(input, ctx):
 
 ---
 
-## Step 4 — Compose Declarative Workflows (`workflows/<name>.json`)
+## Step 4 — Compose Declarative Workflows (`workflows/v1/[<group>/]<name>/<name>.json`)
+
+JSON workflows follow the **same** version-first folder convention as nodes, with collision-free canonical IDs derived from their nested path:
+
+- **≤ 20 workflows:** `workflows/v1/<name>/<name>.json` (`"$schema": "../../../.blok/project-workflow.schema.json"`, ID `workflows/<name>@1`)
+- **> 20 workflows (grouped by domain):** `workflows/v1/<group>/<name>/<name>.json` (`"$schema": "../../../../.blok/project-workflow.schema.json"`, ID `workflows/<group>/<name>@1`)
 
 Scaffold a workflow with:
 
 ```bash
-blokctl new workflow CreateOrder --method POST --path /orders --node orders/create@1
+blokctl new workflow create-order --method POST --path /orders --node orders/create@1
+# Or grouped by domain:
+blokctl new workflow orders/create --method POST --path /orders --node orders/create@1
 ```
 
 ### Canonical Workflow Example (Auth + Multi-Runtime + S10 + Error Mapping + Undo)
 
 ```json
 {
-  "$schema": "../.blok/project-workflow.schema.json",
+  "$schema": "../../../../.blok/project-workflow.schema.json",
   "name": "CreateOrder",
   "description": "Creates an order, charges via WASI Stripe, and scores in Python.",
   "version": "1.0.0",
