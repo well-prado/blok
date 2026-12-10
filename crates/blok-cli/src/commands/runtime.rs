@@ -12,7 +12,8 @@ use blok_registry::verify_lockfile_integrity;
 
 use crate::agent_docs::write_project_agent_docs;
 use crate::project::{
-    BlokProjectConfig, cli_io, load_project_units, write_dynamic_workflow_schema,
+    BlokProjectConfig, ProjectObservabilityConfig, cli_io, load_project_units,
+    write_dynamic_workflow_schema,
 };
 
 const STARTER_CONTRACT: &str = r#"{
@@ -106,6 +107,7 @@ pub fn cmd_init(
         name: name.to_owned(),
         version: "0.1.0".to_owned(),
         runtimes: rt_cfg.clone(),
+        observability: ProjectObservabilityConfig::default(),
     };
     project.save(project_dir)?;
     std::fs::write(

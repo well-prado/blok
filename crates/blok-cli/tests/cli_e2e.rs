@@ -610,3 +610,97 @@ async fn production_s10_env_secrets_and_background_queue_workers_work_end_to_end
     let _ = tx.send(true);
     handle.await.unwrap();
 }
+
+#[tokio::test]
+async fn modular_observability_is_opt_in_and_exposes_prometheus_metrics_when_added() {
+    let dir = fresh_dir("obs");
+    let probe = FakeBinaryProbe::new(HostOs::MacOs).with_binary("node", "v22.14.0");
+    run_args(
+        &dir,
+        &[
+            "init",
+            "obs-app",
+            "--runtimes",
+            "runtime.wasi,runtime.nodejs",
+        ],
+        &probe,
+    )
+    .await
+    .unwrap();
+
+    // 1. Minimal by default: `/metrics` MUST return 404 until opted in!
+    let dev_probe = Arc::new(FakeBinaryProbe::new(HostOs::MacOs).with_binary("node", "v22.14.0"))
+        as Arc<dyn HostBinaryProbe>;
+    let minimal_app = build_project_dev_server(&dir, None, Arc::clone(&dev_probe))
+        .unwrap()
+        .into_router();
+    let before = minimal_app
+        .oneshot(Request::get("/metrics").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(before.status(), StatusCode::NOT_FOUND);
+
+    // 2. `blokctl obs list` & `blokctl obs status` reflect minimal state
+    let list = run_args(&dir, &["obs", "list"], &probe).await.unwrap();
+    assert!(list.contains("[available] metrics"));
+    assert!(list.contains("[available] stack"));
+    let st_min = run_args(&dir, &["obs", "status"], &probe).await.unwrap();
+    assert!(st_min.contains("minimal"));
+
+    // 3. `blokctl obs add stack --tier full` auto-installs metrics, dashboards, alerting, logging, tracing
+    let added = run_args(&dir, &["obs", "add", "stack", "--tier", "full"], &probe)
+        .await
+        .unwrap();
+    assert!(added.contains("observability/docker-compose.yml"));
+    assert!(dir.join("observability/prometheus.yml").is_file());
+    assert!(dir.join("observability/tempo.yaml").is_file());
+    assert!(dir.join("observability/alerts/blok-alerts.yml").is_file());
+    assert!(
+        dir.join("observability/grafana/dashboards/blok-overview.json")
+            .is_file()
+    );
+
+    // 4. Now `/metrics` is LIVE and records Prometheus counters + histograms on workflow execution!
+    let obs_app = build_project_dev_server(&dir, None, dev_probe)
+        .unwrap()
+        .into_router();
+    let hello = obs_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/hello")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"name":"Grafana"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(hello.status(), StatusCode::OK);
+
+    let metrics_res = obs_app
+        .oneshot(Request::get("/metrics").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(metrics_res.status(), StatusCode::OK);
+    let body = String::from_utf8(
+        axum::body::to_bytes(metrics_res.into_body(), 128 * 1024)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(body.contains("blok_workflow_runs_total{service=\"obs-app\",workflow=\"workflows/hello@1\",status=\"ok\"} 1"));
+    assert!(body.contains("blok_workflow_duration_ms_bucket"));
+    assert!(body.contains(
+        "blok_node_calls_total{service=\"obs-app\",node=\"demo/greet@1\",status=\"ok\"} 1"
+    ));
+
+    // 5. Removing `stack` cleans up stack files cleanly
+    run_args(&dir, &["obs", "remove", "stack"], &probe)
+        .await
+        .unwrap();
+    assert!(!dir.join("observability/docker-compose.yml").exists());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

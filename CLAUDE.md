@@ -25,6 +25,8 @@ blokctl check && blokctl doctor                          # Static type/auth/effe
 blokctl dev --port 3000                                  # Dev: HTTP + OpenAPI + MCP + Studio (/__blok) + SQLite (.blok/dev.sqlite)
 blokctl serve --port 8080 --db postgres://...            # Production/Serverless: HS256 JWT (BLOK_JWT_SECRET), SIGTERM drain
 blokctl deploy init --target keda|cloudrun|fly|aws-lambda # Minimal runtime-aware Dockerfile + scale-to-zero manifests
+blokctl obs list && blokctl obs add metrics|logging|tracing|alerting|dashboards|stack [--tier lite|full]
+blokctl monitor --host http://127.0.0.1:3000 [--once]     # Live terminal monitor (/health, /__blok/runs, /metrics)
 ```
 
 ### Blok 3 Authoring Rules (Must Follow)

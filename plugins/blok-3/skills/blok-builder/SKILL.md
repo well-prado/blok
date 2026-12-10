@@ -278,5 +278,25 @@ When deploying to production or serverless platforms:
    blokctl deploy init --target aws-lambda   # AWS Lambda + Lambda Web Adapter + SAM template
    ```
 2. Run in production using `blokctl serve` (never `blokctl dev`):
-   - Reads `PORT` (default `8080`), `DATABASE_URL` (PostgreSQL or SQLite), and `BLOK_JWT_SECRET` (HS256 JWT bearer verification; fails closed on boot if any route requires auth and no secret is provided).
+   - Reads `PORT` (default `8080`), `DATABASE_URL` (PostgreSQL or SQLite), `BLOK_JWT_SECRET` (HS256 JWT bearer verification; fails closed on boot if any route requires auth and no secret is provided), and `BLOK_CONNECTIONS_JSON` / `BLOK_CONN_<ALIAS>__<FIELD>` for production S10 secrets.
+   - Pass `--workers` to enable the cooperative background loop for durable `wait` wakeups and `DispatchStore` queue workers.
    - Rejects `Bearer dev:*` tokens, disables Studio by default (enable only with `--studio`), and drains in-flight requests cleanly on `SIGTERM` / `SIGINT`.
+
+---
+
+## Step 7 — Opt-In Modular Observability & Live Monitor
+
+Blok 3 projects ship minimal by default (zero Prometheus/Grafana/Loki/Tempo bloat). Install only the observability modules the application needs:
+
+```bash
+blokctl obs list                           # Show available opt-in modules
+blokctl obs add metrics                    # Opt-in GET /metrics (Prometheus counters & p95 latency histograms)
+blokctl obs add logging                    # Structured NDJSON logs to stderr (Grafana Loki / CloudWatch ready)
+blokctl obs add tracing                    # Non-blocking OTLP/HTTP span export (/v1/traces -> Tempo / Jaeger)
+blokctl obs add alerting                   # Prometheus alert rules (observability/alerts/blok-alerts.yml)
+blokctl obs add dashboards                 # Pre-provisioned Grafana overview dashboard
+blokctl obs add stack --tier lite|full     # Docker Compose stack (lite: Prometheus+Grafana | full: +Loki+Tempo+Alerts)
+blokctl obs status                         # Inspect enabled modules & endpoints
+blokctl obs remove <module>                # Cleanly remove a module
+blokctl monitor --host http://127.0.0.1:3000 [--token <jwt>] [--once]
+```

@@ -22,6 +22,7 @@ use blok_triggers::{
 };
 use serde_json::{Value, json};
 
+use crate::metrics::{PrometheusMetricsRegistry, metrics_router};
 use crate::studio_api::{StudioState, studio_router};
 
 /// High-level metadata for a `BlokServer` instance.
@@ -92,6 +93,7 @@ pub struct BlokServerBuilder {
     trace_store: Option<Arc<dyn TraceStore>>,
     metadata_store: Option<Arc<dyn StudioMetadataStore>>,
     journal: Option<Arc<dyn RunJournal>>,
+    metrics_registry: Option<Arc<PrometheusMetricsRegistry>>,
     runtime_manager: Arc<RuntimeManager>,
     project_runtimes: ProjectRuntimeConfig,
     binary_probe: Arc<dyn HostBinaryProbe>,
@@ -126,6 +128,7 @@ impl BlokServerBuilder {
             trace_store: None,
             metadata_store: None,
             journal: None,
+            metrics_registry: None,
             runtime_manager: Arc::new(RuntimeManager::with_builtin_catalog()),
             project_runtimes: ProjectRuntimeConfig::default(),
             binary_probe: Arc::new(SystemBinaryProbe::new()),
@@ -179,6 +182,12 @@ impl BlokServerBuilder {
 
     pub fn journal(mut self, journal: Arc<dyn RunJournal>) -> Self {
         self.journal = Some(journal);
+        self
+    }
+
+    /// Opt-in: exposes `GET /metrics` in Prometheus text format `0.0.4`.
+    pub fn metrics_registry(mut self, registry: Arc<PrometheusMetricsRegistry>) -> Self {
+        self.metrics_registry = Some(registry);
         self
     }
 
@@ -236,6 +245,10 @@ impl BlokServerBuilder {
         } else {
             0
         };
+
+        if let Some(metrics_reg) = self.metrics_registry.clone() {
+            router = router.merge(metrics_router(metrics_reg));
+        }
 
         if self.config.enable_studio {
             router = router.merge(studio_router(self.into_studio_state()));

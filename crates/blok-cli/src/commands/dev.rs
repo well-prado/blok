@@ -9,11 +9,14 @@ use std::time::Duration;
 use async_trait::async_trait;
 use blok_domain::{BlokError, ErrorCategory, Principal, Workflow};
 use blok_engine::{
-    Clock, DispatchStore, Engine, HostBinaryProbe, RunJournal, RuntimeManager, StudioMetadataStore,
-    SystemClock, TraceStore,
+    Clock, DispatchStore, Engine, HostBinaryProbe, Logger, RunJournal, RuntimeManager, SpanSink,
+    StudioMetadataStore, SystemClock, TraceStore,
 };
 use blok_http::{Authenticator, HttpRequest, JwtHs256Authenticator};
-use blok_server::{BlokServer, BlokServerBuilder, ServerConfig};
+use blok_server::{
+    BlokServer, BlokServerBuilder, CompositeSpanSink, JsonLogger, OtlpSpanSink,
+    PrometheusMetricsRegistry, ServerConfig,
+};
 use blok_store_memory::MemoryStore;
 use blok_store_sql::SqlStore;
 use blok_triggers::{QueueWorker, SystemBinaryProbe};
@@ -381,11 +384,14 @@ fn assemble_server(
     authenticator: Option<Arc<dyn Authenticator>>,
     enable_studio: bool,
 ) -> Result<BuiltServerBundle, BlokError> {
+    let obs = build_opt_in_observability(&project);
     let assembled = build_project_engine(
         project_dir,
         &project,
         Some(Arc::clone(&stores.journal)),
         Some(Arc::clone(&stores.trace)),
+        obs.span_sink,
+        obs.logger.clone(),
     )?;
     let engine = Arc::new(assembled.engine);
     let workflows = assembled.workflows;
@@ -405,6 +411,12 @@ fn assemble_server(
             .metadata_store(stores.metadata)
             .journal(stores.journal);
 
+    if let Some(log) = obs.logger {
+        builder = builder.logger(log);
+    }
+    if let Some(reg) = obs.metrics_registry {
+        builder = builder.metrics_registry(reg);
+    }
     if let Some(auth) = authenticator {
         builder = builder.authenticator(auth);
     }
@@ -418,6 +430,51 @@ fn assemble_server(
         workflows,
         dispatch: stores.dispatch,
     })
+}
+
+struct OptInObservability {
+    metrics_registry: Option<Arc<PrometheusMetricsRegistry>>,
+    span_sink: Option<Arc<dyn SpanSink>>,
+    logger: Option<Arc<dyn Logger>>,
+}
+
+fn build_opt_in_observability(project: &BlokProjectConfig) -> OptInObservability {
+    let mut sinks: Vec<Arc<dyn SpanSink>> = Vec::new();
+    let metrics_registry = if project.observability.has("metrics") {
+        let reg = Arc::new(PrometheusMetricsRegistry::new(&project.name));
+        sinks.push(Arc::clone(&reg) as Arc<dyn SpanSink>);
+        Some(reg)
+    } else {
+        None
+    };
+
+    if project.observability.has("tracing") {
+        let endpoint = std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| project.observability.otlp_endpoint.clone());
+        if let Some(ep) = endpoint
+            && tokio::runtime::Handle::try_current().is_ok()
+        {
+            sinks.push(Arc::new(OtlpSpanSink::spawn(&project.name, ep)));
+        }
+    }
+
+    let span_sink = match sinks.len() {
+        0 => None,
+        1 => sinks.pop(),
+        _ => Some(Arc::new(CompositeSpanSink::new(sinks)) as Arc<dyn SpanSink>),
+    };
+    let logger = project
+        .observability
+        .has("logging")
+        .then(|| Arc::new(JsonLogger::new(&project.name)) as Arc<dyn Logger>);
+
+    OptInObservability {
+        metrics_registry,
+        span_sink,
+        logger,
+    }
 }
 
 fn resolve_studio_dist_dir(project_dir: &Path, explicit: Option<&Path>) -> Option<PathBuf> {

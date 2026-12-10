@@ -25,7 +25,7 @@ deny = [
     { crate = "tonic", wrappers = ["blok-proto", "blok-runtime-grpc"] },
     { crate = "sqlx", wrappers = ["blok-store-sql"] },
     { crate = "axum", wrappers = ["blok-triggers", "blok-server", "blok-cli", "tonic"] },
-    { crate = "reqwest", wrappers = ["blok-registry"] },
+    { crate = "reqwest", wrappers = ["blok-registry", "blok-server", "blok-cli"] },
 ]
 
 [sources]

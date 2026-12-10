@@ -1,6 +1,6 @@
 //! Project filesystem loader, `blok.json`, secret connections store, and dynamic workflow JSON Schema generator.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use blok_domain::{
@@ -8,6 +8,28 @@ use blok_domain::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+/// Opt-in modular observability configuration stored under `blok.json` (`observability`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectObservabilityConfig {
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub modules: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack_tier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub otlp_endpoint: Option<String>,
+}
+
+impl ProjectObservabilityConfig {
+    pub fn is_empty(&self) -> bool {
+        self.modules.is_empty() && self.stack_tier.is_none() && self.otlp_endpoint.is_none()
+    }
+
+    pub fn has(&self, module_id: &str) -> bool {
+        self.modules.contains(module_id)
+    }
+}
 
 /// Root project manifest saved at `blok.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -17,6 +39,8 @@ pub struct BlokProjectConfig {
     pub version: String,
     #[serde(default)]
     pub runtimes: ProjectRuntimeConfig,
+    #[serde(default, skip_serializing_if = "ProjectObservabilityConfig::is_empty")]
+    pub observability: ProjectObservabilityConfig,
 }
 
 impl BlokProjectConfig {

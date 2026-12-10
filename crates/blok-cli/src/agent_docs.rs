@@ -65,6 +65,8 @@ blokctl openapi            # Preview OpenAPI 3.1 spec
 blokctl dev --port 3000    # Local dev: HTTP + OpenAPI + MCP + Studio (/__blok) + SQLite (.blok/dev.sqlite)
 blokctl serve --port 8080  # Production/Serverless: HS256 JWT (BLOK_JWT_SECRET), DATABASE_URL, SIGTERM drain
 blokctl deploy init --target keda|cloudrun|fly|aws-lambda  # Runtime-minimal Dockerfile + scale-to-zero manifests
+blokctl obs list && blokctl obs add metrics|logging|tracing|alerting|dashboards|stack [--tier lite|full]
+blokctl monitor --host http://127.0.0.1:3000 [--once]      # Live terminal monitor (runs, latency, Prometheus /metrics)
 ```
 "#;
 
@@ -86,6 +88,8 @@ blokctl check && blokctl doctor
 blokctl dev --port 3000                                  # Local dev + Studio (/__blok) + SQLite
 blokctl serve --port 8080                                # Production/Serverless (BLOK_JWT_SECRET, DATABASE_URL, SIGTERM)
 blokctl deploy init --target keda|cloudrun|fly|aws-lambda # Generate Dockerfile + scale-to-zero manifests
+blokctl obs add metrics|logging|tracing|alerting|dashboards|stack [--tier lite|full]
+blokctl monitor --host http://127.0.0.1:3000 [--once]     # Real-time terminal monitor
 ```
 
 ## Non-Negotiable Rules

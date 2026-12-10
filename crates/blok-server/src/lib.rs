@@ -5,6 +5,10 @@
 #![forbid(unsafe_code)]
 
 pub mod app;
+pub mod metrics;
 pub mod studio_api;
+pub mod telemetry;
 
 pub use app::{BlokServer, BlokServerBuilder, ServerConfig};
+pub use metrics::{CompositeSpanSink, PrometheusMetricsRegistry, metrics_router};
+pub use telemetry::{JsonLogger, OtlpSpanSink, build_otlp_payload};

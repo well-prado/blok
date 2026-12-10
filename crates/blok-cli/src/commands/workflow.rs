@@ -10,8 +10,8 @@ use blok_domain::{
     WorkflowShape, check_workflows,
 };
 use blok_engine::{
-    CallOptions, Engine, EngineBuilder, HostBinaryProbe, MemorySecretStore, NodeContext,
-    NodeHandler, RunJournal, RuntimeManager, SecretStore, TraceStore,
+    CallOptions, Engine, EngineBuilder, HostBinaryProbe, Logger, MemorySecretStore, NodeContext,
+    NodeHandler, RunJournal, RuntimeManager, SecretStore, SpanSink, TraceStore,
 };
 use blok_http::openapi_document;
 use blok_registry::{
@@ -331,6 +331,8 @@ pub(crate) fn build_project_engine(
     project: &BlokProjectConfig,
     journal: Option<Arc<dyn RunJournal>>,
     trace_store: Option<Arc<dyn TraceStore>>,
+    span_sink: Option<Arc<dyn SpanSink>>,
+    logger: Option<Arc<dyn Logger>>,
 ) -> Result<AssembledProjectEngine, BlokError> {
     let loaded = load_project_units(project_dir)?;
     let secret_store = load_secret_store(project_dir)?;
@@ -340,6 +342,12 @@ pub(crate) fn build_project_engine(
     }
     if let Some(t) = trace_store {
         builder = builder.trace_store(t);
+    }
+    if let Some(sink) = span_sink {
+        builder = builder.span_sink(sink);
+    }
+    if let Some(log) = logger {
+        builder = builder.logger(log);
     }
 
     let registered_ids = register_locked_wasi_nodes(project_dir, &mut builder)?;
@@ -395,7 +403,7 @@ pub async fn cmd_run(
     let project = BlokProjectConfig::load(project_dir)?;
     RuntimeManager::with_builtin_catalog().assert_project_ready(&project.runtimes, probe)?;
 
-    let assembled = build_project_engine(project_dir, &project, None, None)?;
+    let assembled = build_project_engine(project_dir, &project, None, None, None, None)?;
     let input: Value = serde_json::from_str(input_json)
         .map_err(|e| BlokError::invalid_input(format!("Invalid --input JSON: {e}"), "cli.run"))?;
     let out = assembled

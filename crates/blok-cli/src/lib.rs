@@ -17,6 +17,8 @@ use clap::{Parser, Subcommand};
 
 use crate::commands::deploy::cmd_deploy_init;
 use crate::commands::dev::{ServeOptions, cmd_dev, cmd_serve};
+use crate::commands::monitor::{MonitorOptions, cmd_monitor};
+use crate::commands::obs::{cmd_obs_add, cmd_obs_list, cmd_obs_remove, cmd_obs_status};
 use crate::commands::runtime::{
     cmd_doctor, cmd_init, cmd_runtime_add, cmd_runtime_list, cmd_runtime_remove,
 };
@@ -182,6 +184,49 @@ pub enum Command {
         #[command(subcommand)]
         action: DeployAction,
     },
+    /// Manage opt-in modular observability packages (`metrics`, `logging`, `tracing`, `alerting`, `dashboards`, `stack`).
+    #[command(alias = "observability")]
+    Obs {
+        #[command(subcommand)]
+        action: ObsAction,
+    },
+    /// Live terminal monitor connected to a running Blok server (`/__blok/metrics`, `/__blok/runs`, `/metrics`).
+    Monitor {
+        /// Base URL of the running Blok server (local or cloud).
+        #[arg(long, default_value = "http://127.0.0.1:3000")]
+        host: String,
+        /// Optional bearer token for authenticated remote servers.
+        #[arg(long)]
+        token: Option<String>,
+        /// Refresh interval in seconds.
+        #[arg(long, default_value_t = 2)]
+        interval: u64,
+        /// Print a single snapshot and exit (useful in scripts/CI).
+        #[arg(long)]
+        once: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ObsAction {
+    List,
+    Add {
+        /// Module id: `metrics`, `logging`, `tracing`, `alerting`, `dashboards`, or `stack`.
+        module: String,
+        /// Tier for `stack` (`lite`: Prometheus+Grafana, `full`: +Loki+Tempo+Alerts).
+        #[arg(long, default_value = "lite")]
+        tier: String,
+        /// Optional OTLP/HTTP collector endpoint (for `tracing`).
+        #[arg(long)]
+        otlp_endpoint: Option<String>,
+        /// App port scraped by Prometheus (for `stack`).
+        #[arg(long, default_value_t = 3000)]
+        port: u16,
+    },
+    Remove {
+        module: String,
+    },
+    Status,
 }
 
 #[derive(Debug, Subcommand)]
@@ -310,20 +355,9 @@ pub async fn execute_cli(
         Command::Blocks {
             action: BlocksAction::List,
         } => Ok(cmd_blocks_list()),
-        Command::Add {
-            target:
-                BlockAddTarget::Block {
-                    name,
-                    adapter,
-                    force,
-                },
-        } => cmd_add_block(dir, &name, &adapter, force),
-        Command::Upgrade {
-            target: BlockTarget::Block { name },
-        } => cmd_upgrade_block(dir, &name),
-        Command::Remove {
-            target: BlockRemoveTarget::Block { name, force },
-        } => cmd_remove_block(dir, &name, force),
+        Command::Add { .. } | Command::Upgrade { .. } | Command::Remove { .. } => {
+            dispatch_block_cmd(dir, cli.command)
+        }
         Command::Connection { action } => dispatch_connection(dir, action),
         Command::Migrate {
             target: MigrateTarget::V2 { input, out },
@@ -347,6 +381,58 @@ pub async fn execute_cli(
             base_image.as_deref(),
             domain.as_deref(),
         ),
+        Command::Obs { action } => dispatch_obs(dir, action),
+        Command::Monitor {
+            host,
+            token,
+            interval,
+            once,
+        } => {
+            cmd_monitor(&MonitorOptions {
+                host,
+                token,
+                interval_secs: interval,
+                once,
+            })
+            .await
+        }
+    }
+}
+
+fn dispatch_obs(dir: &Path, action: ObsAction) -> Result<String, BlokError> {
+    match action {
+        ObsAction::List => Ok(cmd_obs_list(dir)),
+        ObsAction::Add {
+            module,
+            tier,
+            otlp_endpoint,
+            port,
+        } => cmd_obs_add(dir, &module, &tier, otlp_endpoint.as_deref(), port),
+        ObsAction::Remove { module } => cmd_obs_remove(dir, &module),
+        ObsAction::Status => cmd_obs_status(dir),
+    }
+}
+
+fn dispatch_block_cmd(dir: &Path, command: Command) -> Result<String, BlokError> {
+    match command {
+        Command::Add {
+            target:
+                BlockAddTarget::Block {
+                    name,
+                    adapter,
+                    force,
+                },
+        } => cmd_add_block(dir, &name, &adapter, force),
+        Command::Upgrade {
+            target: BlockTarget::Block { name },
+        } => cmd_upgrade_block(dir, &name),
+        Command::Remove {
+            target: BlockRemoveTarget::Block { name, force },
+        } => cmd_remove_block(dir, &name, force),
+        _ => Err(BlokError::unexpected(
+            "unexpected command in dispatch_block_cmd",
+            "cli",
+        )),
     }
 }
 
