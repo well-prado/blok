@@ -642,9 +642,11 @@ async fn production_s10_env_secrets_and_background_queue_workers_work_end_to_end
     .unwrap();
     let (tx, rx) = tokio::sync::watch::channel(false);
     let dispatch = Arc::clone(&mem) as Arc<dyn DispatchStore>;
+    let leases = Arc::clone(&mem) as Arc<dyn blok_engine::ConcurrencyLeaseStore>;
     let handle = spawn_background_workers(
         engine,
         &dispatch,
+        &leases,
         &[("workflows/count-job@1".to_owned(), wf)],
         50,
         rx,

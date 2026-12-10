@@ -53,6 +53,7 @@ pub async fn assert_run_journal_conformance<S: RunJournal>(store: &S) {
         workflow_id: "workflows/order@1".to_owned(),
         status: RunStatus::Running,
         input: json!({ "orderId": "ord_1" }),
+        auth: None,
         output: None,
         error: None,
         wakeup_step_key: None,

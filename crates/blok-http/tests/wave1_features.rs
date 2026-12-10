@@ -533,3 +533,87 @@ async fn each_loop_with_durable_journal_executes_every_item_distinctly() {
     assert_eq!(out[1]["receiptId"], "rc_200");
     assert_eq!(out[2]["receiptId"], "rc_300");
 }
+
+#[tokio::test]
+async fn durable_wait_and_resume_preserves_authenticated_principal() {
+    let journal = Arc::new(MemoryStore::new());
+    let wf = Workflow {
+        schema: None,
+        name: "AuthWait".to_owned(),
+        description: None,
+        version: Some("1.0.0".to_owned()),
+        trigger: Some(Trigger {
+            http: Some(HttpTrigger {
+                method: HttpMethod::Post,
+                path: "/auth-wait".to_owned(),
+                accept: None,
+                status: Some(200),
+                errors: BTreeMap::new(),
+                signature: None,
+                auth: Some(AuthPolicy {
+                    mode: AuthMode::Required,
+                    roles: vec![],
+                    scopes: vec![],
+                }),
+            }),
+            ..Trigger::default()
+        }),
+        steps: vec![
+            Entry::Wait(blok_domain::WaitEntry {
+                wait: blok_domain::WaitSpec {
+                    duration: Some("5s".to_owned()),
+                    until: None,
+                    event: None,
+                },
+            }),
+            Entry::Step(Step {
+                name: "echo".to_owned(),
+                node: "auth/whoami@1".to_owned(),
+                inputs: OrderedInputs::from([
+                    ("subject".to_owned(), json!("${auth.subject}")),
+                    ("tenant".to_owned(), json!("${auth.tenantId}")),
+                ]),
+                connect: BTreeMap::new(),
+                condition: None,
+                each: None,
+                concurrency: None,
+                on_error: None,
+                undo: None,
+            }),
+        ],
+        result: None,
+    };
+
+    let (engine, _) = EngineBuilder::new()
+        .node(Arc::new(WhoAmINode(whoami_contract())))
+        .workflow("workflows/auth-wait@1", wf)
+        .journal(journal as Arc<dyn RunJournal>)
+        .build()
+        .unwrap();
+
+    let principal = Principal {
+        subject: "usr_wait_99".to_owned(),
+        tenant_id: Some("tenant_acme".to_owned()),
+        roles: vec!["user".to_owned()],
+        scopes: vec![],
+        claims: BTreeMap::new(),
+    };
+    let suspended = engine
+        .call_with_options(
+            "workflows/auth-wait@1",
+            json!({ "body": {} }),
+            CallOptions {
+                run_id: Some("run_auth_wait_1".to_owned()),
+                auth: Some(principal),
+                ..CallOptions::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(suspended.code, blok_domain::CODE_WORKFLOW_SUSPENDED);
+
+    // Resuming restores `auth` from RunJournal so post-wait `${auth.*}` succeeds!
+    let resumed = engine.resume_run("run_auth_wait_1").await.unwrap();
+    assert_eq!(resumed["subject"], "usr_wait_99");
+    assert_eq!(resumed["tenant"], "tenant_acme");
+}

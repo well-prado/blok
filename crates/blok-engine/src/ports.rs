@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use blok_domain::{BlokError, NodeContract, Span};
+use blok_domain::{BlokError, NodeContract, Principal, Span};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -101,6 +101,8 @@ pub struct RunRecord {
     pub workflow_id: String,
     pub status: RunStatus,
     pub input: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<Principal>,
     pub output: Option<Value>,
     pub error: Option<String>,
     pub wakeup_step_key: Option<String>,

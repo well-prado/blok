@@ -383,6 +383,7 @@ impl Engine {
         }
         let opts = CallOptions {
             run_id: Some(run_id.to_owned()),
+            auth: record.auth,
             ..CallOptions::default()
         };
         self.call_with_options(&record.workflow_id, record.input, opts)
@@ -410,6 +411,7 @@ impl Engine {
             }
             let opts = CallOptions {
                 run_id: Some(run_id.clone()),
+                auth: run.auth,
                 ..CallOptions::default()
             };
             let res = self
@@ -532,6 +534,7 @@ impl Engine {
                 workflow_id: wf.id.clone(),
                 status: RunStatus::Running,
                 input: given.clone(),
+                auth: options.auth.clone(),
                 output: None,
                 error: None,
                 wakeup_step_key: None,

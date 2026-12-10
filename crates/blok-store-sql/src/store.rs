@@ -76,6 +76,10 @@ impl SqlStore {
                 .await
                 .map_err(|err| map_sql_err("migrate", &err))?;
         }
+        // Best-effort additive migration for existing SQLite/Postgres DBs created before auth_json existed.
+        let _ = sqlx::query("ALTER TABLE blok_runs ADD COLUMN auth_json TEXT")
+            .execute(&self.pool)
+            .await;
         Ok(())
     }
 

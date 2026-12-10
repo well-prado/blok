@@ -9,6 +9,7 @@ pub const SCHEMA_STATEMENTS: &[&str] = &[
         workflow_id TEXT NOT NULL,
         status TEXT NOT NULL,
         input_json TEXT NOT NULL,
+        auth_json TEXT,
         output_json TEXT,
         error_text TEXT,
         wakeup_step_key TEXT,

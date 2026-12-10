@@ -11,8 +11,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use blok_domain::{BlokError, ErrorCategory, Principal, Workflow};
 use blok_engine::{
-    Clock, DispatchStore, Engine, HostBinaryProbe, Logger, RunJournal, RuntimeManager, SpanSink,
-    StudioMetadataStore, SystemClock, TraceStore,
+    Clock, ConcurrencyLeaseStore, DispatchStore, Engine, HostBinaryProbe, Logger, RunJournal,
+    RuntimeManager, SpanSink, StudioMetadataStore, SystemClock, TraceStore,
 };
 use blok_http::{Authenticator, HttpRequest, JwtHs256Authenticator};
 use blok_server::{
@@ -21,7 +21,7 @@ use blok_server::{
 };
 use blok_store_memory::MemoryStore;
 use blok_store_sql::SqlStore;
-use blok_triggers::{QueueWorker, SystemBinaryProbe};
+use blok_triggers::{CronJob, CronScheduler, QueueWorker, SystemBinaryProbe};
 
 use crate::commands::workflow::build_project_engine;
 use crate::project::{BlokProjectConfig, cli_io};
@@ -56,6 +56,7 @@ struct ServerStores {
     trace: Arc<dyn TraceStore>,
     metadata: Arc<dyn StudioMetadataStore>,
     dispatch: Arc<dyn DispatchStore>,
+    leases: Arc<dyn ConcurrencyLeaseStore>,
     label: String,
 }
 
@@ -64,6 +65,7 @@ struct BuiltServerBundle {
     engine: Arc<Engine>,
     workflows: Vec<(String, Workflow)>,
     dispatch: Arc<dyn DispatchStore>,
+    leases: Arc<dyn ConcurrencyLeaseStore>,
 }
 
 /// Options for running `blokctl serve` in production / serverless containers.
@@ -209,10 +211,12 @@ pub async fn cmd_serve(
     .await
 }
 
-/// Spawns the cooperative background worker loop processing due durable `wait` wakeups and `DispatchStore` queue jobs.
+/// Spawns the cooperative background worker loop processing due durable `wait` wakeups,
+/// `DispatchStore` queue jobs, and distributed `CronScheduler` ticks.
 pub fn spawn_background_workers(
     engine: Arc<Engine>,
     dispatch: &Arc<dyn DispatchStore>,
+    leases: &Arc<dyn ConcurrencyLeaseStore>,
     workflows: &[(String, Workflow)],
     poll_ms: u64,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
@@ -226,45 +230,100 @@ pub fn spawn_background_workers(
         hasher.finish() & 0xffff_ffff,
         std::process::id()
     );
-    let mut queue_workers = Vec::new();
-    for (wf_id, wf) in workflows {
-        if let Some(trig) = &wf.trigger
-            && let Some(q) = &trig.queue
-        {
-            queue_workers.push(QueueWorker::new(
-                Arc::clone(&engine),
-                Arc::clone(dispatch),
-                Arc::clone(&clock),
-                q.name.clone(),
-                wf_id.clone(),
-                worker_id.clone(),
-            ));
-        }
-    }
+    let queue_workers = build_queue_workers(&engine, dispatch, &clock, workflows, &worker_id);
+    let cron_scheduler = build_cron_scheduler(&engine, leases, &clock, workflows, &worker_id);
     let period = Duration::from_millis(poll_ms.max(50));
     tokio::spawn(async move {
+        let mut last_cron_ms = clock.now_ms();
         loop {
             if let Err(err) = engine.process_due_wakeups(32).await {
                 eprintln!("[blok-worker] wakeup error: {}", err.message);
             }
-            for worker in &queue_workers {
-                for _ in 0..32 {
-                    match worker.poll_once().await {
-                        Ok(Some(_)) => {}
-                        Ok(None) => break,
-                        Err(err) => {
-                            eprintln!("[blok-worker] queue poll error: {}", err.message);
-                            break;
-                        }
-                    }
+            if let Some(cron) = &cron_scheduler {
+                let now_ms = clock.now_ms();
+                if let Err(err) = cron.tick_window(last_cron_ms, now_ms).await {
+                    eprintln!("[blok-worker] cron tick error: {}", err.message);
                 }
+                last_cron_ms = now_ms;
             }
+            poll_queue_batch(&queue_workers).await;
             tokio::select! {
                 () = tokio::time::sleep(period) => {},
                 _ = shutdown.changed() => break,
             }
         }
     })
+}
+
+fn build_queue_workers(
+    engine: &Arc<Engine>,
+    dispatch: &Arc<dyn DispatchStore>,
+    clock: &Arc<dyn Clock>,
+    workflows: &[(String, Workflow)],
+    worker_id: &str,
+) -> Vec<QueueWorker> {
+    workflows
+        .iter()
+        .filter_map(|(wf_id, wf)| {
+            let q = wf.trigger.as_ref()?.queue.as_ref()?;
+            Some(QueueWorker::new(
+                Arc::clone(engine),
+                Arc::clone(dispatch),
+                Arc::clone(clock),
+                q.name.clone(),
+                wf_id.clone(),
+                worker_id.to_owned(),
+            ))
+        })
+        .collect()
+}
+
+fn build_cron_scheduler(
+    engine: &Arc<Engine>,
+    leases: &Arc<dyn ConcurrencyLeaseStore>,
+    clock: &Arc<dyn Clock>,
+    workflows: &[(String, Workflow)],
+    worker_id: &str,
+) -> Option<CronScheduler> {
+    let mut jobs = Vec::new();
+    for (wf_id, wf) in workflows {
+        if let Some(c) = wf.trigger.as_ref().and_then(|t| t.cron.as_ref()) {
+            match CronJob::parse(
+                wf_id,
+                &c.schedule,
+                c.timezone.as_deref(),
+                c.body.clone(),
+                60_000,
+            ) {
+                Ok(job) => jobs.push(job),
+                Err(err) => eprintln!("[blok-worker] invalid cron \"{wf_id}\": {}", err.message),
+            }
+        }
+    }
+    (!jobs.is_empty()).then(|| {
+        CronScheduler::new(
+            Arc::clone(engine),
+            Arc::clone(leases),
+            Arc::clone(clock),
+            worker_id.to_owned(),
+            jobs,
+        )
+    })
+}
+
+async fn poll_queue_batch(workers: &[QueueWorker]) {
+    for worker in workers {
+        for _ in 0..32 {
+            match worker.poll_once().await {
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(err) => {
+                    eprintln!("[blok-worker] queue poll error: {}", err.message);
+                    break;
+                }
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -292,6 +351,7 @@ async fn run_http_server(
         spawn_background_workers(
             Arc::clone(&bundle.engine),
             &bundle.dispatch,
+            &bundle.leases,
             &bundle.workflows,
             poll_ms,
             shutdown_rx,
@@ -352,7 +412,8 @@ fn memory_stores() -> ServerStores {
         journal: Arc::clone(&mem) as Arc<dyn RunJournal>,
         trace: Arc::clone(&mem) as Arc<dyn TraceStore>,
         metadata: Arc::clone(&mem) as Arc<dyn StudioMetadataStore>,
-        dispatch: mem as Arc<dyn DispatchStore>,
+        dispatch: Arc::clone(&mem) as Arc<dyn DispatchStore>,
+        leases: mem as Arc<dyn ConcurrencyLeaseStore>,
         label: "memory (ephemeral)".to_owned(),
     }
 }
@@ -371,7 +432,8 @@ async fn open_stores(
         journal: Arc::clone(&sql) as Arc<dyn RunJournal>,
         trace: Arc::clone(&sql) as Arc<dyn TraceStore>,
         metadata: Arc::clone(&sql) as Arc<dyn StudioMetadataStore>,
-        dispatch: sql as Arc<dyn DispatchStore>,
+        dispatch: Arc::clone(&sql) as Arc<dyn DispatchStore>,
+        leases: sql as Arc<dyn ConcurrencyLeaseStore>,
         label,
     })
 }
@@ -420,13 +482,13 @@ async fn assemble_server(
     is_memory: bool,
 ) -> Result<BuiltServerBundle, BlokError> {
     let obs = build_opt_in_observability(&project);
-    // Avoid unbounded in-memory trace accumulation in stateless production `--memory` mode.
-    let attach_trace = !is_memory || enable_studio;
+    // Avoid unbounded in-memory run/step/trace accumulation in stateless production `--memory` mode.
+    let attach_stateful = !is_memory || enable_studio;
     let assembled = build_project_engine(
         project_dir,
         &project,
-        Some(Arc::clone(&stores.journal)),
-        attach_trace.then(|| Arc::clone(&stores.trace)),
+        attach_stateful.then(|| Arc::clone(&stores.journal)),
+        attach_stateful.then(|| Arc::clone(&stores.trace)),
         obs.span_sink,
         obs.logger.clone(),
     )
@@ -469,6 +531,7 @@ async fn assemble_server(
         engine,
         workflows,
         dispatch: stores.dispatch,
+        leases: stores.leases,
     })
 }
 

@@ -14,6 +14,12 @@ impl RunJournal for SqlStore {
     async fn start_run(&self, record: &RunRecord) -> Result<(), BlokError> {
         let input_json =
             serde_json::to_string(&record.input).map_err(|e| map_json_err("start_run", &e))?;
+        let auth_json = record
+            .auth
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| map_json_err("start_run.auth", &e))?;
         let output_json = record
             .output
             .as_ref()
@@ -23,9 +29,9 @@ impl RunJournal for SqlStore {
 
         sqlx::query(
             "INSERT INTO blok_runs
-                (run_id, workflow_id, status, input_json, output_json, error_text,
+                (run_id, workflow_id, status, input_json, auth_json, output_json, error_text,
                  wakeup_step_key, wakeup_at_ms, created_at_ms, updated_at_ms)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
              ON CONFLICT (run_id) DO UPDATE SET
                 status = 'running',
                 wakeup_step_key = NULL,
@@ -36,6 +42,7 @@ impl RunJournal for SqlStore {
         .bind(&record.workflow_id)
         .bind(record.status.as_str())
         .bind(input_json)
+        .bind(auth_json)
         .bind(output_json)
         .bind(record.error.as_deref())
         .bind(record.wakeup_step_key.as_deref())
@@ -50,7 +57,7 @@ impl RunJournal for SqlStore {
 
     async fn get_run(&self, run_id: &str) -> Result<Option<RunRecord>, BlokError> {
         let row = sqlx::query(
-            "SELECT run_id, workflow_id, status, input_json, output_json, error_text,
+            "SELECT run_id, workflow_id, status, input_json, auth_json, output_json, error_text,
                     wakeup_step_key, wakeup_at_ms, created_at_ms, updated_at_ms
              FROM blok_runs WHERE run_id = $1",
         )
@@ -256,7 +263,7 @@ impl RunJournal for SqlStore {
             .await
             .map_err(|e| map_sql_err("claim_due_wakeups.begin", &e))?;
         let rows = sqlx::query(
-            "SELECT run_id, workflow_id, status, input_json, output_json, error_text,
+            "SELECT run_id, workflow_id, status, input_json, auth_json, output_json, error_text,
                     wakeup_step_key, wakeup_at_ms, created_at_ms, updated_at_ms
              FROM blok_runs
              WHERE status = 'waiting' AND wakeup_at_ms IS NOT NULL AND wakeup_at_ms <= $1
@@ -306,6 +313,14 @@ fn decode_run_row(row: &AnyRow) -> Result<RunRecord, BlokError> {
         .map_err(|e| map_sql_err("decode_run.input", &e))?;
     let input =
         serde_json::from_str(&input_raw).map_err(|e| map_json_err("decode_run.input", &e))?;
+    let auth_raw: Option<String> = row
+        .try_get("auth_json")
+        .map_err(|e| map_sql_err("decode_run.auth", &e))?;
+    let auth = auth_raw
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|e| map_json_err("decode_run.auth", &e))?;
     let output_raw: Option<String> = row
         .try_get("output_json")
         .map_err(|e| map_sql_err("decode_run.output", &e))?;
@@ -323,6 +338,7 @@ fn decode_run_row(row: &AnyRow) -> Result<RunRecord, BlokError> {
             .map_err(|e| map_sql_err("decode_run.wf", &e))?,
         status,
         input,
+        auth,
         output,
         error: row
             .try_get("error_text")
