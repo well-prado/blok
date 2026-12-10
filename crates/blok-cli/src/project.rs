@@ -31,6 +31,22 @@ impl ProjectObservabilityConfig {
     }
 }
 
+/// Optional project-wide defaults stored under `blok.json` (`defaults`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectDefaultsConfig {
+    /// Default HTTP status mapping for declared business error codes (merged into HTTP workflows
+    /// unless overridden per workflow).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub http_errors: BTreeMap<String, u16>,
+}
+
+impl ProjectDefaultsConfig {
+    pub fn is_empty(&self) -> bool {
+        self.http_errors.is_empty()
+    }
+}
+
 /// Root project manifest saved at `blok.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,6 +57,8 @@ pub struct BlokProjectConfig {
     pub runtimes: ProjectRuntimeConfig,
     #[serde(default, skip_serializing_if = "ProjectObservabilityConfig::is_empty")]
     pub observability: ProjectObservabilityConfig,
+    #[serde(default, skip_serializing_if = "ProjectDefaultsConfig::is_empty")]
+    pub defaults: ProjectDefaultsConfig,
 }
 
 impl BlokProjectConfig {
@@ -110,16 +128,27 @@ pub fn load_project_units(project_dir: &Path) -> Result<LoadedProject, BlokError
         loaded.contracts.insert(contract.id.clone(), contract);
     }
 
+    let default_http_errors = BlokProjectConfig::load(project_dir)
+        .map(|p| p.defaults.http_errors)
+        .unwrap_or_default();
+
     let mut wf_files = Vec::new();
     collect_files_with_suffix(&project_dir.join("workflows"), ".json", &mut wf_files)?;
     for path in wf_files {
         let raw = std::fs::read_to_string(&path).map_err(|e| cli_io("read workflow", &e))?;
-        let wf: Workflow = serde_json::from_str(&raw).map_err(|e| {
+        let mut wf: Workflow = serde_json::from_str(&raw).map_err(|e| {
             BlokError::invalid_input(
                 format!("Invalid workflow {}: {e}", path.display()),
                 "cli.project",
             )
         })?;
+        if !default_http_errors.is_empty()
+            && let Some(http) = wf.trigger.as_mut().and_then(|t| t.http.as_mut())
+        {
+            for (code, status) in &default_http_errors {
+                http.errors.entry(code.clone()).or_insert(*status);
+            }
+        }
         let stem = path
             .file_stem()
             .and_then(|s| s.to_str())
@@ -281,4 +310,38 @@ pub(crate) fn cli_io(op: &str, err: &std::io::Error) -> BlokError {
         "cli",
         ErrorCategory::Internal,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_http_errors_merge_into_workflows_without_overwriting_overrides() {
+        let dir = std::env::temp_dir().join(format!("blok-defaults-test-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("workflows")).unwrap();
+        std::fs::write(
+            dir.join("blok.json"),
+            r#"{"name":"demo","version":"0.1.0","defaults":{"httpErrors":{"not_found":404,"forbidden":403}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("workflows/item.json"),
+            r#"{"name":"Item","version":"1.0.0","trigger":{"http":{"method":"GET","path":"/item","errors":{"forbidden":401}}},"steps":[]}"#,
+        )
+        .unwrap();
+
+        let loaded = load_project_units(&dir).unwrap();
+        let http = loaded.workflows[0]
+            .1
+            .trigger
+            .as_ref()
+            .unwrap()
+            .http
+            .as_ref()
+            .unwrap();
+        assert_eq!(http.errors.get("not_found"), Some(&404));
+        assert_eq!(http.errors.get("forbidden"), Some(&401));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

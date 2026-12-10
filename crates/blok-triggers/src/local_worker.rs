@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 use blok_domain::{
@@ -172,31 +173,72 @@ impl Drop for RunningWorker {
     }
 }
 
-/// Persistent single-process worker handle (lazy-started and auto-restarted if exited).
+/// Persistent lazy-scaled worker pool for one runtime kind (reuses idle processes,
+/// spawns up to `pool_size` workers on concurrent bursts, auto-restarts on transport failure).
 pub struct PersistentLocalWorker {
     kind: LocalWorkerKind,
-    state: Mutex<Option<RunningWorker>>,
+    slots: Vec<Mutex<Option<RunningWorker>>>,
+    next_slot: AtomicUsize,
 }
 
 impl std::fmt::Debug for PersistentLocalWorker {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PersistentLocalWorker")
             .field("kind", &self.kind)
+            .field("pool_size", &self.slots.len())
             .finish_non_exhaustive()
     }
 }
 
+fn default_pool_size() -> usize {
+    if let Ok(raw) = std::env::var("BLOK_WORKER_POOL_SIZE")
+        && let Ok(parsed) = raw.trim().parse::<usize>()
+    {
+        return parsed.clamp(1, 16);
+    }
+    std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 4))
+}
+
 impl PersistentLocalWorker {
     pub fn new(kind: LocalWorkerKind) -> Self {
+        Self::with_pool_size(kind, default_pool_size())
+    }
+
+    pub fn with_pool_size(kind: LocalWorkerKind, pool_size: usize) -> Self {
+        let count = pool_size.clamp(1, 16);
+        let slots = (0..count).map(|_| Mutex::new(None)).collect();
         Self {
             kind,
-            state: Mutex::new(None),
+            slots,
+            next_slot: AtomicUsize::new(0),
         }
     }
 
-    /// Invokes `module_path` inside the persistent worker process (zero re-spawn per step).
-    /// Cancel-safe: if dropped mid-flight (timeout / client abort), the worker child is killed and
-    /// evicted so the next caller can never read a stale stdout frame from an earlier request.
+    async fn acquire_slot(&self) -> tokio::sync::MutexGuard<'_, Option<RunningWorker>> {
+        // Prefer an idle already-spawned worker so sequential traffic keeps RAM at 1 process.
+        let mut first_empty = None;
+        for (idx, slot) in self.slots.iter().enumerate() {
+            if let Ok(guard) = slot.try_lock() {
+                if guard.is_some() {
+                    return guard;
+                }
+                if first_empty.is_none() {
+                    first_empty = Some(idx);
+                }
+            }
+        }
+        if let Some(idx) = first_empty
+            && let Ok(guard) = self.slots[idx].try_lock()
+        {
+            return guard;
+        }
+        let idx = self.next_slot.fetch_add(1, Ordering::Relaxed) % self.slots.len();
+        self.slots[idx].lock().await
+    }
+
+    /// Invokes `module_path` inside a pooled persistent worker process (zero re-spawn per step).
+    /// Cancel-safe: if dropped mid-flight (timeout / client abort), only that slot's worker child
+    /// is killed and evicted so the next caller can never read a stale stdout frame.
     pub async fn execute(
         &self,
         node_id: &str,
@@ -204,7 +246,7 @@ impl PersistentLocalWorker {
         input: &Value,
         ctx: &NodeContext,
     ) -> Result<Value, BlokError> {
-        let mut guard = self.state.lock().await;
+        let mut guard = self.acquire_slot().await;
         // Take ownership out of the Mutex while in flight; only put back on clean protocol completion.
         let mut worker = match guard.take() {
             Some(existing) => existing,
@@ -433,4 +475,60 @@ pub fn discover_local_handler(
         return Some((LocalWorkerKind::Python3, py));
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use blok_domain::JsonSchema;
+    use blok_engine::NoopLogger;
+
+    #[tokio::test]
+    async fn pool_reuses_one_worker_sequentially_and_scales_on_parallel_burst() {
+        let dir = std::env::temp_dir().join(format!("blok-pool-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("pid.py");
+        std::fs::write(
+            &script,
+            "import os, time\ndef execute(inp, ctx):\n    time.sleep(inp.get('sleep', 0))\n    return {'pid': os.getpid()}\n",
+        )
+        .unwrap();
+
+        let make_ctx = || {
+            let contract = NodeContract::new(
+                "test/pid@1",
+                JsonSchema::object(BTreeMap::new(), vec![]),
+                JsonSchema::object(BTreeMap::new(), vec![]),
+            );
+            NodeContext::new(contract, Arc::new(NoopLogger))
+        };
+        let worker = Arc::new(PersistentLocalWorker::with_pool_size(
+            LocalWorkerKind::Python3,
+            2,
+        ));
+
+        // Sequential calls MUST reuse the exact same worker PID (zero extra RAM).
+        let ctx = make_ctx();
+        let a = worker
+            .execute("test/pid@1", &script, &json!({}), &ctx)
+            .await
+            .unwrap();
+        let b = worker
+            .execute("test/pid@1", &script, &json!({}), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(a["pid"], b["pid"]);
+
+        // Parallel burst of 2 blocking calls MUST fan out across both slots (2 distinct PIDs).
+        let (w1, w2) = (Arc::clone(&worker), Arc::clone(&worker));
+        let (s1, s2) = (script.clone(), script.clone());
+        let (c1, c2) = (make_ctx(), make_ctx());
+        let sleep_inp = json!({ "sleep": 0.15 });
+        let (r1, r2) = tokio::join!(
+            w1.execute("test/pid@1", &s1, &sleep_inp, &c1),
+            w2.execute("test/pid@1", &s2, &sleep_inp, &c2),
+        );
+        assert_ne!(r1.unwrap()["pid"], r2.unwrap()["pid"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
