@@ -6,7 +6,9 @@
     clippy::too_many_lines
 )]
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::Command;
 use std::sync::Arc;
 
@@ -14,11 +16,21 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use blok_cli::commands::dev::{build_project_dev_server, build_project_prod_server};
 use blok_cli::{Cli, execute_cli};
-use blok_domain::HostOs;
+use blok_domain::{HostOs, JsonSchema, NodeContract};
 use blok_engine::{FakeBinaryProbe, HostBinaryProbe};
 use blok_http::sign_jwt_hs256;
+use blok_proto::descriptor_from_contract;
+use blok_proto::v1::node_runtime_server::{NodeRuntime, NodeRuntimeServer};
+use blok_proto::v1::{
+    ExecuteEvent, ExecuteRequest, ExecuteResponse, HealthRequest, HealthResponse, ListNodesRequest,
+    ListNodesResponse, health_response,
+};
 use clap::Parser;
 use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use tokio_stream::wrappers::TcpListenerStream;
+use tonic::transport::Server as TonicServer;
+use tonic::{Request as TonicRequest, Response as TonicResponse, Status as TonicStatus};
 use tower::ServiceExt;
 
 fn fresh_dir(label: &str) -> PathBuf {
@@ -250,7 +262,9 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_openapi_and_m
             .with_binary("node", "v22.14.0")
             .with_binary("python3", "Python 3.12.5"),
     ) as Arc<dyn HostBinaryProbe>;
-    let dev_server = build_project_dev_server(&dir, None, dev_probe).unwrap();
+    let dev_server = build_project_dev_server(&dir, None, dev_probe)
+        .await
+        .unwrap();
     let dev_app = dev_server.into_router();
 
     let hello_res = dev_app
@@ -360,12 +374,14 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_openapi_and_m
             .with_binary("node", "v22.14.0")
             .with_binary("python3", "Python 3.12.5"),
     ) as Arc<dyn HostBinaryProbe>;
-    let missing_auth =
-        build_project_prod_server(&dir, None, false, None, Arc::clone(&prod_probe)).unwrap_err();
+    let missing_auth = build_project_prod_server(&dir, None, false, None, Arc::clone(&prod_probe))
+        .await
+        .unwrap_err();
     assert_eq!(missing_auth.code, "missing_authenticator");
 
     let prod_app =
         build_project_prod_server(&dir, Some("prod-super-secret"), false, None, prod_probe)
+            .await
             .unwrap()
             .into_router();
 
@@ -632,6 +648,7 @@ async fn modular_observability_is_opt_in_and_exposes_prometheus_metrics_when_add
     let dev_probe = Arc::new(FakeBinaryProbe::new(HostOs::MacOs).with_binary("node", "v22.14.0"))
         as Arc<dyn HostBinaryProbe>;
     let minimal_app = build_project_dev_server(&dir, None, Arc::clone(&dev_probe))
+        .await
         .unwrap()
         .into_router();
     let before = minimal_app
@@ -662,6 +679,7 @@ async fn modular_observability_is_opt_in_and_exposes_prometheus_metrics_when_add
 
     // 4. Now `/metrics` is LIVE and records Prometheus counters + histograms on workflow execution!
     let obs_app = build_project_dev_server(&dir, None, dev_probe)
+        .await
         .unwrap()
         .into_router();
     let hello = obs_app
@@ -702,5 +720,226 @@ async fn modular_observability_is_opt_in_and_exposes_prometheus_metrics_when_add
         .unwrap();
     assert!(!dir.join("observability/docker-compose.yml").exists());
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+struct MockGoSidecar {
+    contract: NodeContract,
+}
+
+#[tonic::async_trait]
+impl NodeRuntime for MockGoSidecar {
+    type ExecuteStreamStream = Pin<
+        Box<dyn tokio_stream::Stream<Item = Result<ExecuteEvent, TonicStatus>> + Send + 'static>,
+    >;
+
+    async fn execute(
+        &self,
+        request: TonicRequest<ExecuteRequest>,
+    ) -> Result<TonicResponse<ExecuteResponse>, TonicStatus> {
+        let req = request.into_inner();
+        let input: Value = serde_json::from_slice(&req.inputs)
+            .map_err(|e| TonicStatus::invalid_argument(e.to_string()))?;
+        let a = input["a"].as_i64().unwrap_or(0);
+        let b = input["b"].as_i64().unwrap_or(0);
+        let out = json!({ "sum": a + b, "runtime": "runtime.go" });
+        Ok(TonicResponse::new(ExecuteResponse {
+            success: true,
+            data: serde_json::to_vec(&out).unwrap(),
+            content_type: "application/json".to_owned(),
+            error: None,
+            vars_delta: Vec::new(),
+            logs: Vec::new(),
+            metrics: None,
+        }))
+    }
+
+    async fn execute_stream(
+        &self,
+        _request: TonicRequest<ExecuteRequest>,
+    ) -> Result<TonicResponse<Self::ExecuteStreamStream>, TonicStatus> {
+        Ok(TonicResponse::new(Box::pin(tokio_stream::empty())))
+    }
+
+    async fn health(
+        &self,
+        _request: TonicRequest<HealthRequest>,
+    ) -> Result<TonicResponse<HealthResponse>, TonicStatus> {
+        Ok(TonicResponse::new(HealthResponse {
+            status: i32::from(health_response::Status::Serving),
+            sdk_version: "3.0.0-alpha.0".to_owned(),
+            registered_nodes: vec![self.contract.id.clone()],
+        }))
+    }
+
+    async fn list_nodes(
+        &self,
+        _request: TonicRequest<ListNodesRequest>,
+    ) -> Result<TonicResponse<ListNodesResponse>, TonicStatus> {
+        Ok(TonicResponse::new(ListNodesResponse {
+            nodes: vec![descriptor_from_contract(&self.contract)],
+            sdk_name: "blok-go".to_owned(),
+            sdk_version: "3.0.0-alpha.0".to_owned(),
+            proto_version: "1.0.0".to_owned(),
+            capabilities: Vec::new(),
+        }))
+    }
+}
+
+#[tokio::test]
+async fn all_13_language_scaffolds_and_live_grpc_sidecar_runtime_execution() {
+    let dir = fresh_dir("all-runtimes");
+    let probe = FakeBinaryProbe::new(HostOs::MacOs)
+        .with_binary("node", "v22.14.0")
+        .with_binary("go", "go version go1.23.4 darwin/arm64");
+
+    run_args(
+        &dir,
+        &["init", "polyglot-app", "--runtimes", "runtime.nodejs"],
+        &probe,
+    )
+    .await
+    .unwrap();
+
+    // 1. Verify `blokctl new node` scaffolds all 13 authoring languages (3 local + 10 gRPC sidecars)
+    let langs = [
+        ("nodejs", "mjs", false),
+        ("bun", "ts", false),
+        ("python3", "py", false),
+        ("go", "go", true),
+        ("rust", "rs", true),
+        ("java", "java", true),
+        ("kotlin", "kt", true),
+        ("csharp", "cs", true),
+        ("php", "php", true),
+        ("ruby", "rb", true),
+        ("elixir", "ex", true),
+        ("swift", "swift", true),
+        ("dart", "dart", true),
+    ];
+    for (lang, ext, is_sidecar) in langs {
+        let id = format!("poly/echo-{lang}@1");
+        let out = run_args(&dir, &["new", "node", &id, "--runtime", lang], &probe)
+            .await
+            .unwrap();
+        assert!(
+            dir.join(format!("nodes/poly/echo-{lang}.contract.json"))
+                .is_file()
+        );
+        assert!(
+            dir.join(format!("nodes/poly/echo-{lang}.{ext}")).is_file(),
+            "missing handler for {lang} (.{ext})"
+        );
+        if is_sidecar {
+            assert!(
+                out.contains("Connect gRPC sidecar: blokctl runtime add"),
+                "expected sidecar hint for {lang}, got: {out}"
+            );
+        }
+    }
+
+    // 2. Boot a REAL loopback gRPC sidecar serving `go/calc@1`
+    let calc_contract = NodeContract::new(
+        "go/calc@1",
+        JsonSchema::object(
+            BTreeMap::from([
+                ("a".to_owned(), JsonSchema::kind("integer")),
+                ("b".to_owned(), JsonSchema::kind("integer")),
+            ]),
+            vec!["a".to_owned(), "b".to_owned()],
+        ),
+        JsonSchema::object(
+            BTreeMap::from([
+                ("sum".to_owned(), JsonSchema::kind("integer")),
+                ("runtime".to_owned(), JsonSchema::kind("string")),
+            ]),
+            vec!["sum".to_owned(), "runtime".to_owned()],
+        ),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let endpoint = format!("http://{addr}");
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let server_handle = tokio::spawn(async move {
+        let _ = TonicServer::builder()
+            .add_service(NodeRuntimeServer::new(MockGoSidecar {
+                contract: calc_contract,
+            }))
+            .serve_with_incoming_shutdown(TcpListenerStream::new(listener), async {
+                let _ = shutdown_rx.await;
+            })
+            .await;
+    });
+
+    // 3. Register Go gRPC sidecar runtime with `--endpoint`
+    let added = run_args(
+        &dir,
+        &["runtime", "add", "go", "--endpoint", &endpoint],
+        &probe,
+    )
+    .await
+    .unwrap();
+    assert!(added.contains("runtime.go"));
+
+    // 4. Execute `go/calc@1` LIVE via `blokctl run`
+    let run_out = run_args(
+        &dir,
+        &["run", "go/calc@1", "--input", r#"{"a":19,"b":23}"#],
+        &probe,
+    )
+    .await
+    .unwrap();
+    let run_json: Value = serde_json::from_str(&run_out).unwrap();
+    assert_eq!(run_json["sum"], 42);
+    assert_eq!(run_json["runtime"], "runtime.go");
+
+    // 5. Wire an HTTP workflow calling `go/calc@1` and execute LIVE via `blokctl dev`!
+    std::fs::write(
+        dir.join("workflows/calc.json"),
+        r#"{
+  "$schema": "../.blok/project-workflow.schema.json",
+  "name": "workflows/calc@1",
+  "trigger": { "http": { "method": "POST", "path": "/calc", "status": 200 } },
+  "steps": [
+    {
+      "name": "compute",
+      "node": "go/calc@1",
+      "inputs": { "a": "${request.body.a}", "b": "${request.body.b}" }
+    }
+  ]
+}"#,
+    )
+    .unwrap();
+
+    let dev_probe = Arc::new(
+        FakeBinaryProbe::new(HostOs::MacOs)
+            .with_binary("node", "v22.14.0")
+            .with_binary("go", "go version go1.23.4 darwin/arm64"),
+    ) as Arc<dyn HostBinaryProbe>;
+    let dev_app = build_project_dev_server(&dir, None, dev_probe)
+        .await
+        .unwrap()
+        .into_router();
+    let res = dev_app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/calc")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"a":100,"b":23}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body_bytes = axum::body::to_bytes(res.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let body_json: Value = serde_json::from_slice(&body_bytes).unwrap();
+    assert_eq!(body_json["sum"], 123);
+    assert_eq!(body_json["runtime"], "runtime.go");
+
+    let _ = shutdown_tx.send(());
+    let _ = server_handle.await;
     let _ = std::fs::remove_dir_all(&dir);
 }

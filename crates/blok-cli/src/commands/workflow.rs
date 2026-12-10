@@ -6,12 +6,12 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use blok_domain::{
-    BlokError, ErrorCategory, NodeContract, RUNTIME_BUN, WasiComponentManifestV1, Workflow,
-    WorkflowShape, check_workflows,
+    BlokError, ErrorCategory, NodeContract, RUNTIME_BUN, RUNTIME_NODEJS, RUNTIME_PYTHON3,
+    RuntimeTransport, WasiComponentManifestV1, Workflow, WorkflowShape, check_workflows,
 };
 use blok_engine::{
     CallOptions, Engine, EngineBuilder, HostBinaryProbe, Logger, MemorySecretStore, NodeContext,
-    NodeHandler, RunJournal, RuntimeManager, SecretStore, SpanSink, TraceStore,
+    NodeHandler, RunJournal, RuntimeManager, RuntimePlugin, SecretStore, SpanSink, TraceStore,
 };
 use blok_http::openapi_document;
 use blok_registry::{
@@ -19,6 +19,7 @@ use blok_registry::{
     PackageFetcher, PackageKind, PackageRef, add_block, builtin_block_catalog, find_builtin_block,
     install_package, load_publishable_dir, remove_block, upgrade_block,
 };
+use blok_runtime_grpc::GrpcSidecarPlugin;
 use blok_runtime_wasm::{WasiNodeHandler, WasmHost, WasmHostConfig};
 use blok_triggers::{LocalScriptNodeHandler, LocalWorkerPool, discover_local_handler};
 use serde_json::{Value, json};
@@ -325,8 +326,9 @@ pub(crate) struct AssembledProjectEngine {
     pub shapes: BTreeMap<String, WorkflowShape>,
 }
 
-/// Shared DRY builder uniting S10 secrets, locked WASI 0.2 nodes, persistent local workers (Node/Bun/Python), and workflows.
-pub(crate) fn build_project_engine(
+/// Shared DRY builder uniting S10 secrets, locked WASI 0.2 nodes, gRPC sidecars (all 10 Blok 2
+/// languages), persistent local workers (Node/Bun/Python), and workflows.
+pub(crate) async fn build_project_engine(
     project_dir: &Path,
     project: &BlokProjectConfig,
     journal: Option<Arc<dyn RunJournal>>,
@@ -350,10 +352,17 @@ pub(crate) fn build_project_engine(
         builder = builder.logger(log);
     }
 
-    let registered_ids = register_locked_wasi_nodes(project_dir, &mut builder)?;
+    let mut registered_ids = register_locked_wasi_nodes(project_dir, &mut builder)?;
+    let grpc_contracts =
+        register_grpc_sidecar_nodes(project, &mut builder, &mut registered_ids).await?;
     let prefer_bun = project.runtimes.enabled.contains_key(RUNTIME_BUN);
     let worker_pool = Arc::new(LocalWorkerPool::new());
-    let contracts: Vec<NodeContract> = loaded.contracts.values().cloned().collect();
+    let mut contracts: Vec<NodeContract> = loaded.contracts.values().cloned().collect();
+    for c in grpc_contracts {
+        if !contracts.iter().any(|existing| existing.id == c.id) {
+            contracts.push(c);
+        }
+    }
 
     for (id, contract) in loaded.contracts {
         if registered_ids.contains(&id) {
@@ -392,7 +401,44 @@ pub(crate) fn build_project_engine(
     })
 }
 
-/// `blokctl run <workflow-id> --input '{}'` — verifies host runtimes first, loads WASI + local nodes, and runs.
+async fn register_grpc_sidecar_nodes(
+    project: &BlokProjectConfig,
+    builder: &mut EngineBuilder,
+    registered: &mut std::collections::BTreeSet<String>,
+) -> Result<Vec<NodeContract>, BlokError> {
+    let mgr = RuntimeManager::with_builtin_catalog();
+    let mut discovered_contracts = Vec::new();
+    for (rt_id, cfg) in &project.runtimes.enabled {
+        // Local script workers run via PersistentLocalWorker unless explicitly given a gRPC endpoint.
+        let is_local_worker = matches!(
+            rt_id.as_str(),
+            RUNTIME_NODEJS | RUNTIME_BUN | RUNTIME_PYTHON3
+        );
+        let has_explicit_target =
+            cfg.endpoint.is_some() || (!is_local_worker && cfg.port.is_some());
+        if !has_explicit_target {
+            continue;
+        }
+        let Some(spec) = mgr.spec(rt_id) else {
+            continue;
+        };
+        if !matches!(spec.transport, RuntimeTransport::GrpcSidecar { .. }) {
+            continue;
+        }
+        let plugin = GrpcSidecarPlugin::new(spec.clone());
+        let handlers = plugin.load_handlers(cfg).await?;
+        for handler in handlers {
+            let contract = handler.contract().clone();
+            registered.insert(contract.id.clone());
+            discovered_contracts.push(contract);
+            let next = std::mem::take(builder).node(handler);
+            *builder = next;
+        }
+    }
+    Ok(discovered_contracts)
+}
+
+/// `blokctl run <workflow-id> --input '{}'` — verifies host runtimes first, loads WASI + gRPC + local nodes, and runs.
 pub async fn cmd_run(
     project_dir: &Path,
     target_id: &str,
@@ -403,7 +449,7 @@ pub async fn cmd_run(
     let project = BlokProjectConfig::load(project_dir)?;
     RuntimeManager::with_builtin_catalog().assert_project_ready(&project.runtimes, probe)?;
 
-    let assembled = build_project_engine(project_dir, &project, None, None, None, None)?;
+    let assembled = build_project_engine(project_dir, &project, None, None, None, None).await?;
     let input: Value = serde_json::from_str(input_json)
         .map_err(|e| BlokError::invalid_input(format!("Invalid --input JSON: {e}"), "cli.run"))?;
     let out = assembled

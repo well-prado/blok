@@ -15,11 +15,12 @@ cargo test --offline --workspace
 
 # Building modular apps with native blokctl
 blokctl runtime list                                     # Probe host OS runtimes (16 pluggable runtimes)
-blokctl init <app> --runtimes runtime.wasi,runtime.nodejs,runtime.python3
+blokctl runtime add go --endpoint http://127.0.0.1:9001  # Wire any of the 10 gRPC sidecars (go/rust/java/kotlin/csharp/php/ruby/elixir/swift/dart)
+blokctl init <app> --runtimes runtime.wasi,runtime.nodejs,runtime.bun,runtime.python3
 blokctl blocks list                                      # Inspect 8 official ejectable modular blocks
 blokctl add block @blok/auth --db sql                    # Eject modular block (also: billing, notifications, storage, queue, mail, webhooks, teams)
 blokctl install @blok/stripe --require-provenance        # Install Layer 1 SRI-verified WASI 0.2 package into blok.lock
-blokctl new node <domain/name@1> --runtime python3       # Scaffold closed contract + .mjs/.ts/.py handler
+blokctl new node <domain/name@1> --runtime <lang>        # Scaffold closed contract + starter handler (13 languages: nodejs/bun/python3 + 10 gRPC sidecars)
 blokctl new workflow <name> --node <domain/name@1>       # Scaffold workflow wired to .blok/project-workflow.schema.json
 blokctl check && blokctl doctor                          # Static type/auth/effect check + SRI & host runtime check
 blokctl dev --port 3000                                  # Dev: HTTP + OpenAPI + MCP + Studio (/__blok) + SQLite (.blok/dev.sqlite)

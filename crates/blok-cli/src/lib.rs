@@ -280,6 +280,12 @@ pub enum RuntimeAction {
         runtime: String,
         #[arg(long)]
         allow_missing: bool,
+        /// Optional gRPC sidecar endpoint URL (e.g. `http://127.0.0.1:9001`).
+        #[arg(long)]
+        endpoint: Option<String>,
+        /// Optional gRPC sidecar port on `127.0.0.1`.
+        #[arg(long)]
+        port: Option<u16>,
     },
     Remove {
         runtime: String,
@@ -547,7 +553,16 @@ fn dispatch_runtime(
         RuntimeAction::Add {
             runtime,
             allow_missing,
-        } => cmd_runtime_add(dir, &runtime, allow_missing, probe),
+            endpoint,
+            port,
+        } => cmd_runtime_add(
+            dir,
+            &runtime,
+            allow_missing,
+            endpoint.as_deref(),
+            port,
+            probe,
+        ),
         RuntimeAction::Remove { runtime } => cmd_runtime_remove(dir, &runtime),
     }
 }

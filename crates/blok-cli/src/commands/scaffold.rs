@@ -1,45 +1,24 @@
 //! `blokctl new node` and `blokctl new workflow` scaffolding commands.
 
+use std::fmt::Write as _;
 use std::path::Path;
 
-use blok_domain::{BlokError, RUNTIME_BUN, RUNTIME_NODEJS, RUNTIME_PYTHON3, normalize_runtime_id};
+use blok_domain::{BlokError, normalize_runtime_id};
 
+use crate::commands::scaffold_templates::render_node_template;
 use crate::project::{cli_io, load_project_units, write_dynamic_workflow_schema};
 
-/// `blokctl new node <domain/name@1> [--runtime nodejs|bun|python3]`
+/// `blokctl new node <domain/name@1> [--runtime nodejs|bun|python3|go|rust|java|kotlin|csharp|php|ruby|elixir|swift|dart]`
 pub fn cmd_new_node(project_dir: &Path, node_id: &str, runtime: &str) -> Result<String, BlokError> {
     let (domain, stem) = parse_node_id_parts(node_id)?;
     let (canonical_rt, _) = normalize_runtime_id(runtime);
-    let normalized = canonical_rt.trim().to_ascii_lowercase();
-    let (resolved_rt, ext, template) = match normalized.as_str() {
-        RUNTIME_PYTHON3 | "python3" | "python" | "py" => (
-            RUNTIME_PYTHON3,
-            "py",
-            format!(
-                "# Node implementation for {node_id} (Python 3 persistent worker)\ndef execute(input, ctx):\n    return {{\"ok\": True, \"echo\": input}}\n"
-            ),
-        ),
-        RUNTIME_BUN | "bun" => (
-            RUNTIME_BUN,
-            "ts",
-            format!(
-                "// Node implementation for {node_id} (Bun TypeScript persistent worker)\nexport default async function execute(input: Record<string, unknown>, _ctx: unknown) {{\n  return {{ ok: true, echo: input }};\n}}\n"
-            ),
-        ),
-        _ => (
-            RUNTIME_NODEJS,
-            "mjs",
-            format!(
-                "// Node implementation for {node_id} ({RUNTIME_NODEJS} persistent worker)\nexport default async function execute(input, _ctx) {{\n  return {{ ok: true, echo: input }};\n}}\n"
-            ),
-        ),
-    };
+    let rendered = render_node_template(&canonical_rt, node_id, stem);
 
     let dir = project_dir.join("nodes").join(domain);
     std::fs::create_dir_all(&dir).map_err(|e| cli_io("mkdir nodes/<domain>", &e))?;
 
     let contract_path = dir.join(format!("{stem}.contract.json"));
-    let handler_path = dir.join(format!("{stem}.{ext}"));
+    let handler_path = dir.join(format!("{stem}.{}", rendered.ext));
     let contract_json = format!(
         r#"{{
   "id": "{node_id}",
@@ -62,16 +41,25 @@ pub fn cmd_new_node(project_dir: &Path, node_id: &str, runtime: &str) -> Result<
     );
 
     std::fs::write(&contract_path, contract_json).map_err(|e| cli_io("write contract", &e))?;
-    std::fs::write(&handler_path, template).map_err(|e| cli_io("write node handler", &e))?;
+    std::fs::write(&handler_path, rendered.source).map_err(|e| cli_io("write node handler", &e))?;
 
     let loaded = load_project_units(project_dir)?;
     let _ = write_dynamic_workflow_schema(project_dir, &loaded.contracts);
 
-    Ok(format!(
-        "Created node \"{node_id}\" ({resolved_rt}):\n  - {}\n  - {}\n",
+    let mut out = format!(
+        "Created node \"{node_id}\" ({}):\n  - {}\n  - {}\n",
+        rendered.runtime_id,
         contract_path.display(),
         handler_path.display()
-    ))
+    );
+    if let Some(port) = rendered.sidecar_port {
+        let _ = writeln!(
+            out,
+            "Connect gRPC sidecar: blokctl runtime add {} --endpoint http://127.0.0.1:{port}",
+            rendered.runtime_id
+        );
+    }
+    Ok(out)
 }
 
 /// `blokctl new workflow <name> [--method POST] [--path /<name>] [--node <id>]`

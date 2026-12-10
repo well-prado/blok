@@ -234,8 +234,8 @@ impl ProjectReadinessReport {
     }
 }
 
-/// Normalizes ADR 0016 legacy JavaScript aliases (`nodejs`, `typescript`, `ts`) to `runtime.nodejs`
-/// with an actionable diagnostic; never silently selects Bun or Deno.
+/// Normalizes runtime identifiers and ADR 0016 legacy JavaScript aliases (`nodejs`, `typescript`, `ts`)
+/// into canonical `runtime.*` IDs; never silently selects Bun or Deno for legacy JS aliases.
 pub fn normalize_runtime_id(raw: &str) -> (String, Option<String>) {
     let trimmed = raw.trim();
     match trimmed {
@@ -245,6 +245,19 @@ pub fn normalize_runtime_id(raw: &str) -> (String, Option<String>) {
                 "Legacy runtime alias \"{trimmed}\" normalized to \"{RUNTIME_NODEJS}\" (ADR 0016); update blok.json to \"{RUNTIME_NODEJS}\"."
             )),
         ),
+        "wasi" | "wasm" => (RUNTIME_WASI.to_owned(), None),
+        "bun" => (RUNTIME_BUN.to_owned(), None),
+        "python3" | "python" | "py" => (RUNTIME_PYTHON3.to_owned(), None),
+        "go" | "golang" => (RUNTIME_GO.to_owned(), None),
+        "rust" | "rs" => (RUNTIME_RUST.to_owned(), None),
+        "java" => (RUNTIME_JAVA.to_owned(), None),
+        "kotlin" | "kt" => (RUNTIME_KOTLIN.to_owned(), None),
+        "csharp" | "cs" | "dotnet" => (RUNTIME_CSHARP.to_owned(), None),
+        "php" => (RUNTIME_PHP.to_owned(), None),
+        "ruby" | "rb" => (RUNTIME_RUBY.to_owned(), None),
+        "elixir" | "ex" => (RUNTIME_ELIXIR.to_owned(), None),
+        "swift" => (RUNTIME_SWIFT.to_owned(), None),
+        "dart" => (RUNTIME_DART.to_owned(), None),
         other => (other.to_owned(), None),
     }
 }

@@ -15,7 +15,7 @@ before creating or editing nodes, workflows, or runtimes.
 ## 1. Check Project Runtimes & Built-In Blocks First
 
 1. Read `blok.json` to see which pluggable runtimes are enabled (`runtime.wasi`, `runtime.nodejs`, `runtime.bun`, `runtime.python3`, etc.).
-2. Run `blokctl runtime list` to verify what is installed on this machine. Add a runtime with `blokctl runtime add <runtime>` (fails closed with OS install instructions if missing).
+2. Run `blokctl runtime list` to verify what is installed on this machine. Add a runtime with `blokctl runtime add <runtime>` (or `blokctl runtime add <go|rust|java|kotlin|csharp|php|ruby|elixir|swift|dart> --endpoint http://127.0.0.1:<port>` for gRPC sidecars; fails closed with OS install instructions if missing).
 3. **Reuse ready-made modules before coding from scratch** (`blokctl blocks list`):
 
 | If the app needs… | Use this ready-made module | Command | Nodes & HTTP routes included |
@@ -32,7 +32,7 @@ before creating or editing nodes, workflows, or runtimes.
 
 ## 2. Authoring Custom Nodes
 
-Scaffold a node with `blokctl new node <domain/name@1> --runtime nodejs|bun|python3`.
+Scaffold a node with `blokctl new node <domain/name@1> --runtime <nodejs|bun|python3|go|rust|java|kotlin|csharp|php|ruby|elixir|swift|dart>`.
 Every node is a sibling pair under `nodes/<domain>/`:
 
 - **`<name>.contract.json`** — language-neutral contract:
@@ -81,7 +81,8 @@ blokctl runtime list                                     # Check installed host 
 blokctl blocks list                                      # See all 8 ready-made modular blocks
 blokctl add block @blok/<auth|billing|notifications|storage|queue|mail|webhooks|teams> --db <adapter>
 blokctl install @blok/stripe --require-provenance        # Install Layer 1 WASI 0.2 package
-blokctl new node <domain/name@1> --runtime nodejs|bun|python3
+blokctl runtime add <lang> --endpoint http://127.0.0.1:<port>  # Connect any Blok gRPC sidecar runtime
+blokctl new node <domain/name@1> --runtime <nodejs|bun|python3|go|rust|java|kotlin|csharp|php|ruby|elixir|swift|dart>
 blokctl new workflow <name> --method POST --path /<route> --node <domain/name@1>
 blokctl connection add <provider> --name <alias> --field key=val
 blokctl check && blokctl doctor

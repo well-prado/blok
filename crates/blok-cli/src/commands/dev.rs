@@ -79,7 +79,7 @@ pub struct ServeOptions {
 }
 
 /// Assembles a ready-to-serve in-memory dev `BlokServer` without binding a TCP socket (for tests).
-pub fn build_project_dev_server(
+pub async fn build_project_dev_server(
     project_dir: &Path,
     studio_dir: Option<&Path>,
     probe: Arc<dyn HostBinaryProbe>,
@@ -95,12 +95,13 @@ pub fn build_project_dev_server(
         memory_stores(),
         Some(Arc::new(DevBearerAuthenticator)),
         true,
-    )?
+    )
+    .await?
     .server)
 }
 
 /// Assembles a production `BlokServer` without binding a TCP socket (fail-closed auth, no `dev:` tokens).
-pub fn build_project_prod_server(
+pub async fn build_project_prod_server(
     project_dir: &Path,
     jwt_secret: Option<&str>,
     enable_studio: bool,
@@ -121,7 +122,8 @@ pub fn build_project_prod_server(
         memory_stores(),
         auth,
         enable_studio,
-    )?
+    )
+    .await?
     .server)
 }
 
@@ -147,7 +149,8 @@ pub async fn cmd_dev(
         stores,
         Some(Arc::new(DevBearerAuthenticator)),
         true,
-    )?;
+    )
+    .await?;
     run_http_server(host, port, "dev", &store_label, true, false, 1_000, bundle).await
 }
 
@@ -181,7 +184,8 @@ pub async fn cmd_serve(
         stores,
         auth,
         opts.enable_studio,
-    )?;
+    )
+    .await?;
     run_http_server(
         &opts.host,
         opts.port,
@@ -375,7 +379,7 @@ fn resolve_db_dsn(
     ))
 }
 
-fn assemble_server(
+async fn assemble_server(
     project_dir: &Path,
     project: BlokProjectConfig,
     studio_dir: Option<&Path>,
@@ -392,7 +396,8 @@ fn assemble_server(
         Some(Arc::clone(&stores.trace)),
         obs.span_sink,
         obs.logger.clone(),
-    )?;
+    )
+    .await?;
     let engine = Arc::new(assembled.engine);
     let workflows = assembled.workflows;
     let mut builder =

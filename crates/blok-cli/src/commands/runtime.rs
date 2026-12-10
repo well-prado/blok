@@ -208,6 +208,8 @@ pub fn cmd_runtime_add(
     project_dir: &Path,
     runtime_id: &str,
     allow_missing: bool,
+    endpoint: Option<&str>,
+    port: Option<u16>,
     probe: &dyn HostBinaryProbe,
 ) -> Result<String, BlokError> {
     let mgr = RuntimeManager::with_builtin_catalog();
@@ -236,10 +238,14 @@ pub fn cmd_runtime_add(
     }
 
     let mut project = BlokProjectConfig::load(project_dir)?;
-    project
-        .runtimes
-        .enabled
-        .insert(canonical.clone(), EnabledRuntimeConfig::default());
+    project.runtimes.enabled.insert(
+        canonical.clone(),
+        EnabledRuntimeConfig {
+            endpoint: endpoint.map(ToOwned::to_owned),
+            port,
+            ..EnabledRuntimeConfig::default()
+        },
+    );
     project.save(project_dir)?;
 
     let mut msg = format!("Enabled runtime \"{canonical}\" in blok.json.\n");

@@ -22,6 +22,7 @@ blok-domain.workspace = true
 blok-engine.workspace = true
 blok-http.workspace = true
 blok-registry.workspace = true
+blok-runtime-grpc.workspace = true
 blok-runtime-wasm.workspace = true
 blok-server.workspace = true
 blok-store-memory.workspace = true
@@ -36,4 +37,7 @@ serde_json.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+blok-proto.workspace = true
+tokio-stream.workspace = true
+tonic.workspace = true
 tower.workspace = true

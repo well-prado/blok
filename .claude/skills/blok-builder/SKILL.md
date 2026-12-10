@@ -79,9 +79,11 @@ Choose the narrowest runtime for each node:
 Initialize or add runtimes:
 
 ```bash
-blokctl init <project-name> --runtimes runtime.wasi,runtime.nodejs,runtime.python3
+blokctl init <project-name> --runtimes runtime.wasi,runtime.nodejs,runtime.bun,runtime.python3
 # Or add later (fails closed with OS install commands if missing/outdated):
-blokctl runtime add runtime.python3
+blokctl runtime add python3
+# Or connect any of the 10 gRPC sidecar runtimes (auto-discovers nodes via ListNodes + Health):
+blokctl runtime add go --endpoint http://127.0.0.1:9001
 ```
 
 ---
@@ -94,6 +96,7 @@ Always scaffold first so the contract, handler, and `.blok/project-workflow.sche
 blokctl new node <domain>/<name>@1 --runtime nodejs   # creates .contract.json + .mjs
 blokctl new node <domain>/<name>@1 --runtime bun      # creates .contract.json + .ts
 blokctl new node <domain>/<name>@1 --runtime python3  # creates .contract.json + .py
+blokctl new node <domain>/<name>@1 --runtime go       # also supports rust, java, kotlin, csharp, php, ruby, elixir, swift, dart (gRPC sidecars)
 ```
 
 ### Contract Rules (`nodes/<domain>/<name>.contract.json`)
