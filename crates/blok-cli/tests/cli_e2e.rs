@@ -471,3 +471,142 @@ fn compiled_blokctl_binary_runs_e2e_from_empty_directory() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn production_s10_env_secrets_and_background_queue_workers_work_end_to_end() {
+    use blok_cli::commands::dev::spawn_background_workers;
+    use blok_cli::commands::workflow::{merge_connections_from_env, merge_connections_from_json};
+    use blok_domain::{
+        Entry, JsonSchema, NodeContract, OrderedInputs, QueueTrigger, Step, Trigger, Workflow,
+    };
+    use blok_engine::{
+        DispatchItem, DispatchStatus, DispatchStore, EngineBuilder, MemorySecretStore, SecretStore,
+    };
+    use blok_store_memory::MemoryStore;
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    struct CountNode {
+        contract: NodeContract,
+        hits: Arc<AtomicU32>,
+    }
+    #[async_trait::async_trait]
+    impl blok_engine::NodeHandler for CountNode {
+        fn contract(&self) -> &NodeContract {
+            &self.contract
+        }
+        async fn run(
+            &self,
+            _input: Value,
+            _ctx: &blok_engine::NodeContext,
+        ) -> Result<Value, blok_domain::BlokError> {
+            self.hits.fetch_add(1, Ordering::SeqCst);
+            Ok(json!({ "done": true }))
+        }
+    }
+
+    // 1. S10 production secrets via BLOK_CONNECTIONS_JSON + BLOK_CONN_<ALIAS>__<FIELD>
+    let mut store = MemorySecretStore::new();
+    let n1 = merge_connections_from_json(
+        &mut store,
+        r#"{"prod-stripe":{"apiKey":"sk_live_from_json"}}"#,
+    )
+    .unwrap();
+    assert_eq!(n1, 1);
+    let n2 = merge_connections_from_env(
+        &mut store,
+        vec![(
+            "BLOK_CONN_resend__apiKey".to_owned(),
+            "re_live_from_env".to_owned(),
+        )],
+    );
+    assert_eq!(n2, 1);
+    let stripe = store.resolve_connection("prod-stripe").unwrap();
+    assert_eq!(
+        stripe.get("apiKey").map(String::as_str),
+        Some("sk_live_from_json")
+    );
+    let resend = store.resolve_connection("resend").unwrap();
+    assert_eq!(
+        resend.get("apiKey").map(String::as_str),
+        Some("re_live_from_env")
+    );
+
+    // 2. Background worker poller drains DispatchStore queue jobs and exits cleanly on shutdown
+
+    let hits = Arc::new(AtomicU32::new(0));
+    let mut out = BTreeMap::new();
+    out.insert("done".to_owned(), JsonSchema::kind("boolean"));
+    let contract = NodeContract::new(
+        "jobs/count@1",
+        JsonSchema::object(BTreeMap::new(), vec![]),
+        JsonSchema::object(out, vec!["done".to_owned()]).closed(),
+    );
+    let wf = Workflow {
+        schema: None,
+        name: "CountJob".to_owned(),
+        description: None,
+        version: Some("1.0.0".to_owned()),
+        trigger: Some(Trigger {
+            queue: Some(QueueTrigger {
+                name: "emails".to_owned(),
+                concurrency: None,
+            }),
+            ..Trigger::default()
+        }),
+        steps: vec![Entry::Step(Step {
+            name: "run".to_owned(),
+            node: "jobs/count@1".to_owned(),
+            inputs: OrderedInputs::new(),
+            connect: BTreeMap::new(),
+            condition: None,
+            each: None,
+            concurrency: None,
+            on_error: None,
+            undo: None,
+        })],
+        result: None,
+    };
+    let mem = Arc::new(MemoryStore::new());
+    let (engine, _) = EngineBuilder::new()
+        .node(Arc::new(CountNode {
+            contract,
+            hits: Arc::clone(&hits),
+        }))
+        .workflow("workflows/count-job@1", wf.clone())
+        .journal(Arc::clone(&mem) as Arc<dyn blok_engine::RunJournal>)
+        .build()
+        .unwrap();
+    let engine = Arc::new(engine);
+
+    mem.enqueue(&DispatchItem {
+        id: "job_1".to_owned(),
+        queue: "emails".to_owned(),
+        payload: json!({ "to": "a@b.com" }),
+        status: DispatchStatus::Pending,
+        claimed_by: None,
+        lease_until_ms: None,
+        attempts: 0,
+        created_at_ms: 0,
+    })
+    .await
+    .unwrap();
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    let dispatch = Arc::clone(&mem) as Arc<dyn DispatchStore>;
+    let handle = spawn_background_workers(
+        engine,
+        &dispatch,
+        &[("workflows/count-job@1".to_owned(), wf)],
+        50,
+        rx,
+    );
+    for _ in 0..20 {
+        if hits.load(Ordering::SeqCst) == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    let _ = tx.send(true);
+    handle.await.unwrap();
+}

@@ -170,6 +170,12 @@ pub enum Command {
         /// Optional path to built `apps/studio/dist` static SPA directory.
         #[arg(long)]
         studio_dir: Option<PathBuf>,
+        /// Enable background durable wakeup (`wait`) and `DispatchStore` queue worker polling.
+        #[arg(long)]
+        workers: bool,
+        /// Polling interval in milliseconds for background wakeups/queue workers.
+        #[arg(long, default_value_t = 1000)]
+        poll_ms: u64,
     },
     /// Generate serverless scale-to-zero deployment files (`keda`, `cloudrun`, `fly`, `aws-lambda`).
     Deploy {
@@ -188,6 +194,9 @@ pub enum DeployAction {
         /// Container image reference (e.g. `ghcr.io/org/app:latest`).
         #[arg(long)]
         image: Option<String>,
+        /// Base `blokctl` binary image (defaults to `ghcr.io/well-prado/blokctl:latest`).
+        #[arg(long)]
+        base_image: Option<String>,
         /// Public host domain for KEDA `HTTPScaledObject` routing.
         #[arg(long)]
         domain: Option<String>,
@@ -328,9 +337,16 @@ pub async fn execute_cli(
                 DeployAction::Init {
                     target,
                     image,
+                    base_image,
                     domain,
                 },
-        } => cmd_deploy_init(dir, &target, image.as_deref(), domain.as_deref()),
+        } => cmd_deploy_init(
+            dir,
+            &target,
+            image.as_deref(),
+            base_image.as_deref(),
+            domain.as_deref(),
+        ),
     }
 }
 
@@ -366,6 +382,8 @@ async fn dispatch_server(
             jwt_secret,
             studio,
             studio_dir,
+            workers,
+            poll_ms,
         } => {
             let resolved_port = port
                 .or_else(|| std::env::var("PORT").ok().and_then(|v| v.parse().ok()))
@@ -378,6 +396,8 @@ async fn dispatch_server(
                 jwt_secret,
                 enable_studio: studio,
                 studio_dir,
+                enable_workers: workers,
+                poll_ms,
             };
             cmd_serve(dir, &opts, probe).await
         }

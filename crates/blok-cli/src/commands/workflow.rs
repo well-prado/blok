@@ -420,7 +420,87 @@ fn load_secret_store(project_dir: &Path) -> Result<MemorySecretStore, BlokError>
     for (alias, conn) in secrets_file.connections {
         store.insert(alias, conn.fields);
     }
+    if let Ok(raw_json) = std::env::var("BLOK_CONNECTIONS_JSON")
+        && !raw_json.trim().is_empty()
+    {
+        merge_connections_from_json(&mut store, &raw_json)?;
+    }
+    merge_connections_from_env(&mut store, std::env::vars());
     Ok(store)
+}
+
+/// Merges S10 managed connections from a JSON secret payload (e.g. `BLOK_CONNECTIONS_JSON` from
+/// Kubernetes Secrets, AWS Secrets Manager, or Fly Secrets) into `store`.
+pub fn merge_connections_from_json(
+    store: &mut MemorySecretStore,
+    raw_json: &str,
+) -> Result<usize, BlokError> {
+    let parsed: Value = serde_json::from_str(raw_json).map_err(|e| {
+        BlokError::new(
+            "invalid_connections_env",
+            format!("Invalid BLOK_CONNECTIONS_JSON: {e}"),
+            "cli.conn",
+            ErrorCategory::Configuration,
+        )
+    })?;
+    let Some(root) = parsed.as_object() else {
+        return Err(BlokError::new(
+            "invalid_connections_env",
+            "BLOK_CONNECTIONS_JSON must be a JSON object mapping connection aliases to field maps.",
+            "cli.conn",
+            ErrorCategory::Configuration,
+        ));
+    };
+    let map = root
+        .get("connections")
+        .and_then(Value::as_object)
+        .unwrap_or(root);
+    let mut count = 0;
+    for (alias, entry) in map {
+        let fields_obj = entry
+            .get("fields")
+            .and_then(Value::as_object)
+            .or_else(|| entry.as_object());
+        let Some(obj) = fields_obj else {
+            continue;
+        };
+        let mut fields = BTreeMap::new();
+        for (k, v) in obj {
+            if let Some(s) = v.as_str() {
+                fields.insert(k.clone(), s.to_owned());
+            }
+        }
+        if !fields.is_empty() {
+            store.insert(alias.clone(), fields);
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+/// Merges `BLOK_CONN_<ALIAS>__<FIELD>=value` environment variables into `store`.
+pub fn merge_connections_from_env<I>(store: &mut MemorySecretStore, vars: I) -> usize
+where
+    I: IntoIterator<Item = (String, String)>,
+{
+    let mut grouped: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    for (key, val) in vars {
+        if let Some(rest) = key.strip_prefix("BLOK_CONN_")
+            && let Some((alias, field)) = rest.split_once("__")
+            && !alias.is_empty()
+            && !field.is_empty()
+        {
+            grouped
+                .entry(alias.to_owned())
+                .or_default()
+                .insert(field.to_owned(), val);
+        }
+    }
+    let count = grouped.len();
+    for (alias, fields) in grouped {
+        store.insert(alias, fields);
+    }
+    count
 }
 
 fn register_locked_wasi_nodes(

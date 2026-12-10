@@ -1,0 +1,24 @@
+# Official minimal Linux image containing the native Blok 3 Rust `blokctl` binary.
+# Build locally or multi-arch:
+#   docker build -f dockerfiles/Dockerfile.blokctl -t blokctl:latest .
+#   docker buildx build --platform linux/amd64,linux/arm64 -f dockerfiles/Dockerfile.blokctl -t <your-user>/blokctl:latest --push .
+
+FROM rust:1-bookworm AS builder
+WORKDIR /src
+
+COPY Cargo.toml Cargo.lock rustfmt.toml clippy.toml ./
+COPY proto ./proto
+COPY crates ./crates
+
+RUN cargo build --release --locked -p blok-cli --bin blokctl \
+    && strip /src/target/release/blokctl
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=builder /src/target/release/blokctl /usr/local/bin/blokctl
+
+EXPOSE 8080
+ENTRYPOINT ["blokctl"]
+CMD ["--help"]
