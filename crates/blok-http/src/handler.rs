@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as B64;
 use blok_domain::error::{CODE_INVALID_INPUT, CODE_INVALID_SIGNATURE, CODE_NOT_IMPLEMENTED};
 use blok_domain::{AuthMode, AuthPolicy, HttpMethod, Principal, SignatureConfig, Workflow};
 use blok_engine::{CallOptions, Clock, Engine, Logger, NoopLogger, SystemClock};
@@ -53,6 +55,7 @@ pub struct HttpAnswer {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Value,
+    pub raw_body: Option<Vec<u8>>,
 }
 
 impl HttpAnswer {
@@ -62,6 +65,7 @@ impl HttpAnswer {
             status,
             headers: Vec::new(),
             body,
+            raw_body: None,
         }
     }
 }
@@ -214,11 +218,19 @@ fn unwrap_http_response(default_status: u16, out: Value) -> HttpAnswer {
                 .and_then(|n| u16::try_from(n).ok())
                 .unwrap_or(default_status);
             let headers = extract_response_headers(env.remove("headers"));
+            let raw_body = if let Some(Value::String(text)) = env.remove("rawText") {
+                Some(text.into_bytes())
+            } else if let Some(Value::String(b64)) = env.remove("rawBase64") {
+                B64.decode(b64).ok()
+            } else {
+                None
+            };
             let body = env.remove("body").unwrap_or(Value::Null);
             return HttpAnswer {
                 status,
                 headers,
                 body,
+                raw_body,
             };
         }
         return HttpAnswer::json(default_status, Value::Object(map));

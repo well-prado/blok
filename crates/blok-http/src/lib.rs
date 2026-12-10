@@ -4,6 +4,7 @@
 
 pub mod handler;
 pub mod jwt;
+pub mod multipart;
 pub mod openapi;
 pub mod signature;
 
@@ -12,5 +13,6 @@ pub use handler::{
     http_binding, validate_auth_bindings,
 };
 pub use jwt::{JwtHs256Authenticator, sign_jwt_hs256};
+pub use multipart::parse_multipart_form_data;
 pub use openapi::openapi_document;
 pub use signature::{sign_hmac_hex, verify_signature};

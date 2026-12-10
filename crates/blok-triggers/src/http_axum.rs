@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::header::{HeaderName, HeaderValue as AxumHeaderValue};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -12,7 +12,10 @@ use axum::routing::{MethodRouter, delete, get, patch, post, put};
 use axum::{Json, Router};
 use blok_domain::HttpMethod;
 use blok_engine::{Clock, Engine, Logger, NoopLogger, SystemClock};
-use blok_http::{AnswerOptions, Authenticator, HeaderValue, HttpBinding, HttpRequest, answer};
+use blok_http::{
+    AnswerOptions, Authenticator, HeaderValue, HttpBinding, HttpRequest, answer,
+    parse_multipart_form_data,
+};
 use serde_json::{Map, Value};
 
 /// Configuration injected into the Axum HTTP adapter (DIP — zero globals).
@@ -87,7 +90,7 @@ pub fn build_http_router(
                 .route(&with_slash, handler_router);
         }
     }
-    router
+    router.layer(DefaultBodyLimit::max(10 * 1024 * 1024))
 }
 
 /// Serves a generated `OpenAPI` 3.1 document at `GET /openapi.json`.
@@ -139,6 +142,9 @@ async fn handle_request(
             out_headers.append(name, val);
         }
     }
+    if let Some(raw) = ans.raw_body {
+        return (status, out_headers, raw).into_response();
+    }
     if status == StatusCode::NO_CONTENT || (status.is_redirection() && ans.body.is_null()) {
         return (status, out_headers).into_response();
     }
@@ -149,10 +155,13 @@ fn parse_body(content_type: &str, raw: &[u8]) -> Value {
     if raw.is_empty() {
         return Value::Object(Map::new());
     }
-    if content_type
-        .to_ascii_lowercase()
-        .contains("application/x-www-form-urlencoded")
+    let ct_lower = content_type.to_ascii_lowercase();
+    if ct_lower.contains("multipart/form-data")
+        && let Some(mp) = parse_multipart_form_data(content_type, raw)
     {
+        return mp;
+    }
+    if ct_lower.contains("application/x-www-form-urlencoded") {
         return parse_form_urlencoded(&String::from_utf8_lossy(raw));
     }
     if let Ok(json_val) = serde_json::from_slice::<Value>(raw) {
