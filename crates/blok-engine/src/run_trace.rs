@@ -4,8 +4,10 @@
 //! Uses a Tokio task-local collector, so the domain `Span` stays transport-agnostic and
 //! concurrent requests never mix their spans.
 
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use blok_domain::Span;
 
@@ -18,6 +20,11 @@ tokio::task_local! {
 }
 
 static RUN_SEQ: AtomicU64 = AtomicU64::new(0);
+static INSTANCE_SALT: LazyLock<String> = LazyLock::new(|| {
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u32(std::process::id());
+    format!("{:08x}", hasher.finish() & 0xffff_ffff)
+});
 
 /// `SpanSink` decorator forwarding to the user sink AND to the current run collector (if any).
 pub(crate) struct RunTraceSink {
@@ -48,10 +55,10 @@ pub(crate) fn inside_traced_run() -> bool {
     RUN_COLLECTOR.try_with(|_| ()).is_ok()
 }
 
-/// Generates a unique, sortable run id when the caller supplied none.
+/// Generates a unique, sortable, multi-replica-safe run id when the caller supplied none.
 pub(crate) fn next_run_id(now_ms: u64) -> String {
     let seq = RUN_SEQ.fetch_add(1, Ordering::Relaxed);
-    format!("run_{now_ms}_{seq}")
+    format!("run_{now_ms}_{}_{seq}", *INSTANCE_SALT)
 }
 
 /// Executes `fut` inside a fresh collector scope and returns its output plus collected spans.

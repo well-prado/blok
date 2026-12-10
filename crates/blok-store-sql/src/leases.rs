@@ -28,15 +28,7 @@ impl ConcurrencyLeaseStore for SqlStore {
             .await
             .map_err(|e| map_sql_err("leases.acquire.begin", &e))?;
 
-        sqlx::query(
-            "DELETE FROM blok_leases WHERE scope = $1 AND lease_key = $2 AND expires_at_ms <= $3",
-        )
-        .bind(scope)
-        .bind(key)
-        .bind(to_i64(now_ms))
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| map_sql_err("leases.acquire.cleanup", &e))?;
+        lock_and_prune_leases(&mut tx, self.is_postgres, scope, key, now_ms).await?;
 
         let renewed = sqlx::query(
             "UPDATE blok_leases SET expires_at_ms = $1
@@ -56,17 +48,16 @@ impl ConcurrencyLeaseStore for SqlStore {
             return Ok(true);
         }
 
-        let count_row = sqlx::query(
+        let active: i64 = sqlx::query(
             "SELECT COUNT(*) AS cnt FROM blok_leases WHERE scope = $1 AND lease_key = $2",
         )
         .bind(scope)
         .bind(key)
         .fetch_one(&mut *tx)
         .await
-        .map_err(|e| map_sql_err("leases.acquire.count", &e))?;
-        let active: i64 = count_row
-            .try_get("cnt")
-            .map_err(|e| map_sql_err("leases.acquire.cnt", &e))?;
+        .map_err(|e| map_sql_err("leases.acquire.count", &e))?
+        .try_get("cnt")
+        .map_err(|e| map_sql_err("leases.acquire.cnt", &e))?;
         if active >= i64::from(limit) {
             return Ok(false);
         }
@@ -126,4 +117,31 @@ impl ConcurrencyLeaseStore for SqlStore {
             .map_err(|e| map_sql_err("leases.active_count.cnt", &e))?;
         Ok(u32_from_i64(cnt))
     }
+}
+
+async fn lock_and_prune_leases(
+    tx: &mut sqlx::Transaction<'_, sqlx::Any>,
+    is_postgres: bool,
+    scope: &str,
+    key: &str,
+    now_ms: u64,
+) -> Result<(), BlokError> {
+    if is_postgres {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))")
+            .bind(scope)
+            .bind(key)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| map_sql_err("leases.acquire.lock", &e))?;
+    }
+    sqlx::query(
+        "DELETE FROM blok_leases WHERE scope = $1 AND lease_key = $2 AND expires_at_ms <= $3",
+    )
+    .bind(scope)
+    .bind(key)
+    .bind(to_i64(now_ms))
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| map_sql_err("leases.acquire.cleanup", &e))?;
+    Ok(())
 }

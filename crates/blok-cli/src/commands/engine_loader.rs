@@ -1,0 +1,314 @@
+//! Project engine bootstrap uniting S10 secrets, locked WASI 0.2 nodes, gRPC sidecars,
+//! persistent local workers (`node`, `bun`, `python3`), and `blokctl run`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use blok_domain::{
+    BlokError, ErrorCategory, NodeContract, RUNTIME_BUN, RUNTIME_NODEJS, RUNTIME_PYTHON3,
+    RuntimeTransport, WasiComponentManifestV1, Workflow, WorkflowShape,
+};
+use blok_engine::{
+    CallOptions, Engine, EngineBuilder, HostBinaryProbe, Logger, MemorySecretStore, NodeContext,
+    NodeHandler, RunJournal, RuntimeManager, RuntimePlugin, SecretStore, SpanSink, TraceStore,
+};
+use blok_registry::{BlokLockfile, PackageKind, safe_rel_path, verify_sri};
+use blok_runtime_grpc::GrpcSidecarPlugin;
+use blok_runtime_wasm::{WasiNodeHandler, WasmHost, WasmHostConfig};
+use blok_triggers::{LocalScriptNodeHandler, LocalWorkerPool, discover_local_handler};
+use serde_json::{Value, json};
+
+use crate::project::{BlokProjectConfig, ConnectionSecretsFile, cli_io, load_project_units};
+
+struct ContractStubNode(NodeContract);
+
+#[async_trait]
+impl NodeHandler for ContractStubNode {
+    fn contract(&self) -> &NodeContract {
+        &self.0
+    }
+
+    async fn run(&self, _input: Value, _ctx: &NodeContext) -> Result<Value, BlokError> {
+        Err(BlokError::not_implemented(&self.0.id))
+    }
+}
+
+/// Assembled project engine, workflows, contracts, and inferred shapes shared by `run`, `dev`, and `serve`.
+pub(crate) struct AssembledProjectEngine {
+    pub engine: Engine,
+    pub workflows: Vec<(String, Workflow)>,
+    pub contracts: Vec<NodeContract>,
+    pub shapes: BTreeMap<String, WorkflowShape>,
+}
+
+/// Shared DRY builder uniting S10 secrets, SRI-verified WASI 0.2 nodes, gRPC sidecars (all 10 Blok 2
+/// languages), persistent local workers (Node/Bun/Python), and workflows.
+pub(crate) async fn build_project_engine(
+    project_dir: &Path,
+    project: &BlokProjectConfig,
+    journal: Option<Arc<dyn RunJournal>>,
+    trace_store: Option<Arc<dyn TraceStore>>,
+    span_sink: Option<Arc<dyn SpanSink>>,
+    logger: Option<Arc<dyn Logger>>,
+) -> Result<AssembledProjectEngine, BlokError> {
+    let loaded = load_project_units(project_dir)?;
+    let secret_store = load_secret_store(project_dir)?;
+    let mut builder = EngineBuilder::new()
+        .env(std::env::vars().collect())
+        .secrets(Arc::new(secret_store) as Arc<dyn SecretStore>);
+    if let Some(j) = journal {
+        builder = builder.journal(j);
+    }
+    if let Some(t) = trace_store {
+        builder = builder.trace_store(t);
+    }
+    if let Some(sink) = span_sink {
+        builder = builder.span_sink(sink);
+    }
+    if let Some(log) = logger {
+        builder = builder.logger(log);
+    }
+
+    let mut registered_ids = register_locked_wasi_nodes(project_dir, &mut builder)?;
+    let grpc_contracts =
+        register_grpc_sidecar_nodes(project, &mut builder, &mut registered_ids).await?;
+    let prefer_bun = project.runtimes.enabled.contains_key(RUNTIME_BUN);
+    let worker_pool = Arc::new(LocalWorkerPool::new());
+    let mut contracts: Vec<NodeContract> = loaded.contracts.values().cloned().collect();
+    for c in grpc_contracts {
+        if !contracts.iter().any(|existing| existing.id == c.id) {
+            contracts.push(c);
+        }
+    }
+
+    for (id, contract) in loaded.contracts {
+        if registered_ids.contains(&id) {
+            continue;
+        }
+        if let Some(contract_path) = loaded.contract_paths.get(&id)
+            && let Some((kind, handler_path)) = discover_local_handler(contract_path, prefer_bun)
+        {
+            builder = builder.node(Arc::new(LocalScriptNodeHandler::new(
+                contract,
+                kind,
+                handler_path,
+                Arc::clone(&worker_pool),
+            )));
+        } else {
+            builder = builder.node(Arc::new(ContractStubNode(contract)));
+        }
+    }
+    for (wf_id, wf) in &loaded.workflows {
+        builder = builder.workflow(wf_id.clone(), wf.clone());
+    }
+
+    let (engine, shapes) = builder.build().map_err(|problems| {
+        BlokError::new(
+            "workflow_check_failed",
+            problems.join("\n"),
+            "cli.engine",
+            ErrorCategory::Configuration,
+        )
+    })?;
+    Ok(AssembledProjectEngine {
+        engine,
+        workflows: loaded.workflows,
+        contracts,
+        shapes,
+    })
+}
+
+async fn register_grpc_sidecar_nodes(
+    project: &BlokProjectConfig,
+    builder: &mut EngineBuilder,
+    registered: &mut BTreeSet<String>,
+) -> Result<Vec<NodeContract>, BlokError> {
+    let mgr = RuntimeManager::with_builtin_catalog();
+    let mut discovered_contracts = Vec::new();
+    for (rt_id, cfg) in &project.runtimes.enabled {
+        // Local script workers run via PersistentLocalWorker unless explicitly given a gRPC endpoint.
+        let is_local_worker = matches!(
+            rt_id.as_str(),
+            RUNTIME_NODEJS | RUNTIME_BUN | RUNTIME_PYTHON3
+        );
+        let has_explicit_target =
+            cfg.endpoint.is_some() || (!is_local_worker && cfg.port.is_some());
+        if !has_explicit_target {
+            continue;
+        }
+        let Some(spec) = mgr.spec(rt_id) else {
+            continue;
+        };
+        if !matches!(spec.transport, RuntimeTransport::GrpcSidecar { .. }) {
+            continue;
+        }
+        let plugin = GrpcSidecarPlugin::new(spec.clone());
+        let handlers = plugin.load_handlers(cfg).await?;
+        for handler in handlers {
+            let contract = handler.contract().clone();
+            registered.insert(contract.id.clone());
+            discovered_contracts.push(contract);
+            let next = std::mem::take(builder).node(handler);
+            *builder = next;
+        }
+    }
+    Ok(discovered_contracts)
+}
+
+/// `blokctl run <workflow-id> --input '{}'` — verifies host runtimes first, loads WASI + gRPC + local nodes, and runs.
+pub async fn cmd_run(
+    project_dir: &Path,
+    target_id: &str,
+    input_json: &str,
+    run_id: Option<String>,
+    probe: &dyn HostBinaryProbe,
+) -> Result<String, BlokError> {
+    let project = BlokProjectConfig::load(project_dir)?;
+    RuntimeManager::with_builtin_catalog().assert_project_ready(&project.runtimes, probe)?;
+
+    let assembled = build_project_engine(project_dir, &project, None, None, None, None).await?;
+    let input: Value = serde_json::from_str(input_json)
+        .map_err(|e| BlokError::invalid_input(format!("Invalid --input JSON: {e}"), "cli.run"))?;
+    let out = assembled
+        .engine
+        .call_with_options(
+            target_id,
+            input,
+            CallOptions {
+                run_id,
+                ..CallOptions::default()
+            },
+        )
+        .await?;
+    let pretty = serde_json::to_string_pretty(&json!(out))
+        .map_err(|e| BlokError::unexpected(e.to_string(), "cli.run"))?;
+    Ok(format!("{pretty}\n"))
+}
+
+fn load_secret_store(project_dir: &Path) -> Result<MemorySecretStore, BlokError> {
+    let secrets_file = ConnectionSecretsFile::load_or_default(project_dir)?;
+    let mut store = MemorySecretStore::new();
+    for (alias, conn) in secrets_file.connections {
+        store.insert(alias, conn.fields);
+    }
+    if let Ok(raw_json) = std::env::var("BLOK_CONNECTIONS_JSON")
+        && !raw_json.trim().is_empty()
+    {
+        merge_connections_from_json(&mut store, &raw_json)?;
+    }
+    merge_connections_from_env(&mut store, std::env::vars());
+    Ok(store)
+}
+
+/// Merges S10 managed connections from a JSON secret payload (`BLOK_CONNECTIONS_JSON`).
+pub fn merge_connections_from_json(
+    store: &mut MemorySecretStore,
+    raw_json: &str,
+) -> Result<usize, BlokError> {
+    let parsed: Value = serde_json::from_str(raw_json).map_err(|e| {
+        BlokError::new(
+            "invalid_connections_env",
+            format!("Invalid BLOK_CONNECTIONS_JSON: {e}"),
+            "cli.conn",
+            ErrorCategory::Configuration,
+        )
+    })?;
+    let Some(root) = parsed.as_object() else {
+        return Err(BlokError::new(
+            "invalid_connections_env",
+            "BLOK_CONNECTIONS_JSON must be a JSON object mapping connection aliases to field maps.",
+            "cli.conn",
+            ErrorCategory::Configuration,
+        ));
+    };
+    let map = root
+        .get("connections")
+        .and_then(Value::as_object)
+        .unwrap_or(root);
+    let mut count = 0;
+    for (alias, entry) in map {
+        let fields_obj = entry
+            .get("fields")
+            .and_then(Value::as_object)
+            .or_else(|| entry.as_object());
+        let Some(obj) = fields_obj else {
+            continue;
+        };
+        let mut fields = BTreeMap::new();
+        for (k, v) in obj {
+            if let Some(s) = v.as_str() {
+                fields.insert(k.clone(), s.to_owned());
+            }
+        }
+        if !fields.is_empty() {
+            store.insert(alias.clone(), fields);
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+/// Merges `BLOK_CONN_<ALIAS>__<FIELD>=value` environment variables into `store`.
+pub fn merge_connections_from_env<I>(store: &mut MemorySecretStore, vars: I) -> usize
+where
+    I: IntoIterator<Item = (String, String)>,
+{
+    let mut grouped: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    for (key, val) in vars {
+        if let Some(rest) = key.strip_prefix("BLOK_CONN_")
+            && let Some((alias, field)) = rest.split_once("__")
+            && !alias.is_empty()
+            && !field.is_empty()
+        {
+            grouped
+                .entry(alias.to_owned())
+                .or_default()
+                .insert(field.to_owned(), val);
+        }
+    }
+    let count = grouped.len();
+    for (alias, fields) in grouped {
+        store.insert(alias, fields);
+    }
+    count
+}
+
+fn register_locked_wasi_nodes(
+    project_dir: &Path,
+    builder: &mut EngineBuilder,
+) -> Result<BTreeSet<String>, BlokError> {
+    let lockfile = BlokLockfile::load_or_default(&project_dir.join("blok.lock"))?;
+    let wasm_host = Arc::new(WasmHost::new(WasmHostConfig::default())?);
+    let mut registered = BTreeSet::new();
+    for pkg in lockfile.packages.values() {
+        if pkg.kind != PackageKind::WasiComponent {
+            continue;
+        }
+        let safe_contract = safe_rel_path(&pkg.contract_path, "cli.run")?;
+        let safe_artifact = safe_rel_path(&pkg.artifact_path, "cli.run")?;
+        let contract_raw = std::fs::read_to_string(project_dir.join(&safe_contract))
+            .map_err(|e| cli_io("read locked contract", &e))?;
+        let contract: NodeContract = serde_json::from_str(&contract_raw)
+            .map_err(|e| BlokError::invalid_input(e.to_string(), "cli.run"))?;
+        let artifact_abs = project_dir.join(&safe_artifact);
+        let manifest_path = artifact_abs.with_file_name("wasi-manifest.json");
+        let manifest_raw = std::fs::read_to_string(&manifest_path)
+            .map_err(|e| cli_io("read wasi-manifest.json", &e))?;
+        let manifest: WasiComponentManifestV1 = serde_json::from_str(&manifest_raw)
+            .map_err(|e| BlokError::invalid_input(e.to_string(), "cli.run"))?;
+        let wasm_bytes =
+            std::fs::read(&artifact_abs).map_err(|e| cli_io("read component.wasm", &e))?;
+        verify_sri(&wasm_bytes, &pkg.integrity, &pkg.name)?;
+        registered.insert(contract.id.clone());
+        let next = std::mem::take(builder).node(Arc::new(WasiNodeHandler::new(
+            contract,
+            manifest,
+            wasm_bytes,
+            Arc::clone(&wasm_host),
+        )));
+        *builder = next;
+    }
+    Ok(registered)
+}

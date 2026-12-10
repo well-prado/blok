@@ -6,14 +6,21 @@ pub mod runs;
 pub mod runtimes;
 pub mod static_ui;
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use axum::Router;
+use axum::extract::{Request, State};
+use axum::http::StatusCode;
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
 use blok_domain::{NodeContract, ProjectRuntimeConfig, Workflow};
 use blok_engine::{
     Clock, Engine, HostBinaryProbe, RunJournal, RuntimeManager, StudioMetadataStore, TraceStore,
 };
+use blok_http::{Authenticator, HeaderValue, HttpRequest};
+use serde_json::{Value, json};
 
 /// Dependencies injected into the modular Studio API router (all segregated ISP ports are optional).
 #[derive(Clone)]
@@ -29,6 +36,9 @@ pub struct StudioState {
     pub runtime_manager: Arc<RuntimeManager>,
     pub project_runtimes: Arc<ProjectRuntimeConfig>,
     pub binary_probe: Arc<dyn HostBinaryProbe>,
+    pub cached_runtimes: Arc<OnceLock<Value>>,
+    pub authenticator: Option<Arc<dyn Authenticator>>,
+    pub require_auth: bool,
 }
 
 impl std::fmt::Debug for StudioState {
@@ -45,11 +55,59 @@ impl std::fmt::Debug for StudioState {
 
 /// Mounts all Studio API endpoints and optional static SPA UI under `/__blok`.
 pub fn studio_router(state: StudioState) -> Router {
-    Router::new()
+    let require_auth = state.require_auth;
+    let auth_state = state.clone();
+    let router = Router::new()
         .merge(catalog::router())
         .merge(runs::router())
         .merge(metadata::router())
         .merge(runtimes::router())
         .merge(static_ui::router())
-        .with_state(state)
+        .with_state(state);
+    if require_auth {
+        router.layer(middleware::from_fn_with_state(
+            auth_state,
+            require_studio_auth,
+        ))
+    } else {
+        router
+    }
+}
+
+async fn require_studio_auth(
+    State(state): State<StudioState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let Some(auth) = &state.authenticator else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            axum::Json(
+                json!({ "error": "unauthenticated", "message": "Studio authentication required." }),
+            ),
+        )
+            .into_response();
+    };
+    let mut headers = BTreeMap::new();
+    for (name, val) in req.headers() {
+        if let Ok(s) = val.to_str() {
+            headers.insert(
+                name.as_str().to_ascii_lowercase(),
+                HeaderValue::Single(s.to_owned()),
+            );
+        }
+    }
+    let http_req = HttpRequest {
+        method: req.method().as_str().to_owned(),
+        headers,
+        ..HttpRequest::default()
+    };
+    if auth.authenticate(&http_req).await.is_none() {
+        return (
+            StatusCode::UNAUTHORIZED,
+            axum::Json(json!({ "error": "unauthenticated", "message": "Valid bearer token required for Studio." })),
+        )
+            .into_response();
+    }
+    next.run(req).await
 }

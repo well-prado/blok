@@ -39,12 +39,28 @@ pub struct BlobOffloader {
     seq: AtomicU64,
 }
 
+/// RAII guard removing an offloaded temp blob file once its gRPC call completes.
+#[derive(Debug)]
+pub struct BlobGuard {
+    path: PathBuf,
+}
+
+impl Drop for BlobGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
 impl BlobOffloader {
     pub fn new(config: BlobConfig) -> Self {
         Self {
             config,
             seq: AtomicU64::new(1),
         }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.config.dir
     }
 
     /// Offloads `raw_json` if it exceeds `threshold_bytes`, returning the wire bytes to transmit.
@@ -54,8 +70,21 @@ impl BlobOffloader {
         raw_json: Vec<u8>,
         node_id: &str,
     ) -> Result<Vec<u8>, BlokError> {
+        let (wire, guard) = self.maybe_offload_guarded(run_id, raw_json, node_id)?;
+        // Caller did not request auto-cleanup; keep file on disk for manual tests.
+        std::mem::forget(guard);
+        Ok(wire)
+    }
+
+    /// Offloads `raw_json` if it exceeds `threshold_bytes`, returning wire bytes + cleanup guard.
+    pub fn maybe_offload_guarded(
+        &self,
+        run_id: &str,
+        raw_json: Vec<u8>,
+        node_id: &str,
+    ) -> Result<(Vec<u8>, Option<BlobGuard>), BlokError> {
         if raw_json.len() <= self.config.threshold_bytes {
-            return Ok(raw_json);
+            return Ok((raw_json, None));
         }
         let safe_run = sanitize_segment(if run_id.is_empty() {
             "ephemeral"
@@ -92,9 +121,10 @@ impl BlobOffloader {
                 "codec": "json"
             }
         });
-        serde_json::to_vec(&sentinel).map_err(|err| {
+        let wire = serde_json::to_vec(&sentinel).map_err(|err| {
             BlokError::unexpected(format!("Failed to serialize blob sentinel: {err}"), node_id)
-        })
+        })?;
+        Ok((wire, Some(BlobGuard { path: full_path })))
     }
 
     /// Resolves a `$blokBlob` sentinel back to raw JSON bytes (validating against path traversal).

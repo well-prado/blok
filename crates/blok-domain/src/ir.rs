@@ -116,7 +116,7 @@ pub enum SignatureEncoding {
     Base64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SignatureConfig {
     pub scheme: SignatureScheme,
@@ -128,6 +128,18 @@ pub struct SignatureConfig {
     pub encoding: Option<SignatureEncoding>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prefix: Option<String>,
+}
+
+impl fmt::Debug for SignatureConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SignatureConfig")
+            .field("scheme", &self.scheme)
+            .field("secret", &"[REDACTED]")
+            .field("header", &self.header)
+            .field("encoding", &self.encoding)
+            .field("prefix", &self.prefix)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

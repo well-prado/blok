@@ -15,7 +15,7 @@ use blok_engine::{Clock, SystemClock};
 use serde_json::{Map, Value, json};
 
 use crate::handler::{Authenticator, HttpRequest};
-use crate::signature::{constant_time_eq, hmac_sha256};
+use crate::signature::{constant_time_eq, header_first, hmac_sha256};
 
 /// Constant-time HS256 JWT bearer authenticator for `blokctl serve` and production servers.
 pub struct JwtHs256Authenticator {
@@ -45,7 +45,11 @@ impl JwtHs256Authenticator {
     }
 
     /// Verifies a raw JWT string (`header.payload.signature`) and extracts its `Principal`.
+    #[allow(clippy::cast_precision_loss)]
     pub fn verify_token(&self, token: &str) -> Option<Principal> {
+        if self.secret.is_empty() {
+            return None;
+        }
         let mut parts = token.split('.');
         let header_b64 = parts.next()?;
         let payload_b64 = parts.next()?;
@@ -68,16 +72,18 @@ impl JwtHs256Authenticator {
 
         let payload: Map<String, Value> =
             serde_json::from_slice(&B64URL.decode(payload_b64).ok()?).ok()?;
-        let now_sec = self.clock.now_ms() / 1_000;
-        if let Some(exp) = payload.get("exp").and_then(Value::as_u64)
-            && now_sec >= exp
-        {
-            return None;
+        let now_sec = (self.clock.now_ms() as f64) / 1_000.0;
+        if let Some(exp_val) = payload.get("exp") {
+            let exp = exp_val.as_f64().filter(|v| v.is_finite())?;
+            if now_sec >= exp {
+                return None;
+            }
         }
-        if let Some(nbf) = payload.get("nbf").and_then(Value::as_u64)
-            && now_sec < nbf
-        {
-            return None;
+        if let Some(nbf_val) = payload.get("nbf") {
+            let nbf = nbf_val.as_f64().filter(|v| v.is_finite())?;
+            if now_sec < nbf {
+                return None;
+            }
         }
 
         let subject = payload
@@ -107,16 +113,12 @@ impl JwtHs256Authenticator {
 #[async_trait]
 impl Authenticator for JwtHs256Authenticator {
     async fn authenticate(&self, req: &HttpRequest) -> Option<Principal> {
-        let header = req
-            .headers
-            .get("authorization")
-            .or_else(|| req.headers.get("Authorization"))?
-            .first()?;
-        let token = header
-            .strip_prefix("Bearer ")
-            .or_else(|| header.strip_prefix("bearer "))?
-            .trim();
-        self.verify_token(token)
+        let header = header_first(&req.headers, "authorization")?;
+        let (scheme, rest) = header.split_once(' ')?;
+        if !scheme.eq_ignore_ascii_case("bearer") {
+            return None;
+        }
+        self.verify_token(rest.trim())
     }
 }
 

@@ -18,17 +18,15 @@ fn ensure_drivers() {
 #[derive(Debug, Clone)]
 pub struct SqlStore {
     pub(crate) pool: AnyPool,
+    pub(crate) is_postgres: bool,
 }
 
 impl SqlStore {
     /// Connects to a SQLite (`sqlite://...`, `sqlite::memory:`) or PostgreSQL (`postgres://...`) URL
     /// and ensures the Blok schema is initialized idempotently.
     pub async fn connect(database_url: &str) -> Result<Self, BlokError> {
-        let max_conns = if database_url.contains(":memory:") {
-            1
-        } else {
-            10
-        };
+        let is_sqlite = database_url.starts_with("sqlite");
+        let max_conns = if is_sqlite { 1 } else { 10 };
         Self::connect_with_max_connections(database_url, max_conns).await
     }
 
@@ -38,12 +36,21 @@ impl SqlStore {
         max_connections: u32,
     ) -> Result<Self, BlokError> {
         ensure_drivers();
+        let is_postgres = database_url.starts_with("postgres");
         let pool = AnyPoolOptions::new()
             .max_connections(max_connections)
             .connect(database_url)
             .await
             .map_err(|err| map_sql_err("connect", &err))?;
-        let store = Self { pool };
+        let store = Self { pool, is_postgres };
+        if !is_postgres && !database_url.contains(":memory:") {
+            let _ = sqlx::query("PRAGMA journal_mode = WAL")
+                .execute(&store.pool)
+                .await;
+            let _ = sqlx::query("PRAGMA busy_timeout = 5000")
+                .execute(&store.pool)
+                .await;
+        }
         store.migrate().await?;
         Ok(store)
     }
@@ -55,7 +62,10 @@ impl SqlStore {
 
     /// Wraps an already-configured `sqlx::AnyPool` (Dependency Inversion).
     pub fn from_pool(pool: AnyPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            is_postgres: false,
+        }
     }
 
     /// Runs idempotent DDL statements to create all Blok tables and indices.

@@ -247,6 +247,7 @@ pub fn normalize_runtime_id(raw: &str) -> (String, Option<String>) {
         ),
         "wasi" | "wasm" => (RUNTIME_WASI.to_owned(), None),
         "bun" => (RUNTIME_BUN.to_owned(), None),
+        "deno" => (RUNTIME_DENO.to_owned(), None),
         "python3" | "python" | "py" => (RUNTIME_PYTHON3.to_owned(), None),
         "go" | "golang" => (RUNTIME_GO.to_owned(), None),
         "rust" | "rs" => (RUNTIME_RUST.to_owned(), None),

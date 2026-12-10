@@ -75,6 +75,8 @@ pub const SCHEMA_STATEMENTS: &[&str] = &[
     )",
     "CREATE INDEX IF NOT EXISTS idx_blok_trace_runs_wf
         ON blok_trace_runs (workflow_id, started_at_ms)",
+    "CREATE INDEX IF NOT EXISTS idx_blok_trace_runs_started
+        ON blok_trace_runs (started_at_ms DESC, run_id ASC)",
     "CREATE TABLE IF NOT EXISTS blok_trace_spans (
         run_id TEXT NOT NULL,
         seq BIGINT NOT NULL,

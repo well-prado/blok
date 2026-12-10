@@ -87,7 +87,7 @@ impl QueueWorker {
             }
         });
         let opts = CallOptions {
-            run_id: Some(format!("job:{}", item.id)),
+            run_id: Some(format!("job:{}:{}", item.id, item.attempts)),
             ..CallOptions::default()
         };
 

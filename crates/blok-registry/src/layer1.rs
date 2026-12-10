@@ -112,7 +112,8 @@ pub fn persist_verified_artifact(
     )?;
 
     let safe_dir = sanitize_package_dir(&artifact.name);
-    let rel_dir = format!(".blok/packages/{safe_dir}/{}", artifact.version);
+    let version = validate_path_segment(&artifact.version, "registry.layer1")?;
+    let rel_dir = format!(".blok/packages/{safe_dir}/{version}");
     let abs_dir = project_dir.join(&rel_dir);
     std::fs::create_dir_all(&abs_dir).map_err(|e| io_err("mkdir package dir", &e))?;
 
@@ -203,7 +204,8 @@ impl LocalDirFetcher {
 
 impl PackageFetcher for LocalDirFetcher {
     fn fetch(&self, pkg: &PackageRef) -> Result<PackageArtifact, BlokError> {
-        let version = pkg.version.as_deref().unwrap_or("latest");
+        let version =
+            validate_path_segment(pkg.version.as_deref().unwrap_or("latest"), "registry.local")?;
         let dir = self
             .root
             .join(sanitize_package_dir(&pkg.name))
@@ -220,9 +222,13 @@ impl PackageFetcher for LocalDirFetcher {
                 ErrorCategory::NotFound,
             )
         })?;
-        let meta: LocalPackageMeta = serde_json::from_str(&meta_raw).map_err(|e| {
-            BlokError::invalid_input(format!("Invalid local package.json: {e}"), "registry.local")
-        })?;
+        let meta: crate::http_client::RemotePackageManifest = serde_json::from_str(&meta_raw)
+            .map_err(|e| {
+                BlokError::invalid_input(
+                    format!("Invalid local package.json: {e}"),
+                    "registry.local",
+                )
+            })?;
         let bytes = std::fs::read(dir.join("component.wasm"))
             .map_err(|e| io_err("read local component.wasm", &e))?;
         Ok(PackageArtifact {
@@ -238,19 +244,6 @@ impl PackageFetcher for LocalDirFetcher {
             bytes,
         })
     }
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LocalPackageMeta {
-    name: String,
-    version: String,
-    kind: PackageKind,
-    runtime: String,
-    integrity: Sha256Digest,
-    provenance: Option<ProvenanceRecord>,
-    contract: NodeContract,
-    wasi_manifest: Option<WasiComponentManifestV1>,
 }
 
 /// Built-in official WASI 0.2 connector catalog (`@blok/stripe`, `@blok/resend`) for zero-network demos.
@@ -459,14 +452,60 @@ fn build_wasi_manifest(
     }
 }
 
+/// Validates a single safe path segment (no `.`, `..`, slashes, or control chars).
+pub fn validate_path_segment<'a>(raw: &'a str, context: &str) -> Result<&'a str, BlokError> {
+    if raw.is_empty()
+        || raw == "."
+        || raw == ".."
+        || !raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err(BlokError::invalid_input(
+            format!("Unsafe path segment \"{raw}\"."),
+            context,
+        ));
+    }
+    Ok(raw)
+}
+
+/// Validates a relative file path against path traversal (`..`, root, or prefix components).
+pub fn safe_rel_path(raw: &str, context: &str) -> Result<PathBuf, BlokError> {
+    let mut clean = PathBuf::new();
+    for comp in Path::new(raw).components() {
+        match comp {
+            std::path::Component::Normal(part) => clean.push(part),
+            _ => {
+                return Err(BlokError::invalid_input(
+                    format!("Unsafe relative path \"{raw}\"."),
+                    context,
+                ));
+            }
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        return Err(BlokError::invalid_input(
+            "Relative path cannot be empty.",
+            context,
+        ));
+    }
+    Ok(clean)
+}
+
 pub(crate) fn sanitize_package_dir(name: &str) -> String {
-    name.chars()
+    let cleaned: String = name
+        .chars()
         .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
                 c
             } else {
                 '_'
             }
         })
-        .collect()
+        .collect();
+    if cleaned.is_empty() {
+        "pkg".to_owned()
+    } else {
+        cleaned
+    }
 }

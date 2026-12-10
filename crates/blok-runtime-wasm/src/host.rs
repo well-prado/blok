@@ -1,6 +1,7 @@
 //! Long-lived Wasmtime Component Model host with SHA-256 compilation cache, fuel, and epoch interruption.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -42,12 +43,21 @@ pub struct WasmHostStats {
     pub cached_components: usize,
 }
 
+const EPOCH_TICK_MS: u64 = 10;
+
 /// Long-lived Wasmtime Component Model host shared across all WASI nodes in the engine.
 pub struct WasmHost {
     engine: WasmEngine,
     linker: Linker<GuestState>,
     config: WasmHostConfig,
     cache: Mutex<BTreeMap<String, CachedComponent>>,
+    epoch_stop: Arc<AtomicBool>,
+}
+
+impl Drop for WasmHost {
+    fn drop(&mut self) {
+        self.epoch_stop.store(true, Ordering::Relaxed);
+    }
 }
 
 impl std::fmt::Debug for WasmHost {
@@ -162,11 +172,24 @@ impl WasmHost {
             )
         })?;
 
+        let epoch_stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&epoch_stop);
+        let ticker_engine = engine.clone();
+        let _ = std::thread::Builder::new()
+            .name("blok-wasi-epoch".to_owned())
+            .spawn(move || {
+                while !stop_flag.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(EPOCH_TICK_MS));
+                    ticker_engine.increment_epoch();
+                }
+            });
+
         Ok(Self {
             engine,
             linker,
             config,
             cache: Mutex::new(BTreeMap::new()),
+            epoch_stop,
         })
     }
 
@@ -204,8 +227,9 @@ impl WasmHost {
             ));
         }
 
-        let component =
-            self.get_or_compile(manifest.artifact.digest.as_str(), wasm_bytes, node_id)?;
+        let component = self
+            .get_or_compile(manifest.artifact.digest.as_str(), wasm_bytes, node_id)
+            .await?;
         let raw_output = self
             .run_component(node_id, &component, input_json, limits, connections, log)
             .await?;
@@ -228,7 +252,7 @@ impl WasmHost {
         })
     }
 
-    fn get_or_compile(
+    async fn get_or_compile(
         &self,
         digest: &str,
         wasm_bytes: &[u8],
@@ -241,16 +265,29 @@ impl WasmHost {
             return Ok(entry.component.clone());
         }
 
-        let compiled = Component::new(&self.engine, wasm_bytes).map_err(|err| {
-            BlokError::new(
-                "wasi_compile_failed",
-                format!("Failed to compile WASI component \"{node_id}\": {err}"),
-                node_id,
-                ErrorCategory::Configuration,
-            )
-        })?;
+        let engine = self.engine.clone();
+        let owned_bytes = wasm_bytes.to_vec();
+        let owned_id = node_id.to_owned();
+        let compiled = tokio::task::spawn_blocking(move || Component::new(&engine, &owned_bytes))
+            .await
+            .map_err(|err| {
+                BlokError::unexpected(
+                    format!("WASI compile task failed for \"{owned_id}\": {err}"),
+                    node_id,
+                )
+            })?
+            .map_err(|err| {
+                BlokError::new(
+                    "wasi_compile_failed",
+                    format!("Failed to compile WASI component \"{node_id}\": {err}"),
+                    node_id,
+                    ErrorCategory::Configuration,
+                )
+            })?;
 
-        if let Ok(mut guard) = self.cache.lock() {
+        if self.config.max_cached_components > 0
+            && let Ok(mut guard) = self.cache.lock()
+        {
             if guard.len() >= self.config.max_cached_components
                 && let Some(oldest_key) = guard
                     .iter()
@@ -281,6 +318,10 @@ impl WasmHost {
     ) -> Result<String, BlokError> {
         let store_limits = StoreLimitsBuilder::new()
             .memory_size(limits.max_memory_bytes)
+            .table_elements(10_000)
+            .instances(10)
+            .tables(10)
+            .memories(4)
             .build();
         let state = GuestState {
             wasi: WasiCtxBuilder::new().build(),
@@ -298,14 +339,9 @@ impl WasmHost {
         store.set_fuel(limits.fuel).map_err(|err| {
             BlokError::unexpected(format!("Failed to configure WASI fuel: {err}"), node_id)
         })?;
-        store.set_epoch_deadline(1);
-
-        let engine_for_timer = self.engine.clone();
-        let timeout_dur = Duration::from_millis(limits.max_duration_ms);
-        let timer = tokio::spawn(async move {
-            tokio::time::sleep(timeout_dur).await;
-            engine_for_timer.increment_epoch();
-        });
+        // Each invocation gets an independent deadline measured in shared 10ms epoch ticks.
+        let deadline_ticks = limits.max_duration_ms.div_ceil(EPOCH_TICK_MS).max(1);
+        store.set_epoch_deadline(deadline_ticks);
 
         let exec_res = async {
             let instance = BlokNode::instantiate_async(&mut store, component, &self.linker)
@@ -317,8 +353,6 @@ impl WasmHost {
                 .map_err(|err| map_wasmtime_error(&err, node_id))
         }
         .await;
-
-        timer.abort();
 
         match exec_res? {
             Ok(output) => Ok(output),

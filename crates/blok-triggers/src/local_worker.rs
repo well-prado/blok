@@ -16,16 +16,21 @@ use blok_domain::{
 use blok_engine::{NodeContext, NodeHandler};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
+
+const MAX_RESPONSE_LINE_BYTES: u64 = 16 * 1024 * 1024;
 
 const JS_WORKER_SCRIPT: &str = r#"
 import readline from "node:readline";
 import { pathToFileURL } from "node:url";
 
-const protoOut = process.stdout;
+const protoWrite = process.stdout.write.bind(process.stdout);
+process.stdout.write = process.stderr.write.bind(process.stderr);
 console.log = (...args) => process.stderr.write(args.join(" ") + "\n");
+console.info = console.log;
+console.debug = console.log;
 const cache = new Map();
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 
@@ -40,15 +45,15 @@ for await (const line of rl) {
     }
     const fn = mod.default ?? mod.execute;
     if (typeof fn !== "function") {
-      protoOut.write(JSON.stringify({ ok: false, code: "invalid_handler", message: `Module ${req.module} must export a default or execute(input, ctx) function.` }) + "\n");
+      protoWrite(JSON.stringify({ ok: false, code: "invalid_handler", message: `Module ${req.module} must export a default or execute(input, ctx) function.` }) + "\n");
       continue;
     }
     const output = await fn(req.input, req.ctx);
-    protoOut.write(JSON.stringify({ ok: true, output: output ?? {} }) + "\n");
+    protoWrite(JSON.stringify({ ok: true, output: output ?? {} }) + "\n");
   } catch (err) {
     const code = typeof err?.code === "string" && err.code ? err.code : "node_runtime_error";
     const message = err instanceof Error ? err.message : String(err);
-    protoOut.write(JSON.stringify({ ok: false, code, message }) + "\n");
+    protoWrite(JSON.stringify({ ok: false, code, message }) + "\n");
   }
 }
 "#;
@@ -156,9 +161,15 @@ struct WorkerResponse {
 }
 
 struct RunningWorker {
-    _child: Child,
+    child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
+}
+
+impl Drop for RunningWorker {
+    fn drop(&mut self) {
+        let _ = self.child.start_kill();
+    }
 }
 
 /// Persistent single-process worker handle (lazy-started and auto-restarted if exited).
@@ -184,6 +195,8 @@ impl PersistentLocalWorker {
     }
 
     /// Invokes `module_path` inside the persistent worker process (zero re-spawn per step).
+    /// Cancel-safe: if dropped mid-flight (timeout / client abort), the worker child is killed and
+    /// evicted so the next caller can never read a stale stdout frame from an earlier request.
     pub async fn execute(
         &self,
         node_id: &str,
@@ -192,19 +205,24 @@ impl PersistentLocalWorker {
         ctx: &NodeContext,
     ) -> Result<Value, BlokError> {
         let mut guard = self.state.lock().await;
-        if guard.is_none() {
-            *guard = Some(spawn_worker(self.kind, node_id)?);
-        }
-        let worker = guard.as_mut().ok_or_else(|| {
-            BlokError::unexpected("worker process state unexpectedly empty", node_id)
-        })?;
+        // Take ownership out of the Mutex while in flight; only put back on clean protocol completion.
+        let mut worker = match guard.take() {
+            Some(existing) => existing,
+            None => spawn_worker(self.kind, node_id)?,
+        };
 
-        let result = send_and_recv(worker, node_id, module_path, input, ctx).await;
+        let result = send_and_recv(&mut worker, node_id, module_path, input, ctx).await;
         match result {
-            Ok(Ok(val)) => Ok(val),
-            Ok(Err(node_err)) => Err(node_err),
+            Ok(Ok(val)) => {
+                *guard = Some(worker);
+                Ok(val)
+            }
+            Ok(Err(node_err)) => {
+                *guard = Some(worker);
+                Err(node_err)
+            }
             Err(transport_err) => {
-                *guard = None;
+                let _ = worker.child.start_kill();
                 Err(transport_err)
             }
         }
@@ -234,7 +252,7 @@ fn spawn_worker(kind: LocalWorkerKind, node_id: &str) -> Result<RunningWorker, B
         .take()
         .ok_or_else(|| BlokError::unexpected("worker stdout unavailable", node_id))?;
     Ok(RunningWorker {
-        _child: child,
+        child,
         stdin,
         stdout: BufReader::new(stdout),
     })
@@ -274,10 +292,10 @@ async fn send_and_recv(
         .await
         .map_err(|e| BlokError::unexpected(format!("flush worker stdin: {e}"), node_id))?;
 
-    let mut line = String::new();
-    let n = worker
-        .stdout
-        .read_line(&mut line)
+    let mut line_buf = Vec::new();
+    let n = (&mut worker.stdout)
+        .take(MAX_RESPONSE_LINE_BYTES)
+        .read_until(b'\n', &mut line_buf)
         .await
         .map_err(|e| BlokError::unexpected(format!("read worker stdout: {e}"), node_id))?;
     if n == 0 {
@@ -286,10 +304,19 @@ async fn send_and_recv(
             node_id,
         ));
     }
+    if line_buf.last() != Some(&b'\n') && n as u64 >= MAX_RESPONSE_LINE_BYTES {
+        return Err(BlokError::unexpected(
+            "persistent worker response exceeded maximum line size",
+            node_id,
+        ));
+    }
+    let line = String::from_utf8(line_buf)
+        .map_err(|e| BlokError::unexpected(format!("worker stdout invalid UTF-8: {e}"), node_id))?;
 
     let resp: WorkerResponse = serde_json::from_str(&line).map_err(|e| {
+        let preview: String = line.chars().take(160).collect();
         BlokError::unexpected(
-            format!("invalid worker JSON response ({e}): {line}"),
+            format!("invalid worker JSON response ({e}): {preview}"),
             node_id,
         )
     })?;

@@ -2,6 +2,8 @@
 //! durable background wakeups/queue workers, and `SIGTERM` graceful drain).
 
 use std::collections::BTreeMap;
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -95,6 +97,8 @@ pub async fn build_project_dev_server(
         memory_stores(),
         Some(Arc::new(DevBearerAuthenticator)),
         true,
+        false,
+        true,
     )
     .await?
     .server)
@@ -122,6 +126,8 @@ pub async fn build_project_prod_server(
         memory_stores(),
         auth,
         enable_studio,
+        true,
+        true,
     )
     .await?
     .server)
@@ -149,6 +155,8 @@ pub async fn cmd_dev(
         stores,
         Some(Arc::new(DevBearerAuthenticator)),
         true,
+        false,
+        memory,
     )
     .await?;
     run_http_server(host, port, "dev", &store_label, true, false, 1_000, bundle).await
@@ -184,6 +192,8 @@ pub async fn cmd_serve(
         stores,
         auth,
         opts.enable_studio,
+        true,
+        opts.memory,
     )
     .await?;
     run_http_server(
@@ -208,7 +218,14 @@ pub fn spawn_background_workers(
     mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-    let worker_id = format!("blok-worker-{}", std::process::id());
+    // Container PIDs are commonly 1 across replicas; mix a per-process random salt to keep leases unique.
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u32(std::process::id());
+    let worker_id = format!(
+        "blok-worker-{:08x}-{}",
+        hasher.finish() & 0xffff_ffff,
+        std::process::id()
+    );
     let mut queue_workers = Vec::new();
     for (wf_id, wf) in workflows {
         if let Some(trig) = &wf.trigger
@@ -227,9 +244,20 @@ pub fn spawn_background_workers(
     let period = Duration::from_millis(poll_ms.max(50));
     tokio::spawn(async move {
         loop {
-            let _ = engine.process_due_wakeups(32).await;
+            if let Err(err) = engine.process_due_wakeups(32).await {
+                eprintln!("[blok-worker] wakeup error: {}", err.message);
+            }
             for worker in &queue_workers {
-                let _ = worker.poll_once().await;
+                for _ in 0..32 {
+                    match worker.poll_once().await {
+                        Ok(Some(_)) => {}
+                        Ok(None) => break,
+                        Err(err) => {
+                            eprintln!("[blok-worker] queue poll error: {}", err.message);
+                            break;
+                        }
+                    }
+                }
             }
             tokio::select! {
                 () = tokio::time::sleep(period) => {},
@@ -379,6 +407,7 @@ fn resolve_db_dsn(
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn assemble_server(
     project_dir: &Path,
     project: BlokProjectConfig,
@@ -387,13 +416,17 @@ async fn assemble_server(
     stores: ServerStores,
     authenticator: Option<Arc<dyn Authenticator>>,
     enable_studio: bool,
+    studio_require_auth: bool,
+    is_memory: bool,
 ) -> Result<BuiltServerBundle, BlokError> {
     let obs = build_opt_in_observability(&project);
+    // Avoid unbounded in-memory trace accumulation in stateless production `--memory` mode.
+    let attach_trace = !is_memory || enable_studio;
     let assembled = build_project_engine(
         project_dir,
         &project,
         Some(Arc::clone(&stores.journal)),
-        Some(Arc::clone(&stores.trace)),
+        attach_trace.then(|| Arc::clone(&stores.trace)),
         obs.span_sink,
         obs.logger.clone(),
     )
@@ -406,9 +439,11 @@ async fn assemble_server(
                 title: project.name,
                 version: project.version,
                 enable_studio,
+                studio_require_auth,
                 enable_mcp: true,
                 enforce_runtime_readiness: false,
             })
+            .env(std::env::vars().collect())
             .contracts(assembled.contracts)
             .project_runtimes(project.runtimes)
             .binary_probe(probe)

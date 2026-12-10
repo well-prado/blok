@@ -461,4 +461,75 @@ async fn jwt_hs256_authenticator_validates_signature_exp_nbf_and_rejects_alg_non
         auth.verify_token("eyJhbGciOiJub25lIn0.eyJzdWIiOiJhZG1pbiJ9.")
             .is_none()
     );
+
+    // Float/negative/non-numeric `exp` and empty secret MUST fail closed
+    let expired_float = sign_jwt_hs256(
+        b"top-secret",
+        &json!({ "sub": "user_7", "exp": 1_699_999_999.5_f64 }),
+    );
+    assert!(auth.verify_token(&expired_float).is_none());
+    let bad_exp = sign_jwt_hs256(b"top-secret", &json!({ "sub": "user_7", "exp": "0" }));
+    assert!(auth.verify_token(&bad_exp).is_none());
+    let neg_exp = sign_jwt_hs256(b"top-secret", &json!({ "sub": "user_7", "exp": -1 }));
+    assert!(auth.verify_token(&neg_exp).is_none());
+    let empty_secret_auth = JwtHs256Authenticator::new(Vec::<u8>::new());
+    let empty_tok = sign_jwt_hs256(b"", &json!({ "sub": "user_7" }));
+    assert!(empty_secret_auth.verify_token(&empty_tok).is_none());
+}
+
+#[tokio::test]
+async fn each_loop_with_durable_journal_executes_every_item_distinctly() {
+    let calls = Arc::new(AtomicU32::new(0));
+    let mut secrets = MemorySecretStore::new();
+    secrets.insert(
+        "prod-stripe",
+        BTreeMap::from([("apiKey".to_owned(), "sk_live_test_12345".to_owned())]),
+    );
+    let journal = Arc::new(MemoryStore::new());
+
+    let wf = Workflow {
+        schema: None,
+        name: "BatchPay".to_owned(),
+        description: None,
+        version: Some("1.0.0".to_owned()),
+        trigger: None,
+        steps: vec![Entry::Step(Step {
+            name: "charge_each".to_owned(),
+            node: "stripe/charge@1".to_owned(),
+            inputs: OrderedInputs::from([("amount".to_owned(), json!("${item}"))]),
+            connect: BTreeMap::from([("stripe".to_owned(), "prod-stripe".to_owned())]),
+            condition: None,
+            each: Some("${request.body.amounts}".to_owned()),
+            concurrency: Some(2),
+            on_error: None,
+            undo: None,
+        })],
+        result: None,
+    };
+    let (engine, _) = EngineBuilder::new()
+        .node(Arc::new(StripeChargeNode {
+            contract: stripe_contract(),
+            calls: Arc::clone(&calls),
+        }))
+        .workflow("workflows/batch@1", wf)
+        .secrets(Arc::new(secrets) as Arc<dyn SecretStore>)
+        .journal(journal as Arc<dyn RunJournal>)
+        .build()
+        .unwrap();
+
+    let out = engine
+        .call_with_options(
+            "workflows/batch@1",
+            json!({ "body": { "amounts": [100, 200, 300] } }),
+            CallOptions {
+                run_id: Some("run_each_journal".to_owned()),
+                ..CallOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(out[0]["receiptId"], "rc_100");
+    assert_eq!(out[1]["receiptId"], "rc_200");
+    assert_eq!(out[2]["receiptId"], "rc_300");
 }

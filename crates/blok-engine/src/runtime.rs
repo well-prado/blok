@@ -257,6 +257,10 @@ fn probe_requirement(
                         required: min.clone(),
                     }
                 }
+                (Some(min), None) => BinaryCheckOutcome::VersionTooOld {
+                    found: "unknown".to_owned(),
+                    required: min.clone(),
+                },
                 _ => BinaryCheckOutcome::Installed { version: detected },
             }
         }

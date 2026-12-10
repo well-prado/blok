@@ -89,22 +89,35 @@ fn extract_record_key(body: &Value, fallback: &str) -> String {
         .map_or_else(|| fallback.to_owned(), ToOwned::to_owned)
 }
 
+fn require_store(
+    state: &StudioState,
+) -> Result<&dyn blok_engine::StudioMetadataStore, (StatusCode, Json<Value>)> {
+    state.metadata_store.as_deref().ok_or_else(|| {
+        (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({ "error": "metadata_store_not_configured" })),
+        )
+    })
+}
+
+fn err_response(err: &blok_domain::BlokError) -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": err.code, "message": err.message })),
+    )
+}
+
 async fn list_namespace(
     State(state): State<StudioState>,
     Path(namespace): Path<String>,
 ) -> (StatusCode, Json<Value>) {
-    let Some(store) = &state.metadata_store else {
-        return (
-            StatusCode::NOT_IMPLEMENTED,
-            Json(json!({ "error": "metadata_store_not_configured" })),
-        );
+    let store = match require_store(&state) {
+        Ok(s) => s,
+        Err(resp) => return resp,
     };
     match store.list(&namespace).await {
         Ok(items) => (StatusCode::OK, Json(json!({ "items": items }))),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": err.code, "message": err.message })),
-        ),
+        Err(err) => err_response(&err),
     }
 }
 
@@ -112,19 +125,14 @@ async fn get_entry(
     State(state): State<StudioState>,
     Path((namespace, key)): Path<(String, String)>,
 ) -> (StatusCode, Json<Value>) {
-    let Some(store) = &state.metadata_store else {
-        return (
-            StatusCode::NOT_IMPLEMENTED,
-            Json(json!({ "error": "metadata_store_not_configured" })),
-        );
+    let store = match require_store(&state) {
+        Ok(s) => s,
+        Err(resp) => return resp,
     };
     match store.get(&namespace, &key).await {
         Ok(Some(item)) => (StatusCode::OK, Json(json!({ "item": item }))),
         Ok(None) => (StatusCode::NOT_FOUND, Json(json!({ "error": "not_found" }))),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": err.code, "message": err.message })),
-        ),
+        Err(err) => err_response(&err),
     }
 }
 
@@ -133,11 +141,9 @@ async fn put_entry(
     Path((namespace, key)): Path<(String, String)>,
     Json(value): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
-    let Some(store) = &state.metadata_store else {
-        return (
-            StatusCode::NOT_IMPLEMENTED,
-            Json(json!({ "error": "metadata_store_not_configured" })),
-        );
+    let store = match require_store(&state) {
+        Ok(s) => s,
+        Err(resp) => return resp,
     };
     let rec = MetadataRecord {
         namespace,
@@ -147,10 +153,7 @@ async fn put_entry(
     };
     match store.put(&rec).await {
         Ok(()) => (StatusCode::OK, Json(json!({ "item": rec }))),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": err.code, "message": err.message })),
-        ),
+        Err(err) => err_response(&err),
     }
 }
 
@@ -158,17 +161,12 @@ async fn delete_entry(
     State(state): State<StudioState>,
     Path((namespace, key)): Path<(String, String)>,
 ) -> (StatusCode, Json<Value>) {
-    let Some(store) = &state.metadata_store else {
-        return (
-            StatusCode::NOT_IMPLEMENTED,
-            Json(json!({ "error": "metadata_store_not_configured" })),
-        );
+    let store = match require_store(&state) {
+        Ok(s) => s,
+        Err(resp) => return resp,
     };
     match store.delete(&namespace, &key).await {
         Ok(deleted) => (StatusCode::OK, Json(json!({ "deleted": deleted }))),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": err.code, "message": err.message })),
-        ),
+        Err(err) => err_response(&err),
     }
 }

@@ -46,6 +46,6 @@ pub use runtime::{
     builtin_runtime_catalog, extract_semver_triple, normalize_runtime_id, version_meets_min,
 };
 pub use schema::{
-    JsonSchema, coerce_request, format_json_value, normalize_json_value, required_paths,
+    JsonSchema, coerce_request, dig_json, format_json_value, normalize_json_value, required_paths,
     validate_and_apply_defaults,
 };

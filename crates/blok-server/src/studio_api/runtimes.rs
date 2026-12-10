@@ -15,17 +15,22 @@ pub fn router() -> Router<StudioState> {
 }
 
 async fn get_runtimes(State(state): State<StudioState>) -> (StatusCode, Json<Value>) {
-    let host_runtimes = state
-        .runtime_manager
-        .discover_host_runtimes(state.binary_probe.as_ref());
-    let project_readiness = state
-        .runtime_manager
-        .check_project_readiness(&state.project_runtimes, state.binary_probe.as_ref());
-    (
-        StatusCode::OK,
-        Json(json!({
+    if let Some(cached) = state.cached_runtimes.get() {
+        return (StatusCode::OK, Json(cached.clone()));
+    }
+    let mgr = state.runtime_manager.clone();
+    let probe = state.binary_probe.clone();
+    let project_rts = state.project_runtimes.clone();
+    let payload = tokio::task::spawn_blocking(move || {
+        let host_runtimes = mgr.discover_host_runtimes(probe.as_ref());
+        let project_readiness = mgr.check_project_readiness(&project_rts, probe.as_ref());
+        json!({
             "projectReadiness": project_readiness,
             "availableOnHost": host_runtimes,
-        })),
-    )
+        })
+    })
+    .await
+    .unwrap_or_else(|_| json!({ "error": "runtime_probe_failed" }));
+    let _ = state.cached_runtimes.set(payload.clone());
+    (StatusCode::OK, Json(payload))
 }

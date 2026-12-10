@@ -46,57 +46,59 @@ impl DispatchStore for SqlStore {
         lease_ms: u64,
         now_ms: u64,
     ) -> Result<Option<DispatchItem>, BlokError> {
-        let mut tx = self
-            .pool
-            .begin()
+        for _ in 0..5 {
+            let mut tx = self
+                .pool
+                .begin()
+                .await
+                .map_err(|e| map_sql_err("dispatch.claim.begin", &e))?;
+            let row = sqlx::query(
+                "SELECT id, queue, payload_json, status, claimed_by, lease_until_ms, attempts, created_at_ms
+                 FROM blok_dispatch
+                 WHERE queue = $1
+                   AND (status = 'pending' OR (status = 'claimed' AND lease_until_ms <= $2))
+                 ORDER BY created_at_ms ASC, id ASC
+                 LIMIT 1",
+            )
+            .bind(queue)
+            .bind(to_i64(now_ms))
+            .fetch_optional(&mut *tx)
             .await
-            .map_err(|e| map_sql_err("dispatch.claim.begin", &e))?;
-        let row = sqlx::query(
-            "SELECT id, queue, payload_json, status, claimed_by, lease_until_ms, attempts, created_at_ms
-             FROM blok_dispatch
-             WHERE queue = $1
-               AND (status = 'pending' OR (status = 'claimed' AND lease_until_ms <= $2))
-             ORDER BY created_at_ms ASC, id ASC
-             LIMIT 1",
-        )
-        .bind(queue)
-        .bind(to_i64(now_ms))
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|e| map_sql_err("dispatch.claim.select", &e))?;
+            .map_err(|e| map_sql_err("dispatch.claim.select", &e))?;
 
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        let mut item = decode_dispatch_row(&row)?;
-        let lease_until = now_ms.saturating_add(lease_ms);
-        let next_attempts = item.attempts + 1;
-        let updated = sqlx::query(
-            "UPDATE blok_dispatch
-             SET status = 'claimed', claimed_by = $1, lease_until_ms = $2, attempts = $3
-             WHERE id = $4
-               AND (status = 'pending' OR (status = 'claimed' AND lease_until_ms <= $5))",
-        )
-        .bind(worker_id)
-        .bind(to_i64(lease_until))
-        .bind(i64::from(next_attempts))
-        .bind(&item.id)
-        .bind(to_i64(now_ms))
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| map_sql_err("dispatch.claim.update", &e))?;
-        tx.commit()
+            let Some(row) = row else {
+                return Ok(None);
+            };
+            let mut item = decode_dispatch_row(&row)?;
+            let lease_until = now_ms.saturating_add(lease_ms);
+            let next_attempts = item.attempts + 1;
+            let updated = sqlx::query(
+                "UPDATE blok_dispatch
+                 SET status = 'claimed', claimed_by = $1, lease_until_ms = $2, attempts = $3
+                 WHERE id = $4
+                   AND (status = 'pending' OR (status = 'claimed' AND lease_until_ms <= $5))",
+            )
+            .bind(worker_id)
+            .bind(to_i64(lease_until))
+            .bind(i64::from(next_attempts))
+            .bind(&item.id)
+            .bind(to_i64(now_ms))
+            .execute(&mut *tx)
             .await
-            .map_err(|e| map_sql_err("dispatch.claim.commit", &e))?;
+            .map_err(|e| map_sql_err("dispatch.claim.update", &e))?;
+            tx.commit()
+                .await
+                .map_err(|e| map_sql_err("dispatch.claim.commit", &e))?;
 
-        if updated.rows_affected() == 0 {
-            return Ok(None);
+            if updated.rows_affected() > 0 {
+                item.status = DispatchStatus::Claimed;
+                item.claimed_by = Some(worker_id.to_owned());
+                item.lease_until_ms = Some(lease_until);
+                item.attempts = next_attempts;
+                return Ok(Some(item));
+            }
         }
-        item.status = DispatchStatus::Claimed;
-        item.claimed_by = Some(worker_id.to_owned());
-        item.lease_until_ms = Some(lease_until);
-        item.attempts = next_attempts;
-        Ok(Some(item))
+        Ok(None)
     }
 
     async fn heartbeat(

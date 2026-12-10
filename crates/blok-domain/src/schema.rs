@@ -403,6 +403,15 @@ pub fn json_kind_name(value: &Value) -> &'static str {
     }
 }
 
+/// Traverses nested JSON objects along `path`, returning `None` if any segment is absent.
+pub fn dig_json<'a>(value: &'a Value, path: &[String]) -> Option<&'a Value> {
+    let mut cur = value;
+    for field in path {
+        cur = cur.as_object()?.get(field)?;
+    }
+    Some(cur)
+}
+
 /// Strict JSON equality matching ECMAScript/PATTERN.md (`1 == 1.0`, `1 != true`, `"1" != 1`).
 pub fn json_strict_eq(a: &Value, b: &Value) -> bool {
     match (a, b) {
@@ -647,17 +656,23 @@ fn parse_js_number(text: &str) -> Option<Value> {
         .strip_prefix("0x")
         .or_else(|| trimmed.strip_prefix("0X"))
     {
-        u64::from_str_radix(hex, 16).ok()
+        (!hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| u64::from_str_radix(hex, 16).ok())
+            .flatten()
     } else if let Some(bin) = trimmed
         .strip_prefix("0b")
         .or_else(|| trimmed.strip_prefix("0B"))
     {
-        u64::from_str_radix(bin, 2).ok()
+        (!bin.is_empty() && bin.bytes().all(|b| matches!(b, b'0' | b'1')))
+            .then(|| u64::from_str_radix(bin, 2).ok())
+            .flatten()
     } else if let Some(oct) = trimmed
         .strip_prefix("0o")
         .or_else(|| trimmed.strip_prefix("0O"))
     {
-        u64::from_str_radix(oct, 8).ok()
+        (!oct.is_empty() && oct.bytes().all(|b| matches!(b, b'0'..=b'7')))
+            .then(|| u64::from_str_radix(oct, 8).ok())
+            .flatten()
     } else {
         None
     };

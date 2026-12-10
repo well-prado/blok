@@ -1,0 +1,161 @@
+//! Layer 1 & Layer 2 Marketplace commands (`install`, `publish`, `blocks list`, `add/upgrade/remove block`).
+
+use std::path::Path;
+
+use blok_domain::{BlokError, ErrorCategory};
+use blok_registry::{
+    BuiltinCatalogFetcher, HttpRegistryClient, HttpRegistryConfig, LocalDirFetcher, PackageFetcher,
+    PackageRef, add_block, builtin_block_catalog, find_builtin_block, install_package,
+    load_publishable_dir, remove_block, upgrade_block,
+};
+
+use crate::project::{load_project_units, write_dynamic_workflow_schema};
+
+/// `blokctl install <@scope/pkg[@ver]>` — Layer 1 SRI-verified package installer (remote HTTP CDN, local mirror, or built-in).
+pub async fn cmd_install(
+    project_dir: &Path,
+    package: &str,
+    registry_dir: Option<&Path>,
+    registry_url: Option<&str>,
+    token: Option<&str>,
+    require_provenance: bool,
+) -> Result<String, BlokError> {
+    let pkg_ref = PackageRef::parse(package)?;
+    let report = if let Some(url) = registry_url {
+        let mut cfg = HttpRegistryConfig::new(url);
+        if let Some(tok) = token {
+            cfg = cfg.with_token(tok);
+        }
+        let client = HttpRegistryClient::new(cfg)?;
+        client
+            .install_remote(project_dir, &pkg_ref, require_provenance)
+            .await?
+    } else if let Some(dir) = registry_dir {
+        let fetcher = LocalDirFetcher::new(dir);
+        install_package(project_dir, &pkg_ref, &fetcher, require_provenance)?
+    } else {
+        let fetcher: &dyn PackageFetcher = &BuiltinCatalogFetcher;
+        install_package(project_dir, &pkg_ref, fetcher, require_provenance)?
+    };
+    let loaded = load_project_units(project_dir)?;
+    let _ = write_dynamic_workflow_schema(project_dir, &loaded.contracts);
+    Ok(format!(
+        "Installed {}@{} ({}) [{}]\nLocked in {}.\n",
+        report.locked.name,
+        report.locked.version,
+        report.locked.runtime,
+        report.locked.integrity,
+        report.lockfile_path.display()
+    ))
+}
+
+/// `blokctl publish <dir> --registry-url <url> [--token <tok>]` — publishes an SRI-hashed Layer 1 package.
+pub async fn cmd_publish(
+    artifact_dir: &Path,
+    registry_url: &str,
+    token: Option<&str>,
+) -> Result<String, BlokError> {
+    let artifact = load_publishable_dir(artifact_dir)?;
+    let mut cfg = HttpRegistryConfig::new(registry_url);
+    if let Some(tok) = token {
+        cfg = cfg.with_token(tok);
+    }
+    let client = HttpRegistryClient::new(cfg)?;
+    let report = client.publish_artifact(&artifact).await?;
+    Ok(format!(
+        "Published {}@{} [{}] -> {}\n",
+        report.name, report.version, report.integrity, report.registry_url
+    ))
+}
+
+/// `blokctl blocks list` — lists all official ejectable modular blocks.
+pub fn cmd_blocks_list() -> String {
+    use std::fmt::Write as _;
+    let mut out = String::from("Official Blok Modular Blocks (Layer 2 — ejectable source):\n");
+    for block in builtin_block_catalog() {
+        let _ = writeln!(
+            &mut out,
+            "  - {}@{}  [adapters: {}]\n      {}",
+            block.name,
+            block.version,
+            block.supported_adapters.join(", "),
+            block.description
+        );
+    }
+    out
+}
+
+/// `blokctl add block <@blok/name> [--db memory|sql|drizzle] [--force]` — Layer 2 modular block eject.
+pub fn cmd_add_block(
+    project_dir: &Path,
+    block_name: &str,
+    adapter: &str,
+    force: bool,
+) -> Result<String, BlokError> {
+    let template = find_builtin_block(block_name).ok_or_else(|| {
+        let available: Vec<String> = builtin_block_catalog()
+            .into_iter()
+            .map(|b| b.name)
+            .collect();
+        BlokError::new(
+            "block_not_found",
+            format!(
+                "Block \"{block_name}\" not found. Available blocks: {}.",
+                available.join(", ")
+            ),
+            "cli.block",
+            ErrorCategory::NotFound,
+        )
+    })?;
+    let report = add_block(project_dir, &template, adapter, force)?;
+    let loaded = load_project_units(project_dir)?;
+    let _ = write_dynamic_workflow_schema(project_dir, &loaded.contracts);
+    Ok(format!(
+        "Ejected {}@{} (adapter: {adapter}) -> {} file(s) written, manifest at {}.\n",
+        report.manifest.name,
+        report.manifest.version,
+        report.written_files.len(),
+        report.manifest_path.display()
+    ))
+}
+
+/// `blokctl upgrade block <@blok/name>` — Layer 2 3-way merge upgrade.
+pub fn cmd_upgrade_block(project_dir: &Path, block_name: &str) -> Result<String, BlokError> {
+    let template = find_builtin_block(block_name).ok_or_else(|| {
+        BlokError::new(
+            "block_not_found",
+            format!("Block \"{block_name}\" not found in catalog."),
+            "cli.block",
+            ErrorCategory::NotFound,
+        )
+    })?;
+    let report = upgrade_block(project_dir, &template.slug, &template)?;
+    Ok(format!(
+        "Upgraded {} ({} -> {}): {} clean, {} auto-merged, {} conflict(s), {} added.\n",
+        template.name,
+        report.from_version,
+        report.to_version,
+        report.updated_clean.len(),
+        report.merged_auto.len(),
+        report.conflicts.len(),
+        report.added.len()
+    ))
+}
+
+/// `blokctl remove block <@blok/name> [--force]` — safe removal protecting edited files.
+pub fn cmd_remove_block(
+    project_dir: &Path,
+    block_name: &str,
+    force: bool,
+) -> Result<String, BlokError> {
+    let slug = block_name
+        .strip_prefix("@blok/")
+        .unwrap_or(block_name)
+        .to_owned();
+    let report = remove_block(project_dir, &slug, force)?;
+    Ok(format!(
+        "Removed {} file(s); kept {} user-modified file(s).\n",
+        report.removed_files.len(),
+        report.kept_modified.len()
+    ))
+}

@@ -395,7 +395,7 @@ impl StepLayer for RetryTimeoutLayer {
         let mut attempts: u32 = 0;
 
         loop {
-            attempts += 1;
+            attempts = attempts.saturating_add(1);
             let attempt_call = StepCall {
                 handler: Arc::clone(&req.handler),
                 input: req.input.clone(),

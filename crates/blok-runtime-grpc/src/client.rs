@@ -90,14 +90,19 @@ impl std::fmt::Debug for GrpcRuntimeClient {
 impl GrpcRuntimeClient {
     /// Connects to a remote gRPC sidecar endpoint (e.g. `http://127.0.0.1:9007`).
     pub async fn connect(config: GrpcClientConfig) -> Result<Self, BlokError> {
-        let endpoint = Endpoint::from_shared(config.endpoint.clone()).map_err(|err| {
-            BlokError::new(
-                "grpc_invalid_endpoint",
-                format!("Invalid gRPC endpoint \"{}\": {err}", config.endpoint),
-                &config.runtime_kind,
-                ErrorCategory::Configuration,
-            )
-        })?;
+        let endpoint = Endpoint::from_shared(config.endpoint.clone())
+            .map_err(|err| {
+                BlokError::new(
+                    "grpc_invalid_endpoint",
+                    format!("Invalid gRPC endpoint \"{}\": {err}", config.endpoint),
+                    &config.runtime_kind,
+                    ErrorCategory::Configuration,
+                )
+            })?
+            .connect_timeout(Duration::from_secs(5))
+            .tcp_keepalive(Some(Duration::from_secs(30)))
+            .http2_keep_alive_interval(Duration::from_secs(30))
+            .keep_alive_timeout(Duration::from_secs(10));
         let channel = endpoint.connect().await.map_err(|err| {
             BlokError::new(
                 "grpc_connect_failed",
@@ -138,11 +143,13 @@ impl GrpcRuntimeClient {
 
     /// Queries the sidecar's `Health` RPC.
     pub async fn health(&self) -> Result<RuntimeHealth, BlokError> {
+        let mut req = tonic::Request::new(HealthRequest {
+            service: String::new(),
+        });
+        req.set_timeout(Duration::from_millis(self.config.default_timeout_ms));
         let resp = self
             .client()
-            .health(HealthRequest {
-                service: String::new(),
-            })
+            .health(req)
             .await
             .map_err(|status| map_tonic_status(&status, &self.config.runtime_kind))?
             .into_inner();
@@ -155,9 +162,11 @@ impl GrpcRuntimeClient {
 
     /// Queries `ListNodes`, updating advertised capability flags (including `blob-v1`).
     pub async fn list_nodes(&self) -> Result<DiscoveredRuntime, BlokError> {
+        let mut req = tonic::Request::new(ListNodesRequest {});
+        req.set_timeout(Duration::from_millis(self.config.default_timeout_ms));
         let resp = self
             .client()
-            .list_nodes(ListNodesRequest {})
+            .list_nodes(req)
             .await
             .map_err(|status| map_tonic_status(&status, &self.config.runtime_kind))?
             .into_inner();
@@ -200,7 +209,8 @@ impl GrpcRuntimeClient {
         timeout_ms: Option<u64>,
     ) -> Result<Value, BlokError> {
         let deadline_ms = timeout_ms.unwrap_or(self.config.default_timeout_ms);
-        let req_msg = self.build_execute_request(node_name, input, run_id, deadline_ms, false)?;
+        let (req_msg, _blob_guard) =
+            self.build_execute_request(node_name, input, run_id, deadline_ms, false)?;
         let mut request = tonic::Request::new(req_msg);
         request.set_timeout(Duration::from_millis(deadline_ms));
 
@@ -211,7 +221,7 @@ impl GrpcRuntimeClient {
             .map_err(|status| map_tonic_status(&status, node_name))?
             .into_inner();
 
-        decode_execute_response(&resp, node_name)
+        decode_execute_response(&resp, node_name, self.offloader.as_deref())
     }
 
     /// Executes a node over server-streaming gRPC `ExecuteStream`.
@@ -224,7 +234,8 @@ impl GrpcRuntimeClient {
     ) -> Result<impl Stream<Item = Result<StreamFrame, BlokError>> + Send + 'static, BlokError>
     {
         let deadline_ms = timeout_ms.unwrap_or(self.config.default_timeout_ms);
-        let req_msg = self.build_execute_request(node_name, input, run_id, deadline_ms, true)?;
+        let (req_msg, blob_guard) =
+            self.build_execute_request(node_name, input, run_id, deadline_ms, true)?;
         let mut request = tonic::Request::new(req_msg);
         request.set_timeout(Duration::from_millis(deadline_ms));
 
@@ -236,9 +247,17 @@ impl GrpcRuntimeClient {
             .into_inner();
 
         let owned_node = node_name.to_owned();
-        Ok(stream.map(move |item| match item {
-            Ok(event) => Ok(decode_stream_event(event, &owned_node)),
-            Err(status) => Err(map_tonic_status(&status, &owned_node)),
+        let offloader = self.offloader.clone();
+        Ok(stream.map(move |item| {
+            let _keep_alive = &blob_guard;
+            match item {
+                Ok(event) => Ok(decode_stream_event(
+                    event,
+                    &owned_node,
+                    offloader.as_deref(),
+                )),
+                Err(status) => Err(map_tonic_status(&status, &owned_node)),
+            }
         }))
     }
 
@@ -249,68 +268,72 @@ impl GrpcRuntimeClient {
         run_id: &str,
         deadline_ms: u64,
         stream_logs: bool,
-    ) -> Result<ExecuteRequest, BlokError> {
+    ) -> Result<(ExecuteRequest, Option<crate::blob::BlobGuard>), BlokError> {
         let raw_json = serde_json::to_vec(input)
             .map_err(|err| BlokError::invalid_input(err.to_string(), node_name))?;
-        let inputs = if self
+        let (inputs, guard) = if self
             .supports_blob
             .load(std::sync::atomic::Ordering::Relaxed)
             && let Some(offloader) = &self.offloader
         {
-            offloader.maybe_offload(run_id, raw_json, node_name)?
+            offloader.maybe_offload_guarded(run_id, raw_json, node_name)?
         } else {
-            raw_json
+            (raw_json, None)
         };
 
-        Ok(ExecuteRequest {
-            node: Some(NodeRef {
-                name: node_name.to_owned(),
-                r#type: self.config.runtime_kind.clone(),
-                version: String::new(),
-            }),
-            inputs,
-            step: Some(StepInfo {
-                name: node_name.to_owned(),
-                index: 0,
-                total: 1,
-                depth: 0,
-            }),
-            trigger: Some(TriggerInfo {
-                body: Vec::new(),
-                headers: HashMap::new(),
-                params: HashMap::new(),
-                query: HashMap::new(),
-                cookies: HashMap::new(),
-                method: String::new(),
-                url: String::new(),
-                base_url: String::new(),
-                trigger_kind: "engine".to_owned(),
-            }),
-            state: Some(RuntimeState {
-                previous_output: Vec::new(),
-                vars: Vec::new(),
-                env: HashMap::new(),
-            }),
-            workflow: Some(WorkflowInfo {
-                run_id: run_id.to_owned(),
-                name: String::new(),
-                path: String::new(),
-                version: String::new(),
-                started_at: None,
-            }),
-            options: Some(ExecuteOptions {
-                deadline_ms: i64::try_from(deadline_ms).unwrap_or(i64::MAX),
-                stream_logs,
-                capture_metrics: true,
-                hints: HashMap::new(),
-            }),
-        })
+        Ok((
+            ExecuteRequest {
+                node: Some(NodeRef {
+                    name: node_name.to_owned(),
+                    r#type: self.config.runtime_kind.clone(),
+                    version: String::new(),
+                }),
+                inputs,
+                step: Some(StepInfo {
+                    name: node_name.to_owned(),
+                    index: 0,
+                    total: 1,
+                    depth: 0,
+                }),
+                trigger: Some(TriggerInfo {
+                    body: Vec::new(),
+                    headers: HashMap::new(),
+                    params: HashMap::new(),
+                    query: HashMap::new(),
+                    cookies: HashMap::new(),
+                    method: String::new(),
+                    url: String::new(),
+                    base_url: String::new(),
+                    trigger_kind: "engine".to_owned(),
+                }),
+                state: Some(RuntimeState {
+                    previous_output: Vec::new(),
+                    vars: Vec::new(),
+                    env: HashMap::new(),
+                }),
+                workflow: Some(WorkflowInfo {
+                    run_id: run_id.to_owned(),
+                    name: String::new(),
+                    path: String::new(),
+                    version: String::new(),
+                    started_at: None,
+                }),
+                options: Some(ExecuteOptions {
+                    deadline_ms: i64::try_from(deadline_ms).unwrap_or(i64::MAX),
+                    stream_logs,
+                    capture_metrics: true,
+                    hints: HashMap::new(),
+                }),
+            },
+            guard,
+        ))
     }
 }
 
 fn decode_execute_response(
     resp: &blok_proto::v1::ExecuteResponse,
     node_name: &str,
+    offloader: Option<&BlobOffloader>,
 ) -> Result<Value, BlokError> {
     if !resp.success {
         return Err(resp.error.as_ref().map_or_else(
@@ -326,7 +349,13 @@ fn decode_execute_response(
     if resp.data.is_empty() {
         return Ok(Value::Null);
     }
-    serde_json::from_slice::<Value>(&resp.data).map_err(|err| {
+    let resolved = if let Some(off) = offloader {
+        BlobOffloader::resolve_if_sentinel(off.dir(), &resp.data)
+            .map_err(|err| BlokError::invalid_output(err, node_name))?
+    } else {
+        resp.data.clone()
+    };
+    serde_json::from_slice::<Value>(&resolved).map_err(|err| {
         BlokError::invalid_output(
             format!("Remote runtime node returned invalid JSON: {err}"),
             node_name,
@@ -334,7 +363,11 @@ fn decode_execute_response(
     })
 }
 
-fn decode_stream_event(event: blok_proto::v1::ExecuteEvent, node_name: &str) -> StreamFrame {
+fn decode_stream_event(
+    event: blok_proto::v1::ExecuteEvent,
+    node_name: &str,
+    offloader: Option<&BlobOffloader>,
+) -> StreamFrame {
     match event.event {
         Some(execute_event::Event::Started(_)) => StreamFrame::Started,
         Some(execute_event::Event::Log(line)) => StreamFrame::Log {
@@ -350,7 +383,7 @@ fn decode_stream_event(event: blok_proto::v1::ExecuteEvent, node_name: &str) -> 
             StreamFrame::Partial(val)
         }
         Some(execute_event::Event::Final(resp)) => {
-            StreamFrame::Final(decode_execute_response(&resp, node_name))
+            StreamFrame::Final(decode_execute_response(&resp, node_name, offloader))
         }
         None => StreamFrame::Final(Err(BlokError::unexpected(
             "Empty ExecuteEvent frame received from gRPC stream.",

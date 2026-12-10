@@ -85,6 +85,8 @@ impl PrometheusMetricsRegistry {
     }
 }
 
+const MAX_NODE_ERROR_KEYS: usize = 256;
+
 impl SpanSink for PrometheusMetricsRegistry {
     fn record(&self, span: Span) {
         let Ok(mut state) = self.state.lock() else {
@@ -109,7 +111,15 @@ impl SpanSink for PrometheusMetricsRegistry {
                     .entry((span.id.clone(), status))
                     .or_insert(0) += 1;
                 if let Some(code) = span.error {
-                    *state.node_errors.entry((span.id, code)).or_insert(0) += 1;
+                    let key = (span.id.clone(), code);
+                    let target = if state.node_errors.contains_key(&key)
+                        || state.node_errors.len() < MAX_NODE_ERROR_KEYS
+                    {
+                        key
+                    } else {
+                        (span.id, "__other__".to_owned())
+                    };
+                    *state.node_errors.entry(target).or_insert(0) += 1;
                 }
             }
         }

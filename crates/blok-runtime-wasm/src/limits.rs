@@ -88,14 +88,8 @@ fn cap_usize(requested: Option<u64>, ceiling: usize) -> usize {
 
 /// Computes canonical lowercase `sha256:<64-hex>` over raw component bytes.
 pub fn compute_sha256_digest(bytes: &[u8]) -> String {
-    let hash = Sha256::digest(bytes);
-    let mut out = String::with_capacity(7 + 64);
-    out.push_str("sha256:");
-    for byte in hash {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{byte:02x}");
-    }
-    out
+    let hash: [u8; 32] = Sha256::digest(bytes).into();
+    Sha256Digest::from_bytes(hash).to_string()
 }
 
 /// Fail-closed integrity check: verifies raw bytes match `manifest.artifact.digest` BEFORE compilation.

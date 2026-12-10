@@ -205,14 +205,21 @@ impl McpServer {
                     "isError": false,
                 }
             }),
-            Err(err) => json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": {
-                    "content": [{ "type": "text", "text": json!({ "error": err.code, "message": err.message }).to_string() }],
-                    "isError": true,
-                }
-            }),
+            Err(err) => {
+                let public_msg = if err.category == blok_domain::ErrorCategory::Internal {
+                    "Internal server error."
+                } else {
+                    err.message.as_str()
+                };
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "content": [{ "type": "text", "text": json!({ "error": err.code, "message": public_msg }).to_string() }],
+                        "isError": true,
+                    }
+                })
+            }
         }
     }
 
@@ -243,10 +250,10 @@ impl McpServer {
                 Ok(None)
             };
         };
-        if !policy.roles.is_empty() && !policy.roles.iter().any(|r| p.roles.contains(r)) {
+        if !p.has_any_role(&policy.roles) {
             return Err((-32003, "Insufficient role for this MCP tool.".to_owned()));
         }
-        if !policy.scopes.is_empty() && !policy.scopes.iter().all(|s| p.scopes.contains(s)) {
+        if !p.has_all_scopes(&policy.scopes) {
             return Err((-32003, "Insufficient scope for this MCP tool.".to_owned()));
         }
         Ok(Some(p))
@@ -265,15 +272,7 @@ async fn handle_mcp_http(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Json<Value> {
-    let mut header_map = BTreeMap::new();
-    for (k, v) in &headers {
-        if let Ok(s) = v.to_str() {
-            header_map.insert(
-                k.as_str().to_ascii_lowercase(),
-                HeaderValue::Single(s.to_owned()),
-            );
-        }
-    }
+    let header_map = crate::http_axum::build_headers_map(&headers);
     Json(server.handle_rpc(body, &header_map).await)
 }
 

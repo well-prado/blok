@@ -11,8 +11,11 @@ use crate::contract::{AuthMode, ConnectionRequirement, NodeContract};
 use crate::cron::{ScheduleError, next_run, parse_schedule, parse_time_zone};
 use crate::expr::{ConditionRhs, TemplatePart, parse_condition, parse_template, whole_placeholder};
 use crate::ids::{ErrorCode, StepName};
-use crate::ir::{Branch, Entry, HttpMethod, SignatureScheme, Step, Workflow, tool_name};
-use crate::schema::{JsonSchema, SchemaType, is_whole_json_number, required_paths};
+use crate::ir::{
+    Branch, Entry, HttpMethod, SignatureScheme, Step, Workflow, parse_duration_ms,
+    parse_rfc3339_ms, tool_name,
+};
+use crate::schema::{JsonSchema, SchemaType, dig_json, json_kind_name, required_paths};
 
 static ROUTE_PARAM_RE: LazyLock<Regex> = LazyLock::new(|| {
     #[allow(clippy::expect_used)]
@@ -25,8 +28,9 @@ static TOOL_NAME_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// External effects disallowed inside a `transaction` block (holding DB locks over network calls).
-const NON_TRANSACTIONAL_EFFECT_PREFIXES: &[&str] =
-    &["http", "payments", "mail", "network", "external"];
+const NON_TRANSACTIONAL_EFFECT_PREFIXES: &[&str] = &[
+    "http", "payment", "payments", "email", "mail", "network", "external",
+];
 
 /// Summary shape of a node or sub-workflow consulted by the static checker.
 #[derive(Debug, Clone, Default)]
@@ -424,13 +428,41 @@ impl<'a> WorkflowChecker<'a> {
                             .insert(fail.fail.clone(), "a \"fail\" entry".to_owned());
                     }
                 }
-                Entry::Wait(_) => {}
+                Entry::Wait(wait) => {
+                    self.check_wait(wait, in_tx);
+                }
                 Entry::Step(step) => {
                     self.walk_step(step, &mut visible, certain, counts, in_tx, lookup);
                 }
             }
         }
         visible
+    }
+
+    fn check_wait(&mut self, wait: &crate::ir::WaitEntry, in_tx: bool) {
+        if in_tx {
+            self.problems
+                .push("a \"wait\" entry cannot run inside a \"transaction\" block.".to_owned());
+        }
+        if wait.wait.duration.is_none() && wait.wait.until.is_none() {
+            self.problems
+                .push("\"wait\" must specify either \"for\" or \"until\".".to_owned());
+        }
+        if let Some(dur) = &wait.wait.duration
+            && !dur.contains("${")
+            && parse_duration_ms(dur).is_err()
+        {
+            self.problems
+                .push(format!("invalid \"wait.for\" duration \"{dur}\"."));
+        }
+        if let Some(ts) = &wait.wait.until
+            && !ts.contains("${")
+            && parse_rfc3339_ms(ts).is_err()
+        {
+            self.problems.push(format!(
+                "invalid \"wait.until\" RFC3339 timestamp \"{ts}\"."
+            ));
+        }
     }
 
     fn walk_conditions<F: Fn(&str) -> Option<NodeShape>>(
@@ -766,7 +798,7 @@ impl<'a> WorkflowChecker<'a> {
             return shape.unwrap_or_default();
         }
 
-        for path in refs {
+        for path in &refs {
             self.shape_of(path, visible, at);
             self.note_request(path, None, use_ctx.certain, at);
         }
@@ -779,7 +811,8 @@ impl<'a> WorkflowChecker<'a> {
             self.problems
                 .push(format!("{at}: expects {want}, but got \"{text}\"."));
         }
-        if let Some(allowed) = expected.and_then(|e| e.enum_values.as_ref())
+        if refs.is_empty()
+            && let Some(allowed) = expected.and_then(|e| e.enum_values.as_ref())
             && !allowed.contains(&Value::String(text.to_owned()))
         {
             let rendered = Value::Array(allowed.clone());
@@ -1077,7 +1110,7 @@ impl<'a> WorkflowChecker<'a> {
         let absent: Vec<String> = needed
             .iter()
             .filter(|p| {
-                p.first().map(String::as_str) == Some("body") && dig_value(&root_val, p).is_none()
+                p.first().map(String::as_str) == Some("body") && dig_json(&root_val, p).is_none()
             })
             .map(|p| p[1..].join("."))
             .collect();
@@ -1215,15 +1248,7 @@ fn misfit(
 }
 
 fn literal_shape(value: &Value) -> JsonSchema {
-    match value {
-        Value::Null => JsonSchema::kind("null"),
-        Value::Bool(_) => JsonSchema::kind("boolean"),
-        Value::String(_) => JsonSchema::kind("string"),
-        Value::Number(n) if is_whole_json_number(n) => JsonSchema::kind("integer"),
-        Value::Number(_) => JsonSchema::kind("number"),
-        Value::Array(_) => JsonSchema::kind("array"),
-        Value::Object(_) => JsonSchema::kind("object"),
-    }
+    JsonSchema::kind(json_kind_name(value))
 }
 
 fn written_shape(value: &Value) -> JsonSchema {
@@ -1292,12 +1317,4 @@ fn merge_schema_details(target: &mut JsonSchema, from: &JsonSchema) {
             }
         }
     }
-}
-
-fn dig_value<'a>(value: &'a Value, path: &[String]) -> Option<&'a Value> {
-    let mut cur = value;
-    for field in path {
-        cur = cur.as_object()?.get(field)?;
-    }
-    Some(cur)
 }

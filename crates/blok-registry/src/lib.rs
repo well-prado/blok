@@ -25,7 +25,8 @@ pub use http_client::{
 pub use integrity::{compute_digest, verify_provenance, verify_sri};
 pub use layer1::{
     BuiltinCatalogFetcher, InstallPackageReport, LocalDirFetcher, PackageArtifact, PackageFetcher,
-    PackageRef, install_package, persist_verified_artifact, verify_lockfile_integrity,
+    PackageRef, install_package, persist_verified_artifact, safe_rel_path, validate_path_segment,
+    verify_lockfile_integrity,
 };
 pub use layer2::{
     AddBlockReport, BlockFile, BlockTemplate, RemoveBlockReport, UpgradeBlockReport, add_block,

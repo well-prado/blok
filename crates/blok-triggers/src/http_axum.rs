@@ -149,7 +149,7 @@ fn build_query_object(pairs: Vec<(String, String)>) -> Value {
     Value::Object(map)
 }
 
-fn build_headers_map(headers: &HeaderMap) -> BTreeMap<String, HeaderValue> {
+pub(crate) fn build_headers_map(headers: &HeaderMap) -> BTreeMap<String, HeaderValue> {
     let mut grouped: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (name, val) in headers {
         if let Ok(s) = val.to_str() {

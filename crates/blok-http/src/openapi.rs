@@ -104,13 +104,21 @@ fn build_operation(
         }),
     );
     for (code, status) in &http.errors {
-        responses.insert(
-            status.to_string(),
-            json!({
-                "description": code,
-                "content": { "application/json": { "schema": error_response_schema() } }
-            }),
-        );
+        let key = status.to_string();
+        if let Some(existing) = responses.get_mut(&key)
+            && let Some(desc) = existing.get("description").and_then(Value::as_str)
+        {
+            let merged = format!("{desc}, {code}");
+            existing["description"] = Value::String(merged);
+        } else {
+            responses.insert(
+                key,
+                json!({
+                    "description": code,
+                    "content": { "application/json": { "schema": error_response_schema() } }
+                }),
+            );
+        }
     }
     if requires_auth {
         op.insert("security".to_owned(), json!([{ "bearerAuth": [] }]));

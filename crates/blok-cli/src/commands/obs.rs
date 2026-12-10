@@ -12,7 +12,7 @@ use crate::commands::obs_templates::{
     GRAFANA_DASHBOARD_PROVIDER_YML, TEMPO_YML, render_alerts_yml, render_docker_compose,
     render_grafana_datasources, render_grafana_overview_dashboard, render_prometheus_yml,
 };
-use crate::project::{BlokProjectConfig, cli_io};
+use crate::project::{BlokProjectConfig, cli_io, write_project_file};
 
 /// Descriptor for one opt-in observability module.
 #[derive(Debug, Clone, Copy)]
@@ -210,7 +210,7 @@ fn scaffold_enabled_obs_files(
 ) -> Result<(), BlokError> {
     let full = project.observability.stack_tier.as_deref() == Some("full");
     if project.observability.has("alerting") {
-        write_obs_file(
+        write_project_file(
             project_dir,
             "observability/alerts/blok-alerts.yml",
             &render_alerts_yml(&project.name),
@@ -218,19 +218,19 @@ fn scaffold_enabled_obs_files(
         )?;
     }
     if project.observability.has("dashboards") {
-        write_obs_file(
+        write_project_file(
             project_dir,
             "observability/grafana/provisioning/datasources/datasources.yml",
             &render_grafana_datasources(full),
             written,
         )?;
-        write_obs_file(
+        write_project_file(
             project_dir,
             "observability/grafana/provisioning/dashboards/dashboards.yml",
             GRAFANA_DASHBOARD_PROVIDER_YML,
             written,
         )?;
-        write_obs_file(
+        write_project_file(
             project_dir,
             "observability/grafana/dashboards/blok-overview.json",
             &render_grafana_overview_dashboard(&project.name),
@@ -240,7 +240,7 @@ fn scaffold_enabled_obs_files(
     if project.observability.has("stack") {
         let alerts_dir = project_dir.join("observability/alerts");
         std::fs::create_dir_all(&alerts_dir).map_err(|e| cli_io("mkdir alerts", &e))?;
-        write_obs_file(
+        write_project_file(
             project_dir,
             "observability/prometheus.yml",
             &render_prometheus_yml(
@@ -250,14 +250,14 @@ fn scaffold_enabled_obs_files(
             ),
             written,
         )?;
-        write_obs_file(
+        write_project_file(
             project_dir,
             "observability/docker-compose.yml",
             &render_docker_compose(full),
             written,
         )?;
         if full {
-            write_obs_file(project_dir, "observability/tempo.yaml", TEMPO_YML, written)?;
+            write_project_file(project_dir, "observability/tempo.yaml", TEMPO_YML, written)?;
         }
     }
     Ok(())
@@ -286,21 +286,6 @@ fn parse_tier(raw: &str) -> Result<bool, BlokError> {
             "cli.obs",
         )),
     }
-}
-
-fn write_obs_file(
-    root: &Path,
-    rel: &str,
-    content: &str,
-    written: &mut Vec<String>,
-) -> Result<(), BlokError> {
-    let dest = root.join(rel);
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| cli_io("mkdir obs dir", &e))?;
-    }
-    std::fs::write(&dest, content).map_err(|e| cli_io("write obs file", &e))?;
-    written.push(rel.to_owned());
-    Ok(())
 }
 
 fn remove_if_exists(path: &Path) {

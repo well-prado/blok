@@ -43,7 +43,7 @@ async fn list_runs(
     let query = TraceQuery {
         workflow_id: q.workflow,
         ok: q.ok,
-        limit: q.limit.unwrap_or(50),
+        limit: q.limit.unwrap_or(50).clamp(1, 500),
     };
     match store.query_runs(&query).await {
         Ok(runs) => (StatusCode::OK, Json(json!({ "runs": runs }))),

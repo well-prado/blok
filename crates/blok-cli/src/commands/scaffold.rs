@@ -4,9 +4,11 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use blok_domain::{BlokError, normalize_runtime_id};
+use blok_registry::validate_path_segment;
+use serde_json::json;
 
 use crate::commands::scaffold_templates::render_node_template;
-use crate::project::{cli_io, load_project_units, write_dynamic_workflow_schema};
+use crate::project::{cli_io, load_project_units, sanitize_slug, write_dynamic_workflow_schema};
 
 /// `blokctl new node <domain/name@1> [--runtime nodejs|bun|python3|go|rust|java|kotlin|csharp|php|ruby|elixir|swift|dart]`
 pub fn cmd_new_node(project_dir: &Path, node_id: &str, runtime: &str) -> Result<String, BlokError> {
@@ -19,28 +21,25 @@ pub fn cmd_new_node(project_dir: &Path, node_id: &str, runtime: &str) -> Result<
 
     let contract_path = dir.join(format!("{stem}.contract.json"));
     let handler_path = dir.join(format!("{stem}.{}", rendered.ext));
-    let contract_json = format!(
-        r#"{{
-  "id": "{node_id}",
-  "description": "Custom node {node_id}.",
-  "input": {{
-    "type": "object",
-    "properties": {{}}
-  }},
-  "output": {{
-    "type": "object",
-    "properties": {{
-      "ok": {{ "type": "boolean" }},
-      "echo": {{}}
-    }},
-    "required": ["ok"],
-    "additionalProperties": false
-  }}
-}}
-"#
-    );
+    let contract_val = json!({
+        "id": node_id,
+        "description": format!("Custom node {node_id}."),
+        "input": { "type": "object", "properties": {} },
+        "output": {
+            "type": "object",
+            "properties": {
+                "ok": { "type": "boolean" },
+                "echo": {}
+            },
+            "required": ["ok"],
+            "additionalProperties": false
+        }
+    });
+    let contract_json = serde_json::to_string_pretty(&contract_val)
+        .map_err(|e| BlokError::unexpected(e.to_string(), "cli.new"))?;
 
-    std::fs::write(&contract_path, contract_json).map_err(|e| cli_io("write contract", &e))?;
+    std::fs::write(&contract_path, format!("{contract_json}\n"))
+        .map_err(|e| cli_io("write contract", &e))?;
     std::fs::write(&handler_path, rendered.source).map_err(|e| cli_io("write node handler", &e))?;
 
     let loaded = load_project_units(project_dir)?;
@@ -83,30 +82,27 @@ pub fn cmd_new_workflow(
     std::fs::create_dir_all(&wf_dir).map_err(|e| cli_io("mkdir workflows", &e))?;
     let wf_path = wf_dir.join(format!("{slug}.json"));
 
-    let wf_json = format!(
-        r#"{{
-  "$schema": "../.blok/project-workflow.schema.json",
-  "name": "{name}",
-  "description": "Workflow {name}.",
-  "version": "1.0.0",
-  "trigger": {{
-    "http": {{
-      "method": "{http_method}",
-      "path": "{path}",
-      "status": 200
-    }}
-  }},
-  "steps": [
-    {{
-      "name": "main",
-      "node": "{node_id}",
-      "inputs": {{}}
-    }}
-  ]
-}}
-"#
-    );
-    std::fs::write(&wf_path, wf_json).map_err(|e| cli_io("write workflow", &e))?;
+    let wf_val = json!({
+        "$schema": "../.blok/project-workflow.schema.json",
+        "name": name,
+        "description": format!("Workflow {name}."),
+        "version": "1.0.0",
+        "trigger": {
+            "http": {
+                "method": http_method,
+                "path": path,
+                "status": 200
+            }
+        },
+        "steps": [{
+            "name": "main",
+            "node": node_id,
+            "inputs": {}
+        }]
+    });
+    let wf_json = serde_json::to_string_pretty(&wf_val)
+        .map_err(|e| BlokError::unexpected(e.to_string(), "cli.new"))?;
+    std::fs::write(&wf_path, format!("{wf_json}\n")).map_err(|e| cli_io("write workflow", &e))?;
     Ok(format!(
         "Created workflow \"{name}\" ({http_method} {path}) at {}.\n",
         wf_path.display()
@@ -121,25 +117,7 @@ fn parse_node_id_parts(node_id: &str) -> Result<(&str, &str), BlokError> {
             "cli.new",
         ));
     };
-    if domain.is_empty() || name.is_empty() {
-        return Err(BlokError::invalid_input(
-            format!("Invalid node id \"{node_id}\": domain and name must be non-empty."),
-            "cli.new",
-        ));
-    }
+    validate_path_segment(domain, "cli.new")?;
+    validate_path_segment(name, "cli.new")?;
     Ok((domain, name))
-}
-
-fn sanitize_slug(raw: &str) -> String {
-    raw.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
-        .collect::<String>()
-        .trim_matches('-')
-        .to_owned()
 }

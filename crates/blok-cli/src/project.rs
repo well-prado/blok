@@ -207,8 +207,44 @@ impl ConnectionSecretsFile {
         let text = serde_json::to_string_pretty(self)
             .map_err(|e| BlokError::unexpected(e.to_string(), "cli.conn"))?;
         std::fs::write(&path, format!("{text}\n")).map_err(|e| cli_io("write connections", &e))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
         Ok(path)
     }
+}
+
+/// Shared DRY file writer creating parent directories and recording the relative path written.
+pub(crate) fn write_project_file(
+    root: &Path,
+    rel: &str,
+    content: &str,
+    written: &mut Vec<String>,
+) -> Result<(), BlokError> {
+    let dest = root.join(rel);
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| cli_io("mkdir parent", &e))?;
+    }
+    std::fs::write(&dest, content).map_err(|e| cli_io("write file", &e))?;
+    written.push(rel.to_owned());
+    Ok(())
+}
+
+/// Lowercase ASCII alphanumeric slug with `-` separators (shared across scaffold & deploy).
+pub(crate) fn sanitize_slug(raw: &str) -> String {
+    raw.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_owned()
 }
 
 fn collect_files_with_suffix(

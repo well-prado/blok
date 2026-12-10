@@ -5,6 +5,7 @@
 //! and `StudioMetadataStore`.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -28,9 +29,18 @@ pub trait SecretStore: Send + Sync {
 }
 
 /// Simple in-memory `SecretStore` (fed from `.blok/connections.secret.json` at boot or in tests).
-#[derive(Debug, Default, Clone)]
+#[derive(Default, Clone)]
 pub struct MemorySecretStore {
     entries: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+impl fmt::Debug for MemorySecretStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let keys: Vec<&String> = self.entries.keys().collect();
+        f.debug_struct("MemorySecretStore")
+            .field("connections", &keys)
+            .finish()
+    }
 }
 
 impl MemorySecretStore {

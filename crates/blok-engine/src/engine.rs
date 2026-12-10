@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use blok_domain::{
     BlokError, Branch, CODE_WORKFLOW_SUSPENDED, Entry, Lookup, NodeContract, Scope, Span, Step,
-    UnitKind, WaitEntry, Workflow, WorkflowShape, check_workflows, coerce_request, eval_condition,
-    normalize_json_value, parse_duration_ms, parse_rfc3339_ms, render_json, render_string,
-    required_paths,
+    UnitKind, WaitEntry, Workflow, WorkflowShape, check_workflows, coerce_request, dig_json,
+    eval_condition, normalize_json_value, parse_duration_ms, parse_rfc3339_ms, render_json,
+    render_string, required_paths,
 };
 use futures::future::join_all;
 use serde_json::{Map, Value, json};
@@ -189,7 +189,6 @@ impl EngineBuilder {
         let mut layers: Vec<Arc<dyn StepLayer>> = vec![
             Arc::new(SpanLayer::new(Arc::clone(&spans))),
             Arc::new(ValidationLayer),
-            Arc::new(ConnectionInjectionLayer::new(Arc::clone(&self.secrets))),
         ];
         if let Some(journal) = &self.journal {
             layers.push(Arc::new(JournalLayer::new(Arc::clone(journal))));
@@ -201,6 +200,9 @@ impl EngineBuilder {
                 ttl,
             )));
         }
+        layers.push(Arc::new(ConnectionInjectionLayer::new(Arc::clone(
+            &self.secrets,
+        ))));
         layers.extend(self.extra_layers);
         layers.push(Arc::new(RetryTimeoutLayer));
 
@@ -363,6 +365,17 @@ impl Engine {
                 blok_domain::ErrorCategory::NotFound,
             ));
         };
+        if matches!(record.status, RunStatus::Completed | RunStatus::Compensated) {
+            return Err(BlokError::new(
+                "run_already_finished",
+                format!(
+                    "Durable run \"{run_id}\" is already in terminal state \"{}\".",
+                    record.status.as_str()
+                ),
+                "engine",
+                blok_domain::ErrorCategory::Conflict,
+            ));
+        }
         if let Some(wait_key) = &record.wakeup_step_key {
             journal
                 .save_step(run_id, wait_key, &json!({ "resumed": true }))
@@ -441,7 +454,7 @@ impl Engine {
         if let Some(shape) = &wf.request_shape {
             let missing: Vec<String> = required_paths(shape)
                 .into_iter()
-                .filter(|path| dig_present(&request_val, path).is_none())
+                .filter(|path| dig_json(&request_val, path).is_none())
                 .map(|path| path.join("."))
                 .collect();
             if !missing.is_empty() {
@@ -506,6 +519,9 @@ impl Engine {
         given: &Value,
         options: &CallOptions,
     ) -> Result<(), BlokError> {
+        if options.parent.is_some() {
+            return Ok(());
+        }
         let (Some(journal), Some(run_id)) = (&self.journal, &options.run_id) else {
             return Ok(());
         };
@@ -533,11 +549,14 @@ impl Engine {
         output: Option<&Value>,
         err: Option<&BlokError>,
     ) {
+        if options.parent.is_some() {
+            return;
+        }
         let (Some(journal), Some(run_id)) = (&self.journal, &options.run_id) else {
             return;
         };
         let err_msg = err.map(ToString::to_string);
-        let _ = journal
+        if let Err(store_err) = journal
             .complete_run(
                 run_id,
                 status,
@@ -545,7 +564,13 @@ impl Engine {
                 err_msg.as_deref(),
                 self.clock.now_ms(),
             )
-            .await;
+            .await
+        {
+            self.log.error(&format!(
+                "journal complete_run({run_id}) failed: {}",
+                store_err.message
+            ));
+        }
     }
 
     fn run_entries<'a>(
@@ -560,15 +585,18 @@ impl Engine {
             for (idx, entry) in entries.iter().enumerate() {
                 match entry {
                     Entry::Conditions { conditions } => {
-                        self.run_conditions(wf_id, conditions, scope, undos, options)
+                        let nested = child_prefix_options(options, &format!("c{idx}"));
+                        self.run_conditions(wf_id, conditions, scope, undos, &nested)
                             .await?;
                     }
                     Entry::Parallel { parallel } => {
-                        self.run_parallel(wf_id, parallel, scope, undos, options)
+                        let nested = child_prefix_options(options, &format!("p{idx}"));
+                        self.run_parallel(wf_id, parallel, scope, undos, &nested)
                             .await?;
                     }
                     Entry::Transaction(tx) => {
-                        self.run_entries(wf_id, &tx.steps, scope, undos, options)
+                        let nested = child_prefix_options(options, &format!("t{idx}"));
+                        self.run_entries(wf_id, &tx.steps, scope, undos, &nested)
                             .await?;
                     }
                     Entry::Fail(fail) => {
@@ -734,13 +762,16 @@ impl Engine {
             self.run_step_each(wf_id, step, each_expr, scope, options)
                 .await
         } else {
-            self.invoke_step_once(wf_id, step, scope, options).await
+            self.invoke_step_once(wf_id, step, None, scope, options)
+                .await
         };
 
         let output = match exec_res {
             Ok(out) => out,
             Err(err) => {
-                if let Some(on_error) = &step.on_error {
+                if err.code != CODE_WORKFLOW_SUSPENDED
+                    && let Some(on_error) = &step.on_error
+                {
                     let mut err_scope = scope.child();
                     err_scope.set("error", error_as_scope_value(&err));
                     self.run_entries(wf_id, on_error, &mut err_scope, undos, options)
@@ -787,7 +818,7 @@ impl Engine {
         let semaphore = Arc::new(Semaphore::new(limit));
         let failed = Arc::new(AtomicBool::new(false));
 
-        let tasks = list.into_iter().map(|item| {
+        let tasks = list.into_iter().enumerate().map(|(idx, item)| {
             let sem = Arc::clone(&semaphore);
             let fail_flag = Arc::clone(&failed);
             let mut inside = scope.child();
@@ -799,7 +830,10 @@ impl Engine {
                 if fail_flag.load(Ordering::SeqCst) {
                     return Ok(None);
                 }
-                match self.invoke_step_once(wf_id, step, &inside, options).await {
+                match self
+                    .invoke_step_once(wf_id, step, Some(idx), &inside, options)
+                    .await
+                {
                     Ok(val) => Ok(Some(val)),
                     Err(err) => {
                         fail_flag.store(true, Ordering::SeqCst);
@@ -823,6 +857,7 @@ impl Engine {
         &self,
         wf_id: &str,
         step: &Step,
+        each_idx: Option<usize>,
         scope: &Scope,
         parent_options: &CallOptions,
     ) -> Result<Value, BlokError> {
@@ -834,7 +869,8 @@ impl Engine {
         }
         let rendered = Value::Object(rendered_map);
 
-        let payload = if self.workflows.contains_key(&step.node) {
+        let is_subworkflow = self.workflows.contains_key(&step.node);
+        let payload = if is_subworkflow {
             let mut wrap = Map::new();
             wrap.insert("body".to_owned(), rendered);
             Value::Object(wrap)
@@ -842,12 +878,29 @@ impl Engine {
             rendered
         };
 
+        let step_key = match each_idx {
+            Some(i) => format!("{}[{i}]", step.name),
+            None => step.name.clone(),
+        };
+        let step_key_prefix = if is_subworkflow {
+            Some(match &parent_options.step_key_prefix {
+                Some(p) => format!("{p}:{step_key}"),
+                None => step_key.clone(),
+            })
+        } else {
+            parent_options.step_key_prefix.clone()
+        };
+        let idempotency_key = match (&parent_options.idempotency_key, each_idx) {
+            (Some(k), Some(i)) => Some(format!("{k}[{i}]")),
+            (other, _) => other.clone(),
+        };
+
         let child_opts = CallOptions {
             parent: Some(wf_id.to_owned()),
-            key: Some(step.name.clone()),
+            key: Some(step_key),
             run_id: parent_options.run_id.clone(),
-            step_key_prefix: parent_options.step_key_prefix.clone(),
-            idempotency_key: parent_options.idempotency_key.clone(),
+            step_key_prefix,
+            idempotency_key,
             runtime_kind: parent_options.runtime_kind.clone(),
             connect: step.connect.clone(),
             auth: parent_options.auth.clone(),
@@ -913,18 +966,19 @@ fn resolve_wait_target(
     Ok((None, None))
 }
 
+fn child_prefix_options(options: &CallOptions, segment: &str) -> CallOptions {
+    let mut cloned = options.clone();
+    cloned.step_key_prefix = Some(match &options.step_key_prefix {
+        Some(p) => format!("{p}:{segment}"),
+        None => segment.to_owned(),
+    });
+    cloned
+}
+
 fn error_as_scope_value(err: &BlokError) -> Value {
     let mut map = Map::new();
     map.insert("code".to_owned(), Value::String(err.code.clone()));
     map.insert("message".to_owned(), Value::String(err.message.clone()));
     map.insert("node".to_owned(), Value::String(err.node.clone()));
     Value::Object(map)
-}
-
-fn dig_present<'a>(value: &'a Value, path: &[String]) -> Option<&'a Value> {
-    let mut cur = value;
-    for field in path {
-        cur = cur.as_object()?.get(field)?;
-    }
-    Some(cur)
 }

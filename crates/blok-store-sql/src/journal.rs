@@ -146,6 +146,13 @@ impl RunJournal for SqlStore {
             .begin()
             .await
             .map_err(|e| map_sql_err("record_undo.begin", &e))?;
+        if self.is_postgres {
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), 101)")
+                .bind(run_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| map_sql_err("record_undo.lock", &e))?;
+        }
         let exists = sqlx::query(
             "SELECT seq FROM blok_run_undos WHERE run_id = $1 AND step_key = $2 LIMIT 1",
         )

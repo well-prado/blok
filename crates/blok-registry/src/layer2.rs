@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use blok_domain::{BlokError, ErrorCategory};
 
 use crate::integrity::compute_digest;
+use crate::layer1::{safe_rel_path, validate_path_segment};
 use crate::lockfile::{BlockInstallManifest, io_err};
 use crate::merge::merge_three_way;
 
@@ -76,9 +77,11 @@ pub fn add_block(
         ));
     }
 
+    let slug = validate_path_segment(&template.slug, "registry.layer2")?;
     if !force {
         for file in &template.files {
-            let dest = project_dir.join(&file.relative_path);
+            let rel = safe_rel_path(&file.relative_path, "registry.layer2")?;
+            let dest = project_dir.join(&rel);
             if dest.exists() {
                 return Err(BlokError::new(
                     "block_file_exists",
@@ -95,19 +98,20 @@ pub fn add_block(
 
     let mut digests = BTreeMap::new();
     let mut written = Vec::with_capacity(template.files.len());
-    let base_root = project_dir.join(".blok/blocks-base").join(&template.slug);
+    let base_root = project_dir.join(".blok/blocks-base").join(slug);
 
     for file in &template.files {
+        let rel = safe_rel_path(&file.relative_path, "registry.layer2")?;
         let rendered = file.content.replace("{{ADAPTER}}", adapter);
-        let dest = project_dir.join(&file.relative_path);
+        let dest = project_dir.join(&rel);
         write_with_parents(&dest, &rendered)?;
 
-        let base_dest = base_root.join(&file.relative_path);
+        let base_dest = base_root.join(&rel);
         write_with_parents(&base_dest, &rendered)?;
 
         digests.insert(
             file.relative_path.clone(),
-            compute_digest(rendered.as_bytes()),
+            crate::integrity::compute_digest(rendered.as_bytes()),
         );
         written.push(file.relative_path.clone());
     }
@@ -137,6 +141,7 @@ pub fn upgrade_block(
     slug: &str,
     new_template: &BlockTemplate,
 ) -> Result<UpgradeBlockReport, BlokError> {
+    let slug = validate_path_segment(slug, "registry.layer2")?;
     let manifest_path = project_dir
         .join("blocks")
         .join(format!("{slug}.block.json"));
@@ -151,9 +156,10 @@ pub fn upgrade_block(
     let mut added = Vec::new();
 
     for file in &new_template.files {
+        let rel = safe_rel_path(&file.relative_path, "registry.layer2")?;
         let upstream = file.content.replace("{{ADAPTER}}", &adapter);
-        let dest = project_dir.join(&file.relative_path);
-        let base_dest = base_root.join(&file.relative_path);
+        let dest = project_dir.join(&rel);
+        let base_dest = base_root.join(&rel);
 
         if !dest.exists() {
             write_with_parents(&dest, &upstream)?;
@@ -210,6 +216,7 @@ pub fn remove_block(
     slug: &str,
     force: bool,
 ) -> Result<RemoveBlockReport, BlokError> {
+    let slug = validate_path_segment(slug, "registry.layer2")?;
     let manifest_path = project_dir
         .join("blocks")
         .join(format!("{slug}.block.json"));
@@ -219,12 +226,13 @@ pub fn remove_block(
     let mut kept_modified = Vec::new();
 
     for (rel, original_digest) in &manifest.files {
-        let dest = project_dir.join(rel);
+        let safe_rel = safe_rel_path(rel, "registry.layer2")?;
+        let dest = project_dir.join(&safe_rel);
         if !dest.exists() {
             continue;
         }
         let bytes = std::fs::read(&dest).map_err(|e| io_err("read block file", &e))?;
-        let is_modified = compute_digest(&bytes) != *original_digest;
+        let is_modified = crate::integrity::compute_digest(&bytes) != *original_digest;
         if is_modified && !force {
             kept_modified.push(rel.clone());
             continue;

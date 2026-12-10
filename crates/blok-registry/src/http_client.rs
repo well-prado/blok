@@ -80,8 +80,24 @@ pub struct HttpRegistryClient {
     http: reqwest::Client,
 }
 
+const MAX_ARTIFACT_BYTES: usize = 32 * 1024 * 1024;
+
 impl HttpRegistryClient {
     pub fn new(config: HttpRegistryConfig) -> Result<Self, BlokError> {
+        if config.bearer_token.is_some()
+            && !config.base_url.starts_with("https://")
+            && !is_loopback_http(&config.base_url)
+        {
+            return Err(BlokError::new(
+                "registry_insecure_transport",
+                format!(
+                    "Refusing to send bearer token over plaintext HTTP to \"{}\"; use https://.",
+                    config.base_url
+                ),
+                "registry.http",
+                ErrorCategory::Configuration,
+            ));
+        }
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(config.timeout_secs))
             .user_agent("blokctl/3.0")
@@ -100,7 +116,10 @@ impl HttpRegistryClient {
     /// Downloads a package manifest + binary from the remote HTTP/HTTPS registry.
     pub async fn fetch_artifact(&self, pkg: &PackageRef) -> Result<PackageArtifact, BlokError> {
         let slug = sanitize_package_dir(&pkg.name);
-        let version = pkg.version.as_deref().unwrap_or("latest");
+        let version = crate::layer1::validate_path_segment(
+            pkg.version.as_deref().unwrap_or("latest"),
+            "registry.http",
+        )?;
         let base = format!("{}/v1/packages/{slug}/{version}", self.config.base_url);
         let manifest_url = format!("{base}/package.json");
         let wasm_url = format!("{base}/component.wasm");
@@ -129,27 +148,7 @@ impl HttpRegistryClient {
             )
         })?;
 
-        let bin_resp = self
-            .attach_auth(self.http.get(&wasm_url))
-            .send()
-            .await
-            .map_err(|e| http_err("fetch artifact", &wasm_url, &e))?;
-        if !bin_resp.status().is_success() {
-            return Err(BlokError::new(
-                "registry_artifact_not_found",
-                format!(
-                    "Registry returned HTTP {} fetching artifact {wasm_url}.",
-                    bin_resp.status()
-                ),
-                "registry.http",
-                ErrorCategory::Dependency,
-            ));
-        }
-        let bytes = bin_resp
-            .bytes()
-            .await
-            .map_err(|e| http_err("read artifact bytes", &wasm_url, &e))?
-            .to_vec();
+        let bytes = self.fetch_binary(&wasm_url).await?;
 
         Ok(PackageArtifact {
             name: manifest.name,
@@ -163,6 +162,50 @@ impl HttpRegistryClient {
             wasi_manifest: manifest.wasi_manifest,
             bytes,
         })
+    }
+
+    async fn fetch_binary(&self, wasm_url: &str) -> Result<Vec<u8>, BlokError> {
+        let bin_resp = self
+            .attach_auth(self.http.get(wasm_url))
+            .send()
+            .await
+            .map_err(|e| http_err("fetch artifact", wasm_url, &e))?;
+        if !bin_resp.status().is_success() {
+            return Err(BlokError::new(
+                "registry_artifact_not_found",
+                format!(
+                    "Registry returned HTTP {} fetching artifact {wasm_url}.",
+                    bin_resp.status()
+                ),
+                "registry.http",
+                ErrorCategory::Dependency,
+            ));
+        }
+        if bin_resp
+            .content_length()
+            .is_some_and(|len| len > MAX_ARTIFACT_BYTES as u64)
+        {
+            return Err(BlokError::new(
+                "registry_artifact_too_large",
+                format!("Artifact {wasm_url} exceeds max size ({MAX_ARTIFACT_BYTES} bytes)."),
+                "registry.http",
+                ErrorCategory::Validation,
+            ));
+        }
+        let bytes = bin_resp
+            .bytes()
+            .await
+            .map_err(|e| http_err("read artifact bytes", wasm_url, &e))?
+            .to_vec();
+        if bytes.len() > MAX_ARTIFACT_BYTES {
+            return Err(BlokError::new(
+                "registry_artifact_too_large",
+                format!("Artifact {wasm_url} exceeds max size ({MAX_ARTIFACT_BYTES} bytes)."),
+                "registry.http",
+                ErrorCategory::Validation,
+            ));
+        }
+        Ok(bytes)
     }
 
     /// Downloads, verifies SRI SHA-256 + provenance, writes `.blok/packages/`, and updates `blok.lock`.
@@ -238,17 +281,33 @@ impl HttpRegistryClient {
     }
 }
 
+fn is_loopback_http(url: &str) -> bool {
+    url.starts_with("http://127.0.0.1")
+        || url.starts_with("http://localhost")
+        || url.starts_with("http://[::1]")
+}
+
 /// Loads a publishable package directory (`package.json` + `component.wasm`) and verifies its SRI digest.
 pub fn load_publishable_dir(dir: &Path) -> Result<PackageArtifact, BlokError> {
     let meta_raw = std::fs::read_to_string(dir.join("package.json"))
         .map_err(|e| io_err("read package.json", &e))?;
-    let mut manifest: RemotePackageManifest = serde_json::from_str(&meta_raw).map_err(|e| {
+    let manifest: RemotePackageManifest = serde_json::from_str(&meta_raw).map_err(|e| {
         BlokError::invalid_input(format!("Invalid package.json: {e}"), "registry.publish")
     })?;
     let bytes =
         std::fs::read(dir.join("component.wasm")).map_err(|e| io_err("read component.wasm", &e))?;
     let computed = compute_digest(&bytes);
-    manifest.integrity = computed.clone();
+    if computed != manifest.integrity {
+        return Err(BlokError::new(
+            "registry_integrity_mismatch",
+            format!(
+                "Package \"{}\" component.wasm digest mismatch (manifest {}, computed {computed}).",
+                manifest.name, manifest.integrity
+            ),
+            "registry.publish",
+            ErrorCategory::Validation,
+        ));
+    }
     Ok(PackageArtifact {
         name: manifest.name,
         version: manifest.version,

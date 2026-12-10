@@ -379,11 +379,16 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_openapi_and_m
         .unwrap_err();
     assert_eq!(missing_auth.code, "missing_authenticator");
 
-    let prod_app =
-        build_project_prod_server(&dir, Some("prod-super-secret"), false, None, prod_probe)
-            .await
-            .unwrap()
-            .into_router();
+    let prod_app = build_project_prod_server(
+        &dir,
+        Some("prod-super-secret"),
+        false,
+        None,
+        Arc::clone(&prod_probe),
+    )
+    .await
+    .unwrap()
+    .into_router();
 
     // Studio disabled by default in production `serve`
     let prod_studio = prod_app
@@ -434,6 +439,31 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_openapi_and_m
     .unwrap();
     assert_eq!(prod_me_json["subject"], "usr_prod_42");
 
+    // Production Studio (`serve --studio`) MUST require valid Bearer JWT (401 without, 200 with JWT)
+    let prod_studio_app =
+        build_project_prod_server(&dir, Some("prod-super-secret"), true, None, prod_probe)
+            .await
+            .unwrap()
+            .into_router();
+    let studio_unauth = prod_studio_app
+        .clone()
+        .oneshot(Request::get("/__blok/health").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(studio_unauth.status(), StatusCode::UNAUTHORIZED);
+    let studio_auth = prod_studio_app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/__blok/health")
+                .header("authorization", format!("Bearer {valid_jwt}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(studio_auth.status(), StatusCode::OK);
+
     // 14. `blokctl deploy init` generates runtime-aware Dockerfile + KEDA, Cloud Run, Fly.io, and AWS Lambda manifests!
     for target in ["keda", "cloudrun", "fly", "aws-lambda"] {
         let out = run_args(&dir, &["deploy", "init", "--target", target], &probe)
@@ -453,7 +483,10 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_openapi_and_m
     let fly = std::fs::read_to_string(dir.join("fly.toml")).unwrap();
     assert!(fly.contains("auto_stop_machines = \"stop\""));
     assert!(dir.join("Dockerfile.lambda").is_file());
-    assert!(dir.join("deploy/aws-lambda/template.yaml").is_file());
+    let sam = std::fs::read_to_string(dir.join("deploy/aws-lambda/template.yaml")).unwrap();
+    assert!(sam.contains("NoEcho: true"));
+    assert!(sam.contains("!Ref BlokJwtSecret"));
+    assert!(!sam.contains("change-me-in-secrets-manager"));
 
     let _ = std::fs::remove_dir_all(&dir);
 }

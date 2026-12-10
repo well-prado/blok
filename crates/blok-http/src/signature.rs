@@ -129,7 +129,10 @@ fn verify_simple(
     constant_time_eq(&expected, &decoded)
 }
 
-fn header_first<'a>(headers: &'a BTreeMap<String, HeaderValue>, name: &str) -> Option<&'a str> {
+pub(crate) fn header_first<'a>(
+    headers: &'a BTreeMap<String, HeaderValue>,
+    name: &str,
+) -> Option<&'a str> {
     let lower = name.to_ascii_lowercase();
     headers.iter().find_map(|(k, v)| {
         if k.to_ascii_lowercase() == lower {

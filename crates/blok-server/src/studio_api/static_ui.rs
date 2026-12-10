@@ -21,7 +21,7 @@ async fn serve_index(State(state): State<StudioState>) -> Response {
     if let Some(dir) = &state.studio_dist_dir {
         let index = dir.join("index.html");
         if index.is_file() {
-            return serve_file(&index);
+            return serve_file(&index).await;
         }
     }
     (
@@ -45,11 +45,22 @@ async fn serve_asset(
     let Some(safe_rel) = sanitize_rel_path(&rel_path) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let full = dir.join("assets").join(safe_rel);
-    if full.is_file() {
-        serve_file(&full)
-    } else {
-        StatusCode::NOT_FOUND.into_response()
+    let assets_root = dir.join("assets");
+    let full = assets_root.join(safe_rel);
+    let resolved = tokio::task::spawn_blocking(move || {
+        let root_canon = std::fs::canonicalize(&assets_root).ok()?;
+        let full_canon = std::fs::canonicalize(&full).ok()?;
+        if !full_canon.starts_with(&root_canon) || !full_canon.is_file() {
+            return None;
+        }
+        Some(full_canon)
+    })
+    .await
+    .ok()
+    .flatten();
+    match resolved {
+        Some(path) => serve_file(&path).await,
+        None => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
@@ -65,8 +76,9 @@ fn sanitize_rel_path(raw: &str) -> Option<PathBuf> {
     Some(clean)
 }
 
-fn serve_file(path: &Path) -> Response {
-    let Ok(bytes) = std::fs::read(path) else {
+async fn serve_file(path: &Path) -> Response {
+    let owned = path.to_path_buf();
+    let Ok(Ok(bytes)) = tokio::task::spawn_blocking(move || std::fs::read(owned)).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let mime = mime_for_path(path);

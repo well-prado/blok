@@ -1,8 +1,8 @@
 //! Composition Root uniting `Engine`, `RuntimeManager`, HTTP, `OpenAPI`, MCP, and Studio API.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use axum::routing::get;
 use axum::{Json, Router};
@@ -27,10 +27,12 @@ use crate::studio_api::{StudioState, studio_router};
 
 /// High-level metadata for a `BlokServer` instance.
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct ServerConfig {
     pub title: String,
     pub version: String,
     pub enable_studio: bool,
+    pub studio_require_auth: bool,
     pub enable_mcp: bool,
     pub enforce_runtime_readiness: bool,
 }
@@ -41,6 +43,7 @@ impl Default for ServerConfig {
             title: "Blok Server".to_owned(),
             version: "3.0.0".to_owned(),
             enable_studio: true,
+            studio_require_auth: false,
             enable_mcp: true,
             enforce_runtime_readiness: true,
         }
@@ -239,7 +242,7 @@ impl BlokServerBuilder {
             .merge(openapi_router(openapi.clone()));
 
         let mcp_tools_count = if self.config.enable_mcp {
-            let (mcp_router, count) = self.build_mcp_router();
+            let (mcp_router, count) = self.build_mcp_router()?;
             router = router.merge(mcp_router);
             count
         } else {
@@ -251,6 +254,14 @@ impl BlokServerBuilder {
         }
 
         if self.config.enable_studio {
+            if self.config.studio_require_auth && self.authenticator.is_none() {
+                return Err(BlokError::new(
+                    "missing_authenticator",
+                    "Studio is enabled with studio_require_auth=true, but no Authenticator (BLOK_JWT_SECRET) is configured.",
+                    "server",
+                    ErrorCategory::Configuration,
+                ));
+            }
             router = router.merge(studio_router(self.into_studio_state()));
         }
 
@@ -264,6 +275,7 @@ impl BlokServerBuilder {
 
     fn resolve_http_bindings(&self) -> Result<Vec<HttpBinding>, BlokError> {
         let mut bindings = Vec::new();
+        let mut seen = BTreeSet::new();
         for (wf_id, wf) in &self.workflows {
             if let Some(binding) = http_binding(wf_id, wf, &self.env).map_err(|msg| {
                 BlokError::new(
@@ -273,6 +285,28 @@ impl BlokServerBuilder {
                     ErrorCategory::Configuration,
                 )
             })? {
+                if is_reserved_path(&binding.path) {
+                    return Err(BlokError::new(
+                        "reserved_http_path",
+                        format!(
+                            "Workflow \"{wf_id}\" cannot bind reserved path \"{}\".",
+                            binding.path
+                        ),
+                        wf_id,
+                        ErrorCategory::Configuration,
+                    ));
+                }
+                if !seen.insert((format!("{:?}", binding.method), binding.path.clone())) {
+                    return Err(BlokError::new(
+                        "duplicate_http_route",
+                        format!(
+                            "Duplicate HTTP route {:?} \"{}\" declared by workflow \"{wf_id}\".",
+                            binding.method, binding.path
+                        ),
+                        wf_id,
+                        ErrorCategory::Configuration,
+                    ));
+                }
                 bindings.push(binding);
             }
         }
@@ -287,7 +321,27 @@ impl BlokServerBuilder {
         Ok(bindings)
     }
 
-    fn build_mcp_router(&self) -> (Router, usize) {
+    fn build_mcp_router(&self) -> Result<(Router, usize), BlokError> {
+        if self.authenticator.is_none() {
+            for (wf_id, wf) in &self.workflows {
+                let requires = wf
+                    .trigger
+                    .as_ref()
+                    .and_then(|t| t.mcp.as_ref())
+                    .and_then(|m| m.auth.as_ref())
+                    .is_some_and(|a| a.mode == blok_domain::AuthMode::Required);
+                if requires {
+                    return Err(BlokError::new(
+                        "missing_authenticator",
+                        format!(
+                            "MCP workflow \"{wf_id}\" requires auth, but no Authenticator is configured."
+                        ),
+                        wf_id,
+                        ErrorCategory::Configuration,
+                    ));
+                }
+            }
+        }
         let mcp = Arc::new(McpServer::from_workflows(
             Arc::clone(&self.engine),
             &self.workflows,
@@ -299,7 +353,7 @@ impl BlokServerBuilder {
             },
         ));
         let count = mcp.tools().len();
-        (mcp_axum_router(mcp), count)
+        Ok((mcp_axum_router(mcp), count))
     }
 
     fn into_studio_state(self) -> StudioState {
@@ -315,6 +369,15 @@ impl BlokServerBuilder {
             runtime_manager: self.runtime_manager,
             project_runtimes: Arc::new(self.project_runtimes),
             binary_probe: self.binary_probe,
+            cached_runtimes: Arc::new(OnceLock::new()),
+            authenticator: self.authenticator,
+            require_auth: self.config.studio_require_auth,
         }
     }
+}
+
+fn is_reserved_path(path: &str) -> bool {
+    matches!(path, "/health" | "/openapi.json" | "/mcp" | "/metrics")
+        || path == "/__blok"
+        || path.starts_with("/__blok/")
 }

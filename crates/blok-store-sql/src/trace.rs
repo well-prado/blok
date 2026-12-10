@@ -39,6 +39,13 @@ impl TraceStore for SqlStore {
             .begin()
             .await
             .map_err(|e| map_sql_err("trace.save_span.begin", &e))?;
+        if self.is_postgres {
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), 102)")
+                .bind(&span.run_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| map_sql_err("trace.save_span.lock", &e))?;
+        }
         let max_row = sqlx::query(
             "SELECT COALESCE(MAX(seq), 0) AS max_seq FROM blok_trace_spans WHERE run_id = $1",
         )

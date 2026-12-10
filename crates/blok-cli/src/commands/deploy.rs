@@ -6,7 +6,7 @@ use std::path::Path;
 
 use blok_domain::{BlokError, ProjectRuntimeConfig, RUNTIME_BUN, RUNTIME_NODEJS, RUNTIME_PYTHON3};
 
-use crate::project::{BlokProjectConfig, cli_io};
+use crate::project::{BlokProjectConfig, sanitize_slug, write_project_file};
 
 /// Supported serverless deployment targets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,7 +53,9 @@ pub fn cmd_deploy_init(
 ) -> Result<String, BlokError> {
     let target = DeployTarget::parse(target_raw)?;
     let project = BlokProjectConfig::load(project_dir)?;
-    let slug = sanitize_dns_label(&project.name);
+    let slug = Some(sanitize_slug(&project.name))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "blok-app".to_owned());
     let image_ref = image.map_or_else(
         || format!("ghcr.io/your-org/{slug}:latest"),
         ToOwned::to_owned,
@@ -62,13 +64,13 @@ pub fn cmd_deploy_init(
     let domain = host_domain.map_or_else(|| format!("{slug}.example.com"), ToOwned::to_owned);
 
     let mut written = Vec::new();
-    write_file(
+    write_project_file(
         project_dir,
         "Dockerfile",
         &render_dockerfile(&project.runtimes, blokctl_base),
         &mut written,
     )?;
-    write_file(
+    write_project_file(
         project_dir,
         ".dockerignore",
         DOCKERIGNORE_CONTENT,
@@ -79,26 +81,26 @@ pub fn cmd_deploy_init(
         DeployTarget::Keda => {
             write_keda_files(project_dir, &slug, &image_ref, &domain, &mut written)?;
         }
-        DeployTarget::CloudRun => write_file(
+        DeployTarget::CloudRun => write_project_file(
             project_dir,
             "deploy/cloudrun/service.yaml",
             &render_cloudrun_yaml(&slug, &image_ref),
             &mut written,
         )?,
-        DeployTarget::Fly => write_file(
+        DeployTarget::Fly => write_project_file(
             project_dir,
             "fly.toml",
             &render_fly_toml(&slug),
             &mut written,
         )?,
         DeployTarget::AwsLambda => {
-            write_file(
+            write_project_file(
                 project_dir,
                 "Dockerfile.lambda",
                 &render_lambda_dockerfile(&project.runtimes, blokctl_base),
                 &mut written,
             )?;
-            write_file(
+            write_project_file(
                 project_dir,
                 "deploy/aws-lambda/template.yaml",
                 &render_sam_template(&slug),
@@ -115,7 +117,7 @@ pub fn cmd_deploy_init(
     for rel in &written {
         let _ = writeln!(&mut out, "  - {rel}");
     }
-    out.push_str(next_steps_hint(target, &slug));
+    out.push_str(next_steps_hint(target));
     Ok(out)
 }
 
@@ -126,25 +128,25 @@ fn write_keda_files(
     domain: &str,
     written: &mut Vec<String>,
 ) -> Result<(), BlokError> {
-    write_file(
+    write_project_file(
         project_dir,
         "deploy/keda/deployment.yaml",
         &render_keda_deployment(slug, image),
         written,
     )?;
-    write_file(
+    write_project_file(
         project_dir,
         "deploy/keda/service.yaml",
         &render_keda_service(slug),
         written,
     )?;
-    write_file(
+    write_project_file(
         project_dir,
         "deploy/keda/http-scaled-object.yaml",
         &render_keda_http_scaler(slug, domain),
         written,
     )?;
-    write_file(
+    write_project_file(
         project_dir,
         "deploy/keda/queue-scaled-object.yaml",
         &render_keda_queue_scaler(slug),
@@ -399,6 +401,12 @@ fn render_sam_template(slug: &str) -> String {
         "AWSTemplateFormatVersion: '2010-09-09'\n\
          Transform: AWS::Serverless-2016-10-31\n\
          Description: Blok 3 serverless API ({slug}) via AWS Lambda Web Adapter\n\n\
+         Parameters:\n\
+         \x20 BlokJwtSecret:\n\
+         \x20   Type: String\n\
+         \x20   NoEcho: true\n\
+         \x20   MinLength: 16\n\
+         \x20   Description: HS256 JWT signing secret (inject from AWS Secrets Manager)\n\n\
          Resources:\n\
          \x20 BlokApiFunction:\n\
          \x20   Type: AWS::Serverless::Function\n\
@@ -411,7 +419,7 @@ fn render_sam_template(slug: &str) -> String {
          \x20       AuthType: NONE\n\
          \x20     Environment:\n\
          \x20       Variables:\n\
-         \x20         BLOK_JWT_SECRET: change-me-in-secrets-manager\n\
+         \x20         BLOK_JWT_SECRET: !Ref BlokJwtSecret\n\
          \x20     Events:\n\
          \x20       HttpRoot:\n\
          \x20         Type: HttpApi\n\
@@ -424,7 +432,7 @@ fn render_sam_template(slug: &str) -> String {
     )
 }
 
-fn next_steps_hint(target: DeployTarget, slug: &str) -> &'static str {
+fn next_steps_hint(target: DeployTarget) -> &'static str {
     match target {
         DeployTarget::Keda => {
             "\nNext steps (Kubernetes + KEDA scale-to-zero):\n\
@@ -436,7 +444,6 @@ fn next_steps_hint(target: DeployTarget, slug: &str) -> &'static str {
              \x20 gcloud run deploy --source . --allow-unauthenticated --min-instances 0\n"
         }
         DeployTarget::Fly => {
-            let _ = slug;
             "\nNext steps (Fly.io scale-to-zero):\n\
              \x20 fly secrets set BLOK_JWT_SECRET=<secret> DATABASE_URL=<postgres-url>\n\
              \x20 fly deploy\n"
@@ -445,40 +452,6 @@ fn next_steps_hint(target: DeployTarget, slug: &str) -> &'static str {
             "\nNext steps (AWS Lambda + Web Adapter):\n\
              \x20 sam build -t deploy/aws-lambda/template.yaml && sam deploy --guided\n"
         }
-    }
-}
-
-fn write_file(
-    root: &Path,
-    rel: &str,
-    content: &str,
-    written: &mut Vec<String>,
-) -> Result<(), BlokError> {
-    let dest = root.join(rel);
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| cli_io("mkdir deploy dir", &e))?;
-    }
-    std::fs::write(&dest, content).map_err(|e| cli_io("write deploy file", &e))?;
-    written.push(rel.to_owned());
-    Ok(())
-}
-
-fn sanitize_dns_label(raw: &str) -> String {
-    let out: String = raw
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    let trimmed = out.trim_matches('-');
-    if trimmed.is_empty() {
-        "blok-app".to_owned()
-    } else {
-        trimmed.to_owned()
     }
 }
 
