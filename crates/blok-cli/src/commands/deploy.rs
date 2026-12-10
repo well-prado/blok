@@ -58,7 +58,7 @@ pub fn cmd_deploy_init(
         || format!("ghcr.io/your-org/{slug}:latest"),
         ToOwned::to_owned,
     );
-    let blokctl_base = base_image.unwrap_or("ghcr.io/well-prado/blokctl:latest");
+    let blokctl_base = base_image.unwrap_or("wellnz/blokctl:latest");
     let domain = host_domain.map_or_else(|| format!("{slug}.example.com"), ToOwned::to_owned);
 
     let mut written = Vec::new();

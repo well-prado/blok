@@ -194,7 +194,7 @@ pub enum DeployAction {
         /// Container image reference (e.g. `ghcr.io/org/app:latest`).
         #[arg(long)]
         image: Option<String>,
-        /// Base `blokctl` binary image (defaults to `ghcr.io/well-prado/blokctl:latest`).
+        /// Base `blokctl` binary image (defaults to `wellnz/blokctl:latest`).
         #[arg(long)]
         base_image: Option<String>,
         /// Public host domain for KEDA `HTTPScaledObject` routing.
