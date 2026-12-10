@@ -1,0 +1,48 @@
+{
+  "name": "@blokjs/kernel",
+  "version": "3.0.0-alpha.0",
+  "description": "Native Rust Blok 3 workflow engine binding for Node.js and Bun via N-API (WASI 0.2, HMAC, OpenAPI 3.1, durable execution, pluggable runtimes).",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/deskree-inc/blok.git",
+    "directory": "crates/blok-napi"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "types": "./index.d.ts",
+  "main": "./index.node",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.node"
+    },
+    "./adapters": {
+      "types": "./js/adapters.ts",
+      "default": "./js/adapters.ts"
+    }
+  },
+  "files": [
+    "index.d.ts",
+    "index.node",
+    "js/adapters.ts"
+  ],
+  "napi": {
+    "name": "blok-kernel",
+    "triples": {
+      "defaults": false,
+      "additional": [
+        "aarch64-apple-darwin",
+        "x86_64-apple-darwin",
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-pc-windows-msvc"
+      ]
+    }
+  },
+  "scripts": {
+    "build": "cargo build --release -p blok-napi",
+    "test:conformance": "node js/test-conformance.mjs"
+  }
+}

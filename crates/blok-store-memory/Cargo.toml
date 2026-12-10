@@ -1,0 +1,24 @@
+[package]
+name = "blok-store-memory"
+description = "In-memory implementation of all 6 segregated Blok persistence ports plus the reusable LSP Store Conformance Suite (Ring 3)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+conformance = ["dep:tokio"]
+
+[dependencies]
+blok-domain.workspace = true
+blok-engine.workspace = true
+async-trait.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokio.workspace = true

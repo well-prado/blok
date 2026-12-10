@@ -1,0 +1,385 @@
+//! End-to-end tests for `blok-cli` (`blokctl`) covering the complete developer journey from an empty folder.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::too_many_lines
+)]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use blok_cli::commands::dev::build_project_dev_server;
+use blok_cli::{Cli, execute_cli};
+use blok_domain::HostOs;
+use blok_engine::{FakeBinaryProbe, HostBinaryProbe};
+use clap::Parser;
+use serde_json::Value;
+use tower::ServiceExt;
+
+fn fresh_dir(label: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("blok-cli-{label}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+async fn run_args(
+    dir: &Path,
+    args: &[&str],
+    probe: &FakeBinaryProbe,
+) -> Result<String, blok_domain::BlokError> {
+    let mut full = vec!["blokctl"];
+    full.extend_from_slice(args);
+    let cli = Cli::parse_from(full);
+    execute_cli(cli, dir, probe).await
+}
+
+#[tokio::test]
+async fn full_developer_journey_init_runtimes_marketplace_wasi_run_openapi_and_migrate() {
+    let dir = fresh_dir("journey");
+    let probe = FakeBinaryProbe::new(HostOs::MacOs)
+        .with_binary("node", "v22.14.0")
+        .with_binary("python3", "Python 3.12.5");
+
+    // 1. Initialize project with WASI runtime
+    let init_out = run_args(
+        &dir,
+        &["init", "acme-shop", "--runtimes", "runtime.wasi"],
+        &probe,
+    )
+    .await
+    .unwrap();
+    assert!(init_out.contains("Initialized Blok project \"acme-shop\""));
+    assert!(dir.join("blok.json").exists());
+    assert!(dir.join(".blok/project-workflow.schema.json").exists());
+
+    // 2. `runtime list` displays READY for node/python3/wasi and MISSING with install command for ruby
+    let list_out = run_args(&dir, &["runtime", "list"], &probe).await.unwrap();
+    assert!(list_out.contains("[READY]   runtime.nodejs"));
+    assert!(list_out.contains("[MISSING] runtime.ruby"));
+    assert!(list_out.contains("brew install ruby"));
+
+    // 3. `runtime add runtime.ruby` fails closed asking developer to install Ruby first!
+    let add_err = run_args(&dir, &["runtime", "add", "runtime.ruby"], &probe)
+        .await
+        .unwrap_err();
+    assert_eq!(add_err.code, "missing_host_runtime");
+    assert!(add_err.message.contains("brew install ruby"));
+
+    // 4. Adding with `--allow-missing` causes `doctor` and `run` to refuse until installed!
+    run_args(
+        &dir,
+        &["runtime", "add", "runtime.ruby", "--allow-missing"],
+        &probe,
+    )
+    .await
+    .unwrap();
+    let doc_err = run_args(&dir, &["doctor"], &probe).await.unwrap_err();
+    assert_eq!(doc_err.code, "doctor_failed");
+    assert!(doc_err.message.contains("brew install ruby"));
+
+    run_args(&dir, &["runtime", "remove", "runtime.ruby"], &probe)
+        .await
+        .unwrap();
+    run_args(&dir, &["runtime", "add", "runtime.python3"], &probe)
+        .await
+        .unwrap();
+
+    // 5. Layer 2 Marketplace: list all 8 Laravel-style LEGO blocks + eject `@blok/auth`, `@blok/storage`, `@blok/teams`
+    let blocks_out = run_args(&dir, &["blocks", "list"], &probe).await.unwrap();
+    for expected in [
+        "@blok/auth",
+        "@blok/billing",
+        "@blok/notifications",
+        "@blok/storage",
+        "@blok/queue",
+        "@blok/mail",
+        "@blok/webhooks",
+        "@blok/teams",
+    ] {
+        assert!(
+            blocks_out.contains(expected),
+            "missing block {expected} in:\n{blocks_out}"
+        );
+    }
+
+    let add_auth = run_args(&dir, &["add", "block", "@blok/auth", "--db", "sql"], &probe)
+        .await
+        .unwrap();
+    assert!(add_auth.contains("Ejected @blok/auth"));
+    run_args(
+        &dir,
+        &["add", "block", "@blok/storage", "--db", "s3"],
+        &probe,
+    )
+    .await
+    .unwrap();
+    run_args(
+        &dir,
+        &["add", "block", "@blok/teams", "--db", "sql"],
+        &probe,
+    )
+    .await
+    .unwrap();
+    let check_out = run_args(&dir, &["check"], &probe).await.unwrap();
+    assert!(check_out.contains("Check OK: 5 workflow(s)"));
+
+    // 6. Layer 1 Marketplace: install `@blok/stripe` WASI 0.2 component with provenance + execute LIVE!
+    let install_out = run_args(
+        &dir,
+        &["install", "@blok/stripe", "--require-provenance"],
+        &probe,
+    )
+    .await
+    .unwrap();
+    assert!(install_out.contains("Installed @blok/stripe@1.0.0"));
+
+    let run_out = run_args(
+        &dir,
+        &["run", "stripe/charge@1", "--input", r#"{"amount":2500}"#],
+        &probe,
+    )
+    .await
+    .unwrap();
+    let charge: Value = serde_json::from_str(&run_out).unwrap();
+    assert_eq!(charge["chargeId"], "ch_wasi_001");
+    assert_eq!(charge["status"], "succeeded");
+
+    // 7. Managed connections S10 never print secret values
+    run_args(
+        &dir,
+        &[
+            "connection",
+            "add",
+            "stripe",
+            "--name",
+            "prod-stripe",
+            "--field",
+            "apiKey=sk_live_super_secret",
+        ],
+        &probe,
+    )
+    .await
+    .unwrap();
+    let conn_list = run_args(&dir, &["connection", "list"], &probe)
+        .await
+        .unwrap();
+    assert!(conn_list.contains("prod-stripe"));
+    assert!(!conn_list.contains("sk_live_super_secret"));
+
+    // 8. Doctor passes completely
+    let doc_ok = run_args(&dir, &["doctor"], &probe).await.unwrap();
+    assert!(doc_ok.contains("Doctor OK"));
+
+    // 9. OpenAPI 3.1 includes starter + ejected @blok/auth routes with bearerAuth
+    let spec_raw = run_args(&dir, &["openapi"], &probe).await.unwrap();
+    let spec: Value = serde_json::from_str(&spec_raw).unwrap();
+    assert_eq!(spec["openapi"], "3.1.0");
+    assert!(spec["paths"]["/hello"]["post"].is_object());
+    assert!(spec["paths"]["/auth/me"]["get"]["responses"]["401"].is_object());
+
+    // 10. Migrate legacy Blok 2.x JSON workflow to clean Blok 3 IR
+    let legacy_path = dir.join("legacy-v2.json");
+    std::fs::write(
+        &legacy_path,
+        r#"{
+  "name": "LegacyOrder",
+  "steps": [
+    {
+      "id": "greet",
+      "use": "demo/greet@1",
+      "set_var": true,
+      "inputs": { "name": "js/ctx.request.body.customerName" }
+    }
+  ]
+}"#,
+    )
+    .unwrap();
+    let migrated_raw = run_args(
+        &dir,
+        &["migrate", "v2", legacy_path.to_str().unwrap()],
+        &probe,
+    )
+    .await
+    .unwrap();
+    let migrated: Value = serde_json::from_str(&migrated_raw).unwrap();
+    assert_eq!(migrated["steps"][0]["node"], "demo/greet@1");
+    assert_eq!(
+        migrated["steps"][0]["inputs"]["name"],
+        "${request.body.customerName}"
+    );
+    assert!(migrated["steps"][0].get("set_var").is_none());
+
+    // 11. `blokctl new node` (Python 3) + `blokctl new workflow` -> executes LIVE via persistent worker!
+    run_args(
+        &dir,
+        &["new", "node", "calc/echo@1", "--runtime", "python3"],
+        &probe,
+    )
+    .await
+    .unwrap();
+    assert!(dir.join("nodes/calc/echo.py").is_file());
+    run_args(
+        &dir,
+        &["new", "workflow", "CalcEcho", "--node", "calc/echo@1"],
+        &probe,
+    )
+    .await
+    .unwrap();
+    let py_run = run_args(
+        &dir,
+        &["run", "calc/echo@1", "--input", r#"{"v":42}"#],
+        &probe,
+    )
+    .await
+    .unwrap();
+    let py_json: Value = serde_json::from_str(&py_run).unwrap();
+    assert_eq!(py_json["ok"], true);
+    assert_eq!(py_json["echo"]["v"], 42);
+
+    // 12. `blokctl dev` server executes starter + ejected LEGO blocks LIVE (Node.js + Python 3 + WASI)!
+    let dev_probe = Arc::new(
+        FakeBinaryProbe::new(HostOs::MacOs)
+            .with_binary("node", "v22.14.0")
+            .with_binary("python3", "Python 3.12.5"),
+    ) as Arc<dyn HostBinaryProbe>;
+    let dev_server = build_project_dev_server(&dir, None, dev_probe).unwrap();
+    let dev_app = dev_server.into_router();
+
+    let hello_res = dev_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/hello")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"name":"Wellington"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(hello_res.status(), StatusCode::OK);
+    let hello_json: Value = serde_json::from_slice(
+        &axum::body::to_bytes(hello_res.into_body(), 64 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(hello_json["greeting"], "Hello, Wellington!");
+
+    let login_res = dev_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/auth/login")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"email":"dev@blok.dev","password":"secret"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(login_res.status(), StatusCode::OK);
+    let login_json: Value = serde_json::from_slice(
+        &axum::body::to_bytes(login_res.into_body(), 64 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let token = login_json["token"].as_str().unwrap();
+
+    let me_res = dev_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/auth/me")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(me_res.status(), StatusCode::OK);
+    let me_json: Value = serde_json::from_slice(
+        &axum::body::to_bytes(me_res.into_body(), 64 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(me_json["adapter"], "sql");
+
+    let team_res = dev_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/teams")
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::from(r#"{"name":"Core Team"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(team_res.status(), StatusCode::CREATED);
+
+    let st_health = dev_app
+        .clone()
+        .oneshot(Request::get("/__blok/health").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(st_health.status(), StatusCode::OK);
+    let st_health_json: Value = serde_json::from_slice(
+        &axum::body::to_bytes(st_health.into_body(), 64 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(st_health_json["engine"], "rust");
+    assert_eq!(st_health_json["workflows"], 6);
+
+    let openapi_res = dev_app
+        .oneshot(Request::get("/openapi.json").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(openapi_res.status(), StatusCode::OK);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn compiled_blokctl_binary_runs_e2e_from_empty_directory() {
+    let dir = fresh_dir("bin");
+    let bin = env!("CARGO_BIN_EXE_blokctl");
+
+    let status = Command::new(bin)
+        .args(["--cwd", dir.to_str().unwrap(), "init", "native-bin-test"])
+        .output()
+        .unwrap();
+    assert!(
+        status.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+
+    let list = Command::new(bin)
+        .args(["runtime", "list"])
+        .output()
+        .unwrap();
+    assert!(list.status.success());
+    let stdout = String::from_utf8_lossy(&list.stdout);
+    assert!(stdout.contains("[READY]   runtime.wasi"));
+
+    let blocks = Command::new(bin).args(["blocks", "list"]).output().unwrap();
+    assert!(blocks.status.success());
+    assert!(String::from_utf8_lossy(&blocks.stdout).contains("@blok/teams"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

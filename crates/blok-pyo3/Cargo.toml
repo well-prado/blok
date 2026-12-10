@@ -1,0 +1,23 @@
+[package]
+name = "blok-pyo3"
+description = "Thin PyO3 native binding exposing the Rust Blok kernel to Python 3 / FastAPI hosts (Ring 4)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "blok_pyo3"
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[lints]
+workspace = true
+
+[dependencies]
+blok-domain.workspace = true
+blok-ffi.workspace = true
+pyo3.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

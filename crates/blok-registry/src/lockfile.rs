@@ -1,0 +1,130 @@
+//! Deterministic lockfile (`blok.lock`) and LEGO block manifest (`blocks/<slug>.block.json`) models.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use blok_domain::{BlokError, ErrorCategory, Sha256Digest};
+use serde::{Deserialize, Serialize};
+
+/// Distinguishes sandboxed WASI 0.2 connectors from language-specific native packages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PackageKind {
+    WasiComponent,
+    NativePackage,
+}
+
+/// Sigstore / SLSA build provenance metadata recorded in `blok.lock`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProvenanceRecord {
+    pub issuer: String,
+    pub subject: String,
+    pub bundle_digest: String,
+}
+
+/// Pinned Layer 1 package entry inside `blok.lock`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LockedPackage {
+    pub name: String,
+    pub version: String,
+    pub kind: PackageKind,
+    pub runtime: String,
+    pub source_url: String,
+    pub integrity: Sha256Digest,
+    pub artifact_path: String,
+    pub contract_path: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<ProvenanceRecord>,
+}
+
+/// Project-wide deterministic lockfile stored at `blok.lock`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlokLockfile {
+    pub version: String,
+    #[serde(default)]
+    pub packages: BTreeMap<String, LockedPackage>,
+}
+
+impl Default for BlokLockfile {
+    fn default() -> Self {
+        Self {
+            version: "1".to_owned(),
+            packages: BTreeMap::new(),
+        }
+    }
+}
+
+impl BlokLockfile {
+    pub fn load_or_default(path: &Path) -> Result<Self, BlokError> {
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+        let raw = std::fs::read_to_string(path).map_err(|e| io_err("read blok.lock", &e))?;
+        serde_json::from_str(&raw).map_err(|e| {
+            BlokError::new(
+                "invalid_lockfile",
+                format!("Failed to parse {}: {e}", path.display()),
+                "registry.lockfile",
+                ErrorCategory::Configuration,
+            )
+        })
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), BlokError> {
+        let content = serde_json::to_string_pretty(self)
+            .map_err(|e| BlokError::unexpected(e.to_string(), "registry.lockfile"))?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| io_err("mkdir lockfile", &e))?;
+        }
+        std::fs::write(path, format!("{content}\n")).map_err(|e| io_err("write blok.lock", &e))
+    }
+}
+
+/// Tracking manifest for an ejected Layer 2 LEGO block (`blocks/<slug>.block.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockInstallManifest {
+    pub name: String,
+    pub slug: String,
+    pub version: String,
+    pub adapter: String,
+    #[serde(default)]
+    pub files: BTreeMap<String, Sha256Digest>,
+}
+
+impl BlockInstallManifest {
+    pub fn load(path: &Path) -> Result<Self, BlokError> {
+        let raw = std::fs::read_to_string(path).map_err(|e| io_err("read block manifest", &e))?;
+        serde_json::from_str(&raw).map_err(|e| {
+            BlokError::new(
+                "invalid_block_manifest",
+                format!("Failed to parse {}: {e}", path.display()),
+                "registry.block",
+                ErrorCategory::Configuration,
+            )
+        })
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), BlokError> {
+        let content = serde_json::to_string_pretty(self)
+            .map_err(|e| BlokError::unexpected(e.to_string(), "registry.block"))?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| io_err("mkdir blocks/", &e))?;
+        }
+        std::fs::write(path, format!("{content}\n")).map_err(|e| io_err("write block manifest", &e))
+    }
+}
+
+pub(crate) fn io_err(op: &str, err: &std::io::Error) -> BlokError {
+    BlokError::new(
+        "registry_io_error",
+        format!("Registry I/O error during {op}: {err}"),
+        "registry.io",
+        ErrorCategory::Internal,
+    )
+}

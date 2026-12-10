@@ -1,0 +1,51 @@
+//! Pure Blok domain model (Clean Architecture Ring 1).
+//!
+//! Zero I/O, zero async runtime, zero environment access. Single source of truth
+//! shared by `blok-engine`, `blok-http`, `blok-proto`, `blok-cli`, `blok-napi`,
+//! `blok-pyo3`, `blok-server`, and the Rust SDK.
+
+pub mod capability;
+pub mod checker;
+pub mod contract;
+pub mod cron;
+pub mod error;
+pub mod expr;
+pub mod ids;
+pub mod ir;
+pub mod runtime;
+pub mod schema;
+
+pub use capability::{
+    CapabilityAssessment, CapabilityClassification, CapabilityDeterminism, CapabilityEffect,
+    CapabilityIdempotency, CapabilityManifestV1, CapabilityMaturity, CapabilityResourceBounds,
+    WasiComponentArtifact, WasiComponentLimits, WasiComponentManifestV1, WasiComponentWorld,
+};
+pub use checker::{CheckResult, NodeShape, WorkflowShape, check_workflow, check_workflows};
+pub use contract::{
+    AuthMode, AuthPolicy, ConnectionRequirement, NodeContract, Principal, Span, UnitKind,
+};
+pub use cron::{Schedule, ScheduleError, next_run, parse_schedule, parse_time_zone};
+pub use error::{BlokError, CODE_WORKFLOW_SUSPENDED, ErrorCategory, ErrorSeverity};
+pub use expr::{
+    Condition, ConditionOp, ConditionRhs, Lookup, Scope, TemplatePart, eval_condition,
+    parse_condition, parse_path, parse_template, read_path, render_json, render_string,
+};
+pub use ids::{ErrorCode, Sha256Digest, StepName, UnitId};
+pub use ir::{
+    Branch, CronTrigger, Entry, FailEntry, HttpMethod, HttpTrigger, McpTrigger, OrderedInputs,
+    QueueTrigger, SignatureConfig, SignatureEncoding, SignatureScheme, Step, TransactionEntry,
+    Trigger, WaitEntry, WaitSpec, Workflow, parse_duration_ms, parse_rfc3339_ms, tool_name,
+    workflow_id,
+};
+pub use runtime::{
+    BinaryCheckOutcome, EnabledRuntimeConfig, HostBinaryRequirement, HostOs, InstallHints,
+    ProjectReadinessReport, ProjectRuntimeConfig, RUNTIME_BUN, RUNTIME_CSHARP, RUNTIME_DART,
+    RUNTIME_DENO, RUNTIME_ELIXIR, RUNTIME_GO, RUNTIME_JAVA, RUNTIME_KOTLIN, RUNTIME_NATIVE,
+    RUNTIME_NODEJS, RUNTIME_PHP, RUNTIME_PYTHON3, RUNTIME_RUBY, RUNTIME_RUST, RUNTIME_SWIFT,
+    RUNTIME_WASI, RequirementReport, RuntimePluginSpec, RuntimeProbeReport, RuntimeTransport,
+    builtin_runtime_catalog, extract_semver_triple, normalize_runtime_id, version_meets_min,
+};
+pub use schema::{
+    JsonSchema, coerce_request, format_json_value, normalize_json_value, required_paths,
+    validate_and_apply_defaults,
+};

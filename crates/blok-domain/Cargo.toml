@@ -1,0 +1,18 @@
+[package]
+name = "blok-domain"
+description = "Pure domain entities, canonical workflow IR, error taxonomy, expression evaluator, cron schedule and static checker (Ring 1: zero I/O, zero async runtime)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+chrono-tz.workspace = true
+regex.workspace = true

@@ -1,0 +1,24 @@
+[package]
+name = "blok-ffi"
+description = "DRY foreign-language kernel bridge shared by blok-napi (Node/Bun TS) and blok-pyo3 (Python FastAPI) (Ring 3)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+blok-domain.workspace = true
+blok-engine.workspace = true
+blok-http.workspace = true
+blok-runtime-wasm.workspace = true
+blok-store-memory.workspace = true
+blok-store-sql.workspace = true
+blok-triggers.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

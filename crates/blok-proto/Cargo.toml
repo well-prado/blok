@@ -1,0 +1,21 @@
+[package]
+name = "blok-proto"
+description = "Single canonical protobuf/gRPC codegen for proto/blok/runtime/v1/runtime.proto and conversions to blok-domain (Ring 3)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+blok-domain.workspace = true
+tonic.workspace = true
+prost.workspace = true
+prost-types.workspace = true
+serde_json.workspace = true
+
+[build-dependencies]
+tonic-build.workspace = true
+protoc-bin-vendored.workspace = true

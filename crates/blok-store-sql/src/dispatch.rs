@@ -1,0 +1,192 @@
+//! Port 4/6: `DispatchStore` implementation over `SqlStore` (atomic FIFO claim + heartbeat).
+
+use async_trait::async_trait;
+use blok_domain::BlokError;
+use blok_engine::{DispatchItem, DispatchStatus, DispatchStore};
+use sqlx::Row;
+use sqlx::any::AnyRow;
+
+use crate::store::{SqlStore, from_i64, map_json_err, map_sql_err, to_i64, u32_from_i64};
+
+#[async_trait]
+impl DispatchStore for SqlStore {
+    async fn enqueue(&self, item: &DispatchItem) -> Result<(), BlokError> {
+        let payload_json = serde_json::to_string(&item.payload)
+            .map_err(|e| map_json_err("dispatch.enqueue", &e))?;
+        sqlx::query(
+            "INSERT INTO blok_dispatch
+                (id, queue, payload_json, status, claimed_by, lease_until_ms, attempts, created_at_ms)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+             ON CONFLICT (id) DO UPDATE SET
+                queue = EXCLUDED.queue,
+                payload_json = EXCLUDED.payload_json,
+                status = EXCLUDED.status,
+                claimed_by = EXCLUDED.claimed_by,
+                lease_until_ms = EXCLUDED.lease_until_ms,
+                attempts = EXCLUDED.attempts",
+        )
+        .bind(&item.id)
+        .bind(&item.queue)
+        .bind(payload_json)
+        .bind(item.status.as_str())
+        .bind(item.claimed_by.as_deref())
+        .bind(item.lease_until_ms.map(to_i64))
+        .bind(i64::from(item.attempts))
+        .bind(to_i64(item.created_at_ms))
+        .execute(&self.pool)
+        .await
+        .map_err(|e| map_sql_err("dispatch.enqueue", &e))?;
+        Ok(())
+    }
+
+    async fn claim_next(
+        &self,
+        queue: &str,
+        worker_id: &str,
+        lease_ms: u64,
+        now_ms: u64,
+    ) -> Result<Option<DispatchItem>, BlokError> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| map_sql_err("dispatch.claim.begin", &e))?;
+        let row = sqlx::query(
+            "SELECT id, queue, payload_json, status, claimed_by, lease_until_ms, attempts, created_at_ms
+             FROM blok_dispatch
+             WHERE queue = $1
+               AND (status = 'pending' OR (status = 'claimed' AND lease_until_ms <= $2))
+             ORDER BY created_at_ms ASC, id ASC
+             LIMIT 1",
+        )
+        .bind(queue)
+        .bind(to_i64(now_ms))
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| map_sql_err("dispatch.claim.select", &e))?;
+
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let mut item = decode_dispatch_row(&row)?;
+        let lease_until = now_ms.saturating_add(lease_ms);
+        let next_attempts = item.attempts + 1;
+        let updated = sqlx::query(
+            "UPDATE blok_dispatch
+             SET status = 'claimed', claimed_by = $1, lease_until_ms = $2, attempts = $3
+             WHERE id = $4
+               AND (status = 'pending' OR (status = 'claimed' AND lease_until_ms <= $5))",
+        )
+        .bind(worker_id)
+        .bind(to_i64(lease_until))
+        .bind(i64::from(next_attempts))
+        .bind(&item.id)
+        .bind(to_i64(now_ms))
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| map_sql_err("dispatch.claim.update", &e))?;
+        tx.commit()
+            .await
+            .map_err(|e| map_sql_err("dispatch.claim.commit", &e))?;
+
+        if updated.rows_affected() == 0 {
+            return Ok(None);
+        }
+        item.status = DispatchStatus::Claimed;
+        item.claimed_by = Some(worker_id.to_owned());
+        item.lease_until_ms = Some(lease_until);
+        item.attempts = next_attempts;
+        Ok(Some(item))
+    }
+
+    async fn heartbeat(
+        &self,
+        id: &str,
+        worker_id: &str,
+        lease_ms: u64,
+        now_ms: u64,
+    ) -> Result<bool, BlokError> {
+        let lease_until = now_ms.saturating_add(lease_ms);
+        let res = sqlx::query(
+            "UPDATE blok_dispatch SET lease_until_ms = $1
+             WHERE id = $2 AND status = 'claimed' AND claimed_by = $3",
+        )
+        .bind(to_i64(lease_until))
+        .bind(id)
+        .bind(worker_id)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| map_sql_err("dispatch.heartbeat", &e))?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn release_claim(&self, id: &str, worker_id: &str) -> Result<bool, BlokError> {
+        let res = sqlx::query(
+            "UPDATE blok_dispatch
+             SET status = 'pending', claimed_by = NULL, lease_until_ms = NULL
+             WHERE id = $1 AND status = 'claimed' AND claimed_by = $2",
+        )
+        .bind(id)
+        .bind(worker_id)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| map_sql_err("dispatch.release_claim", &e))?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn complete(&self, id: &str, worker_id: &str) -> Result<bool, BlokError> {
+        let res = sqlx::query(
+            "UPDATE blok_dispatch
+             SET status = 'completed', lease_until_ms = NULL
+             WHERE id = $1 AND status = 'claimed' AND claimed_by = $2",
+        )
+        .bind(id)
+        .bind(worker_id)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| map_sql_err("dispatch.complete", &e))?;
+        Ok(res.rows_affected() > 0)
+    }
+}
+
+fn decode_dispatch_row(row: &AnyRow) -> Result<DispatchItem, BlokError> {
+    let status_raw: String = row
+        .try_get("status")
+        .map_err(|e| map_sql_err("dispatch.row.status", &e))?;
+    let status = DispatchStatus::parse_str(&status_raw).ok_or_else(|| {
+        BlokError::unexpected(
+            format!("Unknown dispatch status \"{status_raw}\"."),
+            "store.sql",
+        )
+    })?;
+    let payload_raw: String = row
+        .try_get("payload_json")
+        .map_err(|e| map_sql_err("dispatch.row.payload", &e))?;
+    let payload =
+        serde_json::from_str(&payload_raw).map_err(|e| map_json_err("dispatch.row", &e))?;
+    Ok(DispatchItem {
+        id: row
+            .try_get("id")
+            .map_err(|e| map_sql_err("dispatch.row.id", &e))?,
+        queue: row
+            .try_get("queue")
+            .map_err(|e| map_sql_err("dispatch.row.queue", &e))?,
+        payload,
+        status,
+        claimed_by: row
+            .try_get("claimed_by")
+            .map_err(|e| map_sql_err("dispatch.row.claimed_by", &e))?,
+        lease_until_ms: row
+            .try_get::<Option<i64>, _>("lease_until_ms")
+            .map_err(|e| map_sql_err("dispatch.row.lease", &e))?
+            .map(from_i64),
+        attempts: u32_from_i64(
+            row.try_get("attempts")
+                .map_err(|e| map_sql_err("dispatch.row.attempts", &e))?,
+        ),
+        created_at_ms: from_i64(
+            row.try_get("created_at_ms")
+                .map_err(|e| map_sql_err("dispatch.row.created", &e))?,
+        ),
+    })
+}

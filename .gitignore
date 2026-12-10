@@ -184,7 +184,8 @@ test-results/
 sdks/go/cmd/server/server
 sdks/go/examples/*/main
 
-# Rust SDK
+# Rust workspace & SDK
+/target/
 sdks/rust/target/
 
 # Tauri host build artifacts

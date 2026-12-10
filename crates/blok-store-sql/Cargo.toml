@@ -1,0 +1,21 @@
+[package]
+name = "blok-store-sql"
+description = "Unified SQLite + PostgreSQL implementation of all 6 segregated Blok persistence traits via sqlx::AnyPool (Ring 3, extreme DRY)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+blok-domain.workspace = true
+blok-engine.workspace = true
+async-trait.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+blok-store-memory = { workspace = true, features = ["conformance"] }

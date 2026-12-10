@@ -1,0 +1,38 @@
+[package]
+name = "blok-cli"
+description = "Native Rust blokctl CLI: modular pluggable runtime setup & doctor, zero-Java workflow check, OpenAPI 3.1, two-layer Marketplace (WASI + LEGO blocks), v2 migration, and dev server (Ring 4)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "blok_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "blokctl"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+blok-domain.workspace = true
+blok-engine.workspace = true
+blok-http.workspace = true
+blok-registry.workspace = true
+blok-runtime-wasm.workspace = true
+blok-server.workspace = true
+blok-store-memory.workspace = true
+blok-store-sql.workspace = true
+blok-triggers.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tower.workspace = true

@@ -1,0 +1,18 @@
+package blok:runtime@1.0.0;
+
+interface host {
+    /// Reads a managed connection credential granted to this step (`S10`).
+    /// Returns `none` when the handle/field was not explicitly bound.
+    get-connection: func(handle: string, field: string) -> option<string>;
+
+    /// Emits a structured log line to the host logger (bounded by `max-log-bytes`).
+    log: func(level: string, message: string);
+}
+
+world blok-node {
+    import host;
+
+    /// Executes the node with a JSON-encoded input string.
+    /// Returns `ok(output-json)` or `err(error-json)`.
+    export execute: func(input-json: string) -> result<string, string>;
+}

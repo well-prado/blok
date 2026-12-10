@@ -1,0 +1,160 @@
+//! Studio Runs, Metrics & Durable Replay API (`/__blok/runs*`, `/__blok/metrics`, `/__blok/api/runs*`).
+
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use blok_engine::TraceQuery;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::studio_api::StudioState;
+
+#[derive(Debug, Deserialize)]
+struct ListRunsQuery {
+    workflow: Option<String>,
+    ok: Option<bool>,
+    limit: Option<u32>,
+}
+
+pub fn router() -> Router<StudioState> {
+    Router::new()
+        .route("/__blok/runs", get(list_runs))
+        .route("/__blok/runs/:id", get(get_run))
+        .route("/__blok/runs/:id/spans", get(get_spans))
+        .route("/__blok/runs/:id/replay", post(resume_run))
+        .route("/__blok/metrics", get(get_metrics))
+        .route("/__blok/api/runs", get(list_runs))
+        .route("/__blok/api/runs/:id", get(get_run))
+        .route("/__blok/api/runs/:id/spans", get(get_spans))
+        .route("/__blok/api/runs/:id/resume", post(resume_run))
+}
+
+async fn list_runs(
+    State(state): State<StudioState>,
+    Query(q): Query<ListRunsQuery>,
+) -> (StatusCode, Json<Value>) {
+    let Some(store) = &state.trace_store else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({ "error": "trace_store_not_configured" })),
+        );
+    };
+    let query = TraceQuery {
+        workflow_id: q.workflow,
+        ok: q.ok,
+        limit: q.limit.unwrap_or(50),
+    };
+    match store.query_runs(&query).await {
+        Ok(runs) => (StatusCode::OK, Json(json!({ "runs": runs }))),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": err.code, "message": err.message })),
+        ),
+    }
+}
+
+async fn get_metrics(State(state): State<StudioState>) -> (StatusCode, Json<Value>) {
+    let Some(store) = &state.trace_store else {
+        return (
+            StatusCode::OK,
+            Json(json!({ "totalRuns": 0, "succeeded": 0, "failed": 0, "avgDurationMs": 0.0 })),
+        );
+    };
+    let query = TraceQuery {
+        workflow_id: None,
+        ok: None,
+        limit: 1_000,
+    };
+    match store.query_runs(&query).await {
+        Ok(runs) => {
+            let total = runs.len();
+            let succeeded = runs.iter().filter(|r| r.ok).count();
+            let failed = total - succeeded;
+            let sum_ms: f64 = runs.iter().map(|r| r.duration_ms).sum();
+            #[allow(clippy::cast_precision_loss)]
+            let avg_ms = if total > 0 {
+                sum_ms / total as f64
+            } else {
+                0.0
+            };
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "totalRuns": total,
+                    "succeeded": succeeded,
+                    "failed": failed,
+                    "avgDurationMs": avg_ms,
+                })),
+            )
+        }
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": err.code, "message": err.message })),
+        ),
+    }
+}
+
+async fn get_run(
+    State(state): State<StudioState>,
+    Path(run_id): Path<String>,
+) -> (StatusCode, Json<Value>) {
+    let Some(journal) = &state.journal else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({ "error": "journal_not_configured" })),
+        );
+    };
+    match journal.get_run(&run_id).await {
+        Ok(Some(run)) => (StatusCode::OK, Json(json!({ "run": run }))),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "run_not_found" })),
+        ),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": err.code, "message": err.message })),
+        ),
+    }
+}
+
+async fn get_spans(
+    State(state): State<StudioState>,
+    Path(run_id): Path<String>,
+) -> (StatusCode, Json<Value>) {
+    let Some(store) = &state.trace_store else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({ "error": "trace_store_not_configured" })),
+        );
+    };
+    match store.get_spans(&run_id).await {
+        Ok(spans) => (StatusCode::OK, Json(json!({ "spans": spans }))),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": err.code, "message": err.message })),
+        ),
+    }
+}
+
+async fn resume_run(
+    State(state): State<StudioState>,
+    Path(run_id): Path<String>,
+) -> (StatusCode, Json<Value>) {
+    match state.engine.resume_run(&run_id).await {
+        Ok(output) => (
+            StatusCode::OK,
+            Json(json!({ "resumed": true, "output": output })),
+        ),
+        Err(err) => {
+            let status = err
+                .http_status
+                .and_then(|s| StatusCode::from_u16(s).ok())
+                .unwrap_or(StatusCode::BAD_REQUEST);
+            (
+                status,
+                Json(json!({ "error": err.code, "message": err.message })),
+            )
+        }
+    }
+}

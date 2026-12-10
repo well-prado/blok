@@ -1,0 +1,23 @@
+[package]
+name = "blok-registry"
+description = "Two-layer Blok Marketplace engine: Layer 1 SRI-verified WASI/package installer (blok.lock) and Layer 2 shadcn/LEGO block ejection with 3-way merge (Ring 3)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+blok-domain.workspace = true
+blok-engine.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+blok-runtime-wasm.workspace = true
+tokio.workspace = true

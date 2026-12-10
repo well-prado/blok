@@ -1,0 +1,224 @@
+//! Project filesystem loader, `blok.json`, secret connections store, and dynamic workflow JSON Schema generator.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use blok_domain::{
+    BlokError, ErrorCategory, NodeContract, ProjectRuntimeConfig, Workflow, workflow_id,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+/// Root project manifest saved at `blok.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlokProjectConfig {
+    pub name: String,
+    pub version: String,
+    #[serde(default)]
+    pub runtimes: ProjectRuntimeConfig,
+}
+
+impl BlokProjectConfig {
+    pub fn load(project_dir: &Path) -> Result<Self, BlokError> {
+        let path = project_dir.join("blok.json");
+        let raw = std::fs::read_to_string(&path).map_err(|_| {
+            BlokError::new(
+                "project_config_missing",
+                format!(
+                    "No blok.json found in {}. Run `blokctl init` first.",
+                    project_dir.display()
+                ),
+                "cli.project",
+                ErrorCategory::Configuration,
+            )
+        })?;
+        serde_json::from_str(&raw).map_err(|e| {
+            BlokError::new(
+                "invalid_project_config",
+                format!("Invalid blok.json: {e}"),
+                "cli.project",
+                ErrorCategory::Configuration,
+            )
+        })
+    }
+
+    pub fn save(&self, project_dir: &Path) -> Result<(), BlokError> {
+        let path = project_dir.join("blok.json");
+        let content = serde_json::to_string_pretty(self)
+            .map_err(|e| BlokError::unexpected(e.to_string(), "cli.project"))?;
+        std::fs::write(&path, format!("{content}\n")).map_err(|e| cli_io("write blok.json", &e))
+    }
+}
+
+/// Loaded project node contracts, source contract paths, and workflows.
+#[derive(Debug, Default)]
+pub struct LoadedProject {
+    pub contracts: BTreeMap<String, NodeContract>,
+    pub contract_paths: BTreeMap<String, PathBuf>,
+    pub workflows: Vec<(String, Workflow)>,
+}
+
+/// Loads all `nodes/**/*.contract.json`, `.blok/packages/**/contract.json`, and `workflows/**/*.json`.
+pub fn load_project_units(project_dir: &Path) -> Result<LoadedProject, BlokError> {
+    let mut loaded = LoadedProject::default();
+    let mut contract_files = Vec::new();
+    collect_files_with_suffix(
+        &project_dir.join("nodes"),
+        ".contract.json",
+        &mut contract_files,
+    )?;
+    collect_files_with_suffix(
+        &project_dir.join(".blok/packages"),
+        "contract.json",
+        &mut contract_files,
+    )?;
+
+    for path in contract_files {
+        let raw = std::fs::read_to_string(&path).map_err(|e| cli_io("read contract", &e))?;
+        let contract: NodeContract = serde_json::from_str(&raw).map_err(|e| {
+            BlokError::invalid_input(
+                format!("Invalid contract {}: {e}", path.display()),
+                "cli.project",
+            )
+        })?;
+        loaded.contract_paths.insert(contract.id.clone(), path);
+        loaded.contracts.insert(contract.id.clone(), contract);
+    }
+
+    let mut wf_files = Vec::new();
+    collect_files_with_suffix(&project_dir.join("workflows"), ".json", &mut wf_files)?;
+    for path in wf_files {
+        let raw = std::fs::read_to_string(&path).map_err(|e| cli_io("read workflow", &e))?;
+        let wf: Workflow = serde_json::from_str(&raw).map_err(|e| {
+            BlokError::invalid_input(
+                format!("Invalid workflow {}: {e}", path.display()),
+                "cli.project",
+            )
+        })?;
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("workflow");
+        let id = workflow_id(stem, &wf);
+        loaded.workflows.push((id, wf));
+    }
+
+    Ok(loaded)
+}
+
+/// Generates a zero-Java JSON Schema (`project-workflow.schema.json`) listing every loaded node id.
+pub fn write_dynamic_workflow_schema(
+    project_dir: &Path,
+    contracts: &BTreeMap<String, NodeContract>,
+) -> Result<PathBuf, BlokError> {
+    let node_ids: Vec<Value> = contracts
+        .keys()
+        .map(|id| Value::String(id.clone()))
+        .collect();
+    let schema = json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "Blok Project Workflow Schema",
+        "type": "object",
+        "required": ["name", "steps"],
+        "properties": {
+            "$schema": { "type": "string" },
+            "name": { "type": "string" },
+            "description": { "type": "string" },
+            "version": { "type": "string" },
+            "trigger": { "type": "object" },
+            "steps": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string" },
+                        "node": { "type": "string", "enum": node_ids },
+                        "inputs": { "type": "object" },
+                        "connect": { "type": "object" }
+                    }
+                }
+            },
+            "result": {}
+        }
+    });
+    let out_dir = project_dir.join(".blok");
+    std::fs::create_dir_all(&out_dir).map_err(|e| cli_io("mkdir .blok", &e))?;
+    let out_path = out_dir.join("project-workflow.schema.json");
+    let text = serde_json::to_string_pretty(&schema)
+        .map_err(|e| BlokError::unexpected(e.to_string(), "cli.schema"))?;
+    std::fs::write(&out_path, format!("{text}\n")).map_err(|e| cli_io("write schema", &e))?;
+    Ok(out_path)
+}
+
+/// Stored managed connections file at `.blok/connections.secret.json` (`S10`, gitignored).
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct ConnectionSecretsFile {
+    #[serde(default)]
+    pub connections: BTreeMap<String, StoredConnection>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredConnection {
+    pub provider: String,
+    pub fields: BTreeMap<String, String>,
+}
+
+impl ConnectionSecretsFile {
+    pub fn load_or_default(project_dir: &Path) -> Result<Self, BlokError> {
+        let path = project_dir.join(".blok/connections.secret.json");
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+        let raw = std::fs::read_to_string(&path).map_err(|e| cli_io("read connections", &e))?;
+        serde_json::from_str(&raw).map_err(|e| {
+            BlokError::invalid_input(format!("Invalid connections.secret.json: {e}"), "cli.conn")
+        })
+    }
+
+    pub fn save(&self, project_dir: &Path) -> Result<PathBuf, BlokError> {
+        let dir = project_dir.join(".blok");
+        std::fs::create_dir_all(&dir).map_err(|e| cli_io("mkdir .blok", &e))?;
+        let path = dir.join("connections.secret.json");
+        let text = serde_json::to_string_pretty(self)
+            .map_err(|e| BlokError::unexpected(e.to_string(), "cli.conn"))?;
+        std::fs::write(&path, format!("{text}\n")).map_err(|e| cli_io("write connections", &e))?;
+        Ok(path)
+    }
+}
+
+fn collect_files_with_suffix(
+    dir: &Path,
+    suffix: &str,
+    out: &mut Vec<PathBuf>,
+) -> Result<(), BlokError> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map_err(|e| cli_io("read_dir", &e))?
+        .filter_map(|e| e.ok().map(|entry| entry.path()))
+        .collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            collect_files_with_suffix(&path, suffix, out)?;
+        } else if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.ends_with(suffix))
+        {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn cli_io(op: &str, err: &std::io::Error) -> BlokError {
+    BlokError::new(
+        "cli_io_error",
+        format!("CLI I/O error during {op}: {err}"),
+        "cli",
+        ErrorCategory::Internal,
+    )
+}

@@ -1,0 +1,672 @@
+//! Strict JSON Schema model, validation, default application, coercion, and canonical formatting.
+
+use std::collections::BTreeMap;
+
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Number, Value};
+
+/// JSON Schema `type` keyword (either a single type name or a union like `["string", "null"]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SchemaType {
+    Single(String),
+    Multiple(Vec<String>),
+}
+
+impl SchemaType {
+    pub fn as_single(&self) -> Option<&str> {
+        match self {
+            Self::Single(kind) => Some(kind.as_str()),
+            Self::Multiple(_) => None,
+        }
+    }
+
+    pub fn kinds(&self) -> Vec<&str> {
+        match self {
+            Self::Single(kind) => vec![kind.as_str()],
+            Self::Multiple(kinds) => kinds.iter().map(String::as_str).collect(),
+        }
+    }
+}
+
+/// JSON Schema `additionalProperties` keyword.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AdditionalProperties {
+    Bool(bool),
+    Schema(Box<JsonSchema>),
+}
+
+/// Language-neutral JSON Schema (Draft 2020-12 subset used across Blok contracts).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JsonSchema {
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    pub schema_type: Option<SchemaType>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub properties: Option<BTreeMap<String, JsonSchema>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub required: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub items: Option<Box<JsonSchema>>,
+    #[serde(rename = "enum", skip_serializing_if = "Option::is_none")]
+    pub enum_values: Option<Vec<Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub additional_properties: Option<AdditionalProperties>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub any_of: Option<Vec<JsonSchema>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minimum: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maximum: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exclusive_minimum: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exclusive_maximum: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_length: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_length: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_items: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_items: Option<usize>,
+}
+
+impl JsonSchema {
+    pub fn any() -> Self {
+        Self::default()
+    }
+
+    pub fn kind(name: &str) -> Self {
+        Self {
+            schema_type: Some(SchemaType::Single(name.to_owned())),
+            ..Self::default()
+        }
+    }
+
+    pub fn object(properties: BTreeMap<String, Self>, required: Vec<String>) -> Self {
+        Self {
+            schema_type: Some(SchemaType::Single("object".to_owned())),
+            properties: Some(properties),
+            required: if required.is_empty() {
+                None
+            } else {
+                Some(required)
+            },
+            ..Self::default()
+        }
+    }
+
+    pub fn array(items: Self) -> Self {
+        Self {
+            schema_type: Some(SchemaType::Single("array".to_owned())),
+            items: Some(Box::new(items)),
+            ..Self::default()
+        }
+    }
+
+    pub fn with_default(mut self, default: Value) -> Self {
+        self.default = Some(default);
+        self
+    }
+
+    pub fn closed(mut self) -> Self {
+        self.additional_properties = Some(AdditionalProperties::Bool(false));
+        self
+    }
+
+    pub fn single_type(&self) -> Option<&str> {
+        self.schema_type.as_ref().and_then(SchemaType::as_single)
+    }
+
+    pub fn kinds(&self) -> Option<Vec<&str>> {
+        if let Some(st) = &self.schema_type {
+            return Some(st.kinds());
+        }
+        if let Some(members) = &self.any_of {
+            let mut out = Vec::new();
+            for member in members {
+                let inner = member.kinds()?;
+                for kind in inner {
+                    if !out.contains(&kind) {
+                        out.push(kind);
+                    }
+                }
+            }
+            return Some(out);
+        }
+        None
+    }
+
+    pub fn as_kind(&self, kind: &str) -> Option<&Self> {
+        if let Some(members) = &self.any_of {
+            return members
+                .iter()
+                .find(|member| member.kinds().is_some_and(|kinds| kinds.contains(&kind)));
+        }
+        Some(self)
+    }
+
+    /// Strips every `required` list recursively (for optional/conditional request reads).
+    pub fn without_required(&self) -> Self {
+        let mut copy = self.clone();
+        copy.required = None;
+        if let Some(items) = &copy.items {
+            copy.items = Some(Box::new(items.without_required()));
+        }
+        if let Some(props) = &mut copy.properties {
+            for inner in props.values_mut() {
+                *inner = inner.without_required();
+            }
+        }
+        copy
+    }
+}
+
+/// Validates a JSON value strictly against `schema`, applying declared defaults for absent object fields.
+pub fn validate_and_apply_defaults(schema: &JsonSchema, value: &Value) -> Result<Value, String> {
+    let mut normalized = normalize_json_value(value);
+    let mut errors = Vec::new();
+    validate_node(schema, &mut normalized, "", &mut errors);
+    if errors.is_empty() {
+        Ok(normalized)
+    } else {
+        Err(errors.join("; "))
+    }
+}
+
+fn validate_node(schema: &JsonSchema, value: &mut Value, path: &str, errors: &mut Vec<String>) {
+    if let Some(members) = &schema.any_of {
+        let matched = members.iter().any(|member| {
+            let mut clone = value.clone();
+            let mut inner_errors = Vec::new();
+            validate_node(member, &mut clone, path, &mut inner_errors);
+            if inner_errors.is_empty() {
+                *value = clone;
+                true
+            } else {
+                false
+            }
+        });
+        if !matched {
+            errors.push(format_err(path, "does not match any allowed schema"));
+        }
+        return;
+    }
+
+    if let Some(st) = &schema.schema_type {
+        let allowed = st.kinds();
+        if !allowed.iter().any(|kind| matches_json_kind(value, kind)) {
+            errors.push(format_err(
+                path,
+                &format!(
+                    "expected {}, got {}",
+                    allowed.join(" or "),
+                    json_kind_name(value)
+                ),
+            ));
+            return;
+        }
+    }
+
+    if let Some(allowed) = &schema.enum_values
+        && !allowed.iter().any(|item| json_strict_eq(value, item))
+    {
+        errors.push(format_err(path, "value is not in allowed enum"));
+    }
+
+    match value {
+        Value::String(text) => validate_string(schema, text, path, errors),
+        Value::Number(num) => validate_number(schema, num, path, errors),
+        Value::Array(items) => validate_array(schema, items, path, errors),
+        Value::Object(map) => validate_object(schema, map, path, errors),
+        Value::Null | Value::Bool(_) => {}
+    }
+}
+
+fn validate_string(schema: &JsonSchema, text: &str, path: &str, errors: &mut Vec<String>) {
+    let char_len = text.chars().count();
+    if let Some(min) = schema.min_length
+        && char_len < min
+    {
+        errors.push(format_err(path, &format!("must have length >= {min}")));
+    }
+    if let Some(max) = schema.max_length
+        && char_len > max
+    {
+        errors.push(format_err(path, &format!("must have length <= {max}")));
+    }
+    if let Some(pat) = &schema.pattern
+        && let Ok(re) = Regex::new(pat)
+        && !re.is_match(text)
+    {
+        errors.push(format_err(path, &format!("must match pattern {pat}")));
+    }
+}
+
+fn validate_number(schema: &JsonSchema, num: &Number, path: &str, errors: &mut Vec<String>) {
+    let Some(val) = num.as_f64() else {
+        return;
+    };
+    if let Some(min) = schema.minimum
+        && val < min
+    {
+        errors.push(format_err(path, &format!("must be >= {min}")));
+    }
+    if let Some(max) = schema.maximum
+        && val > max
+    {
+        errors.push(format_err(path, &format!("must be <= {max}")));
+    }
+    if let Some(ex_min) = schema.exclusive_minimum
+        && val <= ex_min
+    {
+        errors.push(format_err(path, &format!("must be > {ex_min}")));
+    }
+    if let Some(ex_max) = schema.exclusive_maximum
+        && val >= ex_max
+    {
+        errors.push(format_err(path, &format!("must be < {ex_max}")));
+    }
+}
+
+fn validate_array(schema: &JsonSchema, items: &mut [Value], path: &str, errors: &mut Vec<String>) {
+    if let Some(min) = schema.min_items
+        && items.len() < min
+    {
+        errors.push(format_err(path, &format!("must have at least {min} items")));
+    }
+    if let Some(max) = schema.max_items
+        && items.len() > max
+    {
+        errors.push(format_err(path, &format!("must have at most {max} items")));
+    }
+    if let Some(item_schema) = &schema.items {
+        for (idx, item) in items.iter_mut().enumerate() {
+            let child = format!("{path}[{idx}]");
+            validate_node(item_schema, item, &child, errors);
+        }
+    }
+}
+
+fn validate_object(
+    schema: &JsonSchema,
+    map: &mut Map<String, Value>,
+    path: &str,
+    errors: &mut Vec<String>,
+) {
+    if let Some(props) = &schema.properties {
+        for (key, prop_schema) in props {
+            if !map.contains_key(key)
+                && let Some(default) = &prop_schema.default
+            {
+                map.insert(key.clone(), normalize_json_value(default));
+            }
+        }
+        for (key, prop_schema) in props {
+            if let Some(val) = map.get_mut(key) {
+                let child = join_path(path, key);
+                validate_node(prop_schema, val, &child, errors);
+            }
+        }
+    }
+
+    if let Some(required) = &schema.required {
+        for key in required {
+            if !map.contains_key(key) {
+                errors.push(format_err(&join_path(path, key), "is required"));
+            }
+        }
+    }
+
+    if let Some(add) = &schema.additional_properties {
+        let known = schema.properties.as_ref();
+        let extra_keys: Vec<String> = map
+            .keys()
+            .filter(|k| known.is_none_or(|p| !p.contains_key(*k)))
+            .cloned()
+            .collect();
+        for key in extra_keys {
+            match add {
+                AdditionalProperties::Bool(false) => {
+                    errors.push(format_err(&join_path(path, &key), "is not allowed"));
+                }
+                AdditionalProperties::Bool(true) => {}
+                AdditionalProperties::Schema(extra_schema) => {
+                    if let Some(val) = map.get_mut(&key) {
+                        let child = join_path(path, &key);
+                        validate_node(extra_schema, val, &child, errors);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn join_path(base: &str, key: &str) -> String {
+    if base.is_empty() {
+        key.to_owned()
+    } else {
+        format!("{base}.{key}")
+    }
+}
+
+fn format_err(path: &str, msg: &str) -> String {
+    if path.is_empty() {
+        msg.to_owned()
+    } else {
+        format!("{path}: {msg}")
+    }
+}
+
+/// Checks strict JSON kind semantics (`3.0` is an integer, `"5"` is not a number, `1` is not bool).
+pub fn matches_json_kind(value: &Value, kind: &str) -> bool {
+    match (value, kind) {
+        (Value::Null, "null")
+        | (Value::Bool(_), "boolean")
+        | (Value::String(_), "string")
+        | (Value::Array(_), "array")
+        | (Value::Object(_), "object")
+        | (Value::Number(_), "number") => true,
+        (Value::Number(num), "integer") => is_whole_json_number(num),
+        _ => false,
+    }
+}
+
+pub fn is_whole_json_number(num: &Number) -> bool {
+    if num.is_i64() || num.is_u64() {
+        return true;
+    }
+    num.as_f64()
+        .is_some_and(|val| val.is_finite() && val.fract() == 0.0)
+}
+
+pub fn json_kind_name(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(n) if is_whole_json_number(n) => "integer",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+/// Strict JSON equality matching ECMAScript/PATTERN.md (`1 == 1.0`, `1 != true`, `"1" != 1`).
+pub fn json_strict_eq(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(na), Value::Number(nb)) => match (na.as_f64(), nb.as_f64()) {
+            (Some(fa), Some(fb)) => fa == fb,
+            _ => na == nb,
+        },
+        (Value::Array(la), Value::Array(lb)) => {
+            la.len() == lb.len() && la.iter().zip(lb).all(|(x, y)| json_strict_eq(x, y))
+        }
+        (Value::Object(ma), Value::Object(mb)) => {
+            ma.len() == mb.len()
+                && ma
+                    .iter()
+                    .all(|(k, v)| mb.get(k).is_some_and(|ov| json_strict_eq(v, ov)))
+        }
+        _ => a == b,
+    }
+}
+
+/// Normalizes whole floating-point JSON numbers (e.g. `2.0`) to integer JSON numbers (`2`).
+pub fn normalize_json_value(value: &Value) -> Value {
+    match value {
+        Value::Number(num) => normalize_number(num),
+        Value::Array(items) => Value::Array(items.iter().map(normalize_json_value).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), normalize_json_value(v)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn normalize_number(num: &Number) -> Value {
+    if num.is_i64() || num.is_u64() {
+        return Value::Number(num.clone());
+    }
+    if let Some(val) = num.as_f64()
+        && val.is_finite()
+        && val.fract() == 0.0
+        && (-9_007_199_254_740_991.0..=9_007_199_254_740_991.0).contains(&val)
+    {
+        return Value::Number(Number::from(val as i64));
+    }
+    Value::Number(num.clone())
+}
+
+/// Formats a JSON value into template text following ECMAScript/JSON rules (`PATTERN.md`).
+///
+/// Numbers match JS `String(n)`: `2.0` -> `"2"`, `0.000001` -> `"0.000001"`,
+/// `1e-7` -> `"1e-7"`, `1e21` -> `"1e+21"`. Objects/arrays render as compact JSON.
+pub fn format_json_value(value: &Value) -> Option<String> {
+    match value {
+        Value::Null => None,
+        Value::String(text) => Some(text.clone()),
+        Value::Bool(flag) => Some(if *flag { "true" } else { "false" }.to_owned()),
+        Value::Number(num) => Some(format_json_number(num)),
+        Value::Array(_) | Value::Object(_) => {
+            serde_json::to_string(&normalize_json_value(value)).ok()
+        }
+    }
+}
+
+/// Formats a JSON number using ECMAScript `Number::toString` notation.
+pub fn format_json_number(num: &Number) -> String {
+    if let Some(i) = num.as_i64() {
+        return i.to_string();
+    }
+    if let Some(u) = num.as_u64() {
+        return u.to_string();
+    }
+    let Some(val) = num.as_f64() else {
+        return num.to_string();
+    };
+    if val == 0.0 {
+        return "0".to_owned();
+    }
+    let sign = if val.is_sign_negative() { "-" } else { "" };
+
+    // Use `serde_json::to_string` (`zmij` shortest-closest representation) so rounding matches V8/ECMAScript.
+    let repr = serde_json::to_string(num).unwrap_or_else(|_| num.to_string());
+    let unsigned = repr.strip_prefix('-').unwrap_or(&repr);
+    let Some((digits, exp)) = parse_decimal_sci(unsigned) else {
+        return repr;
+    };
+
+    let k = i32::try_from(digits.len()).unwrap_or(1);
+    let n = exp + 1;
+
+    if n > 0 && n <= 21 {
+        if k <= n {
+            let zeros = usize::try_from(n - k).unwrap_or(0);
+            format!("{sign}{digits}{}", "0".repeat(zeros))
+        } else {
+            let split = usize::try_from(n).unwrap_or(1);
+            format!("{sign}{}.{}", &digits[..split], &digits[split..])
+        }
+    } else if n <= 0 && n > -6 {
+        let zeros = usize::try_from(-n).unwrap_or(0);
+        format!("{sign}0.{}{digits}", "0".repeat(zeros))
+    } else {
+        let exp_sign = if exp >= 0 { "+" } else { "-" };
+        let exp_abs = exp.unsigned_abs();
+        if digits.len() == 1 {
+            format!("{sign}{digits}e{exp_sign}{exp_abs}")
+        } else {
+            format!(
+                "{sign}{}.{}e{exp_sign}{exp_abs}",
+                &digits[..1],
+                &digits[1..]
+            )
+        }
+    }
+}
+
+/// Extracts `(significant_digits_without_trailing_zeros, base10_exponent)` from a decimal/sci float string.
+fn parse_decimal_sci(unsigned: &str) -> Option<(String, i32)> {
+    let (mantissa, explicit_exp) = match unsigned.split_once(['e', 'E']) {
+        Some((m, e)) => (m, e.parse::<i32>().ok()?),
+        None => (unsigned, 0),
+    };
+    let dot_pos = mantissa.find('.');
+    let raw_digits = mantissa.replace('.', "");
+    let first_non_zero = raw_digits.bytes().position(|b| b != b'0')?;
+    let trimmed = raw_digits[first_non_zero..].trim_end_matches('0');
+    let int_len = i32::try_from(dot_pos.unwrap_or(mantissa.len())).ok()?;
+    let lead = i32::try_from(first_non_zero).ok()?;
+    let exp = explicit_exp + int_len - 1 - lead;
+    Some((trimmed.to_owned(), exp))
+}
+
+/// Returns every path that is required all the way down from the root of `schema`.
+pub fn required_paths(schema: &JsonSchema) -> Vec<Vec<String>> {
+    required_paths_inner(schema, &[])
+}
+
+fn required_paths_inner(schema: &JsonSchema, prefix: &[String]) -> Vec<Vec<String>> {
+    let Some(required) = &schema.required else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for field in required {
+        let mut here = prefix.to_vec();
+        here.push(field.clone());
+        let deeper = schema
+            .properties
+            .as_ref()
+            .and_then(|props| props.get(field))
+            .map(|child| required_paths_inner(child, &here))
+            .unwrap_or_default();
+        if deeper.is_empty() {
+            out.push(here);
+        } else {
+            out.extend(deeper);
+        }
+    }
+    out
+}
+
+/// Coerces text values in `query`, `params`, and `headers` to the types expected by `request_shape`.
+pub fn coerce_request(given: &Value, request_shape: Option<&JsonSchema>) -> Map<String, Value> {
+    let mut request = Map::new();
+    request.insert("body".to_owned(), Value::Object(Map::new()));
+    request.insert("query".to_owned(), Value::Object(Map::new()));
+    request.insert("params".to_owned(), Value::Object(Map::new()));
+    request.insert("headers".to_owned(), Value::Object(Map::new()));
+
+    if let Value::Object(obj) = given {
+        for (k, v) in obj {
+            request.insert(k.clone(), v.clone());
+        }
+    }
+
+    let Some(shape) = request_shape else {
+        return request;
+    };
+
+    for part in ["query", "params", "headers"] {
+        let Some(wanted) = shape
+            .properties
+            .as_ref()
+            .and_then(|p| p.get(part))
+            .and_then(|p| p.properties.as_ref())
+        else {
+            continue;
+        };
+        let Some(Value::Object(values)) = request.get_mut(part) else {
+            continue;
+        };
+        for (key, field_schema) in wanted {
+            if let Some(val) = values.get_mut(key) {
+                *val = coerce_text_value(val, Some(field_schema));
+            }
+        }
+    }
+    request
+}
+
+fn coerce_text_value(value: &Value, shape: Option<&JsonSchema>) -> Value {
+    let kind = shape.and_then(JsonSchema::single_type);
+    if kind == Some("array") {
+        let item_shape = shape.and_then(|s| s.items.as_deref());
+        let items = match value {
+            Value::Array(list) => list.clone(),
+            single => vec![single.clone()],
+        };
+        return Value::Array(
+            items
+                .iter()
+                .map(|one| coerce_text_value(one, item_shape))
+                .collect(),
+        );
+    }
+    let Value::String(text) = value else {
+        return value.clone();
+    };
+    if matches!(kind, Some("integer" | "number"))
+        && let Some(parsed) = parse_js_number(text)
+    {
+        return parsed;
+    }
+    if kind == Some("boolean") {
+        if text == "true" {
+            return Value::Bool(true);
+        }
+        if text == "false" {
+            return Value::Bool(false);
+        }
+    }
+    value.clone()
+}
+
+/// Parses a string using ECMAScript `Number(str)` rules (`0x`, `0b`, `0o`, decimal, leading `+`).
+fn parse_js_number(text: &str) -> Option<Value> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let radix_val = if let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
+        u64::from_str_radix(hex, 16).ok()
+    } else if let Some(bin) = trimmed
+        .strip_prefix("0b")
+        .or_else(|| trimmed.strip_prefix("0B"))
+    {
+        u64::from_str_radix(bin, 2).ok()
+    } else if let Some(oct) = trimmed
+        .strip_prefix("0o")
+        .or_else(|| trimmed.strip_prefix("0O"))
+    {
+        u64::from_str_radix(oct, 8).ok()
+    } else {
+        None
+    };
+    if let Some(int_val) = radix_val {
+        return Some(Value::Number(Number::from(int_val)));
+    }
+    let parsed = trimmed.parse::<f64>().ok()?;
+    if !parsed.is_finite() {
+        return None;
+    }
+    Number::from_f64(parsed).map(|num| normalize_number(&num))
+}

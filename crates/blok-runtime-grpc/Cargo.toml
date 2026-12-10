@@ -1,0 +1,30 @@
+[package]
+name = "blok-runtime-grpc"
+description = "Tonic gRPC runtime adapter for cross-language SDK sidecars (Go, Python, Rust, JS workers) with ExecuteStream and ADR 0014 blob-v1 Claim-Check (Ring 3)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+blok-domain.workspace = true
+blok-engine.workspace = true
+blok-proto.workspace = true
+tonic.workspace = true
+prost-types.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+async-trait.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+blok-runtime-wasm.workspace = true
+sha2.workspace = true
+tower = { version = "0.4.13", default-features = false, features = ["util"] }
+hyper-util = { version = "0.1.22", default-features = false, features = ["tokio"] }

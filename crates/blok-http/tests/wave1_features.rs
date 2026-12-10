@@ -1,0 +1,413 @@
+//! Wave 1 architectural tests:
+//! 1. Declarative `AuthPolicy` (`401`, `403`, `200`, `${auth.*}`, fail-closed boot, static check, `OpenAPI`).
+//! 2. Managed Connections (`S10`) isolated outside `process.env` and `Span`.
+//! 3. DBOS-style `RunJournal` step memoization (skip re-executing completed steps on replay).
+//! 4. Static `transaction` block effect gate rejecting external/network effects at build time.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::too_many_lines
+)]
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use blok_domain::{
+    AuthMode, AuthPolicy, BlokError, ConnectionRequirement, Entry, HttpMethod, HttpTrigger,
+    JsonSchema, NodeContract, OrderedInputs, Principal, Step, TransactionEntry, Trigger, Workflow,
+};
+use blok_engine::{
+    CallOptions, EngineBuilder, MemorySecretStore, NodeContext, NodeHandler, RunJournal,
+    SecretStore, SpanSink,
+};
+use blok_http::{
+    AnswerOptions, Authenticator, HeaderValue, HttpRequest, answer, http_binding, openapi_document,
+    validate_auth_bindings,
+};
+use blok_store_memory::MemoryStore;
+use serde_json::{Value, json};
+
+struct BearerAuthenticator;
+
+#[async_trait]
+impl Authenticator for BearerAuthenticator {
+    async fn authenticate(&self, req: &HttpRequest) -> Option<Principal> {
+        let token = req.headers.get("authorization")?.first()?;
+        match token {
+            "Bearer admin-token" => Some(Principal {
+                subject: "usr_admin".to_owned(),
+                tenant_id: Some("org_acme".to_owned()),
+                roles: vec!["admin".to_owned()],
+                scopes: vec!["orders:write".to_owned()],
+                claims: BTreeMap::new(),
+            }),
+            "Bearer guest-token" => Some(Principal {
+                subject: "usr_guest".to_owned(),
+                tenant_id: Some("org_acme".to_owned()),
+                roles: vec!["viewer".to_owned()],
+                scopes: vec![],
+                claims: BTreeMap::new(),
+            }),
+            _ => None,
+        }
+    }
+}
+
+struct WhoAmINode(NodeContract);
+
+#[async_trait]
+impl NodeHandler for WhoAmINode {
+    fn contract(&self) -> &NodeContract {
+        &self.0
+    }
+
+    async fn run(&self, input: Value, _ctx: &NodeContext) -> Result<Value, BlokError> {
+        Ok(json!({
+            "subject": input["subject"],
+            "tenant": input["tenant"]
+        }))
+    }
+}
+
+struct StripeChargeNode {
+    contract: NodeContract,
+    calls: Arc<AtomicU32>,
+}
+
+#[async_trait]
+impl NodeHandler for StripeChargeNode {
+    fn contract(&self) -> &NodeContract {
+        &self.contract
+    }
+
+    async fn run(&self, input: Value, ctx: &NodeContext) -> Result<Value, BlokError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let key = ctx.connection("stripe", "apiKey").ok_or_else(|| {
+            BlokError::unexpected("missing injected stripe key", &self.contract.id)
+        })?;
+        Ok(json!({
+            "receiptId": format!("rc_{}", input["amount"]),
+            "usedKeyPrefix": &key[..7]
+        }))
+    }
+}
+
+#[derive(Default)]
+struct SpanCollector(Mutex<Vec<blok_domain::Span>>);
+
+impl SpanSink for SpanCollector {
+    fn record(&self, span: blok_domain::Span) {
+        self.0.lock().unwrap().push(span);
+    }
+}
+
+fn whoami_contract() -> NodeContract {
+    let mut in_props = BTreeMap::new();
+    in_props.insert("subject".to_owned(), JsonSchema::kind("string"));
+    in_props.insert("tenant".to_owned(), JsonSchema::kind("string"));
+    let mut out_props = BTreeMap::new();
+    out_props.insert("subject".to_owned(), JsonSchema::kind("string"));
+    out_props.insert("tenant".to_owned(), JsonSchema::kind("string"));
+    NodeContract::new(
+        "auth/whoami@1",
+        JsonSchema::object(in_props, vec!["subject".to_owned(), "tenant".to_owned()]),
+        JsonSchema::object(out_props, vec!["subject".to_owned(), "tenant".to_owned()]).closed(),
+    )
+}
+
+fn stripe_contract() -> NodeContract {
+    let mut in_props = BTreeMap::new();
+    in_props.insert("amount".to_owned(), JsonSchema::kind("integer"));
+    let mut out_props = BTreeMap::new();
+    out_props.insert("receiptId".to_owned(), JsonSchema::kind("string"));
+    out_props.insert("usedKeyPrefix".to_owned(), JsonSchema::kind("string"));
+    let mut c = NodeContract::new(
+        "stripe/charge@1",
+        JsonSchema::object(in_props, vec!["amount".to_owned()]),
+        JsonSchema::object(
+            out_props,
+            vec!["receiptId".to_owned(), "usedKeyPrefix".to_owned()],
+        )
+        .closed(),
+    );
+    c.effects = vec!["payments:charge".to_owned()];
+    c.connections.insert(
+        "stripe".to_owned(),
+        ConnectionRequirement {
+            provider: "stripe".to_owned(),
+            optional: false,
+        },
+    );
+    c
+}
+
+#[tokio::test]
+async fn declarative_auth_enforces_401_403_200_fail_closed_and_openapi() {
+    let wf = Workflow {
+        schema: None,
+        name: "WhoAmI".to_owned(),
+        description: Some("Returns authenticated user".to_owned()),
+        version: Some("1.0.0".to_owned()),
+        trigger: Some(Trigger {
+            http: Some(HttpTrigger {
+                method: HttpMethod::Get,
+                path: "/me".to_owned(),
+                accept: None,
+                status: Some(200),
+                errors: BTreeMap::new(),
+                signature: None,
+                auth: Some(AuthPolicy {
+                    mode: AuthMode::Required,
+                    roles: vec!["admin".to_owned()],
+                    scopes: vec!["orders:write".to_owned()],
+                }),
+            }),
+            ..Trigger::default()
+        }),
+        steps: vec![Entry::Step(Step {
+            name: "who".to_owned(),
+            node: "auth/whoami@1".to_owned(),
+            inputs: OrderedInputs::from([
+                ("subject".to_owned(), json!("${auth.subject}")),
+                ("tenant".to_owned(), json!("${auth.tenantId}")),
+            ]),
+            connect: BTreeMap::new(),
+            condition: None,
+            each: None,
+            concurrency: None,
+            on_error: None,
+            undo: None,
+        })],
+        result: None,
+    };
+
+    let (engine, shapes) = EngineBuilder::new()
+        .node(Arc::new(WhoAmINode(whoami_contract())))
+        .workflow("workflows/me@1", wf.clone())
+        .build()
+        .unwrap();
+
+    let binding = http_binding("workflows/me@1", &wf, &BTreeMap::new())
+        .unwrap()
+        .unwrap();
+
+    // Fail-closed boot check when no Authenticator is supplied
+    assert!(validate_auth_bindings(std::slice::from_ref(&binding), None).is_err());
+
+    let auth: Arc<dyn Authenticator> = Arc::new(BearerAuthenticator);
+    assert!(validate_auth_bindings(std::slice::from_ref(&binding), Some(&auth)).is_ok());
+
+    let opts = AnswerOptions {
+        authenticate: Some(auth),
+        ..AnswerOptions::default()
+    };
+
+    // No token -> 401
+    let unauth = answer(&binding, &engine, &HttpRequest::default(), &opts).await;
+    assert_eq!(unauth.status, 401);
+    assert_eq!(unauth.body["error"], "unauthenticated");
+
+    // Wrong role/scope -> 403
+    let mut guest_req = HttpRequest::default();
+    guest_req.headers.insert(
+        "authorization".to_owned(),
+        HeaderValue::Single("Bearer guest-token".to_owned()),
+    );
+    let forbidden = answer(&binding, &engine, &guest_req, &opts).await;
+    assert_eq!(forbidden.status, 403);
+    assert_eq!(forbidden.body["error"], "forbidden");
+
+    // Valid principal -> 200 with ${auth.*} wired safely
+    let mut admin_req = HttpRequest::default();
+    admin_req.headers.insert(
+        "authorization".to_owned(),
+        HeaderValue::Single("Bearer admin-token".to_owned()),
+    );
+    let ok = answer(&binding, &engine, &admin_req, &opts).await;
+    assert_eq!(ok.status, 200);
+    assert_eq!(
+        ok.body,
+        json!({ "subject": "usr_admin", "tenant": "org_acme" })
+    );
+
+    // OpenAPI 3.1 carries bearerAuth securitySchemes + 401/403
+    let doc = openapi_document(
+        "Test API",
+        "1.0.0",
+        &[("workflows/me@1".to_owned(), wf)],
+        &shapes,
+    );
+    assert_eq!(doc["openapi"], "3.1.0");
+    assert!(doc["components"]["securitySchemes"]["bearerAuth"].is_object());
+    assert!(doc["paths"]["/me"]["get"]["responses"]["401"].is_object());
+    assert!(doc["paths"]["/me"]["get"]["responses"]["403"].is_object());
+}
+
+#[test]
+fn static_checker_rejects_auth_placeholder_on_public_route() {
+    let wf = Workflow {
+        schema: None,
+        name: "PublicLeak".to_owned(),
+        description: None,
+        version: Some("1.0.0".to_owned()),
+        trigger: Some(Trigger {
+            http: Some(HttpTrigger {
+                method: HttpMethod::Get,
+                path: "/public".to_owned(),
+                accept: None,
+                status: None,
+                errors: BTreeMap::new(),
+                signature: None,
+                auth: None,
+            }),
+            ..Trigger::default()
+        }),
+        steps: vec![Entry::Step(Step {
+            name: "who".to_owned(),
+            node: "auth/whoami@1".to_owned(),
+            inputs: OrderedInputs::from([
+                ("subject".to_owned(), json!("${auth.subject}")),
+                ("tenant".to_owned(), json!("org_1")),
+            ]),
+            connect: BTreeMap::new(),
+            condition: None,
+            each: None,
+            concurrency: None,
+            on_error: None,
+            undo: None,
+        })],
+        result: None,
+    };
+
+    let err = EngineBuilder::new()
+        .node(Arc::new(WhoAmINode(whoami_contract())))
+        .workflow("workflows/public@1", wf)
+        .build()
+        .unwrap_err();
+    assert!(err.iter().any(|p| p.contains("auth.mode")));
+}
+
+#[tokio::test]
+async fn managed_connections_and_durable_journal_replay_work_end_to_end() {
+    let calls = Arc::new(AtomicU32::new(0));
+    let spans = Arc::new(SpanCollector::default());
+    let journal = Arc::new(MemoryStore::new());
+
+    let mut secrets = MemorySecretStore::new();
+    secrets.insert(
+        "prod-stripe",
+        BTreeMap::from([("apiKey".to_owned(), "sk_live_not_in_env_12345".to_owned())]),
+    );
+
+    let wf = Workflow {
+        schema: None,
+        name: "Pay".to_owned(),
+        description: None,
+        version: Some("1.0.0".to_owned()),
+        trigger: None,
+        steps: vec![Entry::Step(Step {
+            name: "charge".to_owned(),
+            node: "stripe/charge@1".to_owned(),
+            inputs: OrderedInputs::from([("amount".to_owned(), json!("${request.body.amount}"))]),
+            connect: BTreeMap::from([("stripe".to_owned(), "prod-stripe".to_owned())]),
+            condition: None,
+            each: None,
+            concurrency: None,
+            on_error: None,
+            undo: None,
+        })],
+        result: None,
+    };
+
+    let (engine, _) = EngineBuilder::new()
+        .node(Arc::new(StripeChargeNode {
+            contract: stripe_contract(),
+            calls: Arc::clone(&calls),
+        }))
+        .workflow("workflows/pay@1", wf)
+        .secrets(Arc::new(secrets) as Arc<dyn SecretStore>)
+        .span_sink(Arc::clone(&spans) as Arc<dyn SpanSink>)
+        .journal(Arc::clone(&journal) as Arc<dyn RunJournal>)
+        .build()
+        .unwrap();
+
+    // First run executes the Stripe node once and saves to journal
+    let opts = CallOptions {
+        run_id: Some("run_42".to_owned()),
+        ..CallOptions::default()
+    };
+    let out1 = engine
+        .call_with_options(
+            "workflows/pay@1",
+            json!({ "body": { "amount": 5000 } }),
+            opts.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        out1,
+        json!({ "receiptId": "rc_5000", "usedKeyPrefix": "sk_live" })
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // Replay with same run_id skips executing Stripe again (DBOS memoization!)
+    let out2 = engine
+        .call_with_options(
+            "workflows/pay@1",
+            json!({ "body": { "amount": 5000 } }),
+            opts,
+        )
+        .await
+        .unwrap();
+    assert_eq!(out2, out1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // Secrets never leak into recorded spans
+    let serialized_spans = serde_json::to_string(&*spans.0.lock().unwrap()).unwrap();
+    assert!(!serialized_spans.contains("sk_live_not_in_env_12345"));
+}
+
+#[test]
+fn static_checker_blocks_external_effects_inside_transaction_and_unbound_connections() {
+    let wf = Workflow {
+        schema: None,
+        name: "BadTx".to_owned(),
+        description: None,
+        version: Some("1.0.0".to_owned()),
+        trigger: None,
+        steps: vec![Entry::Transaction(TransactionEntry {
+            transaction: "db".to_owned(),
+            steps: vec![Entry::Step(Step {
+                name: "charge".to_owned(),
+                node: "stripe/charge@1".to_owned(),
+                inputs: OrderedInputs::from([("amount".to_owned(), json!(100))]),
+                connect: BTreeMap::new(), // missing!
+                condition: None,
+                each: None,
+                concurrency: None,
+                on_error: None,
+                undo: None,
+            })],
+        })],
+        result: None,
+    };
+
+    let problems = EngineBuilder::new()
+        .node(Arc::new(StripeChargeNode {
+            contract: stripe_contract(),
+            calls: Arc::new(AtomicU32::new(0)),
+        }))
+        .workflow("workflows/bad_tx@1", wf)
+        .build()
+        .unwrap_err();
+
+    assert!(problems.iter().any(|p| p.contains("transaction block")));
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains("requires connection \"stripe\""))
+    );
+}

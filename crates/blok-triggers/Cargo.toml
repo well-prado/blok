@@ -1,0 +1,29 @@
+[package]
+name = "blok-triggers"
+description = "Transport adapters for Blok workflows: Axum HTTP, distributed Cron, Queue/Outbox worker, MCP JSON-RPC 2.0, and host binary runtime probing (Ring 3)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+blok-domain.workspace = true
+blok-engine.workspace = true
+blok-http.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+chrono-tz.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+blok-store-memory.workspace = true
+tower.workspace = true

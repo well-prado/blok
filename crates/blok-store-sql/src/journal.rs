@@ -1,0 +1,339 @@
+//! Port 1/6: `RunJournal` implementation over `SqlStore` (SQLite + PostgreSQL).
+
+use async_trait::async_trait;
+use blok_domain::BlokError;
+use blok_engine::{RunJournal, RunRecord, RunStatus, UndoEntry};
+use serde_json::Value;
+use sqlx::Row;
+use sqlx::any::AnyRow;
+
+use crate::store::{SqlStore, from_i64, map_json_err, map_sql_err, to_i64};
+
+#[async_trait]
+impl RunJournal for SqlStore {
+    async fn start_run(&self, record: &RunRecord) -> Result<(), BlokError> {
+        let input_json =
+            serde_json::to_string(&record.input).map_err(|e| map_json_err("start_run", &e))?;
+        let output_json = record
+            .output
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| map_json_err("start_run.output", &e))?;
+
+        sqlx::query(
+            "INSERT INTO blok_runs
+                (run_id, workflow_id, status, input_json, output_json, error_text,
+                 wakeup_step_key, wakeup_at_ms, created_at_ms, updated_at_ms)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+             ON CONFLICT (run_id) DO UPDATE SET
+                status = 'running',
+                wakeup_step_key = NULL,
+                wakeup_at_ms = NULL,
+                updated_at_ms = EXCLUDED.updated_at_ms",
+        )
+        .bind(&record.run_id)
+        .bind(&record.workflow_id)
+        .bind(record.status.as_str())
+        .bind(input_json)
+        .bind(output_json)
+        .bind(record.error.as_deref())
+        .bind(record.wakeup_step_key.as_deref())
+        .bind(record.wakeup_at_ms.map(to_i64))
+        .bind(to_i64(record.created_at_ms))
+        .bind(to_i64(record.updated_at_ms))
+        .execute(&self.pool)
+        .await
+        .map_err(|e| map_sql_err("start_run", &e))?;
+        Ok(())
+    }
+
+    async fn get_run(&self, run_id: &str) -> Result<Option<RunRecord>, BlokError> {
+        let row = sqlx::query(
+            "SELECT run_id, workflow_id, status, input_json, output_json, error_text,
+                    wakeup_step_key, wakeup_at_ms, created_at_ms, updated_at_ms
+             FROM blok_runs WHERE run_id = $1",
+        )
+        .bind(run_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| map_sql_err("get_run", &e))?;
+        row.as_ref().map(decode_run_row).transpose()
+    }
+
+    async fn complete_run(
+        &self,
+        run_id: &str,
+        status: RunStatus,
+        output: Option<&Value>,
+        error: Option<&str>,
+        updated_at_ms: u64,
+    ) -> Result<(), BlokError> {
+        let output_json = output
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| map_json_err("complete_run", &e))?;
+        sqlx::query(
+            "UPDATE blok_runs
+             SET status = $1, output_json = $2, error_text = $3,
+                 wakeup_step_key = NULL, wakeup_at_ms = NULL, updated_at_ms = $4
+             WHERE run_id = $5",
+        )
+        .bind(status.as_str())
+        .bind(output_json)
+        .bind(error)
+        .bind(to_i64(updated_at_ms))
+        .bind(run_id)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| map_sql_err("complete_run", &e))?;
+        Ok(())
+    }
+
+    async fn get_step(&self, run_id: &str, step_key: &str) -> Result<Option<Value>, BlokError> {
+        let row = sqlx::query(
+            "SELECT output_json FROM blok_run_steps WHERE run_id = $1 AND step_key = $2",
+        )
+        .bind(run_id)
+        .bind(step_key)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| map_sql_err("get_step", &e))?;
+        match row {
+            None => Ok(None),
+            Some(r) => {
+                let raw: String = r
+                    .try_get("output_json")
+                    .map_err(|e| map_sql_err("get_step.row", &e))?;
+                let val = serde_json::from_str(&raw).map_err(|e| map_json_err("get_step", &e))?;
+                Ok(Some(val))
+            }
+        }
+    }
+
+    async fn save_step(
+        &self,
+        run_id: &str,
+        step_key: &str,
+        output: &Value,
+    ) -> Result<(), BlokError> {
+        let output_json =
+            serde_json::to_string(output).map_err(|e| map_json_err("save_step", &e))?;
+        sqlx::query(
+            "INSERT INTO blok_run_steps (run_id, step_key, output_json)
+             VALUES ($1, $2, $3)
+             ON CONFLICT (run_id, step_key) DO UPDATE SET output_json = EXCLUDED.output_json",
+        )
+        .bind(run_id)
+        .bind(step_key)
+        .bind(output_json)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| map_sql_err("save_step", &e))?;
+        Ok(())
+    }
+
+    async fn record_undo(
+        &self,
+        run_id: &str,
+        step_key: &str,
+        payload: &Value,
+    ) -> Result<(), BlokError> {
+        let payload_json =
+            serde_json::to_string(payload).map_err(|e| map_json_err("record_undo", &e))?;
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| map_sql_err("record_undo.begin", &e))?;
+        let exists = sqlx::query(
+            "SELECT seq FROM blok_run_undos WHERE run_id = $1 AND step_key = $2 LIMIT 1",
+        )
+        .bind(run_id)
+        .bind(step_key)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| map_sql_err("record_undo.exists", &e))?;
+        if exists.is_some() {
+            return Ok(());
+        }
+        let max_row = sqlx::query(
+            "SELECT COALESCE(MAX(seq), 0) AS max_seq FROM blok_run_undos WHERE run_id = $1",
+        )
+        .bind(run_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| map_sql_err("record_undo.max_seq", &e))?;
+        let next_seq: i64 = max_row
+            .try_get::<i64, _>("max_seq")
+            .map_err(|e| map_sql_err("record_undo.seq", &e))?
+            + 1;
+        sqlx::query(
+            "INSERT INTO blok_run_undos (run_id, seq, step_key, payload_json)
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(run_id)
+        .bind(next_seq)
+        .bind(step_key)
+        .bind(payload_json)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| map_sql_err("record_undo.insert", &e))?;
+        tx.commit()
+            .await
+            .map_err(|e| map_sql_err("record_undo.commit", &e))?;
+        Ok(())
+    }
+
+    async fn list_undos(&self, run_id: &str) -> Result<Vec<UndoEntry>, BlokError> {
+        let rows = sqlx::query(
+            "SELECT seq, step_key, payload_json
+             FROM blok_run_undos WHERE run_id = $1 ORDER BY seq ASC",
+        )
+        .bind(run_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| map_sql_err("list_undos", &e))?;
+        rows.iter()
+            .map(|r| {
+                let seq: i64 = r
+                    .try_get("seq")
+                    .map_err(|e| map_sql_err("list_undos.seq", &e))?;
+                let step_key: String = r
+                    .try_get("step_key")
+                    .map_err(|e| map_sql_err("list_undos.step_key", &e))?;
+                let raw: String = r
+                    .try_get("payload_json")
+                    .map_err(|e| map_sql_err("list_undos.payload", &e))?;
+                let payload =
+                    serde_json::from_str(&raw).map_err(|e| map_json_err("list_undos", &e))?;
+                Ok(UndoEntry {
+                    seq: from_i64(seq),
+                    step_key,
+                    payload,
+                })
+            })
+            .collect()
+    }
+
+    async fn schedule_wakeup(
+        &self,
+        run_id: &str,
+        step_key: &str,
+        wakeup_at_ms: Option<u64>,
+        updated_at_ms: u64,
+    ) -> Result<(), BlokError> {
+        sqlx::query(
+            "UPDATE blok_runs
+             SET status = 'waiting', wakeup_step_key = $1, wakeup_at_ms = $2, updated_at_ms = $3
+             WHERE run_id = $4",
+        )
+        .bind(step_key)
+        .bind(wakeup_at_ms.map(to_i64))
+        .bind(to_i64(updated_at_ms))
+        .bind(run_id)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| map_sql_err("schedule_wakeup", &e))?;
+        Ok(())
+    }
+
+    async fn claim_due_wakeups(
+        &self,
+        now_ms: u64,
+        limit: u32,
+    ) -> Result<Vec<RunRecord>, BlokError> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| map_sql_err("claim_due_wakeups.begin", &e))?;
+        let rows = sqlx::query(
+            "SELECT run_id, workflow_id, status, input_json, output_json, error_text,
+                    wakeup_step_key, wakeup_at_ms, created_at_ms, updated_at_ms
+             FROM blok_runs
+             WHERE status = 'waiting' AND wakeup_at_ms IS NOT NULL AND wakeup_at_ms <= $1
+             ORDER BY wakeup_at_ms ASC, run_id ASC
+             LIMIT $2",
+        )
+        .bind(to_i64(now_ms))
+        .bind(i64::from(limit))
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| map_sql_err("claim_due_wakeups.select", &e))?;
+
+        let mut claimed = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let mut rec = decode_run_row(row)?;
+            let updated = sqlx::query(
+                "UPDATE blok_runs SET status = 'running', updated_at_ms = $1
+                 WHERE run_id = $2 AND status = 'waiting'",
+            )
+            .bind(to_i64(now_ms))
+            .bind(&rec.run_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| map_sql_err("claim_due_wakeups.update", &e))?;
+            if updated.rows_affected() > 0 {
+                rec.status = RunStatus::Running;
+                rec.updated_at_ms = now_ms;
+                claimed.push(rec);
+            }
+        }
+        tx.commit()
+            .await
+            .map_err(|e| map_sql_err("claim_due_wakeups.commit", &e))?;
+        Ok(claimed)
+    }
+}
+
+fn decode_run_row(row: &AnyRow) -> Result<RunRecord, BlokError> {
+    let status_raw: String = row
+        .try_get("status")
+        .map_err(|e| map_sql_err("decode_run.status", &e))?;
+    let status = RunStatus::parse_str(&status_raw).ok_or_else(|| {
+        BlokError::unexpected(format!("Unknown run status \"{status_raw}\"."), "store.sql")
+    })?;
+    let input_raw: String = row
+        .try_get("input_json")
+        .map_err(|e| map_sql_err("decode_run.input", &e))?;
+    let input =
+        serde_json::from_str(&input_raw).map_err(|e| map_json_err("decode_run.input", &e))?;
+    let output_raw: Option<String> = row
+        .try_get("output_json")
+        .map_err(|e| map_sql_err("decode_run.output", &e))?;
+    let output = output_raw
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|e| map_json_err("decode_run.output", &e))?;
+    Ok(RunRecord {
+        run_id: row
+            .try_get("run_id")
+            .map_err(|e| map_sql_err("decode_run.id", &e))?,
+        workflow_id: row
+            .try_get("workflow_id")
+            .map_err(|e| map_sql_err("decode_run.wf", &e))?,
+        status,
+        input,
+        output,
+        error: row
+            .try_get("error_text")
+            .map_err(|e| map_sql_err("decode_run.err", &e))?,
+        wakeup_step_key: row
+            .try_get("wakeup_step_key")
+            .map_err(|e| map_sql_err("decode_run.wake_key", &e))?,
+        wakeup_at_ms: row
+            .try_get::<Option<i64>, _>("wakeup_at_ms")
+            .map_err(|e| map_sql_err("decode_run.wake_at", &e))?
+            .map(from_i64),
+        created_at_ms: from_i64(
+            row.try_get("created_at_ms")
+                .map_err(|e| map_sql_err("decode_run.created", &e))?,
+        ),
+        updated_at_ms: from_i64(
+            row.try_get("updated_at_ms")
+                .map_err(|e| map_sql_err("decode_run.updated", &e))?,
+        ),
+    })
+}

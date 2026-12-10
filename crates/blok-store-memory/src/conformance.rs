@@ -1,0 +1,994 @@
+//! Reusable Liskov Substitution Principle (LSP) Store Conformance & Crash-Replay Chaos Suite.
+//!
+//! Every persistence adapter (`MemoryStore`, `SqlStore` over SQLite/Postgres) MUST pass
+//! this exact same suite without behavioral divergence.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::too_many_lines,
+    clippy::cognitive_complexity
+)]
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use blok_domain::{
+    BlokError, CODE_WORKFLOW_SUSPENDED, Entry, JsonSchema, NodeContract, OrderedInputs, Span, Step,
+    UnitKind, WaitEntry, WaitSpec, Workflow,
+};
+use blok_engine::{
+    CallOptions, Clock, ConcurrencyLeaseStore, DispatchItem, DispatchStatus, DispatchStore,
+    EngineBuilder, FixedClock, IdempotencyStore, MetadataRecord, NodeContext, NodeHandler,
+    RunJournal, RunRecord, RunStatus, StudioMetadataStore, TraceQuery, TraceRun, TraceSpan,
+    TraceStore,
+};
+use serde_json::{Value, json};
+
+/// Runs the complete 6-trait LSP conformance suite against any store implementation.
+pub async fn assert_all_store_traits_conformance<S>(store: &S)
+where
+    S: RunJournal
+        + IdempotencyStore
+        + ConcurrencyLeaseStore
+        + DispatchStore
+        + TraceStore
+        + StudioMetadataStore,
+{
+    assert_run_journal_conformance(store).await;
+    assert_idempotency_conformance(store).await;
+    assert_lease_conformance(store).await;
+    assert_dispatch_conformance(store).await;
+    assert_trace_conformance(store).await;
+    assert_metadata_conformance(store).await;
+}
+
+/// Port 1/6: `RunJournal` lifecycle, step memoization, undo audit order, and wakeup claims.
+pub async fn assert_run_journal_conformance<S: RunJournal>(store: &S) {
+    let run = RunRecord {
+        run_id: "run_j1".to_owned(),
+        workflow_id: "workflows/order@1".to_owned(),
+        status: RunStatus::Running,
+        input: json!({ "orderId": "ord_1" }),
+        output: None,
+        error: None,
+        wakeup_step_key: None,
+        wakeup_at_ms: None,
+        created_at_ms: 1_000,
+        updated_at_ms: 1_000,
+    };
+    store.start_run(&run).await.unwrap();
+    let loaded = store.get_run("run_j1").await.unwrap().unwrap();
+    assert_eq!(loaded.status, RunStatus::Running);
+    assert_eq!(loaded.input, json!({ "orderId": "ord_1" }));
+
+    assert_eq!(store.get_step("run_j1", "charge").await.unwrap(), None);
+    store
+        .save_step("run_j1", "charge", &json!({ "tx": "tx_1" }))
+        .await
+        .unwrap();
+    assert_eq!(
+        store.get_step("run_j1", "charge").await.unwrap(),
+        Some(json!({ "tx": "tx_1" }))
+    );
+
+    store
+        .record_undo("run_j1", "reserve", &json!({ "id": "res_1" }))
+        .await
+        .unwrap();
+    store
+        .record_undo("run_j1", "charge", &json!({ "id": "tx_1" }))
+        .await
+        .unwrap();
+    // Duplicate undo recording for same step is idempotent during replay
+    store
+        .record_undo("run_j1", "charge", &json!({ "id": "tx_1" }))
+        .await
+        .unwrap();
+    let undos = store.list_undos("run_j1").await.unwrap();
+    assert_eq!(undos.len(), 2);
+    assert_eq!(undos[0].step_key, "reserve");
+    assert_eq!(undos[1].step_key, "charge");
+
+    store
+        .schedule_wakeup("run_j1", "__wait:1", Some(5_000), 1_500)
+        .await
+        .unwrap();
+    let waiting = store.get_run("run_j1").await.unwrap().unwrap();
+    assert_eq!(waiting.status, RunStatus::Waiting);
+    assert_eq!(waiting.wakeup_at_ms, Some(5_000));
+
+    assert_eq!(store.claim_due_wakeups(4_999, 10).await.unwrap().len(), 0);
+    let due = store.claim_due_wakeups(5_000, 10).await.unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].run_id, "run_j1");
+    assert_eq!(due[0].status, RunStatus::Running);
+    // Already claimed -> second claim sees nothing
+    assert_eq!(store.claim_due_wakeups(6_000, 10).await.unwrap().len(), 0);
+
+    store
+        .complete_run(
+            "run_j1",
+            RunStatus::Completed,
+            Some(&json!({ "done": true })),
+            None,
+            6_500,
+        )
+        .await
+        .unwrap();
+    let done = store.get_run("run_j1").await.unwrap().unwrap();
+    assert_eq!(done.status, RunStatus::Completed);
+    assert_eq!(done.output, Some(json!({ "done": true })));
+}
+
+/// Port 2/6: `IdempotencyStore` enforces `S9 §8` (`runtime_kind` isolation) and TTL expiry.
+pub async fn assert_idempotency_conformance<S: IdempotencyStore>(store: &S) {
+    store
+        .set(
+            "workflows/pay@1",
+            "charge",
+            "native",
+            "idem_42",
+            &json!({ "from": "native" }),
+            Some(1_000),
+            10_000,
+        )
+        .await
+        .unwrap();
+    store
+        .set(
+            "workflows/pay@1",
+            "charge",
+            "runtime.wasi",
+            "idem_42",
+            &json!({ "from": "wasi" }),
+            None,
+            10_000,
+        )
+        .await
+        .unwrap();
+
+    // Same (workflow, step, key), different runtime_kind -> MUST NOT collide!
+    assert_eq!(
+        store
+            .get("workflows/pay@1", "charge", "native", "idem_42", 10_500)
+            .await
+            .unwrap(),
+        Some(json!({ "from": "native" }))
+    );
+    assert_eq!(
+        store
+            .get(
+                "workflows/pay@1",
+                "charge",
+                "runtime.wasi",
+                "idem_42",
+                10_500
+            )
+            .await
+            .unwrap(),
+        Some(json!({ "from": "wasi" }))
+    );
+
+    // At t=11_000 native entry expired, wasi entry (no TTL) persists
+    assert_eq!(
+        store
+            .get("workflows/pay@1", "charge", "native", "idem_42", 11_000)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(store.purge_expired(11_000).await.unwrap(), 1);
+    assert_eq!(
+        store
+            .get(
+                "workflows/pay@1",
+                "charge",
+                "runtime.wasi",
+                "idem_42",
+                99_999
+            )
+            .await
+            .unwrap(),
+        Some(json!({ "from": "wasi" }))
+    );
+}
+
+/// Port 3/6: `ConcurrencyLeaseStore` enforces limits, owner renewal, release, and TTL expiry.
+pub async fn assert_lease_conformance<S: ConcurrencyLeaseStore>(store: &S) {
+    assert!(
+        store
+            .acquire("cron", "nightly", 2, "node-a", 1_000, 1_000)
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .acquire("cron", "nightly", 2, "node-b", 1_000, 1_000)
+            .await
+            .unwrap()
+    );
+    // At limit=2 -> third distinct owner rejected
+    assert!(
+        !store
+            .acquire("cron", "nightly", 2, "node-c", 1_000, 1_100)
+            .await
+            .unwrap()
+    );
+    // Existing owner renewal succeeds and extends lease
+    assert!(
+        store
+            .acquire("cron", "nightly", 2, "node-a", 5_000, 1_200)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        store.active_count("cron", "nightly", 1_200).await.unwrap(),
+        2
+    );
+
+    // Release node-b frees one slot
+    store.release("cron", "nightly", "node-b").await.unwrap();
+    assert_eq!(
+        store.active_count("cron", "nightly", 1_200).await.unwrap(),
+        1
+    );
+    assert!(
+        store
+            .acquire("cron", "nightly", 2, "node-c", 500, 1_200)
+            .await
+            .unwrap()
+    );
+
+    // At t=1_700 node-c expired (1_200 + 500), node-a still valid until 6_200
+    assert_eq!(store.purge_expired(1_700).await.unwrap(), 1);
+    assert_eq!(
+        store.active_count("cron", "nightly", 1_700).await.unwrap(),
+        1
+    );
+}
+
+/// Port 4/6: `DispatchStore` enforces FIFO claims, heartbeats, expired lease re-claims, and completion.
+pub async fn assert_dispatch_conformance<S: DispatchStore>(store: &S) {
+    let item1 = DispatchItem {
+        id: "job_1".to_owned(),
+        queue: "emails".to_owned(),
+        payload: json!({ "to": "a@example.com" }),
+        status: DispatchStatus::Pending,
+        claimed_by: None,
+        lease_until_ms: None,
+        attempts: 0,
+        created_at_ms: 100,
+    };
+    let item2 = DispatchItem {
+        id: "job_2".to_owned(),
+        queue: "emails".to_owned(),
+        payload: json!({ "to": "b@example.com" }),
+        status: DispatchStatus::Pending,
+        claimed_by: None,
+        lease_until_ms: None,
+        attempts: 0,
+        created_at_ms: 200,
+    };
+    store.enqueue(&item1).await.unwrap();
+    store.enqueue(&item2).await.unwrap();
+
+    let claimed1 = store
+        .claim_next("emails", "w1", 500, 1_000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed1.id, "job_1");
+    assert_eq!(claimed1.attempts, 1);
+
+    // Wrong worker cannot heartbeat or complete
+    assert!(!store.heartbeat("job_1", "w2", 500, 1_200).await.unwrap());
+    assert!(!store.complete("job_1", "w2").await.unwrap());
+
+    // Heartbeat extends job_1 lease to 2_000
+    assert!(store.heartbeat("job_1", "w1", 800, 1_200).await.unwrap());
+
+    // w2 claims job_2
+    let claimed2 = store
+        .claim_next("emails", "w2", 500, 1_200)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed2.id, "job_2");
+
+    // Release job_2 back to pending
+    assert!(store.release_claim("job_2", "w2").await.unwrap());
+
+    // At t=2_100 job_1 lease expired (2_000), so w3 can reclaim job_1 (oldest created_at_ms)
+    let reclaimed = store
+        .claim_next("emails", "w3", 500, 2_100)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reclaimed.id, "job_1");
+    assert_eq!(reclaimed.attempts, 2);
+    assert!(store.complete("job_1", "w3").await.unwrap());
+
+    let final_job = store
+        .claim_next("emails", "w3", 500, 2_200)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(final_job.id, "job_2");
+    assert!(store.complete("job_2", "w3").await.unwrap());
+    assert_eq!(
+        store.claim_next("emails", "w3", 500, 2_300).await.unwrap(),
+        None
+    );
+}
+
+/// Port 5/6: `TraceStore` records runs + spans and supports filtered queries.
+pub async fn assert_trace_conformance<S: TraceStore>(store: &S) {
+    store
+        .save_run(&TraceRun {
+            run_id: "tr_1".to_owned(),
+            workflow_id: "workflows/checkout@1".to_owned(),
+            ok: true,
+            error_code: None,
+            duration_ms: 12.5,
+            started_at_ms: 1_000,
+        })
+        .await
+        .unwrap();
+    store
+        .save_run(&TraceRun {
+            run_id: "tr_2".to_owned(),
+            workflow_id: "workflows/checkout@1".to_owned(),
+            ok: false,
+            error_code: Some("card_declined".to_owned()),
+            duration_ms: 4.2,
+            started_at_ms: 2_000,
+        })
+        .await
+        .unwrap();
+    store
+        .save_span(&TraceSpan {
+            run_id: "tr_1".to_owned(),
+            span: Span {
+                id: "billing/charge@1".to_owned(),
+                kind: UnitKind::Node,
+                parent: Some("workflows/checkout@1".to_owned()),
+                key: Some("charge".to_owned()),
+                ms: 8.0,
+                attempts: 1,
+                ok: true,
+                error: None,
+            },
+            recorded_at_ms: 1_008,
+        })
+        .await
+        .unwrap();
+
+    let failed = store
+        .query_runs(&TraceQuery {
+            workflow_id: Some("workflows/checkout@1".to_owned()),
+            ok: Some(false),
+            limit: 10,
+        })
+        .await
+        .unwrap();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].run_id, "tr_2");
+
+    let spans = store.get_spans("tr_1").await.unwrap();
+    assert_eq!(spans.len(), 1);
+    assert_eq!(spans[0].span.id, "billing/charge@1");
+}
+
+/// Port 6/6: `StudioMetadataStore` namespace isolation, upsert, list, and delete.
+pub async fn assert_metadata_conformance<S: StudioMetadataStore>(store: &S) {
+    store
+        .put(&MetadataRecord {
+            namespace: "dashboards".to_owned(),
+            key: "ops".to_owned(),
+            value: json!({ "title": "Ops v1" }),
+            updated_at_ms: 100,
+        })
+        .await
+        .unwrap();
+    store
+        .put(&MetadataRecord {
+            namespace: "dashboards".to_owned(),
+            key: "ops".to_owned(),
+            value: json!({ "title": "Ops v2" }),
+            updated_at_ms: 200,
+        })
+        .await
+        .unwrap();
+    store
+        .put(&MetadataRecord {
+            namespace: "webhooks".to_owned(),
+            key: "ops".to_owned(),
+            value: json!({ "url": "https://example.com" }),
+            updated_at_ms: 200,
+        })
+        .await
+        .unwrap();
+
+    let rec = store.get("dashboards", "ops").await.unwrap().unwrap();
+    assert_eq!(rec.value, json!({ "title": "Ops v2" }));
+    assert_eq!(store.list("dashboards").await.unwrap().len(), 1);
+    assert!(store.delete("dashboards", "ops").await.unwrap());
+    assert!(!store.delete("dashboards", "ops").await.unwrap());
+    assert!(store.get("webhooks", "ops").await.unwrap().is_some());
+}
+
+struct CountingNode {
+    contract: NodeContract,
+    calls: Arc<AtomicU32>,
+    fail_once: Option<Arc<AtomicBool>>,
+    always_business_err: Option<&'static str>,
+    log_tag: Option<(String, Arc<Mutex<Vec<String>>>)>,
+}
+
+#[async_trait]
+impl NodeHandler for CountingNode {
+    fn contract(&self) -> &NodeContract {
+        &self.contract
+    }
+
+    async fn run(&self, _input: Value, ctx: &NodeContext) -> Result<Value, BlokError> {
+        let count = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Some((tag, log)) = &self.log_tag {
+            log.lock().unwrap().push(tag.clone());
+        }
+        if let Some(flag) = &self.fail_once
+            && flag.swap(false, Ordering::SeqCst)
+        {
+            return Err(BlokError::unexpected(
+                "simulated SIGKILL crash",
+                &self.contract.id,
+            ));
+        }
+        if let Some(code) = self.always_business_err {
+            return Err(ctx.fail(code, "permanent decline"));
+        }
+        Ok(json!({ "ok": true, "call": count }))
+    }
+}
+
+fn simple_contract(id: &str, errors: Vec<&str>) -> NodeContract {
+    let mut out = BTreeMap::new();
+    out.insert("ok".to_owned(), JsonSchema::kind("boolean"));
+    out.insert("call".to_owned(), JsonSchema::kind("integer"));
+    let mut c = NodeContract::new(
+        id,
+        JsonSchema::object(BTreeMap::new(), vec![]),
+        JsonSchema::object(out, vec!["ok".to_owned(), "call".to_owned()]).closed(),
+    );
+    c.errors = errors.into_iter().map(ToOwned::to_owned).collect();
+    c
+}
+
+/// Chaos suite proving DBOS-style crash-replay memoization, durable `wait`, and post-restart LIFO `undo`.
+///
+/// `open_store` is invoked fresh after every simulated crash so file-backed SQL stores prove real
+/// durability across completely dropped connection pools and freshly constructed `Engine` instances!
+pub async fn assert_durable_crash_replay_wait_and_undo<F, Fut, S>(open_store: F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+    S: RunJournal + 'static,
+{
+    assert_crash_replay_skips_completed_steps(&open_store).await;
+    assert_durable_wait_and_wakeup(&open_store).await;
+    assert_post_crash_lifo_undo_compensation(&open_store).await;
+}
+
+async fn assert_crash_replay_skips_completed_steps<F, Fut, S>(open_store: &F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+    S: RunJournal + 'static,
+{
+    let step1_calls = Arc::new(AtomicU32::new(0));
+    let step2_calls = Arc::new(AtomicU32::new(0));
+    let step3_calls = Arc::new(AtomicU32::new(0));
+    let crash_flag = Arc::new(AtomicBool::new(true));
+
+    let wf = Workflow {
+        schema: None,
+        name: "CrashReplay".to_owned(),
+        description: None,
+        version: Some("1.0.0".to_owned()),
+        trigger: None,
+        steps: vec![
+            Entry::Step(Step {
+                name: "s1".to_owned(),
+                node: "chaos/s1@1".to_owned(),
+                inputs: OrderedInputs::new(),
+                connect: BTreeMap::new(),
+                condition: None,
+                each: None,
+                concurrency: None,
+                on_error: None,
+                undo: None,
+            }),
+            Entry::Step(Step {
+                name: "s2".to_owned(),
+                node: "chaos/s2@1".to_owned(),
+                inputs: OrderedInputs::new(),
+                connect: BTreeMap::new(),
+                condition: None,
+                each: None,
+                concurrency: None,
+                on_error: None,
+                undo: None,
+            }),
+            Entry::Step(Step {
+                name: "s3".to_owned(),
+                node: "chaos/s3@1".to_owned(),
+                inputs: OrderedInputs::new(),
+                connect: BTreeMap::new(),
+                condition: None,
+                each: None,
+                concurrency: None,
+                on_error: None,
+                undo: None,
+            }),
+        ],
+        result: Some(json!({ "s1": "${s1.call}", "s2": "${s2.call}", "s3": "${s3.call}" })),
+    };
+
+    // Process 1: runs s1, s2, then crashes on s3 -> drop Engine AND Store!
+    {
+        let store = Arc::new(open_store().await);
+        let (engine, _) = EngineBuilder::new()
+            .node(Arc::new(CountingNode {
+                contract: simple_contract("chaos/s1@1", vec![]),
+                calls: Arc::clone(&step1_calls),
+                fail_once: None,
+                always_business_err: None,
+                log_tag: None,
+            }))
+            .node(Arc::new(CountingNode {
+                contract: simple_contract("chaos/s2@1", vec![]),
+                calls: Arc::clone(&step2_calls),
+                fail_once: None,
+                always_business_err: None,
+                log_tag: None,
+            }))
+            .node(Arc::new(CountingNode {
+                contract: simple_contract("chaos/s3@1", vec![]),
+                calls: Arc::clone(&step3_calls),
+                fail_once: Some(Arc::clone(&crash_flag)),
+                always_business_err: None,
+                log_tag: None,
+            }))
+            .workflow("workflows/crash-replay@1", wf.clone())
+            .journal(store)
+            .build()
+            .unwrap();
+
+        let err = engine
+            .call_with_options(
+                "workflows/crash-replay@1",
+                json!({}),
+                CallOptions {
+                    run_id: Some("run_crash_1".to_owned()),
+                    ..CallOptions::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "unexpected");
+        assert_eq!(step1_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(step2_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(step3_calls.load(Ordering::SeqCst), 1);
+    }
+
+    // Process 2 (fresh restart from durable store): resumes `run_crash_1`
+    {
+        let store = Arc::new(open_store().await);
+        let (engine, _) = EngineBuilder::new()
+            .node(Arc::new(CountingNode {
+                contract: simple_contract("chaos/s1@1", vec![]),
+                calls: Arc::clone(&step1_calls),
+                fail_once: None,
+                always_business_err: None,
+                log_tag: None,
+            }))
+            .node(Arc::new(CountingNode {
+                contract: simple_contract("chaos/s2@1", vec![]),
+                calls: Arc::clone(&step2_calls),
+                fail_once: None,
+                always_business_err: None,
+                log_tag: None,
+            }))
+            .node(Arc::new(CountingNode {
+                contract: simple_contract("chaos/s3@1", vec![]),
+                calls: Arc::clone(&step3_calls),
+                fail_once: Some(Arc::clone(&crash_flag)),
+                always_business_err: None,
+                log_tag: None,
+            }))
+            .workflow("workflows/crash-replay@1", wf)
+            .journal(Arc::clone(&store) as Arc<dyn RunJournal>)
+            .build()
+            .unwrap();
+
+        let out = engine.resume_run("run_crash_1").await.unwrap();
+        assert_eq!(out, json!({ "s1": 1, "s2": 1, "s3": 2 }));
+        // s1 and s2 were NEVER re-executed!
+        assert_eq!(step1_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(step2_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(step3_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            store.get_run("run_crash_1").await.unwrap().unwrap().status,
+            RunStatus::Completed
+        );
+    }
+}
+
+async fn assert_durable_wait_and_wakeup<F, Fut, S>(open_store: &F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+    S: RunJournal + 'static,
+{
+    let before_calls = Arc::new(AtomicU32::new(0));
+    let after_calls = Arc::new(AtomicU32::new(0));
+    let undo_calls = Arc::new(AtomicU32::new(0));
+    let clock = Arc::new(FixedClock::new(100_000));
+
+    let wf = Workflow {
+        schema: None,
+        name: "DurableWait".to_owned(),
+        description: None,
+        version: Some("1.0.0".to_owned()),
+        trigger: None,
+        steps: vec![
+            Entry::Step(Step {
+                name: "before".to_owned(),
+                node: "wait/before@1".to_owned(),
+                inputs: OrderedInputs::new(),
+                connect: BTreeMap::new(),
+                condition: None,
+                each: None,
+                concurrency: None,
+                on_error: None,
+                undo: Some(vec![Entry::Step(Step {
+                    name: "undo_before".to_owned(),
+                    node: "wait/undo@1".to_owned(),
+                    inputs: OrderedInputs::new(),
+                    connect: BTreeMap::new(),
+                    condition: None,
+                    each: None,
+                    concurrency: None,
+                    on_error: None,
+                    undo: None,
+                })]),
+            }),
+            Entry::Wait(WaitEntry {
+                wait: WaitSpec {
+                    duration: Some("30s".to_owned()),
+                    until: None,
+                    event: None,
+                },
+            }),
+            Entry::Step(Step {
+                name: "after".to_owned(),
+                node: "wait/after@1".to_owned(),
+                inputs: OrderedInputs::new(),
+                connect: BTreeMap::new(),
+                condition: None,
+                each: None,
+                concurrency: None,
+                on_error: None,
+                undo: None,
+            }),
+        ],
+        result: Some(json!({ "before": "${before.call}", "after": "${after.call}" })),
+    };
+
+    // Process 1: runs `before`, hits `wait: { for: "30s" }` -> suspends (202), NO undo executed!
+    {
+        let store = Arc::new(open_store().await);
+        let (engine, _) = EngineBuilder::new()
+            .node(Arc::new(CountingNode {
+                contract: simple_contract("wait/before@1", vec![]),
+                calls: Arc::clone(&before_calls),
+                fail_once: None,
+                always_business_err: None,
+                log_tag: None,
+            }))
+            .node(Arc::new(CountingNode {
+                contract: simple_contract("wait/after@1", vec![]),
+                calls: Arc::clone(&after_calls),
+                fail_once: None,
+                always_business_err: None,
+                log_tag: None,
+            }))
+            .node(Arc::new(CountingNode {
+                contract: simple_contract("wait/undo@1", vec![]),
+                calls: Arc::clone(&undo_calls),
+                fail_once: None,
+                always_business_err: None,
+                log_tag: None,
+            }))
+            .workflow("workflows/durable-wait@1", wf.clone())
+            .clock(Arc::clone(&clock) as Arc<dyn Clock>)
+            .journal(store)
+            .build()
+            .unwrap();
+
+        let err = engine
+            .call_with_options(
+                "workflows/durable-wait@1",
+                json!({}),
+                CallOptions {
+                    run_id: Some("run_wait_1".to_owned()),
+                    ..CallOptions::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, CODE_WORKFLOW_SUSPENDED);
+        assert_eq!(err.http_status, Some(202));
+        assert_eq!(before_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(after_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(undo_calls.load(Ordering::SeqCst), 0);
+    }
+
+    // Process 2 (fresh restart): advance clock +29s (not due), then +2s (due!)
+    {
+        let store = Arc::new(open_store().await);
+        let (engine, _) = EngineBuilder::new()
+            .node(Arc::new(CountingNode {
+                contract: simple_contract("wait/before@1", vec![]),
+                calls: Arc::clone(&before_calls),
+                fail_once: None,
+                always_business_err: None,
+                log_tag: None,
+            }))
+            .node(Arc::new(CountingNode {
+                contract: simple_contract("wait/after@1", vec![]),
+                calls: Arc::clone(&after_calls),
+                fail_once: None,
+                always_business_err: None,
+                log_tag: None,
+            }))
+            .node(Arc::new(CountingNode {
+                contract: simple_contract("wait/undo@1", vec![]),
+                calls: Arc::clone(&undo_calls),
+                fail_once: None,
+                always_business_err: None,
+                log_tag: None,
+            }))
+            .workflow("workflows/durable-wait@1", wf)
+            .clock(Arc::clone(&clock) as Arc<dyn Clock>)
+            .journal(Arc::clone(&store) as Arc<dyn RunJournal>)
+            .build()
+            .unwrap();
+
+        clock.advance_ms(29_000);
+        assert_eq!(engine.process_due_wakeups(10).await.unwrap().len(), 0);
+
+        clock.advance_ms(2_000);
+        let resumed = engine.process_due_wakeups(10).await.unwrap();
+        assert_eq!(resumed.len(), 1);
+        assert_eq!(resumed[0].0, "run_wait_1");
+        assert_eq!(
+            resumed[0].1.as_ref().unwrap(),
+            &json!({ "before": 1, "after": 1 })
+        );
+        // `before` was memoized, `after` ran once, `undo` never ran!
+        assert_eq!(before_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(after_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(undo_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            store.get_run("run_wait_1").await.unwrap().unwrap().status,
+            RunStatus::Completed
+        );
+    }
+}
+
+async fn assert_post_crash_lifo_undo_compensation<F, Fut, S>(open_store: &F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+    S: RunJournal + 'static,
+{
+    let s1_calls = Arc::new(AtomicU32::new(0));
+    let s2_calls = Arc::new(AtomicU32::new(0));
+    let undo_order = Arc::new(Mutex::new(Vec::<String>::new()));
+
+    let wf = Workflow {
+        schema: None,
+        name: "PostCrashUndo".to_owned(),
+        description: None,
+        version: Some("1.0.0".to_owned()),
+        trigger: None,
+        steps: vec![
+            Entry::Step(Step {
+                name: "reserve".to_owned(),
+                node: "saga/reserve@1".to_owned(),
+                inputs: OrderedInputs::new(),
+                connect: BTreeMap::new(),
+                condition: None,
+                each: None,
+                concurrency: None,
+                on_error: None,
+                undo: Some(vec![Entry::Step(Step {
+                    name: "release".to_owned(),
+                    node: "saga/release@1".to_owned(),
+                    inputs: OrderedInputs::new(),
+                    connect: BTreeMap::new(),
+                    condition: None,
+                    each: None,
+                    concurrency: None,
+                    on_error: None,
+                    undo: None,
+                })]),
+            }),
+            Entry::Step(Step {
+                name: "hold".to_owned(),
+                node: "saga/hold@1".to_owned(),
+                inputs: OrderedInputs::new(),
+                connect: BTreeMap::new(),
+                condition: None,
+                each: None,
+                concurrency: None,
+                on_error: None,
+                undo: Some(vec![Entry::Step(Step {
+                    name: "unhold".to_owned(),
+                    node: "saga/unhold@1".to_owned(),
+                    inputs: OrderedInputs::new(),
+                    connect: BTreeMap::new(),
+                    condition: None,
+                    each: None,
+                    concurrency: None,
+                    on_error: None,
+                    undo: None,
+                })]),
+            }),
+            Entry::Wait(WaitEntry {
+                wait: WaitSpec {
+                    duration: Some("1s".to_owned()),
+                    until: None,
+                    event: None,
+                },
+            }),
+            Entry::Step(Step {
+                name: "capture".to_owned(),
+                node: "saga/capture@1".to_owned(),
+                inputs: OrderedInputs::new(),
+                connect: BTreeMap::new(),
+                condition: None,
+                each: None,
+                concurrency: None,
+                on_error: None,
+                undo: None,
+            }),
+        ],
+        result: None,
+    };
+
+    // Process 1: reserve + hold commit to journal, then workflow suspends at `wait` -> process dies
+    {
+        let store = Arc::new(open_store().await);
+        let (engine, _) = EngineBuilder::new()
+            .node(Arc::new(CountingNode {
+                contract: simple_contract("saga/reserve@1", vec![]),
+                calls: Arc::clone(&s1_calls),
+                fail_once: None,
+                always_business_err: None,
+                log_tag: None,
+            }))
+            .node(Arc::new(CountingNode {
+                contract: simple_contract("saga/hold@1", vec![]),
+                calls: Arc::clone(&s2_calls),
+                fail_once: None,
+                always_business_err: None,
+                log_tag: None,
+            }))
+            .node(Arc::new(CountingNode {
+                contract: simple_contract("saga/capture@1", vec!["payment_failed"]),
+                calls: Arc::new(AtomicU32::new(0)),
+                fail_once: None,
+                always_business_err: Some("payment_failed"),
+                log_tag: None,
+            }))
+            .node(Arc::new(CountingNode {
+                contract: simple_contract("saga/release@1", vec![]),
+                calls: Arc::new(AtomicU32::new(0)),
+                fail_once: None,
+                always_business_err: None,
+                log_tag: Some(("release".to_owned(), Arc::clone(&undo_order))),
+            }))
+            .node(Arc::new(CountingNode {
+                contract: simple_contract("saga/unhold@1", vec![]),
+                calls: Arc::new(AtomicU32::new(0)),
+                fail_once: None,
+                always_business_err: None,
+                log_tag: Some(("unhold".to_owned(), Arc::clone(&undo_order))),
+            }))
+            .workflow("workflows/saga@1", wf.clone())
+            .journal(store)
+            .build()
+            .unwrap();
+
+        let err = engine
+            .call_with_options(
+                "workflows/saga@1",
+                json!({}),
+                CallOptions {
+                    run_id: Some("run_saga_1".to_owned()),
+                    ..CallOptions::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, CODE_WORKFLOW_SUSPENDED);
+        assert_eq!(s1_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(s2_calls.load(Ordering::SeqCst), 1);
+    }
+
+    // Process 2 (fresh restart): resumes run, `capture` fails -> MUST run `unhold` THEN `release`!
+    {
+        let store = Arc::new(open_store().await);
+        let (engine, _) = EngineBuilder::new()
+            .node(Arc::new(CountingNode {
+                contract: simple_contract("saga/reserve@1", vec![]),
+                calls: Arc::clone(&s1_calls),
+                fail_once: None,
+                always_business_err: None,
+                log_tag: None,
+            }))
+            .node(Arc::new(CountingNode {
+                contract: simple_contract("saga/hold@1", vec![]),
+                calls: Arc::clone(&s2_calls),
+                fail_once: None,
+                always_business_err: None,
+                log_tag: None,
+            }))
+            .node(Arc::new(CountingNode {
+                contract: simple_contract("saga/capture@1", vec!["payment_failed"]),
+                calls: Arc::new(AtomicU32::new(0)),
+                fail_once: None,
+                always_business_err: Some("payment_failed"),
+                log_tag: None,
+            }))
+            .node(Arc::new(CountingNode {
+                contract: simple_contract("saga/release@1", vec![]),
+                calls: Arc::new(AtomicU32::new(0)),
+                fail_once: None,
+                always_business_err: None,
+                log_tag: Some(("release".to_owned(), Arc::clone(&undo_order))),
+            }))
+            .node(Arc::new(CountingNode {
+                contract: simple_contract("saga/unhold@1", vec![]),
+                calls: Arc::new(AtomicU32::new(0)),
+                fail_once: None,
+                always_business_err: None,
+                log_tag: Some(("unhold".to_owned(), Arc::clone(&undo_order))),
+            }))
+            .workflow("workflows/saga@1", wf)
+            .journal(Arc::clone(&store) as Arc<dyn RunJournal>)
+            .build()
+            .unwrap();
+
+        let err = engine.resume_run("run_saga_1").await.unwrap_err();
+        assert_eq!(err.code, "payment_failed");
+        // Forward steps were NOT re-executed!
+        assert_eq!(s1_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(s2_calls.load(Ordering::SeqCst), 1);
+        // LIFO undo order: unhold (step 2) -> release (step 1)
+        assert_eq!(
+            *undo_order.lock().unwrap(),
+            vec!["unhold".to_owned(), "release".to_owned()]
+        );
+        let run = store.get_run("run_saga_1").await.unwrap().unwrap();
+        assert_eq!(run.status, RunStatus::Compensated);
+        let recorded_undos = store.list_undos("run_saga_1").await.unwrap();
+        assert_eq!(recorded_undos.len(), 2);
+    }
+}

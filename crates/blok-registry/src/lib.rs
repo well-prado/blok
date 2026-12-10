@@ -1,0 +1,37 @@
+//! Two-layer Blok Marketplace engine (Clean Architecture Ring 3, zero install scripts).
+//!
+//! - **Layer 1 (`layer1` + `http_client`)**: immutable versioned packages (WASI 0.2 `.wasm`
+//!   components / nodes) fetched over HTTPS/HTTP CDN or local mirror, verified by SRI SHA-256 +
+//!   optional Sigstore provenance, pinned in `blok.lock`, and publishable via `HttpRegistryClient`.
+//! - **Layer 2 (`layer2` + `blocks`)**: 8 Laravel/shadcn-style ejectable LEGO blocks
+//!   (`@blok/auth`, `@blok/billing`, `@blok/notifications`, `@blok/storage`, `@blok/queue`,
+//!   `@blok/mail`, `@blok/webhooks`, `@blok/teams`) tracked in `blocks/<slug>.block.json` with
+//!   lossless 3-way merge upgrades and safe removal.
+#![forbid(unsafe_code)]
+
+pub mod blocks;
+pub mod http_client;
+pub mod integrity;
+pub mod layer1;
+pub mod layer2;
+pub mod lockfile;
+pub mod merge;
+
+pub use blocks::{builtin_block_catalog, find_builtin_block};
+pub use http_client::{
+    HttpRegistryClient, HttpRegistryConfig, PublishPackageRequest, PublishReport,
+    RemotePackageManifest, decode_hex, encode_hex, load_publishable_dir,
+};
+pub use integrity::{compute_digest, verify_provenance, verify_sri};
+pub use layer1::{
+    BuiltinCatalogFetcher, InstallPackageReport, LocalDirFetcher, PackageArtifact, PackageFetcher,
+    PackageRef, install_package, persist_verified_artifact, verify_lockfile_integrity,
+};
+pub use layer2::{
+    AddBlockReport, BlockFile, BlockTemplate, RemoveBlockReport, UpgradeBlockReport, add_block,
+    remove_block, upgrade_block,
+};
+pub use lockfile::{
+    BlockInstallManifest, BlokLockfile, LockedPackage, PackageKind, ProvenanceRecord,
+};
+pub use merge::{MergeOutcome, merge_three_way};
