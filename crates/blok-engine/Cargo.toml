@@ -1,0 +1,19 @@
+[package]
+name = "blok-engine"
+description = "Blok workflow execution engine, composable StepLayer middleware pipeline, and segregated ISP port traits (Ring 2: zero transport/storage implementations)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+blok-domain.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+async-trait.workspace = true
+futures.workspace = true
+tracing.workspace = true

@@ -1,0 +1,169 @@
+//! Core contracts: `NodeContract`, `AuthPolicy`, `Principal`, `ConnectionRequirement`, `Span`.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::capability::CapabilityManifestV1;
+use crate::schema::JsonSchema;
+
+/// Distinguishes a leaf node from a workflow acting as a composable unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UnitKind {
+    #[default]
+    Node,
+    Workflow,
+}
+
+/// Declarative requirement for a managed external connection (`S10`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionRequirement {
+    pub provider: String,
+    #[serde(default)]
+    pub optional: bool,
+}
+
+/// Language-neutral contract of a node (`PATTERN.md`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeContract {
+    pub id: String,
+    #[serde(default)]
+    pub kind: UnitKind,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    pub input: JsonSchema,
+    pub output: JsonSchema,
+    #[serde(default)]
+    pub errors: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub error_meanings: BTreeMap<String, String>,
+    #[serde(default)]
+    pub effects: Vec<String>,
+    #[serde(default)]
+    pub idempotent: bool,
+    #[serde(default)]
+    pub retries: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+    #[serde(default = "default_true")]
+    pub implemented: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub connections: BTreeMap<String, ConnectionRequirement>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capability_manifest: Option<CapabilityManifestV1>,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+impl NodeContract {
+    /// Creates a minimal implemented node contract with sensible defaults.
+    pub fn new(id: impl Into<String>, input: JsonSchema, output: JsonSchema) -> Self {
+        Self {
+            id: id.into(),
+            kind: UnitKind::Node,
+            description: String::new(),
+            input,
+            output,
+            errors: Vec::new(),
+            error_meanings: BTreeMap::new(),
+            effects: Vec::new(),
+            idempotent: false,
+            retries: 0,
+            timeout_ms: None,
+            implemented: true,
+            connections: BTreeMap::new(),
+            capability_manifest: None,
+        }
+    }
+
+    /// True if this error code is declared in the node's contract.
+    pub fn declares_error(&self, code: &str) -> bool {
+        self.errors.iter().any(|declared| declared == code)
+            || self.error_meanings.contains_key(code)
+    }
+
+    /// Returns all declared error codes in deterministic order.
+    pub fn all_error_codes(&self) -> Vec<String> {
+        let mut codes: Vec<String> = self.errors.clone();
+        for key in self.error_meanings.keys() {
+            if !codes.contains(key) {
+                codes.push(key.clone());
+            }
+        }
+        codes
+    }
+}
+
+/// Authenticated caller identity injected at the trigger boundary (never from request body).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Principal {
+    pub subject: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tenant_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub claims: BTreeMap<String, Value>,
+}
+
+impl Principal {
+    /// Converts the authenticated principal into the JSON object exposed as `${auth.*}`.
+    pub fn to_json(&self) -> Value {
+        serde_json::to_value(self).unwrap_or(Value::Null)
+    }
+
+    pub fn has_any_role(&self, required: &[String]) -> bool {
+        required.is_empty() || required.iter().any(|role| self.roles.contains(role))
+    }
+
+    pub fn has_all_scopes(&self, required: &[String]) -> bool {
+        required.iter().all(|scope| self.scopes.contains(scope))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AuthMode {
+    Required,
+    Optional,
+    #[default]
+    Public,
+}
+
+/// Declarative authentication and authorization policy attached to an HTTP or MCP trigger.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthPolicy {
+    #[serde(default)]
+    pub mode: AuthMode,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<String>,
+}
+
+/// Execution telemetry span emitted for every node or workflow call (`PATTERN.md` step 8).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Span {
+    pub id: String,
+    pub kind: UnitKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    pub ms: f64,
+    pub attempts: u32,
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}

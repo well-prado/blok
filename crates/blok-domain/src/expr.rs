@@ -1,0 +1,421 @@
+//! Pure expression parser & evaluator for `${a.b.c}` paths, templates, and conditions.
+//!
+//! No code is ever evaluated. Distinguishes absent fields from explicit `null` (`Lookup::Absent`).
+
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
+
+use regex::Regex;
+use serde_json::{Map, Number, Value};
+
+use crate::error::BlokError;
+use crate::schema::{format_json_value, json_strict_eq};
+
+static TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    #[allow(clippy::expect_used)]
+    Regex::new(r"\$\$\{|\$\{([^}]*)\}").expect("static token regex is valid")
+});
+
+static PATH_RE: LazyLock<Regex> = LazyLock::new(|| {
+    #[allow(clippy::expect_used)]
+    Regex::new(r"^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$").expect("static path regex is valid")
+});
+
+static CONDITION_RE: LazyLock<Regex> = LazyLock::new(|| {
+    #[allow(clippy::expect_used)]
+    Regex::new(r"^\s*\$\{([^}]*)\}\s*(?:(==|!=|>=|<=|>|<)\s*(.+?))?\s*$")
+        .expect("static condition regex is valid")
+});
+
+static NUMBER_LITERAL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    #[allow(clippy::expect_used)]
+    Regex::new(r"^-?\d+(\.\d+)?$").expect("static number literal regex is valid")
+});
+
+static WORD_LITERAL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    #[allow(clippy::expect_used)]
+    Regex::new(r"^[A-Za-z0-9_-]+$").expect("static word literal regex is valid")
+});
+
+/// One piece of a template string: literal text or a `${a.b.c}` reference path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TemplatePart {
+    Literal(String),
+    Path(Vec<String>),
+}
+
+/// Comparison operator supported in workflow `if` conditions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConditionOp {
+    Eq,
+    Ne,
+    Gt,
+    Gte,
+    Lt,
+    Lte,
+}
+
+impl ConditionOp {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "==" => Some(Self::Eq),
+            "!=" => Some(Self::Ne),
+            ">" => Some(Self::Gt),
+            ">=" => Some(Self::Gte),
+            "<" => Some(Self::Lt),
+            "<=" => Some(Self::Lte),
+            _ => None,
+        }
+    }
+
+    pub const fn is_ordered(self) -> bool {
+        matches!(self, Self::Gt | Self::Gte | Self::Lt | Self::Lte)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConditionRhs {
+    Path(Vec<String>),
+    Value(Value),
+}
+
+/// Parsed workflow condition: either a boolean `${path}` or `${path} <op> <rhs>`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Condition {
+    pub left: Vec<String>,
+    pub op: Option<ConditionOp>,
+    pub right: Option<ConditionRhs>,
+}
+
+/// Explicit distinction between an absent field (omitted from object, lets defaults apply) and `null`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Lookup {
+    Absent,
+    Present(Value),
+}
+
+/// Runtime variable scope during workflow execution (`request`, `env`, `auth`, step outputs, `prev`, `item`, `error`).
+#[derive(Debug, Clone, Default)]
+pub struct Scope {
+    entries: BTreeMap<String, Option<Value>>,
+}
+
+impl Scope {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn set(&mut self, key: impl Into<String>, value: Value) {
+        self.entries.insert(key.into(), Some(value));
+    }
+
+    /// Marks a root key as explicitly unavailable (e.g. `prev` before any step or after `parallel`).
+    pub fn clear_root(&mut self, key: impl Into<String>) {
+        self.entries.insert(key.into(), None);
+    }
+
+    pub fn get_root(&self, key: &str) -> Option<&Value> {
+        self.entries.get(key).and_then(Option::as_ref)
+    }
+
+    /// Creates a child scope inheriting all current bindings without mutating the parent.
+    pub fn child(&self) -> Self {
+        self.clone()
+    }
+}
+
+/// Parses the inside of `${...}` into dot-separated path segments.
+pub fn parse_path(inside: &str) -> Result<Vec<String>, String> {
+    let trimmed = inside.trim();
+    if !PATH_RE.is_match(trimmed) {
+        return Err(format!(
+            "\"${{{inside}}}\" is not a path. Only a path such as ${{order.items}} can go inside ${{ }}."
+        ));
+    }
+    Ok(trimmed.split('.').map(str::to_owned).collect())
+}
+
+/// Splits a string into literal pieces and `${...}` paths (`$${` becomes literal `${`).
+pub fn parse_template(text: &str) -> Result<Vec<TemplatePart>, String> {
+    let mut out = Vec::new();
+    let mut last = 0;
+    for caps in TOKEN_RE.captures_iter(text) {
+        let Some(whole) = caps.get(0) else {
+            continue;
+        };
+        if whole.start() > last {
+            out.push(TemplatePart::Literal(text[last..whole.start()].to_owned()));
+        }
+        if whole.as_str() == "$${" {
+            out.push(TemplatePart::Literal("${".to_owned()));
+        } else if let Some(inner) = caps.get(1) {
+            out.push(TemplatePart::Path(parse_path(inner.as_str())?));
+        }
+        last = whole.end();
+    }
+    if last < text.len() {
+        out.push(TemplatePart::Literal(text[last..].to_owned()));
+    }
+    Ok(out)
+}
+
+/// Returns the path if `text` is a single placeholder with no surrounding text.
+pub fn whole_placeholder(text: &str) -> Option<Vec<String>> {
+    let pieces = parse_template(text).ok()?;
+    if pieces.len() == 1
+        && let Some(TemplatePart::Path(path)) = pieces.into_iter().next()
+    {
+        return Some(path);
+    }
+    None
+}
+
+/// Parses a workflow condition string (`${a.b}` or `${a.b} > 100`).
+pub fn parse_condition(text: &str) -> Result<Condition, String> {
+    let Some(caps) = CONDITION_RE.captures(text) else {
+        return Err(format!(
+            "\"{text}\" is not a condition. Write ${{a.b}}, or ${{a.b}} followed by == != > >= < <= and a value."
+        ));
+    };
+    let left_raw = caps.get(1).map_or("", |m| m.as_str());
+    let left = parse_path(left_raw)?;
+    let Some(op_match) = caps.get(2) else {
+        return Ok(Condition {
+            left,
+            op: None,
+            right: None,
+        });
+    };
+    let op = ConditionOp::parse(op_match.as_str());
+    let raw = caps.get(3).map_or("", |m| m.as_str());
+    let rhs = parse_condition_rhs(text, raw)?;
+    Ok(Condition {
+        left,
+        op,
+        right: Some(rhs),
+    })
+}
+
+fn parse_condition_rhs(full: &str, raw: &str) -> Result<ConditionRhs, String> {
+    if raw.starts_with("${") && raw.ends_with('}') && !raw[2..raw.len() - 1].contains('}') {
+        let inner = &raw[2..raw.len() - 1];
+        return Ok(ConditionRhs::Path(parse_path(inner)?));
+    }
+    if let Some(unquoted) = strip_matching_quotes(raw) {
+        return Ok(ConditionRhs::Value(Value::String(unquoted.to_owned())));
+    }
+    if NUMBER_LITERAL_RE.is_match(raw) {
+        if let Ok(i) = raw.parse::<i64>() {
+            return Ok(ConditionRhs::Value(Value::Number(Number::from(i))));
+        }
+        if let Ok(f) = raw.parse::<f64>()
+            && let Some(num) = Number::from_f64(f)
+        {
+            return Ok(ConditionRhs::Value(Value::Number(num)));
+        }
+    }
+    if raw == "true" {
+        return Ok(ConditionRhs::Value(Value::Bool(true)));
+    }
+    if raw == "false" {
+        return Ok(ConditionRhs::Value(Value::Bool(false)));
+    }
+    if raw == "null" {
+        return Ok(ConditionRhs::Value(Value::Null));
+    }
+    if WORD_LITERAL_RE.is_match(raw) {
+        return Ok(ConditionRhs::Value(Value::String(raw.to_owned())));
+    }
+    Err(format!(
+        "\"{full}\": \"{raw}\" is not a value. Use a number, true, false, null, a word or 'quoted text'."
+    ))
+}
+
+fn strip_matching_quotes(raw: &str) -> Option<&str> {
+    if raw.len() >= 2 {
+        if raw.starts_with('\'') && raw.ends_with('\'') && !raw[1..raw.len() - 1].contains('\'') {
+            return Some(&raw[1..raw.len() - 1]);
+        }
+        if raw.starts_with('"') && raw.ends_with('"') && !raw[1..raw.len() - 1].contains('"') {
+            return Some(&raw[1..raw.len() - 1]);
+        }
+    }
+    None
+}
+
+/// Reads a path from `scope`, returning `Lookup::Absent` if a trailing object key does not exist.
+pub fn read_path(path: &[String], scope: &Scope, workflow_id: &str) -> Result<Lookup, BlokError> {
+    let Some((root, rest)) = path.split_first() else {
+        return Err(BlokError::workflow_ref(
+            "Empty reference path.",
+            workflow_id,
+        ));
+    };
+    let Some(mut current) = scope.get_root(root) else {
+        return Err(BlokError::workflow_ref(
+            format!(
+                "\"${{{}}}\" is not available at this point.",
+                path.join(".")
+            ),
+            workflow_id,
+        ));
+    };
+    for (idx, field) in rest.iter().enumerate() {
+        let next = match current {
+            Value::Object(map) => map.get(field),
+            Value::Array(list) => {
+                if let Ok(index) = field.parse::<usize>() {
+                    list.get(index)
+                } else {
+                    return Ok(Lookup::Absent);
+                }
+            }
+            _ => {
+                return Err(BlokError::workflow_ref(
+                    format!("\"${{{}}}\" has nothing at \"{field}\".", path.join(".")),
+                    workflow_id,
+                ));
+            }
+        };
+        if let Some(found) = next {
+            current = found;
+        } else {
+            return missing_or_absent(path, rest, idx, workflow_id);
+        }
+    }
+    Ok(Lookup::Present(current.clone()))
+}
+
+fn missing_or_absent(
+    path: &[String],
+    rest: &[String],
+    idx: usize,
+    workflow_id: &str,
+) -> Result<Lookup, BlokError> {
+    if idx + 1 == rest.len() {
+        return Ok(Lookup::Absent);
+    }
+    let next_field = &rest[idx + 1];
+    Err(BlokError::workflow_ref(
+        format!(
+            "\"${{{}}}\" has nothing at \"{next_field}\".",
+            path.join(".")
+        ),
+        workflow_id,
+    ))
+}
+
+/// Renders a template string against `scope`, preserving the underlying JSON type for whole placeholders.
+pub fn render_string(text: &str, scope: &Scope, workflow_id: &str) -> Result<Lookup, BlokError> {
+    let pieces = parse_template(text).map_err(|msg| BlokError::workflow_ref(msg, workflow_id))?;
+    if pieces.len() == 1
+        && let TemplatePart::Path(path) = &pieces[0]
+    {
+        return read_path(path, scope, workflow_id);
+    }
+    let mut out = String::new();
+    for piece in pieces {
+        match piece {
+            TemplatePart::Literal(lit) => out.push_str(&lit),
+            TemplatePart::Path(path) => match read_path(&path, scope, workflow_id)? {
+                Lookup::Absent => {
+                    return Err(BlokError::workflow_ref(
+                        format!("\"{text}\" has an empty placeholder."),
+                        workflow_id,
+                    ));
+                }
+                Lookup::Present(val) => {
+                    let Some(formatted) = format_json_value(&val) else {
+                        return Err(BlokError::workflow_ref(
+                            format!("\"{text}\" has an empty placeholder."),
+                            workflow_id,
+                        ));
+                    };
+                    out.push_str(&formatted);
+                }
+            },
+        }
+    }
+    Ok(Lookup::Present(Value::String(out)))
+}
+
+/// Recursively renders JSON step inputs or workflow result templates.
+/// Object keys whose placeholder evaluates to `Lookup::Absent` are omitted so defaults apply.
+pub fn render_json(value: &Value, scope: &Scope, workflow_id: &str) -> Result<Lookup, BlokError> {
+    match value {
+        Value::String(text) => render_string(text, scope, workflow_id),
+        Value::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                match render_json(item, scope, workflow_id)? {
+                    Lookup::Present(val) => out.push(val),
+                    Lookup::Absent => out.push(Value::Null),
+                }
+            }
+            Ok(Lookup::Present(Value::Array(out)))
+        }
+        Value::Object(map) => {
+            let mut out = Map::new();
+            for (key, entry) in map {
+                if let Lookup::Present(val) = render_json(entry, scope, workflow_id)? {
+                    out.insert(key.clone(), val);
+                }
+            }
+            Ok(Lookup::Present(Value::Object(out)))
+        }
+        other => Ok(Lookup::Present(other.clone())),
+    }
+}
+
+/// Evaluates a condition string against `scope` following `PATTERN.md` rules.
+pub fn eval_condition(text: &str, scope: &Scope, workflow_id: &str) -> Result<bool, BlokError> {
+    let parsed = parse_condition(text).map_err(|msg| BlokError::workflow_if(msg, workflow_id))?;
+    let lhs = read_path(&parsed.left, scope, workflow_id)?;
+    let (Some(op), Some(rhs_spec)) = (parsed.op, parsed.right) else {
+        return match lhs {
+            Lookup::Present(Value::Bool(flag)) => Ok(flag),
+            _ => Err(BlokError::workflow_if(
+                format!("\"{text}\" is not true or false."),
+                workflow_id,
+            )),
+        };
+    };
+    let rhs = match rhs_spec {
+        ConditionRhs::Path(path) => read_path(&path, scope, workflow_id)?,
+        ConditionRhs::Value(val) => Lookup::Present(val),
+    };
+    match op {
+        ConditionOp::Eq => Ok(lookup_eq(&lhs, &rhs)),
+        ConditionOp::Ne => Ok(!lookup_eq(&lhs, &rhs)),
+        ConditionOp::Gt | ConditionOp::Gte | ConditionOp::Lt | ConditionOp::Lte => {
+            let (Some(a), Some(b)) = (lookup_as_f64(&lhs), lookup_as_f64(&rhs)) else {
+                return Err(BlokError::workflow_if(
+                    format!("\"{text}\" compares things that are not numbers."),
+                    workflow_id,
+                ));
+            };
+            Ok(match op {
+                ConditionOp::Gt => a > b,
+                ConditionOp::Gte => a >= b,
+                ConditionOp::Lt => a < b,
+                ConditionOp::Lte => a <= b,
+                ConditionOp::Eq | ConditionOp::Ne => unreachable!(),
+            })
+        }
+    }
+}
+
+fn lookup_eq(a: &Lookup, b: &Lookup) -> bool {
+    match (a, b) {
+        (Lookup::Absent, Lookup::Absent) => true,
+        (Lookup::Present(va), Lookup::Present(vb)) => json_strict_eq(va, vb),
+        _ => false,
+    }
+}
+
+fn lookup_as_f64(val: &Lookup) -> Option<f64> {
+    match val {
+        Lookup::Present(Value::Number(num)) => num.as_f64(),
+        _ => None,
+    }
+}

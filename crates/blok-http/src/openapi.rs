@@ -1,0 +1,186 @@
+//! `OpenAPI` 3.1 document generation derived directly from checked workflows (`PATTERN.md`).
+
+use std::collections::BTreeMap;
+
+use blok_domain::{AuthMode, JsonSchema, Workflow, WorkflowShape};
+use serde_json::{Map, Value, json};
+
+/// Generates a valid `OpenAPI` 3.1.0 document for every HTTP-triggered workflow.
+pub fn openapi_document(
+    title: &str,
+    version: &str,
+    workflows: &[(String, Workflow)],
+    shapes: &BTreeMap<String, WorkflowShape>,
+) -> Value {
+    let mut paths = Map::new();
+    let mut has_auth = false;
+
+    for (id, wf) in workflows {
+        let Some(http) = wf.trigger.as_ref().and_then(|t| t.http.as_ref()) else {
+            continue;
+        };
+        let openapi_path = express_to_openapi_path(&http.path);
+        let shape = shapes.get(id);
+        let requires_auth = http
+            .auth
+            .as_ref()
+            .is_some_and(|a| a.mode == AuthMode::Required);
+        if requires_auth {
+            has_auth = true;
+        }
+
+        let op = build_operation(id, wf, http, shape, requires_auth);
+        let method_key = http.method.as_str().to_ascii_lowercase();
+        let entry = paths
+            .entry(openapi_path)
+            .or_insert_with(|| Value::Object(Map::new()));
+        if let Value::Object(methods) = entry {
+            methods.insert(method_key, op);
+        }
+    }
+
+    let mut doc = json!({
+        "openapi": "3.1.0",
+        "info": { "title": title, "version": version },
+        "paths": paths,
+    });
+    if has_auth && let Value::Object(root) = &mut doc {
+        root.insert(
+            "components".to_owned(),
+            json!({
+                "securitySchemes": {
+                    "bearerAuth": { "type": "http", "scheme": "bearer" }
+                }
+            }),
+        );
+    }
+    doc
+}
+
+fn build_operation(
+    id: &str,
+    wf: &Workflow,
+    http: &blok_domain::HttpTrigger,
+    shape: Option<&WorkflowShape>,
+    requires_auth: bool,
+) -> Value {
+    let mut op = Map::new();
+    op.insert("operationId".to_owned(), Value::String(id.to_owned()));
+    op.insert("summary".to_owned(), Value::String(wf.name.clone()));
+    if let Some(desc) = &wf.description {
+        op.insert("description".to_owned(), Value::String(desc.clone()));
+    }
+
+    let params = build_parameters(shape.map(|s| &s.request));
+    if !params.is_empty() {
+        op.insert("parameters".to_owned(), Value::Array(params));
+    }
+
+    if let Some(body_schema) = shape
+        .and_then(|s| s.request.properties.as_ref())
+        .and_then(|p| p.get("body"))
+        && has_fields(body_schema)
+    {
+        op.insert(
+            "requestBody".to_owned(),
+            json!({
+                "required": true,
+                "content": { "application/json": { "schema": body_schema } }
+            }),
+        );
+    }
+
+    let mut responses = Map::new();
+    let success = http.status.unwrap_or(200).to_string();
+    let out_schema = shape
+        .and_then(|s| s.output.as_ref())
+        .cloned()
+        .unwrap_or_else(JsonSchema::any);
+    responses.insert(
+        success,
+        json!({
+            "description": "Success",
+            "content": { "application/json": { "schema": out_schema } }
+        }),
+    );
+    for (code, status) in &http.errors {
+        responses.insert(
+            status.to_string(),
+            json!({
+                "description": code,
+                "content": { "application/json": { "schema": error_response_schema() } }
+            }),
+        );
+    }
+    if requires_auth {
+        op.insert("security".to_owned(), json!([{ "bearerAuth": [] }]));
+        responses
+            .entry("401".to_owned())
+            .or_insert_with(|| json!({ "description": "Unauthenticated" }));
+        responses
+            .entry("403".to_owned())
+            .or_insert_with(|| json!({ "description": "Forbidden" }));
+    }
+    op.insert("responses".to_owned(), Value::Object(responses));
+    Value::Object(op)
+}
+
+fn build_parameters(request: Option<&JsonSchema>) -> Vec<Value> {
+    let Some(props) = request.and_then(|r| r.properties.as_ref()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (part, location) in [
+        ("params", "path"),
+        ("query", "query"),
+        ("headers", "header"),
+    ] {
+        let Some(section) = props.get(part) else {
+            continue;
+        };
+        let Some(fields) = &section.properties else {
+            continue;
+        };
+        let req = section.required.as_deref().unwrap_or(&[]);
+        for (name, schema) in fields {
+            let is_required = location == "path" || req.iter().any(|r| r == name);
+            out.push(json!({
+                "name": name,
+                "in": location,
+                "required": is_required,
+                "schema": schema,
+            }));
+        }
+    }
+    out
+}
+
+fn has_fields(schema: &JsonSchema) -> bool {
+    schema
+        .properties
+        .as_ref()
+        .is_some_and(|props| !props.is_empty())
+        || schema.schema_type.is_some()
+}
+
+fn error_response_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "error": { "type": "string" },
+            "message": { "type": "string" },
+            "node": { "type": "string" }
+        },
+        "required": ["error", "message"]
+    })
+}
+
+fn express_to_openapi_path(path: &str) -> String {
+    path.split('/')
+        .map(|seg| {
+            seg.strip_prefix(':')
+                .map_or_else(|| seg.to_owned(), |name| format!("{{{name}}}"))
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}

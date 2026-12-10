@@ -1,0 +1,350 @@
+//! HTTP request/response handling: signature check, declarative auth policy, status mapping.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use blok_domain::error::{CODE_INVALID_INPUT, CODE_INVALID_SIGNATURE, CODE_NOT_IMPLEMENTED};
+use blok_domain::{AuthMode, AuthPolicy, HttpMethod, Principal, SignatureConfig, Workflow};
+use blok_engine::{CallOptions, Clock, Engine, Logger, NoopLogger, SystemClock};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::signature::verify_signature;
+
+/// HTTP header value supporting either single string or repeated header array.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum HeaderValue {
+    Single(String),
+    Multiple(Vec<String>),
+}
+
+impl HeaderValue {
+    pub fn first(&self) -> Option<&str> {
+        match self {
+            Self::Single(s) => Some(s.as_str()),
+            Self::Multiple(list) => list.first().map(String::as_str),
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        match self {
+            Self::Single(s) => Value::String(s.clone()),
+            Self::Multiple(list) => Value::Array(list.iter().cloned().map(Value::String).collect()),
+        }
+    }
+}
+
+/// Framework-agnostic incoming HTTP request passed to `answer()`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HttpRequest {
+    pub method: String,
+    pub body: Value,
+    pub query: Value,
+    pub params: Value,
+    pub headers: BTreeMap<String, HeaderValue>,
+}
+
+/// Framework-agnostic HTTP response returned by `answer()`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HttpAnswer {
+    pub status: u16,
+    pub body: Value,
+}
+
+/// Resolved HTTP trigger binding for one workflow.
+#[derive(Debug, Clone)]
+pub struct HttpBinding {
+    pub workflow_id: String,
+    pub method: HttpMethod,
+    pub path: String,
+    pub success: u16,
+    pub status: BTreeMap<String, u16>,
+    pub signature: Option<SignatureConfig>,
+    pub auth: Option<AuthPolicy>,
+}
+
+/// Host-provided authentication port (JWT, session cookie, `BetterAuth`, Clerk, etc.).
+#[async_trait]
+pub trait Authenticator: Send + Sync {
+    async fn authenticate(&self, req: &HttpRequest) -> Option<Principal>;
+}
+
+/// Options supplied per request or per adapter mount.
+pub struct AnswerOptions {
+    pub raw: Option<Vec<u8>>,
+    pub log: Arc<dyn Logger>,
+    pub clock: Arc<dyn Clock>,
+    pub authenticate: Option<Arc<dyn Authenticator>>,
+}
+
+impl std::fmt::Debug for AnswerOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AnswerOptions")
+            .field("has_raw", &self.raw.is_some())
+            .field("has_authenticator", &self.authenticate.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for AnswerOptions {
+    fn default() -> Self {
+        Self {
+            raw: None,
+            log: Arc::new(NoopLogger),
+            clock: Arc::new(SystemClock),
+            authenticate: None,
+        }
+    }
+}
+
+/// Extracts an `HttpBinding` from a workflow, resolving any webhook secret from `env` (fail-closed).
+pub fn http_binding(
+    workflow_id: &str,
+    workflow: &Workflow,
+    env: &BTreeMap<String, String>,
+) -> Result<Option<HttpBinding>, String> {
+    let Some(http) = workflow.trigger.as_ref().and_then(|t| t.http.as_ref()) else {
+        return Ok(None);
+    };
+    let signature = if let Some(sig) = &http.signature {
+        let Some(secret) = env.get(&sig.secret).filter(|s| !s.is_empty()) else {
+            return Err(format!(
+                "{workflow_id} checks a signature with the secret in {}, and no such value was given. Pass it in `env`, for example `env: process.env`.",
+                sig.secret
+            ));
+        };
+        let mut resolved = sig.clone();
+        resolved.secret.clone_from(secret);
+        Some(resolved)
+    } else {
+        None
+    };
+
+    Ok(Some(HttpBinding {
+        workflow_id: workflow_id.to_owned(),
+        method: http.method,
+        path: http.path.clone(),
+        success: http.status.unwrap_or(200),
+        status: http.errors.clone(),
+        signature,
+        auth: http.auth.clone(),
+    }))
+}
+
+/// Fail-closed boot check: refuses startup if any HTTP route requires auth without an `Authenticator`.
+pub fn validate_auth_bindings(
+    bindings: &[HttpBinding],
+    authenticator: Option<&Arc<dyn Authenticator>>,
+) -> Result<(), String> {
+    if authenticator.is_some() {
+        return Ok(());
+    }
+    for binding in bindings {
+        if binding
+            .auth
+            .as_ref()
+            .is_some_and(|policy| policy.mode == AuthMode::Required)
+        {
+            return Err(format!(
+                "{} ({} {}) requires authentication, but no Authenticator was configured on the HTTP adapter.",
+                binding.workflow_id,
+                binding.method.as_str(),
+                binding.path
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Runs the workflow behind one HTTP route and translates the outcome into status + JSON body.
+pub async fn answer(
+    binding: &HttpBinding,
+    engine: &Engine,
+    request: &HttpRequest,
+    options: &AnswerOptions,
+) -> HttpAnswer {
+    if let Some(sig_err) = check_signature(binding, request, options) {
+        return sig_err;
+    }
+    let principal = match check_auth(binding, request, options).await {
+        Ok(p) => p,
+        Err(auth_err) => return auth_err,
+    };
+
+    let call_opts = CallOptions {
+        auth: principal,
+        ..CallOptions::default()
+    };
+    match engine
+        .call_with_options(
+            &binding.workflow_id,
+            build_request_payload(request),
+            call_opts,
+        )
+        .await
+    {
+        Ok(body) => HttpAnswer {
+            status: binding.success,
+            body,
+        },
+        Err(err) => error_to_answer(binding, &err, options),
+    }
+}
+
+fn build_request_payload(request: &HttpRequest) -> Value {
+    let mut req_obj = Map::new();
+    req_obj.insert("method".to_owned(), Value::String(request.method.clone()));
+    req_obj.insert("body".to_owned(), object_or_value(&request.body));
+    req_obj.insert("query".to_owned(), object_or_value(&request.query));
+    req_obj.insert("params".to_owned(), object_or_value(&request.params));
+    let headers_obj: Map<String, Value> = request
+        .headers
+        .iter()
+        .map(|(k, v)| (k.to_ascii_lowercase(), v.to_json()))
+        .collect();
+    req_obj.insert("headers".to_owned(), Value::Object(headers_obj));
+    Value::Object(req_obj)
+}
+
+fn object_or_value(val: &Value) -> Value {
+    if val.is_null() {
+        Value::Object(Map::new())
+    } else {
+        val.clone()
+    }
+}
+
+fn error_to_answer(
+    binding: &HttpBinding,
+    err: &blok_domain::BlokError,
+    options: &AnswerOptions,
+) -> HttpAnswer {
+    if err.code == blok_domain::CODE_WORKFLOW_SUSPENDED {
+        let details = err
+            .extra
+            .as_ref()
+            .and_then(|ex| ex.details.clone())
+            .unwrap_or_else(|| json!({}));
+        return HttpAnswer {
+            status: 202,
+            body: json!({
+                "status": "suspended",
+                "runId": details.get("runId").cloned().unwrap_or(Value::Null),
+                "wakeupAtMs": details.get("wakeupAtMs").cloned().unwrap_or(Value::Null),
+            }),
+        };
+    }
+    let mapped = binding
+        .status
+        .get(&err.code)
+        .copied()
+        .or_else(|| default_http_status(&err.code));
+    if let Some(status) = mapped {
+        HttpAnswer {
+            status,
+            body: json!({
+                "error": err.code,
+                "message": err.message,
+                "node": err.node,
+            }),
+        }
+    } else {
+        options.log.error(&format!(
+            "{} failed with \"{}\" at {}: {}",
+            binding.workflow_id, err.code, err.node, err.message
+        ));
+        HttpAnswer {
+            status: 500,
+            body: json!({
+                "error": err.code,
+                "message": "The server could not complete the request.",
+            }),
+        }
+    }
+}
+
+fn check_signature(
+    binding: &HttpBinding,
+    request: &HttpRequest,
+    options: &AnswerOptions,
+) -> Option<HttpAnswer> {
+    let sig = binding.signature.as_ref()?;
+    let Some(raw) = &options.raw else {
+        options.log.error(&format!(
+            "{} checks a signature, and the body as it arrived was gone before Blok saw the request. Mount Blok before anything that parses the body.",
+            binding.workflow_id
+        ));
+        return Some(HttpAnswer {
+            status: 500,
+            body: json!({
+                "error": "unexpected",
+                "message": "The server could not complete the request.",
+            }),
+        });
+    };
+    if !verify_signature(sig, raw, &request.headers, options.clock.now_ms()) {
+        return Some(HttpAnswer {
+            status: 401,
+            body: json!({
+                "error": CODE_INVALID_SIGNATURE,
+                "message": "The signature does not match.",
+            }),
+        });
+    }
+    None
+}
+
+async fn check_auth(
+    binding: &HttpBinding,
+    request: &HttpRequest,
+    options: &AnswerOptions,
+) -> Result<Option<Principal>, HttpAnswer> {
+    let Some(policy) = &binding.auth else {
+        return Ok(None);
+    };
+    if policy.mode == AuthMode::Public {
+        return Ok(None);
+    }
+    let principal = if let Some(authenticator) = &options.authenticate {
+        authenticator.authenticate(request).await
+    } else {
+        None
+    };
+
+    let Some(principal) = principal else {
+        if policy.mode == AuthMode::Required {
+            return Err(HttpAnswer {
+                status: 401,
+                body: json!({
+                    "error": "unauthenticated",
+                    "message": "Authentication is required.",
+                    "node": binding.workflow_id,
+                }),
+            });
+        }
+        return Ok(None);
+    };
+
+    if !principal.has_any_role(&policy.roles) || !principal.has_all_scopes(&policy.scopes) {
+        return Err(HttpAnswer {
+            status: 403,
+            body: json!({
+                "error": "forbidden",
+                "message": "Insufficient permissions.",
+                "node": binding.workflow_id,
+            }),
+        });
+    }
+    Ok(Some(principal))
+}
+
+fn default_http_status(code: &str) -> Option<u16> {
+    match code {
+        CODE_INVALID_INPUT => Some(400),
+        CODE_NOT_IMPLEMENTED => Some(501),
+        _ => None,
+    }
+}

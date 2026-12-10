@@ -1,0 +1,492 @@
+//! In-memory reference implementation of all 6 segregated Blok persistence traits (Ring 3).
+//!
+//! Zero external dependencies beyond `blok-domain` and `blok-engine`. Thread-safe (`Send + Sync`),
+//! cheaply clonable (`Arc<RwLock<...>>`), and verified by the shared LSP Store Conformance Suite.
+#![forbid(unsafe_code)]
+
+#[cfg(any(test, feature = "conformance"))]
+pub mod conformance;
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+use async_trait::async_trait;
+use blok_domain::BlokError;
+use blok_engine::{
+    ConcurrencyLeaseStore, DispatchItem, DispatchStatus, DispatchStore, IdempotencyStore,
+    MetadataRecord, RunJournal, RunRecord, RunStatus, StudioMetadataStore, TraceQuery, TraceRun,
+    TraceSpan, TraceStore, UndoEntry,
+};
+use serde_json::Value;
+
+type IdemKey = (String, String, String, String);
+type LeaseBucketKey = (String, String);
+type MetaKey = (String, String);
+
+#[derive(Debug, Default)]
+struct MemoryState {
+    runs: BTreeMap<String, RunRecord>,
+    steps: BTreeMap<(String, String), Value>,
+    undos: BTreeMap<String, Vec<UndoEntry>>,
+    idempotency: BTreeMap<IdemKey, (Value, Option<u64>)>,
+    leases: BTreeMap<LeaseBucketKey, BTreeMap<String, u64>>,
+    dispatch: Vec<DispatchItem>,
+    trace_runs: BTreeMap<String, TraceRun>,
+    trace_spans: BTreeMap<String, Vec<TraceSpan>>,
+    metadata: BTreeMap<MetaKey, MetadataRecord>,
+}
+
+/// Shared in-memory store implementing all 6 segregated ISP traits.
+#[derive(Debug, Default, Clone)]
+pub struct MemoryStore {
+    state: Arc<RwLock<MemoryState>>,
+}
+
+impl MemoryStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn read(&self) -> Result<RwLockReadGuard<'_, MemoryState>, BlokError> {
+        self.state
+            .read()
+            .map_err(|_| BlokError::unexpected("MemoryStore read lock poisoned.", "store.memory"))
+    }
+
+    fn write(&self) -> Result<RwLockWriteGuard<'_, MemoryState>, BlokError> {
+        self.state
+            .write()
+            .map_err(|_| BlokError::unexpected("MemoryStore write lock poisoned.", "store.memory"))
+    }
+}
+
+#[async_trait]
+impl RunJournal for MemoryStore {
+    async fn start_run(&self, record: &RunRecord) -> Result<(), BlokError> {
+        let mut st = self.write()?;
+        if let Some(existing) = st.runs.get_mut(&record.run_id) {
+            existing.status = RunStatus::Running;
+            existing.wakeup_step_key = None;
+            existing.wakeup_at_ms = None;
+            existing.updated_at_ms = record.updated_at_ms;
+        } else {
+            st.runs.insert(record.run_id.clone(), record.clone());
+        }
+        Ok(())
+    }
+
+    async fn get_run(&self, run_id: &str) -> Result<Option<RunRecord>, BlokError> {
+        Ok(self.read()?.runs.get(run_id).cloned())
+    }
+
+    async fn complete_run(
+        &self,
+        run_id: &str,
+        status: RunStatus,
+        output: Option<&Value>,
+        error: Option<&str>,
+        updated_at_ms: u64,
+    ) -> Result<(), BlokError> {
+        let mut st = self.write()?;
+        if let Some(run) = st.runs.get_mut(run_id) {
+            run.status = status;
+            run.output = output.cloned();
+            run.error = error.map(ToOwned::to_owned);
+            run.wakeup_step_key = None;
+            run.wakeup_at_ms = None;
+            run.updated_at_ms = updated_at_ms;
+        }
+        Ok(())
+    }
+
+    async fn get_step(&self, run_id: &str, step_key: &str) -> Result<Option<Value>, BlokError> {
+        Ok(self
+            .read()?
+            .steps
+            .get(&(run_id.to_owned(), step_key.to_owned()))
+            .cloned())
+    }
+
+    async fn save_step(
+        &self,
+        run_id: &str,
+        step_key: &str,
+        output: &Value,
+    ) -> Result<(), BlokError> {
+        self.write()?
+            .steps
+            .insert((run_id.to_owned(), step_key.to_owned()), output.clone());
+        Ok(())
+    }
+
+    async fn record_undo(
+        &self,
+        run_id: &str,
+        step_key: &str,
+        payload: &Value,
+    ) -> Result<(), BlokError> {
+        let mut st = self.write()?;
+        let entries = st.undos.entry(run_id.to_owned()).or_default();
+        if entries.iter().any(|u| u.step_key == step_key) {
+            return Ok(());
+        }
+        let seq = u64::try_from(entries.len() + 1).unwrap_or(u64::MAX);
+        entries.push(UndoEntry {
+            seq,
+            step_key: step_key.to_owned(),
+            payload: payload.clone(),
+        });
+        Ok(())
+    }
+
+    async fn list_undos(&self, run_id: &str) -> Result<Vec<UndoEntry>, BlokError> {
+        Ok(self.read()?.undos.get(run_id).cloned().unwrap_or_default())
+    }
+
+    async fn schedule_wakeup(
+        &self,
+        run_id: &str,
+        step_key: &str,
+        wakeup_at_ms: Option<u64>,
+        updated_at_ms: u64,
+    ) -> Result<(), BlokError> {
+        let mut st = self.write()?;
+        if let Some(run) = st.runs.get_mut(run_id) {
+            run.status = RunStatus::Waiting;
+            run.wakeup_step_key = Some(step_key.to_owned());
+            run.wakeup_at_ms = wakeup_at_ms;
+            run.updated_at_ms = updated_at_ms;
+        }
+        Ok(())
+    }
+
+    async fn claim_due_wakeups(
+        &self,
+        now_ms: u64,
+        limit: u32,
+    ) -> Result<Vec<RunRecord>, BlokError> {
+        let mut st = self.write()?;
+        let mut due_ids: Vec<(u64, String)> = st
+            .runs
+            .values()
+            .filter_map(|r| {
+                if r.status == RunStatus::Waiting
+                    && let Some(wake) = r.wakeup_at_ms
+                    && wake <= now_ms
+                {
+                    return Some((wake, r.run_id.clone()));
+                }
+                None
+            })
+            .collect();
+        due_ids.sort();
+        due_ids.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+
+        let mut claimed = Vec::with_capacity(due_ids.len());
+        for (_, id) in due_ids {
+            if let Some(run) = st.runs.get_mut(&id) {
+                run.status = RunStatus::Running;
+                run.updated_at_ms = now_ms;
+                claimed.push(run.clone());
+            }
+        }
+        Ok(claimed)
+    }
+}
+
+#[async_trait]
+impl IdempotencyStore for MemoryStore {
+    async fn get(
+        &self,
+        workflow: &str,
+        step_id: &str,
+        runtime_kind: &str,
+        key: &str,
+        now_ms: u64,
+    ) -> Result<Option<Value>, BlokError> {
+        let st = self.read()?;
+        let lookup = (
+            workflow.to_owned(),
+            step_id.to_owned(),
+            runtime_kind.to_owned(),
+            key.to_owned(),
+        );
+        Ok(st.idempotency.get(&lookup).and_then(|(val, exp)| {
+            if exp.is_some_and(|e| e <= now_ms) {
+                None
+            } else {
+                Some(val.clone())
+            }
+        }))
+    }
+
+    async fn set(
+        &self,
+        workflow: &str,
+        step_id: &str,
+        runtime_kind: &str,
+        key: &str,
+        value: &Value,
+        ttl_ms: Option<u64>,
+        now_ms: u64,
+    ) -> Result<(), BlokError> {
+        let expires_at = ttl_ms.map(|ttl| now_ms.saturating_add(ttl));
+        self.write()?.idempotency.insert(
+            (
+                workflow.to_owned(),
+                step_id.to_owned(),
+                runtime_kind.to_owned(),
+                key.to_owned(),
+            ),
+            (value.clone(), expires_at),
+        );
+        Ok(())
+    }
+
+    async fn purge_expired(&self, now_ms: u64) -> Result<u64, BlokError> {
+        let mut st = self.write()?;
+        let before = st.idempotency.len();
+        st.idempotency
+            .retain(|_, (_, exp)| !exp.is_some_and(|e| e <= now_ms));
+        Ok(u64::try_from(before - st.idempotency.len()).unwrap_or(0))
+    }
+}
+
+#[async_trait]
+impl ConcurrencyLeaseStore for MemoryStore {
+    async fn acquire(
+        &self,
+        scope: &str,
+        key: &str,
+        limit: u32,
+        owner_id: &str,
+        lease_ms: u64,
+        now_ms: u64,
+    ) -> Result<bool, BlokError> {
+        if limit == 0 {
+            return Ok(false);
+        }
+        let mut st = self.write()?;
+        let bucket = st
+            .leases
+            .entry((scope.to_owned(), key.to_owned()))
+            .or_default();
+        bucket.retain(|_, exp| *exp > now_ms);
+        let expires_at = now_ms.saturating_add(lease_ms);
+        if bucket.contains_key(owner_id) {
+            bucket.insert(owner_id.to_owned(), expires_at);
+            return Ok(true);
+        }
+        if bucket.len() >= usize::try_from(limit).unwrap_or(usize::MAX) {
+            return Ok(false);
+        }
+        bucket.insert(owner_id.to_owned(), expires_at);
+        Ok(true)
+    }
+
+    async fn release(&self, scope: &str, key: &str, owner_id: &str) -> Result<(), BlokError> {
+        let mut st = self.write()?;
+        if let Some(bucket) = st.leases.get_mut(&(scope.to_owned(), key.to_owned())) {
+            bucket.remove(owner_id);
+        }
+        Ok(())
+    }
+
+    async fn purge_expired(&self, now_ms: u64) -> Result<u64, BlokError> {
+        let mut st = self.write()?;
+        let mut purged: u64 = 0;
+        for bucket in st.leases.values_mut() {
+            let before = bucket.len();
+            bucket.retain(|_, exp| *exp > now_ms);
+            purged += u64::try_from(before - bucket.len()).unwrap_or(0);
+        }
+        st.leases.retain(|_, bucket| !bucket.is_empty());
+        Ok(purged)
+    }
+
+    async fn active_count(&self, scope: &str, key: &str, now_ms: u64) -> Result<u32, BlokError> {
+        let st = self.read()?;
+        let count = st
+            .leases
+            .get(&(scope.to_owned(), key.to_owned()))
+            .map_or(0, |b| b.values().filter(|&&exp| exp > now_ms).count());
+        Ok(u32::try_from(count).unwrap_or(u32::MAX))
+    }
+}
+
+#[async_trait]
+impl DispatchStore for MemoryStore {
+    async fn enqueue(&self, item: &DispatchItem) -> Result<(), BlokError> {
+        let mut st = self.write()?;
+        if let Some(existing) = st.dispatch.iter_mut().find(|d| d.id == item.id) {
+            *existing = item.clone();
+        } else {
+            st.dispatch.push(item.clone());
+        }
+        Ok(())
+    }
+
+    async fn claim_next(
+        &self,
+        queue: &str,
+        worker_id: &str,
+        lease_ms: u64,
+        now_ms: u64,
+    ) -> Result<Option<DispatchItem>, BlokError> {
+        let mut st = self.write()?;
+        let candidate = st
+            .dispatch
+            .iter_mut()
+            .filter(|d| d.queue == queue)
+            .filter(|d| {
+                d.status == DispatchStatus::Pending
+                    || (d.status == DispatchStatus::Claimed
+                        && d.lease_until_ms.is_some_and(|exp| exp <= now_ms))
+            })
+            .min_by(|a, b| a.created_at_ms.cmp(&b.created_at_ms).then(a.id.cmp(&b.id)));
+
+        let Some(item) = candidate else {
+            return Ok(None);
+        };
+        item.status = DispatchStatus::Claimed;
+        item.claimed_by = Some(worker_id.to_owned());
+        item.lease_until_ms = Some(now_ms.saturating_add(lease_ms));
+        item.attempts += 1;
+        Ok(Some(item.clone()))
+    }
+
+    async fn heartbeat(
+        &self,
+        id: &str,
+        worker_id: &str,
+        lease_ms: u64,
+        now_ms: u64,
+    ) -> Result<bool, BlokError> {
+        let mut st = self.write()?;
+        let Some(item) = st.dispatch.iter_mut().find(|d| d.id == id) else {
+            return Ok(false);
+        };
+        if item.status == DispatchStatus::Claimed && item.claimed_by.as_deref() == Some(worker_id) {
+            item.lease_until_ms = Some(now_ms.saturating_add(lease_ms));
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    async fn release_claim(&self, id: &str, worker_id: &str) -> Result<bool, BlokError> {
+        let mut st = self.write()?;
+        let Some(item) = st.dispatch.iter_mut().find(|d| d.id == id) else {
+            return Ok(false);
+        };
+        if item.status == DispatchStatus::Claimed && item.claimed_by.as_deref() == Some(worker_id) {
+            item.status = DispatchStatus::Pending;
+            item.claimed_by = None;
+            item.lease_until_ms = None;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    async fn complete(&self, id: &str, worker_id: &str) -> Result<bool, BlokError> {
+        let mut st = self.write()?;
+        let Some(item) = st.dispatch.iter_mut().find(|d| d.id == id) else {
+            return Ok(false);
+        };
+        if item.status == DispatchStatus::Claimed && item.claimed_by.as_deref() == Some(worker_id) {
+            item.status = DispatchStatus::Completed;
+            item.lease_until_ms = None;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+}
+
+#[async_trait]
+impl TraceStore for MemoryStore {
+    async fn save_run(&self, run: &TraceRun) -> Result<(), BlokError> {
+        self.write()?
+            .trace_runs
+            .insert(run.run_id.clone(), run.clone());
+        Ok(())
+    }
+
+    async fn save_span(&self, span: &TraceSpan) -> Result<(), BlokError> {
+        self.write()?
+            .trace_spans
+            .entry(span.run_id.clone())
+            .or_default()
+            .push(span.clone());
+        Ok(())
+    }
+
+    async fn query_runs(&self, query: &TraceQuery) -> Result<Vec<TraceRun>, BlokError> {
+        let st = self.read()?;
+        let mut out: Vec<TraceRun> = st
+            .trace_runs
+            .values()
+            .filter(|r| {
+                query
+                    .workflow_id
+                    .as_ref()
+                    .is_none_or(|wf| &r.workflow_id == wf)
+                    && query.ok.is_none_or(|ok| r.ok == ok)
+            })
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| {
+            b.started_at_ms
+                .cmp(&a.started_at_ms)
+                .then(a.run_id.cmp(&b.run_id))
+        });
+        if query.limit > 0 {
+            out.truncate(usize::try_from(query.limit).unwrap_or(usize::MAX));
+        }
+        Ok(out)
+    }
+
+    async fn get_spans(&self, run_id: &str) -> Result<Vec<TraceSpan>, BlokError> {
+        Ok(self
+            .read()?
+            .trace_spans
+            .get(run_id)
+            .cloned()
+            .unwrap_or_default())
+    }
+}
+
+#[async_trait]
+impl StudioMetadataStore for MemoryStore {
+    async fn put(&self, record: &MetadataRecord) -> Result<(), BlokError> {
+        self.write()?.metadata.insert(
+            (record.namespace.clone(), record.key.clone()),
+            record.clone(),
+        );
+        Ok(())
+    }
+
+    async fn get(&self, namespace: &str, key: &str) -> Result<Option<MetadataRecord>, BlokError> {
+        Ok(self
+            .read()?
+            .metadata
+            .get(&(namespace.to_owned(), key.to_owned()))
+            .cloned())
+    }
+
+    async fn list(&self, namespace: &str) -> Result<Vec<MetadataRecord>, BlokError> {
+        Ok(self
+            .read()?
+            .metadata
+            .values()
+            .filter(|m| m.namespace == namespace)
+            .cloned()
+            .collect())
+    }
+
+    async fn delete(&self, namespace: &str, key: &str) -> Result<bool, BlokError> {
+        Ok(self
+            .write()?
+            .metadata
+            .remove(&(namespace.to_owned(), key.to_owned()))
+            .is_some())
+    }
+}

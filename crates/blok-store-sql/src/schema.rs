@@ -1,0 +1,92 @@
+//! Portable ANSI SQL DDL shared verbatim by SQLite 3.24+ and PostgreSQL 14+.
+//!
+//! Uses only portable types (`TEXT`, `BIGINT`, `DOUBLE PRECISION`) and explicit keys so
+//! zero dialect-specific `AUTOINCREMENT`, `BIGSERIAL`, `JSONB`, or `TIMESTAMPTZ` diverges.
+
+pub const SCHEMA_STATEMENTS: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS blok_runs (
+        run_id TEXT PRIMARY KEY,
+        workflow_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        input_json TEXT NOT NULL,
+        output_json TEXT,
+        error_text TEXT,
+        wakeup_step_key TEXT,
+        wakeup_at_ms BIGINT,
+        created_at_ms BIGINT NOT NULL,
+        updated_at_ms BIGINT NOT NULL
+    )",
+    "CREATE INDEX IF NOT EXISTS idx_blok_runs_wakeup
+        ON blok_runs (status, wakeup_at_ms)",
+    "CREATE TABLE IF NOT EXISTS blok_run_steps (
+        run_id TEXT NOT NULL,
+        step_key TEXT NOT NULL,
+        output_json TEXT NOT NULL,
+        PRIMARY KEY (run_id, step_key)
+    )",
+    "CREATE TABLE IF NOT EXISTS blok_run_undos (
+        run_id TEXT NOT NULL,
+        seq BIGINT NOT NULL,
+        step_key TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        PRIMARY KEY (run_id, seq)
+    )",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_blok_run_undos_step
+        ON blok_run_undos (run_id, step_key)",
+    "CREATE TABLE IF NOT EXISTS blok_idempotency (
+        workflow TEXT NOT NULL,
+        step_id TEXT NOT NULL,
+        runtime_kind TEXT NOT NULL,
+        idem_key TEXT NOT NULL,
+        value_json TEXT NOT NULL,
+        expires_at_ms BIGINT,
+        PRIMARY KEY (workflow, step_id, runtime_kind, idem_key)
+    )",
+    "CREATE INDEX IF NOT EXISTS idx_blok_idempotency_exp
+        ON blok_idempotency (expires_at_ms)",
+    "CREATE TABLE IF NOT EXISTS blok_leases (
+        scope TEXT NOT NULL,
+        lease_key TEXT NOT NULL,
+        owner_id TEXT NOT NULL,
+        expires_at_ms BIGINT NOT NULL,
+        PRIMARY KEY (scope, lease_key, owner_id)
+    )",
+    "CREATE INDEX IF NOT EXISTS idx_blok_leases_exp
+        ON blok_leases (expires_at_ms)",
+    "CREATE TABLE IF NOT EXISTS blok_dispatch (
+        id TEXT PRIMARY KEY,
+        queue TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        status TEXT NOT NULL,
+        claimed_by TEXT,
+        lease_until_ms BIGINT,
+        attempts BIGINT NOT NULL,
+        created_at_ms BIGINT NOT NULL
+    )",
+    "CREATE INDEX IF NOT EXISTS idx_blok_dispatch_queue
+        ON blok_dispatch (queue, status, created_at_ms)",
+    "CREATE TABLE IF NOT EXISTS blok_trace_runs (
+        run_id TEXT PRIMARY KEY,
+        workflow_id TEXT NOT NULL,
+        ok BIGINT NOT NULL,
+        error_code TEXT,
+        duration_ms DOUBLE PRECISION NOT NULL,
+        started_at_ms BIGINT NOT NULL
+    )",
+    "CREATE INDEX IF NOT EXISTS idx_blok_trace_runs_wf
+        ON blok_trace_runs (workflow_id, started_at_ms)",
+    "CREATE TABLE IF NOT EXISTS blok_trace_spans (
+        run_id TEXT NOT NULL,
+        seq BIGINT NOT NULL,
+        span_json TEXT NOT NULL,
+        recorded_at_ms BIGINT NOT NULL,
+        PRIMARY KEY (run_id, seq)
+    )",
+    "CREATE TABLE IF NOT EXISTS blok_studio_metadata (
+        namespace TEXT NOT NULL,
+        meta_key TEXT NOT NULL,
+        value_json TEXT NOT NULL,
+        updated_at_ms BIGINT NOT NULL,
+        PRIMARY KEY (namespace, meta_key)
+    )",
+];

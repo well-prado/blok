@@ -1,0 +1,25 @@
+[package]
+name = "blok-http"
+description = "Framework-agnostic HTTP protocol adapter: answer mapping, 4-scheme HMAC verification, auth enforcement, and OpenAPI 3.1 generation (Ring 3)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+blok-domain.workspace = true
+blok-engine.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+base64.workspace = true
+subtle.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+blok-store-memory.workspace = true

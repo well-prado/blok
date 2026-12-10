@@ -1,0 +1,33 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "blok-kernel"
+version = "3.0.0a0"
+description = "Native Rust Blok 3 workflow engine binding for Python 3 & FastAPI via PyO3 (WASI 0.2, HMAC, OpenAPI 3.1, durable execution, pluggable runtimes)."
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+authors = [{ name = "Blok Contributors" }]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "License :: OSI Approved :: Apache Software License",
+  "Programming Language :: Rust",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: Implementation :: CPython",
+]
+
+[project.urls]
+Repository = "https://github.com/deskree-inc/blok"
+
+[tool.maturin]
+manifest-path = "Cargo.toml"
+python-source = "python"
+# Mixed layout: python/blok_kernel/ (adapters) + compiled extension at blok_kernel.blok_pyo3
+module-name = "blok_kernel.blok_pyo3"
+exclude = ["python/test_conformance.py"]
+strip = true

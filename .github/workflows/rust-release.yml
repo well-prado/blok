@@ -1,0 +1,132 @@
+name: Rust Core Release
+
+on:
+  push:
+    tags:
+      - "blok-core-v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-blokctl:
+    name: Build blokctl (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            target: aarch64-apple-darwin
+            ext: ""
+          - os: macos-13
+            target: x86_64-apple-darwin
+            ext: ""
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            ext: ""
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            ext: ".exe"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release blokctl
+        run: cargo build --release --target ${{ matrix.target }} -p blok-cli --bin blokctl
+      - name: Package archive & SHA-256 checksum
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/blokctl${{ matrix.ext }}" "dist/blokctl-${{ matrix.target }}${{ matrix.ext }}"
+          (
+            cd dist
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "blokctl-${{ matrix.target }}${{ matrix.ext }}" > "blokctl-${{ matrix.target }}.sha256"
+            else
+              shasum -a 256 "blokctl-${{ matrix.target }}${{ matrix.ext }}" > "blokctl-${{ matrix.target }}.sha256"
+            fi
+          )
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blokctl-${{ matrix.target }}
+          path: dist/*
+
+  build-napi:
+    name: Build @blokjs/kernel N-API (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            target: aarch64-apple-darwin
+            lib: libblok_napi.dylib
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            lib: libblok_napi.so
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            lib: blok_napi.dll
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Build N-API addon
+        shell: bash
+        run: |
+          cargo build --release --target ${{ matrix.target }} -p blok-napi
+          mkdir -p dist-napi
+          cp "target/${{ matrix.target }}/release/${{ matrix.lib }}" "dist-napi/blok-kernel.${{ matrix.target }}.node"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blok-napi-${{ matrix.target }}
+          path: dist-napi/*
+
+  build-pyo3-wheels:
+    name: Build blok-kernel PyO3 wheels (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-14, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: PyO3/maturin-action@v1
+        with:
+          working-directory: crates/blok-pyo3
+          command: build
+          args: --release --out dist-wheels
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blok-pyo3-wheels-${{ matrix.os }}
+          path: crates/blok-pyo3/dist-wheels/*.whl
+
+  publish-github-release:
+    name: Create GitHub Release (with SHA-256 Checksums)
+    needs: [build-blokctl, build-napi, build-pyo3-wheels]
+    if: startsWith(github.ref, 'refs/tags/blok-core-v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-artifacts/*
+          generate_release_notes: true

@@ -1,0 +1,354 @@
+//! Canonical Workflow Intermediate Representation (`PATTERN.md` + Wave 1 extensions).
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use serde::de::{MapAccess, Visitor};
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::Value;
+
+use crate::contract::AuthPolicy;
+
+/// Insertion-order-preserving map for JSON step inputs (zero extra dependencies).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct OrderedInputs(Vec<(String, Value)>);
+
+impl OrderedInputs {
+    pub fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.0.iter().any(|(k, _)| k == key)
+    }
+
+    pub fn insert(&mut self, key: impl Into<String>, value: Value) {
+        let key = key.into();
+        if let Some((_, existing)) = self.0.iter_mut().find(|(k, _)| k == &key) {
+            *existing = value;
+        } else {
+            self.0.push((key, value));
+        }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &Value)> {
+        self.0.iter().map(|(k, v)| (k, v))
+    }
+}
+
+impl<const N: usize> From<[(String, Value); N]> for OrderedInputs {
+    fn from(items: [(String, Value); N]) -> Self {
+        Self(items.into_iter().collect())
+    }
+}
+
+impl Serialize for OrderedInputs {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (k, v) in &self.0 {
+            map.serialize_entry(k, v)?;
+        }
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for OrderedInputs {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct OrderedVisitor;
+        impl<'de> Visitor<'de> for OrderedVisitor {
+            type Value = OrderedInputs;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a JSON object of step inputs")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<Self::Value, A::Error> {
+                let mut out = OrderedInputs::new();
+                while let Some((k, v)) = access.next_entry::<String, Value>()? {
+                    out.insert(k, v);
+                }
+                Ok(out)
+            }
+        }
+        deserializer.deserialize_map(OrderedVisitor)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum HttpMethod {
+    Get,
+    Post,
+    Put,
+    Patch,
+    Delete,
+}
+
+impl HttpMethod {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Get => "GET",
+            Self::Post => "POST",
+            Self::Put => "PUT",
+            Self::Patch => "PATCH",
+            Self::Delete => "DELETE",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SignatureScheme {
+    Standard,
+    Stripe,
+    Github,
+    Hmac,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SignatureEncoding {
+    #[default]
+    Hex,
+    Base64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignatureConfig {
+    pub scheme: SignatureScheme,
+    /// In a workflow file, the env var name; in a resolved `HttpBinding`, the resolved secret value.
+    pub secret: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<SignatureEncoding>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HttpTrigger {
+    pub method: HttpMethod,
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accept: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub errors: BTreeMap<String, u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signature: Option<SignatureConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth: Option<AuthPolicy>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CronTrigger {
+    pub schedule: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueTrigger {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub concurrency: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpTrigger {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth: Option<AuthPolicy>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Trigger {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub http: Option<HttpTrigger>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cron: Option<CronTrigger>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue: Option<QueueTrigger>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<McpTrigger>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Step {
+    pub name: String,
+    pub node: String,
+    #[serde(default, skip_serializing_if = "OrderedInputs::is_empty")]
+    pub inputs: OrderedInputs,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub connect: BTreeMap<String, String>,
+    #[serde(rename = "if", skip_serializing_if = "Option::is_none")]
+    pub condition: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub each: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub concurrency: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub on_error: Option<Vec<Entry>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub undo: Option<Vec<Entry>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Branch {
+    If {
+        #[serde(rename = "if")]
+        condition: String,
+        steps: Vec<Entry>,
+    },
+    Else {
+        #[serde(rename = "else")]
+        steps: Vec<Entry>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FailEntry {
+    pub fail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(rename = "if", skip_serializing_if = "Option::is_none")]
+    pub condition: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitEntry {
+    pub wait: WaitSpec,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitSpec {
+    #[serde(rename = "for", skip_serializing_if = "Option::is_none")]
+    pub duration: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransactionEntry {
+    pub transaction: String,
+    pub steps: Vec<Entry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Entry {
+    Conditions { conditions: Vec<Branch> },
+    Parallel { parallel: Vec<Entry> },
+    Fail(FailEntry),
+    Wait(WaitEntry),
+    Transaction(TransactionEntry),
+    Step(Step),
+}
+
+/// Canonical Blok workflow definition (data-only DAG, zero embedded code).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Workflow {
+    #[serde(rename = "$schema", skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<Trigger>,
+    #[serde(default)]
+    pub steps: Vec<Entry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+}
+
+/// Derives the canonical workflow unit id: `workflows/<file-name>@<major>`.
+pub fn workflow_id(file_stem: &str, workflow: &Workflow) -> String {
+    let major = workflow
+        .version
+        .as_deref()
+        .unwrap_or("1")
+        .split('.')
+        .next()
+        .unwrap_or("1");
+    format!("workflows/{file_stem}@{major}")
+}
+
+/// Derives the MCP tool name for a workflow (`trigger.mcp.tool` or `<file_stem>` with underscores).
+pub fn tool_name(id: &str, workflow: &Workflow) -> String {
+    if let Some(name) = workflow
+        .trigger
+        .as_ref()
+        .and_then(|t| t.mcp.as_ref())
+        .and_then(|m| m.tool.as_ref())
+    {
+        return name.clone();
+    }
+    let after_slash = id.split_once('/').map_or(id, |(_, rest)| rest);
+    let base = after_slash.split('@').next().unwrap_or(after_slash);
+    base.replace('-', "_")
+}
+
+/// Parses human duration strings (`500ms`, `30s`, `5m`, `2h`, `1d`) into milliseconds.
+pub fn parse_duration_ms(raw: &str) -> Result<u64, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Duration cannot be empty.".to_owned());
+    }
+    let (digits, mult): (&str, u64) = if let Some(n) = trimmed.strip_suffix("ms") {
+        (n, 1)
+    } else if let Some(n) = trimmed.strip_suffix('s') {
+        (n, 1_000)
+    } else if let Some(n) = trimmed.strip_suffix('m') {
+        (n, 60_000)
+    } else if let Some(n) = trimmed.strip_suffix('h') {
+        (n, 3_600_000)
+    } else if let Some(n) = trimmed.strip_suffix('d') {
+        (n, 86_400_000)
+    } else {
+        return Err(format!(
+            "Unsupported duration \"{trimmed}\": expected suffix ms, s, m, h, or d."
+        ));
+    };
+    let amount: u64 = digits
+        .trim()
+        .parse()
+        .map_err(|_| format!("Invalid duration number in \"{trimmed}\"."))?;
+    amount
+        .checked_mul(mult)
+        .ok_or_else(|| format!("Duration \"{trimmed}\" overflows u64 milliseconds."))
+}
+
+/// Parses an RFC 3339 timestamp into Unix epoch milliseconds.
+pub fn parse_rfc3339_ms(raw: &str) -> Result<u64, String> {
+    let dt = chrono::DateTime::parse_from_rfc3339(raw.trim())
+        .map_err(|err| format!("Invalid RFC 3339 timestamp \"{raw}\": {err}"))?;
+    u64::try_from(dt.timestamp_millis())
+        .map_err(|_| format!("Timestamp \"{raw}\" precedes the Unix epoch."))
+}

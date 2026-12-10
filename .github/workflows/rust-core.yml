@@ -1,0 +1,130 @@
+name: Rust Core CI
+
+on:
+  push:
+    branches: [main, "docs/blok-lego"]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "deny.toml"
+      - "crates/**"
+      - "proto/**"
+      - ".github/workflows/rust-core.yml"
+  pull_request:
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "deny.toml"
+      - "crates/**"
+      - "proto/**"
+      - ".github/workflows/rust-core.yml"
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+
+jobs:
+  check-and-test:
+    name: Format, Clippy, Workspace Tests & Live E2E
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: blok
+          POSTGRES_PASSWORD: blok_ci_password
+          POSTGRES_DB: blok_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Strict Clippy (workspace + all targets)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Architecture Ring Purity Check
+        run: |
+          for pkg in blok-domain blok-engine; do
+            cargo tree -p "$pkg" --depth 1
+            if cargo tree -p "$pkg" -e normal | grep -Eiq "reqwest|axum|sqlx|wasmtime|tonic"; then
+              echo "ERROR: Infrastructure dependency leaked into $pkg!" >&2
+              exit 1
+            fi
+          done
+
+      - name: Workspace Unit & Integration Tests
+        run: cargo test --workspace
+
+      - name: Live TCP gRPC Sidecar E2E
+        env:
+          BLOK_TEST_TCP_GRPC: "1"
+        run: cargo test -p blok-runtime-grpc --test cross_runtime_e2e -- --nocapture
+
+      - name: Live HTTP Registry Publish/Install/Tamper E2E
+        env:
+          BLOK_TEST_HTTP_REGISTRY: "1"
+        run: cargo test -p blok-registry --test http_registry_e2e -- --nocapture
+
+      - name: Live PostgreSQL 16 Conformance & Crash-Replay
+        env:
+          BLOK_TEST_POSTGRES_URL: postgres://blok:blok_ci_password@127.0.0.1:5432/blok_test
+        run: cargo test -p blok-store-sql --test sql_conformance -- --nocapture
+
+  cargo-deny:
+    name: Dependency Ring & License Guard (cargo-deny)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check bans licenses advisories
+
+  conformance-bindings:
+    name: 312-Case Cross-Language Conformance (Node 24 + Bun + Python 3.12)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build N-API & PyO3 native bindings
+        run: |
+          cargo build --release -p blok-napi -p blok-pyo3
+          cp target/release/libblok_napi.so crates/blok-napi/blok_napi.node
+          cp target/release/libblok_pyo3.so crates/blok-pyo3/python/blok_pyo3.so
+
+      - name: Run 312-case conformance suite on Node.js
+        env:
+          BLOK_NAPI_ADDON: ${{ github.workspace }}/crates/blok-napi/blok_napi.node
+        run: node crates/blok-napi/js/test-conformance.mjs
+
+      - name: Run 312-case conformance suite on Bun
+        env:
+          BLOK_NAPI_ADDON: ${{ github.workspace }}/crates/blok-napi/blok_napi.node
+        run: bun crates/blok-napi/js/test-conformance.mjs
+
+      - name: Run 312-case conformance suite on Python 3
+        env:
+          PYTHONPATH: ${{ github.workspace }}/crates/blok-pyo3/python
+        run: |
+          python3 crates/blok-pyo3/python/test_conformance.py
+          python3 -c "import blok_kernel as b; assert 'BlokKernelBuilder' in b.__all__ and 'fastapi_adapter' in b.__all__"

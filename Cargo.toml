@@ -1,0 +1,108 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/blok-domain",
+    "crates/blok-engine",
+    "crates/blok-http",
+    "crates/blok-proto",
+    "crates/blok-runtime-wasm",
+    "crates/blok-runtime-grpc",
+    "crates/blok-store-memory",
+    "crates/blok-store-sql",
+    "crates/blok-triggers",
+    "crates/blok-server",
+    "crates/blok-ffi",
+    "crates/blok-napi",
+    "crates/blok-pyo3",
+    "crates/blok-registry",
+    "crates/blok-cli",
+]
+# Kept standalone until Phase 2 merges sdks/rust onto blok-domain + blok-proto.
+exclude = ["sdks/rust"]
+
+[workspace.package]
+version = "3.0.0-alpha.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+repository = "https://github.com/deskree-inc/blok"
+
+[workspace.dependencies]
+# Internal crates (Clean Architecture rings)
+blok-domain = { path = "crates/blok-domain" }
+blok-engine = { path = "crates/blok-engine" }
+blok-http = { path = "crates/blok-http" }
+blok-proto = { path = "crates/blok-proto" }
+blok-runtime-wasm = { path = "crates/blok-runtime-wasm" }
+blok-runtime-grpc = { path = "crates/blok-runtime-grpc" }
+blok-store-memory = { path = "crates/blok-store-memory" }
+blok-store-sql = { path = "crates/blok-store-sql" }
+blok-triggers = { path = "crates/blok-triggers" }
+blok-server = { path = "crates/blok-server" }
+blok-ffi = { path = "crates/blok-ffi" }
+blok-registry = { path = "crates/blok-registry" }
+clap = { version = "4", features = ["derive"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+napi = { version = "2", default-features = false, features = ["napi8", "async", "tokio_rt", "serde-json"] }
+napi-derive = "2"
+napi-build = "2"
+pyo3 = { version = "0.23", features = ["abi3-py310", "extension-module"] }
+
+# Ring 1 (Pure Domain)
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
+thiserror = "2"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
+chrono-tz = "0.10"
+regex = "1"
+
+# Ring 2 (Application / Engine)
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "process", "io-util"] }
+async-trait = "0.1"
+futures = "0.3"
+tracing = "0.1"
+
+# Ring 3 (Adapters)
+sha2 = "0.10"
+base64 = "0.22"
+subtle = "2"
+tonic = "0.12"
+prost = "0.13"
+prost-types = "0.13"
+tonic-build = "0.12"
+protoc-bin-vendored = "3"
+tokio-stream = { version = "0.1", features = ["net"] }
+wasmtime = { version = "29", default-features = false, features = ["runtime", "cranelift", "component-model", "async", "wat"] }
+wasmtime-wasi = "29"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "postgres", "any"] }
+axum = { version = "0.7.9", default-features = false, features = ["json", "query", "matched-path", "original-uri", "tokio", "http1"] }
+bytes = "1.12.2"
+http = "1.6.0"
+tower = { version = "0.4.13", default-features = false, features = ["util"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+too_many_lines = "warn"
+cognitive_complexity = "warn"
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+return_self_not_must_use = "allow"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+opt-level = 3

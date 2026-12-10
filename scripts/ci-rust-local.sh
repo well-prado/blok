@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Local full CI runner for the Blok 3 Rust core (mirrors .github/workflows/rust-core.yml).
+# Runs fmt, strict clippy, Clean Architecture ring purity, workspace tests, live TCP gRPC,
+# live HTTP Registry, ephemeral PostgreSQL (if initdb/pg_ctl installed), and 312-case
+# conformance across Node.js, Bun, and Python 3.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+OFFLINE_FLAG=""
+if [[ "${BLOK_CI_OFFLINE:-1}" == "1" ]]; then
+  OFFLINE_FLAG="--offline"
+fi
+
+echo "==> [1/7] Checking formatting (rustfmt)"
+cargo fmt --all --check
+
+echo "==> [2/7] Running strict Clippy (-D warnings)"
+cargo clippy $OFFLINE_FLAG --workspace --all-targets -- -D warnings
+
+echo "==> [3/7] Verifying Clean Architecture Ring 1 & Ring 2 purity"
+for pkg in blok-domain blok-engine; do
+  if cargo tree $OFFLINE_FLAG -p "$pkg" -e normal | grep -Eiq "reqwest|axum|sqlx|wasmtime|tonic"; then
+    echo "ERROR: Infrastructure dependency leaked into $pkg!" >&2
+    exit 1
+  fi
+done
+echo "    blok-domain & blok-engine: 0 infrastructure dependencies."
+
+echo "==> [4/7] Running full workspace test suite"
+cargo test $OFFLINE_FLAG --workspace
+
+echo "==> [5/7] Running live TCP gRPC sidecar & live HTTP Registry tests"
+BLOK_TEST_TCP_GRPC=1 cargo test $OFFLINE_FLAG -p blok-runtime-grpc --test cross_runtime_e2e
+BLOK_TEST_HTTP_REGISTRY=1 cargo test $OFFLINE_FLAG -p blok-registry --test http_registry_e2e
+
+echo "==> [6/7] Running live PostgreSQL conformance & crash-replay (if Postgres installed)"
+if command -v initdb >/dev/null 2>&1 && command -v pg_ctl >/dev/null 2>&1; then
+  PGDATA="$(mktemp -d /tmp/blok-ci-pg.XXXXXX)"
+  PGPORT=55439
+  cleanup_pg() {
+    pg_ctl -D "$PGDATA" -m immediate stop >/dev/null 2>&1 || true
+    rm -rf "$PGDATA"
+  }
+  trap cleanup_pg EXIT
+  initdb -D "$PGDATA" -U blok --auth=trust --no-sync >/dev/null 2>&1
+  pg_ctl -D "$PGDATA" -o "-p $PGPORT -k $PGDATA -h 127.0.0.1" -l "$PGDATA/pg.log" start >/dev/null
+  createdb -h 127.0.0.1 -p "$PGPORT" -U blok blok_test
+  BLOK_TEST_POSTGRES_URL="postgres://blok@127.0.0.1:$PGPORT/blok_test" \
+    cargo test $OFFLINE_FLAG -p blok-store-sql --test sql_conformance
+  cleanup_pg
+  trap - EXIT
+else
+  echo "    Skipped (initdb/pg_ctl not found on PATH)."
+fi
+
+echo "==> [7/7] Running 312-case conformance suite on Node.js, Bun, and Python 3"
+cargo build $OFFLINE_FLAG --release -p blok-napi -p blok-pyo3 -p blok-cli
+TMPBIND="$(mktemp -d /tmp/blok-ci-bind.XXXXXX)"
+trap 'rm -rf "$TMPBIND"' EXIT
+
+case "$(uname -s)" in
+  Darwin)
+    cp target/release/libblok_napi.dylib "$TMPBIND/blok_napi.node"
+    cp target/release/libblok_pyo3.dylib "$TMPBIND/blok_pyo3.so"
+    ;;
+  Linux)
+    cp target/release/libblok_napi.so "$TMPBIND/blok_napi.node"
+    cp target/release/libblok_pyo3.so "$TMPBIND/blok_pyo3.so"
+    ;;
+  *)
+    echo "Unsupported OS for local binding copy: $(uname -s)" >&2
+    exit 1
+    ;;
+esac
+
+if command -v node >/dev/null 2>&1; then
+  BLOK_NAPI_ADDON="$TMPBIND/blok_napi.node" node crates/blok-napi/js/test-conformance.mjs
+fi
+if command -v bun >/dev/null 2>&1; then
+  BLOK_NAPI_ADDON="$TMPBIND/blok_napi.node" bun crates/blok-napi/js/test-conformance.mjs
+fi
+if command -v python3 >/dev/null 2>&1; then
+  PYTHONPATH="$TMPBIND:$ROOT/crates/blok-pyo3/python" python3 -W ignore crates/blok-pyo3/python/test_conformance.py
+  PYTHONPATH="$TMPBIND:$ROOT/crates/blok-pyo3/python" python3 -W ignore -c \
+    "import blok_kernel as b; assert 'BlokKernelBuilder' in b.__all__ and 'fastapi_adapter' in b.__all__; print('blok_kernel package OK')"
+fi
+
+echo ""
+echo "ALL BLOK 3 RUST CORE LOCAL CI GATES PASSED 100%!"

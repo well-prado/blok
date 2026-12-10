@@ -1,0 +1,106 @@
+//! `SqlStore` connection management, schema bootstrap, and DRY SQL helpers.
+
+use std::sync::Once;
+
+use blok_domain::{BlokError, ErrorCategory};
+use sqlx::AnyPool;
+use sqlx::any::AnyPoolOptions;
+
+use crate::schema::SCHEMA_STATEMENTS;
+
+static INSTALL_DRIVERS: Once = Once::new();
+
+fn ensure_drivers() {
+    INSTALL_DRIVERS.call_once(sqlx::any::install_default_drivers);
+}
+
+/// Unified SQLite + PostgreSQL persistence store backed by `sqlx::AnyPool`.
+#[derive(Debug, Clone)]
+pub struct SqlStore {
+    pub(crate) pool: AnyPool,
+}
+
+impl SqlStore {
+    /// Connects to a SQLite (`sqlite://...`, `sqlite::memory:`) or PostgreSQL (`postgres://...`) URL
+    /// and ensures the Blok schema is initialized idempotently.
+    pub async fn connect(database_url: &str) -> Result<Self, BlokError> {
+        let max_conns = if database_url.contains(":memory:") {
+            1
+        } else {
+            10
+        };
+        Self::connect_with_max_connections(database_url, max_conns).await
+    }
+
+    /// Connects with an explicit pool size limit and runs idempotent schema initialization.
+    pub async fn connect_with_max_connections(
+        database_url: &str,
+        max_connections: u32,
+    ) -> Result<Self, BlokError> {
+        ensure_drivers();
+        let pool = AnyPoolOptions::new()
+            .max_connections(max_connections)
+            .connect(database_url)
+            .await
+            .map_err(|err| map_sql_err("connect", &err))?;
+        let store = Self { pool };
+        store.migrate().await?;
+        Ok(store)
+    }
+
+    /// Convenience constructor for an isolated in-memory SQLite database.
+    pub async fn in_memory_sqlite() -> Result<Self, BlokError> {
+        Self::connect_with_max_connections("sqlite::memory:", 1).await
+    }
+
+    /// Wraps an already-configured `sqlx::AnyPool` (Dependency Inversion).
+    pub fn from_pool(pool: AnyPool) -> Self {
+        Self { pool }
+    }
+
+    /// Runs idempotent DDL statements to create all Blok tables and indices.
+    pub async fn migrate(&self) -> Result<(), BlokError> {
+        for stmt in SCHEMA_STATEMENTS {
+            sqlx::query(stmt)
+                .execute(&self.pool)
+                .await
+                .map_err(|err| map_sql_err("migrate", &err))?;
+        }
+        Ok(())
+    }
+
+    /// Closes the underlying SQL pool gracefully.
+    pub async fn close(self) {
+        self.pool.close().await;
+    }
+}
+
+pub(crate) fn to_i64(val: u64) -> i64 {
+    i64::try_from(val).unwrap_or(i64::MAX)
+}
+
+pub(crate) fn from_i64(val: i64) -> u64 {
+    u64::try_from(val).unwrap_or(0)
+}
+
+pub(crate) fn u32_from_i64(val: i64) -> u32 {
+    u32::try_from(val).unwrap_or(0)
+}
+
+pub(crate) fn map_sql_err(op: &str, err: &sqlx::Error) -> BlokError {
+    BlokError::new(
+        "store_sql_error",
+        format!("SQL store operation \"{op}\" failed: {err}"),
+        "store.sql",
+        ErrorCategory::Dependency,
+    )
+}
+
+pub(crate) fn map_json_err(op: &str, err: &serde_json::Error) -> BlokError {
+    BlokError::new(
+        "store_json_error",
+        format!("SQL store JSON codec during \"{op}\" failed: {err}"),
+        "store.sql",
+        ErrorCategory::Internal,
+    )
+}

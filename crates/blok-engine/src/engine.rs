@@ -1,0 +1,930 @@
+//! Workflow execution engine composing `NodeHandler`s, `Workflow` IR, and `StepLayer` middleware.
+
+use std::collections::BTreeMap;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use blok_domain::{
+    BlokError, Branch, CODE_WORKFLOW_SUSPENDED, Entry, Lookup, NodeContract, Scope, Span, Step,
+    UnitKind, WaitEntry, Workflow, WorkflowShape, check_workflows, coerce_request, eval_condition,
+    normalize_json_value, parse_duration_ms, parse_rfc3339_ms, render_json, render_string,
+    required_paths,
+};
+use futures::future::join_all;
+use serde_json::{Map, Value, json};
+use tokio::sync::Semaphore;
+
+use crate::context::CallOptions;
+use crate::layers::{
+    ConnectionInjectionLayer, IdempotencyLayer, JournalLayer, Next, RetryTimeoutLayer, SpanLayer,
+    StepCall, StepLayer, ValidationLayer,
+};
+use crate::ports::{
+    Clock, IdempotencyStore, Logger, MemorySecretStore, NodeHandler, NoopLogger, NoopSpanSink,
+    RunJournal, RunRecord, RunStatus, SecretStore, SpanSink, SystemClock, TraceRun, TraceStore,
+};
+use crate::run_trace::{RunTraceSink, collect_spans, inside_traced_run, next_run_id, persist_run};
+
+#[derive(Debug, Clone)]
+struct LoadedWorkflow {
+    id: String,
+    workflow: Workflow,
+    request_shape: Option<blok_domain::JsonSchema>,
+}
+
+/// Builder enforcing explicit dependency injection (DIP — zero singletons, zero `std::env`).
+pub struct EngineBuilder {
+    nodes: BTreeMap<String, Arc<dyn NodeHandler>>,
+    workflows: Vec<(String, Workflow)>,
+    built_requests: BTreeMap<String, blok_domain::JsonSchema>,
+    env: BTreeMap<String, String>,
+    secrets: Arc<dyn SecretStore>,
+    spans: Arc<dyn SpanSink>,
+    log: Arc<dyn Logger>,
+    clock: Arc<dyn Clock>,
+    journal: Option<Arc<dyn RunJournal>>,
+    idempotency: Option<(Arc<dyn IdempotencyStore>, Option<u64>)>,
+    trace_store: Option<Arc<dyn TraceStore>>,
+    extra_layers: Vec<Arc<dyn StepLayer>>,
+}
+
+impl std::fmt::Debug for EngineBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EngineBuilder")
+            .field("nodes", &self.nodes.len())
+            .field("workflows", &self.workflows.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for EngineBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl EngineBuilder {
+    pub fn new() -> Self {
+        Self {
+            nodes: BTreeMap::new(),
+            workflows: Vec::new(),
+            built_requests: BTreeMap::new(),
+            env: BTreeMap::new(),
+            secrets: Arc::new(MemorySecretStore::new()),
+            spans: Arc::new(NoopSpanSink),
+            log: Arc::new(NoopLogger),
+            clock: Arc::new(SystemClock),
+            journal: None,
+            idempotency: None,
+            trace_store: None,
+            extra_layers: Vec::new(),
+        }
+    }
+
+    pub fn node(mut self, handler: Arc<dyn NodeHandler>) -> Self {
+        let id = handler.contract().id.clone();
+        self.nodes.insert(id, handler);
+        self
+    }
+
+    pub fn workflow(mut self, id: impl Into<String>, workflow: Workflow) -> Self {
+        self.workflows.push((id.into(), workflow));
+        self
+    }
+
+    pub fn built_request(
+        mut self,
+        workflow_id: impl Into<String>,
+        request: blok_domain::JsonSchema,
+    ) -> Self {
+        self.built_requests.insert(workflow_id.into(), request);
+        self
+    }
+
+    pub fn env(mut self, env: BTreeMap<String, String>) -> Self {
+        self.env = env;
+        self
+    }
+
+    pub fn secrets(mut self, secrets: Arc<dyn SecretStore>) -> Self {
+        self.secrets = secrets;
+        self
+    }
+
+    pub fn span_sink(mut self, sink: Arc<dyn SpanSink>) -> Self {
+        self.spans = sink;
+        self
+    }
+
+    pub fn logger(mut self, logger: Arc<dyn Logger>) -> Self {
+        self.log = logger;
+        self
+    }
+
+    pub fn clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    pub fn journal(mut self, journal: Arc<dyn RunJournal>) -> Self {
+        self.journal = Some(journal);
+        self
+    }
+
+    /// Persists every top-level run and its correlated spans (Studio / Blok Cloud observability).
+    pub fn trace_store(mut self, store: Arc<dyn TraceStore>) -> Self {
+        self.trace_store = Some(store);
+        self
+    }
+
+    pub fn idempotency(
+        mut self,
+        store: Arc<dyn IdempotencyStore>,
+        default_ttl_ms: Option<u64>,
+    ) -> Self {
+        self.idempotency = Some((store, default_ttl_ms));
+        self
+    }
+
+    pub fn layer(mut self, layer: Arc<dyn StepLayer>) -> Self {
+        self.extra_layers.push(layer);
+        self
+    }
+
+    /// Validates all workflows statically against node contracts before constructing `Engine`.
+    pub fn build(self) -> Result<(Engine, BTreeMap<String, WorkflowShape>), Vec<String>> {
+        let contracts: BTreeMap<String, NodeContract> = self
+            .nodes
+            .iter()
+            .map(|(id, h)| (id.clone(), h.contract().clone()))
+            .collect();
+        let (problems, shapes) = check_workflows(&self.workflows, &contracts);
+        if !problems.is_empty() {
+            return Err(problems);
+        }
+
+        let mut loaded = BTreeMap::new();
+        for (id, workflow) in self.workflows {
+            let request_shape = self
+                .built_requests
+                .get(&id)
+                .cloned()
+                .or_else(|| shapes.get(&id).map(|s| s.request.clone()));
+            loaded.insert(
+                id.clone(),
+                LoadedWorkflow {
+                    id,
+                    workflow,
+                    request_shape,
+                },
+            );
+        }
+
+        let spans: Arc<dyn SpanSink> = if self.trace_store.is_some() {
+            Arc::new(RunTraceSink::new(self.spans, Arc::clone(&self.clock)))
+        } else {
+            self.spans
+        };
+        let mut layers: Vec<Arc<dyn StepLayer>> = vec![
+            Arc::new(SpanLayer::new(Arc::clone(&spans))),
+            Arc::new(ValidationLayer),
+            Arc::new(ConnectionInjectionLayer::new(Arc::clone(&self.secrets))),
+        ];
+        if let Some(journal) = &self.journal {
+            layers.push(Arc::new(JournalLayer::new(Arc::clone(journal))));
+        }
+        if let Some((store, ttl)) = self.idempotency {
+            layers.push(Arc::new(IdempotencyLayer::new(
+                store,
+                Arc::clone(&self.clock),
+                ttl,
+            )));
+        }
+        layers.extend(self.extra_layers);
+        layers.push(Arc::new(RetryTimeoutLayer));
+
+        let engine = Engine {
+            nodes: self.nodes,
+            workflows: loaded,
+            env: self.env,
+            spans,
+            log: self.log,
+            clock: self.clock,
+            journal: self.journal,
+            trace_store: self.trace_store,
+            layers,
+        };
+        Ok((engine, shapes))
+    }
+}
+
+/// Immutable, thread-safe Blok execution engine.
+pub struct Engine {
+    nodes: BTreeMap<String, Arc<dyn NodeHandler>>,
+    workflows: BTreeMap<String, LoadedWorkflow>,
+    env: BTreeMap<String, String>,
+    spans: Arc<dyn SpanSink>,
+    log: Arc<dyn Logger>,
+    clock: Arc<dyn Clock>,
+    journal: Option<Arc<dyn RunJournal>>,
+    trace_store: Option<Arc<dyn TraceStore>>,
+    layers: Vec<Arc<dyn StepLayer>>,
+}
+
+impl std::fmt::Debug for Engine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Engine")
+            .field("nodes", &self.nodes.len())
+            .field("workflows", &self.workflows.len())
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone)]
+struct UndoRecord {
+    step_name: String,
+    steps: Vec<Entry>,
+    scope: Scope,
+}
+
+impl Engine {
+    /// Calls a registered node or workflow by id with default call options.
+    pub async fn call(&self, id: &str, input: Value) -> Result<Value, BlokError> {
+        self.call_with_options(id, input, CallOptions::default())
+            .await
+    }
+
+    /// Calls a registered node or workflow with explicit call metadata (`parent`, `key`, `connect`, `auth`).
+    pub fn call_with_options<'a>(
+        &'a self,
+        id: &'a str,
+        input: Value,
+        options: CallOptions,
+    ) -> Pin<Box<dyn std::future::Future<Output = Result<Value, BlokError>> + Send + 'a>> {
+        Box::pin(async move {
+            match &self.trace_store {
+                Some(store) if !inside_traced_run() => {
+                    self.dispatch_traced(store.as_ref(), id, input, options)
+                        .await
+                }
+                _ => self.dispatch(id, input, options).await,
+            }
+        })
+    }
+
+    async fn dispatch_traced(
+        &self,
+        store: &dyn TraceStore,
+        id: &str,
+        input: Value,
+        mut options: CallOptions,
+    ) -> Result<Value, BlokError> {
+        let started_at_ms = self.clock.now_ms();
+        let run_id = options
+            .run_id
+            .clone()
+            .unwrap_or_else(|| next_run_id(started_at_ms));
+        options.run_id.get_or_insert_with(|| run_id.clone());
+        let start = std::time::Instant::now();
+        let (outcome, spans) = collect_spans(self.dispatch(id, input, options)).await;
+        let run = TraceRun {
+            run_id,
+            workflow_id: id.to_owned(),
+            ok: outcome.is_ok(),
+            error_code: outcome.as_ref().err().map(|e| e.code.clone()),
+            duration_ms: start.elapsed().as_secs_f64() * 1000.0,
+            started_at_ms,
+        };
+        persist_run(store, self.log.as_ref(), run, spans).await;
+        outcome
+    }
+
+    async fn dispatch(
+        &self,
+        id: &str,
+        input: Value,
+        options: CallOptions,
+    ) -> Result<Value, BlokError> {
+        if let Some(handler) = self.nodes.get(id) {
+            let req = StepCall {
+                handler: Arc::clone(handler),
+                input,
+                options,
+                log: Arc::clone(&self.log),
+                connections: BTreeMap::new(),
+            };
+            return Next::new(&self.layers)
+                .run(req)
+                .await
+                .map(|outcome| outcome.output)
+                .map_err(|failure| failure.error);
+        }
+        if let Some(wf) = self.workflows.get(id) {
+            return self.run_workflow(wf, input, options).await;
+        }
+        Err(BlokError::workflow_node(
+            format!("Nothing is called \"{id}\"."),
+            id,
+        ))
+    }
+
+    pub fn workflow(&self, id: &str) -> Option<&Workflow> {
+        self.workflows.get(id).map(|w| &w.workflow)
+    }
+
+    pub fn env(&self) -> &BTreeMap<String, String> {
+        &self.env
+    }
+
+    pub fn logger(&self) -> &Arc<dyn Logger> {
+        &self.log
+    }
+
+    pub fn clock(&self) -> &Arc<dyn Clock> {
+        &self.clock
+    }
+
+    /// Resumes a suspended or crashed durable workflow run from its `RunJournal`.
+    pub async fn resume_run(&self, run_id: &str) -> Result<Value, BlokError> {
+        let Some(journal) = &self.journal else {
+            return Err(BlokError::new(
+                "journal_not_configured",
+                "Cannot resume a durable run without a configured RunJournal.",
+                "engine",
+                blok_domain::ErrorCategory::Configuration,
+            ));
+        };
+        let Some(record) = journal.get_run(run_id).await? else {
+            return Err(BlokError::new(
+                "run_not_found",
+                format!("Durable run \"{run_id}\" was not found in the journal."),
+                "engine",
+                blok_domain::ErrorCategory::NotFound,
+            ));
+        };
+        if let Some(wait_key) = &record.wakeup_step_key {
+            journal
+                .save_step(run_id, wait_key, &json!({ "resumed": true }))
+                .await?;
+        }
+        let opts = CallOptions {
+            run_id: Some(run_id.to_owned()),
+            ..CallOptions::default()
+        };
+        self.call_with_options(&record.workflow_id, record.input, opts)
+            .await
+    }
+
+    /// Claims all due `Waiting` durable runs from `RunJournal` and resumes each one.
+    pub async fn process_due_wakeups(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<(String, Result<Value, BlokError>)>, BlokError> {
+        let Some(journal) = &self.journal else {
+            return Ok(Vec::new());
+        };
+        let due = journal
+            .claim_due_wakeups(self.clock.now_ms(), limit)
+            .await?;
+        let mut results = Vec::with_capacity(due.len());
+        for run in due {
+            let run_id = run.run_id.clone();
+            if let Some(wait_key) = &run.wakeup_step_key {
+                journal
+                    .save_step(&run_id, wait_key, &json!({ "resumed": true }))
+                    .await?;
+            }
+            let opts = CallOptions {
+                run_id: Some(run_id.clone()),
+                ..CallOptions::default()
+            };
+            let res = self
+                .call_with_options(&run.workflow_id, run.input, opts)
+                .await;
+            results.push((run_id, res));
+        }
+        Ok(results)
+    }
+
+    async fn run_workflow(
+        &self,
+        wf: &LoadedWorkflow,
+        given: Value,
+        options: CallOptions,
+    ) -> Result<Value, BlokError> {
+        let start = std::time::Instant::now();
+        let outcome = self.execute_workflow_body(wf, &given, &options).await;
+        let ms = start.elapsed().as_secs_f64() * 1000.0;
+        self.spans.record(Span {
+            id: wf.id.clone(),
+            kind: UnitKind::Workflow,
+            parent: options.parent,
+            key: options.key,
+            ms,
+            attempts: 1,
+            ok: outcome.is_ok(),
+            error: outcome.as_ref().err().map(|e| e.code.clone()),
+        });
+        outcome
+    }
+
+    async fn execute_workflow_body(
+        &self,
+        wf: &LoadedWorkflow,
+        given: &Value,
+        options: &CallOptions,
+    ) -> Result<Value, BlokError> {
+        let request_map = coerce_request(given, wf.request_shape.as_ref());
+        let request_val = Value::Object(request_map);
+
+        if let Some(shape) = &wf.request_shape {
+            let missing: Vec<String> = required_paths(shape)
+                .into_iter()
+                .filter(|path| dig_present(&request_val, path).is_none())
+                .map(|path| path.join("."))
+                .collect();
+            if !missing.is_empty() {
+                return Err(BlokError::invalid_input(
+                    format!("The request is missing: {}.", missing.join(", ")),
+                    &wf.id,
+                ));
+            }
+        }
+
+        let mut scope = Scope::new();
+        scope.set("request", request_val);
+        let env_obj: Map<String, Value> = self
+            .env
+            .iter()
+            .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+            .collect();
+        scope.set("env", Value::Object(env_obj));
+        if let Some(principal) = &options.auth {
+            scope.set("auth", principal.to_json());
+        }
+        scope.clear_root("prev");
+
+        self.record_run_start(wf, given, options).await?;
+
+        let mut undos = Vec::new();
+        if let Err(err) = self
+            .run_entries(&wf.id, &wf.workflow.steps, &mut scope, &mut undos, options)
+            .await
+        {
+            if err.code == CODE_WORKFLOW_SUSPENDED {
+                return Err(err);
+            }
+            let had_undos = !undos.is_empty();
+            self.run_undos(&wf.id, undos, &err, options).await;
+            let status = if had_undos {
+                RunStatus::Compensated
+            } else {
+                RunStatus::Failed
+            };
+            self.record_run_finish(options, status, None, Some(&err))
+                .await;
+            return Err(err);
+        }
+
+        let output = if let Some(result_tpl) = &wf.workflow.result {
+            match render_json(result_tpl, &scope, &wf.id)? {
+                Lookup::Present(v) => normalize_json_value(&v),
+                Lookup::Absent => Value::Null,
+            }
+        } else {
+            scope.get_root("prev").cloned().unwrap_or(Value::Null)
+        };
+        self.record_run_finish(options, RunStatus::Completed, Some(&output), None)
+            .await;
+        Ok(output)
+    }
+
+    async fn record_run_start(
+        &self,
+        wf: &LoadedWorkflow,
+        given: &Value,
+        options: &CallOptions,
+    ) -> Result<(), BlokError> {
+        let (Some(journal), Some(run_id)) = (&self.journal, &options.run_id) else {
+            return Ok(());
+        };
+        let now = self.clock.now_ms();
+        journal
+            .start_run(&RunRecord {
+                run_id: run_id.clone(),
+                workflow_id: wf.id.clone(),
+                status: RunStatus::Running,
+                input: given.clone(),
+                output: None,
+                error: None,
+                wakeup_step_key: None,
+                wakeup_at_ms: None,
+                created_at_ms: now,
+                updated_at_ms: now,
+            })
+            .await
+    }
+
+    async fn record_run_finish(
+        &self,
+        options: &CallOptions,
+        status: RunStatus,
+        output: Option<&Value>,
+        err: Option<&BlokError>,
+    ) {
+        let (Some(journal), Some(run_id)) = (&self.journal, &options.run_id) else {
+            return;
+        };
+        let err_msg = err.map(ToString::to_string);
+        let _ = journal
+            .complete_run(
+                run_id,
+                status,
+                output,
+                err_msg.as_deref(),
+                self.clock.now_ms(),
+            )
+            .await;
+    }
+
+    fn run_entries<'a>(
+        &'a self,
+        wf_id: &'a str,
+        entries: &'a [Entry],
+        scope: &'a mut Scope,
+        undos: &'a mut Vec<UndoRecord>,
+        options: &'a CallOptions,
+    ) -> Pin<Box<dyn std::future::Future<Output = Result<(), BlokError>> + Send + 'a>> {
+        Box::pin(async move {
+            for (idx, entry) in entries.iter().enumerate() {
+                match entry {
+                    Entry::Conditions { conditions } => {
+                        self.run_conditions(wf_id, conditions, scope, undos, options)
+                            .await?;
+                    }
+                    Entry::Parallel { parallel } => {
+                        self.run_parallel(wf_id, parallel, scope, undos, options)
+                            .await?;
+                    }
+                    Entry::Transaction(tx) => {
+                        self.run_entries(wf_id, &tx.steps, scope, undos, options)
+                            .await?;
+                    }
+                    Entry::Fail(fail) => {
+                        if let Some(cond) = &fail.condition
+                            && !eval_condition(cond, scope, wf_id)?
+                        {
+                            continue;
+                        }
+                        let msg = match &fail.message {
+                            None => format!("Refused: {}.", fail.fail),
+                            Some(tpl) => match render_string(tpl, scope, wf_id)? {
+                                Lookup::Present(Value::String(s)) => s,
+                                Lookup::Present(v) => v.to_string(),
+                                Lookup::Absent => String::new(),
+                            },
+                        };
+                        return Err(BlokError::business(&fail.fail, msg, wf_id));
+                    }
+                    Entry::Wait(wait) => {
+                        let wait_key = match &options.step_key_prefix {
+                            Some(prefix) => format!("{prefix}:__wait:{idx}"),
+                            None => format!("__wait:{idx}"),
+                        };
+                        self.run_wait(wf_id, &wait_key, wait, scope, options)
+                            .await?;
+                    }
+                    Entry::Step(step) => {
+                        self.run_step(wf_id, step, scope, undos, options).await?;
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    async fn run_wait(
+        &self,
+        wf_id: &str,
+        wait_key: &str,
+        wait: &WaitEntry,
+        scope: &Scope,
+        options: &CallOptions,
+    ) -> Result<(), BlokError> {
+        if let (Some(journal), Some(run_id)) = (&self.journal, &options.run_id)
+            && journal.get_step(run_id, wait_key).await?.is_some()
+        {
+            return Ok(());
+        }
+
+        let now = self.clock.now_ms();
+        let (delay_ms, wakeup_at_ms) = resolve_wait_target(wait, scope, wf_id, now)?;
+
+        if let (Some(journal), Some(run_id)) = (&self.journal, &options.run_id) {
+            journal
+                .schedule_wakeup(run_id, wait_key, wakeup_at_ms, now)
+                .await?;
+            return Err(BlokError::suspended(run_id, wakeup_at_ms, wf_id));
+        }
+
+        if let Some(ms) = delay_ms
+            && ms > 0
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        }
+        Ok(())
+    }
+
+    async fn run_conditions(
+        &self,
+        wf_id: &str,
+        branches: &[Branch],
+        scope: &mut Scope,
+        undos: &mut Vec<UndoRecord>,
+        options: &CallOptions,
+    ) -> Result<(), BlokError> {
+        for branch in branches {
+            match branch {
+                Branch::If { condition, steps } => {
+                    if eval_condition(condition, scope, wf_id)? {
+                        return self.run_entries(wf_id, steps, scope, undos, options).await;
+                    }
+                }
+                Branch::Else { steps } => {
+                    return self.run_entries(wf_id, steps, scope, undos, options).await;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn run_parallel(
+        &self,
+        wf_id: &str,
+        parallel: &[Entry],
+        scope: &mut Scope,
+        undos: &mut Vec<UndoRecord>,
+        options: &CallOptions,
+    ) -> Result<(), BlokError> {
+        // Every branch runs to completion so any finished work can still be undone on failure.
+        let futures = parallel.iter().map(|one| {
+            let mut branch_scope = scope.child();
+            async move {
+                let mut branch_undos = Vec::new();
+                let res = self
+                    .run_entries(
+                        wf_id,
+                        std::slice::from_ref(one),
+                        &mut branch_scope,
+                        &mut branch_undos,
+                        options,
+                    )
+                    .await;
+                (one, branch_scope, branch_undos, res)
+            }
+        });
+
+        let outcomes = join_all(futures).await;
+        let mut first_error: Option<BlokError> = None;
+        for (one, branch_scope, branch_undos, res) in outcomes {
+            undos.extend(branch_undos);
+            if let Entry::Step(step) = one
+                && let Some(val) = branch_scope.get_root(&step.name)
+            {
+                scope.set(&step.name, val.clone());
+            }
+            if let Err(err) = res
+                && first_error.is_none()
+            {
+                first_error = Some(err);
+            }
+        }
+        scope.clear_root("prev");
+        if let Some(err) = first_error {
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    async fn run_step(
+        &self,
+        wf_id: &str,
+        step: &Step,
+        scope: &mut Scope,
+        undos: &mut Vec<UndoRecord>,
+        options: &CallOptions,
+    ) -> Result<(), BlokError> {
+        if let Some(cond) = &step.condition
+            && !eval_condition(cond, scope, wf_id)?
+        {
+            return Ok(());
+        }
+        if !self.nodes.contains_key(&step.node) && !self.workflows.contains_key(&step.node) {
+            return Err(BlokError::workflow_node(
+                format!(
+                    "Step \"{}\" uses \"{}\", which is not loaded.",
+                    step.name, step.node
+                ),
+                wf_id,
+            ));
+        }
+
+        let exec_res = if let Some(each_expr) = &step.each {
+            self.run_step_each(wf_id, step, each_expr, scope, options)
+                .await
+        } else {
+            self.invoke_step_once(wf_id, step, scope, options).await
+        };
+
+        let output = match exec_res {
+            Ok(out) => out,
+            Err(err) => {
+                if let Some(on_error) = &step.on_error {
+                    let mut err_scope = scope.child();
+                    err_scope.set("error", error_as_scope_value(&err));
+                    self.run_entries(wf_id, on_error, &mut err_scope, undos, options)
+                        .await?;
+                }
+                return Err(err);
+            }
+        };
+
+        scope.set(&step.name, output.clone());
+        if let Some(undo_steps) = &step.undo {
+            if let (Some(journal), Some(run_id)) = (&self.journal, &options.run_id) {
+                journal.record_undo(run_id, &step.name, &output).await?;
+            }
+            undos.push(UndoRecord {
+                step_name: step.name.clone(),
+                steps: undo_steps.clone(),
+                scope: scope.child(),
+            });
+        }
+        scope.set("prev", output);
+        Ok(())
+    }
+
+    async fn run_step_each(
+        &self,
+        wf_id: &str,
+        step: &Step,
+        each_expr: &str,
+        scope: &Scope,
+        options: &CallOptions,
+    ) -> Result<Value, BlokError> {
+        let Lookup::Present(Value::Array(list)) = render_string(each_expr, scope, wf_id)? else {
+            return Err(BlokError::workflow_each(
+                format!("\"{each_expr}\" is not a list."),
+                wf_id,
+            ));
+        };
+        if list.is_empty() {
+            return Ok(Value::Array(Vec::new()));
+        }
+
+        let limit = step.concurrency.unwrap_or(1).max(1);
+        let semaphore = Arc::new(Semaphore::new(limit));
+        let failed = Arc::new(AtomicBool::new(false));
+
+        let tasks = list.into_iter().map(|item| {
+            let sem = Arc::clone(&semaphore);
+            let fail_flag = Arc::clone(&failed);
+            let mut inside = scope.child();
+            inside.set("item", item);
+            async move {
+                let Ok(_permit) = sem.acquire_owned().await else {
+                    return Ok(None);
+                };
+                if fail_flag.load(Ordering::SeqCst) {
+                    return Ok(None);
+                }
+                match self.invoke_step_once(wf_id, step, &inside, options).await {
+                    Ok(val) => Ok(Some(val)),
+                    Err(err) => {
+                        fail_flag.store(true, Ordering::SeqCst);
+                        Err(err)
+                    }
+                }
+            }
+        });
+
+        let outcomes = join_all(tasks).await;
+        let mut results = Vec::with_capacity(outcomes.len());
+        for outcome in outcomes {
+            if let Some(val) = outcome? {
+                results.push(val);
+            }
+        }
+        Ok(Value::Array(results))
+    }
+
+    async fn invoke_step_once(
+        &self,
+        wf_id: &str,
+        step: &Step,
+        scope: &Scope,
+        parent_options: &CallOptions,
+    ) -> Result<Value, BlokError> {
+        let mut rendered_map = Map::new();
+        for (key, val) in step.inputs.iter() {
+            if let Lookup::Present(v) = render_json(val, scope, wf_id)? {
+                rendered_map.insert(key.clone(), v);
+            }
+        }
+        let rendered = Value::Object(rendered_map);
+
+        let payload = if self.workflows.contains_key(&step.node) {
+            let mut wrap = Map::new();
+            wrap.insert("body".to_owned(), rendered);
+            Value::Object(wrap)
+        } else {
+            rendered
+        };
+
+        let child_opts = CallOptions {
+            parent: Some(wf_id.to_owned()),
+            key: Some(step.name.clone()),
+            run_id: parent_options.run_id.clone(),
+            step_key_prefix: parent_options.step_key_prefix.clone(),
+            idempotency_key: parent_options.idempotency_key.clone(),
+            runtime_kind: parent_options.runtime_kind.clone(),
+            connect: step.connect.clone(),
+            auth: parent_options.auth.clone(),
+        };
+        self.call_with_options(&step.node, payload, child_opts)
+            .await
+    }
+
+    async fn run_undos(
+        &self,
+        wf_id: &str,
+        undos: Vec<UndoRecord>,
+        cause: &BlokError,
+        options: &CallOptions,
+    ) {
+        let err_val = error_as_scope_value(cause);
+        for record in undos.into_iter().rev() {
+            let mut inside = record.scope;
+            inside.set("error", err_val.clone());
+            let mut undo_opts = options.clone();
+            undo_opts.step_key_prefix = Some(format!("undo:{}", record.step_name));
+            let mut ignored = Vec::new();
+            if self
+                .run_entries(wf_id, &record.steps, &mut inside, &mut ignored, &undo_opts)
+                .await
+                .is_err()
+            {
+                self.log.error(&format!(
+                    "{wf_id}: a step could not be undone after \"{}\".",
+                    cause.code
+                ));
+            }
+        }
+    }
+}
+
+fn resolve_wait_target(
+    wait: &WaitEntry,
+    scope: &Scope,
+    wf_id: &str,
+    now_ms: u64,
+) -> Result<(Option<u64>, Option<u64>), BlokError> {
+    if let Some(dur_tpl) = &wait.wait.duration {
+        let raw = match render_string(dur_tpl, scope, wf_id)? {
+            Lookup::Present(Value::String(s)) => s,
+            Lookup::Present(v) => v.to_string(),
+            Lookup::Absent => String::new(),
+        };
+        let ms = parse_duration_ms(&raw).map_err(|msg| BlokError::invalid_input(msg, wf_id))?;
+        return Ok((Some(ms), Some(now_ms.saturating_add(ms))));
+    }
+    if let Some(until_tpl) = &wait.wait.until {
+        let raw = match render_string(until_tpl, scope, wf_id)? {
+            Lookup::Present(Value::String(s)) => s,
+            Lookup::Present(v) => v.to_string(),
+            Lookup::Absent => String::new(),
+        };
+        let target_ms =
+            parse_rfc3339_ms(&raw).map_err(|msg| BlokError::invalid_input(msg, wf_id))?;
+        let delay = target_ms.saturating_sub(now_ms);
+        return Ok((Some(delay), Some(target_ms)));
+    }
+    Ok((None, None))
+}
+
+fn error_as_scope_value(err: &BlokError) -> Value {
+    let mut map = Map::new();
+    map.insert("code".to_owned(), Value::String(err.code.clone()));
+    map.insert("message".to_owned(), Value::String(err.message.clone()));
+    map.insert("node".to_owned(), Value::String(err.node.clone()));
+    Value::Object(map)
+}
+
+fn dig_present<'a>(value: &'a Value, path: &[String]) -> Option<&'a Value> {
+    let mut cur = value;
+    for field in path {
+        cur = cur.as_object()?.get(field)?;
+    }
+    Some(cur)
+}

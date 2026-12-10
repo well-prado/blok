@@ -1,0 +1,436 @@
+//! Composable `StepLayer` middleware pipeline (OCP / Tower-style decorators).
+//!
+//! Each concern (Validation, Managed Connections, Journal Memoization, Retry/Timeout, Telemetry Spans)
+//! is an isolated, independently testable layer wrapped around `NodeHandler::run`.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use blok_domain::{BlokError, Span, UnitKind, normalize_json_value, validate_and_apply_defaults};
+use serde_json::Value;
+
+use crate::context::{CallOptions, NodeContext, ResolvedConnections};
+use crate::ports::{
+    Clock, IdempotencyStore, Logger, NodeHandler, RunJournal, SecretStore, SpanSink,
+};
+
+/// Request envelope passing through the `StepLayer` pipeline.
+pub struct StepCall {
+    pub handler: Arc<dyn NodeHandler>,
+    pub input: Value,
+    pub options: CallOptions,
+    pub log: Arc<dyn Logger>,
+    pub connections: ResolvedConnections,
+}
+
+impl std::fmt::Debug for StepCall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StepCall")
+            .field("node", &self.handler.contract().id)
+            .field("options", &self.options)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Outcome returned up the middleware stack, including attempt telemetry.
+#[derive(Debug, Clone)]
+pub struct StepOutcome {
+    pub output: Value,
+    pub attempts: u32,
+}
+
+/// Error + attempt count propagated back to `SpanLayer`.
+#[derive(Debug, Clone)]
+pub struct StepFailure {
+    pub error: BlokError,
+    pub attempts: u32,
+}
+
+/// Continuation handle representing the remaining layers and terminal handler.
+pub struct Next<'a> {
+    layers: &'a [Arc<dyn StepLayer>],
+}
+
+impl std::fmt::Debug for Next<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Next")
+            .field("remaining_layers", &self.layers.len())
+            .finish()
+    }
+}
+
+impl<'a> Next<'a> {
+    pub fn new(layers: &'a [Arc<dyn StepLayer>]) -> Self {
+        Self { layers }
+    }
+
+    /// Invokes the next layer, or executes the terminal `NodeHandler` when the stack ends.
+    pub async fn run(self, call: StepCall) -> Result<StepOutcome, StepFailure> {
+        if let Some((first, rest)) = self.layers.split_first() {
+            first.call(call, Next { layers: rest }).await
+        } else {
+            let mut ctx = NodeContext::new(call.handler.contract().clone(), Arc::clone(&call.log));
+            ctx.connections = call.connections;
+            ctx.run_id = call.options.run_id;
+            match call.handler.run(call.input, &ctx).await {
+                Ok(output) => Ok(StepOutcome {
+                    output: normalize_json_value(&output),
+                    attempts: 1,
+                }),
+                Err(error) => Err(StepFailure { error, attempts: 1 }),
+            }
+        }
+    }
+}
+
+/// Open/Closed middleware trait wrapping node execution.
+#[async_trait]
+pub trait StepLayer: Send + Sync {
+    async fn call(&self, req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure>;
+}
+
+/// Layer 1 (outermost): records a single telemetry `Span` for every call (`PATTERN.md` step 8).
+pub struct SpanLayer {
+    sink: Arc<dyn SpanSink>,
+}
+
+impl std::fmt::Debug for SpanLayer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SpanLayer").finish_non_exhaustive()
+    }
+}
+
+impl SpanLayer {
+    pub fn new(sink: Arc<dyn SpanSink>) -> Self {
+        Self { sink }
+    }
+}
+
+#[async_trait]
+impl StepLayer for SpanLayer {
+    async fn call(&self, req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure> {
+        let id = req.handler.contract().id.clone();
+        let kind = req.handler.contract().kind;
+        let parent = req.options.parent.clone();
+        let key = req.options.key.clone();
+        let start = Instant::now();
+
+        let result = next.run(req).await;
+        let ms = start.elapsed().as_secs_f64() * 1000.0;
+        match &result {
+            Ok(outcome) => self.sink.record(Span {
+                id,
+                kind,
+                parent,
+                key,
+                ms,
+                attempts: outcome.attempts,
+                ok: true,
+                error: None,
+            }),
+            Err(failure) => self.sink.record(Span {
+                id,
+                kind,
+                parent,
+                key,
+                ms,
+                attempts: failure.attempts,
+                ok: false,
+                error: Some(failure.error.code.clone()),
+            }),
+        }
+        result
+    }
+}
+
+/// Layer 2: strict JSON Schema input validation (`invalid_input`), `not_implemented` check,
+/// and strict JSON Schema output validation (`invalid_output`) — `PATTERN.md` steps 1, 2, 5.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ValidationLayer;
+
+#[async_trait]
+impl StepLayer for ValidationLayer {
+    async fn call(&self, mut req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure> {
+        let contract = req.handler.contract().clone();
+        if contract.kind == UnitKind::Node {
+            req.input =
+                validate_and_apply_defaults(&contract.input, &req.input).map_err(|msg| {
+                    StepFailure {
+                        error: BlokError::invalid_input(msg, &contract.id),
+                        attempts: 0,
+                    }
+                })?;
+            if !contract.implemented {
+                return Err(StepFailure {
+                    error: BlokError::not_implemented(&contract.id),
+                    attempts: 0,
+                });
+            }
+        }
+
+        let mut outcome = next.run(req).await?;
+        if contract.kind == UnitKind::Node {
+            outcome.output = validate_and_apply_defaults(&contract.output, &outcome.output)
+                .map_err(|msg| StepFailure {
+                    error: BlokError::invalid_output(msg, &contract.id),
+                    attempts: outcome.attempts,
+                })?;
+        }
+        Ok(outcome)
+    }
+}
+
+/// Layer 3: injects managed connection credentials (`S10`) strictly for this call.
+pub struct ConnectionInjectionLayer {
+    secrets: Arc<dyn SecretStore>,
+}
+
+impl std::fmt::Debug for ConnectionInjectionLayer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectionInjectionLayer")
+            .finish_non_exhaustive()
+    }
+}
+
+impl ConnectionInjectionLayer {
+    pub fn new(secrets: Arc<dyn SecretStore>) -> Self {
+        Self { secrets }
+    }
+}
+
+#[async_trait]
+impl StepLayer for ConnectionInjectionLayer {
+    async fn call(&self, mut req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure> {
+        let contract = req.handler.contract();
+        for (handle, requirement) in &contract.connections {
+            let Some(binding_name) = req.options.connect.get(handle) else {
+                if requirement.optional {
+                    continue;
+                }
+                return Err(StepFailure {
+                    error: BlokError::new(
+                        "missing_connection",
+                        format!(
+                            "Connection \"{handle}\" (provider \"{}\") required by {} is not bound. Run: blokctl connection add {}",
+                            requirement.provider, contract.id, requirement.provider
+                        ),
+                        &contract.id,
+                        blok_domain::ErrorCategory::Configuration,
+                    ),
+                    attempts: 0,
+                });
+            };
+            let Some(fields) = self.secrets.resolve_connection(binding_name) else {
+                if requirement.optional {
+                    continue;
+                }
+                return Err(StepFailure {
+                    error: BlokError::new(
+                        "missing_connection",
+                        format!(
+                            "Connection \"{binding_name}\" for handle \"{handle}\" was not found in the connection store. Run: blokctl connection add {} --name {binding_name}",
+                            requirement.provider
+                        ),
+                        &contract.id,
+                        blok_domain::ErrorCategory::Configuration,
+                    ),
+                    attempts: 0,
+                });
+            };
+            req.connections.insert(handle.clone(), fields);
+        }
+        next.run(req).await
+    }
+}
+
+/// Layer 4: optional DBOS-style durable step memoization via `RunJournal`.
+pub struct JournalLayer {
+    journal: Arc<dyn RunJournal>,
+}
+
+impl std::fmt::Debug for JournalLayer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JournalLayer").finish_non_exhaustive()
+    }
+}
+
+impl JournalLayer {
+    pub fn new(journal: Arc<dyn RunJournal>) -> Self {
+        Self { journal }
+    }
+}
+
+#[async_trait]
+impl StepLayer for JournalLayer {
+    async fn call(&self, req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure> {
+        let (Some(run_id), Some(raw_key)) = (req.options.run_id.clone(), req.options.key.clone())
+        else {
+            return next.run(req).await;
+        };
+        let step_key = match &req.options.step_key_prefix {
+            Some(prefix) => format!("{prefix}:{raw_key}"),
+            None => raw_key,
+        };
+        if let Some(cached) = self
+            .journal
+            .get_step(&run_id, &step_key)
+            .await
+            .map_err(|error| StepFailure { error, attempts: 0 })?
+        {
+            return Ok(StepOutcome {
+                output: cached,
+                attempts: 0,
+            });
+        }
+        let outcome = next.run(req).await?;
+        self.journal
+            .save_step(&run_id, &step_key, &outcome.output)
+            .await
+            .map_err(|error| StepFailure {
+                error,
+                attempts: outcome.attempts,
+            })?;
+        Ok(outcome)
+    }
+}
+
+/// Layer 4b: cross-runtime-safe step idempotency cache (`S9 §8`: includes `runtime_kind` in key).
+pub struct IdempotencyLayer {
+    store: Arc<dyn IdempotencyStore>,
+    clock: Arc<dyn Clock>,
+    default_ttl_ms: Option<u64>,
+}
+
+impl std::fmt::Debug for IdempotencyLayer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IdempotencyLayer")
+            .field("default_ttl_ms", &self.default_ttl_ms)
+            .finish_non_exhaustive()
+    }
+}
+
+impl IdempotencyLayer {
+    pub fn new(
+        store: Arc<dyn IdempotencyStore>,
+        clock: Arc<dyn Clock>,
+        default_ttl_ms: Option<u64>,
+    ) -> Self {
+        Self {
+            store,
+            clock,
+            default_ttl_ms,
+        }
+    }
+}
+
+#[async_trait]
+impl StepLayer for IdempotencyLayer {
+    async fn call(&self, req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure> {
+        let Some(idem_key) = req.options.idempotency_key.clone() else {
+            return next.run(req).await;
+        };
+        let workflow = req
+            .options
+            .parent
+            .as_deref()
+            .unwrap_or(&req.handler.contract().id)
+            .to_owned();
+        let step_id = req
+            .options
+            .key
+            .clone()
+            .unwrap_or_else(|| req.handler.contract().id.clone());
+        let runtime_kind = req
+            .options
+            .runtime_kind
+            .as_deref()
+            .unwrap_or("native")
+            .to_owned();
+        let now = self.clock.now_ms();
+        if let Some(cached) = self
+            .store
+            .get(&workflow, &step_id, &runtime_kind, &idem_key, now)
+            .await
+            .map_err(|error| StepFailure { error, attempts: 0 })?
+        {
+            return Ok(StepOutcome {
+                output: cached,
+                attempts: 0,
+            });
+        }
+        let outcome = next.run(req).await?;
+        self.store
+            .set(
+                &workflow,
+                &step_id,
+                &runtime_kind,
+                &idem_key,
+                &outcome.output,
+                self.default_ttl_ms,
+                self.clock.now_ms(),
+            )
+            .await
+            .map_err(|error| StepFailure {
+                error,
+                attempts: outcome.attempts,
+            })?;
+        Ok(outcome)
+    }
+}
+
+/// Layer 5 (innermost): enforces `timeoutMs` and idempotent retries (`PATTERN.md` steps 4 & 7).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RetryTimeoutLayer;
+
+#[async_trait]
+impl StepLayer for RetryTimeoutLayer {
+    async fn call(&self, req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure> {
+        let contract = req.handler.contract().clone();
+        let max_retries = if contract.idempotent {
+            contract.retries
+        } else {
+            0
+        };
+        let mut attempts: u32 = 0;
+
+        loop {
+            attempts += 1;
+            let attempt_call = StepCall {
+                handler: Arc::clone(&req.handler),
+                input: req.input.clone(),
+                options: req.options.clone(),
+                log: Arc::clone(&req.log),
+                connections: req.connections.clone(),
+            };
+            let run_future = Next::new(next.layers).run(attempt_call);
+
+            let result = if let Some(timeout_ms) = contract.timeout_ms {
+                match tokio::time::timeout(Duration::from_millis(timeout_ms), run_future).await {
+                    Ok(res) => res,
+                    Err(_) => Err(StepFailure {
+                        error: BlokError::timeout(&contract.id),
+                        attempts: 1,
+                    }),
+                }
+            } else {
+                run_future.await
+            };
+
+            match result {
+                Ok(mut outcome) => {
+                    outcome.attempts = attempts;
+                    return Ok(outcome);
+                }
+                Err(mut failure) => {
+                    let can_retry =
+                        failure.error.is_retryable_by_kernel() && attempts <= max_retries;
+                    if !can_retry {
+                        failure.attempts = attempts;
+                        return Err(failure);
+                    }
+                }
+            }
+        }
+    }
+}

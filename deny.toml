@@ -1,0 +1,33 @@
+# Clean Architecture & Supply-Chain Guardrails (`cargo deny check`)
+
+[graph]
+all-features = true
+
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Enforce Clean Architecture Dependency Rule:
+# Ring 1 (`blok-domain`) MUST NEVER depend on async runtimes, I/O, HTTP, DB, gRPC or WASM.
+deny = [
+    { crate = "tokio", wrappers = ["blok-engine", "blok-http", "blok-runtime-wasm", "blok-runtime-grpc", "blok-store-sql", "blok-triggers", "blok-server", "blok-ffi", "blok-napi", "blok-pyo3", "blok-cli", "futures", "tonic", "tokio-stream", "sqlx", "axum"] },
+    { crate = "wasmtime", wrappers = ["blok-runtime-wasm"] },
+    { crate = "tonic", wrappers = ["blok-proto", "blok-runtime-grpc"] },
+    { crate = "sqlx", wrappers = ["blok-store-sql"] },
+    { crate = "axum", wrappers = ["blok-triggers", "blok-server", "blok-cli", "tonic"] },
+    { crate = "reqwest", wrappers = ["blok-registry"] },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

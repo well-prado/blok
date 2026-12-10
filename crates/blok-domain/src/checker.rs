@@ -1,0 +1,1303 @@
+//! Static workflow and project checker (`PATTERN.md` + Wave 1 Auth, Connections, and Transaction gates).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
+
+use chrono::DateTime;
+use regex::Regex;
+use serde_json::Value;
+
+use crate::contract::{AuthMode, ConnectionRequirement, NodeContract};
+use crate::cron::{ScheduleError, next_run, parse_schedule, parse_time_zone};
+use crate::expr::{ConditionRhs, TemplatePart, parse_condition, parse_template, whole_placeholder};
+use crate::ids::{ErrorCode, StepName};
+use crate::ir::{Branch, Entry, HttpMethod, SignatureScheme, Step, Workflow, tool_name};
+use crate::schema::{JsonSchema, SchemaType, is_whole_json_number, required_paths};
+
+static ROUTE_PARAM_RE: LazyLock<Regex> = LazyLock::new(|| {
+    #[allow(clippy::expect_used)]
+    Regex::new(r":([A-Za-z0-9_]+)").expect("static route param regex is valid")
+});
+
+static TOOL_NAME_RE: LazyLock<Regex> = LazyLock::new(|| {
+    #[allow(clippy::expect_used)]
+    Regex::new(r"^[A-Za-z0-9_-]{1,64}$").expect("static tool name regex is valid")
+});
+
+/// External effects disallowed inside a `transaction` block (holding DB locks over network calls).
+const NON_TRANSACTIONAL_EFFECT_PREFIXES: &[&str] =
+    &["http", "payments", "mail", "network", "external"];
+
+/// Summary shape of a node or sub-workflow consulted by the static checker.
+#[derive(Debug, Clone, Default)]
+pub struct NodeShape {
+    pub input: Option<JsonSchema>,
+    pub output: Option<JsonSchema>,
+    pub errors: Vec<String>,
+    pub effects: Vec<String>,
+    pub connections: BTreeMap<String, ConnectionRequirement>,
+}
+
+impl From<&NodeContract> for NodeShape {
+    fn from(contract: &NodeContract) -> Self {
+        Self {
+            input: Some(contract.input.clone()),
+            output: Some(contract.output.clone()),
+            errors: contract.all_error_codes(),
+            effects: contract.effects.clone(),
+            connections: contract.connections.clone(),
+        }
+    }
+}
+
+/// What a checked workflow reads from its request and answers with.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorkflowShape {
+    pub input: JsonSchema,
+    pub output: Option<JsonSchema>,
+    pub request: JsonSchema,
+    pub errors: Vec<String>,
+}
+
+/// Output of checking a single workflow.
+#[derive(Debug, Clone)]
+pub struct CheckResult {
+    pub problems: Vec<String>,
+    pub returns: Option<JsonSchema>,
+    pub request: JsonSchema,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct UseContext {
+    certain: bool,
+    required: bool,
+}
+
+const LOOSE: UseContext = UseContext {
+    certain: false,
+    required: false,
+};
+
+type Visible = BTreeMap<String, Option<JsonSchema>>;
+
+/// Checks a single workflow against a lookup of available node/sub-workflow shapes.
+pub fn check_workflow<F>(workflow: &Workflow, lookup: &F) -> CheckResult
+where
+    F: Fn(&str) -> Option<NodeShape>,
+{
+    let mut checker = WorkflowChecker::new(workflow);
+    checker.run(lookup);
+    checker.finish()
+}
+
+/// Checks every workflow in topological order (supporting workflow-calling-workflow),
+/// detecting cycles and duplicate HTTP routes, queue names, or MCP tool names.
+pub fn check_workflows(
+    workflows: &[(String, Workflow)],
+    contracts: &BTreeMap<String, NodeContract>,
+) -> (Vec<String>, BTreeMap<String, WorkflowShape>) {
+    let own: BTreeMap<&str, &Workflow> =
+        workflows.iter().map(|(id, wf)| (id.as_str(), wf)).collect();
+    let mut done: BTreeMap<String, WorkflowShape> = BTreeMap::new();
+    let mut problems = Vec::new();
+    let mut remaining: Vec<usize> = (0..workflows.len()).collect();
+
+    while !remaining.is_empty() {
+        let ready: Vec<usize> = remaining
+            .iter()
+            .copied()
+            .filter(|&idx| {
+                referenced_units(&workflows[idx].1.steps)
+                    .iter()
+                    .all(|dep| !own.contains_key(dep.as_str()) || done.contains_key(dep))
+            })
+            .collect();
+
+        if ready.is_empty() {
+            let names: Vec<&str> = remaining.iter().map(|&i| workflows[i].0.as_str()).collect();
+            problems.push(format!(
+                "These workflows call each other in a circle: {}.",
+                names.join(", ")
+            ));
+            break;
+        }
+
+        for idx in &ready {
+            let (id, wf) = &workflows[*idx];
+            let result = check_workflow(wf, &|target| {
+                if let Some(shape) = done.get(target) {
+                    return Some(NodeShape {
+                        input: Some(shape.input.clone()),
+                        output: shape.output.clone(),
+                        errors: shape.errors.clone(),
+                        effects: Vec::new(),
+                        connections: BTreeMap::new(),
+                    });
+                }
+                contracts.get(target).map(NodeShape::from)
+            });
+            for problem in result.problems {
+                problems.push(format!("{id}: {problem}"));
+            }
+            let body_input = result
+                .request
+                .properties
+                .as_ref()
+                .and_then(|p| p.get("body"))
+                .cloned()
+                .unwrap_or_else(|| JsonSchema::object(BTreeMap::new(), Vec::new()));
+            done.insert(
+                id.clone(),
+                WorkflowShape {
+                    input: body_input,
+                    output: result.returns,
+                    request: result.request,
+                    errors: result.errors,
+                },
+            );
+        }
+        remaining.retain(|idx| !ready.contains(idx));
+    }
+
+    check_duplicate_triggers(workflows, &mut problems);
+    (problems, done)
+}
+
+fn check_duplicate_triggers(workflows: &[(String, Workflow)], problems: &mut Vec<String>) {
+    let mut taken: BTreeMap<String, String> = BTreeMap::new();
+    let mut claim = |key: String, id: &str, msg: String| {
+        if let Some(other) = taken.get(&key) {
+            problems.push(format!("{other} and {id} {msg}"));
+        } else {
+            taken.insert(key, id.to_owned());
+        }
+    };
+    for (id, wf) in workflows {
+        let Some(trigger) = &wf.trigger else {
+            continue;
+        };
+        if let Some(http) = &trigger.http {
+            let normalized = ROUTE_PARAM_RE.replace_all(&http.path, ":");
+            let key = format!("http {} {normalized}", http.method.as_str());
+            claim(
+                key,
+                id,
+                format!(
+                    "both answer {} {}. A route belongs to one workflow.",
+                    http.method.as_str(),
+                    http.path
+                ),
+            );
+        }
+        if let Some(queue) = &trigger.queue
+            && !queue.name.is_empty()
+        {
+            claim(
+                format!("queue {}", queue.name),
+                id,
+                format!(
+                    "both read the queue \"{}\". A queue belongs to one workflow.",
+                    queue.name
+                ),
+            );
+        }
+        if trigger.mcp.is_some() {
+            let tool = tool_name(id, wf);
+            claim(
+                format!("mcp {tool}"),
+                id,
+                format!("are both the tool \"{tool}\". A tool name belongs to one workflow."),
+            );
+        }
+    }
+}
+
+fn referenced_units(entries: &[Entry]) -> Vec<String> {
+    let mut out = Vec::new();
+    for entry in entries {
+        match entry {
+            Entry::Conditions { conditions } => {
+                for branch in conditions {
+                    let steps = match branch {
+                        Branch::If { steps, .. } | Branch::Else { steps } => steps,
+                    };
+                    out.extend(referenced_units(steps));
+                }
+            }
+            Entry::Parallel { parallel } => out.extend(referenced_units(parallel)),
+            Entry::Transaction(tx) => out.extend(referenced_units(&tx.steps)),
+            Entry::Fail(_) | Entry::Wait(_) => {}
+            Entry::Step(step) => {
+                out.push(step.node.clone());
+                if let Some(on_error) = &step.on_error {
+                    out.extend(referenced_units(on_error));
+                }
+                if let Some(undo) = &step.undo {
+                    out.extend(referenced_units(undo));
+                }
+            }
+        }
+    }
+    out
+}
+
+struct WorkflowChecker<'a> {
+    workflow: &'a Workflow,
+    problems: Vec<String>,
+    request: JsonSchema,
+    route: Option<&'a str>,
+    route_params: BTreeSet<String>,
+    names: BTreeSet<String>,
+    fails: BTreeMap<String, String>,
+    returns: Option<JsonSchema>,
+}
+
+impl<'a> WorkflowChecker<'a> {
+    fn new(workflow: &'a Workflow) -> Self {
+        let route = workflow
+            .trigger
+            .as_ref()
+            .and_then(|t| t.http.as_ref())
+            .map(|h| h.path.as_str());
+        let route_params = route
+            .map(|path| {
+                ROUTE_PARAM_RE
+                    .captures_iter(path)
+                    .filter_map(|c| c.get(1).map(|m| m.as_str().to_owned()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self {
+            workflow,
+            problems: Vec::new(),
+            request: JsonSchema::object(BTreeMap::new(), Vec::new()),
+            route,
+            route_params,
+            names: BTreeSet::new(),
+            fails: BTreeMap::new(),
+            returns: None,
+        }
+    }
+
+    fn run<F: Fn(&str) -> Option<NodeShape>>(&mut self, lookup: &F) {
+        if self.workflow.steps.is_empty() {
+            self.problems
+                .push("It has no steps yet. Add at least one.".to_owned());
+            self.check_non_http_triggers();
+            return;
+        }
+        self.collect_names(&self.workflow.steps);
+
+        let mut visible = Visible::new();
+        visible.insert("request".to_owned(), None);
+        visible.insert("env".to_owned(), None);
+        if self.auth_mode() != AuthMode::Public {
+            visible.insert("auth".to_owned(), Some(auth_principal_schema()));
+        }
+
+        let visible = self.walk(&self.workflow.steps, visible, true, true, false, lookup);
+
+        if let Some(result) = &self.workflow.result {
+            self.returns = Some(self.check_value(result, None, &visible, "result", LOOSE));
+        } else if let Some(prev) = visible.get("prev") {
+            self.returns.clone_from(prev);
+        } else {
+            self.problems.push(
+                "Nothing is left to answer with. Add a \"result\", or end on a single step."
+                    .to_owned(),
+            );
+        }
+
+        self.check_http_trigger();
+        self.check_non_http_triggers();
+    }
+
+    fn auth_mode(&self) -> AuthMode {
+        let http_mode = self
+            .workflow
+            .trigger
+            .as_ref()
+            .and_then(|t| t.http.as_ref())
+            .and_then(|h| h.auth.as_ref())
+            .map(|a| a.mode);
+        let mcp_mode = self
+            .workflow
+            .trigger
+            .as_ref()
+            .and_then(|t| t.mcp.as_ref())
+            .and_then(|m| m.auth.as_ref())
+            .map(|a| a.mode);
+        http_mode.or(mcp_mode).unwrap_or(AuthMode::Public)
+    }
+
+    fn collect_names(&mut self, entries: &[Entry]) {
+        for entry in entries {
+            match entry {
+                Entry::Conditions { conditions } => {
+                    for branch in conditions {
+                        let steps = match branch {
+                            Branch::If { steps, .. } | Branch::Else { steps } => steps,
+                        };
+                        self.collect_names(steps);
+                    }
+                }
+                Entry::Parallel { parallel } => self.collect_names(parallel),
+                Entry::Transaction(tx) => self.collect_names(&tx.steps),
+                Entry::Fail(fail) => {
+                    if let Err(err) = ErrorCode::parse(&fail.fail) {
+                        self.problems.push(err.message);
+                    }
+                }
+                Entry::Wait(_) => {}
+                Entry::Step(step) => {
+                    if let Err(err) = StepName::parse(&step.name) {
+                        self.problems.push(err.message);
+                    }
+                    if !self.names.insert(step.name.clone()) {
+                        self.problems
+                            .push(format!("Two steps are named \"{}\".", step.name));
+                    }
+                    if let Some(on_error) = &step.on_error {
+                        self.collect_names(on_error);
+                    }
+                    if let Some(undo) = &step.undo {
+                        self.collect_names(undo);
+                    }
+                }
+            }
+        }
+    }
+
+    fn walk<F: Fn(&str) -> Option<NodeShape>>(
+        &mut self,
+        entries: &[Entry],
+        mut visible: Visible,
+        certain: bool,
+        counts: bool,
+        in_tx: bool,
+        lookup: &F,
+    ) -> Visible {
+        for entry in entries {
+            match entry {
+                Entry::Conditions { conditions } => {
+                    self.walk_conditions(conditions, &mut visible, counts, in_tx, lookup);
+                }
+                Entry::Parallel { parallel } => {
+                    let before = visible.clone();
+                    for one in parallel {
+                        let end = self.walk(
+                            std::slice::from_ref(one),
+                            before.clone(),
+                            certain,
+                            counts,
+                            in_tx,
+                            lookup,
+                        );
+                        for (name, shape) in end {
+                            if !before.contains_key(&name) && name != "prev" {
+                                visible.insert(name, shape);
+                            }
+                        }
+                    }
+                    visible.remove("prev");
+                }
+                Entry::Transaction(tx) => {
+                    visible = self.walk(&tx.steps, visible, certain, counts, true, lookup);
+                }
+                Entry::Fail(fail) => {
+                    let at = format!("fail \"{}\"", fail.fail);
+                    if let Some(cond) = &fail.condition {
+                        self.check_if(cond, &visible, &at);
+                    }
+                    if let Some(msg) = &fail.message {
+                        self.check_value(
+                            &Value::String(msg.clone()),
+                            Some(&JsonSchema::kind("string")),
+                            &visible,
+                            &format!("{at}, message"),
+                            LOOSE,
+                        );
+                    }
+                    if counts && !self.fails.contains_key(&fail.fail) {
+                        self.fails
+                            .insert(fail.fail.clone(), "a \"fail\" entry".to_owned());
+                    }
+                }
+                Entry::Wait(_) => {}
+                Entry::Step(step) => {
+                    self.walk_step(step, &mut visible, certain, counts, in_tx, lookup);
+                }
+            }
+        }
+        visible
+    }
+
+    fn walk_conditions<F: Fn(&str) -> Option<NodeShape>>(
+        &mut self,
+        branches: &[Branch],
+        visible: &mut Visible,
+        counts: bool,
+        in_tx: bool,
+        lookup: &F,
+    ) {
+        let had_prev = visible.contains_key("prev");
+        let mut ends = Vec::with_capacity(branches.len());
+        let mut exhaustive = false;
+        for branch in branches {
+            let steps = match branch {
+                Branch::If { condition, steps } => {
+                    self.check_if(condition, visible, "conditions");
+                    steps
+                }
+                Branch::Else { steps } => {
+                    exhaustive = true;
+                    steps
+                }
+            };
+            ends.push(self.walk(steps, visible.clone(), false, counts, in_tx, lookup));
+        }
+        let covered = exhaustive && ends.iter().all(|end| end.contains_key("prev"));
+        let first_prev = ends.first().and_then(|e| e.get("prev")).cloned().flatten();
+        let same = covered
+            && ends
+                .iter()
+                .all(|end| end.get("prev").and_then(Option::as_ref) == first_prev.as_ref());
+        if covered || had_prev {
+            visible.insert("prev".to_owned(), if same { first_prev } else { None });
+        }
+    }
+
+    fn walk_step<F: Fn(&str) -> Option<NodeShape>>(
+        &mut self,
+        step: &Step,
+        visible: &mut Visible,
+        certain: bool,
+        counts: bool,
+        in_tx: bool,
+        lookup: &F,
+    ) {
+        let at = format!("step \"{}\"", step.name);
+        if let Some(cond) = &step.condition {
+            self.check_if(cond, visible, &at);
+        }
+        let shape = lookup(&step.node);
+        if let Some(found) = &shape {
+            if counts {
+                for code in &found.errors {
+                    self.fails.entry(code.clone()).or_insert_with(|| at.clone());
+                }
+            }
+            if in_tx {
+                self.check_tx_effects(&at, &step.node, &found.effects);
+            }
+            self.check_step_connections(&at, step, &found.connections);
+        } else {
+            self.problems.push(format!(
+                "{at}: uses \"{}\", which is not a known node.",
+                step.node
+            ));
+        }
+
+        let inside = self.resolve_each_scope(step, visible, certain, &at);
+        self.check_step_inputs(step, shape.as_ref(), &inside, certain, &at);
+
+        if let Some(on_error) = &step.on_error {
+            let mut err_scope = visible.clone();
+            err_scope.insert("error".to_owned(), Some(error_shape()));
+            self.walk(on_error, err_scope, false, counts, in_tx, lookup);
+        }
+
+        let result_shape = match (&step.each, shape.and_then(|s| s.output)) {
+            (Some(_), Some(output)) => Some(JsonSchema::array(output)),
+            (Some(_), None) => Some(JsonSchema::kind("array")),
+            (None, output) => output,
+        };
+
+        if let Some(undo) = &step.undo {
+            let mut undo_scope = visible.clone();
+            undo_scope.insert(step.name.clone(), result_shape.clone());
+            undo_scope.insert("error".to_owned(), Some(error_shape()));
+            self.walk(undo, undo_scope, false, false, false, lookup);
+        }
+
+        if step.condition.is_some() {
+            if visible.contains_key("prev") {
+                visible.insert("prev".to_owned(), None);
+            }
+        } else {
+            visible.insert(step.name.clone(), result_shape.clone());
+            visible.insert("prev".to_owned(), result_shape);
+        }
+    }
+
+    fn check_tx_effects(&mut self, at: &str, node: &str, effects: &[String]) {
+        for effect in effects {
+            if NON_TRANSACTIONAL_EFFECT_PREFIXES
+                .iter()
+                .any(|prefix| effect.starts_with(prefix))
+            {
+                self.problems.push(format!(
+                    "{at}: \"{node}\" declares external effect \"{effect}\", which cannot run inside a transaction block."
+                ));
+            }
+        }
+    }
+
+    fn check_step_connections(
+        &mut self,
+        at: &str,
+        step: &Step,
+        required: &BTreeMap<String, ConnectionRequirement>,
+    ) {
+        for (handle, req) in required {
+            if !req.optional && !step.connect.contains_key(handle) {
+                self.problems.push(format!(
+                    "{at}: \"{}\" requires connection \"{handle}\" (provider \"{}\"). Bind it with `connect` or run: blokctl connection add {}",
+                    step.node, req.provider, req.provider
+                ));
+            }
+        }
+    }
+
+    fn resolve_each_scope(
+        &mut self,
+        step: &Step,
+        visible: &Visible,
+        certain: bool,
+        at: &str,
+    ) -> Visible {
+        let Some(each_expr) = &step.each else {
+            return visible.clone();
+        };
+        let list_shape = self.check_value(
+            &Value::String(each_expr.clone()),
+            None,
+            visible,
+            &format!("{at}, each"),
+            UseContext {
+                certain: certain && step.condition.is_none(),
+                required: true,
+            },
+        );
+        if let Some(listed) = whole_placeholder(each_expr) {
+            self.note_request(&listed, Some(&JsonSchema::kind("array")), false, at);
+        }
+        if let Some(kind) = list_shape.single_type()
+            && kind != "array"
+        {
+            self.problems.push(format!(
+                "{at}: {each_expr} is {kind}, and \"each\" needs a list."
+            ));
+        }
+        let mut inside = visible.clone();
+        inside.insert("item".to_owned(), list_shape.items.map(|b| *b));
+        inside
+    }
+
+    fn check_step_inputs(
+        &mut self,
+        step: &Step,
+        shape: Option<&NodeShape>,
+        inside: &Visible,
+        certain: bool,
+        at: &str,
+    ) {
+        let input_schema = shape.and_then(|s| s.input.as_ref());
+        let accepted = input_schema.and_then(|s| s.properties.as_ref());
+        let required_keys = input_schema
+            .and_then(|s| s.required.as_ref())
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let allow_extras = matches!(
+            input_schema.and_then(|s| s.additional_properties.as_ref()),
+            Some(
+                crate::schema::AdditionalProperties::Bool(true)
+                    | crate::schema::AdditionalProperties::Schema(_)
+            )
+        );
+
+        for (key, value) in step.inputs.iter() {
+            if let Some(props) = accepted
+                && !props.contains_key(key)
+                && !allow_extras
+            {
+                let allowed: Vec<&str> = props.keys().map(String::as_str).collect();
+                self.problems.push(format!(
+                    "{at}: \"{}\" has no input \"{key}\". It takes: {}.",
+                    step.node,
+                    allowed.join(", ")
+                ));
+            }
+            let expected = accepted.and_then(|props| props.get(key));
+            let is_required = required_keys.iter().any(|req| req == key);
+            self.check_value(
+                value,
+                expected,
+                inside,
+                &format!("{at}, input \"{key}\""),
+                UseContext {
+                    certain: certain && step.condition.is_none() && step.each.is_none(),
+                    required: is_required,
+                },
+            );
+        }
+
+        for req in required_keys {
+            if !step.inputs.contains_key(req) {
+                self.problems
+                    .push(format!("{at}: \"{}\" needs input \"{req}\".", step.node));
+            }
+        }
+    }
+
+    fn check_value(
+        &mut self,
+        value: &Value,
+        expected: Option<&JsonSchema>,
+        visible: &Visible,
+        at: &str,
+        use_ctx: UseContext,
+    ) -> JsonSchema {
+        match value {
+            Value::String(text) => self.check_string_value(text, expected, visible, at, use_ctx),
+            Value::Array(items) => {
+                let inner = UseContext {
+                    certain: use_ctx.certain,
+                    required: false,
+                };
+                let item_schema = expected.and_then(|e| e.items.as_deref());
+                for (i, item) in items.iter().enumerate() {
+                    self.check_value(item, item_schema, visible, &format!("{at}[{i}]"), inner);
+                }
+                JsonSchema::kind("array")
+            }
+            Value::Object(map) => {
+                let inner = UseContext {
+                    certain: use_ctx.certain,
+                    required: false,
+                };
+                let mut properties = BTreeMap::new();
+                let mut required = Vec::new();
+                for (key, entry) in map {
+                    let field_expected = expected
+                        .and_then(|e| e.properties.as_ref())
+                        .and_then(|p| p.get(key));
+                    let field_shape = self.check_value(
+                        entry,
+                        field_expected,
+                        visible,
+                        &format!("{at}.{key}"),
+                        inner,
+                    );
+                    properties.insert(key.clone(), field_shape);
+                    required.push(key.clone());
+                }
+                JsonSchema::object(properties, required).closed()
+            }
+            literal => {
+                let shape = literal_shape(literal);
+                if !fits(Some(&shape), expected) {
+                    let want = expected
+                        .and_then(JsonSchema::single_type)
+                        .unwrap_or("value");
+                    self.problems
+                        .push(format!("{at}: expects {want}, but got {literal}."));
+                }
+                if let Some(allowed) = expected.and_then(|e| e.enum_values.as_ref())
+                    && !allowed.contains(literal)
+                {
+                    let rendered = Value::Array(allowed.clone());
+                    self.problems
+                        .push(format!("{at}: {literal} is not one of {rendered}."));
+                }
+                shape
+            }
+        }
+    }
+
+    fn check_string_value(
+        &mut self,
+        text: &str,
+        expected: Option<&JsonSchema>,
+        visible: &Visible,
+        at: &str,
+        use_ctx: UseContext,
+    ) -> JsonSchema {
+        if text.starts_with("js/") {
+            self.problems.push(format!(
+                "{at}: \"js/\" expressions are gone. Reference a value with ${{...}}, or move the logic into a node."
+            ));
+            return JsonSchema::any();
+        }
+        let pieces = match parse_template(text) {
+            Ok(p) => p,
+            Err(msg) => {
+                self.problems.push(format!("{at}: {msg}"));
+                return JsonSchema::any();
+            }
+        };
+        let refs: Vec<&Vec<String>> = pieces
+            .iter()
+            .filter_map(|p| match p {
+                TemplatePart::Path(path) => Some(path),
+                TemplatePart::Literal(_) => None,
+            })
+            .collect();
+
+        if refs.len() == 1 && pieces.len() == 1 {
+            let path = refs[0];
+            let shape = self.shape_of(path, visible, at);
+            self.note_request(path, expected, use_ctx.certain && use_ctx.required, at);
+            if !fits(shape.as_ref(), expected) {
+                let want = expected
+                    .and_then(JsonSchema::single_type)
+                    .unwrap_or("value");
+                let got = shape
+                    .as_ref()
+                    .and_then(JsonSchema::single_type)
+                    .unwrap_or("value");
+                self.problems
+                    .push(format!("{at}: expects {want}, but {text} is {got}."));
+            } else if let Some(why) = misfit(shape.as_ref(), expected, "") {
+                self.problems
+                    .push(format!("{at}: {text} does not fit. In it, {why}."));
+            }
+            return shape.unwrap_or_default();
+        }
+
+        for path in refs {
+            self.shape_of(path, visible, at);
+            self.note_request(path, None, use_ctx.certain, at);
+        }
+
+        let literal = JsonSchema::kind("string");
+        if !fits(Some(&literal), expected) {
+            let want = expected
+                .and_then(JsonSchema::single_type)
+                .unwrap_or("value");
+            self.problems
+                .push(format!("{at}: expects {want}, but got \"{text}\"."));
+        }
+        if let Some(allowed) = expected.and_then(|e| e.enum_values.as_ref())
+            && !allowed.contains(&Value::String(text.to_owned()))
+        {
+            let rendered = Value::Array(allowed.clone());
+            self.problems
+                .push(format!("{at}: \"{text}\" is not one of {rendered}."));
+        }
+        literal
+    }
+
+    fn shape_of(&mut self, target: &[String], visible: &Visible, at: &str) -> Option<JsonSchema> {
+        let (root, rest) = target.split_first()?;
+        let shown = format!("${{{}}}", target.join("."));
+        if !visible.contains_key(root) {
+            if root == "ctx" {
+                self.problems.push(format!(
+                    "{at}: {shown} uses \"ctx\", which is gone. Write ${{request.body.x}} or ${{step-name.field}}."
+                ));
+            } else if root == "auth" {
+                self.problems.push(format!(
+                    "{at}: {shown} reads \"auth\", but the trigger does not require authentication. Set auth.mode to \"required\"."
+                ));
+            } else if root == "prev" {
+                self.problems.push(format!(
+                    "{at}: {shown} has no single previous step here. Use the step's name."
+                ));
+            } else if self.names.contains(root) {
+                self.problems.push(format!(
+                    "{at}: {shown} reads step \"{root}\", which may not have run at this point."
+                ));
+            } else {
+                self.problems.push(format!(
+                    "{at}: {shown} reads \"{root}\", which does not exist."
+                ));
+            }
+            return None;
+        }
+        let mut current = visible.get(root)?.clone();
+        let mut walked = root.clone();
+        for field in rest {
+            let shape = current.as_ref()?;
+            if shape.single_type() == Some("array") && field.bytes().all(|b| b.is_ascii_digit()) {
+                current = shape.items.as_deref().cloned();
+            } else if shape.single_type() == Some("array") {
+                self.problems.push(format!(
+                    "{at}: \"{walked}\" is a list, so it has no field \"{field}\"."
+                ));
+                return None;
+            } else if let Some(props) = &shape.properties {
+                if let Some(next) = props.get(field) {
+                    current = Some(next.clone());
+                } else if matches!(
+                    shape.additional_properties,
+                    Some(crate::schema::AdditionalProperties::Bool(false))
+                ) {
+                    let keys: Vec<&str> = props.keys().map(String::as_str).collect();
+                    self.problems.push(format!(
+                        "{at}: \"{walked}\" has no field \"{field}\". It has: {}.",
+                        keys.join(", ")
+                    ));
+                    return None;
+                } else {
+                    return None;
+                }
+            } else {
+                return None;
+            }
+            walked.push('.');
+            walked.push_str(field);
+        }
+        current
+    }
+
+    fn note_request(
+        &mut self,
+        target: &[String],
+        expected: Option<&JsonSchema>,
+        need: bool,
+        at: &str,
+    ) {
+        if target.first().map(String::as_str) != Some("request") {
+            return;
+        }
+        let shown = format!("${{{}}}", target.join("."));
+        if target.get(1).map(String::as_str) == Some("params")
+            && let Some(param) = target.get(2)
+            && let Some(route) = self.route
+            && !self.route_params.contains(param)
+        {
+            self.problems.push(format!(
+                "{at}: {shown} reads a path parameter, but the path \"{route}\" has no \":{param}\"."
+            ));
+        }
+
+        let mut cursor = &mut self.request;
+        for field in target.iter().skip(1) {
+            if cursor.schema_type.is_none() {
+                cursor.schema_type = Some(SchemaType::Single("object".to_owned()));
+            }
+            if need {
+                let req = cursor.required.get_or_insert_with(Vec::new);
+                if !req.contains(field) {
+                    req.push(field.clone());
+                }
+            }
+            let props = cursor.properties.get_or_insert_with(BTreeMap::new);
+            cursor = props.entry(field.clone()).or_default();
+        }
+        let Some(expected) = expected else {
+            return;
+        };
+        let mine = cursor.single_type().map(str::to_owned);
+        let theirs = expected.single_type();
+        if let (Some(m), Some(t)) = (mine.as_deref(), theirs)
+            && m != t
+            && !(is_numeric_kind(Some(m)) && is_numeric_kind(Some(t)))
+        {
+            self.problems.push(format!(
+                "{at}: {shown} is needed as {t} here and as {m} in another step."
+            ));
+            return;
+        }
+        let from = if need {
+            expected.clone()
+        } else {
+            expected.without_required()
+        };
+        if let Some(t) = theirs
+            && (mine.is_none() || t == "integer")
+        {
+            cursor.schema_type = Some(SchemaType::Single(t.to_owned()));
+        }
+        merge_schema_details(cursor, &from);
+    }
+
+    fn check_if(&mut self, text: &str, visible: &Visible, at: &str) {
+        let parsed = match parse_condition(text) {
+            Ok(c) => c,
+            Err(msg) => {
+                self.problems.push(format!("{at}: {msg}"));
+                return;
+            }
+        };
+        let a_shape = self.shape_of(&parsed.left, visible, at);
+        let a = a_shape.as_ref().and_then(JsonSchema::single_type);
+        let (Some(op), Some(rhs)) = (parsed.op, parsed.right) else {
+            self.note_request(&parsed.left, Some(&JsonSchema::kind("boolean")), false, at);
+            if let Some(kind) = a
+                && kind != "boolean"
+            {
+                self.problems.push(format!(
+                    "{at}: \"{text}\" is {kind}, not true or false. Compare it with a value."
+                ));
+            }
+            return;
+        };
+        let b_shape = match &rhs {
+            ConditionRhs::Path(path) => {
+                self.note_request(&parsed.left, None, false, at);
+                self.note_request(path, None, false, at);
+                self.shape_of(path, visible, at)
+            }
+            ConditionRhs::Value(val) => {
+                let lit = literal_shape(val);
+                self.note_request(&parsed.left, Some(&lit), false, at);
+                Some(lit)
+            }
+        };
+        let b = b_shape.as_ref().and_then(JsonSchema::single_type);
+        let bad = if op.is_ordered() {
+            !is_numeric_kind(a) || !is_numeric_kind(b)
+        } else {
+            a.is_some() && b.is_some() && a != b && !(is_numeric_kind(a) && is_numeric_kind(b))
+        };
+        if bad {
+            self.problems.push(format!(
+                "{at}: \"{text}\" compares {} with {}.",
+                a.unwrap_or("something"),
+                b.unwrap_or("something")
+            ));
+        }
+    }
+
+    fn check_http_trigger(&mut self) {
+        let Some(http) = self.workflow.trigger.as_ref().and_then(|t| t.http.as_ref()) else {
+            return;
+        };
+        for (code, who) in &self.fails {
+            if !http.errors.contains_key(code) {
+                self.problems.push(format!(
+                    "{who} can fail with \"{code}\", and the trigger gives that no status, so a caller would get a 500. Give \"{code}\" a status in the trigger's errors."
+                ));
+            }
+        }
+        if let Some(status) = http.status
+            && !(200..=299).contains(&status)
+        {
+            self.problems.push(format!(
+                "The trigger's status is {status}. A successful answer has a status from 200 to 299."
+            ));
+        }
+        if let Some(sig) = &http.signature {
+            if http.method == HttpMethod::Get {
+                self.problems.push(
+                    "A signature is made over the body of a request, and a GET has none. Make the trigger a POST."
+                        .to_owned(),
+                );
+            }
+            if sig.scheme == SignatureScheme::Hmac && sig.header.as_deref().unwrap_or("").is_empty()
+            {
+                self.problems.push(
+                    "A signature with the scheme \"hmac\" needs \"header\": the header that carries the signature."
+                        .to_owned(),
+                );
+            }
+        }
+    }
+
+    fn check_non_http_triggers(&mut self) {
+        let Some(trigger) = &self.workflow.trigger else {
+            return;
+        };
+        let needed = required_paths(&self.request);
+        let non_http: [(&str, bool); 3] = [
+            ("a schedule", trigger.cron.is_some()),
+            ("a queue message", trigger.queue.is_some()),
+            ("an agent calling it as a tool", trigger.mcp.is_some()),
+        ];
+        for (label, present) in non_http {
+            if !present {
+                continue;
+            }
+            for target in needed
+                .iter()
+                .filter(|p| p.first().map(String::as_str) != Some("body"))
+            {
+                self.problems.push(format!(
+                    "It is started by {label}, which hands it a body and nothing else, but a step needs ${{request.{}}}. Read it from the body.",
+                    target.join(".")
+                ));
+            }
+        }
+        if let Some(cron) = &trigger.cron {
+            self.check_cron_trigger(cron, &needed);
+        }
+        if let Some(queue) = &trigger.queue
+            && queue.name.is_empty()
+        {
+            self.problems
+                .push("A queue trigger needs the name of its queue.".to_owned());
+        }
+        if let Some(mcp) = &trigger.mcp {
+            if let Some(tool) = &mcp.tool
+                && !TOOL_NAME_RE.is_match(tool)
+            {
+                self.problems.push(format!(
+                    "\"{tool}\" cannot be a tool name. Use letters, digits, \"_\" and \"-\", 64 at most."
+                ));
+            }
+            let desc = mcp
+                .description
+                .as_deref()
+                .or(self.workflow.description.as_deref());
+            if desc.unwrap_or("").is_empty() {
+                self.problems.push(
+                    "It is a tool for agents and has no description, and the description is how an agent chooses a tool. Give the workflow a description."
+                        .to_owned(),
+                );
+            }
+        }
+    }
+
+    fn check_cron_trigger(&mut self, cron: &crate::ir::CronTrigger, needed: &[Vec<String>]) {
+        let at = format!("The schedule \"{}\"", cron.schedule);
+        let zone = cron.timezone.as_deref().unwrap_or("UTC");
+        match parse_time_zone(zone).and_then(|_| {
+            let parsed = parse_schedule(&cron.schedule)?;
+            let epoch = DateTime::from_timestamp(0, 0).unwrap_or_default();
+            next_run(&parsed, epoch, zone)
+        }) {
+            Ok(_) => {}
+            Err(ScheduleError::Syntax(msg)) => self.problems.push(format!("{at} cannot be read: {msg}.")),
+            Err(ScheduleError::NeverHappens) => self.problems.push(format!("{at} never happens.")),
+            Err(ScheduleError::InvalidTimeZone(_)) => self.problems.push(format!(
+                "\"{zone}\" is not a time zone. Use a name such as \"Europe/Lisbon\", or leave it out for UTC."
+            )),
+        }
+
+        let body = cron
+            .body
+            .clone()
+            .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
+        let mut root = serde_json::Map::new();
+        root.insert("body".to_owned(), body.clone());
+        let root_val = Value::Object(root);
+        let absent: Vec<String> = needed
+            .iter()
+            .filter(|p| {
+                p.first().map(String::as_str) == Some("body") && dig_value(&root_val, p).is_none()
+            })
+            .map(|p| p[1..].join("."))
+            .collect();
+        if !absent.is_empty() {
+            let pronoun = if absent.len() == 1 { "it" } else { "them" };
+            self.problems.push(format!(
+                "The schedule starts it with a body that lacks: {}. Write {pronoun} in the cron trigger's body.",
+                absent.join(", ")
+            ));
+        } else if let Some(body_schema) =
+            self.request.properties.as_ref().and_then(|p| p.get("body"))
+            && let Some(why) = misfit(Some(&written_shape(&body)), Some(body_schema), "")
+        {
+            self.problems.push(format!(
+                "The cron trigger's body does not fit what the steps read. In it, {why}."
+            ));
+        }
+    }
+
+    fn finish(self) -> CheckResult {
+        CheckResult {
+            problems: self.problems,
+            returns: self.returns,
+            request: self.request,
+            errors: self.fails.into_keys().collect(),
+        }
+    }
+}
+
+fn error_shape() -> JsonSchema {
+    let mut props = BTreeMap::new();
+    props.insert("code".to_owned(), JsonSchema::kind("string"));
+    props.insert("message".to_owned(), JsonSchema::kind("string"));
+    props.insert("node".to_owned(), JsonSchema::kind("string"));
+    JsonSchema::object(props, Vec::new()).closed()
+}
+
+fn auth_principal_schema() -> JsonSchema {
+    let mut props = BTreeMap::new();
+    props.insert("subject".to_owned(), JsonSchema::kind("string"));
+    props.insert("tenantId".to_owned(), JsonSchema::kind("string"));
+    props.insert(
+        "roles".to_owned(),
+        JsonSchema::array(JsonSchema::kind("string")),
+    );
+    props.insert(
+        "scopes".to_owned(),
+        JsonSchema::array(JsonSchema::kind("string")),
+    );
+    JsonSchema::object(props, vec!["subject".to_owned()])
+}
+
+fn is_numeric_kind(kind: Option<&str>) -> bool {
+    matches!(kind, None | Some("integer" | "number"))
+}
+
+fn fits(from: Option<&JsonSchema>, into: Option<&JsonSchema>) -> bool {
+    let (Some(a), Some(b)) = (
+        from.and_then(JsonSchema::single_type),
+        into.and_then(JsonSchema::single_type),
+    ) else {
+        return true;
+    };
+    a == b || (a == "integer" && b == "number")
+}
+
+fn misfit(
+    from: Option<&JsonSchema>,
+    into: Option<&JsonSchema>,
+    where_path: &str,
+) -> Option<String> {
+    let (from, into) = (from?, into?);
+    let (have, want) = (from.kinds()?, into.kinds()?);
+    let wrong: Vec<&str> = have
+        .iter()
+        .copied()
+        .filter(|kind| !(want.contains(kind) || *kind == "integer" && want.contains(&"number")))
+        .collect();
+    if !wrong.is_empty() {
+        let it = if where_path.is_empty() {
+            "it"
+        } else {
+            where_path
+        };
+        return Some(if wrong == ["null"] && have.len() > 1 {
+            format!("{it} may be null, and {} is needed", want.join(" or "))
+        } else {
+            format!(
+                "{it} is {}, and {} is needed",
+                have.join(" or "),
+                want.join(" or ")
+            )
+        });
+    }
+    if let (Some(src), Some(dst)) = (from.as_kind("object"), into.as_kind("object"))
+        && let (Some(s_props), Some(d_props)) = (&src.properties, &dst.properties)
+    {
+        for (key, wanted) in d_props {
+            let path = if where_path.is_empty() {
+                key.clone()
+            } else {
+                format!("{where_path}.{key}")
+            };
+            let needed = dst.required.as_ref().is_some_and(|r| r.contains(key));
+            let Some(src_field) = s_props.get(key) else {
+                if needed
+                    && matches!(
+                        src.additional_properties,
+                        Some(crate::schema::AdditionalProperties::Bool(false))
+                    )
+                {
+                    let it = if where_path.is_empty() {
+                        "it"
+                    } else {
+                        where_path
+                    };
+                    return Some(format!("{it} has no \"{key}\""));
+                }
+                continue;
+            };
+            if needed && !src.required.as_ref().is_some_and(|r| r.contains(key)) {
+                return Some(format!("{path} may be missing"));
+            }
+            if let Some(deeper) = misfit(Some(src_field), Some(wanted), &path) {
+                return Some(deeper);
+            }
+        }
+    }
+    if let (Some(src), Some(dst)) = (from.as_kind("array"), into.as_kind("array"))
+        && let (Some(s_items), Some(d_items)) = (&src.items, &dst.items)
+    {
+        return misfit(Some(s_items), Some(d_items), &format!("{where_path}[]"));
+    }
+    None
+}
+
+fn literal_shape(value: &Value) -> JsonSchema {
+    match value {
+        Value::Null => JsonSchema::kind("null"),
+        Value::Bool(_) => JsonSchema::kind("boolean"),
+        Value::String(_) => JsonSchema::kind("string"),
+        Value::Number(n) if is_whole_json_number(n) => JsonSchema::kind("integer"),
+        Value::Number(_) => JsonSchema::kind("number"),
+        Value::Array(_) => JsonSchema::kind("array"),
+        Value::Object(_) => JsonSchema::kind("object"),
+    }
+}
+
+fn written_shape(value: &Value) -> JsonSchema {
+    match value {
+        Value::Array(items) => items.first().map_or_else(
+            || JsonSchema::kind("array"),
+            |first| JsonSchema::array(written_shape(first)),
+        ),
+        Value::Object(map) => {
+            let mut props = BTreeMap::new();
+            let mut req = Vec::new();
+            for (k, v) in map {
+                props.insert(k.clone(), written_shape(v));
+                req.push(k.clone());
+            }
+            JsonSchema::object(props, req).closed()
+        }
+        other => literal_shape(other),
+    }
+}
+
+fn merge_schema_details(target: &mut JsonSchema, from: &JsonSchema) {
+    if target.description.is_none() {
+        target.description.clone_from(&from.description);
+    }
+    if target.default.is_none() {
+        target.default.clone_from(&from.default);
+    }
+    if target.format.is_none() {
+        target.format.clone_from(&from.format);
+    }
+    if target.pattern.is_none() {
+        target.pattern.clone_from(&from.pattern);
+    }
+    if target.minimum.is_none()
+        && from
+            .minimum
+            .is_some_and(|v| v.abs() < 9_007_199_254_740_991.0)
+    {
+        target.minimum = from.minimum;
+    }
+    if target.maximum.is_none()
+        && from
+            .maximum
+            .is_some_and(|v| v.abs() < 9_007_199_254_740_991.0)
+    {
+        target.maximum = from.maximum;
+    }
+    if target.enum_values.is_none() {
+        target.enum_values.clone_from(&from.enum_values);
+    }
+    if target.items.is_none() {
+        target.items.clone_from(&from.items);
+    }
+    if let Some(from_props) = &from.properties {
+        let props = target.properties.get_or_insert_with(BTreeMap::new);
+        for (k, v) in from_props {
+            props.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        if let Some(from_req) = &from.required {
+            let req = target.required.get_or_insert_with(Vec::new);
+            for key in from_req {
+                if !req.contains(key) {
+                    req.push(key.clone());
+                }
+            }
+        }
+    }
+}
+
+fn dig_value<'a>(value: &'a Value, path: &[String]) -> Option<&'a Value> {
+    let mut cur = value;
+    for field in path {
+        cur = cur.as_object()?.get(field)?;
+    }
+    Some(cur)
+}

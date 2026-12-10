@@ -1,0 +1,130 @@
+//! End-to-end tests for `blok-registry`:
+//! 1. Layer 1 SRI SHA-256 verification, tampering rejection, provenance gate, and `blok.lock`.
+//! 2. Layer 2 LEGO block eject (`@blok/auth`), clean 3-way merge upgrade, conflict markers, and safe removal.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::too_many_lines
+)]
+
+use std::path::PathBuf;
+
+use blok_domain::Sha256Digest;
+use blok_registry::{
+    BlockFile, BuiltinCatalogFetcher, PackageArtifact, PackageFetcher, PackageRef, add_block,
+    find_builtin_block, install_package, merge_three_way, remove_block, upgrade_block,
+    verify_lockfile_integrity,
+};
+
+fn fresh_temp_dir(label: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("blok-reg-{label}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+struct TamperedFetcher;
+
+impl PackageFetcher for TamperedFetcher {
+    fn fetch(&self, pkg: &PackageRef) -> Result<PackageArtifact, blok_domain::BlokError> {
+        let mut art = BuiltinCatalogFetcher.fetch(pkg)?;
+        art.integrity = Sha256Digest::parse(
+            "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        )
+        .unwrap();
+        Ok(art)
+    }
+}
+
+#[test]
+fn layer1_install_enforces_sri_provenance_and_verifies_blok_lock() {
+    let dir = fresh_temp_dir("layer1");
+    let pkg = PackageRef::parse("@blok/stripe@1.0.0").unwrap();
+
+    // 1. Tampered digest fails closed BEFORE writing anything to disk
+    let err = install_package(&dir, &pkg, &TamperedFetcher, true).unwrap_err();
+    assert_eq!(err.code, "registry_integrity_mismatch");
+    assert!(!dir.join("blok.lock").exists());
+
+    // 2. Valid package installs with SRI + Sigstore provenance and passes lockfile integrity check
+    let report = install_package(&dir, &pkg, &BuiltinCatalogFetcher, true).unwrap();
+    assert_eq!(report.locked.name, "@blok/stripe");
+    assert_eq!(report.locked.runtime, "runtime.wasi");
+    assert!(dir.join(&report.locked.artifact_path).exists());
+    assert_eq!(verify_lockfile_integrity(&dir).unwrap().len(), 0);
+
+    // 3. Post-install tampering on disk is caught by verify_lockfile_integrity
+    std::fs::write(dir.join(&report.locked.artifact_path), b"corrupted").unwrap();
+    let problems = verify_lockfile_integrity(&dir).unwrap();
+    assert_eq!(problems.len(), 1);
+    assert!(problems[0].contains("SRI SHA-256 mismatch"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn layer2_lego_block_eject_three_way_merge_and_safe_remove() {
+    let dir = fresh_temp_dir("layer2");
+    let v1 = find_builtin_block("@blok/auth").unwrap();
+
+    // 1. Eject @blok/auth with --db sql (2 contracts + 2 starter handlers + 2 workflows)
+    let add_report = add_block(&dir, &v1, "sql", false).unwrap();
+    assert_eq!(add_report.written_files.len(), 6);
+    assert!(dir.join("blocks/auth.block.json").exists());
+    assert!(dir.join("workflows/auth-me.json").exists());
+
+    // 2. User customizes line 4 of `workflows/auth-login.json`
+    let login_path = dir.join("workflows/auth-login.json");
+    let original = std::fs::read_to_string(&login_path).unwrap();
+    let user_edited = original.replace("AuthLogin", "MyCompanyLogin");
+    std::fs::write(&login_path, &user_edited).unwrap();
+
+    // 3. Upstream v1.1.0 updates a DIFFERENT line (version: 1.0.0 -> 1.1.0) -> clean auto 3-way merge!
+    let mut v2 = v1.clone();
+    v2.version = "1.1.0".to_owned();
+    v2.files = v1
+        .files
+        .iter()
+        .map(|f| BlockFile {
+            relative_path: f.relative_path.clone(),
+            content: f.content.replace("\"1.0.0\"", "\"1.1.0\""),
+        })
+        .collect();
+    let up = upgrade_block(&dir, "auth", &v2).unwrap();
+    assert_eq!(up.from_version, "1.0.0");
+    assert_eq!(up.to_version, "1.1.0");
+    assert_eq!(up.conflicts.len(), 0);
+    assert!(
+        up.merged_auto
+            .contains(&"workflows/auth-login.json".to_owned())
+    );
+    let merged_login = std::fs::read_to_string(&login_path).unwrap();
+    assert!(merged_login.contains("MyCompanyLogin"));
+    assert!(merged_login.contains("\"1.1.0\""));
+
+    // 4. Pure 3-way merge emits conflict markers when both sides edit the same line
+    let conflict = merge_three_way("a\nb\nc\n", "a\nOURS\nc\n", "a\nTHEIRS\nc\n");
+    assert!(conflict.had_conflicts);
+    assert!(conflict.content.contains("<<<<<<< yours"));
+    assert!(conflict.content.contains(">>>>>>> upstream"));
+
+    // 5. Safe removal keeps user-edited file when force=false, removes unmodified files
+    let rem = remove_block(&dir, "auth", false).unwrap();
+    assert!(
+        rem.kept_modified
+            .contains(&"workflows/auth-login.json".to_owned())
+    );
+    assert!(login_path.exists());
+
+    // 6. Forced removal cleans up everything
+    let rem_force = remove_block(&dir, "auth", true).unwrap();
+    assert!(
+        rem_force
+            .removed_files
+            .contains(&"workflows/auth-login.json".to_owned())
+    );
+    assert!(!login_path.exists());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

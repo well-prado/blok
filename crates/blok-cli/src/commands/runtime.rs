@@ -1,0 +1,302 @@
+//! `blokctl init`, `runtime list|add|remove`, and `doctor` commands (modular pluggable runtimes!).
+
+use std::fmt::Write as _;
+use std::path::Path;
+
+use blok_domain::{
+    BinaryCheckOutcome, BlokError, EnabledRuntimeConfig, ProjectRuntimeConfig, RUNTIME_BUN,
+    RUNTIME_PYTHON3, RUNTIME_WASI, check_workflows, normalize_runtime_id,
+};
+use blok_engine::{HostBinaryProbe, RuntimeManager};
+use blok_registry::verify_lockfile_integrity;
+
+use crate::project::{
+    BlokProjectConfig, cli_io, load_project_units, write_dynamic_workflow_schema,
+};
+
+const STARTER_CONTRACT: &str = r#"{
+  "id": "demo/greet@1",
+  "description": "Greets a caller by name.",
+  "input": {
+    "type": "object",
+    "properties": { "name": { "type": "string" } },
+    "required": ["name"]
+  },
+  "output": {
+    "type": "object",
+    "properties": { "greeting": { "type": "string" } },
+    "required": ["greeting"],
+    "additionalProperties": false
+  }
+}
+"#;
+
+const STARTER_HANDLER_JS: &str = r"// Starter Node.js/Bun handler for demo/greet@1. Edit freely!
+export default async function execute(input) {
+  return { greeting: `Hello, ${input.name}!` };
+}
+";
+
+const STARTER_HANDLER_TS: &str = r"// Starter Bun TypeScript handler for demo/greet@1. Edit freely!
+export default async function execute(input: { name: string }): Promise<{ greeting: string }> {
+  return { greeting: `Hello, ${input.name}!` };
+}
+";
+
+const STARTER_HANDLER_PY: &str = r#"# Starter Python 3 handler for demo/greet@1. Edit freely!
+def execute(input, ctx):
+    return {"greeting": f"Hello, {input['name']}!"}
+"#;
+
+const STARTER_WORKFLOW: &str = r#"{
+  "$schema": "../.blok/project-workflow.schema.json",
+  "name": "Hello",
+  "description": "Starter HTTP workflow.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/hello",
+      "status": 200
+    }
+  },
+  "steps": [
+    {
+      "name": "say",
+      "node": "demo/greet@1",
+      "inputs": { "name": "${request.body.name}" }
+    }
+  ]
+}
+"#;
+
+/// Initializes a Blok project, probing local runtimes and warning with OS install commands if any selected runtime is missing.
+pub fn cmd_init(
+    project_dir: &Path,
+    name: &str,
+    selected_runtimes: &[String],
+    probe: &dyn HostBinaryProbe,
+) -> Result<String, BlokError> {
+    std::fs::create_dir_all(project_dir.join("nodes/demo"))
+        .map_err(|e| cli_io("mkdir nodes/demo", &e))?;
+    std::fs::create_dir_all(project_dir.join("workflows"))
+        .map_err(|e| cli_io("mkdir workflows", &e))?;
+
+    let mgr = RuntimeManager::with_builtin_catalog();
+    let mut rt_cfg = ProjectRuntimeConfig::default();
+    let mut warnings = Vec::new();
+    let chosen: Vec<String> = if selected_runtimes.is_empty() {
+        vec![RUNTIME_WASI.to_owned()]
+    } else {
+        selected_runtimes.to_vec()
+    };
+
+    for raw in &chosen {
+        let (canonical, diag) = normalize_runtime_id(raw);
+        if let Some(msg) = diag {
+            warnings.push(msg);
+        }
+        rt_cfg
+            .enabled
+            .insert(canonical, EnabledRuntimeConfig::default());
+    }
+
+    let project = BlokProjectConfig {
+        name: name.to_owned(),
+        version: "0.1.0".to_owned(),
+        runtimes: rt_cfg.clone(),
+    };
+    project.save(project_dir)?;
+    std::fs::write(
+        project_dir.join("nodes/demo/greet.contract.json"),
+        STARTER_CONTRACT,
+    )
+    .map_err(|e| cli_io("write starter contract", &e))?;
+    write_starter_handler(project_dir, &rt_cfg)?;
+    std::fs::write(project_dir.join("workflows/hello.json"), STARTER_WORKFLOW)
+        .map_err(|e| cli_io("write starter workflow", &e))?;
+    std::fs::write(
+        project_dir.join(".gitignore"),
+        ".blok/connections.secret.json\n.blok/packages/\n.blok/*.sqlite*\ntarget/\n",
+    )
+    .map_err(|e| cli_io("write .gitignore", &e))?;
+
+    let loaded = load_project_units(project_dir)?;
+    write_dynamic_workflow_schema(project_dir, &loaded.contracts)?;
+
+    let readiness = mgr.check_project_readiness(&rt_cfg, probe);
+    let mut out = format!(
+        "Initialized Blok project \"{name}\" in {}.\n",
+        project_dir.display()
+    );
+    for w in &warnings {
+        let _ = writeln!(&mut out, "Warning: {w}");
+    }
+    if readiness.ready {
+        out.push_str("All selected runtimes are installed and ready on this machine.\n");
+    } else {
+        let _ = writeln!(
+            &mut out,
+            "\nACTION REQUIRED:\n{}",
+            readiness.format_actionable_error()
+        );
+    }
+    Ok(out)
+}
+
+fn write_starter_handler(
+    project_dir: &Path,
+    rt_cfg: &ProjectRuntimeConfig,
+) -> Result<(), BlokError> {
+    let (file, content) = if rt_cfg.enabled.contains_key(RUNTIME_BUN) {
+        ("nodes/demo/greet.ts", STARTER_HANDLER_TS)
+    } else if rt_cfg.enabled.contains_key(RUNTIME_PYTHON3) && rt_cfg.enabled.len() <= 2 {
+        ("nodes/demo/greet.py", STARTER_HANDLER_PY)
+    } else {
+        ("nodes/demo/greet.mjs", STARTER_HANDLER_JS)
+    };
+    std::fs::write(project_dir.join(file), content).map_err(|e| cli_io("write starter handler", &e))
+}
+
+/// Lists all pluggable runtimes along with live detection status on the user's computer.
+pub fn cmd_runtime_list(probe: &dyn HostBinaryProbe) -> String {
+    let mgr = RuntimeManager::with_builtin_catalog();
+    let reports = mgr.discover_host_runtimes(probe);
+    let mut out = format!(
+        "Pluggable Blok Runtimes (host OS: {}):\n",
+        probe.host_os().as_str()
+    );
+    for r in reports {
+        if r.ready {
+            let ver = r
+                .requirements
+                .first()
+                .and_then(|req| match &req.outcome {
+                    BinaryCheckOutcome::Installed { version } => version.clone(),
+                    _ => None,
+                })
+                .unwrap_or_else(|| "built-in".to_owned());
+            let _ = writeln!(
+                &mut out,
+                "  [READY]   {:<18} {:<18} ({ver})",
+                r.runtime_id, r.display_name
+            );
+        } else if let Some(req) = r.requirements.first() {
+            let status = match &req.outcome {
+                BinaryCheckOutcome::Missing => "MISSING".to_owned(),
+                BinaryCheckOutcome::VersionTooOld { found, required } => {
+                    format!("OLD {found} < {required}")
+                }
+                BinaryCheckOutcome::Installed { .. } => "READY".to_owned(),
+            };
+            let _ = writeln!(
+                &mut out,
+                "  [{status:<7}] {:<18} {:<18} -> install: {}",
+                r.runtime_id, r.display_name, req.install_instruction
+            );
+        }
+    }
+    out
+}
+
+/// Adds a runtime to `blok.json`, failing closed with per-OS install guidance unless `--allow-missing` is set.
+pub fn cmd_runtime_add(
+    project_dir: &Path,
+    runtime_id: &str,
+    allow_missing: bool,
+    probe: &dyn HostBinaryProbe,
+) -> Result<String, BlokError> {
+    let mgr = RuntimeManager::with_builtin_catalog();
+    let (canonical, warn) = normalize_runtime_id(runtime_id);
+    if mgr.spec(&canonical).is_none() {
+        return Err(BlokError::invalid_input(
+            format!(
+                "Unknown runtime \"{canonical}\". Run `blokctl runtime list` to see available pluggable runtimes."
+            ),
+            "cli.runtime",
+        ));
+    }
+
+    let check_cfg = ProjectRuntimeConfig::default().with_default_runtime(&canonical);
+    let readiness = mgr.check_project_readiness(&check_cfg, probe);
+    if !readiness.ready && !allow_missing {
+        return Err(BlokError::new(
+            "missing_host_runtime",
+            format!(
+                "Cannot activate \"{canonical}\" yet because it is not ready on this computer:\n{}\n\nInstall it first, or pass --allow-missing to record it in blok.json anyway.",
+                readiness.format_actionable_error()
+            ),
+            "cli.runtime",
+            blok_domain::ErrorCategory::Configuration,
+        ));
+    }
+
+    let mut project = BlokProjectConfig::load(project_dir)?;
+    project
+        .runtimes
+        .enabled
+        .insert(canonical.clone(), EnabledRuntimeConfig::default());
+    project.save(project_dir)?;
+
+    let mut msg = format!("Enabled runtime \"{canonical}\" in blok.json.\n");
+    if let Some(w) = warn {
+        let _ = writeln!(&mut msg, "Note: {w}");
+    }
+    if !readiness.ready {
+        let _ = writeln!(
+            &mut msg,
+            "Warning:\n{}",
+            readiness.format_actionable_error()
+        );
+    }
+    Ok(msg)
+}
+
+/// Removes a runtime from `blok.json`.
+pub fn cmd_runtime_remove(project_dir: &Path, runtime_id: &str) -> Result<String, BlokError> {
+    let (canonical, _) = normalize_runtime_id(runtime_id);
+    let mut project = BlokProjectConfig::load(project_dir)?;
+    let removed = project.runtimes.enabled.remove(&canonical).is_some()
+        || project.runtimes.enabled.remove(runtime_id).is_some();
+    project.save(project_dir)?;
+    if removed {
+        Ok(format!("Removed runtime \"{canonical}\" from blok.json.\n"))
+    } else {
+        Ok(format!(
+            "Runtime \"{canonical}\" was not enabled in blok.json.\n"
+        ))
+    }
+}
+
+/// Runs full project diagnostics: host runtimes, `blok.lock` SRI integrity, and static workflow contracts.
+pub fn cmd_doctor(project_dir: &Path, probe: &dyn HostBinaryProbe) -> Result<String, BlokError> {
+    let project = BlokProjectConfig::load(project_dir)?;
+    let mgr = RuntimeManager::with_builtin_catalog();
+    let readiness = mgr.check_project_readiness(&project.runtimes, probe);
+    let lock_problems = verify_lockfile_integrity(project_dir)?;
+    let loaded = load_project_units(project_dir)?;
+    let (wf_problems, _) = check_workflows(&loaded.workflows, &loaded.contracts);
+
+    let mut failures = Vec::new();
+    if !readiness.ready {
+        failures.push(readiness.format_actionable_error());
+    }
+    failures.extend(lock_problems);
+    failures.extend(wf_problems);
+
+    if !failures.is_empty() {
+        return Err(BlokError::new(
+            "doctor_failed",
+            failures.join("\n"),
+            "cli.doctor",
+            blok_domain::ErrorCategory::Configuration,
+        ));
+    }
+
+    Ok(format!(
+        "Doctor OK: {} runtime(s) ready, {} contract(s), {} workflow(s), lockfile verified.\n",
+        readiness.runtimes.len(),
+        loaded.contracts.len(),
+        loaded.workflows.len()
+    ))
+}

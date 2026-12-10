@@ -1,0 +1,383 @@
+//! Segregated Port Traits (ISP + DIP) — replaces the monolithic 299-line `RunStore` God Interface.
+//!
+//! Six independent persistence traits let lightweight callers run with ZERO stores,
+//! durable callers plug in only `RunJournal`, and Studio/Blok Cloud plug in `TraceStore`
+//! and `StudioMetadataStore`.
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use async_trait::async_trait;
+use blok_domain::{BlokError, NodeContract, Span};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::context::NodeContext;
+
+/// Core execution port implemented by every leaf node (Native Rust, N-API JS, `PyO3` Python, WASI, or gRPC).
+#[async_trait]
+pub trait NodeHandler: Send + Sync {
+    fn contract(&self) -> &NodeContract;
+    async fn run(&self, input: Value, ctx: &NodeContext) -> Result<Value, BlokError>;
+}
+
+/// Port for resolving managed external connection credentials (`S10`) outside `process.env`.
+pub trait SecretStore: Send + Sync {
+    fn resolve_connection(&self, name: &str) -> Option<BTreeMap<String, String>>;
+}
+
+/// Simple in-memory `SecretStore` (fed from `.blok/connections.secret.json` at boot or in tests).
+#[derive(Debug, Default, Clone)]
+pub struct MemorySecretStore {
+    entries: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+impl MemorySecretStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn insert(&mut self, name: impl Into<String>, fields: BTreeMap<String, String>) {
+        self.entries.insert(name.into(), fields);
+    }
+}
+
+impl SecretStore for MemorySecretStore {
+    fn resolve_connection(&self, name: &str) -> Option<BTreeMap<String, String>> {
+        self.entries.get(name).cloned()
+    }
+}
+
+/// Lifecycle state of a durable workflow run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RunStatus {
+    Running,
+    Waiting,
+    Completed,
+    Failed,
+    Compensated,
+}
+
+impl RunStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Waiting => "waiting",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Compensated => "compensated",
+        }
+    }
+
+    pub fn parse_str(raw: &str) -> Option<Self> {
+        match raw {
+            "running" => Some(Self::Running),
+            "waiting" => Some(Self::Waiting),
+            "completed" => Some(Self::Completed),
+            "failed" => Some(Self::Failed),
+            "compensated" => Some(Self::Compensated),
+            _ => None,
+        }
+    }
+}
+
+/// Persistent header record for a durable workflow execution.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunRecord {
+    pub run_id: String,
+    pub workflow_id: String,
+    pub status: RunStatus,
+    pub input: Value,
+    pub output: Option<Value>,
+    pub error: Option<String>,
+    pub wakeup_step_key: Option<String>,
+    pub wakeup_at_ms: Option<u64>,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+/// Durable compensation entry persisted when a step with `undo` completes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UndoEntry {
+    pub seq: u64,
+    pub step_key: String,
+    pub payload: Value,
+}
+
+/// Segregated Port 1/6: DBOS-style durable workflow run & step memoization journal.
+#[async_trait]
+pub trait RunJournal: Send + Sync {
+    async fn start_run(&self, record: &RunRecord) -> Result<(), BlokError>;
+    async fn get_run(&self, run_id: &str) -> Result<Option<RunRecord>, BlokError>;
+    async fn complete_run(
+        &self,
+        run_id: &str,
+        status: RunStatus,
+        output: Option<&Value>,
+        error: Option<&str>,
+        updated_at_ms: u64,
+    ) -> Result<(), BlokError>;
+    async fn get_step(&self, run_id: &str, step_key: &str) -> Result<Option<Value>, BlokError>;
+    async fn save_step(
+        &self,
+        run_id: &str,
+        step_key: &str,
+        output: &Value,
+    ) -> Result<(), BlokError>;
+    async fn record_undo(
+        &self,
+        run_id: &str,
+        step_key: &str,
+        payload: &Value,
+    ) -> Result<(), BlokError>;
+    async fn list_undos(&self, run_id: &str) -> Result<Vec<UndoEntry>, BlokError>;
+    async fn schedule_wakeup(
+        &self,
+        run_id: &str,
+        step_key: &str,
+        wakeup_at_ms: Option<u64>,
+        updated_at_ms: u64,
+    ) -> Result<(), BlokError>;
+    async fn claim_due_wakeups(&self, now_ms: u64, limit: u32)
+    -> Result<Vec<RunRecord>, BlokError>;
+}
+
+/// Segregated Port 2/6: cross-runtime-safe idempotency cache (`S9 §8`: includes `runtime_kind` in key).
+#[async_trait]
+pub trait IdempotencyStore: Send + Sync {
+    async fn get(
+        &self,
+        workflow: &str,
+        step_id: &str,
+        runtime_kind: &str,
+        key: &str,
+        now_ms: u64,
+    ) -> Result<Option<Value>, BlokError>;
+
+    #[allow(clippy::too_many_arguments)]
+    async fn set(
+        &self,
+        workflow: &str,
+        step_id: &str,
+        runtime_kind: &str,
+        key: &str,
+        value: &Value,
+        ttl_ms: Option<u64>,
+        now_ms: u64,
+    ) -> Result<(), BlokError>;
+
+    async fn purge_expired(&self, now_ms: u64) -> Result<u64, BlokError>;
+}
+
+/// Segregated Port 3/6: distributed concurrency leases (also powers distributed cron locks).
+#[async_trait]
+pub trait ConcurrencyLeaseStore: Send + Sync {
+    async fn acquire(
+        &self,
+        scope: &str,
+        key: &str,
+        limit: u32,
+        owner_id: &str,
+        lease_ms: u64,
+        now_ms: u64,
+    ) -> Result<bool, BlokError>;
+
+    async fn release(&self, scope: &str, key: &str, owner_id: &str) -> Result<(), BlokError>;
+    async fn purge_expired(&self, now_ms: u64) -> Result<u64, BlokError>;
+    async fn active_count(&self, scope: &str, key: &str, now_ms: u64) -> Result<u32, BlokError>;
+}
+
+/// Queue dispatch item lifecycle state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DispatchStatus {
+    Pending,
+    Claimed,
+    Completed,
+}
+
+impl DispatchStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Claimed => "claimed",
+            Self::Completed => "completed",
+        }
+    }
+
+    pub fn parse_str(raw: &str) -> Option<Self> {
+        match raw {
+            "pending" => Some(Self::Pending),
+            "claimed" => Some(Self::Claimed),
+            "completed" => Some(Self::Completed),
+            _ => None,
+        }
+    }
+}
+
+/// Outbox / durable worker dispatch item.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DispatchItem {
+    pub id: String,
+    pub queue: String,
+    pub payload: Value,
+    pub status: DispatchStatus,
+    pub claimed_by: Option<String>,
+    pub lease_until_ms: Option<u64>,
+    pub attempts: u32,
+    pub created_at_ms: u64,
+}
+
+/// Segregated Port 4/6: durable queue / outbox dispatch with leases and heartbeats.
+#[async_trait]
+pub trait DispatchStore: Send + Sync {
+    async fn enqueue(&self, item: &DispatchItem) -> Result<(), BlokError>;
+    async fn claim_next(
+        &self,
+        queue: &str,
+        worker_id: &str,
+        lease_ms: u64,
+        now_ms: u64,
+    ) -> Result<Option<DispatchItem>, BlokError>;
+    async fn heartbeat(
+        &self,
+        id: &str,
+        worker_id: &str,
+        lease_ms: u64,
+        now_ms: u64,
+    ) -> Result<bool, BlokError>;
+    async fn release_claim(&self, id: &str, worker_id: &str) -> Result<bool, BlokError>;
+    async fn complete(&self, id: &str, worker_id: &str) -> Result<bool, BlokError>;
+}
+
+/// Persisted top-level execution summary for Studio / Blok Cloud.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TraceRun {
+    pub run_id: String,
+    pub workflow_id: String,
+    pub ok: bool,
+    pub error_code: Option<String>,
+    pub duration_ms: f64,
+    pub started_at_ms: u64,
+}
+
+/// Persisted execution span linked to a `TraceRun`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TraceSpan {
+    pub run_id: String,
+    pub span: Span,
+    pub recorded_at_ms: u64,
+}
+
+/// Query filter for `TraceStore::query_runs`.
+#[derive(Debug, Clone, Default)]
+pub struct TraceQuery {
+    pub workflow_id: Option<String>,
+    pub ok: Option<bool>,
+    pub limit: u32,
+}
+
+/// Segregated Port 5/6: trace & span storage for Studio / observability.
+#[async_trait]
+pub trait TraceStore: Send + Sync {
+    async fn save_run(&self, run: &TraceRun) -> Result<(), BlokError>;
+    async fn save_span(&self, span: &TraceSpan) -> Result<(), BlokError>;
+    async fn query_runs(&self, query: &TraceQuery) -> Result<Vec<TraceRun>, BlokError>;
+    async fn get_spans(&self, run_id: &str) -> Result<Vec<TraceSpan>, BlokError>;
+}
+
+/// Scoped key-value metadata document for Studio (dashboards, saved filters, samples, webhooks).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetadataRecord {
+    pub namespace: String,
+    pub key: String,
+    pub value: Value,
+    pub updated_at_ms: u64,
+}
+
+/// Segregated Port 6/6: Studio metadata store (unified across dashboards, filters, samples, webhooks).
+#[async_trait]
+pub trait StudioMetadataStore: Send + Sync {
+    async fn put(&self, record: &MetadataRecord) -> Result<(), BlokError>;
+    async fn get(&self, namespace: &str, key: &str) -> Result<Option<MetadataRecord>, BlokError>;
+    async fn list(&self, namespace: &str) -> Result<Vec<MetadataRecord>, BlokError>;
+    async fn delete(&self, namespace: &str, key: &str) -> Result<bool, BlokError>;
+}
+
+/// Segregated Port: telemetry span collector.
+pub trait SpanSink: Send + Sync {
+    fn record(&self, span: Span);
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoopSpanSink;
+
+impl SpanSink for NoopSpanSink {
+    fn record(&self, _span: Span) {}
+}
+
+/// Segregated Port: structured runtime logger.
+pub trait Logger: Send + Sync {
+    fn info(&self, message: &str);
+    fn error(&self, message: &str);
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoopLogger;
+
+impl Logger for NoopLogger {
+    fn info(&self, _message: &str) {}
+    fn error(&self, _message: &str) {}
+}
+
+/// Segregated Port: deterministic clock for tests, TTLs, wakeups, and signature age verification.
+pub trait Clock: Send + Sync {
+    fn now_ms(&self) -> u64;
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now_ms(&self) -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+    }
+}
+
+/// Deterministic controllable clock for unit and crash-replay tests.
+#[derive(Debug)]
+pub struct FixedClock {
+    now_ms: AtomicU64,
+}
+
+impl FixedClock {
+    pub const fn new(initial_ms: u64) -> Self {
+        Self {
+            now_ms: AtomicU64::new(initial_ms),
+        }
+    }
+
+    pub fn set_ms(&self, ms: u64) {
+        self.now_ms.store(ms, Ordering::SeqCst);
+    }
+
+    pub fn advance_ms(&self, delta_ms: u64) -> u64 {
+        self.now_ms.fetch_add(delta_ms, Ordering::SeqCst) + delta_ms
+    }
+}
+
+impl Clock for FixedClock {
+    fn now_ms(&self) -> u64 {
+        self.now_ms.load(Ordering::SeqCst)
+    }
+}
