@@ -218,10 +218,7 @@ fn render_dockerfile_inner(
          {pre_user_extra}\
          RUN useradd --create-home --uid 10001 blok\n\
          WORKDIR /app\n\
-         COPY blok.json ./\n\
-         COPY nodes ./nodes\n\
-         COPY workflows ./workflows\n\
-         COPY .blok ./.blok\n\
+         COPY . .\n\
          {py_deps}\
          RUN chown -R blok:blok /app\n\
          USER blok\n\
@@ -460,4 +457,5 @@ target\n\
 node_modules\n\
 .blok/connections.secret.json\n\
 .blok/*.sqlite*\n\
-deploy\n";
+deploy\n\
+Dockerfile*\n";

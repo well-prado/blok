@@ -4,8 +4,8 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use blok_domain::{
-    BinaryCheckOutcome, BlokError, EnabledRuntimeConfig, ProjectRuntimeConfig, RUNTIME_BUN,
-    RUNTIME_PYTHON3, RUNTIME_WASI, check_workflows, normalize_runtime_id,
+    BinaryCheckOutcome, BlokError, EnabledRuntimeConfig, ErrorCategory, ProjectRuntimeConfig,
+    RUNTIME_BUN, RUNTIME_PYTHON3, RUNTIME_WASI, check_workflows, normalize_runtime_id,
 };
 use blok_engine::{HostBinaryProbe, RuntimeManager};
 use blok_registry::verify_lockfile_integrity;
@@ -77,14 +77,23 @@ pub fn cmd_init(
     project_dir: &Path,
     name: &str,
     selected_runtimes: &[String],
+    force: bool,
     probe: &dyn HostBinaryProbe,
 ) -> Result<String, BlokError> {
+    if !force && project_dir.join("blok.json").exists() {
+        return Err(BlokError::new(
+            "project_already_initialized",
+            format!("blok.json already exists in {}.", project_dir.display()),
+            "cli.init",
+            ErrorCategory::Conflict,
+        )
+        .with_remediation("Pass --force to reinitialize and overwrite blok.json."));
+    }
     std::fs::create_dir_all(project_dir.join("nodes/demo"))
         .map_err(|e| cli_io("mkdir nodes/demo", &e))?;
     std::fs::create_dir_all(project_dir.join("workflows"))
         .map_err(|e| cli_io("mkdir workflows", &e))?;
 
-    let mgr = RuntimeManager::with_builtin_catalog();
     let mut rt_cfg = ProjectRuntimeConfig::default();
     let mut warnings = Vec::new();
     let chosen: Vec<String> = if selected_runtimes.is_empty() {
@@ -92,7 +101,6 @@ pub fn cmd_init(
     } else {
         selected_runtimes.to_vec()
     };
-
     for raw in &chosen {
         let (canonical, diag) = normalize_runtime_id(raw);
         if let Some(msg) = diag {
@@ -103,32 +111,18 @@ pub fn cmd_init(
             .insert(canonical, EnabledRuntimeConfig::default());
     }
 
-    let project = BlokProjectConfig {
+    BlokProjectConfig {
         name: name.to_owned(),
         version: "0.1.0".to_owned(),
         runtimes: rt_cfg.clone(),
         observability: ProjectObservabilityConfig::default(),
-    };
-    project.save(project_dir)?;
-    std::fs::write(
-        project_dir.join("nodes/demo/greet.contract.json"),
-        STARTER_CONTRACT,
-    )
-    .map_err(|e| cli_io("write starter contract", &e))?;
-    write_starter_handler(project_dir, &rt_cfg)?;
-    std::fs::write(project_dir.join("workflows/hello.json"), STARTER_WORKFLOW)
-        .map_err(|e| cli_io("write starter workflow", &e))?;
-    std::fs::write(
-        project_dir.join(".gitignore"),
-        ".blok/connections.secret.json\n.blok/packages/\n.blok/*.sqlite*\ntarget/\n",
-    )
-    .map_err(|e| cli_io("write .gitignore", &e))?;
-    write_project_agent_docs(project_dir)?;
-
+    }
+    .save(project_dir)?;
+    write_starter_files(project_dir, &rt_cfg)?;
     let loaded = load_project_units(project_dir)?;
     write_dynamic_workflow_schema(project_dir, &loaded.contracts)?;
 
-    let readiness = mgr.check_project_readiness(&rt_cfg, probe);
+    let readiness = RuntimeManager::with_builtin_catalog().check_project_readiness(&rt_cfg, probe);
     let mut out = format!(
         "Initialized Blok project \"{name}\" in {}.\n",
         project_dir.display()
@@ -146,6 +140,23 @@ pub fn cmd_init(
         );
     }
     Ok(out)
+}
+
+fn write_starter_files(project_dir: &Path, rt_cfg: &ProjectRuntimeConfig) -> Result<(), BlokError> {
+    std::fs::write(
+        project_dir.join("nodes/demo/greet.contract.json"),
+        STARTER_CONTRACT,
+    )
+    .map_err(|e| cli_io("write starter contract", &e))?;
+    write_starter_handler(project_dir, rt_cfg)?;
+    std::fs::write(project_dir.join("workflows/hello.json"), STARTER_WORKFLOW)
+        .map_err(|e| cli_io("write starter workflow", &e))?;
+    std::fs::write(
+        project_dir.join(".gitignore"),
+        ".blok/connections.secret.json\n.blok/packages/\n.blok/*.sqlite*\ntarget/\n",
+    )
+    .map_err(|e| cli_io("write .gitignore", &e))?;
+    write_project_agent_docs(project_dir)
 }
 
 fn write_starter_handler(

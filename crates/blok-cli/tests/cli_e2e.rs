@@ -67,6 +67,18 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_openapi_and_m
     .await
     .unwrap();
     assert!(init_out.contains("Initialized Blok project \"acme-shop\""));
+    let reinit_err = run_args(&dir, &["init", "overwrite-attempt"], &probe)
+        .await
+        .unwrap_err();
+    assert_eq!(reinit_err.code, "project_already_initialized");
+    let force_out = run_args(
+        &dir,
+        &["init", "acme-shop", "--runtimes", "runtime.wasi", "--force"],
+        &probe,
+    )
+    .await
+    .unwrap();
+    assert!(force_out.contains("Initialized Blok project \"acme-shop\""));
     assert!(dir.join("blok.json").exists());
     assert!(dir.join("AGENTS.md").exists());
     assert!(dir.join("CLAUDE.md").exists());
@@ -473,7 +485,11 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_openapi_and_m
     }
     let dockerfile = std::fs::read_to_string(dir.join("Dockerfile")).unwrap();
     assert!(dockerfile.contains("python3"));
+    assert!(dockerfile.contains("COPY . ."));
     assert!(dockerfile.contains("blokctl\", \"serve\""));
+    let dockerignore = std::fs::read_to_string(dir.join(".dockerignore")).unwrap();
+    assert!(dockerignore.contains(".blok/connections.secret.json"));
+    assert!(dockerignore.contains(".blok/*.sqlite*"));
     let keda_http =
         std::fs::read_to_string(dir.join("deploy/keda/http-scaled-object.yaml")).unwrap();
     assert!(keda_http.contains("kind: HTTPScaledObject"));

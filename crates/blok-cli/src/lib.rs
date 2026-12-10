@@ -53,6 +53,9 @@ pub enum Command {
         /// Comma-separated runtime ids (e.g. `runtime.wasi,runtime.nodejs,runtime.python3`).
         #[arg(long, value_delimiter = ',')]
         runtimes: Vec<String>,
+        /// Overwrite an existing `blok.json` and starter files.
+        #[arg(long)]
+        force: bool,
     },
     /// Manage modular pluggable runtimes for this project.
     Runtime {
@@ -349,7 +352,11 @@ pub async fn execute_cli(
 ) -> Result<String, BlokError> {
     let dir = cli.cwd.as_deref().unwrap_or(default_dir);
     match cli.command {
-        Command::Init { name, runtimes } => cmd_init(dir, &name, &runtimes, probe),
+        Command::Init {
+            name,
+            runtimes,
+            force,
+        } => cmd_init(dir, &name, &runtimes, force, probe),
         Command::New { target } => dispatch_new(dir, target),
         Command::Runtime { action } => dispatch_runtime(dir, action, probe),
         Command::Doctor => cmd_doctor(dir, probe),
