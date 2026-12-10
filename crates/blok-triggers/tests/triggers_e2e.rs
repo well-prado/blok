@@ -495,3 +495,88 @@ async fn distributed_cron_executes_once_across_competing_replicas_and_queue_work
     assert!(worker.poll_once().await.unwrap().is_none());
     assert_eq!(queue_calls.load(Ordering::SeqCst), 2);
 }
+
+#[tokio::test]
+async fn web_parity_cookies_form_urlencoded_redirects_trailing_slash_and_array_body() {
+    use blok_http::{JwtHs256Authenticator, sign_jwt_hs256};
+
+    let secret = b"phase0-web-parity-secret";
+    let jwt = sign_jwt_hs256(secret, &json!({ "sub": "user-42" }));
+    let wf_login: Workflow = serde_json::from_value(json!({
+        "name": "Login", "version": "1.0.0",
+        "trigger": { "http": { "method": "POST", "path": "/auth/sign-in", "status": 200, "auth": { "mode": "public" } } },
+        "steps": [{ "name": "echo", "node": "demo/echo@1", "inputs": { "msg": "${request.body.email}" } }],
+        "result": { "$http": { "status": 302, "headers": {
+            "location": "/",
+            "set-cookie": [format!("session-id={jwt}; HttpOnly; Path=/"), "csrftoken=tok1; Path=/"]
+        } } }
+    }))
+    .unwrap();
+    let wf_me: Workflow = serde_json::from_value(json!({
+        "name": "Me", "version": "1.0.0",
+        "trigger": { "http": { "method": "GET", "path": "/api/users/me", "status": 200, "auth": { "mode": "required" } } },
+        "steps": [{ "name": "echo", "node": "demo/echo@1", "inputs": { "msg": "${auth.subject}" } }],
+        "result": ["${auth.subject}", "${request.cookies.csrftoken}"]
+    }))
+    .unwrap();
+
+    let (engine, _) = EngineBuilder::new()
+        .node(Arc::new(EchoNode {
+            contract: echo_contract("demo/echo@1"),
+            calls: Arc::new(AtomicU32::new(0)),
+            fail_first_retryable: false,
+        }))
+        .workflow("workflows/login@1", wf_login.clone())
+        .workflow("workflows/me@1", wf_me.clone())
+        .build()
+        .unwrap();
+    let app = build_http_router(
+        vec![
+            http_binding("workflows/login@1", &wf_login, &BTreeMap::new())
+                .unwrap()
+                .unwrap(),
+            http_binding("workflows/me@1", &wf_me, &BTreeMap::new())
+                .unwrap()
+                .unwrap(),
+        ],
+        &Arc::new(engine),
+        &AxumHttpConfig {
+            authenticator: Some(Arc::new(JwtHs256Authenticator::new(secret.to_vec()))),
+            ..AxumHttpConfig::default()
+        },
+    );
+
+    let login_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/auth/sign-in/")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from("email=alice%40acme.dev&password=secret+1"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(login_res.status(), StatusCode::FOUND);
+    assert_eq!(login_res.headers().get("location").unwrap(), "/");
+    assert_eq!(login_res.headers().get_all("set-cookie").iter().count(), 2);
+
+    let me_res = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/users/me/")
+                .header("cookie", format!("session-id={jwt}; csrftoken=tok1"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(me_res.status(), StatusCode::OK);
+    let me_bytes = axum::body::to_bytes(me_res.into_body(), 8192)
+        .await
+        .unwrap();
+    let me_json: Value = serde_json::from_slice(&me_bytes).unwrap();
+    assert_eq!(me_json, json!(["user-42", "tok1"]));
+}

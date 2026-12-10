@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
+use axum::http::header::{HeaderName, HeaderValue as AxumHeaderValue};
 use axum::http::{HeaderMap, Method, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, delete, get, patch, post, put};
 use axum::{Json, Router};
 use blok_domain::HttpMethod;
@@ -54,7 +56,14 @@ pub fn build_http_router(
 ) -> Router {
     let mut router = Router::new();
     for binding in bindings {
-        let path = binding.path.clone();
+        let clean_path = {
+            let trimmed = binding.path.trim_end_matches('/');
+            if trimmed.is_empty() {
+                "/".to_owned()
+            } else {
+                trimmed.to_owned()
+            }
+        };
         let method = binding.method;
         let state = RouteState {
             binding: Arc::new(binding),
@@ -69,7 +78,14 @@ pub fn build_http_router(
             HttpMethod::Delete => delete(handle_request),
         }
         .with_state(state);
-        router = router.route(&path, handler_router);
+        if clean_path == "/" {
+            router = router.route("/", handler_router);
+        } else {
+            let with_slash = format!("{clean_path}/");
+            router = router
+                .route(&clean_path, handler_router.clone())
+                .route(&with_slash, handler_router);
+        }
     }
     router
 }
@@ -93,13 +109,18 @@ async fn handle_request(
     Query(query_pairs): Query<Vec<(String, String)>>,
     headers: HeaderMap,
     raw_body: Bytes,
-) -> (StatusCode, Json<Value>) {
+) -> Response {
+    let req_headers = build_headers_map(&headers);
+    let content_type = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
     let request = HttpRequest {
         method: method.as_str().to_owned(),
-        body: parse_body(&raw_body),
+        body: parse_body(content_type, &raw_body),
         query: build_query_object(query_pairs),
         params: build_params_object(params.map(|Path(m)| m).unwrap_or_default()),
-        headers: build_headers_map(&headers),
+        headers: req_headers,
     };
     let options = AnswerOptions {
         raw: Some(raw_body.to_vec()),
@@ -109,17 +130,77 @@ async fn handle_request(
     };
     let ans = answer(&state.binding, &state.engine, &request, &options).await;
     let status = StatusCode::from_u16(ans.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    (status, Json(ans.body))
+    let mut out_headers = HeaderMap::new();
+    for (k, v) in ans.headers {
+        if let (Ok(name), Ok(val)) = (
+            HeaderName::from_bytes(k.as_bytes()),
+            AxumHeaderValue::from_str(&v),
+        ) {
+            out_headers.append(name, val);
+        }
+    }
+    if status == StatusCode::NO_CONTENT || (status.is_redirection() && ans.body.is_null()) {
+        return (status, out_headers).into_response();
+    }
+    (status, out_headers, Json(ans.body)).into_response()
 }
 
-fn parse_body(raw: &[u8]) -> Value {
+fn parse_body(content_type: &str, raw: &[u8]) -> Value {
     if raw.is_empty() {
         return Value::Object(Map::new());
+    }
+    if content_type
+        .to_ascii_lowercase()
+        .contains("application/x-www-form-urlencoded")
+    {
+        return parse_form_urlencoded(&String::from_utf8_lossy(raw));
     }
     if let Ok(json_val) = serde_json::from_slice::<Value>(raw) {
         return json_val;
     }
     Value::String(String::from_utf8_lossy(raw).into_owned())
+}
+
+fn parse_form_urlencoded(raw: &str) -> Value {
+    let mut map = Map::new();
+    for pair in raw.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        map.insert(pct_decode(k), Value::String(pct_decode(v)));
+    }
+    Value::Object(map)
+}
+
+fn pct_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+                    && let Ok(val) = u8::from_str_radix(hex, 16)
+                {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+                out.push(b'%');
+                i += 1;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn build_params_object(params: HashMap<String, String>) -> Value {

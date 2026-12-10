@@ -51,7 +51,19 @@ pub struct HttpRequest {
 #[derive(Debug, Clone, PartialEq)]
 pub struct HttpAnswer {
     pub status: u16,
+    pub headers: Vec<(String, String)>,
     pub body: Value,
+}
+
+impl HttpAnswer {
+    /// Builds a JSON response with no custom headers.
+    pub const fn json(status: u16, body: Value) -> Self {
+        Self {
+            status,
+            headers: Vec::new(),
+            body,
+        }
+    }
 }
 
 /// Resolved HTTP trigger binding for one workflow.
@@ -186,12 +198,53 @@ pub async fn answer(
         )
         .await
     {
-        Ok(body) => HttpAnswer {
-            status: binding.success,
-            body,
-        },
+        Ok(out) => unwrap_http_response(binding.success, out),
         Err(err) => error_to_answer(binding, &err, options),
     }
+}
+
+/// Unwraps optional `{ "$http": { "status"?, "headers"?, "body"? } }` response envelope so
+/// workflows can emit `Set-Cookie`, `Location` (`302`), `204 No Content`, or raw arrays cleanly.
+fn unwrap_http_response(default_status: u16, out: Value) -> HttpAnswer {
+    if let Value::Object(mut map) = out {
+        if let Some(Value::Object(mut env)) = map.remove("$http") {
+            let status = env
+                .get("status")
+                .and_then(Value::as_u64)
+                .and_then(|n| u16::try_from(n).ok())
+                .unwrap_or(default_status);
+            let headers = extract_response_headers(env.remove("headers"));
+            let body = env.remove("body").unwrap_or(Value::Null);
+            return HttpAnswer {
+                status,
+                headers,
+                body,
+            };
+        }
+        return HttpAnswer::json(default_status, Value::Object(map));
+    }
+    HttpAnswer::json(default_status, out)
+}
+
+fn extract_response_headers(raw: Option<Value>) -> Vec<(String, String)> {
+    let Some(Value::Object(map)) = raw else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (k, v) in map {
+        match v {
+            Value::String(s) => out.push((k, s)),
+            Value::Array(arr) => {
+                for item in arr {
+                    if let Value::String(s) = item {
+                        out.push((k.clone(), s));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 fn build_request_payload(request: &HttpRequest) -> Value {
@@ -205,8 +258,45 @@ fn build_request_payload(request: &HttpRequest) -> Value {
         .iter()
         .map(|(k, v)| (k.to_ascii_lowercase(), v.to_json()))
         .collect();
+    let cookies_obj = parse_cookies_map(&request.headers);
     req_obj.insert("headers".to_owned(), Value::Object(headers_obj));
+    req_obj.insert("cookies".to_owned(), Value::Object(cookies_obj));
     Value::Object(req_obj)
+}
+
+/// Parses RFC 6265 `Cookie` request headers into a `{ name: value }` map.
+pub fn parse_cookie_header(raw: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for part in raw.split(';') {
+        if let Some((k, v)) = part.split_once('=') {
+            let name = k.trim();
+            if !name.is_empty() {
+                out.insert(name.to_owned(), v.trim().to_owned());
+            }
+        }
+    }
+    out
+}
+
+fn parse_cookies_map(headers: &BTreeMap<String, HeaderValue>) -> Map<String, Value> {
+    let mut map = Map::new();
+    if let Some(hv) = headers.get("cookie") {
+        match hv {
+            HeaderValue::Single(s) => {
+                for (k, v) in parse_cookie_header(s) {
+                    map.insert(k, Value::String(v));
+                }
+            }
+            HeaderValue::Multiple(list) => {
+                for s in list {
+                    for (k, v) in parse_cookie_header(s) {
+                        map.insert(k, Value::String(v));
+                    }
+                }
+            }
+        }
+    }
+    map
 }
 
 fn object_or_value(val: &Value) -> Value {
@@ -228,14 +318,14 @@ fn error_to_answer(
             .as_ref()
             .and_then(|ex| ex.details.clone())
             .unwrap_or_else(|| json!({}));
-        return HttpAnswer {
-            status: 202,
-            body: json!({
+        return HttpAnswer::json(
+            202,
+            json!({
                 "status": "suspended",
                 "runId": details.get("runId").cloned().unwrap_or(Value::Null),
                 "wakeupAtMs": details.get("wakeupAtMs").cloned().unwrap_or(Value::Null),
             }),
-        };
+        );
     }
     let mapped = binding
         .status
@@ -243,26 +333,26 @@ fn error_to_answer(
         .copied()
         .or_else(|| default_http_status(&err.code));
     if let Some(status) = mapped {
-        HttpAnswer {
+        HttpAnswer::json(
             status,
-            body: json!({
+            json!({
                 "error": err.code,
                 "message": err.message,
                 "node": err.node,
             }),
-        }
+        )
     } else {
         options.log.error(&format!(
             "{} failed with \"{}\" at {}: {}",
             binding.workflow_id, err.code, err.node, err.message
         ));
-        HttpAnswer {
-            status: 500,
-            body: json!({
+        HttpAnswer::json(
+            500,
+            json!({
                 "error": err.code,
                 "message": "The server could not complete the request.",
             }),
-        }
+        )
     }
 }
 
@@ -277,22 +367,22 @@ fn check_signature(
             "{} checks a signature, and the body as it arrived was gone before Blok saw the request. Mount Blok before anything that parses the body.",
             binding.workflow_id
         ));
-        return Some(HttpAnswer {
-            status: 500,
-            body: json!({
+        return Some(HttpAnswer::json(
+            500,
+            json!({
                 "error": "unexpected",
                 "message": "The server could not complete the request.",
             }),
-        });
+        ));
     };
     if !verify_signature(sig, raw, &request.headers, options.clock.now_ms()) {
-        return Some(HttpAnswer {
-            status: 401,
-            body: json!({
+        return Some(HttpAnswer::json(
+            401,
+            json!({
                 "error": CODE_INVALID_SIGNATURE,
                 "message": "The signature does not match.",
             }),
-        });
+        ));
     }
     None
 }
@@ -316,27 +406,27 @@ async fn check_auth(
 
     let Some(principal) = principal else {
         if policy.mode == AuthMode::Required {
-            return Err(HttpAnswer {
-                status: 401,
-                body: json!({
+            return Err(HttpAnswer::json(
+                401,
+                json!({
                     "error": "unauthenticated",
                     "message": "Authentication is required.",
                     "node": binding.workflow_id,
                 }),
-            });
+            ));
         }
         return Ok(None);
     };
 
     if !principal.has_any_role(&policy.roles) || !principal.has_all_scopes(&policy.scopes) {
-        return Err(HttpAnswer {
-            status: 403,
-            body: json!({
+        return Err(HttpAnswer::json(
+            403,
+            json!({
                 "error": "forbidden",
                 "message": "Insufficient permissions.",
                 "node": binding.workflow_id,
             }),
-        });
+        ));
     }
     Ok(Some(principal))
 }

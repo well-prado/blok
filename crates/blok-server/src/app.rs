@@ -322,7 +322,11 @@ impl BlokServerBuilder {
                         ErrorCategory::Configuration,
                     ));
                 }
-                if !seen.insert((format!("{:?}", binding.method), binding.path.clone())) {
+                let norm_path = {
+                    let t = binding.path.trim_end_matches('/');
+                    if t.is_empty() { "/" } else { t }
+                };
+                if !seen.insert((format!("{:?}", binding.method), norm_path.to_owned())) {
                     return Err(BlokError::new(
                         "duplicate_http_route",
                         format!(
@@ -454,13 +458,21 @@ async fn cors_middleware(
     {
         let headers = res.headers_mut();
         headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, hv);
+        if val != "*" {
+            headers.insert(
+                header::ACCESS_CONTROL_ALLOW_CREDENTIALS,
+                HeaderValue::from_static("true"),
+            );
+        }
         headers.insert(
             header::ACCESS_CONTROL_ALLOW_METHODS,
             HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE, OPTIONS"),
         );
         headers.insert(
             header::ACCESS_CONTROL_ALLOW_HEADERS,
-            HeaderValue::from_static("Authorization, Content-Type, X-Requested-With"),
+            HeaderValue::from_static(
+                "Authorization, Content-Type, X-Requested-With, X-CSRFToken, X-API-Key",
+            ),
         );
         headers.insert(header::VARY, HeaderValue::from_static("Origin"));
     }

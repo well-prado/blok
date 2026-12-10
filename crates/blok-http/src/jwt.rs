@@ -14,13 +14,15 @@ use blok_domain::Principal;
 use blok_engine::{Clock, SystemClock};
 use serde_json::{Map, Value, json};
 
-use crate::handler::{Authenticator, HttpRequest};
+use crate::handler::{Authenticator, HttpRequest, parse_cookie_header};
 use crate::signature::{constant_time_eq, header_first, hmac_sha256};
 
-/// Constant-time HS256 JWT bearer authenticator for `blokctl serve` and production servers.
+/// Constant-time HS256 JWT authenticator supporting `Authorization: Bearer`, HTTP-only session
+/// cookies (`session-id`, `blok_session`, or custom names), and signed `X-API-Key` headers.
 pub struct JwtHs256Authenticator {
     secret: Vec<u8>,
     clock: Arc<dyn Clock>,
+    cookie_names: Vec<String>,
 }
 
 impl std::fmt::Debug for JwtHs256Authenticator {
@@ -36,7 +38,13 @@ impl JwtHs256Authenticator {
         Self {
             secret: secret.into(),
             clock: Arc::new(SystemClock),
+            cookie_names: vec!["session-id".to_owned(), "blok_session".to_owned()],
         }
+    }
+
+    pub fn with_cookie_names(mut self, names: Vec<String>) -> Self {
+        self.cookie_names = names;
+        self
     }
 
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
@@ -113,12 +121,29 @@ impl JwtHs256Authenticator {
 #[async_trait]
 impl Authenticator for JwtHs256Authenticator {
     async fn authenticate(&self, req: &HttpRequest) -> Option<Principal> {
-        let header = header_first(&req.headers, "authorization")?;
-        let (scheme, rest) = header.split_once(' ')?;
-        if !scheme.eq_ignore_ascii_case("bearer") {
-            return None;
+        if let Some(header) = header_first(&req.headers, "authorization")
+            && let Some((scheme, rest)) = header.split_once(' ')
+            && scheme.eq_ignore_ascii_case("bearer")
+            && let Some(p) = self.verify_token(rest.trim())
+        {
+            return Some(p);
         }
-        self.verify_token(rest.trim())
+        if let Some(api_key) = header_first(&req.headers, "x-api-key")
+            && let Some(p) = self.verify_token(api_key.trim())
+        {
+            return Some(p);
+        }
+        if let Some(raw_cookie) = header_first(&req.headers, "cookie") {
+            let cookies = parse_cookie_header(raw_cookie);
+            for name in &self.cookie_names {
+                if let Some(tok) = cookies.get(name)
+                    && let Some(p) = self.verify_token(tok)
+                {
+                    return Some(p);
+                }
+            }
+        }
+        None
     }
 }
 
