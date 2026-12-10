@@ -525,7 +525,7 @@ async fn assemble_server(
     if enable_studio && let Some(dir) = resolve_studio_dist_dir(project_dir, studio_dir) {
         builder = builder.studio_dist_dir(dir);
     }
-    let server = builder.build()?;
+    let server = configure_web_options(builder, project_dir).build()?;
     Ok(BuiltServerBundle {
         server,
         engine,
@@ -533,6 +533,25 @@ async fn assemble_server(
         dispatch: stores.dispatch,
         leases: stores.leases,
     })
+}
+
+fn configure_web_options(mut builder: BlokServerBuilder, project_dir: &Path) -> BlokServerBuilder {
+    let public_dir = project_dir.join("public");
+    if public_dir.join("index.html").is_file() {
+        builder = builder.public_dir(public_dir);
+    }
+    if let Ok(raw) = std::env::var("BLOK_CORS_ORIGINS") {
+        let origins: Vec<String> = raw
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        if !origins.is_empty() {
+            builder = builder.cors_origins(origins);
+        }
+    }
+    builder
 }
 
 struct OptInObservability {

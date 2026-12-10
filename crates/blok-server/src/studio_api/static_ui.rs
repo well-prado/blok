@@ -4,7 +4,7 @@ use std::path::{Component, Path, PathBuf};
 
 use axum::Router;
 use axum::extract::{Path as AxumPath, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 
@@ -15,6 +15,54 @@ pub fn router() -> Router<StudioState> {
         .route("/__blok", get(serve_index))
         .route("/__blok/", get(serve_index))
         .route("/__blok/assets/*path", get(serve_asset))
+}
+
+/// Serves static assets and SPA `index.html` fallback from a project's `public/` directory.
+/// Never shadows API/system prefixes (`/api`, `/__blok`, `/mcp`, `/metrics`, `/openapi.json`, `/health`).
+pub(crate) async fn serve_public_spa(dir: PathBuf, uri: Uri) -> Response {
+    let raw_path = uri.path();
+    if is_non_spa_prefix(raw_path) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let trimmed = raw_path.trim_start_matches('/');
+    if !trimmed.is_empty() {
+        let Some(safe_rel) = sanitize_rel_path(trimmed) else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        if let Some(resolved) = resolve_contained_file(dir.clone(), safe_rel).await {
+            return serve_file(&resolved).await;
+        }
+    }
+    let index = dir.join("index.html");
+    if index.is_file() {
+        serve_file(&index).await
+    } else {
+        StatusCode::NOT_FOUND.into_response()
+    }
+}
+
+fn is_non_spa_prefix(path: &str) -> bool {
+    path == "/api"
+        || path.starts_with("/api/")
+        || path == "/__blok"
+        || path.starts_with("/__blok/")
+        || path == "/mcp"
+        || path.starts_with("/mcp/")
+        || path == "/metrics"
+        || path == "/openapi.json"
+        || path == "/health"
+}
+
+async fn resolve_contained_file(root: PathBuf, rel: PathBuf) -> Option<PathBuf> {
+    let full = root.join(rel);
+    tokio::task::spawn_blocking(move || {
+        let root_canon = std::fs::canonicalize(&root).ok()?;
+        let full_canon = std::fs::canonicalize(&full).ok()?;
+        (full_canon.starts_with(&root_canon) && full_canon.is_file()).then_some(full_canon)
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 async fn serve_index(State(state): State<StudioState>) -> Response {
@@ -46,19 +94,7 @@ async fn serve_asset(
         return StatusCode::BAD_REQUEST.into_response();
     };
     let assets_root = dir.join("assets");
-    let full = assets_root.join(safe_rel);
-    let resolved = tokio::task::spawn_blocking(move || {
-        let root_canon = std::fs::canonicalize(&assets_root).ok()?;
-        let full_canon = std::fs::canonicalize(&full).ok()?;
-        if !full_canon.starts_with(&root_canon) || !full_canon.is_file() {
-            return None;
-        }
-        Some(full_canon)
-    })
-    .await
-    .ok()
-    .flatten();
-    match resolved {
+    match resolve_contained_file(assets_root, safe_rel).await {
         Some(path) => serve_file(&path).await,
         None => StatusCode::NOT_FOUND.into_response(),
     }

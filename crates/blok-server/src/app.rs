@@ -4,6 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
+use axum::extract::{Request, State};
+use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use blok_domain::{
@@ -23,6 +27,7 @@ use blok_triggers::{
 use serde_json::{Value, json};
 
 use crate::metrics::{PrometheusMetricsRegistry, metrics_router};
+use crate::studio_api::static_ui::serve_public_spa;
 use crate::studio_api::{StudioState, studio_router};
 
 /// High-level metadata for a `BlokServer` instance.
@@ -89,6 +94,8 @@ pub struct BlokServerBuilder {
     contracts: Vec<NodeContract>,
     shapes: BTreeMap<String, WorkflowShape>,
     studio_dist_dir: Option<PathBuf>,
+    public_dir: Option<PathBuf>,
+    cors_origins: Vec<String>,
     env: BTreeMap<String, String>,
     authenticator: Option<Arc<dyn Authenticator>>,
     clock: Arc<dyn Clock>,
@@ -124,6 +131,8 @@ impl BlokServerBuilder {
             contracts: Vec::new(),
             shapes,
             studio_dist_dir: None,
+            public_dir: None,
+            cors_origins: Vec::new(),
             env: BTreeMap::new(),
             authenticator: None,
             clock: Arc::new(SystemClock),
@@ -150,6 +159,18 @@ impl BlokServerBuilder {
 
     pub fn studio_dist_dir(mut self, dir: PathBuf) -> Self {
         self.studio_dist_dir = Some(dir);
+        self
+    }
+
+    /// Optional static frontend / SPA directory served at `/` without shadowing API/system routes.
+    pub fn public_dir(mut self, dir: PathBuf) -> Self {
+        self.public_dir = Some(dir);
+        self
+    }
+
+    /// Optional CORS allowed origins (e.g. `["http://localhost:5173"]` or `["*"]`).
+    pub fn cors_origins(mut self, origins: Vec<String>) -> Self {
+        self.cors_origins = origins;
         self
     }
 
@@ -253,6 +274,9 @@ impl BlokServerBuilder {
             router = router.merge(metrics_router(metrics_reg));
         }
 
+        let public_dir = self.public_dir.clone();
+        let cors_origins = self.cors_origins.clone();
+
         if self.config.enable_studio {
             if self.config.studio_require_auth && self.authenticator.is_none() {
                 return Err(BlokError::new(
@@ -264,6 +288,8 @@ impl BlokServerBuilder {
             }
             router = router.merge(studio_router(self.into_studio_state()));
         }
+
+        router = attach_public_and_cors(router, public_dir, cors_origins);
 
         Ok(BlokServer {
             router,
@@ -380,4 +406,154 @@ fn is_reserved_path(path: &str) -> bool {
     matches!(path, "/health" | "/openapi.json" | "/mcp" | "/metrics")
         || path == "/__blok"
         || path.starts_with("/__blok/")
+}
+
+fn attach_public_and_cors(
+    mut router: Router,
+    public_dir: Option<PathBuf>,
+    cors_origins: Vec<String>,
+) -> Router {
+    if let Some(dir) = public_dir {
+        router = router.fallback(move |uri: Uri| serve_public_spa(dir.clone(), uri));
+    }
+    if !cors_origins.is_empty() {
+        router = router.layer(middleware::from_fn_with_state(
+            Arc::new(cors_origins),
+            cors_middleware,
+        ));
+    }
+    router
+}
+
+async fn cors_middleware(
+    State(allowed): State<Arc<Vec<String>>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let origin = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(ToOwned::to_owned);
+    let allow_val = origin.as_deref().and_then(|o| {
+        if allowed.iter().any(|a| a == "*") {
+            Some("*".to_owned())
+        } else if allowed.iter().any(|a| a == o) {
+            Some(o.to_owned())
+        } else {
+            None
+        }
+    });
+    let mut res = if req.method() == Method::OPTIONS {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        next.run(req).await
+    };
+    if let Some(val) = allow_val
+        && let Ok(hv) = HeaderValue::from_str(&val)
+    {
+        let headers = res.headers_mut();
+        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, hv);
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_METHODS,
+            HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE, OPTIONS"),
+        );
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            HeaderValue::from_static("Authorization, Content-Type, X-Requested-With"),
+        );
+        headers.insert(header::VARY, HeaderValue::from_static("Origin"));
+    }
+    res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use blok_engine::EngineBuilder;
+    use tower::ServiceExt as _;
+
+    #[tokio::test]
+    async fn serves_public_spa_without_shadowing_api() {
+        let dir = std::env::temp_dir().join(format!("blok-spa-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), "<html>plane-ui</html>").unwrap();
+        let (engine, _) = EngineBuilder::new().build().unwrap();
+        let app = BlokServerBuilder::new(Arc::new(engine), vec![], BTreeMap::new())
+            .config(ServerConfig {
+                enable_studio: false,
+                enforce_runtime_readiness: false,
+                ..ServerConfig::default()
+            })
+            .public_dir(dir.clone())
+            .build()
+            .unwrap()
+            .into_router();
+
+        for uri in ["/", "/workspaces/acme/issues"] {
+            let r = app
+                .clone()
+                .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::OK);
+        }
+        let missing = app
+            .oneshot(Request::get("/api/missing").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn cors_middleware_allows_configured_origin_only() {
+        let (engine, _) = EngineBuilder::new().build().unwrap();
+        let app = BlokServerBuilder::new(Arc::new(engine), vec![], BTreeMap::new())
+            .config(ServerConfig {
+                enable_studio: false,
+                enforce_runtime_readiness: false,
+                ..ServerConfig::default()
+            })
+            .cors_origins(vec!["http://localhost:5173".to_owned()])
+            .build()
+            .unwrap()
+            .into_router();
+
+        let pre = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::OPTIONS)
+                    .uri("/health")
+                    .header(header::ORIGIN, "http://localhost:5173")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(pre.status(), StatusCode::NO_CONTENT);
+        assert_eq!(
+            pre.headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .unwrap(),
+            "http://localhost:5173"
+        );
+        let blocked = app
+            .oneshot(
+                Request::get("/health")
+                    .header(header::ORIGIN, "https://evil.example")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            blocked
+                .headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .is_none()
+        );
+    }
 }
