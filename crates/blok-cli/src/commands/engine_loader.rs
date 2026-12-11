@@ -56,7 +56,7 @@ pub(crate) async fn build_project_engine(
     let loaded = load_project_units(project_dir)?;
     let secret_store = load_secret_store(project_dir)?;
     let mut builder = EngineBuilder::new()
-        .env(std::env::vars().collect())
+        .env(project.workflow_env(std::env::vars()))
         .secrets(Arc::new(secret_store) as Arc<dyn SecretStore>);
     if let Some(j) = journal {
         builder = builder.journal(j);
@@ -311,4 +311,35 @@ fn register_locked_wasi_nodes(
         *builder = next;
     }
     Ok(registered)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn project_engine_exposes_only_public_and_declared_env_to_workflows() {
+        let dir = std::env::temp_dir().join(format!("blok-env-allowlist-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("blok.json"),
+            r#"{"name":"demo","version":"0.1.0","env":["HOME"]}"#,
+        )
+        .unwrap();
+        let project = BlokProjectConfig::load(&dir).unwrap();
+        let assembled = build_project_engine(&dir, &project, None, None, None, None)
+            .await
+            .unwrap();
+        let env = assembled.engine.env();
+        // `cargo test` always runs with PATH and HOME set: only the declared one gets through.
+        assert!(env.contains_key("HOME"), "declared HOME missing: {env:?}");
+        assert!(!env.contains_key("PATH"), "undeclared PATH leaked: {env:?}");
+        assert!(
+            env.keys()
+                .all(|k| k == "HOME" || k.starts_with(crate::project::PUBLIC_ENV_PREFIX)),
+            "unexpected env keys: {:?}",
+            env.keys().collect::<Vec<_>>()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

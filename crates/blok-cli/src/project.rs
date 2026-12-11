@@ -59,9 +59,31 @@ pub struct BlokProjectConfig {
     pub observability: ProjectObservabilityConfig,
     #[serde(default, skip_serializing_if = "ProjectDefaultsConfig::is_empty")]
     pub defaults: ProjectDefaultsConfig,
+    /// Process environment variables workflows may read as `${env.NAME}`, besides every
+    /// `BLOK_PUBLIC_*` variable. Nothing else from the process environment reaches a workflow:
+    /// secrets belong in node `connections` (S10), never in `env`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<String>,
 }
 
+/// Prefix that exposes a process environment variable to workflows without declaring it.
+pub const PUBLIC_ENV_PREFIX: &str = "BLOK_PUBLIC_";
+
 impl BlokProjectConfig {
+    /// Filters the process environment down to what workflows may read as `${env.*}`:
+    /// `BLOK_PUBLIC_*` variables plus the names listed in `blok.json` `env`.
+    pub fn workflow_env<I>(&self, vars: I) -> BTreeMap<String, String>
+    where
+        I: IntoIterator<Item = (String, String)>,
+    {
+        vars.into_iter()
+            .filter(|(name, _)| {
+                name.starts_with(PUBLIC_ENV_PREFIX)
+                    || self.env.iter().any(|allowed| allowed == name)
+            })
+            .collect()
+    }
+
     pub fn load(project_dir: &Path) -> Result<Self, BlokError> {
         let path = project_dir.join("blok.json");
         let raw = std::fs::read_to_string(&path).map_err(|_| {
@@ -348,6 +370,27 @@ pub(crate) fn cli_io(op: &str, err: &std::io::Error) -> BlokError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workflow_env_keeps_only_blok_public_and_declared_names() {
+        let project: BlokProjectConfig =
+            serde_json::from_str(r#"{"name":"demo","version":"0.1.0","env":["REGION"]}"#).unwrap();
+        let vars = [
+            ("REGION", "eu"),
+            ("BLOK_PUBLIC_APP_URL", "https://app.example"),
+            ("DATABASE_URL", "postgres://user:pass@db/prod"),
+            ("AWS_SECRET_ACCESS_KEY", "never"),
+            ("BLOK_JWT_SECRET", "never"),
+            ("region", "case matters"),
+        ]
+        .map(|(k, v)| (k.to_owned(), v.to_owned()));
+        let env = project.workflow_env(vars);
+        assert_eq!(
+            env.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["BLOK_PUBLIC_APP_URL", "REGION"]
+        );
+        assert_eq!(env["REGION"], "eu");
+    }
 
     #[test]
     fn defaults_http_errors_merge_into_workflows_without_overwriting_overrides() {
