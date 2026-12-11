@@ -1,6 +1,6 @@
 {
   "name": "@blokjs/kernel",
-  "version": "3.0.0-alpha.0",
+  "version": "3.0.0-beta.1",
   "description": "Native Rust Blok 3 workflow engine binding for Node.js and Bun via N-API (WASI 0.2, HMAC, OpenAPI 3.1, durable execution, pluggable runtimes).",
   "license": "Apache-2.0",
   "repository": {
