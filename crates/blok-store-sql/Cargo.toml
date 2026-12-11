@@ -15,7 +15,7 @@ blok-engine.workspace = true
 async-trait.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]
-tokio.workspace = true
 blok-store-memory = { workspace = true, features = ["conformance"] }

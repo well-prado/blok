@@ -264,6 +264,7 @@ pub async fn cmd_dev(
     RuntimeManager::with_builtin_catalog().assert_project_ready(&project.runtimes, probe)?;
     let stores = open_stores(project_dir, db, memory).await?;
     let store_label = stores.label.clone();
+    let trace = Arc::clone(&stores.trace);
     let surface = Surface {
         authenticator: Some(Arc::new(DevBearerAuthenticator)),
         enable_studio: true,
@@ -286,7 +287,9 @@ pub async fn cmd_dev(
     } else {
         ServeApp::from(bundle)
     };
-    run_http_server(host, port, "dev", &store_label, true, false, 1_000, app).await
+    let out = run_http_server(host, port, "dev", &store_label, true, false, 1_000, app).await;
+    flush_traces(trace.as_ref()).await;
+    out
 }
 
 /// `blokctl serve` — production serverless server (`PORT`, `DATABASE_URL`, `BLOK_JWT_SECRET`, `--workers`, `SIGTERM` drain).
@@ -308,6 +311,7 @@ pub async fn cmd_serve(
         .or_else(|| std::env::var("BLOK_JWT_SECRET").ok());
     let stores = open_stores(project_dir, db.as_deref(), opts.memory).await?;
     let store_label = stores.label.clone();
+    let trace = Arc::clone(&stores.trace);
     let surface = Surface::production(jwt_secret, opts.enable_studio, opts.memory);
     let parts = ServerParts::new(
         project_dir,
@@ -318,7 +322,7 @@ pub async fn cmd_serve(
         surface,
     );
     let bundle = serving_generation(&parts).await?;
-    run_http_server(
+    let out = run_http_server(
         &opts.host,
         opts.port,
         "production",
@@ -328,7 +332,16 @@ pub async fn cmd_serve(
         opts.poll_ms,
         ServeApp::from(bundle),
     )
-    .await
+    .await;
+    flush_traces(trace.as_ref()).await;
+    out
+}
+
+/// Writes the traces a store still queues in memory before the process exits.
+async fn flush_traces(trace: &dyn TraceStore) {
+    if let Err(err) = trace.flush().await {
+        eprintln!("[blok] trace flush failed: {}", err.message);
+    }
 }
 
 /// Spawns the cooperative background worker loop processing due durable `wait` wakeups,

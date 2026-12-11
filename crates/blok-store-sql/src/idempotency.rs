@@ -28,7 +28,7 @@ impl IdempotencyStore for SqlStore {
         .bind(runtime_kind)
         .bind(key)
         .bind(to_i64(now_ms))
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *self.conn().await?)
         .await
         .map_err(|e| map_sql_err("idempotency.get", &e))?;
 
@@ -72,7 +72,7 @@ impl IdempotencyStore for SqlStore {
         .bind(key)
         .bind(value_json)
         .bind(expires_at)
-        .execute(&self.pool)
+        .execute(&mut *self.conn().await?)
         .await
         .map_err(|e| map_sql_err("idempotency.set", &e))?;
         Ok(())
@@ -84,7 +84,7 @@ impl IdempotencyStore for SqlStore {
              WHERE expires_at_ms IS NOT NULL AND expires_at_ms <= $1",
         )
         .bind(to_i64(now_ms))
-        .execute(&self.pool)
+        .execute(&mut *self.conn().await?)
         .await
         .map_err(|e| map_sql_err("idempotency.purge_expired", &e))?;
         Ok(res.rows_affected())

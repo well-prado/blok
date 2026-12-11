@@ -23,7 +23,7 @@ impl StudioMetadataStore for SqlStore {
         .bind(&record.key)
         .bind(value_json)
         .bind(to_i64(record.updated_at_ms))
-        .execute(&self.pool)
+        .execute(&mut *self.conn().await?)
         .await
         .map_err(|e| map_sql_err("metadata.put", &e))?;
         Ok(())
@@ -36,7 +36,7 @@ impl StudioMetadataStore for SqlStore {
         )
         .bind(namespace)
         .bind(key)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *self.conn().await?)
         .await
         .map_err(|e| map_sql_err("metadata.get", &e))?;
         row.as_ref().map(decode_metadata_row).transpose()
@@ -48,7 +48,7 @@ impl StudioMetadataStore for SqlStore {
              FROM blok_studio_metadata WHERE namespace = $1 ORDER BY meta_key ASC",
         )
         .bind(namespace)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.conn().await?)
         .await
         .map_err(|e| map_sql_err("metadata.list", &e))?;
         rows.iter().map(decode_metadata_row).collect()
@@ -59,7 +59,7 @@ impl StudioMetadataStore for SqlStore {
             sqlx::query("DELETE FROM blok_studio_metadata WHERE namespace = $1 AND meta_key = $2")
                 .bind(namespace)
                 .bind(key)
-                .execute(&self.pool)
+                .execute(&mut *self.conn().await?)
                 .await
                 .map_err(|e| map_sql_err("metadata.delete", &e))?;
         Ok(res.rows_affected() > 0)

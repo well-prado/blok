@@ -304,6 +304,11 @@ pub trait TraceStore: Send + Sync {
     async fn save_span(&self, span: &TraceSpan) -> Result<(), BlokError>;
     async fn query_runs(&self, query: &TraceQuery) -> Result<Vec<TraceRun>, BlokError>;
     async fn get_spans(&self, run_id: &str) -> Result<Vec<TraceSpan>, BlokError>;
+    /// Writes what an adapter queued in memory (call before the process exits); a store that
+    /// writes on every call has nothing to do.
+    async fn flush(&self) -> Result<(), BlokError> {
+        Ok(())
+    }
 }
 
 /// Scoped key-value metadata document for Studio (dashboards, saved filters, samples, webhooks).
