@@ -71,6 +71,14 @@ impl SqlStore {
             .begin()
             .await
             .map_err(|e| map_sql_err("trace.write.begin", &e))?;
+        if self.is_postgres {
+            // Traces are not replayed: a crash may lose the last few ms of them, never corrupt
+            // anything, and the batch stops holding a pooled connection through the WAL flush.
+            sqlx::query("SET LOCAL synchronous_commit = off")
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| map_sql_err("trace.write.async_commit", &e))?;
+        }
         for row in &rows {
             match row {
                 TraceRow::Run(run) => insert_run(&mut tx, run).await?,
