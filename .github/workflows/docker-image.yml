@@ -1,0 +1,69 @@
+name: blokctl Image
+
+# Publishes ghcr.io/well-prado/blokctl for a release, from the Linux binaries already
+# attached to it. The release workflow calls it after publishing; run it by hand to
+# publish (or republish) the image of an existing release.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, e.g. v3.0.0-beta.1
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    name: Publish ghcr.io/well-prado/blokctl
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag }}
+      IMAGE: ghcr.io/well-prado/blokctl
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download and verify the Linux binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir dist
+          gh release download "$TAG" --repo "${{ github.repository }}" --dir dist \
+            -p 'blokctl-x86_64-unknown-linux-gnu*' -p 'blokctl-aarch64-unknown-linux-gnu*'
+          (cd dist && sha256sum -c ./*.sha256)
+          mv dist/blokctl-x86_64-unknown-linux-gnu dist/blokctl-amd64
+          mv dist/blokctl-aarch64-unknown-linux-gnu dist/blokctl-arm64
+      - name: Tags
+        id: tags
+        run: |
+          version="${TAG#v}"
+          tags="$IMAGE:$version"
+          # Only a stable release moves latest.
+          case "$version" in *-*) ;; *) tags="$tags,$IMAGE:latest" ;; esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: dist
+          file: dockerfiles/Dockerfile.release
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.tags.outputs.version }}
+            org.opencontainers.image.description=The BLOK 3 blokctl CLI and server
+            org.opencontainers.image.licenses=Apache-2.0
