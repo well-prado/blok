@@ -178,40 +178,8 @@ test-results/
 # Runtime container artifacts
 .docker-runtime-cache/
 
-# ── SDK build artifacts ──────────────────────────────────────────────────
-
-# Go SDK
-sdks/go/cmd/server/server
-sdks/go/examples/*/main
-
-# Rust workspace & SDK
+# Rust workspace
 /target/
-sdks/rust/target/
-
-# Tauri host build artifacts
-apps/desktop/src-tauri/target/
-apps/desktop/src-tauri/gen/
-
-# Java SDK (Maven)
-sdks/java/target/
-
-# C# SDK (.NET)
-sdks/csharp/**/bin/
-sdks/csharp/**/obj/
-
-# PHP SDK (Composer)
-sdks/php/vendor/
-sdks/php/.phpunit.cache/
-sdks/php/composer.lock
-
-# Ruby SDK (Bundler)
-sdks/ruby/vendor/
-sdks/ruby/.bundle/
-sdks/ruby/Gemfile.lock
-sdks/ruby/pkg/
-
-# Dart SDK package cache and test/build artifacts
-sdks/dart/.dart_tool/
 
 # Lockfiles — bun project
 package-lock.json
@@ -232,17 +200,3 @@ skills-lock.json
 
 # Internal research dossiers (not part of the Mintlify docs site)
 research-notes/
-
-# cross-runtime e2e prepared build contexts (prepare-usernodes.ts)
-tests/e2e/cross-runtime/.build/
-
-# HMR dev-loop e2e scratch project (hmr-dev-loop.test.ts; removed on teardown,
-# ignored so a crashed run can't leave it staged)
-triggers/http/.hmr-e2e-tmp/
-
-# cross-runtime e2e shared claim-check directory (ADR 0014)
-tests/e2e/cross-runtime/.blobs/
-
-# `gen app-types --watch` scratch project (pagesTypes.test.ts; removed on
-# teardown, ignored so a crashed run cannot leave it staged)
-packages/cli/tests/fixtures/tmp-watch-*/

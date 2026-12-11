@@ -4,6 +4,16 @@ This directory is the canonical home for repository-wide architecture.
 Implementation issues and pull requests may refine an accepted decision, but
 they must not silently contradict it.
 
+> **Blok 3 status.** Since `d82cf306` this repository holds only the Rust core
+> (`crates/`) and Studio (`apps/studio`). Documents here that cite `core/`,
+> `packages/`, `triggers/`, `sdks/` or `apps/desktop` describe the removed Blok 1/2
+> TypeScript implementation; they stay as history (rule 5 below), not as a map of
+> the code. Local handlers in every language run on the persistent workers of
+> [ADR 0019](adr-0019-polyglot-local-workers.md), not on the per-language SDK
+> sidecars of ADR 0017 and runtime ADR 0002 (a remote gRPC sidecar stays
+> optional). Handlers reach the project database through
+> [ADR 0020](adr-0020-block-sql-on-host-database.md).
+
 ## Architecture programs
 
 - [Coding harness and enforced agent workflows](agent-harness/README.md)
@@ -18,6 +28,7 @@ they must not silently contradict it.
 - [ADR 0003 — Zig runtime: transport decision (deferred)](runtime/adr/0003-zig-transport-decision.md)
 - [ADR 0017 — Elixir/BEAM runtime sidecar](adr-0017-elixir-beam-runtime.md)
 - [ADR 0018 — Serverless HTTP lifecycle and capability contract](adr-0018-serverless-http-lifecycle.md)
+- [ADR 0019 — Polyglot local workers](adr-0019-polyglot-local-workers.md)
 - [ADR 0020 — Official blocks keep their rows in the project database](adr-0020-block-sql-on-host-database.md)
 
 ## Decision governance
