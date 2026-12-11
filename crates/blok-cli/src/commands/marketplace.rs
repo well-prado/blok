@@ -167,10 +167,18 @@ pub fn cmd_upgrade_block(project_dir: &Path, block_name: &str) -> Result<String,
     let manifest = BlockInstallManifest::load(
         &project_dir.join(format!("blocks/{}.block.json", template.slug)),
     )?;
-    let moved_to_database = template
-        .files_for(&manifest.adapter)
-        .iter()
-        .any(|f| f.content.contains("ctx.sql("));
+    // Blocks before 2.0.0 (ADR 0020) kept their rows in `.blok/blocks.sqlite`; from 2.x they move nothing.
+    let was_before_ctx_sql = report
+        .from_version
+        .split('.')
+        .next()
+        .and_then(|major| major.parse::<u32>().ok())
+        .is_some_and(|major| major < 2);
+    let moved_to_database = was_before_ctx_sql
+        && template
+            .files_for(&manifest.adapter)
+            .iter()
+            .any(|f| f.content.contains("ctx.sql("));
     if moved_to_database && project_dir.join(".blok/blocks.sqlite").is_file() {
         out.push_str(
             "Note: this block now keeps its rows in the project database (blokctl dev: .blok/dev.sqlite, \

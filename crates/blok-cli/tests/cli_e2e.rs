@@ -430,7 +430,8 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_and_openapi()
         .unwrap();
     assert_eq!(dev_tok_rejected.status(), StatusCode::UNAUTHORIZED);
 
-    // Valid HS256 JWT passes production auth and executes `/auth/me`!
+    // Valid HS256 JWT passes production auth and executes `/auth/me`, which finds no such user:
+    // 401 `unknown_user` from the handler, not the trigger's missing/invalid token.
     let valid_jwt = sign_jwt_hs256(
         b"prod-super-secret",
         &json!({ "sub": "usr_prod_42", "roles": ["admin"], "exp": 4_102_444_800_u64 }),
@@ -447,14 +448,14 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_and_openapi()
         )
         .await
         .unwrap();
-    assert_eq!(prod_me.status(), StatusCode::OK);
+    assert_eq!(prod_me.status(), StatusCode::UNAUTHORIZED);
     let prod_me_json: Value = serde_json::from_slice(
         &axum::body::to_bytes(prod_me.into_body(), 64 * 1024)
             .await
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(prod_me_json["subject"], "usr_prod_42");
+    assert_eq!(prod_me_json["error"], "unknown_user", "{prod_me_json}");
 
     // The ejected login receives the server's `jwt` connection and issues a real HS256 JWT.
     let (prod_login_status, prod_login) = post_login(&prod_app, dev_creds).await;
@@ -1716,11 +1717,16 @@ async fn upgrade_block_moves_a_pre_adr_0020_sql_block_to_the_project_database() 
         .await
         .unwrap();
     assert!(
-        out.contains("(1.0.0 -> 2.1.0)") && out.contains(" 0 conflict(s)"),
+        out.contains("(1.0.0 -> 2.2.0)") && out.contains(" 0 conflict(s)"),
         "{out}"
     );
     assert!(out.contains("are not copied"), "{out}");
     run_args(&dir, &["check"], &probe).await.unwrap();
+    // Upgrading again (2.x -> 2.x) moves no rows, so it says nothing about them.
+    let again = run_args(&dir, &["upgrade", "block", "@blok/auth"], &probe)
+        .await
+        .unwrap();
+    assert!(!again.contains("are not copied"), "{again}");
 
     // The sign-up edit survived the merge, and the new row lands in the project database.
     let login = run_wf_json(&dir, "workflows/auth/login@1", creds, &probe).await;

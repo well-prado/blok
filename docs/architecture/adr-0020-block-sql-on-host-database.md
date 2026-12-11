@@ -148,9 +148,12 @@ its tables with no retry.
 - These six blocks move to `2.0.0`. `blokctl upgrade block @blok/<name>`
   rewrites an ejected `sql` block with the existing 3-way merge, keeping the
   project's own edits (for example `allowSignup: true`). Rows already in
-  `.blok/blocks.sqlite` are not copied; the command says so when that file
-  exists. `2.1.0` drops the handlers' retry of that `CREATE TABLE`, which the
-  host's lock made unneeded.
+  `.blok/blocks.sqlite` are not copied; the command says so when the upgrade
+  starts from a `1.x` block and that file exists. `2.1.0` drops the handlers'
+  retry of that `CREATE TABLE`, which the host's lock made unneeded.
+  `@blok/auth` `2.2.0`: `GET /auth/me` answers `401 unknown_user` when no user
+  matches the token's subject (deleted, or a token signed elsewhere), so a
+  client signs in again instead of trusting a profile that is gone.
 
 ## Consequences
 

@@ -22,7 +22,7 @@ use crate::layer2::{BlockFile, BlockTemplate};
 /// Built-in modular block catalog (8 official blocks).
 pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
     vec![
-        auth_block_template("2.1.0"),
+        auth_block_template("2.2.0"),
         billing_block_template("2.1.0"),
         notifications_block_template("2.1.0"),
         storage_block_template("1.0.0"),
@@ -413,6 +413,7 @@ const AUTH_PROFILE_CONTRACT: &str = r#"{
     "required": ["subject", "adapter"],
     "additionalProperties": false
   },
+  "errors": ["unknown_user"],
   "effects": ["db"],
   "connections": { "db": { "provider": "sqlite", "optional": true } }
 }
@@ -447,7 +448,7 @@ const AUTH_ME_WORKFLOW: &str = r#"{
   "description": "Returns the currently authenticated principal ({{ADAPTER}}).",
   "version": "1.0.0",
   "trigger": {
-    "http": { "method": "GET", "path": "/auth/me", "auth": { "mode": "required" } }
+    "http": { "method": "GET", "path": "/auth/me", "auth": { "mode": "required" }, "errors": { "unknown_user": 401 } }
   },
   "steps": [
     {
@@ -989,7 +990,7 @@ mod tests {
         let report = upgrade_block(&dir, "auth", &current).unwrap();
         assert_eq!(
             (report.from_version.as_str(), report.to_version.as_str()),
-            ("1.0.0", "2.1.0")
+            ("1.0.0", "2.2.0")
         );
         assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
         let merged = std::fs::read_to_string(&login).unwrap();

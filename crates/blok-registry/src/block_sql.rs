@@ -128,7 +128,15 @@ function ensureSchema(ctx) {
 export default async function execute(input, ctx) {
   await ensureSchema(ctx);
   const { rows } = await ctx.sql("SELECT id, adapter FROM blok_auth_users WHERE id = $1", [input.subject]);
-  return { subject: rows[0]?.id || input.subject, adapter: rows[0]?.adapter || "{{ADAPTER}}" };
+  if (!rows[0]) throw unknownUser();
+  return { subject: rows[0].id, adapter: rows[0].adapter };
+}
+
+// A valid token whose user is gone (deleted, or signed by something else): the client should sign in again.
+function unknownUser() {
+  const err = new Error("No user matches this token.");
+  err.code = "unknown_user";
+  return err;
 }
 "#;
 
@@ -417,6 +425,7 @@ pub(crate) const AUTH_PROFILE_CONTRACT: &str = r#"{
     "required": ["subject", "adapter"],
     "additionalProperties": false
   },
+  "errors": ["unknown_user"],
   "effects": ["db"]
 }
 "#;
@@ -450,7 +459,7 @@ pub(crate) const AUTH_ME_WORKFLOW: &str = r#"{
   "description": "Returns the currently authenticated principal ({{ADAPTER}}).",
   "version": "1.0.0",
   "trigger": {
-    "http": { "method": "GET", "path": "/auth/me", "auth": { "mode": "required" } }
+    "http": { "method": "GET", "path": "/auth/me", "auth": { "mode": "required" }, "errors": { "unknown_user": 401 } }
   },
   "steps": [
     {

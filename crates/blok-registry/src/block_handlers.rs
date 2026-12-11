@@ -149,7 +149,13 @@ async function openDb(ctx) {
 export default async function execute(input, ctx) {
   const db = await openDb(ctx);
   const row = db.prepare("SELECT id, adapter FROM blok_auth_users WHERE id = ?").get(input.subject);
-  return { subject: row?.id || input.subject, adapter: row?.adapter || "{{ADAPTER}}" };
+  if (!row) {
+    // A valid token whose user is gone (deleted, or signed by something else): sign in again.
+    const err = new Error("No user matches this token.");
+    err.code = "unknown_user";
+    throw err;
+  }
+  return { subject: row.id, adapter: row.adapter };
 }
 "#;
 
