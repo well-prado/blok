@@ -617,3 +617,92 @@ async fn durable_wait_and_resume_preserves_authenticated_principal() {
     assert_eq!(resumed["subject"], "usr_wait_99");
     assert_eq!(resumed["tenant"], "tenant_acme");
 }
+
+#[tokio::test]
+async fn durable_run_header_never_persists_credential_headers_or_cookies() {
+    use blok_engine::{REDACTED, TraceQuery, TraceStore};
+
+    let store = Arc::new(MemoryStore::new());
+    let wf = Workflow {
+        schema: None,
+        name: "Echo".to_owned(),
+        description: None,
+        version: Some("1.0.0".to_owned()),
+        trigger: Some(Trigger {
+            http: Some(HttpTrigger {
+                method: HttpMethod::Post,
+                path: "/echo".to_owned(),
+                accept: None,
+                status: Some(200),
+                errors: BTreeMap::new(),
+                signature: None,
+                auth: None,
+            }),
+            ..Trigger::default()
+        }),
+        steps: vec![Entry::Step(Step {
+            name: "echo".to_owned(),
+            node: "auth/whoami@1".to_owned(),
+            inputs: OrderedInputs::from([
+                ("subject".to_owned(), json!("${request.body.subject}")),
+                ("tenant".to_owned(), json!("${request.body.tenant}")),
+            ]),
+            connect: BTreeMap::new(),
+            condition: None,
+            each: None,
+            concurrency: None,
+            on_error: None,
+            undo: None,
+        })],
+        result: None,
+    };
+    let (engine, _) = EngineBuilder::new()
+        .node(Arc::new(WhoAmINode(whoami_contract())))
+        .workflow("workflows/echo@1", wf.clone())
+        .journal(Arc::clone(&store) as Arc<dyn RunJournal>)
+        .trace_store(Arc::clone(&store) as Arc<dyn TraceStore>)
+        .build()
+        .unwrap();
+    let binding = http_binding("workflows/echo@1", &wf, &BTreeMap::new())
+        .unwrap()
+        .unwrap();
+
+    let mut req = HttpRequest {
+        method: "POST".to_owned(),
+        body: json!({ "subject": "usr_1", "tenant": "org_acme" }),
+        ..HttpRequest::default()
+    };
+    for (name, value) in [
+        ("authorization", "Bearer eyJhbGciOi.secret.sig"),
+        ("cookie", "sid=s3cr3t-session; theme=dark"),
+        ("x-api-key", "sk_live_never_store_me"),
+        ("x-tenant", "org_acme"),
+    ] {
+        req.headers
+            .insert(name.to_owned(), HeaderValue::Single(value.to_owned()));
+    }
+    let res = answer(&binding, &engine, &req, &AnswerOptions::default()).await;
+    assert_eq!(res.status, 200);
+    assert_eq!(res.body["tenant"], "org_acme");
+
+    let runs = store
+        .query_runs(&TraceQuery {
+            workflow_id: None,
+            ok: None,
+            limit: 10,
+        })
+        .await
+        .unwrap();
+    assert_eq!(runs.len(), 1);
+    let record = store.get_run(&runs[0].run_id).await.unwrap().unwrap();
+    let persisted = serde_json::to_string(&record.input).unwrap();
+    for secret in ["eyJhbGciOi", "s3cr3t-session", "sk_live_never_store_me"] {
+        assert!(!persisted.contains(secret), "{secret} leaked: {persisted}");
+    }
+    assert_eq!(record.input["headers"]["authorization"], REDACTED);
+    assert_eq!(record.input["headers"]["cookie"], REDACTED);
+    assert_eq!(record.input["headers"]["x-api-key"], REDACTED);
+    assert_eq!(record.input["cookies"]["sid"], REDACTED);
+    assert_eq!(record.input["headers"]["x-tenant"], "org_acme");
+    assert_eq!(record.input["body"]["subject"], "usr_1");
+}

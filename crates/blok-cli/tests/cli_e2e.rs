@@ -40,6 +40,29 @@ fn fresh_dir(label: &str) -> PathBuf {
     dir
 }
 
+async fn post_login(app: &axum::Router, creds: &str) -> (StatusCode, Value) {
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/auth/login")
+                .header("content-type", "application/json")
+                .body(Body::from(creds.to_owned()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = res.status();
+    let bytes = axum::body::to_bytes(res.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
 async fn run_args(
     dir: &Path,
     args: &[&str],
@@ -274,10 +297,29 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_openapi_and_m
             .with_binary("node", "v22.14.0")
             .with_binary("python3", "Python 3.12.5"),
     ) as Arc<dyn HostBinaryProbe>;
-    let dev_server = build_project_dev_server(&dir, None, dev_probe)
+    let dev_server = build_project_dev_server(&dir, None, Arc::clone(&dev_probe))
         .await
         .unwrap();
     let dev_app = dev_server.into_router();
+    let dev_creds = r#"{"email":"dev@blok.dev","password":"secret123"}"#;
+
+    // Sign-up is off by default: an unknown email is refused, never auto-registered.
+    let (refused, _) = post_login(&dev_app, dev_creds).await;
+    assert_eq!(refused, StatusCode::UNAUTHORIZED);
+
+    // Enabling it is an explicit edit of the ejected login workflow.
+    let login_wf = dir.join("workflows/v1/auth/login/login.json");
+    let login_src = std::fs::read_to_string(&login_wf).unwrap();
+    assert!(login_src.contains(r#""allowSignup": false"#));
+    std::fs::write(
+        &login_wf,
+        login_src.replace(r#""allowSignup": false"#, r#""allowSignup": true"#),
+    )
+    .unwrap();
+    let dev_app = build_project_dev_server(&dir, None, dev_probe)
+        .await
+        .unwrap()
+        .into_router();
 
     let hello_res = dev_app
         .clone()
@@ -300,28 +342,14 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_openapi_and_m
     .unwrap();
     assert_eq!(hello_json["greeting"], "Hello, Wellington!");
 
-    let login_res = dev_app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/auth/login")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"email":"dev@blok.dev","password":"secret123"}"#,
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(login_res.status(), StatusCode::OK);
-    let login_json: Value = serde_json::from_slice(
-        &axum::body::to_bytes(login_res.into_body(), 64 * 1024)
-            .await
-            .unwrap(),
-    )
-    .unwrap();
+    let (login_status, login_json) = post_login(&dev_app, dev_creds).await;
+    assert_eq!(login_status, StatusCode::OK);
     let token = login_json["token"].as_str().unwrap();
+    // No `jwt` connection bound yet: only `blokctl dev` accepts this token.
+    assert!(
+        token.starts_with("dev:usr_"),
+        "unexpected dev token {token}"
+    );
 
     let me_res = dev_app
         .clone()
@@ -391,6 +419,23 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_openapi_and_m
         .unwrap_err();
     assert_eq!(missing_auth.code, "missing_authenticator");
 
+    // Bind the declared `jwt` connection to the secret `serve` verifies with.
+    run_args(
+        &dir,
+        &[
+            "connection",
+            "add",
+            "jwt",
+            "--name",
+            "jwt",
+            "--field",
+            "secret=prod-super-secret",
+        ],
+        &probe,
+    )
+    .await
+    .unwrap();
+
     let prod_app = build_project_prod_server(
         &dir,
         Some("prod-super-secret"),
@@ -450,6 +495,26 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_openapi_and_m
     )
     .unwrap();
     assert_eq!(prod_me_json["subject"], "usr_prod_42");
+
+    // The ejected login now receives the `jwt` connection and issues a real HS256 JWT.
+    let (prod_login_status, prod_login) = post_login(&prod_app, dev_creds).await;
+    assert_eq!(prod_login_status, StatusCode::OK);
+    let issued = prod_login["token"].as_str().unwrap();
+    assert!(!issued.starts_with("dev:"), "login still issues dev tokens");
+    assert_eq!(issued.split('.').count(), 3);
+    let me_with_issued = prod_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/auth/me")
+                .header("authorization", format!("Bearer {issued}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(me_with_issued.status(), StatusCode::OK);
 
     // Production Studio (`serve --studio`) MUST require valid Bearer JWT (401 without, 200 with JWT)
     let prod_studio_app =
@@ -1086,6 +1151,21 @@ async fn run_wf_json(dir: &Path, wf: &str, input: &str, probe: &FakeBinaryProbe)
 
 async fn verify_auth_and_data_blocks(dir: &Path, probe: &FakeBinaryProbe) {
     let creds = r#"{"body":{"email":"a@b.dev","password":"password123"}}"#;
+    let refused = run_args(
+        dir,
+        &["run", "workflows/auth/login@1", "--input", creds],
+        probe,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code, "invalid_credentials");
+    let login_wf = dir.join("workflows/v1/auth/login/login.json");
+    let login_src = std::fs::read_to_string(&login_wf).unwrap();
+    std::fs::write(
+        &login_wf,
+        login_src.replace(r#""allowSignup": false"#, r#""allowSignup": true"#),
+    )
+    .unwrap();
     let login1 = run_wf_json(dir, "workflows/auth/login@1", creds, probe).await;
     let login2 = run_wf_json(dir, "workflows/auth/login@1", creds, probe).await;
     assert_eq!(login1["userId"], login2["userId"]);
@@ -1127,6 +1207,41 @@ async fn verify_io_blocks(
     hook_port: u16,
     got_sig: &Arc<std::sync::Mutex<String>>,
 ) {
+    // Signing blocks fail closed until their secret connection is bound.
+    let unsigned = run_args(
+        dir,
+        &[
+            "run",
+            "workflows/storage/upload@1",
+            "--input",
+            r#"{"body":{"key":"docs/a.pdf"}}"#,
+        ],
+        probe,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(unsigned.code, "missing_connection");
+    for (provider, name, secret) in [
+        ("s3", "storage", "secret=test-storage-signing-key"),
+        ("webhooks", "webhooks", "secret=whsec_test_signing_secret"),
+    ] {
+        run_args(
+            dir,
+            &[
+                "connection",
+                "add",
+                provider,
+                "--name",
+                name,
+                "--field",
+                secret,
+            ],
+            probe,
+        )
+        .await
+        .unwrap();
+    }
+
     let presign = run_wf_json(
         dir,
         "workflows/storage/upload@1",

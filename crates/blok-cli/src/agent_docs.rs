@@ -109,6 +109,7 @@ blokctl monitor --host http://127.0.0.1:3000 [--once]     # Real-time terminal m
 - Reuse built-in `@blok/*` blocks before creating auth, billing, storage, queue, mail, notifications, webhooks, or teams from scratch.
 - Keep node `output` schemas closed (`"additionalProperties": false`) and declare every business error in `"errors"`.
 - Read external secrets from `ctx.connections` (configured via `blokctl connection add`), never `process.env` / `os.environ`.
+- `${env.NAME}` in a workflow only sees `BLOK_PUBLIC_*` variables and names listed in `blok.json` `"env": [...]`.
 - Never use `${auth.*}` without `"auth": { "mode": "required" }` on the trigger.
 - Always run `blokctl check` and `blokctl doctor` after edits.
 "#;

@@ -100,6 +100,7 @@ pub struct RunRecord {
     pub run_id: String,
     pub workflow_id: String,
     pub status: RunStatus,
+    /// Trigger input with credential headers and cookies redacted (`redact_run_input`).
     pub input: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<Principal>,

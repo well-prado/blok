@@ -29,6 +29,7 @@ pub struct BlockTemplate {
     pub version: String,
     pub description: String,
     pub supported_adapters: Vec<String>,
+    /// Runtimes able to execute the block's handlers; the project needs at least one of them.
     pub required_runtimes: Vec<String>,
     pub files: Vec<BlockFile>,
 }

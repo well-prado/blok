@@ -3,7 +3,7 @@
 //! Each block ejects clean, 100% editable JSON workflows + node contracts passing `blokctl check`
 //! and `OpenAPI` 3.1 generation out of the box.
 
-use blok_domain::RUNTIME_WASI;
+use blok_domain::{RUNTIME_BUN, RUNTIME_NODEJS};
 
 use crate::block_handlers::{
     AUTH_PROFILE_HANDLER, AUTH_VERIFY_HANDLER, BILLING_INVOICE_HANDLER, MAIL_SEND_HANDLER,
@@ -48,7 +48,8 @@ fn block(
         version: version.to_owned(),
         description: description.to_owned(),
         supported_adapters: adapters.iter().map(|s| (*s).to_owned()).collect(),
-        required_runtimes: vec![RUNTIME_WASI.to_owned()],
+        // Handlers are portable `.mjs` modules: they run on Node.js 22+ or Bun.
+        required_runtimes: vec![RUNTIME_NODEJS.to_owned(), RUNTIME_BUN.to_owned()],
         files: files
             .iter()
             .map(|(p, c)| BlockFile {
@@ -241,10 +242,14 @@ fn teams_block_template(version: &str) -> BlockTemplate {
 
 const AUTH_VERIFY_CONTRACT: &str = r#"{
   "id": "auth/verify-credentials@1",
-  "description": "Verifies email/password credentials against the {{ADAPTER}} user store.",
+  "description": "Verifies email/password credentials against the {{ADAPTER}} user store. Unknown emails are refused unless the step passes allowSignup: true. Bind the jwt connection (secret = BLOK_JWT_SECRET) to issue HS256 tokens; without it only `blokctl dev` accepts the returned dev: token.",
   "input": {
     "type": "object",
-    "properties": { "email": { "type": "string" }, "password": { "type": "string" } },
+    "properties": {
+      "email": { "type": "string" },
+      "password": { "type": "string" },
+      "allowSignup": { "type": "boolean" }
+    },
     "required": ["email", "password"]
   },
   "output": {
@@ -254,7 +259,11 @@ const AUTH_VERIFY_CONTRACT: &str = r#"{
     "additionalProperties": false
   },
   "errors": ["invalid_credentials"],
-  "effects": ["db"]
+  "effects": ["db"],
+  "connections": {
+    "jwt": { "provider": "jwt", "optional": true },
+    "db": { "provider": "sqlite", "optional": true }
+  }
 }
 "#;
 
@@ -272,7 +281,8 @@ const AUTH_PROFILE_CONTRACT: &str = r#"{
     "required": ["subject", "adapter"],
     "additionalProperties": false
   },
-  "effects": ["db"]
+  "effects": ["db"],
+  "connections": { "db": { "provider": "sqlite", "optional": true } }
 }
 "#;
 
@@ -288,7 +298,12 @@ const AUTH_LOGIN_WORKFLOW: &str = r#"{
     {
       "name": "session",
       "node": "auth/verify-credentials@1",
-      "inputs": { "email": "${request.body.email}", "password": "${request.body.password}" }
+      "inputs": {
+        "email": "${request.body.email}",
+        "password": "${request.body.password}",
+        "allowSignup": false
+      },
+      "connect": { "jwt": "jwt", "db": "blocks-db" }
     }
   ]
 }
@@ -303,7 +318,12 @@ const AUTH_ME_WORKFLOW: &str = r#"{
     "http": { "method": "GET", "path": "/auth/me", "auth": { "mode": "required" } }
   },
   "steps": [
-    { "name": "me", "node": "auth/profile@1", "inputs": { "subject": "${auth.subject}" } }
+    {
+      "name": "me",
+      "node": "auth/profile@1",
+      "inputs": { "subject": "${auth.subject}" },
+      "connect": { "db": "blocks-db" }
+    }
   ]
 }
 "#;
@@ -322,7 +342,8 @@ const BILLING_INVOICE_CONTRACT: &str = r#"{
     "required": ["invoiceId"],
     "additionalProperties": false
   },
-  "effects": ["db"]
+  "effects": ["db"],
+  "connections": { "db": { "provider": "sqlite", "optional": true } }
 }
 "#;
 
@@ -336,7 +357,8 @@ const BILLING_CHECKOUT_WORKFLOW: &str = r#"{
     {
       "name": "invoice",
       "node": "billing/record-invoice@1",
-      "inputs": { "amount": "${request.body.amount}", "currency": "USD" }
+      "inputs": { "amount": "${request.body.amount}", "currency": "USD" },
+      "connect": { "db": "blocks-db" }
     }
   ]
 }
@@ -356,7 +378,8 @@ const NOTIF_DISPATCH_CONTRACT: &str = r#"{
     "required": ["delivered"],
     "additionalProperties": false
   },
-  "effects": ["network"]
+  "effects": ["network"],
+  "connections": { "db": { "provider": "sqlite", "optional": true } }
 }
 "#;
 
@@ -370,7 +393,8 @@ const NOTIF_SEND_WORKFLOW: &str = r#"{
     {
       "name": "send",
       "node": "notifications/dispatch@1",
-      "inputs": { "recipient": "${request.body.recipient}", "message": "${request.body.message}" }
+      "inputs": { "recipient": "${request.body.recipient}", "message": "${request.body.message}" },
+      "connect": { "db": "blocks-db" }
     }
   ]
 }
@@ -378,7 +402,7 @@ const NOTIF_SEND_WORKFLOW: &str = r#"{
 
 const STORAGE_PRESIGN_CONTRACT: &str = r#"{
   "id": "storage/presign-upload@1",
-  "description": "Generates a short-lived presigned upload URL ({{ADAPTER}}).",
+  "description": "Generates a short-lived presigned upload URL ({{ADAPTER}}), signed with the storage connection secret.",
   "input": {
     "type": "object",
     "properties": { "key": { "type": "string" }, "contentType": { "type": "string" } },
@@ -390,7 +414,8 @@ const STORAGE_PRESIGN_CONTRACT: &str = r#"{
     "required": ["uploadUrl", "expiresInSec"],
     "additionalProperties": false
   },
-  "effects": ["network"]
+  "effects": ["network"],
+  "connections": { "storage": { "provider": "{{ADAPTER}}" } }
 }
 "#;
 
@@ -404,7 +429,8 @@ const STORAGE_UPLOAD_WORKFLOW: &str = r#"{
     {
       "name": "presign",
       "node": "storage/presign-upload@1",
-      "inputs": { "key": "${request.body.key}", "contentType": "${request.body.contentType}" }
+      "inputs": { "key": "${request.body.key}", "contentType": "${request.body.contentType}" },
+      "connect": { "storage": "storage" }
     }
   ]
 }
@@ -424,7 +450,8 @@ const QUEUE_ENQUEUE_CONTRACT: &str = r#"{
     "required": ["jobId"],
     "additionalProperties": false
   },
-  "effects": ["db"]
+  "effects": ["db"],
+  "connections": { "db": { "provider": "sqlite", "optional": true } }
 }
 "#;
 
@@ -438,7 +465,8 @@ const QUEUE_ENQUEUE_WORKFLOW: &str = r#"{
     {
       "name": "job",
       "node": "queue/enqueue-job@1",
-      "inputs": { "queue": "${request.params.queue}", "payload": "${request.body}" }
+      "inputs": { "queue": "${request.params.queue}", "payload": "${request.body}" },
+      "connect": { "db": "dispatch-db" }
     }
   ]
 }
@@ -458,7 +486,8 @@ const MAIL_SEND_CONTRACT: &str = r#"{
     "required": ["messageId"],
     "additionalProperties": false
   },
-  "effects": ["network"]
+  "effects": ["network"],
+  "connections": { "mail": { "provider": "{{ADAPTER}}", "optional": true } }
 }
 "#;
 
@@ -476,7 +505,8 @@ const MAIL_SEND_WORKFLOW: &str = r#"{
         "to": "${request.body.to}",
         "template": "${request.body.template}",
         "subject": "${request.body.subject}"
-      }
+      },
+      "connect": { "mail": "mail" }
     }
   ]
 }
@@ -498,7 +528,11 @@ const WEBHOOK_DELIVER_CONTRACT: &str = r#"{
   },
   "idempotent": true,
   "retries": 3,
-  "effects": ["network"]
+  "effects": ["network"],
+  "connections": {
+    "webhooks": { "provider": "webhooks" },
+    "db": { "provider": "sqlite", "optional": true }
+  }
 }
 "#;
 
@@ -516,7 +550,8 @@ const WEBHOOK_DELIVER_WORKFLOW: &str = r#"{
         "url": "${request.body.url}",
         "event": "${request.body.event}",
         "payload": "${request.body.payload}"
-      }
+      },
+      "connect": { "webhooks": "webhooks", "db": "blocks-db" }
     }
   ]
 }
@@ -536,7 +571,8 @@ const TEAMS_CREATE_CONTRACT: &str = r#"{
     "required": ["teamId", "name"],
     "additionalProperties": false
   },
-  "effects": ["db"]
+  "effects": ["db"],
+  "connections": { "db": { "provider": "sqlite", "optional": true } }
 }
 "#;
 
@@ -552,8 +588,176 @@ const TEAMS_CREATE_WORKFLOW: &str = r#"{
     {
       "name": "team",
       "node": "teams/create@1",
-      "inputs": { "ownerId": "${auth.subject}", "name": "${request.body.name}" }
+      "inputs": { "ownerId": "${auth.subject}", "name": "${request.body.name}" },
+      "connect": { "db": "blocks-db" }
     }
   ]
 }
 "#;
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use serde_json::Value;
+
+    use super::{builtin_block_catalog, find_builtin_block};
+    use crate::layer2::BlockTemplate;
+
+    /// Handles a handler reads through `ctx?.connections?.<handle>`.
+    fn handles_read_by(handler: &str) -> BTreeSet<String> {
+        handler
+            .split("connections?.")
+            .skip(1)
+            .filter_map(|rest| {
+                let handle: String = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                (!handle.is_empty()).then_some(handle)
+            })
+            .collect()
+    }
+
+    fn rendered(block: &BlockTemplate, suffix: &str) -> Vec<(String, String)> {
+        let adapter = &block.supported_adapters[0];
+        block
+            .files
+            .iter()
+            .filter(|f| f.relative_path.ends_with(suffix))
+            .map(|f| {
+                (
+                    f.relative_path.clone(),
+                    f.content.replace("{{ADAPTER}}", adapter),
+                )
+            })
+            .collect()
+    }
+
+    fn workflow_steps(block: &BlockTemplate) -> Vec<Value> {
+        rendered(block, ".json")
+            .into_iter()
+            .filter(|(path, _)| path.starts_with("workflows/"))
+            .flat_map(|(_, raw)| {
+                let wf: Value = serde_json::from_str(&raw).unwrap();
+                wf["steps"].as_array().cloned().unwrap_or_default()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_connection_a_block_handler_reads_is_declared_and_bound() {
+        for block in builtin_block_catalog() {
+            let steps = workflow_steps(&block);
+            for (contract_path, raw) in rendered(&block, ".contract.json") {
+                let contract: Value = serde_json::from_str(&raw).unwrap();
+                let declared: BTreeMap<String, Value> = contract["connections"]
+                    .as_object()
+                    .map(|m| m.clone().into_iter().collect())
+                    .unwrap_or_default();
+                let handler_path = contract_path.replace(".contract.json", ".mjs");
+                let handler = block
+                    .files
+                    .iter()
+                    .find(|f| f.relative_path == handler_path)
+                    .unwrap();
+                for handle in handles_read_by(&handler.content) {
+                    assert!(
+                        declared.contains_key(&handle),
+                        "{handler_path} reads ctx.connections.{handle}, undeclared in {contract_path}"
+                    );
+                }
+                let node_id = contract["id"].as_str().unwrap();
+                for step in steps.iter().filter(|s| s["node"] == node_id) {
+                    for handle in declared.keys() {
+                        assert!(
+                            step["connect"][handle].is_string(),
+                            "{} step {} does not bind connection \"{handle}\"",
+                            block.name,
+                            step["name"]
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn required_runtimes_can_run_every_block_handler() {
+        use blok_domain::{RUNTIME_BUN, RUNTIME_NODEJS, RUNTIME_PYTHON3};
+
+        for block in builtin_block_catalog() {
+            assert!(!block.required_runtimes.is_empty(), "{}", block.name);
+            for file in block
+                .files
+                .iter()
+                .filter(|f| f.relative_path.starts_with("nodes/"))
+            {
+                if file.relative_path.ends_with(".contract.json") {
+                    continue;
+                }
+                let Some((_, ext)) = file.relative_path.rsplit_once('.') else {
+                    panic!("{} has no extension", file.relative_path);
+                };
+                let runners: &[&str] = match ext {
+                    "mjs" | "js" | "ts" => &[RUNTIME_NODEJS, RUNTIME_BUN],
+                    "py" => &[RUNTIME_PYTHON3],
+                    other => panic!("{}: unexpected handler extension .{other}", block.name),
+                };
+                for runtime in &block.required_runtimes {
+                    assert!(
+                        runners.contains(&runtime.as_str()),
+                        "{} declares {runtime}, which cannot run {}",
+                        block.name,
+                        file.relative_path
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn auth_login_refuses_unknown_users_unless_signup_is_enabled() {
+        let auth = find_builtin_block("@blok/auth").unwrap();
+        let login_step = workflow_steps(&auth)
+            .into_iter()
+            .find(|s| s["node"] == "auth/verify-credentials@1")
+            .unwrap();
+        assert_eq!(login_step["inputs"]["allowSignup"], Value::Bool(false));
+        let handler = &auth
+            .files
+            .iter()
+            .find(|f| f.relative_path.ends_with("verify-credentials.mjs"))
+            .unwrap()
+            .content;
+        assert!(handler.contains("if (!row && input.allowSignup === true)"));
+        assert_eq!(handler.matches("INSERT INTO blok_auth_users").count(), 1);
+    }
+
+    #[test]
+    fn signing_blocks_require_their_secret_connection() {
+        for (block_name, handle, handler_name) in [
+            ("@blok/storage", "storage", "presign/presign.mjs"),
+            ("@blok/webhooks", "webhooks", "deliver/deliver.mjs"),
+        ] {
+            let block = find_builtin_block(block_name).unwrap();
+            let (_, raw) = rendered(&block, ".contract.json").remove(0);
+            let contract: Value = serde_json::from_str(&raw).unwrap();
+            assert_ne!(
+                contract["connections"][handle]["optional"],
+                Value::Bool(true),
+                "{block_name} must fail closed without its {handle} connection"
+            );
+            let handler = &block
+                .files
+                .iter()
+                .find(|f| f.relative_path.ends_with(handler_name))
+                .unwrap()
+                .content;
+            assert!(
+                !handler.contains(&format!("connections?.{handle}?.secret ||")),
+                "{block_name} falls back to a hardcoded signing secret"
+            );
+        }
+    }
+}

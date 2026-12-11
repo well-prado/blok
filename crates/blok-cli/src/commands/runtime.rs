@@ -117,6 +117,7 @@ pub fn cmd_init(
         runtimes: rt_cfg.clone(),
         observability: ProjectObservabilityConfig::default(),
         defaults: ProjectDefaultsConfig::default(),
+        env: Vec::new(),
     }
     .save(project_dir)?;
     write_starter_files(project_dir, &rt_cfg)?;
