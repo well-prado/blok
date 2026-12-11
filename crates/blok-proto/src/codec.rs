@@ -1,6 +1,6 @@
 //! Canonical conversions between `blok-domain` types and `blok.runtime.v1` protobuf messages.
 //!
-//! Single source of truth reused by `blok-runtime-grpc`, `blok-server`, and `sdks/rust`.
+//! Single source of truth reused by `blok-runtime-grpc` and `blok-server`.
 
 use blok_domain::{
     BlokError, CapabilityManifestV1, ErrorCategory, ErrorSeverity, JsonSchema, NodeContract,

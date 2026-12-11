@@ -25,25 +25,14 @@ cd blok
 
 ### 3. **Set Up Your Environment**
 
-Blok is a [Bun](https://bun.sh) + [nx](https://nx.dev) monorepo. You need **Bun** installed (and **Docker** if you want to run the broker-backed integration tests).
+Blok 3 is a Rust workspace (`crates/`). You need a recent **Rust** toolchain
+(and a local **PostgreSQL** install if you want the Postgres stage of the local CI to run).
 
 ```bash
-bun install        # install all workspace deps + set up git hooks
-bun run build      # build every package (nx, in dependency order)
-bun run test       # run the test suites
-bun run lint       # format + lint with Biome
-```
-
-Git hooks are installed automatically by `bun install`:
-- **pre-commit** formats/lints your *staged* files with Biome (fast).
-- **pre-push** runs `lint:check` + a full `nx` build, so type/compile errors are caught locally before they reach CI. (nx caches, so it's near-instant when nothing changed.)
-
-To run the integration tests against real brokers locally (requires Docker):
-
-```bash
-bun run test:integration:up      # start Postgres / Redis / NATS / Kafka / RabbitMQ / ...
-bun run test:integration
-bun run test:integration:down
+./scripts/ci-rust-local.sh   # full local CI: fmt, clippy, ring purity, tests, conformance
+cargo fmt --all --check
+cargo clippy --offline --workspace --all-targets -- -D warnings
+cargo test --offline --workspace
 ```
 
 ### 4. **Work on Your Contribution**
@@ -73,7 +62,7 @@ bun run test:integration:down
 ---
 
 ## Code Style and Standards
-- Code is formatted and linted with **[Biome](https://biomejs.dev)** (not ESLint/Prettier). Run `bun run lint` before committing — the pre-commit hook does this for staged files automatically.
+- Code is formatted with `cargo fmt` and linted with `cargo clippy -D warnings`. Run `./scripts/ci-rust-local.sh` before opening a pull request.
 - Adhere to the project's architectural patterns and modular design principles (see `AGENTS.md` and `CLAUDE.md`).
 - Avoid introducing unnecessary dependencies.
 
@@ -90,7 +79,7 @@ If you encounter a bug or have a feature request:
 ---
 
 ## Documentation Contributions
-- For documentation edits, update the relevant markdown files in the `docs/` directory.
+- Architecture decisions live in `docs/architecture/`; authoring rules live in `AGENTS.md`.
 - Follow a clear and concise writing style.
 
 ---

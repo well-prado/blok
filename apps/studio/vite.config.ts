@@ -13,7 +13,7 @@ export default defineConfig({
 			// and the runner. Aliased to source (not a package dependency) so the
 			// browser bundle takes the zero-dependency module and never the Zod
 			// schema graph ADR 0011 measured at +24.5 kB gzip.
-			"@blok/validate-refs": path.resolve(__dirname, "../../core/workflow-helper/src/validateRefs.ts"),
+			"@blok/validate-refs": path.resolve(__dirname, "src/lib/validate-refs/validateRefs.ts"),
 		},
 	},
 	build: {

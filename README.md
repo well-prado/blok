@@ -40,13 +40,7 @@
     </li>
     <li>
       <a href="#getting-started">Getting Started</a>
-      <ul>
-        <li><a href="#templates">Templates</a></li>
-        <li><a href="#npx-package">NPX Package</a></li>
-        <li><a href="#ts-helpers">Templates</a></li>
-      </ul>
     </li>
-    <li><a href="#running-workflows">Running Workflows</a></li>
     <li><a href="#contributing">Contributing</a></li>
     <li><a href="#license">License</a></li>
     <li><a href="#contact">Contact</a></li>
@@ -56,14 +50,14 @@
 
 ## About The Project  
 
-**Blok** is an open-source framework designed to simplify backend development by enabling developers to implement the **modular architecture** effortlessly. Built with **TypeScript**, this framework helps you create lightweight, modular, and scalable backend systems that adhere to the **Single Responsibility Principle (SRP)**.  
+**Blok** is an open-source framework designed to simplify backend development by enabling developers to implement the **modular architecture** effortlessly. Built around a native **Rust** core, this framework helps you create lightweight, modular, and scalable backend systems that adhere to the **Single Responsibility Principle (SRP)**.  
 
 By combining an intuitive API, programmatic workflow orchestration, and powerful tooling, blok allows you to focus on writing business logic while abstracting the complexities of infrastructure, scaling, and resource management.  
 
 ### Key Highlights  
 
 - **Modular Architecture**: Divide backend logic into reusable, single-responsibility units that are easy to manage, scale, and debug.  
-- **Developer-Friendly Tools**: Use TypeScript-powered APIs, templates, and a CLI for quick project setup and workflow creation.  
+- **Developer-Friendly Tools**: Use the `blokctl` CLI for quick project setup, node and workflow scaffolding, and local development.  
 - **Efficient and Scalable**: Built to support dynamic workflows with containerized execution and independent scalability for each blok.  
 - **Community-Driven**: Collaborate, share, and benefit from a growing library of community-created nodes and workflows.  
 
@@ -84,36 +78,26 @@ With **Blok**, backend development becomes modular, predictable, and future-proo
 <!-- GETTING STARTED -->
 ## Getting Started
 
-To start developing your project, simply run:
+Build the native CLI, then create and run a project:
 
 ```bash
-  npx blokctl@latest create project
+cargo build --release -p blok-cli --bin blokctl    # binary at target/release/blokctl
+
+mkdir my-app && cd my-app
+blokctl init my-app --runtimes runtime.nodejs,runtime.python3   # initializes the current directory
+blokctl new node demo/hello@1 --runtime runtime.nodejs
+blokctl new workflow hello --node demo/hello@1
+blokctl check && blokctl doctor
+blokctl dev --port 3000                             # HTTP + OpenAPI + MCP + Studio at /__blok
+
+curl -X POST http://127.0.0.1:3000/hello -H 'content-type: application/json' -d '{}'
 ```
-
-And follow the instructions of the CLI
-
-_For more information and examples, visit [Getting Started](https://blok.build/docs/d/getting-started/blokctl)_
-
-<p align="right">(<a href="#readme-top">back to top</a>)</p>
-
-## Creating Nodes & Workflows
 
 * **Node** is a small functioning unit designed to perform a specific task within a workflow
 * **Workflow** is a collection of nodes group together in a certain sequence to create a piece of business logic that starts with a trigger
 * **Trigger** is an event or condition that starts the execution of a workflow
 
-_For a step-by-step example of how to use nodes, workflows, and triggers, visit [Quickstart](http://localhost:4000/docs/d/quickstart)_
-
-<p align="right">(<a href="#readme-top">back to top</a>)</p>
-
-## Running Workflows
-
-To run the created workflow locally:
-
-1. Start the runner via `npm run dev`
-2. Use tools like POSTMAN, curl, or any HTTP client to test workflows at `http://localhost:4000/{workflow-name}`
-
-_For more examples, please refer to the [Executing Workflows](https://blok.build/docs/d/core-concepts/executing-workflows)_
+Authoring rules and the full command reference live in [AGENTS.md](AGENTS.md).
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -131,56 +115,6 @@ Don't forget to give the project a star! Thanks again!
 3. Commit your Changes (`git commit -m 'Add some AmazingFeature'`)
 4. Push to the Branch (`git push origin feature/AmazingFeature`)
 5. Open a Pull Request
-
-<!-- CONTRIBUTING TO THE BLOK DOCUMENTATION -->
-## Contributing to the Blok Documentation
-
-### Prerequisites
-Make sure you have the following installed on your system:
-
-- [Node.js](https://nodejs.org/)
-
-To contribute to the Blok documentation, follow these steps:
-
-1. Fork the project
-
-     - Go to the [Blok repository](https://github.com/deskree-inc/blok) and fork it to your GitHub account.
-
-2. Clone the project to your local machine
-
-```
-   git clone https://github.com/well-prado/blok.git
-```
-3. Navigate to the project directory
-```
-cd Blok
-```
-4. Add the upstream remote
-```
-git remote add upstream https://github.com/well-prado/blok.git
-```
-5. Run the application in development mode
-
-```
-npx mintlify dev
-```
-6. Create a new branch for your changes
-```bash
-git checkout -b "name-of-your-branch"
-```
-7. Stage your changes
-```
-  git add .
-```
-8. Commit the changes
-```
-git commit -m "first_commit"
-```
-9. Push your changes
-```
-git push origin name-of-your-branch
-```
-10. Create a pull request
 
 <!-- LICENSE -->
 ## License

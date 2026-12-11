@@ -17,8 +17,6 @@ members = [
     "crates/blok-registry",
     "crates/blok-cli",
 ]
-# Kept standalone until Phase 2 merges sdks/rust onto blok-domain + blok-proto.
-exclude = ["sdks/rust"]
 
 [workspace.package]
 version = "3.0.0-alpha.0"

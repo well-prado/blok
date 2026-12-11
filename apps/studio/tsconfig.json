@@ -18,8 +18,8 @@
 		"noUncheckedIndexedAccess": true,
 		"paths": {
 			"@/*": ["./src/*"],
-			"@blok/validate-refs": ["../../core/workflow-helper/src/validateRefs.ts"]
+			"@blok/validate-refs": ["./src/lib/validate-refs/validateRefs.ts"]
 		}
 	},
-	"include": ["src", "../../core/workflow-helper/src/validateRefs.ts"]
+	"include": ["src"]
 }
