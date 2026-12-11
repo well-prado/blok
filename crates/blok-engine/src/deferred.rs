@@ -122,6 +122,19 @@ impl RunJournal for DeferredJournal {
         self.inner.start_run(record).await
     }
 
+    async fn put_plan(
+        &self,
+        plan_hash: &str,
+        workflow_id: &str,
+        plan_json: &str,
+    ) -> Result<(), BlokError> {
+        self.inner.put_plan(plan_hash, workflow_id, plan_json).await
+    }
+
+    async fn get_plan(&self, plan_hash: &str) -> Result<Option<String>, BlokError> {
+        self.inner.get_plan(plan_hash).await
+    }
+
     async fn get_run(&self, run_id: &str) -> Result<Option<RunRecord>, BlokError> {
         self.inner.get_run(run_id).await
     }

@@ -51,6 +51,7 @@ pub async fn assert_run_journal_conformance<S: RunJournal>(store: &S) {
     let run = RunRecord {
         run_id: "run_j1".to_owned(),
         workflow_id: "workflows/order@1".to_owned(),
+        plan_hash: None,
         status: RunStatus::Running,
         input: json!({ "orderId": "ord_1" }),
         auth: None,
@@ -519,6 +520,7 @@ where
     assert_durable_wait_and_wakeup(&open_store).await;
     assert_post_crash_lifo_undo_compensation(&open_store).await;
     assert_effect_free_steps_ride_the_next_durable_write(&open_store).await;
+    assert_resume_replays_the_stored_plan(&open_store).await;
 }
 
 async fn assert_crash_replay_skips_completed_steps<F, Fut, S>(open_store: &F)
@@ -1156,4 +1158,141 @@ where
             .status,
         RunStatus::Completed
     );
+}
+
+fn counting(id: &str, calls: &Arc<AtomicU32>) -> Arc<CountingNode> {
+    Arc::new(CountingNode {
+        contract: simple_contract(id, vec![]),
+        calls: Arc::clone(calls),
+        fail_once: None,
+        always_business_err: None,
+        log_tag: None,
+    })
+}
+
+/// The parent before and after an edit: the edit adds a step, and the child it calls switches
+/// node, so any replay of the edit would call `plan/c@1`.
+fn plan_workflows(edited: bool) -> [(&'static str, Workflow); 2] {
+    let extra = if edited {
+        json!([{ "name": "extra", "node": "plan/c@1" }])
+    } else {
+        json!([])
+    };
+    let mut steps = json!([
+        { "name": "first", "node": "plan/a@1" },
+        { "wait": { "for": "30s" } },
+        { "name": "second", "node": "workflows/plan-child@1" }
+    ]);
+    steps
+        .as_array_mut()
+        .unwrap()
+        .extend(extra.as_array().unwrap().clone());
+    let child_node = if edited { "plan/c@1" } else { "plan/b@1" };
+    let parent = json!({ "name": "Plan", "steps": steps });
+    let child = json!({ "name": "PlanChild", "steps": [{ "name": "inner", "node": child_node }] });
+    [
+        ("workflows/plan@1", serde_json::from_value(parent).unwrap()),
+        (
+            "workflows/plan-child@1",
+            serde_json::from_value(child).unwrap(),
+        ),
+    ]
+}
+
+/// Rule 7 of the BLOK Cloud plan (ADR 0022, P0-3): a run replays the plan it started with,
+/// sub-workflows included; a node the plan needs and the code no longer has fails the run with
+/// `plan_node_missing`; a run stored before plans existed takes the plan loaded now.
+async fn assert_resume_replays_the_stored_plan<F, Fut, S>(open_store: &F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+    S: RunJournal + 'static,
+{
+    let calls: [Arc<AtomicU32>; 3] = Default::default();
+    let clock = Arc::new(FixedClock::new(500_000));
+    let engine = |store: Arc<S>, edited: bool, with_b: bool| {
+        let mut builder = EngineBuilder::new()
+            .node(counting("plan/a@1", &calls[0]))
+            .node(counting("plan/c@1", &calls[2]))
+            .clock(Arc::clone(&clock) as Arc<dyn Clock>)
+            .journal(store);
+        if with_b {
+            builder = builder.node(counting("plan/b@1", &calls[1]));
+        }
+        for (id, wf) in plan_workflows(edited) {
+            builder = builder.workflow(id, wf);
+        }
+        builder.build().unwrap().0
+    };
+
+    let store = Arc::new(open_store().await);
+    let before = engine(Arc::clone(&store), false, true);
+    for run_id in ["run_plan_1", "run_plan_2"] {
+        let opts = CallOptions {
+            run_id: Some(run_id.to_owned()),
+            ..CallOptions::default()
+        };
+        let started = before.call_with_options("workflows/plan@1", json!({}), opts);
+        let err = started.await.unwrap_err();
+        assert_eq!(err.code, CODE_WORKFLOW_SUSPENDED);
+    }
+    let hash = store
+        .get_run("run_plan_1")
+        .await
+        .unwrap()
+        .unwrap()
+        .plan_hash
+        .unwrap();
+    assert_eq!(before.plan_hash("workflows/plan@1"), Some(hash.as_str()));
+    assert!(store.get_plan(&hash).await.unwrap().is_some());
+
+    // The workflow and its child change; the suspended run finishes on the old plan.
+    clock.advance_ms(31_000);
+    let after = engine(Arc::clone(&store), true, true);
+    assert_ne!(after.plan_hash("workflows/plan@1"), Some(hash.as_str()));
+    let run_1 = after.resume_run("run_plan_1").await;
+    assert!(run_1.is_ok(), "{run_1:?}");
+    assert_eq!(
+        calls[1].load(Ordering::SeqCst),
+        1,
+        "the old child ran plan/b@1"
+    );
+    assert_eq!(
+        calls[2].load(Ordering::SeqCst),
+        0,
+        "nothing of the edit ran"
+    );
+
+    // `plan/b@1` is gone from the code: the old plan cannot run.
+    let without_b = engine(Arc::clone(&store), true, false);
+    let err = without_b.resume_run("run_plan_2").await.unwrap_err();
+    assert_eq!(err.code, "plan_node_missing");
+    let run_2 = store.get_run("run_plan_2").await.unwrap().unwrap();
+    assert_eq!(run_2.status, RunStatus::Failed);
+
+    // A run written before plans existed takes the plan loaded now, and keeps it.
+    let legacy = RunRecord {
+        run_id: "run_plan_legacy".to_owned(),
+        workflow_id: "workflows/plan@1".to_owned(),
+        plan_hash: None,
+        status: RunStatus::Running,
+        input: json!({}),
+        auth: None,
+        output: None,
+        error: None,
+        wakeup_step_key: None,
+        wakeup_at_ms: None,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    };
+    store.start_run(&legacy).await.unwrap();
+    let err = after.resume_run("run_plan_legacy").await.unwrap_err();
+    assert_eq!(err.code, CODE_WORKFLOW_SUSPENDED);
+    let pinned = store
+        .get_run("run_plan_legacy")
+        .await
+        .unwrap()
+        .unwrap()
+        .plan_hash;
+    assert_eq!(pinned.as_deref(), after.plan_hash("workflows/plan@1"));
 }

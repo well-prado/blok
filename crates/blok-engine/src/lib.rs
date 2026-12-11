@@ -7,6 +7,7 @@ pub mod context;
 mod deferred;
 pub mod engine;
 pub mod layers;
+mod plan;
 pub mod ports;
 pub mod redact;
 mod run_trace;
@@ -18,6 +19,7 @@ pub use layers::{
     ConnectionInjectionLayer, IdempotencyLayer, JournalLayer, Next, RetryTimeoutLayer, SpanLayer,
     SqlCapabilityLayer, StepCall, StepLayer, StepOutcome, ValidationLayer,
 };
+pub use plan::RunPlan;
 pub use ports::{
     Clock, ConcurrencyLeaseStore, DispatchItem, DispatchStatus, DispatchStore, FixedClock,
     IdempotencyStore, Logger, MemorySecretStore, MetadataRecord, NodeHandler, NoopLogger,

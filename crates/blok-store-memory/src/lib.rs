@@ -26,6 +26,7 @@ type MetaKey = (String, String);
 #[derive(Debug, Default)]
 struct MemoryState {
     runs: BTreeMap<String, RunRecord>,
+    plans: BTreeMap<String, String>,
     steps: BTreeMap<(String, String), Value>,
     undos: BTreeMap<String, Vec<UndoEntry>>,
     idempotency: BTreeMap<IdemKey, (Value, Option<u64>)>,
@@ -65,6 +66,9 @@ impl RunJournal for MemoryStore {
     async fn start_run(&self, record: &RunRecord) -> Result<(), BlokError> {
         let mut st = self.write()?;
         if let Some(existing) = st.runs.get_mut(&record.run_id) {
+            if existing.plan_hash.is_none() {
+                existing.plan_hash.clone_from(&record.plan_hash);
+            }
             existing.status = RunStatus::Running;
             existing.wakeup_step_key = None;
             existing.wakeup_at_ms = None;
@@ -77,6 +81,23 @@ impl RunJournal for MemoryStore {
 
     async fn get_run(&self, run_id: &str) -> Result<Option<RunRecord>, BlokError> {
         Ok(self.read()?.runs.get(run_id).cloned())
+    }
+
+    async fn put_plan(
+        &self,
+        plan_hash: &str,
+        _workflow_id: &str,
+        plan_json: &str,
+    ) -> Result<(), BlokError> {
+        self.write()?
+            .plans
+            .entry(plan_hash.to_owned())
+            .or_insert_with(|| plan_json.to_owned());
+        Ok(())
+    }
+
+    async fn get_plan(&self, plan_hash: &str) -> Result<Option<String>, BlokError> {
+        Ok(self.read()?.plans.get(plan_hash).cloned())
     }
 
     async fn complete_run(

@@ -25,11 +25,26 @@ pub const MIGRATIONS_TABLE: &str = "CREATE TABLE IF NOT EXISTS blok_schema_migra
     PRIMARY KEY (scope, version)
 )";
 
-pub const HOST_MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "initial",
-    statements: INITIAL,
-}];
+pub const HOST_MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "initial",
+        statements: INITIAL,
+    },
+    Migration {
+        version: 2,
+        name: "stored_plans",
+        statements: &[
+            "CREATE TABLE blok_workflow_plans (
+                plan_hash TEXT PRIMARY KEY,
+                workflow_id TEXT NOT NULL,
+                ir_json TEXT NOT NULL,
+                created_at_ms BIGINT NOT NULL
+            )",
+            "ALTER TABLE blok_runs ADD COLUMN plan_hash TEXT",
+        ],
+    },
+];
 
 /// Version 1: the DDL that existed before migrations, all `IF NOT EXISTS`, so a database created
 /// by an older blokctl upgrades by recording it.

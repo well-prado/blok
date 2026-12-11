@@ -99,6 +99,9 @@ impl RunStatus {
 pub struct RunRecord {
     pub run_id: String,
     pub workflow_id: String,
+    /// The `RunPlan` the run started with; `None` for runs stored before plans existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_hash: Option<String>,
     pub status: RunStatus,
     /// Trigger input with credential headers and cookies redacted (`redact_run_input`).
     pub input: Value,
@@ -178,6 +181,19 @@ pub trait RunJournal: Send + Sync {
     ) -> Result<(), BlokError>;
     async fn claim_due_wakeups(&self, now_ms: u64, limit: u32)
     -> Result<Vec<RunRecord>, BlokError>;
+    /// Stores a run plan's JSON under its hash, insert-or-ignore. A store without plans keeps
+    /// today's behaviour: runs replay the workflow loaded now.
+    async fn put_plan(
+        &self,
+        _plan_hash: &str,
+        _workflow_id: &str,
+        _plan_json: &str,
+    ) -> Result<(), BlokError> {
+        Ok(())
+    }
+    async fn get_plan(&self, _plan_hash: &str) -> Result<Option<String>, BlokError> {
+        Ok(None)
+    }
 }
 
 /// Segregated Port 2/6: cross-runtime-safe idempotency cache (`S9 §8`: includes `runtime_kind` in key).

@@ -21,6 +21,7 @@ use crate::layers::{
     ConnectionInjectionLayer, IdempotencyLayer, JournalLayer, Next, RetryTimeoutLayer, SpanLayer,
     SqlCapabilityLayer, StepCall, StepLayer, ValidationLayer,
 };
+use crate::plan::{LoadedWorkflow, RunPlan, seal_plans};
 use crate::ports::{
     Clock, IdempotencyStore, Logger, MemorySecretStore, NodeHandler, NoopLogger, NoopSpanSink,
     RunJournal, RunRecord, RunStatus, SecretStore, SpanSink, SqlGateway, SystemClock, TraceRun,
@@ -28,13 +29,6 @@ use crate::ports::{
 };
 use crate::redact::redact_run_input;
 use crate::run_trace::{RunTraceSink, collect_spans, inside_traced_run, next_run_id, persist_run};
-
-#[derive(Debug, Clone)]
-struct LoadedWorkflow {
-    id: String,
-    workflow: Workflow,
-    request_shape: Option<blok_domain::JsonSchema>,
-}
 
 /// Builder enforcing explicit dependency injection (DIP — zero singletons, zero `std::env`).
 pub struct EngineBuilder {
@@ -175,22 +169,7 @@ impl EngineBuilder {
             return Err(problems);
         }
 
-        let mut loaded = BTreeMap::new();
-        for (id, workflow) in self.workflows {
-            let request_shape = self
-                .built_requests
-                .get(&id)
-                .cloned()
-                .or_else(|| shapes.get(&id).map(|s| s.request.clone()));
-            loaded.insert(
-                id.clone(),
-                LoadedWorkflow {
-                    id,
-                    workflow,
-                    request_shape,
-                },
-            );
-        }
+        let loaded = load_workflows(self.workflows, &self.built_requests, &shapes);
 
         let spans: Arc<dyn SpanSink> = if self.trace_store.is_some() {
             Arc::new(RunTraceSink::new(self.spans, Arc::clone(&self.clock)))
@@ -223,7 +202,8 @@ impl EngineBuilder {
 
         let engine = Engine {
             nodes: self.nodes,
-            workflows: loaded,
+            plans: seal_plans(&loaded),
+            stored_plans: std::sync::Mutex::default(),
             env: self.env,
             spans,
             log: self.log,
@@ -239,7 +219,10 @@ impl EngineBuilder {
 /// Immutable, thread-safe Blok execution engine.
 pub struct Engine {
     nodes: BTreeMap<String, Arc<dyn NodeHandler>>,
-    workflows: BTreeMap<String, LoadedWorkflow>,
+    /// Each loaded workflow's current plan, keyed by workflow id.
+    plans: BTreeMap<String, Arc<RunPlan>>,
+    /// Plans this engine stored or read, keyed by hash, so each is written and read once.
+    stored_plans: std::sync::Mutex<BTreeMap<String, Arc<RunPlan>>>,
     env: BTreeMap<String, String>,
     spans: Arc<dyn SpanSink>,
     log: Arc<dyn Logger>,
@@ -253,7 +236,7 @@ impl std::fmt::Debug for Engine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Engine")
             .field("nodes", &self.nodes.len())
-            .field("workflows", &self.workflows.len())
+            .field("workflows", &self.plans.len())
             .finish_non_exhaustive()
     }
 }
@@ -338,8 +321,21 @@ impl Engine {
                 .map(|outcome| outcome.output)
                 .map_err(|failure| failure.error);
         }
-        if let Some(wf) = self.workflows.get(id) {
-            return self.run_workflow(wf, input, options).await;
+        // Inside a run, its plan's version of the workflow; otherwise the one loaded now.
+        let plan = options
+            .plan
+            .as_ref()
+            .filter(|plan| plan.workflow(id).is_some())
+            .cloned()
+            .or_else(|| self.plans.get(id).cloned());
+        if let Some(plan) = plan {
+            let options = CallOptions {
+                plan: Some(Arc::clone(&plan)),
+                ..options
+            };
+            if let Some(wf) = plan.workflow(id) {
+                return self.run_workflow(wf, input, options).await;
+            }
         }
         Err(BlokError::workflow_node(
             format!("Nothing is called \"{id}\"."),
@@ -348,7 +344,24 @@ impl Engine {
     }
 
     pub fn workflow(&self, id: &str) -> Option<&Workflow> {
-        self.workflows.get(id).map(|w| &w.workflow)
+        self.plans
+            .get(id)
+            .and_then(|plan| plan.workflow(id))
+            .map(|w| &w.workflow)
+    }
+
+    /// The hash of the plan a run of workflow `id` would store if it started now.
+    pub fn plan_hash(&self, id: &str) -> Option<&str> {
+        self.plans.get(id).map(|plan| plan.hash())
+    }
+
+    /// Whether `id` names a workflow, in the run's plan or loaded now.
+    fn is_workflow(&self, id: &str, options: &CallOptions) -> bool {
+        options
+            .plan
+            .as_ref()
+            .is_some_and(|plan| plan.workflow(id).is_some())
+            || self.plans.contains_key(id)
     }
 
     pub fn env(&self) -> &BTreeMap<String, String> {
@@ -397,13 +410,48 @@ impl Engine {
                 .save_step(run_id, wait_key, &json!({ "resumed": true }))
                 .await?;
         }
+        self.resume_record(record).await
+    }
+
+    /// Replays a run with the plan it started with; a run stored before plans existed uses the
+    /// workflow loaded now.
+    async fn resume_record(&self, record: RunRecord) -> Result<Value, BlokError> {
+        let plan = match &record.plan_hash {
+            Some(hash) => Some(self.load_plan(hash).await?),
+            None => None,
+        };
         let opts = CallOptions {
-            run_id: Some(run_id.to_owned()),
+            run_id: Some(record.run_id),
             auth: record.auth,
+            plan,
             ..CallOptions::default()
         };
         self.call_with_options(&record.workflow_id, record.input, opts)
             .await
+    }
+
+    async fn load_plan(&self, hash: &str) -> Result<Arc<RunPlan>, BlokError> {
+        if let Some(plan) = self.plans.values().find(|plan| plan.hash() == hash) {
+            return Ok(Arc::clone(plan));
+        }
+        if let Some(plan) = lock_plans(&self.stored_plans).get(hash) {
+            return Ok(Arc::clone(plan));
+        }
+        let stored = match &self.journal {
+            Some(journal) => journal.get_plan(hash).await?,
+            None => None,
+        };
+        let Some(json) = stored else {
+            return Err(BlokError::new(
+                "run_plan_missing",
+                format!("The plan {hash} of this run is not in the journal."),
+                "engine",
+                blok_domain::ErrorCategory::Internal,
+            ));
+        };
+        let plan = Arc::new(RunPlan::from_stored(hash, &json)?);
+        lock_plans(&self.stored_plans).insert(hash.to_owned(), Arc::clone(&plan));
+        Ok(plan)
     }
 
     /// Claims all due `Waiting` durable runs from `RunJournal` and resumes each one.
@@ -425,15 +473,7 @@ impl Engine {
                     .save_step(&run_id, wait_key, &json!({ "resumed": true }))
                     .await?;
             }
-            let opts = CallOptions {
-                run_id: Some(run_id.clone()),
-                auth: run.auth,
-                ..CallOptions::default()
-            };
-            let res = self
-                .call_with_options(&run.workflow_id, run.input, opts)
-                .await;
-            results.push((run_id, res));
+            results.push((run_id, self.resume_record(run).await));
         }
         Ok(results)
     }
@@ -545,11 +585,19 @@ impl Engine {
         let (Some(journal), Some(run_id)) = (&self.journal, &options.run_id) else {
             return Ok(());
         };
+        let plan_hash = match &options.plan {
+            Some(plan) => {
+                self.store_plan(journal, plan).await?;
+                Some(plan.hash().to_owned())
+            }
+            None => None,
+        };
         let now = self.clock.now_ms();
         journal
             .start_run(&RunRecord {
                 run_id: run_id.clone(),
                 workflow_id: wf.id.clone(),
+                plan_hash,
                 status: RunStatus::Running,
                 input: redact_run_input(given),
                 auth: options.auth.clone(),
@@ -561,6 +609,22 @@ impl Engine {
                 updated_at_ms: now,
             })
             .await
+    }
+
+    /// Writes a plan before the first run that uses it; once per plan and engine.
+    async fn store_plan(
+        &self,
+        journal: &DeferredJournal,
+        plan: &Arc<RunPlan>,
+    ) -> Result<(), BlokError> {
+        if lock_plans(&self.stored_plans).contains_key(plan.hash()) {
+            return Ok(());
+        }
+        journal
+            .put_plan(plan.hash(), plan.root(), plan.json())
+            .await?;
+        lock_plans(&self.stored_plans).insert(plan.hash().to_owned(), Arc::clone(plan));
+        Ok(())
     }
 
     fn track_run(&self, options: &CallOptions) -> Option<Tracked> {
@@ -776,13 +840,16 @@ impl Engine {
         {
             return Ok(());
         }
-        if !self.nodes.contains_key(&step.node) && !self.workflows.contains_key(&step.node) {
-            return Err(BlokError::workflow_node(
+        // Only a stored plan can name a node that is gone: loaded workflows are checked at build.
+        if !self.nodes.contains_key(&step.node) && !self.is_workflow(&step.node, options) {
+            return Err(BlokError::new(
+                "plan_node_missing",
                 format!(
                     "Step \"{}\" uses \"{}\", which is not loaded.",
                     step.name, step.node
                 ),
                 wf_id,
+                blok_domain::ErrorCategory::Configuration,
             ));
         }
 
@@ -897,7 +964,7 @@ impl Engine {
         }
         let rendered = Value::Object(rendered_map);
 
-        let is_subworkflow = self.workflows.contains_key(&step.node);
+        let is_subworkflow = self.is_workflow(&step.node, parent_options);
         let payload = if is_subworkflow {
             let mut wrap = Map::new();
             wrap.insert("body".to_owned(), rendered);
@@ -932,6 +999,7 @@ impl Engine {
             runtime_kind: parent_options.runtime_kind.clone(),
             connect: step.connect.clone(),
             auth: parent_options.auth.clone(),
+            plan: parent_options.plan.clone(),
         };
         self.call_with_options(&step.node, payload, child_opts)
             .await
@@ -1009,4 +1077,35 @@ fn error_as_scope_value(err: &BlokError) -> Value {
     map.insert("message".to_owned(), Value::String(err.message.clone()));
     map.insert("node".to_owned(), Value::String(err.node.clone()));
     Value::Object(map)
+}
+
+fn lock_plans(
+    plans: &std::sync::Mutex<BTreeMap<String, Arc<RunPlan>>>,
+) -> std::sync::MutexGuard<'_, BTreeMap<String, Arc<RunPlan>>> {
+    plans
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Each workflow with its request shape: the one a build declared, else the checker's.
+fn load_workflows(
+    workflows: Vec<(String, Workflow)>,
+    built_requests: &BTreeMap<String, blok_domain::JsonSchema>,
+    shapes: &BTreeMap<String, WorkflowShape>,
+) -> BTreeMap<String, LoadedWorkflow> {
+    workflows
+        .into_iter()
+        .map(|(id, workflow)| {
+            let request_shape = built_requests
+                .get(&id)
+                .cloned()
+                .or_else(|| shapes.get(&id).map(|s| s.request.clone()));
+            let loaded = LoadedWorkflow {
+                id: id.clone(),
+                workflow,
+                request_shape,
+            };
+            (id, loaded)
+        })
+        .collect()
 }

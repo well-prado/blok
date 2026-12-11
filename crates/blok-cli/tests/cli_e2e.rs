@@ -1471,6 +1471,42 @@ async fn init_starts_in_the_first_language_and_blocks_enable_the_runtime_they_ne
     assert!(!teams.contains("Enabled"), "{teams}");
 }
 
+/// ADR 0022: `check` says when unfinished dev runs started on an earlier version of a workflow.
+#[tokio::test]
+async fn check_notes_unfinished_dev_runs_that_started_on_an_earlier_workflow() {
+    let dir = fresh_dir("stale-plan");
+    let probe = every_toolchain_probe();
+    run_args(&dir, &["init", ".", "--runtimes", "runtime.wasi"], &probe)
+        .await
+        .unwrap();
+    let clean = run_args(&dir, &["check"], &probe).await.unwrap();
+    assert!(!clean.contains("Note:"), "{clean}");
+
+    let plan = json!({ "root": "workflows/old@1", "workflows": { "workflows/old@1": {
+        "id": "workflows/old@1", "workflow": { "name": "Old", "steps": [] }, "requestShape": null
+    } } });
+    let dsn = dev_sqlite(&dir);
+    sql_rows(
+        &dsn,
+        "INSERT INTO blok_workflow_plans (plan_hash, workflow_id, ir_json, created_at_ms)
+         VALUES ('h1', 'workflows/old@1', $1, 1)",
+        vec![Value::String(plan.to_string())],
+    )
+    .await;
+    sql_rows(
+        &dsn,
+        "INSERT INTO blok_runs (run_id, workflow_id, status, input_json, created_at_ms,
+         updated_at_ms, plan_hash) VALUES ('r1', 'workflows/old@1', 'waiting', '{}', 1, 1, 'h1')",
+        vec![],
+    )
+    .await;
+    let noted = run_args(&dir, &["check"], &probe).await.unwrap();
+    assert!(
+        noted.contains("Note: 1 unfinished run(s) of workflows/old@1"),
+        "{noted}"
+    );
+}
+
 #[tokio::test]
 async fn new_node_never_overwrites_a_node_with_the_same_name() {
     let dir = fresh_dir("same-name");

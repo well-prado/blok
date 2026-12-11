@@ -18,6 +18,14 @@ async fn rows(store: &SqlStore, sql: &str) -> Value {
     Value::Array(out[0].rows.iter().cloned().map(Value::Object).collect())
 }
 
+/// What a fresh database records: every host migration this blokctl knows.
+async fn all_migrations() -> Value {
+    let fresh = SqlStore::in_memory_sqlite().await.unwrap();
+    let all = host_migrations(&fresh).await;
+    fresh.close().await;
+    all
+}
+
 async fn host_migrations(store: &SqlStore) -> Value {
     rows(
         store,
@@ -40,6 +48,7 @@ fn temp_sqlite(tag: &str) -> (std::path::PathBuf, String) {
 async fn make_legacy(store: &SqlStore) {
     let legacy = [
         "DROP TABLE blok_schema_migrations",
+        "DROP TABLE blok_workflow_plans",
         "DROP TABLE blok_runs",
         "CREATE TABLE blok_runs (
             run_id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL, status TEXT NOT NULL,
@@ -59,10 +68,7 @@ async fn assert_upgrades_keeping_rows(url: &str) {
     first.close().await;
 
     let upgraded = SqlStore::connect(url).await.unwrap();
-    assert_eq!(
-        host_migrations(&upgraded).await,
-        json!([{ "scope": "host", "version": 1, "name": "initial" }])
-    );
+    assert_eq!(host_migrations(&upgraded).await, all_migrations().await);
     assert_eq!(
         rows(&upgraded, "SELECT run_id, status, auth_json FROM blok_runs").await,
         json!([{ "run_id": "r1", "status": "completed", "auth_json": null }])
@@ -73,7 +79,10 @@ async fn assert_upgrades_keeping_rows(url: &str) {
 #[tokio::test]
 async fn sqlite_records_each_host_migration_once() {
     let store = SqlStore::in_memory_sqlite().await.unwrap();
-    let expected = json!([{ "scope": "host", "version": 1, "name": "initial" }]);
+    let expected = json!([
+        { "scope": "host", "version": 1, "name": "initial" },
+        { "scope": "host", "version": 2, "name": "stored_plans" }
+    ]);
     assert_eq!(host_migrations(&store).await, expected);
     store.migrate().await.unwrap();
     assert_eq!(host_migrations(&store).await, expected);
@@ -99,10 +108,7 @@ async fn sqlite_stores_migrating_one_file_at_once_record_each_version_once() {
         .into_iter()
         .map(|boot| boot.unwrap().unwrap())
         .collect();
-    assert_eq!(
-        host_migrations(&stores[0]).await.as_array().unwrap().len(),
-        1
-    );
+    assert_eq!(host_migrations(&stores[0]).await, all_migrations().await);
     for store in stores {
         store.close().await;
     }

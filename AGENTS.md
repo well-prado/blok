@@ -72,7 +72,7 @@ Every Blok 3 project uses language-neutral JSON contracts + canonical JSON workf
    - Never reference `${auth.*}` on a public route — always set `"auth": { "mode": "required" }` (enforced statically by `blokctl check`).
    - `${env.NAME}` only sees `BLOK_PUBLIC_*` variables and the names listed in `blok.json` `"env": [...]`; the rest of the process environment never reaches a workflow. Secrets go through node `connections`, never `env`.
    - Never invoke nodes with external effects (`"network"`, `"email"`, etc.) inside a `transaction` block — use durable `undo` or outbox/queue instead.
-   - Use `blokctl check` and `blokctl doctor` after every edit, and run with `blokctl dev` (durable SQLite at `.blok/dev.sqlite` by default, or `--db postgres://...`; edits to `nodes/` and `workflows/` reload without a restart).
+   - Use `blokctl check` and `blokctl doctor` after every edit, and run with `blokctl dev` (durable SQLite at `.blok/dev.sqlite` by default, or `--db postgres://...`; edits to `nodes/` and `workflows/` reload without a restart). A durable run finishes on the workflow version it started with, sub-workflows included (ADR 0022): an edit reaches new runs only, and `blokctl check` notes dev runs still on an older version. Removing a node that such a run needs fails it with `plan_node_missing`.
 
 ### Built-In Ready-to-Use Blocks & Packages (Reuse Before Building!)
 

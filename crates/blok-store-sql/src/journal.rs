@@ -32,9 +32,10 @@ impl RunJournal for SqlStore {
         sqlx::query(
             "INSERT INTO blok_runs
                 (run_id, workflow_id, status, input_json, auth_json, output_json, error_text,
-                 wakeup_step_key, wakeup_at_ms, created_at_ms, updated_at_ms)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                 wakeup_step_key, wakeup_at_ms, created_at_ms, updated_at_ms, plan_hash)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
              ON CONFLICT (run_id) DO UPDATE SET
+                plan_hash = COALESCE(blok_runs.plan_hash, EXCLUDED.plan_hash),
                 status = 'running',
                 wakeup_step_key = NULL,
                 wakeup_at_ms = NULL,
@@ -51,16 +52,49 @@ impl RunJournal for SqlStore {
         .bind(record.wakeup_at_ms.map(to_i64))
         .bind(to_i64(record.created_at_ms))
         .bind(to_i64(record.updated_at_ms))
+        .bind(record.plan_hash.as_deref())
         .execute(&mut *self.conn().await?)
         .await
         .map_err(|e| map_sql_err("start_run", &e))?;
         Ok(())
     }
 
+    async fn put_plan(
+        &self,
+        plan_hash: &str,
+        workflow_id: &str,
+        plan_json: &str,
+    ) -> Result<(), BlokError> {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        sqlx::query(
+            "INSERT INTO blok_workflow_plans (plan_hash, workflow_id, ir_json, created_at_ms)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (plan_hash) DO NOTHING",
+        )
+        .bind(plan_hash)
+        .bind(workflow_id)
+        .bind(plan_json)
+        .bind(now_ms)
+        .execute(&mut *self.conn().await?)
+        .await
+        .map_err(|e| map_sql_err("put_plan", &e))?;
+        Ok(())
+    }
+
+    async fn get_plan(&self, plan_hash: &str) -> Result<Option<String>, BlokError> {
+        sqlx::query_scalar("SELECT ir_json FROM blok_workflow_plans WHERE plan_hash = $1")
+            .bind(plan_hash)
+            .fetch_optional(&mut *self.conn().await?)
+            .await
+            .map_err(|e| map_sql_err("get_plan", &e))
+    }
+
     async fn get_run(&self, run_id: &str) -> Result<Option<RunRecord>, BlokError> {
         let row = sqlx::query(
             "SELECT run_id, workflow_id, status, input_json, auth_json, output_json, error_text,
-                    wakeup_step_key, wakeup_at_ms, created_at_ms, updated_at_ms
+                    wakeup_step_key, wakeup_at_ms, created_at_ms, updated_at_ms, plan_hash
              FROM blok_runs WHERE run_id = $1",
         )
         .bind(run_id)
@@ -282,7 +316,7 @@ impl RunJournal for SqlStore {
             .map_err(|e| map_sql_err("claim_due_wakeups.begin", &e))?;
         let rows = sqlx::query(
             "SELECT run_id, workflow_id, status, input_json, auth_json, output_json, error_text,
-                    wakeup_step_key, wakeup_at_ms, created_at_ms, updated_at_ms
+                    wakeup_step_key, wakeup_at_ms, created_at_ms, updated_at_ms, plan_hash
              FROM blok_runs
              WHERE status = 'waiting' AND wakeup_at_ms IS NOT NULL AND wakeup_at_ms <= $1
              ORDER BY wakeup_at_ms ASC, run_id ASC
@@ -354,6 +388,9 @@ fn decode_run_row(row: &AnyRow) -> Result<RunRecord, BlokError> {
         workflow_id: row
             .try_get("workflow_id")
             .map_err(|e| map_sql_err("decode_run.wf", &e))?,
+        plan_hash: row
+            .try_get("plan_hash")
+            .map_err(|e| map_sql_err("decode_run.plan", &e))?,
         status,
         input,
         auth,

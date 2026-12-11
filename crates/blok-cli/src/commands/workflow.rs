@@ -1,10 +1,14 @@
 //! Workflow static check, `OpenAPI` generation, v2 migration, and S10 connection CLI commands.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::Path;
 
-use blok_domain::{BlokError, ErrorCategory, check_workflows};
+use blok_domain::{BlokError, ErrorCategory, Workflow, check_workflows};
+use blok_engine::{SqlGateway, SqlStatement};
 use blok_http::openapi_document;
+use blok_store_sql::SqlStore;
+use serde_json::Value;
 
 pub(crate) use crate::commands::engine_loader::{SharedWorkers, build_project_engine};
 pub use crate::commands::engine_loader::{
@@ -19,7 +23,7 @@ use crate::project::{
 };
 
 /// `blokctl check` — statically checks all workflows and writes `.blok/project-workflow.schema.json`.
-pub fn cmd_check(project_dir: &Path) -> Result<String, BlokError> {
+pub async fn cmd_check(project_dir: &Path) -> Result<String, BlokError> {
     let loaded = load_project_units(project_dir)?;
     let (problems, shapes) = check_workflows(&loaded.workflows, &loaded.contracts);
     let schema_path = write_dynamic_workflow_schema(project_dir, &loaded.contracts)?;
@@ -31,12 +35,64 @@ pub fn cmd_check(project_dir: &Path) -> Result<String, BlokError> {
             ErrorCategory::Validation,
         ));
     }
+    let note = stale_runs_note(project_dir, &loaded.workflows).await;
     Ok(format!(
-        "Check OK: {} workflow(s) validated against {} contract(s). Schema written to {}.\n",
+        "Check OK: {} workflow(s) validated against {} contract(s). Schema written to {}.\n{note}",
         shapes.len(),
         loaded.contracts.len(),
         schema_path.display()
     ))
+}
+
+/// Unfinished runs in `.blok/dev.sqlite` whose stored plan differs from the workflows on disk:
+/// they finish on the version they started with (ADR 0022). Only the dev database is read:
+/// opening a store migrates it, and `check` must never migrate a production database.
+async fn stale_runs_note(project_dir: &Path, workflows: &[(String, Workflow)]) -> String {
+    let path = project_dir.join(".blok").join("dev.sqlite");
+    if !path.is_file() {
+        return String::new();
+    }
+    let Ok(store) = SqlStore::connect(&format!("sqlite://{}", path.display())).await else {
+        return String::new();
+    };
+    let query = SqlStatement {
+        sql: "SELECT r.workflow_id AS wf, p.ir_json AS plan FROM blok_runs r
+              JOIN blok_workflow_plans p ON p.plan_hash = r.plan_hash
+              WHERE r.status IN ('running', 'waiting')"
+            .to_owned(),
+        params: Vec::new(),
+    };
+    let rows = store.run(&[query]).await.map(|mut out| out.remove(0).rows);
+    store.close().await;
+    let current: BTreeMap<&str, Value> = workflows
+        .iter()
+        .filter_map(|(id, wf)| Some((id.as_str(), serde_json::to_value(wf).ok()?)))
+        .collect();
+    let mut stale: BTreeMap<String, usize> = BTreeMap::new();
+    for row in rows.unwrap_or_default() {
+        let (Some(Value::String(wf)), Some(Value::String(plan))) = (row.get("wf"), row.get("plan"))
+        else {
+            continue;
+        };
+        let plan: Value = serde_json::from_str(plan).unwrap_or_default();
+        let changed = plan["workflows"].as_object().is_some_and(|planned| {
+            planned
+                .iter()
+                .any(|(id, entry)| current.get(id.as_str()) != Some(&entry["workflow"]))
+        });
+        if changed {
+            *stale.entry(wf.clone()).or_default() += 1;
+        }
+    }
+    let mut note = String::new();
+    for (wf, n) in &stale {
+        let _ = writeln!(
+            note,
+            "Note: {n} unfinished run(s) of {wf} started on an earlier version of it or of a \
+             workflow it calls; they finish on that version (ADR 0022)."
+        );
+    }
+    note
 }
 
 /// `blokctl openapi` — generates `OpenAPI` 3.1 JSON for the project.

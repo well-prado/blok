@@ -356,7 +356,7 @@ pub async fn execute_cli(
         Command::New { target } => dispatch_new(dir, target),
         Command::Runtime { action } => dispatch_runtime(dir, action, probe),
         Command::Doctor => cmd_doctor(dir, probe),
-        Command::Check => cmd_check(dir),
+        Command::Check => cmd_check(dir).await,
         Command::Openapi { out } => cmd_openapi(dir, out.as_deref()),
         Command::Install { .. } | Command::Publish { .. } => {
             dispatch_registry(dir, cli.command).await
