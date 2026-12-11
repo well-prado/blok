@@ -3,7 +3,7 @@
 //! Each block ejects clean, 100% editable JSON workflows + node contracts passing `blokctl check`
 //! and `OpenAPI` 3.1 generation out of the box.
 
-use blok_domain::RUNTIME_WASI;
+use blok_domain::{RUNTIME_BUN, RUNTIME_NODEJS};
 
 use crate::block_handlers::{
     AUTH_PROFILE_HANDLER, AUTH_VERIFY_HANDLER, BILLING_INVOICE_HANDLER, MAIL_SEND_HANDLER,
@@ -48,7 +48,8 @@ fn block(
         version: version.to_owned(),
         description: description.to_owned(),
         supported_adapters: adapters.iter().map(|s| (*s).to_owned()).collect(),
-        required_runtimes: vec![RUNTIME_WASI.to_owned()],
+        // Handlers are portable `.mjs` modules: they run on Node.js 22+ or Bun.
+        required_runtimes: vec![RUNTIME_NODEJS.to_owned(), RUNTIME_BUN.to_owned()],
         files: files
             .iter()
             .map(|(p, c)| BlockFile {
@@ -676,6 +677,40 @@ mod tests {
                             step["name"]
                         );
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn required_runtimes_can_run_every_block_handler() {
+        use blok_domain::{RUNTIME_BUN, RUNTIME_NODEJS, RUNTIME_PYTHON3};
+
+        for block in builtin_block_catalog() {
+            assert!(!block.required_runtimes.is_empty(), "{}", block.name);
+            for file in block
+                .files
+                .iter()
+                .filter(|f| f.relative_path.starts_with("nodes/"))
+            {
+                if file.relative_path.ends_with(".contract.json") {
+                    continue;
+                }
+                let Some((_, ext)) = file.relative_path.rsplit_once('.') else {
+                    panic!("{} has no extension", file.relative_path);
+                };
+                let runners: &[&str] = match ext {
+                    "mjs" | "js" | "ts" => &[RUNTIME_NODEJS, RUNTIME_BUN],
+                    "py" => &[RUNTIME_PYTHON3],
+                    other => panic!("{}: unexpected handler extension .{other}", block.name),
+                };
+                for runtime in &block.required_runtimes {
+                    assert!(
+                        runners.contains(&runtime.as_str()),
+                        "{} declares {runtime}, which cannot run {}",
+                        block.name,
+                        file.relative_path
+                    );
                 }
             }
         }
