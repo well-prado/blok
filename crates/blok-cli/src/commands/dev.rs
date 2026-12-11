@@ -103,6 +103,26 @@ struct Surface {
     studio_require_auth: bool,
     /// `--memory`: no durable store, so run history is kept only when Studio needs it.
     is_memory: bool,
+    /// The HS256 secret production tokens are verified with. Steps that bind the `jwt`
+    /// connection (the `@blok/auth` login) sign with it, unless the project binds its own.
+    jwt_secret: Option<String>,
+}
+
+impl Surface {
+    /// The production surface: HS256 JWT auth with `jwt_secret` (none: auth routes refuse).
+    fn production(jwt_secret: Option<String>, enable_studio: bool, is_memory: bool) -> Self {
+        let jwt_secret = jwt_secret.filter(|s| !s.is_empty());
+        let authenticator = jwt_secret.as_ref().map(|s| {
+            Arc::new(JwtHs256Authenticator::new(s.as_bytes().to_vec())) as Arc<dyn Authenticator>
+        });
+        Self {
+            authenticator,
+            enable_studio,
+            studio_require_auth: true,
+            is_memory,
+            jwt_secret,
+        }
+    }
 }
 
 /// Everything a server generation is assembled from that outlives one generation: stores,
@@ -192,6 +212,7 @@ pub async fn build_project_dev_server(
         enable_studio: true,
         studio_require_auth: false,
         is_memory: true,
+        jwt_secret: None,
     };
     let parts = ServerParts::new(
         project_dir,
@@ -217,15 +238,7 @@ pub async fn build_project_prod_server(
     let project = BlokProjectConfig::load(project_dir)?;
     RuntimeManager::with_builtin_catalog()
         .assert_project_ready(&runtimes_probed_at_boot(&project.runtimes), probe.as_ref())?;
-    let auth = jwt_secret.filter(|s| !s.is_empty()).map(|s| {
-        Arc::new(JwtHs256Authenticator::new(s.as_bytes().to_vec())) as Arc<dyn Authenticator>
-    });
-    let surface = Surface {
-        authenticator: auth,
-        enable_studio,
-        studio_require_auth: true,
-        is_memory: true,
-    };
+    let surface = Surface::production(jwt_secret.map(str::to_owned), enable_studio, true);
     let parts = ServerParts::new(
         project_dir,
         &project,
@@ -256,6 +269,7 @@ pub async fn cmd_dev(
         enable_studio: true,
         studio_require_auth: false,
         is_memory: memory,
+        jwt_secret: None,
     };
     let parts = ServerParts::new(
         project_dir,
@@ -292,18 +306,9 @@ pub async fn cmd_serve(
         .jwt_secret
         .clone()
         .or_else(|| std::env::var("BLOK_JWT_SECRET").ok());
-    let auth = jwt_secret.filter(|s| !s.is_empty()).map(|s| {
-        Arc::new(JwtHs256Authenticator::new(s.as_bytes().to_vec())) as Arc<dyn Authenticator>
-    });
-
     let stores = open_stores(project_dir, db.as_deref(), opts.memory).await?;
     let store_label = stores.label.clone();
-    let surface = Surface {
-        authenticator: auth,
-        enable_studio: opts.enable_studio,
-        studio_require_auth: true,
-        is_memory: opts.memory,
-    };
+    let surface = Surface::production(jwt_secret, opts.enable_studio, opts.memory);
     let parts = ServerParts::new(
         project_dir,
         &project,
@@ -623,6 +628,7 @@ pub(crate) async fn assemble_server(
         parts.obs.span_sink.clone(),
         parts.obs.logger.clone(),
         workers,
+        parts.surface.jwt_secret.as_deref(),
     )
     .await?;
     let engine = Arc::new(assembled.engine);

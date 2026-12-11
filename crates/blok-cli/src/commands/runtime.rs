@@ -5,12 +5,13 @@ use std::path::Path;
 
 use blok_domain::{
     BinaryCheckOutcome, BlokError, EnabledRuntimeConfig, ErrorCategory, ProjectRuntimeConfig,
-    RUNTIME_BUN, RUNTIME_PYTHON3, RUNTIME_WASI, check_workflows, normalize_runtime_id,
+    RUNTIME_NODEJS, RUNTIME_WASI, check_workflows, normalize_runtime_id,
 };
 use blok_engine::{HostBinaryProbe, RuntimeManager};
 use blok_registry::verify_lockfile_integrity;
 
 use crate::agent_docs::write_project_agent_docs;
+use crate::commands::scaffold_templates::greet_starter;
 use crate::project::{
     BlokProjectConfig, ProjectDefaultsConfig, ProjectObservabilityConfig, cli_io,
     load_project_units, write_dynamic_workflow_schema,
@@ -31,23 +32,6 @@ const STARTER_CONTRACT: &str = r#"{
     "additionalProperties": false
   }
 }
-"#;
-
-const STARTER_HANDLER_JS: &str = r"// Starter Node.js/Bun handler for demo/greet@1. Edit freely!
-export default async function execute(input) {
-  return { greeting: `Hello, ${input.name}!` };
-}
-";
-
-const STARTER_HANDLER_TS: &str = r"// Starter Bun TypeScript handler for demo/greet@1. Edit freely!
-export default async function execute(input: { name: string }): Promise<{ greeting: string }> {
-  return { greeting: `Hello, ${input.name}!` };
-}
-";
-
-const STARTER_HANDLER_PY: &str = r#"# Starter Python 3 handler for demo/greet@1. Edit freely!
-def execute(input, ctx):
-    return {"greeting": f"Hello, {input['name']}!"}
 "#;
 
 const STARTER_WORKFLOW: &str = r#"{
@@ -96,21 +80,7 @@ pub fn cmd_init(
 
     let mut rt_cfg = ProjectRuntimeConfig::default();
     let mut warnings = Vec::new();
-    let chosen: Vec<String> = if selected_runtimes.is_empty() {
-        vec![RUNTIME_WASI.to_owned()]
-    } else {
-        selected_runtimes.to_vec()
-    };
-    for raw in &chosen {
-        let (canonical, diag) = normalize_runtime_id(raw);
-        if let Some(msg) = diag {
-            warnings.push(msg);
-        }
-        rt_cfg
-            .enabled
-            .insert(canonical, EnabledRuntimeConfig::default());
-    }
-
+    let starter = select_runtimes(selected_runtimes, &mut rt_cfg, &mut warnings);
     BlokProjectConfig {
         name: name.to_owned(),
         version: "0.1.0".to_owned(),
@@ -120,7 +90,7 @@ pub fn cmd_init(
         env: Vec::new(),
     }
     .save(project_dir)?;
-    write_starter_files(project_dir, &rt_cfg)?;
+    write_starter_files(project_dir, starter)?;
     let loaded = load_project_units(project_dir)?;
     write_dynamic_workflow_schema(project_dir, &loaded.contracts)?;
 
@@ -144,13 +114,55 @@ pub fn cmd_init(
     Ok(out)
 }
 
-fn write_starter_files(project_dir: &Path, rt_cfg: &ProjectRuntimeConfig) -> Result<(), BlokError> {
+/// Enables the selected runtimes (WASI when none) and picks the starter handler: the first selected
+/// runtime, in the user's order, that runs local handlers. When none does (e.g. only WASI), the
+/// starter is Node.js and the project declares it, so `doctor` and `deploy` see what it needs.
+fn select_runtimes(
+    selected: &[String],
+    rt_cfg: &mut ProjectRuntimeConfig,
+    warnings: &mut Vec<String>,
+) -> Option<(&'static str, &'static str, &'static str)> {
+    let chosen = if selected.is_empty() {
+        vec![RUNTIME_WASI.to_owned()]
+    } else {
+        selected.to_vec()
+    };
+    let mut ordered = Vec::with_capacity(chosen.len());
+    for raw in &chosen {
+        let (canonical, diag) = normalize_runtime_id(raw);
+        warnings.extend(diag);
+        rt_cfg
+            .enabled
+            .insert(canonical.clone(), EnabledRuntimeConfig::default());
+        ordered.push(canonical);
+    }
+    greet_starter(ordered.iter().map(String::as_str)).or_else(|| {
+        rt_cfg
+            .enabled
+            .insert(RUNTIME_NODEJS.to_owned(), EnabledRuntimeConfig::default());
+        warnings.push(format!(
+            "No selected runtime runs local handlers; enabled {RUNTIME_NODEJS} for the starter node."
+        ));
+        greet_starter([RUNTIME_NODEJS])
+    })
+}
+
+fn write_starter_files(
+    project_dir: &Path,
+    starter: Option<(&str, &str, &str)>,
+) -> Result<(), BlokError> {
     std::fs::write(
         project_dir.join("nodes/v1/greet/greet.contract.json"),
         STARTER_CONTRACT,
     )
     .map_err(|e| cli_io("write starter contract", &e))?;
-    write_starter_handler(project_dir, rt_cfg)?;
+    if let Some((_, ext, source)) = starter {
+        std::fs::write(
+            project_dir.join(format!("nodes/v1/greet/greet.{ext}")),
+            source,
+        )
+        .map_err(|e| cli_io("write starter handler", &e))?;
+    }
     std::fs::write(
         project_dir.join("workflows/v1/hello/hello.json"),
         STARTER_WORKFLOW,
@@ -162,20 +174,6 @@ fn write_starter_files(project_dir: &Path, rt_cfg: &ProjectRuntimeConfig) -> Res
     )
     .map_err(|e| cli_io("write .gitignore", &e))?;
     write_project_agent_docs(project_dir)
-}
-
-fn write_starter_handler(
-    project_dir: &Path,
-    rt_cfg: &ProjectRuntimeConfig,
-) -> Result<(), BlokError> {
-    let (file, content) = if rt_cfg.enabled.contains_key(RUNTIME_BUN) {
-        ("nodes/v1/greet/greet.ts", STARTER_HANDLER_TS)
-    } else if rt_cfg.enabled.contains_key(RUNTIME_PYTHON3) && rt_cfg.enabled.len() <= 2 {
-        ("nodes/v1/greet/greet.py", STARTER_HANDLER_PY)
-    } else {
-        ("nodes/v1/greet/greet.mjs", STARTER_HANDLER_JS)
-    };
-    std::fs::write(project_dir.join(file), content).map_err(|e| cli_io("write starter handler", &e))
 }
 
 /// Lists all pluggable runtimes along with live detection status on the user's computer.

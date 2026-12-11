@@ -242,7 +242,7 @@ fn teams_block_template(version: &str) -> BlockTemplate {
 
 const AUTH_VERIFY_CONTRACT: &str = r#"{
   "id": "auth/verify-credentials@1",
-  "description": "Verifies email/password credentials against the {{ADAPTER}} user store. Unknown emails are refused unless the step passes allowSignup: true. Bind the jwt connection (secret = BLOK_JWT_SECRET) to issue HS256 tokens; without it only `blokctl dev` accepts the returned dev: token.",
+  "description": "Verifies email/password credentials against the {{ADAPTER}} user store. Unknown emails are refused unless the step passes allowSignup: true. Signs HS256 tokens with the jwt connection: `blokctl serve` binds it to its BLOK_JWT_SECRET unless the project binds its own. Without it (`blokctl dev`) it returns a dev: token, which only `blokctl dev` accepts.",
   "input": {
     "type": "object",
     "properties": {

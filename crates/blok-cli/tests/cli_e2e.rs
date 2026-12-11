@@ -419,23 +419,8 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_openapi_and_m
         .unwrap_err();
     assert_eq!(missing_auth.code, "missing_authenticator");
 
-    // Bind the declared `jwt` connection to the secret `serve` verifies with.
-    run_args(
-        &dir,
-        &[
-            "connection",
-            "add",
-            "jwt",
-            "--name",
-            "jwt",
-            "--field",
-            "secret=prod-super-secret",
-        ],
-        &probe,
-    )
-    .await
-    .unwrap();
-
+    // No `jwt` connection is configured: `serve` binds the secret it verifies tokens with, so the
+    // ejected login signs tokens this server accepts instead of `dev:` ones every route refuses.
     let prod_app = build_project_prod_server(
         &dir,
         Some("prod-super-secret"),
@@ -496,7 +481,7 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_openapi_and_m
     .unwrap();
     assert_eq!(prod_me_json["subject"], "usr_prod_42");
 
-    // The ejected login now receives the `jwt` connection and issues a real HS256 JWT.
+    // The ejected login receives the server's `jwt` connection and issues a real HS256 JWT.
     let (prod_login_status, prod_login) = post_login(&prod_app, dev_creds).await;
     assert_eq!(prod_login_status, StatusCode::OK);
     let issued = prod_login["token"].as_str().unwrap();
@@ -1462,4 +1447,83 @@ async fn serve_requires_runnable_polyglot_workers_not_their_compilers() {
         .unwrap();
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn init_starts_in_the_first_language_and_blocks_enable_the_runtime_they_need() {
+    let dir = fresh_dir("go-first");
+    let probe = every_toolchain_probe();
+    run_args(
+        &dir,
+        &["init", "go-app", "--runtimes", "runtime.wasi,runtime.go"],
+        &probe,
+    )
+    .await
+    .unwrap();
+    assert!(dir.join("nodes/v1/greet/greet.go").is_file());
+    assert!(!dir.join("nodes/v1/greet/greet.mjs").exists());
+    let enabled = |dir: &std::path::Path| -> Vec<String> {
+        let raw = std::fs::read_to_string(dir.join("blok.json")).unwrap();
+        let cfg: Value = serde_json::from_str(&raw).unwrap();
+        cfg["runtimes"]["enabled"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect()
+    };
+    assert!(!enabled(&dir).contains(&"runtime.nodejs".to_owned()));
+
+    // The auth block ships Node.js handlers: ejecting it declares the runtime they run on, once.
+    let auth = run_args(&dir, &["add", "block", "@blok/auth", "--db", "sql"], &probe)
+        .await
+        .unwrap();
+    assert!(
+        auth.contains("Enabled runtime.nodejs in blok.json"),
+        "{auth}"
+    );
+    assert!(enabled(&dir).contains(&"runtime.nodejs".to_owned()));
+    let teams = run_args(
+        &dir,
+        &["add", "block", "@blok/teams", "--db", "sql"],
+        &probe,
+    )
+    .await
+    .unwrap();
+    assert!(!teams.contains("Enabled"), "{teams}");
+}
+
+#[tokio::test]
+async fn new_node_never_overwrites_a_node_with_the_same_name() {
+    let dir = fresh_dir("same-name");
+    let probe = every_toolchain_probe();
+    run_args(
+        &dir,
+        &["init", "names", "--runtimes", "runtime.python3"],
+        &probe,
+    )
+    .await
+    .unwrap();
+    let new_node = |id: &'static str| {
+        let dir = dir.clone();
+        let probe = every_toolchain_probe();
+        async move { run_args(&dir, &["new", "node", id, "--runtime", "python3"], &probe).await }
+    };
+    new_node("tasks/list@1").await.unwrap();
+    let tasks = dir.join("nodes/v1/list/list.contract.json");
+    let before = std::fs::read_to_string(&tasks).unwrap();
+
+    // Another domain's `list` goes to its domain folder instead of replacing tasks/list@1.
+    let teams = new_node("teams/list@1").await.unwrap();
+    assert!(
+        teams.contains("nodes/v1/teams/list/list.contract.json"),
+        "{teams}"
+    );
+    assert_eq!(std::fs::read_to_string(&tasks).unwrap(), before);
+
+    let again = new_node("tasks/list@1").await.unwrap_err();
+    assert_eq!(again.code, "node_already_exists");
+    assert_eq!(std::fs::read_to_string(&tasks).unwrap(), before);
+    let check = run_args(&dir, &["check"], &probe).await.unwrap();
+    assert!(check.contains("against 3 contract(s)"), "{check}");
 }

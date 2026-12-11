@@ -60,7 +60,9 @@ pub(crate) struct AssembledProjectEngine {
 }
 
 /// Shared DRY builder uniting S10 secrets, SRI-verified WASI 0.2 nodes, gRPC sidecars (all 10 Blok 2
-/// languages), persistent local workers (Node/Bun/Python), and workflows.
+/// languages), persistent local workers (Node/Bun/Python), and workflows. `jwt_secret` is the
+/// server's token secret, bound as the `jwt` connection when the project binds none.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn build_project_engine(
     project_dir: &Path,
     project: &BlokProjectConfig,
@@ -69,9 +71,10 @@ pub(crate) async fn build_project_engine(
     span_sink: Option<Arc<dyn SpanSink>>,
     logger: Option<Arc<dyn Logger>>,
     workers: &SharedWorkers,
+    jwt_secret: Option<&str>,
 ) -> Result<AssembledProjectEngine, BlokError> {
     let loaded = load_project_units(project_dir)?;
-    let secret_store = load_secret_store(project_dir)?;
+    let secret_store = load_secret_store(project_dir, jwt_secret)?;
     let mut builder = EngineBuilder::new()
         .env(project.workflow_env(std::env::vars()))
         .secrets(Arc::new(secret_store) as Arc<dyn SecretStore>);
@@ -366,6 +369,7 @@ pub async fn cmd_run(
         None,
         None,
         &SharedWorkers::default(),
+        None,
     )
     .await?;
     let input: Value = serde_json::from_str(input_json)
@@ -386,9 +390,19 @@ pub async fn cmd_run(
     Ok(format!("{pretty}\n"))
 }
 
-fn load_secret_store(project_dir: &Path) -> Result<MemorySecretStore, BlokError> {
+fn load_secret_store(
+    project_dir: &Path,
+    jwt_secret: Option<&str>,
+) -> Result<MemorySecretStore, BlokError> {
     let secrets_file = ConnectionSecretsFile::load_or_default(project_dir)?;
     let mut store = MemorySecretStore::new();
+    // Bound first so the project's own `jwt` connection (file, JSON or env below) replaces it.
+    if let Some(secret) = jwt_secret.filter(|s| !s.is_empty()) {
+        store.insert(
+            "jwt",
+            BTreeMap::from([("secret".to_owned(), secret.to_owned())]),
+        );
+    }
     for (alias, conn) in secrets_file.connections {
         store.insert(alias, conn.fields);
     }
@@ -534,6 +548,7 @@ mod tests {
             None,
             None,
             &SharedWorkers::default(),
+            None,
         )
         .await
         .unwrap();

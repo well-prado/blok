@@ -178,6 +178,152 @@ Map<String, Object?> execute(Map<String, dynamic> input, Map<String, dynamic> ct
 }
 ";
 
+/// The `demo/greet@1` starter that `blokctl init` writes, per language: (runtime, extension,
+/// source). Each one answers `{ "greeting": "Hello, <name>!" }` for `{ "name": ... }`.
+const GREET: [(&str, &str, &str); 13] = [
+    (
+        RUNTIME_NODEJS,
+        "mjs",
+        r"// Starter Node.js handler for demo/greet@1. Edit freely!
+export default async function execute(input) {
+  return { greeting: `Hello, ${input.name}!` };
+}
+",
+    ),
+    (
+        RUNTIME_BUN,
+        "ts",
+        r"// Starter Bun TypeScript handler for demo/greet@1. Edit freely!
+export default async function execute(input: { name: string }): Promise<{ greeting: string }> {
+  return { greeting: `Hello, ${input.name}!` };
+}
+",
+    ),
+    (
+        RUNTIME_PYTHON3,
+        "py",
+        r#"# Starter Python 3 handler for demo/greet@1. Edit freely!
+def execute(input, ctx):
+    return {"greeting": f"Hello, {input['name']}!"}
+"#,
+    ),
+    (
+        RUNTIME_RUBY,
+        "rb",
+        r#"# Starter Ruby handler for demo/greet@1. Edit freely!
+def execute(input, ctx)
+  { "greeting" => "Hello, #{input["name"]}!" }
+end
+"#,
+    ),
+    (
+        RUNTIME_PHP,
+        "php",
+        r#"<?php
+// Starter PHP handler for demo/greet@1. Edit freely!
+return function (array $input, array $ctx): array {
+    return ['greeting' => "Hello, {$input['name']}!"];
+};
+"#,
+    ),
+    (
+        RUNTIME_ELIXIR,
+        "ex",
+        r#"# Starter Elixir handler for demo/greet@1. Edit freely!
+defmodule Nodes.Demo.Greet do
+  def execute(input, _ctx), do: %{"greeting" => "Hello, #{input["name"]}!"}
+end
+"#,
+    ),
+    (
+        RUNTIME_GO,
+        "go",
+        r#"// Starter Go handler for demo/greet@1. Edit freely!
+package greet
+
+import "fmt"
+
+func Execute(input map[string]any, ctx map[string]any) (any, error) {
+	return map[string]any{"greeting": fmt.Sprintf("Hello, %v!", input["name"])}, nil
+}
+"#,
+    ),
+    (
+        RUNTIME_RUST,
+        "rs",
+        r#"// Starter Rust handler for demo/greet@1. Edit freely!
+use serde_json::{Value, json};
+
+pub fn execute(input: Value, _ctx: Value) -> Result<Value, NodeError> {
+    let name = input["name"].as_str().unwrap_or_default();
+    Ok(json!({ "greeting": format!("Hello, {name}!") }))
+}
+"#,
+    ),
+    (
+        RUNTIME_SWIFT,
+        "swift",
+        r#"// Starter Swift handler for demo/greet@1. Edit freely!
+func execute(_ input: [String: Any], _ ctx: [String: Any]) throws -> Any {
+    ["greeting": "Hello, \(input["name"] as? String ?? "")!"]
+}
+"#,
+    ),
+    (
+        RUNTIME_JAVA,
+        "java",
+        r#"// Starter Java handler for demo/greet@1. Edit freely!
+import java.util.Map;
+
+final class Greet {
+    static Object execute(Map<String, Object> input, Map<String, Object> ctx) {
+        return Map.of("greeting", "Hello, " + input.get("name") + "!");
+    }
+}
+"#,
+    ),
+    (
+        RUNTIME_KOTLIN,
+        "kt",
+        r#"// Starter Kotlin handler for demo/greet@1. Edit freely!
+fun execute(input: Map<String, Any?>, ctx: Map<String, Any?>): Any? =
+    mapOf("greeting" to "Hello, ${input["name"]}!")
+"#,
+    ),
+    (
+        RUNTIME_CSHARP,
+        "cs",
+        r#"// Starter C# handler for demo/greet@1. Edit freely!
+using System.Text.Json.Nodes;
+
+public static class Greet
+{
+    public static object Execute(JsonObject input, JsonObject ctx) =>
+        new Dictionary<string, object?> { ["greeting"] = $"Hello, {input["name"]?.GetValue<string>()}!" };
+}
+"#,
+    ),
+    (
+        RUNTIME_DART,
+        "dart",
+        r"// Starter Dart handler for demo/greet@1. Edit freely!
+Map<String, Object?> execute(Map<String, dynamic> input, Map<String, dynamic> ctx) {
+  return {'greeting': 'Hello, ${input['name']}!'};
+}
+",
+    ),
+];
+
+/// The `init` starter for the first of `runtimes` (in the user's order) that runs local handlers:
+/// (runtime id, extension, source). `None` when none of them does (e.g. only `runtime.wasi`).
+pub fn greet_starter<'a>(
+    runtimes: impl IntoIterator<Item = &'a str>,
+) -> Option<(&'static str, &'static str, &'static str)> {
+    runtimes
+        .into_iter()
+        .find_map(|rt| GREET.iter().copied().find(|(id, _, _)| *id == rt))
+}
+
 /// (runtime, extension, template, toolchain, compiled)
 type Spec = (&'static str, &'static str, &'static str, &'static str, bool);
 
@@ -244,6 +390,25 @@ fn pascal_case(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn greet_starter_follows_the_users_runtime_order_and_covers_every_language() {
+        let pick = |rts: &[&str]| greet_starter(rts.iter().copied()).map(|(rt, ext, _)| (rt, ext));
+        assert_eq!(
+            pick(&["runtime.wasi", RUNTIME_GO, RUNTIME_PYTHON3]),
+            Some((RUNTIME_GO, "go"))
+        );
+        assert_eq!(
+            pick(&[RUNTIME_PYTHON3, RUNTIME_GO]),
+            Some((RUNTIME_PYTHON3, "py"))
+        );
+        assert_eq!(pick(&["runtime.wasi"]), None);
+        for spec in SPECS {
+            let (_, ext, source) = greet_starter([spec.0]).unwrap();
+            assert_eq!(ext, spec.1, "{} starter extension", spec.0);
+            assert!(source.contains("Hello, "), "{} starter greets", spec.0);
+        }
+    }
 
     #[test]
     fn every_language_renders_its_own_extension_and_names() {

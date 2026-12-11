@@ -1,9 +1,9 @@
 //! `blokctl new node` and `blokctl new workflow` scaffolding commands.
 
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use blok_domain::{BlokError, EnabledRuntimeConfig, normalize_runtime_id};
+use blok_domain::{BlokError, EnabledRuntimeConfig, ErrorCategory, normalize_runtime_id};
 use blok_registry::validate_path_segment;
 use serde_json::json;
 
@@ -24,13 +24,7 @@ pub fn cmd_new_node(project_dir: &Path, node_id: &str, runtime: &str) -> Result<
     let (canonical_rt, _) = normalize_runtime_id(runtime);
     let rendered = render_node_template(&canonical_rt, node_id, stem);
 
-    let existing = load_project_units(project_dir).map_or(0, |u| u.contracts.len());
-    let version_dir = project_dir.join("nodes").join(format!("v{major}"));
-    let dir = if existing >= GROUPING_THRESHOLD {
-        version_dir.join(domain).join(stem)
-    } else {
-        version_dir.join(stem)
-    };
+    let dir = node_dir(project_dir, node_id, domain, stem, major)?;
     std::fs::create_dir_all(&dir).map_err(|e| cli_io("mkdir node folder", &e))?;
 
     let contract_path = dir.join(format!("{stem}.contract.json"));
@@ -90,9 +84,48 @@ pub fn cmd_new_node(project_dir: &Path, node_id: &str, runtime: &str) -> Result<
     Ok(out)
 }
 
+/// The folder for a new node: flat (`nodes/v1/<name>/`) while the project is small, grouped by
+/// domain (`nodes/v1/<domain>/<name>/`) past [`GROUPING_THRESHOLD`] or when another domain's node
+/// already owns the flat folder. Never an existing node's folder: scaffolding must not overwrite.
+fn node_dir(
+    project_dir: &Path,
+    node_id: &str,
+    domain: &str,
+    stem: &str,
+    major: &str,
+) -> Result<PathBuf, BlokError> {
+    let loaded = load_project_units(project_dir).unwrap_or_default();
+    let version_dir = project_dir.join("nodes").join(format!("v{major}"));
+    let contract = format!("{stem}.contract.json");
+    let flat = version_dir.join(stem);
+    let dir = if loaded.contracts.len() >= GROUPING_THRESHOLD || flat.join(&contract).exists() {
+        version_dir.join(domain).join(stem)
+    } else {
+        flat
+    };
+    let taken = loaded
+        .contract_paths
+        .get(node_id)
+        .cloned()
+        .or_else(|| Some(dir.join(&contract)).filter(|path| path.exists()));
+    if let Some(path) = taken {
+        return Err(BlokError::new(
+            "node_already_exists",
+            format!(
+                "Cannot create {node_id}: {} already holds a node.",
+                path.display()
+            ),
+            "cli.new",
+            ErrorCategory::Conflict,
+        )
+        .with_remediation("Pick another node name or edit the existing node."));
+    }
+    Ok(dir)
+}
+
 /// Records the node's runtime in `blok.json` so boot readiness and `doctor` cover it. Returns
 /// whether it was newly added; a project without a readable `blok.json` is left alone.
-fn enable_runtime(project_dir: &Path, runtime_id: &str) -> bool {
+pub(crate) fn enable_runtime(project_dir: &Path, runtime_id: &str) -> bool {
     let Ok(mut project) = BlokProjectConfig::load(project_dir) else {
         return false;
     };

@@ -1,5 +1,6 @@
 //! Layer 1 & Layer 2 Marketplace commands (`install`, `publish`, `blocks list`, `add/upgrade/remove block`).
 
+use std::fmt::Write as _;
 use std::path::Path;
 
 use blok_domain::{BlokError, ErrorCategory};
@@ -9,7 +10,8 @@ use blok_registry::{
     load_publishable_dir, remove_block, upgrade_block,
 };
 
-use crate::project::{load_project_units, write_dynamic_workflow_schema};
+use crate::commands::scaffold::enable_runtime;
+use crate::project::{BlokProjectConfig, load_project_units, write_dynamic_workflow_schema};
 
 /// `blokctl install <@scope/pkg[@ver]>` — Layer 1 SRI-verified package installer (remote HTTP CDN, local mirror, or built-in).
 pub async fn cmd_install(
@@ -70,7 +72,6 @@ pub async fn cmd_publish(
 
 /// `blokctl blocks list` — lists all official ejectable modular blocks.
 pub fn cmd_blocks_list() -> String {
-    use std::fmt::Write as _;
     let mut out = String::from("Official Blok Modular Blocks (Layer 2 — ejectable source):\n");
     for block in builtin_block_catalog() {
         let _ = writeln!(
@@ -110,13 +111,34 @@ pub fn cmd_add_block(
     let report = add_block(project_dir, &template, adapter, force)?;
     let loaded = load_project_units(project_dir)?;
     let _ = write_dynamic_workflow_schema(project_dir, &loaded.contracts);
-    Ok(format!(
+    let mut out = format!(
         "Ejected {}@{} (adapter: {adapter}) -> {} file(s) written, manifest at {}.\n",
         report.manifest.name,
         report.manifest.version,
         report.written_files.len(),
         report.manifest_path.display()
-    ))
+    );
+    if let Some(runtime) = enable_block_runtime(project_dir, &template.required_runtimes) {
+        let _ = writeln!(
+            out,
+            "Enabled {runtime} in blok.json: the block's handlers need it (`blokctl doctor` now checks its toolchain)."
+        );
+    }
+    Ok(out)
+}
+
+/// The block's handlers run on any one of `required` (e.g. Node.js or Bun). When the project
+/// enables none of them, enables the first, so `doctor`, `serve` and `deploy` account for it.
+fn enable_block_runtime<'a>(project_dir: &Path, required: &'a [String]) -> Option<&'a str> {
+    let project = BlokProjectConfig::load(project_dir).ok()?;
+    if required
+        .iter()
+        .any(|rt| project.runtimes.enabled.contains_key(rt))
+    {
+        return None;
+    }
+    let first = required.first()?;
+    enable_runtime(project_dir, first).then_some(first.as_str())
 }
 
 /// `blokctl upgrade block <@blok/name>` — Layer 2 3-way merge upgrade.

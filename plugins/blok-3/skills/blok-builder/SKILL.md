@@ -281,7 +281,7 @@ When deploying to production or serverless platforms:
    blokctl deploy init --target aws-lambda   # AWS Lambda + Lambda Web Adapter + SAM template
    ```
 2. Run in production using `blokctl serve` (never `blokctl dev`):
-   - Reads `PORT` (default `8080`), `DATABASE_URL` (PostgreSQL or SQLite), `BLOK_JWT_SECRET` (HS256 JWT bearer verification; fails closed on boot if any route requires auth and no secret is provided), and `BLOK_CONNECTIONS_JSON` / `BLOK_CONN_<ALIAS>__<FIELD>` for production S10 secrets.
+   - Reads `PORT` (default `8080`), `DATABASE_URL` (PostgreSQL or SQLite), `BLOK_JWT_SECRET` (HS256 JWT bearer verification; fails closed on boot if any route requires auth and no secret is provided; also bound as the `jwt` connection, so the `@blok/auth` login signs tokens with it unless the project binds its own), and `BLOK_CONNECTIONS_JSON` / `BLOK_CONN_<ALIAS>__<FIELD>` for production S10 secrets.
    - Pass `--workers` to enable the cooperative background loop for durable `wait` wakeups and `DispatchStore` queue workers.
    - Rejects `Bearer dev:*` tokens, disables Studio by default (enable only with `--studio`), and drains in-flight requests cleanly on `SIGTERM` / `SIGINT`.
 
