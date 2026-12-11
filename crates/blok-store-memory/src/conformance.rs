@@ -135,6 +135,30 @@ pub async fn assert_run_journal_conformance<S: RunJournal>(store: &S) {
     let done = store.get_run("run_j1").await.unwrap().unwrap();
     assert_eq!(done.status, RunStatus::Completed);
     assert_eq!(done.output, Some(json!({ "done": true })));
+
+    // A long `each` of effect-free steps: past what one SQL statement may bind (~32k values).
+    let many: Vec<(String, Value)> = (0..33_000)
+        .map(|i| (format!("each[{i}]"), json!(i)))
+        .collect();
+    store.save_steps("run_j1", &many[..17_000]).await.unwrap();
+    store
+        .complete_run_with_steps(
+            "run_j1",
+            &many[17_000..],
+            RunStatus::Completed,
+            None,
+            None,
+            7_000,
+        )
+        .await
+        .unwrap();
+    for i in [0, 999, 1_000, 16_999, 17_000, 32_999] {
+        let key = format!("each[{i}]");
+        assert_eq!(
+            store.get_step("run_j1", &key).await.unwrap(),
+            Some(json!(i))
+        );
+    }
 }
 
 /// Port 2/6: `IdempotencyStore` enforces `S9 §8` (`runtime_kind` isolation) and TTL expiry.
