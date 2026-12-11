@@ -134,8 +134,28 @@ notification crate is vendored) and acts once a burst of saves settles.
   BEAM start is the slowest).
 - Memory per worker process: Go and Rust 2-7 MB, Swift 6-13 MB, Dart 14-17 MB,
   Ruby 18 MB, PHP 26 MB, JVM 40-60 MB, .NET 47-58 MB, BEAM about 70 MB.
-- `.blok/build/` is a cache: it is git- and docker-ignored. `blokctl deploy`
-  images do not yet install or prebuild polyglot toolchains.
+- `.blok/build/` is a cache: it is git- and docker-ignored. `blokctl build
+  [--lang <lang>] [--out <dir>]` compiles it without serving; `--out` copies
+  only what each worker needs at run time (the fingerprint plus the binary,
+  classes, jar or `out/`, see `PolyLang::runtime_files`; for Java and Kotlin,
+  from each finished `gen-*` generation).
+- `blokctl deploy init` writes a multi-stage Dockerfile: one build stage per
+  compiled language enabled in `blok.json`, on its official toolchain image
+  (`golang`, `rust`, `swift`, `eclipse-temurin` + `kotlinc`, `dotnet/sdk`,
+  `dart`), runs `blokctl build --lang <lang> --out /blok-dist`; the final
+  `debian:trixie-slim` stage copies those results and installs only the
+  run-time: `openjdk-21-jre-headless` (Java, Kotlin), the .NET runtime of the
+  SDK's version (C#), `ruby`, `php-cli`, `elixir`, the Swift `.so` libraries;
+  nothing for Go, Rust and Dart. Every stage uses `WORKDIR /app`, because a
+  worker build records absolute handler paths (they are part of its
+  fingerprint and its dispatch table).
+- `blokctl serve` probes the host catalog only for non-polyglot runtimes: the
+  catalog binary of a polyglot language is its compiler. It starts every
+  polyglot worker before it binds and fails the boot, naming the language,
+  if one cannot run. `blokctl dev` still probes the toolchains (it rebuilds on
+  edits) and warms the workers in the background. Without an SDK,
+  `dotnet --version` fails, so the C# worker reuses the `TargetFramework` of
+  its previous build to keep the prebuilt fingerprint.
 - The polyglot e2e suite (`BLOK_POLYGLOT_E2E=1 cargo test -p blok-triggers
   --test polyglot_e2e`, stage 6 of `scripts/ci-rust-local.sh`) builds and runs
   all ten languages wherever the toolchain exists, and reports the others as

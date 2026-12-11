@@ -10,7 +10,7 @@ use blok_engine::NodeContext;
 use serde_json::Value;
 use tokio::sync::{Mutex, OnceCell};
 
-use super::{PolyHandler, PolyLang, PolyWorkers, build, prepare_lang};
+use super::{PolyHandler, PolyLang, PolyWorkers, build, poly_build_dir, prepare_lang};
 use crate::local_worker::{PersistentLocalWorker, Reload, WorkerLaunch};
 use crate::syntax_check::check_handler_syntax;
 
@@ -228,7 +228,7 @@ async fn build_live(
     lang: PolyLang,
     handlers: &[PolyHandler],
 ) -> Result<Arc<Live>, BlokError> {
-    let build_dir = project_dir.join(".blok").join("build").join(lang.slug());
+    let build_dir = poly_build_dir(project_dir, lang);
     let refs: Vec<&PolyHandler> = handlers.iter().collect();
     let lock = build_lock(&build_dir);
     let launch = {

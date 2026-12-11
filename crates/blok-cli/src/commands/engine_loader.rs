@@ -7,8 +7,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use blok_domain::{
-    BlokError, ErrorCategory, NodeContract, RUNTIME_BUN, RUNTIME_NODEJS, RUNTIME_PYTHON3,
-    RuntimeTransport, WasiComponentManifestV1, Workflow, WorkflowShape,
+    BlokError, EnabledRuntimeConfig, ErrorCategory, NodeContract, ProjectRuntimeConfig,
+    RUNTIME_BUN, RUNTIME_NODEJS, RUNTIME_PYTHON3, RuntimeTransport, WasiComponentManifestV1,
+    Workflow, WorkflowShape,
 };
 use blok_engine::{
     CallOptions, Engine, EngineBuilder, HostBinaryProbe, Logger, MemorySecretStore, NodeContext,
@@ -18,8 +19,8 @@ use blok_registry::{BlokLockfile, PackageKind, safe_rel_path, verify_sri};
 use blok_runtime_grpc::GrpcSidecarPlugin;
 use blok_runtime_wasm::{WasiNodeHandler, WasmHost, WasmHostConfig};
 use blok_triggers::{
-    LocalScriptNodeHandler, LocalWorkerPool, PolyHandler, PolyglotNodeHandler, PolyglotWorkers,
-    discover_local_handler, discover_poly_handler,
+    LocalScriptNodeHandler, LocalWorkerPool, PolyHandler, PolyLang, PolyglotNodeHandler,
+    PolyglotWorkers, discover_local_handler, discover_poly_handler,
 };
 use serde_json::{Value, json};
 
@@ -219,6 +220,94 @@ pub(crate) fn warm_polyglot_workers(workers: &Arc<PolyglotWorkers>) {
             }
         });
     }
+}
+
+/// Builds (or reuses the prebuilt) and starts the worker of every polyglot language, all at once,
+/// before `serve` accepts traffic. A language that cannot run fails the boot, naming it: in a
+/// deploy image that is a worker missing from `.blok/build/` or a runtime missing from the image.
+pub(crate) async fn require_polyglot_workers(
+    workers: &Arc<PolyglotWorkers>,
+) -> Result<(), BlokError> {
+    let mut tasks = tokio::task::JoinSet::new();
+    for lang in workers.languages() {
+        let workers = Arc::clone(workers);
+        tasks.spawn(async move { (lang, workers.warm(lang).await) });
+    }
+    let mut failures = Vec::new();
+    while let Some(joined) = tasks.join_next().await {
+        let (lang, outcome) =
+            joined.map_err(|e| BlokError::unexpected(e.to_string(), "cli.serve"))?;
+        match outcome {
+            Ok(()) => eprintln!("blok: {} worker ready", lang.runtime_id()),
+            Err(err) => failures.push((lang, err)),
+        }
+    }
+    polyglot_failure(
+        failures,
+        "cli.serve",
+        "Build the workers where their toolchain is installed (`blokctl build`, which the \
+         `blokctl deploy init` Dockerfile runs in its build stages) and install the run-time \
+         listed above.",
+    )
+    .map_or(Ok(()), Err)
+}
+
+/// One error naming every polyglot language that failed, in language order, with the code of the
+/// first one. `None` when nothing failed.
+pub(crate) fn polyglot_failure(
+    mut failures: Vec<(PolyLang, BlokError)>,
+    node: &str,
+    remediation: &str,
+) -> Option<BlokError> {
+    failures.sort_by_key(|(lang, _)| *lang);
+    let code = failures.first()?.1.code.clone();
+    let message = failures
+        .iter()
+        .map(|(lang, err)| format!("{} [{}]: {}", lang.runtime_id(), err.code, err.message))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some(
+        BlokError::new(code, message, node, ErrorCategory::Configuration)
+            .with_remediation(remediation),
+    )
+}
+
+/// Every polyglot handler of the project: the contracts whose handler file is not JS/Python, as
+/// `build_project_engine` discovers them. A node later claimed by a gRPC sidecar is included.
+pub(crate) fn discover_polyglot_handlers(
+    project_dir: &Path,
+    project: &BlokProjectConfig,
+) -> Result<Vec<PolyHandler>, BlokError> {
+    let loaded = load_project_units(project_dir)?;
+    let prefer_bun = project.runtimes.enabled.contains_key(RUNTIME_BUN);
+    Ok(loaded
+        .contract_paths
+        .iter()
+        .filter(|(_, path)| discover_local_handler(path, prefer_bun).is_none())
+        .filter_map(|(node_id, path)| {
+            discover_poly_handler(path).map(|(lang, path)| PolyHandler {
+                lang,
+                node_id: node_id.clone(),
+                path,
+            })
+        })
+        .collect())
+}
+
+/// A polyglot language (`runtime.go`, ...) run by a local worker, not a gRPC sidecar (no
+/// `endpoint` or `port` in `blok.json`).
+pub(crate) fn is_local_polyglot(runtime_id: &str, cfg: &EnabledRuntimeConfig) -> bool {
+    PolyLang::parse(runtime_id).is_some() && cfg.endpoint.is_none() && cfg.port.is_none()
+}
+
+/// The runtimes `serve` checks against the host catalog before it boots: all but the local
+/// polyglot languages, whose catalog binary is the compiler (`go`, `kotlinc`, the .NET SDK). A
+/// deploy image ships those workers prebuilt without it; [`require_polyglot_workers`] proves them
+/// ready by starting them instead.
+pub(crate) fn runtimes_probed_at_boot(runtimes: &ProjectRuntimeConfig) -> ProjectRuntimeConfig {
+    let mut probed = runtimes.clone();
+    probed.enabled.retain(|id, cfg| !is_local_polyglot(id, cfg));
+    probed
 }
 
 async fn register_grpc_sidecar_nodes(

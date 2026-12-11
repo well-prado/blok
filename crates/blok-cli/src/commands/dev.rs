@@ -25,7 +25,9 @@ use blok_store_sql::SqlStore;
 use blok_triggers::{CronJob, CronScheduler, PolyglotWorkers, QueueWorker, SystemBinaryProbe};
 
 use crate::commands::dev_reload::{self, DevReloader};
-use crate::commands::engine_loader::warm_polyglot_workers;
+use crate::commands::engine_loader::{
+    require_polyglot_workers, runtimes_probed_at_boot, warm_polyglot_workers,
+};
 use crate::commands::workflow::{SharedWorkers, build_project_engine};
 use crate::project::{BlokProjectConfig, cli_io};
 
@@ -214,7 +216,7 @@ pub async fn build_project_prod_server(
 ) -> Result<BlokServer, BlokError> {
     let project = BlokProjectConfig::load(project_dir)?;
     RuntimeManager::with_builtin_catalog()
-        .assert_project_ready(&project.runtimes, probe.as_ref())?;
+        .assert_project_ready(&runtimes_probed_at_boot(&project.runtimes), probe.as_ref())?;
     let auth = jwt_secret.filter(|s| !s.is_empty()).map(|s| {
         Arc::new(JwtHs256Authenticator::new(s.as_bytes().to_vec())) as Arc<dyn Authenticator>
     });
@@ -232,9 +234,7 @@ pub async fn build_project_prod_server(
         memory_stores(),
         surface,
     );
-    Ok(first_generation(&parts, &SharedWorkers::default())
-        .await?
-        .server)
+    Ok(serving_generation(&parts).await?.server)
 }
 
 /// `blokctl dev [--host 127.0.0.1] [--port 3000] [--db <url-or-path>] [--memory] [--studio-dir <path>]`.
@@ -282,7 +282,8 @@ pub async fn cmd_serve(
     probe: &dyn HostBinaryProbe,
 ) -> Result<String, BlokError> {
     let project = BlokProjectConfig::load(project_dir)?;
-    RuntimeManager::with_builtin_catalog().assert_project_ready(&project.runtimes, probe)?;
+    RuntimeManager::with_builtin_catalog()
+        .assert_project_ready(&runtimes_probed_at_boot(&project.runtimes), probe)?;
     let db = opts
         .db
         .clone()
@@ -311,7 +312,7 @@ pub async fn cmd_serve(
         stores,
         surface,
     );
-    let bundle = first_generation(&parts, &SharedWorkers::default()).await?;
+    let bundle = serving_generation(&parts).await?;
     run_http_server(
         &opts.host,
         opts.port,
@@ -591,6 +592,16 @@ async fn first_generation(
     let bundle = assemble_server(parts, workers).await?;
     if let Some(polyglot) = &bundle.polyglot {
         warm_polyglot_workers(polyglot);
+    }
+    Ok(bundle)
+}
+
+/// Assembles the production server and starts every polyglot worker before it may bind: `serve`
+/// probes no compilers (a deploy image has none), so a worker that cannot run fails the boot here.
+async fn serving_generation(parts: &ServerParts) -> Result<BuiltServerBundle, BlokError> {
+    let bundle = assemble_server(parts, &SharedWorkers::default()).await?;
+    if let Some(polyglot) = &bundle.polyglot {
+        require_polyglot_workers(polyglot).await?;
     }
     Ok(bundle)
 }

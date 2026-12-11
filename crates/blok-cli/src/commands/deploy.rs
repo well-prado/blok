@@ -1,11 +1,18 @@
 //! `blokctl deploy init --target <keda|cloudrun|fly|aws-lambda>` — generates runtime-aware
 //! minimal `Dockerfile` + serverless scale-to-zero deployment manifests for any Blok 3 project.
+//!
+//! The `Dockerfile` is multi-stage: every compiled polyglot language enabled in `blok.json` gets a
+//! build stage with its toolchain that runs `blokctl build`; the final image copies only the built
+//! workers and installs only what they need at run time (ADR 0019).
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::Path;
 
 use blok_domain::{BlokError, ProjectRuntimeConfig, RUNTIME_BUN, RUNTIME_NODEJS, RUNTIME_PYTHON3};
+use blok_triggers::PolyLang;
 
+use crate::commands::engine_loader::is_local_polyglot;
 use crate::project::{BlokProjectConfig, sanitize_slug, write_project_file};
 
 /// Supported serverless deployment targets.
@@ -109,16 +116,32 @@ pub fn cmd_deploy_init(
         }
     }
 
+    Ok(deploy_summary(&project, target, &written))
+}
+
+/// The files written, the languages compiled in the image's build stages, and the next steps.
+fn deploy_summary(project: &BlokProjectConfig, target: DeployTarget, written: &[String]) -> String {
     let mut out = format!(
         "Generated serverless deployment files for \"{}\" (target: {}):\n",
         project.name,
         target.as_str()
     );
-    for rel in &written {
+    for rel in written {
         let _ = writeln!(&mut out, "  - {rel}");
     }
+    let compiled: Vec<&str> = ImagePlan::new(&project.runtimes)
+        .compiled()
+        .map(PolyLang::slug)
+        .collect();
+    if !compiled.is_empty() {
+        let _ = writeln!(
+            out,
+            "Workers compiled in the image's build stages (`blokctl build`): {}",
+            compiled.join(", ")
+        );
+    }
     out.push_str(next_steps_hint(target));
-    Ok(out)
+    out
 }
 
 fn write_keda_files(
@@ -168,39 +191,219 @@ fn render_lambda_dockerfile(runtimes: &ProjectRuntimeConfig, blokctl_base: &str)
     )
 }
 
-fn render_dockerfile_inner(
-    runtimes: &ProjectRuntimeConfig,
-    blokctl_base: &str,
-    pre_user_extra: &str,
-) -> String {
-    let needs_node = runtimes.enabled.contains_key(RUNTIME_NODEJS);
-    let needs_bun = runtimes.enabled.contains_key(RUNTIME_BUN);
-    let needs_python = runtimes.enabled.contains_key(RUNTIME_PYTHON3);
+/// What the image installs: the JS/Python runtimes and the polyglot languages run by local
+/// workers. A language with a gRPC `endpoint`/`port` runs elsewhere and needs nothing here.
+#[derive(Debug, Default)]
+struct ImagePlan {
+    node: bool,
+    bun: bool,
+    python: bool,
+    langs: BTreeSet<PolyLang>,
+}
 
-    let mut install_cmds = String::new();
-    if needs_node {
-        install_cmds.push_str(
+impl ImagePlan {
+    fn new(runtimes: &ProjectRuntimeConfig) -> Self {
+        let enabled = &runtimes.enabled;
+        Self {
+            node: enabled.contains_key(RUNTIME_NODEJS),
+            bun: enabled.contains_key(RUNTIME_BUN),
+            python: enabled.contains_key(RUNTIME_PYTHON3),
+            langs: enabled
+                .iter()
+                .filter(|(id, cfg)| is_local_polyglot(id, cfg))
+                .filter_map(|(id, _)| PolyLang::parse(id))
+                .collect(),
+        }
+    }
+
+    fn has(&self, lang: PolyLang) -> bool {
+        self.langs.contains(&lang)
+    }
+
+    fn jvm(&self) -> bool {
+        self.has(PolyLang::Java) || self.has(PolyLang::Kotlin)
+    }
+
+    /// Languages whose worker is compiled, each in a build stage of its own (all but Ruby, PHP
+    /// and Elixir, which run their handlers straight from the project).
+    fn compiled(&self) -> impl Iterator<Item = PolyLang> + '_ {
+        self.langs
+            .iter()
+            .copied()
+            .filter(|lang| !lang.runtime_files().is_empty())
+    }
+}
+
+/// Build-stage toolchain of a compiled language: global `ARG`s (image defaults, overridable with
+/// `docker build --build-arg`), the stage's base image, and setup run before `blokctl build`.
+struct Toolchain {
+    args: &'static [&'static str],
+    image: &'static str,
+    setup: &'static str,
+}
+
+const KOTLINC_SETUP: &str = "ARG KOTLIN_VERSION\n\
+    RUN apt-get update && apt-get install -y --no-install-recommends curl unzip \\\n\
+    \t&& rm -rf /var/lib/apt/lists/* \\\n\
+    \t&& curl -fsSL -o /tmp/kotlinc.zip https://github.com/JetBrains/kotlin/releases/download/v${KOTLIN_VERSION}/kotlin-compiler-${KOTLIN_VERSION}.zip \\\n\
+    \t&& unzip -q /tmp/kotlinc.zip -d /opt && rm /tmp/kotlinc.zip\n\
+    ENV PATH=/opt/kotlinc/bin:$PATH\n";
+
+const JDK_ARG: &str = "ARG JDK_IMAGE=eclipse-temurin:21-jdk";
+
+const fn toolchain(lang: PolyLang) -> Toolchain {
+    let (args, image, setup): (&'static [&'static str], &'static str, &'static str) = match lang {
+        PolyLang::Go => (&["ARG GO_IMAGE=golang:1-trixie"], "${GO_IMAGE}", ""),
+        PolyLang::Rust => (&["ARG RUST_IMAGE=rust:1-trixie"], "${RUST_IMAGE}", ""),
+        PolyLang::Swift => (
+            &["ARG SWIFT_IMAGE=swift:6.2-bookworm"],
+            "${SWIFT_IMAGE}",
+            "",
+        ),
+        PolyLang::Java => (&[JDK_ARG], "${JDK_IMAGE}", ""),
+        PolyLang::Kotlin => (
+            &[JDK_ARG, "ARG KOTLIN_VERSION=2.5.0"],
+            "${JDK_IMAGE}",
+            KOTLINC_SETUP,
+        ),
+        PolyLang::CSharp => (
+            &[DOTNET_ARG],
+            "mcr.microsoft.com/dotnet/sdk:${DOTNET_VERSION}",
+            "",
+        ),
+        PolyLang::Dart => (&["ARG DART_IMAGE=dart:3"], "${DART_IMAGE}", ""),
+        PolyLang::Ruby | PolyLang::Php | PolyLang::Elixir => (&[], "", ""),
+    };
+    Toolchain { args, image, setup }
+}
+
+/// The C# build stage (SDK) and run-time stage (runtime only) share one .NET version, so the
+/// worker's target framework is always installed in the image.
+const DOTNET_ARG: &str = "ARG DOTNET_VERSION=10.0";
+
+fn render_toolchain_args(plan: &ImagePlan) -> String {
+    let mut seen = BTreeSet::new();
+    let mut out = String::new();
+    for arg in plan.compiled().flat_map(|lang| toolchain(lang).args.iter()) {
+        if seen.insert(*arg) {
+            let _ = writeln!(out, "{arg}");
+        }
+    }
+    out
+}
+
+fn render_build_stages(plan: &ImagePlan) -> String {
+    let mut out = String::new();
+    for lang in plan.compiled() {
+        let tc = toolchain(lang);
+        let slug = lang.slug();
+        let _ = write!(
+            out,
+            "FROM {image} AS build-{slug}\n\
+             COPY --from=blok-bin /usr/local/bin/blokctl /usr/local/bin/blokctl\n\
+             {setup}\
+             WORKDIR /app\n\
+             COPY . .\n\
+             RUN blokctl build --lang {slug} --out /blok-dist\n\n",
+            image = tc.image,
+            setup = tc.setup,
+        );
+    }
+    if plan.has(PolyLang::CSharp) {
+        out.push_str(
+            "FROM mcr.microsoft.com/dotnet/runtime:${DOTNET_VERSION} AS dotnet-runtime\n\n",
+        );
+    }
+    if out.is_empty() {
+        return out;
+    }
+    format!(
+        "# Build stages: each compiles one language's worker into .blok/build/<lang>/ with its\n\
+         # toolchain; the final image gets only the result. Keep WORKDIR /app in every stage: a\n\
+         # worker build records the absolute paths of its handlers.\n\
+         {out}"
+    )
+}
+
+/// Debian packages of the final stage: base tools plus what the enabled runtimes need at run time
+/// (Ruby, PHP and Elixir run handlers from source; Java/Kotlin workers need a JRE).
+fn apt_packages(plan: &ImagePlan) -> String {
+    let mut packages = vec!["ca-certificates", "curl", "unzip"];
+    if plan.python {
+        packages.extend(["python3", "python3-pip"]);
+    }
+    for (lang, package) in [
+        (PolyLang::Ruby, "ruby"),
+        (PolyLang::Php, "php-cli"),
+        (PolyLang::Elixir, "elixir"),
+    ] {
+        if plan.has(lang) {
+            packages.push(package);
+        }
+    }
+    if plan.jvm() {
+        packages.push("openjdk-21-jre-headless");
+    }
+    packages.join(" ")
+}
+
+fn render_runtime_installs(plan: &ImagePlan) -> String {
+    let mut out = String::new();
+    if plan.node {
+        out.push_str(
             "# Install Node.js 22 LTS (enabled in blok.json)\n\
              RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \\\n\
              \t&& apt-get install -y --no-install-recommends nodejs \\\n\
              \t&& rm -rf /var/lib/apt/lists/*\n\n",
         );
     }
-    if needs_bun {
-        install_cmds.push_str(
+    if plan.bun {
+        out.push_str(
             "# Install Bun runtime (enabled in blok.json)\n\
              RUN curl -fsSL https://bun.sh/install | BUN_INSTALL=/usr/local bash\n\n",
         );
     }
-    if needs_python {
-        install_cmds.push_str(
-            "# Install Python 3 runtime (enabled in blok.json)\n\
-             RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-pip \\\n\
-             \t&& rm -rf /var/lib/apt/lists/*\n\n",
+    if plan.has(PolyLang::CSharp) {
+        out.push_str(
+            "# .NET runtime for the C# worker (the SDK stays in its build stage)\n\
+             COPY --from=dotnet-runtime /usr/share/dotnet /usr/share/dotnet\n\
+             RUN ln -s /usr/share/dotnet/dotnet /usr/local/bin/dotnet\n\n",
         );
     }
+    if plan.has(PolyLang::Swift) {
+        out.push_str(
+            "# Swift runtime libraries the Swift worker links against\n\
+             COPY --from=build-swift /usr/lib/swift/linux/*.so /usr/lib/swift/linux/\n\n",
+        );
+    }
+    out
+}
 
-    let py_deps = if needs_python {
+fn render_prebuilt_copies(plan: &ImagePlan) -> String {
+    let mut out = String::new();
+    for lang in plan.compiled() {
+        let _ = writeln!(out, "COPY --from=build-{} /blok-dist/ /app/", lang.slug());
+    }
+    if out.is_empty() {
+        return out;
+    }
+    format!(
+        "# Prebuilt workers (.blok/build/<lang>/): `serve` runs them without the compilers\n{out}"
+    )
+}
+
+fn render_dockerfile_inner(
+    runtimes: &ProjectRuntimeConfig,
+    blokctl_base: &str,
+    pre_user_extra: &str,
+) -> String {
+    let plan = ImagePlan::new(runtimes);
+    let toolchain_args = render_toolchain_args(&plan);
+    let build_stages = render_build_stages(&plan);
+    let packages = apt_packages(&plan);
+    let installs = render_runtime_installs(&plan);
+    let prebuilt = render_prebuilt_copies(&plan);
+    let py_deps = if plan.python {
         "RUN if [ -f requirements.txt ]; then pip3 install --no-cache-dir --break-system-packages -r requirements.txt; fi\n"
     } else {
         ""
@@ -209,16 +412,21 @@ fn render_dockerfile_inner(
     format!(
         "# Auto-generated by `blokctl deploy init` (minimal image tailored to blok.json)\n\
          ARG BLOKCTL_IMAGE={blokctl_base}\n\
+         {toolchain_args}\
          FROM ${{BLOKCTL_IMAGE}} AS blok-bin\n\n\
-         FROM debian:bookworm-slim\n\
-         RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip \\\n\
-         \t&& rm -rf /var/lib/apt/lists/*\n\n\
-         {install_cmds}\
+         {build_stages}\
+         FROM debian:trixie-slim\n\
+         # Base tools and the run-time packages of the enabled runtimes\n\
+         RUN apt-get update && apt-get install -y --no-install-recommends {packages} \\\n\
+         \t&& rm -rf /var/lib/apt/lists/*\n\
+         ENV LANG=C.UTF-8\n\n\
+         {installs}\
          COPY --from=blok-bin /usr/local/bin/blokctl /usr/local/bin/blokctl\n\
          {pre_user_extra}\
          RUN useradd --create-home --uid 10001 blok\n\
          WORKDIR /app\n\
          COPY . .\n\
+         {prebuilt}\
          {py_deps}\
          RUN chown -R blok:blok /app\n\
          USER blok\n\
@@ -460,3 +668,220 @@ node_modules\n\
 .blok/*.sqlite*\n\
 deploy\n\
 Dockerfile*\n";
+
+#[cfg(test)]
+mod tests {
+    use blok_domain::EnabledRuntimeConfig;
+
+    use super::*;
+
+    fn runtimes(ids: &[&str]) -> ProjectRuntimeConfig {
+        ids.iter().fold(ProjectRuntimeConfig::default(), |cfg, id| {
+            cfg.with_runtime(*id, EnabledRuntimeConfig::default())
+        })
+    }
+
+    fn dockerfile(ids: &[&str]) -> String {
+        render_dockerfile(&runtimes(ids), "blokctl:test")
+    }
+
+    /// The final stage's package install line.
+    fn packages(dockerfile: &str) -> &str {
+        let line = dockerfile
+            .lines()
+            .find(|l| l.starts_with("RUN apt-get update") && l.contains("ca-certificates"))
+            .unwrap();
+        line.trim_start_matches("RUN apt-get update && apt-get install -y --no-install-recommends ")
+            .trim_end_matches(" \\")
+    }
+
+    /// The text of the stage named `name`, up to the next `FROM`.
+    fn stage<'a>(dockerfile: &'a str, name: &str) -> &'a str {
+        let start = dockerfile.find(&format!(" AS {name}\n")).unwrap();
+        let rest = &dockerfile[start..];
+        &rest[..rest.find("\nFROM ").unwrap_or(rest.len())]
+    }
+
+    fn final_stage(dockerfile: &str) -> &str {
+        &dockerfile[dockerfile.find("FROM debian:trixie-slim").unwrap()..]
+    }
+
+    #[test]
+    fn js_and_python_projects_stay_a_single_runtime_stage() {
+        let df = dockerfile(&[RUNTIME_NODEJS, RUNTIME_BUN, RUNTIME_PYTHON3]);
+        assert!(!df.contains(" AS build-"), "{df}");
+        assert!(!df.contains("blokctl build"), "{df}");
+        assert_eq!(
+            packages(&df),
+            "ca-certificates curl unzip python3 python3-pip"
+        );
+        assert!(df.contains("deb.nodesource.com/setup_22.x"));
+        assert!(df.contains("bun.sh/install"));
+        assert!(df.contains("pip3 install --no-cache-dir"));
+        assert!(df.contains("ARG BLOKCTL_IMAGE=blokctl:test\nFROM ${BLOKCTL_IMAGE} AS blok-bin"));
+    }
+
+    #[test]
+    fn go_ruby_java_compile_in_build_stages_and_ship_only_run_times() {
+        let df = dockerfile(&["runtime.go", "runtime.ruby", "runtime.java"]);
+        assert!(
+            df.contains("ARG GO_IMAGE=golang:1-trixie\nARG JDK_IMAGE=eclipse-temurin:21-jdk\n")
+        );
+        for (lang, image) in [("go", "${GO_IMAGE}"), ("java", "${JDK_IMAGE}")] {
+            let build = stage(&df, &format!("build-{lang}"));
+            assert!(
+                df.contains(&format!("FROM {image} AS build-{lang}\n")),
+                "{df}"
+            );
+            assert!(
+                build
+                    .contains("COPY --from=blok-bin /usr/local/bin/blokctl /usr/local/bin/blokctl")
+            );
+            assert!(build.contains(&format!(
+                "WORKDIR /app\nCOPY . .\nRUN blokctl build --lang {lang} --out /blok-dist\n"
+            )));
+        }
+        assert!(
+            !df.contains("build-ruby"),
+            "Ruby runs its handlers from source"
+        );
+        assert_eq!(
+            packages(&df),
+            "ca-certificates curl unzip ruby openjdk-21-jre-headless"
+        );
+        let runtime = final_stage(&df);
+        assert!(
+            !runtime.contains("golang") && !runtime.contains("jdk:"),
+            "{runtime}"
+        );
+        let project = runtime.find("COPY . .\n").unwrap();
+        let go = runtime
+            .find("COPY --from=build-go /blok-dist/ /app/\n")
+            .unwrap();
+        let java = runtime
+            .find("COPY --from=build-java /blok-dist/ /app/\n")
+            .unwrap();
+        let chown = runtime.find("RUN chown -R blok:blok /app").unwrap();
+        assert!(project < go && go < java && java < chown, "{runtime}");
+        assert!(runtime.contains("ENV LANG=C.UTF-8"));
+    }
+
+    #[test]
+    fn natively_compiled_workers_need_no_run_time_package() {
+        let df = dockerfile(&["runtime.go", "runtime.rust", "runtime.dart"]);
+        for lang in ["go", "rust", "dart"] {
+            assert!(df.contains(&format!("RUN blokctl build --lang {lang} --out /blok-dist")));
+            assert!(df.contains(&format!("COPY --from=build-{lang} /blok-dist/ /app/")));
+        }
+        assert!(df.contains("FROM ${RUST_IMAGE} AS build-rust"));
+        assert!(df.contains("FROM ${DART_IMAGE} AS build-dart"));
+        assert_eq!(packages(&df), "ca-certificates curl unzip");
+        assert!(!final_stage(&df).contains("COPY --from=dotnet-runtime"));
+    }
+
+    #[test]
+    fn scripted_languages_install_their_interpreter_and_build_nothing() {
+        let df = dockerfile(&["runtime.ruby", "runtime.php", "runtime.elixir"]);
+        assert_eq!(
+            packages(&df),
+            "ca-certificates curl unzip ruby php-cli elixir"
+        );
+        assert!(!df.contains(" AS build-"), "{df}");
+        assert!(!df.contains("/blok-dist"), "{df}");
+    }
+
+    #[test]
+    fn kotlin_and_java_share_one_jdk_and_one_jre() {
+        let df = dockerfile(&["runtime.java", "runtime.kotlin"]);
+        assert_eq!(df.matches("ARG JDK_IMAGE=").count(), 1, "{df}");
+        assert!(df.contains("ARG KOTLIN_VERSION=2.5.0\n"));
+        let kotlin = stage(&df, "build-kotlin");
+        assert!(kotlin.contains("ARG KOTLIN_VERSION\n"), "{kotlin}");
+        assert!(
+            kotlin.contains("kotlin-compiler-${KOTLIN_VERSION}.zip"),
+            "{kotlin}"
+        );
+        assert!(
+            kotlin.contains("ENV PATH=/opt/kotlinc/bin:$PATH\nWORKDIR /app"),
+            "{kotlin}"
+        );
+        assert_eq!(df.matches("openjdk-21-jre-headless").count(), 1);
+    }
+
+    #[test]
+    fn csharp_ships_the_dotnet_runtime_matching_its_sdk() {
+        let df = dockerfile(&["runtime.csharp"]);
+        assert!(df.contains("ARG DOTNET_VERSION=10.0\n"));
+        assert!(
+            df.contains("FROM mcr.microsoft.com/dotnet/sdk:${DOTNET_VERSION} AS build-csharp\n")
+        );
+        assert!(df.contains(
+            "FROM mcr.microsoft.com/dotnet/runtime:${DOTNET_VERSION} AS dotnet-runtime\n"
+        ));
+        let runtime = final_stage(&df);
+        assert!(runtime.contains("COPY --from=dotnet-runtime /usr/share/dotnet /usr/share/dotnet"));
+        assert!(runtime.contains("RUN ln -s /usr/share/dotnet/dotnet /usr/local/bin/dotnet"));
+        assert_eq!(packages(&df), "ca-certificates curl unzip");
+    }
+
+    #[test]
+    fn swift_copies_the_runtime_libraries_of_its_build_stage() {
+        let df = dockerfile(&["runtime.swift"]);
+        assert!(df.contains("ARG SWIFT_IMAGE=swift:6.2-bookworm\n"));
+        assert!(
+            final_stage(&df).contains(
+                "COPY --from=build-swift /usr/lib/swift/linux/*.so /usr/lib/swift/linux/"
+            )
+        );
+    }
+
+    #[test]
+    fn a_polyglot_runtime_reached_over_grpc_is_left_to_its_sidecar() {
+        let sidecar = EnabledRuntimeConfig {
+            endpoint: Some("http://go-sidecar:10001".into()),
+            ..EnabledRuntimeConfig::default()
+        };
+        let port_only = EnabledRuntimeConfig {
+            port: Some(10002),
+            ..EnabledRuntimeConfig::default()
+        };
+        let cfg = runtimes(&["runtime.ruby"])
+            .with_runtime("runtime.go", sidecar)
+            .with_runtime("runtime.java", port_only);
+        let df = render_dockerfile(&cfg, "blokctl:test");
+        assert!(!df.contains(" AS build-"), "{df}");
+        assert_eq!(packages(&df), "ca-certificates curl unzip ruby");
+    }
+
+    #[test]
+    fn every_language_together_renders_one_build_stage_per_compiled_worker() {
+        let all: Vec<&str> = PolyLang::ALL.iter().map(|lang| lang.runtime_id()).collect();
+        let df = dockerfile(&all);
+        for lang in PolyLang::ALL {
+            let compiled = !lang.runtime_files().is_empty();
+            let name = format!("build-{}", lang.slug());
+            assert_eq!(df.contains(&format!(" AS {name}\n")), compiled, "{name}");
+            if compiled {
+                assert!(
+                    stage(&df, &name).contains("WORKDIR /app\nCOPY . .\n"),
+                    "{name}"
+                );
+            }
+        }
+        assert_eq!(df.matches(" AS build-").count(), 7);
+        assert_eq!(df.matches("FROM debian:trixie-slim").count(), 1);
+        assert_eq!(
+            packages(&df),
+            "ca-certificates curl unzip ruby php-cli elixir openjdk-21-jre-headless"
+        );
+    }
+
+    #[test]
+    fn the_lambda_image_keeps_the_adapter_and_the_build_stages() {
+        let df = render_lambda_dockerfile(&runtimes(&["runtime.go"]), "blokctl:test");
+        assert!(df.contains("FROM ${GO_IMAGE} AS build-go"));
+        let runtime = final_stage(&df);
+        assert!(runtime.contains("/opt/extensions/lambda-adapter"));
+        assert!(runtime.contains("COPY --from=build-go /blok-dist/ /app/"));
+    }
+}

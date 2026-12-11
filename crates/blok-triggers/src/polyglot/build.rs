@@ -9,7 +9,8 @@ use tokio::process::Command;
 
 use super::{PolyHandler, PolyLang};
 
-const HASH_FILE: &str = ".blok-hash";
+/// Fingerprint of the last successful build, next to its artifact.
+pub(super) const HASH_FILE: &str = ".blok-hash";
 const MAX_LOG_LINES: usize = 60;
 
 /// Generated source tree for one worker build: files to write, relative to the build dir.

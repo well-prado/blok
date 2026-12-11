@@ -49,7 +49,7 @@ Each node folder holds:
   - JS/TS: `export default async function execute(input, ctx) { return { ... }; }`
   - Python: `def execute(input, ctx): return { ... }`
   - Business errors: throw an error with `.code = "<declared_error_code>"`.
-  - Handlers run inside persistent per-runtime workers (a small pool per runtime, never a process per step). Compiled languages (go, rust, swift, java, kotlin, csharp, dart) build into `.blok/build/<lang>/` on first use and rebuild only when a handler changes; use the starter `blokctl new node` writes for each language's entry point and business-error type.
+  - Handlers run inside persistent per-runtime workers (a small pool per runtime, never a process per step). Compiled languages (go, rust, swift, java, kotlin, csharp, dart) build into `.blok/build/<lang>/` on first use and rebuild only when a handler changes (`blokctl build` compiles them ahead of time; `blokctl serve` refuses to boot if a worker cannot run); use the starter `blokctl new node` writes for each language's entry point and business-error type.
 
 ## 3. Authoring Workflows (Canonical Version-First Folder Layout)
 
@@ -74,7 +74,8 @@ blokctl doctor             # Verify host runtimes, blok.lock SRI digests, and wo
 blokctl openapi            # Preview OpenAPI 3.1 spec
 blokctl dev --port 3000    # Local dev: HTTP + OpenAPI + MCP + Studio (/__blok) + SQLite (.blok/dev.sqlite); hot-reloads nodes/ + workflows/
 blokctl serve --port 8080  # Production/Serverless: HS256 JWT (BLOK_JWT_SECRET), DATABASE_URL, SIGTERM drain
-blokctl deploy init --target keda|cloudrun|fly|aws-lambda  # Runtime-minimal Dockerfile + scale-to-zero manifests
+blokctl build              # Compile polyglot workers into .blok/build/<lang>/ without serving
+blokctl deploy init --target keda|cloudrun|fly|aws-lambda  # Multi-stage Dockerfile (workers prebuilt per language) + scale-to-zero manifests
 blokctl obs list && blokctl obs add metrics|logging|tracing|alerting|dashboards|stack [--tier lite|full]
 blokctl monitor --host http://127.0.0.1:3000 [--once]      # Live terminal monitor (runs, latency, Prometheus /metrics)
 ```
@@ -98,7 +99,8 @@ blokctl connection add <provider> --name <alias> --field key=val
 blokctl check && blokctl doctor
 blokctl dev --port 3000                                  # Local dev + Studio (/__blok) + SQLite
 blokctl serve --port 8080                                # Production/Serverless (BLOK_JWT_SECRET, DATABASE_URL, SIGTERM)
-blokctl deploy init --target keda|cloudrun|fly|aws-lambda # Generate Dockerfile + scale-to-zero manifests
+blokctl build                                            # Compile polyglot workers ahead of time
+blokctl deploy init --target keda|cloudrun|fly|aws-lambda # Generate Dockerfile (workers prebuilt) + scale-to-zero manifests
 blokctl obs add metrics|logging|tracing|alerting|dashboards|stack [--tier lite|full]
 blokctl monitor --host http://127.0.0.1:3000 [--once]     # Real-time terminal monitor
 ```

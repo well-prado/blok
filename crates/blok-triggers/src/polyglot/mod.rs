@@ -89,6 +89,37 @@ impl PolyLang {
         }
     }
 
+    /// The language named by its slug (`go`) or runtime id (`runtime.go`).
+    pub fn parse(raw: &str) -> Option<Self> {
+        let raw = raw.trim();
+        Self::ALL
+            .into_iter()
+            .find(|lang| lang.slug() == raw || lang.runtime_id() == raw)
+    }
+
+    /// Whether each build goes to its own content-addressed `gen-<fingerprint>/` subdirectory of
+    /// `.blok/build/<slug>/` (the JVM reads classes while it runs, so a rebuild never touches the
+    /// files running workers use).
+    pub const fn generational(self) -> bool {
+        matches!(self, Self::Java | Self::Kotlin)
+    }
+
+    /// Paths that a prebuilt worker needs at run time, relative to `.blok/build/<slug>/` (or to
+    /// each `gen-*` generation in it, see [`Self::generational`]): the build fingerprint and
+    /// everything its launch reads. Copying only these into a container keeps the worker fresh
+    /// there without the toolchain. Empty for languages with no build step.
+    pub const fn runtime_files(self) -> &'static [&'static str] {
+        match self {
+            Self::Ruby | Self::Php | Self::Elixir => &[],
+            Self::Go | Self::Dart => &[build::HASH_FILE, "worker"],
+            Self::Rust => &[build::HASH_FILE, "target/release/worker"],
+            Self::Swift => &[build::HASH_FILE, ".build/release/BlokWorker"],
+            Self::CSharp => &[build::HASH_FILE, "BlokWorker.csproj", "out"],
+            Self::Java => &[build::HASH_FILE, "registry.tsv", "classes"],
+            Self::Kotlin => &[build::HASH_FILE, "registry.tsv", "classes", "handlers.jar"],
+        }
+    }
+
     /// Short lowercase name, used for build directories and messages.
     pub const fn slug(self) -> &'static str {
         match self {
@@ -104,6 +135,11 @@ impl PolyLang {
             Self::CSharp => "csharp",
         }
     }
+}
+
+/// Where the worker of `lang` is built for the project at `project_dir`: `.blok/build/<slug>/`.
+pub fn poly_build_dir(project_dir: &Path, lang: PolyLang) -> PathBuf {
+    project_dir.join(".blok").join("build").join(lang.slug())
 }
 
 /// One discovered handler file.

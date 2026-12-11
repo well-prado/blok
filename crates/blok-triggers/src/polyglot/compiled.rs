@@ -186,7 +186,10 @@ pub(super) async fn csharp(
 ) -> Result<WorkerLaunch, BlokError> {
     let lang = PolyLang::CSharp;
     let dotnet = tool("dotnet");
-    let tfm = dotnet_tfm(lang, build_dir, &dotnet).await?;
+    let tfm = match dotnet_tfm(lang, build_dir, &dotnet).await {
+        Ok(tfm) => tfm,
+        Err(err) => recorded_tfm(build_dir).ok_or(err)?,
+    };
     let mut tree = Tree::default();
     let mut registry = String::new();
     for (i, handler) in handlers.iter().enumerate() {
@@ -237,6 +240,18 @@ async fn dotnet_tfm(lang: PolyLang, build_dir: &Path, dotnet: &str) -> Result<St
     }
 }
 
+/// `<TargetFramework>` of the previous build. A host with only the .NET runtime (a deploy image)
+/// cannot answer `dotnet --version`, which needs an SDK; reusing the recorded framework keeps the
+/// fingerprint of a prebuilt worker, so it launches without rebuilding.
+fn recorded_tfm(build_dir: &Path) -> Option<String> {
+    const OPEN: &str = "<TargetFramework>";
+    let project = std::fs::read_to_string(build_dir.join("BlokWorker.csproj")).ok()?;
+    let start = project.find(OPEN)? + OPEN.len();
+    let len = project.get(start..)?.find("</TargetFramework>")?;
+    let tfm = project.get(start..start + len)?.trim();
+    (!tfm.is_empty()).then(|| tfm.to_owned())
+}
+
 fn csharp_project(tfm: &str) -> String {
     format!(
         "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <OutputType>Exe</OutputType>\n    <TargetFramework>{tfm}</TargetFramework>\n    <ImplicitUsings>enable</ImplicitUsings>\n    <Nullable>enable</Nullable>\n    <AssemblyName>BlokWorker</AssemblyName>\n    <InvariantGlobalization>true</InvariantGlobalization>\n    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>\n  </PropertyGroup>\n  <ItemGroup>\n    <Compile Include=\"Program.cs\" />\n    <Compile Include=\"Handlers/**/*.cs\" />\n  </ItemGroup>\n</Project>\n"
@@ -263,4 +278,19 @@ fn csharp_namespace(source: &str, ns: &str) -> String {
     out.push_str(&lines[insert_at..].join("\n"));
     out.push('\n');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{csharp_project, recorded_tfm};
+
+    #[test]
+    fn recorded_tfm_reads_the_framework_of_the_previous_build() {
+        let dir = std::env::temp_dir().join(format!("blok-tfm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(recorded_tfm(&dir), None);
+        std::fs::write(dir.join("BlokWorker.csproj"), csharp_project("net10.0")).unwrap();
+        assert_eq!(recorded_tfm(&dir).as_deref(), Some("net10.0"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -33,7 +33,7 @@ crates/
 │   └── blok-ffi/            # Shared foreign kernel bridge (snake_case <-> camelCase)
 └── Ring 4 (Composition Roots & Distribution)
     ├── blok-server/         # Axum Composition Root (HTTP + OpenAPI + MCP + Studio /__blok/* + static UI)
-    ├── blok-cli/            # Native `blokctl` binary (init, new, runtime, blocks, add/upgrade/remove, install, publish, obs, monitor, check, doctor, dev, serve, deploy, run, openapi, migrate)
+    ├── blok-cli/            # Native `blokctl` binary (init, new, runtime, blocks, add/upgrade/remove, install, publish, obs, monitor, check, doctor, dev, serve, build, deploy, run, openapi, migrate)
     ├── blok-napi/           # Thin N-API binding (`@blokjs/kernel` for Node.js & Bun)
     └── blok-pyo3/           # Thin PyO3 binding (`blok-kernel` for Python 3 & FastAPI)
 ```
@@ -60,7 +60,7 @@ Every Blok 3 project uses language-neutral JSON contracts + canonical JSON workf
    - **Node.js ESM (`<node-name>.mjs`) / Bun TS (`<node-name>.ts`):** `export default async function execute(input, ctx) { ... }`
    - **Python 3 (`<node-name>.py`):** `def execute(input, ctx): ...`
    - **WASI 0.2 (`blok.lock`):** installed via `blokctl install @scope/pkg` (runs inside Wasmtime sandbox, zero host runtime required).
-   - **Ruby (`.rb`), PHP (`.php`), Elixir (`.ex`), Go (`.go`), Rust (`.rs`), Swift (`.swift`), Java (`.java`), Kotlin (`.kt`), C# (`.cs`), Dart (`.dart`):** same persistent-worker model; entry points and error types per language are in `docs/architecture/adr-0019-polyglot-local-workers.md`. Compiled languages build into `.blok/build/<lang>/` on first use (warmed at `dev`/`serve` boot) and rebuild only when a handler changes. Standard library only (plus `serde_json` for Rust).
+   - **Ruby (`.rb`), PHP (`.php`), Elixir (`.ex`), Go (`.go`), Rust (`.rs`), Swift (`.swift`), Java (`.java`), Kotlin (`.kt`), C# (`.cs`), Dart (`.dart`):** same persistent-worker model; entry points and error types per language are in `docs/architecture/adr-0019-polyglot-local-workers.md`. Compiled languages build into `.blok/build/<lang>/` on first use (warmed in the background at `dev` boot) and rebuild only when a handler changes; `blokctl build` compiles them ahead of time. `blokctl serve` starts every polyglot worker before it accepts traffic and refuses to boot, naming the language, if one cannot run; it does not need the compilers when the workers are prebuilt. The `blokctl deploy init` Dockerfile compiles each language in its own build stage and ships only the workers plus their run-time (JRE, .NET runtime, Ruby, PHP, Elixir, Swift libraries). Standard library only (plus `serde_json` for Rust).
    - **gRPC sidecar:** optional, for remote services, configured via `blok.json` (`blokctl runtime add <lang> --endpoint ...`).
    - To emit a declared business error, throw an error carrying `.code = "<declared_code>"` (JS/Python) or the language's `BlokError`/`NodeError`; the engine maps it to the workflow's HTTP `errors` status table.
 3. **JSON Workflows (`workflows/v<major>/` — same folder convention as Nodes):**

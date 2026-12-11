@@ -1405,3 +1405,61 @@ async fn versioned_folder_layout_auto_groups_above_20_nodes_and_dedups_nested_wo
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A deploy image ships polyglot workers prebuilt and no compiler: `serve` must not refuse to boot
+/// over a missing `go`/`javac`/`kotlinc`, but must refuse a worker that cannot run, naming its
+/// language. `dev` keeps checking the toolchains, which it needs to rebuild on edits.
+#[tokio::test]
+async fn serve_requires_runnable_polyglot_workers_not_their_compilers() {
+    let dir = fresh_dir("serve-polyglot");
+    std::fs::write(
+        dir.join("blok.json"),
+        r#"{"name":"poly","version":"0.1.0","runtimes":{"enabled":{"runtime.go":{},"runtime.java":{}}}}"#,
+    )
+    .unwrap();
+    let node_dir = dir.join("nodes/v1/greet");
+    std::fs::create_dir_all(&node_dir).unwrap();
+    std::fs::write(
+        node_dir.join("greet.contract.json"),
+        r#"{"id":"demo/greet@1","input":{"type":"object"},"output":{"type":"object","additionalProperties":false}}"#,
+    )
+    .unwrap();
+    // No class declaration: the Java worker rejects it before running `javac`, on any host.
+    std::fs::write(node_dir.join("greet.java"), "interface Greet {}\n").unwrap();
+    let nothing_installed =
+        Arc::new(FakeBinaryProbe::new(HostOs::Linux)) as Arc<dyn HostBinaryProbe>;
+
+    let serve_err =
+        build_project_prod_server(&dir, None, false, None, Arc::clone(&nothing_installed))
+            .await
+            .unwrap_err();
+    assert_eq!(serve_err.code, "invalid_handler", "{}", serve_err.message);
+    assert!(
+        serve_err
+            .message
+            .starts_with("runtime.java [invalid_handler]"),
+        "{}",
+        serve_err.message
+    );
+    let dev_err = build_project_dev_server(&dir, None, Arc::clone(&nothing_installed))
+        .await
+        .unwrap_err();
+    assert_eq!(dev_err.code, "missing_host_runtime");
+
+    let build_err = run_args(&dir, &["build"], &FakeBinaryProbe::new(HostOs::Linux))
+        .await
+        .unwrap_err();
+    assert!(
+        build_err.message.starts_with("runtime.java"),
+        "{}",
+        build_err.message
+    );
+
+    // Without polyglot handlers there is no worker to start: no compiler is needed to boot.
+    std::fs::rename(node_dir.join("greet.java"), dir.join("greet.java.off")).unwrap();
+    build_project_prod_server(&dir, None, false, None, nothing_installed)
+        .await
+        .unwrap();
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

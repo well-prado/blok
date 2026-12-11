@@ -15,6 +15,7 @@ use blok_domain::BlokError;
 use blok_engine::HostBinaryProbe;
 use clap::{Parser, Subcommand};
 
+use crate::commands::build::cmd_build;
 use crate::commands::deploy::cmd_deploy_init;
 use crate::commands::dev::{ServeOptions, cmd_dev, cmd_serve};
 use crate::commands::monitor::{MonitorOptions, cmd_monitor};
@@ -181,6 +182,15 @@ pub enum Command {
         /// Polling interval in milliseconds for background wakeups/queue workers.
         #[arg(long, default_value_t = 1000)]
         poll_ms: u64,
+    },
+    /// Compile the polyglot workers (Go, Rust, Swift, Java, Kotlin, C#, Dart) into `.blok/build/` without serving.
+    Build {
+        /// Only these languages (`go`, `runtime.java`, ...; comma-separated). Default: every language with handlers.
+        #[arg(long = "lang", value_delimiter = ',')]
+        langs: Vec<String>,
+        /// Also copy each worker's run-time files to `<DIR>/.blok/build/<lang>/` (container build stages).
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
     /// Generate serverless scale-to-zero deployment files (`keda`, `cloudrun`, `fly`, `aws-lambda`).
     Deploy {
@@ -379,6 +389,7 @@ pub async fn execute_cli(
         Command::Dev { .. } | Command::Serve { .. } => {
             dispatch_server(dir, cli.command, probe).await
         }
+        Command::Build { langs, out } => cmd_build(dir, &langs, out.as_deref()).await,
         Command::Deploy {
             action:
                 DeployAction::Init {
