@@ -136,6 +136,9 @@ impl SqlStore {
 
     /// Runs idempotent DDL statements to create all Blok tables and indices.
     pub async fn migrate(&self) -> Result<(), BlokError> {
+        if self.is_postgres {
+            return self.migrate_postgres().await;
+        }
         for stmt in SCHEMA_STATEMENTS {
             sqlx::query(stmt)
                 .execute(&mut *self.conn().await?)
@@ -147,6 +150,27 @@ impl SqlStore {
             .execute(&mut *self.conn().await?)
             .await;
         Ok(())
+    }
+
+    /// Replicas booting together race `CREATE ... IF NOT EXISTS` in Postgres' catalog (duplicate
+    /// key on `pg_type`), so the schema is created in one transaction that holds an advisory lock.
+    async fn migrate_postgres(&self) -> Result<(), BlokError> {
+        let err = |err: sqlx::Error| map_sql_err("migrate", &err);
+        let mut conn = self.conn().await?;
+        let mut tx = conn.begin().await.map_err(err)?;
+        // `SELECT 1 FROM`: the Any driver cannot decode the function's `void` result.
+        sqlx::query("SELECT 1 FROM pg_advisory_xact_lock(4242604020420)")
+            .execute(&mut *tx)
+            .await
+            .map_err(err)?;
+        for stmt in SCHEMA_STATEMENTS {
+            sqlx::query(stmt).execute(&mut *tx).await.map_err(err)?;
+        }
+        sqlx::query("ALTER TABLE blok_runs ADD COLUMN IF NOT EXISTS auth_json TEXT")
+            .execute(&mut *tx)
+            .await
+            .map_err(err)?;
+        tx.commit().await.map_err(err)
     }
 
     /// Writes the queued traces, then closes the connection(s) gracefully.

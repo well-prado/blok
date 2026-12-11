@@ -40,8 +40,6 @@ async fn postgres_passes_conformance_and_crash_replay_when_dsn_configured() {
     };
     let store = SqlStore::connect(&dsn).await.unwrap();
     assert_all_store_traits_conformance(&store).await;
-    // Here, not in a test of its own: two tests migrating a fresh database at once race on
-    // Postgres' catalog (`CREATE TABLE IF NOT EXISTS` is not atomic across sessions).
     exercise_sql_gateway(&store).await;
     store.close().await;
 
@@ -50,6 +48,35 @@ async fn postgres_passes_conformance_and_crash_replay_when_dsn_configured() {
         async move { SqlStore::connect(&url).await.unwrap() }
     })
     .await;
+}
+
+/// Replicas booting together on a fresh Postgres all come up: `CREATE ... IF NOT EXISTS` alone
+/// races across sessions in the catalog (duplicate key on `pg_type`).
+#[tokio::test]
+async fn postgres_migrate_survives_replicas_booting_together_when_dsn_configured() {
+    let Ok(dsn) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let schema = format!("blok_boot_{nanos}");
+    let admin = SqlStore::connect(&dsn).await.unwrap();
+    let create = st(&format!("CREATE SCHEMA {schema}"), json!([]));
+    admin.run(&[create]).await.unwrap();
+    let sep = if dsn.contains('?') { '&' } else { '?' };
+    let url = format!("{dsn}{sep}options=-c%20search_path%3D{schema}");
+    let boots = (0..8).map(|_| {
+        let url = url.clone();
+        tokio::spawn(async move { SqlStore::connect(&url).await.map(|_| ()) })
+    });
+    let booted = futures::future::join_all(boots).await;
+    let drop = st(&format!("DROP SCHEMA {schema} CASCADE"), json!([]));
+    admin.run(&[drop]).await.unwrap();
+    for boot in booted {
+        boot.unwrap().unwrap();
+    }
 }
 
 fn st(sql: &str, params: Value) -> SqlStatement {
