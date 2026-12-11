@@ -83,8 +83,8 @@ Build the native CLI, then create and run a project:
 ```bash
 cargo build --release -p blok-cli --bin blokctl    # binary at target/release/blokctl
 
-mkdir my-app && cd my-app
-blokctl init my-app --runtimes runtime.nodejs,runtime.python3   # initializes the current directory
+blokctl init my-app --runtimes runtime.nodejs,runtime.python3   # creates ./my-app (omit the name to use the current directory)
+cd my-app
 blokctl new node demo/hello@1 --runtime runtime.nodejs
 blokctl new workflow hello --node demo/hello@1
 blokctl check && blokctl doctor

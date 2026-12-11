@@ -79,7 +79,7 @@ Choose the narrowest runtime for each node:
 Initialize or add runtimes:
 
 ```bash
-blokctl init <project-name> --runtimes runtime.wasi,runtime.nodejs,runtime.bun,runtime.python3
+blokctl init <project-name> --runtimes runtime.wasi,runtime.nodejs,runtime.bun,runtime.python3  # Creates ./<project-name>; omit the name to initialize the current directory
 # Or add later (fails closed with OS install commands if missing/outdated):
 blokctl runtime add python3
 # Or connect any of the 10 gRPC sidecar runtimes (auto-discovers nodes via ListNodes + Health):

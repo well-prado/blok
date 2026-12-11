@@ -46,9 +46,10 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Initialize a new Blok project and check selected runtimes on this machine.
+    /// Create a new Blok project in `./<name>` and check selected runtimes on this machine.
     Init {
-        #[arg(default_value = "my-blok-app")]
+        /// Project name and folder to create. Omit it to initialize the current directory.
+        #[arg(default_value = ".")]
         name: String,
         /// Comma-separated runtime ids (e.g. `runtime.wasi,runtime.nodejs,runtime.python3`).
         #[arg(long, value_delimiter = ',')]

@@ -90,10 +90,14 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_and_openapi()
     .await
     .unwrap();
     assert!(init_out.contains("Initialized Blok project \"acme-shop\""));
-    let reinit_err = run_args(&dir, &["init", "overwrite-attempt"], &probe)
+    let reinit_err = run_args(&dir, &["init", "acme-shop"], &probe)
         .await
         .unwrap_err();
     assert_eq!(reinit_err.code, "project_already_initialized");
+    let path_err = run_args(&dir, &["init", "../escape"], &probe)
+        .await
+        .unwrap_err();
+    assert_eq!(path_err.code, "invalid_project_name");
     let force_out = run_args(
         &dir,
         &["init", "acme-shop", "--runtimes", "runtime.wasi", "--force"],
@@ -102,6 +106,9 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_and_openapi()
     .await
     .unwrap();
     assert!(force_out.contains("Initialized Blok project \"acme-shop\""));
+    // `init <name>` creates the project folder; nothing lands in the directory it ran from.
+    assert!(!dir.join("blok.json").exists());
+    let dir = dir.join("acme-shop");
     assert!(dir.join("blok.json").exists());
     assert!(dir.join("AGENTS.md").exists());
     assert!(dir.join("CLAUDE.md").exists());
@@ -531,7 +538,7 @@ fn compiled_blokctl_binary_runs_e2e_from_empty_directory() {
     let bin = env!("CARGO_BIN_EXE_blokctl");
 
     let status = Command::new(bin)
-        .args(["--cwd", dir.to_str().unwrap(), "init", "native-bin-test"])
+        .args(["--cwd", dir.to_str().unwrap(), "init", "."])
         .output()
         .unwrap();
     assert!(
@@ -712,6 +719,7 @@ async fn modular_observability_is_opt_in_and_exposes_prometheus_metrics_when_add
     )
     .await
     .unwrap();
+    let dir = dir.join("obs-app");
 
     // 1. Minimal by default: `/metrics` MUST return 404 until opted in!
     let dev_probe = Arc::new(FakeBinaryProbe::new(HostOs::MacOs).with_binary("node", "v22.14.0"))
@@ -878,13 +886,9 @@ async fn all_13_language_scaffolds_and_live_grpc_sidecar_runtime_execution() {
     let dir = fresh_dir("all-runtimes");
     let probe = every_toolchain_probe();
 
-    run_args(
-        &dir,
-        &["init", "polyglot-app", "--runtimes", "runtime.nodejs"],
-        &probe,
-    )
-    .await
-    .unwrap();
+    run_args(&dir, &["init", ".", "--runtimes", "runtime.nodejs"], &probe)
+        .await
+        .unwrap();
 
     // 1. Verify `blokctl new node` scaffolds all 13 authoring languages, each on a persistent local
     //    worker (compiled languages build into .blok/build/ on first use)
@@ -1039,13 +1043,9 @@ async fn all_13_language_scaffolds_and_live_grpc_sidecar_runtime_execution() {
 async fn all_eight_official_layer2_blocks_execute_real_production_logic() {
     let dir = fresh_dir("all-8-blocks");
     let probe = FakeBinaryProbe::new(HostOs::MacOs).with_binary("bun", "1.4.5");
-    run_args(
-        &dir,
-        &["init", "blocks-prod", "--runtimes", "runtime.bun"],
-        &probe,
-    )
-    .await
-    .unwrap();
+    run_args(&dir, &["init", ".", "--runtimes", "runtime.bun"], &probe)
+        .await
+        .unwrap();
     for (block, db) in [
         ("@blok/auth", "sql"),
         ("@blok/billing", "sql"),
@@ -1287,13 +1287,9 @@ async fn verify_io_blocks(
 async fn versioned_folder_layout_auto_groups_above_20_nodes_and_dedups_nested_workflows() {
     let dir = fresh_dir("v1-layout");
     let probe = FakeBinaryProbe::new(HostOs::MacOs).with_binary("bun", "1.4.5");
-    run_args(
-        &dir,
-        &["init", "layout-app", "--runtimes", "runtime.bun"],
-        &probe,
-    )
-    .await
-    .unwrap();
+    run_args(&dir, &["init", ".", "--runtimes", "runtime.bun"], &probe)
+        .await
+        .unwrap();
     assert!(dir.join("nodes/v1/greet/greet.contract.json").is_file());
     assert!(dir.join("workflows/v1/hello/hello.json").is_file());
 
@@ -1436,7 +1432,7 @@ async fn init_starts_in_the_first_language_and_blocks_enable_the_runtime_they_ne
     let probe = every_toolchain_probe();
     run_args(
         &dir,
-        &["init", "go-app", "--runtimes", "runtime.wasi,runtime.go"],
+        &["init", ".", "--runtimes", "runtime.wasi,runtime.go"],
         &probe,
     )
     .await
@@ -1480,7 +1476,7 @@ async fn new_node_never_overwrites_a_node_with_the_same_name() {
     let probe = every_toolchain_probe();
     run_args(
         &dir,
-        &["init", "names", "--runtimes", "runtime.python3"],
+        &["init", ".", "--runtimes", "runtime.python3"],
         &probe,
     )
     .await
@@ -1611,13 +1607,9 @@ impl Replica {
 async fn serve_replicas_share_block_rows_through_the_project_database() {
     let dir = fresh_dir("serve-replicas");
     let probe = FakeBinaryProbe::new(HostOs::MacOs).with_binary("bun", "1.4.5");
-    run_args(
-        &dir,
-        &["init", "replicas", "--runtimes", "runtime.bun"],
-        &probe,
-    )
-    .await
-    .unwrap();
+    run_args(&dir, &["init", ".", "--runtimes", "runtime.bun"], &probe)
+        .await
+        .unwrap();
     for block in ["@blok/auth", "@blok/teams"] {
         run_args(&dir, &["add", "block", block, "--db", "sql"], &probe)
             .await
@@ -1699,13 +1691,9 @@ async fn serve_replicas_share_block_rows_through_the_project_database() {
 async fn upgrade_block_moves_a_pre_adr_0020_sql_block_to_the_project_database() {
     let dir = fresh_dir("upgrade-legacy-auth");
     let probe = FakeBinaryProbe::new(HostOs::MacOs).with_binary("bun", "1.4.5");
-    run_args(
-        &dir,
-        &["init", "legacy", "--runtimes", "runtime.bun"],
-        &probe,
-    )
-    .await
-    .unwrap();
+    run_args(&dir, &["init", ".", "--runtimes", "runtime.bun"], &probe)
+        .await
+        .unwrap();
     // What `blokctl add block @blok/auth --db sql` ejected before ADR 0020.
     let current = blok_registry::find_builtin_block("@blok/auth").unwrap();
     let mut legacy = current.clone();

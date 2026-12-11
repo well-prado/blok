@@ -195,7 +195,7 @@ async fn dev_server_hot_reloads_go_and_ruby_edits_without_restart() {
     let dir = std::env::temp_dir().join(format!("blok-dev-hot-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    blokctl(&dir, &["init", "hot-reload"]);
+    blokctl(&dir, &["init", "."]);
     blokctl(&dir, &["new", "node", "demo/gohi@1", "--runtime", "go"]);
     blokctl(&dir, &["new", "node", "demo/rbhi@1", "--runtime", "ruby"]);
     blokctl(&dir, &["new", "workflow", "go-hi", "--node", "demo/gohi@1"]);

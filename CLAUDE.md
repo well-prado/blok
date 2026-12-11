@@ -16,7 +16,7 @@ cargo test --offline --workspace
 # Building modular apps with native blokctl
 blokctl runtime list                                     # Probe host OS runtimes (16 pluggable runtimes)
 blokctl runtime add go --endpoint http://127.0.0.1:9001  # Optional: wire a REMOTE gRPC sidecar (local handlers need no sidecar)
-blokctl init <app> --runtimes runtime.wasi,runtime.nodejs,runtime.bun,runtime.python3
+blokctl init <app> --runtimes runtime.wasi,runtime.nodejs,runtime.bun,runtime.python3  # Creates ./<app>; omit <app> to initialize the current directory
 blokctl blocks list                                      # Inspect 8 official ejectable modular blocks
 blokctl add block @blok/auth --db sql                    # Eject modular block (also: billing, notifications, storage, queue, mail, webhooks, teams)
 blokctl install @blok/stripe --require-provenance        # Install Layer 1 SRI-verified WASI 0.2 package into blok.lock

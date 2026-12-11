@@ -1,7 +1,7 @@
 //! `blokctl init`, `runtime list|add|remove`, and `doctor` commands (modular pluggable runtimes!).
 
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Component, Path};
 
 use blok_domain::{
     BinaryCheckOutcome, BlokError, EnabledRuntimeConfig, ErrorCategory, ProjectRuntimeConfig,
@@ -56,8 +56,47 @@ const STARTER_WORKFLOW: &str = r#"{
 }
 "#;
 
-/// Initializes a Blok project, probing local runtimes and warning with OS install commands if any selected runtime is missing.
+/// `blokctl init <name>` creates `<base_dir>/<name>` and initializes it; `blokctl init` (name `.`)
+/// initializes `base_dir` itself, named after the folder.
 pub fn cmd_init(
+    base_dir: &Path,
+    name: &str,
+    selected_runtimes: &[String],
+    force: bool,
+    probe: &dyn HostBinaryProbe,
+) -> Result<String, BlokError> {
+    if name == "." {
+        // `--cwd .` has no folder name to read, so it keeps the old default.
+        let name = base_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("my-blok-app");
+        return init_project(base_dir, name, selected_runtimes, force, probe);
+    }
+    let mut parts = Path::new(name).components();
+    let (Some(Component::Normal(folder)), None) = (parts.next(), parts.next()) else {
+        return Err(BlokError::new(
+            "invalid_project_name",
+            format!("\"{name}\" names the project folder, so it cannot be a path."),
+            "cli.init",
+            ErrorCategory::Validation,
+        )
+        .with_remediation(
+            "Use a plain name (`blokctl init my-app`); pass `--cwd <parent>` to create it elsewhere.",
+        ));
+    };
+    let folder = folder.to_string_lossy();
+    init_project(
+        &base_dir.join(&*folder),
+        &folder,
+        selected_runtimes,
+        force,
+        probe,
+    )
+}
+
+/// Initializes a Blok project, probing local runtimes and warning with OS install commands if any selected runtime is missing.
+fn init_project(
     project_dir: &Path,
     name: &str,
     selected_runtimes: &[String],
