@@ -24,6 +24,7 @@ use crate::ports::{
     Clock, IdempotencyStore, Logger, MemorySecretStore, NodeHandler, NoopLogger, NoopSpanSink,
     RunJournal, RunRecord, RunStatus, SecretStore, SpanSink, SystemClock, TraceRun, TraceStore,
 };
+use crate::redact::redact_run_input;
 use crate::run_trace::{RunTraceSink, collect_spans, inside_traced_run, next_run_id, persist_run};
 
 #[derive(Debug, Clone)]
@@ -533,7 +534,7 @@ impl Engine {
                 run_id: run_id.clone(),
                 workflow_id: wf.id.clone(),
                 status: RunStatus::Running,
-                input: given.clone(),
+                input: redact_run_input(given),
                 auth: options.auth.clone(),
                 output: None,
                 error: None,

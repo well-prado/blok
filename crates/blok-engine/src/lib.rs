@@ -7,6 +7,7 @@ pub mod context;
 pub mod engine;
 pub mod layers;
 pub mod ports;
+pub mod redact;
 mod run_trace;
 pub mod runtime;
 
@@ -22,4 +23,5 @@ pub use ports::{
     NoopSpanSink, RunJournal, RunRecord, RunStatus, SecretStore, SpanSink, StudioMetadataStore,
     SystemClock, TraceQuery, TraceRun, TraceSpan, TraceStore, UndoEntry,
 };
+pub use redact::{REDACTED, is_sensitive_header, redact_run_input};
 pub use runtime::{FakeBinaryProbe, HostBinaryProbe, RuntimeManager, RuntimePlugin};
