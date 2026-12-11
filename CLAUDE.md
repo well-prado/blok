@@ -23,7 +23,7 @@ blokctl install @blok/stripe --require-provenance        # Install Layer 1 SRI-v
 blokctl new node <domain/name@1> --runtime <lang>        # Scaffold closed contract + starter handler (13 languages, all on persistent local workers)
 blokctl new workflow <name|group/name> --node <domain/name@1>  # Scaffold versioned workflow (workflows/v1/...) wired to .blok/project-workflow.schema.json
 blokctl check && blokctl doctor                          # Static type/auth/effect check + SRI & host runtime check
-blokctl dev --port 3000                                  # Dev: HTTP + OpenAPI + MCP + Studio (/__blok) + SQLite (.blok/dev.sqlite)
+blokctl dev --port 3000                                  # Dev: HTTP + OpenAPI + MCP + Studio (/__blok) + SQLite (.blok/dev.sqlite); hot-reloads nodes/ + workflows/
 blokctl serve --port 8080 --db postgres://...            # Production/Serverless: HS256 JWT (BLOK_JWT_SECRET), SIGTERM drain
 blokctl deploy init --target keda|cloudrun|fly|aws-lambda # Minimal runtime-aware Dockerfile + scale-to-zero manifests
 blokctl obs list && blokctl obs add metrics|logging|tracing|alerting|dashboards|stack [--tier lite|full]

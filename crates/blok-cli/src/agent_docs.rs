@@ -72,7 +72,7 @@ Scaffold with `blokctl new workflow <name|group/name> --method POST --path /<rou
 blokctl check              # Static contract, path, auth, and transaction check + schema regen
 blokctl doctor             # Verify host runtimes, blok.lock SRI digests, and workflows
 blokctl openapi            # Preview OpenAPI 3.1 spec
-blokctl dev --port 3000    # Local dev: HTTP + OpenAPI + MCP + Studio (/__blok) + SQLite (.blok/dev.sqlite)
+blokctl dev --port 3000    # Local dev: HTTP + OpenAPI + MCP + Studio (/__blok) + SQLite (.blok/dev.sqlite); hot-reloads nodes/ + workflows/
 blokctl serve --port 8080  # Production/Serverless: HS256 JWT (BLOK_JWT_SECRET), DATABASE_URL, SIGTERM drain
 blokctl deploy init --target keda|cloudrun|fly|aws-lambda  # Runtime-minimal Dockerfile + scale-to-zero manifests
 blokctl obs list && blokctl obs add metrics|logging|tracing|alerting|dashboards|stack [--tier lite|full]

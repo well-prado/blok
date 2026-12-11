@@ -283,6 +283,8 @@ blokctl dev --port 3000    # Live server: HTTP + OpenAPI (/openapi.json) + MCP (
 
 In `blokctl dev`, test authenticated routes with `Authorization: Bearer dev:<subject>` (requests without a bearer token fail closed with `401`). Inspect live runs and metrics at `GET /__blok/runs` and `GET /__blok/metrics`.
 
+`blokctl dev` reloads edits without a restart: a handler edit restarts only that language's workers (rebuilt first for compiled languages, syntax-checked for interpreted ones), and a contract or workflow edit swaps the engine. A compile or `blokctl check` error is printed and the previous version keeps serving.
+
 ---
 
 ## Step 6 — Serverless Scale-to-Zero Production Deployment

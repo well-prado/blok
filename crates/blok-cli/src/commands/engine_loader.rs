@@ -38,6 +38,16 @@ impl NodeHandler for ContractStubNode {
     }
 }
 
+/// Worker pools that outlive one engine. `dev` keeps them across hot reloads, so rebuilding the
+/// engine never restarts a language whose handlers did not change.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SharedWorkers {
+    /// Node.js, Bun and Python workers, keyed by runtime.
+    pub pool: Arc<LocalWorkerPool>,
+    /// The polyglot workers of the engine being replaced, if any.
+    pub polyglot: Option<Arc<PolyglotWorkers>>,
+}
+
 /// Assembled project engine, workflows, contracts, and inferred shapes shared by `run`, `dev`, and `serve`.
 pub(crate) struct AssembledProjectEngine {
     pub engine: Engine,
@@ -57,6 +67,7 @@ pub(crate) async fn build_project_engine(
     trace_store: Option<Arc<dyn TraceStore>>,
     span_sink: Option<Arc<dyn SpanSink>>,
     logger: Option<Arc<dyn Logger>>,
+    workers: &SharedWorkers,
 ) -> Result<AssembledProjectEngine, BlokError> {
     let loaded = load_project_units(project_dir)?;
     let secret_store = load_secret_store(project_dir)?;
@@ -93,6 +104,7 @@ pub(crate) async fn build_project_engine(
         &loaded.contract_paths,
         &registered_ids,
         prefer_bun,
+        workers,
     );
     for (wf_id, wf) in &loaded.workflows {
         builder = builder.workflow(wf_id.clone(), wf.clone());
@@ -124,8 +136,8 @@ fn register_local_nodes(
     contract_paths: &BTreeMap<String, PathBuf>,
     registered_ids: &BTreeSet<String>,
     prefer_bun: bool,
+    workers: &SharedWorkers,
 ) -> (EngineBuilder, Option<Arc<PolyglotWorkers>>) {
-    let worker_pool = Arc::new(LocalWorkerPool::new());
     let mut polyglot = Vec::new();
     for (id, contract) in contracts {
         if registered_ids.contains(&id) {
@@ -139,7 +151,7 @@ fn register_local_nodes(
                 contract,
                 Arc::new(kind.launch()),
                 handler_path,
-                Arc::clone(&worker_pool),
+                Arc::clone(&workers.pool),
             )));
         } else if let Some((lang, path)) = contract_path.and_then(|p| discover_poly_handler(p)) {
             let node_id = id;
@@ -155,25 +167,25 @@ fn register_local_nodes(
             builder = builder.node(Arc::new(ContractStubNode(contract)));
         }
     }
-    register_polyglot_nodes(project_dir, builder, polyglot, &worker_pool)
+    register_polyglot_nodes(project_dir, builder, polyglot, workers.polyglot.as_ref())
 }
 
-/// Registers every polyglot handler on its language's lazily built persistent worker.
+/// Registers every polyglot handler on its language's lazily built persistent worker. With the
+/// previous engine's workers, unchanged languages keep their build (see `next_generation`).
 fn register_polyglot_nodes(
     project_dir: &Path,
     mut builder: EngineBuilder,
     pending: Vec<(NodeContract, PolyHandler)>,
-    pool: &Arc<LocalWorkerPool>,
+    previous: Option<&Arc<PolyglotWorkers>>,
 ) -> (EngineBuilder, Option<Arc<PolyglotWorkers>>) {
     if pending.is_empty() {
         return (builder, None);
     }
     let handlers = pending.iter().map(|(_, h)| h.clone()).collect();
-    let workers = Arc::new(PolyglotWorkers::new(
-        project_dir,
-        handlers,
-        Arc::clone(pool),
-    ));
+    let workers = Arc::new(match previous {
+        Some(prev) => prev.next_generation(handlers),
+        None => PolyglotWorkers::new(project_dir, handlers),
+    });
     for (contract, handler) in pending {
         builder = builder.node(Arc::new(PolyglotNodeHandler::new(
             contract,
@@ -188,7 +200,7 @@ fn register_polyglot_nodes(
 /// does not pay for it; a language that cannot build is reported here and its nodes answer with
 /// that error.
 pub(crate) fn warm_polyglot_workers(workers: &Arc<PolyglotWorkers>) {
-    for lang in workers.languages().collect::<Vec<_>>() {
+    for lang in workers.languages() {
         let workers = Arc::clone(workers);
         tokio::spawn(async move {
             let started = std::time::Instant::now();
@@ -257,7 +269,16 @@ pub async fn cmd_run(
     let project = BlokProjectConfig::load(project_dir)?;
     RuntimeManager::with_builtin_catalog().assert_project_ready(&project.runtimes, probe)?;
 
-    let assembled = build_project_engine(project_dir, &project, None, None, None, None).await?;
+    let assembled = build_project_engine(
+        project_dir,
+        &project,
+        None,
+        None,
+        None,
+        None,
+        &SharedWorkers::default(),
+    )
+    .await?;
     let input: Value = serde_json::from_str(input_json)
         .map_err(|e| BlokError::invalid_input(format!("Invalid --input JSON: {e}"), "cli.run"))?;
     let out = assembled
@@ -416,9 +437,17 @@ mod tests {
         )
         .unwrap();
         let project = BlokProjectConfig::load(&dir).unwrap();
-        let assembled = build_project_engine(&dir, &project, None, None, None, None)
-            .await
-            .unwrap();
+        let assembled = build_project_engine(
+            &dir,
+            &project,
+            None,
+            None,
+            None,
+            None,
+            &SharedWorkers::default(),
+        )
+        .await
+        .unwrap();
         let env = assembled.engine.env();
         // `cargo test` always runs with PATH and HOME set: only the declared one gets through.
         assert!(env.contains_key("HOME"), "declared HOME missing: {env:?}");

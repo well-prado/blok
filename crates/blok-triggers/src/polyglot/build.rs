@@ -101,6 +101,50 @@ pub(super) fn fingerprint(
         }))
 }
 
+/// Build directory of one content-addressed generation (`<build_dir>/gen-<fingerprint>`), for
+/// workers that read their build output while they run (the JVM loads classes lazily): a failed
+/// build then never touches the files the running workers use.
+pub(super) fn generation_dir(
+    lang: PolyLang,
+    build_dir: &Path,
+    tree: &Tree,
+    handlers: &[&PolyHandler],
+) -> Result<PathBuf, BlokError> {
+    let hash = fingerprint(lang, tree, handlers)?;
+    let short = hash.get(..16).unwrap_or(&hash);
+    Ok(build_dir.join(format!("gen-{short}")))
+}
+
+/// Deletes everything in `build_dir` except the generation `keep` and the newest other finished
+/// one, which requests still running on the previous workers may read.
+pub(super) fn prune_generations(build_dir: &Path, keep: &Path) {
+    let Ok(entries) = std::fs::read_dir(build_dir) else {
+        return;
+    };
+    let mut finished = Vec::new();
+    let mut doomed = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path == keep {
+            continue;
+        }
+        match std::fs::metadata(path.join(HASH_FILE)).and_then(|m| m.modified()) {
+            Ok(built_at) => finished.push((built_at, path)),
+            Err(_) => doomed.push(path),
+        }
+    }
+    finished.sort();
+    finished.pop();
+    doomed.extend(finished.into_iter().map(|(_, path)| path));
+    for path in doomed {
+        let _ = if path.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+    }
+}
+
 /// True when the last successful build used exactly this fingerprint and its artifact still exists.
 pub(super) fn is_fresh(build_dir: &Path, hash: &str, artifact: &Path) -> bool {
     artifact.exists()

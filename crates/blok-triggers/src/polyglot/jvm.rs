@@ -1,5 +1,7 @@
 //! JVM polyglot workers. Java and Kotlin handlers are compiled into per-handler packages; one Java
 //! bootstrap loads each handler's static `execute(input, ctx)` by reflection from `registry.tsv`.
+//! The JVM reads classes while it runs, so each build gets its own content-addressed directory and
+//! a failed rebuild never touches the one the running workers use.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -55,14 +57,16 @@ pub(super) async fn java(
     }
     tree.file("BlokWorker.java", JVM_WORKER);
     tree.file("registry.tsv", registry);
+    let gen_dir = build::generation_dir(lang, build_dir, &tree, handlers)?;
     let job = Job {
         lang,
-        build_dir,
+        build_dir: &gen_dir,
         clean: &["src", "classes"],
-        artifact: build_dir.join("classes/BlokWorker.class"),
+        artifact: gen_dir.join("classes/BlokWorker.class"),
     };
     let steps = [Step::new(tool("javac"), javac_args)];
     job.ensure(&tree, handlers, &steps).await?;
+    build::prune_generations(build_dir, &gen_dir);
     jvm_launch(&job, &job.path("classes")?)
 }
 
@@ -86,11 +90,12 @@ pub(super) async fn kotlin(
     }
     tree.file("BlokWorker.java", JVM_WORKER);
     tree.file("registry.tsv", registry);
+    let gen_dir = build::generation_dir(lang, build_dir, &tree, handlers)?;
     let job = Job {
         lang,
-        build_dir,
+        build_dir: &gen_dir,
         clean: &["src", "classes"],
-        artifact: build_dir.join("classes/BlokWorker.class"),
+        artifact: gen_dir.join("classes/BlokWorker.class"),
     };
     let steps = [
         Step::new(
@@ -111,6 +116,7 @@ pub(super) async fn kotlin(
         ),
     ];
     job.ensure(&tree, handlers, &steps).await?;
+    build::prune_generations(build_dir, &gen_dir);
     let classpath = format!("{}:{}", job.path("classes")?, job.path("handlers.jar")?);
     jvm_launch(&job, &classpath)
 }

@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use axum::Router;
 use blok_domain::{BlokError, ErrorCategory, Principal, Workflow};
 use blok_engine::{
     Clock, ConcurrencyLeaseStore, DispatchStore, Engine, HostBinaryProbe, Logger, RunJournal,
@@ -17,14 +18,15 @@ use blok_engine::{
 use blok_http::{Authenticator, HttpRequest, JwtHs256Authenticator};
 use blok_server::{
     BlokServer, BlokServerBuilder, CompositeSpanSink, JsonLogger, OtlpSpanSink,
-    PrometheusMetricsRegistry, ServerConfig,
+    PrometheusMetricsRegistry, RealtimeHub, ServerConfig,
 };
 use blok_store_memory::MemoryStore;
 use blok_store_sql::SqlStore;
-use blok_triggers::{CronJob, CronScheduler, QueueWorker, SystemBinaryProbe};
+use blok_triggers::{CronJob, CronScheduler, PolyglotWorkers, QueueWorker, SystemBinaryProbe};
 
+use crate::commands::dev_reload::{self, DevReloader};
 use crate::commands::engine_loader::warm_polyglot_workers;
-use crate::commands::workflow::build_project_engine;
+use crate::commands::workflow::{SharedWorkers, build_project_engine};
 use crate::project::{BlokProjectConfig, cli_io};
 
 /// Fail-closed local dev authenticator (`Authorization: Bearer dev:<subject>`); never used in `serve`.
@@ -61,12 +63,103 @@ struct ServerStores {
     label: String,
 }
 
-struct BuiltServerBundle {
-    server: BlokServer,
-    engine: Arc<Engine>,
-    workflows: Vec<(String, Workflow)>,
-    dispatch: Arc<dyn DispatchStore>,
-    leases: Arc<dyn ConcurrencyLeaseStore>,
+/// One assembled server generation: the HTTP surface, its engine and its polyglot workers.
+pub(crate) struct BuiltServerBundle {
+    pub server: BlokServer,
+    pub engine: Arc<Engine>,
+    pub workflows: Vec<(String, Workflow)>,
+    pub dispatch: Arc<dyn DispatchStore>,
+    pub leases: Arc<dyn ConcurrencyLeaseStore>,
+    pub polyglot: Option<Arc<PolyglotWorkers>>,
+}
+
+/// What [`run_http_server`] serves: the router, plus what the background workers run on.
+pub(crate) struct ServeApp {
+    pub router: Router,
+    pub engine: Arc<Engine>,
+    pub workflows: Vec<(String, Workflow)>,
+    pub dispatch: Arc<dyn DispatchStore>,
+    pub leases: Arc<dyn ConcurrencyLeaseStore>,
+}
+
+impl From<BuiltServerBundle> for ServeApp {
+    fn from(bundle: BuiltServerBundle) -> Self {
+        Self {
+            router: bundle.server.into_router(),
+            engine: bundle.engine,
+            workflows: bundle.workflows,
+            dispatch: bundle.dispatch,
+            leases: bundle.leases,
+        }
+    }
+}
+
+/// How a server exposes itself over HTTP.
+struct Surface {
+    authenticator: Option<Arc<dyn Authenticator>>,
+    enable_studio: bool,
+    studio_require_auth: bool,
+    /// `--memory`: no durable store, so run history is kept only when Studio needs it.
+    is_memory: bool,
+}
+
+/// Everything a server generation is assembled from that outlives one generation: stores,
+/// observability sinks, the realtime hub and the HTTP surface. `blokctl dev` assembles a new
+/// generation from it on every engine reload.
+pub(crate) struct ServerParts {
+    pub project_dir: PathBuf,
+    studio_dir: Option<PathBuf>,
+    probe: Arc<dyn HostBinaryProbe>,
+    stores: ServerStores,
+    surface: Surface,
+    obs: OptInObservability,
+    realtime_hub: Arc<RealtimeHub>,
+}
+
+impl ServerParts {
+    fn new(
+        project_dir: &Path,
+        project: &BlokProjectConfig,
+        studio_dir: Option<&Path>,
+        probe: Arc<dyn HostBinaryProbe>,
+        stores: ServerStores,
+        surface: Surface,
+    ) -> Self {
+        Self {
+            project_dir: project_dir.to_path_buf(),
+            studio_dir: studio_dir.map(Path::to_path_buf),
+            probe,
+            stores,
+            surface,
+            obs: build_opt_in_observability(project),
+            realtime_hub: Arc::new(RealtimeHub::new()),
+        }
+    }
+
+    /// Stores, observability, auth, Studio and web options, the same for every generation.
+    fn finish(&self, mut builder: BlokServerBuilder) -> BlokServerBuilder {
+        builder = builder
+            .trace_store(Arc::clone(&self.stores.trace))
+            .metadata_store(Arc::clone(&self.stores.metadata))
+            .journal(Arc::clone(&self.stores.journal))
+            .realtime_hub(Arc::clone(&self.realtime_hub));
+        if let Some(log) = &self.obs.logger {
+            builder = builder.logger(Arc::clone(log));
+        }
+        if let Some(reg) = &self.obs.metrics_registry {
+            builder = builder.metrics_registry(Arc::clone(reg));
+        }
+        if let Some(auth) = &self.surface.authenticator {
+            builder = builder.authenticator(Arc::clone(auth));
+        }
+        if self.surface.enable_studio
+            && let Some(dir) =
+                resolve_studio_dist_dir(&self.project_dir, self.studio_dir.as_deref())
+        {
+            builder = builder.studio_dist_dir(dir);
+        }
+        configure_web_options(builder, &self.project_dir)
+    }
 }
 
 /// Options for running `blokctl serve` in production / serverless containers.
@@ -92,19 +185,23 @@ pub async fn build_project_dev_server(
     let project = BlokProjectConfig::load(project_dir)?;
     RuntimeManager::with_builtin_catalog()
         .assert_project_ready(&project.runtimes, probe.as_ref())?;
-    Ok(assemble_server(
+    let surface = Surface {
+        authenticator: Some(Arc::new(DevBearerAuthenticator)),
+        enable_studio: true,
+        studio_require_auth: false,
+        is_memory: true,
+    };
+    let parts = ServerParts::new(
         project_dir,
-        project,
+        &project,
         studio_dir,
         probe,
         memory_stores(),
-        Some(Arc::new(DevBearerAuthenticator)),
-        true,
-        false,
-        true,
-    )
-    .await?
-    .server)
+        surface,
+    );
+    Ok(first_generation(&parts, &SharedWorkers::default())
+        .await?
+        .server)
 }
 
 /// Assembles a production `BlokServer` without binding a TCP socket (fail-closed auth, no `dev:` tokens).
@@ -121,19 +218,23 @@ pub async fn build_project_prod_server(
     let auth = jwt_secret.filter(|s| !s.is_empty()).map(|s| {
         Arc::new(JwtHs256Authenticator::new(s.as_bytes().to_vec())) as Arc<dyn Authenticator>
     });
-    Ok(assemble_server(
+    let surface = Surface {
+        authenticator: auth,
+        enable_studio,
+        studio_require_auth: true,
+        is_memory: true,
+    };
+    let parts = ServerParts::new(
         project_dir,
-        project,
+        &project,
         studio_dir,
         probe,
         memory_stores(),
-        auth,
-        enable_studio,
-        true,
-        true,
-    )
-    .await?
-    .server)
+        surface,
+    );
+    Ok(first_generation(&parts, &SharedWorkers::default())
+        .await?
+        .server)
 }
 
 /// `blokctl dev [--host 127.0.0.1] [--port 3000] [--db <url-or-path>] [--memory] [--studio-dir <path>]`.
@@ -150,19 +251,28 @@ pub async fn cmd_dev(
     RuntimeManager::with_builtin_catalog().assert_project_ready(&project.runtimes, probe)?;
     let stores = open_stores(project_dir, db, memory).await?;
     let store_label = stores.label.clone();
-    let bundle = assemble_server(
+    let surface = Surface {
+        authenticator: Some(Arc::new(DevBearerAuthenticator)),
+        enable_studio: true,
+        studio_require_auth: false,
+        is_memory: memory,
+    };
+    let parts = ServerParts::new(
         project_dir,
-        project,
+        &project,
         studio_dir,
         Arc::new(SystemBinaryProbe::new()),
         stores,
-        Some(Arc::new(DevBearerAuthenticator)),
-        true,
-        false,
-        memory,
-    )
-    .await?;
-    run_http_server(host, port, "dev", &store_label, true, false, 1_000, bundle).await
+        surface,
+    );
+    let workers = SharedWorkers::default();
+    let bundle = first_generation(&parts, &workers).await?;
+    let app = if dev_reload::enabled() {
+        DevReloader::start(parts, workers, bundle)
+    } else {
+        ServeApp::from(bundle)
+    };
+    run_http_server(host, port, "dev", &store_label, true, false, 1_000, app).await
 }
 
 /// `blokctl serve` — production serverless server (`PORT`, `DATABASE_URL`, `BLOK_JWT_SECRET`, `--workers`, `SIGTERM` drain).
@@ -187,18 +297,21 @@ pub async fn cmd_serve(
 
     let stores = open_stores(project_dir, db.as_deref(), opts.memory).await?;
     let store_label = stores.label.clone();
-    let bundle = assemble_server(
+    let surface = Surface {
+        authenticator: auth,
+        enable_studio: opts.enable_studio,
+        studio_require_auth: true,
+        is_memory: opts.memory,
+    };
+    let parts = ServerParts::new(
         project_dir,
-        project,
+        &project,
         opts.studio_dir.as_deref(),
         Arc::new(SystemBinaryProbe::new()),
         stores,
-        auth,
-        opts.enable_studio,
-        true,
-        opts.memory,
-    )
-    .await?;
+        surface,
+    );
+    let bundle = first_generation(&parts, &SharedWorkers::default()).await?;
     run_http_server(
         &opts.host,
         opts.port,
@@ -207,7 +320,7 @@ pub async fn cmd_serve(
         opts.enable_studio,
         opts.enable_workers,
         opts.poll_ms,
-        bundle,
+        ServeApp::from(bundle),
     )
     .await
 }
@@ -336,7 +449,7 @@ async fn run_http_server(
     studio_enabled: bool,
     workers_enabled: bool,
     poll_ms: u64,
-    bundle: BuiltServerBundle,
+    app: ServeApp,
 ) -> Result<String, BlokError> {
     let addr = format!("{host}:{port}");
     let listener = tokio::net::TcpListener::bind(&addr).await.map_err(|e| {
@@ -350,10 +463,10 @@ async fn run_http_server(
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let worker_handle = workers_enabled.then(|| {
         spawn_background_workers(
-            Arc::clone(&bundle.engine),
-            &bundle.dispatch,
-            &bundle.leases,
-            &bundle.workflows,
+            Arc::clone(&app.engine),
+            &app.dispatch,
+            &app.leases,
+            &app.workflows,
             poll_ms,
             shutdown_rx,
         )
@@ -373,7 +486,7 @@ async fn run_http_server(
         "Blok 3 server ({mode}) listening on http://{addr}\n  Store:   {store_label}{studio_line}{workers_line}\n  Health:  http://{addr}/health\n  OpenAPI: http://{addr}/openapi.json\n  MCP:     http://{addr}/mcp\n  Live:    ws://{addr}/__blok/realtime/ws/:channel (SSE: /__blok/realtime/sse/:channel)"
     );
 
-    axum::serve(listener, bundle.server.into_router())
+    axum::serve(listener, app.router)
         .with_graceful_shutdown(async move {
             shutdown_signal().await;
             let _ = shutdown_tx.send(true);
@@ -470,76 +583,68 @@ fn resolve_db_dsn(
     ))
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn assemble_server(
-    project_dir: &Path,
-    project: BlokProjectConfig,
-    studio_dir: Option<&Path>,
-    probe: Arc<dyn HostBinaryProbe>,
-    stores: ServerStores,
-    authenticator: Option<Arc<dyn Authenticator>>,
-    enable_studio: bool,
-    studio_require_auth: bool,
-    is_memory: bool,
+/// Assembles the first server generation and starts warming its polyglot workers.
+async fn first_generation(
+    parts: &ServerParts,
+    workers: &SharedWorkers,
 ) -> Result<BuiltServerBundle, BlokError> {
-    let obs = build_opt_in_observability(&project);
+    let bundle = assemble_server(parts, workers).await?;
+    if let Some(polyglot) = &bundle.polyglot {
+        warm_polyglot_workers(polyglot);
+    }
+    Ok(bundle)
+}
+
+/// Assembles one server generation from `parts`: reads `blok.json`, the contracts and the
+/// workflows, builds the engine on `workers` and the HTTP surface around it.
+pub(crate) async fn assemble_server(
+    parts: &ServerParts,
+    workers: &SharedWorkers,
+) -> Result<BuiltServerBundle, BlokError> {
+    let project = BlokProjectConfig::load(&parts.project_dir)?;
     // Avoid unbounded in-memory run/step/trace accumulation in stateless production `--memory` mode.
-    let attach_stateful = !is_memory || enable_studio;
+    let attach_stateful = !parts.surface.is_memory || parts.surface.enable_studio;
     let assembled = build_project_engine(
-        project_dir,
+        &parts.project_dir,
         &project,
-        attach_stateful.then(|| Arc::clone(&stores.journal)),
-        attach_stateful.then(|| Arc::clone(&stores.trace)),
-        obs.span_sink,
-        obs.logger.clone(),
+        attach_stateful.then(|| Arc::clone(&parts.stores.journal)),
+        attach_stateful.then(|| Arc::clone(&parts.stores.trace)),
+        parts.obs.span_sink.clone(),
+        parts.obs.logger.clone(),
+        workers,
     )
     .await?;
-    if let Some(polyglot) = assembled.polyglot {
-        warm_polyglot_workers(&polyglot);
-    }
     let engine = Arc::new(assembled.engine);
     let workflows = assembled.workflows;
-    let mut builder =
-        BlokServerBuilder::new(Arc::clone(&engine), workflows.clone(), assembled.shapes)
-            .config(ServerConfig {
-                title: project.name,
-                version: project.version,
-                enable_studio,
-                studio_require_auth,
-                enable_mcp: true,
-                enable_realtime: true,
-                realtime_require_auth: std::env::var("BLOK_REALTIME_REQUIRE_AUTH")
-                    .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true")),
-                enforce_runtime_readiness: false,
-            })
-            .env(std::env::vars().collect())
-            .contracts(assembled.contracts)
-            .project_runtimes(project.runtimes)
-            .binary_probe(probe)
-            .trace_store(stores.trace)
-            .metadata_store(stores.metadata)
-            .journal(stores.journal);
-
-    if let Some(log) = obs.logger {
-        builder = builder.logger(log);
-    }
-    if let Some(reg) = obs.metrics_registry {
-        builder = builder.metrics_registry(reg);
-    }
-    if let Some(auth) = authenticator {
-        builder = builder.authenticator(auth);
-    }
-    if enable_studio && let Some(dir) = resolve_studio_dist_dir(project_dir, studio_dir) {
-        builder = builder.studio_dist_dir(dir);
-    }
-    let server = configure_web_options(builder, project_dir).build()?;
+    let builder = BlokServerBuilder::new(Arc::clone(&engine), workflows.clone(), assembled.shapes)
+        .config(server_config(&project, &parts.surface))
+        .env(std::env::vars().collect())
+        .contracts(assembled.contracts)
+        .project_runtimes(project.runtimes)
+        .binary_probe(Arc::clone(&parts.probe));
+    let server = parts.finish(builder).build()?;
     Ok(BuiltServerBundle {
         server,
         engine,
         workflows,
-        dispatch: stores.dispatch,
-        leases: stores.leases,
+        dispatch: Arc::clone(&parts.stores.dispatch),
+        leases: Arc::clone(&parts.stores.leases),
+        polyglot: assembled.polyglot,
     })
+}
+
+fn server_config(project: &BlokProjectConfig, surface: &Surface) -> ServerConfig {
+    ServerConfig {
+        title: project.name.clone(),
+        version: project.version.clone(),
+        enable_studio: surface.enable_studio,
+        studio_require_auth: surface.studio_require_auth,
+        enable_mcp: true,
+        enable_realtime: true,
+        realtime_require_auth: std::env::var("BLOK_REALTIME_REQUIRE_AUTH")
+            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true")),
+        enforce_runtime_readiness: false,
+    }
 }
 
 fn configure_web_options(mut builder: BlokServerBuilder, project_dir: &Path) -> BlokServerBuilder {

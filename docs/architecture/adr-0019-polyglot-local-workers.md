@@ -90,6 +90,36 @@ runtime in `blok.json`.
   cached in `~/.cache/blok/binary-probes.json`, keyed by binary path, size and
   mtime.
 
+### Hot reload in `blokctl dev`
+
+`blokctl dev` watches `nodes/` and `workflows/` (an mtime poller; no file
+notification crate is vendored) and acts once a burst of saves settles.
+`BLOK_DEV_WATCH=0` turns it off; `serve` never watches.
+
+- A handler edit reloads only that language. Compiled languages rebuild (the
+  fingerprint skips an unchanged tree); Ruby, PHP, Elixir, Node.js, Bun and
+  Python check the edited file first (`ruby -c`, `php -l`,
+  `Code.compile_file`, `node --check`, `bun build --no-bundle`, `compile()`).
+  A fresh pool is started and answers before it replaces the old one; requests
+  already running finish on the old processes, which exit after the last one.
+- A contract or workflow edit, or a handler file added or removed, assembles a
+  new engine and HTTP surface and swaps it in atomically. Languages whose
+  handler list did not change keep their build and warm workers; the others are
+  built before the swap.
+- A compile, check or `blokctl check` error is printed (pointing at the user's
+  file) and the previous version keeps serving. With no previous good build the
+  language's nodes answer with the error until it builds.
+- Java and Kotlin build into a content-addressed `.blok/build/<lang>/gen-<hash>/`
+  directory (the current and the previous one are kept), because the JVM reads
+  classes while it runs and `javac` would otherwise clear them before a build
+  that may fail. The other compiled languages leave their artifact untouched on
+  a failed build.
+- Limits: an interpreted worker that never imported a handler before it broke
+  will load the broken file; TypeScript on Node.js has no separate check; a
+  request still running on a Swift, Dart or C# worker while that language
+  rebuilds may fail if the toolchain rewrites its output in place (Go and Rust
+  replace the file, so their old processes are unaffected).
+
 ## Consequences
 
 - A scaffolded node in any of the 13 languages runs under `blokctl dev`, `run`

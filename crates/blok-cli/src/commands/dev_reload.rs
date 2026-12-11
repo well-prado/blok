@@ -1,0 +1,450 @@
+//! Hot reload for `blokctl dev`: watches `nodes/` and `workflows/` and swaps in what an edit
+//! changed without dropping the server.
+//!
+//! - A handler edit restarts only that language's workers, after rebuilding it (compiled
+//!   languages) or checking the edited files (interpreted ones). Requests already running finish
+//!   on the old processes.
+//! - A contract or workflow edit, or a handler file added or removed, rebuilds the engine and
+//!   swaps the whole HTTP surface at once.
+//! - A failed build, check or `blokctl check` is printed and the previous version keeps serving.
+//!
+//! The watcher polls modification times (no OS file-notification crate is vendored) and waits for
+//! a burst of saves to settle before it acts. `BLOK_DEV_WATCH=0` turns it off.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, PoisonError, RwLock};
+use std::time::{Duration, Instant, SystemTime};
+
+use axum::Router;
+use axum::extract::Request;
+use axum::response::Response;
+use blok_domain::BlokError;
+use blok_triggers::{LocalWorkerKind, PolyLang, PolyglotWorkers, Reload};
+use tokio::task::JoinSet;
+use tower::ServiceExt;
+
+use crate::commands::dev::{BuiltServerBundle, ServeApp, ServerParts, assemble_server};
+use crate::commands::workflow::SharedWorkers;
+
+const POLL: Duration = Duration::from_millis(250);
+const SETTLE: Duration = Duration::from_millis(150);
+const WATCHED_ROOTS: [&str; 2] = ["nodes", "workflows"];
+const SKIPPED_DIRS: [&str; 4] = ["node_modules", "__pycache__", "target", "build"];
+
+/// Whether `blokctl dev` watches the project (`BLOK_DEV_WATCH=0` turns it off).
+pub(crate) fn enabled() -> bool {
+    !std::env::var("BLOK_DEV_WATCH").is_ok_and(|v| v.trim() == "0")
+}
+
+/// The router `dev` serves, replaced as a whole on every engine reload. A request runs on the
+/// router that was current when it arrived, so a swap never cuts one off.
+#[derive(Debug, Clone)]
+struct HotRouter(Arc<RwLock<Router>>);
+
+impl HotRouter {
+    fn current(&self) -> Router {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn replace(&self, router: Router) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = router;
+    }
+
+    /// The service the listener runs: hands every request to the current router.
+    fn service(&self) -> Router {
+        let hot = self.clone();
+        Router::new().fallback(move |req: Request| route(hot.current(), req))
+    }
+}
+
+async fn route(router: Router, req: Request) -> Response {
+    match router.oneshot(req).await {
+        Ok(response) => response,
+        Err(never) => match never {},
+    }
+}
+
+/// Modification time and size of every watched file.
+type Snapshot = BTreeMap<PathBuf, (Option<SystemTime>, u64)>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Change {
+    Added,
+    Modified,
+    Removed,
+}
+
+fn scan(project_dir: &Path) -> Snapshot {
+    let mut files = BTreeMap::new();
+    for root in WATCHED_ROOTS {
+        walk(&project_dir.join(root), &mut files);
+    }
+    files
+}
+
+/// Collects contracts, workflows and handler sources; hidden entries (editor swap files, `.DS_Store`)
+/// and dependency or build folders are skipped, and symlinked folders are not followed.
+fn walk(dir: &Path, files: &mut Snapshot) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let (Ok(kind), false) = (entry.file_type(), name.starts_with('.')) else {
+            continue;
+        };
+        let path = entry.path();
+        if kind.is_dir() {
+            if !SKIPPED_DIRS.contains(&name.as_ref()) {
+                walk(&path, files);
+            }
+        } else if is_watched_file(&path)
+            && let Ok(meta) = std::fs::metadata(&path)
+        {
+            files.insert(path, (meta.modified().ok(), meta.len()));
+        }
+    }
+}
+
+fn is_watched_file(path: &Path) -> bool {
+    let ext = extension(path);
+    ext == "json" || !langs_for_extension(ext).is_empty()
+}
+
+fn extension(path: &Path) -> &str {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+}
+
+fn diff(old: &Snapshot, new: &Snapshot) -> Vec<(PathBuf, Change)> {
+    let mut changes: Vec<(PathBuf, Change)> = new
+        .iter()
+        .filter_map(|(path, stamp)| match old.get(path) {
+            None => Some((path.clone(), Change::Added)),
+            Some(before) if before != stamp => Some((path.clone(), Change::Modified)),
+            Some(_) => None,
+        })
+        .collect();
+    changes.extend(
+        old.keys()
+            .filter(|path| !new.contains_key(*path))
+            .map(|path| (path.clone(), Change::Removed)),
+    );
+    changes
+}
+
+/// The workers one language runs on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum WorkerLang {
+    Script(LocalWorkerKind),
+    Poly(PolyLang),
+}
+
+impl WorkerLang {
+    const fn runtime_id(self) -> &'static str {
+        match self {
+            Self::Script(kind) => kind.runtime_id(),
+            Self::Poly(lang) => lang.runtime_id(),
+        }
+    }
+}
+
+/// The languages a file with this extension can belong to (JavaScript runs on Node.js or Bun).
+fn langs_for_extension(ext: &str) -> Vec<WorkerLang> {
+    match ext {
+        "js" | "mjs" | "cjs" | "ts" => vec![
+            WorkerLang::Script(LocalWorkerKind::NodeJs),
+            WorkerLang::Script(LocalWorkerKind::Bun),
+        ],
+        "py" => vec![WorkerLang::Script(LocalWorkerKind::Python3)],
+        _ => PolyLang::ALL
+            .into_iter()
+            .filter(|lang| lang.extensions().contains(&ext))
+            .map(WorkerLang::Poly)
+            .collect(),
+    }
+}
+
+/// What one settled batch of edits needs.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ReloadPlan {
+    /// A contract or workflow changed, or a handler file appeared or went away.
+    engine: bool,
+    /// Languages whose sources changed, with the edited (not deleted) files to check.
+    langs: BTreeMap<WorkerLang, Vec<PathBuf>>,
+}
+
+fn plan(project_dir: &Path, changes: &[(PathBuf, Change)]) -> ReloadPlan {
+    let mut plan = ReloadPlan::default();
+    for (path, change) in changes {
+        let in_workflows = path
+            .strip_prefix(project_dir)
+            .is_ok_and(|rel| rel.starts_with("workflows"));
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy())
+            .unwrap_or_default();
+        if in_workflows || name.ends_with(".contract.json") {
+            plan.engine |= name.ends_with(".json");
+            continue;
+        }
+        let langs = langs_for_extension(extension(path));
+        plan.engine |= *change != Change::Modified && !langs.is_empty();
+        for lang in langs {
+            let files = plan.langs.entry(lang).or_default();
+            if *change != Change::Removed {
+                files.push(path.clone());
+            }
+        }
+    }
+    plan
+}
+
+/// Watches the project and applies each settled batch of edits to the running server.
+pub(crate) struct DevReloader {
+    parts: ServerParts,
+    workers: SharedWorkers,
+    router: HotRouter,
+    snapshot: Snapshot,
+}
+
+impl DevReloader {
+    /// Takes the first snapshot before the listener opens (so an edit made right after boot is
+    /// never missed), starts watching in the background and returns what the listener serves.
+    pub(crate) fn start(
+        parts: ServerParts,
+        mut workers: SharedWorkers,
+        bundle: BuiltServerBundle,
+    ) -> ServeApp {
+        workers.polyglot.clone_from(&bundle.polyglot);
+        let mut app = ServeApp::from(bundle);
+        let router = HotRouter(Arc::new(RwLock::new(std::mem::take(&mut app.router))));
+        app.router = router.service();
+        let snapshot = scan(&parts.project_dir);
+        eprintln!(
+            "blok: watching nodes/ and workflows/ for changes (BLOK_DEV_WATCH=0 turns it off)"
+        );
+        let reloader = Self {
+            parts,
+            workers,
+            router,
+            snapshot,
+        };
+        tokio::spawn(reloader.watch());
+        app
+    }
+
+    async fn watch(mut self) {
+        loop {
+            tokio::time::sleep(POLL).await;
+            if let Some(changes) = self.settled_changes().await {
+                let plan = plan(&self.parts.project_dir, &changes);
+                self.apply(plan).await;
+            }
+        }
+    }
+
+    /// The edits since the last batch, once two scans in a row agree: editors save in bursts
+    /// (temporary file, rename, metadata), and a half-written file must not be built.
+    async fn settled_changes(&mut self) -> Option<Vec<(PathBuf, Change)>> {
+        let mut latest = scan_off_thread(&self.parts.project_dir).await?;
+        if latest == self.snapshot {
+            return None;
+        }
+        loop {
+            tokio::time::sleep(SETTLE).await;
+            let next = scan_off_thread(&self.parts.project_dir).await?;
+            if next == latest {
+                break;
+            }
+            latest = next;
+        }
+        let changes = diff(&self.snapshot, &latest);
+        self.snapshot = latest;
+        Some(changes)
+    }
+
+    async fn apply(&mut self, plan: ReloadPlan) {
+        let mut langs = plan.langs;
+        if plan.engine {
+            match self.swap_engine().await {
+                Ok(fresh) => langs.retain(|lang, _| !fresh.contains(lang)),
+                Err(err) => eprintln!(
+                    "blok: reload failed, still serving the previous version\nerror [{}]: {}",
+                    err.code, err.message
+                ),
+            }
+        }
+        for (lang, changed) in langs {
+            let started = Instant::now();
+            let outcome = match lang {
+                WorkerLang::Script(kind) => self.workers.pool.reload(kind, &changed).await,
+                WorkerLang::Poly(poly) => match &self.workers.polyglot {
+                    Some(workers) => workers.reload(poly, &changed).await,
+                    None => Reload::NotRunning,
+                },
+            };
+            report(lang.runtime_id(), &outcome, started);
+        }
+    }
+
+    /// Assembles a new engine and HTTP surface from the files on disk, builds the languages it
+    /// does not inherit, then swaps it in. Returns the languages built from scratch.
+    async fn swap_engine(&mut self) -> Result<BTreeSet<WorkerLang>, BlokError> {
+        let started = Instant::now();
+        let bundle = assemble_server(&self.parts, &self.workers).await?;
+        let fresh = match &bundle.polyglot {
+            Some(next) => warm_fresh(next, self.workers.polyglot.as_deref()).await,
+            None => BTreeSet::new(),
+        };
+        let workflows = bundle.workflows.len();
+        self.workers.polyglot.clone_from(&bundle.polyglot);
+        self.router.replace(bundle.server.into_router());
+        eprintln!(
+            "blok: reloaded {workflows} workflow(s) ({} ms)",
+            started.elapsed().as_millis()
+        );
+        Ok(fresh.into_iter().map(WorkerLang::Poly).collect())
+    }
+}
+
+async fn scan_off_thread(project_dir: &Path) -> Option<Snapshot> {
+    let dir = project_dir.to_path_buf();
+    tokio::task::spawn_blocking(move || scan(&dir)).await.ok()
+}
+
+/// Builds and starts, in parallel, the languages `next` does not inherit from `prev`. One that
+/// fails keeps serving `prev`'s last good build when there is one.
+async fn warm_fresh(
+    next: &Arc<PolyglotWorkers>,
+    prev: Option<&PolyglotWorkers>,
+) -> BTreeSet<PolyLang> {
+    let fresh: BTreeSet<PolyLang> = next
+        .languages()
+        .into_iter()
+        .filter(|lang| !prev.is_some_and(|p| next.inherits(p, *lang)))
+        .collect();
+    let started = Instant::now();
+    let mut tasks = JoinSet::new();
+    for lang in fresh.iter().copied() {
+        let workers = Arc::clone(next);
+        tasks.spawn(async move { (lang, workers.warm(lang).await) });
+    }
+    while let Some(joined) = tasks.join_next().await {
+        let Ok((lang, result)) = joined else {
+            continue;
+        };
+        let outcome = match result {
+            Ok(()) => Reload::Swapped,
+            Err(err) if prev.is_some_and(|p| next.adopt(p, lang)) => Reload::KeptPrevious(err),
+            Err(err) => Reload::Failed(err),
+        };
+        report(lang.runtime_id(), &outcome, started);
+    }
+    fresh
+}
+
+fn report(runtime_id: &str, outcome: &Reload, started: Instant) {
+    let ms = started.elapsed().as_millis();
+    match outcome {
+        Reload::Swapped => eprintln!("blok: {runtime_id} reloaded ({ms} ms)"),
+        Reload::NotRunning => {}
+        Reload::KeptPrevious(err) => eprintln!(
+            "blok: {runtime_id} reload failed, still serving the last good build\nerror [{}]: {}",
+            err.code, err.message
+        ),
+        Reload::Failed(err) => eprintln!(
+            "blok: {runtime_id} nodes are unavailable until they build\nerror [{}]: {}",
+            err.code, err.message
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn touch(path: &Path, body: &str) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, body).unwrap();
+    }
+
+    #[test]
+    fn handler_edits_reload_one_language_and_structure_edits_rebuild_the_engine() {
+        let dir = Path::new("/p");
+        let go = dir.join("nodes/v1/a/a.go");
+        let rb = dir.join("nodes/v1/b/b.rb");
+        let ts = dir.join("nodes/v1/c/c.ts");
+        let edits = plan(
+            dir,
+            &[
+                (go.clone(), Change::Modified),
+                (rb.clone(), Change::Modified),
+                (ts.clone(), Change::Modified),
+                (dir.join("nodes/v1/a/notes.md"), Change::Modified),
+            ],
+        );
+        assert!(!edits.engine);
+        assert_eq!(
+            edits.langs[&WorkerLang::Poly(PolyLang::Go)],
+            vec![go.clone()]
+        );
+        assert_eq!(edits.langs[&WorkerLang::Poly(PolyLang::Ruby)], vec![rb]);
+        assert_eq!(
+            edits.langs[&WorkerLang::Script(LocalWorkerKind::Bun)],
+            vec![ts]
+        );
+        assert_eq!(edits.langs.len(), 4, "{edits:?}");
+
+        let contract = plan(
+            dir,
+            &[(dir.join("nodes/v1/a/a.contract.json"), Change::Modified)],
+        );
+        assert!(contract.engine && contract.langs.is_empty());
+        let workflow = plan(dir, &[(dir.join("workflows/v1/w/w.json"), Change::Added)]);
+        assert!(workflow.engine);
+        let removed = plan(dir, &[(go, Change::Removed)]);
+        assert!(removed.engine);
+        assert_eq!(
+            removed.langs[&WorkerLang::Poly(PolyLang::Go)],
+            Vec::<PathBuf>::new()
+        );
+    }
+
+    #[test]
+    fn scan_sees_edits_additions_and_removals_but_not_hidden_or_unrelated_files() {
+        let dir = std::env::temp_dir().join(format!("blok-dev-watch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let handler = dir.join("nodes/v1/a/a.go");
+        touch(&handler, "package a");
+        touch(&dir.join("nodes/v1/a/.a.go.swp"), "x");
+        touch(&dir.join("nodes/v1/a/README.md"), "x");
+        touch(&dir.join("nodes/v1/a/node_modules/x/index.js"), "x");
+        touch(&dir.join("workflows/v1/w/w.json"), "{}");
+        let before = scan(&dir);
+        assert_eq!(before.len(), 2, "{before:?}");
+
+        touch(&handler, "package a // v2");
+        touch(&dir.join("nodes/v1/b/b.rb"), "def execute(i, c) = {}");
+        std::fs::remove_file(dir.join("workflows/v1/w/w.json")).unwrap();
+        let mut changes = diff(&before, &scan(&dir));
+        changes.sort();
+        assert_eq!(
+            changes,
+            [
+                (handler, Change::Modified),
+                (dir.join("nodes/v1/b/b.rb"), Change::Added),
+                (dir.join("workflows/v1/w/w.json"), Change::Removed),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

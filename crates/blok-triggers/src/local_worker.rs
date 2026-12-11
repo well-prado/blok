@@ -26,6 +26,8 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
+use crate::syntax_check::check_handler_syntax;
+
 const MAX_RESPONSE_LINE_BYTES: u64 = 16 * 1024 * 1024;
 /// ASCII record separator that opens every protocol frame on a worker's stdout.
 const FRAME_MARKER: u8 = 0x1e;
@@ -542,6 +544,19 @@ fn forward_user_output(bytes: &[u8]) {
     let _ = err.flush();
 }
 
+/// What a hot reload of one language's workers did (`blokctl dev`).
+#[derive(Debug)]
+pub enum Reload {
+    /// Fresh workers built from the files on disk now serve every new request.
+    Swapped,
+    /// No worker of that language was running: the next request starts from the files on disk.
+    NotRunning,
+    /// The edited files do not build or check: the previous workers keep serving.
+    KeptPrevious(BlokError),
+    /// The build failed and there was no good build to keep: that language's nodes report this.
+    Failed(BlokError),
+}
+
 /// Shared pool maintaining one persistent worker pool per runtime (keyed by runtime id).
 #[derive(Debug, Default)]
 pub struct LocalWorkerPool {
@@ -559,6 +574,36 @@ impl LocalWorkerPool {
             map.entry(launch.runtime_id.clone())
                 .or_insert_with(|| Arc::new(PersistentLocalWorker::new(Arc::clone(launch)))),
         )
+    }
+
+    /// Replaces the workers of `kind` with fresh processes, so edited handlers are imported again.
+    /// `changed` files are syntax-checked first and the new pool's first worker answers before the
+    /// swap. Requests already running finish on the old processes, which exit after the last one.
+    pub async fn reload(&self, kind: LocalWorkerKind, changed: &[PathBuf]) -> Reload {
+        let runtime_id = kind.runtime_id();
+        let running = self
+            .workers
+            .lock()
+            .await
+            .get(runtime_id)
+            .map(|worker| Arc::clone(&worker.launch));
+        let Some(launch) = running else {
+            return Reload::NotRunning;
+        };
+        for path in changed {
+            if let Err(err) = check_handler_syntax(runtime_id, path).await {
+                return Reload::KeptPrevious(err);
+            }
+        }
+        let fresh = Arc::new(PersistentLocalWorker::new(launch));
+        if let Err(err) = fresh.prewarm().await {
+            return Reload::KeptPrevious(err);
+        }
+        self.workers
+            .lock()
+            .await
+            .insert(runtime_id.to_owned(), fresh);
+        Reload::Swapped
     }
 }
 

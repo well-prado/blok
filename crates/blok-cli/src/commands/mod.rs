@@ -2,6 +2,7 @@
 
 pub mod deploy;
 pub mod dev;
+pub(crate) mod dev_reload;
 pub mod engine_loader;
 pub mod marketplace;
 pub mod monitor;

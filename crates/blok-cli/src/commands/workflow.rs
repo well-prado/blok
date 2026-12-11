@@ -6,7 +6,7 @@ use std::path::Path;
 use blok_domain::{BlokError, ErrorCategory, check_workflows};
 use blok_http::openapi_document;
 
-pub(crate) use crate::commands::engine_loader::build_project_engine;
+pub(crate) use crate::commands::engine_loader::{SharedWorkers, build_project_engine};
 pub use crate::commands::engine_loader::{
     cmd_run, merge_connections_from_env, merge_connections_from_json,
 };

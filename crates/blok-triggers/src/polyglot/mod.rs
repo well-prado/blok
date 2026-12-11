@@ -11,6 +11,7 @@ mod coerce;
 mod compiled;
 mod jvm;
 mod scripted;
+mod workers;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -24,9 +25,9 @@ use blok_domain::{
 
 use blok_engine::{NodeContext, NodeHandler};
 use serde_json::Value;
-use tokio::sync::OnceCell;
 
-use crate::local_worker::{LocalWorkerPool, WorkerLaunch};
+use crate::local_worker::WorkerLaunch;
+pub use workers::PolyglotWorkers;
 
 /// A language served by a polyglot worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -131,97 +132,11 @@ pub fn discover_poly_handler(contract_path: &Path) -> Option<(PolyLang, PathBuf)
 /// the other languages down.
 pub type PolyWorkers = BTreeMap<PolyLang, Result<Arc<WorkerLaunch>, BlokError>>;
 
-type LaunchCell = OnceCell<Result<Arc<WorkerLaunch>, BlokError>>;
-
-/// The polyglot workers of one project, prepared lazily: a language is built the first time one of
-/// its nodes runs (or when [`PolyglotWorkers::warm_all`] is called), exactly once, even under
-/// concurrent requests. `blokctl run` only pays for the languages it touches; `dev`/`serve` warm
-/// everything in the background at boot.
-#[derive(Debug)]
-pub struct PolyglotWorkers {
-    project_dir: PathBuf,
-    handlers: BTreeMap<PolyLang, Vec<PolyHandler>>,
-    launches: BTreeMap<PolyLang, LaunchCell>,
-    pool: Arc<LocalWorkerPool>,
-}
-
-impl PolyglotWorkers {
-    pub fn new(
-        project_dir: impl Into<PathBuf>,
-        handlers: Vec<PolyHandler>,
-        pool: Arc<LocalWorkerPool>,
-    ) -> Self {
-        let mut by_lang: BTreeMap<PolyLang, Vec<PolyHandler>> = BTreeMap::new();
-        for handler in handlers {
-            by_lang.entry(handler.lang).or_default().push(handler);
-        }
-        for list in by_lang.values_mut() {
-            list.sort_by(|a, b| a.path.cmp(&b.path));
-        }
-        let launches = by_lang
-            .keys()
-            .map(|lang| (*lang, OnceCell::new()))
-            .collect();
-        Self {
-            project_dir: project_dir.into(),
-            handlers: by_lang,
-            launches,
-            pool,
-        }
-    }
-
-    pub fn languages(&self) -> impl Iterator<Item = PolyLang> + '_ {
-        self.handlers.keys().copied()
-    }
-
-    /// The worker launch for `lang`, building it on first use.
-    pub async fn launch(&self, lang: PolyLang) -> Result<Arc<WorkerLaunch>, BlokError> {
-        let (Some(cell), Some(list)) = (self.launches.get(&lang), self.handlers.get(&lang)) else {
-            return Err(build::error(
-                lang,
-                "invalid_handler",
-                format!("This project has no {} handlers.", lang.slug()),
-            ));
-        };
-        cell.get_or_init(|| async {
-            let build_dir = self
-                .project_dir
-                .join(".blok")
-                .join("build")
-                .join(lang.slug());
-            let refs: Vec<&PolyHandler> = list.iter().collect();
-            prepare_lang(lang, &build_dir, &refs).await.map(Arc::new)
-        })
-        .await
-        .clone()
-    }
-
-    /// Builds `lang` if needed and starts its first worker process, waiting until it answers, so
-    /// no user request pays for the build, the interpreter boot or a first-launch OS check.
-    pub async fn warm(&self, lang: PolyLang) -> Result<(), BlokError> {
-        let launch = self.launch(lang).await?;
-        self.pool.worker_for(&launch).await.prewarm().await
-    }
-
-    /// Prepares every language, one after another, and reports each outcome.
-    pub async fn warm_all(&self) -> PolyWorkers {
-        let mut out = BTreeMap::new();
-        for lang in self.languages() {
-            out.insert(lang, self.launch(lang).await);
-        }
-        out
-    }
-}
-
 /// Prepares every language present in `handlers` right away (see [`PolyglotWorkers`]).
 pub async fn prepare_poly_workers(project_dir: &Path, handlers: &[PolyHandler]) -> PolyWorkers {
-    PolyglotWorkers::new(
-        project_dir,
-        handlers.to_vec(),
-        Arc::new(LocalWorkerPool::new()),
-    )
-    .warm_all()
-    .await
+    PolyglotWorkers::new(project_dir, handlers.to_vec())
+        .warm_all()
+        .await
 }
 
 /// `NodeHandler` running a polyglot handler file on its language's persistent worker.
@@ -255,13 +170,9 @@ impl NodeHandler for PolyglotNodeHandler {
     }
 
     async fn run(&self, input: Value, ctx: &NodeContext) -> Result<Value, BlokError> {
-        let launch = self.workers.launch(self.lang).await.map_err(|mut err| {
-            err.node.clone_from(&self.contract.id);
-            err
-        })?;
-        let worker = self.workers.pool.worker_for(&launch).await;
-        let mut output = worker
-            .execute(&self.contract.id, &self.path, &input, ctx)
+        let mut output = self
+            .workers
+            .execute(self.lang, &self.contract.id, &self.path, &input, ctx)
             .await?;
         if self.lang == PolyLang::Php {
             coerce::php_empty_maps(&mut output, &self.contract.output);
