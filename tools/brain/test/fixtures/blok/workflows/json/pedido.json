@@ -1,0 +1,6 @@
+{
+	"name": "pedido.ler",
+	"version": "1.0.0",
+	"trigger": { "http": { "method": "GET", "path": "/pedidos/:id" } },
+	"steps": [{ "id": "busca", "use": "@blokjs/api-call", "type": "module" }]
+}
