@@ -141,6 +141,27 @@ pub trait RunJournal: Send + Sync {
         step_key: &str,
         output: &Value,
     ) -> Result<(), BlokError>;
+    /// Several steps at once, oldest first (the SQL store writes them in one statement).
+    async fn save_steps(&self, run_id: &str, steps: &[(String, Value)]) -> Result<(), BlokError> {
+        for (step_key, output) in steps {
+            self.save_step(run_id, step_key, output).await?;
+        }
+        Ok(())
+    }
+    /// The run's last steps, then its end (on Postgres, one statement).
+    async fn complete_run_with_steps(
+        &self,
+        run_id: &str,
+        steps: &[(String, Value)],
+        status: RunStatus,
+        output: Option<&Value>,
+        error: Option<&str>,
+        updated_at_ms: u64,
+    ) -> Result<(), BlokError> {
+        self.save_steps(run_id, steps).await?;
+        self.complete_run(run_id, status, output, error, updated_at_ms)
+            .await
+    }
     async fn record_undo(
         &self,
         run_id: &str,

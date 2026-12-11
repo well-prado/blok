@@ -11,6 +11,7 @@ use blok_domain::{BlokError, Span, UnitKind, normalize_json_value, validate_and_
 use serde_json::Value;
 
 use crate::context::{CallOptions, NodeContext, ResolvedConnections};
+use crate::deferred::DeferredJournal;
 use crate::ports::{
     Clock, IdempotencyStore, Logger, NodeHandler, RunJournal, SecretStore, SpanSink, SqlGateway,
 };
@@ -277,7 +278,7 @@ impl StepLayer for SqlCapabilityLayer {
 
 /// Layer 4: optional DBOS-style durable step memoization via `RunJournal`.
 pub struct JournalLayer {
-    journal: Arc<dyn RunJournal>,
+    journal: Arc<DeferredJournal>,
 }
 
 impl std::fmt::Debug for JournalLayer {
@@ -287,7 +288,13 @@ impl std::fmt::Debug for JournalLayer {
 }
 
 impl JournalLayer {
+    /// Saves every step as it finishes (nothing tracks its runs).
     pub fn new(journal: Arc<dyn RunJournal>) -> Self {
+        Self::deferred(Arc::new(DeferredJournal::new(journal)))
+    }
+
+    /// Shares the engine's journal, which defers effect-free steps of the runs it tracks.
+    pub(crate) fn deferred(journal: Arc<DeferredJournal>) -> Self {
         Self { journal }
     }
 }
@@ -314,14 +321,22 @@ impl StepLayer for JournalLayer {
                 attempts: 0,
             });
         }
+        let contract = req.handler.contract();
+        let effect_free = contract.kind == UnitKind::Node && contract.effects.is_empty();
         let outcome = next.run(req).await?;
-        self.journal
-            .save_step(&run_id, &step_key, &outcome.output)
-            .await
-            .map_err(|error| StepFailure {
-                error,
-                attempts: outcome.attempts,
-            })?;
+        let saved = if effect_free {
+            self.journal
+                .defer_step(&run_id, &step_key, &outcome.output)
+                .await
+        } else {
+            self.journal
+                .save_step(&run_id, &step_key, &outcome.output)
+                .await
+        };
+        saved.map_err(|error| StepFailure {
+            error,
+            attempts: outcome.attempts,
+        })?;
         Ok(outcome)
     }
 }

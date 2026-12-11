@@ -4,6 +4,7 @@
 //! `StepLayer` middleware pipeline (OCP) with zero transport or storage coupling.
 
 pub mod context;
+mod deferred;
 pub mod engine;
 pub mod layers;
 pub mod ports;

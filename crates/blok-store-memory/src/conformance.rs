@@ -110,9 +110,17 @@ pub async fn assert_run_journal_conformance<S: RunJournal>(store: &S) {
     // Already claimed -> second claim sees nothing
     assert_eq!(store.claim_due_wakeups(6_000, 10).await.unwrap().len(), 0);
 
+    // A batch keeps each key's last output.
+    let batch = [("a", json!(1)), ("b", json!(2)), ("a", json!(3))];
+    let batch: Vec<(String, Value)> = batch.into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
+    store.save_steps("run_j1", &batch).await.unwrap();
+    assert_eq!(store.get_step("run_j1", "a").await.unwrap(), Some(json!(3)));
+    assert_eq!(store.get_step("run_j1", "b").await.unwrap(), Some(json!(2)));
+
     store
-        .complete_run(
+        .complete_run_with_steps(
             "run_j1",
+            &[("last".to_owned(), json!({ "n": 1 }))],
             RunStatus::Completed,
             Some(&json!({ "done": true })),
             None,
@@ -120,6 +128,10 @@ pub async fn assert_run_journal_conformance<S: RunJournal>(store: &S) {
         )
         .await
         .unwrap();
+    assert_eq!(
+        store.get_step("run_j1", "last").await.unwrap(),
+        Some(json!({ "n": 1 }))
+    );
     let done = store.get_run("run_j1").await.unwrap().unwrap();
     assert_eq!(done.status, RunStatus::Completed);
     assert_eq!(done.output, Some(json!({ "done": true })));
@@ -482,6 +494,7 @@ where
     assert_crash_replay_skips_completed_steps(&open_store).await;
     assert_durable_wait_and_wakeup(&open_store).await;
     assert_post_crash_lifo_undo_compensation(&open_store).await;
+    assert_effect_free_steps_ride_the_next_durable_write(&open_store).await;
 }
 
 async fn assert_crash_replay_skips_completed_steps<F, Fut, S>(open_store: &F)
@@ -992,4 +1005,131 @@ where
         let recorded_undos = store.list_undos("run_saga_1").await.unwrap();
         assert_eq!(recorded_undos.len(), 2);
     }
+}
+
+/// Counts its calls; while `stall` is set, its first call never returns (the process dies there).
+struct StallOnceNode {
+    contract: NodeContract,
+    calls: Arc<AtomicU32>,
+    stall: Arc<AtomicBool>,
+}
+
+#[async_trait]
+impl NodeHandler for StallOnceNode {
+    fn contract(&self) -> &NodeContract {
+        &self.contract
+    }
+
+    async fn run(&self, _input: Value, _ctx: &NodeContext) -> Result<Value, BlokError> {
+        let count = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        if self.stall.swap(false, Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        Ok(json!({ "ok": true, "call": count }))
+    }
+}
+
+fn plain_step(name: &str, node: &str) -> Entry {
+    Entry::Step(Step {
+        name: name.to_owned(),
+        node: node.to_owned(),
+        inputs: OrderedInputs::new(),
+        connect: BTreeMap::new(),
+        condition: None,
+        each: None,
+        concurrency: None,
+        on_error: None,
+        undo: None,
+    })
+}
+
+/// `p1` (no effects), `e1` (effect `http`), `p2` (no effects), then `last`, which stalls once.
+fn deferred_engine<S: RunJournal + 'static>(
+    store: Arc<S>,
+    calls: &[Arc<AtomicU32>; 4],
+    stall: &Arc<AtomicBool>,
+) -> blok_engine::Engine {
+    let mut effectful = simple_contract("chaos/e1@1", vec![]);
+    effectful.effects = vec!["http".to_owned()];
+    let counting = |contract, calls: &Arc<AtomicU32>| CountingNode {
+        contract,
+        calls: Arc::clone(calls),
+        fail_once: None,
+        always_business_err: None,
+        log_tag: None,
+    };
+    let wf = Workflow {
+        schema: None,
+        name: "DeferredSteps".to_owned(),
+        description: None,
+        version: Some("1.0.0".to_owned()),
+        trigger: None,
+        steps: vec![
+            plain_step("p1", "chaos/p1@1"),
+            plain_step("e1", "chaos/e1@1"),
+            plain_step("p2", "chaos/p2@1"),
+            plain_step("last", "chaos/last@1"),
+        ],
+        result: Some(json!({
+            "p1": "${p1.call}", "e1": "${e1.call}", "p2": "${p2.call}", "last": "${last.call}"
+        })),
+    };
+    let (engine, _) = EngineBuilder::new()
+        .node(Arc::new(counting(
+            simple_contract("chaos/p1@1", vec![]),
+            &calls[0],
+        )))
+        .node(Arc::new(counting(effectful, &calls[1])))
+        .node(Arc::new(counting(
+            simple_contract("chaos/p2@1", vec![]),
+            &calls[2],
+        )))
+        .node(Arc::new(StallOnceNode {
+            contract: simple_contract("chaos/last@1", vec![]),
+            calls: Arc::clone(&calls[3]),
+            stall: Arc::clone(stall),
+        }))
+        .workflow("workflows/deferred-steps@1", wf)
+        .journal(store)
+        .build()
+        .unwrap();
+    engine
+}
+
+/// Results of steps without effects wait for the run's next durable write: the one `e1` used is
+/// committed with it, and the one after it dies with the process and runs again on replay.
+async fn assert_effect_free_steps_ride_the_next_durable_write<F, Fut, S>(open_store: &F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+    S: RunJournal + 'static,
+{
+    let calls: [Arc<AtomicU32>; 4] = Default::default();
+    let stall = Arc::new(AtomicBool::new(true));
+
+    // Process 1 dies inside `last`: no error, no run end, just gone.
+    {
+        let engine = deferred_engine(Arc::new(open_store().await), &calls, &stall);
+        let options = CallOptions {
+            run_id: Some("run_deferred_1".to_owned()),
+            ..CallOptions::default()
+        };
+        let run = engine.call_with_options("workflows/deferred-steps@1", json!({}), options);
+        let died = tokio::time::timeout(std::time::Duration::from_millis(300), run).await;
+        assert!(died.is_err(), "the stalled step should never return");
+    }
+
+    let store = Arc::new(open_store().await);
+    let engine = deferred_engine(Arc::clone(&store), &calls, &stall);
+    let out = engine.resume_run("run_deferred_1").await.unwrap();
+    assert_eq!(out, json!({ "p1": 1, "e1": 1, "p2": 2, "last": 2 }));
+    assert_eq!(
+        store
+            .get_run("run_deferred_1")
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        RunStatus::Completed
+    );
 }

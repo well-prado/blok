@@ -53,7 +53,7 @@ Every Blok 3 project uses language-neutral JSON contracts + canonical JSON workf
      - **≤ 20 nodes in project:** `nodes/v1/<node-name>/<node-name>.contract.json` + `<node-name>.<ext>` (+ any sibling helpers belonging to that node).
      - **> 20 nodes in project (or official domain blocks):** `nodes/v1/<group>/<node-name>/<node-name>.contract.json` + `<node-name>.<ext>` (+ sibling files).
      - Closed JSON Schema output (`"additionalProperties": false`).
-     - Declare all business error codes in `"errors": [...]` and external side effects in `"effects": [...]`.
+     - Declare all business error codes in `"errors": [...]` and external side effects in `"effects": [...]`. A node with `"effects": []` may run again when a crashed run is replayed, so it changes nothing outside its output.
      - Declare external credentials in `"connections": { "<handle>": { "provider": "..." } }` — never read secrets from `process.env` or `os.environ`.
      - A node that needs the project database declares `"effects": ["db"]` and calls `ctx.sql(text, params)` (Node/Bun; `ctx["sql"](...)` in Python; the other eleven languages' call is in the ADR 0020 table; an array of `{ sql, params }` runs as one transaction; an uncaught failure is an unexpected 500). The host runs it on the server's own database (`serve --db` / `DATABASE_URL`, `.blok/dev.sqlite` in `dev`), so every replica shares the rows. Never open a database driver or a SQLite file from a handler (ADR 0020).
 2. **Node Handler (sibling inside the node's own folder):**

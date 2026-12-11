@@ -16,6 +16,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::Semaphore;
 
 use crate::context::CallOptions;
+use crate::deferred::{DeferredJournal, Tracked};
 use crate::layers::{
     ConnectionInjectionLayer, IdempotencyLayer, JournalLayer, Next, RetryTimeoutLayer, SpanLayer,
     SqlCapabilityLayer, StepCall, StepLayer, ValidationLayer,
@@ -200,8 +201,9 @@ impl EngineBuilder {
             Arc::new(SpanLayer::new(Arc::clone(&spans))),
             Arc::new(ValidationLayer),
         ];
-        if let Some(journal) = &self.journal {
-            layers.push(Arc::new(JournalLayer::new(Arc::clone(journal))));
+        let journal = self.journal.map(|j| Arc::new(DeferredJournal::new(j)));
+        if let Some(journal) = &journal {
+            layers.push(Arc::new(JournalLayer::deferred(Arc::clone(journal))));
         }
         if let Some((store, ttl)) = self.idempotency {
             layers.push(Arc::new(IdempotencyLayer::new(
@@ -226,7 +228,7 @@ impl EngineBuilder {
             spans,
             log: self.log,
             clock: self.clock,
-            journal: self.journal,
+            journal,
             trace_store: self.trace_store,
             layers,
         };
@@ -242,7 +244,7 @@ pub struct Engine {
     spans: Arc<dyn SpanSink>,
     log: Arc<dyn Logger>,
     clock: Arc<dyn Clock>,
-    journal: Option<Arc<dyn RunJournal>>,
+    journal: Option<Arc<DeferredJournal>>,
     trace_store: Option<Arc<dyn TraceStore>>,
     layers: Vec<Arc<dyn StepLayer>>,
 }
@@ -495,6 +497,8 @@ impl Engine {
         scope.clear_root("prev");
 
         self.record_run_start(wf, given, options).await?;
+        // Effect-free steps of this run ride its next durable write (`deferred.rs`).
+        let _deferring = self.track_run(options);
 
         let mut undos = Vec::new();
         if let Err(err) = self
@@ -557,6 +561,13 @@ impl Engine {
                 updated_at_ms: now,
             })
             .await
+    }
+
+    fn track_run(&self, options: &CallOptions) -> Option<Tracked> {
+        match (&self.journal, &options.run_id, &options.parent) {
+            (Some(journal), Some(run_id), None) => Some(journal.track(run_id)),
+            _ => None,
+        }
     }
 
     async fn record_run_finish(

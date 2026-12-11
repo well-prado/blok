@@ -1,11 +1,13 @@
 //! Port 1/6: `RunJournal` implementation over `SqlStore` (SQLite + PostgreSQL).
 
+use std::collections::HashSet;
+
 use async_trait::async_trait;
 use blok_domain::BlokError;
 use blok_engine::{RunJournal, RunRecord, RunStatus, UndoEntry};
 use serde_json::Value;
 use sqlx::any::AnyRow;
-use sqlx::{Connection, Row};
+use sqlx::{AnyConnection, Connection, Row};
 
 use crate::store::{SqlStore, from_i64, map_json_err, map_sql_err, to_i64};
 
@@ -76,25 +78,40 @@ impl RunJournal for SqlStore {
         error: Option<&str>,
         updated_at_ms: u64,
     ) -> Result<(), BlokError> {
-        let output_json = output
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(|e| map_json_err("complete_run", &e))?;
-        sqlx::query(
-            "UPDATE blok_runs
-             SET status = $1, output_json = $2, error_text = $3,
-                 wakeup_step_key = NULL, wakeup_at_ms = NULL, updated_at_ms = $4
-             WHERE run_id = $5",
-        )
-        .bind(status.as_str())
-        .bind(output_json)
-        .bind(error)
-        .bind(to_i64(updated_at_ms))
-        .bind(run_id)
-        .execute(&mut *self.conn().await?)
-        .await
-        .map_err(|e| map_sql_err("complete_run", &e))?;
-        Ok(())
+        let end = RunEnd {
+            status,
+            output,
+            error,
+            updated_at_ms,
+        };
+        finish_run(&mut *self.conn().await?, run_id, &end).await
+    }
+
+    async fn complete_run_with_steps(
+        &self,
+        run_id: &str,
+        steps: &[(String, Value)],
+        status: RunStatus,
+        output: Option<&Value>,
+        error: Option<&str>,
+        updated_at_ms: u64,
+    ) -> Result<(), BlokError> {
+        let end = RunEnd {
+            status,
+            output,
+            error,
+            updated_at_ms,
+        };
+        let rows = step_rows(steps)?;
+        let mut conn = self.conn().await?;
+        // Postgres: the last steps and the run's end in one statement, one round trip.
+        if self.is_postgres && !rows.is_empty() && rows.len() <= STEP_ROWS {
+            return upsert_steps(&mut conn, run_id, &rows, Some(&end)).await;
+        }
+        for chunk in rows.chunks(STEP_ROWS) {
+            upsert_steps(&mut conn, run_id, chunk, None).await?;
+        }
+        finish_run(&mut conn, run_id, &end).await
     }
 
     async fn get_step(&self, run_id: &str, step_key: &str) -> Result<Option<Value>, BlokError> {
@@ -126,17 +143,18 @@ impl RunJournal for SqlStore {
     ) -> Result<(), BlokError> {
         let output_json =
             serde_json::to_string(output).map_err(|e| map_json_err("save_step", &e))?;
-        sqlx::query(
-            "INSERT INTO blok_run_steps (run_id, step_key, output_json)
-             VALUES ($1, $2, $3)
-             ON CONFLICT (run_id, step_key) DO UPDATE SET output_json = EXCLUDED.output_json",
-        )
-        .bind(run_id)
-        .bind(step_key)
-        .bind(output_json)
-        .execute(&mut *self.conn().await?)
-        .await
-        .map_err(|e| map_sql_err("save_step", &e))?;
+        let rows = [(step_key, output_json)];
+        upsert_steps(&mut *self.conn().await?, run_id, &rows, None).await
+    }
+
+    async fn save_steps(&self, run_id: &str, steps: &[(String, Value)]) -> Result<(), BlokError> {
+        let rows = step_rows(steps)?;
+        let mut conn = self.conn().await?;
+        // No transaction: rows go oldest first, so a step with effects is never stored before
+        // the inputs it used, and a crash between statements only leaves results to reuse.
+        for chunk in rows.chunks(STEP_ROWS) {
+            upsert_steps(&mut conn, run_id, chunk, None).await?;
+        }
         Ok(())
     }
 
@@ -359,4 +377,111 @@ fn decode_run_row(row: &AnyRow) -> Result<RunRecord, BlokError> {
                 .map_err(|e| map_sql_err("decode_run.updated", &e))?,
         ),
     })
+}
+
+/// How a run ended, as `complete_run` records it.
+struct RunEnd<'a> {
+    status: RunStatus,
+    output: Option<&'a Value>,
+    error: Option<&'a str>,
+    updated_at_ms: u64,
+}
+
+async fn finish_run(
+    conn: &mut AnyConnection,
+    run_id: &str,
+    end: &RunEnd<'_>,
+) -> Result<(), BlokError> {
+    let output_json = end
+        .output
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|e| map_json_err("complete_run", &e))?;
+    sqlx::query(
+        "UPDATE blok_runs
+         SET status = $1, output_json = $2, error_text = $3,
+             wakeup_step_key = NULL, wakeup_at_ms = NULL, updated_at_ms = $4
+         WHERE run_id = $5",
+    )
+    .bind(end.status.as_str())
+    .bind(output_json)
+    .bind(end.error)
+    .bind(to_i64(end.updated_at_ms))
+    .bind(run_id)
+    .execute(&mut *conn)
+    .await
+    .map_err(|e| map_sql_err("complete_run", &e))?;
+    Ok(())
+}
+
+/// Rows per statement: two parameters each stays far below Postgres' 65535.
+const STEP_ROWS: usize = 1000;
+
+/// Each key's last output as JSON, in the order of those last writes: Postgres refuses one
+/// statement that updates a row twice, and two executions of a run may hand in the same step.
+fn step_rows(steps: &[(String, Value)]) -> Result<Vec<(&str, String)>, BlokError> {
+    let mut seen = HashSet::new();
+    let mut rows = steps
+        .iter()
+        .rev()
+        .filter(|(key, _)| seen.insert(key.as_str()))
+        .map(|(key, output)| {
+            let json = serde_json::to_string(output).map_err(|e| map_json_err("save_step", &e))?;
+            Ok((key.as_str(), json))
+        })
+        .collect::<Result<Vec<_>, BlokError>>()?;
+    rows.reverse();
+    Ok(rows)
+}
+
+/// One statement for the rows (`$1` is the run, then key and output per row); with `end`
+/// (Postgres only) the same statement also records the run's end.
+async fn upsert_steps(
+    conn: &mut AnyConnection,
+    run_id: &str,
+    rows: &[(&str, String)],
+    end: Option<&RunEnd<'_>>,
+) -> Result<(), BlokError> {
+    let values: Vec<String> = (1..=rows.len())
+        .map(|i| format!("($1, ${}, ${})", 2 * i, 2 * i + 1))
+        .collect();
+    let insert = format!(
+        "INSERT INTO blok_run_steps (run_id, step_key, output_json) VALUES {}
+         ON CONFLICT (run_id, step_key) DO UPDATE SET output_json = EXCLUDED.output_json",
+        values.join(", ")
+    );
+    let p = 2 * rows.len() + 2;
+    let sql = match end {
+        None => insert,
+        Some(_) => format!(
+            "WITH steps AS ({insert})
+             UPDATE blok_runs SET status = ${p}, output_json = ${}, error_text = ${},
+                 wakeup_step_key = NULL, wakeup_at_ms = NULL, updated_at_ms = ${}
+             WHERE run_id = $1",
+            p + 1,
+            p + 2,
+            p + 3
+        ),
+    };
+    let mut query = sqlx::query(&sql).bind(run_id);
+    for (key, output_json) in rows {
+        query = query.bind(*key).bind(output_json.as_str());
+    }
+    if let Some(end) = end {
+        let output_json = end
+            .output
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| map_json_err("complete_run", &e))?;
+        query = query
+            .bind(end.status.as_str())
+            .bind(output_json)
+            .bind(end.error)
+            .bind(to_i64(end.updated_at_ms));
+    }
+    query
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| map_sql_err("save_steps", &e))?;
+    Ok(())
 }
