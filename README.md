@@ -78,10 +78,12 @@ With **Blok**, backend development becomes modular, predictable, and future-proo
 <!-- GETTING STARTED -->
 ## Getting Started
 
-Build the native CLI, then create and run a project:
+Install the native CLI (macOS and Linux, x64 and arm64; it checks the SHA-256), then create and run a project:
 
 ```bash
-cargo build --release -p blok-cli --bin blokctl    # binary at target/release/blokctl
+curl -fsSL https://raw.githubusercontent.com/well-prado/blok/main/install.sh | sh
+# Windows: download blokctl-x86_64-pc-windows-msvc.exe from the releases page.
+# From source: cargo build --release -p blok-cli --bin blokctl
 
 blokctl init my-app --runtimes runtime.nodejs,runtime.python3   # creates ./my-app (omit the name to use the current directory)
 cd my-app
