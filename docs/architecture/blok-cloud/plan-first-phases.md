@@ -77,6 +77,9 @@ P0-13); P0-14 grows with each task from P0-5 on; P0-2, P0-15 and P0-16 are indep
   `process_claimed`.
 - Tests: kill an engine mid-step (drop its future), advance the clock past the lease, another engine claims
   and finishes the run; two engines claiming in a loop never execute the same generation.
+- Done with the renewal of P0-6's first bullet (`RunJournal::renew_lease(run_id, owner, until)`, every third
+  of the lease): once a `running` run is claimable, a run longer than its lease would otherwise run twice.
+  P0-5 moves the renewal onto the fence.
 
 ### P0-5 Fencing, first-write-wins steps, append-only events, durable journal writes — M
 
@@ -96,7 +99,8 @@ P0-13); P0-14 grows with each task from P0-5 on; P0-2, P0-15 and P0-16 are indep
 
 ### P0-6 Lease renewal and the watchdog — S
 
-- The engine renews each running run's lease every third of it (`RunJournal::renew(fence, until)`).
+- The engine renews each running run's lease every third of it (`RunJournal::renew(fence, until)`); done in
+  P0-4, by owner until P0-5 adds the fence.
 - When a renewal fails, or the lease is within the stop margin of expiry with no successful renewal, the
   engine cancels the run's future; a local worker already kills the process of a cancelled call
   (`crates/blok-triggers/src/local_worker.rs:391-392`). Nothing calls `process::exit`.

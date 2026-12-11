@@ -24,7 +24,7 @@ blokctl new node <domain/name@1> --runtime <lang>        # Scaffold closed contr
 blokctl new workflow <name|group/name> --node <domain/name@1>  # Scaffold versioned workflow (workflows/v1/...) wired to .blok/project-workflow.schema.json
 blokctl check && blokctl doctor                          # Static type/auth/effect check + SRI & host runtime check
 blokctl dev --port 3000                                  # Dev: HTTP + OpenAPI + MCP + Studio (/__blok) + SQLite (.blok/dev.sqlite); hot-reloads nodes/ + workflows/
-blokctl serve --port 8080 --db postgres://...            # Production/Serverless: HS256 JWT (BLOK_JWT_SECRET), SIGTERM drain
+blokctl serve --port 8080 --db postgres://...            # Production/Serverless: HS256 JWT (BLOK_JWT_SECRET), SIGTERM drain; --workers resumes due and orphaned runs (--max-runs 32)
 blokctl build [--lang go,java] [--out <dir>]             # Compile polyglot workers into .blok/build/<lang>/ without serving
 blokctl deploy init --target keda|cloudrun|fly|aws-lambda # Multi-stage Dockerfile (polyglot workers prebuilt per language) + scale-to-zero manifests
 blokctl obs list && blokctl obs add metrics|logging|tracing|alerting|dashboards|stack [--tier lite|full]

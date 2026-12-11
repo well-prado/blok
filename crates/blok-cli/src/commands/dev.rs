@@ -198,6 +198,7 @@ pub struct ServeOptions {
     pub studio_dir: Option<PathBuf>,
     pub enable_workers: bool,
     pub poll_ms: u64,
+    pub max_runs: usize,
 }
 
 /// Assembles a ready-to-serve in-memory dev `BlokServer` without binding a TCP socket (for tests).
@@ -289,7 +290,17 @@ pub async fn cmd_dev(
     } else {
         ServeApp::from(bundle)
     };
-    let out = run_http_server(host, port, "dev", &store_label, true, false, 1_000, app).await;
+    let out = run_http_server(
+        host,
+        port,
+        "dev",
+        &store_label,
+        true,
+        false,
+        (1_000, 32),
+        app,
+    )
+    .await;
     flush_traces(trace.as_ref()).await;
     out
 }
@@ -331,7 +342,7 @@ pub async fn cmd_serve(
         &store_label,
         opts.enable_studio,
         opts.enable_workers,
-        opts.poll_ms,
+        (opts.poll_ms, opts.max_runs),
         ServeApp::from(bundle),
     )
     .await;
@@ -353,7 +364,7 @@ pub fn spawn_background_workers(
     dispatch: &Arc<dyn DispatchStore>,
     leases: &Arc<dyn ConcurrencyLeaseStore>,
     workflows: &[(String, Workflow)],
-    poll_ms: u64,
+    (poll_ms, max_runs): (u64, usize),
     mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
@@ -368,12 +379,10 @@ pub fn spawn_background_workers(
     let queue_workers = build_queue_workers(&engine, dispatch, &clock, workflows, &worker_id);
     let cron_scheduler = build_cron_scheduler(&engine, leases, &clock, workflows, &worker_id);
     let period = Duration::from_millis(poll_ms.max(50));
+    let runs = spawn_run_claimer(engine, max_runs, period, shutdown.clone());
     tokio::spawn(async move {
         let mut last_cron_ms = clock.now_ms();
         loop {
-            if let Err(err) = engine.process_due_wakeups(32).await {
-                eprintln!("[blok-worker] wakeup error: {}", err.message);
-            }
             if let Some(cron) = &cron_scheduler {
                 let now_ms = clock.now_ms();
                 if let Err(err) = cron.tick_window(last_cron_ms, now_ms).await {
@@ -387,6 +396,41 @@ pub fn spawn_background_workers(
                 _ = shutdown.changed() => break,
             }
         }
+        let _ = runs.await;
+    })
+}
+
+/// Executes durable runs this process claims, up to `max_runs` at once: due wake-ups and runs
+/// whose holder stopped renewing its lease (ADR 0022). On shutdown, the runs in flight finish.
+fn spawn_run_claimer(
+    engine: Arc<Engine>,
+    max_runs: usize,
+    period: Duration,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut running = tokio::task::JoinSet::new();
+        loop {
+            let free = u32::try_from(max_runs.saturating_sub(running.len())).unwrap_or(u32::MAX);
+            if free > 0 {
+                match engine.claim_runs(free).await {
+                    Ok(claimed) => {
+                        for run in claimed {
+                            let engine = Arc::clone(&engine);
+                            // A failed or suspended run is recorded in the journal.
+                            running.spawn(async move { drop(engine.run_claimed(run).await) });
+                        }
+                    }
+                    Err(err) => eprintln!("[blok-worker] claim error: {}", err.message),
+                }
+            }
+            tokio::select! {
+                () = tokio::time::sleep(period) => {},
+                Some(_) = running.join_next(), if !running.is_empty() => {},
+                _ = shutdown.changed() => break,
+            }
+        }
+        while running.join_next().await.is_some() {}
     })
 }
 
@@ -469,7 +513,7 @@ async fn run_http_server(
     store_label: &str,
     studio_enabled: bool,
     workers_enabled: bool,
-    poll_ms: u64,
+    (poll_ms, max_runs): (u64, usize),
     app: ServeApp,
 ) -> Result<String, BlokError> {
     let addr = format!("{host}:{port}");
@@ -488,7 +532,7 @@ async fn run_http_server(
             &app.dispatch,
             &app.leases,
             &app.workflows,
-            poll_ms,
+            (poll_ms, max_runs),
             shutdown_rx,
         )
     });
@@ -499,7 +543,7 @@ async fn run_http_server(
         String::new()
     };
     let workers_line = if workers_enabled {
-        format!("\n  Workers: enabled (poll every {poll_ms}ms)")
+        format!("\n  Workers: enabled (poll every {poll_ms}ms, up to {max_runs} runs at once)")
     } else {
         String::new()
     };

@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use async_trait::async_trait;
 use blok_domain::BlokError;
-use blok_engine::{RunJournal, RunRecord, RunStatus, UndoEntry};
+use blok_engine::{RunJournal, RunLease, RunRecord, RunStatus, UndoEntry, jitter_permille};
 use serde_json::Value;
 use sqlx::any::AnyRow;
 use sqlx::{AnyConnection, Connection, Row};
@@ -29,33 +29,49 @@ impl RunJournal for SqlStore {
             .transpose()
             .map_err(|e| map_json_err("start_run.output", &e))?;
 
-        sqlx::query(
-            "INSERT INTO blok_runs
+        // A resumed run takes the lease unless a live holder has it (the claim that resumed it).
+        let free = "(blok_runs.lease_until_ms IS NULL OR blok_runs.lease_until_ms <= EXCLUDED.updated_at_ms)";
+        let sql = "INSERT INTO blok_runs
                 (run_id, workflow_id, status, input_json, auth_json, output_json, error_text,
-                 wakeup_step_key, wakeup_at_ms, created_at_ms, updated_at_ms, plan_hash)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                 wakeup_step_key, wakeup_at_ms, created_at_ms, updated_at_ms, plan_hash,
+                 owner, generation, attempt, lease_until_ms, next_at_ms)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
              ON CONFLICT (run_id) DO UPDATE SET
                 plan_hash = COALESCE(blok_runs.plan_hash, EXCLUDED.plan_hash),
                 status = 'running',
                 wakeup_step_key = NULL,
                 wakeup_at_ms = NULL,
-                updated_at_ms = EXCLUDED.updated_at_ms",
-        )
-        .bind(&record.run_id)
-        .bind(&record.workflow_id)
-        .bind(record.status.as_str())
-        .bind(input_json)
-        .bind(auth_json)
-        .bind(output_json)
-        .bind(record.error.as_deref())
-        .bind(record.wakeup_step_key.as_deref())
-        .bind(record.wakeup_at_ms.map(to_i64))
-        .bind(to_i64(record.created_at_ms))
-        .bind(to_i64(record.updated_at_ms))
-        .bind(record.plan_hash.as_deref())
-        .execute(&mut *self.conn().await?)
-        .await
-        .map_err(|e| map_sql_err("start_run", &e))?;
+                updated_at_ms = EXCLUDED.updated_at_ms,
+                owner = CASE WHEN {FREE} THEN EXCLUDED.owner ELSE blok_runs.owner END,
+                generation = CASE WHEN {FREE} THEN blok_runs.generation + 1
+                    ELSE blok_runs.generation END,
+                attempt = CASE WHEN {FREE} THEN blok_runs.attempt + 1 ELSE blok_runs.attempt END,
+                lease_until_ms = CASE WHEN {FREE} THEN EXCLUDED.lease_until_ms
+                    ELSE blok_runs.lease_until_ms END,
+                next_at_ms = CASE WHEN {FREE} THEN EXCLUDED.next_at_ms ELSE blok_runs.next_at_ms END"
+            .replace("{FREE}", free);
+        let lease = &record.lease;
+        sqlx::query(&sql)
+            .bind(&record.run_id)
+            .bind(&record.workflow_id)
+            .bind(record.status.as_str())
+            .bind(input_json)
+            .bind(auth_json)
+            .bind(output_json)
+            .bind(record.error.as_deref())
+            .bind(record.wakeup_step_key.as_deref())
+            .bind(record.wakeup_at_ms.map(to_i64))
+            .bind(to_i64(record.created_at_ms))
+            .bind(to_i64(record.updated_at_ms))
+            .bind(record.plan_hash.as_deref())
+            .bind(lease.owner.as_deref())
+            .bind(to_i64(lease.generation))
+            .bind(to_i64(lease.attempt))
+            .bind(lease.lease_until_ms.map(to_i64))
+            .bind(lease.next_at_ms.map(to_i64))
+            .execute(&mut *self.conn().await?)
+            .await
+            .map_err(|e| map_sql_err("start_run", &e))?;
         Ok(())
     }
 
@@ -92,11 +108,9 @@ impl RunJournal for SqlStore {
     }
 
     async fn get_run(&self, run_id: &str) -> Result<Option<RunRecord>, BlokError> {
-        let row = sqlx::query(
-            "SELECT run_id, workflow_id, status, input_json, auth_json, output_json, error_text,
-                    wakeup_step_key, wakeup_at_ms, created_at_ms, updated_at_ms, plan_hash
-             FROM blok_runs WHERE run_id = $1",
-        )
+        let row = sqlx::query(&format!(
+            "SELECT {RUN_COLUMNS} FROM blok_runs WHERE run_id = $1"
+        ))
         .bind(run_id)
         .fetch_optional(&mut *self.conn().await?)
         .await
@@ -291,7 +305,8 @@ impl RunJournal for SqlStore {
     ) -> Result<(), BlokError> {
         sqlx::query(
             "UPDATE blok_runs
-             SET status = 'waiting', wakeup_step_key = $1, wakeup_at_ms = $2, updated_at_ms = $3
+             SET status = 'waiting', wakeup_step_key = $1, wakeup_at_ms = $2, updated_at_ms = $3,
+                 next_at_ms = $2, owner = NULL, lease_until_ms = NULL, attempt = 0
              WHERE run_id = $4",
         )
         .bind(step_key)
@@ -304,52 +319,62 @@ impl RunJournal for SqlStore {
         Ok(())
     }
 
-    async fn claim_due_wakeups(
+    async fn claim_runs(
         &self,
+        worker: &str,
         now_ms: u64,
+        lease_ms: u64,
         limit: u32,
     ) -> Result<Vec<RunRecord>, BlokError> {
-        let mut conn = self.conn().await?;
-        let mut tx = conn
-            .begin()
-            .await
-            .map_err(|e| map_sql_err("claim_due_wakeups.begin", &e))?;
-        let rows = sqlx::query(
-            "SELECT run_id, workflow_id, status, input_json, auth_json, output_json, error_text,
-                    wakeup_step_key, wakeup_at_ms, created_at_ms, updated_at_ms, plan_hash
-             FROM blok_runs
-             WHERE status = 'waiting' AND wakeup_at_ms IS NOT NULL AND wakeup_at_ms <= $1
-             ORDER BY wakeup_at_ms ASC, run_id ASC
-             LIMIT $2",
-        )
-        .bind(to_i64(now_ms))
-        .bind(i64::from(limit))
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(|e| map_sql_err("claim_due_wakeups.select", &e))?;
-
-        let mut claimed = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let mut rec = decode_run_row(row)?;
-            let updated = sqlx::query(
-                "UPDATE blok_runs SET status = 'running', updated_at_ms = $1
-                 WHERE run_id = $2 AND status = 'waiting'",
-            )
+        // SQLite has one writer, so the statement alone is atomic; Postgres skips rows another
+        // claim holds. shortcut: one jitter per claim, not per row; per row needs dialect SQL.
+        let lock = if self.is_postgres {
+            "FOR UPDATE SKIP LOCKED"
+        } else {
+            ""
+        };
+        let sql = format!(
+            "UPDATE blok_runs SET
+                owner = $1, lease_until_ms = $3, generation = generation + 1,
+                attempt = attempt + 1, status = 'running', updated_at_ms = $2,
+                next_at_ms = $2 + (CASE WHEN attempt >= 9 THEN 600000
+                    ELSE CAST(1000 AS BIGINT) << CAST(attempt + 1 AS INTEGER) END) * $4 / 1000
+             WHERE run_id IN (
+                SELECT run_id FROM blok_runs
+                WHERE status IN ('running', 'waiting') AND next_at_ms <= $2
+                  AND (lease_until_ms IS NULL OR lease_until_ms <= $2)
+                ORDER BY next_at_ms, run_id LIMIT $5 {lock})
+             RETURNING {RUN_COLUMNS}"
+        );
+        let rows = sqlx::query(&sql)
+            .bind(worker)
             .bind(to_i64(now_ms))
-            .bind(&rec.run_id)
-            .execute(&mut *tx)
+            .bind(to_i64(now_ms.saturating_add(lease_ms)))
+            .bind(to_i64(jitter_permille()))
+            .bind(i64::from(limit))
+            .fetch_all(&mut *self.conn().await?)
             .await
-            .map_err(|e| map_sql_err("claim_due_wakeups.update", &e))?;
-            if updated.rows_affected() > 0 {
-                rec.status = RunStatus::Running;
-                rec.updated_at_ms = now_ms;
-                claimed.push(rec);
-            }
-        }
-        tx.commit()
-            .await
-            .map_err(|e| map_sql_err("claim_due_wakeups.commit", &e))?;
-        Ok(claimed)
+            .map_err(|e| map_sql_err("claim_runs", &e))?;
+        rows.iter().map(decode_run_row).collect()
+    }
+
+    async fn renew_lease(
+        &self,
+        run_id: &str,
+        owner: &str,
+        until_ms: u64,
+    ) -> Result<bool, BlokError> {
+        let done = sqlx::query(
+            "UPDATE blok_runs SET lease_until_ms = $1
+             WHERE run_id = $2 AND owner = $3 AND status = 'running'",
+        )
+        .bind(to_i64(until_ms))
+        .bind(run_id)
+        .bind(owner)
+        .execute(&mut *self.conn().await?)
+        .await
+        .map_err(|e| map_sql_err("renew_lease", &e))?;
+        Ok(done.rows_affected() > 0)
     }
 }
 
@@ -413,8 +438,29 @@ fn decode_run_row(row: &AnyRow) -> Result<RunRecord, BlokError> {
             row.try_get("updated_at_ms")
                 .map_err(|e| map_sql_err("decode_run.updated", &e))?,
         ),
+        lease: decode_lease(row)?,
     })
 }
+
+fn decode_lease(row: &AnyRow) -> Result<RunLease, BlokError> {
+    let int = |col: &str| -> Result<Option<i64>, BlokError> {
+        row.try_get::<Option<i64>, _>(col)
+            .map_err(|e| map_sql_err("decode_run.lease", &e))
+    };
+    Ok(RunLease {
+        owner: row
+            .try_get("owner")
+            .map_err(|e| map_sql_err("decode_run.owner", &e))?,
+        generation: int("generation")?.map_or(0, from_i64),
+        attempt: int("attempt")?.map_or(0, from_i64),
+        lease_until_ms: int("lease_until_ms")?.map(from_i64),
+        next_at_ms: int("next_at_ms")?.map(from_i64),
+    })
+}
+
+const RUN_COLUMNS: &str = "run_id, workflow_id, status, input_json, auth_json, output_json, \
+    error_text, wakeup_step_key, wakeup_at_ms, created_at_ms, updated_at_ms, plan_hash, owner, \
+    generation, attempt, lease_until_ms, next_at_ms";
 
 /// How a run ended, as `complete_run` records it.
 struct RunEnd<'a> {

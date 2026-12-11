@@ -61,6 +61,12 @@ pub(crate) fn next_run_id(now_ms: u64) -> String {
     format!("run_{now_ms}_{}_{seq}", *INSTANCE_SALT)
 }
 
+/// A name for one engine, unique across processes and engines, as the owner of the runs it holds.
+pub(crate) fn next_worker_id() -> String {
+    let seq = RUN_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("engine-{}-{}-{seq}", *INSTANCE_SALT, std::process::id())
+}
+
 /// Executes `fut` inside a fresh collector scope and returns its output plus collected spans.
 pub(crate) async fn collect_spans<F, T>(fut: F) -> (T, Vec<(Span, u64)>)
 where

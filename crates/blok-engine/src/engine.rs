@@ -24,11 +24,13 @@ use crate::layers::{
 use crate::plan::{LoadedWorkflow, RunPlan, seal_plans};
 use crate::ports::{
     Clock, IdempotencyStore, Logger, MemorySecretStore, NodeHandler, NoopLogger, NoopSpanSink,
-    RunJournal, RunRecord, RunStatus, SecretStore, SpanSink, SqlGateway, SystemClock, TraceRun,
-    TraceStore,
+    RUN_LEASE_MS, RunJournal, RunLease, RunRecord, RunStatus, SecretStore, SpanSink, SqlGateway,
+    SystemClock, TraceRun, TraceStore, run_backoff_ms,
 };
 use crate::redact::redact_run_input;
-use crate::run_trace::{RunTraceSink, collect_spans, inside_traced_run, next_run_id, persist_run};
+use crate::run_trace::{
+    RunTraceSink, collect_spans, inside_traced_run, next_run_id, next_worker_id, persist_run,
+};
 
 /// Builder enforcing explicit dependency injection (DIP — zero singletons, zero `std::env`).
 pub struct EngineBuilder {
@@ -45,6 +47,7 @@ pub struct EngineBuilder {
     trace_store: Option<Arc<dyn TraceStore>>,
     sql: Option<Arc<dyn SqlGateway>>,
     extra_layers: Vec<Arc<dyn StepLayer>>,
+    run_lease_ms: u64,
 }
 
 impl std::fmt::Debug for EngineBuilder {
@@ -78,6 +81,7 @@ impl EngineBuilder {
             trace_store: None,
             sql: None,
             extra_layers: Vec::new(),
+            run_lease_ms: RUN_LEASE_MS,
         }
     }
 
@@ -123,6 +127,12 @@ impl EngineBuilder {
 
     pub fn clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
+        self
+    }
+
+    /// Length of the lease a run's holder keeps (default `RUN_LEASE_MS`), renewed every third.
+    pub fn run_lease_ms(mut self, ms: u64) -> Self {
+        self.run_lease_ms = ms;
         self
     }
 
@@ -211,6 +221,8 @@ impl EngineBuilder {
             journal,
             trace_store: self.trace_store,
             layers,
+            worker: next_worker_id(),
+            run_lease_ms: self.run_lease_ms,
         };
         Ok((engine, shapes))
     }
@@ -230,6 +242,9 @@ pub struct Engine {
     journal: Option<Arc<DeferredJournal>>,
     trace_store: Option<Arc<dyn TraceStore>>,
     layers: Vec<Arc<dyn StepLayer>>,
+    /// The owner this engine writes on the runs it holds.
+    worker: String,
+    run_lease_ms: u64,
 }
 
 impl std::fmt::Debug for Engine {
@@ -454,28 +469,38 @@ impl Engine {
         Ok(plan)
     }
 
-    /// Claims all due `Waiting` durable runs from `RunJournal` and resumes each one.
-    pub async fn process_due_wakeups(
-        &self,
-        limit: u32,
-    ) -> Result<Vec<(String, Result<Value, BlokError>)>, BlokError> {
+    /// Claims up to `limit` runs that are due, or whose holder stopped renewing its lease.
+    pub async fn claim_runs(&self, limit: u32) -> Result<Vec<RunRecord>, BlokError> {
         let Some(journal) = &self.journal else {
             return Ok(Vec::new());
         };
-        let due = journal
-            .claim_due_wakeups(self.clock.now_ms(), limit)
-            .await?;
-        let mut results = Vec::with_capacity(due.len());
-        for run in due {
-            let run_id = run.run_id.clone();
-            if let Some(wait_key) = &run.wakeup_step_key {
-                journal
-                    .save_step(&run_id, wait_key, &json!({ "resumed": true }))
-                    .await?;
-            }
-            results.push((run_id, self.resume_record(run).await));
+        let now = self.clock.now_ms();
+        journal
+            .claim_runs(&self.worker, now, self.run_lease_ms, limit)
+            .await
+    }
+
+    /// Runs a claimed run to its end or its next suspension.
+    pub async fn run_claimed(&self, run: RunRecord) -> Result<Value, BlokError> {
+        if let (Some(journal), Some(wait_key)) = (&self.journal, &run.wakeup_step_key) {
+            journal
+                .save_step(&run.run_id, wait_key, &json!({ "resumed": true }))
+                .await?;
         }
-        Ok(results)
+        self.resume_record(run).await
+    }
+
+    /// Claims up to `limit` runs and runs them concurrently.
+    pub async fn process_claimed(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<(String, Result<Value, BlokError>)>, BlokError> {
+        let runs = self.claim_runs(limit).await?;
+        Ok(futures::future::join_all(runs.into_iter().map(|run| async {
+            let run_id = run.run_id.clone();
+            (run_id, self.run_claimed(run).await)
+        }))
+        .await)
     }
 
     async fn run_workflow(
@@ -485,7 +510,8 @@ impl Engine {
         options: CallOptions,
     ) -> Result<Value, BlokError> {
         let start = std::time::Instant::now();
-        let outcome = self.execute_workflow_body(wf, &given, &options).await;
+        let body = self.execute_workflow_body(wf, &given, &options);
+        let outcome = self.keep_lease(&options, body).await;
         let ms = start.elapsed().as_secs_f64() * 1000.0;
         self.spans.record(Span {
             id: wf.id.clone(),
@@ -498,6 +524,27 @@ impl Engine {
             error: outcome.as_ref().err().map(|e| e.code.clone()),
         });
         outcome
+    }
+
+    /// Renews the run's lease every third of it while `work` runs, so no worker claims a live run.
+    async fn keep_lease<T>(&self, options: &CallOptions, work: impl Future<Output = T>) -> T {
+        let (Some(journal), Some(run_id), None) = (&self.journal, &options.run_id, &options.parent)
+        else {
+            return work.await;
+        };
+        let every = std::time::Duration::from_millis((self.run_lease_ms / 3).max(1));
+        tokio::pin!(work);
+        loop {
+            tokio::select! {
+                out = &mut work => return out,
+                () = tokio::time::sleep(every) => {
+                    let until = self.clock.now_ms().saturating_add(self.run_lease_ms);
+                    if let Err(err) = journal.renew_lease(run_id, &self.worker, until).await {
+                        self.log.error(&format!("journal renew_lease({run_id}) failed: {}", err.message));
+                    }
+                }
+            }
+        }
     }
 
     async fn execute_workflow_body(
@@ -607,6 +654,14 @@ impl Engine {
                 wakeup_at_ms: None,
                 created_at_ms: now,
                 updated_at_ms: now,
+                // The caller holds the run: if it dies, a worker claims the run once this expires.
+                lease: RunLease {
+                    owner: Some(self.worker.clone()),
+                    generation: 1,
+                    attempt: 1,
+                    lease_until_ms: Some(now.saturating_add(self.run_lease_ms)),
+                    next_at_ms: Some(now.saturating_add(run_backoff_ms(1))),
+                },
             })
             .await
     }

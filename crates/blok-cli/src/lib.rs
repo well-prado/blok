@@ -177,6 +177,9 @@ pub enum Command {
         /// Polling interval in milliseconds for background wakeups/queue workers.
         #[arg(long, default_value_t = 1000)]
         poll_ms: u64,
+        /// With `--workers`: durable runs this process executes at once (ADR 0022).
+        #[arg(long, default_value_t = 32)]
+        max_runs: usize,
     },
     /// Compile the polyglot workers (Go, Rust, Swift, Java, Kotlin, C#, Dart) into `.blok/build/` without serving.
     Build {
@@ -477,6 +480,7 @@ async fn dispatch_server(
             studio_dir,
             workers,
             poll_ms,
+            max_runs,
         } => {
             let resolved_port = port
                 .or_else(|| std::env::var("PORT").ok().and_then(|v| v.parse().ok()))
@@ -491,6 +495,7 @@ async fn dispatch_server(
                 studio_dir,
                 enable_workers: workers,
                 poll_ms,
+                max_runs,
             };
             cmd_serve(dir, &opts, probe).await
         }

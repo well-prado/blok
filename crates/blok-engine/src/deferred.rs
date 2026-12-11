@@ -228,12 +228,23 @@ impl RunJournal for DeferredJournal {
             .await
     }
 
-    async fn claim_due_wakeups(
+    async fn claim_runs(
         &self,
+        worker: &str,
         now_ms: u64,
+        lease_ms: u64,
         limit: u32,
     ) -> Result<Vec<RunRecord>, BlokError> {
-        self.inner.claim_due_wakeups(now_ms, limit).await
+        self.inner.claim_runs(worker, now_ms, lease_ms, limit).await
+    }
+
+    async fn renew_lease(
+        &self,
+        run_id: &str,
+        owner: &str,
+        until_ms: u64,
+    ) -> Result<bool, BlokError> {
+        self.inner.renew_lease(run_id, owner, until_ms).await
     }
 }
 
@@ -292,7 +303,13 @@ mod tests {
         ) -> Result<(), BlokError> {
             Ok(())
         }
-        async fn claim_due_wakeups(&self, _: u64, _: u32) -> Result<Vec<RunRecord>, BlokError> {
+        async fn claim_runs(
+            &self,
+            _: &str,
+            _: u64,
+            _: u64,
+            _: u32,
+        ) -> Result<Vec<RunRecord>, BlokError> {
             Ok(Vec::new())
         }
     }

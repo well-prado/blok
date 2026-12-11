@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use blok_domain::{
@@ -23,8 +24,8 @@ use blok_domain::{
 use blok_engine::{
     CallOptions, Clock, ConcurrencyLeaseStore, DispatchItem, DispatchStatus, DispatchStore,
     EngineBuilder, FixedClock, IdempotencyStore, MetadataRecord, NodeContext, NodeHandler,
-    RunJournal, RunRecord, RunStatus, StudioMetadataStore, TraceQuery, TraceRun, TraceSpan,
-    TraceStore,
+    RUN_LEASE_MS, RunJournal, RunLease, RunRecord, RunStatus, StudioMetadataStore, TraceQuery,
+    TraceRun, TraceSpan, TraceStore,
 };
 use serde_json::{Value, json};
 
@@ -61,11 +62,31 @@ pub async fn assert_run_journal_conformance<S: RunJournal>(store: &S) {
         wakeup_at_ms: None,
         created_at_ms: 1_000,
         updated_at_ms: 1_000,
+        lease: RunLease {
+            owner: Some("caller".to_owned()),
+            generation: 1,
+            attempt: 1,
+            lease_until_ms: Some(31_000),
+            next_at_ms: Some(2_000),
+        },
     };
     store.start_run(&run).await.unwrap();
     let loaded = store.get_run("run_j1").await.unwrap().unwrap();
     assert_eq!(loaded.status, RunStatus::Running);
     assert_eq!(loaded.input, json!({ "orderId": "ord_1" }));
+    assert_eq!(loaded.lease, run.lease);
+    // The caller holds its run: no worker claims it, and a resume does not take the lease.
+    assert_eq!(
+        store.claim_runs("w1", 2_000, 30_000, 10).await.unwrap(),
+        vec![]
+    );
+    let resumed = RunRecord {
+        updated_at_ms: 1_500,
+        ..run.clone()
+    };
+    store.start_run(&resumed).await.unwrap();
+    let held = store.get_run("run_j1").await.unwrap().unwrap().lease;
+    assert_eq!(held.generation, 1);
 
     assert_eq!(store.get_step("run_j1", "charge").await.unwrap(), None);
     store
@@ -102,14 +123,13 @@ pub async fn assert_run_journal_conformance<S: RunJournal>(store: &S) {
     let waiting = store.get_run("run_j1").await.unwrap().unwrap();
     assert_eq!(waiting.status, RunStatus::Waiting);
     assert_eq!(waiting.wakeup_at_ms, Some(5_000));
-
-    assert_eq!(store.claim_due_wakeups(4_999, 10).await.unwrap().len(), 0);
-    let due = store.claim_due_wakeups(5_000, 10).await.unwrap();
-    assert_eq!(due.len(), 1);
-    assert_eq!(due[0].run_id, "run_j1");
-    assert_eq!(due[0].status, RunStatus::Running);
-    // Already claimed -> second claim sees nothing
-    assert_eq!(store.claim_due_wakeups(6_000, 10).await.unwrap().len(), 0);
+    let released = RunLease {
+        generation: 1,
+        next_at_ms: Some(5_000),
+        ..RunLease::default()
+    };
+    assert_eq!(waiting.lease, released, "a suspension releases the lease");
+    assert_claims_follow_the_lease(store).await;
 
     // A batch keeps each key's last output.
     let batch = [("a", json!(1)), ("b", json!(2)), ("a", json!(3))];
@@ -160,6 +180,42 @@ pub async fn assert_run_journal_conformance<S: RunJournal>(store: &S) {
             Some(json!(i))
         );
     }
+}
+
+/// ADR 0022: a claim takes due runs whose lease is free, and a live holder keeps its run.
+async fn assert_claims_follow_the_lease<S: RunJournal>(store: &S) {
+    assert_eq!(
+        store.claim_runs("w1", 4_999, 30_000, 10).await.unwrap(),
+        vec![]
+    );
+    let due = store.claim_runs("w1", 5_000, 30_000, 10).await.unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].run_id, "run_j1");
+    assert_eq!(due[0].status, RunStatus::Running);
+    assert_eq!(due[0].wakeup_step_key.as_deref(), Some("__wait:1"));
+    let lease = &due[0].lease;
+    assert_eq!(lease.owner.as_deref(), Some("w1"));
+    assert_eq!((lease.generation, lease.attempt), (2, 1));
+    assert_eq!(lease.lease_until_ms, Some(35_000));
+    // The retry if this attempt dies without a write: 2 s × random(0.5..1) after the claim.
+    let retry = lease.next_at_ms.unwrap();
+    assert!((6_000..7_000).contains(&retry), "retry at {retry}");
+    assert_eq!(
+        store.claim_runs("w2", 6_000, 30_000, 10).await.unwrap(),
+        vec![]
+    );
+
+    assert!(!store.renew_lease("run_j1", "w2", 70_000).await.unwrap());
+    assert!(store.renew_lease("run_j1", "w1", 70_000).await.unwrap());
+    assert_eq!(
+        store.claim_runs("w2", 40_000, 30_000, 10).await.unwrap(),
+        vec![]
+    );
+    // Its holder stopped renewing: the run is claimed again, by the next generation.
+    let again = store.claim_runs("w2", 70_000, 30_000, 10).await.unwrap();
+    assert_eq!(again.len(), 1);
+    assert_eq!(again[0].lease.owner.as_deref(), Some("w2"));
+    assert_eq!((again[0].lease.generation, again[0].lease.attempt), (3, 2));
 }
 
 /// Port 2/6: `IdempotencyStore` enforces `S9 §8` (`runtime_kind` isolation) and TTL expiry.
@@ -521,6 +577,10 @@ where
     assert_post_crash_lifo_undo_compensation(&open_store).await;
     assert_effect_free_steps_ride_the_next_durable_write(&open_store).await;
     assert_resume_replays_the_stored_plan(&open_store).await;
+    assert_orphaned_run_is_claimed_after_its_lease(&open_store).await;
+    assert_a_live_run_keeps_its_lease(&open_store).await;
+    assert_two_engines_never_claim_the_same_run(&open_store).await;
+    assert_claimed_runs_execute_concurrently(&open_store).await;
 }
 
 async fn assert_crash_replay_skips_completed_steps<F, Fut, S>(open_store: &F)
@@ -810,10 +870,10 @@ where
             .unwrap();
 
         clock.advance_ms(29_000);
-        assert_eq!(engine.process_due_wakeups(10).await.unwrap().len(), 0);
+        assert_eq!(engine.process_claimed(10).await.unwrap().len(), 0);
 
         clock.advance_ms(2_000);
-        let resumed = engine.process_due_wakeups(10).await.unwrap();
+        let resumed = engine.process_claimed(10).await.unwrap();
         assert_eq!(resumed.len(), 1);
         assert_eq!(resumed[0].0, "run_wait_1");
         assert_eq!(
@@ -1284,6 +1344,7 @@ where
         wakeup_at_ms: None,
         created_at_ms: 1,
         updated_at_ms: 1,
+        lease: RunLease::default(),
     };
     store.start_run(&legacy).await.unwrap();
     let err = after.resume_run("run_plan_legacy").await.unwrap_err();
@@ -1295,4 +1356,265 @@ where
         .unwrap()
         .plan_hash;
     assert_eq!(pinned.as_deref(), after.plan_hash("workflows/plan@1"));
+}
+
+/// Counts its calls, sleeps `sleep_ms`, then waits until `open`: a step as long as a test wants.
+struct GateNode {
+    contract: NodeContract,
+    calls: Arc<AtomicU32>,
+    open: Arc<AtomicBool>,
+    sleep_ms: u64,
+}
+
+#[async_trait]
+impl NodeHandler for GateNode {
+    fn contract(&self) -> &NodeContract {
+        &self.contract
+    }
+
+    async fn run(&self, _input: Value, _ctx: &NodeContext) -> Result<Value, BlokError> {
+        let count = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        tokio::time::sleep(Duration::from_millis(self.sleep_ms)).await;
+        wait_until(|| self.open.load(Ordering::SeqCst)).await;
+        Ok(json!({ "ok": true, "call": count }))
+    }
+}
+
+fn gate(id: &str, calls: &Arc<AtomicU32>, open: &Arc<AtomicBool>, sleep_ms: u64) -> Arc<GateNode> {
+    Arc::new(GateNode {
+        contract: simple_contract(id, vec![]),
+        calls: Arc::clone(calls),
+        open: Arc::clone(open),
+        sleep_ms,
+    })
+}
+
+async fn wait_until(done: impl Fn() -> bool) {
+    while !done() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+fn workflow_of(steps: &Value) -> Workflow {
+    serde_json::from_value(json!({ "name": "Lease", "steps": steps })).unwrap()
+}
+
+fn run_opts(run_id: &str) -> CallOptions {
+    CallOptions {
+        run_id: Some(run_id.to_owned()),
+        ..CallOptions::default()
+    }
+}
+
+/// P0-4 (ADR 0022): the caller's process dies mid-step; once its lease expires, another engine
+/// claims the run and finishes it. Clocks of these tests stay under 100 000 ms, below every
+/// other test's rows, so a claim here only sees this test's runs.
+async fn assert_orphaned_run_is_claimed_after_its_lease<F, Fut, S>(open_store: &F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+    S: RunJournal + 'static,
+{
+    let calls = Arc::new(AtomicU32::new(0));
+    let stall = Arc::new(AtomicBool::new(true));
+    let clock = Arc::new(FixedClock::new(10_000));
+    let engine = |store: S| {
+        EngineBuilder::new()
+            .node(Arc::new(StallOnceNode {
+                contract: simple_contract("lease/stall@1", vec![]),
+                calls: Arc::clone(&calls),
+                stall: Arc::clone(&stall),
+            }))
+            .workflow(
+                "workflows/lease-orphan@1",
+                workflow_of(&json!([{ "name": "only", "node": "lease/stall@1" }])),
+            )
+            .clock(Arc::clone(&clock) as Arc<dyn Clock>)
+            .journal(Arc::new(store))
+            .build()
+            .unwrap()
+            .0
+    };
+    let first = engine(open_store().await);
+    let call = first.call_with_options(
+        "workflows/lease-orphan@1",
+        json!({}),
+        run_opts("run_orphan_1"),
+    );
+    tokio::select! {
+        out = call => panic!("the stalled run ended: {out:?}"),
+        () = wait_until(|| calls.load(Ordering::SeqCst) == 1) => {}
+    }
+    drop(first);
+
+    let second = engine(open_store().await);
+    assert!(
+        second.process_claimed(10).await.unwrap().is_empty(),
+        "the lease still holds"
+    );
+    clock.advance_ms(RUN_LEASE_MS + 1);
+    let done = second.process_claimed(10).await.unwrap();
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0].0, "run_orphan_1");
+    assert!(done[0].1.is_ok(), "{:?}", done[0].1);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let run = open_store()
+        .await
+        .get_run("run_orphan_1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(run.status, RunStatus::Completed);
+    assert_eq!(run.lease.generation, 2);
+}
+
+/// P0-4: a run longer than its lease renews it, so no other engine claims it while it runs.
+async fn assert_a_live_run_keeps_its_lease<F, Fut, S>(open_store: &F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+    S: RunJournal + 'static,
+{
+    let calls = Arc::new(AtomicU32::new(0));
+    let open = Arc::new(AtomicBool::new(false));
+    let clock = Arc::new(FixedClock::new(20_000));
+    let engine = |store: S| {
+        EngineBuilder::new()
+            .node(gate("lease/gate@1", &calls, &open, 0))
+            .workflow(
+                "workflows/lease-live@1",
+                workflow_of(&json!([{ "name": "only", "node": "lease/gate@1" }])),
+            )
+            .clock(Arc::clone(&clock) as Arc<dyn Clock>)
+            .journal(Arc::new(store))
+            .run_lease_ms(300)
+            .build()
+            .unwrap()
+            .0
+    };
+    let holder = engine(open_store().await);
+    let other = engine(open_store().await);
+    let run = holder.call_with_options("workflows/lease-live@1", json!({}), run_opts("run_live_1"));
+    let check = async {
+        wait_until(|| calls.load(Ordering::SeqCst) == 1).await;
+        // By the clock the 300 ms lease is long gone; the holder renews it every 100 ms.
+        clock.advance_ms(5_000);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let stolen = other.claim_runs(10).await.unwrap();
+        open.store(true, Ordering::SeqCst);
+        stolen
+    };
+    let (out, stolen) = tokio::join!(run, check);
+    assert!(out.is_ok(), "{out:?}");
+    assert!(stolen.is_empty(), "a live run was claimed: {stolen:?}");
+}
+
+/// P0-4: two engines claiming the same due runs in a loop never run one twice.
+async fn assert_two_engines_never_claim_the_same_run<F, Fut, S>(open_store: &F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+    S: RunJournal + 'static,
+{
+    let calls = Arc::new(AtomicU32::new(0));
+    let clock = Arc::new(FixedClock::new(40_000));
+    let engine = |store: S| {
+        EngineBuilder::new()
+            .node(counting("lease/after@1", &calls))
+            .workflow(
+                "workflows/lease-pair@1",
+                workflow_of(&json!([
+                    { "wait": { "for": "1s" } },
+                    { "name": "after", "node": "lease/after@1" }
+                ])),
+            )
+            .clock(Arc::clone(&clock) as Arc<dyn Clock>)
+            .journal(Arc::new(store))
+            .build()
+            .unwrap()
+            .0
+    };
+    let (a, b) = (engine(open_store().await), engine(open_store().await));
+    for i in 0..20 {
+        let opts = run_opts(&format!("run_pair_{i}"));
+        let started = a.call_with_options("workflows/lease-pair@1", json!({}), opts);
+        assert_eq!(started.await.unwrap_err().code, CODE_WORKFLOW_SUSPENDED);
+    }
+    clock.advance_ms(2_000);
+    let (ran_a, ran_b) = tokio::join!(drain_claims(&a), drain_claims(&b));
+    assert_eq!(ran_a + ran_b, 20);
+    assert_eq!(calls.load(Ordering::SeqCst), 20);
+    let store = open_store().await;
+    for i in 0..20 {
+        let run = store
+            .get_run(&format!("run_pair_{i}"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (run.status, run.lease.generation),
+            (RunStatus::Completed, 2)
+        );
+    }
+}
+
+/// Processes claimed runs, 3 at a time, until none is due; returns how many it ran.
+async fn drain_claims(engine: &blok_engine::Engine) -> usize {
+    let mut ran = 0;
+    loop {
+        let done = engine.process_claimed(3).await.unwrap();
+        if done.is_empty() {
+            return ran;
+        }
+        assert!(done.iter().all(|(_, out)| out.is_ok()), "{done:?}");
+        ran += done.len();
+    }
+}
+
+/// P0-4: claimed runs execute at once, not one after another.
+async fn assert_claimed_runs_execute_concurrently<F, Fut, S>(open_store: &F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+    S: RunJournal + 'static,
+{
+    let calls = Arc::new(AtomicU32::new(0));
+    let open = Arc::new(AtomicBool::new(true));
+    let clock = Arc::new(FixedClock::new(60_000));
+    let engine = EngineBuilder::new()
+        .node(gate("lease/slow@1", &calls, &open, 200))
+        .workflow(
+            "workflows/lease-slow@1",
+            workflow_of(&json!([
+                { "wait": { "for": "1s" } },
+                { "name": "slow", "node": "lease/slow@1" }
+            ])),
+        )
+        .clock(Arc::clone(&clock) as Arc<dyn Clock>)
+        .journal(Arc::new(open_store().await))
+        .build()
+        .unwrap()
+        .0;
+    for i in 0..5 {
+        let started = engine.call_with_options(
+            "workflows/lease-slow@1",
+            json!({}),
+            run_opts(&format!("run_slow_{i}")),
+        );
+        assert_eq!(started.await.unwrap_err().code, CODE_WORKFLOW_SUSPENDED);
+    }
+    clock.advance_ms(2_000);
+    let started = std::time::Instant::now();
+    let done = engine.process_claimed(10).await.unwrap();
+    let took = started.elapsed();
+    assert_eq!(done.len(), 5);
+    assert!(done.iter().all(|(_, out)| out.is_ok()), "{done:?}");
+    eprintln!(
+        "5 claimed runs of a 200 ms step took {} ms",
+        took.as_millis()
+    );
+    assert!(
+        took < Duration::from_millis(700),
+        "5 runs of 200 ms took {took:?}: one after another"
+    );
 }

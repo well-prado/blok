@@ -571,7 +571,8 @@ async fn production_s10_env_secrets_and_background_queue_workers_work_end_to_end
         Entry, JsonSchema, NodeContract, OrderedInputs, QueueTrigger, Step, Trigger, Workflow,
     };
     use blok_engine::{
-        DispatchItem, DispatchStatus, DispatchStore, EngineBuilder, MemorySecretStore, SecretStore,
+        DispatchItem, DispatchStatus, DispatchStore, EngineBuilder, MemorySecretStore, RunJournal,
+        SecretStore,
     };
     use blok_store_memory::MemoryStore;
     use std::collections::BTreeMap;
@@ -682,6 +683,30 @@ async fn production_s10_env_secrets_and_background_queue_workers_work_end_to_end
     })
     .await
     .unwrap();
+    // 3. A run whose process died (its lease long expired) is claimed and finished (ADR 0022).
+    mem.start_run(&blok_engine::RunRecord {
+        run_id: "run_orphan".to_owned(),
+        workflow_id: "workflows/count-job@1".to_owned(),
+        plan_hash: None,
+        status: blok_engine::RunStatus::Running,
+        input: json!({}),
+        auth: None,
+        output: None,
+        error: None,
+        wakeup_step_key: None,
+        wakeup_at_ms: None,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+        lease: blok_engine::RunLease {
+            owner: Some("dead-process".to_owned()),
+            generation: 1,
+            attempt: 1,
+            lease_until_ms: Some(2),
+            next_at_ms: Some(2),
+        },
+    })
+    .await
+    .unwrap();
     let (tx, rx) = tokio::sync::watch::channel(false);
     let dispatch = Arc::clone(&mem) as Arc<dyn DispatchStore>;
     let leases = Arc::clone(&mem) as Arc<dyn blok_engine::ConcurrencyLeaseStore>;
@@ -690,16 +715,18 @@ async fn production_s10_env_secrets_and_background_queue_workers_work_end_to_end
         &dispatch,
         &leases,
         &[("workflows/count-job@1".to_owned(), wf)],
-        50,
+        (50, 32),
         rx,
     );
     for _ in 0..20 {
-        if hits.load(Ordering::SeqCst) == 1 {
+        if hits.load(Ordering::SeqCst) == 2 {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
-    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    let orphan = mem.get_run("run_orphan").await.unwrap().unwrap();
+    assert_eq!(orphan.status, blok_engine::RunStatus::Completed);
     let _ = tx.send(true);
     handle.await.unwrap();
 }

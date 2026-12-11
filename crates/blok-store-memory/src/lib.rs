@@ -14,8 +14,8 @@ use async_trait::async_trait;
 use blok_domain::BlokError;
 use blok_engine::{
     ConcurrencyLeaseStore, DispatchItem, DispatchStatus, DispatchStore, IdempotencyStore,
-    MetadataRecord, RunJournal, RunRecord, RunStatus, StudioMetadataStore, TraceQuery, TraceRun,
-    TraceSpan, TraceStore, UndoEntry,
+    MetadataRecord, RunJournal, RunLease, RunRecord, RunStatus, StudioMetadataStore, TraceQuery,
+    TraceRun, TraceSpan, TraceStore, UndoEntry, run_backoff_ms,
 };
 use serde_json::Value;
 
@@ -68,6 +68,18 @@ impl RunJournal for MemoryStore {
         if let Some(existing) = st.runs.get_mut(&record.run_id) {
             if existing.plan_hash.is_none() {
                 existing.plan_hash.clone_from(&record.plan_hash);
+            }
+            // A resumed run takes the lease unless a live holder has it (the claim that resumed it).
+            let lease = &mut existing.lease;
+            if lease
+                .lease_until_ms
+                .is_none_or(|until| until <= record.updated_at_ms)
+            {
+                lease.owner.clone_from(&record.lease.owner);
+                lease.lease_until_ms = record.lease.lease_until_ms;
+                lease.next_at_ms = record.lease.next_at_ms;
+                lease.generation += 1;
+                lease.attempt += 1;
             }
             existing.status = RunStatus::Running;
             existing.wakeup_step_key = None;
@@ -177,41 +189,67 @@ impl RunJournal for MemoryStore {
             run.wakeup_step_key = Some(step_key.to_owned());
             run.wakeup_at_ms = wakeup_at_ms;
             run.updated_at_ms = updated_at_ms;
+            run.lease = RunLease {
+                generation: run.lease.generation,
+                next_at_ms: wakeup_at_ms,
+                ..RunLease::default()
+            };
         }
         Ok(())
     }
 
-    async fn claim_due_wakeups(
+    async fn claim_runs(
         &self,
+        worker: &str,
         now_ms: u64,
+        lease_ms: u64,
         limit: u32,
     ) -> Result<Vec<RunRecord>, BlokError> {
         let mut st = self.write()?;
-        let mut due_ids: Vec<(u64, String)> = st
+        let mut due: Vec<(u64, String)> = st
             .runs
             .values()
+            .filter(|r| matches!(r.status, RunStatus::Running | RunStatus::Waiting))
+            .filter(|r| r.lease.lease_until_ms.is_none_or(|until| until <= now_ms))
             .filter_map(|r| {
-                if r.status == RunStatus::Waiting
-                    && let Some(wake) = r.wakeup_at_ms
-                    && wake <= now_ms
-                {
-                    return Some((wake, r.run_id.clone()));
-                }
-                None
+                let next = r.lease.next_at_ms.filter(|next| *next <= now_ms)?;
+                Some((next, r.run_id.clone()))
             })
             .collect();
-        due_ids.sort();
-        due_ids.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
-
-        let mut claimed = Vec::with_capacity(due_ids.len());
-        for (_, id) in due_ids {
+        due.sort();
+        due.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        let mut claimed = Vec::with_capacity(due.len());
+        for (_, id) in due {
             if let Some(run) = st.runs.get_mut(&id) {
+                let lease = &mut run.lease;
+                lease.owner = Some(worker.to_owned());
+                lease.lease_until_ms = Some(now_ms.saturating_add(lease_ms));
+                lease.generation += 1;
+                lease.attempt += 1;
+                lease.next_at_ms = Some(now_ms.saturating_add(run_backoff_ms(lease.attempt)));
                 run.status = RunStatus::Running;
                 run.updated_at_ms = now_ms;
                 claimed.push(run.clone());
             }
         }
         Ok(claimed)
+    }
+
+    async fn renew_lease(
+        &self,
+        run_id: &str,
+        owner: &str,
+        until_ms: u64,
+    ) -> Result<bool, BlokError> {
+        let mut st = self.write()?;
+        let Some(run) = st.runs.get_mut(run_id) else {
+            return Ok(false);
+        };
+        let held = run.status == RunStatus::Running && run.lease.owner.as_deref() == Some(owner);
+        if held {
+            run.lease.lease_until_ms = Some(until_ms);
+        }
+        Ok(held)
     }
 }
 

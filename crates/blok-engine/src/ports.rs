@@ -113,6 +113,57 @@ pub struct RunRecord {
     pub wakeup_at_ms: Option<u64>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
+    #[serde(flatten)]
+    pub lease: RunLease,
+}
+
+/// Who runs a run and until when (ADR 0022): a run is its own queue entry. A worker claims it
+/// when `next_at_ms` is past and the lease is empty or expired; the holder renews the lease.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunLease {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// Bumped by every claim; the fence of a run's writes from P0-5 on.
+    #[serde(default)]
+    pub generation: u64,
+    /// Attempts since the run last suspended.
+    #[serde(default)]
+    pub attempt: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_until_ms: Option<u64>,
+    /// When a worker may claim the run: its wake-up, or the retry if its holder dies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_at_ms: Option<u64>,
+}
+
+/// ADR 0022 default length of a run's lease; the holder renews it every third.
+pub const RUN_LEASE_MS: u64 = 30_000;
+
+/// The ADR 0022 base backoff of attempt `n`, `min(2^n, 600)` s, in ms; `run_backoff_ms` jitters it.
+#[must_use]
+pub fn run_backoff_base_ms(attempt: u64) -> u64 {
+    if attempt >= 10 {
+        600_000
+    } else {
+        1_000 << attempt
+    }
+}
+
+/// The ADR 0022 backoff of attempt `n`: `min(2^n, 600) s × random(0.5..1)`, in ms.
+#[must_use]
+pub fn run_backoff_ms(attempt: u64) -> u64 {
+    run_backoff_base_ms(attempt) * jitter_permille() / 1_000
+}
+
+/// A random factor in 500..1000 (thousandths), from the hasher keys std seeds per process.
+#[must_use]
+pub fn jitter_permille() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    500 + std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish()
+        % 500
 }
 
 /// Durable compensation entry persisted when a step with `undo` completes.
@@ -172,6 +223,8 @@ pub trait RunJournal: Send + Sync {
         payload: &Value,
     ) -> Result<(), BlokError>;
     async fn list_undos(&self, run_id: &str) -> Result<Vec<UndoEntry>, BlokError>;
+    /// Suspends the run until `wakeup_at_ms` (`None`: until resumed): status `waiting`,
+    /// `next_at_ms` the wake-up, lease released, `attempt` back to 0.
     async fn schedule_wakeup(
         &self,
         run_id: &str,
@@ -179,8 +232,26 @@ pub trait RunJournal: Send + Sync {
         wakeup_at_ms: Option<u64>,
         updated_at_ms: u64,
     ) -> Result<(), BlokError>;
-    async fn claim_due_wakeups(&self, now_ms: u64, limit: u32)
-    -> Result<Vec<RunRecord>, BlokError>;
+    /// Claims up to `limit` runs in status `running` or `waiting` whose `next_at_ms` is past and
+    /// whose lease is empty or expired, in one statement: sets the owner and the lease until
+    /// `now_ms + lease_ms`, bumps `generation` and `attempt`, sets status `running`, and writes the
+    /// backoff of the attempt into `next_at_ms`, the retry if this attempt dies without a write.
+    async fn claim_runs(
+        &self,
+        worker: &str,
+        now_ms: u64,
+        lease_ms: u64,
+        limit: u32,
+    ) -> Result<Vec<RunRecord>, BlokError>;
+    /// Extends the lease of a running run `owner` holds; `false` when it holds none.
+    async fn renew_lease(
+        &self,
+        _run_id: &str,
+        _owner: &str,
+        _until_ms: u64,
+    ) -> Result<bool, BlokError> {
+        Ok(false)
+    }
     /// Stores a run plan's JSON under its hash, insert-or-ignore. A store without plans keeps
     /// today's behaviour: runs replay the workflow loaded now.
     async fn put_plan(

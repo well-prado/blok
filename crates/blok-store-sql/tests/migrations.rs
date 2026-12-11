@@ -81,7 +81,8 @@ async fn sqlite_records_each_host_migration_once() {
     let store = SqlStore::in_memory_sqlite().await.unwrap();
     let expected = json!([
         { "scope": "host", "version": 1, "name": "initial" },
-        { "scope": "host", "version": 2, "name": "stored_plans" }
+        { "scope": "host", "version": 2, "name": "stored_plans" },
+        { "scope": "host", "version": 3, "name": "run_leases" }
     ]);
     assert_eq!(host_migrations(&store).await, expected);
     store.migrate().await.unwrap();

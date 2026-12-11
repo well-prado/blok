@@ -44,6 +44,21 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
             "ALTER TABLE blok_runs ADD COLUMN plan_hash TEXT",
         ],
     },
+    Migration {
+        version: 3,
+        name: "run_leases",
+        statements: &[
+            "ALTER TABLE blok_runs ADD COLUMN owner TEXT",
+            "ALTER TABLE blok_runs ADD COLUMN generation BIGINT NOT NULL DEFAULT 0",
+            "ALTER TABLE blok_runs ADD COLUMN attempt BIGINT NOT NULL DEFAULT 0",
+            "ALTER TABLE blok_runs ADD COLUMN lease_until_ms BIGINT",
+            "ALTER TABLE blok_runs ADD COLUMN next_at_ms BIGINT",
+            // Runs left `running` by an older blokctl stay unclaimed: their process may still be alive.
+            "UPDATE blok_runs SET next_at_ms = wakeup_at_ms WHERE status = 'waiting'",
+            "CREATE INDEX blok_runs_claimable ON blok_runs (next_at_ms)
+             WHERE status IN ('running', 'waiting')",
+        ],
+    },
 ];
 
 /// Version 1: the DDL that existed before migrations, all `IF NOT EXISTS`, so a database created
