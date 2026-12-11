@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Local full CI runner for the Blok 3 Rust core (mirrors .github/workflows/rust-core.yml).
 # Runs fmt, strict clippy, Clean Architecture ring purity, workspace tests, live TCP gRPC,
-# live HTTP Registry, ephemeral PostgreSQL (if initdb/pg_ctl installed), and 312-case
-# conformance across Node.js, Bun, and Python 3.
+# live HTTP Registry, polyglot worker builds (every installed toolchain), ephemeral PostgreSQL
+# (if initdb/pg_ctl installed), and 312-case conformance across Node.js, Bun, and Python 3.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -13,13 +13,13 @@ if [[ "${BLOK_CI_OFFLINE:-1}" == "1" ]]; then
   OFFLINE_FLAG="--offline"
 fi
 
-echo "==> [1/7] Checking formatting (rustfmt)"
+echo "==> [1/8] Checking formatting (rustfmt)"
 cargo fmt --all --check
 
-echo "==> [2/7] Running strict Clippy (-D warnings)"
+echo "==> [2/8] Running strict Clippy (-D warnings)"
 cargo clippy $OFFLINE_FLAG --workspace --all-targets -- -D warnings
 
-echo "==> [3/7] Verifying Clean Architecture Ring 1 & Ring 2 purity"
+echo "==> [3/8] Verifying Clean Architecture Ring 1 & Ring 2 purity"
 for pkg in blok-domain blok-engine; do
   if cargo tree $OFFLINE_FLAG -p "$pkg" -e normal | grep -Eiq "reqwest|axum|sqlx|wasmtime|tonic"; then
     echo "ERROR: Infrastructure dependency leaked into $pkg!" >&2
@@ -28,14 +28,23 @@ for pkg in blok-domain blok-engine; do
 done
 echo "    blok-domain & blok-engine: 0 infrastructure dependencies."
 
-echo "==> [4/7] Running full workspace test suite"
+echo "==> [4/8] Running full workspace test suite"
 cargo test $OFFLINE_FLAG --workspace
 
-echo "==> [5/7] Running live TCP gRPC sidecar & live HTTP Registry tests"
+echo "==> [5/8] Running live TCP gRPC sidecar & live HTTP Registry tests"
 BLOK_TEST_TCP_GRPC=1 cargo test $OFFLINE_FLAG -p blok-runtime-grpc --test cross_runtime_e2e
 BLOK_TEST_HTTP_REGISTRY=1 cargo test $OFFLINE_FLAG -p blok-registry --test http_registry_e2e
 
-echo "==> [6/7] Running live PostgreSQL conformance & crash-replay (if Postgres installed)"
+echo "==> [6/8] Building and running persistent polyglot workers (Ruby, PHP, Elixir, Go, Rust, Swift, Java, Kotlin, C#, Dart)"
+# Each language whose toolchain is installed builds its worker and proves output, ctx, declared
+# errors and worker reuse; missing toolchains are reported as skipped.
+# pipefail keeps a failing test fatal while the filter only trims handler debug output.
+# The Rust worker build is itself a cargo build: keep it offline when this run is offline.
+CARGO_NET_OFFLINE="$([[ -n "$OFFLINE_FLAG" ]] && echo true || echo false)" \
+BLOK_POLYGLOT_E2E=1 cargo test $OFFLINE_FLAG -p blok-triggers --test polyglot_e2e -- --nocapture --test-threads=2 2>&1 \
+  | { grep -E "^(test |skip |test result|thread .* panicked)" || true; }
+
+echo "==> [7/8] Running live PostgreSQL conformance & crash-replay (if Postgres installed)"
 if command -v initdb >/dev/null 2>&1 && command -v pg_ctl >/dev/null 2>&1; then
   PGDATA="$(mktemp -d /tmp/blok-ci-pg.XXXXXX)"
   PGPORT=55439
@@ -55,7 +64,7 @@ else
   echo "    Skipped (initdb/pg_ctl not found on PATH)."
 fi
 
-echo "==> [7/7] Running 312-case conformance suite on Node.js, Bun, and Python 3"
+echo "==> [8/8] Running 312-case conformance suite on Node.js, Bun, and Python 3"
 cargo build $OFFLINE_FLAG --release -p blok-napi -p blok-pyo3 -p blok-cli
 TMPBIND="$(mktemp -d /tmp/blok-ci-bind.XXXXXX)"
 trap 'rm -rf "$TMPBIND"' EXIT

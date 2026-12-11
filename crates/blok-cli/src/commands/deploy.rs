@@ -456,6 +456,7 @@ const DOCKERIGNORE_CONTENT: &str = ".git\n\
 target\n\
 node_modules\n\
 .blok/connections.secret.json\n\
+.blok/build\n\
 .blok/*.sqlite*\n\
 deploy\n\
 Dockerfile*\n";

@@ -15,7 +15,7 @@ before creating or editing nodes, workflows, or runtimes.
 ## 1. Check Project Runtimes & Built-In Blocks First
 
 1. Read `blok.json` to see which pluggable runtimes are enabled (`runtime.wasi`, `runtime.nodejs`, `runtime.bun`, `runtime.python3`, etc.).
-2. Run `blokctl runtime list` to verify what is installed on this machine. Add a runtime with `blokctl runtime add <runtime>` (or `blokctl runtime add <go|rust|java|kotlin|csharp|php|ruby|elixir|swift|dart> --endpoint http://127.0.0.1:<port>` for gRPC sidecars; fails closed with OS install instructions if missing).
+2. Run `blokctl runtime list` to verify what is installed on this machine. Add a runtime with `blokctl runtime add <runtime>` (fails closed with OS install instructions if missing). `blokctl new node --runtime <lang>` also records it. Every language (nodejs, bun, python3, ruby, php, elixir, go, rust, swift, java, kotlin, csharp, dart) runs handlers locally; `--endpoint http://127.0.0.1:<port>` is only for a remote gRPC sidecar.
 3. **Reuse ready-made modules before coding from scratch** (`blokctl blocks list`):
 
 | If the app needs… | Use this ready-made module | Command | Nodes & HTTP routes included |
@@ -49,7 +49,7 @@ Each node folder holds:
   - JS/TS: `export default async function execute(input, ctx) { return { ... }; }`
   - Python: `def execute(input, ctx): return { ... }`
   - Business errors: throw an error with `.code = "<declared_error_code>"`.
-  - Handlers run inside persistent per-runtime workers (one process per runtime).
+  - Handlers run inside persistent per-runtime workers (a small pool per runtime, never a process per step). Compiled languages (go, rust, swift, java, kotlin, csharp, dart) build into `.blok/build/<lang>/` on first use and rebuild only when a handler changes; use the starter `blokctl new node` writes for each language's entry point and business-error type.
 
 ## 3. Authoring Workflows (Canonical Version-First Folder Layout)
 
@@ -91,7 +91,7 @@ blokctl runtime list                                     # Check installed host 
 blokctl blocks list                                      # See all 8 ready-made modular blocks
 blokctl add block @blok/<auth|billing|notifications|storage|queue|mail|webhooks|teams> --db <adapter>
 blokctl install @blok/stripe --require-provenance        # Install Layer 1 WASI 0.2 package
-blokctl runtime add <lang> --endpoint http://127.0.0.1:<port>  # Connect any Blok gRPC sidecar runtime
+blokctl runtime add <lang> --endpoint http://127.0.0.1:<port>  # Optional: connect a remote Blok gRPC sidecar
 blokctl new node <domain/name@1> --runtime <nodejs|bun|python3|go|rust|java|kotlin|csharp|php|ruby|elixir|swift|dart>
 blokctl new workflow <name|group/name> --method POST --path /<route> --node <domain/name@1>
 blokctl connection add <provider> --name <alias> --field key=val

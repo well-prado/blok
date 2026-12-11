@@ -129,19 +129,19 @@ export default function execute(input: { text: string }): { upper: string; pid: 
         .secrets(Arc::new(secrets) as Arc<dyn SecretStore>)
         .node(Arc::new(LocalScriptNodeHandler::new(
             js_contract,
-            LocalWorkerKind::NodeJs,
+            Arc::new(LocalWorkerKind::NodeJs.launch()),
             js_path,
             Arc::clone(&pool),
         )))
         .node(Arc::new(LocalScriptNodeHandler::new(
             py_contract,
-            LocalWorkerKind::Python3,
+            Arc::new(LocalWorkerKind::Python3.launch()),
             py_path,
             Arc::clone(&pool),
         )))
         .node(Arc::new(LocalScriptNodeHandler::new(
             ts_contract,
-            LocalWorkerKind::Bun,
+            Arc::new(LocalWorkerKind::Bun.launch()),
             ts_path,
             Arc::clone(&pool),
         )))

@@ -3,12 +3,14 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use blok_domain::{BlokError, normalize_runtime_id};
+use blok_domain::{BlokError, EnabledRuntimeConfig, normalize_runtime_id};
 use blok_registry::validate_path_segment;
 use serde_json::json;
 
 use crate::commands::scaffold_templates::render_node_template;
-use crate::project::{cli_io, load_project_units, sanitize_slug, write_dynamic_workflow_schema};
+use crate::project::{
+    BlokProjectConfig, cli_io, load_project_units, sanitize_slug, write_dynamic_workflow_schema,
+};
 
 const GROUPING_THRESHOLD: usize = 20;
 
@@ -45,7 +47,9 @@ pub fn cmd_new_node(project_dir: &Path, node_id: &str, runtime: &str) -> Result<
             },
             "required": ["ok"],
             "additionalProperties": false
-        }
+        },
+        "errors": [],
+        "effects": []
     });
     let contract_json = serde_json::to_string_pretty(&contract_val)
         .map_err(|e| BlokError::unexpected(e.to_string(), "cli.new"))?;
@@ -63,14 +67,43 @@ pub fn cmd_new_node(project_dir: &Path, node_id: &str, runtime: &str) -> Result<
         contract_path.display(),
         handler_path.display()
     );
-    if let Some(port) = rendered.sidecar_port {
+    if enable_runtime(project_dir, rendered.runtime_id) {
         let _ = writeln!(
             out,
-            "Connect gRPC sidecar: blokctl runtime add {} --endpoint http://127.0.0.1:{port}",
+            "Enabled {} in blok.json (`blokctl doctor` now checks its toolchain).",
             rendered.runtime_id
         );
     }
+    let _ = writeln!(
+        out,
+        "Runs on the persistent {} worker (needs `{}` on PATH, or set BLOK_{}_BIN).",
+        rendered.runtime_id,
+        rendered.toolchain,
+        rendered.toolchain.to_ascii_uppercase()
+    );
+    if rendered.compiled {
+        let _ = writeln!(
+            out,
+            "Compiled into .blok/build/ on first use (warmed when `blokctl dev`/`serve` boots); rebuilt only when a handler changes."
+        );
+    }
     Ok(out)
+}
+
+/// Records the node's runtime in `blok.json` so boot readiness and `doctor` cover it. Returns
+/// whether it was newly added; a project without a readable `blok.json` is left alone.
+fn enable_runtime(project_dir: &Path, runtime_id: &str) -> bool {
+    let Ok(mut project) = BlokProjectConfig::load(project_dir) else {
+        return false;
+    };
+    if project.runtimes.enabled.contains_key(runtime_id) {
+        return false;
+    }
+    project
+        .runtimes
+        .enabled
+        .insert(runtime_id.to_owned(), EnabledRuntimeConfig::default());
+    project.save(project_dir).is_ok()
 }
 
 /// `blokctl new workflow <name|group/name> [--method POST] [--path /<name>] [--node <id>]`

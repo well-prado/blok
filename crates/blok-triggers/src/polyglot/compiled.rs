@@ -1,0 +1,266 @@
+//! Natively compiled polyglot workers (Go, Rust, Swift, C#): a generated program links every
+//! handler of the language and dispatches by handler path.
+
+use std::fmt::Write as _;
+use std::path::Path;
+
+use blok_domain::BlokError;
+
+use super::build::{self, Job, Step, Tree, path_str, quoted, read_handler};
+use super::{PolyHandler, PolyLang, set_package, tool};
+use crate::local_worker::WorkerLaunch;
+
+const GO_MAIN: &str = include_str!("shims/go_main.go");
+const RUST_MAIN: &str = include_str!("shims/rust_main.rs");
+const SWIFT_MAIN: &str = include_str!("shims/swift_main.swift");
+const CSHARP_MAIN: &str = include_str!("shims/Program.cs");
+
+const GO_MOD: &str = "module blokworker\n\ngo 1.21\n";
+const RUST_MANIFEST: &str = r#"[package]
+name = "blok-worker"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "worker"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"
+
+[workspace]
+"#;
+
+pub(super) async fn go(
+    build_dir: &Path,
+    handlers: &[&PolyHandler],
+) -> Result<WorkerLaunch, BlokError> {
+    let lang = PolyLang::Go;
+    let mut tree = Tree::default();
+    let mut imports = String::new();
+    let mut registry = String::new();
+    for (i, handler) in handlers.iter().enumerate() {
+        let source = set_package(&read_handler(handler)?, &format!("package h{i}"));
+        tree.handler_copy(format!("handlers/h{i}/handler.go"), source, &handler.path);
+        let _ = writeln!(imports, "\th{i} \"blokworker/handlers/h{i}\"");
+        let _ = writeln!(
+            registry,
+            "\t{}: h{i}.Execute,",
+            quoted(&path_str(lang, &handler.path)?)
+        );
+    }
+    tree.file("go.mod", GO_MOD);
+    tree.file(
+        "main.go",
+        GO_MAIN
+            .replace("//{{IMPORTS}}", &imports)
+            .replace("//{{REGISTRY}}", &registry),
+    );
+    let job = Job {
+        lang,
+        build_dir,
+        clean: &["handlers"],
+        artifact: build_dir.join("worker"),
+    };
+    let steps = [Step::new(tool("go"), ["build", "-o", "worker", "."])];
+    job.ensure(&tree, handlers, &steps).await?;
+    Ok(WorkerLaunch::new(
+        lang.runtime_id(),
+        job.path("worker")?,
+        Vec::<String>::new(),
+    ))
+}
+
+/// Handlers are spliced in with `include!` inside one module each, so compiler errors point at the
+/// user's own file. Each module sees `crate::blok::*` (`NodeError`, `Value`, `json!`).
+pub(super) async fn rust(
+    build_dir: &Path,
+    handlers: &[&PolyHandler],
+) -> Result<WorkerLaunch, BlokError> {
+    let lang = PolyLang::Rust;
+    let mut modules = String::new();
+    let mut registry = String::new();
+    for (i, handler) in handlers.iter().enumerate() {
+        let path = quoted(&path_str(lang, &handler.path)?);
+        let _ = writeln!(
+            modules,
+            "mod h{i} {{\n    #[allow(unused_imports)]\n    use crate::blok::*;\n    include!({path});\n}}"
+        );
+        let _ = writeln!(registry, "    map.insert({path}, h{i}::execute);");
+    }
+    let mut tree = Tree::default();
+    tree.file("Cargo.toml", RUST_MANIFEST);
+    tree.file(
+        "src/main.rs",
+        RUST_MAIN
+            .replace("//{{MODULES}}", &modules)
+            .replace("//{{REGISTRY}}", &registry),
+    );
+    let job = Job {
+        lang,
+        build_dir,
+        clean: &["src"],
+        artifact: build_dir.join("target/release/worker"),
+    };
+    let steps = [Step::new(tool("cargo"), ["build", "--release", "--quiet"])];
+    job.ensure(&tree, handlers, &steps).await?;
+    Ok(WorkerLaunch::new(
+        lang.runtime_id(),
+        job.path("target/release/worker")?,
+        Vec::<String>::new(),
+    ))
+}
+
+/// One `SwiftPM` target per handler (each file defines its own `execute`), plus the executable.
+pub(super) async fn swift(
+    build_dir: &Path,
+    handlers: &[&PolyHandler],
+) -> Result<WorkerLaunch, BlokError> {
+    let lang = PolyLang::Swift;
+    let mut tree = Tree::default();
+    let mut targets = String::new();
+    let mut deps = Vec::new();
+    let mut imports = String::new();
+    let mut registry = String::new();
+    for (i, handler) in handlers.iter().enumerate() {
+        let source = read_handler(handler)?;
+        let source = if source.contains("public func execute(") {
+            source
+        } else {
+            source.replacen("func execute(", "public func execute(", 1)
+        };
+        tree.handler_copy(
+            format!("Handlers/H{i}/Handler.swift"),
+            source,
+            &handler.path,
+        );
+        let _ = writeln!(
+            targets,
+            "        .target(name: \"H{i}\", path: \"Handlers/H{i}\"),"
+        );
+        deps.push(format!("\"H{i}\""));
+        let _ = writeln!(imports, "import H{i}");
+        let _ = writeln!(
+            registry,
+            "        {}: {{ try H{i}.execute($0, $1) }},",
+            quoted(&path_str(lang, &handler.path)?)
+        );
+    }
+    tree.file("Package.swift", swift_manifest(&targets, &deps.join(", ")));
+    tree.file(
+        "Sources/BlokWorker/main.swift",
+        SWIFT_MAIN
+            .replace("//{{IMPORTS}}", &imports)
+            .replace("//{{REGISTRY}}", &registry),
+    );
+    let job = Job {
+        lang,
+        build_dir,
+        clean: &["Handlers", "Sources"],
+        artifact: build_dir.join(".build/release/BlokWorker"),
+    };
+    let steps = [Step::new(
+        tool("swift"),
+        ["build", "-c", "release", "--product", "BlokWorker"],
+    )];
+    job.ensure(&tree, handlers, &steps).await?;
+    Ok(WorkerLaunch::new(
+        lang.runtime_id(),
+        job.path(".build/release/BlokWorker")?,
+        Vec::<String>::new(),
+    ))
+}
+
+fn swift_manifest(targets: &str, deps: &str) -> String {
+    format!(
+        "// swift-tools-version:5.9\nimport PackageDescription\n\nlet package = Package(\n    name: \"BlokWorker\",\n    platforms: [.macOS(.v13)],\n    targets: [\n{targets}        .executableTarget(name: \"BlokWorker\", dependencies: [{deps}], path: \"Sources/BlokWorker\"),\n    ]\n)\n"
+    )
+}
+
+/// C# handlers get a file-scoped `namespace H<i>;` after their `using` lines; the worker finds the
+/// static `Execute(input, ctx)` in that namespace by reflection.
+pub(super) async fn csharp(
+    build_dir: &Path,
+    handlers: &[&PolyHandler],
+) -> Result<WorkerLaunch, BlokError> {
+    let lang = PolyLang::CSharp;
+    let dotnet = tool("dotnet");
+    let tfm = dotnet_tfm(lang, build_dir, &dotnet).await?;
+    let mut tree = Tree::default();
+    let mut registry = String::new();
+    for (i, handler) in handlers.iter().enumerate() {
+        let source = csharp_namespace(&read_handler(handler)?, &format!("H{i}"));
+        tree.handler_copy(format!("Handlers/H{i}/Handler.cs"), source, &handler.path);
+        let _ = writeln!(
+            registry,
+            "        [{}] = \"H{i}\",",
+            quoted(&path_str(lang, &handler.path)?)
+        );
+    }
+    tree.file("BlokWorker.csproj", csharp_project(&tfm));
+    tree.file(
+        "Program.cs",
+        CSHARP_MAIN.replace("//{{REGISTRY}}", &registry),
+    );
+    let job = Job {
+        lang,
+        build_dir,
+        clean: &["Handlers"],
+        artifact: build_dir.join("out/BlokWorker.dll"),
+    };
+    let steps = [Step::new(
+        dotnet.clone(),
+        ["build", "-c", "Release", "-o", "out", "--nologo", "-v", "q"],
+    )];
+    job.ensure(&tree, handlers, &steps).await?;
+    Ok(WorkerLaunch::new(
+        lang.runtime_id(),
+        dotnet,
+        [job.path("out/BlokWorker.dll")?],
+    ))
+}
+
+/// `net<major>.<minor>` of the installed SDK, so the build never needs another targeting pack.
+async fn dotnet_tfm(lang: PolyLang, build_dir: &Path, dotnet: &str) -> Result<String, BlokError> {
+    std::fs::create_dir_all(build_dir)
+        .map_err(|e| build::error(lang, "node_build_failed", format!("create build dir: {e}")))?;
+    let version = build::run(lang, build_dir, &Tree::default(), dotnet, &["--version"]).await?;
+    let mut parts = version.trim().split('.');
+    match (parts.next(), parts.next()) {
+        (Some(major), Some(minor)) if !major.is_empty() => Ok(format!("net{major}.{minor}")),
+        _ => Err(build::error(
+            lang,
+            "missing_host_runtime",
+            format!("Unrecognised `dotnet --version` output: {}", version.trim()),
+        )),
+    }
+}
+
+fn csharp_project(tfm: &str) -> String {
+    format!(
+        "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <OutputType>Exe</OutputType>\n    <TargetFramework>{tfm}</TargetFramework>\n    <ImplicitUsings>enable</ImplicitUsings>\n    <Nullable>enable</Nullable>\n    <AssemblyName>BlokWorker</AssemblyName>\n    <InvariantGlobalization>true</InvariantGlobalization>\n    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>\n  </PropertyGroup>\n  <ItemGroup>\n    <Compile Include=\"Program.cs\" />\n    <Compile Include=\"Handlers/**/*.cs\" />\n  </ItemGroup>\n</Project>\n"
+    )
+}
+
+/// Inserts `namespace <ns>;` after the leading `using` directives (comments and blank lines allowed).
+fn csharp_namespace(source: &str, ns: &str) -> String {
+    let lines: Vec<&str> = source.lines().collect();
+    let mut insert_at = 0;
+    for (idx, line) in lines.iter().enumerate() {
+        let t = line.trim();
+        if t.starts_with("using ") && t.ends_with(';') && !t.contains('(') {
+            insert_at = idx + 1;
+        } else if !(t.is_empty() || t.starts_with("//")) {
+            break;
+        }
+    }
+    let mut out = lines[..insert_at].join("\n");
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    let _ = writeln!(out, "namespace {ns};");
+    out.push_str(&lines[insert_at..].join("\n"));
+    out.push('\n');
+    out
+}

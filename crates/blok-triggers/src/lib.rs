@@ -9,15 +9,20 @@ pub mod cron;
 pub mod http_axum;
 pub mod local_worker;
 pub mod mcp;
+pub mod polyglot;
 pub mod probe;
 pub mod queue;
 
 pub use cron::{CronJob, CronScheduler, CronTickOutcome};
 pub use http_axum::{AxumHttpConfig, build_http_router, openapi_router};
 pub use local_worker::{
-    LocalScriptNodeHandler, LocalWorkerKind, LocalWorkerPool, PersistentLocalWorker,
+    LocalScriptNodeHandler, LocalWorkerKind, LocalWorkerPool, PersistentLocalWorker, WorkerLaunch,
     discover_local_handler,
 };
 pub use mcp::{McpConfig, McpServer, McpToolDef, mcp_axum_router};
-pub use probe::SystemBinaryProbe;
+pub use polyglot::{
+    PolyHandler, PolyLang, PolyWorkers, PolyglotNodeHandler, PolyglotWorkers,
+    discover_poly_handler, prepare_poly_workers,
+};
+pub use probe::{SystemBinaryProbe, tool_binary};
 pub use queue::{QueueJobOutcome, QueueWorker};

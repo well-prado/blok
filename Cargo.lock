@@ -499,6 +499,7 @@ dependencies = [
  "chrono-tz",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "tower 0.4.13",
  "tracing",

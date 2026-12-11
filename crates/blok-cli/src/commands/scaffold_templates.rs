@@ -1,5 +1,8 @@
-//! Language-specific starter templates for `blokctl new node <domain/name@1> --runtime <lang>`
-//! covering all Blok 3 local workers (`nodejs`, `bun`, `python3`) and all 10 Blok 2 gRPC sidecars.
+//! Language-specific starter handlers for `blokctl new node <domain/name@1> --runtime <lang>`.
+//!
+//! Every language runs on a persistent local worker that speaks the same NDJSON protocol and the
+//! same `execute(input, ctx)` contract. Interpreted runtimes load the handler file directly;
+//! compiled ones (Go, Rust, Swift, Java, Kotlin, C#, Dart) are built into `.blok/build/<lang>/`.
 
 use blok_domain::{
     RUNTIME_BUN, RUNTIME_CSHARP, RUNTIME_DART, RUNTIME_ELIXIR, RUNTIME_GO, RUNTIME_JAVA,
@@ -7,204 +10,219 @@ use blok_domain::{
     RUNTIME_SWIFT,
 };
 
-/// Resolved file extension, starter source, and optional sidecar port hint for a runtime.
+/// Resolved file extension, starter source, and the host toolchain the worker needs.
 #[derive(Debug)]
 pub struct NodeTemplate {
     pub runtime_id: &'static str,
     pub ext: &'static str,
     pub source: String,
-    pub sidecar_port: Option<u16>,
+    /// Program that must be on PATH (overridable with `BLOK_<NAME>_BIN`).
+    pub toolchain: &'static str,
+    /// True when the worker is compiled ahead of time into `.blok/build/<lang>/`.
+    pub compiled: bool,
 }
 
+const JS: &str = "// Node implementation for {ID} ({RT} persistent worker).
+// Business errors: throw Object.assign(new Error(\"message\"), { code: \"declared_code\" });
+export default async function execute(input, _ctx) {
+  return { ok: true, echo: input };
+}
+";
+
+const TS: &str = "// Node implementation for {ID} (Bun TypeScript persistent worker).
+// Business errors: throw Object.assign(new Error(\"message\"), { code: \"declared_code\" });
+export default async function execute(input: Record<string, unknown>, _ctx: unknown) {
+  return { ok: true, echo: input };
+}
+";
+
+const PY: &str = "# Node implementation for {ID} (Python 3 persistent worker).
+# Business errors: raise an exception with a `code` attribute declared in the contract.
+def execute(input, ctx):
+    return {\"ok\": True, \"echo\": input}
+";
+
+const RUBY: &str = "# Node implementation for {ID} (Ruby persistent worker).
+# Business errors: raise BlokError.new(\"declared_code\", \"message\")
+def execute(input, ctx)
+  { \"ok\" => true, \"echo\" => input }
+end
+";
+
+const PHP: &str = "<?php
+// Node implementation for {ID} (PHP persistent worker).
+// Business errors: throw new BlokError('declared_code', 'message');
+return function (array $input, array $ctx): array {
+    return ['ok' => true, 'echo' => $input];
+};
+";
+
+const ELIXIR: &str = "# Node implementation for {ID} (Elixir persistent worker).
+# Business errors: raise Blok.Error, code: \"declared_code\", message: \"...\"
+# The module name must be unique across the project's Elixir handlers.
+defmodule Nodes.{MOD} do
+  def execute(input, _ctx), do: %{\"ok\" => true, \"echo\" => input}
+end
+";
+
+const GO: &str =
+    "// Node implementation for {ID} (Go persistent worker, built into .blok/build/go/).
+// Standard library only; the package clause is rewritten at build time.
+package handler
+
+// NodeError carries a code declared in the contract's \"errors\".
+type NodeError struct{ code, message string }
+
+func (e NodeError) Error() string { return e.message }
+func (e NodeError) Code() string  { return e.code }
+
+func Execute(input map[string]any, ctx map[string]any) (any, error) {
+\t_ = ctx // runId, nodeId, connections
+\treturn map[string]any{\"ok\": true, \"echo\": input}, nil
+}
+";
+
+const RUST: &str =
+    "// Node implementation for {ID} (Rust persistent worker, built into .blok/build/rust/).
+// In scope without imports: `NodeError::new(code, message)` for declared business errors.
+use serde_json::{Value, json};
+
+pub fn execute(input: Value, _ctx: Value) -> Result<Value, NodeError> {
+    Ok(json!({ \"ok\": true, \"echo\": input }))
+}
+";
+
+const SWIFT: &str =
+    "// Node implementation for {ID} (Swift persistent worker, built into .blok/build/swift/).
+import Foundation
+
+/// Thrown for business errors; `code` must be declared in the contract's \"errors\".
+struct NodeError: Error {
+    let code: String
+    let message: String
+}
+
+func execute(_ input: [String: Any], _ ctx: [String: Any]) throws -> Any {
+    return [\"ok\": true, \"echo\": input]
+}
+";
+
+const JAVA: &str =
+    "// Node implementation for {ID} (Java persistent worker, built into .blok/build/java/).
+import java.util.Map;
+
+final class {CLS} {
+    /** Thrown for business errors; the code must be declared in the contract's \"errors\". */
+    static final class NodeError extends RuntimeException {
+        private final String code;
+
+        NodeError(String code, String message) {
+            super(message);
+            this.code = code;
+        }
+
+        public String getCode() {
+            return code;
+        }
+    }
+
+    static Object execute(Map<String, Object> input, Map<String, Object> ctx) {
+        return Map.of(\"ok\", true, \"echo\", input);
+    }
+}
+";
+
+const KOTLIN: &str =
+    "// Node implementation for {ID} (Kotlin persistent worker, built into .blok/build/kotlin/).
+
+/** Thrown for business errors; `code` must be declared in the contract's \"errors\". */
+class NodeError(val code: String, message: String) : Exception(message)
+
+fun execute(input: Map<String, Any?>, ctx: Map<String, Any?>): Any? =
+    mapOf(\"ok\" to true, \"echo\" to input)
+";
+
+const CSHARP: &str =
+    "// Node implementation for {ID} (C# persistent worker, built into .blok/build/csharp/).
+// Do not declare a namespace: one is added per handler at build time.
+using System.Text.Json.Nodes;
+
+/// Thrown for business errors; Code must be declared in the contract's \"errors\".
+public sealed class NodeError(string code, string message) : Exception(message)
+{
+    public string Code { get; } = code;
+}
+
+public static class {CLS}
+{
+    public static object Execute(JsonObject input, JsonObject ctx) =>
+        new Dictionary<string, object?> { [\"ok\"] = true, [\"echo\"] = input };
+}
+";
+
+const DART: &str =
+    "// Node implementation for {ID} (Dart persistent worker, built into .blok/build/dart/).
+
+/// Thrown for business errors; `code` must be declared in the contract's \"errors\".
+class NodeError implements Exception {
+  final String code;
+  final String message;
+  NodeError(this.code, this.message);
+
+  @override
+  String toString() => message;
+}
+
+Map<String, Object?> execute(Map<String, dynamic> input, Map<String, dynamic> ctx) {
+  return {'ok': true, 'echo': input};
+}
+";
+
+/// (runtime, extension, template, toolchain, compiled)
+type Spec = (&'static str, &'static str, &'static str, &'static str, bool);
+
+const SPECS: [Spec; 13] = [
+    (RUNTIME_NODEJS, "mjs", JS, "node", false),
+    (RUNTIME_BUN, "ts", TS, "bun", false),
+    (RUNTIME_PYTHON3, "py", PY, "python3", false),
+    (RUNTIME_RUBY, "rb", RUBY, "ruby", false),
+    (RUNTIME_PHP, "php", PHP, "php", false),
+    (RUNTIME_ELIXIR, "ex", ELIXIR, "elixir", false),
+    (RUNTIME_GO, "go", GO, "go", true),
+    (RUNTIME_RUST, "rs", RUST, "cargo", true),
+    (RUNTIME_SWIFT, "swift", SWIFT, "swift", true),
+    (RUNTIME_JAVA, "java", JAVA, "javac", true),
+    (RUNTIME_KOTLIN, "kt", KOTLIN, "kotlinc", true),
+    (RUNTIME_CSHARP, "cs", CSHARP, "dotnet", true),
+    (RUNTIME_DART, "dart", DART, "dart", true),
+];
+
+/// Renders the starter handler for `canonical_rt`; unknown runtimes fall back to Node.js.
 pub fn render_node_template(canonical_rt: &str, node_id: &str, stem: &str) -> NodeTemplate {
-    if let Some(sidecar) = render_compiled_sidecar(canonical_rt, node_id, stem) {
-        return sidecar;
-    }
-    if let Some(sidecar) = render_scripting_sidecar(canonical_rt, node_id, stem) {
-        return sidecar;
-    }
-    match canonical_rt {
-        RUNTIME_BUN => tpl(
-            RUNTIME_BUN,
-            "ts",
-            None,
-            format!(
-                "// Node implementation for {node_id} (Bun TypeScript persistent worker)\n\
-                 export default async function execute(input: Record<string, unknown>, _ctx: unknown) {{\n\
-                 \x20 return {{ ok: true, echo: input }};\n\
-                 }}\n"
-            ),
-        ),
-        RUNTIME_PYTHON3 => tpl(
-            RUNTIME_PYTHON3,
-            "py",
-            None,
-            format!(
-                "# Node implementation for {node_id} (Python 3 persistent worker)\n\
-                 def execute(input, ctx):\n\
-                 \x20   return {{\"ok\": True, \"echo\": input}}\n"
-            ),
-        ),
-        _ => tpl(
-            RUNTIME_NODEJS,
-            "mjs",
-            None,
-            format!(
-                "// Node implementation for {node_id} ({RUNTIME_NODEJS} persistent worker)\n\
-                 export default async function execute(input, _ctx) {{\n\
-                 \x20 return {{ ok: true, echo: input }};\n\
-                 }}\n"
-            ),
-        ),
-    }
-}
-
-fn render_compiled_sidecar(canonical_rt: &str, node_id: &str, stem: &str) -> Option<NodeTemplate> {
+    let (runtime_id, ext, template, toolchain, compiled) = SPECS
+        .iter()
+        .copied()
+        .find(|spec| spec.0 == canonical_rt)
+        .unwrap_or(SPECS[0]);
+    let domain = node_id.split('/').next().unwrap_or_default();
     let cls = pascal_case(stem);
-    Some(match canonical_rt {
-        RUNTIME_GO => tpl(
-            RUNTIME_GO,
-            "go",
-            Some(9001),
-            format!(
-                "// gRPC sidecar node {node_id} (sdks/go — register with your Go sidecar on port 9001)\n\
-                 package nodes\n\n\
-                 func Execute(input map[string]any) (map[string]any, error) {{\n\
-                 \x20\treturn map[string]any{{\"ok\": true, \"echo\": input}}, nil\n\
-                 }}\n"
-            ),
-        ),
-        RUNTIME_RUST => tpl(
-            RUNTIME_RUST,
-            "rs",
-            Some(9002),
-            format!(
-                "// gRPC sidecar node {node_id} (sdks/rust — port 9002)\n\
-                 use serde_json::{{Value, json}};\n\n\
-                 pub fn execute(input: Value) -> Value {{\n\
-                 \x20   json!({{ \"ok\": true, \"echo\": input }})\n\
-                 }}\n"
-            ),
-        ),
-        RUNTIME_JAVA => tpl(
-            RUNTIME_JAVA,
-            "java",
-            Some(9003),
-            format!(
-                "// gRPC sidecar node {node_id} (sdks/java — port 9003)\n\
-                 import java.util.Map;\n\n\
-                 public final class {cls}Node {{\n\
-                 \x20 public static Map<String, Object> execute(Map<String, Object> input) {{\n\
-                 \x20   return Map.of(\"ok\", true, \"echo\", input);\n\
-                 \x20 }}\n\
-                 }}\n"
-            ),
-        ),
-        RUNTIME_KOTLIN => tpl(
-            RUNTIME_KOTLIN,
-            "kt",
-            Some(9011),
-            format!(
-                "// gRPC sidecar node {node_id} (sdks/kotlin — port 9011)\n\
-                 fun execute(input: Map<String, Any?>): Map<String, Any?> =\n\
-                 \x20   mapOf(\"ok\" to true, \"echo\" to input)\n"
-            ),
-        ),
-        RUNTIME_CSHARP => tpl(
-            RUNTIME_CSHARP,
-            "cs",
-            Some(9004),
-            format!(
-                "// gRPC sidecar node {node_id} (sdks/csharp — port 9004)\n\
-                 using System.Collections.Generic;\n\n\
-                 public static class {cls}Node {{\n\
-                 \x20 public static Dictionary<string, object?> Execute(Dictionary<string, object?> input) =>\n\
-                 \x20   new() {{ [\"ok\"] = true, [\"echo\"] = input }};\n\
-                 }}\n"
-            ),
-        ),
-        _ => return None,
-    })
-}
-
-fn render_scripting_sidecar(canonical_rt: &str, node_id: &str, stem: &str) -> Option<NodeTemplate> {
-    let cls = pascal_case(stem);
-    Some(match canonical_rt {
-        RUNTIME_PHP => tpl(
-            RUNTIME_PHP,
-            "php",
-            Some(9005),
-            format!(
-                "<?php\n// gRPC sidecar node {node_id} (sdks/php — port 9005)\n\
-                 return function (array $input): array {{\n\
-                 \x20   return ['ok' => true, 'echo' => $input];\n\
-                 }};\n"
-            ),
-        ),
-        RUNTIME_RUBY => tpl(
-            RUNTIME_RUBY,
-            "rb",
-            Some(9006),
-            format!(
-                "# gRPC sidecar node {node_id} (sdks/ruby — port 9006)\n\
-                 def execute(input, _ctx)\n\
-                 \x20 {{ ok: true, echo: input }}\n\
-                 end\n"
-            ),
-        ),
-        RUNTIME_ELIXIR => tpl(
-            RUNTIME_ELIXIR,
-            "ex",
-            Some(10010),
-            format!(
-                "# gRPC sidecar node {node_id} (sdks/elixir — port 10010)\n\
-                 defmodule BlokNode.{cls} do\n\
-                 \x20 def execute(input, _ctx), do: %{{ok: true, echo: input}}\n\
-                 end\n"
-            ),
-        ),
-        RUNTIME_SWIFT => tpl(
-            RUNTIME_SWIFT,
-            "swift",
-            Some(9008),
-            format!(
-                "// gRPC sidecar node {node_id} (sdks/swift — port 9008)\n\
-                 func execute(_ input: [String: Any]) -> [String: Any] {{\n\
-                 \x20 return [\"ok\": true, \"echo\": input]\n\
-                 }}\n"
-            ),
-        ),
-        RUNTIME_DART => tpl(
-            RUNTIME_DART,
-            "dart",
-            Some(9009),
-            format!(
-                "// gRPC sidecar node {node_id} (sdks/dart — port 9009)\n\
-                 Map<String, dynamic> execute(Map<String, dynamic> input) {{\n\
-                 \x20 return {{'ok': true, 'echo': input}};\n\
-                 }}\n"
-            ),
-        ),
-        _ => return None,
-    })
-}
-
-fn tpl(
-    runtime_id: &'static str,
-    ext: &'static str,
-    sidecar_port: Option<u16>,
-    source: String,
-) -> NodeTemplate {
+    let source = template
+        .replace("{ID}", node_id)
+        .replace("{RT}", runtime_id)
+        .replace("{CLS}", &cls)
+        .replace("{MOD}", &format!("{}.{cls}", pascal_case(domain)));
     NodeTemplate {
         runtime_id,
         ext,
         source,
-        sidecar_port,
+        toolchain,
+        compiled,
     }
 }
 
 fn pascal_case(raw: &str) -> String {
-    raw.split(|c: char| !c.is_ascii_alphanumeric())
+    let joined: String = raw
+        .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|s| !s.is_empty())
         .map(|part| {
             let mut chars = part.chars();
@@ -213,5 +231,34 @@ fn pascal_case(raw: &str) -> String {
                 None => String::new(),
             }
         })
-        .collect()
+        .collect();
+    if joined.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("N{joined}")
+    } else if joined.is_empty() {
+        "Handler".to_owned()
+    } else {
+        joined
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_language_renders_its_own_extension_and_names() {
+        let java = render_node_template(RUNTIME_JAVA, "billing/send-invoice@1", "send-invoice");
+        assert_eq!(java.ext, "java");
+        assert!(java.source.contains("final class SendInvoice"));
+        assert!(java.compiled);
+        let ex = render_node_template(RUNTIME_ELIXIR, "billing/send-invoice@1", "send-invoice");
+        assert!(ex.source.contains("defmodule Nodes.Billing.SendInvoice do"));
+        let fallback = render_node_template("runtime.unknown", "a/b@1", "b");
+        assert_eq!(fallback.runtime_id, RUNTIME_NODEJS);
+        for spec in SPECS {
+            let t = render_node_template(spec.0, "x/y@1", "y");
+            assert!(!t.source.contains("{ID}") && !t.source.contains("{CLS}"));
+            assert!(t.source.contains("x/y@1"), "{} names its node", spec.0);
+        }
+    }
 }

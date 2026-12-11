@@ -1,14 +1,19 @@
-//! Persistent local multi-runtime worker pool (`node`, `bun`, `python3`) over NDJSON stdio.
+//! Persistent local multi-runtime worker pool over NDJSON stdio.
 //!
-//! Enforces the zero process-per-step rule: at most ONE long-lived worker process is spawned
-//! lazily per runtime kind and reused across all invocations. User stdout (`console.log` / `print`)
-//! is redirected to stderr so the JSON protocol stream on stdout is never corrupted.
+//! Enforces the zero process-per-step rule: long-lived worker processes are spawned lazily per
+//! runtime and reused across all invocations. Every language speaks the same protocol:
+//!
+//! - request line (stdin): `{"module": "<abs handler path>", "input": {..}, "ctx": {runId, nodeId, connections}}`
+//! - response frame (stdout): `\x1e` + `{"ok": true, "output": ..}` or `{"ok": false, "code", "message"}` + `\n`
+//!
+//! The leading ASCII record separator (`\x1e`) marks protocol frames; any other stdout bytes are user
+//! output and are forwarded to stderr, so a stray `print` can never corrupt the stream.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 use blok_domain::{
@@ -19,15 +24,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
 const MAX_RESPONSE_LINE_BYTES: u64 = 16 * 1024 * 1024;
+/// ASCII record separator that opens every protocol frame on a worker's stdout.
+const FRAME_MARKER: u8 = 0x1e;
 
 const JS_WORKER_SCRIPT: &str = r#"
 import readline from "node:readline";
 import { pathToFileURL } from "node:url";
 
 const protoWrite = process.stdout.write.bind(process.stdout);
+const frame = (obj) => protoWrite("\x1e" + JSON.stringify(obj) + "\n");
 process.stdout.write = process.stderr.write.bind(process.stderr);
 console.log = (...args) => process.stderr.write(args.join(" ") + "\n");
 console.info = console.log;
@@ -46,15 +54,15 @@ for await (const line of rl) {
     }
     const fn = mod.default ?? mod.execute;
     if (typeof fn !== "function") {
-      protoWrite(JSON.stringify({ ok: false, code: "invalid_handler", message: `Module ${req.module} must export a default or execute(input, ctx) function.` }) + "\n");
+      frame({ ok: false, code: "invalid_handler", message: `Module ${req.module} must export a default or execute(input, ctx) function.` });
       continue;
     }
     const output = await fn(req.input, req.ctx);
-    protoWrite(JSON.stringify({ ok: true, output: output ?? {} }) + "\n");
+    frame({ ok: true, output: output ?? {} });
   } catch (err) {
     const code = typeof err?.code === "string" && err.code ? err.code : "node_runtime_error";
     const message = err instanceof Error ? err.message : String(err);
-    protoWrite(JSON.stringify({ ok: false, code, message }) + "\n");
+    frame({ ok: false, code, message });
   }
 }
 "#;
@@ -65,6 +73,10 @@ import importlib.util, json, sys
 proto_out = sys.stdout
 sys.stdout = sys.stderr
 cache = {}
+
+def frame(obj):
+    proto_out.write("\x1e" + json.dumps(obj) + "\n")
+    proto_out.flush()
 
 def load_mod(path):
     mod = cache.get(path)
@@ -86,18 +98,15 @@ for line in sys.stdin:
         mod = load_mod(req["module"])
         fn = getattr(mod, "execute", None) or getattr(mod, "run", None)
         if not callable(fn):
-            proto_out.write(json.dumps({"ok": False, "code": "invalid_handler", "message": f"Module {req['module']} must define execute(input, ctx)."}) + "\n")
-            proto_out.flush()
+            frame({"ok": False, "code": "invalid_handler", "message": f"Module {req['module']} must define execute(input, ctx)."})
             continue
         out = fn(req["input"], req["ctx"])
-        proto_out.write(json.dumps({"ok": True, "output": out if out is not None else {}}) + "\n")
-        proto_out.flush()
+        frame({"ok": True, "output": out if out is not None else {}})
     except Exception as exc:
         code = getattr(exc, "code", None)
         if not isinstance(code, str) or not code:
             code = "node_runtime_error"
-        proto_out.write(json.dumps({"ok": False, "code": code, "message": str(exc)}) + "\n")
-        proto_out.flush()
+        frame({"ok": False, "code": code, "message": str(exc)})
 "#;
 
 /// Local script runtime backed by a single persistent OS child process.
@@ -125,18 +134,55 @@ impl LocalWorkerKind {
         }
     }
 
-    fn spawn_command(self) -> Command {
-        let mut cmd = Command::new(self.binary());
-        match self {
-            Self::NodeJs => {
-                cmd.args(["--input-type=module", "-e", JS_WORKER_SCRIPT]);
-            }
-            Self::Bun => {
-                cmd.args(["-e", JS_WORKER_SCRIPT]);
-            }
-            Self::Python3 => {
-                cmd.args(["-u", "-c", PYTHON_WORKER_SCRIPT]);
-            }
+    /// The interpreter command line that boots this runtime's persistent worker.
+    pub fn launch(self) -> WorkerLaunch {
+        let args: &[&str] = match self {
+            Self::NodeJs => &["--input-type=module", "-e", JS_WORKER_SCRIPT],
+            Self::Bun => &["-e", JS_WORKER_SCRIPT],
+            Self::Python3 => &["-u", "-c", PYTHON_WORKER_SCRIPT],
+        };
+        WorkerLaunch::new(
+            self.runtime_id(),
+            crate::probe::tool_binary(self.binary()),
+            args.iter().copied(),
+        )
+    }
+}
+
+/// How to start one persistent worker process: an interpreter plus its bootstrap script, or a
+/// worker binary built ahead of time (compiled languages). Every slot of a pool runs this command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerLaunch {
+    pub runtime_id: String,
+    pub program: String,
+    pub args: Vec<String>,
+    pub cwd: Option<PathBuf>,
+}
+
+impl WorkerLaunch {
+    pub fn new<I, S>(runtime_id: &str, program: impl Into<String>, args: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        Self {
+            runtime_id: runtime_id.to_owned(),
+            program: program.into(),
+            args: args.into_iter().map(Into::into).collect(),
+            cwd: None,
+        }
+    }
+
+    pub fn with_cwd(mut self, cwd: impl Into<PathBuf>) -> Self {
+        self.cwd = Some(cwd.into());
+        self
+    }
+
+    fn command(&self) -> Command {
+        let mut cmd = Command::new(&self.program);
+        cmd.args(&self.args);
+        if let Some(cwd) = &self.cwd {
+            cmd.current_dir(cwd);
         }
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -173,18 +219,23 @@ impl Drop for RunningWorker {
     }
 }
 
+type Slot = Arc<Mutex<Option<RunningWorker>>>;
+type SlotGuard = OwnedMutexGuard<Option<RunningWorker>>;
+
 /// Persistent lazy-scaled worker pool for one runtime kind (reuses idle processes,
 /// spawns up to `pool_size` workers on concurrent bursts, auto-restarts on transport failure).
 pub struct PersistentLocalWorker {
-    kind: LocalWorkerKind,
-    slots: Vec<Mutex<Option<RunningWorker>>>,
+    launch: Arc<WorkerLaunch>,
+    slots: Vec<Slot>,
+    /// Whether each slot currently holds a running worker (busy or idle).
+    live: Vec<Arc<AtomicBool>>,
     next_slot: AtomicUsize,
 }
 
 impl std::fmt::Debug for PersistentLocalWorker {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PersistentLocalWorker")
-            .field("kind", &self.kind)
+            .field("runtime", &self.launch.runtime_id)
             .field("pool_size", &self.slots.len())
             .finish_non_exhaustive()
     }
@@ -200,40 +251,88 @@ fn default_pool_size() -> usize {
 }
 
 impl PersistentLocalWorker {
-    pub fn new(kind: LocalWorkerKind) -> Self {
-        Self::with_pool_size(kind, default_pool_size())
+    pub fn new(launch: Arc<WorkerLaunch>) -> Self {
+        Self::with_pool_size(launch, default_pool_size())
     }
 
-    pub fn with_pool_size(kind: LocalWorkerKind, pool_size: usize) -> Self {
+    pub fn with_pool_size(launch: Arc<WorkerLaunch>, pool_size: usize) -> Self {
         let count = pool_size.clamp(1, 16);
-        let slots = (0..count).map(|_| Mutex::new(None)).collect();
+        let slots = (0..count).map(|_| Arc::new(Mutex::new(None))).collect();
+        let live = (0..count)
+            .map(|_| Arc::new(AtomicBool::new(false)))
+            .collect();
         Self {
-            kind,
+            launch,
             slots,
+            live,
             next_slot: AtomicUsize::new(0),
         }
     }
 
-    async fn acquire_slot(&self) -> tokio::sync::MutexGuard<'_, Option<RunningWorker>> {
-        // Prefer an idle already-spawned worker so sequential traffic keeps RAM at 1 process.
+    /// Picks a slot: an idle running worker if there is one; otherwise, when the pool can grow,
+    /// a new worker starts in the background and the request takes whichever comes first — that
+    /// worker once it answers, or a busy one freeing up — so a burst never waits for an
+    /// interpreter or VM boot it does not need. With no running worker at all, the caller spawns.
+    async fn acquire_slot(&self) -> (usize, SlotGuard) {
         let mut first_empty = None;
         for (idx, slot) in self.slots.iter().enumerate() {
-            if let Ok(guard) = slot.try_lock() {
+            if let Ok(guard) = Arc::clone(slot).try_lock_owned() {
                 if guard.is_some() {
-                    return guard;
+                    return (idx, guard);
                 }
                 if first_empty.is_none() {
-                    first_empty = Some(idx);
+                    first_empty = Some((idx, guard));
                 }
             }
         }
-        if let Some(idx) = first_empty
-            && let Ok(guard) = self.slots[idx].try_lock()
-        {
-            return guard;
+        let busy = (0..self.slots.len()).find(|i| {
+            self.live[*i].load(Ordering::Acquire)
+                && first_empty.as_ref().is_none_or(|(e, _)| e != i)
+        });
+        match (first_empty, busy) {
+            (Some((idx, guard)), Some(busy_idx)) => self.race_growth(idx, guard, busy_idx).await,
+            (Some(empty), None) => empty,
+            (None, _) => {
+                // Every slot is busy or still booting: queue on a running worker when there is one,
+                // never behind a worker that is still starting.
+                let len = self.slots.len();
+                let start = self.next_slot.fetch_add(1, Ordering::Relaxed);
+                let idx = (0..len)
+                    .map(|offset| (start + offset) % len)
+                    .find(|i| self.live[*i].load(Ordering::Acquire))
+                    .unwrap_or(start % len);
+                (idx, Arc::clone(&self.slots[idx]).lock_owned().await)
+            }
         }
-        let idx = self.next_slot.fetch_add(1, Ordering::Relaxed) % self.slots.len();
-        self.slots[idx].lock().await
+    }
+
+    async fn race_growth(
+        &self,
+        idx: usize,
+        mut guard: SlotGuard,
+        busy_idx: usize,
+    ) -> (usize, SlotGuard) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let launch = Arc::clone(&self.launch);
+        let live = Arc::clone(&self.live[idx]);
+        tokio::spawn(async move {
+            let node_id = launch.runtime_id.clone();
+            if let Ok(mut worker) = spawn_worker(&launch, &node_id) {
+                if probe(&mut worker, &node_id).await.is_ok() {
+                    *guard = Some(worker);
+                    live.store(true, Ordering::Release);
+                } else {
+                    let _ = worker.child.start_kill();
+                }
+            }
+            // If the request already took the busy worker, the new one simply stays in its slot.
+            let _ = tx.send(guard);
+        });
+        let busy = Arc::clone(&self.slots[busy_idx]).lock_owned();
+        tokio::select! {
+            guard = busy => (busy_idx, guard),
+            Ok(guard) = rx => (idx, guard),
+        }
     }
 
     /// Invokes `module_path` inside a pooled persistent worker process (zero re-spawn per step).
@@ -246,24 +345,23 @@ impl PersistentLocalWorker {
         input: &Value,
         ctx: &NodeContext,
     ) -> Result<Value, BlokError> {
-        let mut guard = self.acquire_slot().await;
+        let (idx, mut guard) = self.acquire_slot().await;
         // Take ownership out of the Mutex while in flight; only put back on clean protocol completion.
+        // The slot stays `live` while busy: that is what lets a burst wait on it instead of booting.
         let mut worker = match guard.take() {
             Some(existing) => existing,
-            None => spawn_worker(self.kind, node_id)?,
+            None => spawn_worker(&self.launch, node_id)?,
         };
 
         let result = send_and_recv(&mut worker, node_id, module_path, input, ctx).await;
         match result {
-            Ok(Ok(val)) => {
+            Ok(outcome) => {
                 *guard = Some(worker);
-                Ok(val)
-            }
-            Ok(Err(node_err)) => {
-                *guard = Some(worker);
-                Err(node_err)
+                self.live[idx].store(true, Ordering::Release);
+                outcome
             }
             Err(transport_err) => {
+                self.live[idx].store(false, Ordering::Release);
                 let _ = worker.child.start_kill();
                 Err(transport_err)
             }
@@ -271,15 +369,56 @@ impl PersistentLocalWorker {
     }
 }
 
-fn spawn_worker(kind: LocalWorkerKind, node_id: &str) -> Result<RunningWorker, BlokError> {
-    let mut child = kind.spawn_command().spawn().map_err(|e| {
+impl PersistentLocalWorker {
+    /// Starts the first worker process ahead of traffic and waits for its first protocol frame.
+    pub async fn prewarm(&self) -> Result<(), BlokError> {
+        let Some(slot) = self.slots.first() else {
+            return Ok(());
+        };
+        let mut guard = slot.lock().await;
+        if guard.is_some() {
+            return Ok(());
+        }
+        let node_id = self.launch.runtime_id.clone();
+        let mut worker = spawn_worker(&self.launch, &node_id)?;
+        match probe(&mut worker, &node_id).await {
+            Ok(()) => {
+                *guard = Some(worker);
+                self.live[0].store(true, Ordering::Release);
+                Ok(())
+            }
+            Err(err) => {
+                let _ = worker.child.start_kill();
+                Err(err)
+            }
+        }
+    }
+}
+
+/// Round-trips a request for no module: every bootstrap answers it with an `invalid_handler`
+/// frame, which proves the process is up and speaking the protocol.
+async fn probe(worker: &mut RunningWorker, node_id: &str) -> Result<(), BlokError> {
+    let payload = "{\"module\":\"\",\"input\":{},\"ctx\":{\"runId\":\"\",\"nodeId\":\"\",\"connections\":{}}}\n";
+    worker
+        .stdin
+        .write_all(payload.as_bytes())
+        .await
+        .map_err(|e| BlokError::unexpected(format!("write worker stdin: {e}"), node_id))?;
+    worker
+        .stdin
+        .flush()
+        .await
+        .map_err(|e| BlokError::unexpected(format!("flush worker stdin: {e}"), node_id))?;
+    read_frame(&mut worker.stdout, node_id).await.map(|_| ())
+}
+
+fn spawn_worker(launch: &WorkerLaunch, node_id: &str) -> Result<RunningWorker, BlokError> {
+    let mut child = launch.command().spawn().map_err(|e| {
         BlokError::new(
             "missing_host_runtime",
             format!(
                 "Failed to start persistent {} worker ({}): {e}. Ensure `{}` is installed and on PATH.",
-                kind.runtime_id(),
-                kind.binary(),
-                kind.binary()
+                launch.runtime_id, launch.program, launch.program
             ),
             node_id,
             ErrorCategory::Configuration,
@@ -334,27 +473,7 @@ async fn send_and_recv(
         .await
         .map_err(|e| BlokError::unexpected(format!("flush worker stdin: {e}"), node_id))?;
 
-    let mut line_buf = Vec::new();
-    let n = (&mut worker.stdout)
-        .take(MAX_RESPONSE_LINE_BYTES)
-        .read_until(b'\n', &mut line_buf)
-        .await
-        .map_err(|e| BlokError::unexpected(format!("read worker stdout: {e}"), node_id))?;
-    if n == 0 {
-        return Err(BlokError::unexpected(
-            "persistent worker exited before returning a response",
-            node_id,
-        ));
-    }
-    if line_buf.last() != Some(&b'\n') && n as u64 >= MAX_RESPONSE_LINE_BYTES {
-        return Err(BlokError::unexpected(
-            "persistent worker response exceeded maximum line size",
-            node_id,
-        ));
-    }
-    let line = String::from_utf8(line_buf)
-        .map_err(|e| BlokError::unexpected(format!("worker stdout invalid UTF-8: {e}"), node_id))?;
-
+    let line = read_frame(&mut worker.stdout, node_id).await?;
     let resp: WorkerResponse = serde_json::from_str(&line).map_err(|e| {
         let preview: String = line.chars().take(160).collect();
         BlokError::unexpected(
@@ -373,10 +492,60 @@ async fn send_and_recv(
     }
 }
 
-/// Shared pool maintaining at most one persistent worker per local runtime kind.
+/// Reads stdout until the next protocol frame (`\x1e{..}\n`). Bytes before the marker are user
+/// output (a stray `print`, native code writing to fd 1) and are forwarded to stderr.
+async fn read_frame(
+    stdout: &mut BufReader<ChildStdout>,
+    node_id: &str,
+) -> Result<String, BlokError> {
+    loop {
+        let mut line_buf = Vec::new();
+        let n = (&mut *stdout)
+            .take(MAX_RESPONSE_LINE_BYTES)
+            .read_until(b'\n', &mut line_buf)
+            .await
+            .map_err(|e| BlokError::unexpected(format!("read worker stdout: {e}"), node_id))?;
+        if n == 0 {
+            return Err(BlokError::unexpected(
+                "persistent worker exited before returning a response",
+                node_id,
+            ));
+        }
+        if line_buf.last() != Some(&b'\n') && n as u64 >= MAX_RESPONSE_LINE_BYTES {
+            return Err(BlokError::unexpected(
+                "persistent worker response exceeded maximum line size",
+                node_id,
+            ));
+        }
+        let Some(marker) = line_buf.iter().position(|b| *b == FRAME_MARKER) else {
+            forward_user_output(&line_buf);
+            continue;
+        };
+        forward_user_output(&line_buf[..marker]);
+        let frame = line_buf.split_off(marker + 1);
+        return String::from_utf8(frame).map_err(|e| {
+            BlokError::unexpected(format!("worker stdout invalid UTF-8: {e}"), node_id)
+        });
+    }
+}
+
+fn forward_user_output(bytes: &[u8]) {
+    use std::io::Write as _;
+    if bytes.is_empty() {
+        return;
+    }
+    let mut err = std::io::stderr().lock();
+    let _ = err.write_all(bytes);
+    if bytes.last() != Some(&b'\n') {
+        let _ = err.write_all(b"\n");
+    }
+    let _ = err.flush();
+}
+
+/// Shared pool maintaining one persistent worker pool per runtime (keyed by runtime id).
 #[derive(Debug, Default)]
 pub struct LocalWorkerPool {
-    workers: Mutex<BTreeMap<LocalWorkerKind, Arc<PersistentLocalWorker>>>,
+    workers: Mutex<BTreeMap<String, Arc<PersistentLocalWorker>>>,
 }
 
 impl LocalWorkerPool {
@@ -384,19 +553,19 @@ impl LocalWorkerPool {
         Self::default()
     }
 
-    pub async fn worker_for(&self, kind: LocalWorkerKind) -> Arc<PersistentLocalWorker> {
+    pub async fn worker_for(&self, launch: &Arc<WorkerLaunch>) -> Arc<PersistentLocalWorker> {
         let mut map = self.workers.lock().await;
         Arc::clone(
-            map.entry(kind)
-                .or_insert_with(|| Arc::new(PersistentLocalWorker::new(kind))),
+            map.entry(launch.runtime_id.clone())
+                .or_insert_with(|| Arc::new(PersistentLocalWorker::new(Arc::clone(launch)))),
         )
     }
 }
 
-/// `NodeHandler` executing a local `.mjs`/`.js`/`.ts`/`.py` module inside a shared `LocalWorkerPool`.
+/// `NodeHandler` executing a local handler file (any language) inside a shared `LocalWorkerPool`.
 pub struct LocalScriptNodeHandler {
     contract: NodeContract,
-    kind: LocalWorkerKind,
+    launch: Arc<WorkerLaunch>,
     module_path: PathBuf,
     pool: Arc<LocalWorkerPool>,
 }
@@ -405,7 +574,7 @@ impl std::fmt::Debug for LocalScriptNodeHandler {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LocalScriptNodeHandler")
             .field("id", &self.contract.id)
-            .field("kind", &self.kind)
+            .field("runtime", &self.launch.runtime_id)
             .field("module_path", &self.module_path)
             .finish_non_exhaustive()
     }
@@ -414,13 +583,13 @@ impl std::fmt::Debug for LocalScriptNodeHandler {
 impl LocalScriptNodeHandler {
     pub fn new(
         contract: NodeContract,
-        kind: LocalWorkerKind,
+        launch: Arc<WorkerLaunch>,
         module_path: PathBuf,
         pool: Arc<LocalWorkerPool>,
     ) -> Self {
         Self {
             contract,
-            kind,
+            launch,
             module_path,
             pool,
         }
@@ -434,7 +603,7 @@ impl NodeHandler for LocalScriptNodeHandler {
     }
 
     async fn run(&self, input: Value, ctx: &NodeContext) -> Result<Value, BlokError> {
-        let worker = self.pool.worker_for(self.kind).await;
+        let worker = self.pool.worker_for(&self.launch).await;
         worker
             .execute(&self.contract.id, &self.module_path, &input, ctx)
             .await
@@ -503,7 +672,7 @@ mod tests {
             NodeContext::new(contract, Arc::new(NoopLogger))
         };
         let worker = Arc::new(PersistentLocalWorker::with_pool_size(
-            LocalWorkerKind::Python3,
+            Arc::new(LocalWorkerKind::Python3.launch()),
             2,
         ));
 

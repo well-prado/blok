@@ -1,8 +1,8 @@
 //! Project engine bootstrap uniting S10 secrets, locked WASI 0.2 nodes, gRPC sidecars,
-//! persistent local workers (`node`, `bun`, `python3`), and `blokctl run`.
+//! persistent local workers (`node`, `bun`, `python3`, and the polyglot languages), and `blokctl run`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -17,7 +17,10 @@ use blok_engine::{
 use blok_registry::{BlokLockfile, PackageKind, safe_rel_path, verify_sri};
 use blok_runtime_grpc::GrpcSidecarPlugin;
 use blok_runtime_wasm::{WasiNodeHandler, WasmHost, WasmHostConfig};
-use blok_triggers::{LocalScriptNodeHandler, LocalWorkerPool, discover_local_handler};
+use blok_triggers::{
+    LocalScriptNodeHandler, LocalWorkerPool, PolyHandler, PolyglotNodeHandler, PolyglotWorkers,
+    discover_local_handler, discover_poly_handler,
+};
 use serde_json::{Value, json};
 
 use crate::project::{BlokProjectConfig, ConnectionSecretsFile, cli_io, load_project_units};
@@ -41,6 +44,8 @@ pub(crate) struct AssembledProjectEngine {
     pub workflows: Vec<(String, Workflow)>,
     pub contracts: Vec<NodeContract>,
     pub shapes: BTreeMap<String, WorkflowShape>,
+    /// Lazily built polyglot workers, if the project has any non-JS/Python handlers.
+    pub polyglot: Option<Arc<PolyglotWorkers>>,
 }
 
 /// Shared DRY builder uniting S10 secrets, SRI-verified WASI 0.2 nodes, gRPC sidecars (all 10 Blok 2
@@ -74,32 +79,21 @@ pub(crate) async fn build_project_engine(
     let mut registered_ids = register_locked_wasi_nodes(project_dir, &mut builder)?;
     let grpc_contracts =
         register_grpc_sidecar_nodes(project, &mut builder, &mut registered_ids).await?;
-    let prefer_bun = project.runtimes.enabled.contains_key(RUNTIME_BUN);
-    let worker_pool = Arc::new(LocalWorkerPool::new());
     let mut contracts: Vec<NodeContract> = loaded.contracts.values().cloned().collect();
     for c in grpc_contracts {
         if !contracts.iter().any(|existing| existing.id == c.id) {
             contracts.push(c);
         }
     }
-
-    for (id, contract) in loaded.contracts {
-        if registered_ids.contains(&id) {
-            continue;
-        }
-        if let Some(contract_path) = loaded.contract_paths.get(&id)
-            && let Some((kind, handler_path)) = discover_local_handler(contract_path, prefer_bun)
-        {
-            builder = builder.node(Arc::new(LocalScriptNodeHandler::new(
-                contract,
-                kind,
-                handler_path,
-                Arc::clone(&worker_pool),
-            )));
-        } else {
-            builder = builder.node(Arc::new(ContractStubNode(contract)));
-        }
-    }
+    let prefer_bun = project.runtimes.enabled.contains_key(RUNTIME_BUN);
+    let (mut builder, polyglot) = register_local_nodes(
+        project_dir,
+        builder,
+        loaded.contracts,
+        &loaded.contract_paths,
+        &registered_ids,
+        prefer_bun,
+    );
     for (wf_id, wf) in &loaded.workflows {
         builder = builder.workflow(wf_id.clone(), wf.clone());
     }
@@ -117,7 +111,102 @@ pub(crate) async fn build_project_engine(
         workflows: loaded.workflows,
         contracts,
         shapes,
+        polyglot,
     })
+}
+
+/// Registers every contract not already served by WASI or a gRPC sidecar on a local worker: the
+/// Node/Bun/Python pools, then the polyglot languages; a contract without a handler is a stub.
+fn register_local_nodes(
+    project_dir: &Path,
+    mut builder: EngineBuilder,
+    contracts: BTreeMap<String, NodeContract>,
+    contract_paths: &BTreeMap<String, PathBuf>,
+    registered_ids: &BTreeSet<String>,
+    prefer_bun: bool,
+) -> (EngineBuilder, Option<Arc<PolyglotWorkers>>) {
+    let worker_pool = Arc::new(LocalWorkerPool::new());
+    let mut polyglot = Vec::new();
+    for (id, contract) in contracts {
+        if registered_ids.contains(&id) {
+            continue;
+        }
+        let contract_path = contract_paths.get(&id);
+        if let Some((kind, handler_path)) =
+            contract_path.and_then(|p| discover_local_handler(p, prefer_bun))
+        {
+            builder = builder.node(Arc::new(LocalScriptNodeHandler::new(
+                contract,
+                Arc::new(kind.launch()),
+                handler_path,
+                Arc::clone(&worker_pool),
+            )));
+        } else if let Some((lang, path)) = contract_path.and_then(|p| discover_poly_handler(p)) {
+            let node_id = id;
+            polyglot.push((
+                contract,
+                PolyHandler {
+                    lang,
+                    node_id,
+                    path,
+                },
+            ));
+        } else {
+            builder = builder.node(Arc::new(ContractStubNode(contract)));
+        }
+    }
+    register_polyglot_nodes(project_dir, builder, polyglot, &worker_pool)
+}
+
+/// Registers every polyglot handler on its language's lazily built persistent worker.
+fn register_polyglot_nodes(
+    project_dir: &Path,
+    mut builder: EngineBuilder,
+    pending: Vec<(NodeContract, PolyHandler)>,
+    pool: &Arc<LocalWorkerPool>,
+) -> (EngineBuilder, Option<Arc<PolyglotWorkers>>) {
+    if pending.is_empty() {
+        return (builder, None);
+    }
+    let handlers = pending.iter().map(|(_, h)| h.clone()).collect();
+    let workers = Arc::new(PolyglotWorkers::new(
+        project_dir,
+        handlers,
+        Arc::clone(pool),
+    ));
+    for (contract, handler) in pending {
+        builder = builder.node(Arc::new(PolyglotNodeHandler::new(
+            contract,
+            handler,
+            Arc::clone(&workers),
+        )));
+    }
+    (builder, Some(workers))
+}
+
+/// Builds every polyglot worker in the background, one task per language, so the first request
+/// does not pay for it; a language that cannot build is reported here and its nodes answer with
+/// that error.
+pub(crate) fn warm_polyglot_workers(workers: &Arc<PolyglotWorkers>) {
+    for lang in workers.languages().collect::<Vec<_>>() {
+        let workers = Arc::clone(workers);
+        tokio::spawn(async move {
+            let started = std::time::Instant::now();
+            match workers.warm(lang).await {
+                Ok(()) => eprintln!(
+                    "blok: {} worker ready ({} ms)",
+                    lang.runtime_id(),
+                    started.elapsed().as_millis()
+                ),
+                Err(err) => eprintln!(
+                    "warning: {} nodes are unavailable [{}]: {}",
+                    lang.runtime_id(),
+                    err.code,
+                    err.message
+                ),
+            }
+        });
+    }
 }
 
 async fn register_grpc_sidecar_nodes(

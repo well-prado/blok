@@ -1,0 +1,114 @@
+# ADR 0019: Polyglot local workers
+
+- Status: Accepted
+- Date: 2026-12-11
+- Scope: Blok 3 Rust core (`blok-triggers`, `blok-cli`)
+
+## Context
+
+Blok 3 ran project node handlers locally only for Node.js, Bun and Python 3
+(`PersistentLocalWorker`, NDJSON over stdio). The other ten languages were
+reachable only as gRPC sidecars that the developer had to write, start and
+wire with `blokctl runtime add <lang> --endpoint ...`. A node scaffolded with
+`blokctl new node --runtime go` therefore answered `501 not_implemented` until
+a sidecar existed. "Any application in any language" required a sidecar
+project per language.
+
+## Decision
+
+Every language runs project handlers on a persistent local worker that speaks
+the same protocol as the JS/Python workers. gRPC sidecars stay, for remote or
+separately deployed services.
+
+### Protocol (all languages)
+
+- Request, one line on stdin:
+  `{"module": "<absolute handler path>", "input": {...}, "ctx": {"runId", "nodeId", "connections"}}`
+- Response frame on stdout: `\x1e` + `{"ok": true, "output": ...}` or
+  `{"ok": false, "code": "...", "message": "..."}` + `\n`.
+- The leading ASCII record separator marks a frame. Every other stdout byte is
+  user output and is forwarded to stderr, so a stray `print`, `fmt.Println` or
+  native library writing to fd 1 can never corrupt the stream.
+- A request for an unknown module answers an `invalid_handler` frame; the pool
+  uses this as its readiness probe.
+
+### Handler contract per language
+
+The handler sits next to its contract (`nodes/v1/<node>/<node>.<ext>`) and is
+found by extension.
+
+| Language | File | Entry point | Business error |
+|---|---|---|---|
+| Ruby | `.rb` | `def execute(input, ctx)` | `raise BlokError.new("code", "msg")` |
+| PHP | `.php` | `return function (array $input, array $ctx) { ... };` | `throw new BlokError('code', 'msg')` |
+| Elixir | `.ex` / `.exs` | module with `def execute(input, ctx)` | `raise Blok.Error, code: "code", message: "msg"` |
+| Go | `.go` | `func Execute(input, ctx map[string]any) (any, error)` | an error with `Code() string` |
+| Rust | `.rs` | `pub fn execute(input: Value, ctx: Value) -> Result<Value, NodeError>` | `NodeError::new("code", "msg")` |
+| Swift | `.swift` | `func execute(_ input: [String: Any], _ ctx: [String: Any]) throws -> Any` | an `Error` with `code: String` |
+| Java | `.java` | a class with `static Object execute(Map<String, Object>, Map<String, Object>)` | an exception with `getCode()` |
+| Kotlin | `.kt` | top-level `fun execute(input: Map<String, Any?>, ctx: Map<String, Any?>): Any?` | an exception with `val code` |
+| C# | `.cs` | a class with `static object Execute(JsonObject input, JsonObject ctx)` | an exception with a `Code` property |
+| Dart | `.dart` | top-level `execute(Map<String, dynamic>, Map<String, dynamic>)` | an exception with a `code` field |
+
+`blokctl new node <id> --runtime <lang>` writes these starters and records the
+runtime in `blok.json`.
+
+### Interpreted versus compiled
+
+- Ruby, PHP and Elixir: the bootstrap is embedded in `blokctl` and passed on
+  the command line; handler files are loaded by path and cached in the worker.
+  Elixir workers compile the project's handlers before answering their first
+  request.
+- Go, Rust, Swift, Java, Kotlin, C# and Dart: a worker program is generated
+  under `.blok/build/<lang>/` that links every handler of that language and
+  dispatches by handler path. Each handler gets its own namespace (Go/Java/
+  Kotlin package, Rust module, SwiftPM target, C# namespace, Dart import
+  prefix), so handlers never collide. The build is keyed by a SHA-256 of the
+  generated tree and the handler sources; an unchanged project never rebuilds.
+  Compiler errors are rewritten to point at the user's own file and line.
+- Handlers use only the language's standard library (plus `serde_json` for
+  Rust). Third-party packages per language are a later slice.
+
+### Lifecycle
+
+- A language is built the first time one of its nodes runs, exactly once even
+  under concurrent requests. `blokctl run` pays only for what it touches.
+- `blokctl dev` and `serve` warm every language in parallel at boot: build,
+  start the first worker and wait for it to answer.
+- A language that cannot build (toolchain missing, compile error) is reported
+  at boot; its nodes answer with that error and every other language keeps
+  working.
+- The pool keeps up to `BLOK_WORKER_POOL_SIZE` processes per language. Under a
+  burst, a new worker boots in the background while the request waits for
+  whichever is first: that worker or a busy one freeing up.
+- PHP cannot tell an empty map from an empty list; where the contract output
+  says `object`, an empty `[]` is returned as `{}`.
+- Toolchains are found on `PATH`; `BLOK_<NAME>_BIN` (for example
+  `BLOK_RUBY_BIN`, `BLOK_JAVAC_BIN`, `BLOK_NODE_BIN`) overrides one, for the
+  workers and for the version checks of `doctor`, `dev`, `run` and `serve`
+  alike. Host probe results are
+  cached in `~/.cache/blok/binary-probes.json`, keyed by binary path, size and
+  mtime.
+
+## Consequences
+
+- A scaffolded node in any of the 13 languages runs under `blokctl dev`, `run`
+  and `serve` with no extra process to manage.
+- Measured on an Apple Silicon laptop (`blokctl dev`, echo node, keep-alive
+  HTTP): about 0.45-0.5 ms p50 for every language, 2.2-2.5k requests/s with 16
+  concurrent clients (Elixir 1.0-1.6k), and a workflow chaining ten languages
+  in about 7 ms.
+- First build of a language, toolchain caches cold: Go 0.4-0.6 s, Java 0.4 s,
+  Rust 0.7-2.3 s, Dart 1.2 s, C# 1.9 s, Swift 2.7 s, Kotlin 2.7 s. With an
+  unchanged project every language is ready about 0.4 s after boot (Elixir's
+  BEAM start is the slowest).
+- Memory per worker process: Go and Rust 2-7 MB, Swift 6-13 MB, Dart 14-17 MB,
+  Ruby 18 MB, PHP 26 MB, JVM 40-60 MB, .NET 47-58 MB, BEAM about 70 MB.
+- `.blok/build/` is a cache: it is git- and docker-ignored. `blokctl deploy`
+  images do not yet install or prebuild polyglot toolchains.
+- The polyglot e2e suite (`BLOK_POLYGLOT_E2E=1 cargo test -p blok-triggers
+  --test polyglot_e2e`, stage 6 of `scripts/ci-rust-local.sh`) builds and runs
+  all ten languages wherever the toolchain exists, and reports the others as
+  skipped. On macOS every toolchain comes from homebrew/core without sudo
+  (`brew install ruby php elixir go openjdk@21 kotlin dotnet dart-sdk`; Swift
+  ships with the Xcode command line tools).

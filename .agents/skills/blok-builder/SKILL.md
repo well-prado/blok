@@ -74,7 +74,7 @@ Choose the narrowest runtime for each node:
 | `runtime.nodejs` | Persistent Node.js worker (`.mjs`/`.js`, 1 shared PID) | App business logic & starter modular blocks using Node ecosystem |
 | `runtime.bun` | Persistent Bun worker (`.ts`, 1 shared PID) | TypeScript nodes without a build step |
 | `runtime.python3` | Persistent Python 3 worker (`.py`, 1 shared PID) | AI/ML, scoring, analytics, data pipelines |
-| `runtime.go`, `runtime.rust`, `runtime.java`, `runtime.kotlin`, `runtime.csharp`, `runtime.php`, `runtime.ruby`, `runtime.elixir`, `runtime.swift`, `runtime.dart` | Persistent gRPC sidecar (`blok.runtime.v1`) | High-throughput or language-specific services |
+| `runtime.go`, `runtime.rust`, `runtime.java`, `runtime.kotlin`, `runtime.csharp`, `runtime.php`, `runtime.ruby`, `runtime.elixir`, `runtime.swift`, `runtime.dart` | Persistent local worker (handler next to its contract; compiled languages build into `.blok/build/<lang>/`), or a remote gRPC sidecar (`blok.runtime.v1`) | Any language-specific node; contract per language in `docs/architecture/adr-0019-polyglot-local-workers.md` |
 
 Initialize or add runtimes:
 
@@ -96,7 +96,7 @@ Always scaffold first so the contract, handler, and `.blok/project-workflow.sche
 blokctl new node <domain>/<name>@1 --runtime nodejs   # creates .contract.json + .mjs
 blokctl new node <domain>/<name>@1 --runtime bun      # creates .contract.json + .ts
 blokctl new node <domain>/<name>@1 --runtime python3  # creates .contract.json + .py
-blokctl new node <domain>/<name>@1 --runtime go       # also supports rust, java, kotlin, csharp, php, ruby, elixir, swift, dart (gRPC sidecars)
+blokctl new node <domain>/<name>@1 --runtime go       # also rust, java, kotlin, csharp, php, ruby, elixir, swift, dart (local workers)
 ```
 
 ### Canonical Version-First Node Folder Layout
@@ -151,7 +151,7 @@ Every node lives in its own dedicated folder under `nodes/v<major>/`, co-locatin
    ```
    Read them via `ctx.connections.payments.apiKey` (JS/TS) or `ctx["connections"]["payments"]["apiKey"]` (Python).
 5. **Single purpose & JSON-only I/O:** Keep each node focused on one responsibility; return plain JSON-serializable objects matching `output`.
-6. **Logging:** `console.log` / `print` are automatically redirected to `stderr` by the persistent worker so they never corrupt the NDJSON channel.
+6. **Logging:** `console.log` / `print` / `puts` / `fmt.Println` / `println!` go to `stderr`: protocol frames start with `\x1e`, so user output can never corrupt the NDJSON channel.
 
 ### Handler Templates
 

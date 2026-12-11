@@ -1,0 +1,179 @@
+//! JVM polyglot workers. Java and Kotlin handlers are compiled into per-handler packages; one Java
+//! bootstrap loads each handler's static `execute(input, ctx)` by reflection from `registry.tsv`.
+
+use std::fmt::Write as _;
+use std::path::Path;
+
+use blok_domain::BlokError;
+
+use super::build::{self, Job, Step, Tree, path_str, read_handler};
+use super::{PolyHandler, PolyLang, set_package, tool};
+use crate::local_worker::WorkerLaunch;
+
+const JVM_WORKER: &str = include_str!("shims/BlokWorker.java");
+/// Bytecode level of the bootstrap, so a newer `javac` still runs on the `java` found on PATH.
+const JAVA_RELEASE: &str = "17";
+
+pub(super) async fn java(
+    build_dir: &Path,
+    handlers: &[&PolyHandler],
+) -> Result<WorkerLaunch, BlokError> {
+    let lang = PolyLang::Java;
+    let mut tree = Tree::default();
+    let mut registry = String::new();
+    let mut javac_args: Vec<String> = [
+        "-encoding",
+        "UTF-8",
+        "--release",
+        JAVA_RELEASE,
+        "-d",
+        "classes",
+    ]
+    .map(String::from)
+    .to_vec();
+    javac_args.push("BlokWorker.java".to_owned());
+    for (i, handler) in handlers.iter().enumerate() {
+        let source = read_handler(handler)?;
+        let class = java_class_name(&source).ok_or_else(|| {
+            build::error(
+                lang,
+                "invalid_handler",
+                format!(
+                    "{} must declare a class with `static Object execute(Map<String, Object> input, Map<String, Object> ctx)`",
+                    handler.path.display()
+                ),
+            )
+        })?;
+        let rel = format!("src/h{i}/{class}.java");
+        tree.handler_copy(
+            rel.clone(),
+            set_package(&source, &format!("package h{i};")),
+            &handler.path,
+        );
+        javac_args.push(rel);
+        let _ = writeln!(registry, "{}\th{i}.{class}", path_str(lang, &handler.path)?);
+    }
+    tree.file("BlokWorker.java", JVM_WORKER);
+    tree.file("registry.tsv", registry);
+    let job = Job {
+        lang,
+        build_dir,
+        clean: &["src", "classes"],
+        artifact: build_dir.join("classes/BlokWorker.class"),
+    };
+    let steps = [Step::new(tool("javac"), javac_args)];
+    job.ensure(&tree, handlers, &steps).await?;
+    jvm_launch(&job, &job.path("classes")?)
+}
+
+/// Kotlin handlers are top-level `fun execute(input, ctx)` files; `src/h<i>/handler.kt` compiles to
+/// the facade class `h<i>.HandlerKt`.
+pub(super) async fn kotlin(
+    build_dir: &Path,
+    handlers: &[&PolyHandler],
+) -> Result<WorkerLaunch, BlokError> {
+    let lang = PolyLang::Kotlin;
+    let mut tree = Tree::default();
+    let mut registry = String::new();
+    for (i, handler) in handlers.iter().enumerate() {
+        let source = set_package(&read_handler(handler)?, &format!("package h{i}"));
+        tree.handler_copy(format!("src/h{i}/handler.kt"), source, &handler.path);
+        let _ = writeln!(
+            registry,
+            "{}\th{i}.HandlerKt",
+            path_str(lang, &handler.path)?
+        );
+    }
+    tree.file("BlokWorker.java", JVM_WORKER);
+    tree.file("registry.tsv", registry);
+    let job = Job {
+        lang,
+        build_dir,
+        clean: &["src", "classes"],
+        artifact: build_dir.join("classes/BlokWorker.class"),
+    };
+    let steps = [
+        Step::new(
+            tool("kotlinc"),
+            ["src", "-include-runtime", "-nowarn", "-d", "handlers.jar"],
+        ),
+        Step::new(
+            tool("javac"),
+            [
+                "-encoding",
+                "UTF-8",
+                "--release",
+                JAVA_RELEASE,
+                "-d",
+                "classes",
+                "BlokWorker.java",
+            ],
+        ),
+    ];
+    job.ensure(&tree, handlers, &steps).await?;
+    let classpath = format!("{}:{}", job.path("classes")?, job.path("handlers.jar")?);
+    jvm_launch(&job, &classpath)
+}
+
+fn jvm_launch(job: &Job<'_>, classpath: &str) -> Result<WorkerLaunch, BlokError> {
+    Ok(WorkerLaunch::new(
+        job.lang.runtime_id(),
+        tool("java"),
+        [
+            "-XX:+UseSerialGC".to_owned(),
+            "-cp".to_owned(),
+            classpath.to_owned(),
+            "BlokWorker".to_owned(),
+            job.path("registry.tsv")?,
+        ],
+    ))
+}
+
+/// Name of the first top-level class declared in a Java source (modifiers and annotations skipped).
+fn java_class_name(source: &str) -> Option<String> {
+    const MODIFIERS: [&str; 7] = [
+        "public",
+        "final",
+        "abstract",
+        "static",
+        "sealed",
+        "non-sealed",
+        "strictfp",
+    ];
+    source.lines().find_map(|line| {
+        let t = line.trim();
+        if t.starts_with("//") || t.starts_with('*') || t.starts_with("/*") {
+            return None;
+        }
+        let mut words = t
+            .split_whitespace()
+            .skip_while(|w| MODIFIERS.contains(w) || w.starts_with('@'));
+        if words.next() != Some("class") {
+            return None;
+        }
+        let name: String = words
+            .next()?
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
+            .collect();
+        (!name.is_empty()).then_some(name)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::java_class_name;
+
+    #[test]
+    fn finds_public_and_package_private_classes() {
+        assert_eq!(
+            java_class_name("import java.util.Map;\n\npublic final class Greet {\n}"),
+            Some("Greet".into())
+        );
+        assert_eq!(
+            java_class_name("// class Nope\nclass Handler{"),
+            Some("Handler".into())
+        );
+        assert_eq!(java_class_name("interface X {}"), None);
+    }
+}

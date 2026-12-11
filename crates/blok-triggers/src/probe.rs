@@ -3,10 +3,12 @@
 //! Invokes only the minimal version flag of a language binary (e.g. `python3 --version`,
 //! `go version`, `node --version`) and combines stdout + stderr so runtimes like Java work too.
 
+use std::path::PathBuf;
 use std::process::Command;
 
 use blok_domain::HostOs;
 use blok_engine::HostBinaryProbe;
+use serde_json::{Map, Value};
 
 /// Probes installed language toolchains on the local computer for `RuntimeManager` and `blokctl`.
 #[derive(Debug, Default, Clone, Copy)]
@@ -34,14 +36,126 @@ impl HostBinaryProbe for SystemBinaryProbe {
     }
 
     fn probe_version_output(&self, binary: &str, args: &[String]) -> Option<String> {
-        let output = Command::new(binary).args(args).output().ok()?;
+        // Probe the same binary the workers will launch, so an override is checked, not PATH.
+        let binary = tool_binary(binary);
+        let key = cache_key(&binary, args);
+        if let Some(hit) = key.as_deref().and_then(cached) {
+            return Some(hit);
+        }
+        let output = Command::new(&binary).args(args).output().ok()?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         let combined = format!("{stdout}\n{stderr}").trim().to_owned();
+        if output.status.success()
+            && let Some(key) = key
+        {
+            remember(key, &combined);
+        }
         if output.status.success() || !combined.is_empty() {
             Some(combined)
         } else {
             None
         }
+    }
+}
+
+/// The toolchain binary to run for `name` (`ruby`, `javac`, `node`, ...): the value of
+/// `BLOK_<NAME>_BIN` when set and not blank, otherwise `name` itself, looked up on `PATH`.
+/// Readiness checks, `blokctl doctor` and the workers all resolve binaries through here.
+pub fn tool_binary(name: &str) -> String {
+    tool_binary_with(name, |key| std::env::var(key).ok())
+}
+
+fn tool_binary_with(name: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
+    let key = format!("BLOK_{}_BIN", name.to_ascii_uppercase());
+    lookup(&key)
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| name.to_owned())
+}
+
+/// Probe results are cached across invocations (some toolchains, like `kotlinc`, take over a
+/// second just to print their version). The key is the resolved binary, its size and mtime, and
+/// the arguments, so installing or upgrading a toolchain invalidates its entry.
+fn cache_key(binary: &str, args: &[String]) -> Option<String> {
+    let path = resolve_binary(binary)?;
+    let meta = std::fs::metadata(&path).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    Some(format!(
+        "{}|{}|{mtime}|{}",
+        path.display(),
+        meta.len(),
+        args.join(" ")
+    ))
+}
+
+fn resolve_binary(binary: &str) -> Option<PathBuf> {
+    let found = if binary.contains(std::path::MAIN_SEPARATOR) {
+        Some(PathBuf::from(binary))
+    } else {
+        std::env::var_os("PATH").and_then(|paths| {
+            std::env::split_paths(&paths)
+                .map(|dir| dir.join(binary))
+                .find(|candidate| candidate.is_file())
+        })
+    }?;
+    std::fs::canonicalize(found).ok()
+}
+
+fn cache_file() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))?;
+    Some(base.join("blok").join("binary-probes.json"))
+}
+
+fn load_cache() -> Map<String, Value> {
+    cache_file()
+        .and_then(|file| std::fs::read_to_string(file).ok())
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|value| match value {
+            Value::Object(map) => Some(map),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+fn cached(key: &str) -> Option<String> {
+    load_cache().get(key)?.as_str().map(str::to_owned)
+}
+
+fn remember(key: String, output: &str) {
+    let Some(file) = cache_file() else {
+        return;
+    };
+    let mut map = load_cache();
+    map.insert(key, Value::String(output.to_owned()));
+    if let (Some(dir), Ok(raw)) = (file.parent(), serde_json::to_string(&map)) {
+        let _ = std::fs::create_dir_all(dir);
+        let _ = std::fs::write(&file, raw);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tool_binary_with;
+
+    #[test]
+    fn tool_binary_honors_override_and_ignores_blank() {
+        let env = |key: &str| match key {
+            "BLOK_RUBY_BIN" => Some("/opt/homebrew/opt/ruby/bin/ruby".to_owned()),
+            "BLOK_PHP_BIN" => Some("  ".to_owned()),
+            _ => None,
+        };
+        assert_eq!(
+            tool_binary_with("ruby", env),
+            "/opt/homebrew/opt/ruby/bin/ruby"
+        );
+        assert_eq!(tool_binary_with("php", env), "php");
+        assert_eq!(tool_binary_with("python3", env), "python3");
     }
 }

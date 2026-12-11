@@ -15,12 +15,12 @@ cargo test --offline --workspace
 
 # Building modular apps with native blokctl
 blokctl runtime list                                     # Probe host OS runtimes (16 pluggable runtimes)
-blokctl runtime add go --endpoint http://127.0.0.1:9001  # Wire any of the 10 gRPC sidecars (go/rust/java/kotlin/csharp/php/ruby/elixir/swift/dart)
+blokctl runtime add go --endpoint http://127.0.0.1:9001  # Optional: wire a REMOTE gRPC sidecar (local handlers need no sidecar)
 blokctl init <app> --runtimes runtime.wasi,runtime.nodejs,runtime.bun,runtime.python3
 blokctl blocks list                                      # Inspect 8 official ejectable modular blocks
 blokctl add block @blok/auth --db sql                    # Eject modular block (also: billing, notifications, storage, queue, mail, webhooks, teams)
 blokctl install @blok/stripe --require-provenance        # Install Layer 1 SRI-verified WASI 0.2 package into blok.lock
-blokctl new node <domain/name@1> --runtime <lang>        # Scaffold closed contract + starter handler (13 languages: nodejs/bun/python3 + 10 gRPC sidecars)
+blokctl new node <domain/name@1> --runtime <lang>        # Scaffold closed contract + starter handler (13 languages, all on persistent local workers)
 blokctl new workflow <name|group/name> --node <domain/name@1>  # Scaffold versioned workflow (workflows/v1/...) wired to .blok/project-workflow.schema.json
 blokctl check && blokctl doctor                          # Static type/auth/effect check + SRI & host runtime check
 blokctl dev --port 3000                                  # Dev: HTTP + OpenAPI + MCP + Studio (/__blok) + SQLite (.blok/dev.sqlite)
@@ -37,7 +37,7 @@ blokctl monitor --host http://127.0.0.1:3000 [--once]     # Live terminal monito
   - **≤ 20 items:** `nodes/v1/<node>/<node>.{contract.json,ext}` and `workflows/v1/<wf>/<wf>.json` (`"$schema": "../../../.blok/project-workflow.schema.json"`).
   - **> 20 items (or official domain blocks):** `nodes/v1/<group>/<node>/<node>.{contract.json,ext}` and `workflows/v1/<group>/<wf>/<wf>.json` (`"$schema": "../../../../.blok/project-workflow.schema.json"`). Nested workflow IDs are collision-free (`workflows/<group>/<wf>@1`).
 - **Closed contracts:** every node contract sets `"additionalProperties": false` on `output`, explicit `"errors"` codes, explicit `"effects"`, and `"connections"` for external secrets (never `process.env`/`os.environ`).
-- **Local handlers:** `.mjs`/`.ts` export `default async function execute(input, ctx)`, `.py` defines `def execute(input, ctx)`. They execute in persistent workers (one process per runtime). Throw an error with `.code = "<declared>"` for business errors.
+- **Local handlers:** `.mjs`/`.ts` export `default async function execute(input, ctx)`, `.py` defines `def execute(input, ctx)`; `.rb`, `.php`, `.ex`, `.go`, `.rs`, `.swift`, `.java`, `.kt`, `.cs` and `.dart` follow the per-language contract in `docs/architecture/adr-0019-polyglot-local-workers.md` (compiled ones build into `.blok/build/<lang>/`). All execute in persistent workers (a small pool per runtime, never a process per step). Throw an error with `.code = "<declared>"` (or the language's `BlokError`/`NodeError`) for business errors.
 - **Workflows:** always reference the relative `"$schema"` to `.blok/project-workflow.schema.json`; use `${request.body.*}`, `${auth.subject}`, `${stepName.field}`; never use `${auth.*}` without `"auth": { "mode": "required" }`; never call external-effect nodes inside `transaction`; `${env.NAME}` only sees `BLOK_PUBLIC_*` and names listed in `blok.json` `"env"` (secrets go through `connections`).
 - **Rust core boundaries:** `blok-domain` (Ring 1) and `blok-engine` (Ring 2) must stay free of `reqwest`/`axum`/`sqlx`/`wasmtime`/`tonic`; zero `unwrap`/`expect`/`panic` in `src/`; max 65 lines/fn; zero `process::exit()` in CLI commands.
 
@@ -106,7 +106,8 @@ orchestrator host and package manager: project values are `node`, `bun`, and
 Legacy `nodejs`/`typescript`/`ts` aliases normalize to Node.js with a
 diagnostic. See `docs/architecture/adr-0016-javascript-runtimes.md`.
 
-Cross-language sidecars use the canonical `runtime.<lang>` gRPC contract.
+Every language runs project handlers on a local persistent worker (ADR 0019);
+remote services can still use the canonical `runtime.<lang>` gRPC sidecar contract.
 Swift is a Linux-capable Swift 6.1+ sidecar at `runtime.swift` (default gRPC
 port `10008`); Apple source compatibility is not a production-platform claim.
 Dart is a Dart 3.11+ sidecar at `runtime.dart` (default gRPC port `10009`).

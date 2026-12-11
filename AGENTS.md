@@ -2,7 +2,7 @@
 
 Blok is a modular, multi-runtime workflow orchestration framework built around a
 **native Rust core (`Blok 3`, `crates/`)** with Clean Architecture, WASI 0.2
-sandboxing, persistent local workers (`nodejs`, `bun`, `python3`), gRPC sidecars
+sandboxing, persistent local workers (13 languages, ADR 0019), gRPC sidecars
 for 16 pluggable runtimes, a two-layer Marketplace (SRI-verified WASI packages +
 ejectable modular blocks), and thin native bindings for Node.js/Bun (`@blokjs/kernel`)
 and Python 3 (`blok-kernel`). Legacy TypeScript packages (`core/`, `packages/`)
@@ -60,8 +60,9 @@ Every Blok 3 project uses language-neutral JSON contracts + canonical JSON workf
    - **Node.js ESM (`<node-name>.mjs`) / Bun TS (`<node-name>.ts`):** `export default async function execute(input, ctx) { ... }`
    - **Python 3 (`<node-name>.py`):** `def execute(input, ctx): ...`
    - **WASI 0.2 (`blok.lock`):** installed via `blokctl install @scope/pkg` (runs inside Wasmtime sandbox, zero host runtime required).
-   - **gRPC sidecar:** configured via `blok.json` for Go, Rust, Java, Kotlin, C#, PHP, Ruby, Elixir, Swift, Dart.
-   - To emit a declared business error from JS/Python, throw an error with `.code = "<declared_code>"`; the engine maps it to the workflow's HTTP `errors` status table.
+   - **Ruby (`.rb`), PHP (`.php`), Elixir (`.ex`), Go (`.go`), Rust (`.rs`), Swift (`.swift`), Java (`.java`), Kotlin (`.kt`), C# (`.cs`), Dart (`.dart`):** same persistent-worker model; entry points and error types per language are in `docs/architecture/adr-0019-polyglot-local-workers.md`. Compiled languages build into `.blok/build/<lang>/` on first use (warmed at `dev`/`serve` boot) and rebuild only when a handler changes. Standard library only (plus `serde_json` for Rust).
+   - **gRPC sidecar:** optional, for remote services, configured via `blok.json` (`blokctl runtime add <lang> --endpoint ...`).
+   - To emit a declared business error, throw an error carrying `.code = "<declared_code>"` (JS/Python) or the language's `BlokError`/`NodeError`; the engine maps it to the workflow's HTTP `errors` status table.
 3. **JSON Workflows (`workflows/v<major>/` — same folder convention as Nodes):**
    - **≤ 20 workflows:** `workflows/v1/<workflow-name>/<workflow-name>.json` (`"$schema": "../../../.blok/project-workflow.schema.json"`, ID `workflows/<workflow-name>@1`).
    - **> 20 workflows (grouped by domain):** `workflows/v1/<group>/<workflow-name>/<workflow-name>.json` (`"$schema": "../../../../.blok/project-workflow.schema.json"`, ID `workflows/<group>/<workflow-name>@1`).
@@ -454,7 +455,8 @@ apply across trigger kinds when supported by their schema.
 JavaScript/TypeScript nodes target the project's explicit `runtime` selection
 (`node`, `bun`, or `deno`), while the orchestrator host is a separate concern.
 The canonical step kinds are `runtime.nodejs`, `runtime.bun`, and
-`runtime.deno`. Other runtimes use `type: "runtime.<lang>"` through sidecars.
+`runtime.deno`. Other runtimes use `type: "runtime.<lang>"`: project handlers run on
+local persistent workers (ADR 0019); the ports below apply only to remote gRPC sidecars.
 Legacy `nodejs`, `typescript`, and `ts` aliases normalize to Node.js with an
 actionable diagnostic; they never select Bun or Deno.
 

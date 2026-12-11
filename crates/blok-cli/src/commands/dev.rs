@@ -23,6 +23,7 @@ use blok_store_memory::MemoryStore;
 use blok_store_sql::SqlStore;
 use blok_triggers::{CronJob, CronScheduler, QueueWorker, SystemBinaryProbe};
 
+use crate::commands::engine_loader::warm_polyglot_workers;
 use crate::commands::workflow::build_project_engine;
 use crate::project::{BlokProjectConfig, cli_io};
 
@@ -493,6 +494,9 @@ async fn assemble_server(
         obs.logger.clone(),
     )
     .await?;
+    if let Some(polyglot) = assembled.polyglot {
+        warm_polyglot_workers(&polyglot);
+    }
     let engine = Arc::new(assembled.engine);
     let workflows = assembled.workflows;
     let mut builder =

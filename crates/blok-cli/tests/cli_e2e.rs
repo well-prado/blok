@@ -902,12 +902,28 @@ impl NodeRuntime for MockGoSidecar {
     }
 }
 
+/// A probe reporting every built-in toolchain as installed at a supported version.
+fn every_toolchain_probe() -> FakeBinaryProbe {
+    FakeBinaryProbe::new(HostOs::MacOs)
+        .with_binary("node", "v22.14.0")
+        .with_binary("go", "go version go1.23.4 darwin/arm64")
+        .with_binary("bun", "1.1.38")
+        .with_binary("python3", "Python 3.12.4")
+        .with_binary("rustc", "rustc 1.90.0")
+        .with_binary("java", "openjdk version \"21.0.2\"")
+        .with_binary("kotlinc", "info: kotlinc-jvm 2.1.0")
+        .with_binary("dotnet", "9.0.100")
+        .with_binary("php", "PHP 8.3.4 (cli)")
+        .with_binary("ruby", "ruby 3.3.0")
+        .with_binary("elixir", "Elixir 1.18.1 (compiled with Erlang/OTP 27)")
+        .with_binary("swift", "Swift version 6.0.3")
+        .with_binary("dart", "Dart SDK version: 3.5.0")
+}
+
 #[tokio::test]
 async fn all_13_language_scaffolds_and_live_grpc_sidecar_runtime_execution() {
     let dir = fresh_dir("all-runtimes");
-    let probe = FakeBinaryProbe::new(HostOs::MacOs)
-        .with_binary("node", "v22.14.0")
-        .with_binary("go", "go version go1.23.4 darwin/arm64");
+    let probe = every_toolchain_probe();
 
     run_args(
         &dir,
@@ -917,7 +933,8 @@ async fn all_13_language_scaffolds_and_live_grpc_sidecar_runtime_execution() {
     .await
     .unwrap();
 
-    // 1. Verify `blokctl new node` scaffolds all 13 authoring languages (3 local + 10 gRPC sidecars)
+    // 1. Verify `blokctl new node` scaffolds all 13 authoring languages, each on a persistent local
+    //    worker (compiled languages build into .blok/build/ on first use)
     let langs = [
         ("nodejs", "mjs", false),
         ("bun", "ts", false),
@@ -927,13 +944,13 @@ async fn all_13_language_scaffolds_and_live_grpc_sidecar_runtime_execution() {
         ("java", "java", true),
         ("kotlin", "kt", true),
         ("csharp", "cs", true),
-        ("php", "php", true),
-        ("ruby", "rb", true),
-        ("elixir", "ex", true),
+        ("php", "php", false),
+        ("ruby", "rb", false),
+        ("elixir", "ex", false),
         ("swift", "swift", true),
         ("dart", "dart", true),
     ];
-    for (lang, ext, is_sidecar) in langs {
+    for (lang, ext, compiled) in langs {
         let id = format!("poly/echo-{lang}@1");
         let out = run_args(&dir, &["new", "node", &id, "--runtime", lang], &probe)
             .await
@@ -947,12 +964,20 @@ async fn all_13_language_scaffolds_and_live_grpc_sidecar_runtime_execution() {
                 .is_file(),
             "missing handler for {lang} (.{ext})"
         );
-        if is_sidecar {
-            assert!(
-                out.contains("Connect gRPC sidecar: blokctl runtime add"),
-                "expected sidecar hint for {lang}, got: {out}"
-            );
-        }
+        assert!(
+            out.contains("Runs on the persistent runtime."),
+            "expected local worker hint for {lang}, got: {out}"
+        );
+        assert_eq!(
+            out.contains("in blok.json"),
+            lang != "nodejs",
+            "runtime registration for {lang}: {out}"
+        );
+        assert_eq!(
+            out.contains("Compiled into .blok/build/"),
+            compiled,
+            "compiled hint for {lang}: {out}"
+        );
     }
 
     // 2. Boot a REAL loopback gRPC sidecar serving `go/calc@1`
@@ -1028,11 +1053,7 @@ async fn all_13_language_scaffolds_and_live_grpc_sidecar_runtime_execution() {
     )
     .unwrap();
 
-    let dev_probe = Arc::new(
-        FakeBinaryProbe::new(HostOs::MacOs)
-            .with_binary("node", "v22.14.0")
-            .with_binary("go", "go version go1.23.4 darwin/arm64"),
-    ) as Arc<dyn HostBinaryProbe>;
+    let dev_probe = Arc::new(every_toolchain_probe()) as Arc<dyn HostBinaryProbe>;
     let dev_app = build_project_dev_server(&dir, None, dev_probe)
         .await
         .unwrap()
