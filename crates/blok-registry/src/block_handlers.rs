@@ -6,6 +6,7 @@
 
 pub(crate) const AUTH_VERIFY_HANDLER: &str = r#"// Official @blok/auth credential verifier (adapter: {{ADAPTER}}).
 // Uses salted scrypt password hashing + timing-safe compare + HS256 JWT signing.
+// Unknown emails are refused unless the workflow step passes `allowSignup: true`.
 import { createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -51,6 +52,9 @@ function hashPassword(password) {
   return `scrypt$${salt}$${scryptSync(password, salt, 32).toString("hex")}`;
 }
 
+// Compared against when the email is unknown, so a refusal costs the same scrypt work.
+const UNKNOWN_USER_HASH = hashPassword(randomBytes(16).toString("hex"));
+
 function verifyPassword(password, stored) {
   const parts = String(stored).split("$");
   if (parts.length !== 3 || parts[0] !== "scrypt") return false;
@@ -80,16 +84,20 @@ export default async function execute(input, ctx) {
   }
   const db = await openDb(ctx);
   let row = db.prepare("SELECT id, email, password_hash FROM blok_auth_users WHERE email = ?").get(email);
-  if (!row) {
+  if (!row && input.allowSignup === true) {
     const id = `usr_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
     db.prepare(
       "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES (?, ?, ?, ?, ?)",
     ).run(id, email, hashPassword(password), "{{ADAPTER}}", new Date().toISOString());
     row = { id, email };
+  } else if (!row) {
+    verifyPassword(password, UNKNOWN_USER_HASH);
+    fail("invalid_credentials", "Invalid email or password.");
   } else if (!verifyPassword(password, row.password_hash)) {
     fail("invalid_credentials", "Invalid email or password.");
   }
 
+  // `dev:` tokens are accepted only by `blokctl dev`; `blokctl serve` rejects them.
   const secret = ctx?.connections?.jwt?.secret;
   const token = secret
     ? signHs256Jwt(secret, { sub: row.id, email: row.email, exp: Math.floor(Date.now() / 1000) + 604800 })
@@ -272,7 +280,7 @@ export default async function execute(input, ctx) {
 "#;
 
 pub(crate) const STORAGE_PRESIGN_HANDLER: &str = r#"// Official @blok/storage presigned upload URL generator (adapter: {{ADAPTER}}).
-// Prevents path traversal and signs short-lived URLs with HMAC-SHA256.
+// Prevents path traversal and signs short-lived URLs with HMAC-SHA256 using the `storage` connection.
 import { createHmac } from "node:crypto";
 
 export default async function execute(input, ctx) {
@@ -286,7 +294,10 @@ export default async function execute(input, ctx) {
   const expiresAt = Math.floor(Date.now() / 1000) + expiresInSec;
   const contentType = String(input.contentType || "application/octet-stream");
   const endpoint = (ctx?.connections?.storage?.endpoint || "https://storage.local/{{ADAPTER}}").replace(/\/+$/, "");
-  const secret = ctx?.connections?.storage?.secret || "blok-local-storage-signing-key";
+  const secret = ctx?.connections?.storage?.secret;
+  if (!secret) {
+    throw new Error("The storage connection has no `secret` field. Run: blokctl connection add {{ADAPTER}} --name storage --field secret=<signing key>");
+  }
   const canonical = `PUT\n${rawKey}\n${contentType}\n${expiresAt}`;
   const sig = createHmac("sha256", secret).update(canonical).digest("hex");
   const encodedKey = rawKey.split("/").map(encodeURIComponent).join("/");
@@ -423,7 +434,8 @@ export default async function execute(input, ctx) {
 "#;
 
 pub(crate) const WEBHOOK_DELIVER_HANDLER: &str = r#"// Official @blok/webhooks HMAC-SHA256 outbound delivery handler (adapter: {{ADAPTER}}).
-// Signs the payload with `X-Blok-Signature: t=<ts>,v1=<hex>`, POSTs via fetch, and audits in SQLite.
+// Signs the payload with `X-Blok-Signature: t=<ts>,v1=<hex>` using the `webhooks` connection secret,
+// POSTs via fetch, and audits in SQLite.
 import { createHmac, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -475,7 +487,10 @@ export default async function execute(input, ctx) {
   const event = String(input.event || "event");
   const rawBody = JSON.stringify({ id: deliveryId, event, data: input.payload ?? {} });
   const ts = Math.floor(Date.now() / 1000);
-  const secret = ctx?.connections?.webhooks?.secret || "blok-webhook-signing-secret";
+  const secret = ctx?.connections?.webhooks?.secret;
+  if (!secret) {
+    throw new Error("The webhooks connection has no `secret` field. Run: blokctl connection add webhooks --name webhooks --field secret=<signing secret>");
+  }
   const sig = createHmac("sha256", secret).update(`${ts}.${rawBody}`).digest("hex");
 
   const res = await fetch(url, {
