@@ -32,6 +32,8 @@ curl -fsSL https://raw.githubusercontent.com/well-prado/blok/main/install.sh | s
 
 It installs to `~/.local/bin`. `BLOK_INSTALL_DIR` changes the folder and `BLOK_VERSION=v3.0.0-beta.1` pins a release.
 
+Or with Homebrew: `brew install well-prado/tap/blokctl`.
+
 On Windows, download `blokctl-x86_64-pc-windows-msvc.exe` from the [releases](https://github.com/well-prado/blok/releases).
 
 To build from source: `cargo build --release -p blok-cli --bin blokctl`.
