@@ -15,13 +15,14 @@ pub use context::{CallOptions, NodeContext, ResolvedConnections};
 pub use engine::{Engine, EngineBuilder};
 pub use layers::{
     ConnectionInjectionLayer, IdempotencyLayer, JournalLayer, Next, RetryTimeoutLayer, SpanLayer,
-    StepCall, StepLayer, StepOutcome, ValidationLayer,
+    SqlCapabilityLayer, StepCall, StepLayer, StepOutcome, ValidationLayer,
 };
 pub use ports::{
     Clock, ConcurrencyLeaseStore, DispatchItem, DispatchStatus, DispatchStore, FixedClock,
     IdempotencyStore, Logger, MemorySecretStore, MetadataRecord, NodeHandler, NoopLogger,
-    NoopSpanSink, RunJournal, RunRecord, RunStatus, SecretStore, SpanSink, StudioMetadataStore,
-    SystemClock, TraceQuery, TraceRun, TraceSpan, TraceStore, UndoEntry,
+    NoopSpanSink, RunJournal, RunRecord, RunStatus, SecretStore, SpanSink, SqlGateway, SqlResult,
+    SqlStatement, StudioMetadataStore, SystemClock, TraceQuery, TraceRun, TraceSpan, TraceStore,
+    UndoEntry,
 };
 pub use redact::{REDACTED, is_sensitive_header, redact_run_input};
 pub use runtime::{FakeBinaryProbe, HostBinaryProbe, RuntimeManager, RuntimePlugin};

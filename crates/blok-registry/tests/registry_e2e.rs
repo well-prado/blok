@@ -80,9 +80,9 @@ fn layer2_modular_block_eject_three_way_merge_and_safe_remove() {
     let user_edited = original.replace("AuthLogin", "MyCompanyLogin");
     std::fs::write(&login_path, &user_edited).unwrap();
 
-    // 3. Upstream v1.1.0 updates a DIFFERENT line (version: 1.0.0 -> 1.1.0) -> clean auto 3-way merge!
+    // 3. Upstream v2.1.0 updates a DIFFERENT line (workflow version: 1.0.0 -> 1.1.0) -> clean auto 3-way merge!
     let mut v2 = v1.clone();
-    v2.version = "1.1.0".to_owned();
+    v2.version = "2.1.0".to_owned();
     v2.files = v1
         .files
         .iter()
@@ -92,8 +92,8 @@ fn layer2_modular_block_eject_three_way_merge_and_safe_remove() {
         })
         .collect();
     let up = upgrade_block(&dir, "auth", &v2).unwrap();
-    assert_eq!(up.from_version, "1.0.0");
-    assert_eq!(up.to_version, "1.1.0");
+    assert_eq!(up.from_version, v1.version);
+    assert_eq!(up.to_version, "2.1.0");
     assert_eq!(up.conflicts.len(), 0);
     assert!(
         up.merged_auto
@@ -148,7 +148,7 @@ fn layer2_upgrade_merges_user_inserted_lines_without_spurious_conflicts() {
 
     // Upstream changes a line BELOW the insertion.
     let mut v2 = v1.clone();
-    v2.version = "1.1.0".to_owned();
+    v2.version = "2.1.0".to_owned();
     v2.files = v1
         .files
         .iter()

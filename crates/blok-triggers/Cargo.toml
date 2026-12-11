@@ -27,4 +27,5 @@ tracing.workspace = true
 [dev-dependencies]
 async-trait.workspace = true
 blok-store-memory.workspace = true
+blok-store-sql.workspace = true
 tower.workspace = true

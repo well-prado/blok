@@ -13,6 +13,7 @@ workspace = true
 blok-domain.workspace = true
 blok-engine.workspace = true
 async-trait.workspace = true
+futures.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 

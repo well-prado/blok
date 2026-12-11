@@ -32,6 +32,28 @@ pub struct BlockTemplate {
     /// Runtimes able to execute the block's handlers; the project needs at least one of them.
     pub required_runtimes: Vec<String>,
     pub files: Vec<BlockFile>,
+    /// Per adapter, files that replace the entry of `files` with the same path.
+    pub adapter_files: BTreeMap<String, Vec<BlockFile>>,
+}
+
+impl BlockTemplate {
+    /// The files ejected with `adapter` (`{{ADAPTER}}` not yet rendered).
+    pub fn files_for(&self, adapter: &str) -> Vec<BlockFile> {
+        let overrides = self
+            .adapter_files
+            .get(adapter)
+            .map_or(&[][..], Vec::as_slice);
+        self.files
+            .iter()
+            .map(|file| {
+                overrides
+                    .iter()
+                    .find(|o| o.relative_path == file.relative_path)
+                    .unwrap_or(file)
+                    .clone()
+            })
+            .collect()
+    }
 }
 
 /// Summary returned by `add_block`.
@@ -79,8 +101,9 @@ pub fn add_block(
     }
 
     let slug = validate_path_segment(&template.slug, "registry.layer2")?;
+    let files = template.files_for(adapter);
     if !force {
-        for file in &template.files {
+        for file in &files {
             let rel = safe_rel_path(&file.relative_path, "registry.layer2")?;
             let dest = project_dir.join(&rel);
             if dest.exists() {
@@ -98,10 +121,10 @@ pub fn add_block(
     }
 
     let mut digests = BTreeMap::new();
-    let mut written = Vec::with_capacity(template.files.len());
+    let mut written = Vec::with_capacity(files.len());
     let base_root = project_dir.join(".blok/blocks-base").join(slug);
 
-    for file in &template.files {
+    for file in &files {
         let rel = safe_rel_path(&file.relative_path, "registry.layer2")?;
         let rendered = file.content.replace("{{ADAPTER}}", adapter);
         let dest = project_dir.join(&rel);
@@ -156,7 +179,7 @@ pub fn upgrade_block(
     let mut conflicts = Vec::new();
     let mut added = Vec::new();
 
-    for file in &new_template.files {
+    for file in &new_template.files_for(&adapter) {
         let rel = safe_rel_path(&file.relative_path, "registry.layer2")?;
         let upstream = file.content.replace("{{ADAPTER}}", &adapter);
         let dest = project_dir.join(&rel);

@@ -1134,6 +1134,19 @@ async fn all_eight_official_layer2_blocks_execute_real_production_logic() {
     verify_io_blocks(&dir, &probe, hook_port, &got_sig).await;
     verify_teams_block_live(&dir).await;
     hook_task.abort();
+
+    // ADR 0020: block rows live in the project database, never in a per-container file.
+    assert!(!dir.join(".blok/blocks.sqlite").exists());
+    let users = sql_rows(
+        &dev_sqlite(&dir),
+        "SELECT email FROM blok_auth_users",
+        vec![],
+    )
+    .await;
+    assert_eq!(users.len(), 1);
+    assert_eq!(users[0]["email"], "a@b.dev");
+    let invoices = sql_rows(&dev_sqlite(&dir), "SELECT id FROM blok_invoices", vec![]).await;
+    assert_eq!(invoices.len(), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1461,5 +1474,242 @@ async fn serve_requires_runnable_polyglot_workers_not_their_compilers() {
         .await
         .unwrap();
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn dev_sqlite(dir: &Path) -> String {
+    format!(
+        "sqlite://{}?mode=rwc",
+        dir.join(".blok/dev.sqlite").display()
+    )
+}
+
+/// Rows of one statement run against `dsn`, the way a block handler's `ctx.sql` sees them.
+async fn sql_rows(dsn: &str, sql: &str, params: Vec<Value>) -> Vec<serde_json::Map<String, Value>> {
+    use blok_engine::{SqlGateway, SqlStatement};
+    let store = blok_store_sql::SqlStore::connect(dsn).await.unwrap();
+    let statement = SqlStatement {
+        sql: sql.to_owned(),
+        params,
+    };
+    store.run(&[statement]).await.unwrap().remove(0).rows
+}
+
+/// One `blokctl serve` replica as a real process; killed on drop like a replaced container.
+struct Replica {
+    child: std::process::Child,
+    log: PathBuf,
+    base: String,
+}
+
+impl Drop for Replica {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Replica {
+    async fn start(dir: &Path, dsn: &str, secret: &str) -> Self {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let log = std::env::temp_dir().join(format!("blok-serve-replica-{port}.log"));
+        let child = Command::new(env!("CARGO_BIN_EXE_blokctl"))
+            .arg("--cwd")
+            .arg(dir)
+            .args(["serve", "--host", "127.0.0.1", "--port", &port.to_string()])
+            .args(["--db", dsn])
+            .env("BLOK_JWT_SECRET", secret)
+            .env("BLOK_CONN_jwt__secret", secret)
+            .env_remove("DATABASE_URL")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap();
+        let mut replica = Self {
+            child,
+            log,
+            base: format!("http://127.0.0.1:{port}"),
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while std::time::Instant::now() < deadline {
+            assert!(
+                replica.child.try_wait().unwrap().is_none(),
+                "blokctl serve exited:\n{}",
+                replica.log()
+            );
+            let health = reqwest::get(format!("{}/health", replica.base)).await;
+            if health.is_ok_and(|res| res.status().is_success()) {
+                return replica;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+        panic!("blokctl serve never became healthy:\n{}", replica.log());
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(&self.log).unwrap_or_default()
+    }
+
+    async fn call(
+        &self,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+        body: Value,
+    ) -> (u16, Value) {
+        let method = reqwest::Method::from_bytes(method.as_bytes()).unwrap();
+        let mut req = reqwest::Client::new().request(method, format!("{}{path}", self.base));
+        if let Some(token) = token {
+            req = req.bearer_auth(token);
+        }
+        if !body.is_null() {
+            req = req.json(&body);
+        }
+        let res = req.send().await.unwrap();
+        let status = res.status().as_u16();
+        (status, res.json().await.unwrap_or(Value::Null))
+    }
+}
+
+#[tokio::test]
+async fn serve_replicas_share_block_rows_through_the_project_database() {
+    let dir = fresh_dir("serve-replicas");
+    let probe = FakeBinaryProbe::new(HostOs::MacOs).with_binary("bun", "1.4.5");
+    run_args(
+        &dir,
+        &["init", "replicas", "--runtimes", "runtime.bun"],
+        &probe,
+    )
+    .await
+    .unwrap();
+    for block in ["@blok/auth", "@blok/teams"] {
+        run_args(&dir, &["add", "block", block, "--db", "sql"], &probe)
+            .await
+            .unwrap();
+    }
+    let login_wf = dir.join("workflows/v1/auth/login/login.json");
+    let login_src = std::fs::read_to_string(&login_wf).unwrap();
+    std::fs::write(
+        &login_wf,
+        login_src.replace(r#""allowSignup": false"#, r#""allowSignup": true"#),
+    )
+    .unwrap();
+    // Postgres when the environment provides one, else one SQLite file both replicas open.
+    let dsn = std::env::var("BLOK_TEST_POSTGRES_URL")
+        .unwrap_or_else(|_| format!("sqlite://{}?mode=rwc", dir.join("shared.sqlite").display()));
+    let secret = "replica-test-secret-0123456789abcdef";
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let creds = json!({ "email": format!("twin-{nanos}@blok.dev"), "password": "password123" });
+
+    let a = Replica::start(&dir, &dsn, secret).await;
+    let b = Replica::start(&dir, &dsn, secret).await;
+    let (status, session) = a.call("POST", "/auth/login", None, creds.clone()).await;
+    assert_eq!(status, 200, "{session}\n{}", a.log());
+    let user = session["userId"].as_str().unwrap().to_owned();
+    let token = session["token"].as_str().unwrap().to_owned();
+    assert!(!token.starts_with("dev:"), "{token}");
+
+    // B never saw the sign-up: it finds A's row instead of signing the email up again.
+    let (status, again) = b.call("POST", "/auth/login", None, creds.clone()).await;
+    assert_eq!(
+        (status, again["userId"].as_str()),
+        (200, Some(user.as_str())),
+        "{}",
+        b.log()
+    );
+    let (status, me) = b.call("GET", "/auth/me", Some(&token), Value::Null).await;
+    assert_eq!(
+        (status, me["subject"].as_str()),
+        (200, Some(user.as_str())),
+        "{me}"
+    );
+    let (status, team) = b
+        .call(
+            "POST",
+            "/teams",
+            Some(&token),
+            json!({ "name": "Replica Team" }),
+        )
+        .await;
+    assert_eq!(status, 201, "{team}\n{}", b.log());
+    let team_id = team["teamId"].as_str().unwrap().to_owned();
+
+    // A fresh replica in place of B still has the user and the team.
+    drop(b);
+    let c = Replica::start(&dir, &dsn, secret).await;
+    let (status, back) = c.call("POST", "/auth/login", None, creds).await;
+    assert_eq!(
+        (status, back["userId"].as_str()),
+        (200, Some(user.as_str())),
+        "{}",
+        c.log()
+    );
+    let owner = sql_rows(
+        &dsn,
+        "SELECT owner_id FROM blok_teams WHERE id = $1",
+        vec![json!(team_id)],
+    )
+    .await;
+    assert_eq!(owner[0]["owner_id"], json!(user));
+    assert!(!dir.join(".blok/blocks.sqlite").exists());
+    drop((a, c));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn upgrade_block_moves_a_pre_adr_0020_sql_block_to_the_project_database() {
+    let dir = fresh_dir("upgrade-legacy-auth");
+    let probe = FakeBinaryProbe::new(HostOs::MacOs).with_binary("bun", "1.4.5");
+    run_args(
+        &dir,
+        &["init", "legacy", "--runtimes", "runtime.bun"],
+        &probe,
+    )
+    .await
+    .unwrap();
+    // What `blokctl add block @blok/auth --db sql` ejected before ADR 0020.
+    let current = blok_registry::find_builtin_block("@blok/auth").unwrap();
+    let mut legacy = current.clone();
+    legacy.version = "1.0.0".to_owned();
+    legacy.files = current.files_for("memory");
+    legacy.adapter_files.clear();
+    blok_registry::add_block(&dir, &legacy, "sql", false).unwrap();
+    let login_wf = dir.join("workflows/v1/auth/login/login.json");
+    let login_src = std::fs::read_to_string(&login_wf).unwrap();
+    std::fs::write(
+        &login_wf,
+        login_src.replace(r#""allowSignup": false"#, r#""allowSignup": true"#),
+    )
+    .unwrap();
+    let creds = r#"{"body":{"email":"old@b.dev","password":"password123"}}"#;
+    run_wf_json(&dir, "workflows/auth/login@1", creds, &probe).await;
+    assert!(dir.join(".blok/blocks.sqlite").is_file());
+
+    let out = run_args(&dir, &["upgrade", "block", "@blok/auth"], &probe)
+        .await
+        .unwrap();
+    assert!(
+        out.contains("(1.0.0 -> 2.0.0)") && out.contains(" 0 conflict(s)"),
+        "{out}"
+    );
+    assert!(out.contains("are not copied"), "{out}");
+    run_args(&dir, &["check"], &probe).await.unwrap();
+
+    // The sign-up edit survived the merge, and the new row lands in the project database.
+    let login = run_wf_json(&dir, "workflows/auth/login@1", creds, &probe).await;
+    let users = sql_rows(
+        &dev_sqlite(&dir),
+        "SELECT id FROM blok_auth_users WHERE email = $1",
+        vec![json!("old@b.dev")],
+    )
+    .await;
+    assert_eq!(users[0]["id"], login["userId"]);
     let _ = std::fs::remove_dir_all(&dir);
 }

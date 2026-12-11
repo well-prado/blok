@@ -1,10 +1,12 @@
 //! Verifies unified `SqlStore` against the shared 6-trait LSP Conformance & Disk Crash-Replay Suite.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use blok_engine::{SqlGateway, SqlStatement};
 use blok_store_memory::conformance::{
     assert_all_store_traits_conformance, assert_durable_crash_replay_wait_and_undo,
 };
 use blok_store_sql::SqlStore;
+use serde_json::{Value, json};
 
 #[tokio::test]
 async fn sqlite_in_memory_passes_all_six_isp_traits_conformance() {
@@ -38,6 +40,9 @@ async fn postgres_passes_conformance_and_crash_replay_when_dsn_configured() {
     };
     let store = SqlStore::connect(&dsn).await.unwrap();
     assert_all_store_traits_conformance(&store).await;
+    // Here, not in a test of its own: two tests migrating a fresh database at once race on
+    // Postgres' catalog (`CREATE TABLE IF NOT EXISTS` is not atomic across sessions).
+    exercise_sql_gateway(&store).await;
     store.close().await;
 
     assert_durable_crash_replay_wait_and_undo(|| {
@@ -45,4 +50,76 @@ async fn postgres_passes_conformance_and_crash_replay_when_dsn_configured() {
         async move { SqlStore::connect(&url).await.unwrap() }
     })
     .await;
+}
+
+fn st(sql: &str, params: Value) -> SqlStatement {
+    SqlStatement {
+        sql: sql.to_owned(),
+        params: serde_json::from_value(params).unwrap(),
+    }
+}
+
+/// `SqlGateway` (ADR 0020): typed params and rows, one transaction per batch.
+async fn exercise_sql_gateway(store: &SqlStore) {
+    store
+        .run(&[st("DROP TABLE IF EXISTS gw_items", json!([]))])
+        .await
+        .unwrap();
+    let ddl = st(
+        "CREATE TABLE IF NOT EXISTS gw_items (id TEXT PRIMARY KEY, n BIGINT NOT NULL, \
+         score DOUBLE PRECISION, note TEXT)",
+        json!([]),
+    );
+    store.run(&[ddl]).await.unwrap();
+    let insert = "INSERT INTO gw_items (id, n, score, note) VALUES ($1, $2, $3, $4)";
+    let out = store
+        .run(&[
+            st(insert, json!(["a", 1, 1.5, "x"])),
+            st(insert, json!(["b", 2, 2.5, null])),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(out.len(), 2);
+    assert_eq!(out[0].rows_affected, 1);
+
+    let rows = &store
+        .run(&[st(
+            "SELECT id, n, score, note FROM gw_items WHERE n >= $1 ORDER BY id",
+            json!([1]),
+        )])
+        .await
+        .unwrap()[0]
+        .rows;
+    assert_eq!(
+        Value::Array(rows.iter().cloned().map(Value::Object).collect()),
+        json!([
+            { "id": "a", "n": 1, "score": 1.5, "note": "x" },
+            { "id": "b", "n": 2, "score": 2.5, "note": null }
+        ])
+    );
+
+    // A failing statement rolls the whole batch back.
+    let err = store
+        .run(&[
+            st(insert, json!(["c", 3, 0.0, "kept?"])),
+            st(insert, json!(["a", 9, 0.0, "duplicate"])),
+        ])
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "store_sql_error");
+    let count = &store
+        .run(&[st("SELECT COUNT(*) AS c FROM gw_items", json!([]))])
+        .await
+        .unwrap()[0]
+        .rows[0];
+    assert_eq!(count["c"], 2);
+    store
+        .run(&[st("DROP TABLE gw_items", json!([]))])
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn sql_gateway_runs_statements_and_rolls_back_a_failed_batch_on_sqlite() {
+    exercise_sql_gateway(&SqlStore::in_memory_sqlite().await.unwrap()).await;
 }

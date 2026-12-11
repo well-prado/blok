@@ -1,0 +1,106 @@
+//! `SqlGateway` over `SqlStore`: the project database lent to nodes that declare `effects: ["db"]`
+//! (ADR 0020). Statements run on the store's own pool, the same database as the run journal.
+
+use async_trait::async_trait;
+use blok_domain::BlokError;
+use blok_engine::{SqlGateway, SqlResult, SqlStatement};
+use futures::TryStreamExt;
+use serde_json::{Map, Value, json};
+use sqlx::any::{AnyArguments, AnyRow, AnyTypeInfoKind};
+use sqlx::query::Query;
+use sqlx::{Any, AnyConnection, Column, Connection, Either, Executor, Row, ValueRef};
+
+use crate::store::{SqlStore, map_sql_err};
+
+#[async_trait]
+impl SqlGateway for SqlStore {
+    async fn run(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
+        let mut conn = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|e| map_sql_err("sql.acquire", &e))?;
+        let [single] = statements else {
+            let mut tx = conn
+                .begin()
+                .await
+                .map_err(|e| map_sql_err("sql.begin", &e))?;
+            let mut results = Vec::with_capacity(statements.len());
+            for statement in statements {
+                results.push(run_statement(&mut tx, statement).await?);
+            }
+            tx.commit()
+                .await
+                .map_err(|e| map_sql_err("sql.commit", &e))?;
+            return Ok(results);
+        };
+        Ok(vec![run_statement(&mut conn, single).await?])
+    }
+}
+
+async fn run_statement(
+    conn: &mut AnyConnection,
+    statement: &SqlStatement,
+) -> Result<SqlResult, BlokError> {
+    let query = statement
+        .params
+        .iter()
+        .fold(sqlx::query(&statement.sql), bind_json);
+    let mut result = SqlResult::default();
+    let mut stream = conn.fetch_many(query);
+    while let Some(item) = stream
+        .try_next()
+        .await
+        .map_err(|e| map_sql_err("sql.statement", &e))?
+    {
+        match item {
+            Either::Left(done) => result.rows_affected += done.rows_affected(),
+            Either::Right(row) => result.rows.push(row_to_json(&row)?),
+        }
+    }
+    Ok(result)
+}
+
+/// JSON parameter → SQL value. `null` is a text-typed NULL; objects and arrays bind as JSON text.
+fn bind_json<'q>(
+    query: Query<'q, Any, AnyArguments<'q>>,
+    param: &Value,
+) -> Query<'q, Any, AnyArguments<'q>> {
+    match param {
+        Value::Null => query.bind(None::<String>),
+        Value::Bool(b) => query.bind(*b),
+        Value::Number(n) => match n.as_i64() {
+            Some(i) => query.bind(i),
+            None => query.bind(n.as_f64().unwrap_or(f64::NAN)),
+        },
+        Value::String(s) => query.bind(s.clone()),
+        other => query.bind(other.to_string()),
+    }
+}
+
+fn row_to_json(row: &AnyRow) -> Result<Map<String, Value>, BlokError> {
+    let mut out = Map::with_capacity(row.columns().len());
+    for (idx, column) in row.columns().iter().enumerate() {
+        out.insert(column.name().to_owned(), cell(row, idx)?);
+    }
+    Ok(out)
+}
+
+fn cell(row: &AnyRow, idx: usize) -> Result<Value, BlokError> {
+    let decode = |e: sqlx::Error| map_sql_err("sql.decode", &e);
+    let raw = row.try_get_raw(idx).map_err(decode)?;
+    if raw.is_null() {
+        return Ok(Value::Null);
+    }
+    let kind = raw.type_info().kind();
+    Ok(match kind {
+        AnyTypeInfoKind::Null => Value::Null,
+        AnyTypeInfoKind::Bool => json!(row.try_get::<bool, _>(idx).map_err(decode)?),
+        k if k.is_integer() => json!(row.try_get::<i64, _>(idx).map_err(decode)?),
+        AnyTypeInfoKind::Real | AnyTypeInfoKind::Double => {
+            json!(row.try_get::<f64, _>(idx).map_err(decode)?)
+        }
+        AnyTypeInfoKind::Blob => json!(row.try_get::<Vec<u8>, _>(idx).map_err(decode)?),
+        _ => json!(row.try_get::<String, _>(idx).map_err(decode)?),
+    })
+}

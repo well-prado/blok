@@ -13,7 +13,8 @@ use blok_domain::{
 };
 use blok_engine::{
     CallOptions, Engine, EngineBuilder, HostBinaryProbe, Logger, MemorySecretStore, NodeContext,
-    NodeHandler, RunJournal, RuntimeManager, RuntimePlugin, SecretStore, SpanSink, TraceStore,
+    NodeHandler, RunJournal, RuntimeManager, RuntimePlugin, SecretStore, SpanSink, SqlGateway,
+    TraceStore,
 };
 use blok_registry::{BlokLockfile, PackageKind, safe_rel_path, verify_sri};
 use blok_runtime_grpc::GrpcSidecarPlugin;
@@ -60,12 +61,15 @@ pub(crate) struct AssembledProjectEngine {
 }
 
 /// Shared DRY builder uniting S10 secrets, SRI-verified WASI 0.2 nodes, gRPC sidecars (all 10 Blok 2
-/// languages), persistent local workers (Node/Bun/Python), and workflows.
+/// languages), persistent local workers (Node/Bun/Python), and workflows. `sql` is the project
+/// database lent to nodes that declare `effects: ["db"]` (ADR 0020).
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn build_project_engine(
     project_dir: &Path,
     project: &BlokProjectConfig,
     journal: Option<Arc<dyn RunJournal>>,
     trace_store: Option<Arc<dyn TraceStore>>,
+    sql: Option<Arc<dyn SqlGateway>>,
     span_sink: Option<Arc<dyn SpanSink>>,
     logger: Option<Arc<dyn Logger>>,
     workers: &SharedWorkers,
@@ -80,6 +84,9 @@ pub(crate) async fn build_project_engine(
     }
     if let Some(t) = trace_store {
         builder = builder.trace_store(t);
+    }
+    if let Some(gateway) = sql {
+        builder = builder.sql(gateway);
     }
     if let Some(sink) = span_sink {
         builder = builder.span_sink(sink);
@@ -358,11 +365,14 @@ pub async fn cmd_run(
     let project = BlokProjectConfig::load(project_dir)?;
     RuntimeManager::with_builtin_catalog().assert_project_ready(&project.runtimes, probe)?;
 
+    let (dsn, _) = crate::commands::dev::resolve_db_dsn(project_dir, None)?;
+    let database = Arc::new(blok_store_sql::SqlStore::connect(&dsn).await?);
     let assembled = build_project_engine(
         project_dir,
         &project,
         None,
         None,
+        Some(database as Arc<dyn SqlGateway>),
         None,
         None,
         &SharedWorkers::default(),
@@ -529,6 +539,7 @@ mod tests {
         let assembled = build_project_engine(
             &dir,
             &project,
+            None,
             None,
             None,
             None,

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use blok_domain::{BlokError, NodeContract, Principal};
 
-use crate::ports::Logger;
+use crate::ports::{Logger, SqlGateway};
 
 /// Resolved credentials map scoped strictly to one step execution (`handle -> { field -> secret }`).
 pub type ResolvedConnections = BTreeMap<String, BTreeMap<String, String>>;
@@ -16,6 +16,8 @@ pub struct NodeContext {
     pub log: Arc<dyn Logger>,
     pub connections: ResolvedConnections,
     pub run_id: Option<String>,
+    /// The project database, only for nodes whose contract declares `effects: ["db"]` (ADR 0020).
+    pub sql: Option<Arc<dyn SqlGateway>>,
 }
 
 impl std::fmt::Debug for NodeContext {
@@ -26,6 +28,7 @@ impl std::fmt::Debug for NodeContext {
             .field("node", &self.contract.id)
             .field("run_id", &self.run_id)
             .field("connection_handles", &handles)
+            .field("sql", &self.sql.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -37,6 +40,7 @@ impl NodeContext {
             log,
             connections: BTreeMap::new(),
             run_id: None,
+            sql: None,
         }
     }
 

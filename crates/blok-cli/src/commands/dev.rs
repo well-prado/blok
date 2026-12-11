@@ -13,7 +13,7 @@ use axum::Router;
 use blok_domain::{BlokError, ErrorCategory, Principal, Workflow};
 use blok_engine::{
     Clock, ConcurrencyLeaseStore, DispatchStore, Engine, HostBinaryProbe, Logger, RunJournal,
-    RuntimeManager, SpanSink, StudioMetadataStore, SystemClock, TraceStore,
+    RuntimeManager, SpanSink, SqlGateway, StudioMetadataStore, SystemClock, TraceStore,
 };
 use blok_http::{Authenticator, HttpRequest, JwtHs256Authenticator};
 use blok_server::{
@@ -62,6 +62,8 @@ struct ServerStores {
     metadata: Arc<dyn StudioMetadataStore>,
     dispatch: Arc<dyn DispatchStore>,
     leases: Arc<dyn ConcurrencyLeaseStore>,
+    /// The project database lent to nodes that declare `effects: ["db"]` (`ctx.sql`, ADR 0020).
+    sql: Arc<dyn SqlGateway>,
     label: String,
 }
 
@@ -198,7 +200,7 @@ pub async fn build_project_dev_server(
         &project,
         studio_dir,
         probe,
-        memory_stores(),
+        memory_stores().await?,
         surface,
     );
     Ok(first_generation(&parts, &SharedWorkers::default())
@@ -231,7 +233,7 @@ pub async fn build_project_prod_server(
         &project,
         studio_dir,
         probe,
-        memory_stores(),
+        memory_stores().await?,
         surface,
     );
     Ok(serving_generation(&parts).await?.server)
@@ -521,16 +523,18 @@ async fn shutdown_signal() {
     }
 }
 
-fn memory_stores() -> ServerStores {
+/// `--memory`: nothing outlives the process. Blocks still get a database, an in-memory SQLite.
+async fn memory_stores() -> Result<ServerStores, BlokError> {
     let mem = Arc::new(MemoryStore::new());
-    ServerStores {
+    Ok(ServerStores {
         journal: Arc::clone(&mem) as Arc<dyn RunJournal>,
         trace: Arc::clone(&mem) as Arc<dyn TraceStore>,
         metadata: Arc::clone(&mem) as Arc<dyn StudioMetadataStore>,
         dispatch: Arc::clone(&mem) as Arc<dyn DispatchStore>,
         leases: mem as Arc<dyn ConcurrencyLeaseStore>,
+        sql: Arc::new(SqlStore::in_memory_sqlite().await?),
         label: "memory (ephemeral)".to_owned(),
-    }
+    })
 }
 
 async fn open_stores(
@@ -539,7 +543,7 @@ async fn open_stores(
     memory: bool,
 ) -> Result<ServerStores, BlokError> {
     if memory {
-        return Ok(memory_stores());
+        return memory_stores().await;
     }
     let (dsn, label) = resolve_db_dsn(project_dir, db)?;
     let sql = Arc::new(SqlStore::connect(&dsn).await?);
@@ -548,12 +552,13 @@ async fn open_stores(
         trace: Arc::clone(&sql) as Arc<dyn TraceStore>,
         metadata: Arc::clone(&sql) as Arc<dyn StudioMetadataStore>,
         dispatch: Arc::clone(&sql) as Arc<dyn DispatchStore>,
-        leases: sql as Arc<dyn ConcurrencyLeaseStore>,
+        leases: Arc::clone(&sql) as Arc<dyn ConcurrencyLeaseStore>,
+        sql,
         label,
     })
 }
 
-fn resolve_db_dsn(
+pub(crate) fn resolve_db_dsn(
     project_dir: &Path,
     explicit: Option<&str>,
 ) -> Result<(String, String), BlokError> {
@@ -620,6 +625,7 @@ pub(crate) async fn assemble_server(
         &project,
         attach_stateful.then(|| Arc::clone(&parts.stores.journal)),
         attach_stateful.then(|| Arc::clone(&parts.stores.trace)),
+        Some(Arc::clone(&parts.stores.sql)),
         parts.obs.span_sink.clone(),
         parts.obs.logger.clone(),
         workers,
