@@ -1,0 +1,366 @@
+//! Axum WebSocket (`/ws/:channel`), SSE (`/sse/:channel`), and HTTP publish/presence routes.
+
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use blok_http::{Authenticator, HeaderValue as BlokHeaderValue, HttpRequest};
+use futures::stream;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::sync::broadcast::error::RecvError;
+
+use super::{PresenceGuard, RealtimeEvent, RealtimeHub};
+
+/// Configuration for the mounted `/__blok/realtime/*` router.
+#[derive(Clone)]
+pub struct RealtimeRouterConfig {
+    pub hub: Arc<RealtimeHub>,
+    pub authenticator: Option<Arc<dyn Authenticator>>,
+    pub require_auth: bool,
+}
+
+impl std::fmt::Debug for RealtimeRouterConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RealtimeRouterConfig")
+            .field("require_auth", &self.require_auth)
+            .field("has_authenticator", &self.authenticator.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct JoinQuery {
+    token: Option<String>,
+    name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PublishBody {
+    #[serde(default = "default_event")]
+    event: String,
+    #[serde(default)]
+    payload: Value,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+enum InboundWsFrame {
+    Presence {
+        #[serde(default)]
+        meta: Value,
+    },
+    Publish {
+        #[serde(default = "default_event")]
+        event: String,
+        #[serde(default)]
+        payload: Value,
+    },
+    Ping,
+}
+
+fn default_event() -> String {
+    "message".to_owned()
+}
+
+/// Mounts native WebSocket, SSE, HTTP publish, and presence endpoints under `/__blok/realtime/*`.
+pub fn realtime_router(cfg: RealtimeRouterConfig) -> Router {
+    Router::new()
+        .route("/__blok/realtime/ws/:channel", get(ws_handler))
+        .route("/__blok/realtime/sse/:channel", get(sse_handler))
+        .route("/__blok/realtime/publish/:channel", post(publish_handler))
+        .route("/__blok/realtime/presence/:channel", get(presence_handler))
+        .route("/__blok/realtime/channels", get(channels_handler))
+        .with_state(Arc::new(cfg))
+}
+
+async fn resolve_subject(
+    cfg: &RealtimeRouterConfig,
+    headers: &HeaderMap,
+    query: &JoinQuery,
+) -> Result<String, Response> {
+    let mut map = BTreeMap::new();
+    for (k, v) in headers {
+        if let Ok(s) = v.to_str() {
+            map.insert(
+                k.as_str().to_ascii_lowercase(),
+                BlokHeaderValue::Single(s.to_owned()),
+            );
+        }
+    }
+    if !map.contains_key("authorization")
+        && let Some(tok) = query.token.as_deref()
+        && !tok.trim().is_empty()
+    {
+        map.insert(
+            "authorization".to_owned(),
+            BlokHeaderValue::Single(format!("Bearer {tok}")),
+        );
+    }
+
+    let http_req = HttpRequest {
+        method: "GET".to_owned(),
+        headers: map,
+        ..HttpRequest::default()
+    };
+
+    if let Some(auth) = &cfg.authenticator {
+        match auth.authenticate(&http_req).await {
+            Some(principal) => return Ok(principal.subject),
+            None if cfg.require_auth => return Err(unauthorized()),
+            None => {}
+        }
+    } else if cfg.require_auth {
+        return Err(unauthorized());
+    }
+    Ok(query
+        .name
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "anonymous".to_owned()))
+}
+
+fn unauthorized() -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({ "error": "unauthenticated", "message": "Valid bearer token required for realtime." })),
+    )
+        .into_response()
+}
+
+async fn ws_handler(
+    ws: WebSocketUpgrade,
+    Path(channel): Path<String>,
+    Query(query): Query<JoinQuery>,
+    headers: HeaderMap,
+    State(cfg): State<Arc<RealtimeRouterConfig>>,
+) -> Response {
+    let subject = match resolve_subject(&cfg, &headers, &query).await {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let meta = initial_meta(&query);
+    let hub = Arc::clone(&cfg.hub);
+    ws.on_upgrade(move |socket| drive_ws(socket, hub, channel, subject, meta))
+}
+
+async fn drive_ws(
+    mut socket: WebSocket,
+    hub: Arc<RealtimeHub>,
+    channel: String,
+    subject: String,
+    meta: Value,
+) {
+    let (member, roster, mut rx, guard) = hub.join(&channel, subject.clone(), meta);
+    let sync = json!({
+        "channel": channel,
+        "event": "presence.sync",
+        "self": member,
+        "members": roster,
+    });
+    if let Ok(text) = serde_json::to_string(&sync)
+        && socket.send(Message::Text(text)).await.is_err()
+    {
+        return;
+    }
+
+    loop {
+        tokio::select! {
+            recv = rx.recv() => {
+                if !forward_broadcast(&mut socket, recv).await {
+                    break;
+                }
+            }
+            inbound = socket.recv() => {
+                match inbound {
+                    Some(Ok(msg)) => {
+                        if !handle_ws_message(&mut socket, &hub, &channel, &subject, &guard, msg).await {
+                            break;
+                        }
+                    }
+                    Some(Err(_)) | None => break,
+                }
+            }
+        }
+    }
+    drop(guard);
+}
+
+async fn forward_broadcast(socket: &mut WebSocket, recv: Result<RealtimeEvent, RecvError>) -> bool {
+    match recv {
+        Ok(ev) => match serde_json::to_string(&ev) {
+            Ok(text) => socket.send(Message::Text(text)).await.is_ok(),
+            Err(_) => true,
+        },
+        Err(RecvError::Lagged(_)) => true,
+        Err(RecvError::Closed) => false,
+    }
+}
+
+async fn handle_ws_message(
+    socket: &mut WebSocket,
+    hub: &RealtimeHub,
+    channel: &str,
+    subject: &str,
+    guard: &PresenceGuard,
+    msg: Message,
+) -> bool {
+    match msg {
+        Message::Text(text) => {
+            dispatch_text_frame(socket, hub, channel, subject, guard.client_id(), &text).await
+        }
+        Message::Ping(bytes) => socket.send(Message::Pong(bytes)).await.is_ok(),
+        Message::Close(_) => false,
+        Message::Binary(_) | Message::Pong(_) => true,
+    }
+}
+
+async fn dispatch_text_frame(
+    socket: &mut WebSocket,
+    hub: &RealtimeHub,
+    channel: &str,
+    subject: &str,
+    client_id: &str,
+    text: &str,
+) -> bool {
+    if let Ok(frame) = serde_json::from_str::<InboundWsFrame>(text) {
+        match frame {
+            InboundWsFrame::Presence { meta } => {
+                hub.update_presence(channel, client_id, meta);
+            }
+            InboundWsFrame::Publish { event, payload } => {
+                hub.publish(
+                    channel,
+                    event,
+                    subject.to_owned(),
+                    Some(client_id.to_owned()),
+                    payload,
+                );
+            }
+            InboundWsFrame::Ping => {
+                let pong = json!({ "event": "pong" }).to_string();
+                return socket.send(Message::Text(pong)).await.is_ok();
+            }
+        }
+    } else {
+        let payload =
+            serde_json::from_str::<Value>(text).unwrap_or_else(|_| Value::String(text.to_owned()));
+        hub.publish(
+            channel,
+            "message",
+            subject.to_owned(),
+            Some(client_id.to_owned()),
+            payload,
+        );
+    }
+    true
+}
+
+async fn sse_handler(
+    Path(channel): Path<String>,
+    Query(query): Query<JoinQuery>,
+    headers: HeaderMap,
+    State(cfg): State<Arc<RealtimeRouterConfig>>,
+) -> Response {
+    let subject = match resolve_subject(&cfg, &headers, &query).await {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let meta = initial_meta(&query);
+    let (member, roster, rx, guard) = cfg.hub.join(&channel, subject, meta);
+    let sync_payload = json!({
+        "channel": channel,
+        "event": "presence.sync",
+        "self": member,
+        "members": roster,
+    });
+    let initial = stream::once(async move {
+        Ok::<Event, Infallible>(
+            Event::default()
+                .event("presence.sync")
+                .data(sync_payload.to_string()),
+        )
+    });
+    let live = stream::unfold((rx, guard), |(mut rx, guard)| async move {
+        loop {
+            match rx.recv().await {
+                Ok(ev) => {
+                    let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_owned());
+                    let item = Event::default().event(ev.event).data(data);
+                    return Some((Ok::<Event, Infallible>(item), (rx, guard)));
+                }
+                Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => return None,
+            }
+        }
+    });
+    let combined = futures::StreamExt::chain(initial, live);
+    Sse::new(combined)
+        .keep_alive(
+            KeepAlive::new()
+                .interval(Duration::from_secs(15))
+                .text("ping"),
+        )
+        .into_response()
+}
+
+async fn publish_handler(
+    Path(channel): Path<String>,
+    Query(query): Query<JoinQuery>,
+    headers: HeaderMap,
+    State(cfg): State<Arc<RealtimeRouterConfig>>,
+    Json(body): Json<PublishBody>,
+) -> Response {
+    let subject = match resolve_subject(&cfg, &headers, &query).await {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let delivered = cfg
+        .hub
+        .publish(&channel, body.event, subject, None, body.payload);
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({ "channel": channel, "delivered": delivered })),
+    )
+        .into_response()
+}
+
+async fn presence_handler(
+    Path(channel): Path<String>,
+    Query(query): Query<JoinQuery>,
+    headers: HeaderMap,
+    State(cfg): State<Arc<RealtimeRouterConfig>>,
+) -> Response {
+    if let Err(resp) = resolve_subject(&cfg, &headers, &query).await {
+        return resp;
+    }
+    let members = cfg.hub.presence(&channel);
+    Json(json!({ "channel": channel, "count": members.len(), "members": members })).into_response()
+}
+
+async fn channels_handler(
+    Query(query): Query<JoinQuery>,
+    headers: HeaderMap,
+    State(cfg): State<Arc<RealtimeRouterConfig>>,
+) -> Response {
+    if let Err(resp) = resolve_subject(&cfg, &headers, &query).await {
+        return resp;
+    }
+    let channels = cfg.hub.channels();
+    Json(json!({ "channels": channels })).into_response()
+}
+
+fn initial_meta(query: &JoinQuery) -> Value {
+    match query.name.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(name) => json!({ "name": name }),
+        None => json!({}),
+    }
+}

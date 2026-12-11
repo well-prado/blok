@@ -369,7 +369,7 @@ async fn run_http_server(
         String::new()
     };
     eprintln!(
-        "Blok 3 server ({mode}) listening on http://{addr}\n  Store:   {store_label}{studio_line}{workers_line}\n  Health:  http://{addr}/health\n  OpenAPI: http://{addr}/openapi.json\n  MCP:     http://{addr}/mcp"
+        "Blok 3 server ({mode}) listening on http://{addr}\n  Store:   {store_label}{studio_line}{workers_line}\n  Health:  http://{addr}/health\n  OpenAPI: http://{addr}/openapi.json\n  MCP:     http://{addr}/mcp\n  Live:    ws://{addr}/__blok/realtime/ws/:channel (SSE: /__blok/realtime/sse/:channel)"
     );
 
     axum::serve(listener, bundle.server.into_router())
@@ -503,6 +503,9 @@ async fn assemble_server(
                 enable_studio,
                 studio_require_auth,
                 enable_mcp: true,
+                enable_realtime: true,
+                realtime_require_auth: std::env::var("BLOK_REALTIME_REQUIRE_AUTH")
+                    .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true")),
                 enforce_runtime_readiness: false,
             })
             .env(std::env::vars().collect())

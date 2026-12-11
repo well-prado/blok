@@ -27,6 +27,7 @@ use blok_triggers::{
 use serde_json::{Value, json};
 
 use crate::metrics::{PrometheusMetricsRegistry, metrics_router};
+use crate::realtime::{RealtimeHub, RealtimeRouterConfig, realtime_router};
 use crate::studio_api::static_ui::serve_public_spa;
 use crate::studio_api::{StudioState, studio_router};
 
@@ -39,6 +40,8 @@ pub struct ServerConfig {
     pub enable_studio: bool,
     pub studio_require_auth: bool,
     pub enable_mcp: bool,
+    pub enable_realtime: bool,
+    pub realtime_require_auth: bool,
     pub enforce_runtime_readiness: bool,
 }
 
@@ -50,15 +53,18 @@ impl Default for ServerConfig {
             enable_studio: true,
             studio_require_auth: false,
             enable_mcp: true,
+            enable_realtime: true,
+            realtime_require_auth: false,
             enforce_runtime_readiness: true,
         }
     }
 }
 
-/// Assembled server holding the Axum `Router` and `OpenAPI` document.
+/// Assembled server holding the Axum `Router`, `OpenAPI` document, and realtime hub.
 pub struct BlokServer {
     router: Router,
     openapi: Value,
+    realtime_hub: Arc<RealtimeHub>,
     bindings_count: usize,
     mcp_tools_count: usize,
 }
@@ -84,6 +90,11 @@ impl BlokServer {
     pub fn openapi(&self) -> &Value {
         &self.openapi
     }
+
+    /// Returns the server's live WebSocket/SSE presence and pub/sub hub.
+    pub fn realtime_hub(&self) -> &Arc<RealtimeHub> {
+        &self.realtime_hub
+    }
 }
 
 /// Explicit Dependency-Injection builder for `BlokServer`.
@@ -104,6 +115,7 @@ pub struct BlokServerBuilder {
     metadata_store: Option<Arc<dyn StudioMetadataStore>>,
     journal: Option<Arc<dyn RunJournal>>,
     metrics_registry: Option<Arc<PrometheusMetricsRegistry>>,
+    realtime_hub: Arc<RealtimeHub>,
     runtime_manager: Arc<RuntimeManager>,
     project_runtimes: ProjectRuntimeConfig,
     binary_probe: Arc<dyn HostBinaryProbe>,
@@ -141,6 +153,7 @@ impl BlokServerBuilder {
             metadata_store: None,
             journal: None,
             metrics_registry: None,
+            realtime_hub: Arc::new(RealtimeHub::new()),
             runtime_manager: Arc::new(RuntimeManager::with_builtin_catalog()),
             project_runtimes: ProjectRuntimeConfig::default(),
             binary_probe: Arc::new(SystemBinaryProbe::new()),
@@ -215,6 +228,12 @@ impl BlokServerBuilder {
         self
     }
 
+    /// Injects a shared [`RealtimeHub`] for WebSocket/SSE presence and broadcasting.
+    pub fn realtime_hub(mut self, hub: Arc<RealtimeHub>) -> Self {
+        self.realtime_hub = hub;
+        self
+    }
+
     pub fn runtime_manager(mut self, manager: Arc<RuntimeManager>) -> Self {
         self.runtime_manager = manager;
         self
@@ -276,6 +295,11 @@ impl BlokServerBuilder {
 
         let public_dir = self.public_dir.clone();
         let cors_origins = self.cors_origins.clone();
+        let realtime_hub = Arc::clone(&self.realtime_hub);
+
+        if let Some(rt_router) = self.build_realtime_router()? {
+            router = router.merge(rt_router);
+        }
 
         if self.config.enable_studio {
             if self.config.studio_require_auth && self.authenticator.is_none() {
@@ -294,6 +318,7 @@ impl BlokServerBuilder {
         Ok(BlokServer {
             router,
             openapi,
+            realtime_hub,
             bindings_count,
             mcp_tools_count,
         })
@@ -349,6 +374,25 @@ impl BlokServerBuilder {
             )
         })?;
         Ok(bindings)
+    }
+
+    fn build_realtime_router(&self) -> Result<Option<Router>, BlokError> {
+        if !self.config.enable_realtime {
+            return Ok(None);
+        }
+        if self.config.realtime_require_auth && self.authenticator.is_none() {
+            return Err(BlokError::new(
+                "missing_authenticator",
+                "Realtime is enabled with realtime_require_auth=true, but no Authenticator (BLOK_JWT_SECRET) is configured.",
+                "server",
+                ErrorCategory::Configuration,
+            ));
+        }
+        Ok(Some(realtime_router(RealtimeRouterConfig {
+            hub: Arc::clone(&self.realtime_hub),
+            authenticator: self.authenticator.clone(),
+            require_auth: self.config.realtime_require_auth,
+        })))
     }
 
     fn build_mcp_router(&self) -> Result<(Router, usize), BlokError> {

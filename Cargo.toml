@@ -75,7 +75,7 @@ tokio-stream = { version = "0.1", features = ["net"] }
 wasmtime = { version = "29", default-features = false, features = ["runtime", "cranelift", "component-model", "async", "wat"] }
 wasmtime-wasi = "29"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "postgres", "any"] }
-axum = { version = "0.7.9", default-features = false, features = ["json", "query", "matched-path", "original-uri", "tokio", "http1"] }
+axum = { version = "0.7.9", default-features = false, features = ["json", "query", "matched-path", "original-uri", "tokio", "http1", "ws"] }
 bytes = "1.12.2"
 http = "1.6.0"
 tower = { version = "0.4.13", default-features = false, features = ["util"] }
