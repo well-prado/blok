@@ -735,10 +735,9 @@ fn build_opt_in_observability(project: &BlokProjectConfig) -> OptInObservability
         1 => sinks.pop(),
         _ => Some(Arc::new(CompositeSpanSink::new(sinks)) as Arc<dyn SpanSink>),
     };
-    let logger = project
-        .observability
-        .has("logging")
-        .then(|| Arc::new(JsonLogger::new(&project.name)) as Arc<dyn Logger>);
+    // Always on: without it a 500 or a failed trace write leaves no trace in the server's stderr.
+    // `blokctl obs add logging` adds the stack that ships these lines (Loki).
+    let logger = Some(Arc::new(JsonLogger::new(&project.name)) as Arc<dyn Logger>);
 
     OptInObservability {
         metrics_registry,

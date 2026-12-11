@@ -45,16 +45,19 @@ impl NodeContext {
     }
 
     /// Produces a business error if `code` is declared in this node's contract;
-    /// otherwise returns an `unexpected` bug error (`PATTERN.md` step 3).
+    /// otherwise returns an `unexpected` bug error (`PATTERN.md` step 3) that keeps the handler's
+    /// message for the server log (HTTP and MCP answer internal errors with a generic text).
     pub fn fail(&self, code: &str, message: impl Into<String>) -> BlokError {
+        let message = message.into();
         if !self.contract.declares_error(code) {
-            return BlokError::unexpected(
-                format!(
-                    "{} failed with \"{code}\", which its contract does not declare.",
-                    self.contract.id
-                ),
-                &self.contract.id,
-            );
+            let id = &self.contract.id;
+            let why = format!("{id} failed with \"{code}\", which its contract does not declare");
+            let full = if message.is_empty() {
+                format!("{why}.")
+            } else {
+                format!("{why}: {message}")
+            };
+            return BlokError::unexpected(full, id);
         }
         BlokError::business(code, message, &self.contract.id)
     }

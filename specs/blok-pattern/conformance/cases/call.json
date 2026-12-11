@@ -164,7 +164,7 @@
 					"error": {
 						"code": "unexpected",
 						"node": "test/fail@1",
-						"message": "test/fail@1 failed with \"sold_out\", which its contract does not declare."
+						"message": "test/fail@1 failed with \"sold_out\", which its contract does not declare: It failed."
 					}
 				}
 			]
