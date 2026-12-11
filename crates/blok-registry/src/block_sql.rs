@@ -4,8 +4,8 @@
 //! declare `effects: ["db"]`, which is what lends `ctx.sql` to the node.
 //!
 //! Tables use portable `TEXT`/`BIGINT` columns and `$1, $2, …` placeholders (SQLite and Postgres).
-//! Each handler creates its tables once per worker, retrying once: two replicas creating the same
-//! table at the same moment can race on Postgres.
+//! Each handler creates its tables once per worker. On Postgres the host runs `CREATE`/`ALTER`/`DROP`
+//! under one advisory lock, so replicas creating the same table at once take turns.
 
 pub(crate) const AUTH_VERIFY_HANDLER: &str = r#"// Official @blok/auth credential verifier (adapter: {{ADAPTER}}).
 // Users live in the project database (`ctx.sql`), shared by every replica of the server.
@@ -26,9 +26,9 @@ const SCHEMA = [
 ];
 let schemaReady;
 
-// Once per worker; retried once because two replicas creating the table at once can race.
+// Once per worker; replicas creating the table at once take turns on the host.
 function ensureSchema(ctx) {
-  schemaReady ??= ctx.sql(SCHEMA).catch(() => ctx.sql(SCHEMA)).catch((err) => {
+  schemaReady ??= ctx.sql(SCHEMA).catch((err) => {
     schemaReady = undefined;
     throw err;
   });
@@ -116,9 +116,9 @@ const SCHEMA = [
 ];
 let schemaReady;
 
-// Once per worker; retried once because two replicas creating the table at once can race.
+// Once per worker; replicas creating the table at once take turns on the host.
 function ensureSchema(ctx) {
-  schemaReady ??= ctx.sql(SCHEMA).catch(() => ctx.sql(SCHEMA)).catch((err) => {
+  schemaReady ??= ctx.sql(SCHEMA).catch((err) => {
     schemaReady = undefined;
     throw err;
   });
@@ -150,9 +150,9 @@ const SCHEMA = [
 ];
 let schemaReady;
 
-// Once per worker; retried once because two replicas creating the table at once can race.
+// Once per worker; replicas creating the table at once take turns on the host.
 function ensureSchema(ctx) {
-  schemaReady ??= ctx.sql(SCHEMA).catch(() => ctx.sql(SCHEMA)).catch((err) => {
+  schemaReady ??= ctx.sql(SCHEMA).catch((err) => {
     schemaReady = undefined;
     throw err;
   });
@@ -195,9 +195,9 @@ const SCHEMA = [
 ];
 let schemaReady;
 
-// Once per worker; retried once because two replicas creating the table at once can race.
+// Once per worker; replicas creating the table at once take turns on the host.
 function ensureSchema(ctx) {
-  schemaReady ??= ctx.sql(SCHEMA).catch(() => ctx.sql(SCHEMA)).catch((err) => {
+  schemaReady ??= ctx.sql(SCHEMA).catch((err) => {
     schemaReady = undefined;
     throw err;
   });
@@ -268,9 +268,9 @@ const SCHEMA = [
 ];
 let schemaReady;
 
-// Once per worker; retried once because two replicas creating the table at once can race.
+// Once per worker; replicas creating the table at once take turns on the host.
 function ensureSchema(ctx) {
-  schemaReady ??= ctx.sql(SCHEMA).catch(() => ctx.sql(SCHEMA)).catch((err) => {
+  schemaReady ??= ctx.sql(SCHEMA).catch((err) => {
     schemaReady = undefined;
     throw err;
   });
@@ -342,9 +342,9 @@ const SCHEMA = [
 ];
 let schemaReady;
 
-// Once per worker; retried once because two replicas creating the tables at once can race.
+// Once per worker; replicas creating the tables at once take turns on the host.
 function ensureSchema(ctx) {
-  schemaReady ??= ctx.sql(SCHEMA).catch(() => ctx.sql(SCHEMA)).catch((err) => {
+  schemaReady ??= ctx.sql(SCHEMA).catch((err) => {
     schemaReady = undefined;
     throw err;
   });

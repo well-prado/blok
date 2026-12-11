@@ -24,6 +24,11 @@ const SQLITE_PRAGMAS: [&str; 3] = [
     "PRAGMA busy_timeout = 5000",
 ];
 
+/// Postgres: schema changes from replicas take turns, since `CREATE ... IF NOT EXISTS` in parallel
+/// sessions races in the catalog (duplicate key on `pg_type`). Held until the transaction ends.
+/// `SELECT 1 FROM`: the Any driver cannot decode the function's `void` result.
+pub(crate) const SCHEMA_LOCK: &str = "SELECT 1 FROM pg_advisory_xact_lock(4242604020420)";
+
 fn ensure_drivers() {
     INSTALL_DRIVERS.call_once(sqlx::any::install_default_drivers);
 }
@@ -158,8 +163,7 @@ impl SqlStore {
         let err = |err: sqlx::Error| map_sql_err("migrate", &err);
         let mut conn = self.conn().await?;
         let mut tx = conn.begin().await.map_err(err)?;
-        // `SELECT 1 FROM`: the Any driver cannot decode the function's `void` result.
-        sqlx::query("SELECT 1 FROM pg_advisory_xact_lock(4242604020420)")
+        sqlx::query(SCHEMA_LOCK)
             .execute(&mut *tx)
             .await
             .map_err(err)?;

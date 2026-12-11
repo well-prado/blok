@@ -79,6 +79,40 @@ async fn postgres_migrate_survives_replicas_booting_together_when_dsn_configured
     }
 }
 
+/// Replicas creating a handler's table at once all succeed, so handlers need no retry: `ctx.sql`
+/// DDL on Postgres takes the schema lock, in a batch or on its own.
+#[tokio::test]
+async fn postgres_ctx_sql_ddl_survives_replicas_creating_a_table_together_when_dsn_configured() {
+    let Ok(dsn) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let table = format!("blok_ddl_{nanos}");
+    let create = format!("CREATE TABLE IF NOT EXISTS {table} (id TEXT PRIMARY KEY, n BIGINT)");
+    let index = format!("CREATE INDEX IF NOT EXISTS {table}_n ON {table} (n)");
+    let store = std::sync::Arc::new(SqlStore::connect(&dsn).await.unwrap());
+    let runs = (0..8).map(|i| {
+        let store = std::sync::Arc::clone(&store);
+        let mut batch = vec![st(&create, json!([]))];
+        if i % 2 == 0 {
+            batch.push(st(&index, json!([])));
+        }
+        tokio::spawn(async move { store.run(&batch).await.map(|_| ()) })
+    });
+    let created = futures::future::join_all(runs).await;
+    let concurrently =
+        format!("CREATE INDEX CONCURRENTLY IF NOT EXISTS {table}_id ON {table} (id)");
+    store.run(&[st(&concurrently, json!([]))]).await.unwrap();
+    let drop = st(&format!("DROP TABLE {table}"), json!([]));
+    store.run(&[drop]).await.unwrap();
+    for run in created {
+        run.unwrap().unwrap();
+    }
+}
+
 fn st(sql: &str, params: Value) -> SqlStatement {
     SqlStatement {
         sql: sql.to_owned(),

@@ -10,28 +10,50 @@ use sqlx::any::{AnyArguments, AnyRow, AnyTypeInfoKind};
 use sqlx::query::Query;
 use sqlx::{Any, AnyConnection, Column, Connection, Either, Executor, Row, ValueRef};
 
-use crate::store::{SqlStore, map_sql_err};
+use crate::store::{SCHEMA_LOCK, SqlStore, map_sql_err};
 
 #[async_trait]
 impl SqlGateway for SqlStore {
     async fn run(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
         let mut conn = self.conn().await?;
-        let [single] = statements else {
-            let mut tx = conn
-                .begin()
+        // Replicas creating the same table at once take turns, so handlers need no retry.
+        let schema_change = self.is_postgres && statements.iter().any(|s| changes_schema(&s.sql));
+        if let [single] = statements
+            && !schema_change
+        {
+            return Ok(vec![run_statement(&mut conn, single).await?]);
+        }
+        let mut tx = conn
+            .begin()
+            .await
+            .map_err(|e| map_sql_err("sql.begin", &e))?;
+        if schema_change {
+            sqlx::query(SCHEMA_LOCK)
+                .execute(&mut *tx)
                 .await
-                .map_err(|e| map_sql_err("sql.begin", &e))?;
-            let mut results = Vec::with_capacity(statements.len());
-            for statement in statements {
-                results.push(run_statement(&mut tx, statement).await?);
-            }
-            tx.commit()
-                .await
-                .map_err(|e| map_sql_err("sql.commit", &e))?;
-            return Ok(results);
-        };
-        Ok(vec![run_statement(&mut conn, single).await?])
+                .map_err(|e| map_sql_err("sql.lock", &e))?;
+        }
+        let mut results = Vec::with_capacity(statements.len());
+        for statement in statements {
+            results.push(run_statement(&mut tx, statement).await?);
+        }
+        tx.commit()
+            .await
+            .map_err(|e| map_sql_err("sql.commit", &e))?;
+        Ok(results)
     }
+}
+
+/// `CREATE`, `ALTER` or `DROP` as the statement's first word. `CONCURRENTLY` is left out: Postgres
+/// refuses it inside a transaction, so it runs unlocked as before.
+/// shortcut: a statement that starts with a comment is not seen; strip comments if one ever matters.
+fn changes_schema(sql: &str) -> bool {
+    let mut words = sql.split_whitespace();
+    let first = words.next().unwrap_or_default();
+    ["CREATE", "ALTER", "DROP"]
+        .iter()
+        .any(|kw| first.eq_ignore_ascii_case(kw))
+        && !words.any(|w| w.eq_ignore_ascii_case("CONCURRENTLY"))
 }
 
 async fn run_statement(

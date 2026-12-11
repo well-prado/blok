@@ -1716,7 +1716,7 @@ async fn upgrade_block_moves_a_pre_adr_0020_sql_block_to_the_project_database() 
         .await
         .unwrap();
     assert!(
-        out.contains("(1.0.0 -> 2.0.0)") && out.contains(" 0 conflict(s)"),
+        out.contains("(1.0.0 -> 2.1.0)") && out.contains(" 0 conflict(s)"),
         "{out}"
     );
     assert!(out.contains("are not copied"), "{out}");

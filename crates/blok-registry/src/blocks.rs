@@ -22,14 +22,14 @@ use crate::layer2::{BlockFile, BlockTemplate};
 /// Built-in modular block catalog (8 official blocks).
 pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
     vec![
-        auth_block_template("2.0.0"),
-        billing_block_template("2.0.0"),
-        notifications_block_template("2.0.0"),
+        auth_block_template("2.1.0"),
+        billing_block_template("2.1.0"),
+        notifications_block_template("2.1.0"),
         storage_block_template("1.0.0"),
-        queue_block_template("2.0.0"),
+        queue_block_template("2.1.0"),
         mail_block_template("1.0.0"),
-        webhooks_block_template("2.0.0"),
-        teams_block_template("2.0.0"),
+        webhooks_block_template("2.1.0"),
+        teams_block_template("2.1.0"),
     ]
 }
 
@@ -989,7 +989,7 @@ mod tests {
         let report = upgrade_block(&dir, "auth", &current).unwrap();
         assert_eq!(
             (report.from_version.as_str(), report.to_version.as_str()),
-            ("1.0.0", "2.0.0")
+            ("1.0.0", "2.1.0")
         );
         assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
         let merged = std::fs::read_to_string(&login).unwrap();

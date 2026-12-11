@@ -125,14 +125,19 @@ line; `polyglot_e2e` proves it in all ten.
 | `blokctl run` | `.blok/dev.sqlite` |
 | `--memory` | an in-memory SQLite, gone when the process exits |
 
+On Postgres, a call with a statement that starts with `CREATE`, `ALTER` or
+`DROP` runs in a transaction that first takes the advisory lock the host's own
+migrate holds. Replicas creating the same table at once take turns instead of
+one failing with a duplicate key in Postgres' catalog, so a handler creates
+its tables with no retry.
+
 ### Blocks
 
 - The `sql` adapter of `@blok/auth`, `billing`, `notifications`, `queue`,
   `webhooks` and `teams` ejects handlers that use `ctx.sql`, contracts with
   `effects` including `db` and no `db` connection, and workflows that bind
   none. Each handler creates its tables (`CREATE TABLE IF NOT EXISTS`, portable
-  `TEXT`/`BIGINT`) once per worker and retries once, since two replicas
-  creating the same table at once can race on Postgres. `@blok/queue` writes
+  `TEXT`/`BIGINT`) once per worker. `@blok/queue` writes
   to the host's own `blok_dispatch` table, so `serve --workers` claims the jobs.
   Signup uses `INSERT … ON CONFLICT (email) DO NOTHING` and reads the row back,
   so two replicas signing up one email agree on one user.
@@ -144,7 +149,8 @@ line; `polyglot_e2e` proves it in all ten.
   rewrites an ejected `sql` block with the existing 3-way merge, keeping the
   project's own edits (for example `allowSignup: true`). Rows already in
   `.blok/blocks.sqlite` are not copied; the command says so when that file
-  exists.
+  exists. `2.1.0` drops the handlers' retry of that `CREATE TABLE`, which the
+  host's lock made unneeded.
 
 ## Consequences
 
