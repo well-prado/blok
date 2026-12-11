@@ -3,7 +3,7 @@
 use async_trait::async_trait;
 use blok_domain::BlokError;
 use blok_engine::ConcurrencyLeaseStore;
-use sqlx::Row;
+use sqlx::{Connection, Row};
 
 use crate::store::{SqlStore, map_sql_err, to_i64, u32_from_i64};
 
@@ -22,8 +22,8 @@ impl ConcurrencyLeaseStore for SqlStore {
             return Ok(false);
         }
         let expires_at = to_i64(now_ms.saturating_add(lease_ms));
-        let mut tx = self
-            .pool
+        let mut conn = self.conn().await?;
+        let mut tx = conn
             .begin()
             .await
             .map_err(|e| map_sql_err("leases.acquire.begin", &e))?;
@@ -86,7 +86,7 @@ impl ConcurrencyLeaseStore for SqlStore {
         .bind(scope)
         .bind(key)
         .bind(owner_id)
-        .execute(&self.pool)
+        .execute(&mut *self.conn().await?)
         .await
         .map_err(|e| map_sql_err("leases.release", &e))?;
         Ok(())
@@ -95,7 +95,7 @@ impl ConcurrencyLeaseStore for SqlStore {
     async fn purge_expired(&self, now_ms: u64) -> Result<u64, BlokError> {
         let res = sqlx::query("DELETE FROM blok_leases WHERE expires_at_ms <= $1")
             .bind(to_i64(now_ms))
-            .execute(&self.pool)
+            .execute(&mut *self.conn().await?)
             .await
             .map_err(|e| map_sql_err("leases.purge_expired", &e))?;
         Ok(res.rows_affected())
@@ -109,7 +109,7 @@ impl ConcurrencyLeaseStore for SqlStore {
         .bind(scope)
         .bind(key)
         .bind(to_i64(now_ms))
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *self.conn().await?)
         .await
         .map_err(|e| map_sql_err("leases.active_count", &e))?;
         let cnt: i64 = row

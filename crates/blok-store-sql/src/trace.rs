@@ -1,80 +1,187 @@
 //! Port 5/6: `TraceStore` implementation over `SqlStore` (runs & spans for Studio / Blok Cloud).
+//!
+//! Traces are observability, not durability: `save_run` / `save_span` only queue the row, and a
+//! background task writes everything queued in one transaction, off the request path. Every read
+//! writes the queue first, so it sees every run saved before it.
+
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use blok_domain::{BlokError, Span};
 use blok_engine::{TraceQuery, TraceRun, TraceSpan, TraceStore};
-use sqlx::Row;
+use sqlx::{AnyConnection, Connection, Row};
 
 use crate::store::{SqlStore, from_i64, map_json_err, map_sql_err, to_i64};
+
+/// How long the background writer waits for more rows, so one transaction carries many runs.
+const BATCH_WINDOW: Duration = Duration::from_millis(10);
+
+/// Trace rows waiting for the background writer.
+#[derive(Debug, Default)]
+pub(crate) struct TraceQueue {
+    rows: Mutex<Vec<TraceRow>>,
+    /// One writer at a time, so spans keep their order within a run.
+    writer: tokio::sync::Mutex<()>,
+    /// The last background write that failed, reported by the next `flush`.
+    failed: Mutex<Option<BlokError>>,
+}
+
+#[derive(Debug)]
+enum TraceRow {
+    Run(TraceRun),
+    Span {
+        run_id: String,
+        span_json: String,
+        recorded_at_ms: u64,
+    },
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl SqlStore {
+    fn queue_trace(&self, row: TraceRow) {
+        let first = {
+            let mut rows = lock(&self.traces.rows);
+            rows.push(row);
+            rows.len() == 1
+        };
+        // A row that finds the queue non-empty rides with the write already scheduled.
+        if first {
+            let store = self.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(BATCH_WINDOW).await;
+                if let Err(err) = store.write_queued_traces().await {
+                    *lock(&store.traces.failed) = Some(err);
+                }
+            });
+        }
+    }
+
+    async fn write_queued_traces(&self) -> Result<(), BlokError> {
+        let _writer = self.traces.writer.lock().await;
+        let rows = std::mem::take(&mut *lock(&self.traces.rows));
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.conn().await?;
+        let mut tx = conn
+            .begin()
+            .await
+            .map_err(|e| map_sql_err("trace.write.begin", &e))?;
+        for row in &rows {
+            match row {
+                TraceRow::Run(run) => insert_run(&mut tx, run).await?,
+                TraceRow::Span {
+                    run_id,
+                    span_json,
+                    recorded_at_ms,
+                } => {
+                    insert_span(
+                        &mut tx,
+                        self.is_postgres,
+                        run_id,
+                        span_json,
+                        *recorded_at_ms,
+                    )
+                    .await?;
+                }
+            }
+        }
+        tx.commit()
+            .await
+            .map_err(|e| map_sql_err("trace.write.commit", &e))
+    }
+}
+
+async fn insert_run(conn: &mut AnyConnection, run: &TraceRun) -> Result<(), BlokError> {
+    sqlx::query(
+        "INSERT INTO blok_trace_runs
+            (run_id, workflow_id, ok, error_code, duration_ms, started_at_ms)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (run_id) DO UPDATE SET
+            ok = EXCLUDED.ok,
+            error_code = EXCLUDED.error_code,
+            duration_ms = EXCLUDED.duration_ms",
+    )
+    .bind(&run.run_id)
+    .bind(&run.workflow_id)
+    .bind(i64::from(run.ok))
+    .bind(run.error_code.as_deref())
+    .bind(run.duration_ms)
+    .bind(to_i64(run.started_at_ms))
+    .execute(&mut *conn)
+    .await
+    .map_err(|e| map_sql_err("trace.save_run", &e))?;
+    Ok(())
+}
+
+async fn insert_span(
+    conn: &mut AnyConnection,
+    is_postgres: bool,
+    run_id: &str,
+    span_json: &str,
+    recorded_at_ms: u64,
+) -> Result<(), BlokError> {
+    if is_postgres {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), 102)")
+            .bind(run_id)
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| map_sql_err("trace.save_span.lock", &e))?;
+    }
+    let max_row = sqlx::query(
+        "SELECT COALESCE(MAX(seq), 0) AS max_seq FROM blok_trace_spans WHERE run_id = $1",
+    )
+    .bind(run_id)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(|e| map_sql_err("trace.save_span.max_seq", &e))?;
+    let next_seq: i64 = max_row
+        .try_get::<i64, _>("max_seq")
+        .map_err(|e| map_sql_err("trace.save_span.seq", &e))?
+        + 1;
+    sqlx::query(
+        "INSERT INTO blok_trace_spans (run_id, seq, span_json, recorded_at_ms)
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(run_id)
+    .bind(next_seq)
+    .bind(span_json)
+    .bind(to_i64(recorded_at_ms))
+    .execute(&mut *conn)
+    .await
+    .map_err(|e| map_sql_err("trace.save_span.insert", &e))?;
+    Ok(())
+}
 
 #[async_trait]
 impl TraceStore for SqlStore {
     async fn save_run(&self, run: &TraceRun) -> Result<(), BlokError> {
-        sqlx::query(
-            "INSERT INTO blok_trace_runs
-                (run_id, workflow_id, ok, error_code, duration_ms, started_at_ms)
-             VALUES ($1, $2, $3, $4, $5, $6)
-             ON CONFLICT (run_id) DO UPDATE SET
-                ok = EXCLUDED.ok,
-                error_code = EXCLUDED.error_code,
-                duration_ms = EXCLUDED.duration_ms",
-        )
-        .bind(&run.run_id)
-        .bind(&run.workflow_id)
-        .bind(i64::from(run.ok))
-        .bind(run.error_code.as_deref())
-        .bind(run.duration_ms)
-        .bind(to_i64(run.started_at_ms))
-        .execute(&self.pool)
-        .await
-        .map_err(|e| map_sql_err("trace.save_run", &e))?;
+        self.queue_trace(TraceRow::Run(run.clone()));
         Ok(())
     }
 
     async fn save_span(&self, span: &TraceSpan) -> Result<(), BlokError> {
         let span_json =
             serde_json::to_string(&span.span).map_err(|e| map_json_err("trace.save_span", &e))?;
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|e| map_sql_err("trace.save_span.begin", &e))?;
-        if self.is_postgres {
-            sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), 102)")
-                .bind(&span.run_id)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| map_sql_err("trace.save_span.lock", &e))?;
-        }
-        let max_row = sqlx::query(
-            "SELECT COALESCE(MAX(seq), 0) AS max_seq FROM blok_trace_spans WHERE run_id = $1",
-        )
-        .bind(&span.run_id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|e| map_sql_err("trace.save_span.max_seq", &e))?;
-        let next_seq: i64 = max_row
-            .try_get::<i64, _>("max_seq")
-            .map_err(|e| map_sql_err("trace.save_span.seq", &e))?
-            + 1;
-        sqlx::query(
-            "INSERT INTO blok_trace_spans (run_id, seq, span_json, recorded_at_ms)
-             VALUES ($1, $2, $3, $4)",
-        )
-        .bind(&span.run_id)
-        .bind(next_seq)
-        .bind(span_json)
-        .bind(to_i64(span.recorded_at_ms))
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| map_sql_err("trace.save_span.insert", &e))?;
-        tx.commit()
-            .await
-            .map_err(|e| map_sql_err("trace.save_span.commit", &e))?;
+        self.queue_trace(TraceRow::Span {
+            run_id: span.run_id.clone(),
+            span_json,
+            recorded_at_ms: span.recorded_at_ms,
+        });
         Ok(())
     }
 
+    async fn flush(&self) -> Result<(), BlokError> {
+        self.write_queued_traces().await?;
+        lock(&self.traces.failed).take().map_or(Ok(()), Err)
+    }
+
     async fn query_runs(&self, query: &TraceQuery) -> Result<Vec<TraceRun>, BlokError> {
+        self.flush().await?;
         let has_wf = i64::from(query.workflow_id.is_some());
         let wf_val = query.workflow_id.as_deref().unwrap_or("");
         let has_ok = i64::from(query.ok.is_some());
@@ -98,7 +205,7 @@ impl TraceStore for SqlStore {
         .bind(has_ok)
         .bind(ok_val)
         .bind(limit)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.conn().await?)
         .await
         .map_err(|e| map_sql_err("trace.query_runs", &e))?;
 
@@ -131,12 +238,13 @@ impl TraceStore for SqlStore {
     }
 
     async fn get_spans(&self, run_id: &str) -> Result<Vec<TraceSpan>, BlokError> {
+        self.flush().await?;
         let rows = sqlx::query(
             "SELECT run_id, span_json, recorded_at_ms
              FROM blok_trace_spans WHERE run_id = $1 ORDER BY seq ASC",
         )
         .bind(run_id)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.conn().await?)
         .await
         .map_err(|e| map_sql_err("trace.get_spans", &e))?;
 
@@ -159,5 +267,74 @@ impl TraceStore for SqlStore {
                 })
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use blok_domain::{Span, UnitKind};
+    use blok_engine::{TraceSpan, TraceStore};
+
+    use crate::SqlStore;
+
+    fn span(run_id: &str, id: &str) -> TraceSpan {
+        TraceSpan {
+            run_id: run_id.to_owned(),
+            span: Span {
+                id: id.to_owned(),
+                kind: UnitKind::Node,
+                parent: None,
+                key: None,
+                ms: 0.1,
+                attempts: 1,
+                ok: true,
+                error: None,
+            },
+            recorded_at_ms: 1,
+        }
+    }
+
+    #[tokio::test]
+    async fn queued_spans_reach_the_file_without_a_read_in_order() {
+        let path = std::env::temp_dir().join(format!("blok-trace-q-{}.sqlite", std::process::id()));
+        let url = format!("sqlite://{}?mode=rwc", path.display());
+        let store = SqlStore::connect(&url).await.unwrap();
+        for id in ["a", "b", "c"] {
+            store.save_span(&span("run_q", id)).await.unwrap();
+        }
+        // Another store on the same file: only the background write can put the rows there.
+        let other = SqlStore::connect(&url).await.unwrap();
+        let mut ids = Vec::new();
+        for _ in 0..200 {
+            ids = other
+                .get_spans("run_q")
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|s| s.span.id)
+                .collect();
+            if ids.len() == 3 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(ids, ["a", "b", "c"]);
+        other.close().await;
+        store.close().await;
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_trace_write_is_reported_by_the_next_flush_once() {
+        let store = SqlStore::in_memory_sqlite().await.unwrap();
+        sqlx::query("DROP TABLE blok_trace_spans")
+            .execute(&mut *store.conn().await.unwrap())
+            .await
+            .unwrap();
+        store.save_span(&span("run_f", "a")).await.unwrap();
+        assert!(store.flush().await.is_err());
+        assert!(store.flush().await.is_ok());
     }
 }

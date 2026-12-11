@@ -3,8 +3,8 @@
 use async_trait::async_trait;
 use blok_domain::BlokError;
 use blok_engine::{DispatchItem, DispatchStatus, DispatchStore};
-use sqlx::Row;
 use sqlx::any::AnyRow;
+use sqlx::{Connection, Row};
 
 use crate::store::{SqlStore, from_i64, map_json_err, map_sql_err, to_i64, u32_from_i64};
 
@@ -33,7 +33,7 @@ impl DispatchStore for SqlStore {
         .bind(item.lease_until_ms.map(to_i64))
         .bind(i64::from(item.attempts))
         .bind(to_i64(item.created_at_ms))
-        .execute(&self.pool)
+        .execute(&mut *self.conn().await?)
         .await
         .map_err(|e| map_sql_err("dispatch.enqueue", &e))?;
         Ok(())
@@ -47,8 +47,8 @@ impl DispatchStore for SqlStore {
         now_ms: u64,
     ) -> Result<Option<DispatchItem>, BlokError> {
         for _ in 0..5 {
-            let mut tx = self
-                .pool
+            let mut conn = self.conn().await?;
+            let mut tx = conn
                 .begin()
                 .await
                 .map_err(|e| map_sql_err("dispatch.claim.begin", &e))?;
@@ -116,7 +116,7 @@ impl DispatchStore for SqlStore {
         .bind(to_i64(lease_until))
         .bind(id)
         .bind(worker_id)
-        .execute(&self.pool)
+        .execute(&mut *self.conn().await?)
         .await
         .map_err(|e| map_sql_err("dispatch.heartbeat", &e))?;
         Ok(res.rows_affected() > 0)
@@ -130,7 +130,7 @@ impl DispatchStore for SqlStore {
         )
         .bind(id)
         .bind(worker_id)
-        .execute(&self.pool)
+        .execute(&mut *self.conn().await?)
         .await
         .map_err(|e| map_sql_err("dispatch.release_claim", &e))?;
         Ok(res.rows_affected() > 0)
@@ -144,7 +144,7 @@ impl DispatchStore for SqlStore {
         )
         .bind(id)
         .bind(worker_id)
-        .execute(&self.pool)
+        .execute(&mut *self.conn().await?)
         .await
         .map_err(|e| map_sql_err("dispatch.complete", &e))?;
         Ok(res.rows_affected() > 0)

@@ -4,8 +4,8 @@ use async_trait::async_trait;
 use blok_domain::BlokError;
 use blok_engine::{RunJournal, RunRecord, RunStatus, UndoEntry};
 use serde_json::Value;
-use sqlx::Row;
 use sqlx::any::AnyRow;
+use sqlx::{Connection, Row};
 
 use crate::store::{SqlStore, from_i64, map_json_err, map_sql_err, to_i64};
 
@@ -49,7 +49,7 @@ impl RunJournal for SqlStore {
         .bind(record.wakeup_at_ms.map(to_i64))
         .bind(to_i64(record.created_at_ms))
         .bind(to_i64(record.updated_at_ms))
-        .execute(&self.pool)
+        .execute(&mut *self.conn().await?)
         .await
         .map_err(|e| map_sql_err("start_run", &e))?;
         Ok(())
@@ -62,7 +62,7 @@ impl RunJournal for SqlStore {
              FROM blok_runs WHERE run_id = $1",
         )
         .bind(run_id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *self.conn().await?)
         .await
         .map_err(|e| map_sql_err("get_run", &e))?;
         row.as_ref().map(decode_run_row).transpose()
@@ -91,7 +91,7 @@ impl RunJournal for SqlStore {
         .bind(error)
         .bind(to_i64(updated_at_ms))
         .bind(run_id)
-        .execute(&self.pool)
+        .execute(&mut *self.conn().await?)
         .await
         .map_err(|e| map_sql_err("complete_run", &e))?;
         Ok(())
@@ -103,7 +103,7 @@ impl RunJournal for SqlStore {
         )
         .bind(run_id)
         .bind(step_key)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *self.conn().await?)
         .await
         .map_err(|e| map_sql_err("get_step", &e))?;
         match row {
@@ -134,7 +134,7 @@ impl RunJournal for SqlStore {
         .bind(run_id)
         .bind(step_key)
         .bind(output_json)
-        .execute(&self.pool)
+        .execute(&mut *self.conn().await?)
         .await
         .map_err(|e| map_sql_err("save_step", &e))?;
         Ok(())
@@ -148,8 +148,8 @@ impl RunJournal for SqlStore {
     ) -> Result<(), BlokError> {
         let payload_json =
             serde_json::to_string(payload).map_err(|e| map_json_err("record_undo", &e))?;
-        let mut tx = self
-            .pool
+        let mut conn = self.conn().await?;
+        let mut tx = conn
             .begin()
             .await
             .map_err(|e| map_sql_err("record_undo.begin", &e))?;
@@ -205,7 +205,7 @@ impl RunJournal for SqlStore {
              FROM blok_run_undos WHERE run_id = $1 ORDER BY seq ASC",
         )
         .bind(run_id)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.conn().await?)
         .await
         .map_err(|e| map_sql_err("list_undos", &e))?;
         rows.iter()
@@ -246,7 +246,7 @@ impl RunJournal for SqlStore {
         .bind(wakeup_at_ms.map(to_i64))
         .bind(to_i64(updated_at_ms))
         .bind(run_id)
-        .execute(&self.pool)
+        .execute(&mut *self.conn().await?)
         .await
         .map_err(|e| map_sql_err("schedule_wakeup", &e))?;
         Ok(())
@@ -257,8 +257,8 @@ impl RunJournal for SqlStore {
         now_ms: u64,
         limit: u32,
     ) -> Result<Vec<RunRecord>, BlokError> {
-        let mut tx = self
-            .pool
+        let mut conn = self.conn().await?;
+        let mut tx = conn
             .begin()
             .await
             .map_err(|e| map_sql_err("claim_due_wakeups.begin", &e))?;
