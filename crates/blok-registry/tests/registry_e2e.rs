@@ -128,3 +128,50 @@ fn layer2_modular_block_eject_three_way_merge_and_safe_remove() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn layer2_upgrade_merges_user_inserted_lines_without_spurious_conflicts() {
+    let dir = fresh_temp_dir("layer2-insert");
+    let v1 = find_builtin_block("@blok/auth").unwrap();
+    add_block(&dir, &v1, "sql", false).unwrap();
+
+    // The user inserts a line near the top: every later line shifts down by one.
+    let login_path = dir.join("workflows/v1/auth/login/login.json");
+    let original = std::fs::read_to_string(&login_path).unwrap();
+    let user_edited = original.replacen(
+        "  \"name\": \"AuthLogin\",\n",
+        "  \"name\": \"AuthLogin\",\n  \"tags\": [\"customized\"],\n",
+        1,
+    );
+    assert_ne!(user_edited, original);
+    std::fs::write(&login_path, &user_edited).unwrap();
+
+    // Upstream changes a line BELOW the insertion.
+    let mut v2 = v1.clone();
+    v2.version = "1.1.0".to_owned();
+    v2.files = v1
+        .files
+        .iter()
+        .map(|f| BlockFile {
+            relative_path: f.relative_path.clone(),
+            content: f.content.replace("\"1.0.0\"", "\"1.1.0\""),
+        })
+        .collect();
+    let up = upgrade_block(&dir, "auth", &v2).unwrap();
+    assert!(
+        up.conflicts.is_empty(),
+        "spurious conflicts: {:?}",
+        up.conflicts
+    );
+    assert!(
+        up.merged_auto
+            .contains(&"workflows/v1/auth/login/login.json".to_owned())
+    );
+    let merged = std::fs::read_to_string(&login_path).unwrap();
+    assert!(!merged.contains("<<<<<<<"));
+    assert!(merged.contains("\"tags\": [\"customized\"]"));
+    assert!(merged.contains("\"1.1.0\""));
+    assert_eq!(merged, user_edited.replace("\"1.0.0\"", "\"1.1.0\""));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
