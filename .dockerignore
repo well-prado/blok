@@ -1,0 +1,8 @@
+# Build context for the images built from the repository root (dockerfiles/*).
+# Only build output and caches are excluded: every Dockerfile here compiles or installs its own.
+target/
+**/target/
+.claude/worktrees/
+**/node_modules/
+**/.blok/build/
+crates/erl_crash.dump
