@@ -13,7 +13,6 @@ pub use crate::commands::engine_loader::{
 pub use crate::commands::marketplace::{
     cmd_add_block, cmd_blocks_list, cmd_install, cmd_publish, cmd_remove_block, cmd_upgrade_block,
 };
-use crate::migrate_v2::migrate_v2_workflow_json;
 use crate::project::{
     BlokProjectConfig, ConnectionSecretsFile, StoredConnection, cli_io, load_project_units,
     write_dynamic_workflow_schema,
@@ -125,22 +124,4 @@ pub fn cmd_connection_remove(project_dir: &Path, name: &str) -> Result<String, B
     } else {
         Ok(format!("Connection \"{name}\" not found.\n"))
     }
-}
-
-/// `blokctl migrate v2 <input> [--out <output>]` — migrates legacy Blok 2.x JSON workflow.
-pub fn cmd_migrate_v2(input: &Path, out_file: Option<&Path>) -> Result<String, BlokError> {
-    let raw = std::fs::read_to_string(input).map_err(|e| cli_io("read legacy workflow", &e))?;
-    let (workflow, notes) = migrate_v2_workflow_json(&raw)?;
-    let pretty = serde_json::to_string_pretty(&workflow)
-        .map_err(|e| BlokError::unexpected(e.to_string(), "cli.migrate"))?;
-    if let Some(dest) = out_file {
-        std::fs::write(dest, format!("{pretty}\n")).map_err(|e| cli_io("write migrated", &e))?;
-        return Ok(format!(
-            "Migrated {} -> {} ({} note(s)).\n",
-            input.display(),
-            dest.display(),
-            notes.len()
-        ));
-    }
-    Ok(format!("{pretty}\n"))
 }

@@ -244,7 +244,7 @@ blokctl new workflow CreateOrder --method POST --path /orders --node orders/crea
 ### Workflow Rules (Enforced Statically by `blokctl check`)
 
 1. **Schema binding:** Always keep `"$schema": "../.blok/project-workflow.schema.json"`.
-2. **Interpolation syntax:** Use `${request.body.*}`, `${request.params.*}`, `${request.query.*}`, `${request.headers.*}`, `${auth.subject}`, `${auth.tenantId}`, `${<stepName>.<field>}`. Never use legacy `"js/ctx..."` or `${ctx...}` strings (migrate legacy v2 files with `blokctl migrate v2 <file>`).
+2. **Interpolation syntax:** Use `${request.body.*}`, `${request.params.*}`, `${request.query.*}`, `${request.headers.*}`, `${auth.subject}`, `${auth.tenantId}`, `${<stepName>.<field>}`. Never use legacy `"js/ctx..."` or `${ctx...}` strings.
 3. **Auth safety:** Any reference to `${auth.*}` REQUIRES `"auth": { "mode": "required" }` on the trigger — public routes referencing `${auth.*}` fail `blokctl check`.
 4. **S10 connection binding:** If a node declares a required connection handle (`payments`), the step MUST bind it in `"connect": { "payments": "<saved-alias>" }`.
 5. **Transactions & side effects:** Never place a node with external effects (`network`, `email`) inside a `transaction` block — use `undo` compensation steps or enqueue async work via `@blok/queue`.

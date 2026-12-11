@@ -6,7 +6,6 @@
 
 pub mod agent_docs;
 pub mod commands;
-pub mod migrate_v2;
 pub mod project;
 
 use std::path::{Path, PathBuf};
@@ -26,8 +25,8 @@ use crate::commands::runtime::{
 use crate::commands::scaffold::{cmd_new_node, cmd_new_workflow};
 use crate::commands::workflow::{
     cmd_add_block, cmd_blocks_list, cmd_check, cmd_connection_add, cmd_connection_list,
-    cmd_connection_remove, cmd_install, cmd_migrate_v2, cmd_openapi, cmd_publish, cmd_remove_block,
-    cmd_run, cmd_upgrade_block,
+    cmd_connection_remove, cmd_install, cmd_openapi, cmd_publish, cmd_remove_block, cmd_run,
+    cmd_upgrade_block,
 };
 
 #[derive(Debug, Parser)]
@@ -124,11 +123,6 @@ pub enum Command {
     Connection {
         #[command(subcommand)]
         action: ConnectionAction,
-    },
-    /// Migrate legacy Blok 2.x JSON workflows to canonical Blok 3 IR.
-    Migrate {
-        #[command(subcommand)]
-        target: MigrateTarget,
     },
     /// Execute a node or workflow locally after verifying host runtime readiness.
     Run {
@@ -345,15 +339,6 @@ pub enum ConnectionAction {
     },
 }
 
-#[derive(Debug, Subcommand)]
-pub enum MigrateTarget {
-    V2 {
-        input: PathBuf,
-        #[arg(long)]
-        out: Option<PathBuf>,
-    },
-}
-
 /// Executes a parsed `Cli` command against `project_dir` and an injected `HostBinaryProbe`.
 pub async fn execute_cli(
     cli: Cli,
@@ -382,9 +367,6 @@ pub async fn execute_cli(
             dispatch_block_cmd(dir, cli.command)
         }
         Command::Connection { action } => dispatch_connection(dir, action),
-        Command::Migrate {
-            target: MigrateTarget::V2 { input, out },
-        } => cmd_migrate_v2(&input, out.as_deref()),
         Command::Run { id, input, run_id } => cmd_run(dir, &id, &input, run_id, probe).await,
         Command::Dev { .. } | Command::Serve { .. } => {
             dispatch_server(dir, cli.command, probe).await

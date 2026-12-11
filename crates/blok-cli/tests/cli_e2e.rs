@@ -75,7 +75,7 @@ async fn run_args(
 }
 
 #[tokio::test]
-async fn full_developer_journey_init_runtimes_marketplace_wasi_run_openapi_and_migrate() {
+async fn full_developer_journey_init_runtimes_marketplace_wasi_run_and_openapi() {
     let dir = fresh_dir("journey");
     let probe = FakeBinaryProbe::new(HostOs::MacOs)
         .with_binary("node", "v22.14.0")
@@ -231,38 +231,6 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_openapi_and_m
     assert_eq!(spec["openapi"], "3.1.0");
     assert!(spec["paths"]["/hello"]["post"].is_object());
     assert!(spec["paths"]["/auth/me"]["get"]["responses"]["401"].is_object());
-
-    // 10. Migrate legacy Blok 2.x JSON workflow to clean Blok 3 IR
-    let legacy_path = dir.join("legacy-v2.json");
-    std::fs::write(
-        &legacy_path,
-        r#"{
-  "name": "LegacyOrder",
-  "steps": [
-    {
-      "id": "greet",
-      "use": "demo/greet@1",
-      "set_var": true,
-      "inputs": { "name": "js/ctx.request.body.customerName" }
-    }
-  ]
-}"#,
-    )
-    .unwrap();
-    let migrated_raw = run_args(
-        &dir,
-        &["migrate", "v2", legacy_path.to_str().unwrap()],
-        &probe,
-    )
-    .await
-    .unwrap();
-    let migrated: Value = serde_json::from_str(&migrated_raw).unwrap();
-    assert_eq!(migrated["steps"][0]["node"], "demo/greet@1");
-    assert_eq!(
-        migrated["steps"][0]["inputs"]["name"],
-        "${request.body.customerName}"
-    );
-    assert!(migrated["steps"][0].get("set_var").is_none());
 
     // 11. `blokctl new node` (Python 3) + `blokctl new workflow` -> executes LIVE via persistent worker!
     run_args(
