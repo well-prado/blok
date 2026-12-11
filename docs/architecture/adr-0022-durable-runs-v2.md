@@ -1,0 +1,170 @@
+# ADR 0022: Durable runs v2 — runs schedule themselves, every write is fenced
+
+- Status: Proposed
+- Date: 2026-12-11
+- Scope: Blok 3 Rust core (`blok-domain`, `blok-engine`, `blok-store-sql`, `blok-store-memory`,
+  `blok-triggers`, `blok-server`, `blok-cli`)
+
+## Context
+
+[ADR 0021](adr-0021-blok-cloud-order-and-bar.md) builds the BLOK Cloud control plane on durable runs: one run
+per resource, as Ubicloud's strands, with omicron's saga discipline. The gap analysis in
+[blok-cloud/plan.md §1](blok-cloud/plan.md#1-the-engine-gap-analysis) checks today's journal against the 14
+rules the control plane needs, with `path:line` for each. About half are met. The ones that are not:
+
+- Runs have no owner and no lease. A process that dies mid-run leaves the row `running` forever; only Studio's
+  resume button recovers it.
+- Nothing fences a stale writer: two executions of one run may write at once, and step rows are last write wins.
+- A resume runs whatever the workflow is now, not the plan the run started with.
+- One wake-up slot per run, an unconditional `schedule_wakeup`, and no signals with a name or payload.
+- Step retries are in memory and forgotten on a crash; a retried queue job is a new run that repeats its
+  finished steps.
+- A failed undo is skipped and the run ends `compensated`.
+- Host tables are `CREATE TABLE IF NOT EXISTS`, so no column can be added.
+
+## Options
+
+1. **Schedule runs through `blok_dispatch`:** each runnable run is a dispatch item. Rejected: the run's state
+   would live in two tables that can disagree, and a claim would need two writes.
+2. **Adopt an outside engine** (Temporal, Restate, steno). Rejected: BLOK is the engine; its workflows,
+   contracts, `ctx.sql` and Studio are the product.
+3. **Runs schedule themselves from `blok_runs`**, as Ubicloud's strand table does, with omicron's append-only
+   events and fencing. Chosen.
+
+## Decision
+
+### Runs are their own queue
+
+- `blok_runs` gains `owner`, `generation`, `lease_until_ms`, `next_at_ms` and `attempt`. `next_at_ms` replaces
+  `wakeup_at_ms` and `wakeup_step_key`.
+- **The claim is one statement:**
+  - It picks rows with `next_at_ms <= now` whose lease is empty or expired, in a claimable status (`running`,
+    `waiting`, `unwinding`).
+  - It sets the owner and the lease, increments `generation` and `attempt`, and writes the backoff of the
+    next attempt into `next_at_ms`.
+  - Postgres uses `FOR UPDATE SKIP LOCKED`; SQLite runs the same logic in one transaction.
+  - If the attempt fails without a write, that pre-written time is the retry.
+- **A run started by a caller** (HTTP, cron, queue, `blokctl run`) takes the lease when it is created, so a
+  crashed caller leaves a row that the claim picks up once the lease expires.
+- **`serve --workers`** runs claimed runs concurrently, bounded by `--max-runs`.
+- **`blok_dispatch` stays** the table of the `queue` trigger. A queue job becomes one run across all its
+  attempts (`job:<id>`).
+
+### Every write is fenced
+
+- **Claim and fence:** a claim returns `Fence { run_id, generation }`, and every write of that run is
+  conditional on it: step outputs, events, undo entries, suspensions and the end.
+- **Stale writers:** a stale writer gets `lease_lost` and stops. No `process::exit`: the fence makes a late
+  write harmless.
+- **Lease renewal:** the engine renews each lease every third of its length. When a renewal fails, or the
+  lease is within the stop margin of expiry, the run's future is cancelled.
+- **Step rows are first-write-wins** (`ON CONFLICT DO NOTHING`).
+- **Events:** a new append-only `blok_run_events` table records started, succeeded, failed, suspended,
+  `undo_started`, `undo_finished`, `undo_failed` and `signal_consumed`, written insert-or-ignore.
+- **Retries:** journal writes retry with jittered backoff until they land or the lease is lost. The end of a
+  run is never dropped.
+
+### Plans are stored
+
+- `blok_workflow_plans` holds the IR, content-addressed by the SHA-256 of its canonical JSON.
+- A run stores its plan hash at start, and replay loads that plan.
+- A run written before this ADR has no hash and uses the current workflow, as today.
+- `blokctl check` warns when a workflow changes while unfinished runs hold the old hash.
+
+### Suspensions re-check on replay
+
+- `wait: {for}` and `wait: {until}` record their target time once.
+- On replay, a wait completes when the time has passed; otherwise it suspends again.
+- A run's `next_at_ms` is the earliest target among its pending suspensions, so parallel waits no longer
+  overwrite each other.
+- `wait` gains an optional `name`, used as its step key instead of the positional `__wait:{idx}`.
+
+### Run keys, signals and child runs are system nodes, not IR entries
+
+- **Run keys:**
+  - `run_key` allows at most one unfinished run per key (a partial unique index).
+  - Starting a run on a busy key is decided by the caller: `queue`, `skip` or `fail`.
+  - A run created with `queue` has status `queued` and starts when the open run on that key ends.
+- **Signals:**
+  - `blok_run_signals` holds them; `signal` inserts the row and sets `next_at_ms` to now in one statement.
+  - Suspending is a compare-and-set: it fails, and the run continues, when a matching signal has already
+    arrived.
+- **`wait: {event, timeout?}`** consumes a signal and returns `{payload, at}`. A timeout fails the wait with
+  `wait_timeout`.
+- **`run/signal@1` and `run/start@1`** are system nodes with closed contracts, so the IR and the checker stay
+  small and both are versioned like any node.
+  - `run/start@1` creates a child run with its own lease and journal. Its id derives from the parent run and
+    step, so a replay finds the same child.
+  - A child's end wakes a waiting parent in the same transaction.
+
+### Statuses, unwinding and deadlines
+
+- **Statuses:**
+  - `running`, `waiting`, `completed`, `failed` and `compensated` keep their meaning.
+  - New statuses: `queued` (waiting for its key), `unwinding` (undo steps running; claimable, so a crash
+    mid-unwind resumes), `stuck` (an undo failed; `error_text` names the step) and `abandoned`.
+- **Abandon:** `POST /__blok/api/runs/:id/abandon {reason}` moves a `stuck` or `failed` run to `abandoned`, and
+  records the reason, the principal and the time.
+- **Deadlines:** `deadline` on a step records a row in `blok_run_deadlines` when the step is reached. If the row
+  is overdue, the worker emits `run.deadline_missed` once; finishing the step clears it.
+
+### Wake-ups are pushed
+
+A `WakeSource` port in `blok-engine` delivers wake-ups:
+- **Postgres:** `LISTEN blok_wake`, notified by `create_run`, `signal`, child ends and near suspensions.
+- **SQLite:** in process.
+
+The worker waits on the wake source or the poll period, whichever comes first.
+
+### Schema changes are migrations
+
+- `blok_schema_migrations (scope, version, name, applied_at_ms)` records ordered migrations.
+- Host migrations have scope `host` and are applied at connect under the schema lock.
+- Version 1 is the DDL that existed before this ADR, so existing databases upgrade by recording it.
+- Apps use the same table with their own scope (BETA-15).
+
+### Defaults
+
+| Setting | Value |
+|---|---|
+| Run lease | 30 s |
+| Lease renewal | every 10 s |
+| Stop margin (cancel when the lease has less left, unrenewed) | 5 s |
+| Backoff of attempt *n* | `min(2^n, 600) s × random(0.5..1)` |
+| Max attempts of a run | contract `retries` of the failing step, else the workflow's `maxAttempts`, else 5 |
+| `serve --workers --max-runs` | 32 |
+| Poll period when no wake-up arrives (`--poll-ms`) | 1000 ms, unchanged |
+| Chaos test | 3 `serve --workers` on one Postgres, 1,000 runs mixing waits, signals and child runs, one process killed with `SIGKILL` every 5 s and restarted |
+
+### Ports
+
+`RunJournal` (`crates/blok-engine/src/ports.rs`) changes as follows:
+- `create_run` becomes insert-or-ignore, returning the existing run.
+- New methods: `claim_runs`, `renew`, `suspend` (compare-and-set), `append_event`, `signal`, `take_signal`,
+  `put_plan`/`get_plan` and `abandon`.
+- Every write takes a `Fence`.
+
+`WakeSource` is a new port. Both stay in `blok-engine` with no new dependency. `blok-store-sql` and
+`blok-store-memory` implement them, and the conformance suite gets one test per rule of the plan's table.
+
+## Consequences
+
+- A run survives any process death: the claim finds it after its lease, and the fence stops the old owner.
+- **Behaviour changes in four places:**
+  - a second start with the same run id returns the existing run instead of reopening it;
+  - a failed undo ends `stuck`, no longer `compensated`;
+  - a queue job's retries no longer repeat its finished steps;
+  - editing a workflow no longer changes runs in flight.
+- **Studio's resume** becomes "wake now": it sets `next_at_ms` to now.
+- **Tests:**
+  - The work lands as the Phase 0 tasks of [plan-first-phases.md](blok-cloud/plan-first-phases.md#phase-0)
+    (Plane CLOUD-23 to CLOUD-39), each one PR that passes the local CI.
+  - The fault-injection kit of P0-14 (fail at every step, run every action and every undo twice, lose the
+    lease) proves the whole.
+- **Cost:** about 15 more columns and 5 tables, one more statement per claim, a renewal per running run every
+  10 s.
+
+## Not decided here
+
+- Whether `blok_run_events` replaces `blok_trace_spans` for Studio's timeline, or only feeds it.
+- Retention of finished runs, events and plans. Today nothing is deleted.

@@ -272,4 +272,5 @@ control plane on top of it. It changed four points above, still Proposed:
 4. **Hosts.** SSH for bootstrap only, then a host agent with generations and
    the edge; apps as the image `deploy init` builds, under Podman and
    systemd; WireGuard between hosts. Phase 0, the durable core, comes before
-   piece 2 under an ADR of its own.
+   piece 2 under an ADR of its own:
+   [ADR 0022](adr-0022-durable-runs-v2.md).
