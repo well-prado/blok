@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 
 mod block_handlers;
+mod block_sql;
 pub mod blocks;
 pub mod http_client;
 pub mod integrity;

@@ -99,6 +99,7 @@ The node-side `ctx` ABI is still real and kept. Use it for runtime concerns:
 | `ctx.env` | Environment access. |
 | `ctx.signal` | Cooperative cancellation. Pass it to `fetch` or long-running work. |
 | `ctx.publish(name, value)` | Rare side-channel publication. Prefer returning normal output. |
+| `ctx.sql(text, params)` | The project database, for a project handler whose contract declares `effects: ["db"]` (Node/Bun; `ctx["sql"]` in Python). An array of `{ sql, params }` runs as one transaction. See ADR 0020. |
 | `ctx.connection` | WebSocket-only connection API. Usually reached through helper nodes. |
 | `ctx.stream` | SSE-only stream API. Usually reached through helper nodes. |
 

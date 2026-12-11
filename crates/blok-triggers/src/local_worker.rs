@@ -19,7 +19,7 @@ use async_trait::async_trait;
 use blok_domain::{
     BlokError, ErrorCategory, NodeContract, RUNTIME_BUN, RUNTIME_NODEJS, RUNTIME_PYTHON3,
 };
-use blok_engine::{NodeContext, NodeHandler};
+use blok_engine::{NodeContext, NodeHandler, SqlStatement};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -44,8 +44,28 @@ console.info = console.log;
 console.debug = console.log;
 const cache = new Map();
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+const lines = rl[Symbol.asyncIterator]();
 
-for await (const line of rl) {
+// ctx.sql (ADR 0020): a call frame out, one reply line in, while this request holds the worker.
+let pending = Promise.resolve();
+function sql(query, params) {
+  const batch = Array.isArray(query);
+  const statements = batch ? query : [{ sql: query, params: params ?? [] }];
+  const call = pending.then(async () => {
+    frame({ call: "sql", statements });
+    const { value, done } = await lines.next();
+    if (done) throw new Error("the Blok host closed the worker during ctx.sql");
+    const reply = JSON.parse(value);
+    if (!reply.ok) throw Object.assign(new Error(reply.message), { code: reply.code });
+    return batch ? reply.results : reply.results[0];
+  });
+  pending = call.catch(() => {});
+  return call;
+}
+
+for (;;) {
+  const { value: line, done } = await lines.next();
+  if (done) break;
   if (!line.trim()) continue;
   try {
     const req = JSON.parse(line);
@@ -59,9 +79,11 @@ for await (const line of rl) {
       frame({ ok: false, code: "invalid_handler", message: `Module ${req.module} must export a default or execute(input, ctx) function.` });
       continue;
     }
-    const output = await fn(req.input, req.ctx);
+    const output = await fn(req.input, { ...req.ctx, sql });
+    await pending;
     frame({ ok: true, output: output ?? {} });
   } catch (err) {
+    await pending;
     const code = typeof err?.code === "string" && err.code ? err.code : "node_runtime_error";
     const message = err instanceof Error ? err.message : String(err);
     frame({ ok: false, code, message });
@@ -91,7 +113,28 @@ def load_mod(path):
         cache[path] = mod
     return mod
 
-for line in sys.stdin:
+class SqlError(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+# ctx["sql"] (ADR 0020): a call frame out, one reply line in, while this request holds the worker.
+def sql(query, params=None):
+    batch = isinstance(query, list)
+    statements = query if batch else [{"sql": query, "params": list(params or [])}]
+    frame({"call": "sql", "statements": statements})
+    reply_line = sys.stdin.readline()
+    if not reply_line:
+        raise RuntimeError("the Blok host closed the worker during ctx['sql']")
+    reply = json.loads(reply_line)
+    if not reply.get("ok"):
+        raise SqlError(reply.get("code") or "sql_error", reply.get("message") or "")
+    return reply["results"] if batch else reply["results"][0]
+
+while True:
+    line = sys.stdin.readline()
+    if not line:
+        break
     line = line.strip()
     if not line:
         continue
@@ -102,7 +145,7 @@ for line in sys.stdin:
         if not callable(fn):
             frame({"ok": False, "code": "invalid_handler", "message": f"Module {req['module']} must define execute(input, ctx)."})
             continue
-        out = fn(req["input"], req["ctx"])
+        out = fn(req["input"], {**req["ctx"], "sql": sql})
         frame({"ok": True, "output": out if out is not None else {}})
     except Exception as exc:
         code = getattr(exc, "code", None)
@@ -186,7 +229,9 @@ impl WorkerLaunch {
         if let Some(cwd) = &self.cwd {
             cmd.current_dir(cwd);
         }
-        cmd.stdin(Stdio::piped())
+        // Handlers reach the database through `ctx.sql`, never with the server's credential.
+        cmd.env_remove("DATABASE_URL")
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .kill_on_drop(true);
@@ -201,12 +246,17 @@ struct WorkerRequest<'a> {
     ctx: Value,
 }
 
+/// A frame from a worker: its response, or a call (`"call": "sql"`) the host answers on stdin.
 #[derive(Debug, Deserialize)]
 struct WorkerResponse {
+    #[serde(default)]
     ok: bool,
     output: Option<Value>,
     code: Option<String>,
     message: Option<String>,
+    call: Option<String>,
+    #[serde(default)]
+    statements: Vec<SqlStatement>,
 }
 
 struct RunningWorker {
@@ -460,29 +510,25 @@ async fn send_and_recv(
             "connections": ctx.connections,
         }),
     };
-    let mut payload = serde_json::to_string(&req)
+    let req = serde_json::to_value(&req)
         .map_err(|e| BlokError::unexpected(format!("encode worker req: {e}"), node_id))?;
-    payload.push('\n');
+    write_line(&mut worker.stdin, &req, node_id).await?;
 
-    worker
-        .stdin
-        .write_all(payload.as_bytes())
-        .await
-        .map_err(|e| BlokError::unexpected(format!("write worker stdin: {e}"), node_id))?;
-    worker
-        .stdin
-        .flush()
-        .await
-        .map_err(|e| BlokError::unexpected(format!("flush worker stdin: {e}"), node_id))?;
-
-    let line = read_frame(&mut worker.stdout, node_id).await?;
-    let resp: WorkerResponse = serde_json::from_str(&line).map_err(|e| {
-        let preview: String = line.chars().take(160).collect();
-        BlokError::unexpected(
-            format!("invalid worker JSON response ({e}): {preview}"),
-            node_id,
-        )
-    })?;
+    let resp = loop {
+        let line = read_frame(&mut worker.stdout, node_id).await?;
+        let frame: WorkerResponse = serde_json::from_str(&line).map_err(|e| {
+            let preview: String = line.chars().take(160).collect();
+            BlokError::unexpected(
+                format!("invalid worker JSON response ({e}): {preview}"),
+                node_id,
+            )
+        })?;
+        if frame.call.is_none() {
+            break frame;
+        }
+        let reply = answer_call(&frame, ctx).await;
+        write_line(&mut worker.stdin, &reply, node_id).await?;
+    };
     if resp.ok {
         Ok(Ok(resp.output.unwrap_or_else(|| json!({}))))
     } else {
@@ -492,6 +538,54 @@ async fn send_and_recv(
             .unwrap_or_else(|| "local node handler failed".to_owned());
         Ok(Err(ctx.fail(&code, msg)))
     }
+}
+
+/// Answers a worker's call frame. `ctx.sql` reaches the database only when the engine lent it,
+/// that is when the node's contract declares `effects: ["db"]` (ADR 0020).
+async fn answer_call(frame: &WorkerResponse, ctx: &NodeContext) -> Value {
+    let refuse =
+        |code: &str, message: String| json!({ "ok": false, "code": code, "message": message });
+    if frame.call.as_deref() != Some("sql") {
+        return refuse(
+            "unknown_call",
+            format!(
+                "The Blok host has no \"{}\" call.",
+                frame.call.as_deref().unwrap_or_default()
+            ),
+        );
+    }
+    let Some(gateway) = &ctx.sql else {
+        if ctx.contract.effects.iter().any(|e| e == "db") {
+            return refuse(
+                "sql_unavailable",
+                "This Blok host has no database for ctx.sql.".to_owned(),
+            );
+        }
+        return refuse(
+            "capability_denied",
+            format!(
+                "{} must declare effects: [\"db\"] in its contract to use ctx.sql.",
+                ctx.contract.id
+            ),
+        );
+    };
+    match gateway.run(&frame.statements).await {
+        Ok(results) => json!({ "ok": true, "results": results }),
+        Err(err) => refuse("sql_error", err.message),
+    }
+}
+
+async fn write_line(stdin: &mut ChildStdin, value: &Value, node_id: &str) -> Result<(), BlokError> {
+    let mut payload = value.to_string();
+    payload.push('\n');
+    stdin
+        .write_all(payload.as_bytes())
+        .await
+        .map_err(|e| BlokError::unexpected(format!("write worker stdin: {e}"), node_id))?;
+    stdin
+        .flush()
+        .await
+        .map_err(|e| BlokError::unexpected(format!("flush worker stdin: {e}"), node_id))
 }
 
 /// Reads stdout until the next protocol frame (`\x1e{..}\n`). Bytes before the marker are user

@@ -330,6 +330,30 @@ pub trait StudioMetadataStore: Send + Sync {
     async fn delete(&self, namespace: &str, key: &str) -> Result<bool, BlokError>;
 }
 
+/// One parameterized statement a node runs on the project database (`$1, $2, …` placeholders).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SqlStatement {
+    pub sql: String,
+    #[serde(default)]
+    pub params: Vec<Value>,
+}
+
+/// Rows (column name → JSON value) and affected row count of one `SqlStatement`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SqlResult {
+    pub rows: Vec<serde_json::Map<String, Value>>,
+    pub rows_affected: u64,
+}
+
+/// Port: the host's database, lent to nodes that declare `effects: ["db"]` (ADR 0020), so a
+/// handler runs SQL without holding the database credential or a driver.
+#[async_trait]
+pub trait SqlGateway: Send + Sync {
+    /// Runs `statements` in order; more than one run in a single transaction.
+    async fn run(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError>;
+}
+
 /// Segregated Port: telemetry span collector.
 pub trait SpanSink: Send + Sync {
     fn record(&self, span: Span);

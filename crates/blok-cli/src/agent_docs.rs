@@ -43,7 +43,7 @@ Each node folder holds:
 - **`<node-name>.contract.json`** — language-neutral contract:
   - Always set `"additionalProperties": false` on `output` (closed schema).
   - Declare every business error code in `"errors": [...]`.
-  - Declare external side effects in `"effects": ["db" | "network" | "email"]`.
+  - Declare external side effects in `"effects": ["db" | "network" | "email"]`. `"db"` gives the handler `ctx.sql(text, params)` (Python: `ctx["sql"](text, params)`) on the project database, shared by every replica; never open a database driver or a SQLite file in a handler.
   - Declare external secrets in `"connections": { "<handle>": { "provider": "..." } }` — never read secrets from `process.env` or `os.environ`; read `ctx.connections.<handle>.<field>` instead (`blokctl connection add`).
 - **Handler (`<node-name>.mjs`, `<node-name>.ts`, or `<node-name>.py`):**
   - JS/TS: `export default async function execute(input, ctx) { return { ... }; }`
@@ -111,6 +111,7 @@ blokctl monitor --host http://127.0.0.1:3000 [--once]     # Real-time terminal m
 - Reuse built-in `@blok/*` blocks before creating auth, billing, storage, queue, mail, notifications, webhooks, or teams from scratch.
 - Keep node `output` schemas closed (`"additionalProperties": false`) and declare every business error in `"errors"`.
 - Read external secrets from `ctx.connections` (configured via `blokctl connection add`), never `process.env` / `os.environ`.
+- Keep data in the project database through `ctx.sql` (declare `"effects": ["db"]`), never in a file inside the container: replicas and redeploys would lose it.
 - `${env.NAME}` in a workflow only sees `BLOK_PUBLIC_*` variables and names listed in `blok.json` `"env": [...]`.
 - Never use `${auth.*}` without `"auth": { "mode": "required" }` on the trigger.
 - Always run `blokctl check` and `blokctl doctor` after edits.

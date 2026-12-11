@@ -5,9 +5,9 @@ use std::path::Path;
 
 use blok_domain::{BlokError, ErrorCategory};
 use blok_registry::{
-    BuiltinCatalogFetcher, HttpRegistryClient, HttpRegistryConfig, LocalDirFetcher, PackageFetcher,
-    PackageRef, add_block, builtin_block_catalog, find_builtin_block, install_package,
-    load_publishable_dir, remove_block, upgrade_block,
+    BlockInstallManifest, BuiltinCatalogFetcher, HttpRegistryClient, HttpRegistryConfig,
+    LocalDirFetcher, PackageFetcher, PackageRef, add_block, builtin_block_catalog,
+    find_builtin_block, install_package, load_publishable_dir, remove_block, upgrade_block,
 };
 
 use crate::commands::scaffold::enable_runtime;
@@ -152,7 +152,9 @@ pub fn cmd_upgrade_block(project_dir: &Path, block_name: &str) -> Result<String,
         )
     })?;
     let report = upgrade_block(project_dir, &template.slug, &template)?;
-    Ok(format!(
+    let loaded = load_project_units(project_dir)?;
+    let _ = write_dynamic_workflow_schema(project_dir, &loaded.contracts);
+    let mut out = format!(
         "Upgraded {} ({} -> {}): {} clean, {} auto-merged, {} conflict(s), {} added.\n",
         template.name,
         report.from_version,
@@ -161,7 +163,21 @@ pub fn cmd_upgrade_block(project_dir: &Path, block_name: &str) -> Result<String,
         report.merged_auto.len(),
         report.conflicts.len(),
         report.added.len()
-    ))
+    );
+    let manifest = BlockInstallManifest::load(
+        &project_dir.join(format!("blocks/{}.block.json", template.slug)),
+    )?;
+    let moved_to_database = template
+        .files_for(&manifest.adapter)
+        .iter()
+        .any(|f| f.content.contains("ctx.sql("));
+    if moved_to_database && project_dir.join(".blok/blocks.sqlite").is_file() {
+        out.push_str(
+            "Note: this block now keeps its rows in the project database (blokctl dev: .blok/dev.sqlite, \
+             blokctl serve: --db / DATABASE_URL). Rows already in .blok/blocks.sqlite are not copied.\n",
+        );
+    }
+    Ok(out)
 }
 
 /// `blokctl remove block <@blok/name> [--force]` — safe removal protecting edited files.

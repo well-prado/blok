@@ -18,11 +18,12 @@ use tokio::sync::Semaphore;
 use crate::context::CallOptions;
 use crate::layers::{
     ConnectionInjectionLayer, IdempotencyLayer, JournalLayer, Next, RetryTimeoutLayer, SpanLayer,
-    StepCall, StepLayer, ValidationLayer,
+    SqlCapabilityLayer, StepCall, StepLayer, ValidationLayer,
 };
 use crate::ports::{
     Clock, IdempotencyStore, Logger, MemorySecretStore, NodeHandler, NoopLogger, NoopSpanSink,
-    RunJournal, RunRecord, RunStatus, SecretStore, SpanSink, SystemClock, TraceRun, TraceStore,
+    RunJournal, RunRecord, RunStatus, SecretStore, SpanSink, SqlGateway, SystemClock, TraceRun,
+    TraceStore,
 };
 use crate::redact::redact_run_input;
 use crate::run_trace::{RunTraceSink, collect_spans, inside_traced_run, next_run_id, persist_run};
@@ -47,6 +48,7 @@ pub struct EngineBuilder {
     journal: Option<Arc<dyn RunJournal>>,
     idempotency: Option<(Arc<dyn IdempotencyStore>, Option<u64>)>,
     trace_store: Option<Arc<dyn TraceStore>>,
+    sql: Option<Arc<dyn SqlGateway>>,
     extra_layers: Vec<Arc<dyn StepLayer>>,
 }
 
@@ -79,6 +81,7 @@ impl EngineBuilder {
             journal: None,
             idempotency: None,
             trace_store: None,
+            sql: None,
             extra_layers: Vec::new(),
         }
     }
@@ -148,6 +151,12 @@ impl EngineBuilder {
         self
     }
 
+    /// Lends the project database to nodes that declare `effects: ["db"]` (`ctx.sql`, ADR 0020).
+    pub fn sql(mut self, gateway: Arc<dyn SqlGateway>) -> Self {
+        self.sql = Some(gateway);
+        self
+    }
+
     pub fn layer(mut self, layer: Arc<dyn StepLayer>) -> Self {
         self.extra_layers.push(layer);
         self
@@ -204,6 +213,9 @@ impl EngineBuilder {
         layers.push(Arc::new(ConnectionInjectionLayer::new(Arc::clone(
             &self.secrets,
         ))));
+        if let Some(gateway) = self.sql {
+            layers.push(Arc::new(SqlCapabilityLayer::new(gateway)));
+        }
         layers.extend(self.extra_layers);
         layers.push(Arc::new(RetryTimeoutLayer));
 
@@ -316,6 +328,7 @@ impl Engine {
                 options,
                 log: Arc::clone(&self.log),
                 connections: BTreeMap::new(),
+                sql: None,
             };
             return Next::new(&self.layers)
                 .run(req)

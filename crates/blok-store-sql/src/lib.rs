@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 mod dispatch;
+mod gateway;
 mod idempotency;
 mod journal;
 mod leases;

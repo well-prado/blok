@@ -18,6 +18,7 @@ they must not silently contradict it.
 - [ADR 0003 — Zig runtime: transport decision (deferred)](runtime/adr/0003-zig-transport-decision.md)
 - [ADR 0017 — Elixir/BEAM runtime sidecar](adr-0017-elixir-beam-runtime.md)
 - [ADR 0018 — Serverless HTTP lifecycle and capability contract](adr-0018-serverless-http-lifecycle.md)
+- [ADR 0020 — Official blocks keep their rows in the project database](adr-0020-block-sql-on-host-database.md)
 
 ## Decision governance
 

@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::context::{CallOptions, NodeContext, ResolvedConnections};
 use crate::ports::{
-    Clock, IdempotencyStore, Logger, NodeHandler, RunJournal, SecretStore, SpanSink,
+    Clock, IdempotencyStore, Logger, NodeHandler, RunJournal, SecretStore, SpanSink, SqlGateway,
 };
 
 /// Request envelope passing through the `StepLayer` pipeline.
@@ -22,6 +22,8 @@ pub struct StepCall {
     pub options: CallOptions,
     pub log: Arc<dyn Logger>,
     pub connections: ResolvedConnections,
+    /// Set by `SqlCapabilityLayer` for nodes that declare `effects: ["db"]`.
+    pub sql: Option<Arc<dyn SqlGateway>>,
 }
 
 impl std::fmt::Debug for StepCall {
@@ -73,6 +75,7 @@ impl<'a> Next<'a> {
             let mut ctx = NodeContext::new(call.handler.contract().clone(), Arc::clone(&call.log));
             ctx.connections = call.connections;
             ctx.run_id = call.options.run_id;
+            ctx.sql = call.sql;
             match call.handler.run(call.input, &ctx).await {
                 Ok(output) => Ok(StepOutcome {
                     output: normalize_json_value(&output),
@@ -244,6 +247,34 @@ impl StepLayer for ConnectionInjectionLayer {
     }
 }
 
+/// Lends the project database to nodes whose contract declares `effects: ["db"]` (ADR 0020); every
+/// other node runs without it, so `effects` stays the truth about who touches the database.
+pub struct SqlCapabilityLayer {
+    gateway: Arc<dyn SqlGateway>,
+}
+
+impl std::fmt::Debug for SqlCapabilityLayer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SqlCapabilityLayer").finish_non_exhaustive()
+    }
+}
+
+impl SqlCapabilityLayer {
+    pub fn new(gateway: Arc<dyn SqlGateway>) -> Self {
+        Self { gateway }
+    }
+}
+
+#[async_trait]
+impl StepLayer for SqlCapabilityLayer {
+    async fn call(&self, mut req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure> {
+        if req.handler.contract().effects.iter().any(|e| e == "db") {
+            req.sql = Some(Arc::clone(&self.gateway));
+        }
+        next.run(req).await
+    }
+}
+
 /// Layer 4: optional DBOS-style durable step memoization via `RunJournal`.
 pub struct JournalLayer {
     journal: Arc<dyn RunJournal>,
@@ -402,6 +433,7 @@ impl StepLayer for RetryTimeoutLayer {
                 options: req.options.clone(),
                 log: Arc::clone(&req.log),
                 connections: req.connections.clone(),
+                sql: req.sql.clone(),
             };
             let run_future = Next::new(next.layers).run(attempt_call);
 

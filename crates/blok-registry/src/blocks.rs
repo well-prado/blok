@@ -2,6 +2,12 @@
 //!
 //! Each block ejects clean, 100% editable JSON workflows + node contracts passing `blokctl check`
 //! and `OpenAPI` 3.1 generation out of the box.
+//!
+//! The data blocks (auth, billing, notifications, queue, webhooks, teams) keep their rows in the
+//! project database through `ctx.sql` (`block_sql`, ADR 0020) with every adapter except `memory`,
+//! which keeps its original files: a SQLite file under `.blok/` opened by the handler itself.
+
+use std::collections::BTreeMap;
 
 use blok_domain::{RUNTIME_BUN, RUNTIME_NODEJS};
 
@@ -10,19 +16,20 @@ use crate::block_handlers::{
     NOTIF_DISPATCH_HANDLER, QUEUE_ENQUEUE_HANDLER, STORAGE_PRESIGN_HANDLER, TEAMS_CREATE_HANDLER,
     WEBHOOK_DELIVER_HANDLER,
 };
+use crate::block_sql as sql;
 use crate::layer2::{BlockFile, BlockTemplate};
 
 /// Built-in modular block catalog (8 official blocks).
 pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
     vec![
-        auth_block_template("1.0.0"),
-        billing_block_template("1.0.0"),
-        notifications_block_template("1.0.0"),
+        auth_block_template("2.0.0"),
+        billing_block_template("2.0.0"),
+        notifications_block_template("2.0.0"),
         storage_block_template("1.0.0"),
-        queue_block_template("1.0.0"),
+        queue_block_template("2.0.0"),
         mail_block_template("1.0.0"),
-        webhooks_block_template("1.0.0"),
-        teams_block_template("1.0.0"),
+        webhooks_block_template("2.0.0"),
+        teams_block_template("2.0.0"),
     ]
 }
 
@@ -32,6 +39,16 @@ pub fn find_builtin_block(query: &str) -> Option<BlockTemplate> {
     builtin_block_catalog()
         .into_iter()
         .find(|b| b.name == q || b.slug == q)
+}
+
+fn to_files(files: &[(&str, &str)]) -> Vec<BlockFile> {
+    files
+        .iter()
+        .map(|(p, c)| BlockFile {
+            relative_path: (*p).to_owned(),
+            content: (*c).to_owned(),
+        })
+        .collect()
 }
 
 fn block(
@@ -50,23 +67,58 @@ fn block(
         supported_adapters: adapters.iter().map(|s| (*s).to_owned()).collect(),
         // Handlers are portable `.mjs` modules: they run on Node.js 22+ or Bun.
         required_runtimes: vec![RUNTIME_NODEJS.to_owned(), RUNTIME_BUN.to_owned()],
-        files: files
-            .iter()
-            .map(|(p, c)| BlockFile {
-                relative_path: (*p).to_owned(),
-                content: (*c).to_owned(),
-            })
-            .collect(),
+        files: to_files(files),
+        adapter_files: BTreeMap::new(),
     }
 }
 
+/// A data block: `files` keep their rows in the project database (`ctx.sql`); the `memory`
+/// adapter ejects `memory` instead, files at the same paths.
+fn data_block(
+    (name, slug, version, description): (&str, &str, &str, &str),
+    adapters: &[&str],
+    files: &[(&str, &str)],
+    memory: &[(&str, &str)],
+) -> BlockTemplate {
+    let mut template = block(name, slug, version, description, adapters, files);
+    template
+        .adapter_files
+        .insert("memory".to_owned(), to_files(memory));
+    template
+}
+
 fn auth_block_template(version: &str) -> BlockTemplate {
-    block(
-        "@blok/auth",
-        "auth",
-        version,
-        "Authentication modular block: login & /auth/me with declarative AuthPolicy.",
+    data_block(
+        (
+            "@blok/auth",
+            "auth",
+            version,
+            "Authentication modular block: login & /auth/me with declarative AuthPolicy.",
+        ),
         &["memory", "sql", "drizzle"],
+        &[
+            (
+                "nodes/v1/auth/verify-credentials/verify-credentials.contract.json",
+                sql::AUTH_VERIFY_CONTRACT,
+            ),
+            (
+                "nodes/v1/auth/verify-credentials/verify-credentials.mjs",
+                sql::AUTH_VERIFY_HANDLER,
+            ),
+            (
+                "nodes/v1/auth/profile/profile.contract.json",
+                sql::AUTH_PROFILE_CONTRACT,
+            ),
+            (
+                "nodes/v1/auth/profile/profile.mjs",
+                sql::AUTH_PROFILE_HANDLER,
+            ),
+            (
+                "workflows/v1/auth/login/login.json",
+                sql::AUTH_LOGIN_WORKFLOW,
+            ),
+            ("workflows/v1/auth/me/me.json", sql::AUTH_ME_WORKFLOW),
+        ],
         &[
             (
                 "nodes/v1/auth/verify-credentials/verify-credentials.contract.json",
@@ -88,12 +140,28 @@ fn auth_block_template(version: &str) -> BlockTemplate {
 }
 
 fn billing_block_template(version: &str) -> BlockTemplate {
-    block(
-        "@blok/billing",
-        "billing",
-        version,
-        "Billing & checkout modular block: invoices & payment webhook receiver.",
+    data_block(
+        (
+            "@blok/billing",
+            "billing",
+            version,
+            "Billing & checkout modular block: invoices & payment webhook receiver.",
+        ),
         &["memory", "sql"],
+        &[
+            (
+                "nodes/v1/billing/record-invoice/record-invoice.contract.json",
+                sql::BILLING_INVOICE_CONTRACT,
+            ),
+            (
+                "nodes/v1/billing/record-invoice/record-invoice.mjs",
+                sql::BILLING_INVOICE_HANDLER,
+            ),
+            (
+                "workflows/v1/billing/checkout/checkout.json",
+                sql::BILLING_CHECKOUT_WORKFLOW,
+            ),
+        ],
         &[
             (
                 "nodes/v1/billing/record-invoice/record-invoice.contract.json",
@@ -112,12 +180,28 @@ fn billing_block_template(version: &str) -> BlockTemplate {
 }
 
 fn notifications_block_template(version: &str) -> BlockTemplate {
-    block(
-        "@blok/notifications",
-        "notifications",
-        version,
-        "Multi-channel notification modular block: email, webhook, and in-app delivery.",
+    data_block(
+        (
+            "@blok/notifications",
+            "notifications",
+            version,
+            "Multi-channel notification modular block: email, webhook, and in-app delivery.",
+        ),
         &["memory", "sql"],
+        &[
+            (
+                "nodes/v1/notifications/dispatch/dispatch.contract.json",
+                sql::NOTIF_DISPATCH_CONTRACT,
+            ),
+            (
+                "nodes/v1/notifications/dispatch/dispatch.mjs",
+                sql::NOTIF_DISPATCH_HANDLER,
+            ),
+            (
+                "workflows/v1/notifications/send/send.json",
+                sql::NOTIF_SEND_WORKFLOW,
+            ),
+        ],
         &[
             (
                 "nodes/v1/notifications/dispatch/dispatch.contract.json",
@@ -160,12 +244,28 @@ fn storage_block_template(version: &str) -> BlockTemplate {
 }
 
 fn queue_block_template(version: &str) -> BlockTemplate {
-    block(
-        "@blok/queue",
-        "queue",
-        version,
-        "Background queue modular block: durable job enqueue & retry.",
+    data_block(
+        (
+            "@blok/queue",
+            "queue",
+            version,
+            "Background queue modular block: durable job enqueue & retry.",
+        ),
         &["memory", "sql", "nats"],
+        &[
+            (
+                "nodes/v1/queue/enqueue/enqueue.contract.json",
+                sql::QUEUE_ENQUEUE_CONTRACT,
+            ),
+            (
+                "nodes/v1/queue/enqueue/enqueue.mjs",
+                sql::QUEUE_ENQUEUE_HANDLER,
+            ),
+            (
+                "workflows/v1/queue/enqueue/enqueue.json",
+                sql::QUEUE_ENQUEUE_WORKFLOW,
+            ),
+        ],
         &[
             (
                 "nodes/v1/queue/enqueue/enqueue.contract.json",
@@ -196,12 +296,28 @@ fn mail_block_template(version: &str) -> BlockTemplate {
 }
 
 fn webhooks_block_template(version: &str) -> BlockTemplate {
-    block(
-        "@blok/webhooks",
-        "webhooks",
-        version,
-        "Signed outbound & verified inbound webhooks modular block with HMAC protection.",
+    data_block(
+        (
+            "@blok/webhooks",
+            "webhooks",
+            version,
+            "Signed outbound & verified inbound webhooks modular block with HMAC protection.",
+        ),
         &["memory", "sql"],
+        &[
+            (
+                "nodes/v1/webhooks/deliver/deliver.contract.json",
+                sql::WEBHOOK_DELIVER_CONTRACT,
+            ),
+            (
+                "nodes/v1/webhooks/deliver/deliver.mjs",
+                sql::WEBHOOK_DELIVER_HANDLER,
+            ),
+            (
+                "workflows/v1/webhooks/deliver/deliver.json",
+                sql::WEBHOOK_DELIVER_WORKFLOW,
+            ),
+        ],
         &[
             (
                 "nodes/v1/webhooks/deliver/deliver.contract.json",
@@ -220,12 +336,28 @@ fn webhooks_block_template(version: &str) -> BlockTemplate {
 }
 
 fn teams_block_template(version: &str) -> BlockTemplate {
-    block(
-        "@blok/teams",
-        "teams",
-        version,
-        "Multi-tenant teams & RBAC modular block using ${auth.*}.",
+    data_block(
+        (
+            "@blok/teams",
+            "teams",
+            version,
+            "Multi-tenant teams & RBAC modular block using ${auth.*}.",
+        ),
         &["memory", "sql", "drizzle"],
+        &[
+            (
+                "nodes/v1/teams/create/create.contract.json",
+                sql::TEAMS_CREATE_CONTRACT,
+            ),
+            (
+                "nodes/v1/teams/create/create.mjs",
+                sql::TEAMS_CREATE_HANDLER,
+            ),
+            (
+                "workflows/v1/teams/create/create.json",
+                sql::TEAMS_CREATE_WORKFLOW,
+            ),
+        ],
         &[
             (
                 "nodes/v1/teams/create/create.contract.json",
@@ -602,7 +734,7 @@ mod tests {
     use serde_json::Value;
 
     use super::{builtin_block_catalog, find_builtin_block};
-    use crate::layer2::BlockTemplate;
+    use crate::layer2::{BlockTemplate, add_block, upgrade_block};
 
     /// Handles a handler reads through `ctx?.connections?.<handle>`.
     fn handles_read_by(handler: &str) -> BTreeSet<String> {
@@ -619,23 +751,33 @@ mod tests {
             .collect()
     }
 
-    fn rendered(block: &BlockTemplate, suffix: &str) -> Vec<(String, String)> {
-        let adapter = &block.supported_adapters[0];
-        block
-            .files
-            .iter()
-            .filter(|f| f.relative_path.ends_with(suffix))
-            .map(|f| {
-                (
-                    f.relative_path.clone(),
-                    f.content.replace("{{ADAPTER}}", adapter),
-                )
+    /// Every block with every adapter it supports.
+    fn variants() -> Vec<(BlockTemplate, String)> {
+        builtin_block_catalog()
+            .into_iter()
+            .flat_map(|b| {
+                let adapters = b.supported_adapters.clone();
+                adapters.into_iter().map(move |a| (b.clone(), a))
             })
             .collect()
     }
 
-    fn workflow_steps(block: &BlockTemplate) -> Vec<Value> {
-        rendered(block, ".json")
+    /// The `(path, content)` ejected with `adapter`, rendered, for paths ending in `suffix`.
+    fn rendered(block: &BlockTemplate, adapter: &str, suffix: &str) -> Vec<(String, String)> {
+        block
+            .files_for(adapter)
+            .into_iter()
+            .filter(|f| f.relative_path.ends_with(suffix))
+            .map(|f| (f.relative_path, f.content.replace("{{ADAPTER}}", adapter)))
+            .collect()
+    }
+
+    fn file(block: &BlockTemplate, adapter: &str, path: &str) -> String {
+        rendered(block, adapter, path).remove(0).1
+    }
+
+    fn workflow_steps(block: &BlockTemplate, adapter: &str) -> Vec<Value> {
+        rendered(block, adapter, ".json")
             .into_iter()
             .filter(|(path, _)| path.starts_with("workflows/"))
             .flat_map(|(_, raw)| {
@@ -645,26 +787,25 @@ mod tests {
             .collect()
     }
 
+    fn declared_connections(contract: &Value) -> BTreeMap<String, Value> {
+        contract["connections"]
+            .as_object()
+            .map(|m| m.clone().into_iter().collect())
+            .unwrap_or_default()
+    }
+
     #[test]
     fn every_connection_a_block_handler_reads_is_declared_and_bound() {
-        for block in builtin_block_catalog() {
-            let steps = workflow_steps(&block);
-            for (contract_path, raw) in rendered(&block, ".contract.json") {
+        for (block, adapter) in variants() {
+            let steps = workflow_steps(&block, &adapter);
+            for (contract_path, raw) in rendered(&block, &adapter, ".contract.json") {
                 let contract: Value = serde_json::from_str(&raw).unwrap();
-                let declared: BTreeMap<String, Value> = contract["connections"]
-                    .as_object()
-                    .map(|m| m.clone().into_iter().collect())
-                    .unwrap_or_default();
+                let declared = declared_connections(&contract);
                 let handler_path = contract_path.replace(".contract.json", ".mjs");
-                let handler = block
-                    .files
-                    .iter()
-                    .find(|f| f.relative_path == handler_path)
-                    .unwrap();
-                for handle in handles_read_by(&handler.content) {
+                for handle in handles_read_by(&file(&block, &adapter, &handler_path)) {
                     assert!(
                         declared.contains_key(&handle),
-                        "{handler_path} reads ctx.connections.{handle}, undeclared in {contract_path}"
+                        "{handler_path} ({adapter}) reads ctx.connections.{handle}, undeclared in {contract_path}"
                     );
                 }
                 let node_id = contract["id"].as_str().unwrap();
@@ -672,7 +813,15 @@ mod tests {
                     for handle in declared.keys() {
                         assert!(
                             step["connect"][handle].is_string(),
-                            "{} step {} does not bind connection \"{handle}\"",
+                            "{} ({adapter}) step {} does not bind connection \"{handle}\"",
+                            block.name,
+                            step["name"]
+                        );
+                    }
+                    for (bound, _) in step["connect"].as_object().into_iter().flatten() {
+                        assert!(
+                            declared.contains_key(bound),
+                            "{} ({adapter}) step {} binds undeclared connection \"{bound}\"",
                             block.name,
                             step["name"]
                         );
@@ -682,14 +831,73 @@ mod tests {
         }
     }
 
+    /// ADR 0020: every adapter but `memory` keeps a data block's rows in the project database
+    /// through `ctx.sql`, never in a file of its own, and declares the `db` effect that lends it.
+    #[test]
+    fn data_blocks_keep_their_rows_in_the_project_database_except_with_memory() {
+        let mut host_sql_variants = 0;
+        for (block, adapter) in variants() {
+            for (contract_path, raw) in rendered(&block, &adapter, ".contract.json") {
+                let contract: Value = serde_json::from_str(&raw).unwrap();
+                let handler = file(
+                    &block,
+                    &adapter,
+                    &contract_path.replace(".contract.json", ".mjs"),
+                );
+                let effects = contract["effects"].as_array().cloned().unwrap_or_default();
+                if handler.contains("ctx.sql(") {
+                    host_sql_variants += 1;
+                    assert_ne!(adapter, "memory", "{contract_path}");
+                    assert!(
+                        effects.contains(&Value::from("db")),
+                        "{contract_path} ({adapter}) uses ctx.sql without effects: [\"db\"]"
+                    );
+                    assert!(!declared_connections(&contract).contains_key("db"));
+                }
+                let data_block = block.adapter_files.contains_key("memory");
+                if data_block && adapter != "memory" {
+                    for local_storage in ["sqlite", "node:fs"] {
+                        assert!(
+                            !handler.contains(local_storage),
+                            "{contract_path} ({adapter}) still uses {local_storage}"
+                        );
+                    }
+                }
+            }
+        }
+        // sql + drizzle: auth 2 nodes x2; sql: billing, notifications, webhooks; sql + nats: queue x2;
+        // sql + drizzle: teams x2.
+        assert_eq!(host_sql_variants, 4 + 3 + 2 + 2);
+    }
+
+    #[test]
+    fn adapter_files_only_replace_files_the_block_has() {
+        for block in builtin_block_catalog() {
+            for (adapter, files) in &block.adapter_files {
+                assert!(block.supported_adapters.contains(adapter), "{}", block.name);
+                for f in files {
+                    assert!(
+                        block
+                            .files
+                            .iter()
+                            .any(|b| b.relative_path == f.relative_path),
+                        "{} {adapter}: {} replaces nothing",
+                        block.name,
+                        f.relative_path
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn required_runtimes_can_run_every_block_handler() {
         use blok_domain::{RUNTIME_BUN, RUNTIME_NODEJS, RUNTIME_PYTHON3};
 
-        for block in builtin_block_catalog() {
+        for (block, adapter) in variants() {
             assert!(!block.required_runtimes.is_empty(), "{}", block.name);
             for file in block
-                .files
+                .files_for(&adapter)
                 .iter()
                 .filter(|f| f.relative_path.starts_with("nodes/"))
             {
@@ -719,19 +927,16 @@ mod tests {
     #[test]
     fn auth_login_refuses_unknown_users_unless_signup_is_enabled() {
         let auth = find_builtin_block("@blok/auth").unwrap();
-        let login_step = workflow_steps(&auth)
-            .into_iter()
-            .find(|s| s["node"] == "auth/verify-credentials@1")
-            .unwrap();
-        assert_eq!(login_step["inputs"]["allowSignup"], Value::Bool(false));
-        let handler = &auth
-            .files
-            .iter()
-            .find(|f| f.relative_path.ends_with("verify-credentials.mjs"))
-            .unwrap()
-            .content;
-        assert!(handler.contains("if (!row && input.allowSignup === true)"));
-        assert_eq!(handler.matches("INSERT INTO blok_auth_users").count(), 1);
+        for adapter in &auth.supported_adapters {
+            let login_step = workflow_steps(&auth, adapter)
+                .into_iter()
+                .find(|s| s["node"] == "auth/verify-credentials@1")
+                .unwrap();
+            assert_eq!(login_step["inputs"]["allowSignup"], Value::Bool(false));
+            let handler = file(&auth, adapter, "verify-credentials.mjs");
+            assert!(handler.contains("if (!row && input.allowSignup === true)"));
+            assert_eq!(handler.matches("INSERT INTO blok_auth_users").count(), 1);
+        }
     }
 
     #[test]
@@ -741,23 +946,60 @@ mod tests {
             ("@blok/webhooks", "webhooks", "deliver/deliver.mjs"),
         ] {
             let block = find_builtin_block(block_name).unwrap();
-            let (_, raw) = rendered(&block, ".contract.json").remove(0);
-            let contract: Value = serde_json::from_str(&raw).unwrap();
-            assert_ne!(
-                contract["connections"][handle]["optional"],
-                Value::Bool(true),
-                "{block_name} must fail closed without its {handle} connection"
-            );
-            let handler = &block
-                .files
-                .iter()
-                .find(|f| f.relative_path.ends_with(handler_name))
-                .unwrap()
-                .content;
-            assert!(
-                !handler.contains(&format!("connections?.{handle}?.secret ||")),
-                "{block_name} falls back to a hardcoded signing secret"
-            );
+            for adapter in &block.supported_adapters {
+                let (_, raw) = rendered(&block, adapter, ".contract.json").remove(0);
+                let contract: Value = serde_json::from_str(&raw).unwrap();
+                assert_ne!(
+                    contract["connections"][handle]["optional"],
+                    Value::Bool(true),
+                    "{block_name} must fail closed without its {handle} connection"
+                );
+                assert!(
+                    !file(&block, adapter, handler_name)
+                        .contains(&format!("connections?.{handle}?.secret ||")),
+                    "{block_name} falls back to a hardcoded signing secret"
+                );
+            }
         }
+    }
+
+    /// A project that ejected a data block with `--db sql` before ADR 0020 got the handlers that
+    /// open a SQLite file (today's `memory` files). `upgrade_block` moves it to `ctx.sql` and keeps
+    /// the project's own edit.
+    #[test]
+    fn upgrade_moves_a_pre_adr_0020_sql_block_to_the_project_database() {
+        let dir = std::env::temp_dir().join(format!("blok-upgrade-sql-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let current = find_builtin_block("@blok/auth").unwrap();
+        let mut legacy = current.clone();
+        legacy.version = "1.0.0".to_owned();
+        legacy.files = current.files_for("memory");
+        legacy.adapter_files.clear();
+        add_block(&dir, &legacy, "sql", false).unwrap();
+
+        let login = dir.join("workflows/v1/auth/login/login.json");
+        let ejected = std::fs::read_to_string(&login).unwrap();
+        assert!(ejected.contains("\"db\": \"blocks-db\""));
+        std::fs::write(
+            &login,
+            ejected.replace("\"allowSignup\": false", "\"allowSignup\": true"),
+        )
+        .unwrap();
+
+        let report = upgrade_block(&dir, "auth", &current).unwrap();
+        assert_eq!(
+            (report.from_version.as_str(), report.to_version.as_str()),
+            ("1.0.0", "2.0.0")
+        );
+        assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
+        let merged = std::fs::read_to_string(&login).unwrap();
+        assert!(merged.contains("\"allowSignup\": true"), "{merged}");
+        assert!(!merged.contains("blocks-db"), "{merged}");
+        let handler = std::fs::read_to_string(
+            dir.join("nodes/v1/auth/verify-credentials/verify-credentials.mjs"),
+        )
+        .unwrap();
+        assert!(handler.contains("ctx.sql(") && !handler.contains("sqlite"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
