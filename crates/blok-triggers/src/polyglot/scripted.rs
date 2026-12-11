@@ -19,7 +19,16 @@ const DART_MAIN: &str = include_str!("shims/dart_main.dart");
 /// paths so every worker compiles them before it answers its first request.
 pub(super) fn launch(lang: PolyLang, handlers: &[&PolyHandler]) -> Result<WorkerLaunch, BlokError> {
     if lang == PolyLang::Elixir {
-        let mut args = vec!["-e".to_owned(), ELIXIR_WORKER.to_owned()];
+        // A worker serves one request at a time; BEAM's default spinning schedulers burn CPU the
+        // host and the other workers need (numbers in ADR 0019).
+        let mut args: Vec<String> = [
+            "--erl",
+            "+sbwt none +sbwtdcpu none +sbwtdio none",
+            "-e",
+            ELIXIR_WORKER,
+        ]
+        .map(str::to_owned)
+        .into();
         for handler in handlers {
             args.push(build::path_str(lang, &handler.path)?);
         }

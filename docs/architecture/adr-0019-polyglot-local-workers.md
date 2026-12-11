@@ -126,8 +126,17 @@ notification crate is vendored) and acts once a burst of saves settles.
   and `serve` with no extra process to manage.
 - Measured on an Apple Silicon laptop (`blokctl dev`, echo node, keep-alive
   HTTP): about 0.45-0.5 ms p50 for every language, 2.2-2.5k requests/s with 16
-  concurrent clients (Elixir 1.0-1.6k), and a workflow chaining ten languages
-  in about 7 ms.
+  concurrent clients (Elixir 1.0-1.6k before the change below), and a workflow
+  chaining ten languages in about 7 ms.
+- Elixir workers start the BEAM with busy-waiting schedulers off (`--erl "+sbwt
+  none +sbwtdcpu none +sbwtdio none"`): a worker serves one request at a time,
+  and the default spinning cost CPU the host and the other workers need.
+  `serve --memory`, echo node, 4 workers, 16 clients on the same laptop: 18.6k
+  -> 22.3k requests/s, and the BEAM processes used 2.4 s -> 0.8 s of CPU for
+  6,000 requests. In a 2-CPU Linux container the same load used 18% less CPU
+  (p99 2.4 -> 1.9 ms, throughput unchanged); with Node.js loaded at the same
+  time, Elixir went 16.5-19.1k -> 19.6-22.5k and Node.js 21.8-24.1k ->
+  25.1-26.0k requests/s. A handler's own processes still get every scheduler.
 - First build of a language, toolchain caches cold: Go 0.4-0.6 s, Java 0.4 s,
   Rust 0.7-2.3 s, Dart 1.2 s, C# 1.9 s, Swift 2.7 s, Kotlin 2.7 s. With an
   unchanged project every language is ready about 0.4 s after boot (Elixir's
