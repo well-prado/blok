@@ -72,11 +72,14 @@ async fn postgres_migrate_survives_replicas_booting_together_when_dsn_configured
         tokio::spawn(async move { SqlStore::connect(&url).await.map(|_| ()) })
     });
     let booted = futures::future::join_all(boots).await;
+    let recorded = format!("SELECT COUNT(*) AS c FROM {schema}.blok_schema_migrations");
+    let count = admin.run(&[st(&recorded, json!([]))]).await.unwrap()[0].rows[0]["c"].clone();
     let drop = st(&format!("DROP SCHEMA {schema} CASCADE"), json!([]));
     admin.run(&[drop]).await.unwrap();
     for boot in booted {
         boot.unwrap().unwrap();
     }
+    assert_eq!(count, 1, "each host migration is recorded once");
 }
 
 /// Replicas creating a handler's table at once all succeed, so handlers need no retry: `ctx.sql`

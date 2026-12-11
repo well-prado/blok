@@ -1,0 +1,133 @@
+//! Host schema migrations (ADR 0022, P0-1): recorded once per version, an older database upgrades
+//! keeping its rows, and stores migrating one database at once record each version once.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use blok_engine::{SqlGateway, SqlStatement};
+use blok_store_sql::SqlStore;
+use serde_json::{Value, json};
+
+fn st(sql: &str) -> SqlStatement {
+    SqlStatement {
+        sql: sql.to_owned(),
+        params: Vec::new(),
+    }
+}
+
+async fn rows(store: &SqlStore, sql: &str) -> Value {
+    let out = store.run(&[st(sql)]).await.unwrap();
+    Value::Array(out[0].rows.iter().cloned().map(Value::Object).collect())
+}
+
+async fn host_migrations(store: &SqlStore) -> Value {
+    rows(
+        store,
+        "SELECT scope, version, name FROM blok_schema_migrations ORDER BY version",
+    )
+    .await
+}
+
+fn temp_sqlite(tag: &str) -> (std::path::PathBuf, String) {
+    let path = std::env::temp_dir().join(format!("blok-mig-{tag}-{}.sqlite", std::process::id()));
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+    let url = format!("sqlite://{}?mode=rwc", path.display());
+    (path, url)
+}
+
+/// Turns a migrated database back into one written before migrations and before `auth_json`, with
+/// a run in it.
+async fn make_legacy(store: &SqlStore) {
+    let legacy = [
+        "DROP TABLE blok_schema_migrations",
+        "DROP TABLE blok_runs",
+        "CREATE TABLE blok_runs (
+            run_id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL, status TEXT NOT NULL,
+            input_json TEXT NOT NULL, output_json TEXT, error_text TEXT, wakeup_step_key TEXT,
+            wakeup_at_ms BIGINT, created_at_ms BIGINT NOT NULL, updated_at_ms BIGINT NOT NULL)",
+        "INSERT INTO blok_runs (run_id, workflow_id, status, input_json, created_at_ms, updated_at_ms)
+         VALUES ('r1', 'orders/place@1', 'completed', '{}', 1, 1)",
+    ];
+    for sql in legacy {
+        store.run(&[st(sql)]).await.unwrap();
+    }
+}
+
+async fn assert_upgrades_keeping_rows(url: &str) {
+    let first = SqlStore::connect(url).await.unwrap();
+    make_legacy(&first).await;
+    first.close().await;
+
+    let upgraded = SqlStore::connect(url).await.unwrap();
+    assert_eq!(
+        host_migrations(&upgraded).await,
+        json!([{ "scope": "host", "version": 1, "name": "initial" }])
+    );
+    assert_eq!(
+        rows(&upgraded, "SELECT run_id, status, auth_json FROM blok_runs").await,
+        json!([{ "run_id": "r1", "status": "completed", "auth_json": null }])
+    );
+    upgraded.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_records_each_host_migration_once() {
+    let store = SqlStore::in_memory_sqlite().await.unwrap();
+    let expected = json!([{ "scope": "host", "version": 1, "name": "initial" }]);
+    assert_eq!(host_migrations(&store).await, expected);
+    store.migrate().await.unwrap();
+    assert_eq!(host_migrations(&store).await, expected);
+    store.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_database_from_before_migrations_upgrades_and_keeps_its_rows() {
+    let (path, url) = temp_sqlite("legacy");
+    assert_upgrades_keeping_rows(&url).await;
+    let _ = std::fs::remove_file(path);
+}
+
+#[tokio::test]
+async fn sqlite_stores_migrating_one_file_at_once_record_each_version_once() {
+    let (path, url) = temp_sqlite("race");
+    let boots = (0..6).map(|_| {
+        let url = url.clone();
+        tokio::spawn(async move { SqlStore::connect(&url).await })
+    });
+    let stores: Vec<SqlStore> = futures::future::join_all(boots)
+        .await
+        .into_iter()
+        .map(|boot| boot.unwrap().unwrap())
+        .collect();
+    assert_eq!(
+        host_migrations(&stores[0]).await.as_array().unwrap().len(),
+        1
+    );
+    for store in stores {
+        store.close().await;
+    }
+    let _ = std::fs::remove_file(path);
+}
+
+#[tokio::test]
+async fn postgres_database_from_before_migrations_upgrades_when_dsn_configured() {
+    let Ok(dsn) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let schema = format!("blok_mig_{nanos}");
+    let admin = SqlStore::connect(&dsn).await.unwrap();
+    admin
+        .run(&[st(&format!("CREATE SCHEMA {schema}"))])
+        .await
+        .unwrap();
+    let sep = if dsn.contains('?') { '&' } else { '?' };
+    assert_upgrades_keeping_rows(&format!("{dsn}{sep}options=-c%20search_path%3D{schema}")).await;
+    admin
+        .run(&[st(&format!("DROP SCHEMA {schema} CASCADE"))])
+        .await
+        .unwrap();
+}

@@ -57,7 +57,7 @@ if command -v initdb >/dev/null 2>&1 && command -v pg_ctl >/dev/null 2>&1; then
   pg_ctl -D "$PGDATA" -o "-p $PGPORT -k $PGDATA -h 127.0.0.1" -l "$PGDATA/pg.log" start >/dev/null
   createdb -h 127.0.0.1 -p "$PGPORT" -U blok blok_test
   BLOK_TEST_POSTGRES_URL="postgres://blok@127.0.0.1:$PGPORT/blok_test" \
-    cargo test $OFFLINE_FLAG -p blok-store-sql --test sql_conformance
+    cargo test $OFFLINE_FLAG -p blok-store-sql --test sql_conformance --test migrations
   # Two `blokctl serve` replicas share block rows through this Postgres (ADR 0020).
   BLOK_TEST_POSTGRES_URL="postgres://blok@127.0.0.1:$PGPORT/blok_test" \
     cargo test $OFFLINE_FLAG -p blok-cli --test cli_e2e -- serve_replicas

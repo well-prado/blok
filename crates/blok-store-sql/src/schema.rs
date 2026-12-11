@@ -2,8 +2,38 @@
 //!
 //! Uses only portable types (`TEXT`, `BIGINT`, `DOUBLE PRECISION`) and explicit keys so
 //! zero dialect-specific `AUTOINCREMENT`, `BIGSERIAL`, `JSONB`, or `TIMESTAMPTZ` diverges.
+//!
+//! The host schema is an ordered list of migrations, each applied once and recorded in
+//! `blok_schema_migrations` with scope `host` (ADR 0022). A schema change is a new entry, never an
+//! edit of an applied one.
 
-pub const SCHEMA_STATEMENTS: &[&str] = &[
+/// One step of the host schema.
+pub struct Migration {
+    pub version: i64,
+    pub name: &'static str,
+    pub statements: &'static [&'static str],
+}
+
+/// The control table's scope for the tables this crate owns; apps use their own name (BETA-15).
+pub const HOST_SCOPE: &str = "host";
+
+pub const MIGRATIONS_TABLE: &str = "CREATE TABLE IF NOT EXISTS blok_schema_migrations (
+    scope TEXT NOT NULL,
+    version BIGINT NOT NULL,
+    name TEXT NOT NULL,
+    applied_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (scope, version)
+)";
+
+pub const HOST_MIGRATIONS: &[Migration] = &[Migration {
+    version: 1,
+    name: "initial",
+    statements: INITIAL,
+}];
+
+/// Version 1: the DDL that existed before migrations, all `IF NOT EXISTS`, so a database created
+/// by an older blokctl upgrades by recording it.
+const INITIAL: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS blok_runs (
         run_id TEXT PRIMARY KEY,
         workflow_id TEXT NOT NULL,

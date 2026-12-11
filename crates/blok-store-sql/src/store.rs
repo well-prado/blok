@@ -9,7 +9,7 @@ use sqlx::any::AnyPoolOptions;
 use sqlx::pool::PoolConnection;
 use sqlx::{Any, AnyConnection, AnyPool, Connection};
 
-use crate::schema::SCHEMA_STATEMENTS;
+use crate::schema::{HOST_MIGRATIONS, HOST_SCOPE, MIGRATIONS_TABLE, Migration};
 use crate::trace::TraceQueue;
 
 static INSTALL_DRIVERS: Once = Once::new();
@@ -18,10 +18,12 @@ static INSTALL_DRIVERS: Once = Once::new();
 /// through a crash of the process (what crash replay needs) and only an OS crash or power loss can
 /// roll back the last commits; the default `FULL` pays an `fsync` per commit, several per run.
 /// Production deployments that need power-loss durability use PostgreSQL.
+/// `busy_timeout` comes first: switching to WAL takes a lock, and without it a second process
+/// opening the same file at that moment fails at once with "database is locked".
 const SQLITE_PRAGMAS: [&str; 3] = [
+    "PRAGMA busy_timeout = 5000",
     "PRAGMA journal_mode = WAL",
     "PRAGMA synchronous = NORMAL",
-    "PRAGMA busy_timeout = 5000",
 ];
 
 /// Postgres: schema changes from replicas take turns, since `CREATE ... IF NOT EXISTS` in parallel
@@ -139,42 +141,83 @@ impl SqlStore {
         }
     }
 
-    /// Runs idempotent DDL statements to create all Blok tables and indices.
+    /// Applies the host migrations this database has not recorded yet, in one transaction.
+    ///
+    /// Postgres: replicas booting together race `CREATE ... IF NOT EXISTS` in the catalog
+    /// (duplicate key on `pg_type`), so the transaction holds the schema lock. SQLite: `BEGIN
+    /// IMMEDIATE` takes the write lock up front, so two processes on one file wait on
+    /// `busy_timeout` instead of failing a lock upgrade. A recorded version this binary does not
+    /// know (a newer blokctl migrated first) is left alone: migrations only add, so older replicas
+    /// keep working during a rolling upgrade.
     pub async fn migrate(&self) -> Result<(), BlokError> {
-        if self.is_postgres {
-            return self.migrate_postgres().await;
-        }
-        for stmt in SCHEMA_STATEMENTS {
-            sqlx::query(stmt)
-                .execute(&mut *self.conn().await?)
-                .await
-                .map_err(|err| map_sql_err("migrate", &err))?;
-        }
-        // Best-effort additive migration for existing SQLite/Postgres DBs created before auth_json existed.
-        let _ = sqlx::query("ALTER TABLE blok_runs ADD COLUMN auth_json TEXT")
-            .execute(&mut *self.conn().await?)
-            .await;
-        Ok(())
-    }
-
-    /// Replicas booting together race `CREATE ... IF NOT EXISTS` in Postgres' catalog (duplicate
-    /// key on `pg_type`), so the schema is created in one transaction that holds an advisory lock.
-    async fn migrate_postgres(&self) -> Result<(), BlokError> {
         let err = |err: sqlx::Error| map_sql_err("migrate", &err);
         let mut conn = self.conn().await?;
-        let mut tx = conn.begin().await.map_err(err)?;
-        sqlx::query(SCHEMA_LOCK)
+        let mut tx = if self.is_postgres {
+            let mut tx = conn.begin().await.map_err(err)?;
+            sqlx::query(SCHEMA_LOCK)
+                .execute(&mut *tx)
+                .await
+                .map_err(err)?;
+            tx
+        } else {
+            conn.begin_with("BEGIN IMMEDIATE").await.map_err(err)?
+        };
+        sqlx::query(MIGRATIONS_TABLE)
             .execute(&mut *tx)
             .await
             .map_err(err)?;
-        for stmt in SCHEMA_STATEMENTS {
-            sqlx::query(stmt).execute(&mut *tx).await.map_err(err)?;
+        let applied: Vec<i64> =
+            sqlx::query_scalar("SELECT version FROM blok_schema_migrations WHERE scope = $1")
+                .bind(HOST_SCOPE)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(err)?;
+        for migration in HOST_MIGRATIONS {
+            if !applied.contains(&migration.version) {
+                self.apply(&mut tx, migration).await?;
+            }
         }
-        sqlx::query("ALTER TABLE blok_runs ADD COLUMN IF NOT EXISTS auth_json TEXT")
-            .execute(&mut *tx)
-            .await
-            .map_err(err)?;
         tx.commit().await.map_err(err)
+    }
+
+    async fn apply(
+        &self,
+        tx: &mut sqlx::Transaction<'_, Any>,
+        migration: &Migration,
+    ) -> Result<(), BlokError> {
+        let err = |err: sqlx::Error| map_sql_err("migrate", &err);
+        for stmt in migration.statements {
+            sqlx::query(stmt).execute(&mut **tx).await.map_err(err)?;
+        }
+        if migration.version == 1 {
+            // Databases created before 2026-12-10 lack auth_json; SQLite has no ADD COLUMN IF NOT
+            // EXISTS, and a failed statement there leaves the transaction usable.
+            if self.is_postgres {
+                sqlx::query("ALTER TABLE blok_runs ADD COLUMN IF NOT EXISTS auth_json TEXT")
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(err)?;
+            } else {
+                let _ = sqlx::query("ALTER TABLE blok_runs ADD COLUMN auth_json TEXT")
+                    .execute(&mut **tx)
+                    .await;
+            }
+        }
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        sqlx::query(
+            "INSERT INTO blok_schema_migrations (scope, version, name, applied_at_ms)
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(HOST_SCOPE)
+        .bind(migration.version)
+        .bind(migration.name)
+        .bind(now_ms)
+        .execute(&mut **tx)
+        .await
+        .map_err(err)?;
+        Ok(())
     }
 
     /// Writes the queued traces, then closes the connection(s) gracefully.
@@ -198,13 +241,33 @@ async fn open_sqlite(database_url: &str) -> Result<AnyConnection, BlokError> {
         .map_err(|err| map_sql_err("connect", &err))?;
     if !database_url.contains(":memory:") {
         for pragma in SQLITE_PRAGMAS {
-            sqlx::query(pragma)
-                .execute(&mut conn)
-                .await
-                .map_err(|err| map_sql_err("connect.pragma", &err))?;
+            run_pragma(&mut conn, pragma).await?;
         }
     }
     Ok(conn)
+}
+
+/// Switching a new file to WAL needs an exclusive lock, and SQLite answers "database is locked"
+/// (code 5) at once, without the busy handler, when waiting could deadlock with another
+/// connection; so a busy pragma is retried for as long as `busy_timeout` would wait.
+async fn run_pragma(conn: &mut AnyConnection, pragma: &str) -> Result<(), BlokError> {
+    let mut waited_ms = 0;
+    loop {
+        match sqlx::query(pragma).execute(&mut *conn).await {
+            Ok(_) => return Ok(()),
+            Err(err) if waited_ms < 5000 && is_sqlite_busy(&err) => {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                waited_ms += 20;
+            }
+            Err(err) => return Err(map_sql_err("connect.pragma", &err)),
+        }
+    }
+}
+
+fn is_sqlite_busy(err: &sqlx::Error) -> bool {
+    err.as_database_error()
+        .and_then(sqlx::error::DatabaseError::code)
+        .is_some_and(|code| code == "5")
 }
 
 pub(crate) fn to_i64(val: u64) -> i64 {
