@@ -30,6 +30,22 @@ describe("WorkflowRegistry", () => {
 			const b = WorkflowRegistry.getInstance();
 			expect(a).not.toBe(b);
 		});
+
+		// A project can load several copies of @blokjs/runner (bun nests one
+		// under each `file:`-linked @blokjs package of a `--local` scaffold).
+		// The HTTP trigger registers the scanned workflows through its copy;
+		// the WS / SSE / Webhook / MCP triggers read them through theirs.
+		it("is shared by every loaded copy of the module", async () => {
+			vi.resetModules();
+			const copy = await import("../../../src/workflow/WorkflowRegistry");
+			expect(copy.WorkflowRegistry).not.toBe(WorkflowRegistry);
+
+			WorkflowRegistry.getInstance().register(sampleWorkflow("ws-echo"));
+			expect(copy.WorkflowRegistry.getInstance().get("ws-echo")?.name).toBe("ws-echo");
+
+			copy.WorkflowRegistry.resetInstance();
+			expect(WorkflowRegistry.getInstance().has("ws-echo")).toBe(false);
+		});
 	});
 
 	describe("register()", () => {

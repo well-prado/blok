@@ -65,8 +65,17 @@ export interface RegisteredWorkflow {
 	readonly isMiddleware?: boolean;
 }
 
+/**
+ * The singleton lives on `globalThis`, not on the class: one process can load
+ * several copies of `@blokjs/runner` (bun nests one under each `file:`-linked
+ * @blokjs package of a `--local` scaffold), and the HTTP trigger, which
+ * registers the scanned workflows, must share one registry with the WS / SSE /
+ * Webhook / MCP triggers that read them.
+ */
+const REGISTRY_KEY = Symbol.for("@blokjs/runner/WorkflowRegistry");
+type RegistryHolder = { [REGISTRY_KEY]?: WorkflowRegistry };
+
 export class WorkflowRegistry {
-	private static instance: WorkflowRegistry | null = null;
 	private workflows = new Map<string, RegisteredWorkflow>();
 	private authorizeFn: WorkflowAuthorizeFn | null = null;
 	/**
@@ -94,15 +103,14 @@ export class WorkflowRegistry {
 	private globalMiddleware: readonly string[] = [];
 
 	static getInstance(): WorkflowRegistry {
-		if (!WorkflowRegistry.instance) {
-			WorkflowRegistry.instance = new WorkflowRegistry();
-		}
-		return WorkflowRegistry.instance;
+		const holder = globalThis as RegistryHolder;
+		holder[REGISTRY_KEY] ??= new WorkflowRegistry();
+		return holder[REGISTRY_KEY];
 	}
 
 	/** Test-only — drop the singleton so suites start fresh. */
 	static resetInstance(): void {
-		WorkflowRegistry.instance = null;
+		delete (globalThis as RegistryHolder)[REGISTRY_KEY];
 	}
 
 	/**
