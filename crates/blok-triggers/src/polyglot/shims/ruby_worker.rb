@@ -34,12 +34,23 @@ write_frame = lambda do |payload|
   proto.write("\x1e" + JSON.generate(payload) + "\n")
 end
 
+# ctx["sql"] (ADR 0020): a call frame out, one reply line in, while this request holds the worker.
+# ctx["sql"].call(text, params) -> { "rows", "rowsAffected" }; an array of { "sql", "params" } is one transaction.
+sql = lambda do |query, params = []|
+  batch = query.is_a?(Array)
+  write_frame.call({ "call" => "sql", "statements" => batch ? query : [{ "sql" => query, "params" => params || [] }] })
+  line = STDIN.gets or raise BlokError.new("sql_error", "the Blok host closed the worker during ctx[\"sql\"]")
+  reply = JSON.parse(line)
+  raise BlokError.new(reply["code"] || "sql_error", reply["message"]) unless reply["ok"]
+  batch ? reply["results"] : reply["results"][0]
+end
+
 STDIN.each_line do |line|
   line = line.strip
   next if line.empty?
   begin
     req = JSON.parse(line)
-    out = load_handler.call(req["module"]).execute(req["input"] || {}, req["ctx"] || {})
+    out = load_handler.call(req["module"]).execute(req["input"] || {}, (req["ctx"] || {}).merge("sql" => sql))
     write_frame.call({ "ok" => true, "output" => out.nil? ? {} : out })
   rescue StandardError, ScriptError => e
     code = e.respond_to?(:code) ? e.code : nil

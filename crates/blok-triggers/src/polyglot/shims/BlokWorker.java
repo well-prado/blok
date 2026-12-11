@@ -21,14 +21,15 @@ import java.util.Map;
 public final class BlokWorker {
     private BlokWorker() {}
 
+    private static final PrintStream PROTO = new PrintStream(new FileOutputStream(FileDescriptor.out), false, StandardCharsets.UTF_8);
+    private static final BufferedReader IN = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
+
     public static void main(String[] args) throws Exception {
-        PrintStream proto = new PrintStream(new FileOutputStream(FileDescriptor.out), false, StandardCharsets.UTF_8);
         // System.out.println in handlers goes to stderr; the protocol keeps the original stdout.
         System.setOut(System.err);
         Map<String, Method> handlers = load(Path.of(args[0]));
-        BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
         String line;
-        while ((line = in.readLine()) != null) {
+        while ((line = IN.readLine()) != null) {
             String trimmed = line.trim();
             if (trimmed.isEmpty()) continue;
             String payload;
@@ -37,11 +38,59 @@ public final class BlokWorker {
             } catch (RuntimeException e) {
                 payload = Json.write(failure("node_runtime_error", "handler output is not JSON-encodable: " + e.getMessage()));
             }
-            proto.print('\u001e');
-            proto.print(payload);
-            proto.print('\n');
-            proto.flush();
+            frame(payload);
         }
+    }
+
+    private static void frame(String payload) {
+        PROTO.print('\u001e');
+        PROTO.print(payload);
+        PROTO.print('\n');
+        PROTO.flush();
+    }
+
+    /** A refused or failed ctx.sql call; {@code getCode()} is the host's reply code. */
+    public static final class SqlException extends RuntimeException {
+        private final String code;
+
+        SqlException(String code, String message) {
+            super(message);
+            this.code = code;
+        }
+
+        public String getCode() {
+            return code;
+        }
+    }
+
+    /**
+     * ctx.get("sql") (ADR 0020), a {@code BiFunction<Object, Object, Object>}: a call frame out, one reply line
+     * in, while this request holds the worker. {@code apply("SELECT ... $1", List.of(v))} returns
+     * {rows, rowsAffected}; a List of {sql, params} maps (second argument ignored) runs in one transaction.
+     */
+    @SuppressWarnings("unchecked")
+    private static synchronized Object sql(Object query, Object params) {
+        boolean batch = query instanceof List;
+        Map<String, Object> one = new LinkedHashMap<>();
+        one.put("sql", query);
+        one.put("params", params == null ? List.of() : params);
+        Map<String, Object> call = new LinkedHashMap<>();
+        call.put("call", "sql");
+        call.put("statements", batch ? query : List.of(one));
+        frame(Json.write(call));
+        String line;
+        try {
+            line = IN.readLine();
+        } catch (java.io.IOException e) {
+            line = null;
+        }
+        if (line == null) throw new SqlException("sql_error", "the Blok host closed the worker during ctx.sql");
+        Map<String, Object> reply = (Map<String, Object>) Json.parse(line);
+        if (!(reply.get("results") instanceof List<?> results) || results.isEmpty()) {
+            Object code = reply.get("code");
+            throw new SqlException(code == null ? "sql_error" : code.toString(), String.valueOf(reply.get("message")));
+        }
+        return batch ? results : results.get(0);
     }
 
     /** Registry lines are `absolute handler path TAB fully qualified class name`. */
@@ -76,7 +125,8 @@ public final class BlokWorker {
             return failure("invalid_handler", "no JVM handler with a static execute(input, ctx) for " + module);
         }
         Object input = req.get("input") instanceof Map ? req.get("input") : new LinkedHashMap<String, Object>();
-        Object ctx = req.get("ctx") instanceof Map ? req.get("ctx") : new LinkedHashMap<String, Object>();
+        Map<String, Object> ctx = req.get("ctx") instanceof Map ? (Map<String, Object>) req.get("ctx") : new LinkedHashMap<>();
+        ctx.put("sql", (java.util.function.BiFunction<Object, Object, Object>) BlokWorker::sql);
         try {
             Object out = handler.invoke(null, input, ctx);
             Map<String, Object> ok = new LinkedHashMap<>();

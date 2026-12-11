@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sync"
 //{{IMPORTS}}
 )
 
@@ -21,6 +22,69 @@ type request struct {
 	Module string         `json:"module"`
 	Input  map[string]any `json:"input"`
 	Ctx    map[string]any `json:"ctx"`
+}
+
+var (
+	proto   = os.Stdout
+	reader  = bufio.NewReaderSize(os.Stdin, 1<<20)
+	sqlLock sync.Mutex
+)
+
+type codedError struct{ code, message string }
+
+func (e codedError) Error() string { return e.message }
+func (e codedError) Code() string  { return e.code }
+
+func writeFrame(payload map[string]any) error {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		data, _ = json.Marshal(failure("node_runtime_error", "handler output is not JSON-encodable: "+err.Error()))
+	}
+	_, err = proto.Write(append(append([]byte{0x1e}, data...), '\n'))
+	return err
+}
+
+// sql is ctx["sql"] (ADR 0020): a call frame out, one reply line in, while this request holds the
+// worker. sql("SELECT ... $1", v) returns {"rows", "rowsAffected"}; sql([]map[string]any{{"sql": ...,
+// "params": []any{...}}, ...}) runs the statements in one transaction and returns one result each.
+func sql(query any, params ...any) (any, error) {
+	sqlLock.Lock()
+	defer sqlLock.Unlock()
+	statements, batch := query.([]map[string]any)
+	if !batch {
+		if params == nil {
+			params = []any{}
+		}
+		statements = []map[string]any{{"sql": query, "params": params}}
+	}
+	// Encoded here, not by writeFrame: a fallback failure frame would read as this request's answer.
+	data, err := json.Marshal(map[string]any{"call": "sql", "statements": statements})
+	if err != nil {
+		return nil, codedError{"sql_error", "ctx[\"sql\"] params are not JSON-encodable: " + err.Error()}
+	}
+	if _, err := proto.Write(append(append([]byte{0x1e}, data...), '\n')); err != nil {
+		return nil, codedError{"sql_error", err.Error()}
+	}
+	line, err := reader.ReadBytes('\n')
+	if err != nil {
+		return nil, codedError{"sql_error", "the Blok host closed the worker during ctx[\"sql\"]"}
+	}
+	var reply struct {
+		Ok      bool   `json:"ok"`
+		Code    string `json:"code"`
+		Message string `json:"message"`
+		Results []any  `json:"results"`
+	}
+	if err := json.Unmarshal(line, &reply); err != nil || !reply.Ok {
+		if reply.Code == "" {
+			reply.Code = "sql_error"
+		}
+		return nil, codedError{reply.Code, reply.Message}
+	}
+	if batch {
+		return reply.Results, nil
+	}
+	return reply.Results[0], nil
 }
 
 func failure(code, message string) map[string]any {
@@ -60,6 +124,7 @@ func handle(line []byte) map[string]any {
 	if req.Ctx == nil {
 		req.Ctx = map[string]any{}
 	}
+	req.Ctx["sql"] = sql
 	out, err := call(fn, req)
 	if err != nil {
 		return failure(codeOf(err), err.Error())
@@ -71,22 +136,12 @@ func handle(line []byte) map[string]any {
 }
 
 func main() {
-	proto := os.Stdout
 	// fmt.Println in handlers goes to stderr; the protocol keeps the original stdout.
 	os.Stdout = os.Stderr
-	reader := bufio.NewReaderSize(os.Stdin, 1<<20)
 	for {
 		line, readErr := reader.ReadBytes('\n')
 		if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {
-			payload, err := json.Marshal(handle(trimmed))
-			if err != nil {
-				payload, _ = json.Marshal(failure("node_runtime_error", "handler output is not JSON-encodable: "+err.Error()))
-			}
-			frame := make([]byte, 0, len(payload)+2)
-			frame = append(frame, 0x1e)
-			frame = append(frame, payload...)
-			frame = append(frame, '\n')
-			if _, err := proto.Write(frame); err != nil {
+			if err := writeFrame(handle(trimmed)); err != nil {
 				return
 			}
 		}

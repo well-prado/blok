@@ -34,6 +34,44 @@ func failure(_ code: String, _ message: String) -> [String: Any] {
     return ["ok": false, "code": code, "message": message]
 }
 
+struct BlokSQLError: Error {
+    let code: String
+    let message: String
+}
+
+let proto = FileHandle.standardOutput
+
+func writeFrame(_ payload: [String: Any]) {
+    var frame = Data([0x1e])
+    frame.append(encode(payload))
+    frame.append(0x0a)
+    // Flush any print() output first so it reaches stderr forwarding before the frame.
+    fflush(stdout)
+    proto.write(frame)
+}
+
+/// ctx["sql"] (ADR 0020): a call frame out, one reply line in, while this request holds the worker.
+/// `try sql("SELECT ... $1", [v])` returns ["rows", "rowsAffected"]; an array of
+/// ["sql": ..., "params": [...]] (second argument ignored) runs in one transaction, one result each.
+let sql: (Any, [Any]) throws -> Any = { query, params in
+    let statements = query as? [[String: Any]] ?? [["sql": query, "params": params]]
+    let call: [String: Any] = ["call": "sql", "statements": statements]
+    // Checked here: writeFrame's fallback failure frame would read as this request's answer.
+    guard JSONSerialization.isValidJSONObject(call) else {
+        throw BlokSQLError(code: "sql_error", message: "ctx[\"sql\"] params are not JSON-encodable")
+    }
+    writeFrame(call)
+    guard let line = readLine(strippingNewline: true) else {
+        throw BlokSQLError(code: "sql_error", message: "the Blok host closed the worker during ctx[\"sql\"]")
+    }
+    let reply = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] ?? [:]
+    // A refused call carries a code and no results.
+    guard let results = reply["results"] as? [Any], !results.isEmpty else {
+        throw BlokSQLError(code: reply["code"] as? String ?? "sql_error", message: reply["message"] as? String ?? "")
+    }
+    return query is [[String: Any]] ? results : results[0]
+}
+
 func handle(_ line: String, _ handlers: [String: BlokHandler]) -> [String: Any] {
     guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)),
           let req = object as? [String: Any] else {
@@ -44,7 +82,9 @@ func handle(_ line: String, _ handlers: [String: BlokHandler]) -> [String: Any] 
         return failure("invalid_handler", "no Swift handler registered for \(module)")
     }
     do {
-        let out = try handler(req["input"] as? [String: Any] ?? [:], req["ctx"] as? [String: Any] ?? [:])
+        var ctx = req["ctx"] as? [String: Any] ?? [:]
+        ctx["sql"] = sql
+        let out = try handler(req["input"] as? [String: Any] ?? [:], ctx)
         if out is NSNull { return ["ok": true, "output": [String: Any]()] }
         return ["ok": true, "output": out]
     } catch {
@@ -63,14 +103,8 @@ func encode(_ payload: [String: Any]) -> Data {
 
 setvbuf(stdout, nil, _IOLBF, 0)
 let handlers = makeHandlers()
-let proto = FileHandle.standardOutput
 while let line = readLine(strippingNewline: true) {
     let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
     if trimmed.isEmpty { continue }
-    var frame = Data([0x1e])
-    frame.append(encode(handle(trimmed, handlers)))
-    frame.append(0x0a)
-    // Flush any print() output first so it reaches stderr forwarding before the frame.
-    fflush(stdout)
-    proto.write(frame)
+    writeFrame(handle(trimmed, handlers))
 }

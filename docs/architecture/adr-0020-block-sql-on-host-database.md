@@ -82,13 +82,27 @@ The host answers with one line on the worker's stdin:
 |---|---|
 | Node.js / Bun (`.mjs`, `.js`, `.ts`) | `await ctx.sql(text, params)` → `{ rows, rowsAffected }`; `await ctx.sql([{ sql, params }, …])` → one result per statement, in one transaction |
 | Python 3 (`.py`) | `ctx["sql"](text, params)` / `ctx["sql"]([{"sql": …, "params": […]}, …])` |
+| Ruby (`.rb`) | `ctx["sql"].call(text, params)` / `ctx["sql"].call([{ "sql" => …, "params" => […] }, …])` |
+| PHP (`.php`) | `$ctx['sql']($text, $params)` / `$ctx['sql']([['sql' => …, 'params' => […]], …])` |
+| Elixir (`.ex`, `.exs`) | `ctx["sql"].(text, params)` / `ctx["sql"].([%{"sql" => …, "params" => […]}, …], [])` |
+| Go (`.go`) | `sql := ctx["sql"].(func(any, ...any) (any, error))`; `sql(text, p1, p2)` / `sql([]map[string]any{{"sql": …, "params": []any{…}}, …})` |
+| Rust (`.rs`) | `sql(text, json!([…]))` / `sql(json!([{"sql": …, "params": […]}, …]), Value::Null)`, from `crate::blok` |
+| Swift (`.swift`) | `let sql = ctx["sql"] as! (Any, [Any]) throws -> Any`; `try sql(text, [p])` / `try sql([["sql": …, "params": […]], …], [])` |
+| Java / Kotlin (`.java`, `.kt`) | `ctx.get("sql")` is a `java.util.function.BiFunction<Object, Object, Object>`: `apply(text, List.of(p))` / `apply(List.of(Map.of("sql", …, "params", List.of(…)), …), null)` |
+| C# (`.cs`) | `Blok.Sql(text, p1, p2)` → `JsonNode`; `Blok.Sql(new JsonArray(new JsonObject { ["sql"] = …, ["params"] = … }, …))` → one result per statement |
+| Dart (`.dart`) | `await ctx['sql'](text, [p])` / `await ctx['sql']([{'sql': …, 'params': […]}, …])` |
 
-A failed call throws/raises an error whose `code` is the reply's code.
+A failed call throws/raises the language's coded error (`BlokError`,
+`Blok.Error`, `NodeError`, `BlokSqlException`, or an error whose `code` /
+`Code()` / `getCode()` is the reply's code). Left uncaught it fails the node as
+an unexpected error (HTTP 500, with the database's message in the server log),
+like the official blocks do; a handler that wants a business answer (a unique
+email, say) catches it and fails with a code its contract declares.
 
-The host side is language-neutral (`PersistentLocalWorker`, so it already
-answers polyglot workers). The helpers for Ruby, PHP, Elixir, Go, Rust, Swift,
-Java, Kotlin, C# and Dart are a later slice: each is a function in that
-language's bootstrap that writes the frame and reads one line.
+The host side is language-neutral: `PersistentLocalWorker` answers the call
+frame for every runtime. Each language's helper lives in its worker bootstrap
+(`crates/blok-triggers/src/polyglot/shims/`), writes the frame and reads one
+line; `polyglot_e2e` proves it in all ten.
 
 ### Gate
 

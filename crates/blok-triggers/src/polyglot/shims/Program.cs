@@ -12,9 +12,10 @@ internal static class BlokWorker
 //{{REGISTRY}}
     };
 
+    internal static readonly StreamWriter Proto = new(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = false };
+
     private static int Main()
     {
-        var proto = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = false };
         // Console.WriteLine in handlers goes to stderr; the protocol keeps the original stdout.
         Console.SetOut(Console.Error);
         var handlers = Load();
@@ -32,12 +33,17 @@ internal static class BlokWorker
             {
                 payload = JsonSerializer.Serialize(Failure("node_runtime_error", "handler output is not JSON-encodable: " + e.Message));
             }
-            proto.Write('\u001e');
-            proto.Write(payload);
-            proto.Write('\n');
-            proto.Flush();
+            WriteFrame(payload);
         }
         return 0;
+    }
+
+    internal static void WriteFrame(string payload)
+    {
+        Proto.Write('\u001e');
+        Proto.Write(payload);
+        Proto.Write('\n');
+        Proto.Flush();
     }
 
     private static Dictionary<string, MethodInfo> Load()
@@ -93,4 +99,38 @@ internal static class BlokWorker
 
     private static Dictionary<string, object?> Failure(string code, string message) =>
         new() { ["ok"] = false, ["code"] = code, ["message"] = message };
+}
+
+
+/// A refused or failed `Blok.Sql` call; `Code` is the host's reply code (`sql_error`, `capability_denied`, ...).
+public sealed class BlokSqlException : Exception
+{
+    public BlokSqlException(string code, string message) : base(message) => Code = code;
+
+    public string Code { get; }
+}
+
+/// `ctx.sql` for C# handlers (ADR 0020): a call frame out, one reply line in, while this request holds the worker.
+public static class Blok
+{
+    private static readonly object Gate = new();
+
+    /// `Blok.Sql("SELECT ... $1", v)` returns `{"rows", "rowsAffected"}`.
+    public static JsonNode Sql(string sql, params object?[] args) =>
+        Call(new JsonArray(new JsonObject { ["sql"] = sql, ["params"] = JsonSerializer.SerializeToNode(args ?? Array.Empty<object?>()) }))[0]!;
+
+    /// Runs `[{"sql": ..., "params": [...]}, ...]` in one transaction and returns one result each.
+    public static JsonArray Sql(JsonArray statements) => Call(statements);
+
+    private static JsonArray Call(JsonArray statements)
+    {
+        lock (Gate)
+        {
+            BlokWorker.WriteFrame(new JsonObject { ["call"] = "sql", ["statements"] = statements.DeepClone() }.ToJsonString());
+            var line = Console.In.ReadLine() ?? throw new BlokSqlException("sql_error", "the Blok host closed the worker during Blok.Sql");
+            var reply = JsonNode.Parse(line) as JsonObject;
+            if (reply?["results"] is JsonArray results) return results;
+            throw new BlokSqlException(reply?["code"]?.GetValue<string>() ?? "sql_error", reply?["message"]?.GetValue<string>() ?? "");
+        }
+    }
 }

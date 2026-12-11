@@ -7,6 +7,7 @@ end
 defmodule Blok.Worker do
   def run do
     proto = Process.group_leader()
+    :persistent_term.put(:blok_proto, proto)
     # User output (IO.puts) goes to stderr; the protocol keeps the original stdio device.
     Process.group_leader(self(), Process.whereis(:standard_error))
     # Compiling a handler loads the Elixir compiler (~250 ms), so the project's handlers are
@@ -42,13 +43,34 @@ defmodule Blok.Worker do
   defp handle(line) do
     req = JSON.decode!(line)
     mod = load(req["module"])
-    out = mod.execute(req["input"] || %{}, req["ctx"] || %{})
+    ctx = Map.put(req["ctx"] || %{}, "sql", &sql/2)
+    out = mod.execute(req["input"] || %{}, ctx)
     %{"ok" => true, "output" => if(is_nil(out), do: %{}, else: out)}
   rescue
     e -> %{"ok" => false, "code" => code_of(e), "message" => Exception.message(e)}
   catch
     kind, reason ->
       %{"ok" => false, "code" => "node_runtime_error", "message" => Exception.format_banner(kind, reason)}
+  end
+
+  # ctx["sql"] (ADR 0020): a call frame out, one reply line in, while this request holds the worker.
+  # ctx["sql"].(text, params) -> %{"rows" => ..., "rowsAffected" => ...}; a list of
+  # %{"sql" => ..., "params" => [...]} (params ignored) is one transaction.
+  defp sql(query, params) do
+    proto = :persistent_term.get(:blok_proto)
+    statements = if is_list(query), do: query, else: [%{"sql" => query, "params" => params || []}]
+    IO.binwrite(proto, [<<30>>, JSON.encode!(%{"call" => "sql", "statements" => statements}), "\n"])
+
+    case IO.binread(proto, :line) do
+      line when is_binary(line) ->
+        case JSON.decode!(line) do
+          %{"ok" => true, "results" => results} -> if is_list(query), do: results, else: hd(results)
+          reply -> raise Blok.Error, code: reply["code"] || "sql_error", message: reply["message"] || ""
+        end
+
+      _ ->
+        raise Blok.Error, code: "sql_error", message: "the Blok host closed the worker during ctx[\"sql\"]"
+    end
   end
 
   defp load(path) do

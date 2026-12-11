@@ -28,6 +28,55 @@ String _messageOf(Object error) {
   return error.toString();
 }
 
+class BlokSqlError implements Exception {
+  final String code;
+  final String message;
+  BlokSqlError(this.code, this.message);
+  @override
+  String toString() => '$code: $message';
+}
+
+final _lines = StreamIterator(stdin.transform(utf8.decoder).transform(const LineSplitter()));
+Future<void> _pending = Future.value();
+
+void _frame(Map<String, Object?> payload) {
+  String encoded;
+  try {
+    encoded = jsonEncode(payload);
+  } catch (error) {
+    encoded = jsonEncode({
+      'ok': false,
+      'code': 'node_runtime_error',
+      'message': 'Handler output is not JSON-encodable: $error',
+    });
+  }
+  stdout.write('\x1e$encoded\n');
+}
+
+/// ctx['sql'] (ADR 0020): a call frame out, one reply line in, while this request holds the worker.
+/// `await sql('SELECT ... \$1', [v])` returns {rows, rowsAffected}; a list of {'sql': ..., 'params': [...]}
+/// runs in one transaction and returns one result each. Calls run one at a time, in call order.
+Future<Object?> sql(Object query, [List<Object?> params = const []]) {
+  final batch = query is List;
+  final call = _pending.then((_) async {
+    // Encoded here, not by _frame: its fallback failure frame would read as this request's answer.
+    final call = jsonEncode({'call': 'sql', 'statements': batch ? query : [{'sql': query, 'params': params}]});
+    stdout.write('\x1e$call\n');
+    await stdout.flush();
+    if (!await _lines.moveNext()) {
+      throw BlokSqlError('sql_error', "the Blok host closed the worker during ctx['sql']");
+    }
+    final reply = jsonDecode(_lines.current) as Map<String, dynamic>;
+    if (reply['ok'] != true) {
+      throw BlokSqlError(reply['code'] as String? ?? 'sql_error', reply['message'] as String? ?? '');
+    }
+    final results = reply['results'] as List;
+    return batch ? results : results.first;
+  });
+  _pending = call.then((_) {}, onError: (_) {});
+  return call;
+}
+
 Map<String, dynamic> _asMap(Object? value) =>
     value is Map ? Map<String, dynamic>.from(value) : <String, dynamic>{};
 
@@ -38,33 +87,24 @@ Future<Map<String, Object?>> _handle(String line) async {
     if (handler == null) {
       return {'ok': false, 'code': 'invalid_handler', 'message': 'No Dart handler for ${req['module']}'};
     }
+    final ctx = _asMap(req['ctx'])..['sql'] = sql;
     final out = await runZoned(
-      () async => await handler(_asMap(req['input']), _asMap(req['ctx'])),
+      () async => await handler(_asMap(req['input']), ctx),
       zoneSpecification: ZoneSpecification(print: (self, parent, zone, text) => stderr.writeln(text)),
     );
+    await _pending;
     return {'ok': true, 'output': out ?? <String, Object?>{}};
   } catch (error) {
+    await _pending;
     return {'ok': false, 'code': _codeOf(error), 'message': _messageOf(error)};
   }
 }
 
 Future<void> main() async {
-  final lines = stdin.transform(utf8.decoder).transform(const LineSplitter());
-  await for (final line in lines) {
-    final trimmed = line.trim();
+  while (await _lines.moveNext()) {
+    final trimmed = _lines.current.trim();
     if (trimmed.isEmpty) continue;
-    final payload = await _handle(trimmed);
-    String encoded;
-    try {
-      encoded = jsonEncode(payload);
-    } catch (error) {
-      encoded = jsonEncode({
-        'ok': false,
-        'code': 'node_runtime_error',
-        'message': 'Handler output is not JSON-encodable: $error',
-      });
-    }
-    stdout.write('\x1e$encoded\n');
+    _frame(await _handle(trimmed));
     await stdout.flush();
   }
 }

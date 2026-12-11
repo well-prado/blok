@@ -1,6 +1,7 @@
 //! End-to-end proof that every polyglot language runs node handlers on one persistent worker:
-//! output and `ctx.nodeId` round-trip, a declared business error keeps its code, user stdout never
-//! corrupts the protocol, and the worker PID survives the error.
+//! output and `ctx.nodeId` round-trip, `ctx.sql` (ADR 0020) reaches the host database and its
+//! failure keeps the `sql_error` code, a declared business error keeps its code, user stdout never
+//! corrupts the protocol, and the worker PID survives the errors.
 //!
 //! Interpreted languages (Ruby, PHP, Elixir) run whenever their toolchain is installed. Compiled
 //! ones (Go, Rust, Swift, Java, Kotlin, C#, Dart) build a worker first and run only with
@@ -17,7 +18,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use blok_domain::{JsonSchema, NodeContract};
-use blok_engine::EngineBuilder;
+use blok_engine::{Engine, EngineBuilder, SqlGateway};
+use blok_store_sql::SqlStore;
 use blok_triggers::{
     LocalScriptNodeHandler, LocalWorkerPool, PolyHandler, PolyLang, discover_poly_handler,
     prepare_poly_workers,
@@ -54,6 +56,8 @@ fn contract() -> NodeContract {
         .closed(),
     );
     contract.errors.push("forbidden_name".to_owned());
+    contract.errors.push("sql_error".to_owned());
+    contract.effects.push("db".to_owned());
     contract
 }
 
@@ -108,7 +112,9 @@ async fn exercise(
     }
 
     let pool = Arc::new(LocalWorkerPool::new());
+    let store = Arc::new(SqlStore::in_memory_sqlite().await.unwrap());
     let (engine, _) = EngineBuilder::new()
+        .sql(store as Arc<dyn SqlGateway>)
         .node(Arc::new(LocalScriptNodeHandler::new(
             contract(),
             launch,
@@ -117,7 +123,12 @@ async fn exercise(
         )))
         .build()
         .unwrap();
+    prove_calls(&engine, lang).await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
 
+/// Output, `ctx.nodeId`, `ctx.sql`, both error kinds, and one worker serving every call.
+async fn prove_calls(engine: &Engine, lang: PolyLang) {
     let first = engine
         .call(NODE_ID, json!({ "name": "Ada" }))
         .await
@@ -140,6 +151,16 @@ async fn exercise(
         lang.slug(),
         err.message
     );
+    let err = engine
+        .call(NODE_ID, json!({ "name": "sql" }))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.code,
+        "sql_error",
+        "{} ctx.sql error: {err}",
+        lang.slug()
+    );
     let after = engine
         .call(NODE_ID, json!({ "name": "Grace" }))
         .await
@@ -151,7 +172,6 @@ async fn exercise(
         "{} worker must survive and be reused",
         lang.slug()
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -160,7 +180,9 @@ async fn ruby_handler_runs_on_persistent_worker() {
 def execute(input, ctx)
   puts "ruby debug log must go to stderr"
   raise BlokError.new("forbidden_name", "forbidden name") if input["name"] == "bad"
-  { "greeting" => "Hello, #{input["name"]}!", "node" => ctx["nodeId"], "pid" => Process.pid }
+  ctx["sql"].call([{ "sql" => "SELECT 1" }, { "sql" => "SELECT nope FROM missing_table" }]) if input["name"] == "sql"
+  greeting = ctx["sql"].call("SELECT 'Hello, ' || $1 || '!' AS greeting", [input["name"]])["rows"][0]["greeting"]
+  { "greeting" => greeting, "node" => ctx["nodeId"], "pid" => Process.pid }
 end
 "#;
     exercise(
@@ -181,7 +203,11 @@ return function (array $input, array $ctx) {
     if (($input['name'] ?? '') === 'bad') {
         throw new BlokError('forbidden_name', 'forbidden name');
     }
-    return ['greeting' => "Hello, {$input['name']}!", 'node' => $ctx['nodeId'], 'pid' => getmypid()];
+    if ($input['name'] === 'sql') {
+        $ctx['sql']([['sql' => 'SELECT 1'], ['sql' => 'SELECT nope FROM missing_table']]);
+    }
+    $greeting = $ctx['sql']("SELECT 'Hello, ' || \$1 || '!' AS greeting", [$input['name']])['rows'][0]['greeting'];
+    return ['greeting' => $greeting, 'node' => $ctx['nodeId'], 'pid' => getmypid()];
 };
 "#;
     exercise(
@@ -201,7 +227,9 @@ defmodule Greet do
   def execute(input, ctx) do
     IO.puts("elixir debug log must go to stderr")
     if input["name"] == "bad", do: raise(Blok.Error, code: "forbidden_name", message: "forbidden name")
-    %{"greeting" => "Hello, #{input["name"]}!", "node" => ctx["nodeId"], "pid" => String.to_integer(System.pid())}
+    if input["name"] == "sql", do: ctx["sql"].([%{"sql" => "SELECT 1"}, %{"sql" => "SELECT nope FROM missing_table"}], [])
+    [row] = ctx["sql"].("SELECT 'Hello, ' || $1 || '!' AS greeting", [input["name"]])["rows"]
+    %{"greeting" => row["greeting"], "node" => ctx["nodeId"], "pid" => String.to_integer(System.pid())}
   end
 end
 "#;
@@ -235,7 +263,17 @@ func Execute(input map[string]any, ctx map[string]any) (any, error) {
 	if name == "bad" {
 		return nil, nodeError{"forbidden_name", "forbidden name"}
 	}
-	return map[string]any{"greeting": "Hello, " + name + "!", "node": ctx["nodeId"], "pid": os.Getpid()}, nil
+	sql := ctx["sql"].(func(any, ...any) (any, error))
+	if name == "sql" {
+		_, err := sql([]map[string]any{{"sql": "SELECT 1"}, {"sql": "SELECT nope FROM missing_table"}})
+		return nil, err
+	}
+	res, err := sql(`SELECT 'Hello, ' || $1 || '!' AS greeting`, name)
+	if err != nil {
+		return nil, err
+	}
+	greeting := res.(map[string]any)["rows"].([]any)[0].(map[string]any)["greeting"]
+	return map[string]any{"greeting": greeting, "node": ctx["nodeId"], "pid": os.Getpid()}, nil
 }
 "#;
     exercise(PolyLang::Go, "greet.go", src, &[("go", "version")], true).await;
@@ -251,7 +289,11 @@ pub fn execute(input: Value, ctx: Value) -> Result<Value, NodeError> {
     if name == "bad" {
         return Err(NodeError::new("forbidden_name", "forbidden name"));
     }
-    Ok(json!({ "greeting": format!("Hello, {name}!"), "node": ctx["nodeId"], "pid": std::process::id() }))
+    if name == "sql" {
+        sql(json!([{ "sql": "SELECT 1" }, { "sql": "SELECT nope FROM missing_table" }]), Value::Null)?;
+    }
+    let res = sql("SELECT 'Hello, ' || $1 || '!' AS greeting", json!([name]))?;
+    Ok(json!({ "greeting": res["rows"][0]["greeting"], "node": ctx["nodeId"], "pid": std::process::id() }))
 }
 "#;
     exercise(
@@ -277,7 +319,11 @@ func execute(_ input: [String: Any], _ ctx: [String: Any]) throws -> Any {
     print("swift debug log must go to stderr")
     let name = input["name"] as? String ?? ""
     if name == "bad" { throw NodeError(code: "forbidden_name", message: "forbidden name") }
-    return ["greeting": "Hello, \(name)!", "node": ctx["nodeId"] as? String ?? "", "pid": Int(ProcessInfo.processInfo.processIdentifier)]
+    let sql = ctx["sql"] as! (Any, [Any]) throws -> Any
+    if name == "sql" { _ = try sql([["sql": "SELECT 1"], ["sql": "SELECT nope FROM missing_table"]], []) }
+    let res = try sql("SELECT 'Hello, ' || $1 || '!' AS greeting", [name]) as! [String: Any]
+    let greeting = (res["rows"] as! [[String: Any]])[0]["greeting"] as! String
+    return ["greeting": greeting, "node": ctx["nodeId"] as? String ?? "", "pid": Int(ProcessInfo.processInfo.processIdentifier)]
 }
 "#;
     exercise(
@@ -292,7 +338,9 @@ func execute(_ input: [String: Any], _ ctx: [String: Any]) throws -> Any {
 
 #[tokio::test]
 async fn java_handler_runs_on_persistent_worker() {
-    let src = r#"import java.util.Map;
+    let src = r#"import java.util.List;
+import java.util.Map;
+import java.util.function.BiFunction;
 
 public final class Greet {
     static final class NodeError extends RuntimeException {
@@ -308,11 +356,16 @@ public final class Greet {
         }
     }
 
+    @SuppressWarnings("unchecked")
     public static Object execute(Map<String, Object> input, Map<String, Object> ctx) {
         System.out.println("java debug log must go to stderr");
         String name = String.valueOf(input.get("name"));
         if (name.equals("bad")) throw new NodeError("forbidden_name", "forbidden name");
-        return Map.of("greeting", "Hello, " + name + "!", "node", ctx.get("nodeId"), "pid", ProcessHandle.current().pid());
+        BiFunction<Object, Object, Object> sql = (BiFunction<Object, Object, Object>) ctx.get("sql");
+        if (name.equals("sql")) sql.apply(List.of(Map.of("sql", "SELECT 1"), Map.of("sql", "SELECT nope FROM missing_table")), null);
+        Map<String, Object> res = (Map<String, Object>) sql.apply("SELECT 'Hello, ' || $1 || '!' AS greeting", List.of(name));
+        Object greeting = ((List<Map<String, Object>>) res.get("rows")).get(0).get("greeting");
+        return Map.of("greeting", greeting, "node", ctx.get("nodeId"), "pid", ProcessHandle.current().pid());
     }
 }
 "#;
@@ -328,7 +381,14 @@ fun execute(input: Map<String, Any?>, ctx: Map<String, Any?>): Any? {
     println("kotlin debug log must go to stderr")
     val name = input["name"] as? String ?: ""
     if (name == "bad") throw NodeError("forbidden_name", "forbidden name")
-    return mapOf("greeting" to "Hello, $name!", "node" to ctx["nodeId"], "pid" to ProcessHandle.current().pid())
+    @Suppress("UNCHECKED_CAST")
+    val sql = ctx["sql"] as java.util.function.BiFunction<Any?, Any?, Any?>
+    if (name == "sql") sql.apply(listOf(mapOf("sql" to "SELECT 1"), mapOf("sql" to "SELECT nope FROM missing_table")), null)
+    @Suppress("UNCHECKED_CAST")
+    val res = sql.apply("SELECT 'Hello, ' || \$1 || '!' AS greeting", listOf(name)) as Map<String, Any?>
+    @Suppress("UNCHECKED_CAST")
+    val greeting = (res["rows"] as List<Map<String, Any?>>)[0]["greeting"]
+    return mapOf("greeting" to greeting, "node" to ctx["nodeId"], "pid" to ProcessHandle.current().pid())
 }
 "#;
     let probes = [
@@ -357,9 +417,11 @@ public static class Greet
         Console.WriteLine("csharp debug log must go to stderr");
         var name = input["name"]?.GetValue<string>() ?? "";
         if (name == "bad") throw new NodeError("forbidden_name", "forbidden name");
+        if (name == "sql") Blok.Sql(new JsonArray(new JsonObject { ["sql"] = "SELECT 1" }, new JsonObject { ["sql"] = "SELECT nope FROM missing_table" }));
+        var greeting = Blok.Sql("SELECT 'Hello, ' || $1 || '!' AS greeting", name)["rows"]![0]!["greeting"]!.GetValue<string>();
         return new Dictionary<string, object?>
         {
-            ["greeting"] = $"Hello, {name}!",
+            ["greeting"] = greeting,
             ["node"] = ctx["nodeId"]?.GetValue<string>(),
             ["pid"] = Environment.ProcessId,
         };
@@ -378,7 +440,7 @@ public static class Greet
 
 #[tokio::test]
 async fn dart_handler_runs_on_persistent_worker() {
-    let src = r"import 'dart:io';
+    let src = r#"import 'dart:io';
 
 class NodeError implements Exception {
   final String code;
@@ -387,13 +449,16 @@ class NodeError implements Exception {
   NodeError(this.code, this.message);
 }
 
-Map<String, Object?> execute(Map<String, dynamic> input, Map<String, dynamic> ctx) {
+Future<Map<String, Object?>> execute(Map<String, dynamic> input, Map<String, dynamic> ctx) async {
   print('dart debug log must go to stderr');
   final name = input['name'] as String? ?? '';
   if (name == 'bad') throw NodeError('forbidden_name', 'forbidden name');
-  return {'greeting': 'Hello, $name!', 'node': ctx['nodeId'], 'pid': pid};
+  final sql = ctx['sql'];
+  if (name == 'sql') await sql([{'sql': 'SELECT 1'}, {'sql': 'SELECT nope FROM missing_table'}]);
+  final res = await sql("SELECT 'Hello, ' || \$1 || '!' AS greeting", [name]) as Map;
+  return {'greeting': res['rows'][0]['greeting'], 'node': ctx['nodeId'], 'pid': pid};
 }
-";
+"#;
     exercise(
         PolyLang::Dart,
         "greet.dart",

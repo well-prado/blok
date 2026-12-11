@@ -37,6 +37,36 @@ pub mod blok {
             Self::new("node_runtime_error", e.to_string())
         }
     }
+
+    /// `ctx.sql` (ADR 0020): a call frame out, one reply line in, while this request holds the worker.
+    /// `sql("SELECT ... $1", json!([v]))` returns `{"rows", "rowsAffected"}`;
+    /// `sql(json!([{"sql": ..., "params": [...]}, ...]), Value::Null)` runs them in one transaction.
+    pub fn sql(query: impl Into<Value>, params: Value) -> Result<Value, NodeError> {
+        use std::io::Write;
+        let fail = |message: String| NodeError::new("sql_error", message);
+        let query = query.into();
+        let batch = query.is_array();
+        let params = if params.is_null() { json!([]) } else { params };
+        let statements = if batch { query } else { json!([{ "sql": query, "params": params }]) };
+        let frame = json!({ "call": "sql", "statements": statements });
+        let mut out = std::io::stdout().lock();
+        out.write_all(b"\x1e")
+            .and_then(|()| serde_json::to_writer(&mut out, &frame).map_err(std::io::Error::other))
+            .and_then(|()| out.write_all(b"\n"))
+            .and_then(|()| out.flush())
+            .map_err(|e| fail(e.to_string()))?;
+        drop(out);
+        let mut line = String::new();
+        if std::io::stdin().read_line(&mut line).map_err(|e| fail(e.to_string()))? == 0 {
+            return Err(fail("the Blok host closed the worker during sql()".to_owned()));
+        }
+        let reply: Value = serde_json::from_str(&line)?;
+        if reply["ok"] != Value::Bool(true) {
+            let code = reply["code"].as_str().unwrap_or("sql_error");
+            return Err(NodeError::new(code, reply["message"].as_str().unwrap_or_default()));
+        }
+        Ok(if batch { reply["results"].clone() } else { reply["results"][0].clone() })
+    }
 }
 
 use blok::{NodeError, Value, json};
@@ -86,9 +116,14 @@ fn handle(handlers: &HashMap<&'static str, Handler>, line: &str) -> Value {
 
 fn main() {
     let handlers = registry();
+    // read_line locks stdin per call, so a handler's sql() can read its reply line too.
     let stdin = std::io::stdin();
-    for line in stdin.lock().lines() {
-        let Ok(line) = line else { break };
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if !matches!(stdin.read_line(&mut line), Ok(n) if n > 0) {
+            break;
+        }
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;

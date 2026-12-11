@@ -74,7 +74,7 @@ Choose the narrowest runtime for each node:
 | `runtime.nodejs` | Persistent Node.js worker (`.mjs`/`.js`, 1 shared PID) | App business logic & starter modular blocks using Node ecosystem |
 | `runtime.bun` | Persistent Bun worker (`.ts`, 1 shared PID) | TypeScript nodes without a build step |
 | `runtime.python3` | Persistent Python 3 worker (`.py`, 1 shared PID) | AI/ML, scoring, analytics, data pipelines |
-| `runtime.go`, `runtime.rust`, `runtime.java`, `runtime.kotlin`, `runtime.csharp`, `runtime.php`, `runtime.ruby`, `runtime.elixir`, `runtime.swift`, `runtime.dart` | Persistent gRPC sidecar (`blok.runtime.v1`) | High-throughput or language-specific services |
+| `runtime.go`, `runtime.rust`, `runtime.java`, `runtime.kotlin`, `runtime.csharp`, `runtime.php`, `runtime.ruby`, `runtime.elixir`, `runtime.swift`, `runtime.dart` | Persistent local worker (handler next to its contract; compiled languages build into `.blok/build/<lang>/`), or a remote gRPC sidecar (`blok.runtime.v1`) | Any language-specific node; contract per language in `docs/architecture/adr-0019-polyglot-local-workers.md` |
 
 Initialize or add runtimes:
 
@@ -96,10 +96,19 @@ Always scaffold first so the contract, handler, and `.blok/project-workflow.sche
 blokctl new node <domain>/<name>@1 --runtime nodejs   # creates .contract.json + .mjs
 blokctl new node <domain>/<name>@1 --runtime bun      # creates .contract.json + .ts
 blokctl new node <domain>/<name>@1 --runtime python3  # creates .contract.json + .py
-blokctl new node <domain>/<name>@1 --runtime go       # also supports rust, java, kotlin, csharp, php, ruby, elixir, swift, dart (gRPC sidecars)
+blokctl new node <domain>/<name>@1 --runtime go       # also rust, java, kotlin, csharp, php, ruby, elixir, swift, dart (local workers)
 ```
 
-### Contract Rules (`nodes/<domain>/<name>.contract.json`)
+### Canonical Version-First Node Folder Layout
+
+Every node lives in its own dedicated folder under `nodes/v<major>/`, co-locating its `.contract.json`, handler, and any node-specific helper files:
+
+- **≤ 20 nodes in project:** `nodes/v1/<node-name>/<node-name>.contract.json` + `<node-name>.<ext>`
+- **> 20 nodes in project (or official domain blocks):** `nodes/v1/<group>/<node-name>/<node-name>.contract.json` + `<node-name>.<ext>`
+
+`blokctl new node` automatically switches from flat `nodes/v1/<name>/` to grouped `nodes/v1/<group>/<name>/` once the project has more than 20 nodes.
+
+### Contract Rules (`nodes/v1/[<group>/]<name>/<name>.contract.json`)
 
 ```json
 {
@@ -135,18 +144,18 @@ blokctl new node <domain>/<name>@1 --runtime go       # also supports rust, java
 **Mandatory Node Guardrails:**
 1. **Closed output schema:** ALWAYS set `"additionalProperties": false` on `output` so `blokctl check` catches typos in downstream workflows statically.
 2. **Explicit business errors:** Declare every expected domain error in `"errors": [...]`. Inside JS/TS throw `Object.assign(new Error("..."), { code: "insufficient_stock" })`; inside Python raise a custom exception with `err.code = "insufficient_stock"`. Undeclared errors become `500 unexpected`.
-3. **Explicit effects:** Declare `"effects"` truthfully (`"db"`, `"network"`, `"email"`, `"filesystem"`). Never mark a side-effecting node as pure.
+3. **Explicit effects:** Declare `"effects"` truthfully (`"db"`, `"network"`, `"email"`, `"filesystem"`). Never mark a side-effecting node as pure. `"db"` gives the handler `ctx.sql(text, params)` (Python: `ctx["sql"](text, params)`; Ruby, PHP, Elixir, Go, Rust, Swift, Java, Kotlin, C# and Dart: see the ADR 0020 table; an array of `{ sql, params }` is one transaction; an uncaught failure is an unexpected 500) on the project database (`serve --db` / `DATABASE_URL`, `.blok/dev.sqlite` in dev); never open a database driver or a SQLite file in a handler (ADR 0020).
 4. **S10 Managed Connections (ZERO `process.env` / `os.environ`):** Declare external credentials under `"connections"` and configure them with:
    ```bash
    blokctl connection add stripe --name prod-stripe --field apiKey=sk_...
    ```
    Read them via `ctx.connections.payments.apiKey` (JS/TS) or `ctx["connections"]["payments"]["apiKey"]` (Python).
 5. **Single purpose & JSON-only I/O:** Keep each node focused on one responsibility; return plain JSON-serializable objects matching `output`.
-6. **Logging:** `console.log` / `print` are automatically redirected to `stderr` by the persistent worker so they never corrupt the NDJSON channel.
+6. **Logging:** `console.log` / `print` / `puts` / `fmt.Println` / `println!` go to `stderr`: protocol frames start with `\x1e`, so user output can never corrupt the NDJSON channel.
 
 ### Handler Templates
 
-**Node.js ESM (`nodes/orders/create.mjs`):**
+**Node.js ESM (`nodes/v1/create/create.mjs` or `nodes/v1/orders/create/create.mjs`):**
 ```js
 export default async function execute(input, ctx) {
   if (input.amountCents <= 0) {
@@ -159,7 +168,7 @@ export default async function execute(input, ctx) {
 }
 ```
 
-**Bun TypeScript (`nodes/orders/create.ts`):**
+**Bun TypeScript (`nodes/v1/create/create.ts` or `nodes/v1/orders/create/create.ts`):**
 ```ts
 export default async function execute(
   input: { customerId: string; amountCents: number },
@@ -169,7 +178,7 @@ export default async function execute(
 }
 ```
 
-**Python 3 (`nodes/analytics/score.py`):**
+**Python 3 (`nodes/v1/score/score.py` or `nodes/v1/analytics/score/score.py`):**
 ```python
 class BlokNodeError(Exception):
     def __init__(self, code: str, message: str):
@@ -184,19 +193,26 @@ def execute(input, ctx):
 
 ---
 
-## Step 4 — Compose Declarative Workflows (`workflows/<name>.json`)
+## Step 4 — Compose Declarative Workflows (`workflows/v1/[<group>/]<name>/<name>.json`)
+
+JSON workflows follow the **same** version-first folder convention as nodes, with collision-free canonical IDs derived from their nested path:
+
+- **≤ 20 workflows:** `workflows/v1/<name>/<name>.json` (`"$schema": "../../../.blok/project-workflow.schema.json"`, ID `workflows/<name>@1`)
+- **> 20 workflows (grouped by domain):** `workflows/v1/<group>/<name>/<name>.json` (`"$schema": "../../../../.blok/project-workflow.schema.json"`, ID `workflows/<group>/<name>@1`)
 
 Scaffold a workflow with:
 
 ```bash
-blokctl new workflow CreateOrder --method POST --path /orders --node orders/create@1
+blokctl new workflow create-order --method POST --path /orders --node orders/create@1
+# Or grouped by domain:
+blokctl new workflow orders/create --method POST --path /orders --node orders/create@1
 ```
 
 ### Canonical Workflow Example (Auth + Multi-Runtime + S10 + Error Mapping + Undo)
 
 ```json
 {
-  "$schema": "../.blok/project-workflow.schema.json",
+  "$schema": "../../../../.blok/project-workflow.schema.json",
   "name": "CreateOrder",
   "description": "Creates an order, charges via WASI Stripe, and scores in Python.",
   "version": "1.0.0",
@@ -267,6 +283,8 @@ blokctl dev --port 3000    # Live server: HTTP + OpenAPI (/openapi.json) + MCP (
 
 In `blokctl dev`, test authenticated routes with `Authorization: Bearer dev:<subject>` (requests without a bearer token fail closed with `401`). Inspect live runs and metrics at `GET /__blok/runs` and `GET /__blok/metrics`.
 
+`blokctl dev` reloads edits without a restart: a handler edit restarts only that language's workers (rebuilt first for compiled languages, syntax-checked for interpreted ones), and a contract or workflow edit swaps the engine. A compile or `blokctl check` error is printed and the previous version keeps serving.
+
 ---
 
 ## Step 6 — Serverless Scale-to-Zero Production Deployment
@@ -280,7 +298,9 @@ When deploying to production or serverless platforms:
    blokctl deploy init --target fly          # Fly.io (auto_stop_machines = "stop", min_machines_running = 0)
    blokctl deploy init --target aws-lambda   # AWS Lambda + Lambda Web Adapter + SAM template
    ```
+   The image is multi-stage: each compiled polyglot language enabled in `blok.json` (`go`, `rust`, `swift`, `java`, `kotlin`, `csharp`, `dart`) gets a build stage with its toolchain that runs `blokctl build --lang <lang>`; the final `debian:trixie-slim` stage copies only the built workers and installs only their run-time (JRE for Java/Kotlin, the .NET runtime, Ruby, PHP CLI, Elixir, the Swift libraries; nothing for Go/Rust/Dart). Toolchain images are `ARG`s (`GO_IMAGE`, `JDK_IMAGE`, `DOTNET_VERSION`, ...) overridable with `docker build --build-arg`. A runtime reached over gRPC (`endpoint`/`port` in `blok.json`) gets nothing in the image.
 2. Run in production using `blokctl serve` (never `blokctl dev`):
+   - Starts every polyglot worker before accepting traffic and refuses to boot, naming the language, if one cannot run (a worker missing from `.blok/build/` or a run-time missing from the image); the compilers are not needed once `blokctl build` has run.
    - Reads `PORT` (default `8080`), `DATABASE_URL` (PostgreSQL or SQLite), `BLOK_JWT_SECRET` (HS256 JWT bearer verification; fails closed on boot if any route requires auth and no secret is provided; also bound as the `jwt` connection, so the `@blok/auth` login signs tokens with it unless the project binds its own), and `BLOK_CONNECTIONS_JSON` / `BLOK_CONN_<ALIAS>__<FIELD>` for production S10 secrets.
    - Pass `--workers` to enable the cooperative background loop for durable `wait` wakeups and `DispatchStore` queue workers.
    - Rejects `Bearer dev:*` tokens, disables Studio by default (enable only with `--studio`), and drains in-flight requests cleanly on `SIGTERM` / `SIGINT`.

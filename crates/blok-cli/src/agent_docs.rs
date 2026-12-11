@@ -43,7 +43,9 @@ Each node folder holds:
 - **`<node-name>.contract.json`** — language-neutral contract:
   - Always set `"additionalProperties": false` on `output` (closed schema).
   - Declare every business error code in `"errors": [...]`.
-  - Declare external side effects in `"effects": ["db" | "network" | "email"]`. `"db"` gives the handler `ctx.sql(text, params)` (Python: `ctx["sql"](text, params)`) on the project database, shared by every replica; never open a database driver or a SQLite file in a handler.
+  - Declare external side effects in `"effects": ["db" | "network" | "email"]`. `"db"` gives the handler the project database, shared by every replica; never open a database driver or a SQLite file in a handler. The call returns `{ rows, rowsAffected }` (`$1, $2, …` placeholders); a list of `{ sql, params }` runs as one transaction and returns one result each; an uncaught failure (code `sql_error`) is an unexpected 500 with the database's message in the server log, so catch it only to answer a declared business code:
+    - JS/TS `await ctx.sql(text, params)` · Python `ctx["sql"](text, params)` · Ruby `ctx["sql"].call(text, params)` · PHP `$ctx['sql']($text, $params)` · Elixir `ctx["sql"].(text, params)` · Dart `await ctx['sql'](text, [p])`
+    - Go `ctx["sql"].(func(any, ...any) (any, error))(text, p1, p2)` · Swift `(ctx["sql"] as! (Any, [Any]) throws -> Any)(text, [p])` · Java/Kotlin `((BiFunction<Object, Object, Object>) ctx.get("sql")).apply(text, List.of(p))` · Rust `sql(text, json!([p]))` · C# `Blok.Sql(text, p1, p2)`
   - Declare external secrets in `"connections": { "<handle>": { "provider": "..." } }` — never read secrets from `process.env` or `os.environ`; read `ctx.connections.<handle>.<field>` instead (`blokctl connection add`).
 - **Handler (`<node-name>.mjs`, `<node-name>.ts`, or `<node-name>.py`):**
   - JS/TS: `export default async function execute(input, ctx) { return { ... }; }`

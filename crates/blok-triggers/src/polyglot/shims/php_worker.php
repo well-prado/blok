@@ -50,6 +50,25 @@ function blok_load(array &$cache, string $path): callable
     return $cache[$path];
 }
 
+// $ctx['sql'] (ADR 0020): a call frame out, one reply line in, while this request holds the worker.
+// $ctx['sql']($text, $params) -> ['rows' => ..., 'rowsAffected' => ...]; a list of ['sql' => ..., 'params' => [...]] is one transaction.
+$blokSql = static function ($query, ?array $params = []) use ($blokProto) {
+    $batch = is_array($query);
+    // Encoded here, not by blok_frame: its fallback failure frame would read as this request's answer.
+    $call = ['call' => 'sql', 'statements' => $batch ? $query : [['sql' => $query, 'params' => $params ?? []]]];
+    fwrite($blokProto, "\x1e" . json_encode($call, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) . "\n");
+    fflush($blokProto);
+    $line = fgets(STDIN);
+    if ($line === false) {
+        throw new BlokError('sql_error', "the Blok host closed the worker during \$ctx['sql']");
+    }
+    $reply = json_decode($line, true, 512, JSON_THROW_ON_ERROR);
+    if (empty($reply['ok'])) {
+        throw new BlokError((string) ($reply['code'] ?? 'sql_error'), (string) ($reply['message'] ?? ''));
+    }
+    return $batch ? $reply['results'] : $reply['results'][0];
+};
+
 $blokHandlers = [];
 while (($line = fgets(STDIN)) !== false) {
     $line = trim($line);
@@ -59,7 +78,7 @@ while (($line = fgets(STDIN)) !== false) {
     try {
         $req = json_decode($line, true, 512, JSON_THROW_ON_ERROR);
         $handler = blok_load($blokHandlers, (string) ($req['module'] ?? ''));
-        $out = $handler($req['input'] ?? [], $req['ctx'] ?? []);
+        $out = $handler($req['input'] ?? [], ['sql' => $blokSql] + ($req['ctx'] ?? []));
         if ($out === null || $out === []) {
             $out = new stdClass();
         }

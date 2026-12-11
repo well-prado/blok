@@ -55,7 +55,7 @@ Every Blok 3 project uses language-neutral JSON contracts + canonical JSON workf
      - Closed JSON Schema output (`"additionalProperties": false`).
      - Declare all business error codes in `"errors": [...]` and external side effects in `"effects": [...]`.
      - Declare external credentials in `"connections": { "<handle>": { "provider": "..." } }` — never read secrets from `process.env` or `os.environ`.
-     - A node that needs the project database declares `"effects": ["db"]` and calls `ctx.sql(text, params)` (Node/Bun; `ctx["sql"](...)` in Python; an array of `{ sql, params }` runs as one transaction). The host runs it on the server's own database (`serve --db` / `DATABASE_URL`, `.blok/dev.sqlite` in `dev`), so every replica shares the rows. Never open a database driver or a SQLite file from a handler (ADR 0020).
+     - A node that needs the project database declares `"effects": ["db"]` and calls `ctx.sql(text, params)` (Node/Bun; `ctx["sql"](...)` in Python; the other eleven languages' call is in the ADR 0020 table; an array of `{ sql, params }` runs as one transaction; an uncaught failure is an unexpected 500). The host runs it on the server's own database (`serve --db` / `DATABASE_URL`, `.blok/dev.sqlite` in `dev`), so every replica shares the rows. Never open a database driver or a SQLite file from a handler (ADR 0020).
 2. **Node Handler (sibling inside the node's own folder):**
    - **Node.js ESM (`<node-name>.mjs`) / Bun TS (`<node-name>.ts`):** `export default async function execute(input, ctx) { ... }`
    - **Python 3 (`<node-name>.py`):** `def execute(input, ctx): ...`
