@@ -30,6 +30,7 @@ they must not silently contradict it.
 - [ADR 0018 — Serverless HTTP lifecycle and capability contract](adr-0018-serverless-http-lifecycle.md)
 - [ADR 0019 — Polyglot local workers](adr-0019-polyglot-local-workers.md)
 - [ADR 0020 — Official blocks keep their rows in the project database](adr-0020-block-sql-on-host-database.md)
+- [ADR 0021 — BLOK Cloud: what to replace first, and when a replacement counts](adr-0021-blok-cloud-order-and-bar.md) (proposed)
 
 ## Decision governance
 
