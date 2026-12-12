@@ -1,0 +1,6 @@
+{
+	"name": "ts-min",
+	"private": true,
+	"description": "Minimal TypeScript workflow core for the cross-core benchmark (../SPEC.md). Run with plain node 24, no build step.",
+	"type": "module"
+}
