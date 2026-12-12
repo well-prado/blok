@@ -7,10 +7,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    Argument, ArrowFunctionExpression, BinaryOperator, BindingPatternKind, CallExpression,
-    Expression, ForOfStatement, ForStatementLeft, FormalParameters, IfStatement, ObjectExpression,
-    ObjectPropertyKind, Program, Statement, TemplateLiteral, TryStatement, UnaryOperator,
-    VariableDeclaration,
+    Argument, ArrowFunctionExpression, BinaryExpression, BinaryOperator, BindingPatternKind,
+    CallExpression, Expression, ForOfStatement, ForStatementLeft, FormalParameters, IfStatement,
+    LogicalOperator, ObjectExpression, ObjectPropertyKind, Program, Statement, TemplateLiteral,
+    TryStatement, UnaryOperator, VariableDeclaration,
 };
 use oxc_diagnostics::LabeledSpan;
 use oxc_parser::Parser;
@@ -18,7 +18,7 @@ use oxc_span::{GetSpan, SourceType, Span};
 use serde_json::{Map, Number, Value, json};
 
 use crate::Workflow;
-use crate::lower::RESERVED;
+use crate::lower::{COMPARES, RESERVED};
 
 const ACTIONS: &str =
     "a workflow calls `step`, `waitFor`, `sleep` or `fail`; move this into a node";
@@ -754,38 +754,60 @@ impl Lower<'_> {
 }
 
 impl Lower<'_> {
-    /// A condition the engine evaluates: `${a.b}`, `${a.b} == false`, or `${a.b} > 1000`.
+    /// A condition the engine evaluates: `${a.b}`, `${a.b} == false`, `${a.b} > 1000`, or such
+    /// comparisons joined by `&&`, `||` and `!`.
     fn condition(&self, expr: &Expression<'_>) -> Lowered<String> {
         match expr.get_inner_expression() {
             Expression::UnaryExpression(u) if u.operator == UnaryOperator::LogicalNot => {
-                Ok(format!("{} == false", self.template(&u.argument)?))
-            }
-            Expression::LogicalExpression(l) => refuse(
-                l.span,
-                "a condition compares one field with one value; `&&` and `||` are not supported yet",
-            ),
-            Expression::BinaryExpression(b) => {
-                let op = match b.operator {
-                    BinaryOperator::Equality | BinaryOperator::StrictEquality => "==",
-                    BinaryOperator::Inequality | BinaryOperator::StrictInequality => "!=",
-                    BinaryOperator::GreaterThan => ">",
-                    BinaryOperator::GreaterEqualThan => ">=",
-                    BinaryOperator::LessThan => "<",
-                    BinaryOperator::LessEqualThan => "<=",
-                    _ => return refuse(b.span, "a condition compares one field with one value"),
-                };
-                let right = match literal(&b.right) {
-                    Some(Value::String(text)) if !text.contains('\'') => format!("'{text}'"),
-                    Some(Value::String(_)) => {
-                        return refuse(b.right.span(), "this text has a quote");
+                match u.argument.get_inner_expression() {
+                    inner @ (Expression::BinaryExpression(_)
+                    | Expression::LogicalExpression(_)
+                    | Expression::UnaryExpression(_)) => {
+                        Ok(format!("!({})", self.condition(inner)?))
                     }
-                    Some(value) => value.to_string(),
-                    None => self.template(&b.right)?,
-                };
-                Ok(format!("{} {op} {right}", self.template(&b.left)?))
+                    inner => Ok(format!("{} == false", self.template(inner)?)),
+                }
             }
+            Expression::LogicalExpression(l) => {
+                let Some(op) = logical(l.operator) else {
+                    return refuse(l.span, COMPARES);
+                };
+                let (left, right) = (self.operand(&l.left, op)?, self.operand(&l.right, op)?);
+                Ok(format!("{left} {op} {right}"))
+            }
+            Expression::BinaryExpression(b) => self.comparison(b),
             other => self.template(other),
         }
+    }
+
+    /// One side of `&&` or `||`, in parentheses when it joins with the other one.
+    fn operand(&self, side: &Expression<'_>, op: &str) -> Lowered<String> {
+        let text = self.condition(side)?;
+        Ok(match side.get_inner_expression() {
+            Expression::LogicalExpression(l) if logical(l.operator) != Some(op) => {
+                format!("({text})")
+            }
+            _ => text,
+        })
+    }
+
+    fn comparison(&self, b: &BinaryExpression<'_>) -> Lowered<String> {
+        let op = match b.operator {
+            BinaryOperator::Equality | BinaryOperator::StrictEquality => "==",
+            BinaryOperator::Inequality | BinaryOperator::StrictInequality => "!=",
+            BinaryOperator::GreaterThan => ">",
+            BinaryOperator::GreaterEqualThan => ">=",
+            BinaryOperator::LessThan => "<",
+            BinaryOperator::LessEqualThan => "<=",
+            _ => return refuse(b.span, COMPARES),
+        };
+        let right = match literal(&b.right) {
+            Some(Value::String(text)) if !text.contains('\'') => format!("'{text}'"),
+            Some(Value::String(_)) => return refuse(b.right.span(), "this text has a quote"),
+            Some(value) => value.to_string(),
+            None => self.template(&b.right)?,
+        };
+        Ok(format!("{} {op} {right}", self.template(&b.left)?))
     }
 
     /// A read the engine resolves at run time: `${order.total}`.
@@ -905,6 +927,14 @@ impl Lower<'_> {
     }
 }
 
+fn logical(op: LogicalOperator) -> Option<&'static str> {
+    match op {
+        LogicalOperator::And => Some("&&"),
+        LogicalOperator::Or => Some("||"),
+        LogicalOperator::Coalesce => None,
+    }
+}
+
 /// The node a step names: `shop.createOrder`.
 fn node_key(expr: &Expression<'_>) -> Lowered<String> {
     match expr.get_inner_expression() {
@@ -962,7 +992,7 @@ mod tests {
         #[workflow(http = "POST /checkout", auth = "required", errors(payment_failed = 402, empty_order = 422))]
         async fn checkout(request: Request<Body>, auth: Auth) -> Flow<Checkout> {
             let order = step(shop::create_order, NewOrder { items: request.body.items, customer: auth.subject }).await?;
-            if order.total > 1000 {
+            if order.total > 1000 && (order.express || !order.gift) {
                 let fraud = step(risk::fraud_check, FraudCheck { order: order.id }).await?;
             } else if order.total == 0 {
                 fail("empty_order");
@@ -994,7 +1024,7 @@ mod tests {
           trigger: http.post("/checkout", { auth: "required", errors: { payment_failed: 402, empty_order: 422 } }),
         }, async ({ request, auth, step, waitFor, sleep, fail }) => {
           const order = await step(shop.createOrder, { items: request.body.items, customer: auth.subject });
-          if (order.total > 1000) {
+          if (order.total > 1000 && (order.express || !order.gift)) {
             const fraud = await step(risk.fraudCheck, { order: order.id });
           } else if (order.total === 0) fail("empty_order");
           const [stock, hold] = await Promise.all([
@@ -1032,6 +1062,11 @@ mod tests {
         let mut rust = crate::file(RUST).map_err(|e| e.to_string())?.remove(0);
         rust.resolve(ids).map_err(|e| e.to_string())?;
         assert_eq!(lower_ts(TS)?, rust.ir);
+        let condition = &rust.ir["steps"][1]["conditions"][0]["if"];
+        assert_eq!(
+            condition,
+            "${order.total} > 1000 && (${order.express} || ${order.gift} == false)"
+        );
 
         let typed = TS.replace(
             "label: \"done\"",
@@ -1056,9 +1091,9 @@ mod tests {
                 "8:23: a workflow calls `step`",
             ),
             (
-                "order.total > 1000",
-                "order.total > 1000 && auth.subject",
-                "9:15: a condition compares one field",
+                "order.express || !order.gift",
+                "order.express ?? order.gift",
+                "9:38: a condition compares a field",
             ),
             (
                 "shop.createOrder",

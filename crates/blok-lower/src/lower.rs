@@ -8,12 +8,14 @@ use serde_json::{Map, Number, Value, json};
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::{
-    BinOp, Block, Expr, ExprCall, ExprClosure, ExprForLoop, ExprIf, ExprLit, Ident, Lit, Local,
-    Macro, Member, Pat, Stmt, Token, UnOp,
+    BinOp, Block, Expr, ExprBinary, ExprCall, ExprClosure, ExprForLoop, ExprIf, ExprLit, Ident,
+    Lit, Local, Macro, Member, Pat, Stmt, Token, UnOp,
 };
 
 /// Names the engine gives meaning to; a step or wait cannot take them.
 pub(crate) const RESERVED: &[&str] = &["request", "env", "prev", "item", "error", "auth"];
+
+pub(crate) const COMPARES: &str = "a condition compares a field with a value (`==`, `!=`, `>`, `>=`, `<`, `<=`), joined by `&&`, `||` and `!`";
 
 /// The workflow a body lowers to, and the node paths its steps name.
 pub(crate) struct Lowered {
@@ -433,38 +435,56 @@ impl Lower {
 }
 
 impl Lower {
-    /// A condition the engine evaluates: `${a.b}`, `${a.b} == false`, or `${a.b} > 1000`.
+    /// A condition the engine evaluates: `${a.b}`, `${a.b} == false`, `${a.b} > 1000`, or such
+    /// comparisons joined by `&&`, `||` and `!`.
     fn condition(&self, expr: &Expr) -> syn::Result<String> {
         match expr {
             Expr::Paren(p) => self.condition(&p.expr),
-            Expr::Unary(u) if matches!(u.op, UnOp::Not(_)) => {
-                Ok(format!("{} == false", self.template(&u.expr)?))
-            }
-            Expr::Binary(b) => {
-                let op = match b.op {
-                    BinOp::Eq(_) => "==",
-                    BinOp::Ne(_) => "!=",
-                    BinOp::Gt(_) => ">",
-                    BinOp::Ge(_) => ">=",
-                    BinOp::Lt(_) => "<",
-                    BinOp::Le(_) => "<=",
-                    _ => {
-                        return error(
-                            b,
-                            "a condition compares one field with one value; `&&` and `||` are not supported yet",
-                        );
-                    }
-                };
-                let right = match literal(&b.right) {
-                    Some(Value::String(text)) if !text.contains('\'') => format!("'{text}'"),
-                    Some(Value::String(_)) => return error(&b.right, "this text has a quote"),
-                    Some(value) => value.to_string(),
-                    None => self.template(&b.right)?,
-                };
-                Ok(format!("{} {op} {right}", self.template(&b.left)?))
-            }
+            Expr::Unary(u) if matches!(u.op, UnOp::Not(_)) => match unparen(&u.expr) {
+                inner @ (Expr::Binary(_) | Expr::Unary(_)) => {
+                    Ok(format!("!({})", self.condition(inner)?))
+                }
+                inner => Ok(format!("{} == false", self.template(inner)?)),
+            },
+            Expr::Binary(b) => match logical(&b.op) {
+                Some(op) => {
+                    let (left, right) = (self.operand(&b.left, op)?, self.operand(&b.right, op)?);
+                    Ok(format!("{left} {op} {right}"))
+                }
+                None => self.comparison(b),
+            },
             other => self.template(other),
         }
+    }
+
+    /// One side of `&&` or `||`, in parentheses when it joins with the other one.
+    fn operand(&self, side: &Expr, op: &str) -> syn::Result<String> {
+        let text = self.condition(side)?;
+        Ok(match unparen(side) {
+            Expr::Binary(b) if logical(&b.op).is_some_and(|other| other != op) => {
+                format!("({text})")
+            }
+            _ => text,
+        })
+    }
+
+    fn comparison(&self, b: &ExprBinary) -> syn::Result<String> {
+        let op = match b.op {
+            BinOp::Eq(_) => "==",
+            BinOp::Ne(_) => "!=",
+            BinOp::Gt(_) => ">",
+            BinOp::Ge(_) => ">=",
+            BinOp::Lt(_) => "<",
+            BinOp::Le(_) => "<=",
+            _ => return error(b, COMPARES),
+        };
+        let right = match literal(&b.right) {
+            Some(Value::String(text)) if !text.contains('\'') => format!("'{text}'"),
+            Some(Value::String(_)) => return error(&b.right, "this text has a quote"),
+            Some(value) => value.to_string(),
+            None => self.template(&b.right)?,
+        };
+        Ok(format!("{} {op} {right}", self.template(&b.left)?))
     }
 
     /// A read the engine resolves at run time: `${order.total}`.
@@ -629,6 +649,21 @@ fn path_text(path: &syn::Path) -> syn::Result<String> {
     })
 }
 
+fn unparen(mut expr: &Expr) -> &Expr {
+    while let Expr::Paren(p) = expr {
+        expr = &p.expr;
+    }
+    expr
+}
+
+fn logical(op: &BinOp) -> Option<&'static str> {
+    match op {
+        BinOp::And(_) => Some("&&"),
+        BinOp::Or(_) => Some("||"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use syn::parse_quote;
@@ -712,12 +747,12 @@ mod tests {
             (
                 parse_quote!({
                     let a = step(x, I {}).await?;
-                    if a.n > 1 && a.ok {
+                    if a.n + a.m {
                         fail("x");
                     }
                     Ok(())
                 }),
-                "`&&`",
+                "joined by `&&`, `||` and `!`",
             ),
             (
                 parse_quote!({

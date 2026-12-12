@@ -19,9 +19,9 @@ A workflow is written as code in a small subset of the language, and the build c
 graph the engine already runs. The body never runs; only nodes run. The graph stays the one format the
 checker, the engine, the journal and the Studio read.
 
-The subset: `step(node, Input { .. })`, `if`/`else if`/`else` on one comparison, a parallel block, a loop of
-one step per item, `wait_for(event)` with a timeout, `sleep(duration)`, `fail(code)`, `.undo(..)`,
-`.on_error(..)` and the returned value. A step is named after the variable that holds its output. Anything
+The subset: `step(node, Input { .. })`, `if`/`else if`/`else` on comparisons joined by `&&`, `||` and `!`, a
+parallel block, a loop of one step per item, `wait_for(event)` with a timeout, `sleep(duration)`,
+`fail(code)`, `.undo(..)`, `.on_error(..)` and the returned value. A step is named after the variable that holds its output. Anything
 else is a compile error at its line, telling the author to move that code into a node.
 
 Rust is first: `#[workflow]` lowers the body with `syn` at compile time, and rustc type-checks a copy of the
@@ -51,7 +51,9 @@ run time.
 - Types, autocompletion and go-to-definition on nodes come from the language; the graph checks still run
   when the engine is built.
 - Free code in a workflow is refused, as in JSON today; it belongs in a node.
-- Conditions take one comparison until the condition grammar grows `&&`, `||` and `!`.
+- A condition compares fields with values, joined by `&&`, `||`, `!` and parentheses; the engine reads the
+  same grammar in JSON (`${order.paid} && (${order.total} > 1000 || ${auth.subject} == 'admin')`), and `&&`
+  and `||` stop at the first comparison that decides. Arithmetic and calls still belong in a node.
 - A loop runs one step per item, one at a time; a loop of several steps needs a child workflow.
 - Field names are the JSON names: `Shape` refuses `serde(rename..)`.
 - blokctl does not compile a `.rs` workflow, so rustc's type check runs only in a Rust program; in a project,

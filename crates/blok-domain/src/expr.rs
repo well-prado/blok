@@ -79,12 +79,40 @@ pub enum ConditionRhs {
     Value(Value),
 }
 
-/// Parsed workflow condition: either a boolean `${path}` or `${path} <op> <rhs>`.
+/// One comparison of a workflow condition: either a boolean `${path}` or `${path} <op> <rhs>`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Condition {
     pub left: Vec<String>,
     pub op: Option<ConditionOp>,
     pub right: Option<ConditionRhs>,
+}
+
+/// A workflow condition: comparisons joined by `&&`, `||`, `!` and parentheses, as in
+/// `${order.paid} && (${order.total} > 1000 || ${auth.subject} == 'admin')`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConditionExpr {
+    /// One comparison and its text, which messages quote.
+    Compare(String, Condition),
+    Not(Box<ConditionExpr>),
+    All(Vec<ConditionExpr>),
+    Any(Vec<ConditionExpr>),
+}
+
+impl ConditionExpr {
+    /// Every comparison of the condition, with its text, in the order written.
+    pub fn comparisons(&self) -> Vec<(&str, &Condition)> {
+        let mut out = Vec::new();
+        self.collect(&mut out);
+        out
+    }
+
+    fn collect<'c>(&'c self, out: &mut Vec<(&'c str, &'c Condition)>) {
+        match self {
+            Self::Compare(text, comparison) => out.push((text, comparison)),
+            Self::Not(inner) => inner.collect(out),
+            Self::All(items) | Self::Any(items) => items.iter().for_each(|item| item.collect(out)),
+        }
+    }
 }
 
 /// Explicit distinction between an absent field (omitted from object, lets defaults apply) and `null`.
@@ -170,11 +198,122 @@ pub fn whole_placeholder(text: &str) -> Option<Vec<String>> {
     None
 }
 
-/// Parses a workflow condition string (`${a.b}` or `${a.b} > 100`).
-pub fn parse_condition(text: &str) -> Result<Condition, String> {
+/// Parses a workflow condition: `${a.b}`, `${a.b} > 100`, or such comparisons joined by `&&`,
+/// `||`, `!` and parentheses (`&&` binds tighter than `||`).
+pub fn parse_condition(text: &str) -> Result<ConditionExpr, String> {
+    let mut parser = ConditionParser { text, at: 0 };
+    let expr = parser.any()?;
+    if parser.eat(")") {
+        return Err(format!("\"{text}\" closes a \")\" that was never opened."));
+    }
+    Ok(expr)
+}
+
+struct ConditionParser<'t> {
+    text: &'t str,
+    at: usize,
+}
+
+impl<'t> ConditionParser<'t> {
+    fn rest(&self) -> &'t str {
+        self.text.get(self.at..).unwrap_or_default()
+    }
+
+    fn eat(&mut self, token: &str) -> bool {
+        let rest = self.rest();
+        let spaces = rest.len() - rest.trim_start().len();
+        let found = rest.trim_start().starts_with(token);
+        self.at += spaces + if found { token.len() } else { 0 };
+        found
+    }
+
+    fn any(&mut self) -> Result<ConditionExpr, String> {
+        let mut items = vec![self.all()?];
+        while self.eat("||") {
+            items.push(self.all()?);
+        }
+        Ok(joined(items, ConditionExpr::Any))
+    }
+
+    fn all(&mut self) -> Result<ConditionExpr, String> {
+        let mut items = vec![self.unary()?];
+        while self.eat("&&") {
+            items.push(self.unary()?);
+        }
+        Ok(joined(items, ConditionExpr::All))
+    }
+
+    fn unary(&mut self) -> Result<ConditionExpr, String> {
+        if self.eat("!") {
+            return Ok(ConditionExpr::Not(Box::new(self.unary()?)));
+        }
+        if self.eat("(") {
+            let inner = self.any()?;
+            if !self.eat(")") {
+                return Err(format!(
+                    "\"{}\" opens a \"(\" that is never closed.",
+                    self.text
+                ));
+            }
+            return Ok(inner);
+        }
+        let rest = self.rest();
+        let piece = rest.get(..comparison_end(rest)).unwrap_or_default();
+        self.at += piece.len();
+        let piece = piece.trim();
+        if piece.is_empty() {
+            let text = self.text;
+            return Err(format!(
+                "\"{text}\" is missing a comparison after &&, ||, ! or (."
+            ));
+        }
+        Ok(ConditionExpr::Compare(
+            piece.to_owned(),
+            parse_comparison(piece)?,
+        ))
+    }
+}
+
+/// One item alone, or the items joined by `&&` or `||`.
+fn joined(
+    mut items: Vec<ConditionExpr>,
+    join: fn(Vec<ConditionExpr>) -> ConditionExpr,
+) -> ConditionExpr {
+    if items.len() == 1
+        && let Some(only) = items.pop()
+    {
+        return only;
+    }
+    join(items)
+}
+
+/// Where a comparison ends: at `&&`, `||` or `)` outside `${..}` and quotes.
+fn comparison_end(rest: &str) -> usize {
+    let mut closing: Option<char> = None;
+    for (at, c) in rest.char_indices() {
+        if let Some(close) = closing {
+            if c == close {
+                closing = None;
+            }
+            continue;
+        }
+        let tail = rest.get(at..).unwrap_or_default();
+        if tail.starts_with("${") {
+            closing = Some('}');
+        } else if c == '\'' || c == '"' {
+            closing = Some(c);
+        } else if tail.starts_with("&&") || tail.starts_with("||") || c == ')' {
+            return at;
+        }
+    }
+    rest.len()
+}
+
+/// Parses one comparison (`${a.b}` or `${a.b} > 100`).
+fn parse_comparison(text: &str) -> Result<Condition, String> {
     let Some(caps) = CONDITION_RE.captures(text) else {
         return Err(format!(
-            "\"{text}\" is not a condition. Write ${{a.b}}, or ${{a.b}} followed by == != > >= < <= and a value."
+            "\"{text}\" is not a condition. Write ${{a.b}}, or ${{a.b}} followed by == != > >= < <= and a value; join conditions with && and ||, and turn one around with !."
         ));
     };
     let left_raw = caps.get(1).map_or("", |m| m.as_str());
@@ -370,8 +509,44 @@ pub fn render_json(value: &Value, scope: &Scope, workflow_id: &str) -> Result<Lo
 /// Evaluates a condition string against `scope` following `PATTERN.md` rules.
 pub fn eval_condition(text: &str, scope: &Scope, workflow_id: &str) -> Result<bool, BlokError> {
     let parsed = parse_condition(text).map_err(|msg| BlokError::workflow_if(msg, workflow_id))?;
+    eval_expr(&parsed, scope, workflow_id)
+}
+
+/// `&&` and `||` stop at the first comparison that decides, so a later one may read a field the
+/// earlier one proved is there.
+fn eval_expr(expr: &ConditionExpr, scope: &Scope, workflow_id: &str) -> Result<bool, BlokError> {
+    match expr {
+        ConditionExpr::Compare(text, comparison) => {
+            eval_comparison(text, comparison, scope, workflow_id)
+        }
+        ConditionExpr::Not(inner) => Ok(!eval_expr(inner, scope, workflow_id)?),
+        ConditionExpr::All(items) => {
+            for item in items {
+                if !eval_expr(item, scope, workflow_id)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        ConditionExpr::Any(items) => {
+            for item in items {
+                if eval_expr(item, scope, workflow_id)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+    }
+}
+
+fn eval_comparison(
+    text: &str,
+    parsed: &Condition,
+    scope: &Scope,
+    workflow_id: &str,
+) -> Result<bool, BlokError> {
     let lhs = read_path(&parsed.left, scope, workflow_id)?;
-    let (Some(op), Some(rhs_spec)) = (parsed.op, parsed.right) else {
+    let (Some(op), Some(rhs_spec)) = (parsed.op, parsed.right.as_ref()) else {
         return match lhs {
             Lookup::Present(Value::Bool(flag)) => Ok(flag),
             _ => Err(BlokError::workflow_if(
@@ -381,8 +556,8 @@ pub fn eval_condition(text: &str, scope: &Scope, workflow_id: &str) -> Result<bo
         };
     };
     let rhs = match rhs_spec {
-        ConditionRhs::Path(path) => read_path(&path, scope, workflow_id)?,
-        ConditionRhs::Value(val) => Lookup::Present(val),
+        ConditionRhs::Path(path) => read_path(path, scope, workflow_id)?,
+        ConditionRhs::Value(val) => Lookup::Present(val.clone()),
     };
     match op {
         ConditionOp::Eq => Ok(lookup_eq(&lhs, &rhs)),
@@ -398,8 +573,7 @@ pub fn eval_condition(text: &str, scope: &Scope, workflow_id: &str) -> Result<bo
                 ConditionOp::Gt => a > b,
                 ConditionOp::Gte => a >= b,
                 ConditionOp::Lt => a < b,
-                ConditionOp::Lte => a <= b,
-                ConditionOp::Eq | ConditionOp::Ne => unreachable!(),
+                _ => a <= b,
             })
         }
     }
@@ -417,5 +591,30 @@ fn lookup_as_f64(val: &Lookup) -> Option<f64> {
     match val {
         Lookup::Present(Value::Number(num)) => num.as_f64(),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_condition_joins_comparisons_and_names_the_one_it_cannot_read() {
+        let parsed = parse_condition("${a} == 'x && (y)' || !(${b} > 1 && ${c})");
+        let texts: Vec<&str> = parsed
+            .iter()
+            .flat_map(|p| p.comparisons())
+            .map(|(t, _)| t)
+            .collect();
+        assert_eq!(texts, ["${a} == 'x && (y)'", "${b} > 1", "${c}"]);
+        for (text, error) in [
+            ("(${a}", "opens a \"(\" that is never closed"),
+            ("${a})", "closes a \")\" that was never opened"),
+            ("${a} &&", "is missing a comparison after &&"),
+            ("${a} && ${b} = 1", "\"${b} = 1\" is not a condition"),
+        ] {
+            let message = parse_condition(text).err().unwrap_or_default();
+            assert!(message.contains(error), "{text}: {message}");
+        }
     }
 }

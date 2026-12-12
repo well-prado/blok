@@ -29,8 +29,9 @@ pub use error::{
     BlokError, CODE_LEASE_LOST, CODE_WORKFLOW_SUSPENDED, ErrorCategory, ErrorSeverity,
 };
 pub use expr::{
-    Condition, ConditionOp, ConditionRhs, Lookup, Scope, TemplatePart, eval_condition,
-    parse_condition, parse_path, parse_template, read_path, render_json, render_string,
+    Condition, ConditionExpr, ConditionOp, ConditionRhs, Lookup, Scope, TemplatePart,
+    eval_condition, parse_condition, parse_path, parse_template, read_path, render_json,
+    render_string,
 };
 pub use ids::{ErrorCode, Sha256Digest, StepName, UnitId};
 pub use ir::{

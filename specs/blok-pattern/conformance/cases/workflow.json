@@ -1402,6 +1402,212 @@
 			}
 		},
 		{
+			"name": "conditions join comparisons with && and ||, ! turns one around, parentheses group them, and && stops at the first that is false",
+			"workflows": {
+				"joined": {
+					"name": "Joined",
+					"steps": [
+						{
+							"name": "both",
+							"node": "test/record@1",
+							"inputs": {
+								"note": "both"
+							},
+							"if": "${request.body.flag} && ${request.body.n} > 3"
+						},
+						{
+							"name": "either",
+							"node": "test/record@1",
+							"inputs": {
+								"note": "either"
+							},
+							"if": "${request.body.n} > 100 || ${request.body.word} == 'a && b'"
+						},
+						{
+							"name": "neither",
+							"node": "test/record@1",
+							"inputs": {
+								"note": "neither"
+							},
+							"if": "!(${request.body.n} > 3 || ${request.body.flag})"
+						},
+						{
+							"name": "grouped",
+							"node": "test/record@1",
+							"inputs": {
+								"note": "grouped"
+							},
+							"if": "${request.body.n} > 3 && (${request.body.word} == open || !${request.body.flag})"
+						}
+					],
+					"result": {
+						"done": true
+					}
+				},
+				"short": {
+					"name": "Short",
+					"steps": [
+						{
+							"name": "e",
+							"node": "test/echo@1",
+							"inputs": {
+								"value": "${request.body.n}"
+							}
+						},
+						{
+							"name": "ran",
+							"node": "test/record@1",
+							"inputs": {
+								"note": "ran"
+							},
+							"if": "${request.body.go} && ${e.value} > 3"
+						}
+					],
+					"result": {
+						"done": true
+					}
+				}
+			},
+			"runs": [
+				{
+					"call": "workflows/joined@1",
+					"input": {
+						"body": {
+							"n": 5,
+							"flag": true,
+							"word": "a && b"
+						}
+					},
+					"output": {
+						"done": true
+					},
+					"journal": [
+						"both",
+						"either"
+					]
+				},
+				{
+					"call": "workflows/joined@1",
+					"input": {
+						"body": {
+							"n": 1,
+							"flag": false,
+							"word": "open"
+						}
+					},
+					"output": {
+						"done": true
+					},
+					"journal": [
+						"neither"
+					]
+				},
+				{
+					"call": "workflows/joined@1",
+					"input": {
+						"body": {
+							"n": 5,
+							"flag": false,
+							"word": "open"
+						}
+					},
+					"output": {
+						"done": true
+					},
+					"journal": [
+						"grouped"
+					]
+				},
+				{
+					"call": "workflows/short@1",
+					"input": {
+						"body": {
+							"go": false,
+							"n": "many"
+						}
+					},
+					"output": {
+						"done": true
+					},
+					"journal": []
+				},
+				{
+					"call": "workflows/short@1",
+					"input": {
+						"body": {
+							"go": true,
+							"n": 4
+						}
+					},
+					"output": {
+						"done": true
+					},
+					"journal": [
+						"ran"
+					]
+				},
+				{
+					"call": "workflows/short@1",
+					"input": {
+						"body": {
+							"go": true,
+							"n": "many"
+						}
+					},
+					"error": {
+						"code": "workflow_if",
+						"node": "workflows/short@1",
+						"message": "\"${e.value} > 3\" compares things that are not numbers."
+					}
+				}
+			],
+			"built": {
+				"workflows/joined@1": {
+					"request": {
+						"type": "object",
+						"properties": {
+							"body": {
+								"type": "object",
+								"properties": {
+									"flag": {
+										"type": "boolean"
+									},
+									"n": {
+										"type": "integer"
+									},
+									"word": {
+										"type": "string"
+									}
+								}
+							}
+						}
+					}
+				},
+				"workflows/short@1": {
+					"request": {
+						"type": "object",
+						"properties": {
+							"body": {
+								"type": "object",
+								"properties": {
+									"go": {
+										"type": "boolean"
+									},
+									"n": {}
+								},
+								"required": [
+									"n"
+								]
+							}
+						},
+						"required": [
+							"body"
+						]
+					}
+				}
+			}
+		},
+		{
 			"name": "a step that is skipped leaves the previous answer in place",
 			"workflows": {
 				"skipped": {

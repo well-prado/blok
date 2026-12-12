@@ -9,7 +9,9 @@ use serde_json::Value;
 
 use crate::contract::{AuthMode, ConnectionRequirement, NodeContract};
 use crate::cron::{ScheduleError, next_run, parse_schedule, parse_time_zone};
-use crate::expr::{ConditionRhs, TemplatePart, parse_condition, parse_template, whole_placeholder};
+use crate::expr::{
+    Condition, ConditionRhs, TemplatePart, parse_condition, parse_template, whole_placeholder,
+};
 use crate::ids::{ErrorCode, StepName};
 use crate::ir::{
     Branch, Entry, HttpMethod, SignatureScheme, Step, Workflow, parse_duration_ms,
@@ -978,16 +980,20 @@ impl<'a> WorkflowChecker<'a> {
     }
 
     fn check_if(&mut self, text: &str, visible: &Visible, at: &str) {
-        let parsed = match parse_condition(text) {
-            Ok(c) => c,
-            Err(msg) => {
-                self.problems.push(format!("{at}: {msg}"));
-                return;
+        match parse_condition(text) {
+            Ok(parsed) => {
+                for (text, comparison) in parsed.comparisons() {
+                    self.check_comparison(text, comparison, visible, at);
+                }
             }
-        };
+            Err(msg) => self.problems.push(format!("{at}: {msg}")),
+        }
+    }
+
+    fn check_comparison(&mut self, text: &str, parsed: &Condition, visible: &Visible, at: &str) {
         let a_shape = self.shape_of(&parsed.left, visible, at);
         let a = a_shape.as_ref().and_then(JsonSchema::single_type);
-        let (Some(op), Some(rhs)) = (parsed.op, parsed.right) else {
+        let (Some(op), Some(rhs)) = (parsed.op, parsed.right.as_ref()) else {
             self.note_request(&parsed.left, Some(&JsonSchema::kind("boolean")), false, at);
             if let Some(kind) = a
                 && kind != "boolean"
@@ -998,7 +1004,7 @@ impl<'a> WorkflowChecker<'a> {
             }
             return;
         };
-        let b_shape = match &rhs {
+        let b_shape = match rhs {
             ConditionRhs::Path(path) => {
                 self.note_request(&parsed.left, None, false, at);
                 self.note_request(path, None, false, at);

@@ -185,7 +185,7 @@ async fn checkout(request: Request<CheckoutBody>, auth: Auth) -> Flow<Checkout> 
         },
     )
     .await?;
-    if order.total > 1000 {
+    if order.total > 1000 && order.id != "vip" {
         let fraud = step(fraud_check, FraudCheck { order: order.id }).await?;
     }
     let (stock, hold) = parallel!(
@@ -245,7 +245,7 @@ fn the_workflow_compiles_to_the_graph() {
             { "name": "order", "node": "shop/create-order@1", "inputs": {
                 "cents": "${request.body.cents}", "customer": "${auth.subject}",
                 "items": "${request.body.items}" } },
-            { "conditions": [ { "if": "${order.total} > 1000", "steps": [
+            { "conditions": [ { "if": "${order.total} > 1000 && ${order.id} != 'vip'", "steps": [
                 { "name": "fraud", "node": "risk/fraud-check@1", "inputs": { "order": "${order.id}" } }
             ] } ] },
             { "parallel": [
