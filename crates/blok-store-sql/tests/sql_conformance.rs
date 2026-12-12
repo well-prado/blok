@@ -79,7 +79,7 @@ async fn postgres_migrate_survives_replicas_booting_together_when_dsn_configured
     for boot in booted {
         boot.unwrap().unwrap();
     }
-    assert_eq!(count, 4, "each host migration is recorded once");
+    assert_eq!(count, 5, "each host migration is recorded once");
 }
 
 /// Replicas creating a handler's table at once all succeed, so handlers need no retry: `ctx.sql`

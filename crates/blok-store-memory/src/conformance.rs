@@ -22,10 +22,10 @@ use blok_domain::{
     OrderedInputs, Span, Step, UnitKind, WaitEntry, WaitSpec, Workflow,
 };
 use blok_engine::{
-    CallOptions, Clock, ConcurrencyLeaseStore, DispatchItem, DispatchStatus, DispatchStore,
-    EngineBuilder, Fence, FixedClock, IdempotencyStore, MetadataRecord, NodeContext, NodeHandler,
-    RUN_LEASE_MS, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus,
-    StudioMetadataStore, TraceQuery, TraceRun, TraceSpan, TraceStore,
+    CODE_RUN_KEY_BUSY, CallOptions, Clock, ConcurrencyLeaseStore, DispatchItem, DispatchStatus,
+    DispatchStore, EngineBuilder, Fence, FixedClock, IdempotencyStore, MetadataRecord, NodeContext,
+    NodeHandler, RUN_LEASE_MS, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus,
+    SignalTarget, StudioMetadataStore, TraceQuery, TraceRun, TraceSpan, TraceStore,
 };
 use serde_json::{Value, json};
 
@@ -60,6 +60,7 @@ pub async fn assert_run_journal_conformance<S: RunJournal>(store: &S) {
         error: None,
         wakeup_step_key: None,
         wakeup_at_ms: None,
+        run_key: None,
         created_at_ms: 1_000,
         updated_at_ms: 1_000,
         lease: RunLease {
@@ -129,7 +130,7 @@ pub async fn assert_run_journal_conformance<S: RunJournal>(store: &S) {
     assert_eq!(undos[1].step_key, "charge");
 
     store
-        .schedule_wakeup(&g1, "__wait:1", Some(5_000), 1_500)
+        .schedule_wakeup(&g1, "__wait:1", Some(5_000), 1_500, &[])
         .await
         .unwrap();
     let waiting = store.get_run("run_j1").await.unwrap().unwrap();
@@ -258,7 +259,11 @@ async fn assert_claims_follow_the_lease<S: RunJournal>(store: &S) {
     assert_lease_lost(store.save_step(&g2, "late", &json!(1)).await);
     assert_eq!(store.get_step("run_j1", "late").await.unwrap(), None);
     assert_lease_lost(store.record_undo(&g2, "late", &json!(1)).await);
-    assert_lease_lost(store.schedule_wakeup(&g2, "__wait:2", None, 70_001).await);
+    assert_lease_lost(
+        store
+            .schedule_wakeup(&g2, "__wait:2", None, 70_001, &[])
+            .await,
+    );
     assert_lease_lost(
         store
             .append_event(&event(2, "late", RunEventKind::Started, 70_001))
@@ -670,6 +675,8 @@ where
     assert_claimed_runs_execute_concurrently(&open_store).await;
     assert_retryable_errors_retry_with_backoff(&open_store).await;
     assert_waits_resume_at_their_own_time(&open_store).await;
+    assert_signals_reach_waiting_runs(&open_store).await;
+    assert_a_suspension_sees_a_signal_that_came_first(&open_store).await;
 }
 
 async fn assert_crash_replay_skips_completed_steps<F, Fut, S>(open_store: &F)
@@ -862,6 +869,7 @@ where
                     duration: Some("30s".to_owned()),
                     until: None,
                     event: None,
+                    timeout: None,
                 },
             }),
             Entry::Step(Step {
@@ -1047,6 +1055,7 @@ where
                     duration: Some("1ms".to_owned()),
                     until: None,
                     event: None,
+                    timeout: None,
                 },
             }),
             Entry::Step(Step {
@@ -1439,6 +1448,7 @@ where
         error: None,
         wakeup_step_key: None,
         wakeup_at_ms: None,
+        run_key: None,
         created_at_ms: 1,
         updated_at_ms: 1,
         lease: RunLease::default(),
@@ -1875,4 +1885,196 @@ where
     assert!(done.iter().all(|(_, out)| out.is_ok()), "{done:?}");
     assert_eq!(next_at("run_fan").await.0, RunStatus::Completed);
     assert_eq!(started.load(Ordering::SeqCst), 5);
+}
+
+/// P0-9 (ADR 0022): `wait: {event}` takes a signal sent by id, by key (`run/signal@1`) or while
+/// a step still runs; a signal sent twice with one dedupe key counts once.
+async fn assert_signals_reach_waiting_runs<F, Fut, S>(open_store: &F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+    S: RunJournal + 'static,
+{
+    let (calls, open) = (
+        Arc::new(AtomicU32::new(0)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let clock = Arc::new(FixedClock::new(97_000));
+    let store = Arc::new(open_store().await);
+    let wf = |steps: Value| -> Workflow {
+        serde_json::from_value(json!({ "name": "Signal", "steps": steps, "result": "${paid}" }))
+            .unwrap()
+    };
+    let paid = json!({ "name": "paid", "wait": { "event": "paid" } });
+    let engine = Arc::new(
+        EngineBuilder::new()
+            .node(gate("signal/work@1", &calls, &open, 0))
+            .workflow(
+                "workflows/work-then-wait@1",
+                wf(json!([{ "name": "work", "node": "signal/work@1" }, paid])),
+            )
+            .workflow("workflows/wait@1", wf(json!([paid])))
+            .workflow(
+                "workflows/wait-twice@1",
+                wf(json!([{ "name": "first", "wait": { "event": "paid" } }, paid])),
+            )
+            .workflow(
+                "workflows/notify@1",
+                workflow_of(
+                    &json!([{ "name": "notify", "node": "run/signal@1", "inputs": {
+                    "key": "order-1", "name": "paid", "payload": { "amount": 7 }
+                } }]),
+                ),
+            )
+            .clock(Arc::clone(&clock) as Arc<dyn Clock>)
+            .journal(Arc::clone(&store) as Arc<dyn RunJournal>)
+            .build()
+            .unwrap()
+            .0,
+    );
+    let amount = |out: &Value| out["payload"]["amount"].as_i64();
+
+    // Sent while `work` runs: the wait finds it and the run never suspends.
+    let running = Arc::clone(&engine);
+    let call = tokio::spawn(async move {
+        let opts = run_opts("run_sig_mid");
+        running
+            .call_with_options("workflows/work-then-wait@1", json!({}), opts)
+            .await
+    });
+    wait_until(|| calls.load(Ordering::SeqCst) == 1).await;
+    let mid = SignalTarget::Run("run_sig_mid".to_owned());
+    engine
+        .signal(&mid, "paid", &json!({ "amount": 5 }), None)
+        .await
+        .unwrap();
+    open.store(true, Ordering::SeqCst);
+    assert_eq!(amount(&call.await.unwrap().unwrap()), Some(5));
+
+    // The same dedupe key twice: the first wait takes it, the second still waits.
+    let call =
+        engine.call_with_options("workflows/wait-twice@1", json!({}), run_opts("run_sig_dup"));
+    assert_eq!(call.await.unwrap_err().code, CODE_WORKFLOW_SUSPENDED);
+    let run = |id: &'static str| {
+        let store = Arc::clone(&store);
+        async move { store.get_run(id).await.unwrap().unwrap() }
+    };
+    assert_eq!(
+        run("run_sig_dup").await.lease.next_at_ms,
+        None,
+        "an event wait has no wake-up"
+    );
+    let dup = SignalTarget::Run("run_sig_dup".to_owned());
+    for amount in [1, 2] {
+        let payload = json!({ "amount": amount });
+        engine
+            .signal(&dup, "paid", &payload, Some("dup-1"))
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        run("run_sig_dup").await.lease.next_at_ms,
+        Some(97_000),
+        "the signal woke it"
+    );
+    engine.process_claimed(10).await.unwrap();
+    let after = run("run_sig_dup").await;
+    assert_eq!(
+        after.status,
+        RunStatus::Waiting,
+        "the duplicate was taken by the second wait"
+    );
+    assert_eq!(after.wakeup_step_key.as_deref(), Some("paid"));
+
+    // By key, from another run's `run/signal@1` step; the key is free again once the run ends.
+    let keyed = |id: &str| CallOptions {
+        run_key: Some("order-1".to_owned()),
+        ..run_opts(id)
+    };
+    let call = engine.call_with_options("workflows/wait@1", json!({}), keyed("run_sig_key"));
+    assert_eq!(call.await.unwrap_err().code, CODE_WORKFLOW_SUSPENDED);
+    let busy = engine.call_with_options("workflows/wait@1", json!({}), keyed("run_sig_key_2"));
+    assert_eq!(busy.await.unwrap_err().code, CODE_RUN_KEY_BUSY);
+    let sent = engine.call_with_options("workflows/notify@1", json!({}), run_opts("run_sig_send"));
+    assert_eq!(sent.await.unwrap(), json!({ "run": "run_sig_key" }));
+    let done = engine.process_claimed(10).await.unwrap();
+    assert_eq!(done.len(), 1, "{done:?}");
+    assert_eq!(done[0].1.as_ref().ok().and_then(amount), Some(7));
+    let again = engine.call_with_options("workflows/wait@1", json!({}), keyed("run_sig_key_3"));
+    assert_eq!(again.await.unwrap_err().code, CODE_WORKFLOW_SUSPENDED);
+}
+
+/// P0-9: a suspension is a compare-and-set. A signal that came while the run was still running
+/// makes the suspension wake the run at once; one for another event does not.
+async fn assert_a_suspension_sees_a_signal_that_came_first<F, Fut, S>(open_store: &F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+    S: RunJournal + 'static,
+{
+    let store = open_store().await;
+    let start = |run_id: &str| RunRecord {
+        run_id: run_id.to_owned(),
+        workflow_id: "workflows/cas@1".to_owned(),
+        plan_hash: None,
+        status: RunStatus::Running,
+        input: json!({}),
+        auth: None,
+        output: None,
+        error: None,
+        wakeup_step_key: None,
+        wakeup_at_ms: None,
+        run_key: None,
+        created_at_ms: 98_000,
+        updated_at_ms: 98_000,
+        lease: RunLease {
+            owner: Some("w1".to_owned()),
+            generation: 1,
+            attempt: 1,
+            lease_until_ms: Some(128_000),
+            next_at_ms: None,
+        },
+    };
+    for (run_id, awaited, woken) in [
+        ("run_cas_go", "go", Some(98_500)),
+        ("run_cas_other", "other", None),
+    ] {
+        let lease = store.start_run(&start(run_id)).await.unwrap();
+        let fence = Fence {
+            run_id: run_id.to_owned(),
+            generation: lease.generation,
+        };
+        let target = SignalTarget::Run(run_id.to_owned());
+        store
+            .signal(&target, "go", &json!(1), "s1", 98_100)
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .get_run(run_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .lease
+                .next_at_ms,
+            None
+        );
+        let events = [awaited.to_owned()];
+        store
+            .schedule_wakeup(&fence, "wait", None, 98_500, &events)
+            .await
+            .unwrap();
+        let run = store.get_run(run_id).await.unwrap().unwrap();
+        assert_eq!(
+            (run.status, run.lease.next_at_ms),
+            (RunStatus::Waiting, woken),
+            "{run_id}"
+        );
+    }
+    let gone = SignalTarget::Key("no-such-key".to_owned());
+    let err = store
+        .signal(&gone, "go", &json!(1), "s2", 98_600)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, blok_engine::CODE_RUN_NOT_FOUND);
 }

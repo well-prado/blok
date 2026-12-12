@@ -14,8 +14,9 @@ use async_trait::async_trait;
 use blok_domain::BlokError;
 use blok_engine::{
     ConcurrencyLeaseStore, DispatchItem, DispatchStatus, DispatchStore, Fence, IdempotencyStore,
-    MetadataRecord, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus,
-    StudioMetadataStore, TraceQuery, TraceRun, TraceSpan, TraceStore, UndoEntry, run_backoff_ms,
+    MetadataRecord, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus, Signal,
+    SignalTarget, StudioMetadataStore, TraceQuery, TraceRun, TraceSpan, TraceStore, UndoEntry,
+    run_backoff_ms, run_key_busy,
 };
 use serde_json::Value;
 
@@ -31,12 +32,27 @@ struct MemoryState {
     undos: BTreeMap<String, Vec<UndoEntry>>,
     /// Each run's events, with a `succeeded` per stored step, oldest first.
     events: BTreeMap<String, Vec<RunEvent>>,
+    /// Signals by run and dedupe key.
+    signals: BTreeMap<(String, String), StoredSignal>,
     idempotency: BTreeMap<IdemKey, (Value, Option<u64>)>,
     leases: BTreeMap<LeaseBucketKey, BTreeMap<String, u64>>,
     dispatch: Vec<DispatchItem>,
     trace_runs: BTreeMap<String, TraceRun>,
     trace_spans: BTreeMap<String, Vec<TraceSpan>>,
     metadata: BTreeMap<MetaKey, MetadataRecord>,
+}
+
+#[derive(Debug, Clone)]
+struct StoredSignal {
+    name: String,
+    payload: Value,
+    at_ms: u64,
+    /// The wait that took it.
+    taken_by: Option<String>,
+}
+
+fn is_open(run: &RunRecord) -> bool {
+    matches!(run.status, RunStatus::Running | RunStatus::Waiting)
 }
 
 /// Shared in-memory store implementing all 6 segregated ISP traits.
@@ -114,6 +130,14 @@ impl RunJournal for MemoryStore {
             existing.wakeup_at_ms = None;
             existing.updated_at_ms = record.updated_at_ms;
             return Ok(existing.lease.clone());
+        }
+        if let Some(key) = &record.run_key
+            && st
+                .runs
+                .values()
+                .any(|run| run.run_key.as_ref() == Some(key) && is_open(run))
+        {
+            return Err(run_key_busy(key, "store.memory"));
         }
         st.runs.insert(record.run_id.clone(), record.clone());
         Ok(record.lease.clone())
@@ -224,6 +248,7 @@ impl RunJournal for MemoryStore {
         step_key: &str,
         wakeup_at_ms: Option<u64>,
         updated_at_ms: u64,
+        events: &[String],
     ) -> Result<(), BlokError> {
         let mut st = self.write()?;
         let run = st.fenced(fence)?;
@@ -236,7 +261,82 @@ impl RunJournal for MemoryStore {
             next_at_ms: wakeup_at_ms,
             ..RunLease::default()
         };
+        // A signal it waits for that came already wakes it now.
+        let arrived = st.signals.iter().any(|((run_id, _), signal)| {
+            run_id == &fence.run_id && signal.taken_by.is_none() && events.contains(&signal.name)
+        });
+        if arrived && let Some(run) = st.runs.get_mut(&fence.run_id) {
+            run.lease.next_at_ms = Some(updated_at_ms);
+        }
         Ok(())
+    }
+
+    async fn signal(
+        &self,
+        target: &SignalTarget,
+        name: &str,
+        payload: &Value,
+        dedupe_key: &str,
+        at_ms: u64,
+    ) -> Result<String, BlokError> {
+        let mut st = self.write()?;
+        let found = st.runs.values_mut().find(|run| {
+            is_open(run)
+                && match target {
+                    SignalTarget::Run(id) => &run.run_id == id,
+                    SignalTarget::Key(key) => run.run_key.as_ref() == Some(key),
+                }
+        });
+        let Some(run) = found else {
+            return Err(target.not_found());
+        };
+        let run_id = run.run_id.clone();
+        let fresh = !st
+            .signals
+            .contains_key(&(run_id.clone(), dedupe_key.to_owned()));
+        if fresh {
+            if let Some(run) = st.runs.get_mut(&run_id)
+                && run.status == RunStatus::Waiting
+            {
+                run.lease.next_at_ms = Some(at_ms);
+            }
+            let signal = StoredSignal {
+                name: name.to_owned(),
+                payload: payload.clone(),
+                at_ms,
+                taken_by: None,
+            };
+            st.signals
+                .insert((run_id.clone(), dedupe_key.to_owned()), signal);
+        }
+        Ok(run_id)
+    }
+
+    async fn take_signal(
+        &self,
+        fence: &Fence,
+        name: &str,
+        step_key: &str,
+    ) -> Result<Option<Signal>, BlokError> {
+        let mut st = self.write()?;
+        st.fenced(fence)?;
+        let mine = |signal: &StoredSignal| signal.taken_by.as_deref() == Some(step_key);
+        let pick = st
+            .signals
+            .iter_mut()
+            .filter(|((run_id, _), signal)| {
+                run_id == &fence.run_id
+                    && signal.name == name
+                    && (mine(signal) || signal.taken_by.is_none())
+            })
+            .min_by_key(|((_, dedupe), signal)| (!mine(signal), signal.at_ms, dedupe.clone()));
+        Ok(pick.map(|(_, signal)| {
+            signal.taken_by = Some(step_key.to_owned());
+            Signal {
+                payload: signal.payload.clone(),
+                at_ms: signal.at_ms,
+            }
+        }))
     }
 
     async fn claim_runs(

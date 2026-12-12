@@ -111,6 +111,9 @@ pub struct RunRecord {
     pub error: Option<String>,
     pub wakeup_step_key: Option<String>,
     pub wakeup_at_ms: Option<u64>,
+    /// At most one unfinished run holds a key (ADR 0022); signals can name the run by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_key: Option<String>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
     #[serde(flatten)]
@@ -142,6 +145,55 @@ pub const RUN_LEASE_MS: u64 = 30_000;
 
 /// ADR 0022 default attempts of a run whose failing step's contract sets no `retries`.
 pub const RUN_MAX_ATTEMPTS: u64 = 5;
+
+/// Starting a run on a key that an unfinished run holds.
+pub const CODE_RUN_KEY_BUSY: &str = "run_key_busy";
+/// An `event` wait whose timeout passed before its signal came.
+pub const CODE_WAIT_TIMEOUT: &str = "wait_timeout";
+/// A signal for a run that does not exist or has finished.
+pub const CODE_RUN_NOT_FOUND: &str = "run_not_found";
+
+/// The error for a run started on `key` while an unfinished run holds it.
+pub fn run_key_busy(key: &str, node: &str) -> BlokError {
+    BlokError::new(
+        CODE_RUN_KEY_BUSY,
+        format!("An unfinished run holds the key \"{key}\"."),
+        node,
+        blok_domain::ErrorCategory::Conflict,
+    )
+    .with_retryable(false)
+}
+
+/// Where a signal goes: a run by id, or the unfinished run that holds a key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignalTarget {
+    Run(String),
+    Key(String),
+}
+
+/// A signal a wait took: its payload and when it arrived.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Signal {
+    pub payload: Value,
+    pub at_ms: u64,
+}
+
+impl SignalTarget {
+    /// The error for a signal no unfinished run takes.
+    pub fn not_found(&self) -> BlokError {
+        let (what, id) = match self {
+            Self::Run(id) => ("run", id),
+            Self::Key(key) => ("run with key", key),
+        };
+        BlokError::new(
+            CODE_RUN_NOT_FOUND,
+            format!("No unfinished {what} \"{id}\" to signal."),
+            "run/signal",
+            blok_domain::ErrorCategory::NotFound,
+        )
+    }
+}
 
 /// The ADR 0022 base backoff of attempt `n`, `min(2^n, 600)` s, in ms; `run_backoff_ms` jitters it.
 #[must_use]
@@ -293,13 +345,15 @@ pub trait RunJournal: Send + Sync {
     ) -> Result<(), BlokError>;
     async fn list_undos(&self, run_id: &str) -> Result<Vec<UndoEntry>, BlokError>;
     /// Suspends the run until `wakeup_at_ms` (`None`: until resumed): status `waiting`,
-    /// `next_at_ms` the wake-up, lease released, `attempt` back to 0.
+    /// `next_at_ms` the wake-up, lease released, `attempt` back to 0. A compare-and-set: when a
+    /// signal named in `events` is waiting for the run, it wakes now (`updated_at_ms`) instead.
     async fn schedule_wakeup(
         &self,
         fence: &Fence,
         step_key: &str,
         wakeup_at_ms: Option<u64>,
         updated_at_ms: u64,
+        events: &[String],
     ) -> Result<(), BlokError>;
     /// Claims up to `limit` runs in status `running` or `waiting` whose `next_at_ms` is past and
     /// whose lease is empty or expired, in one statement: sets the owner and the lease until
@@ -312,6 +366,28 @@ pub trait RunJournal: Send + Sync {
         lease_ms: u64,
         limit: u32,
     ) -> Result<Vec<RunRecord>, BlokError>;
+    /// Records a signal for an unfinished run and wakes the run if it waits, in one atomic write.
+    /// A `dedupe_key` the run already holds is ignored. Returns the run's id.
+    async fn signal(
+        &self,
+        target: &SignalTarget,
+        _name: &str,
+        _payload: &Value,
+        _dedupe_key: &str,
+        _at_ms: u64,
+    ) -> Result<String, BlokError> {
+        Err(target.not_found())
+    }
+    /// The signal `name` that wait `step_key` takes: the one it took before, else the oldest
+    /// one no wait took, now its own. `None` when there is none.
+    async fn take_signal(
+        &self,
+        _fence: &Fence,
+        _name: &str,
+        _step_key: &str,
+    ) -> Result<Option<Signal>, BlokError> {
+        Ok(None)
+    }
     /// Drops the lease of a run that will try again, recording the error that stopped this
     /// attempt. `next_at_ms` stays: the retry the claim wrote, or none for a caller's retries.
     /// A store without it lets the lease expire.

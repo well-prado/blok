@@ -17,6 +17,8 @@ pub struct NodeContext {
     pub log: Arc<dyn Logger>,
     pub connections: ResolvedConnections,
     pub run_id: Option<String>,
+    /// The calling step's key in the run's journal: the same on every replay of that step.
+    pub step_key: Option<String>,
     /// The project database, only for nodes whose contract declares `effects: ["db"]` (ADR 0020).
     pub sql: Option<Arc<dyn SqlGateway>>,
 }
@@ -41,6 +43,7 @@ impl NodeContext {
             log,
             connections: BTreeMap::new(),
             run_id: None,
+            step_key: None,
             sql: None,
         }
     }
@@ -90,4 +93,7 @@ pub struct CallOptions {
     /// The caller retries this run itself, up to this many attempts (a queue job): the claim
     /// never takes it, and a retryable error releases it before the last attempt.
     pub caller_retries: Option<u32>,
+    /// The run's key (ADR 0022): starting a run on a key an unfinished run holds fails with
+    /// `run_key_busy`.
+    pub run_key: Option<String>,
 }

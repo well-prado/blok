@@ -76,6 +76,13 @@ impl<'a> Next<'a> {
         } else {
             let mut ctx = NodeContext::new(call.handler.contract().clone(), Arc::clone(&call.log));
             ctx.connections = call.connections;
+            ctx.step_key = call
+                .options
+                .key
+                .map(|key| match &call.options.step_key_prefix {
+                    Some(prefix) => format!("{prefix}:{key}"),
+                    None => key,
+                });
             ctx.run_id = call.options.run_id;
             ctx.sql = call.sql;
             match call.handler.run(call.input, &ctx).await {

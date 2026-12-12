@@ -50,6 +50,7 @@ async fn make_legacy(store: &SqlStore) {
         "DROP TABLE blok_schema_migrations",
         "DROP TABLE blok_workflow_plans",
         "DROP TABLE blok_run_events",
+        "DROP TABLE blok_run_signals",
         "DROP TABLE blok_run_steps",
         "DROP TABLE blok_runs",
         "CREATE TABLE blok_runs (
@@ -85,7 +86,8 @@ async fn sqlite_records_each_host_migration_once() {
         { "scope": "host", "version": 1, "name": "initial" },
         { "scope": "host", "version": 2, "name": "stored_plans" },
         { "scope": "host", "version": 3, "name": "run_leases" },
-        { "scope": "host", "version": 4, "name": "run_events" }
+        { "scope": "host", "version": 4, "name": "run_events" },
+        { "scope": "host", "version": 5, "name": "run_signals" }
     ]);
     assert_eq!(host_migrations(&store).await, expected);
     store.migrate().await.unwrap();

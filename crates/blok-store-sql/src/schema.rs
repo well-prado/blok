@@ -77,6 +77,25 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
             "ALTER TABLE blok_run_steps ADD COLUMN at_ms BIGINT",
         ],
     },
+    Migration {
+        version: 5,
+        name: "run_signals",
+        statements: &[
+            "ALTER TABLE blok_runs ADD COLUMN run_key TEXT",
+            // At most one unfinished run per key (ADR 0022).
+            "CREATE UNIQUE INDEX blok_runs_open_key ON blok_runs (run_key)
+                WHERE status IN ('running', 'waiting')",
+            "CREATE TABLE blok_run_signals (
+                run_id TEXT NOT NULL,
+                dedupe_key TEXT NOT NULL,
+                name TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                at_ms BIGINT NOT NULL,
+                taken_by TEXT,
+                PRIMARY KEY (run_id, dedupe_key)
+            )",
+        ],
+    },
 ];
 
 /// Version 1: the DDL that existed before migrations, all `IF NOT EXISTS`, so a database created

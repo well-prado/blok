@@ -324,6 +324,18 @@ async fn blok_server_enforces_runtime_readiness_and_serves_http_health_and_studi
     .unwrap();
     assert!(spans_json["spans"].as_array().unwrap().len() >= 2);
 
+    // A signal for a key no unfinished run holds (ADR 0022).
+    let signal_res = app
+        .clone()
+        .oneshot(
+            Request::post("/__blok/api/keys/order-9/signals/paid")
+                .body(Body::from(r#"{"ok":true}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(signal_res.status(), StatusCode::NOT_FOUND);
+
     let put_meta = app
         .clone()
         .oneshot(

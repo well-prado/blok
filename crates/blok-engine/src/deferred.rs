@@ -19,7 +19,8 @@ use blok_domain::{BlokError, CODE_LEASE_LOST};
 use serde_json::Value;
 
 use crate::ports::{
-    Fence, RunEvent, RunJournal, RunLease, RunRecord, RunStatus, UndoEntry, jitter_permille,
+    Fence, RunEvent, RunJournal, RunLease, RunRecord, RunStatus, Signal, SignalTarget, UndoEntry,
+    jitter_permille,
 };
 
 type Pending = HashMap<String, Deferred>;
@@ -65,16 +66,16 @@ fn lock(pending: &Mutex<Pending>) -> MutexGuard<'_, Pending> {
 
 /// Runs `write` until it lands. A refused fence ends it at once; a store that keeps failing for
 /// `patience` ends it as a lost lease too, since the renewals failed with it.
-async fn retried<F, Fut>(run_id: &str, patience: Duration, mut write: F) -> Result<(), BlokError>
+async fn retried<F, Fut, T>(run_id: &str, patience: Duration, mut write: F) -> Result<T, BlokError>
 where
     F: FnMut() -> Fut,
-    Fut: Future<Output = Result<(), BlokError>>,
+    Fut: Future<Output = Result<T, BlokError>>,
 {
     let deadline = tokio::time::Instant::now() + patience;
     let mut pause_ms: u64 = 50;
     loop {
         let err = match write().await {
-            Ok(()) => return Ok(()),
+            Ok(out) => return Ok(out),
             Err(err) if err.code == CODE_LEASE_LOST => return Err(err),
             Err(err) => err,
         };
@@ -265,11 +266,38 @@ impl RunJournal for DeferredJournal {
         step_key: &str,
         wakeup_at_ms: Option<u64>,
         updated_at_ms: u64,
+        events: &[String],
     ) -> Result<(), BlokError> {
         self.flush(fence).await?;
         retried(&fence.run_id, self.patience, || {
             self.inner
-                .schedule_wakeup(fence, step_key, wakeup_at_ms, updated_at_ms)
+                .schedule_wakeup(fence, step_key, wakeup_at_ms, updated_at_ms, events)
+        })
+        .await
+    }
+
+    async fn signal(
+        &self,
+        target: &SignalTarget,
+        name: &str,
+        payload: &Value,
+        dedupe_key: &str,
+        at_ms: u64,
+    ) -> Result<String, BlokError> {
+        self.inner
+            .signal(target, name, payload, dedupe_key, at_ms)
+            .await
+    }
+
+    async fn take_signal(
+        &self,
+        fence: &Fence,
+        name: &str,
+        step_key: &str,
+    ) -> Result<Option<Signal>, BlokError> {
+        self.flush(fence).await?;
+        retried(&fence.run_id, self.patience, || {
+            self.inner.take_signal(fence, name, step_key)
         })
         .await
     }
@@ -379,6 +407,7 @@ mod tests {
             _: &str,
             _: Option<u64>,
             _: u64,
+            _: &[String],
         ) -> Result<(), BlokError> {
             Ok(())
         }

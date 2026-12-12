@@ -127,6 +127,7 @@ where
             log: Arc::clone(&ctx.log),
             connections: ctx.connections.clone(),
             run_id: ctx.run_id.clone(),
+            step_key: ctx.step_key.clone(),
             sql: ctx.sql.clone(),
         };
         (self.func)(input, owned).await

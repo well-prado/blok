@@ -164,6 +164,17 @@ P0-13); P0-14 grows with each task from P0-5 on; P0-2, P0-15 and P0-16 are indep
   required in `serve`).
 - Tests: a signal sent mid-step is not lost; a duplicated signal from a replayed step is ignored; a signal by
   key reaches the open run.
+- Done, with these differences:
+  - `signal` and the suspension's compare-and-set are short transactions, not single statements.
+    `signal` holds the run's row while it inserts, so a suspension in flight sees it.
+  - When a suspension finds its signal already there, the run wakes at once through the claim
+    (`next_at_ms` = now) rather than continuing in the same call: the caller still gets `202 suspended`.
+  - The signal a wait took is marked with the wait's key (`taken_by`), so a replay reads the same one;
+    no `signal_consumed` event is written.
+  - A run gets its key from `CallOptions.run_key`; no trigger sets it yet (P0-10 brings `run/start@1`).
+    A second unfinished run on a key fails with `run_key_busy`.
+  - `wait_timeout` fails the run (a parent step's `onError` sees it when the wait is in a child
+    workflow); a wait has no `onError` of its own.
 
 ### P0-10 Child runs and per-key queueing — M
 

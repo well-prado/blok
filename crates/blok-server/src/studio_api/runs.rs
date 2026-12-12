@@ -1,10 +1,11 @@
 //! Studio Runs, Metrics & Durable Replay API (`/__blok/runs*`, `/__blok/metrics`, `/__blok/api/runs*`).
 
+use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use blok_engine::TraceQuery;
+use blok_engine::{CODE_RUN_NOT_FOUND, SignalTarget, TraceQuery};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -28,6 +29,65 @@ pub fn router() -> Router<StudioState> {
         .route("/__blok/api/runs/:id", get(get_run))
         .route("/__blok/api/runs/:id/spans", get(get_spans))
         .route("/__blok/api/runs/:id/resume", post(resume_run))
+        .route("/__blok/api/runs/:id/signals/:name", post(signal_run))
+        .route("/__blok/api/keys/:key/signals/:name", post(signal_key))
+}
+
+/// Signals a run by id; the body is the payload, `Idempotency-Key` its dedupe key (ADR 0022).
+async fn signal_run(
+    State(state): State<StudioState>,
+    Path((run_id, name)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> (StatusCode, Json<Value>) {
+    send_signal(&state, SignalTarget::Run(run_id), &name, &headers, &body).await
+}
+
+/// Signals the unfinished run that holds a key.
+async fn signal_key(
+    State(state): State<StudioState>,
+    Path((key, name)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> (StatusCode, Json<Value>) {
+    send_signal(&state, SignalTarget::Key(key), &name, &headers, &body).await
+}
+
+async fn send_signal(
+    state: &StudioState,
+    target: SignalTarget,
+    name: &str,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> (StatusCode, Json<Value>) {
+    let payload = if body.is_empty() {
+        Value::Null
+    } else {
+        match serde_json::from_slice(body) {
+            Ok(payload) => payload,
+            Err(err) => {
+                let reply = json!({ "error": "invalid_json", "message": err.to_string() });
+                return (StatusCode::BAD_REQUEST, Json(reply));
+            }
+        }
+    };
+    let dedupe = headers
+        .get("idempotency-key")
+        .and_then(|value| value.to_str().ok());
+    match state.engine.signal(&target, name, &payload, dedupe).await {
+        Ok(run) => (StatusCode::ACCEPTED, Json(json!({ "run": run }))),
+        Err(err) => {
+            let status = if err.code == CODE_RUN_NOT_FOUND {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
+            (
+                status,
+                Json(json!({ "error": err.code, "message": err.message })),
+            )
+        }
+    }
 }
 
 async fn list_runs(

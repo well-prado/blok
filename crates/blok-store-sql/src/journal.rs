@@ -5,8 +5,8 @@ use std::collections::HashSet;
 use async_trait::async_trait;
 use blok_domain::BlokError;
 use blok_engine::{
-    Fence, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus, UndoEntry,
-    jitter_permille,
+    Fence, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus, Signal,
+    SignalTarget, UndoEntry, jitter_permille, run_key_busy,
 };
 use serde_json::Value;
 use sqlx::any::AnyRow;
@@ -37,8 +37,9 @@ impl RunJournal for SqlStore {
         let sql = "INSERT INTO blok_runs
                 (run_id, workflow_id, status, input_json, auth_json, output_json, error_text,
                  wakeup_step_key, wakeup_at_ms, created_at_ms, updated_at_ms, plan_hash,
-                 owner, generation, attempt, lease_until_ms, next_at_ms)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+                 owner, generation, attempt, lease_until_ms, next_at_ms, run_key)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
+                 $18)
              ON CONFLICT (run_id) DO UPDATE SET
                 plan_hash = COALESCE(blok_runs.plan_hash, EXCLUDED.plan_hash),
                 status = 'running',
@@ -73,9 +74,10 @@ impl RunJournal for SqlStore {
             .bind(to_i64(lease.attempt))
             .bind(lease.lease_until_ms.map(to_i64))
             .bind(lease.next_at_ms.map(to_i64))
+            .bind(record.run_key.as_deref())
             .fetch_one(&mut *self.conn().await?)
             .await
-            .map_err(|e| map_sql_err("start_run", &e))?;
+            .map_err(|e| start_run_error(record, &e))?;
         decode_lease(&row)
     }
 
@@ -308,7 +310,9 @@ impl RunJournal for SqlStore {
         step_key: &str,
         wakeup_at_ms: Option<u64>,
         updated_at_ms: u64,
+        events: &[String],
     ) -> Result<(), BlokError> {
+        let mut conn = self.conn().await?;
         let done = sqlx::query(
             "UPDATE blok_runs
              SET status = 'waiting', wakeup_step_key = $1, wakeup_at_ms = $2, updated_at_ms = $3,
@@ -320,10 +324,151 @@ impl RunJournal for SqlStore {
         .bind(to_i64(updated_at_ms))
         .bind(&fence.run_id)
         .bind(to_i64(fence.generation))
-        .execute(&mut *self.conn().await?)
+        .execute(&mut *conn)
         .await
         .map_err(|e| map_sql_err("schedule_wakeup", &e))?;
-        fenced(done.rows_affected(), fence)
+        fenced(done.rows_affected(), fence)?;
+        if events.is_empty() {
+            return Ok(());
+        }
+        // The compare-and-set, as its own statement so it sees every signal committed by now: a
+        // signal still in flight holds the run's row, so it lands after this and wakes the run.
+        let names: Vec<String> = (0..events.len()).map(|i| format!("${}", i + 4)).collect();
+        let sql = format!(
+            "UPDATE blok_runs SET next_at_ms = $1
+             WHERE run_id = $2 AND generation = $3 AND status = 'waiting' AND EXISTS (
+                 SELECT 1 FROM blok_run_signals s
+                 WHERE s.run_id = $2 AND s.taken_by IS NULL AND s.name IN ({}))",
+            names.join(", ")
+        );
+        let mut query = sqlx::query(&sql)
+            .bind(to_i64(updated_at_ms))
+            .bind(&fence.run_id)
+            .bind(to_i64(fence.generation));
+        for event in events {
+            query = query.bind(event);
+        }
+        query
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| map_sql_err("schedule_wakeup.signals", &e))?;
+        Ok(())
+    }
+
+    async fn signal(
+        &self,
+        target: &SignalTarget,
+        name: &str,
+        payload: &Value,
+        dedupe_key: &str,
+        at_ms: u64,
+    ) -> Result<String, BlokError> {
+        let payload_json =
+            serde_json::to_string(payload).map_err(|e| map_json_err("signal", &e))?;
+        let (column, id) = match target {
+            SignalTarget::Run(id) => ("run_id", id),
+            SignalTarget::Key(key) => ("run_key", key),
+        };
+        let mut conn = self.conn().await?;
+        let mut tx = conn
+            .begin()
+            .await
+            .map_err(|e| map_sql_err("signal.begin", &e))?;
+        // Holds the run's row until commit, so a suspension in flight sees this signal.
+        let held = sqlx::query(&format!(
+            "UPDATE blok_runs SET updated_at_ms = updated_at_ms
+             WHERE {column} = $1 AND status IN ('running', 'waiting')
+             RETURNING run_id, status"
+        ))
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| map_sql_err("signal.run", &e))?;
+        let Some(held) = held else {
+            return Err(target.not_found());
+        };
+        let text = |col: &str| -> Result<String, BlokError> {
+            held.try_get(col).map_err(|e| map_sql_err("signal.run", &e))
+        };
+        let (run_id, status) = (text("run_id")?, text("status")?);
+        let landed = sqlx::query(
+            "INSERT INTO blok_run_signals (run_id, dedupe_key, name, payload_json, at_ms)
+             VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (run_id, dedupe_key) DO NOTHING",
+        )
+        .bind(&run_id)
+        .bind(dedupe_key)
+        .bind(name)
+        .bind(payload_json)
+        .bind(to_i64(at_ms))
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| map_sql_err("signal.insert", &e))?
+        .rows_affected();
+        if landed > 0 && status == "waiting" {
+            sqlx::query("UPDATE blok_runs SET next_at_ms = $1 WHERE run_id = $2")
+                .bind(to_i64(at_ms))
+                .bind(&run_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| map_sql_err("signal.wake", &e))?;
+        }
+        tx.commit()
+            .await
+            .map_err(|e| map_sql_err("signal.commit", &e))?;
+        Ok(run_id)
+    }
+
+    async fn take_signal(
+        &self,
+        fence: &Fence,
+        name: &str,
+        step_key: &str,
+    ) -> Result<Option<Signal>, BlokError> {
+        let mut conn = self.conn().await?;
+        // The signal this wait took before: a replay reads it again.
+        let taken = sqlx::query(
+            "SELECT payload_json, at_ms FROM blok_run_signals WHERE run_id = $1 AND taken_by = $2",
+        )
+        .bind(&fence.run_id)
+        .bind(step_key)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(|e| map_sql_err("take_signal.taken", &e))?;
+        let row = match taken {
+            Some(row) => Some(row),
+            None => sqlx::query(
+                "UPDATE blok_run_signals SET taken_by = $2
+                 WHERE run_id = $1 AND taken_by IS NULL AND dedupe_key = (
+                     SELECT dedupe_key FROM blok_run_signals
+                     WHERE run_id = $1 AND name = $3 AND taken_by IS NULL
+                     ORDER BY at_ms, dedupe_key LIMIT 1)
+                   AND EXISTS (SELECT 1 FROM blok_runs WHERE run_id = $1 AND generation = $4)
+                 RETURNING payload_json, at_ms",
+            )
+            .bind(&fence.run_id)
+            .bind(step_key)
+            .bind(name)
+            .bind(to_i64(fence.generation))
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(|e| map_sql_err("take_signal", &e))?,
+        };
+        let Some(row) = row else {
+            check_fence(&mut conn, fence).await?;
+            return Ok(None);
+        };
+        let payload: String = row
+            .try_get("payload_json")
+            .map_err(|e| map_sql_err("take_signal.payload", &e))?;
+        let at_ms: i64 = row
+            .try_get("at_ms")
+            .map_err(|e| map_sql_err("take_signal.at", &e))?;
+        Ok(Some(Signal {
+            payload: serde_json::from_str(&payload)
+                .map_err(|e| map_json_err("take_signal.payload", &e))?,
+            at_ms: from_i64(at_ms),
+        }))
     }
 
     async fn claim_runs(
@@ -472,6 +617,16 @@ fn fenced(rows_affected: u64, fence: &Fence) -> Result<(), BlokError> {
 ///
 /// No row lock: an insert racing a claim may still land, and that is harmless, since the step or
 /// event it records really happened and the first write wins. Updates re-check their row.
+/// A run started on a key an unfinished run holds breaks the open-key index.
+fn start_run_error(record: &RunRecord, e: &sqlx::Error) -> BlokError {
+    match (&record.run_key, e) {
+        (Some(key), sqlx::Error::Database(db)) if db.is_unique_violation() => {
+            run_key_busy(key, "store.sql")
+        }
+        _ => map_sql_err("start_run", e),
+    }
+}
+
 async fn check_fence(conn: &mut AnyConnection, fence: &Fence) -> Result<(), BlokError> {
     let generation: Option<i64> =
         sqlx::query_scalar("SELECT generation FROM blok_runs WHERE run_id = $1")
@@ -537,6 +692,9 @@ fn decode_run_row(row: &AnyRow) -> Result<RunRecord, BlokError> {
             .try_get::<Option<i64>, _>("wakeup_at_ms")
             .map_err(|e| map_sql_err("decode_run.wake_at", &e))?
             .map(from_i64),
+        run_key: row
+            .try_get("run_key")
+            .map_err(|e| map_sql_err("decode_run.key", &e))?,
         created_at_ms: from_i64(
             row.try_get("created_at_ms")
                 .map_err(|e| map_sql_err("decode_run.created", &e))?,
@@ -567,7 +725,7 @@ fn decode_lease(row: &AnyRow) -> Result<RunLease, BlokError> {
 
 const RUN_COLUMNS: &str = "run_id, workflow_id, status, input_json, auth_json, output_json, \
     error_text, wakeup_step_key, wakeup_at_ms, created_at_ms, updated_at_ms, plan_hash, owner, \
-    generation, attempt, lease_until_ms, next_at_ms";
+    generation, attempt, lease_until_ms, next_at_ms, run_key";
 
 /// How a run ended, as `complete_run` records it.
 struct RunEnd<'a> {

@@ -338,7 +338,12 @@ pub fn cmd_doctor(project_dir: &Path, probe: &dyn HostBinaryProbe) -> Result<Str
     let readiness = mgr.check_project_readiness(&project.runtimes, probe);
     let lock_problems = verify_lockfile_integrity(project_dir)?;
     let loaded = load_project_units(project_dir)?;
-    let (wf_problems, _) = check_workflows(&loaded.workflows, &loaded.contracts);
+    // System nodes (`run/signal@1`) come with every engine that has a journal.
+    let mut contracts = loaded.contracts.clone();
+    for contract in blok_engine::system_contracts() {
+        contracts.entry(contract.id.clone()).or_insert(contract);
+    }
+    let (wf_problems, _) = check_workflows(&loaded.workflows, &contracts);
 
     let mut failures = Vec::new();
     if !readiness.ready {

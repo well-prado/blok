@@ -565,6 +565,7 @@ async fn durable_wait_and_resume_preserves_authenticated_principal() {
                     duration: Some("1ms".to_owned()),
                     until: None,
                     event: None,
+                    timeout: None,
                 },
             }),
             Entry::Step(Step {

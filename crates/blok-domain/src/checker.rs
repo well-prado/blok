@@ -440,6 +440,10 @@ impl<'a> WorkflowChecker<'a> {
                 }
                 Entry::Wait(wait) => {
                     self.check_wait(wait, in_tx);
+                    // A named event wait's output, `{payload, at}`, reads as `${name.payload}`.
+                    if let (Some(name), Some(_)) = (&wait.name, &wait.wait.event) {
+                        visible.insert(name.clone(), None);
+                    }
                 }
                 Entry::Step(step) => {
                     self.walk_step(step, &mut visible, certain, counts, in_tx, lookup);
@@ -454,9 +458,25 @@ impl<'a> WorkflowChecker<'a> {
             self.problems
                 .push("a \"wait\" entry cannot run inside a \"transaction\" block.".to_owned());
         }
-        if wait.wait.duration.is_none() && wait.wait.until.is_none() {
-            self.problems
-                .push("\"wait\" must specify either \"for\" or \"until\".".to_owned());
+        let spec = &wait.wait;
+        let kinds = [
+            spec.duration.is_some(),
+            spec.until.is_some(),
+            spec.event.is_some(),
+        ];
+        if kinds.iter().filter(|set| **set).count() != 1 {
+            self.problems.push(
+                "\"wait\" must specify exactly one of \"for\", \"until\" or \"event\".".to_owned(),
+            );
+        }
+        if let Some(timeout) = &spec.timeout {
+            if spec.event.is_none() {
+                self.problems
+                    .push("\"wait.timeout\" only applies to an \"event\" wait.".to_owned());
+            } else if parse_duration_ms(timeout).is_err() {
+                self.problems
+                    .push(format!("invalid \"wait.timeout\" duration \"{timeout}\"."));
+            }
         }
         if let Some(dur) = &wait.wait.duration
             && !dur.contains("${")

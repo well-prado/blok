@@ -6,10 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use blok_domain::{
-    BlokError, Branch, CODE_WORKFLOW_SUSPENDED, Entry, Lookup, NodeContract, Scope, Span, Step,
-    UnitKind, WaitEntry, Workflow, WorkflowShape, check_workflows, coerce_request, dig_json,
-    eval_condition, normalize_json_value, parse_duration_ms, parse_rfc3339_ms, render_json,
-    render_string, required_paths,
+    BlokError, Branch, CODE_WORKFLOW_SUSPENDED, Entry, ErrorCategory, Lookup, NodeContract, Scope,
+    Span, Step, UnitKind, WaitEntry, Workflow, WorkflowShape, check_workflows, coerce_request,
+    dig_json, eval_condition, normalize_json_value, parse_duration_ms, parse_rfc3339_ms,
+    render_json, render_string, required_paths,
 };
 use futures::future::join_all;
 use serde_json::{Map, Value, json};
@@ -23,15 +23,16 @@ use crate::layers::{
 };
 use crate::plan::{LoadedWorkflow, RunPlan, seal_plans};
 use crate::ports::{
-    Clock, Fence, IdempotencyStore, Logger, MemorySecretStore, NodeHandler, NoopLogger,
-    NoopSpanSink, RUN_LEASE_MS, RUN_MAX_ATTEMPTS, RunEvent, RunEventKind, RunJournal, RunLease,
-    RunRecord, RunStatus, SecretStore, SpanSink, SqlGateway, SystemClock, TraceRun, TraceStore,
-    run_backoff_ms,
+    CODE_WAIT_TIMEOUT, Clock, Fence, IdempotencyStore, Logger, MemorySecretStore, NodeHandler,
+    NoopLogger, NoopSpanSink, RUN_LEASE_MS, RUN_MAX_ATTEMPTS, RunEvent, RunEventKind, RunJournal,
+    RunLease, RunRecord, RunStatus, SecretStore, SignalTarget, SpanSink, SqlGateway, SystemClock,
+    TraceRun, TraceStore, run_backoff_ms,
 };
 use crate::redact::redact_run_input;
 use crate::run_trace::{
     RunTraceSink, collect_spans, inside_traced_run, next_run_id, next_worker_id, persist_run,
 };
+use crate::signal::{SIGNAL_NODE, SignalNode, fresh_dedupe_key};
 
 /// Builder enforcing explicit dependency injection (DIP — zero singletons, zero `std::env`).
 pub struct EngineBuilder {
@@ -169,7 +170,18 @@ impl EngineBuilder {
     }
 
     /// Validates all workflows statically against node contracts before constructing `Engine`.
-    pub fn build(self) -> Result<(Engine, BTreeMap<String, WorkflowShape>), Vec<String>> {
+    /// An engine with a journal signals runs through `run/signal@1`, unless the project has one.
+    fn register_system_nodes(&mut self) {
+        if let Some(journal) = &self.journal {
+            let node = SignalNode::new(Arc::clone(journal), Arc::clone(&self.clock));
+            self.nodes
+                .entry(SIGNAL_NODE.to_owned())
+                .or_insert_with(|| Arc::new(node));
+        }
+    }
+
+    pub fn build(mut self) -> Result<(Engine, BTreeMap<String, WorkflowShape>), Vec<String>> {
+        self.register_system_nodes();
         let contracts: BTreeMap<String, NodeContract> = self
             .nodes
             .iter()
@@ -399,6 +411,24 @@ impl Engine {
     }
 
     /// Resumes a suspended or crashed durable workflow run from its `RunJournal`.
+    /// Signals an unfinished run, by id or key, and wakes it if it waits (ADR 0022). A
+    /// `dedupe_key` the run already got is ignored; without one, every call is a new signal.
+    pub async fn signal(
+        &self,
+        target: &SignalTarget,
+        name: &str,
+        payload: &Value,
+        dedupe_key: Option<&str>,
+    ) -> Result<String, BlokError> {
+        let Some(journal) = &self.journal else {
+            return Err(target.not_found());
+        };
+        let dedupe = dedupe_key.map_or_else(fresh_dedupe_key, ToOwned::to_owned);
+        journal
+            .signal(target, name, payload, &dedupe, self.clock.now_ms())
+            .await
+    }
+
     pub async fn resume_run(&self, run_id: &str) -> Result<Value, BlokError> {
         let Some(journal) = &self.journal else {
             return Err(BlokError::new(
@@ -750,13 +780,9 @@ impl Engine {
         let detail = |name: &str| details.and_then(|d| d.get(name)).cloned();
         let key = detail("stepKey").and_then(|v| v.as_str().map(ToOwned::to_owned));
         let at = detail("wakeupAtMs").and_then(|v| v.as_u64());
+        let (key, now) = (key.as_deref().unwrap_or_default(), self.clock.now_ms());
         journal
-            .schedule_wakeup(
-                fence,
-                key.as_deref().unwrap_or_default(),
-                at,
-                self.clock.now_ms(),
-            )
+            .schedule_wakeup(fence, key, at, now, &suspended_events(err))
             .await
     }
 
@@ -823,6 +849,7 @@ impl Engine {
                 error: None,
                 wakeup_step_key: None,
                 wakeup_at_ms: None,
+                run_key: options.run_key.clone(),
                 created_at_ms: now,
                 updated_at_ms: now,
                 // The caller holds the run: if it dies, a worker claims the run once this expires.
@@ -961,18 +988,22 @@ impl Engine {
     }
 
     /// A wait records its target time the first time it is reached; on every replay it passes
-    /// once the clock reached that target, and suspends until it otherwise. Outside a durable
-    /// run it sleeps.
+    /// once the clock reached that target, and suspends until it otherwise. An `event` wait's
+    /// target is its timeout. Outside a durable run a time wait sleeps.
     async fn run_wait(
         &self,
         wf_id: &str,
         wait_key: &str,
         wait: &WaitEntry,
-        scope: &Scope,
+        scope: &mut Scope,
         options: &CallOptions,
     ) -> Result<(), BlokError> {
         let now = self.clock.now_ms();
         let (Some(journal), Some(fence)) = (&self.journal, &options.fence) else {
+            if wait.wait.event.is_some() {
+                let msg = "An \"event\" wait needs a durable run: a journal and a run id.";
+                return Err(BlokError::invalid_input(msg, wf_id));
+            }
             if let (Some(ms), _) = resolve_wait_target(wait, scope, wf_id, now)?
                 && ms > 0
             {
@@ -984,16 +1015,44 @@ impl Engine {
         let target = if let Some(recorded) = journal.get_step(&fence.run_id, wait_key).await? {
             recorded.get("until").and_then(Value::as_u64)
         } else {
-            let (_, target) = resolve_wait_target(wait, scope, wf_id, now)?;
+            let target = match &wait.wait.timeout {
+                Some(timeout) => parse_duration_ms(timeout)
+                    .map(|ms| Some(now.saturating_add(ms)))
+                    .map_err(|msg| BlokError::invalid_input(msg, wf_id))?,
+                None => resolve_wait_target(wait, scope, wf_id, now)?.1,
+            };
             journal
                 .save_step(fence, wait_key, &json!({ "until": target }))
                 .await?;
             target
         };
-        match target {
-            Some(at) if at > now => Err(suspension(&fence.run_id, wait_key, at, wf_id)),
-            _ => Ok(()),
+        let Some(event) = &wait.wait.event else {
+            return match target {
+                Some(at) if at > now => {
+                    Err(suspension(&fence.run_id, wait_key, Some(at), wf_id, None))
+                }
+                _ => Ok(()),
+            };
+        };
+        if let Some(signal) = journal.take_signal(fence, event, wait_key).await? {
+            if let Some(name) = &wait.name {
+                scope.set(
+                    name,
+                    json!({ "payload": signal.payload, "at": signal.at_ms }),
+                );
+            }
+            return Ok(());
         }
+        if target.is_some_and(|at| at <= now) {
+            return Err(wait_timeout(event, wf_id));
+        }
+        Err(suspension(
+            &fence.run_id,
+            wait_key,
+            target,
+            wf_id,
+            Some(event),
+        ))
     }
 
     async fn run_conditions(
@@ -1036,7 +1095,7 @@ impl Engine {
                     // Each branch's wait has its own key: the branch's position.
                     Entry::Wait(wait) => {
                         let key = wait_key(options, wait, idx);
-                        self.run_wait(wf_id, &key, wait, &branch_scope, options)
+                        self.run_wait(wf_id, &key, wait, &mut branch_scope, options)
                             .await
                     }
                     _ => {
@@ -1058,10 +1117,15 @@ impl Engine {
         let mut first_error: Option<BlokError> = None;
         for (one, branch_scope, branch_undos, res) in outcomes {
             undos.extend(branch_undos);
-            if let Entry::Step(step) = one
-                && let Some(val) = branch_scope.get_root(&step.name)
+            let name = match one {
+                Entry::Step(step) => Some(&step.name),
+                Entry::Wait(wait) => wait.name.as_ref(),
+                _ => None,
+            };
+            if let Some(name) = name
+                && let Some(val) = branch_scope.get_root(name)
             {
-                scope.set(&step.name, val.clone());
+                scope.set(name, val.clone());
             }
             if let Err(err) = res {
                 first_error = Some(reported(first_error, err));
@@ -1258,6 +1322,7 @@ impl Engine {
             plan: parent_options.plan.clone(),
             fence: parent_options.fence.clone(),
             caller_retries: parent_options.caller_retries,
+            run_key: None,
         };
         self.call_with_options(&step.node, payload, child_opts)
             .await
@@ -1314,13 +1379,44 @@ fn wait_key(options: &CallOptions, wait: &WaitEntry, idx: usize) -> String {
     }
 }
 
-/// The suspension of wait `key` until `at`; the run's top level schedules its wake-up.
-fn suspension(run_id: &str, key: &str, at: u64, wf_id: &str) -> BlokError {
-    let mut err = BlokError::suspended(run_id, Some(at), wf_id);
+/// The suspension of wait `key` until `at`, or until signal `event`; the run's top level
+/// schedules its wake-up.
+fn suspension(
+    run_id: &str,
+    key: &str,
+    at: Option<u64>,
+    wf_id: &str,
+    event: Option<&str>,
+) -> BlokError {
+    let mut err = BlokError::suspended(run_id, at, wf_id);
     if let Some(Value::Object(details)) = err.extra.as_mut().and_then(|x| x.details.as_mut()) {
         details.insert("stepKey".to_owned(), json!(key));
+        details.insert(
+            "events".to_owned(),
+            json!(event.into_iter().collect::<Vec<_>>()),
+        );
     }
     err
+}
+
+/// An `event` wait whose timeout passed: not retryable, a replay would time out again.
+fn wait_timeout(event: &str, wf_id: &str) -> BlokError {
+    BlokError::new(
+        CODE_WAIT_TIMEOUT,
+        format!("No \"{event}\" signal came before the wait's timeout."),
+        wf_id,
+        ErrorCategory::Timeout,
+    )
+    .with_retryable(false)
+}
+
+/// The signals a suspension waits for.
+fn suspended_events(err: &BlokError) -> Vec<String> {
+    let details = err.extra.as_ref().and_then(|extra| extra.details.as_ref());
+    details
+        .and_then(|d| d.get("events"))
+        .and_then(|events| serde_json::from_value(events.clone()).ok())
+        .unwrap_or_default()
 }
 
 /// Of the errors of steps that ran side by side, the one their parent reports: the first
@@ -1339,7 +1435,19 @@ fn reported(kept: Option<BlokError>, next: BlokError) -> BlokError {
     let suspended = |err: &BlokError| err.code == CODE_WORKFLOW_SUSPENDED;
     match (suspended(&kept), suspended(&next)) {
         (true, false) => next,
-        (true, true) if wake(&next) < wake(&kept) => next,
+        (true, true) => {
+            // The earliest wake-up, waiting for the signals of both.
+            let events = [suspended_events(&kept), suspended_events(&next)].concat();
+            let mut out = if wake(&next) < wake(&kept) {
+                next
+            } else {
+                kept
+            };
+            if let Some(Value::Object(d)) = out.extra.as_mut().and_then(|x| x.details.as_mut()) {
+                d.insert("events".to_owned(), json!(events));
+            }
+            out
+        }
         _ => kept,
     }
 }
