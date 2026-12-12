@@ -29,6 +29,13 @@ body that cannot be called (every read becomes `val(&read, never)`, where `never
 turns a function into an in-process node whose contract comes from `#[derive(Shape)]` on its input and output.
 TypeScript follows with the same subset, compiled by `blokctl` with the `oxc` parser.
 
+The lowering lives in `blok-lower`, a plain crate: the macro calls it at compile time, and blokctl calls it on
+each `workflows/**/*.rs` file, without compiling, beside the JSON files. A file holds one `#[workflow]` (a file
+without one, such as shared types, is skipped); its id comes from its path, as for JSON, unless `id = ".."` is
+given. A node path names a node of the project: `shop/create-order@1` is `shop::create_order`, `@2` is
+`shop::create_order_v2`. A mistake is reported at its `file:line:column`, and `blokctl dev` reloads an edit
+as it does a JSON edit.
+
 ## Consequences
 
 - Types, autocompletion and go-to-definition on nodes come from the language; the graph checks still run
@@ -37,6 +44,8 @@ TypeScript follows with the same subset, compiled by `blokctl` with the `oxc` pa
 - Conditions take one comparison until the condition grammar grows `&&`, `||` and `!`.
 - A loop runs one step per item, one at a time; a loop of several steps needs a child workflow.
 - Field names are the JSON names: `Shape` refuses `serde(rename..)`.
-- Not done yet: `blokctl dev`/`serve` do not load Rust workflows (only an embedded engine does, through
-  `blok::Register`), nodes in other languages have no generated Rust types, and the TypeScript compiler
-  does not exist.
+- blokctl does not compile a `.rs` workflow, so rustc's type check runs only in a Rust program; in a project,
+  `blokctl check` catches a wrong field (`"order" has no field "centz"`) by step name, not by line.
+- Not done yet: the editor has no Rust types for a project's nodes (that needs the `blok` crate reachable
+  from the project's `Cargo.toml`), a gRPC sidecar's nodes cannot be named from a `.rs` workflow, and the
+  TypeScript compiler does not exist.

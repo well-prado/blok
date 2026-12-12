@@ -17,6 +17,7 @@ members = [
     "crates/blok-registry",
     "crates/blok-cli",
     "crates/blok-macros",
+    "crates/blok-lower",
     "crates/blok",
 ]
 
@@ -42,6 +43,7 @@ blok-server = { path = "crates/blok-server" }
 blok-ffi = { path = "crates/blok-ffi" }
 blok-registry = { path = "crates/blok-registry" }
 blok-macros = { path = "crates/blok-macros" }
+blok-lower = { path = "crates/blok-lower" }
 blok = { path = "crates/blok" }
 clap = { version = "4", features = ["derive"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }

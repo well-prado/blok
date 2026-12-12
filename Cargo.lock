@@ -285,6 +285,7 @@ dependencies = [
  "blok-domain",
  "blok-engine",
  "blok-http",
+ "blok-lower",
  "blok-proto",
  "blok-registry",
  "blok-runtime-grpc",
@@ -364,12 +365,21 @@ dependencies = [
 ]
 
 [[package]]
-name = "blok-macros"
+name = "blok-lower"
 version = "3.0.0-beta.1"
 dependencies = [
  "proc-macro2",
- "quote",
  "serde_json",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "blok-macros"
+version = "3.0.0-beta.1"
+dependencies = [
+ "blok-lower",
+ "proc-macro2",
+ "quote",
  "syn 2.0.119",
 ]
 

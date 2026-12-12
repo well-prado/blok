@@ -1,7 +1,6 @@
 //! Macros of the `blok` crate: workflows written as Rust code that compile to the same graph a
 //! workflow file holds, and nodes whose contracts come from their Rust types.
 mod check;
-mod lower;
 mod node;
 mod shape;
 mod workflow;

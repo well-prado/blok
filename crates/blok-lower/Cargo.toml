@@ -1,0 +1,15 @@
+[package]
+name = "blok-lower"
+description = "Lowers a workflow written as a Rust async fn to the Blok workflow graph, for the #[workflow] macro and for blokctl."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+proc-macro2 = { workspace = true, features = ["span-locations"] }
+serde_json.workspace = true
+syn.workspace = true

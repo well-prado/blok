@@ -123,7 +123,7 @@ pub struct LoadedProject {
     pub workflows: Vec<(String, Workflow)>,
 }
 
-/// Loads all `nodes/**/*.contract.json`, `.blok/packages/**/contract.json`, and `workflows/**/*.json`.
+/// Loads all `nodes/**/*.contract.json`, `.blok/packages/**/contract.json`, and the workflows.
 pub fn load_project_units(project_dir: &Path) -> Result<LoadedProject, BlokError> {
     let mut loaded = LoadedProject::default();
     let mut contract_files = Vec::new();
@@ -150,21 +150,45 @@ pub fn load_project_units(project_dir: &Path) -> Result<LoadedProject, BlokError
         loaded.contracts.insert(contract.id.clone(), contract);
     }
 
+    load_workflows(project_dir, &mut loaded)?;
+    Ok(loaded)
+}
+
+/// Loads `workflows/**/*.json`, and the `#[workflow]` of each `workflows/**/*.rs`, read without
+/// compiling (ADR 0023): its node paths name the project's nodes, `shop::create_order` for
+/// `shop/create-order@1`.
+fn load_workflows(project_dir: &Path, loaded: &mut LoadedProject) -> Result<(), BlokError> {
     let default_http_errors = BlokProjectConfig::load(project_dir)
         .map(|p| p.defaults.http_errors)
         .unwrap_or_default();
-
+    // shortcut: two ids with the same Rust path (`a/b-c@1`, `a/b_c@1`): the later one wins.
+    let node_paths: BTreeMap<String, String> = loaded
+        .contracts
+        .keys()
+        .cloned()
+        .chain(blok_engine::system_contracts().into_iter().map(|c| c.id))
+        .map(|id| (blok_lower::rust_path(&id), id))
+        .collect();
     let wf_root = project_dir.join("workflows");
     let mut wf_files = Vec::new();
     collect_files_with_suffix(&wf_root, ".json", &mut wf_files)?;
+    collect_files_with_suffix(&wf_root, ".rs", &mut wf_files)?;
     for path in wf_files {
         let raw = std::fs::read_to_string(&path).map_err(|e| cli_io("read workflow", &e))?;
-        let mut wf: Workflow = serde_json::from_str(&raw).map_err(|e| {
-            BlokError::invalid_input(
-                format!("Invalid workflow {}: {e}", path.display()),
-                "cli.project",
-            )
-        })?;
+        let (given_id, mut wf) = if path.extension().is_some_and(|e| e == "rs") {
+            match rust_workflow(&path, &raw, &node_paths)? {
+                Some(found) => found,
+                None => continue,
+            }
+        } else {
+            let wf = serde_json::from_str(&raw).map_err(|e| {
+                BlokError::invalid_input(
+                    format!("Invalid workflow {}: {e}", path.display()),
+                    "cli.project",
+                )
+            })?;
+            (None, wf)
+        };
         if !default_http_errors.is_empty()
             && let Some(http) = wf.trigger.as_mut().and_then(|t| t.http.as_mut())
         {
@@ -172,12 +196,41 @@ pub fn load_project_units(project_dir: &Path) -> Result<LoadedProject, BlokError
                 http.errors.entry(code.clone()).or_insert(*status);
             }
         }
-        let key = workflow_key_from_path(&wf_root, &path);
-        let id = workflow_id(&key, &wf);
+        let id =
+            given_id.unwrap_or_else(|| workflow_id(&workflow_key_from_path(&wf_root, &path), &wf));
+        if loaded.workflows.iter().any(|(taken, _)| *taken == id) {
+            let message = format!("{}: another workflow file is {id}", path.display());
+            return Err(BlokError::invalid_input(message, "cli.project"));
+        }
         loaded.workflows.push((id, wf));
     }
+    Ok(())
+}
 
-    Ok(loaded)
+/// The one `#[workflow]` of a Rust workflow file and its `id` option; `None` for a file without
+/// one, such as a module of shared types.
+fn rust_workflow(
+    path: &Path,
+    source: &str,
+    node_paths: &BTreeMap<String, String>,
+) -> Result<Option<(Option<String>, Workflow)>, BlokError> {
+    let invalid =
+        |at: String| BlokError::invalid_input(format!("{}:{at}", path.display()), "cli.project");
+    let mut found = blok_lower::file(source).map_err(|e| invalid(blok_lower::located(&e)))?;
+    if let Some(second) = found.get(1) {
+        return Err(invalid(format!(
+            " one #[workflow] per file: move `{}` to its own file",
+            second.fn_name
+        )));
+    }
+    let Some(mut lowered) = found.pop() else {
+        return Ok(None);
+    };
+    lowered
+        .resolve(|rust| node_paths.get(rust).cloned())
+        .map_err(|e| invalid(blok_lower::located(&e)))?;
+    let wf = serde_json::from_value(lowered.ir).map_err(|e| invalid(format!(" {e}")))?;
+    Ok(Some((lowered.id, wf)))
 }
 
 /// Generates a zero-Java JSON Schema (`project-workflow.schema.json`) listing every loaded node id.
@@ -336,7 +389,9 @@ pub(crate) fn workflow_key_from_path(workflows_root: &Path, file_path: &Path) ->
         .filter_map(|c| c.as_os_str().to_str().map(ToOwned::to_owned))
         .collect();
     if let Some(last) = parts.last_mut()
-        && let Some(stripped) = last.strip_suffix(".json")
+        && let Some(stripped) = last
+            .strip_suffix(".json")
+            .or_else(|| last.strip_suffix(".rs"))
     {
         *last = stripped.to_owned();
     }
@@ -418,6 +473,52 @@ mod tests {
             .unwrap();
         assert_eq!(http.errors.get("not_found"), Some(&404));
         assert_eq!(http.errors.get("forbidden"), Some(&401));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rust_workflow_files_load_with_their_node_paths_read_as_node_ids() {
+        let dir = std::env::temp_dir().join(format!("blok-rust-wf-test-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("nodes/v1/create-order")).unwrap();
+        std::fs::create_dir_all(dir.join("workflows/v1/orders")).unwrap();
+        std::fs::write(
+            dir.join("blok.json"),
+            r#"{"name":"demo","version":"0.1.0"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("nodes/v1/create-order/create-order.contract.json"),
+            r#"{"id":"shop/create-order@1","input":{"type":"object"},"output":{"type":"object"}}"#,
+        )
+        .unwrap();
+        let source = r#"
+use blok::prelude::*;
+
+#[workflow(http = "POST /orders")]
+async fn orders(request: Request<NewOrder>) -> Flow<Order> {
+    let order = step(shop::create_order, NewOrder { sku: request.body.sku }).await?;
+    Ok(order)
+}
+"#;
+        let file = dir.join("workflows/v1/orders/orders.rs");
+        std::fs::write(&file, source).unwrap();
+        let types = "pub struct NewOrder { pub sku: String }\n";
+        std::fs::write(dir.join("workflows/v1/orders/types.rs"), types).unwrap();
+
+        let loaded = load_project_units(&dir).unwrap();
+        assert_eq!(loaded.workflows.len(), 1, "types.rs holds no workflow");
+        let (id, wf) = &loaded.workflows[0];
+        assert_eq!(id, "workflows/orders@1");
+        let wf = serde_json::to_value(wf).unwrap();
+        assert_eq!(wf["steps"][0]["node"], json!("shop/create-order@1"));
+        assert_eq!(wf["trigger"]["http"]["path"], json!("/orders"));
+
+        std::fs::write(&file, source.replace("create_order", "create_ordr")).unwrap();
+        let error = load_project_units(&dir).unwrap_err().message;
+        assert!(
+            error.contains("orders.rs:6:22: `shop::create_ordr` is not a node of this project"),
+            "{error}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

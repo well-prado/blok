@@ -19,7 +19,7 @@ const RESERVED: &[&str] = &["request", "env", "prev", "item", "error", "auth"];
 pub(crate) struct Lowered {
     pub(crate) steps: Vec<Value>,
     pub(crate) result: Option<Value>,
-    /// Each node path once, as written: the macro resolves it to the node's id.
+    /// Each node path once, as written: resolved later to the node's id.
     pub(crate) nodes: Vec<(String, syn::Path)>,
 }
 
@@ -36,7 +36,7 @@ fn error<T>(span: &impl Spanned, message: &str) -> syn::Result<T> {
     Err(syn::Error::new(span.span(), message))
 }
 
-pub(crate) fn unraw(ident: &Ident) -> String {
+pub fn unraw(ident: &Ident) -> String {
     let text = ident.to_string();
     text.strip_prefix("r#")
         .map_or(text.clone(), ToOwned::to_owned)
@@ -612,7 +612,7 @@ fn literal(expr: &Expr) -> Option<Value> {
     }
 }
 
-/// The node path as written, `risk::fraud_check`: the key the macro resolves to the node's id.
+/// The node path as written, `risk::fraud_check`: the key later resolved to the node's id.
 fn path_text(path: &syn::Path) -> syn::Result<String> {
     let mut parts = Vec::new();
     for segment in &path.segments {
