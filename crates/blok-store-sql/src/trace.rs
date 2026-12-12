@@ -1,9 +1,11 @@
 //! Port 5/6: `TraceStore` implementation over `SqlStore` (runs & spans for Studio / Blok Cloud).
 //!
 //! Traces are observability, not durability: `save_run` / `save_span` only queue the row, and a
-//! background task writes everything queued in one transaction, off the request path. Every read
-//! writes the queue first, so it sees every run saved before it.
+//! background task writes everything queued, off the request path. Every read writes the queue
+//! first, so it sees every run saved before it. A writer that falls behind drops new rows rather
+//! than holding them all in memory, as an OpenTelemetry batch processor does.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -17,6 +19,13 @@ use crate::store::{SqlStore, from_i64, map_json_err, map_sql_err, to_i64};
 /// How long the background writer waits for more rows, so one transaction carries many runs.
 const BATCH_WINDOW: Duration = Duration::from_millis(10);
 
+/// Rows per transaction. A span locks its run until the commit, and Postgres holds about 64 locks
+/// per connection, shared by all: one transaction of a whole backlog ran out of them.
+const ROWS_PER_TX: usize = 256;
+
+/// Most rows waiting at once; past it new rows are dropped until the writer catches up.
+const MAX_QUEUED: usize = 50_000;
+
 /// Trace rows waiting for the background writer.
 #[derive(Debug, Default)]
 pub(crate) struct TraceQueue {
@@ -25,6 +34,8 @@ pub(crate) struct TraceQueue {
     writer: tokio::sync::Mutex<()>,
     /// The last background write that failed, reported by the next `flush`.
     failed: Mutex<Option<BlokError>>,
+    /// Rows dropped since the last write, because the queue was full.
+    dropped: AtomicU64,
 }
 
 #[derive(Debug)]
@@ -45,6 +56,10 @@ impl SqlStore {
     fn queue_trace(&self, row: TraceRow) {
         let first = {
             let mut rows = lock(&self.traces.rows);
+            if rows.len() >= MAX_QUEUED {
+                self.traces.dropped.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
             rows.push(row);
             rows.len() == 1
         };
@@ -66,7 +81,26 @@ impl SqlStore {
         if rows.is_empty() {
             return Ok(());
         }
+        let dropped = self.traces.dropped.swap(0, Ordering::Relaxed);
+        if dropped > 0 {
+            eprintln!("[blok] trace writer fell behind: dropped {dropped} trace rows");
+        }
         let mut conn = self.conn().await?;
+        let mut written = Ok(());
+        // A chunk that fails loses its own rows only.
+        for chunk in rows.chunks(ROWS_PER_TX) {
+            if let Err(err) = self.write_traces(&mut conn, chunk).await {
+                written = Err(err);
+            }
+        }
+        written
+    }
+
+    async fn write_traces(
+        &self,
+        conn: &mut AnyConnection,
+        rows: &[TraceRow],
+    ) -> Result<(), BlokError> {
         let mut tx = conn
             .begin()
             .await
@@ -79,7 +113,7 @@ impl SqlStore {
                 .await
                 .map_err(|e| map_sql_err("trace.write.async_commit", &e))?;
         }
-        for row in &rows {
+        for row in rows {
             match row {
                 TraceRow::Run(run) => insert_run(&mut tx, run).await?,
                 TraceRow::Span {

@@ -568,6 +568,56 @@ pub async fn assert_trace_conformance<S: TraceStore>(store: &S) {
     let spans = store.get_spans("tr_1").await.unwrap();
     assert_eq!(spans.len(), 1);
     assert_eq!(spans[0].span.id, "billing/charge@1");
+    assert_a_burst_of_traces_is_kept(store).await;
+}
+
+/// More runs at once than Postgres has locks for (64 per connection, shared): all are kept, and
+/// one is found by id.
+async fn assert_a_burst_of_traces_is_kept<S: TraceStore>(store: &S) {
+    const RUNS: u64 = 20_000;
+    for n in 0..RUNS {
+        let run_id = format!("burst_{n}");
+        let run = TraceRun {
+            run_id: run_id.clone(),
+            workflow_id: "workflows/burst@1".to_owned(),
+            ok: true,
+            error_code: None,
+            duration_ms: 1.0,
+            started_at_ms: n,
+        };
+        store.save_run(&run).await.unwrap();
+        let span = Span {
+            id: "n/a@1".to_owned(),
+            kind: UnitKind::Node,
+            parent: Some("workflows/burst@1".to_owned()),
+            key: Some("a".to_owned()),
+            ms: 1.0,
+            attempts: 1,
+            ok: true,
+            error: None,
+        };
+        let span = TraceSpan {
+            run_id,
+            span,
+            recorded_at_ms: n,
+        };
+        store.save_span(&span).await.unwrap();
+    }
+    let burst = TraceQuery {
+        workflow_id: Some("workflows/burst@1".to_owned()),
+        limit: 30_000,
+        ..TraceQuery::default()
+    };
+    assert_eq!(store.query_runs(&burst).await.unwrap().len(), 20_000);
+    let one = TraceQuery {
+        run_id: Some("burst_7".to_owned()),
+        limit: 10,
+        ..TraceQuery::default()
+    };
+    let found = store.query_runs(&one).await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].started_at_ms, 7);
+    assert_eq!(store.get_spans("burst_7").await.unwrap().len(), 1);
 }
 
 /// Port 6/6: `StudioMetadataStore` namespace isolation, upsert, list, and delete.
