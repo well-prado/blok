@@ -24,8 +24,9 @@ use crate::layers::{
 use crate::plan::{LoadedWorkflow, RunPlan, seal_plans};
 use crate::ports::{
     Clock, Fence, IdempotencyStore, Logger, MemorySecretStore, NodeHandler, NoopLogger,
-    NoopSpanSink, RUN_LEASE_MS, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus,
-    SecretStore, SpanSink, SqlGateway, SystemClock, TraceRun, TraceStore, run_backoff_ms,
+    NoopSpanSink, RUN_LEASE_MS, RUN_MAX_ATTEMPTS, RunEvent, RunEventKind, RunJournal, RunLease,
+    RunRecord, RunStatus, SecretStore, SpanSink, SqlGateway, SystemClock, TraceRun, TraceStore,
+    run_backoff_ms,
 };
 use crate::redact::redact_run_input;
 use crate::run_trace::{
@@ -430,7 +431,7 @@ impl Engine {
         let lease = journal
             .start_run(&RunRecord {
                 updated_at_ms: now,
-                lease: self.new_lease(now),
+                lease: self.new_lease(now, true),
                 ..record.clone()
             })
             .await?;
@@ -530,14 +531,15 @@ impl Engine {
         self.run_held(run, fence).await
     }
 
-    /// A new lease held by this engine from `now`: the start of a run or a manual resume.
-    fn new_lease(&self, now: u64) -> RunLease {
+    /// A new lease held by this engine from `now`: the start of a run or a manual resume. A run
+    /// the claim may retry gets the time of that retry; a run its caller retries gets none.
+    fn new_lease(&self, now: u64, claimable: bool) -> RunLease {
         RunLease {
             owner: Some(self.worker.clone()),
             generation: 1,
             attempt: 1,
             lease_until_ms: Some(now.saturating_add(self.run_lease_ms)),
-            next_at_ms: Some(now.saturating_add(run_backoff_ms(1))),
+            next_at_ms: claimable.then(|| now.saturating_add(run_backoff_ms(1))),
         }
     }
 
@@ -703,7 +705,7 @@ impl Engine {
             .run_entries(&wf.id, &wf.workflow.steps, &mut scope, &mut undos, options)
             .await
         {
-            if err.stops_run() {
+            if err.stops_run() || self.retry_later(options, &err).await? {
                 return Err(err);
             }
             let had_undos = !undos.is_empty();
@@ -729,6 +731,36 @@ impl Engine {
         self.record_run_finish(options, RunStatus::Completed, Some(&output), None)
             .await?;
         Ok(output)
+    }
+
+    /// A retryable error with attempts left releases the run instead of failing it: the claim,
+    /// or the caller for `caller_retries`, runs it again. The caller still gets the error.
+    /// Attempts: the failing node's contract `retries` + 1, else the ADR default.
+    async fn retry_later(&self, options: &CallOptions, err: &BlokError) -> Result<bool, BlokError> {
+        let (Some(journal), Some(fence), None) = (&self.journal, &options.fence, &options.parent)
+        else {
+            return Ok(false);
+        };
+        if !err.retryable {
+            return Ok(false);
+        }
+        let max = match options.caller_retries {
+            Some(max) => u64::from(max),
+            None => self
+                .nodes
+                .get(&err.node)
+                .map(|node| node.contract().retries)
+                .filter(|retries| *retries > 0)
+                .map_or(RUN_MAX_ATTEMPTS, |retries| u64::from(retries) + 1),
+        };
+        let run = journal.get_run(&fence.run_id).await?;
+        if run.is_none_or(|run| run.lease.attempt >= max) {
+            return Ok(false);
+        }
+        journal
+            .release_run(fence, &err.to_string(), self.clock.now_ms())
+            .await?;
+        Ok(true)
     }
 
     async fn record_run_start(
@@ -767,7 +799,7 @@ impl Engine {
                 created_at_ms: now,
                 updated_at_ms: now,
                 // The caller holds the run: if it dies, a worker claims the run once this expires.
-                lease: self.new_lease(now),
+                lease: self.new_lease(now, options.caller_retries.is_none()),
             })
             .await?;
         self.fence_of(run_id, &lease).map(Some)
@@ -1181,6 +1213,7 @@ impl Engine {
             auth: parent_options.auth.clone(),
             plan: parent_options.plan.clone(),
             fence: parent_options.fence.clone(),
+            caller_retries: parent_options.caller_retries,
         };
         self.call_with_options(&step.node, payload, child_opts)
             .await

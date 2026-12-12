@@ -583,6 +583,88 @@ async fn a_queue_job_longer_than_its_lease_is_not_claimed_twice() {
 }
 
 #[tokio::test]
+async fn a_queue_job_whose_second_step_fails_once_runs_its_first_step_once() {
+    let store = Arc::new(MemoryStore::new());
+    let (first, second) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
+    let step = |name: &str, node: &str| {
+        Entry::Step(Step {
+            name: name.to_owned(),
+            node: node.to_owned(),
+            inputs: OrderedInputs::from([("msg".to_owned(), json!("${request.body.msg}"))]),
+            connect: BTreeMap::new(),
+            condition: None,
+            each: None,
+            concurrency: None,
+            on_error: None,
+            undo: None,
+        })
+    };
+    let wf = Workflow {
+        schema: None,
+        name: "TwoSteps".to_owned(),
+        description: None,
+        version: Some("1.0.0".to_owned()),
+        trigger: None,
+        steps: vec![step("one", "queue/one@1"), step("two", "queue/two@1")],
+        result: None,
+    };
+    let node = |id: &str, calls: &Arc<AtomicU32>, fail_first_retryable| EchoNode {
+        contract: echo_contract(id),
+        calls: Arc::clone(calls),
+        fail_first_retryable,
+        delay_ms: 0,
+    };
+    let (engine, _) = EngineBuilder::new()
+        .node(Arc::new(node("queue/one@1", &first, false)))
+        .node(Arc::new(node("queue/two@1", &second, true)))
+        .workflow("workflows/two@1", wf)
+        .journal(Arc::clone(&store) as Arc<dyn blok_engine::RunJournal>)
+        .build()
+        .unwrap();
+    store
+        .enqueue(&DispatchItem {
+            id: "job_two".to_owned(),
+            queue: "two".to_owned(),
+            payload: json!({ "msg": "hi" }),
+            status: DispatchStatus::Pending,
+            claimed_by: None,
+            lease_until_ms: None,
+            attempts: 0,
+            created_at_ms: 0,
+        })
+        .await
+        .unwrap();
+    let worker = QueueWorker::new(
+        Arc::new(engine),
+        Arc::clone(&store) as Arc<dyn DispatchStore>,
+        Arc::new(SystemClock) as Arc<dyn Clock>,
+        "two",
+        "workflows/two@1",
+        "worker-1",
+    );
+    let retried = worker.poll_once().await.unwrap().unwrap();
+    assert!(matches!(retried, QueueJobOutcome::Retried { .. }));
+    let done = worker.poll_once().await.unwrap().unwrap();
+    assert!(matches!(done, QueueJobOutcome::Completed { .. }));
+    assert_eq!(
+        first.load(Ordering::SeqCst),
+        1,
+        "the finished step ran again"
+    );
+    assert_eq!(second.load(Ordering::SeqCst), 2);
+    // One run for the job, with as many attempts as the queue made.
+    let run = blok_engine::RunJournal::get_run(store.as_ref(), "job:job_two")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(run.lease.attempt, 2);
+    assert_eq!(
+        run.lease.next_at_ms, None,
+        "the claim never takes a queue job's run"
+    );
+}
+
+#[tokio::test]
 async fn web_parity_cookies_form_urlencoded_redirects_trailing_slash_and_array_body() {
     use blok_http::{JwtHs256Authenticator, sign_jwt_hs256};
 

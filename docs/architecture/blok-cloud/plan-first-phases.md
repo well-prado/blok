@@ -125,6 +125,10 @@ P0-13); P0-14 grows with each task from P0-5 on; P0-2, P0-15 and P0-16 are indep
   again; the dispatch item's attempts and the run's attempts agree.
 - Tests: a node failing twice then succeeding finishes with three attempts and backoff gaps that grow; a
   queue job whose second step fails once runs its first step once.
+- Done, except the workflow's `maxAttempts`: the IR has no such field yet, so a run's attempts are the
+  failing node's contract `retries` + 1, else 5. The caller of the failed attempt still gets its error.
+  A queue job's run (`job:<id>`) is retried by the queue alone: it carries no `next_at_ms`, so the claim
+  never takes it, and the queue's `max_attempts` bounds it.
 
 ### P0-8 Suspension points that re-check on replay — M
 

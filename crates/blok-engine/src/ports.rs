@@ -140,6 +140,9 @@ pub struct RunLease {
 /// ADR 0022 default length of a run's lease; the holder renews it every third.
 pub const RUN_LEASE_MS: u64 = 30_000;
 
+/// ADR 0022 default attempts of a run whose failing step's contract sets no `retries`.
+pub const RUN_MAX_ATTEMPTS: u64 = 5;
+
 /// The ADR 0022 base backoff of attempt `n`, `min(2^n, 600)` s, in ms; `run_backoff_ms` jitters it.
 #[must_use]
 pub fn run_backoff_base_ms(attempt: u64) -> u64 {
@@ -309,6 +312,17 @@ pub trait RunJournal: Send + Sync {
         lease_ms: u64,
         limit: u32,
     ) -> Result<Vec<RunRecord>, BlokError>;
+    /// Drops the lease of a run that will try again, recording the error that stopped this
+    /// attempt. `next_at_ms` stays: the retry the claim wrote, or none for a caller's retries.
+    /// A store without it lets the lease expire.
+    async fn release_run(
+        &self,
+        _fence: &Fence,
+        _error: &str,
+        _updated_at_ms: u64,
+    ) -> Result<(), BlokError> {
+        Ok(())
+    }
     /// Extends the lease of a running run the fence still holds; `false` when it holds none.
     async fn renew_lease(&self, _fence: &Fence, _until_ms: u64) -> Result<bool, BlokError> {
         Ok(false)

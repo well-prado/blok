@@ -103,8 +103,10 @@ impl QueueWorker {
                 "attempt": item.attempts,
             }
         });
+        // One run per job: a retry replays it, so the steps it finished do not run again.
         let opts = CallOptions {
-            run_id: Some(format!("job:{}:{}", item.id, item.attempts)),
+            run_id: Some(format!("job:{}", item.id)),
+            caller_retries: Some(self.max_attempts),
             ..CallOptions::default()
         };
 

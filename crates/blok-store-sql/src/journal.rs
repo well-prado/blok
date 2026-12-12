@@ -379,6 +379,27 @@ impl RunJournal for SqlStore {
         Ok(done.rows_affected() > 0)
     }
 
+    async fn release_run(
+        &self,
+        fence: &Fence,
+        error: &str,
+        updated_at_ms: u64,
+    ) -> Result<(), BlokError> {
+        let done = sqlx::query(
+            "UPDATE blok_runs SET owner = NULL, lease_until_ms = NULL, error_text = $1,
+                 updated_at_ms = $2
+             WHERE run_id = $3 AND generation = $4",
+        )
+        .bind(error)
+        .bind(to_i64(updated_at_ms))
+        .bind(&fence.run_id)
+        .bind(to_i64(fence.generation))
+        .execute(&mut *self.conn().await?)
+        .await
+        .map_err(|e| map_sql_err("release_run", &e))?;
+        fenced(done.rows_affected(), fence)
+    }
+
     async fn append_event(&self, event: &RunEvent) -> Result<(), BlokError> {
         let mut conn = self.conn().await?;
         let done = sqlx::query(

@@ -288,6 +288,19 @@ impl RunJournal for DeferredJournal {
         self.inner.renew_lease(fence, until_ms).await
     }
 
+    async fn release_run(
+        &self,
+        fence: &Fence,
+        error: &str,
+        updated_at_ms: u64,
+    ) -> Result<(), BlokError> {
+        self.flush(fence).await?;
+        retried(&fence.run_id, self.patience, || {
+            self.inner.release_run(fence, error, updated_at_ms)
+        })
+        .await
+    }
+
     async fn append_event(&self, event: &RunEvent) -> Result<(), BlokError> {
         retried(&event.run_id, self.patience, || {
             self.inner.append_event(event)

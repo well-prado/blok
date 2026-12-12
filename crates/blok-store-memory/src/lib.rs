@@ -288,6 +288,21 @@ impl RunJournal for MemoryStore {
         Ok(held)
     }
 
+    async fn release_run(
+        &self,
+        fence: &Fence,
+        error: &str,
+        updated_at_ms: u64,
+    ) -> Result<(), BlokError> {
+        let mut st = self.write()?;
+        let run = st.fenced(fence)?;
+        run.error = Some(error.to_owned());
+        run.updated_at_ms = updated_at_ms;
+        run.lease.owner = None;
+        run.lease.lease_until_ms = None;
+        Ok(())
+    }
+
     async fn append_event(&self, event: &RunEvent) -> Result<(), BlokError> {
         let mut st = self.write()?;
         st.fenced(&Fence {

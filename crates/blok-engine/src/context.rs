@@ -87,4 +87,7 @@ pub struct CallOptions {
     pub plan: Option<Arc<RunPlan>>,
     /// The execution's right to write the run, from its start or claim; none, no journal writes.
     pub fence: Option<Fence>,
+    /// The caller retries this run itself, up to this many attempts (a queue job): the claim
+    /// never takes it, and a retryable error releases it before the last attempt.
+    pub caller_retries: Option<u32>,
 }

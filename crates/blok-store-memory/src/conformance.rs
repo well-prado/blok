@@ -668,6 +668,7 @@ where
     assert_a_live_run_keeps_its_lease(&open_store).await;
     assert_two_engines_never_claim_the_same_run(&open_store).await;
     assert_claimed_runs_execute_concurrently(&open_store).await;
+    assert_retryable_errors_retry_with_backoff(&open_store).await;
 }
 
 async fn assert_crash_replay_skips_completed_steps<F, Fut, S>(open_store: &F)
@@ -1707,4 +1708,79 @@ where
         took < Duration::from_millis(700),
         "5 runs of 200 ms took {took:?}: one after another"
     );
+}
+
+/// Fails with a retryable timeout until its `fails` are used up.
+struct FlakyNode {
+    contract: NodeContract,
+    calls: Arc<AtomicU32>,
+    fails: u32,
+}
+
+#[async_trait]
+impl NodeHandler for FlakyNode {
+    fn contract(&self) -> &NodeContract {
+        &self.contract
+    }
+
+    async fn run(&self, _input: Value, _ctx: &NodeContext) -> Result<Value, BlokError> {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        if call <= self.fails {
+            return Err(BlokError::timeout(&self.contract.id));
+        }
+        Ok(json!({ "ok": true, "call": call }))
+    }
+}
+
+/// P0-7 (ADR 0022): a retryable step error releases the run instead of failing it; the claim
+/// retries it after a backoff that grows, and the third attempt finishes it.
+async fn assert_retryable_errors_retry_with_backoff<F, Fut, S>(open_store: &F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+    S: RunJournal + 'static,
+{
+    let calls = Arc::new(AtomicU32::new(0));
+    let clock = Arc::new(FixedClock::new(80_000));
+    let store = Arc::new(open_store().await);
+    let flaky = FlakyNode {
+        contract: simple_contract("retry/flaky@1", vec![]),
+        calls: Arc::clone(&calls),
+        fails: 2,
+    };
+    let engine = EngineBuilder::new()
+        .node(Arc::new(flaky))
+        .workflow(
+            "workflows/retry@1",
+            workflow_of(&json!([{ "name": "flaky", "node": "retry/flaky@1" }])),
+        )
+        .clock(Arc::clone(&clock) as Arc<dyn Clock>)
+        .journal(Arc::clone(&store) as Arc<dyn RunJournal>)
+        .build()
+        .unwrap()
+        .0;
+    let started = engine.call_with_options("workflows/retry@1", json!({}), run_opts("run_retry"));
+    assert!(started.await.unwrap_err().retryable);
+    let mut gaps = Vec::new();
+    for attempt in 1..=2 {
+        let run = store.get_run("run_retry").await.unwrap().unwrap();
+        assert_eq!(
+            run.status,
+            RunStatus::Running,
+            "attempt {attempt} did not fail the run"
+        );
+        assert_eq!((run.lease.attempt, run.lease.owner), (attempt, None));
+        let next = run.lease.next_at_ms.unwrap();
+        gaps.push(next - clock.now_ms());
+        assert_eq!(engine.claim_runs(10).await.unwrap(), vec![], "not due yet");
+        clock.advance_ms(next - clock.now_ms());
+        let done = engine.process_claimed(10).await.unwrap();
+        assert_eq!(done.len(), 1);
+    }
+    let run = store.get_run("run_retry").await.unwrap().unwrap();
+    assert_eq!((run.status, run.lease.attempt), (RunStatus::Completed, 3));
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    // Backoff of attempt n: 2^n s × random(0.5..1).
+    assert!((1_000..2_000).contains(&gaps[0]), "gaps {gaps:?}");
+    assert!((2_000..4_000).contains(&gaps[1]), "gaps {gaps:?}");
 }
