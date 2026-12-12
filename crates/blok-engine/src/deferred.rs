@@ -316,8 +316,12 @@ mod tests {
 
     #[async_trait]
     impl RunJournal for Writes {
-        async fn start_run(&self, _: &RunRecord) -> Result<RunLease, BlokError> {
-            Ok(RunLease::default())
+        async fn start_run(&self, record: &RunRecord) -> Result<RunLease, BlokError> {
+            Ok(record.lease.clone())
+        }
+        /// A store that stops answering renewals.
+        async fn renew_lease(&self, _: &Fence, _: u64) -> Result<bool, BlokError> {
+            std::future::pending().await
         }
         async fn get_run(&self, _: &str) -> Result<Option<RunRecord>, BlokError> {
             Ok(None)
@@ -431,5 +435,78 @@ mod tests {
             .complete_run(&fence("r"), RunStatus::Completed, None, None, 1)
             .await;
         assert_eq!(ended.map_err(|e| e.code), Err(CODE_LEASE_LOST.to_owned()));
+    }
+
+    /// Sleeps a second, then records that it finished.
+    struct Slow {
+        contract: blok_domain::NodeContract,
+        finished: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    #[async_trait]
+    impl crate::ports::NodeHandler for Slow {
+        fn contract(&self) -> &blok_domain::NodeContract {
+            &self.contract
+        }
+        async fn run(&self, _: Value, _: &crate::NodeContext) -> Result<Value, BlokError> {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            self.finished
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(json!({}))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_run_whose_renewals_go_unanswered_stops_before_its_lease_expires() {
+        use blok_domain::{Entry, JsonSchema, NodeContract, OrderedInputs, Step, Workflow};
+        let empty = || JsonSchema::object(std::collections::BTreeMap::new(), vec![]);
+        let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let slow = Slow {
+            contract: NodeContract::new("t/slow@1", empty(), empty()),
+            finished: Arc::clone(&finished),
+        };
+        let wf = Workflow {
+            schema: None,
+            name: "Slow".to_owned(),
+            description: None,
+            version: Some("1.0.0".to_owned()),
+            trigger: None,
+            steps: vec![Entry::Step(Step {
+                name: "slow".to_owned(),
+                node: "t/slow@1".to_owned(),
+                inputs: OrderedInputs::new(),
+                connect: std::collections::BTreeMap::new(),
+                condition: None,
+                each: None,
+                concurrency: None,
+                on_error: None,
+                undo: None,
+            })],
+            result: None,
+        };
+        let (engine, _) = crate::EngineBuilder::new()
+            .node(Arc::new(slow))
+            .workflow("t/run@1", wf)
+            .journal(Arc::new(Writes::default()))
+            .run_lease_ms(300)
+            .build()
+            .unwrap();
+        let options = crate::CallOptions {
+            run_id: Some("r".to_owned()),
+            ..crate::CallOptions::default()
+        };
+        let start = std::time::Instant::now();
+        let out = engine
+            .call_with_options("t/run@1", json!({}), options)
+            .await;
+        let took = start.elapsed();
+        assert_eq!(out.map_err(|e| e.code), Err(CODE_LEASE_LOST.to_owned()));
+        // The stop margin is a sixth of the lease: it stops at 250 ms of 300.
+        assert!(took < Duration::from_millis(300), "stopped after {took:?}");
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        assert!(
+            !finished.load(std::sync::atomic::Ordering::SeqCst),
+            "the step was cancelled"
+        );
     }
 }

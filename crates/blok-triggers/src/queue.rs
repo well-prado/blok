@@ -67,7 +67,24 @@ impl QueueWorker {
         self
     }
 
-    /// Claims and executes at most one pending job from `queue`.
+    /// Renews the job's claim every third of its lease while it runs, so no worker claims it
+    /// twice; returns when the claim is lost, which stops the job.
+    async fn keep_claim(&self, job_id: &str) -> BlokError {
+        let every = std::time::Duration::from_millis((self.lease_ms / 3).max(1));
+        loop {
+            tokio::time::sleep(every).await;
+            let now = self.clock.now_ms();
+            let beat = self
+                .dispatch
+                .heartbeat(job_id, &self.worker_id, self.lease_ms, now);
+            if let Ok(false) = beat.await {
+                return BlokError::lease_lost(job_id, "queue");
+            }
+        }
+    }
+
+    /// Claims and executes at most one pending job from `queue`; a job that loses its claim
+    /// while it runs stops with `lease_lost`.
     pub async fn poll_once(&self) -> Result<Option<QueueJobOutcome>, BlokError> {
         let now = self.clock.now_ms();
         let Some(item) = self
@@ -91,11 +108,14 @@ impl QueueWorker {
             ..CallOptions::default()
         };
 
-        match self
+        let call = self
             .engine
-            .call_with_options(&self.workflow_id, payload, opts)
-            .await
-        {
+            .call_with_options(&self.workflow_id, payload, opts);
+        let outcome = tokio::select! {
+            out = call => out,
+            lost = self.keep_claim(&item.id) => return Err(lost),
+        };
+        match outcome {
             Ok(output) => {
                 self.dispatch.complete(&item.id, &self.worker_id).await?;
                 Ok(Some(QueueJobOutcome::Completed {

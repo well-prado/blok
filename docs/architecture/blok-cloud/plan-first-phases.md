@@ -111,6 +111,9 @@ P0-13); P0-14 grows with each task from P0-5 on; P0-2, P0-15 and P0-16 are indep
 - The queue worker starts using `DispatchStore::heartbeat` (`dispatch.rs:104-123`) for long jobs.
 - Tests: a store that stops answering renewals makes the run stop before its lease expires (fixed clock);
   a queue job longer than its lease is not claimed twice.
+- Done: the stop margin is a sixth of the lease (5 s of 30 s), so short test leases keep the same shape; the
+  watchdog races each renewal against it, so a renewal that never answers stops the run too. A queue job
+  that loses its claim stops with `lease_lost`; a heartbeat that errors is retried at the next beat.
 
 ### P0-7 Durable retries with backoff; one run per queue job — M
 

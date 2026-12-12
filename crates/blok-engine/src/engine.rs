@@ -603,28 +603,51 @@ impl Engine {
         self.keep_lease(&options, body).await
     }
 
-    /// Renews the run's lease every third of it while `work` runs, so no worker claims a live run.
-    async fn keep_lease<T>(&self, options: &CallOptions, work: impl Future<Output = T>) -> T {
+    /// Runs `work` while renewing the run's lease every third of it, so no worker claims a live
+    /// run. The watchdog cancels `work` (drops it) with `lease_lost` when a renewal is refused,
+    /// or when the lease gets within the stop margin of expiry with no renewal landed.
+    async fn keep_lease(
+        &self,
+        options: &CallOptions,
+        work: impl Future<Output = Result<Value, BlokError>>,
+    ) -> Result<Value, BlokError> {
         let (Some(journal), Some(fence), None) = (&self.journal, &options.fence, &options.parent)
         else {
             return work.await;
         };
-        let run_id = &fence.run_id;
-        let every = std::time::Duration::from_millis((self.run_lease_ms / 3).max(1));
-        tokio::pin!(work);
+        tokio::select! {
+            out = work => out,
+            lost = self.watchdog(journal, fence) => Err(lost),
+        }
+    }
+
+    /// Renews `fence`'s lease until it is lost; returns the `lease_lost` that stops the run.
+    /// The stop margin is a sixth of the lease (5 s of the default 30 s, ADR 0022).
+    async fn watchdog(&self, journal: &DeferredJournal, fence: &Fence) -> BlokError {
+        use tokio::time::{Duration, Instant};
+        let lease_ms = self.run_lease_ms.max(1);
+        let lease = Duration::from_millis(lease_ms);
+        let held = Duration::from_millis(lease_ms - lease_ms / 6);
+        let mut stop_at = Instant::now() + held;
         loop {
-            tokio::select! {
-                out = &mut work => return out,
-                () = tokio::time::sleep(every) => {
-                    let until = self.clock.now_ms().saturating_add(self.run_lease_ms);
-                    match journal.renew_lease(fence, until).await {
-                        Ok(true) => {}
-                        Ok(false) => self.log.error(&format!("run {run_id} lost its lease")),
-                        Err(err) => self.log.error(&format!("journal renew_lease({run_id}) failed: {}", err.message)),
-                    }
-                }
+            tokio::time::sleep_until((Instant::now() + lease / 3).min(stop_at)).await;
+            if Instant::now() >= stop_at {
+                break;
+            }
+            let sent = Instant::now();
+            let until = self.clock.now_ms().saturating_add(self.run_lease_ms);
+            match tokio::time::timeout_at(stop_at, journal.renew_lease(fence, until)).await {
+                Ok(Ok(true)) => stop_at = sent + held,
+                Ok(Ok(false)) | Err(_) => break,
+                Ok(Err(err)) => self.log.error(&format!(
+                    "journal renew_lease({}) failed: {}",
+                    fence.run_id, err.message
+                )),
             }
         }
+        self.log
+            .error(&format!("run {} lost its lease; stopping", fence.run_id));
+        BlokError::lease_lost(&fence.run_id, "engine")
     }
 
     /// The request checked against the workflow's shape, as the scope its steps start from.

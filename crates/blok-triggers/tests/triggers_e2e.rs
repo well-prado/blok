@@ -25,7 +25,7 @@ use blok_domain::{
 };
 use blok_engine::{
     Clock, ConcurrencyLeaseStore, DispatchItem, DispatchStatus, DispatchStore, EngineBuilder,
-    FakeBinaryProbe, FixedClock, NodeContext, NodeHandler, RuntimeManager,
+    FakeBinaryProbe, FixedClock, NodeContext, NodeHandler, RuntimeManager, SystemClock,
 };
 use blok_http::{Authenticator, HttpRequest, http_binding, openapi_document};
 use blok_store_memory::MemoryStore;
@@ -41,6 +41,7 @@ struct EchoNode {
     contract: NodeContract,
     calls: Arc<AtomicU32>,
     fail_first_retryable: bool,
+    delay_ms: u64,
 }
 
 #[async_trait]
@@ -50,6 +51,7 @@ impl NodeHandler for EchoNode {
     }
 
     async fn run(&self, input: Value, _ctx: &NodeContext) -> Result<Value, BlokError> {
+        tokio::time::sleep(std::time::Duration::from_millis(self.delay_ms)).await;
         let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
         if self.fail_first_retryable && n == 1 {
             return Err(BlokError::timeout(&self.contract.id));
@@ -201,6 +203,7 @@ async fn axum_http_and_mcp_routers_serve_workflows_and_enforce_auth() {
             contract: echo_contract("demo/echo@1"),
             calls,
             fail_first_retryable: false,
+            delay_ms: 0,
         }))
         .workflow("workflows/greet@1", wf.clone())
         .build()
@@ -410,11 +413,13 @@ async fn distributed_cron_executes_once_across_competing_replicas_and_queue_work
             contract: echo_contract("cron/echo@1"),
             calls: Arc::clone(&cron_calls),
             fail_first_retryable: false,
+            delay_ms: 0,
         }))
         .node(Arc::new(EchoNode {
             contract: echo_contract("queue/echo@1"),
             calls: Arc::clone(&queue_calls),
             fail_first_retryable: true,
+            delay_ms: 0,
         }))
         .workflow("workflows/tick@1", cron_wf)
         .workflow("workflows/job@1", queue_wf)
@@ -497,6 +502,87 @@ async fn distributed_cron_executes_once_across_competing_replicas_and_queue_work
 }
 
 #[tokio::test]
+async fn a_queue_job_longer_than_its_lease_is_not_claimed_twice() {
+    let store = Arc::new(MemoryStore::new());
+    let calls = Arc::new(AtomicU32::new(0));
+    let wf = Workflow {
+        schema: None,
+        name: "Slow".to_owned(),
+        description: None,
+        version: Some("1.0.0".to_owned()),
+        trigger: None,
+        steps: vec![Entry::Step(Step {
+            name: "run".to_owned(),
+            node: "queue/slow@1".to_owned(),
+            inputs: OrderedInputs::from([("msg".to_owned(), json!("${request.body.msg}"))]),
+            connect: BTreeMap::new(),
+            condition: None,
+            each: None,
+            concurrency: None,
+            on_error: None,
+            undo: None,
+        })],
+        result: None,
+    };
+    let (engine, _) = EngineBuilder::new()
+        .node(Arc::new(EchoNode {
+            contract: echo_contract("queue/slow@1"),
+            calls: Arc::clone(&calls),
+            fail_first_retryable: false,
+            delay_ms: 1_000,
+        }))
+        .workflow("workflows/slow@1", wf)
+        .build()
+        .unwrap();
+    let engine = Arc::new(engine);
+    store
+        .enqueue(&DispatchItem {
+            id: "job_long".to_owned(),
+            queue: "slow".to_owned(),
+            payload: json!({ "msg": "hi" }),
+            status: DispatchStatus::Pending,
+            claimed_by: None,
+            lease_until_ms: None,
+            attempts: 0,
+            created_at_ms: 0,
+        })
+        .await
+        .unwrap();
+    let worker = |id: &str| {
+        let dispatch = Arc::clone(&store) as Arc<dyn DispatchStore>;
+        let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
+        QueueWorker::new(
+            Arc::clone(&engine),
+            dispatch,
+            clock,
+            "slow",
+            "workflows/slow@1",
+            id,
+        )
+        .with_lease_ms(300)
+    };
+    let (a, b) = (worker("worker-a"), worker("worker-b"));
+    // Worker b polls through the whole second the job runs, past three of its leases.
+    let rival = async {
+        let mut stolen = 0;
+        for _ in 0..20 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            if b.poll_once().await.unwrap().is_some() {
+                stolen += 1;
+            }
+        }
+        stolen
+    };
+    let (outcome, stolen) = tokio::join!(a.poll_once(), rival);
+    assert!(matches!(
+        outcome.unwrap(),
+        Some(QueueJobOutcome::Completed { .. })
+    ));
+    assert_eq!(stolen, 0, "the job was claimed again while it ran");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn web_parity_cookies_form_urlencoded_redirects_trailing_slash_and_array_body() {
     use blok_http::{JwtHs256Authenticator, sign_jwt_hs256};
 
@@ -525,6 +611,7 @@ async fn web_parity_cookies_form_urlencoded_redirects_trailing_slash_and_array_b
             contract: echo_contract("demo/echo@1"),
             calls: Arc::new(AtomicU32::new(0)),
             fail_first_retryable: false,
+            delay_ms: 0,
         }))
         .workflow("workflows/login@1", wf_login.clone())
         .workflow("workflows/me@1", wf_me.clone())
