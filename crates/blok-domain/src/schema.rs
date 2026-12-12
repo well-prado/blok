@@ -174,8 +174,9 @@ impl JsonSchema {
 }
 
 /// Validates a JSON value strictly against `schema`, applying declared defaults for absent object fields.
-pub fn validate_and_apply_defaults(schema: &JsonSchema, value: &Value) -> Result<Value, String> {
-    let mut normalized = normalize_json_value(value);
+pub fn validate_and_apply_defaults(schema: &JsonSchema, value: Value) -> Result<Value, String> {
+    let mut normalized = value;
+    normalize_json_in_place(&mut normalized);
     let mut errors = Vec::new();
     validate_node(schema, &mut normalized, "", &mut errors);
     if errors.is_empty() {
@@ -434,31 +435,35 @@ pub fn json_strict_eq(a: &Value, b: &Value) -> bool {
 
 /// Normalizes whole floating-point JSON numbers (e.g. `2.0`) to integer JSON numbers (`2`).
 pub fn normalize_json_value(value: &Value) -> Value {
+    let mut copy = value.clone();
+    normalize_json_in_place(&mut copy);
+    copy
+}
+
+/// `normalize_json_value` on a value the caller owns: only whole floats change, nothing is copied.
+pub fn normalize_json_in_place(value: &mut Value) {
     match value {
-        Value::Number(num) => normalize_number(num),
-        Value::Array(items) => Value::Array(items.iter().map(normalize_json_value).collect()),
-        Value::Object(map) => Value::Object(
-            map.iter()
-                .map(|(k, v)| (k.clone(), normalize_json_value(v)))
-                .collect(),
-        ),
-        other => other.clone(),
+        Value::Number(num) => {
+            if let Some(int) = whole_float(num) {
+                *num = int;
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(normalize_json_in_place),
+        Value::Object(map) => map.values_mut().for_each(normalize_json_in_place),
+        _ => {}
     }
 }
 
 #[allow(clippy::cast_possible_truncation)]
-fn normalize_number(num: &Number) -> Value {
+fn whole_float(num: &Number) -> Option<Number> {
     if num.is_i64() || num.is_u64() {
-        return Value::Number(num.clone());
+        return None;
     }
-    if let Some(val) = num.as_f64()
-        && val.is_finite()
+    let val = num.as_f64()?;
+    (val.is_finite()
         && val.fract() == 0.0
-        && (-9_007_199_254_740_991.0..=9_007_199_254_740_991.0).contains(&val)
-    {
-        return Value::Number(Number::from(val as i64));
-    }
-    Value::Number(num.clone())
+        && (-9_007_199_254_740_991.0..=9_007_199_254_740_991.0).contains(&val))
+    .then(|| Number::from(val as i64))
 }
 
 /// Formats a JSON value into template text following ECMAScript/JSON rules (`PATTERN.md`).
@@ -683,5 +688,24 @@ fn parse_js_number(text: &str) -> Option<Value> {
     if !parsed.is_finite() {
         return None;
     }
-    Number::from_f64(parsed).map(|num| normalize_number(&num))
+    Number::from_f64(parsed).map(|num| Value::Number(whole_float(&num).unwrap_or(num)))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{normalize_json_in_place, normalize_json_value};
+
+    #[test]
+    fn whole_floats_become_integers_and_nothing_else_changes() {
+        let mut value = json!({ "a": 2.0, "b": [1.5, 3.0, "4.0"], "c": { "d": -4.0 }, "e": 7 });
+        normalize_json_in_place(&mut value);
+        assert_eq!(
+            value.to_string(),
+            r#"{"a":2,"b":[1.5,3,"4.0"],"c":{"d":-4},"e":7}"#
+        );
+        // Past 2^53 a float is not a safe integer, so it stays a float.
+        assert_eq!(normalize_json_value(&json!(1e300)).to_string(), "1e+300");
+    }
 }

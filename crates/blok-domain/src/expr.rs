@@ -146,6 +146,11 @@ impl Scope {
         self.entries.get(key).and_then(Option::as_ref)
     }
 
+    /// Moves a root key's value out of the scope, for a caller done reading it.
+    pub fn take_root(&mut self, key: &str) -> Option<Value> {
+        self.entries.remove(key).flatten()
+    }
+
     /// Creates a child scope inheriting all current bindings without mutating the parent.
     pub fn child(&self) -> Self {
         self.clone()

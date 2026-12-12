@@ -35,6 +35,23 @@ fn ensure_drivers() {
     INSTALL_DRIVERS.call_once(sqlx::any::install_default_drivers);
 }
 
+/// A lazy Postgres pool whose every transaction is read-only unless a statement turns that off:
+/// a guard against a `db.read` node writing by mistake, at no extra round trip per statement.
+fn read_only_pool(database_url: &str, max_connections: u32) -> Result<AnyPool, BlokError> {
+    AnyPoolOptions::new()
+        .max_connections(max_connections)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                sqlx::query("SET default_transaction_read_only = on")
+                    .execute(conn)
+                    .await
+                    .map(drop)
+            })
+        })
+        .connect_lazy(database_url)
+        .map_err(|err| map_sql_err("connect", &err))
+}
+
 /// Where a store's statements run.
 #[derive(Debug, Clone)]
 pub(crate) enum Db {
@@ -77,6 +94,8 @@ pub struct SqlStore {
     pub(crate) db: Db,
     pub(crate) is_postgres: bool,
     pub(crate) traces: Arc<TraceQueue>,
+    /// Postgres connections that start read-only, for `db.read` nodes; opened on first use.
+    pub(crate) read_pool: Option<AnyPool>,
 }
 
 impl SqlStore {
@@ -94,22 +113,23 @@ impl SqlStore {
     ) -> Result<Self, BlokError> {
         ensure_drivers();
         let is_postgres = database_url.starts_with("postgres");
-        let db = if is_postgres {
+        let (db, read_pool) = if is_postgres {
             let pool = AnyPoolOptions::new()
                 .max_connections(max_connections)
                 .connect(database_url)
                 .await
                 .map_err(|err| map_sql_err("connect", &err))?;
-            Db::Pool(pool)
+            let read_pool = read_only_pool(database_url, max_connections)?;
+            (Db::Pool(pool), Some(read_pool))
         } else {
-            Db::Sqlite(Arc::new(tokio::sync::Mutex::new(
-                open_sqlite(database_url).await?,
-            )))
+            let conn = open_sqlite(database_url).await?;
+            (Db::Sqlite(Arc::new(tokio::sync::Mutex::new(conn))), None)
         };
         let store = Self {
             db,
             is_postgres,
             traces: Arc::default(),
+            read_pool,
         };
         store.migrate().await?;
         Ok(store)
@@ -126,6 +146,7 @@ impl SqlStore {
             db: Db::Pool(pool),
             is_postgres: false,
             traces: Arc::default(),
+            read_pool: None,
         }
     }
 

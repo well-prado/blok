@@ -621,6 +621,9 @@ pub struct SqlResult {
 pub trait SqlGateway: Send + Sync {
     /// Runs `statements` in order; more than one run in a single transaction.
     async fn run(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError>;
+
+    /// Runs `statements` as `run` does, where the database refuses any write (`db.read` nodes).
+    async fn read(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError>;
 }
 
 /// Segregated Port: telemetry span collector.

@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 use blok_domain::{
-    BlokError, ErrorCategory, NodeContract, RUNTIME_BUN, RUNTIME_NODEJS, RUNTIME_PYTHON3,
+    BlokError, DB_READ, ErrorCategory, NodeContract, RUNTIME_BUN, RUNTIME_NODEJS, RUNTIME_PYTHON3,
 };
 use blok_engine::{NodeContext, NodeHandler, SqlStatement};
 use serde::{Deserialize, Serialize};
@@ -299,7 +299,8 @@ fn default_pool_size() -> usize {
     {
         return parsed.clamp(1, 16);
     }
-    std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 4))
+    // Two per CPU: a worker waits on the host during `ctx.sql`, so one per CPU leaves it idle.
+    std::thread::available_parallelism().map_or(2, |n| (n.get() * 2).clamp(2, 8))
 }
 
 impl PersistentLocalWorker {
@@ -555,7 +556,12 @@ async fn answer_call(frame: &WorkerResponse, ctx: &NodeContext) -> Value {
         );
     }
     let Some(gateway) = &ctx.sql else {
-        if ctx.contract.effects.iter().any(|e| e == "db") {
+        if ctx
+            .contract
+            .effects
+            .iter()
+            .any(|e| e == "db" || e == DB_READ)
+        {
             return refuse(
                 "sql_unavailable",
                 "This Blok host has no database for ctx.sql.".to_owned(),
@@ -564,7 +570,7 @@ async fn answer_call(frame: &WorkerResponse, ctx: &NodeContext) -> Value {
         return refuse(
             "capability_denied",
             format!(
-                "{} must declare effects: [\"db\"] in its contract to use ctx.sql.",
+                "{} must declare effects: [\"db\"] in its contract to use ctx.sql ([\"db.read\"] to only read).",
                 ctx.contract.id
             ),
         );

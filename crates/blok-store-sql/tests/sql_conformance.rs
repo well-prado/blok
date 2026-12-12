@@ -1,6 +1,8 @@
 //! Verifies unified `SqlStore` against the shared 6-trait LSP Conformance & Disk Crash-Replay Suite.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::time::Duration;
+
 use blok_engine::{SqlGateway, SqlStatement};
 use blok_store_memory::conformance::{
     assert_all_store_traits_conformance, assert_durable_crash_replay_wait_and_undo,
@@ -177,10 +179,55 @@ async fn exercise_sql_gateway(store: &SqlStore) {
         .unwrap()[0]
         .rows[0];
     assert_eq!(count["c"], 2);
+
+    exercise_sql_read(store, insert).await;
     store
         .run(&[st("DROP TABLE gw_items", json!([]))])
         .await
         .unwrap();
+}
+
+/// `read` (db.read nodes) answers queries and refuses writes, alone or in a batch; a refused read
+/// leaves the database writable for `run`. `gw_items` holds two rows.
+async fn exercise_sql_read(store: &SqlStore, insert: &str) {
+    let read = store
+        .read(&[st("SELECT COUNT(*) AS c FROM gw_items", json!([]))])
+        .await
+        .unwrap();
+    assert_eq!(read[0].rows[0]["c"], 2);
+    for batch in [
+        vec![st(insert, json!(["r", 7, 0.0, "read-only?"]))],
+        vec![
+            st("SELECT 1 AS one", json!([])),
+            st("DELETE FROM gw_items", json!([])),
+        ],
+    ] {
+        assert_eq!(
+            store.read(&batch).await.unwrap_err().code,
+            "store_sql_error"
+        );
+    }
+    // A read its caller abandons mid-query (a step timeout) still leaves the database writable.
+    let slow = [st(
+        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 300000) \
+         SELECT COUNT(*) AS n FROM c",
+        json!([]),
+    )];
+    let abandoned = tokio::time::timeout(Duration::from_millis(1), store.read(&slow)).await;
+    assert!(
+        abandoned.is_err(),
+        "the read should still be running after 1 ms"
+    );
+    store
+        .run(&[st(insert, json!(["w", 8, 0.0, "after read"]))])
+        .await
+        .unwrap();
+    let count = &store
+        .read(&[st("SELECT COUNT(*) AS c FROM gw_items", json!([]))])
+        .await
+        .unwrap()[0]
+        .rows[0];
+    assert_eq!(count["c"], 3);
 }
 
 #[tokio::test]

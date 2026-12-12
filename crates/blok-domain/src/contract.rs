@@ -61,7 +61,16 @@ const fn default_true() -> bool {
     true
 }
 
+/// The effect of a node that reads the project database and never writes it: its `ctx.sql` runs
+/// read-only, so running it again changes nothing, and a run that only reads needs no journal.
+pub const DB_READ: &str = "db.read";
+
 impl NodeContract {
+    /// Whether running this node can change something outside its output: any effect but `db.read`.
+    pub fn changes_state(&self) -> bool {
+        self.effects.iter().any(|effect| effect != DB_READ)
+    }
+
     /// Creates a minimal implemented node contract with sensible defaults.
     pub fn new(id: impl Into<String>, input: JsonSchema, output: JsonSchema) -> Self {
         Self {
@@ -166,4 +175,25 @@ pub struct Span {
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::{DB_READ, JsonSchema, NodeContract};
+
+    #[test]
+    fn only_db_read_leaves_state_unchanged() {
+        let schema = || JsonSchema::object(BTreeMap::new(), vec![]);
+        let changes = |effects: &[&str]| {
+            let mut contract = NodeContract::new("n/a@1", schema(), schema());
+            contract.effects = effects.iter().map(|e| (*e).to_owned()).collect();
+            contract.changes_state()
+        };
+        assert!(!changes(&[]));
+        assert!(!changes(&[DB_READ]));
+        assert!(changes(&["db"]));
+        assert!(changes(&[DB_READ, "http"]));
+    }
 }

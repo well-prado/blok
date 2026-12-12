@@ -78,9 +78,11 @@ runtime in `blok.json`.
 - A language that cannot build (toolchain missing, compile error) is reported
   at boot; its nodes answer with that error and every other language keeps
   working.
-- The pool keeps up to `BLOK_WORKER_POOL_SIZE` processes per language. Under a
-  burst, a new worker boots in the background while the request waits for
-  whichever is first: that worker or a busy one freeing up.
+- The pool keeps up to `BLOK_WORKER_POOL_SIZE` processes per language, by
+  default two per CPU (2 to 8): a worker waits on the host while its `ctx.sql`
+  runs, so one per CPU leaves the CPU idle. Under a burst, a new worker boots in
+  the background while the request waits for whichever is first: that worker
+  or a busy one freeing up.
 - PHP cannot tell an empty map from an empty list; where the contract output
   says `object`, an empty `[]` is returned as `{}`.
 - Toolchains are found on `PATH`; `BLOK_<NAME>_BIN` (for example

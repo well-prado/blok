@@ -48,7 +48,7 @@ rules the control plane needs, with `path:line` for each. About half are met. Th
   crashed caller leaves a row that the claim picks up once the lease expires.
 - **A run that needs no journal takes no lease.**
   - A run needs the journal when its workflow, or a sub-workflow it calls, has a wait, an `undo`, or a step
-    whose node declares effects (or is not a known node). It also needs it when its caller holds it by key
+    whose node declares effects other than `db.read` (or is not a known node). It also needs it when its caller holds it by key
     or retries it (a queue job).
   - Any other run only reads and computes. A crash loses nothing that a new call would not redo, so it
     writes no row, lease, or end. Its trace is still recorded, and the Studio run detail reads it from

@@ -1,8 +1,11 @@
 //! `SqlGateway` over `SqlStore`: the project database lent to nodes that declare `effects: ["db"]`
-//! (ADR 0020). Statements run on the store's own pool, the same database as the run journal.
+//! (ADR 0020), or read-only to `db.read` nodes. Statements run on the store's own pool, the same
+//! database as the run journal.
+
+use std::sync::Arc;
 
 use async_trait::async_trait;
-use blok_domain::BlokError;
+use blok_domain::{BlokError, ErrorCategory};
 use blok_engine::{SqlGateway, SqlResult, SqlStatement};
 use futures::TryStreamExt;
 use serde_json::{Map, Value, json};
@@ -10,38 +13,98 @@ use sqlx::any::{AnyArguments, AnyRow, AnyTypeInfoKind};
 use sqlx::query::Query;
 use sqlx::{Any, AnyConnection, Column, Connection, Either, Executor, Row, ValueRef};
 
-use crate::store::{SCHEMA_LOCK, SqlStore, map_sql_err};
+use crate::store::{Db, SCHEMA_LOCK, SqlStore, map_sql_err};
 
 #[async_trait]
 impl SqlGateway for SqlStore {
     async fn run(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
         let mut conn = self.conn().await?;
-        // Replicas creating the same table at once take turns, so handlers need no retry.
-        let schema_change = self.is_postgres && statements.iter().any(|s| changes_schema(&s.sql));
-        if let [single] = statements
-            && !schema_change
-        {
-            return Ok(vec![run_statement(&mut conn, single).await?]);
-        }
-        let mut tx = conn
-            .begin()
-            .await
-            .map_err(|e| map_sql_err("sql.begin", &e))?;
-        if schema_change {
-            sqlx::query(SCHEMA_LOCK)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| map_sql_err("sql.lock", &e))?;
-        }
-        let mut results = Vec::with_capacity(statements.len());
-        for statement in statements {
-            results.push(run_statement(&mut tx, statement).await?);
-        }
-        tx.commit()
-            .await
-            .map_err(|e| map_sql_err("sql.commit", &e))?;
-        Ok(results)
+        run_all(&mut conn, statements, self.is_postgres).await
     }
+
+    async fn read(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
+        if let Some(pool) = &self.read_pool {
+            let mut conn = pool
+                .acquire()
+                .await
+                .map_err(|e| map_sql_err("acquire", &e))?;
+            return run_all(&mut conn, statements, true).await;
+        }
+        // A Postgres store always has the read pool; only a `from_pool` store lands here.
+        let Db::Sqlite(conn) = &self.db else {
+            return Err(BlokError::new(
+                "sql_read_unavailable",
+                "This SQL store has no read-only connections for db.read nodes.",
+                "store.sql",
+                ErrorCategory::Internal,
+            ));
+        };
+        // Its own task, so a caller that gives up mid-read never leaves the shared connection read-only.
+        let (conn, statements) = (Arc::clone(conn), statements.to_vec());
+        tokio::spawn(async move {
+            let mut conn = conn.lock().await;
+            query_only(&mut conn, true).await?;
+            let results = run_all(&mut conn, &statements, false).await;
+            query_only(&mut conn, false).await?;
+            results
+        })
+        .await
+        .map_err(|e| {
+            BlokError::new(
+                "sql_read_failed",
+                e.to_string(),
+                "store.sql",
+                ErrorCategory::Internal,
+            )
+        })?
+    }
+}
+
+/// SQLite refuses every write on this connection while `query_only` is on.
+async fn query_only(conn: &mut AnyConnection, on: bool) -> Result<(), BlokError> {
+    let pragma = if on {
+        "PRAGMA query_only = ON"
+    } else {
+        "PRAGMA query_only = OFF"
+    };
+    sqlx::query(pragma)
+        .execute(conn)
+        .await
+        .map(drop)
+        .map_err(|e| map_sql_err("sql.read", &e))
+}
+
+/// Runs `statements` in order: one alone, more than one in a single transaction.
+async fn run_all(
+    conn: &mut AnyConnection,
+    statements: &[SqlStatement],
+    is_postgres: bool,
+) -> Result<Vec<SqlResult>, BlokError> {
+    // Replicas creating the same table at once take turns, so handlers need no retry.
+    let schema_change = is_postgres && statements.iter().any(|s| changes_schema(&s.sql));
+    if let [single] = statements
+        && !schema_change
+    {
+        return Ok(vec![run_statement(conn, single).await?]);
+    }
+    let mut tx = conn
+        .begin()
+        .await
+        .map_err(|e| map_sql_err("sql.begin", &e))?;
+    if schema_change {
+        sqlx::query(SCHEMA_LOCK)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| map_sql_err("sql.lock", &e))?;
+    }
+    let mut results = Vec::with_capacity(statements.len());
+    for statement in statements {
+        results.push(run_statement(&mut tx, statement).await?);
+    }
+    tx.commit()
+        .await
+        .map_err(|e| map_sql_err("sql.commit", &e))?;
+    Ok(results)
 }
 
 /// `CREATE`, `ALTER` or `DROP` as the statement's first word. `CONCURRENTLY` is left out: Postgres

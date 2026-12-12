@@ -111,6 +111,11 @@ line; `polyglot_e2e` proves it in all ten.
 - `EngineBuilder::sql(gateway)` adds a step layer that hands the gateway to a
   node's `NodeContext` only when its contract declares `effects: ["db"]`. A
   call from any other node answers `capability_denied`.
+- `effects: ["db.read"]` lends the same database read-only: Postgres runs the
+  node's statements on connections that start with
+  `default_transaction_read_only = on`, SQLite under `PRAGMA query_only`, and a
+  write fails with `sql_error`. Such a node changes nothing, so a run whose
+  nodes only read needs no journal (ADR 0022).
 - The gate is a declaration check, not a sandbox: local handlers are project
   code with the server's filesystem rights. What it buys is that the database
   credential never reaches a handler process and that `effects` stays the

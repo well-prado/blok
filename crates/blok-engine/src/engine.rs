@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use blok_domain::{
     BlokError, Branch, CODE_WORKFLOW_SUSPENDED, Entry, ErrorCategory, Lookup, NodeContract, Scope,
     Span, Step, UnitKind, WaitEntry, Workflow, WorkflowShape, check_workflows, coerce_request,
-    dig_json, eval_condition, normalize_json_value, parse_duration_ms, parse_rfc3339_ms,
+    dig_json, eval_condition, normalize_json_in_place, parse_duration_ms, parse_rfc3339_ms,
     render_json, render_string, required_paths,
 };
 use futures::future::join_all;
@@ -231,7 +231,7 @@ impl EngineBuilder {
 
         let effects = |id: &str| {
             let node = self.nodes.get(id)?;
-            Some(!node.contract().effects.is_empty())
+            Some(node.contract().changes_state())
         };
         let plans = seal_plans(&loaded, &effects);
         let engine = Engine {
@@ -763,11 +763,14 @@ impl Engine {
 
         let output = if let Some(result_tpl) = &wf.workflow.result {
             match render_json(result_tpl, &scope, &wf.id)? {
-                Lookup::Present(v) => normalize_json_value(&v),
+                Lookup::Present(mut v) => {
+                    normalize_json_in_place(&mut v);
+                    v
+                }
                 Lookup::Absent => Value::Null,
             }
         } else {
-            scope.get_root("prev").cloned().unwrap_or(Value::Null)
+            scope.take_root("prev").unwrap_or(Value::Null)
         };
         self.record_run_finish(options, RunStatus::Completed, Some(&output), None)
             .await?;

@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use blok_domain::{
-    BlokError, CODE_LEASE_LOST, CODE_WORKFLOW_SUSPENDED, Entry, JsonSchema, NodeContract,
+    BlokError, CODE_LEASE_LOST, CODE_WORKFLOW_SUSPENDED, DB_READ, Entry, JsonSchema, NodeContract,
     OrderedInputs, Span, Step, UnitKind, WaitEntry, WaitSpec, Workflow,
 };
 use blok_engine::{
@@ -726,6 +726,7 @@ where
     assert_durable_wait_and_wakeup(&open_store).await;
     assert_post_crash_lifo_undo_compensation(&open_store).await;
     assert_effect_free_steps_ride_the_next_durable_write(&open_store).await;
+    assert_a_read_only_run_skips_the_journal(&open_store).await;
     assert_resume_replays_the_stored_plan(&open_store).await;
     assert_orphaned_run_is_claimed_after_its_lease(&open_store).await;
     assert_a_live_run_keeps_its_lease(&open_store).await;
@@ -1392,6 +1393,52 @@ fn counting(id: &str, calls: &Arc<AtomicU32>) -> Arc<CountingNode> {
         always_business_err: None,
         log_tag: None,
     })
+}
+
+/// A run whose nodes only read the database (`db.read`) leaves no journal; one that also writes
+/// (`db`) is journaled.
+async fn assert_a_read_only_run_skips_the_journal<F, Fut, S>(open_store: &F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+    S: RunJournal + 'static,
+{
+    let calls = Arc::new(AtomicU32::new(0));
+    let node = |id: &str, effect: &str| {
+        let mut contract = simple_contract(id, vec![]);
+        contract.effects = vec![effect.to_owned()];
+        Arc::new(CountingNode {
+            contract,
+            calls: Arc::clone(&calls),
+            fail_once: None,
+            always_business_err: None,
+            log_tag: None,
+        })
+    };
+    let workflow = |steps: Value| serde_json::from_value(json!({ "name": "R", "steps": steps }));
+    let store = Arc::new(open_store().await);
+    let read = json!([{ "name": "q", "node": "read/q@1" }]);
+    let write = json!([{ "name": "q", "node": "read/q@1" }, { "name": "w", "node": "read/w@1" }]);
+    let (engine, _) = EngineBuilder::new()
+        .node(node("read/q@1", DB_READ))
+        .node(node("read/w@1", "db"))
+        .workflow("workflows/read@1", workflow(read).unwrap())
+        .workflow("workflows/read-write@1", workflow(write).unwrap())
+        .journal(Arc::clone(&store) as Arc<dyn RunJournal>)
+        .build()
+        .unwrap();
+    for (id, run_id, journaled) in [
+        ("workflows/read@1", "run_read_1", false),
+        ("workflows/read-write@1", "run_read_2", true),
+    ] {
+        let opts = CallOptions {
+            run_id: Some(run_id.to_owned()),
+            ..CallOptions::default()
+        };
+        engine.call_with_options(id, json!({}), opts).await.unwrap();
+        let run = store.get_run(run_id).await.unwrap();
+        assert_eq!(run.is_some(), journaled, "{id}");
+    }
 }
 
 /// The parent before and after an edit: the edit adds a step, and the child it calls switches

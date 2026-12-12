@@ -112,7 +112,7 @@ impl RunPlan {
     }
 }
 
-/// Whether a node declares effects; `None` for an id that is not a node.
+/// Whether a node changes state (an effect other than `db.read`); `None` for an id that is not a node.
 pub(crate) type Effects<'e> = dyn Fn(&str) -> Option<bool> + 'e;
 
 /// One plan per loaded workflow, keyed by its id.
@@ -127,7 +127,7 @@ pub(crate) fn seal_plans(
 }
 
 /// Whether the entries can do something that must not be lost or repeated: a wait, an undo, or
-/// a step whose node declares effects or is unknown. A sub-workflow's own entries are checked
+/// a step whose node changes state or is unknown. A sub-workflow's own entries are checked
 /// as a workflow of the plan.
 fn needs_journal(
     entries: &[Entry],

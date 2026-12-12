@@ -7,14 +7,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use blok_domain::{BlokError, Span, UnitKind, normalize_json_value, validate_and_apply_defaults};
+use blok_domain::{
+    BlokError, DB_READ, Span, UnitKind, normalize_json_in_place, validate_and_apply_defaults,
+};
 use serde_json::Value;
 
 use crate::context::{CallOptions, NodeContext, ResolvedConnections};
 use crate::deferred::DeferredJournal;
 use crate::ports::{
     Clock, Fence, IdempotencyStore, Logger, NodeHandler, RUN_LEASE_MS, RunEvent, RunEventKind,
-    RunJournal, SecretStore, SpanSink, SqlGateway, SystemClock,
+    RunJournal, SecretStore, SpanSink, SqlGateway, SqlResult, SqlStatement, SystemClock,
 };
 
 /// Request envelope passing through the `StepLayer` pipeline.
@@ -86,10 +88,13 @@ impl<'a> Next<'a> {
             ctx.run_id = call.options.run_id;
             ctx.sql = call.sql;
             match call.handler.run(call.input, &ctx).await {
-                Ok(output) => Ok(StepOutcome {
-                    output: normalize_json_value(&output),
-                    attempts: 1,
-                }),
+                Ok(mut output) => {
+                    normalize_json_in_place(&mut output);
+                    Ok(StepOutcome {
+                        output,
+                        attempts: 1,
+                    })
+                }
                 Err(error) => Err(StepFailure { error, attempts: 1 }),
             }
         }
@@ -164,14 +169,14 @@ pub struct ValidationLayer;
 #[async_trait]
 impl StepLayer for ValidationLayer {
     async fn call(&self, mut req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure> {
-        let contract = req.handler.contract().clone();
+        let handler = Arc::clone(&req.handler);
+        let contract = handler.contract();
         if contract.kind == UnitKind::Node {
+            let input = std::mem::take(&mut req.input);
             req.input =
-                validate_and_apply_defaults(&contract.input, &req.input).map_err(|msg| {
-                    StepFailure {
-                        error: BlokError::invalid_input(msg, &contract.id),
-                        attempts: 0,
-                    }
+                validate_and_apply_defaults(&contract.input, input).map_err(|msg| StepFailure {
+                    error: BlokError::invalid_input(msg, &contract.id),
+                    attempts: 0,
                 })?;
             if !contract.implemented {
                 return Err(StepFailure {
@@ -183,10 +188,13 @@ impl StepLayer for ValidationLayer {
 
         let mut outcome = next.run(req).await?;
         if contract.kind == UnitKind::Node {
-            outcome.output = validate_and_apply_defaults(&contract.output, &outcome.output)
-                .map_err(|msg| StepFailure {
-                    error: BlokError::invalid_output(msg, &contract.id),
-                    attempts: outcome.attempts,
+            let output = std::mem::take(&mut outcome.output);
+            outcome.output =
+                validate_and_apply_defaults(&contract.output, output).map_err(|msg| {
+                    StepFailure {
+                        error: BlokError::invalid_output(msg, &contract.id),
+                        attempts: outcome.attempts,
+                    }
                 })?;
         }
         Ok(outcome)
@@ -256,10 +264,26 @@ impl StepLayer for ConnectionInjectionLayer {
     }
 }
 
-/// Lends the project database to nodes whose contract declares `effects: ["db"]` (ADR 0020); every
-/// other node runs without it, so `effects` stays the truth about who touches the database.
+/// Lends the project database to nodes whose contract declares `effects: ["db"]` (ADR 0020), and a
+/// read-only view of it to nodes that declare `db.read`; every other node runs without it, so
+/// `effects` stays the truth about who touches the database.
 pub struct SqlCapabilityLayer {
     gateway: Arc<dyn SqlGateway>,
+    read_only: Arc<dyn SqlGateway>,
+}
+
+/// The project database for a `db.read` node: every call runs read-only.
+struct ReadOnlySql(Arc<dyn SqlGateway>);
+
+#[async_trait]
+impl SqlGateway for ReadOnlySql {
+    async fn run(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
+        self.0.read(statements).await
+    }
+
+    async fn read(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
+        self.0.read(statements).await
+    }
 }
 
 impl std::fmt::Debug for SqlCapabilityLayer {
@@ -270,15 +294,19 @@ impl std::fmt::Debug for SqlCapabilityLayer {
 
 impl SqlCapabilityLayer {
     pub fn new(gateway: Arc<dyn SqlGateway>) -> Self {
-        Self { gateway }
+        let read_only = Arc::new(ReadOnlySql(Arc::clone(&gateway)));
+        Self { gateway, read_only }
     }
 }
 
 #[async_trait]
 impl StepLayer for SqlCapabilityLayer {
     async fn call(&self, mut req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure> {
-        if req.handler.contract().effects.iter().any(|e| e == "db") {
+        let effects = &req.handler.contract().effects;
+        if effects.iter().any(|e| e == "db") {
             req.sql = Some(Arc::clone(&self.gateway));
+        } else if effects.iter().any(|e| e == DB_READ) {
+            req.sql = Some(Arc::clone(&self.read_only));
         }
         next.run(req).await
     }
@@ -358,7 +386,7 @@ impl StepLayer for JournalLayer {
             });
         }
         let contract = req.handler.contract();
-        let effect_free = contract.kind == UnitKind::Node && contract.effects.is_empty();
+        let effect_free = contract.kind == UnitKind::Node && !contract.changes_state();
         if !effect_free {
             self.event(&fence, &step_key, RunEventKind::Started, None)
                 .await
