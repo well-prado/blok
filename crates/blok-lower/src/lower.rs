@@ -13,7 +13,7 @@ use syn::{
 };
 
 /// Names the engine gives meaning to; a step or wait cannot take them.
-const RESERVED: &[&str] = &["request", "env", "prev", "item", "error", "auth"];
+pub(crate) const RESERVED: &[&str] = &["request", "env", "prev", "item", "error", "auth"];
 
 /// The workflow a body lowers to, and the node paths its steps name.
 pub(crate) struct Lowered {

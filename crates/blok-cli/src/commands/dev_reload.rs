@@ -191,7 +191,7 @@ fn plan(project_dir: &Path, changes: &[(PathBuf, Change)]) -> ReloadPlan {
             .map(|n| n.to_string_lossy())
             .unwrap_or_default();
         if in_workflows || name.ends_with(".contract.json") {
-            plan.engine |= name.ends_with(".json") || name.ends_with(".rs");
+            plan.engine |= [".json", ".rs", ".ts"].iter().any(|s| name.ends_with(s));
             continue;
         }
         let langs = langs_for_extension(extension(path));
@@ -413,6 +413,8 @@ mod tests {
         assert!(workflow.engine);
         let rust = plan(dir, &[(dir.join("workflows/v1/w/w.rs"), Change::Modified)]);
         assert!(rust.engine && rust.langs.is_empty(), "{rust:?}");
+        let ts = plan(dir, &[(dir.join("workflows/v1/w/w.ts"), Change::Modified)]);
+        assert!(ts.engine && ts.langs.is_empty(), "{ts:?}");
         let removed = plan(dir, &[(go, Change::Removed)]);
         assert!(removed.engine);
         assert_eq!(

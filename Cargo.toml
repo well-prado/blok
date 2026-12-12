@@ -62,6 +62,11 @@ regex = "1"
 syn = { version = "2", features = ["full", "visit-mut"] }
 quote = "1"
 proc-macro2 = "1"
+oxc_allocator = "0.75"
+oxc_ast = "0.75"
+oxc_diagnostics = "0.75"
+oxc_parser = "0.75"
+oxc_span = "0.75"
 
 # Ring 2 (Application / Engine)
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "process", "io-util", "signal"] }

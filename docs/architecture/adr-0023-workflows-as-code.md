@@ -2,7 +2,7 @@
 
 - Status: Proposed
 - Date: 2026-12-12
-- Scope: new crates `blok` and `blok-macros`; later `blok-cli` (loading Rust workflows, compiling TypeScript)
+- Scope: crates `blok`, `blok-macros` and `blok-lower`; `blok-cli` loads Rust and TypeScript workflows
 
 ## Context
 
@@ -36,6 +36,16 @@ given. A node path names a node of the project: `shop/create-order@1` is `shop::
 `shop::create_order_v2`. A mistake is reported at its `file:line:column`, and `blokctl dev` reloads an edit
 as it does a JSON edit.
 
+TypeScript is lowered by the same crate (its `ts` feature, which only blokctl turns on): a `workflows/**/*.ts`
+file holds `export default workflow({ trigger: http.post("/path") }, async ({ request, step }) => { .. })`, with
+`await step(node, { .. })`, `if`, `const [a, b] = await Promise.all([..])`, `for (const x of list)`,
+`waitFor`, `sleep`, `fail`, a `try` around one step whose `catch` ends with `fail(..)` or `throw error`, and
+`return`. A node is written `shop.createOrder` (`@2` is `shop.createOrderV2`). The same workflow written in
+Rust and in TypeScript lowers to the same graph, and a test holds them to it. blokctl writes
+`.blok/workflow.d.ts` beside the JSON schema, with every node typed from its contract, so `tsc` and the editor
+catch a wrong input or a misspelled output field at its line; the file is types only, nothing imports it at
+run time.
+
 ## Consequences
 
 - Types, autocompletion and go-to-definition on nodes come from the language; the graph checks still run
@@ -47,5 +57,4 @@ as it does a JSON edit.
 - blokctl does not compile a `.rs` workflow, so rustc's type check runs only in a Rust program; in a project,
   `blokctl check` catches a wrong field (`"order" has no field "centz"`) by step name, not by line.
 - Not done yet: the editor has no Rust types for a project's nodes (that needs the `blok` crate reachable
-  from the project's `Cargo.toml`), a gRPC sidecar's nodes cannot be named from a `.rs` workflow, and the
-  TypeScript compiler does not exist.
+  from the project's `Cargo.toml`), and a gRPC sidecar's nodes cannot be named from a `.rs` or `.ts` workflow.

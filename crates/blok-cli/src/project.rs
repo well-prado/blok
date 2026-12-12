@@ -161,33 +161,27 @@ fn load_workflows(project_dir: &Path, loaded: &mut LoadedProject) -> Result<(), 
     let default_http_errors = BlokProjectConfig::load(project_dir)
         .map(|p| p.defaults.http_errors)
         .unwrap_or_default();
-    // shortcut: two ids with the same Rust path (`a/b-c@1`, `a/b_c@1`): the later one wins.
+    // A node's Rust path (`shop::create_order`) and TypeScript path (`shop.createOrder`) never
+    // collide. shortcut: two ids with the same path (`a/b-c@1`, `a/b_c@1`): the later one wins.
     let node_paths: BTreeMap<String, String> = loaded
         .contracts
         .keys()
         .cloned()
         .chain(blok_engine::system_contracts().into_iter().map(|c| c.id))
-        .map(|id| (blok_lower::rust_path(&id), id))
+        .flat_map(|id| {
+            let paths = [blok_lower::rust_path(&id), blok_lower::ts_path(&id)];
+            paths.map(|path| (path, id.clone()))
+        })
         .collect();
     let wf_root = project_dir.join("workflows");
     let mut wf_files = Vec::new();
-    collect_files_with_suffix(&wf_root, ".json", &mut wf_files)?;
-    collect_files_with_suffix(&wf_root, ".rs", &mut wf_files)?;
+    for suffix in [".json", ".rs", ".ts"] {
+        collect_files_with_suffix(&wf_root, suffix, &mut wf_files)?;
+    }
     for path in wf_files {
         let raw = std::fs::read_to_string(&path).map_err(|e| cli_io("read workflow", &e))?;
-        let (given_id, mut wf) = if path.extension().is_some_and(|e| e == "rs") {
-            match rust_workflow(&path, &raw, &node_paths)? {
-                Some(found) => found,
-                None => continue,
-            }
-        } else {
-            let wf = serde_json::from_str(&raw).map_err(|e| {
-                BlokError::invalid_input(
-                    format!("Invalid workflow {}: {e}", path.display()),
-                    "cli.project",
-                )
-            })?;
-            (None, wf)
+        let Some((given_id, mut wf)) = read_workflow(&path, &raw, &node_paths)? else {
+            continue;
         };
         if !default_http_errors.is_empty()
             && let Some(http) = wf.trigger.as_mut().and_then(|t| t.http.as_mut())
@@ -207,33 +201,66 @@ fn load_workflows(project_dir: &Path, loaded: &mut LoadedProject) -> Result<(), 
     Ok(())
 }
 
-/// The one `#[workflow]` of a Rust workflow file and its `id` option; `None` for a file without
+/// A workflow file's workflow and its `id` option: JSON, the `#[workflow]` of a `.rs` file, or
+/// the `export default workflow(..)` of a `.ts` file; `None` for a `.rs` or `.ts` file without
 /// one, such as a module of shared types.
-fn rust_workflow(
+fn read_workflow(
     path: &Path,
-    source: &str,
+    raw: &str,
     node_paths: &BTreeMap<String, String>,
 ) -> Result<Option<(Option<String>, Workflow)>, BlokError> {
     let invalid =
         |at: String| BlokError::invalid_input(format!("{}:{at}", path.display()), "cli.project");
-    let mut found = blok_lower::file(source).map_err(|e| invalid(blok_lower::located(&e)))?;
+    let lowered = match path.extension().and_then(|e| e.to_str()) {
+        Some("rs") => rust_workflow(raw, node_paths).map_err(invalid)?,
+        Some("ts") => {
+            let name = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("workflow");
+            blok_lower::typescript(raw, name, &|ts| node_paths.get(ts).cloned()).map_err(invalid)?
+        }
+        _ => {
+            let wf = serde_json::from_str(raw).map_err(|e| {
+                BlokError::invalid_input(
+                    format!("Invalid workflow {}: {e}", path.display()),
+                    "cli.project",
+                )
+            })?;
+            return Ok(Some((None, wf)));
+        }
+    };
+    let Some(lowered) = lowered else {
+        return Ok(None);
+    };
+    let wf = serde_json::from_value(lowered.ir).map_err(|e| invalid(format!(" {e}")))?;
+    Ok(Some((lowered.id, wf)))
+}
+
+/// The one `#[workflow]` of a Rust workflow file, its node paths read as node ids. An error is
+/// `line:column: message`, as for TypeScript.
+fn rust_workflow(
+    source: &str,
+    node_paths: &BTreeMap<String, String>,
+) -> Result<Option<blok_lower::Workflow>, String> {
+    let mut found = blok_lower::file(source).map_err(|e| blok_lower::located(&e))?;
     if let Some(second) = found.get(1) {
-        return Err(invalid(format!(
-            " one #[workflow] per file: move `{}` to its own file",
-            second.fn_name
-        )));
+        let name = &second.fn_name;
+        return Err(format!(
+            " one #[workflow] per file: move `{name}` to its own file"
+        ));
     }
     let Some(mut lowered) = found.pop() else {
         return Ok(None);
     };
     lowered
         .resolve(|rust| node_paths.get(rust).cloned())
-        .map_err(|e| invalid(blok_lower::located(&e)))?;
-    let wf = serde_json::from_value(lowered.ir).map_err(|e| invalid(format!(" {e}")))?;
-    Ok(Some((lowered.id, wf)))
+        .map_err(|e| blok_lower::located(&e))?;
+    Ok(Some(lowered))
 }
 
-/// Generates a zero-Java JSON Schema (`project-workflow.schema.json`) listing every loaded node id.
+/// Generates a zero-Java JSON Schema (`project-workflow.schema.json`) listing every loaded node id,
+/// and `workflow.d.ts`, the types a TypeScript workflow imports.
 pub fn write_dynamic_workflow_schema(
     project_dir: &Path,
     contracts: &BTreeMap<String, NodeContract>,
@@ -274,6 +301,7 @@ pub fn write_dynamic_workflow_schema(
     let text = serde_json::to_string_pretty(&schema)
         .map_err(|e| BlokError::unexpected(e.to_string(), "cli.schema"))?;
     std::fs::write(&out_path, format!("{text}\n")).map_err(|e| cli_io("write schema", &e))?;
+    crate::workflow_types::write_workflow_types(project_dir, contracts)?;
     Ok(out_path)
 }
 
@@ -389,9 +417,9 @@ pub(crate) fn workflow_key_from_path(workflows_root: &Path, file_path: &Path) ->
         .filter_map(|c| c.as_os_str().to_str().map(ToOwned::to_owned))
         .collect();
     if let Some(last) = parts.last_mut()
-        && let Some(stripped) = last
-            .strip_suffix(".json")
-            .or_else(|| last.strip_suffix(".rs"))
+        && let Some(stripped) = [".json", ".rs", ".ts"]
+            .iter()
+            .find_map(|suffix| last.strip_suffix(suffix))
     {
         *last = stripped.to_owned();
     }
@@ -512,6 +540,21 @@ async fn orders(request: Request<NewOrder>) -> Flow<Order> {
         let wf = serde_json::to_value(wf).unwrap();
         assert_eq!(wf["steps"][0]["node"], json!("shop/create-order@1"));
         assert_eq!(wf["trigger"]["http"]["path"], json!("/orders"));
+
+        std::fs::create_dir_all(dir.join("workflows/v1/quote")).unwrap();
+        let ts = r#"
+export default workflow({ trigger: http.get("/quote") }, async ({ request, step }) => {
+  const order = await step(shop.createOrder, { sku: request.query.sku });
+  return { order: order.id };
+});
+"#;
+        std::fs::write(dir.join("workflows/v1/quote/quote.ts"), ts).unwrap();
+        let loaded = load_project_units(&dir).unwrap();
+        let (id, wf) = &loaded.workflows[1];
+        assert_eq!(id, "workflows/quote@1");
+        let wf = serde_json::to_value(wf).unwrap();
+        assert_eq!(wf["steps"][0]["node"], json!("shop/create-order@1"));
+        assert_eq!(wf["result"]["order"], json!("${order.id}"));
 
         std::fs::write(&file, source.replace("create_order", "create_ordr")).unwrap();
         let error = load_project_units(&dir).unwrap_err().message;

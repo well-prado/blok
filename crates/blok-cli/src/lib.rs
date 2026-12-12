@@ -7,6 +7,7 @@
 pub mod agent_docs;
 pub mod commands;
 pub mod project;
+mod workflow_types;
 
 use std::path::{Path, PathBuf};
 

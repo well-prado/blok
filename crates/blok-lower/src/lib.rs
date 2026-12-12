@@ -2,12 +2,16 @@
 //! macro compiles it into a Rust program, and blokctl reads it from `workflows/**/*.rs` without
 //! compiling, so both run the same graph from the same source (ADR 0023).
 mod lower;
+#[cfg(feature = "ts")]
+mod ts;
 
 use proc_macro2::TokenStream;
 use serde_json::{Map, Value, json};
 use syn::{FnArg, ItemFn, LitInt, LitStr};
 
 pub use lower::unraw;
+#[cfg(feature = "ts")]
+pub use ts::{ts_path, typescript};
 
 /// One lowered `#[workflow]`: its graph, with each step's `node` still the Rust path written
 /// there (`shop::create_order`) until [`Workflow::resolve`] or the macro names its node id.
