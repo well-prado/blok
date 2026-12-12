@@ -6,6 +6,7 @@ use std::io::{BufRead, Write};
 
 /// Names every handler module sees through `use crate::blok::*`.
 pub mod blok {
+    pub use serde::{Deserialize, Serialize};
     pub use serde_json::{Map, Value, json};
 
     /// Business error carrying a code declared in the node contract's `errors`.
@@ -42,12 +43,58 @@ pub mod blok {
     /// `sql("SELECT ... $1", json!([v]))` returns `{"rows", "rowsAffected"}`;
     /// `sql(json!([{"sql": ..., "params": [...]}, ...]), Value::Null)` runs them in one transaction.
     pub fn sql(query: impl Into<Value>, params: Value) -> Result<Value, NodeError> {
-        use std::io::Write;
-        let fail = |message: String| NodeError::new("sql_error", message);
         let query = query.into();
         let batch = query.is_array();
+        let statements = if batch { query } else { statement(query, params) };
+        let mut reply: Value = serde_json::from_str(&call(statements)?)?;
+        if reply["ok"] != Value::Bool(true) {
+            let code = reply["code"].as_str().unwrap_or("sql_error");
+            return Err(NodeError::new(code, reply["message"].as_str().unwrap_or_default()));
+        }
+        let mut results = reply["results"].take();
+        Ok(if batch { results } else { results[0].take() })
+    }
+
+    /// One statement's rows, each decoded straight into `T` (a struct named after the columns).
+    pub fn sql_rows<T: serde::de::DeserializeOwned>(
+        query: impl Into<String>,
+        params: Value,
+    ) -> Result<Vec<T>, NodeError> {
+        #[derive(Deserialize)]
+        #[serde(bound = "T: serde::de::DeserializeOwned")]
+        struct Reply<T> {
+            ok: bool,
+            #[serde(default)]
+            results: Vec<Rows<T>>,
+            code: Option<String>,
+            message: Option<String>,
+        }
+        #[derive(Deserialize)]
+        #[serde(bound = "T: serde::de::DeserializeOwned")]
+        struct Rows<T> {
+            rows: Vec<T>,
+        }
+        let line = call(statement(Value::String(query.into()), params))?;
+        let reply: Reply<T> = serde_json::from_str(&line).map_err(|e| {
+            let into = std::any::type_name::<T>();
+            NodeError::new("sql_error", format!("a row does not fit {into}: {e}"))
+        })?;
+        if !reply.ok {
+            let code = reply.code.unwrap_or_else(|| "sql_error".to_owned());
+            return Err(NodeError::new(code, reply.message.unwrap_or_default()));
+        }
+        Ok(reply.results.into_iter().next().map(|r| r.rows).unwrap_or_default())
+    }
+
+    fn statement(query: Value, params: Value) -> Value {
         let params = if params.is_null() { json!([]) } else { params };
-        let statements = if batch { query } else { json!([{ "sql": query, "params": params }]) };
+        json!([{ "sql": query, "params": params }])
+    }
+
+    /// Writes a call frame and reads the host's reply line.
+    fn call(statements: Value) -> Result<String, NodeError> {
+        use std::io::Write;
+        let fail = |message: String| NodeError::new("sql_error", message);
         let frame = json!({ "call": "sql", "statements": statements });
         let mut out = std::io::stdout().lock();
         out.write_all(b"\x1e")
@@ -60,20 +107,54 @@ pub mod blok {
         if std::io::stdin().read_line(&mut line).map_err(|e| fail(e.to_string()))? == 0 {
             return Err(fail("the Blok host closed the worker during sql()".to_owned()));
         }
-        let reply: Value = serde_json::from_str(&line)?;
-        if reply["ok"] != Value::Bool(true) {
-            let code = reply["code"].as_str().unwrap_or("sql_error");
-            return Err(NodeError::new(code, reply["message"].as_str().unwrap_or_default()));
-        }
-        Ok(if batch { reply["results"].clone() } else { reply["results"][0].clone() })
+        Ok(line)
     }
 }
 
 use blok::{NodeError, Value, json};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use serde_json::value::RawValue;
 
 //{{MODULES}}
 
-type Handler = fn(Value, Value) -> Result<Value, NodeError>;
+/// A handler, whatever it reads and returns: `Value`, or any type serde reads or writes. It
+/// decodes its input straight from the request and encodes its output straight into the reply.
+/// Each handler's module builds its own (`blok_handler`), where its private types are visible.
+type Handler = Box<dyn Fn(&str, Value) -> Vec<u8>>;
+
+fn handler<I, O>(execute: fn(I, Value) -> Result<O, NodeError>) -> Handler
+where
+    I: DeserializeOwned + 'static,
+    O: Serialize + 'static,
+{
+    Box::new(move |input: &str, ctx: Value| {
+        let input: I = match serde_json::from_str(input) {
+            Ok(input) => input,
+            Err(e) => return failure("node_runtime_error", &format!("input does not fit: {e}")),
+        };
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || execute(input, ctx))) {
+            Ok(Ok(output)) => serde_json::to_vec(&Done { ok: true, output: &output })
+                .unwrap_or_else(|e| failure("node_runtime_error", &format!("output: {e}"))),
+            Ok(Err(e)) => failure(&e.code, &e.message),
+            Err(panic) => failure("node_runtime_error", &panic_message(panic)),
+        }
+    })
+}
+
+#[derive(Serialize)]
+struct Done<'a, O> {
+    ok: bool,
+    output: &'a O,
+}
+
+#[derive(serde::Deserialize)]
+struct Request<'a> {
+    #[serde(borrow)]
+    input: Option<&'a RawValue>,
+    ctx: Option<Value>,
+    module: String,
+}
 
 fn registry() -> HashMap<&'static str, Handler> {
     let mut map: HashMap<&'static str, Handler> = HashMap::new();
@@ -81,8 +162,8 @@ fn registry() -> HashMap<&'static str, Handler> {
     map
 }
 
-fn failure(code: &str, message: &str) -> Value {
-    json!({ "ok": false, "code": code, "message": message })
+fn failure(code: &str, message: &str) -> Vec<u8> {
+    serde_json::to_vec(&json!({ "ok": false, "code": code, "message": message })).unwrap_or_default()
 }
 
 fn panic_message(panic: Box<dyn std::any::Any + Send>) -> String {
@@ -95,23 +176,16 @@ fn panic_message(panic: Box<dyn std::any::Any + Send>) -> String {
     "panic".to_owned()
 }
 
-fn handle(handlers: &HashMap<&'static str, Handler>, line: &str) -> Value {
-    let req: Value = match serde_json::from_str(line) {
+fn handle(handlers: &HashMap<&'static str, Handler>, line: &str) -> Vec<u8> {
+    let req: Request = match serde_json::from_str(line) {
         Ok(v) => v,
         Err(e) => return failure("node_runtime_error", &format!("invalid request: {e}")),
     };
-    let module = req.get("module").and_then(Value::as_str).unwrap_or_default();
-    let Some(handler) = handlers.get(module).copied() else {
-        return failure("invalid_handler", &format!("no Rust handler registered for {module}"));
+    let Some(handler) = handlers.get(req.module.as_str()) else {
+        return failure("invalid_handler", &format!("no Rust handler registered for {}", req.module));
     };
-    let input = req.get("input").cloned().unwrap_or_else(|| json!({}));
-    let ctx = req.get("ctx").cloned().unwrap_or_else(|| json!({}));
-    match std::panic::catch_unwind(move || handler(input, ctx)) {
-        Ok(Ok(Value::Null)) => json!({ "ok": true, "output": {} }),
-        Ok(Ok(out)) => json!({ "ok": true, "output": out }),
-        Ok(Err(e)) => failure(&e.code, &e.message),
-        Err(panic) => failure("node_runtime_error", &panic_message(panic)),
-    }
+    let input = req.input.map_or("{}", RawValue::get);
+    handler(input, req.ctx.unwrap_or_else(|| json!({})))
 }
 
 fn main() {
@@ -132,7 +206,7 @@ fn main() {
         let mut out = std::io::stdout().lock();
         let written = out
             .write_all(b"\x1e")
-            .and_then(|()| serde_json::to_writer(&mut out, &payload).map_err(std::io::Error::other))
+            .and_then(|()| out.write_all(&payload))
             .and_then(|()| out.write_all(b"\n"))
             .and_then(|()| out.flush());
         if written.is_err() {

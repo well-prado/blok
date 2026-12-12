@@ -27,7 +27,8 @@ name = "worker"
 path = "src/main.rs"
 
 [dependencies]
-serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
 
 [workspace]
 "#;
@@ -73,7 +74,8 @@ pub(super) async fn go(
 }
 
 /// Handlers are spliced in with `include!` inside one module each, so compiler errors point at the
-/// user's own file. Each module sees `crate::blok::*` (`NodeError`, `Value`, `json!`).
+/// user's own file. Each module sees `crate::blok::*` (`NodeError`, `Value`, `json!`, serde's
+/// `Deserialize` and `Serialize`, `sql`, `sql_rows`).
 pub(super) async fn rust(
     build_dir: &Path,
     handlers: &[&PolyHandler],
@@ -85,9 +87,9 @@ pub(super) async fn rust(
         let path = quoted(&path_str(lang, &handler.path)?);
         let _ = writeln!(
             modules,
-            "mod h{i} {{\n    #[allow(unused_imports)]\n    use crate::blok::*;\n    include!({path});\n}}"
+            "#[allow(private_interfaces)]\nmod h{i} {{\n    #[allow(unused_imports)]\n    use crate::blok::*;\n    include!({path});\n    pub(super) fn blok_handler() -> crate::Handler {{\n        crate::handler(execute)\n    }}\n}}"
         );
-        let _ = writeln!(registry, "    map.insert({path}, h{i}::execute);");
+        let _ = writeln!(registry, "    map.insert({path}, h{i}::blok_handler());");
     }
     let mut tree = Tree::default();
     tree.file("Cargo.toml", RUST_MANIFEST);

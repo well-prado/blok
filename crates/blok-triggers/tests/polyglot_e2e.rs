@@ -39,7 +39,7 @@ fn toolchain_ready(probes: &[(&str, &str)]) -> bool {
     })
 }
 
-fn contract() -> NodeContract {
+fn contract(id: &str) -> NodeContract {
     let mut input = BTreeMap::new();
     input.insert("name".to_owned(), JsonSchema::kind("string"));
     let mut output = BTreeMap::new();
@@ -47,7 +47,7 @@ fn contract() -> NodeContract {
     output.insert("node".to_owned(), JsonSchema::kind("string"));
     output.insert("pid".to_owned(), JsonSchema::kind("integer"));
     let mut contract = NodeContract::new(
-        NODE_ID,
+        id,
         JsonSchema::object(input, vec!["name".to_owned()]),
         JsonSchema::object(
             output,
@@ -116,7 +116,7 @@ async fn exercise(
     let (engine, _) = EngineBuilder::new()
         .sql(store as Arc<dyn SqlGateway>)
         .node(Arc::new(LocalScriptNodeHandler::new(
-            contract(),
+            contract(NODE_ID),
             launch,
             path,
             pool,
@@ -304,6 +304,128 @@ pub fn execute(input: Value, ctx: Value) -> Result<Value, NodeError> {
         true,
     )
     .await;
+}
+
+/// A Rust handler may read and return its own types (ADR 0024): it shares the worker with a
+/// `Value` handler, `sql_rows` decodes rows straight into a struct, and the contract still binds
+/// what it returns.
+#[tokio::test]
+async fn rust_typed_handlers_share_a_worker_with_value_handlers() {
+    if std::env::var("BLOK_POLYGLOT_E2E").as_deref() != Ok("1")
+        || !toolchain_ready(&[("cargo", "--version")])
+    {
+        eprintln!("skip rust typed handlers: set BLOK_POLYGLOT_E2E=1 to build compiled workers");
+        return;
+    }
+    let typed = r#"#[derive(Deserialize)]
+struct Ask {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct Row {
+    greeting: String,
+}
+
+#[derive(Serialize)]
+struct Answer {
+    greeting: String,
+    node: Value,
+    pid: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    extra: Option<bool>,
+}
+
+pub fn execute(input: Ask, ctx: Value) -> Result<Answer, NodeError> {
+    if input.name == "misfit" {
+        sql_rows::<Row>("SELECT 1 AS other", Value::Null)?;
+    }
+    let row = sql_rows::<Row>("SELECT 'Hello, ' || $1 || '!' AS greeting", json!([input.name]))?
+        .pop()
+        .ok_or_else(|| NodeError::new("sql_error", "no row"))?;
+    let extra = (input.name == "drift").then_some(true);
+    Ok(Answer { greeting: row.greeting, node: ctx["nodeId"].clone(), pid: std::process::id(), extra })
+}
+"#;
+    let plain = r#"pub fn execute(input: Value, ctx: Value) -> Result<Value, NodeError> {
+    let name = input["name"].as_str().unwrap_or_default();
+    Ok(json!({ "greeting": format!("Hi, {name}!"), "node": ctx["nodeId"], "pid": std::process::id() }))
+}
+"#;
+    let dir = std::env::temp_dir().join(format!("blok-poly-rust-typed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut handlers = Vec::new();
+    for (name, id, source) in [
+        ("typed", "demo/typed@1", typed),
+        ("plain", "demo/plain@1", plain),
+    ] {
+        let node_dir = dir.join("nodes/v1").join(name);
+        let contract_file = node_dir.join(format!("{name}.contract.json"));
+        std::fs::create_dir_all(&node_dir).unwrap();
+        std::fs::write(&contract_file, "{}").unwrap();
+        std::fs::write(node_dir.join(format!("{name}.rs")), source).unwrap();
+        let (lang, path) = discover_poly_handler(&contract_file).unwrap();
+        assert_eq!(lang, PolyLang::Rust);
+        handlers.push(PolyHandler {
+            lang,
+            node_id: id.to_owned(),
+            path,
+        });
+    }
+    let workers = prepare_poly_workers(&dir, &handlers).await;
+    let Some(Ok(launch)) = workers.get(&PolyLang::Rust) else {
+        panic!(
+            "rust worker failed to prepare: {:?}",
+            workers.get(&PolyLang::Rust)
+        );
+    };
+    let pool = Arc::new(LocalWorkerPool::new());
+    let store = Arc::new(SqlStore::in_memory_sqlite().await.unwrap());
+    let mut builder = EngineBuilder::new().sql(store as Arc<dyn SqlGateway>);
+    for handler in &handlers {
+        builder = builder.node(Arc::new(LocalScriptNodeHandler::new(
+            contract(&handler.node_id),
+            Arc::clone(launch),
+            handler.path.clone(),
+            Arc::clone(&pool),
+        )));
+    }
+    let (engine, _) = builder.build().unwrap();
+
+    let ask = |name: &str| json!({ "name": name });
+    let first = engine.call("demo/typed@1", ask("Ada")).await.unwrap();
+    assert_eq!(first["greeting"], "Hello, Ada!");
+    assert_eq!(first["node"], "demo/typed@1");
+    let plain = engine.call("demo/plain@1", ask("Ada")).await.unwrap();
+    assert_eq!(plain["greeting"], "Hi, Ada!");
+    assert_eq!(
+        plain["pid"], first["pid"],
+        "one worker serves both handlers"
+    );
+
+    let misfit = engine
+        .call("demo/typed@1", ask("misfit"))
+        .await
+        .unwrap_err();
+    assert_eq!(misfit.code, "sql_error");
+    assert!(
+        misfit.message.contains("does not fit"),
+        "{}",
+        misfit.message
+    );
+    let drift = engine.call("demo/typed@1", ask("drift")).await.unwrap_err();
+    assert_eq!(
+        drift.code, "invalid_output",
+        "the closed contract binds a typed output"
+    );
+
+    let after = engine.call("demo/typed@1", ask("Grace")).await.unwrap();
+    assert_eq!(after["greeting"], "Hello, Grace!");
+    assert_eq!(
+        after["pid"], first["pid"],
+        "the worker survives both errors"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]

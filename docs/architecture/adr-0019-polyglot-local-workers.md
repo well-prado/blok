@@ -43,7 +43,7 @@ found by extension.
 | PHP | `.php` | `return function (array $input, array $ctx) { ... };` | `throw new BlokError('code', 'msg')` |
 | Elixir | `.ex` / `.exs` | module with `def execute(input, ctx)` | `raise Blok.Error, code: "code", message: "msg"` |
 | Go | `.go` | `func Execute(input, ctx map[string]any) (any, error)` | an error with `Code() string` |
-| Rust | `.rs` | `pub fn execute(input: Value, ctx: Value) -> Result<Value, NodeError>` | `NodeError::new("code", "msg")` |
+| Rust | `.rs` | `pub fn execute(input: Value, ctx: Value) -> Result<Value, NodeError>`, or any serde types for input and output (ADR 0024) | `NodeError::new("code", "msg")` |
 | Swift | `.swift` | `func execute(_ input: [String: Any], _ ctx: [String: Any]) throws -> Any` | an `Error` with `code: String` |
 | Java | `.java` | a class with `static Object execute(Map<String, Object>, Map<String, Object>)` | an exception with `getCode()` |
 | Kotlin | `.kt` | top-level `fun execute(input: Map<String, Any?>, ctx: Map<String, Any?>): Any?` | an exception with `val code` |
@@ -66,8 +66,8 @@ runtime in `blok.json`.
   prefix), so handlers never collide. The build is keyed by a SHA-256 of the
   generated tree and the handler sources; an unchanged project never rebuilds.
   Compiler errors are rewritten to point at the user's own file and line.
-- Handlers use only the language's standard library (plus `serde_json` for
-  Rust). Third-party packages per language are a later slice.
+- Handlers use only the language's standard library (plus `serde` and
+  `serde_json` for Rust). Third-party packages per language are a later slice.
 
 ### Lifecycle
 

@@ -86,7 +86,7 @@ The host answers with one line on the worker's stdin:
 | PHP (`.php`) | `$ctx['sql']($text, $params)` / `$ctx['sql']([['sql' => …, 'params' => […]], …])` |
 | Elixir (`.ex`, `.exs`) | `ctx["sql"].(text, params)` / `ctx["sql"].([%{"sql" => …, "params" => […]}, …], [])` |
 | Go (`.go`) | `sql := ctx["sql"].(func(any, ...any) (any, error))`; `sql(text, p1, p2)` / `sql([]map[string]any{{"sql": …, "params": []any{…}}, …})` |
-| Rust (`.rs`) | `sql(text, json!([…]))` / `sql(json!([{"sql": …, "params": […]}, …]), Value::Null)`, from `crate::blok` |
+| Rust (`.rs`) | `sql(text, json!([…]))` / `sql(json!([{"sql": …, "params": […]}, …]), Value::Null)`, or `sql_rows::<Row>(text, json!([…]))` for rows decoded into a serde struct (ADR 0024), from `crate::blok` |
 | Swift (`.swift`) | `let sql = ctx["sql"] as! (Any, [Any]) throws -> Any`; `try sql(text, [p])` / `try sql([["sql": …, "params": […]], …], [])` |
 | Java / Kotlin (`.java`, `.kt`) | `ctx.get("sql")` is a `java.util.function.BiFunction<Object, Object, Object>`: `apply(text, List.of(p))` / `apply(List.of(Map.of("sql", …, "params", List.of(…)), …), null)` |
 | C# (`.cs`) | `Blok.Sql(text, p1, p2)` → `JsonNode`; `Blok.Sql(new JsonArray(new JsonObject { ["sql"] = …, ["params"] = … }, …))` → one result per statement |

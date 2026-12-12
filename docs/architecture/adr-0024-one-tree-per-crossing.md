@@ -99,8 +99,8 @@ and what every route returns stay byte for byte as they are.
 
 ### Phase 2: Rust nodes decode and encode their own types (Rust worker shim)
 
-1. The shim moves the input out of the request and the results out of a `sql()` answer (`take`, not
-   `clone`).
+1. The shim decodes the input straight from the request line (`RawValue`), and moves the results out of a
+   `sql()` answer (`take`, not `clone`).
 2. A Rust handler may take and return any serde type:
 
    ```rust
@@ -110,14 +110,16 @@ and what every route returns stay byte for byte as they are.
    pub fn execute(input: Query, _ctx: Value) -> Result<Page, NodeError> { .. }
    ```
 
-   The generated registry stores `blok::handler(h0::execute)`: one generic adapter over
-   `fn(I, Value) -> Result<O, NodeError>` with `I: DeserializeOwned` and `O: Serialize`. `Value` is both, so
-   every existing `fn(Value, Value) -> Result<Value, NodeError>` compiles unchanged.
-3. `blok::sql_rows::<T>(query, params) -> Result<Vec<T>, NodeError>` decodes an answer's rows straight into
-   `T`.
+   One generic adapter, `handler(execute)`, over `fn(I, Value) -> Result<O, NodeError>` with
+   `I: DeserializeOwned` and `O: Serialize`; each handler's module calls it (`blok_handler()`), where the
+   handler's private types are visible. `Value` is both, so every existing
+   `fn(Value, Value) -> Result<Value, NodeError>` compiles unchanged. The generated worker depends on `serde`
+   (with `derive`), and handlers see `Deserialize` and `Serialize` through `crate::blok::*`.
+3. `sql_rows::<T>(query, params) -> Result<Vec<T>, NodeError>` decodes one statement's rows straight into
+   `T`; a row that does not fit `T` fails with `sql_error`.
 
 The contract file stays the source of truth: the server validates the output as it does now, so a struct that
-drifts from the contract fails with `output_invalid` (closed contracts). The scaffold stays on `Value`; ADR
+drifts from the contract fails with `invalid_output` (closed contracts). The scaffold stays on `Value`; ADR
 0019, `AGENTS.md` and the agent docs show the typed form.
 
 ### Phase 3: rows go to the worker as JSON once (server, every language)
@@ -153,7 +155,7 @@ vCPUs, k6 with 2 vCPUs on the same network, a fresh database from the same seed 
    - Worker protocol: a frame after user output on the same line, a 13 KB frame and a 1 MiB frame parse;
      invalid UTF-8 fails as it does now.
    - Rust shim: a typed handler and a `Value` handler in one worker; `sql_rows::<T>` decodes; a struct that
-     drifts from its contract fails `output_invalid`.
+     drifts from its contract fails `invalid_output`.
    - Gateway: the differential test of Phase 3.
    - HTTP: the body's bytes equal what `Json` wrote.
 3. **CPU per request**, the measure that does not depend on the client: each route at a fixed 600 req/s for
