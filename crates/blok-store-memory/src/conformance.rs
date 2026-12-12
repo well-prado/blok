@@ -18,14 +18,14 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use blok_domain::{
-    BlokError, CODE_WORKFLOW_SUSPENDED, Entry, JsonSchema, NodeContract, OrderedInputs, Span, Step,
-    UnitKind, WaitEntry, WaitSpec, Workflow,
+    BlokError, CODE_LEASE_LOST, CODE_WORKFLOW_SUSPENDED, Entry, JsonSchema, NodeContract,
+    OrderedInputs, Span, Step, UnitKind, WaitEntry, WaitSpec, Workflow,
 };
 use blok_engine::{
     CallOptions, Clock, ConcurrencyLeaseStore, DispatchItem, DispatchStatus, DispatchStore,
-    EngineBuilder, FixedClock, IdempotencyStore, MetadataRecord, NodeContext, NodeHandler,
-    RUN_LEASE_MS, RunJournal, RunLease, RunRecord, RunStatus, StudioMetadataStore, TraceQuery,
-    TraceRun, TraceSpan, TraceStore,
+    EngineBuilder, Fence, FixedClock, IdempotencyStore, MetadataRecord, NodeContext, NodeHandler,
+    RUN_LEASE_MS, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus,
+    StudioMetadataStore, TraceQuery, TraceRun, TraceSpan, TraceStore,
 };
 use serde_json::{Value, json};
 
@@ -70,7 +70,7 @@ pub async fn assert_run_journal_conformance<S: RunJournal>(store: &S) {
             next_at_ms: Some(2_000),
         },
     };
-    store.start_run(&run).await.unwrap();
+    assert_eq!(store.start_run(&run).await.unwrap(), run.lease);
     let loaded = store.get_run("run_j1").await.unwrap().unwrap();
     assert_eq!(loaded.status, RunStatus::Running);
     assert_eq!(loaded.input, json!({ "orderId": "ord_1" }));
@@ -82,15 +82,27 @@ pub async fn assert_run_journal_conformance<S: RunJournal>(store: &S) {
     );
     let resumed = RunRecord {
         updated_at_ms: 1_500,
+        lease: RunLease {
+            owner: Some("someone".to_owned()),
+            ..run.lease.clone()
+        },
         ..run.clone()
     };
-    store.start_run(&resumed).await.unwrap();
-    let held = store.get_run("run_j1").await.unwrap().unwrap().lease;
-    assert_eq!(held.generation, 1);
+    let held = store.start_run(&resumed).await.unwrap();
+    assert_eq!(
+        (held.owner.as_deref(), held.generation),
+        (Some("caller"), 1)
+    );
+    let g1 = fence(1);
 
     assert_eq!(store.get_step("run_j1", "charge").await.unwrap(), None);
     store
-        .save_step("run_j1", "charge", &json!({ "tx": "tx_1" }))
+        .save_step(&g1, "charge", &json!({ "tx": "tx_1" }))
+        .await
+        .unwrap();
+    // First write wins: a second execution's output for the same step is dropped.
+    store
+        .save_step(&g1, "charge", &json!({ "tx": "tx_2" }))
         .await
         .unwrap();
     assert_eq!(
@@ -99,16 +111,16 @@ pub async fn assert_run_journal_conformance<S: RunJournal>(store: &S) {
     );
 
     store
-        .record_undo("run_j1", "reserve", &json!({ "id": "res_1" }))
+        .record_undo(&g1, "reserve", &json!({ "id": "res_1" }))
         .await
         .unwrap();
     store
-        .record_undo("run_j1", "charge", &json!({ "id": "tx_1" }))
+        .record_undo(&g1, "charge", &json!({ "id": "tx_1" }))
         .await
         .unwrap();
     // Duplicate undo recording for same step is idempotent during replay
     store
-        .record_undo("run_j1", "charge", &json!({ "id": "tx_1" }))
+        .record_undo(&g1, "charge", &json!({ "id": "tx_1" }))
         .await
         .unwrap();
     let undos = store.list_undos("run_j1").await.unwrap();
@@ -117,7 +129,7 @@ pub async fn assert_run_journal_conformance<S: RunJournal>(store: &S) {
     assert_eq!(undos[1].step_key, "charge");
 
     store
-        .schedule_wakeup("run_j1", "__wait:1", Some(5_000), 1_500)
+        .schedule_wakeup(&g1, "__wait:1", Some(5_000), 1_500)
         .await
         .unwrap();
     let waiting = store.get_run("run_j1").await.unwrap().unwrap();
@@ -130,17 +142,19 @@ pub async fn assert_run_journal_conformance<S: RunJournal>(store: &S) {
     };
     assert_eq!(waiting.lease, released, "a suspension releases the lease");
     assert_claims_follow_the_lease(store).await;
+    let g3 = fence(3);
+    assert_events_are_fenced_and_kept(store, &g3).await;
 
-    // A batch keeps each key's last output.
+    // A batch keeps each key's first output, as separate writes do.
     let batch = [("a", json!(1)), ("b", json!(2)), ("a", json!(3))];
     let batch: Vec<(String, Value)> = batch.into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
-    store.save_steps("run_j1", &batch).await.unwrap();
-    assert_eq!(store.get_step("run_j1", "a").await.unwrap(), Some(json!(3)));
+    store.save_steps(&g3, &batch).await.unwrap();
+    assert_eq!(store.get_step("run_j1", "a").await.unwrap(), Some(json!(1)));
     assert_eq!(store.get_step("run_j1", "b").await.unwrap(), Some(json!(2)));
 
     store
         .complete_run_with_steps(
-            "run_j1",
+            &g3,
             &[("last".to_owned(), json!({ "n": 1 }))],
             RunStatus::Completed,
             Some(&json!({ "done": true })),
@@ -161,10 +175,10 @@ pub async fn assert_run_journal_conformance<S: RunJournal>(store: &S) {
     let many: Vec<(String, Value)> = (0..33_000)
         .map(|i| (format!("each[{i}]"), json!(i)))
         .collect();
-    store.save_steps("run_j1", &many[..17_000]).await.unwrap();
+    store.save_steps(&g3, &many[..17_000]).await.unwrap();
     store
         .complete_run_with_steps(
-            "run_j1",
+            &g3,
             &many[17_000..],
             RunStatus::Completed,
             None,
@@ -179,6 +193,28 @@ pub async fn assert_run_journal_conformance<S: RunJournal>(store: &S) {
             store.get_step("run_j1", &key).await.unwrap(),
             Some(json!(i))
         );
+    }
+}
+
+fn fence(generation: u64) -> Fence {
+    Fence {
+        run_id: "run_j1".to_owned(),
+        generation,
+    }
+}
+
+fn assert_lease_lost(result: Result<(), BlokError>) {
+    assert_eq!(result.map_err(|e| e.code), Err(CODE_LEASE_LOST.to_owned()));
+}
+
+fn event(generation: u64, step_key: &str, kind: RunEventKind, at_ms: u64) -> RunEvent {
+    RunEvent {
+        run_id: "run_j1".to_owned(),
+        generation,
+        step_key: step_key.to_owned(),
+        kind,
+        at_ms,
+        detail: None,
     }
 }
 
@@ -205,8 +241,8 @@ async fn assert_claims_follow_the_lease<S: RunJournal>(store: &S) {
         vec![]
     );
 
-    assert!(!store.renew_lease("run_j1", "w2", 70_000).await.unwrap());
-    assert!(store.renew_lease("run_j1", "w1", 70_000).await.unwrap());
+    assert!(!store.renew_lease(&fence(1), 70_000).await.unwrap());
+    assert!(store.renew_lease(&fence(2), 70_000).await.unwrap());
     assert_eq!(
         store.claim_runs("w2", 40_000, 30_000, 10).await.unwrap(),
         vec![]
@@ -216,6 +252,57 @@ async fn assert_claims_follow_the_lease<S: RunJournal>(store: &S) {
     assert_eq!(again.len(), 1);
     assert_eq!(again[0].lease.owner.as_deref(), Some("w2"));
     assert_eq!((again[0].lease.generation, again[0].lease.attempt), (3, 2));
+
+    // The claim fenced off generation 2: none of its writes lands.
+    let g2 = fence(2);
+    assert_lease_lost(store.save_step(&g2, "late", &json!(1)).await);
+    assert_eq!(store.get_step("run_j1", "late").await.unwrap(), None);
+    assert_lease_lost(store.record_undo(&g2, "late", &json!(1)).await);
+    assert_lease_lost(store.schedule_wakeup(&g2, "__wait:2", None, 70_001).await);
+    assert_lease_lost(
+        store
+            .append_event(&event(2, "late", RunEventKind::Started, 70_001))
+            .await,
+    );
+    let end = store
+        .complete_run(&g2, RunStatus::Failed, None, Some("stale"), 70_001)
+        .await;
+    assert_lease_lost(end);
+    assert!(!store.renew_lease(&g2, 99_000).await.unwrap());
+    let run = store.get_run("run_j1").await.unwrap().unwrap();
+    assert_eq!((run.status, run.lease.generation), (RunStatus::Running, 3));
+}
+
+/// ADR 0022: events are insert-or-ignore, and a stored step reads back as `succeeded`.
+async fn assert_events_are_fenced_and_kept<S: RunJournal>(store: &S, g3: &Fence) {
+    let started = event(3, "pay", RunEventKind::Started, 70_100);
+    store.append_event(&started).await.unwrap();
+    store.append_event(&started).await.unwrap();
+    store
+        .save_step(g3, "pay", &json!({ "ok": true }))
+        .await
+        .unwrap();
+    let failed = RunEvent {
+        detail: Some("card_declined".to_owned()),
+        ..event(3, "refund", RunEventKind::Failed, 70_200)
+    };
+    store.append_event(&failed).await.unwrap();
+    let events = store.list_events("run_j1").await.unwrap();
+    let of = |key: &str| -> Vec<(u64, RunEventKind)> {
+        events
+            .iter()
+            .filter(|e| e.step_key == key)
+            .map(|e| (e.generation, e.kind))
+            .collect()
+    };
+    assert_eq!(
+        of("pay"),
+        vec![(3, RunEventKind::Started), (3, RunEventKind::Succeeded)]
+    );
+    assert_eq!(of("charge"), vec![(1, RunEventKind::Succeeded)]);
+    assert_eq!(of("late"), vec![]);
+    let refund = events.iter().find(|e| e.step_key == "refund").unwrap();
+    assert_eq!(refund.detail.as_deref(), Some("card_declined"));
 }
 
 /// Port 2/6: `IdempotencyStore` enforces `S9 §8` (`runtime_kind` isolation) and TTL expiry.
@@ -1177,6 +1264,7 @@ fn deferred_engine<S: RunJournal + 'static>(
         }))
         .workflow("workflows/deferred-steps@1", wf)
         .journal(store)
+        .run_lease_ms(200)
         .build()
         .unwrap();
     engine
@@ -1205,6 +1293,8 @@ where
         assert!(died.is_err(), "the stalled step should never return");
     }
 
+    // The dead process held the run: it is resumed once that lease runs out.
+    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     let store = Arc::new(open_store().await);
     let engine = deferred_engine(Arc::clone(&store), &calls, &stall);
     let out = engine.resume_run("run_deferred_1").await.unwrap();

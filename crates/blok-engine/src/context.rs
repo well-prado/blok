@@ -6,7 +6,7 @@ use std::sync::Arc;
 use blok_domain::{BlokError, NodeContract, Principal};
 
 use crate::plan::RunPlan;
-use crate::ports::{Logger, SqlGateway};
+use crate::ports::{Fence, Logger, SqlGateway};
 
 /// Resolved credentials map scoped strictly to one step execution (`handle -> { field -> secret }`).
 pub type ResolvedConnections = BTreeMap<String, BTreeMap<String, String>>;
@@ -85,4 +85,6 @@ pub struct CallOptions {
     pub auth: Option<Principal>,
     /// The plan the run executes; the engine sets it when a workflow run starts or resumes.
     pub plan: Option<Arc<RunPlan>>,
+    /// The execution's right to write the run, from its start or claim; none, no journal writes.
+    pub fence: Option<Fence>,
 }

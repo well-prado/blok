@@ -59,6 +59,24 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
              WHERE status IN ('running', 'waiting')",
         ],
     },
+    Migration {
+        version: 4,
+        name: "run_events",
+        statements: &[
+            "CREATE TABLE blok_run_events (
+                run_id TEXT NOT NULL,
+                generation BIGINT NOT NULL,
+                step_key TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                at_ms BIGINT NOT NULL,
+                detail TEXT,
+                PRIMARY KEY (run_id, generation, step_key, kind)
+            )",
+            // A step row is its `succeeded` event: who wrote it first, and when.
+            "ALTER TABLE blok_run_steps ADD COLUMN generation BIGINT",
+            "ALTER TABLE blok_run_steps ADD COLUMN at_ms BIGINT",
+        ],
+    },
 ];
 
 /// Version 1: the DDL that existed before migrations, all `IF NOT EXISTS`, so a database created

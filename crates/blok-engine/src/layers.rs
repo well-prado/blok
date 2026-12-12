@@ -13,7 +13,8 @@ use serde_json::Value;
 use crate::context::{CallOptions, NodeContext, ResolvedConnections};
 use crate::deferred::DeferredJournal;
 use crate::ports::{
-    Clock, IdempotencyStore, Logger, NodeHandler, RunJournal, SecretStore, SpanSink, SqlGateway,
+    Clock, Fence, IdempotencyStore, Logger, NodeHandler, RUN_LEASE_MS, RunEvent, RunEventKind,
+    RunJournal, SecretStore, SpanSink, SqlGateway, SystemClock,
 };
 
 /// Request envelope passing through the `StepLayer` pipeline.
@@ -277,8 +278,12 @@ impl StepLayer for SqlCapabilityLayer {
 }
 
 /// Layer 4: optional DBOS-style durable step memoization via `RunJournal`.
+///
+/// Only an execution that holds the run's `Fence` journals its steps. A step with effects
+/// records `started` before it runs and `failed` if it fails; its stored row is its success.
 pub struct JournalLayer {
     journal: Arc<DeferredJournal>,
+    clock: Arc<dyn Clock>,
 }
 
 impl std::fmt::Debug for JournalLayer {
@@ -290,19 +295,42 @@ impl std::fmt::Debug for JournalLayer {
 impl JournalLayer {
     /// Saves every step as it finishes (nothing tracks its runs).
     pub fn new(journal: Arc<dyn RunJournal>) -> Self {
-        Self::deferred(Arc::new(DeferredJournal::new(journal)))
+        let patience = std::time::Duration::from_millis(RUN_LEASE_MS);
+        Self::deferred(
+            Arc::new(DeferredJournal::new(journal, patience)),
+            Arc::new(SystemClock),
+        )
     }
 
     /// Shares the engine's journal, which defers effect-free steps of the runs it tracks.
-    pub(crate) fn deferred(journal: Arc<DeferredJournal>) -> Self {
-        Self { journal }
+    pub(crate) fn deferred(journal: Arc<DeferredJournal>, clock: Arc<dyn Clock>) -> Self {
+        Self { journal, clock }
+    }
+
+    async fn event(
+        &self,
+        fence: &Fence,
+        step_key: &str,
+        kind: RunEventKind,
+        detail: Option<String>,
+    ) -> Result<(), BlokError> {
+        self.journal
+            .append_event(&RunEvent {
+                run_id: fence.run_id.clone(),
+                generation: fence.generation,
+                step_key: step_key.to_owned(),
+                kind,
+                at_ms: self.clock.now_ms(),
+                detail,
+            })
+            .await
     }
 }
 
 #[async_trait]
 impl StepLayer for JournalLayer {
     async fn call(&self, req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure> {
-        let (Some(run_id), Some(raw_key)) = (req.options.run_id.clone(), req.options.key.clone())
+        let (Some(fence), Some(raw_key)) = (req.options.fence.clone(), req.options.key.clone())
         else {
             return next.run(req).await;
         };
@@ -310,11 +338,12 @@ impl StepLayer for JournalLayer {
             Some(prefix) => format!("{prefix}:{raw_key}"),
             None => raw_key,
         };
+        let fail = |error| StepFailure { error, attempts: 0 };
         if let Some(cached) = self
             .journal
-            .get_step(&run_id, &step_key)
+            .get_step(&fence.run_id, &step_key)
             .await
-            .map_err(|error| StepFailure { error, attempts: 0 })?
+            .map_err(fail)?
         {
             return Ok(StepOutcome {
                 output: cached,
@@ -323,14 +352,32 @@ impl StepLayer for JournalLayer {
         }
         let contract = req.handler.contract();
         let effect_free = contract.kind == UnitKind::Node && contract.effects.is_empty();
-        let outcome = next.run(req).await?;
+        if !effect_free {
+            self.event(&fence, &step_key, RunEventKind::Started, None)
+                .await
+                .map_err(fail)?;
+        }
+        let outcome = match next.run(req).await {
+            Ok(outcome) => outcome,
+            Err(failure) if effect_free || failure.error.stops_run() => return Err(failure),
+            Err(failure) => {
+                let detail = Some(failure.error.code.clone());
+                return match self
+                    .event(&fence, &step_key, RunEventKind::Failed, detail)
+                    .await
+                {
+                    Ok(()) => Err(failure),
+                    Err(error) => Err(StepFailure { error, ..failure }),
+                };
+            }
+        };
         let saved = if effect_free {
             self.journal
-                .defer_step(&run_id, &step_key, &outcome.output)
+                .defer_step(&fence, &step_key, &outcome.output)
                 .await
         } else {
             self.journal
-                .save_step(&run_id, &step_key, &outcome.output)
+                .save_step(&fence, &step_key, &outcome.output)
                 .await
         };
         saved.map_err(|error| StepFailure {

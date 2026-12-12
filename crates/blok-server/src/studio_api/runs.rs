@@ -105,8 +105,19 @@ async fn get_run(
             Json(json!({ "error": "journal_not_configured" })),
         );
     };
-    match journal.get_run(&run_id).await {
-        Ok(Some(run)) => (StatusCode::OK, Json(json!({ "run": run }))),
+    let found = match journal.get_run(&run_id).await {
+        Ok(Some(run)) => journal
+            .list_events(&run_id)
+            .await
+            .map(|events| Some((run, events))),
+        Ok(None) => Ok(None),
+        Err(err) => Err(err),
+    };
+    match found {
+        Ok(Some((run, events))) => (
+            StatusCode::OK,
+            Json(json!({ "run": run, "events": events })),
+        ),
         Ok(None) => (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "run_not_found" })),

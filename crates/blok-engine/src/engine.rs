@@ -6,10 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use blok_domain::{
-    BlokError, Branch, CODE_WORKFLOW_SUSPENDED, Entry, Lookup, NodeContract, Scope, Span, Step,
-    UnitKind, WaitEntry, Workflow, WorkflowShape, check_workflows, coerce_request, dig_json,
-    eval_condition, normalize_json_value, parse_duration_ms, parse_rfc3339_ms, render_json,
-    render_string, required_paths,
+    BlokError, Branch, Entry, Lookup, NodeContract, Scope, Span, Step, UnitKind, WaitEntry,
+    Workflow, WorkflowShape, check_workflows, coerce_request, dig_json, eval_condition,
+    normalize_json_value, parse_duration_ms, parse_rfc3339_ms, render_json, render_string,
+    required_paths,
 };
 use futures::future::join_all;
 use serde_json::{Map, Value, json};
@@ -23,9 +23,9 @@ use crate::layers::{
 };
 use crate::plan::{LoadedWorkflow, RunPlan, seal_plans};
 use crate::ports::{
-    Clock, IdempotencyStore, Logger, MemorySecretStore, NodeHandler, NoopLogger, NoopSpanSink,
-    RUN_LEASE_MS, RunJournal, RunLease, RunRecord, RunStatus, SecretStore, SpanSink, SqlGateway,
-    SystemClock, TraceRun, TraceStore, run_backoff_ms,
+    Clock, Fence, IdempotencyStore, Logger, MemorySecretStore, NodeHandler, NoopLogger,
+    NoopSpanSink, RUN_LEASE_MS, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus,
+    SecretStore, SpanSink, SqlGateway, SystemClock, TraceRun, TraceStore, run_backoff_ms,
 };
 use crate::redact::redact_run_input;
 use crate::run_trace::{
@@ -190,9 +190,15 @@ impl EngineBuilder {
             Arc::new(SpanLayer::new(Arc::clone(&spans))),
             Arc::new(ValidationLayer),
         ];
-        let journal = self.journal.map(|j| Arc::new(DeferredJournal::new(j)));
+        let patience = std::time::Duration::from_millis(self.run_lease_ms);
+        let journal = self
+            .journal
+            .map(|j| Arc::new(DeferredJournal::new(j, patience)));
         if let Some(journal) = &journal {
-            layers.push(Arc::new(JournalLayer::deferred(Arc::clone(journal))));
+            layers.push(Arc::new(JournalLayer::deferred(
+                Arc::clone(journal),
+                Arc::clone(&self.clock),
+            )));
         }
         if let Some((store, ttl)) = self.idempotency {
             layers.push(Arc::new(IdempotencyLayer::new(
@@ -420,17 +426,54 @@ impl Engine {
                 blok_domain::ErrorCategory::Conflict,
             ));
         }
-        if let Some(wait_key) = &record.wakeup_step_key {
-            journal
-                .save_step(run_id, wait_key, &json!({ "resumed": true }))
-                .await?;
+        let now = self.clock.now_ms();
+        let lease = journal
+            .start_run(&RunRecord {
+                updated_at_ms: now,
+                lease: self.new_lease(now),
+                ..record.clone()
+            })
+            .await?;
+        let fence = self.fence_of(run_id, &lease)?;
+        self.run_held(record, fence).await
+    }
+
+    /// Replays a run this engine holds, first passing the wait it was suspended at.
+    async fn run_held(&self, mut record: RunRecord, fence: Fence) -> Result<Value, BlokError> {
+        if let Some(journal) = &self.journal {
+            if record.plan_hash.is_none() {
+                record.plan_hash = self.adopt_plan(journal, &record).await?;
+            }
+            if let Some(wait_key) = &record.wakeup_step_key {
+                journal
+                    .save_step(&fence, wait_key, &json!({ "resumed": true }))
+                    .await?;
+            }
         }
-        self.resume_record(record).await
+        self.resume_record(record, fence).await
+    }
+
+    /// A run stored before plans existed takes the plan loaded now, and keeps it.
+    async fn adopt_plan(
+        &self,
+        journal: &DeferredJournal,
+        record: &RunRecord,
+    ) -> Result<Option<String>, BlokError> {
+        let Some(plan) = self.plans.get(&record.workflow_id) else {
+            return Ok(None);
+        };
+        self.store_plan(journal, plan).await?;
+        let pinned = RunRecord {
+            plan_hash: Some(plan.hash().to_owned()),
+            ..record.clone()
+        };
+        journal.start_run(&pinned).await?;
+        Ok(pinned.plan_hash)
     }
 
     /// Replays a run with the plan it started with; a run stored before plans existed uses the
     /// workflow loaded now.
-    async fn resume_record(&self, record: RunRecord) -> Result<Value, BlokError> {
+    async fn resume_record(&self, record: RunRecord, fence: Fence) -> Result<Value, BlokError> {
         let plan = match &record.plan_hash {
             Some(hash) => Some(self.load_plan(hash).await?),
             None => None,
@@ -439,6 +482,7 @@ impl Engine {
             run_id: Some(record.run_id),
             auth: record.auth,
             plan,
+            fence: Some(fence),
             ..CallOptions::default()
         };
         self.call_with_options(&record.workflow_id, record.input, opts)
@@ -480,14 +524,33 @@ impl Engine {
             .await
     }
 
-    /// Runs a claimed run to its end or its next suspension.
+    /// Runs a claimed run to its end or its next suspension, fenced by the claim's generation.
     pub async fn run_claimed(&self, run: RunRecord) -> Result<Value, BlokError> {
-        if let (Some(journal), Some(wait_key)) = (&self.journal, &run.wakeup_step_key) {
-            journal
-                .save_step(&run.run_id, wait_key, &json!({ "resumed": true }))
-                .await?;
+        let fence = self.fence_of(&run.run_id, &run.lease)?;
+        self.run_held(run, fence).await
+    }
+
+    /// A new lease held by this engine from `now`: the start of a run or a manual resume.
+    fn new_lease(&self, now: u64) -> RunLease {
+        RunLease {
+            owner: Some(self.worker.clone()),
+            generation: 1,
+            attempt: 1,
+            lease_until_ms: Some(now.saturating_add(self.run_lease_ms)),
+            next_at_ms: Some(now.saturating_add(run_backoff_ms(1))),
         }
-        self.resume_record(run).await
+    }
+
+    /// The fence of a stored lease when this engine holds it; `lease_lost` when another does.
+    fn fence_of(&self, run_id: &str, lease: &RunLease) -> Result<Fence, BlokError> {
+        if lease.owner.as_deref() == Some(self.worker.as_str()) {
+            Ok(Fence {
+                run_id: run_id.to_owned(),
+                generation: lease.generation,
+            })
+        } else {
+            Err(BlokError::lease_lost(run_id, "engine"))
+        }
     }
 
     /// Claims up to `limit` runs and runs them concurrently.
@@ -510,14 +573,14 @@ impl Engine {
         options: CallOptions,
     ) -> Result<Value, BlokError> {
         let start = std::time::Instant::now();
-        let body = self.execute_workflow_body(wf, &given, &options);
-        let outcome = self.keep_lease(&options, body).await;
+        let (parent, key) = (options.parent.clone(), options.key.clone());
+        let outcome = self.run_workflow_held(wf, &given, options).await;
         let ms = start.elapsed().as_secs_f64() * 1000.0;
         self.spans.record(Span {
             id: wf.id.clone(),
             kind: UnitKind::Workflow,
-            parent: options.parent,
-            key: options.key,
+            parent,
+            key,
             ms,
             attempts: 1,
             ok: outcome.is_ok(),
@@ -526,12 +589,27 @@ impl Engine {
         outcome
     }
 
+    /// Checks the request, takes the run (at the top level), then runs the body while renewing
+    /// the run's lease.
+    async fn run_workflow_held(
+        &self,
+        wf: &LoadedWorkflow,
+        given: &Value,
+        mut options: CallOptions,
+    ) -> Result<Value, BlokError> {
+        let scope = self.workflow_scope(wf, given, &options)?;
+        options.fence = self.record_run_start(wf, given, &options).await?;
+        let body = self.execute_workflow_body(wf, scope, &options);
+        self.keep_lease(&options, body).await
+    }
+
     /// Renews the run's lease every third of it while `work` runs, so no worker claims a live run.
     async fn keep_lease<T>(&self, options: &CallOptions, work: impl Future<Output = T>) -> T {
-        let (Some(journal), Some(run_id), None) = (&self.journal, &options.run_id, &options.parent)
+        let (Some(journal), Some(fence), None) = (&self.journal, &options.fence, &options.parent)
         else {
             return work.await;
         };
+        let run_id = &fence.run_id;
         let every = std::time::Duration::from_millis((self.run_lease_ms / 3).max(1));
         tokio::pin!(work);
         loop {
@@ -539,20 +617,23 @@ impl Engine {
                 out = &mut work => return out,
                 () = tokio::time::sleep(every) => {
                     let until = self.clock.now_ms().saturating_add(self.run_lease_ms);
-                    if let Err(err) = journal.renew_lease(run_id, &self.worker, until).await {
-                        self.log.error(&format!("journal renew_lease({run_id}) failed: {}", err.message));
+                    match journal.renew_lease(fence, until).await {
+                        Ok(true) => {}
+                        Ok(false) => self.log.error(&format!("run {run_id} lost its lease")),
+                        Err(err) => self.log.error(&format!("journal renew_lease({run_id}) failed: {}", err.message)),
                     }
                 }
             }
         }
     }
 
-    async fn execute_workflow_body(
+    /// The request checked against the workflow's shape, as the scope its steps start from.
+    fn workflow_scope(
         &self,
         wf: &LoadedWorkflow,
         given: &Value,
         options: &CallOptions,
-    ) -> Result<Value, BlokError> {
+    ) -> Result<Scope, BlokError> {
         let request_map = coerce_request(given, wf.request_shape.as_ref());
         let request_val = Value::Object(request_map);
 
@@ -582,8 +663,15 @@ impl Engine {
             scope.set("auth", principal.to_json());
         }
         scope.clear_root("prev");
+        Ok(scope)
+    }
 
-        self.record_run_start(wf, given, options).await?;
+    async fn execute_workflow_body(
+        &self,
+        wf: &LoadedWorkflow,
+        mut scope: Scope,
+        options: &CallOptions,
+    ) -> Result<Value, BlokError> {
         // Effect-free steps of this run ride its next durable write (`deferred.rs`).
         let _deferring = self.track_run(options);
 
@@ -592,18 +680,18 @@ impl Engine {
             .run_entries(&wf.id, &wf.workflow.steps, &mut scope, &mut undos, options)
             .await
         {
-            if err.code == CODE_WORKFLOW_SUSPENDED {
+            if err.stops_run() {
                 return Err(err);
             }
             let had_undos = !undos.is_empty();
-            self.run_undos(&wf.id, undos, &err, options).await;
+            self.run_undos(&wf.id, undos, &err, options).await?;
             let status = if had_undos {
                 RunStatus::Compensated
             } else {
                 RunStatus::Failed
             };
             self.record_run_finish(options, status, None, Some(&err))
-                .await;
+                .await?;
             return Err(err);
         }
 
@@ -616,7 +704,7 @@ impl Engine {
             scope.get_root("prev").cloned().unwrap_or(Value::Null)
         };
         self.record_run_finish(options, RunStatus::Completed, Some(&output), None)
-            .await;
+            .await?;
         Ok(output)
     }
 
@@ -625,12 +713,13 @@ impl Engine {
         wf: &LoadedWorkflow,
         given: &Value,
         options: &CallOptions,
-    ) -> Result<(), BlokError> {
-        if options.parent.is_some() {
-            return Ok(());
+    ) -> Result<Option<Fence>, BlokError> {
+        // A child step runs under its parent's fence; a claimed or resumed run holds one already.
+        if options.parent.is_some() || options.fence.is_some() {
+            return Ok(options.fence.clone());
         }
         let (Some(journal), Some(run_id)) = (&self.journal, &options.run_id) else {
-            return Ok(());
+            return Ok(None);
         };
         let plan_hash = match &options.plan {
             Some(plan) => {
@@ -640,7 +729,7 @@ impl Engine {
             None => None,
         };
         let now = self.clock.now_ms();
-        journal
+        let lease = journal
             .start_run(&RunRecord {
                 run_id: run_id.clone(),
                 workflow_id: wf.id.clone(),
@@ -655,15 +744,10 @@ impl Engine {
                 created_at_ms: now,
                 updated_at_ms: now,
                 // The caller holds the run: if it dies, a worker claims the run once this expires.
-                lease: RunLease {
-                    owner: Some(self.worker.clone()),
-                    generation: 1,
-                    attempt: 1,
-                    lease_until_ms: Some(now.saturating_add(self.run_lease_ms)),
-                    next_at_ms: Some(now.saturating_add(run_backoff_ms(1))),
-                },
+                lease: self.new_lease(now),
             })
-            .await
+            .await?;
+        self.fence_of(run_id, &lease).map(Some)
     }
 
     /// Writes a plan before the first run that uses it; once per plan and engine.
@@ -683,41 +767,59 @@ impl Engine {
     }
 
     fn track_run(&self, options: &CallOptions) -> Option<Tracked> {
-        match (&self.journal, &options.run_id, &options.parent) {
-            (Some(journal), Some(run_id), None) => Some(journal.track(run_id)),
+        match (&self.journal, &options.fence, &options.parent) {
+            (Some(journal), Some(fence), None) => Some(journal.track(&fence.run_id)),
             _ => None,
         }
     }
 
+    /// Appends an event of the run this execution holds; nothing without a journal.
+    async fn run_event(
+        &self,
+        options: &CallOptions,
+        step_key: String,
+        kind: RunEventKind,
+        detail: Option<String>,
+    ) -> Result<(), BlokError> {
+        let (Some(journal), Some(fence)) = (&self.journal, &options.fence) else {
+            return Ok(());
+        };
+        journal
+            .append_event(&RunEvent {
+                run_id: fence.run_id.clone(),
+                generation: fence.generation,
+                step_key,
+                kind,
+                at_ms: self.clock.now_ms(),
+                detail,
+            })
+            .await
+    }
+
+    /// Records the run's end; the journal retries it until it lands or the lease is lost.
     async fn record_run_finish(
         &self,
         options: &CallOptions,
         status: RunStatus,
         output: Option<&Value>,
         err: Option<&BlokError>,
-    ) {
+    ) -> Result<(), BlokError> {
         if options.parent.is_some() {
-            return;
+            return Ok(());
         }
-        let (Some(journal), Some(run_id)) = (&self.journal, &options.run_id) else {
-            return;
+        let (Some(journal), Some(fence)) = (&self.journal, &options.fence) else {
+            return Ok(());
         };
         let err_msg = err.map(ToString::to_string);
-        if let Err(store_err) = journal
+        journal
             .complete_run(
-                run_id,
+                fence,
                 status,
                 output,
                 err_msg.as_deref(),
                 self.clock.now_ms(),
             )
             .await
-        {
-            self.log.error(&format!(
-                "journal complete_run({run_id}) failed: {}",
-                store_err.message
-            ));
-        }
     }
 
     fn run_entries<'a>(
@@ -787,8 +889,8 @@ impl Engine {
         scope: &Scope,
         options: &CallOptions,
     ) -> Result<(), BlokError> {
-        if let (Some(journal), Some(run_id)) = (&self.journal, &options.run_id)
-            && journal.get_step(run_id, wait_key).await?.is_some()
+        if let (Some(journal), Some(fence)) = (&self.journal, &options.fence)
+            && journal.get_step(&fence.run_id, wait_key).await?.is_some()
         {
             return Ok(());
         }
@@ -796,11 +898,11 @@ impl Engine {
         let now = self.clock.now_ms();
         let (delay_ms, wakeup_at_ms) = resolve_wait_target(wait, scope, wf_id, now)?;
 
-        if let (Some(journal), Some(run_id)) = (&self.journal, &options.run_id) {
+        if let (Some(journal), Some(fence)) = (&self.journal, &options.fence) {
             journal
-                .schedule_wakeup(run_id, wait_key, wakeup_at_ms, now)
+                .schedule_wakeup(fence, wait_key, wakeup_at_ms, now)
                 .await?;
-            return Err(BlokError::suspended(run_id, wakeup_at_ms, wf_id));
+            return Err(BlokError::suspended(&fence.run_id, wakeup_at_ms, wf_id));
         }
 
         if let Some(ms) = delay_ms
@@ -919,7 +1021,7 @@ impl Engine {
         let output = match exec_res {
             Ok(out) => out,
             Err(err) => {
-                if err.code != CODE_WORKFLOW_SUSPENDED
+                if !err.stops_run()
                     && let Some(on_error) = &step.on_error
                 {
                     let mut err_scope = scope.child();
@@ -933,8 +1035,8 @@ impl Engine {
 
         scope.set(&step.name, output.clone());
         if let Some(undo_steps) = &step.undo {
-            if let (Some(journal), Some(run_id)) = (&self.journal, &options.run_id) {
-                journal.record_undo(run_id, &step.name, &output).await?;
+            if let (Some(journal), Some(fence)) = (&self.journal, &options.fence) {
+                journal.record_undo(fence, &step.name, &output).await?;
             }
             undos.push(UndoRecord {
                 step_name: step.name.clone(),
@@ -1055,36 +1157,51 @@ impl Engine {
             connect: step.connect.clone(),
             auth: parent_options.auth.clone(),
             plan: parent_options.plan.clone(),
+            fence: parent_options.fence.clone(),
         };
         self.call_with_options(&step.node, payload, child_opts)
             .await
     }
 
+    /// Undoes finished steps, newest first, recording each undo's start and end. Only a lost
+    /// lease ends it early: the run's new holder unwinds it.
     async fn run_undos(
         &self,
         wf_id: &str,
         undos: Vec<UndoRecord>,
         cause: &BlokError,
         options: &CallOptions,
-    ) {
+    ) -> Result<(), BlokError> {
         let err_val = error_as_scope_value(cause);
         for record in undos.into_iter().rev() {
+            let key = match &options.step_key_prefix {
+                Some(prefix) => format!("{prefix}:{}", record.step_name),
+                None => record.step_name.clone(),
+            };
+            self.run_event(options, key.clone(), RunEventKind::UndoStarted, None)
+                .await?;
             let mut inside = record.scope;
             inside.set("error", err_val.clone());
             let mut undo_opts = options.clone();
             undo_opts.step_key_prefix = Some(format!("undo:{}", record.step_name));
             let mut ignored = Vec::new();
-            if self
+            let undone = self
                 .run_entries(wf_id, &record.steps, &mut inside, &mut ignored, &undo_opts)
-                .await
-                .is_err()
-            {
-                self.log.error(&format!(
-                    "{wf_id}: a step could not be undone after \"{}\".",
-                    cause.code
-                ));
-            }
+                .await;
+            let (kind, detail) = match undone {
+                Ok(()) => (RunEventKind::UndoFinished, None),
+                Err(err) if err.stops_run() => return Err(err),
+                Err(err) => {
+                    self.log.error(&format!(
+                        "{wf_id}: a step could not be undone after \"{}\".",
+                        cause.code
+                    ));
+                    (RunEventKind::UndoFailed, Some(err.code))
+                }
+            };
+            self.run_event(options, key, kind, detail).await?;
         }
+        Ok(())
     }
 }
 

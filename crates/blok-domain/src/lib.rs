@@ -25,7 +25,9 @@ pub use contract::{
     AuthMode, AuthPolicy, ConnectionRequirement, NodeContract, Principal, Span, UnitKind,
 };
 pub use cron::{Schedule, ScheduleError, next_run, parse_schedule, parse_time_zone};
-pub use error::{BlokError, CODE_WORKFLOW_SUSPENDED, ErrorCategory, ErrorSeverity};
+pub use error::{
+    BlokError, CODE_LEASE_LOST, CODE_WORKFLOW_SUSPENDED, ErrorCategory, ErrorSeverity,
+};
 pub use expr::{
     Condition, ConditionOp, ConditionRhs, Lookup, Scope, TemplatePart, eval_condition,
     parse_condition, parse_path, parse_template, read_path, render_json, render_string,

@@ -175,14 +175,80 @@ pub struct UndoEntry {
     pub payload: Value,
 }
 
+/// The right to write a run (ADR 0022): the generation its holder got from the start or the
+/// claim. A store refuses a write whose generation is no longer the run's with `lease_lost`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Fence {
+    pub run_id: String,
+    pub generation: u64,
+}
+
+/// What a run's journal records besides step outputs (ADR 0022). A step's success is its step
+/// row, which `list_events` returns as `succeeded`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunEventKind {
+    /// Written before a step with effects runs.
+    Started,
+    Succeeded,
+    Failed,
+    UndoStarted,
+    UndoFinished,
+    UndoFailed,
+}
+
+impl RunEventKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Started => "started",
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+            Self::UndoStarted => "undo_started",
+            Self::UndoFinished => "undo_finished",
+            Self::UndoFailed => "undo_failed",
+        }
+    }
+
+    pub fn parse_str(raw: &str) -> Option<Self> {
+        Some(match raw {
+            "started" => Self::Started,
+            "succeeded" => Self::Succeeded,
+            "failed" => Self::Failed,
+            "undo_started" => Self::UndoStarted,
+            "undo_finished" => Self::UndoFinished,
+            "undo_failed" => Self::UndoFailed,
+            _ => return None,
+        })
+    }
+}
+
+/// One entry of a run's append-only history, fenced by its own run and generation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunEvent {
+    pub run_id: String,
+    pub generation: u64,
+    pub step_key: String,
+    pub kind: RunEventKind,
+    pub at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
 /// Segregated Port 1/6: DBOS-style durable workflow run & step memoization journal.
+///
+/// Every write takes the writer's `Fence` and fails with `lease_lost` when the run has moved to
+/// another generation. Step rows are first-write-wins: a second write of a key keeps the first.
 #[async_trait]
 pub trait RunJournal: Send + Sync {
-    async fn start_run(&self, record: &RunRecord) -> Result<(), BlokError>;
+    /// Creates the run, or reopens it and takes its lease when the lease is free or expired.
+    /// Returns the lease as stored: the caller holds the run when it is the owner.
+    async fn start_run(&self, record: &RunRecord) -> Result<RunLease, BlokError>;
     async fn get_run(&self, run_id: &str) -> Result<Option<RunRecord>, BlokError>;
     async fn complete_run(
         &self,
-        run_id: &str,
+        fence: &Fence,
         status: RunStatus,
         output: Option<&Value>,
         error: Option<&str>,
@@ -191,34 +257,34 @@ pub trait RunJournal: Send + Sync {
     async fn get_step(&self, run_id: &str, step_key: &str) -> Result<Option<Value>, BlokError>;
     async fn save_step(
         &self,
-        run_id: &str,
+        fence: &Fence,
         step_key: &str,
         output: &Value,
     ) -> Result<(), BlokError>;
     /// Several steps at once, oldest first (the SQL store writes them in one statement).
-    async fn save_steps(&self, run_id: &str, steps: &[(String, Value)]) -> Result<(), BlokError> {
+    async fn save_steps(&self, fence: &Fence, steps: &[(String, Value)]) -> Result<(), BlokError> {
         for (step_key, output) in steps {
-            self.save_step(run_id, step_key, output).await?;
+            self.save_step(fence, step_key, output).await?;
         }
         Ok(())
     }
     /// The run's last steps, then its end (on Postgres, one statement).
     async fn complete_run_with_steps(
         &self,
-        run_id: &str,
+        fence: &Fence,
         steps: &[(String, Value)],
         status: RunStatus,
         output: Option<&Value>,
         error: Option<&str>,
         updated_at_ms: u64,
     ) -> Result<(), BlokError> {
-        self.save_steps(run_id, steps).await?;
-        self.complete_run(run_id, status, output, error, updated_at_ms)
+        self.save_steps(fence, steps).await?;
+        self.complete_run(fence, status, output, error, updated_at_ms)
             .await
     }
     async fn record_undo(
         &self,
-        run_id: &str,
+        fence: &Fence,
         step_key: &str,
         payload: &Value,
     ) -> Result<(), BlokError>;
@@ -227,7 +293,7 @@ pub trait RunJournal: Send + Sync {
     /// `next_at_ms` the wake-up, lease released, `attempt` back to 0.
     async fn schedule_wakeup(
         &self,
-        run_id: &str,
+        fence: &Fence,
         step_key: &str,
         wakeup_at_ms: Option<u64>,
         updated_at_ms: u64,
@@ -243,14 +309,17 @@ pub trait RunJournal: Send + Sync {
         lease_ms: u64,
         limit: u32,
     ) -> Result<Vec<RunRecord>, BlokError>;
-    /// Extends the lease of a running run `owner` holds; `false` when it holds none.
-    async fn renew_lease(
-        &self,
-        _run_id: &str,
-        _owner: &str,
-        _until_ms: u64,
-    ) -> Result<bool, BlokError> {
+    /// Extends the lease of a running run the fence still holds; `false` when it holds none.
+    async fn renew_lease(&self, _fence: &Fence, _until_ms: u64) -> Result<bool, BlokError> {
         Ok(false)
+    }
+    /// Appends an event, insert-or-ignore, fenced by the event's own run and generation.
+    async fn append_event(&self, _event: &RunEvent) -> Result<(), BlokError> {
+        Ok(())
+    }
+    /// The run's events with its stored steps as `succeeded`, oldest first.
+    async fn list_events(&self, _run_id: &str) -> Result<Vec<RunEvent>, BlokError> {
+        Ok(Vec::new())
     }
     /// Stores a run plan's JSON under its hash, insert-or-ignore. A store without plans keeps
     /// today's behaviour: runs replay the workflow loaded now.

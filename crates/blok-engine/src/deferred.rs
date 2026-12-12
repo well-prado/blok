@@ -6,15 +6,21 @@
 //! effects is never stored before the effect-free results it used, and a replay after a crash
 //! never pairs a cached effect with an input computed again. Results nothing durable used yet are
 //! lost in a crash and computed again on replay.
+//!
+//! Every write retries with jittered backoff until it lands or the run's lease is lost (ADR 0022).
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use async_trait::async_trait;
-use blok_domain::BlokError;
+use blok_domain::{BlokError, CODE_LEASE_LOST};
 use serde_json::Value;
 
-use crate::ports::{RunJournal, RunRecord, RunStatus, UndoEntry};
+use crate::ports::{
+    Fence, RunEvent, RunJournal, RunLease, RunRecord, RunStatus, UndoEntry, jitter_permille,
+};
 
 type Pending = HashMap<String, Deferred>;
 
@@ -31,6 +37,8 @@ struct Deferred {
 pub(crate) struct DeferredJournal {
     inner: Arc<dyn RunJournal>,
     pending: Arc<Mutex<Pending>>,
+    /// How long a write keeps retrying: past a whole lease, another worker may hold the run.
+    patience: Duration,
 }
 
 /// A run that defers while this lives; dropping it forgets what was never written.
@@ -55,11 +63,38 @@ fn lock(pending: &Mutex<Pending>) -> MutexGuard<'_, Pending> {
     pending.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Runs `write` until it lands. A refused fence ends it at once; a store that keeps failing for
+/// `patience` ends it as a lost lease too, since the renewals failed with it.
+async fn retried<F, Fut>(run_id: &str, patience: Duration, mut write: F) -> Result<(), BlokError>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<(), BlokError>>,
+{
+    let deadline = tokio::time::Instant::now() + patience;
+    let mut pause_ms: u64 = 50;
+    loop {
+        let err = match write().await {
+            Ok(()) => return Ok(()),
+            Err(err) if err.code == CODE_LEASE_LOST => return Err(err),
+            Err(err) => err,
+        };
+        let pause = Duration::from_millis(pause_ms * jitter_permille() / 1_000);
+        if tokio::time::Instant::now() + pause >= deadline {
+            let lost = BlokError::lease_lost(run_id, "journal");
+            let message = format!("{} The journal kept failing: {}", lost.message, err.message);
+            return Err(BlokError { message, ..lost });
+        }
+        tokio::time::sleep(pause).await;
+        pause_ms = (pause_ms * 2).min(2_000);
+    }
+}
+
 impl DeferredJournal {
-    pub(crate) fn new(inner: Arc<dyn RunJournal>) -> Self {
+    pub(crate) fn new(inner: Arc<dyn RunJournal>, patience: Duration) -> Self {
         Self {
             inner,
             pending: Arc::new(Mutex::new(HashMap::new())),
+            patience,
         }
     }
 
@@ -77,17 +112,18 @@ impl DeferredJournal {
     /// writes it now.
     pub(crate) async fn defer_step(
         &self,
-        run_id: &str,
+        fence: &Fence,
         step_key: &str,
         output: &Value,
     ) -> Result<(), BlokError> {
-        if let Some(run) = lock(&self.pending).get_mut(run_id) {
+        if let Some(run) = lock(&self.pending).get_mut(&fence.run_id) {
             run.last_seq += 1;
             run.steps
                 .push((run.last_seq, step_key.to_owned(), output.clone()));
             return Ok(());
         }
-        self.inner.save_step(run_id, step_key, output).await
+        self.save_steps(fence, &[(step_key.to_owned(), output.clone())])
+            .await
     }
 
     /// The run's deferred steps followed by `extra`, and the last sequence among the deferred.
@@ -111,14 +147,14 @@ impl DeferredJournal {
         }
     }
 
-    async fn flush(&self, run_id: &str) -> Result<(), BlokError> {
-        self.save_steps(run_id, &[]).await
+    async fn flush(&self, fence: &Fence) -> Result<(), BlokError> {
+        self.save_steps(fence, &[]).await
     }
 }
 
 #[async_trait]
 impl RunJournal for DeferredJournal {
-    async fn start_run(&self, record: &RunRecord) -> Result<(), BlokError> {
+    async fn start_run(&self, record: &RunRecord) -> Result<RunLease, BlokError> {
         self.inner.start_run(record).await
     }
 
@@ -141,30 +177,32 @@ impl RunJournal for DeferredJournal {
 
     async fn complete_run(
         &self,
-        run_id: &str,
+        fence: &Fence,
         status: RunStatus,
         output: Option<&Value>,
         error: Option<&str>,
         updated_at_ms: u64,
     ) -> Result<(), BlokError> {
-        self.complete_run_with_steps(run_id, &[], status, output, error, updated_at_ms)
+        self.complete_run_with_steps(fence, &[], status, output, error, updated_at_ms)
             .await
     }
 
     async fn complete_run_with_steps(
         &self,
-        run_id: &str,
+        fence: &Fence,
         steps: &[(String, Value)],
         status: RunStatus,
         output: Option<&Value>,
         error: Option<&str>,
         updated_at_ms: u64,
     ) -> Result<(), BlokError> {
-        let (upto, steps) = self.with_pending(run_id, steps);
-        self.inner
-            .complete_run_with_steps(run_id, &steps, status, output, error, updated_at_ms)
-            .await?;
-        self.written(run_id, upto);
+        let (upto, steps) = self.with_pending(&fence.run_id, steps);
+        retried(&fence.run_id, self.patience, || {
+            self.inner
+                .complete_run_with_steps(fence, &steps, status, output, error, updated_at_ms)
+        })
+        .await?;
+        self.written(&fence.run_id, upto);
         Ok(())
     }
 
@@ -183,32 +221,38 @@ impl RunJournal for DeferredJournal {
 
     async fn save_step(
         &self,
-        run_id: &str,
+        fence: &Fence,
         step_key: &str,
         output: &Value,
     ) -> Result<(), BlokError> {
-        self.save_steps(run_id, &[(step_key.to_owned(), output.clone())])
+        self.save_steps(fence, &[(step_key.to_owned(), output.clone())])
             .await
     }
 
-    async fn save_steps(&self, run_id: &str, steps: &[(String, Value)]) -> Result<(), BlokError> {
-        let (upto, steps) = self.with_pending(run_id, steps);
+    async fn save_steps(&self, fence: &Fence, steps: &[(String, Value)]) -> Result<(), BlokError> {
+        let (upto, steps) = self.with_pending(&fence.run_id, steps);
         if steps.is_empty() {
             return Ok(());
         }
-        self.inner.save_steps(run_id, &steps).await?;
-        self.written(run_id, upto);
+        retried(&fence.run_id, self.patience, || {
+            self.inner.save_steps(fence, &steps)
+        })
+        .await?;
+        self.written(&fence.run_id, upto);
         Ok(())
     }
 
     async fn record_undo(
         &self,
-        run_id: &str,
+        fence: &Fence,
         step_key: &str,
         payload: &Value,
     ) -> Result<(), BlokError> {
-        self.flush(run_id).await?;
-        self.inner.record_undo(run_id, step_key, payload).await
+        self.flush(fence).await?;
+        retried(&fence.run_id, self.patience, || {
+            self.inner.record_undo(fence, step_key, payload)
+        })
+        .await
     }
 
     async fn list_undos(&self, run_id: &str) -> Result<Vec<UndoEntry>, BlokError> {
@@ -217,15 +261,17 @@ impl RunJournal for DeferredJournal {
 
     async fn schedule_wakeup(
         &self,
-        run_id: &str,
+        fence: &Fence,
         step_key: &str,
         wakeup_at_ms: Option<u64>,
         updated_at_ms: u64,
     ) -> Result<(), BlokError> {
-        self.flush(run_id).await?;
-        self.inner
-            .schedule_wakeup(run_id, step_key, wakeup_at_ms, updated_at_ms)
-            .await
+        self.flush(fence).await?;
+        retried(&fence.run_id, self.patience, || {
+            self.inner
+                .schedule_wakeup(fence, step_key, wakeup_at_ms, updated_at_ms)
+        })
+        .await
     }
 
     async fn claim_runs(
@@ -238,13 +284,19 @@ impl RunJournal for DeferredJournal {
         self.inner.claim_runs(worker, now_ms, lease_ms, limit).await
     }
 
-    async fn renew_lease(
-        &self,
-        run_id: &str,
-        owner: &str,
-        until_ms: u64,
-    ) -> Result<bool, BlokError> {
-        self.inner.renew_lease(run_id, owner, until_ms).await
+    async fn renew_lease(&self, fence: &Fence, until_ms: u64) -> Result<bool, BlokError> {
+        self.inner.renew_lease(fence, until_ms).await
+    }
+
+    async fn append_event(&self, event: &RunEvent) -> Result<(), BlokError> {
+        retried(&event.run_id, self.patience, || {
+            self.inner.append_event(event)
+        })
+        .await
+    }
+
+    async fn list_events(&self, run_id: &str) -> Result<Vec<RunEvent>, BlokError> {
+        self.inner.list_events(run_id).await
     }
 }
 
@@ -254,41 +306,51 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// Records the step keys of each write, one entry per call.
+    /// Records the step keys of each write, one entry per call; fails the first `fail_ends` ends.
     #[derive(Default)]
-    struct Writes(Mutex<Vec<Vec<String>>>);
+    struct Writes {
+        steps: Mutex<Vec<Vec<String>>>,
+        fail_ends: Mutex<u32>,
+        ends: Mutex<u32>,
+    }
 
     #[async_trait]
     impl RunJournal for Writes {
-        async fn start_run(&self, _: &RunRecord) -> Result<(), BlokError> {
-            Ok(())
+        async fn start_run(&self, _: &RunRecord) -> Result<RunLease, BlokError> {
+            Ok(RunLease::default())
         }
         async fn get_run(&self, _: &str) -> Result<Option<RunRecord>, BlokError> {
             Ok(None)
         }
         async fn complete_run(
             &self,
-            _: &str,
+            _: &Fence,
             _: RunStatus,
             _: Option<&Value>,
             _: Option<&str>,
             _: u64,
         ) -> Result<(), BlokError> {
+            let mut fail = self.fail_ends.lock().unwrap();
+            if *fail > 0 {
+                *fail -= 1;
+                return Err(BlokError::unexpected("store down", "test"));
+            }
+            *self.ends.lock().unwrap() += 1;
             Ok(())
         }
         async fn get_step(&self, _: &str, _: &str) -> Result<Option<Value>, BlokError> {
             Ok(None)
         }
-        async fn save_step(&self, run_id: &str, key: &str, out: &Value) -> Result<(), BlokError> {
-            self.save_steps(run_id, &[(key.to_owned(), out.clone())])
+        async fn save_step(&self, fence: &Fence, key: &str, out: &Value) -> Result<(), BlokError> {
+            self.save_steps(fence, &[(key.to_owned(), out.clone())])
                 .await
         }
-        async fn save_steps(&self, _: &str, steps: &[(String, Value)]) -> Result<(), BlokError> {
+        async fn save_steps(&self, _: &Fence, steps: &[(String, Value)]) -> Result<(), BlokError> {
             let keys = steps.iter().map(|(key, _)| key.clone()).collect();
-            self.0.lock().unwrap().push(keys);
+            self.steps.lock().unwrap().push(keys);
             Ok(())
         }
-        async fn record_undo(&self, _: &str, _: &str, _: &Value) -> Result<(), BlokError> {
+        async fn record_undo(&self, _: &Fence, _: &str, _: &Value) -> Result<(), BlokError> {
             Ok(())
         }
         async fn list_undos(&self, _: &str) -> Result<Vec<UndoEntry>, BlokError> {
@@ -296,7 +358,7 @@ mod tests {
         }
         async fn schedule_wakeup(
             &self,
-            _: &str,
+            _: &Fence,
             _: &str,
             _: Option<u64>,
             _: u64,
@@ -314,20 +376,60 @@ mod tests {
         }
     }
 
+    fn fence(run_id: &str) -> Fence {
+        Fence {
+            run_id: run_id.to_owned(),
+            generation: 1,
+        }
+    }
+
     #[tokio::test]
     async fn a_run_executing_twice_keeps_deferring_until_both_end() {
         let writes = Arc::new(Writes::default());
-        let journal = DeferredJournal::new(Arc::clone(&writes) as Arc<dyn RunJournal>);
+        let journal = DeferredJournal::new(
+            Arc::clone(&writes) as Arc<dyn RunJournal>,
+            Duration::from_secs(1),
+        );
+        let r = fence("r");
         let first = journal.track("r");
         let second = journal.track("r");
-        journal.defer_step("r", "a", &json!(1)).await.unwrap();
+        journal.defer_step(&r, "a", &json!(1)).await.unwrap();
         drop(first);
-        journal.defer_step("r", "b", &json!(2)).await.unwrap();
+        journal.defer_step(&r, "b", &json!(2)).await.unwrap();
         assert_eq!(journal.get_step("r", "a").await.unwrap(), Some(json!(1)));
-        journal.save_step("r", "c", &json!(3)).await.unwrap();
+        journal.save_step(&r, "c", &json!(3)).await.unwrap();
         drop(second);
-        journal.defer_step("r", "d", &json!(4)).await.unwrap();
-        let writes = writes.0.lock().unwrap().clone();
+        journal.defer_step(&r, "d", &json!(4)).await.unwrap();
+        let writes = writes.steps.lock().unwrap().clone();
         assert_eq!(writes, vec![vec!["a", "b", "c"], vec!["d"]]);
+    }
+
+    #[tokio::test]
+    async fn an_end_the_store_fails_twice_is_still_recorded() {
+        let writes = Arc::new(Writes::default());
+        *writes.fail_ends.lock().unwrap() = 2;
+        let journal = DeferredJournal::new(
+            Arc::clone(&writes) as Arc<dyn RunJournal>,
+            Duration::from_secs(5),
+        );
+        let ended = journal
+            .complete_run(&fence("r"), RunStatus::Completed, None, None, 1)
+            .await;
+        assert_eq!(ended.map_err(|e| e.code), Ok(()));
+        assert_eq!(*writes.ends.lock().unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_store_that_keeps_failing_loses_the_lease() {
+        let writes = Arc::new(Writes::default());
+        *writes.fail_ends.lock().unwrap() = u32::MAX;
+        let journal = DeferredJournal::new(
+            Arc::clone(&writes) as Arc<dyn RunJournal>,
+            Duration::from_millis(200),
+        );
+        let ended = journal
+            .complete_run(&fence("r"), RunStatus::Completed, None, None, 1)
+            .await;
+        assert_eq!(ended.map_err(|e| e.code), Err(CODE_LEASE_LOST.to_owned()));
     }
 }

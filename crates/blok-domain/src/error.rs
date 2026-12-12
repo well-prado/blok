@@ -97,6 +97,7 @@ pub const CODE_UNAUTHENTICATED: &str = "unauthenticated";
 pub const CODE_FORBIDDEN: &str = "forbidden";
 pub const CODE_INVALID_SIGNATURE: &str = "invalid_signature";
 pub const CODE_WORKFLOW_SUSPENDED: &str = "workflow_suspended";
+pub const CODE_LEASE_LOST: &str = "lease_lost";
 
 impl BlokError {
     /// Constructs a canonical error with category-derived retryability.
@@ -250,6 +251,23 @@ impl BlokError {
         .with_retryable(false)
         .with_http_status(202)
         .with_details(details)
+    }
+
+    /// A durable run's write was refused: another execution holds the run now (ADR 0022).
+    pub fn lease_lost(run_id: &str, node: impl Into<String>) -> Self {
+        Self::new(
+            CODE_LEASE_LOST,
+            format!("Durable run \"{run_id}\" is held by another execution now."),
+            node,
+            ErrorCategory::Conflict,
+        )
+        .with_retryable(false)
+    }
+
+    /// True for the errors that end an execution without failing its run: a suspension, or a
+    /// lost lease. No `onError`, undo or end write runs for them.
+    pub fn stops_run(&self) -> bool {
+        self.code == CODE_WORKFLOW_SUSPENDED || self.code == CODE_LEASE_LOST
     }
 
     /// True if this error may be retried when the node is marked idempotent (`PATTERN.md` step 7).

@@ -4,7 +4,10 @@ use std::collections::HashSet;
 
 use async_trait::async_trait;
 use blok_domain::BlokError;
-use blok_engine::{RunJournal, RunLease, RunRecord, RunStatus, UndoEntry, jitter_permille};
+use blok_engine::{
+    Fence, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus, UndoEntry,
+    jitter_permille,
+};
 use serde_json::Value;
 use sqlx::any::AnyRow;
 use sqlx::{AnyConnection, Connection, Row};
@@ -13,7 +16,7 @@ use crate::store::{SqlStore, from_i64, map_json_err, map_sql_err, to_i64};
 
 #[async_trait]
 impl RunJournal for SqlStore {
-    async fn start_run(&self, record: &RunRecord) -> Result<(), BlokError> {
+    async fn start_run(&self, record: &RunRecord) -> Result<RunLease, BlokError> {
         let input_json =
             serde_json::to_string(&record.input).map_err(|e| map_json_err("start_run", &e))?;
         let auth_json = record
@@ -48,10 +51,11 @@ impl RunJournal for SqlStore {
                 attempt = CASE WHEN {FREE} THEN blok_runs.attempt + 1 ELSE blok_runs.attempt END,
                 lease_until_ms = CASE WHEN {FREE} THEN EXCLUDED.lease_until_ms
                     ELSE blok_runs.lease_until_ms END,
-                next_at_ms = CASE WHEN {FREE} THEN EXCLUDED.next_at_ms ELSE blok_runs.next_at_ms END"
+                next_at_ms = CASE WHEN {FREE} THEN EXCLUDED.next_at_ms ELSE blok_runs.next_at_ms END
+             RETURNING owner, generation, attempt, lease_until_ms, next_at_ms"
             .replace("{FREE}", free);
         let lease = &record.lease;
-        sqlx::query(&sql)
+        let row = sqlx::query(&sql)
             .bind(&record.run_id)
             .bind(&record.workflow_id)
             .bind(record.status.as_str())
@@ -69,10 +73,10 @@ impl RunJournal for SqlStore {
             .bind(to_i64(lease.attempt))
             .bind(lease.lease_until_ms.map(to_i64))
             .bind(lease.next_at_ms.map(to_i64))
-            .execute(&mut *self.conn().await?)
+            .fetch_one(&mut *self.conn().await?)
             .await
             .map_err(|e| map_sql_err("start_run", &e))?;
-        Ok(())
+        decode_lease(&row)
     }
 
     async fn put_plan(
@@ -120,7 +124,7 @@ impl RunJournal for SqlStore {
 
     async fn complete_run(
         &self,
-        run_id: &str,
+        fence: &Fence,
         status: RunStatus,
         output: Option<&Value>,
         error: Option<&str>,
@@ -132,12 +136,12 @@ impl RunJournal for SqlStore {
             error,
             updated_at_ms,
         };
-        finish_run(&mut *self.conn().await?, run_id, &end).await
+        finish_run(&mut *self.conn().await?, fence, &end).await
     }
 
     async fn complete_run_with_steps(
         &self,
-        run_id: &str,
+        fence: &Fence,
         steps: &[(String, Value)],
         status: RunStatus,
         output: Option<&Value>,
@@ -154,12 +158,12 @@ impl RunJournal for SqlStore {
         let mut conn = self.conn().await?;
         // Postgres: the last steps and the run's end in one statement, one round trip.
         if self.is_postgres && !rows.is_empty() && rows.len() <= STEP_ROWS {
-            return upsert_steps(&mut conn, run_id, &rows, Some(&end)).await;
+            return insert_steps(&mut conn, fence, &rows, Some(&end)).await;
         }
         for chunk in rows.chunks(STEP_ROWS) {
-            upsert_steps(&mut conn, run_id, chunk, None).await?;
+            insert_steps(&mut conn, fence, chunk, None).await?;
         }
-        finish_run(&mut conn, run_id, &end).await
+        finish_run(&mut conn, fence, &end).await
     }
 
     async fn get_step(&self, run_id: &str, step_key: &str) -> Result<Option<Value>, BlokError> {
@@ -185,33 +189,34 @@ impl RunJournal for SqlStore {
 
     async fn save_step(
         &self,
-        run_id: &str,
+        fence: &Fence,
         step_key: &str,
         output: &Value,
     ) -> Result<(), BlokError> {
         let output_json =
             serde_json::to_string(output).map_err(|e| map_json_err("save_step", &e))?;
         let rows = [(step_key, output_json)];
-        upsert_steps(&mut *self.conn().await?, run_id, &rows, None).await
+        insert_steps(&mut *self.conn().await?, fence, &rows, None).await
     }
 
-    async fn save_steps(&self, run_id: &str, steps: &[(String, Value)]) -> Result<(), BlokError> {
+    async fn save_steps(&self, fence: &Fence, steps: &[(String, Value)]) -> Result<(), BlokError> {
         let rows = step_rows(steps)?;
         let mut conn = self.conn().await?;
         // No transaction: rows go oldest first, so a step with effects is never stored before
         // the inputs it used, and a crash between statements only leaves results to reuse.
         for chunk in rows.chunks(STEP_ROWS) {
-            upsert_steps(&mut conn, run_id, chunk, None).await?;
+            insert_steps(&mut conn, fence, chunk, None).await?;
         }
         Ok(())
     }
 
     async fn record_undo(
         &self,
-        run_id: &str,
+        fence: &Fence,
         step_key: &str,
         payload: &Value,
     ) -> Result<(), BlokError> {
+        let run_id = fence.run_id.as_str();
         let payload_json =
             serde_json::to_string(payload).map_err(|e| map_json_err("record_undo", &e))?;
         let mut conn = self.conn().await?;
@@ -226,6 +231,7 @@ impl RunJournal for SqlStore {
                 .await
                 .map_err(|e| map_sql_err("record_undo.lock", &e))?;
         }
+        check_fence(&mut tx, fence).await?;
         let exists = sqlx::query(
             "SELECT seq FROM blok_run_undos WHERE run_id = $1 AND step_key = $2 LIMIT 1",
         )
@@ -298,25 +304,26 @@ impl RunJournal for SqlStore {
 
     async fn schedule_wakeup(
         &self,
-        run_id: &str,
+        fence: &Fence,
         step_key: &str,
         wakeup_at_ms: Option<u64>,
         updated_at_ms: u64,
     ) -> Result<(), BlokError> {
-        sqlx::query(
+        let done = sqlx::query(
             "UPDATE blok_runs
              SET status = 'waiting', wakeup_step_key = $1, wakeup_at_ms = $2, updated_at_ms = $3,
                  next_at_ms = $2, owner = NULL, lease_until_ms = NULL, attempt = 0
-             WHERE run_id = $4",
+             WHERE run_id = $4 AND generation = $5",
         )
         .bind(step_key)
         .bind(wakeup_at_ms.map(to_i64))
         .bind(to_i64(updated_at_ms))
-        .bind(run_id)
+        .bind(&fence.run_id)
+        .bind(to_i64(fence.generation))
         .execute(&mut *self.conn().await?)
         .await
         .map_err(|e| map_sql_err("schedule_wakeup", &e))?;
-        Ok(())
+        fenced(done.rows_affected(), fence)
     }
 
     async fn claim_runs(
@@ -358,24 +365,103 @@ impl RunJournal for SqlStore {
         rows.iter().map(decode_run_row).collect()
     }
 
-    async fn renew_lease(
-        &self,
-        run_id: &str,
-        owner: &str,
-        until_ms: u64,
-    ) -> Result<bool, BlokError> {
+    async fn renew_lease(&self, fence: &Fence, until_ms: u64) -> Result<bool, BlokError> {
         let done = sqlx::query(
             "UPDATE blok_runs SET lease_until_ms = $1
-             WHERE run_id = $2 AND owner = $3 AND status = 'running'",
+             WHERE run_id = $2 AND generation = $3 AND status = 'running'",
         )
         .bind(to_i64(until_ms))
-        .bind(run_id)
-        .bind(owner)
+        .bind(&fence.run_id)
+        .bind(to_i64(fence.generation))
         .execute(&mut *self.conn().await?)
         .await
         .map_err(|e| map_sql_err("renew_lease", &e))?;
         Ok(done.rows_affected() > 0)
     }
+
+    async fn append_event(&self, event: &RunEvent) -> Result<(), BlokError> {
+        let mut conn = self.conn().await?;
+        let done = sqlx::query(
+            "INSERT INTO blok_run_events (run_id, generation, step_key, kind, at_ms, detail)
+             SELECT $1, $2, $3, $4, $5, $6
+             WHERE EXISTS (SELECT 1 FROM blok_runs WHERE run_id = $1 AND generation = $2)
+             ON CONFLICT (run_id, generation, step_key, kind) DO NOTHING",
+        )
+        .bind(&event.run_id)
+        .bind(to_i64(event.generation))
+        .bind(&event.step_key)
+        .bind(event.kind.as_str())
+        .bind(to_i64(event.at_ms))
+        .bind(event.detail.as_deref())
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| map_sql_err("append_event", &e))?;
+        if done.rows_affected() == 0 {
+            let fence = Fence {
+                run_id: event.run_id.clone(),
+                generation: event.generation,
+            };
+            check_fence(&mut conn, &fence).await?;
+        }
+        Ok(())
+    }
+
+    async fn list_events(&self, run_id: &str) -> Result<Vec<RunEvent>, BlokError> {
+        let rows = sqlx::query(
+            "SELECT generation, step_key, kind, at_ms, detail FROM blok_run_events
+             WHERE run_id = $1
+             UNION ALL
+             SELECT generation, step_key, 'succeeded', at_ms, NULL FROM blok_run_steps
+             WHERE run_id = $1 AND at_ms IS NOT NULL
+             ORDER BY at_ms, generation",
+        )
+        .bind(run_id)
+        .fetch_all(&mut *self.conn().await?)
+        .await
+        .map_err(|e| map_sql_err("list_events", &e))?;
+        rows.iter().map(|row| decode_event(run_id, row)).collect()
+    }
+}
+
+fn decode_event(run_id: &str, row: &AnyRow) -> Result<RunEvent, BlokError> {
+    let err = |e: sqlx::Error| map_sql_err("decode_event", &e);
+    let kind: String = row.try_get("kind").map_err(err)?;
+    Ok(RunEvent {
+        run_id: run_id.to_owned(),
+        generation: from_i64(row.try_get("generation").map_err(err)?),
+        step_key: row.try_get("step_key").map_err(err)?,
+        kind: RunEventKind::parse_str(&kind).ok_or_else(|| {
+            BlokError::unexpected(format!("Unknown run event \"{kind}\"."), "store.sql")
+        })?,
+        at_ms: from_i64(row.try_get("at_ms").map_err(err)?),
+        detail: row.try_get("detail").map_err(err)?,
+    })
+}
+
+/// `Ok` when a fenced write changed its row; `lease_lost` when the generation moved on.
+fn fenced(rows_affected: u64, fence: &Fence) -> Result<(), BlokError> {
+    if rows_affected == 0 {
+        return Err(BlokError::lease_lost(&fence.run_id, "store.sql"));
+    }
+    Ok(())
+}
+
+/// After an insert-or-ignore that stored fewer rows than it carried: the rows were there already
+/// (`Ok`), or the fence no longer holds (`lease_lost`).
+///
+/// No row lock: an insert racing a claim may still land, and that is harmless, since the step or
+/// event it records really happened and the first write wins. Updates re-check their row.
+async fn check_fence(conn: &mut AnyConnection, fence: &Fence) -> Result<(), BlokError> {
+    let generation: Option<i64> =
+        sqlx::query_scalar("SELECT generation FROM blok_runs WHERE run_id = $1")
+            .bind(&fence.run_id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(|e| map_sql_err("check_fence", &e))?;
+    fenced(
+        u64::from(generation.map(from_i64) == Some(fence.generation)),
+        fence,
+    )
 }
 
 fn decode_run_row(row: &AnyRow) -> Result<RunRecord, BlokError> {
@@ -472,7 +558,7 @@ struct RunEnd<'a> {
 
 async fn finish_run(
     conn: &mut AnyConnection,
-    run_id: &str,
+    fence: &Fence,
     end: &RunEnd<'_>,
 ) -> Result<(), BlokError> {
     let output_json = end
@@ -480,73 +566,85 @@ async fn finish_run(
         .map(serde_json::to_string)
         .transpose()
         .map_err(|e| map_json_err("complete_run", &e))?;
-    sqlx::query(
-        "UPDATE blok_runs
-         SET status = $1, output_json = $2, error_text = $3,
-             wakeup_step_key = NULL, wakeup_at_ms = NULL, updated_at_ms = $4
-         WHERE run_id = $5",
-    )
+    let done = sqlx::query(&format!(
+        "UPDATE blok_runs SET {} WHERE run_id = $5 AND generation = $6",
+        end_columns(1)
+    ))
     .bind(end.status.as_str())
     .bind(output_json)
     .bind(end.error)
     .bind(to_i64(end.updated_at_ms))
-    .bind(run_id)
+    .bind(&fence.run_id)
+    .bind(to_i64(fence.generation))
     .execute(&mut *conn)
     .await
     .map_err(|e| map_sql_err("complete_run", &e))?;
-    Ok(())
+    fenced(done.rows_affected(), fence)
+}
+
+/// What a run's end writes, from four parameters starting at `$first`; the lease goes with it.
+fn end_columns(first: usize) -> String {
+    format!(
+        "status = ${first}, output_json = ${}, error_text = ${}, wakeup_step_key = NULL, \
+         wakeup_at_ms = NULL, updated_at_ms = ${}, owner = NULL, lease_until_ms = NULL",
+        first + 1,
+        first + 2,
+        first + 3
+    )
 }
 
 /// Rows per statement: two parameters each stays far below Postgres' 65535.
 const STEP_ROWS: usize = 1000;
 
-/// Each key's last output as JSON, in the order of those last writes: Postgres refuses one
-/// statement that updates a row twice, and two executions of a run may hand in the same step.
+/// Each key's first output as JSON, oldest first: first write wins inside a batch too, since
+/// two executions of a run may hand in the same step.
 fn step_rows(steps: &[(String, Value)]) -> Result<Vec<(&str, String)>, BlokError> {
     let mut seen = HashSet::new();
-    let mut rows = steps
+    steps
         .iter()
-        .rev()
         .filter(|(key, _)| seen.insert(key.as_str()))
         .map(|(key, output)| {
             let json = serde_json::to_string(output).map_err(|e| map_json_err("save_step", &e))?;
             Ok((key.as_str(), json))
         })
-        .collect::<Result<Vec<_>, BlokError>>()?;
-    rows.reverse();
-    Ok(rows)
+        .collect()
 }
 
-/// One statement for the rows (`$1` is the run, then key and output per row); with `end`
-/// (Postgres only) the same statement also records the run's end.
-async fn upsert_steps(
+/// One statement for the rows, first write wins, only while `fence` holds the run: `$1` is the
+/// run, `$2` the generation, `$3` the time, then key and output per row. With `end` (Postgres
+/// only) the same statement also records the run's end.
+async fn insert_steps(
     conn: &mut AnyConnection,
-    run_id: &str,
+    fence: &Fence,
     rows: &[(&str, String)],
     end: Option<&RunEnd<'_>>,
 ) -> Result<(), BlokError> {
     let values: Vec<String> = (1..=rows.len())
-        .map(|i| format!("($1, ${}, ${})", 2 * i, 2 * i + 1))
+        .map(|i| format!("(${}, ${})", 2 * i + 2, 2 * i + 3))
         .collect();
     let insert = format!(
-        "INSERT INTO blok_run_steps (run_id, step_key, output_json) VALUES {}
-         ON CONFLICT (run_id, step_key) DO UPDATE SET output_json = EXCLUDED.output_json",
+        "INSERT INTO blok_run_steps (run_id, step_key, output_json, generation, at_ms)
+         SELECT $1, column1, column2, $2, $3 FROM (VALUES {}) AS v
+         WHERE EXISTS (SELECT 1 FROM blok_runs WHERE run_id = $1 AND generation = $2)
+         ON CONFLICT (run_id, step_key) DO NOTHING",
         values.join(", ")
     );
-    let p = 2 * rows.len() + 2;
+    let p = 2 * rows.len() + 4;
     let sql = match end {
         None => insert,
         Some(_) => format!(
             "WITH steps AS ({insert})
-             UPDATE blok_runs SET status = ${p}, output_json = ${}, error_text = ${},
-                 wakeup_step_key = NULL, wakeup_at_ms = NULL, updated_at_ms = ${}
-             WHERE run_id = $1",
-            p + 1,
-            p + 2,
-            p + 3
+             UPDATE blok_runs SET {} WHERE run_id = $1 AND generation = $2",
+            end_columns(p)
         ),
     };
-    let mut query = sqlx::query(&sql).bind(run_id);
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+    let mut query = sqlx::query(&sql)
+        .bind(&fence.run_id)
+        .bind(to_i64(fence.generation))
+        .bind(now_ms);
     for (key, output_json) in rows {
         query = query.bind(*key).bind(output_json.as_str());
     }
@@ -562,9 +660,15 @@ async fn upsert_steps(
             .bind(end.error)
             .bind(to_i64(end.updated_at_ms));
     }
-    query
+    let done = query
         .execute(&mut *conn)
         .await
         .map_err(|e| map_sql_err("save_steps", &e))?;
-    Ok(())
+    match end {
+        Some(_) => fenced(done.rows_affected(), fence),
+        None if done.rows_affected() < u64::try_from(rows.len()).unwrap_or(u64::MAX) => {
+            check_fence(conn, fence).await
+        }
+        None => Ok(()),
+    }
 }

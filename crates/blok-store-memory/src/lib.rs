@@ -13,9 +13,9 @@ use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use async_trait::async_trait;
 use blok_domain::BlokError;
 use blok_engine::{
-    ConcurrencyLeaseStore, DispatchItem, DispatchStatus, DispatchStore, IdempotencyStore,
-    MetadataRecord, RunJournal, RunLease, RunRecord, RunStatus, StudioMetadataStore, TraceQuery,
-    TraceRun, TraceSpan, TraceStore, UndoEntry, run_backoff_ms,
+    ConcurrencyLeaseStore, DispatchItem, DispatchStatus, DispatchStore, Fence, IdempotencyStore,
+    MetadataRecord, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus,
+    StudioMetadataStore, TraceQuery, TraceRun, TraceSpan, TraceStore, UndoEntry, run_backoff_ms,
 };
 use serde_json::Value;
 
@@ -29,6 +29,8 @@ struct MemoryState {
     plans: BTreeMap<String, String>,
     steps: BTreeMap<(String, String), Value>,
     undos: BTreeMap<String, Vec<UndoEntry>>,
+    /// Each run's events, with a `succeeded` per stored step, oldest first.
+    events: BTreeMap<String, Vec<RunEvent>>,
     idempotency: BTreeMap<IdemKey, (Value, Option<u64>)>,
     leases: BTreeMap<LeaseBucketKey, BTreeMap<String, u64>>,
     dispatch: Vec<DispatchItem>,
@@ -61,9 +63,35 @@ impl MemoryStore {
     }
 }
 
+impl MemoryState {
+    /// The run, when `fence` still holds it; `lease_lost` otherwise.
+    fn fenced(&mut self, fence: &Fence) -> Result<&mut RunRecord, BlokError> {
+        self.runs
+            .get_mut(&fence.run_id)
+            .filter(|run| run.lease.generation == fence.generation)
+            .ok_or_else(|| BlokError::lease_lost(&fence.run_id, "store.memory"))
+    }
+
+    fn push_event(&mut self, event: RunEvent) {
+        let events = self.events.entry(event.run_id.clone()).or_default();
+        let seen = events.iter().any(|e| {
+            (e.generation, &e.step_key, e.kind) == (event.generation, &event.step_key, event.kind)
+        });
+        if !seen {
+            events.push(event);
+        }
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
 #[async_trait]
 impl RunJournal for MemoryStore {
-    async fn start_run(&self, record: &RunRecord) -> Result<(), BlokError> {
+    async fn start_run(&self, record: &RunRecord) -> Result<RunLease, BlokError> {
         let mut st = self.write()?;
         if let Some(existing) = st.runs.get_mut(&record.run_id) {
             if existing.plan_hash.is_none() {
@@ -85,10 +113,10 @@ impl RunJournal for MemoryStore {
             existing.wakeup_step_key = None;
             existing.wakeup_at_ms = None;
             existing.updated_at_ms = record.updated_at_ms;
-        } else {
-            st.runs.insert(record.run_id.clone(), record.clone());
+            return Ok(existing.lease.clone());
         }
-        Ok(())
+        st.runs.insert(record.run_id.clone(), record.clone());
+        Ok(record.lease.clone())
     }
 
     async fn get_run(&self, run_id: &str) -> Result<Option<RunRecord>, BlokError> {
@@ -114,21 +142,22 @@ impl RunJournal for MemoryStore {
 
     async fn complete_run(
         &self,
-        run_id: &str,
+        fence: &Fence,
         status: RunStatus,
         output: Option<&Value>,
         error: Option<&str>,
         updated_at_ms: u64,
     ) -> Result<(), BlokError> {
         let mut st = self.write()?;
-        if let Some(run) = st.runs.get_mut(run_id) {
-            run.status = status;
-            run.output = output.cloned();
-            run.error = error.map(ToOwned::to_owned);
-            run.wakeup_step_key = None;
-            run.wakeup_at_ms = None;
-            run.updated_at_ms = updated_at_ms;
-        }
+        let run = st.fenced(fence)?;
+        run.status = status;
+        run.output = output.cloned();
+        run.error = error.map(ToOwned::to_owned);
+        run.wakeup_step_key = None;
+        run.wakeup_at_ms = None;
+        run.updated_at_ms = updated_at_ms;
+        run.lease.owner = None;
+        run.lease.lease_until_ms = None;
         Ok(())
     }
 
@@ -142,24 +171,37 @@ impl RunJournal for MemoryStore {
 
     async fn save_step(
         &self,
-        run_id: &str,
+        fence: &Fence,
         step_key: &str,
         output: &Value,
     ) -> Result<(), BlokError> {
-        self.write()?
-            .steps
-            .insert((run_id.to_owned(), step_key.to_owned()), output.clone());
+        let mut st = self.write()?;
+        st.fenced(fence)?;
+        let key = (fence.run_id.clone(), step_key.to_owned());
+        if st.steps.contains_key(&key) {
+            return Ok(());
+        }
+        st.steps.insert(key, output.clone());
+        st.push_event(RunEvent {
+            run_id: fence.run_id.clone(),
+            generation: fence.generation,
+            step_key: step_key.to_owned(),
+            kind: RunEventKind::Succeeded,
+            at_ms: now_ms(),
+            detail: None,
+        });
         Ok(())
     }
 
     async fn record_undo(
         &self,
-        run_id: &str,
+        fence: &Fence,
         step_key: &str,
         payload: &Value,
     ) -> Result<(), BlokError> {
         let mut st = self.write()?;
-        let entries = st.undos.entry(run_id.to_owned()).or_default();
+        st.fenced(fence)?;
+        let entries = st.undos.entry(fence.run_id.clone()).or_default();
         if entries.iter().any(|u| u.step_key == step_key) {
             return Ok(());
         }
@@ -178,23 +220,22 @@ impl RunJournal for MemoryStore {
 
     async fn schedule_wakeup(
         &self,
-        run_id: &str,
+        fence: &Fence,
         step_key: &str,
         wakeup_at_ms: Option<u64>,
         updated_at_ms: u64,
     ) -> Result<(), BlokError> {
         let mut st = self.write()?;
-        if let Some(run) = st.runs.get_mut(run_id) {
-            run.status = RunStatus::Waiting;
-            run.wakeup_step_key = Some(step_key.to_owned());
-            run.wakeup_at_ms = wakeup_at_ms;
-            run.updated_at_ms = updated_at_ms;
-            run.lease = RunLease {
-                generation: run.lease.generation,
-                next_at_ms: wakeup_at_ms,
-                ..RunLease::default()
-            };
-        }
+        let run = st.fenced(fence)?;
+        run.status = RunStatus::Waiting;
+        run.wakeup_step_key = Some(step_key.to_owned());
+        run.wakeup_at_ms = wakeup_at_ms;
+        run.updated_at_ms = updated_at_ms;
+        run.lease = RunLease {
+            generation: run.lease.generation,
+            next_at_ms: wakeup_at_ms,
+            ..RunLease::default()
+        };
         Ok(())
     }
 
@@ -235,21 +276,30 @@ impl RunJournal for MemoryStore {
         Ok(claimed)
     }
 
-    async fn renew_lease(
-        &self,
-        run_id: &str,
-        owner: &str,
-        until_ms: u64,
-    ) -> Result<bool, BlokError> {
+    async fn renew_lease(&self, fence: &Fence, until_ms: u64) -> Result<bool, BlokError> {
         let mut st = self.write()?;
-        let Some(run) = st.runs.get_mut(run_id) else {
+        let Ok(run) = st.fenced(fence) else {
             return Ok(false);
         };
-        let held = run.status == RunStatus::Running && run.lease.owner.as_deref() == Some(owner);
+        let held = run.status == RunStatus::Running;
         if held {
             run.lease.lease_until_ms = Some(until_ms);
         }
         Ok(held)
+    }
+
+    async fn append_event(&self, event: &RunEvent) -> Result<(), BlokError> {
+        let mut st = self.write()?;
+        st.fenced(&Fence {
+            run_id: event.run_id.clone(),
+            generation: event.generation,
+        })?;
+        st.push_event(event.clone());
+        Ok(())
+    }
+
+    async fn list_events(&self, run_id: &str) -> Result<Vec<RunEvent>, BlokError> {
+        Ok(self.read()?.events.get(run_id).cloned().unwrap_or_default())
     }
 }
 

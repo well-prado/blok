@@ -96,6 +96,10 @@ P0-13); P0-14 grows with each task from P0-5 on; P0-2, P0-15 and P0-16 are indep
 - Studio's run view reads the events for its timeline (the API returns them with the run).
 - Tests: a stale engine's step write is rejected; a duplicated step write keeps the first output; a store
   that fails the end write twice still records the end.
+- Done, with two changes: a step's `succeeded` is its step row (which now records the generation and time of
+  its first write), so a step costs no extra write; `list_events` returns those rows as `succeeded` events.
+  The API returns the events with the run (`GET /__blok/runs/:id`); Studio's run view does not read them
+  yet, because it still expects the TypeScript runner's run shape.
 
 ### P0-6 Lease renewal and the watchdog — S
 
