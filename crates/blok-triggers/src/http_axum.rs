@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
-use axum::http::header::{HeaderName, HeaderValue as AxumHeaderValue};
+use axum::http::header::{CONTENT_TYPE, HeaderName, HeaderValue as AxumHeaderValue};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, delete, get, patch, post, put};
@@ -148,7 +148,14 @@ async fn handle_request(
     if status == StatusCode::NO_CONTENT || (status.is_redirection() && ans.body.is_null()) {
         return (status, out_headers).into_response();
     }
-    (status, out_headers, Json(ans.body)).into_response()
+    // Into a `Vec` in one pass: `Json` writes through a `BytesMut` writer, slower on every write.
+    match serde_json::to_vec(&ans.body) {
+        Ok(body) => {
+            let json = AxumHeaderValue::from_static("application/json");
+            (status, [(CONTENT_TYPE, json)], out_headers, body).into_response()
+        }
+        Err(_) => (status, out_headers, Json(ans.body)).into_response(),
+    }
 }
 
 fn parse_body(content_type: &str, raw: &[u8]) -> Value {

@@ -687,6 +687,14 @@ async fn web_parity_cookies_form_urlencoded_redirects_trailing_slash_and_array_b
         "result": ["${auth.subject}", "${request.cookies.csrftoken}"]
     }))
     .unwrap();
+    let wf_problem: Workflow = serde_json::from_value(json!({
+        "name": "Problem", "version": "1.0.0",
+        "trigger": { "http": { "method": "GET", "path": "/problem", "status": 200, "auth": { "mode": "public" } } },
+        "steps": [{ "name": "echo", "node": "demo/echo@1", "inputs": { "msg": "x" } }],
+        "result": { "$http": { "status": 422, "headers": { "content-type": "application/problem+json" },
+            "body": { "title": "bad", "status": 422 } } }
+    }))
+    .unwrap();
 
     let (engine, _) = EngineBuilder::new()
         .node(Arc::new(EchoNode {
@@ -697,6 +705,7 @@ async fn web_parity_cookies_form_urlencoded_redirects_trailing_slash_and_array_b
         }))
         .workflow("workflows/login@1", wf_login.clone())
         .workflow("workflows/me@1", wf_me.clone())
+        .workflow("workflows/problem@1", wf_problem.clone())
         .build()
         .unwrap();
     let app = build_http_router(
@@ -705,6 +714,9 @@ async fn web_parity_cookies_form_urlencoded_redirects_trailing_slash_and_array_b
                 .unwrap()
                 .unwrap(),
             http_binding("workflows/me@1", &wf_me, &BTreeMap::new())
+                .unwrap()
+                .unwrap(),
+            http_binding("workflows/problem@1", &wf_problem, &BTreeMap::new())
                 .unwrap()
                 .unwrap(),
         ],
@@ -732,6 +744,7 @@ async fn web_parity_cookies_form_urlencoded_redirects_trailing_slash_and_array_b
     assert_eq!(login_res.headers().get_all("set-cookie").iter().count(), 2);
 
     let me_res = app
+        .clone()
         .oneshot(
             Request::builder()
                 .method("GET")
@@ -743,9 +756,22 @@ async fn web_parity_cookies_form_urlencoded_redirects_trailing_slash_and_array_b
         .await
         .unwrap();
     assert_eq!(me_res.status(), StatusCode::OK);
+    assert_eq!(me_res.headers()["content-type"], "application/json");
     let me_bytes = axum::body::to_bytes(me_res.into_body(), 8192)
         .await
         .unwrap();
-    let me_json: Value = serde_json::from_slice(&me_bytes).unwrap();
-    assert_eq!(me_json, json!(["user-42", "tok1"]));
+    assert_eq!(&me_bytes[..], br#"["user-42","tok1"]"#);
+
+    // A content-type the workflow sets replaces the JSON one, as it did under axum's `Json`.
+    let problem = app
+        .oneshot(Request::get("/problem").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(problem.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let types: Vec<_> = problem.headers().get_all("content-type").iter().collect();
+    assert_eq!(types, ["application/problem+json"]);
+    let body = axum::body::to_bytes(problem.into_body(), 8192)
+        .await
+        .unwrap();
+    assert_eq!(&body[..], br#"{"status":422,"title":"bad"}"#);
 }

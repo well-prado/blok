@@ -19,7 +19,7 @@ use async_trait::async_trait;
 use blok_domain::{
     BlokError, DB_READ, ErrorCategory, NodeContract, RUNTIME_BUN, RUNTIME_NODEJS, RUNTIME_PYTHON3,
 };
-use blok_engine::{NodeContext, NodeHandler, SqlStatement};
+use blok_engine::{NodeContext, NodeHandler, ResolvedConnections, SqlResult, SqlStatement};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -239,11 +239,36 @@ impl WorkerLaunch {
     }
 }
 
+/// One request line, written straight from the borrowed input. Fields are in key order, as the
+/// `json!` maps that wrote these lines before had them.
 #[derive(Debug, Serialize)]
 struct WorkerRequest<'a> {
-    module: &'a str,
+    ctx: WorkerCtx<'a>,
     input: &'a Value,
-    ctx: Value,
+    module: &'a str,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkerCtx<'a> {
+    connections: &'a ResolvedConnections,
+    node_id: &'a str,
+    run_id: Option<&'a str>,
+}
+
+/// The host's answer to a worker's call.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum CallReply {
+    Done {
+        ok: bool,
+        results: Vec<SqlResult>,
+    },
+    Refused {
+        code: &'static str,
+        message: String,
+        ok: bool,
+    },
 }
 
 /// A frame from a worker: its response, or a call (`"call": "sql"`) the host answers on stdin.
@@ -503,22 +528,23 @@ async fn send_and_recv(
         BlokError::invalid_input("Non-UTF8 module path for local node handler", node_id)
     })?;
     let req = WorkerRequest {
-        module: module_str,
+        ctx: WorkerCtx {
+            connections: &ctx.connections,
+            node_id: &ctx.contract.id,
+            run_id: ctx.run_id.as_deref(),
+        },
         input,
-        ctx: json!({
-            "runId": ctx.run_id,
-            "nodeId": ctx.contract.id,
-            "connections": ctx.connections,
-        }),
+        module: module_str,
     };
-    let req = serde_json::to_value(&req)
-        .map_err(|e| BlokError::unexpected(format!("encode worker req: {e}"), node_id))?;
     write_line(&mut worker.stdin, &req, node_id).await?;
 
     let resp = loop {
-        let line = read_frame(&mut worker.stdout, node_id).await?;
-        let frame: WorkerResponse = serde_json::from_str(&line).map_err(|e| {
-            let preview: String = line.chars().take(160).collect();
+        let (line, start) = read_frame(&mut worker.stdout, node_id).await?;
+        let frame: WorkerResponse = serde_json::from_slice(&line[start..]).map_err(|e| {
+            let preview: String = String::from_utf8_lossy(&line[start..])
+                .chars()
+                .take(160)
+                .collect();
             BlokError::unexpected(
                 format!("invalid worker JSON response ({e}): {preview}"),
                 node_id,
@@ -543,9 +569,12 @@ async fn send_and_recv(
 
 /// Answers a worker's call frame. `ctx.sql` reaches the database only when the engine lent it,
 /// that is when the node's contract declares `effects: ["db"]` (ADR 0020).
-async fn answer_call(frame: &WorkerResponse, ctx: &NodeContext) -> Value {
-    let refuse =
-        |code: &str, message: String| json!({ "ok": false, "code": code, "message": message });
+async fn answer_call(frame: &WorkerResponse, ctx: &NodeContext) -> CallReply {
+    let refuse = |code: &'static str, message: String| CallReply::Refused {
+        code,
+        message,
+        ok: false,
+    };
     if frame.call.as_deref() != Some("sql") {
         return refuse(
             "unknown_call",
@@ -576,16 +605,21 @@ async fn answer_call(frame: &WorkerResponse, ctx: &NodeContext) -> Value {
         );
     };
     match gateway.run(&frame.statements).await {
-        Ok(results) => json!({ "ok": true, "results": results }),
+        Ok(results) => CallReply::Done { ok: true, results },
         Err(err) => refuse("sql_error", err.message),
     }
 }
 
-async fn write_line(stdin: &mut ChildStdin, value: &Value, node_id: &str) -> Result<(), BlokError> {
-    let mut payload = value.to_string();
-    payload.push('\n');
+async fn write_line(
+    stdin: &mut ChildStdin,
+    value: &impl Serialize,
+    node_id: &str,
+) -> Result<(), BlokError> {
+    let mut line = serde_json::to_vec(value)
+        .map_err(|e| BlokError::unexpected(format!("encode worker line: {e}"), node_id))?;
+    line.push(b'\n');
     stdin
-        .write_all(payload.as_bytes())
+        .write_all(&line)
         .await
         .map_err(|e| BlokError::unexpected(format!("write worker stdin: {e}"), node_id))?;
     stdin
@@ -594,12 +628,13 @@ async fn write_line(stdin: &mut ChildStdin, value: &Value, node_id: &str) -> Res
         .map_err(|e| BlokError::unexpected(format!("flush worker stdin: {e}"), node_id))
 }
 
-/// Reads stdout until the next protocol frame (`\x1e{..}\n`). Bytes before the marker are user
-/// output (a stray `print`, native code writing to fd 1) and are forwarded to stderr.
+/// Reads stdout until the next protocol frame (`\x1e{..}\n`): the line, and where the frame starts
+/// in it. Bytes before the marker are user output (a stray `print`, native code writing to fd 1)
+/// and are forwarded to stderr.
 async fn read_frame(
     stdout: &mut BufReader<ChildStdout>,
     node_id: &str,
-) -> Result<String, BlokError> {
+) -> Result<(Vec<u8>, usize), BlokError> {
     loop {
         let mut line_buf = Vec::new();
         let n = (&mut *stdout)
@@ -624,10 +659,7 @@ async fn read_frame(
             continue;
         };
         forward_user_output(&line_buf[..marker]);
-        let frame = line_buf.split_off(marker + 1);
-        return String::from_utf8(frame).map_err(|e| {
-            BlokError::unexpected(format!("worker stdout invalid UTF-8: {e}"), node_id)
-        });
+        return Ok((line_buf, marker + 1));
     }
 }
 

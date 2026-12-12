@@ -770,7 +770,7 @@ impl Engine {
                 Lookup::Absent => Value::Null,
             }
         } else {
-            scope.take_root("prev").unwrap_or(Value::Null)
+            scope.into_root("prev").unwrap_or(Value::Null)
         };
         self.record_run_finish(options, RunStatus::Completed, Some(&output), None)
             .await?;
@@ -1129,17 +1129,15 @@ impl Engine {
 
         let outcomes = join_all(futures).await;
         let mut first_error: Option<BlokError> = None;
-        for (one, branch_scope, branch_undos, res) in outcomes {
+        for (one, mut branch_scope, branch_undos, res) in outcomes {
             undos.extend(branch_undos);
             let name = match one {
                 Entry::Step(step) => Some(&step.name),
                 Entry::Wait(wait) => wait.name.as_ref(),
                 _ => None,
             };
-            if let Some(name) = name
-                && let Some(val) = branch_scope.get_root(name)
-            {
-                scope.set(name, val.clone());
+            if let Some(name) = name {
+                scope.adopt(name, &mut branch_scope);
             }
             if let Err(err) = res {
                 first_error = Some(reported(first_error, err));
@@ -1201,18 +1199,20 @@ impl Engine {
             }
         };
 
-        scope.set(&step.name, output.clone());
+        if step.undo.is_some()
+            && let (Some(journal), Some(fence)) = (&self.journal, &options.fence)
+        {
+            journal.record_undo(fence, &step.name, &output).await?;
+        }
+        scope.set(&step.name, output);
         if let Some(undo_steps) = &step.undo {
-            if let (Some(journal), Some(fence)) = (&self.journal, &options.fence) {
-                journal.record_undo(fence, &step.name, &output).await?;
-            }
             undos.push(UndoRecord {
                 step_name: step.name.clone(),
                 steps: undo_steps.clone(),
                 scope: scope.child(),
             });
         }
-        scope.set("prev", output);
+        scope.alias("prev", &step.name);
         Ok(())
     }
 

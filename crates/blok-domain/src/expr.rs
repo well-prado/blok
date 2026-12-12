@@ -3,7 +3,7 @@
 //! No code is ever evaluated. Distinguishes absent fields from explicit `null` (`Lookup::Absent`).
 
 use std::collections::BTreeMap;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use regex::Regex;
 use serde_json::{Map, Number, Value};
@@ -123,9 +123,11 @@ pub enum Lookup {
 }
 
 /// Runtime variable scope during workflow execution (`request`, `env`, `auth`, step outputs, `prev`, `item`, `error`).
+/// Values are shared, never copied: `prev` and the step that wrote it hold one tree, and a child
+/// scope holds its parent's trees.
 #[derive(Debug, Clone, Default)]
 pub struct Scope {
-    entries: BTreeMap<String, Option<Value>>,
+    entries: BTreeMap<String, Option<Arc<Value>>>,
 }
 
 impl Scope {
@@ -134,7 +136,20 @@ impl Scope {
     }
 
     pub fn set(&mut self, key: impl Into<String>, value: Value) {
-        self.entries.insert(key.into(), Some(value));
+        self.entries.insert(key.into(), Some(Arc::new(value)));
+    }
+
+    /// Binds `key` to the value `from` holds, without copying it (`prev` after a step).
+    pub fn alias(&mut self, key: impl Into<String>, from: &str) {
+        let shared = self.entries.get(from).cloned().flatten();
+        self.entries.insert(key.into(), shared);
+    }
+
+    /// Moves `key`'s value from another scope into this one (a branch's output), if it has one.
+    pub fn adopt(&mut self, key: &str, from: &mut Scope) {
+        if let Some(Some(value)) = from.entries.remove(key) {
+            self.entries.insert(key.to_owned(), Some(value));
+        }
     }
 
     /// Marks a root key as explicitly unavailable (e.g. `prev` before any step or after `parallel`).
@@ -143,12 +158,15 @@ impl Scope {
     }
 
     pub fn get_root(&self, key: &str) -> Option<&Value> {
-        self.entries.get(key).and_then(Option::as_ref)
+        self.entries.get(key).and_then(Option::as_deref)
     }
 
-    /// Moves a root key's value out of the scope, for a caller done reading it.
-    pub fn take_root(&mut self, key: &str) -> Option<Value> {
-        self.entries.remove(key).flatten()
+    /// The scope's value for `key`, for a caller done with the scope: moved out, copied only when
+    /// something else (an undo's scope) still holds it.
+    pub fn into_root(mut self, key: &str) -> Option<Value> {
+        let value = self.entries.remove(key).flatten()?;
+        drop(self);
+        Some(Arc::try_unwrap(value).unwrap_or_else(|shared| (*shared).clone()))
     }
 
     /// Creates a child scope inheriting all current bindings without mutating the parent.
@@ -602,6 +620,31 @@ fn lookup_as_f64(val: &Lookup) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scope_shares_its_values_instead_of_copying_them() {
+        let page = serde_json::json!({ "rows": [1, 2, 3] });
+        let held = |scope: &Scope, key: &str| scope.get_root(key).map(std::ptr::from_ref);
+        let mut scope = Scope::new();
+        scope.set("out", page.clone());
+        scope.alias("prev", "out");
+        assert_eq!(held(&scope, "prev"), held(&scope, "out"));
+
+        let mut branch = scope.child();
+        assert_eq!(held(&branch, "out"), held(&scope, "out"));
+        branch.set("side", serde_json::json!("b"));
+        let side = held(&branch, "side");
+        scope.adopt("side", &mut branch);
+        scope.adopt("never-set", &mut branch);
+        assert_eq!(held(&scope, "side"), side);
+        assert_eq!(branch.get_root("side"), None);
+        assert_eq!(scope.get_root("never-set"), None);
+
+        // Still held by another scope (an undo's): the value comes out as a copy, unchanged.
+        let undo = scope.child();
+        assert_eq!(scope.into_root("prev"), Some(page.clone()));
+        assert_eq!(undo.into_root("out"), Some(page));
+    }
 
     #[test]
     fn a_condition_joins_comparisons_and_names_the_one_it_cannot_read() {

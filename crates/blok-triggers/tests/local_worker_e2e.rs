@@ -238,3 +238,78 @@ export default function execute(input: { text: string }): { upper: string; pid: 
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A frame read where it lands: after native output on the same line, at 13 KB and at 1 MiB,
+/// and refused (the worker replaced) when it is not UTF-8.
+#[tokio::test]
+async fn large_frames_and_frames_after_native_output_cross_intact() {
+    let dir = fresh_dir("frames");
+    let py_path = dir.join("blob.py");
+    std::fs::write(
+        &py_path,
+        r#"
+import os
+
+def execute(input, ctx):
+    if input["mode"] == "bad-utf8":
+        os.write(1, b'\x1e{"ok": true, "output": {"blob": "\xff", "pid": 1}}\n')
+    else:
+        os.write(1, b"native output, no newline ")
+    return {"blob": "é" + "x" * input["n"], "pid": os.getpid()}
+"#,
+    )
+    .unwrap();
+    let mut input = BTreeMap::new();
+    input.insert("mode".to_owned(), JsonSchema::kind("string"));
+    input.insert("n".to_owned(), JsonSchema::kind("integer"));
+    let mut output = BTreeMap::new();
+    output.insert("blob".to_owned(), JsonSchema::kind("string"));
+    output.insert("pid".to_owned(), JsonSchema::kind("integer"));
+    let contract = NodeContract::new(
+        "demo/blob@1",
+        JsonSchema::object(input, vec!["mode".to_owned(), "n".to_owned()]),
+        JsonSchema::object(output, vec!["blob".to_owned(), "pid".to_owned()]).closed(),
+    );
+    let (engine, _) = EngineBuilder::new()
+        .node(Arc::new(LocalScriptNodeHandler::new(
+            contract,
+            Arc::new(LocalWorkerKind::Python3.launch()),
+            py_path,
+            Arc::new(LocalWorkerPool::new()),
+        )))
+        .build()
+        .unwrap();
+
+    let mut pids = Vec::new();
+    for n in [13_000, 1 << 20] {
+        let out = engine
+            .call("demo/blob@1", json!({ "mode": "ok", "n": n }))
+            .await
+            .unwrap();
+        let blob = out["blob"].as_str().unwrap();
+        assert_eq!(blob.len(), n + 2, "\u{e9} is two bytes");
+        assert!(blob.starts_with('\u{e9}'));
+        pids.push(out["pid"].clone());
+    }
+    assert_eq!(
+        pids[0], pids[1],
+        "the worker survives a frame after native output"
+    );
+
+    let err = engine
+        .call("demo/blob@1", json!({ "mode": "bad-utf8", "n": 1 }))
+        .await
+        .unwrap_err();
+    assert!(
+        err.message.contains("invalid worker JSON response"),
+        "{err:?}"
+    );
+    let after = engine
+        .call("demo/blob@1", json!({ "mode": "ok", "n": 1 }))
+        .await
+        .unwrap();
+    assert_ne!(
+        after["pid"], pids[0],
+        "a worker that broke the protocol is replaced"
+    );
+}
