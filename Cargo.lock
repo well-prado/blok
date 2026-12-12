@@ -516,6 +516,7 @@ version = "3.0.0-beta.1"
 dependencies = [
  "async-trait",
  "axum",
+ "blok",
  "blok-domain",
  "blok-engine",
  "blok-http",

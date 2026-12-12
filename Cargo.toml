@@ -42,6 +42,7 @@ blok-server = { path = "crates/blok-server" }
 blok-ffi = { path = "crates/blok-ffi" }
 blok-registry = { path = "crates/blok-registry" }
 blok-macros = { path = "crates/blok-macros" }
+blok = { path = "crates/blok" }
 clap = { version = "4", features = ["derive"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 napi = { version = "2", default-features = false, features = ["napi8", "async", "tokio_rt", "serde-json"] }

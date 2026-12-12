@@ -25,6 +25,7 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+blok.workspace = true
 async-trait.workspace = true
 blok-store-memory.workspace = true
 blok-store-sql.workspace = true
