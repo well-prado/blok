@@ -1614,7 +1614,7 @@ impl Replica {
             .arg("--cwd")
             .arg(dir)
             .args(["serve", "--host", "127.0.0.1", "--port", &port.to_string()])
-            .args(["--db", dsn])
+            .args(["--db", dsn, "--workers"])
             .env("BLOK_JWT_SECRET", secret)
             .env("BLOK_CONN_jwt__secret", secret)
             .env_remove("DATABASE_URL")
@@ -1749,6 +1749,139 @@ async fn serve_replicas_share_block_rows_through_the_project_database() {
     assert_eq!(owner[0]["owner_id"], json!(user));
     assert!(!dir.join(".blok/blocks.sqlite").exists());
     drop((a, c));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const CHARGE_CONTRACT: &str = r#"{
+  "id": "pay/charge@1",
+  "description": "Records one charge of an order step and returns how many that step has.",
+  "effects": ["db"],
+  "errors": [],
+  "input": { "type": "object", "properties": { "order": { "type": "string" }, "step": { "type": "string" } }, "required": ["order", "step"], "additionalProperties": false },
+  "output": { "type": "object", "properties": { "n": { "type": "integer" } }, "required": ["n"], "additionalProperties": false }
+}"#;
+
+const CHARGE_JS: &str = r#"
+export default async function execute(input, ctx) {
+  await ctx.sql("CREATE TABLE IF NOT EXISTS charges (order_id TEXT NOT NULL, step TEXT NOT NULL)");
+  await ctx.sql("INSERT INTO charges (order_id, step) VALUES ($1, $2)", [input.order, input.step]);
+  const { rows } = await ctx.sql(
+    "SELECT COUNT(*) AS n FROM charges WHERE order_id = $1 AND step = $2",
+    [input.order, input.step],
+  );
+  return { n: Number(rows[0].n) };
+}
+"#;
+
+const SLOW_CONTRACT: &str = r#"{
+  "id": "pay/slow@1",
+  "description": "Waits, so the process can be killed in the middle of the run.",
+  "effects": [],
+  "errors": [],
+  "input": { "type": "object", "properties": { "ms": { "type": "integer" } }, "required": ["ms"], "additionalProperties": false },
+  "output": { "type": "object", "properties": { "waited": { "type": "integer" } }, "required": ["waited"], "additionalProperties": false }
+}"#;
+
+const SLOW_JS: &str = r"
+export default async function execute(input) {
+  await new Promise((done) => setTimeout(done, input.ms));
+  return { waited: input.ms };
+}
+";
+
+const PAY_WORKFLOW: &str = r#"{
+  "name": "Pay",
+  "version": "1.0.0",
+  "trigger": { "http": { "method": "POST", "path": "/pay", "status": 200 } },
+  "steps": [
+    { "name": "first", "node": "pay/charge@1", "inputs": { "order": "${request.body.order}", "step": "first" } },
+    { "name": "pause", "node": "pay/slow@1", "inputs": { "ms": 5000 } },
+    { "name": "second", "node": "pay/charge@1", "inputs": { "order": "${request.body.order}", "step": "second" } }
+  ],
+  "result": { "first": "${first.n}", "second": "${second.n}" }
+}"#;
+
+/// Polls `sql` until its one row's `n` reaches `want`, for up to `secs`.
+async fn wait_for_count(dsn: &str, sql: &str, params: &[Value], want: i64, secs: u64) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    while std::time::Instant::now() < deadline {
+        let rows = sql_rows(dsn, sql, params.to_vec()).await;
+        if rows[0]["n"].as_i64() >= Some(want) {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    false
+}
+
+/// A replica killed with SIGKILL in the middle of a durable run: once its lease runs out, another
+/// replica's workers finish the run, and the effect the first one recorded is not repeated.
+#[tokio::test]
+async fn serve_replicas_finish_a_run_whose_process_was_killed_without_repeating_an_effect() {
+    let dir = fresh_dir("serve-replicas-kill");
+    let probe = FakeBinaryProbe::new(HostOs::MacOs).with_binary("bun", "1.4.5");
+    run_args(&dir, &["init", ".", "--runtimes", "runtime.bun"], &probe)
+        .await
+        .unwrap();
+    for (path, body) in [
+        ("nodes/v1/charge/charge.contract.json", CHARGE_CONTRACT),
+        ("nodes/v1/charge/charge.mjs", CHARGE_JS),
+        ("nodes/v1/slow/slow.contract.json", SLOW_CONTRACT),
+        ("nodes/v1/slow/slow.mjs", SLOW_JS),
+        ("workflows/v1/pay/pay.json", PAY_WORKFLOW),
+    ] {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+    let dsn = std::env::var("BLOK_TEST_POSTGRES_URL")
+        .unwrap_or_else(|_| format!("sqlite://{}?mode=rwc", dir.join("shared.sqlite").display()));
+    let secret = "replica-test-secret-0123456789abcdef";
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let order = format!("order-{nanos}");
+    let mine = vec![json!(format!("%{order}%"))];
+    let journaled = "SELECT COUNT(*) AS n FROM blok_run_steps WHERE run_id IN \
+                     (SELECT run_id FROM blok_runs WHERE input_json LIKE $1)";
+
+    let a = Replica::start(&dir, &dsn, secret).await;
+    let url = format!("{}/pay", a.base);
+    let body = json!({ "order": order });
+    let call =
+        tokio::spawn(async move { reqwest::Client::new().post(url).json(&body).send().await });
+    assert!(
+        wait_for_count(&dsn, journaled, &mine, 1, 30).await,
+        "the first charge was never journaled:\n{}",
+        a.log()
+    );
+    drop(a);
+    assert!(call.await.unwrap().is_err(), "the killed replica answered");
+
+    let b = Replica::start(&dir, &dsn, secret).await;
+    let done =
+        "SELECT COUNT(*) AS n FROM blok_runs WHERE input_json LIKE $1 AND status = 'completed'";
+    assert!(
+        wait_for_count(&dsn, done, &mine, 1, 60).await,
+        "no replica finished the run:\n{}",
+        b.log()
+    );
+    let charges = sql_rows(
+        &dsn,
+        "SELECT step, COUNT(*) AS n FROM charges WHERE order_id = $1 GROUP BY step ORDER BY step",
+        vec![json!(order)],
+    )
+    .await;
+    let counts: Vec<(Value, Value)> = charges
+        .iter()
+        .map(|row| (row["step"].clone(), row["n"].clone()))
+        .collect();
+    assert_eq!(
+        counts,
+        vec![(json!("first"), json!(1)), (json!("second"), json!(1))]
+    );
+    drop(b);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
