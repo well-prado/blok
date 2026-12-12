@@ -263,6 +263,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "blok"
+version = "3.0.0-beta.1"
+dependencies = [
+ "async-trait",
+ "blok-domain",
+ "blok-engine",
+ "blok-macros",
+ "blok-store-memory",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "blok-cli"
 version = "3.0.0-beta.1"
 dependencies = [
@@ -347,6 +361,16 @@ dependencies = [
  "sha2",
  "subtle",
  "tokio",
+]
+
+[[package]]
+name = "blok-macros"
+version = "3.0.0-beta.1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "serde_json",
+ "syn 2.0.119",
 ]
 
 [[package]]

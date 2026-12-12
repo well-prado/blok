@@ -1,0 +1,22 @@
+[package]
+name = "blok"
+description = "Blok workflows and nodes written in Rust: durable-looking code that compiles to the Blok workflow graph."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+blok-domain.workspace = true
+blok-engine.workspace = true
+blok-macros.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+async-trait.workspace = true
+
+[dev-dependencies]
+blok-store-memory.workspace = true
+tokio.workspace = true
