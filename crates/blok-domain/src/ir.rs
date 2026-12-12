@@ -249,6 +249,9 @@ pub struct FailEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WaitEntry {
+    /// The wait's key in the run's journal; unnamed waits use their position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub wait: WaitSpec,
 }
 

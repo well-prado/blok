@@ -560,8 +560,9 @@ async fn durable_wait_and_resume_preserves_authenticated_principal() {
         }),
         steps: vec![
             Entry::Wait(blok_domain::WaitEntry {
+                name: None,
                 wait: blok_domain::WaitSpec {
-                    duration: Some("5s".to_owned()),
+                    duration: Some("1ms".to_owned()),
                     until: None,
                     event: None,
                 },
@@ -612,7 +613,8 @@ async fn durable_wait_and_resume_preserves_authenticated_principal() {
         .unwrap_err();
     assert_eq!(suspended.code, blok_domain::CODE_WORKFLOW_SUSPENDED);
 
-    // Resuming restores `auth` from RunJournal so post-wait `${auth.*}` succeeds!
+    // Resuming after the wait (it is re-checked) restores `auth` from RunJournal.
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     let resumed = engine.resume_run("run_auth_wait_1").await.unwrap();
     assert_eq!(resumed["subject"], "usr_wait_99");
     assert_eq!(resumed["tenant"], "tenant_acme");

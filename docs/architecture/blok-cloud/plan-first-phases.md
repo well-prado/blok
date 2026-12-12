@@ -143,6 +143,11 @@ P0-13); P0-14 grows with each task from P0-5 on; P0-2, P0-15 and P0-16 are indep
   suspends once every item has either finished or suspended.
 - Tests: two parallel branches waiting different durations both resume at their own time; an `each` of
   five items that all suspend starts all five.
+- Done. A wait's target is its step row (`{"until": ms}`), not a separate event. The `wakeup_step_key`
+  column stays: a run suspended before this change gets its old target from it on resume, and no
+  migration is needed. A manual resume (Studio, `resume_run`) runs the run at once and re-checks its
+  waits, so it no longer skips a pending wait. In `parallel`, a branch's wait is keyed by the branch's
+  position. The generated `project-workflow.schema.json` still does not describe `wait`.
 
 ### P0-9 Run keys, signals and event waits — M
 

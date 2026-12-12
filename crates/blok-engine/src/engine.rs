@@ -6,10 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use blok_domain::{
-    BlokError, Branch, Entry, Lookup, NodeContract, Scope, Span, Step, UnitKind, WaitEntry,
-    Workflow, WorkflowShape, check_workflows, coerce_request, dig_json, eval_condition,
-    normalize_json_value, parse_duration_ms, parse_rfc3339_ms, render_json, render_string,
-    required_paths,
+    BlokError, Branch, CODE_WORKFLOW_SUSPENDED, Entry, Lookup, NodeContract, Scope, Span, Step,
+    UnitKind, WaitEntry, Workflow, WorkflowShape, check_workflows, coerce_request, dig_json,
+    eval_condition, normalize_json_value, parse_duration_ms, parse_rfc3339_ms, render_json,
+    render_string, required_paths,
 };
 use futures::future::join_all;
 use serde_json::{Map, Value, json};
@@ -445,9 +445,12 @@ impl Engine {
             if record.plan_hash.is_none() {
                 record.plan_hash = self.adopt_plan(journal, &record).await?;
             }
-            if let Some(wait_key) = &record.wakeup_step_key {
+            // A run suspended before waits recorded their target: its wait keeps the old one.
+            if let (Some(key), Some(at)) = (&record.wakeup_step_key, record.wakeup_at_ms)
+                && journal.get_step(&record.run_id, key).await?.is_none()
+            {
                 journal
-                    .save_step(&fence, wait_key, &json!({ "resumed": true }))
+                    .save_step(&fence, key, &json!({ "until": at }))
                     .await?;
             }
         }
@@ -705,6 +708,9 @@ impl Engine {
             .run_entries(&wf.id, &wf.workflow.steps, &mut scope, &mut undos, options)
             .await
         {
+            if err.code == CODE_WORKFLOW_SUSPENDED {
+                self.suspend_run(options, &err).await?;
+            }
             if err.stops_run() || self.retry_later(options, &err).await? {
                 return Err(err);
             }
@@ -731,6 +737,27 @@ impl Engine {
         self.record_run_finish(options, RunStatus::Completed, Some(&output), None)
             .await?;
         Ok(output)
+    }
+
+    /// Suspends the run until the earliest of its pending waits, which `err` carries: the
+    /// errors of parallel branches and `each` items keep the earliest suspension.
+    async fn suspend_run(&self, options: &CallOptions, err: &BlokError) -> Result<(), BlokError> {
+        let (Some(journal), Some(fence), None) = (&self.journal, &options.fence, &options.parent)
+        else {
+            return Ok(());
+        };
+        let details = err.extra.as_ref().and_then(|extra| extra.details.as_ref());
+        let detail = |name: &str| details.and_then(|d| d.get(name)).cloned();
+        let key = detail("stepKey").and_then(|v| v.as_str().map(ToOwned::to_owned));
+        let at = detail("wakeupAtMs").and_then(|v| v.as_u64());
+        journal
+            .schedule_wakeup(
+                fence,
+                key.as_deref().unwrap_or_default(),
+                at,
+                self.clock.now_ms(),
+            )
+            .await
     }
 
     /// A retryable error with attempts left releases the run instead of failing it: the claim,
@@ -920,10 +947,7 @@ impl Engine {
                         return Err(BlokError::business(&fail.fail, msg, wf_id));
                     }
                     Entry::Wait(wait) => {
-                        let wait_key = match &options.step_key_prefix {
-                            Some(prefix) => format!("{prefix}:__wait:{idx}"),
-                            None => format!("__wait:{idx}"),
-                        };
+                        let wait_key = wait_key(options, wait, idx);
                         self.run_wait(wf_id, &wait_key, wait, scope, options)
                             .await?;
                     }
@@ -936,6 +960,9 @@ impl Engine {
         })
     }
 
+    /// A wait records its target time the first time it is reached; on every replay it passes
+    /// once the clock reached that target, and suspends until it otherwise. Outside a durable
+    /// run it sleeps.
     async fn run_wait(
         &self,
         wf_id: &str,
@@ -944,28 +971,29 @@ impl Engine {
         scope: &Scope,
         options: &CallOptions,
     ) -> Result<(), BlokError> {
-        if let (Some(journal), Some(fence)) = (&self.journal, &options.fence)
-            && journal.get_step(&fence.run_id, wait_key).await?.is_some()
-        {
-            return Ok(());
-        }
-
         let now = self.clock.now_ms();
-        let (delay_ms, wakeup_at_ms) = resolve_wait_target(wait, scope, wf_id, now)?;
-
-        if let (Some(journal), Some(fence)) = (&self.journal, &options.fence) {
+        let (Some(journal), Some(fence)) = (&self.journal, &options.fence) else {
+            if let (Some(ms), _) = resolve_wait_target(wait, scope, wf_id, now)?
+                && ms > 0
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+            }
+            return Ok(());
+        };
+        // A row without `until` was a wait passed by a manual resume before targets existed.
+        let target = if let Some(recorded) = journal.get_step(&fence.run_id, wait_key).await? {
+            recorded.get("until").and_then(Value::as_u64)
+        } else {
+            let (_, target) = resolve_wait_target(wait, scope, wf_id, now)?;
             journal
-                .schedule_wakeup(fence, wait_key, wakeup_at_ms, now)
+                .save_step(fence, wait_key, &json!({ "until": target }))
                 .await?;
-            return Err(BlokError::suspended(&fence.run_id, wakeup_at_ms, wf_id));
+            target
+        };
+        match target {
+            Some(at) if at > now => Err(suspension(&fence.run_id, wait_key, at, wf_id)),
+            _ => Ok(()),
         }
-
-        if let Some(ms) = delay_ms
-            && ms > 0
-        {
-            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
-        }
-        Ok(())
     }
 
     async fn run_conditions(
@@ -1000,19 +1028,28 @@ impl Engine {
         options: &CallOptions,
     ) -> Result<(), BlokError> {
         // Every branch runs to completion so any finished work can still be undone on failure.
-        let futures = parallel.iter().map(|one| {
+        let futures = parallel.iter().enumerate().map(|(idx, one)| {
             let mut branch_scope = scope.child();
             async move {
                 let mut branch_undos = Vec::new();
-                let res = self
-                    .run_entries(
-                        wf_id,
-                        std::slice::from_ref(one),
-                        &mut branch_scope,
-                        &mut branch_undos,
-                        options,
-                    )
-                    .await;
+                let res = match one {
+                    // Each branch's wait has its own key: the branch's position.
+                    Entry::Wait(wait) => {
+                        let key = wait_key(options, wait, idx);
+                        self.run_wait(wf_id, &key, wait, &branch_scope, options)
+                            .await
+                    }
+                    _ => {
+                        self.run_entries(
+                            wf_id,
+                            std::slice::from_ref(one),
+                            &mut branch_scope,
+                            &mut branch_undos,
+                            options,
+                        )
+                        .await
+                    }
+                };
                 (one, branch_scope, branch_undos, res)
             }
         });
@@ -1026,10 +1063,8 @@ impl Engine {
             {
                 scope.set(&step.name, val.clone());
             }
-            if let Err(err) = res
-                && first_error.is_none()
-            {
-                first_error = Some(err);
+            if let Err(err) = res {
+                first_error = Some(reported(first_error, err));
             }
         }
         scope.clear_root("prev");
@@ -1143,7 +1178,10 @@ impl Engine {
                 {
                     Ok(val) => Ok(Some(val)),
                     Err(err) => {
-                        fail_flag.store(true, Ordering::SeqCst);
+                        // A suspended item lets its siblings start; a failed one stops them.
+                        if err.code != CODE_WORKFLOW_SUSPENDED {
+                            fail_flag.store(true, Ordering::SeqCst);
+                        }
                         Err(err)
                     }
                 }
@@ -1152,12 +1190,18 @@ impl Engine {
 
         let outcomes = join_all(tasks).await;
         let mut results = Vec::with_capacity(outcomes.len());
+        let mut error = None;
         for outcome in outcomes {
-            if let Some(val) = outcome? {
-                results.push(val);
+            match outcome {
+                Ok(Some(val)) => results.push(val),
+                Ok(None) => {}
+                Err(err) => error = Some(reported(error, err)),
             }
         }
-        Ok(Value::Array(results))
+        match error {
+            Some(err) => Err(err),
+            None => Ok(Value::Array(results)),
+        }
     }
 
     async fn invoke_step_once(
@@ -1258,6 +1302,45 @@ impl Engine {
             self.run_event(options, key, kind, detail).await?;
         }
         Ok(())
+    }
+}
+
+/// A wait's journal key: its name, or its position among `options`' entries.
+fn wait_key(options: &CallOptions, wait: &WaitEntry, idx: usize) -> String {
+    let own = wait.name.clone().unwrap_or_else(|| format!("__wait:{idx}"));
+    match &options.step_key_prefix {
+        Some(prefix) => format!("{prefix}:{own}"),
+        None => own,
+    }
+}
+
+/// The suspension of wait `key` until `at`; the run's top level schedules its wake-up.
+fn suspension(run_id: &str, key: &str, at: u64, wf_id: &str) -> BlokError {
+    let mut err = BlokError::suspended(run_id, Some(at), wf_id);
+    if let Some(Value::Object(details)) = err.extra.as_mut().and_then(|x| x.details.as_mut()) {
+        details.insert("stepKey".to_owned(), json!(key));
+    }
+    err
+}
+
+/// Of the errors of steps that ran side by side, the one their parent reports: the first
+/// failure over any suspension, else the earliest suspension.
+fn reported(kept: Option<BlokError>, next: BlokError) -> BlokError {
+    let wake = |err: &BlokError| {
+        let details = err.extra.as_ref().and_then(|extra| extra.details.as_ref());
+        details
+            .and_then(|d| d.get("wakeupAtMs"))
+            .and_then(Value::as_u64)
+            .unwrap_or(u64::MAX)
+    };
+    let Some(kept) = kept else {
+        return next;
+    };
+    let suspended = |err: &BlokError| err.code == CODE_WORKFLOW_SUSPENDED;
+    match (suspended(&kept), suspended(&next)) {
+        (true, false) => next,
+        (true, true) if wake(&next) < wake(&kept) => next,
+        _ => kept,
     }
 }
 

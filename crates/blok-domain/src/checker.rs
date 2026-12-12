@@ -353,7 +353,17 @@ impl<'a> WorkflowChecker<'a> {
                         self.problems.push(err.message);
                     }
                 }
-                Entry::Wait(_) => {}
+                Entry::Wait(wait) => {
+                    if let Some(name) = &wait.name {
+                        if let Err(err) = StepName::parse(name) {
+                            self.problems.push(err.message);
+                        }
+                        if !self.names.insert(name.clone()) {
+                            self.problems
+                                .push(format!("Two steps or waits are named \"{name}\"."));
+                        }
+                    }
+                }
                 Entry::Step(step) => {
                     if let Err(err) = StepName::parse(&step.name) {
                         self.problems.push(err.message);

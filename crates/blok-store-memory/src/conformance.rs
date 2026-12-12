@@ -669,6 +669,7 @@ where
     assert_two_engines_never_claim_the_same_run(&open_store).await;
     assert_claimed_runs_execute_concurrently(&open_store).await;
     assert_retryable_errors_retry_with_backoff(&open_store).await;
+    assert_waits_resume_at_their_own_time(&open_store).await;
 }
 
 async fn assert_crash_replay_skips_completed_steps<F, Fut, S>(open_store: &F)
@@ -856,6 +857,7 @@ where
                 })]),
             }),
             Entry::Wait(WaitEntry {
+                name: None,
                 wait: WaitSpec {
                     duration: Some("30s".to_owned()),
                     until: None,
@@ -1039,8 +1041,10 @@ where
                 })]),
             }),
             Entry::Wait(WaitEntry {
+                name: None,
+                // Due by the time process 2 resumes: a resume re-checks the wait (ADR 0022).
                 wait: WaitSpec {
-                    duration: Some("1s".to_owned()),
+                    duration: Some("1ms".to_owned()),
                     until: None,
                     event: None,
                 },
@@ -1164,6 +1168,8 @@ where
             .build()
             .unwrap();
 
+        // Past the 1 ms wait: a resume re-checks it instead of skipping it.
+        tokio::time::sleep(Duration::from_millis(5)).await;
         let err = engine.resume_run("run_saga_1").await.unwrap_err();
         assert_eq!(err.code, "payment_failed");
         // Forward steps were NOT re-executed!
@@ -1783,4 +1789,90 @@ where
     // Backoff of attempt n: 2^n s × random(0.5..1).
     assert!((1_000..2_000).contains(&gaps[0]), "gaps {gaps:?}");
     assert!((2_000..4_000).contains(&gaps[1]), "gaps {gaps:?}");
+}
+
+/// P0-8 (ADR 0022): waits record their target once and re-check it on replay; the run wakes at
+/// the earliest pending target. Two parallel waits of 1 s and 5 s each pass at their own time,
+/// and an `each` whose five items all suspend starts all five.
+async fn assert_waits_resume_at_their_own_time<F, Fut, S>(open_store: &F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+    S: RunJournal + 'static,
+{
+    let (after, started) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
+    let clock = Arc::new(FixedClock::new(90_000));
+    let store = Arc::new(open_store().await);
+    let engine = EngineBuilder::new()
+        .node(counting("wait/after@1", &after))
+        .node(counting("wait/item@1", &started))
+        .workflow(
+            "workflows/two-waits@1",
+            workflow_of(&json!([
+                { "parallel": [
+                    { "name": "short", "wait": { "for": "1s" } },
+                    { "name": "long", "wait": { "for": "5s" } }
+                ] },
+                { "name": "after", "node": "wait/after@1" }
+            ])),
+        )
+        .workflow(
+            "workflows/item@1",
+            workflow_of(&json!([
+                { "name": "begin", "node": "wait/item@1" },
+                { "wait": { "for": "1s" } }
+            ])),
+        )
+        .workflow(
+            "workflows/fan@1",
+            workflow_of(&json!([
+                { "name": "fan", "node": "workflows/item@1", "each": "${request.body.items}" }
+            ])),
+        )
+        .clock(Arc::clone(&clock) as Arc<dyn Clock>)
+        .journal(Arc::clone(&store) as Arc<dyn RunJournal>)
+        .build()
+        .unwrap()
+        .0;
+    let next_at = |run_id: &'static str| {
+        let store = Arc::clone(&store);
+        async move {
+            let run = store.get_run(run_id).await.unwrap().unwrap();
+            (run.status, run.lease.next_at_ms)
+        }
+    };
+    let call = engine.call_with_options("workflows/two-waits@1", json!({}), run_opts("run_waits"));
+    let err = call.await.unwrap_err();
+    assert_eq!(err.code, CODE_WORKFLOW_SUSPENDED, "{err:?}");
+    assert_eq!(
+        next_at("run_waits").await,
+        (RunStatus::Waiting, Some(91_000))
+    );
+    clock.advance_ms(1_000);
+    engine.process_claimed(10).await.unwrap();
+    // `short` passed; `long` kept the target it recorded at 90 000 instead of starting again.
+    assert_eq!(
+        next_at("run_waits").await,
+        (RunStatus::Waiting, Some(95_000))
+    );
+    assert_eq!(after.load(Ordering::SeqCst), 0);
+    clock.advance_ms(4_000);
+    engine.process_claimed(10).await.unwrap();
+    assert_eq!(next_at("run_waits").await.0, RunStatus::Completed);
+    assert_eq!(after.load(Ordering::SeqCst), 1);
+
+    let body = json!({ "body": { "items": [1, 2, 3, 4, 5] } });
+    let call = engine.call_with_options("workflows/fan@1", body, run_opts("run_fan"));
+    assert_eq!(call.await.unwrap_err().code, CODE_WORKFLOW_SUSPENDED);
+    assert_eq!(
+        started.load(Ordering::SeqCst),
+        5,
+        "a suspended item stopped its siblings"
+    );
+    assert_eq!(next_at("run_fan").await, (RunStatus::Waiting, Some(96_000)));
+    clock.advance_ms(1_000);
+    let done = engine.process_claimed(10).await.unwrap();
+    assert!(done.iter().all(|(_, out)| out.is_ok()), "{done:?}");
+    assert_eq!(next_at("run_fan").await.0, RunStatus::Completed);
+    assert_eq!(started.load(Ordering::SeqCst), 5);
 }
