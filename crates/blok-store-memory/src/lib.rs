@@ -654,6 +654,7 @@ impl TraceStore for MemoryStore {
                     .as_ref()
                     .is_none_or(|wf| &r.workflow_id == wf)
                     && query.ok.is_none_or(|ok| r.ok == ok)
+                    && query.run_id.as_ref().is_none_or(|id| &r.run_id == id)
             })
             .cloned()
             .collect();

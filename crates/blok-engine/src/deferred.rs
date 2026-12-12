@@ -503,8 +503,11 @@ mod tests {
         use blok_domain::{Entry, JsonSchema, NodeContract, OrderedInputs, Step, Workflow};
         let empty = || JsonSchema::object(std::collections::BTreeMap::new(), vec![]);
         let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // Effects make the run durable, so it holds a lease to lose.
+        let mut contract = NodeContract::new("t/slow@1", empty(), empty());
+        contract.effects = vec!["http".to_owned()];
         let slow = Slow {
-            contract: NodeContract::new("t/slow@1", empty(), empty()),
+            contract,
             finished: Arc::clone(&finished),
         };
         let wf = Workflow {

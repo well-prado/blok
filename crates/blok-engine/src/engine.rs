@@ -229,9 +229,14 @@ impl EngineBuilder {
         layers.extend(self.extra_layers);
         layers.push(Arc::new(RetryTimeoutLayer));
 
+        let effects = |id: &str| {
+            let node = self.nodes.get(id)?;
+            Some(!node.contract().effects.is_empty())
+        };
+        let plans = seal_plans(&loaded, &effects);
         let engine = Engine {
             nodes: self.nodes,
-            plans: seal_plans(&loaded),
+            plans,
             stored_plans: std::sync::Mutex::default(),
             env: self.env,
             spans,
@@ -829,6 +834,12 @@ impl Engine {
         let (Some(journal), Some(run_id)) = (&self.journal, &options.run_id) else {
             return Ok(None);
         };
+        // A run that can do nothing that must not be lost or repeated runs unjournaled, unless
+        // its caller holds it by key or retries it (a queue job).
+        let held = options.run_key.is_some() || options.caller_retries.is_some();
+        if !held && options.plan.as_ref().is_some_and(|plan| !plan.durable()) {
+            return Ok(None);
+        }
         let plan_hash = match &options.plan {
             Some(plan) => {
                 self.store_plan(journal, plan).await?;

@@ -659,8 +659,11 @@ async fn durable_run_header_never_persists_credential_headers_or_cookies() {
         })],
         result: None,
     };
+    // Effects make the run durable, so its input is stored, and must be redacted.
+    let mut contract = whoami_contract();
+    contract.effects = vec!["http".to_owned()];
     let (engine, _) = EngineBuilder::new()
-        .node(Arc::new(WhoAmINode(whoami_contract())))
+        .node(Arc::new(WhoAmINode(contract)))
         .workflow("workflows/echo@1", wf.clone())
         .journal(Arc::clone(&store) as Arc<dyn RunJournal>)
         .trace_store(Arc::clone(&store) as Arc<dyn TraceStore>)
@@ -692,6 +695,7 @@ async fn durable_run_header_never_persists_credential_headers_or_cookies() {
         .query_runs(&TraceQuery {
             workflow_id: None,
             ok: None,
+            run_id: None,
             limit: 10,
         })
         .await

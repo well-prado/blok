@@ -561,6 +561,8 @@ pub struct TraceSpan {
 pub struct TraceQuery {
     pub workflow_id: Option<String>,
     pub ok: Option<bool>,
+    /// One run by id: a run that needed no journal is found only here.
+    pub run_id: Option<String>,
     pub limit: u32,
 }
 

@@ -103,6 +103,7 @@ async fn list_runs(
     let query = TraceQuery {
         workflow_id: q.workflow,
         ok: q.ok,
+        run_id: None,
         limit: q.limit.unwrap_or(50).clamp(1, 500),
     };
     match store.query_runs(&query).await {
@@ -124,6 +125,7 @@ async fn get_metrics(State(state): State<StudioState>) -> (StatusCode, Json<Valu
     let query = TraceQuery {
         workflow_id: None,
         ok: None,
+        run_id: None,
         limit: 1_000,
     };
     match store.query_runs(&query).await {
@@ -159,34 +161,70 @@ async fn get_run(
     State(state): State<StudioState>,
     Path(run_id): Path<String>,
 ) -> (StatusCode, Json<Value>) {
-    let Some(journal) = &state.journal else {
-        return (
-            StatusCode::NOT_IMPLEMENTED,
-            Json(json!({ "error": "journal_not_configured" })),
-        );
-    };
-    let found = match journal.get_run(&run_id).await {
-        Ok(Some(run)) => journal
-            .list_events(&run_id)
-            .await
-            .map(|events| Some((run, events))),
-        Ok(None) => Ok(None),
-        Err(err) => Err(err),
-    };
-    match found {
-        Ok(Some((run, events))) => (
-            StatusCode::OK,
-            Json(json!({ "run": run, "events": events })),
-        ),
-        Ok(None) => (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "run_not_found" })),
-        ),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": err.code, "message": err.message })),
-        ),
+    if let Some(journal) = &state.journal {
+        let found = match journal.get_run(&run_id).await {
+            Ok(Some(run)) => journal
+                .list_events(&run_id)
+                .await
+                .map(|events| Some((run, events))),
+            Ok(None) => Ok(None),
+            Err(err) => Err(err),
+        };
+        match found {
+            Ok(Some((run, events))) => {
+                return (
+                    StatusCode::OK,
+                    Json(json!({ "run": run, "events": events })),
+                );
+            }
+            Ok(None) => {}
+            Err(err) => return server_error(&err),
+        }
     }
+    trace_run(&state, &run_id).await
+}
+
+/// A run that needed no journal (no effects, waits or undo) is only in the trace.
+async fn trace_run(state: &StudioState, run_id: &str) -> (StatusCode, Json<Value>) {
+    let Some(store) = &state.trace_store else {
+        return if state.journal.is_some() {
+            not_found()
+        } else {
+            (
+                StatusCode::NOT_IMPLEMENTED,
+                Json(json!({ "error": "journal_not_configured" })),
+            )
+        };
+    };
+    let query = TraceQuery {
+        run_id: Some(run_id.to_owned()),
+        limit: 1,
+        ..TraceQuery::default()
+    };
+    match store.query_runs(&query).await {
+        Ok(runs) => match runs.into_iter().next() {
+            Some(run) => (
+                StatusCode::OK,
+                Json(json!({ "run": run, "events": [], "durable": false })),
+            ),
+            None => not_found(),
+        },
+        Err(err) => server_error(&err),
+    }
+}
+
+fn not_found() -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({ "error": "run_not_found" })),
+    )
+}
+
+fn server_error(err: &blok_domain::BlokError) -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": err.code, "message": err.message })),
+    )
 }
 
 async fn get_spans(

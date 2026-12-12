@@ -46,6 +46,15 @@ rules the control plane needs, with `path:line` for each. About half are met. Th
   - If the attempt fails without a write, that pre-written time is the retry.
 - **A run started by a caller** (HTTP, cron, queue, `blokctl run`) takes the lease when it is created, so a
   crashed caller leaves a row that the claim picks up once the lease expires.
+- **A run that needs no journal takes no lease.**
+  - A run needs the journal when its workflow, or a sub-workflow it calls, has a wait, an `undo`, or a step
+    whose node declares effects (or is not a known node). It also needs it when its caller holds it by key
+    or retries it (a queue job).
+  - Any other run only reads and computes. A crash loses nothing that a new call would not redo, so it
+    writes no row, lease, or end. Its trace is still recorded, and the Studio run detail reads it from
+    there (`"durable": false`).
+  - The flag is computed when the plan is sealed and is not part of the plan hash. A stored plan, read
+    back to resume a run, counts as durable.
 - **`serve --workers`** runs claimed runs concurrently, bounded by `--max-runs`.
 - **`blok_dispatch` stays** the table of the `queue` trigger. A queue job becomes one run across all its
   attempts (`job:<id>`).

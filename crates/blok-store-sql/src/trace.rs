@@ -194,6 +194,8 @@ impl TraceStore for SqlStore {
         let wf_val = query.workflow_id.as_deref().unwrap_or("");
         let has_ok = i64::from(query.ok.is_some());
         let ok_val = i64::from(query.ok.unwrap_or(false));
+        let has_id = i64::from(query.run_id.is_some());
+        let id_val = query.run_id.as_deref().unwrap_or("");
         let limit = if query.limit > 0 {
             i64::from(query.limit)
         } else {
@@ -205,13 +207,16 @@ impl TraceStore for SqlStore {
              FROM blok_trace_runs
              WHERE ($1 = 0 OR workflow_id = $2)
                AND ($3 = 0 OR ok = $4)
+               AND ($5 = 0 OR run_id = $6)
              ORDER BY started_at_ms DESC, run_id ASC
-             LIMIT $5",
+             LIMIT $7",
         )
         .bind(has_wf)
         .bind(wf_val)
         .bind(has_ok)
         .bind(ok_val)
+        .bind(has_id)
+        .bind(id_val)
         .bind(limit)
         .fetch_all(&mut *self.conn().await?)
         .await

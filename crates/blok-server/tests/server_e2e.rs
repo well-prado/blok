@@ -324,6 +324,26 @@ async fn blok_server_enforces_runtime_readiness_and_serves_http_health_and_studi
     .unwrap();
     assert!(spans_json["spans"].as_array().unwrap().len() >= 2);
 
+    // `/ping` has no effects, so its run is only in the trace: the detail reads it from there.
+    let detail = app
+        .clone()
+        .oneshot(
+            Request::get(format!("/__blok/runs/{live_run_id}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(detail.status(), StatusCode::OK);
+    let detail_json: Value = serde_json::from_slice(
+        &axum::body::to_bytes(detail.into_body(), 1024 * 64)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(detail_json["run"]["runId"], live_run_id.as_str());
+    assert_eq!(detail_json["durable"], false);
+
     // A signal for a key no unfinished run holds (ADR 0022).
     let signal_res = app
         .clone()

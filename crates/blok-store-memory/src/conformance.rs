@@ -557,6 +557,7 @@ pub async fn assert_trace_conformance<S: TraceStore>(store: &S) {
         .query_runs(&TraceQuery {
             workflow_id: Some("workflows/checkout@1".to_owned()),
             ok: Some(false),
+            run_id: None,
             limit: 10,
         })
         .await
@@ -639,6 +640,13 @@ impl NodeHandler for CountingNode {
         }
         Ok(json!({ "ok": true, "call": count }))
     }
+}
+
+/// A node with an effect: a run that calls it is durable, so these cases exercise the journal.
+fn effect_contract(id: &str, errors: Vec<&str>) -> NodeContract {
+    let mut contract = simple_contract(id, errors);
+    contract.effects = vec!["test".to_owned()];
+    contract
 }
 
 fn simple_contract(id: &str, errors: Vec<&str>) -> NodeContract {
@@ -739,21 +747,21 @@ where
         let store = Arc::new(open_store().await);
         let (engine, _) = EngineBuilder::new()
             .node(Arc::new(CountingNode {
-                contract: simple_contract("chaos/s1@1", vec![]),
+                contract: effect_contract("chaos/s1@1", vec![]),
                 calls: Arc::clone(&step1_calls),
                 fail_once: None,
                 always_business_err: None,
                 log_tag: None,
             }))
             .node(Arc::new(CountingNode {
-                contract: simple_contract("chaos/s2@1", vec![]),
+                contract: effect_contract("chaos/s2@1", vec![]),
                 calls: Arc::clone(&step2_calls),
                 fail_once: None,
                 always_business_err: None,
                 log_tag: None,
             }))
             .node(Arc::new(CountingNode {
-                contract: simple_contract("chaos/s3@1", vec![]),
+                contract: effect_contract("chaos/s3@1", vec![]),
                 calls: Arc::clone(&step3_calls),
                 fail_once: Some(Arc::clone(&crash_flag)),
                 always_business_err: None,
@@ -786,21 +794,21 @@ where
         let store = Arc::new(open_store().await);
         let (engine, _) = EngineBuilder::new()
             .node(Arc::new(CountingNode {
-                contract: simple_contract("chaos/s1@1", vec![]),
+                contract: effect_contract("chaos/s1@1", vec![]),
                 calls: Arc::clone(&step1_calls),
                 fail_once: None,
                 always_business_err: None,
                 log_tag: None,
             }))
             .node(Arc::new(CountingNode {
-                contract: simple_contract("chaos/s2@1", vec![]),
+                contract: effect_contract("chaos/s2@1", vec![]),
                 calls: Arc::clone(&step2_calls),
                 fail_once: None,
                 always_business_err: None,
                 log_tag: None,
             }))
             .node(Arc::new(CountingNode {
-                contract: simple_contract("chaos/s3@1", vec![]),
+                contract: effect_contract("chaos/s3@1", vec![]),
                 calls: Arc::clone(&step3_calls),
                 fail_once: Some(Arc::clone(&crash_flag)),
                 always_business_err: None,
@@ -1328,7 +1336,7 @@ where
 
 fn counting(id: &str, calls: &Arc<AtomicU32>) -> Arc<CountingNode> {
     Arc::new(CountingNode {
-        contract: simple_contract(id, vec![]),
+        contract: effect_contract(id, vec![]),
         calls: Arc::clone(calls),
         fail_once: None,
         always_business_err: None,
@@ -1489,7 +1497,7 @@ impl NodeHandler for GateNode {
 
 fn gate(id: &str, calls: &Arc<AtomicU32>, open: &Arc<AtomicBool>, sleep_ms: u64) -> Arc<GateNode> {
     Arc::new(GateNode {
-        contract: simple_contract(id, vec![]),
+        contract: effect_contract(id, vec![]),
         calls: Arc::clone(calls),
         open: Arc::clone(open),
         sleep_ms,
@@ -1528,7 +1536,7 @@ where
     let engine = |store: S| {
         EngineBuilder::new()
             .node(Arc::new(StallOnceNode {
-                contract: simple_contract("lease/stall@1", vec![]),
+                contract: effect_contract("lease/stall@1", vec![]),
                 calls: Arc::clone(&calls),
                 stall: Arc::clone(&stall),
             }))
@@ -1760,7 +1768,7 @@ where
     let clock = Arc::new(FixedClock::new(80_000));
     let store = Arc::new(open_store().await);
     let flaky = FlakyNode {
-        contract: simple_contract("retry/flaky@1", vec![]),
+        contract: effect_contract("retry/flaky@1", vec![]),
         calls: Arc::clone(&calls),
         fails: 2,
     };
