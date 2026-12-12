@@ -318,14 +318,21 @@ impl std::fmt::Debug for PersistentLocalWorker {
     }
 }
 
+const MAX_POOL_SIZE: usize = 64;
+
 fn default_pool_size() -> usize {
     if let Ok(raw) = std::env::var("BLOK_WORKER_POOL_SIZE")
         && let Ok(parsed) = raw.trim().parse::<usize>()
     {
-        return parsed.clamp(1, 16);
+        return parsed.clamp(1, MAX_POOL_SIZE);
     }
-    // Two per CPU: a worker waits on the host during `ctx.sql`, so one per CPU leaves it idle.
-    std::thread::available_parallelism().map_or(2, |n| (n.get() * 2).clamp(2, 8))
+    pool_size_for(std::thread::available_parallelism().map_or(1, std::num::NonZero::get))
+}
+
+/// Eight per CPU (8 to 32): a worker holds its slot while it waits on the host for `ctx.sql`,
+/// and on one CPU two workers queued a database-bound load until it fell behind (ADR 0019).
+fn pool_size_for(cpus: usize) -> usize {
+    (cpus * 8).clamp(8, 32)
 }
 
 impl PersistentLocalWorker {
@@ -334,7 +341,7 @@ impl PersistentLocalWorker {
     }
 
     pub fn with_pool_size(launch: Arc<WorkerLaunch>, pool_size: usize) -> Self {
-        let count = pool_size.clamp(1, 16);
+        let count = pool_size.clamp(1, MAX_POOL_SIZE);
         let slots = (0..count).map(|_| Arc::new(Mutex::new(None))).collect();
         let live = (0..count)
             .map(|_| Arc::new(AtomicBool::new(false)))
@@ -354,6 +361,11 @@ impl PersistentLocalWorker {
     async fn acquire_slot(&self) -> (usize, SlotGuard) {
         let mut first_empty = None;
         for (idx, slot) in self.slots.iter().enumerate() {
+            // Past the first empty slot only a running worker is worth a look: locking another
+            // empty one, even for an instant, shows a concurrent request a full pool to queue on.
+            if first_empty.is_some() && !self.live[idx].load(Ordering::Acquire) {
+                continue;
+            }
             if let Ok(guard) = Arc::clone(slot).try_lock_owned() {
                 if guard.is_some() {
                     return (idx, guard);
@@ -827,7 +839,71 @@ pub fn discover_local_handler(
 mod tests {
     use super::*;
     use blok_domain::JsonSchema;
-    use blok_engine::NoopLogger;
+    use blok_engine::{NoopLogger, SqlGateway};
+    use std::collections::BTreeSet;
+    use std::time::Duration;
+
+    /// A host that answers `ctx.sql` only once every request it expects is waiting on it.
+    struct AllAtOnce(tokio::sync::Barrier);
+
+    #[async_trait]
+    impl SqlGateway for AllAtOnce {
+        async fn run(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
+            self.0.wait().await;
+            Ok(vec![SqlResult::default(); statements.len()])
+        }
+
+        async fn read(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
+            self.run(statements).await
+        }
+    }
+
+    /// A worker holds its slot while it waits on the host, so on one CPU the pool must still let
+    /// eight requests wait on the database at once (two per CPU never would: the host waits).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn one_cpu_serves_eight_requests_waiting_on_the_host_at_once() {
+        let dir = std::env::temp_dir().join(format!("blok-pool-wait-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("wait.py");
+        std::fs::write(
+            &script,
+            "import os\ndef execute(inp, ctx):\n    ctx['sql']('SELECT 1', [])\n    return {'pid': os.getpid()}\n",
+        )
+        .unwrap();
+        let launch = Arc::new(LocalWorkerKind::Python3.launch());
+        let pool = Arc::new(PersistentLocalWorker::with_pool_size(
+            launch,
+            pool_size_for(1),
+        ));
+
+        let host: Arc<dyn SqlGateway> = Arc::new(AllAtOnce(tokio::sync::Barrier::new(8)));
+        let mut calls = tokio::task::JoinSet::new();
+        for _ in 0..8 {
+            let (pool, script, host) = (Arc::clone(&pool), script.clone(), Arc::clone(&host));
+            calls.spawn(async move {
+                let contract = NodeContract::new(
+                    "test/wait@1",
+                    JsonSchema::object(BTreeMap::new(), vec![]),
+                    JsonSchema::object(BTreeMap::new(), vec![]),
+                );
+                let mut ctx = NodeContext::new(contract, Arc::new(NoopLogger));
+                ctx.sql = Some(host);
+                let out = pool.execute("test/wait@1", &script, &json!({}), &ctx).await;
+                out.unwrap()["pid"].as_u64().unwrap()
+            });
+        }
+        let pids = tokio::time::timeout(Duration::from_secs(20), async {
+            let mut pids = BTreeSet::new();
+            while let Some(pid) = calls.join_next().await {
+                pids.insert(pid.unwrap());
+            }
+            pids
+        })
+        .await
+        .expect("eight requests never waited on the host at once");
+        assert_eq!(pids.len(), 8, "one worker per request waiting on the host");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[tokio::test]
     async fn pool_reuses_one_worker_sequentially_and_scales_on_parallel_burst() {
