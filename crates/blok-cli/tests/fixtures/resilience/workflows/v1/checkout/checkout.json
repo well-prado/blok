@@ -1,0 +1,13 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "Checkout",
+  "version": "1.0.0",
+  "description": "Charges, waits for the provider's paid signal, then charges the second step with it.",
+  "trigger": { "http": { "method": "POST", "path": "/checkout", "status": 200 } },
+  "steps": [
+    { "name": "first", "node": "pay/charge@1", "inputs": { "order": "${request.body.order}", "step": "first", "holdMs": 0 } },
+    { "name": "paid", "wait": { "event": "paid", "timeout": "30m" } },
+    { "name": "second", "node": "pay/charge@1", "inputs": { "order": "${request.body.order}", "step": "second", "holdMs": 0 } }
+  ],
+  "result": { "order": "${request.body.order}", "paid": "${paid.payload}" }
+}

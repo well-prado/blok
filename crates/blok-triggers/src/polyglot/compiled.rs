@@ -16,7 +16,10 @@ const SWIFT_MAIN: &str = include_str!("shims/swift_main.swift");
 const CSHARP_MAIN: &str = include_str!("shims/Program.cs");
 
 const GO_MOD: &str = "module blokworker\n\ngo 1.21\n";
-const RUST_MANIFEST: &str = r#"[package]
+// The comment line is part of the build's fingerprint: it also retires caches marked fresh by a
+// build whose binary went to CARGO_TARGET_DIR.
+const RUST_MANIFEST: &str = r#"# Built with `cargo build --target-dir target`, whatever CARGO_TARGET_DIR says.
+[package]
 name = "blok-worker"
 version = "0.0.0"
 edition = "2021"
@@ -105,7 +108,10 @@ pub(super) async fn rust(
         clean: &["src"],
         artifact: build_dir.join("target/release/worker"),
     };
-    let steps = [Step::new(tool("cargo"), ["build", "--release", "--quiet"])];
+    // An explicit target dir: a CARGO_TARGET_DIR in the environment would put the fresh binary
+    // elsewhere, and the launch would run a stale one (see RUST_MANIFEST).
+    let args = ["build", "--release", "--quiet", "--target-dir", "target"];
+    let steps = [Step::new(tool("cargo"), args)];
     job.ensure(&tree, handlers, &steps).await?;
     Ok(WorkerLaunch::new(
         lang.runtime_id(),

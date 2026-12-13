@@ -26,7 +26,22 @@ const MAX_POOL_SIZE: usize = 64;
 const CONCURRENT_CAPACITY: usize = 64;
 /// How long a worker may take to answer a request that was cancelled before it is killed as stuck.
 const ABANDON_GRACE: Duration = Duration::from_secs(2);
+/// How long a new worker may take to answer its probe (a JVM or a VM included).
+const BOOT_TIMEOUT: Duration = Duration::from_secs(60);
 const EXITED: &str = "persistent worker exited before returning a response";
+
+/// The code a request gets when its worker dies, hangs or breaks the protocol under it. Retryable:
+/// a fresh worker takes the next attempt.
+pub const CODE_WORKER_LOST: &str = "worker_lost";
+
+fn worker_lost(why: String, node_id: &str) -> BlokError {
+    BlokError::new(CODE_WORKER_LOST, why, node_id, ErrorCategory::Dependency)
+        .with_http_status(503)
+        .with_remediation(
+            "A fresh worker serves the next attempt, and a durable run retries by itself. A step \
+             with an outside effect passes ctx.stepKey as its idempotency key, so a retry never repeats it.",
+        )
+}
 
 /// Frames for one request; `None` once the request was cancelled and its answer is unwanted.
 type Route = Option<mpsc::UnboundedSender<Result<WorkerResponse, String>>>;
@@ -48,7 +63,10 @@ struct Worker {
     capacity: usize,
     takes: Takes,
     alive: AtomicBool,
+    /// The host killed it: a request it ran was abandoned and never answered.
+    stuck: AtomicBool,
     next_id: AtomicU64,
+    pid: Option<u32>,
     child: Mutex<Child>,
 }
 
@@ -104,7 +122,12 @@ impl Worker {
         self.send(reply)
     }
 
+    /// Queues a line. Fails once the worker is dead: a request routed after `retire` drained the
+    /// routes would wait forever (`kill` marks it dead before the drain).
     fn send(&self, value: &impl Serialize) -> Result<(), String> {
+        if !self.alive.load(Ordering::Acquire) {
+            return Err(EXITED.to_owned());
+        }
         let line = encode_line(value)?;
         self.lines.send(line).map_err(|_| EXITED.to_owned())
     }
@@ -112,6 +135,34 @@ impl Worker {
     fn kill(&self) {
         self.alive.store(false, Ordering::Release);
         let _ = lock(&self.child).start_kill();
+    }
+
+    /// `why` the process is gone, with its pid and how it ended (an exit code, a signal), which
+    /// the process gives once reaped: a few milliseconds after its stdout closes.
+    async fn obituary(&self, why: String) -> String {
+        let mut status = None;
+        for _ in 0..50 {
+            status = lock(&self.child).try_wait().ok().flatten();
+            if status.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        let why = if self.stuck.load(Ordering::Acquire) {
+            format!(
+                "the host killed the worker: a request it ran was abandoned (a step timeout, a client gone) and no answer came within {} s",
+                ABANDON_GRACE.as_secs()
+            )
+        } else {
+            why
+        };
+        let pid = self
+            .pid
+            .map_or_else(|| "?".to_owned(), |pid| pid.to_string());
+        match status {
+            Some(status) => format!("{why} (worker pid {pid}, {status})"),
+            None => format!("{why} (worker pid {pid})"),
+        }
     }
 
     /// Hands a frame to its request. A frame without an id belongs to the one request a
@@ -153,18 +204,23 @@ impl Worker {
     }
 
     /// The process is gone or broke the protocol: every request still on it fails with `why`.
-    fn retire(&self, why: &str) {
+    /// Returns how many there were.
+    fn retire(&self, why: &str) -> usize {
         self.kill();
-        for (_, route) in lock(&self.routes).drain() {
+        let mut routes = lock(&self.routes);
+        let lost = routes.len();
+        for (_, route) in routes.drain() {
             if let Some(tx) = route {
                 let _ = tx.send(Err(why.to_owned()));
             }
         }
+        lost
     }
 }
 
 /// Starts a worker process, probes it and starts its writer and reader tasks.
-async fn boot(launch: &WorkerLaunch, freed: &Arc<Notify>) -> Result<Arc<Worker>, BlokError> {
+async fn boot(shared: &Arc<Shared>) -> Result<Arc<Worker>, BlokError> {
+    let launch = &shared.launch;
     let node_id = launch.runtime_id.as_str();
     let mut child = launch.command().spawn().map_err(|e| {
         BlokError::new(
@@ -181,7 +237,15 @@ async fn boot(launch: &WorkerLaunch, freed: &Arc<Notify>) -> Result<Arc<Worker>,
         return Err(BlokError::unexpected("worker stdio unavailable", node_id));
     };
     let mut stdout = BufReader::new(stdout);
-    let takes = probe(&mut stdin, &mut stdout, node_id).await?;
+    let probed = tokio::time::timeout(BOOT_TIMEOUT, probe(&mut stdin, &mut stdout, node_id));
+    let takes = probed.await.map_err(|_| {
+        let message = format!(
+            "the {} worker did not answer its probe within {} s",
+            launch.runtime_id,
+            BOOT_TIMEOUT.as_secs()
+        );
+        BlokError::unexpected(message, node_id)
+    })??;
     let (lines, queued) = mpsc::unbounded_channel();
     let worker = Arc::new(Worker {
         lines,
@@ -196,14 +260,16 @@ async fn boot(launch: &WorkerLaunch, freed: &Arc<Notify>) -> Result<Arc<Worker>,
         },
         takes,
         alive: AtomicBool::new(true),
+        stuck: AtomicBool::new(false),
         next_id: AtomicU64::new(1),
+        pid: child.id(),
         child: Mutex::new(child),
     });
     tokio::spawn(write_lines(stdin, queued));
     tokio::spawn(read_frames(
         stdout,
         Arc::downgrade(&worker),
-        Arc::clone(freed),
+        Arc::downgrade(shared),
     ));
     Ok(worker)
 }
@@ -217,7 +283,11 @@ async fn write_lines(mut stdin: ChildStdin, mut queued: mpsc::UnboundedReceiver<
 }
 
 /// Reads frames until the process ends or breaks the protocol, then fails what is left on it.
-async fn read_frames(mut stdout: BufReader<ChildStdout>, worker: Weak<Worker>, freed: Arc<Notify>) {
+/// A worker that dies under requests while its pool serves is replaced at once.
+async fn read_frames(mut stdout: BufReader<ChildStdout>, worker: Weak<Worker>, pool: Weak<Shared>) {
+    let Some(freed) = pool.upgrade().map(|shared| Arc::clone(&shared.freed)) else {
+        return;
+    };
     let why = loop {
         let frame = match read_frame(&mut stdout).await {
             Ok((line, start)) => parse_frame(&line[start..]),
@@ -231,10 +301,29 @@ async fn read_frames(mut stdout: BufReader<ChildStdout>, worker: Weak<Worker>, f
             Err(why) => break why,
         }
     };
-    if let Some(worker) = worker.upgrade() {
-        worker.retire(&why);
-    }
+    let Some(worker) = worker.upgrade() else {
+        return;
+    };
+    worker.kill();
+    let lost = worker.retire(&worker.obituary(why).await);
     freed.notify_waiters();
+    if let (true, Some(shared)) = (lost > 0, pool.upgrade()) {
+        replace(&shared);
+    }
+}
+
+/// Starts a fresh worker unless one is alive or starting, so the retry of what died does not wait
+/// for a boot. Only a worker that died under requests gets here: one that cannot stay up never
+/// loops, the next request starts it.
+fn replace(shared: &Arc<Shared>) {
+    let workers = lock(&shared.workers);
+    let alive = workers.iter().any(|w| w.alive.load(Ordering::Acquire));
+    if alive || shared.booting.load(Ordering::Acquire) > 0 {
+        return;
+    }
+    shared.booting.fetch_add(1, Ordering::AcqRel);
+    drop(workers);
+    tokio::spawn(boot_into(Arc::clone(shared)));
 }
 
 /// A request on a worker: if it is dropped before the worker answered (a client gone, a timeout),
@@ -270,7 +359,11 @@ impl Drop for InFlight {
         runtime.spawn(async move {
             tokio::time::sleep(ABANDON_GRACE).await;
             let silent = worker.answered.load(Ordering::Acquire) == answered;
-            if silent && lock(&worker.routes).contains_key(&id) {
+            // On a worker whose requests hold their thread, one still running holds it for good,
+            // however many others answer meanwhile.
+            let held = worker.takes == Takes::AtCalls;
+            if (silent || held) && lock(&worker.routes).contains_key(&id) {
+                worker.stuck.store(true, Ordering::Release);
                 worker.kill();
             }
         });
@@ -369,11 +462,7 @@ impl PersistentLocalWorker {
         let worker = self.acquire().await?;
         let id = worker.next_id.fetch_add(1, Ordering::Relaxed);
         let request = WorkerRequest {
-            ctx: WorkerCtx {
-                connections: &ctx.connections,
-                node_id: &ctx.contract.id,
-                run_id: ctx.run_id.as_deref(),
-            },
+            ctx: WorkerCtx::of(ctx),
             id,
             input,
             module,
@@ -387,11 +476,11 @@ impl PersistentLocalWorker {
         };
         if let Err(why) = in_flight.worker.send(&request) {
             in_flight.worker.retire(&why);
-            return Err(BlokError::unexpected(why, node_id));
+            return Err(worker_lost(why, node_id));
         }
         serve(&in_flight, frames, ctx)
             .await
-            .map_err(|why| BlokError::unexpected(why, node_id))?
+            .map_err(|why| worker_lost(why, node_id))?
     }
 
     /// Starts the first worker ahead of traffic and waits for it to answer its probe.
@@ -404,6 +493,26 @@ impl PersistentLocalWorker {
         }
         self.shared.booting.fetch_add(1, Ordering::AcqRel);
         start(&self.shared).await.map(|_| ())
+    }
+
+    /// The pids of the workers that answered their probe and are alive.
+    #[cfg(test)]
+    pub(super) fn ready_pids(&self) -> Vec<u32> {
+        lock(&self.shared.workers)
+            .iter()
+            .filter(|w| w.alive.load(Ordering::Acquire))
+            .filter_map(|w| w.pid)
+            .collect()
+    }
+
+    /// How many requests the alive workers were sent and have not answered.
+    #[cfg(test)]
+    pub(super) fn in_flight(&self) -> usize {
+        lock(&self.shared.workers)
+            .iter()
+            .filter(|w| w.alive.load(Ordering::Acquire))
+            .map(|w| lock(&w.routes).len())
+            .sum()
     }
 
     /// A worker with a unit of capacity reserved for this request.
@@ -457,7 +566,7 @@ fn pick(shared: &Arc<Shared>) -> Pick {
 
 /// Boots a worker into the pool. The caller has counted it in `booting`.
 async fn boot_into(shared: Arc<Shared>) -> Result<Arc<Worker>, BlokError> {
-    let booted = boot(&shared.launch, &shared.freed).await;
+    let booted = boot(&shared).await;
     if let Ok(worker) = &booted {
         lock(&shared.workers).push(Arc::clone(worker));
     }
@@ -491,7 +600,15 @@ async fn serve(
             return Ok(outcome(frame, ctx));
         }
         in_flight.answering.store(true, Ordering::Release);
-        let reply = answer_call(&frame, ctx, in_flight.id).await;
+        let reply = tokio::select! {
+            reply = answer_call(&frame, ctx, in_flight.id) => reply,
+            // The worker died meanwhile: fail now, not when a slow query ends.
+            gone = frames.recv() => return Err(match gone {
+                Some(Err(why)) => why,
+                Some(Ok(_)) => "persistent worker answered while the host ran its call".to_owned(),
+                None => EXITED.to_owned(),
+            }),
+        };
         in_flight.worker.answer(&reply)?;
         in_flight.answering.store(false, Ordering::Release);
     }

@@ -20,6 +20,10 @@ pub struct NodeContext {
     pub run_id: Option<String>,
     /// The calling step's key in the run's journal: the same on every replay of that step.
     pub step_key: Option<String>,
+    /// The attempt running this step, from 1: it grows on each in-process retry (`retries`) and
+    /// each retry of its durable run (ADR 0022), so a step first reached on a retried run starts
+    /// above 1.
+    pub attempt: u32,
     /// The project database, only for nodes whose contract declares `effects: ["db"]` (ADR 0020).
     pub sql: Option<Arc<dyn SqlGateway>>,
 }
@@ -45,6 +49,7 @@ impl NodeContext {
             connections: BTreeMap::new(),
             run_id: None,
             step_key: None,
+            attempt: 1,
             sql: None,
         }
     }
@@ -99,4 +104,7 @@ pub struct CallOptions {
     pub run_key: Option<String>,
     /// The `transaction` block the call runs in, set by the engine (ADR 0027).
     pub transaction: Option<TxBlock>,
+    /// The run's attempt (ADR 0022) from 1, 0 when unknown; `RetryTimeoutLayer` turns it into the
+    /// step's own attempt, which the handler sees as `NodeContext::attempt`.
+    pub attempt: u32,
 }
