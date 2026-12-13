@@ -35,7 +35,7 @@ Ready for a payment gateway: nothing charged twice, nothing lost, every run visi
 - **Observability off the request path** ([ADR 0031](docs/architecture/adr-0031-observability-off-the-request-path.md)):
   metrics per run, step, node, retry, durable run, journal lag, `ctx.sql` and pool; one OTLP trace per
   run that follows an incoming `traceparent`; `/ready`; payment alerts and a 16-panel dashboard from
-  `blokctl obs add`. Everything on costs about +3.7% CPU per request.
+  `blokctl obs add`. Metrics and logging cost nothing measurable; tracing costs about +2.4% CPU per request (+3.8% with everything on).
 - `ctx.stepKey` (`<runId>:<step path>`, stable across retries and replays) and `ctx.attempt` in all 13
   languages, to pass a PSP an idempotency key per charge.
 
