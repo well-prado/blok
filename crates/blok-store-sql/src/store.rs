@@ -2,6 +2,7 @@
 
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Once};
+use std::time::Duration;
 
 use blok_domain::{BlokError, ErrorCategory};
 use blok_engine::TraceStore;
@@ -35,11 +36,29 @@ fn ensure_drivers() {
     INSTALL_DRIVERS.call_once(sqlx::any::install_default_drivers);
 }
 
+/// A pooled connection idle this long is pinged before use: the database or a proxy may have closed it.
+const PING_AFTER_IDLE: Duration = Duration::from_secs(60);
+
+/// Pings only a connection that sat idle: pinging every one (sqlx's default) costs a round trip on
+/// every `ctx.sql` call. A failed ping drops the connection and the pool hands over another.
+fn pool_options(max_connections: u32) -> AnyPoolOptions {
+    AnyPoolOptions::new()
+        .max_connections(max_connections)
+        .test_before_acquire(false)
+        .before_acquire(|conn, meta| {
+            Box::pin(async move {
+                if meta.idle_for >= PING_AFTER_IDLE {
+                    conn.ping().await?;
+                }
+                Ok(true)
+            })
+        })
+}
+
 /// A lazy Postgres pool whose every transaction is read-only unless a statement turns that off:
 /// a guard against a `db.read` node writing by mistake, at no extra round trip per statement.
 fn read_only_pool(database_url: &str, max_connections: u32) -> Result<AnyPool, BlokError> {
-    AnyPoolOptions::new()
-        .max_connections(max_connections)
+    pool_options(max_connections)
         .after_connect(|conn, _| {
             Box::pin(async move {
                 sqlx::query("SET default_transaction_read_only = on")
@@ -114,8 +133,7 @@ impl SqlStore {
         ensure_drivers();
         let is_postgres = database_url.starts_with("postgres");
         let (db, read_pool) = if is_postgres {
-            let pool = AnyPoolOptions::new()
-                .max_connections(max_connections)
+            let pool = pool_options(max_connections)
                 .connect(database_url)
                 .await
                 .map_err(|err| map_sql_err("connect", &err))?;
