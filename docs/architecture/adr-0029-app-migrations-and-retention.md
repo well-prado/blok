@@ -137,13 +137,11 @@ delete, so a steady app sees one or two steps per pass.
 - An applied migration is immutable: a fix is a new file.
 - The journal, traces and plans of a busy app stop growing without bound.
 - **Known limits:**
-  - Spans of a run with no journal whose process died before it wrote its trace run row are not deleted
-    (no trace run row, no journal row, and no index on span age). The trace writer could write the run
-    row first; until then they are bounded by the runs in flight at each crash.
-  - A plan replaced by a newer one, unused for the whole age, and still cached by an old replica that
-    starts a run with it during a rolling deploy at the moment a pass deletes it: that run's plan is
-    gone. `put_plan` refreshing `created_at_ms` once a day, and the engine storing its plan again once a
-    day, would close it.
+  - Closed: a span whose trace run row was lost (a failed batch, a full queue) gets a `blok_trace_runs`
+    row with an empty `workflow_id`, so a pass ages it (ADR 0031).
+  - Closed: `put_plan` renews `created_at_ms` when it is more than a day old, and the engine stores the
+    plan it uses again a day after its last write, so a pass never deletes a plan an old replica still
+    starts runs with.
   - Completed `blok_dispatch` jobs and expired `blok_leases` rows are not deleted yet.
   - Children of an unfinished parent (`run/start@1`, when it lands) must be kept: the run batch then adds
     `AND NOT EXISTS (unfinished parent)`.

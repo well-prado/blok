@@ -243,7 +243,9 @@ In production, `blokctl serve` runs the same project on Postgres:
 BLOK_JWT_SECRET=... blokctl serve --db postgres://user:pass@host/db --workers
 ```
 
-`serve` checks HS256 JWTs on routes that require auth, starts every language worker before it takes traffic, and drains on `SIGTERM`. `--workers` resumes durable runs whose wake-up is due or whose process died. Several replicas can share one Postgres. Studio stays off unless you pass `--studio`.
+`serve` checks JWTs on routes that require auth: HS256 with `BLOK_JWT_SECRET` (rotate with `BLOK_JWT_PREVIOUS_SECRETS`), or RS256/ES256 through `BLOK_JWT_JWKS_URL`; every token must carry `exp`, and `BLOK_JWT_ISSUER`/`BLOK_JWT_AUDIENCE` add checks ([ADR 0030](docs/architecture/adr-0030-jwt-for-a-payment-gateway.md)). It applies the app's `migrations/NNNN_name.sql` (`blokctl migrate new <name>`) at boot, starts every language worker before it takes traffic, answers `/ready` once the database and workers are up, and drains on `SIGTERM`. `--workers` resumes durable runs whose wake-up is due or whose process died, and deletes finished runs after 30 days (`"retention"` in blok.json). Several replicas can share one Postgres. Studio stays off unless you pass `--studio`, and hides passwords, tokens and card numbers in the runs it shows.
+
+A route that takes money sets `"idempotency": { "required": true }` and `"rateLimit"` on its `http` trigger: a repeated `Idempotency-Key` gets the stored answer instead of a second charge ([ADR 0028](docs/architecture/adr-0028-http-idempotency-and-rate-limits.md)).
 
 To ship it, generate a Dockerfile and the manifests for your platform:
 

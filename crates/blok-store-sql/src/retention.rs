@@ -147,8 +147,8 @@ impl SqlStore {
         Ok(u64::try_from(ids.len()).unwrap_or(u64::MAX))
     }
 
-    /// Plans no run references. The newest plan of each workflow stays: an engine that stored it
-    /// once keeps using it without storing it again (`Engine::store_plan`).
+    /// Plans no run references. The newest plan of each workflow stays, and an engine renews a plan
+    /// it uses once a day (`Engine::store_plan`), so a replaced plan still in use is kept too.
     async fn delete_unused_plans(&self, cutoff: i64) -> Result<u64, BlokError> {
         sqlx::query(UNUSED_PLANS)
             .bind(cutoff)

@@ -412,7 +412,8 @@ pub trait RunJournal: Send + Sync {
     async fn list_events(&self, _run_id: &str) -> Result<Vec<RunEvent>, BlokError> {
         Ok(Vec::new())
     }
-    /// Stores a run plan's JSON under its hash, insert-or-ignore. A store without plans keeps
+    /// Stores a run plan's JSON under its hash; storing it again renews its age once a day
+    /// (ADR 0029). A store without plans keeps
     /// today's behaviour: runs replay the workflow loaded now.
     async fn put_plan(
         &self,

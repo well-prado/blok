@@ -8,6 +8,46 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+Ready for a payment gateway: nothing charged twice, nothing lost, every run visible.
+
+### Added
+
+- **A `transaction` block is a database transaction** ([ADR 0027](docs/architecture/adr-0027-transaction-block-is-a-database-transaction.md)):
+  its `db` steps commit or roll back together. `ctx.sql` statements take `expect: { rows: n }`, which
+  rolls the list back with `sql_expect_failed`. A durable `db` step outside a block commits its writes
+  with its journal row, so a crash never repeats a debit (doubled charges in the crash test: 4 → 0).
+- **`Idempotency-Key` and rate limits on http triggers** ([ADR 0028](docs/architecture/adr-0028-http-idempotency-and-rate-limits.md)):
+  `"idempotency": { "required": true, "ttl": "24h" }` replays the stored answer (48 µs on SQLite,
+  247 µs on Postgres) and answers 409 or 422 for a key in use or reused with another body;
+  `"rateLimit": { "limit", "per", "by" }` answers 429 with `Retry-After`. A durable run still open
+  answers `202 {"status": "retrying", "runId"}`.
+- **App migrations and retention** ([ADR 0029](docs/architecture/adr-0029-app-migrations-and-retention.md)):
+  `blokctl migrate new|up|status` and `migrations/NNNN_name.sql`, applied at boot under the schema lock,
+  once across replicas; a changed applied file stops the boot. `serve --workers` deletes finished runs,
+  traces, replaced plans and expired idempotency rows after 30 days (`"retention"` in blok.json,
+  `BLOK_RETENTION_AGE`), in batches of 500 (1M rows in 14–18 s, no blocking locks).
+- **Production JWT** ([ADR 0030](docs/architecture/adr-0030-jwt-for-a-payment-gateway.md)): tokens must
+  carry `exp`; `iss`/`aud`/max-age checks; HS256 rotation by `kid` (`BLOK_JWT_PREVIOUS_SECRETS`);
+  RS256/ES256 through `BLOK_JWT_JWKS_URL`. `@blok/auth` 2.3.0: 15-minute tokens, single-use refresh
+  tokens, `POST /auth/refresh`.
+- Secrets are hidden by key name (`password`, `token`, `cardNumber`, … plus blok.json `"redact"`) in
+  logs, HTTP error lines and every Studio run route; the journal keeps them for replay (ADR 0030).
+- **Observability off the request path** ([ADR 0031](docs/architecture/adr-0031-observability-off-the-request-path.md)):
+  metrics per run, step, node, retry, durable run, journal lag, `ctx.sql` and pool; one OTLP trace per
+  run that follows an incoming `traceparent`; `/ready`; payment alerts and a 16-panel dashboard from
+  `blokctl obs add`. Everything on costs about +3.7% CPU per request.
+- `ctx.stepKey` (`<runId>:<step path>`, stable across retries and replays) and `ctx.attempt` in all 13
+  languages, to pass a PSP an idempotency key per charge.
+
+### Changed
+
+- A worker that dies or hangs fails its requests with the retryable `worker_lost` (503 with
+  `Retry-After: 1`) and is replaced at once; an idempotent node retries it in-process.
+- `blokctl check` refuses, inside `transaction`, any effect but `db`/`db.read`, as the runtime does.
+- A queue job's tries are its run's attempts; a job whose run another replica holds keeps its claim.
+- A manual resume runs as the run's next attempt.
+- A durable run is journaled whether or not a trace store is configured.
+
 ## [3.0.0-beta.2] — 2026-12-13
 
 Durable runs v2, workflows written in TypeScript and Rust, workers that take many requests at once, and

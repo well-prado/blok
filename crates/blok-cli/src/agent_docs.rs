@@ -65,7 +65,9 @@ Scaffold with `blokctl new workflow <name|group/name> --method POST --path /<rou
 - Always include the relative `"$schema"` pointing to `.blok/project-workflow.schema.json`.
 - Reference values with `${request.body.*}`, `${request.params.*}`, `${request.query.*}`, `${auth.subject}`, `${<stepName>.<field>}`.
 - **Auth rule:** any workflow reading `${auth.*}` MUST set `"auth": { "mode": "required" }` (enforced statically by `blokctl check`).
-- **Transactions:** never call nodes with external effects (`network`, `email`) inside `transaction`; use `undo` compensation or `@blok/queue` instead.
+- **Transactions:** a `transaction` block is one database transaction: inside it, only nodes whose `effects` are `db` or `db.read`, and no `wait`; `blokctl check` refuses anything else (a rollback cannot undo it). Use `undo` compensation or `@blok/queue` for the rest.
+- **Money routes:** set `"idempotency": { "required": true }` and `"rateLimit": { "limit": 10, "per": "1m" }` on the `http` trigger, and pass `ctx.stepKey` (stable across retries and replays) to the provider as the idempotency key of each charge.
+- **App tables:** create and change them with `migrations/NNNN_name.sql` (`blokctl migrate new <name>`), applied at `serve`/`dev` boot; never `CREATE TABLE` from a handler, never edit an applied migration.
 - **Map declared errors to HTTP status:** `"errors": { "invalid_credentials": 401 }`.
 
 ## 4. Verification Loop (Always Run After Changes)
@@ -76,7 +78,8 @@ blokctl doctor             # Verify host runtimes, blok.lock SRI digests, and wo
 blokctl openapi            # Preview OpenAPI 3.1 spec
 blokctl dev --port 3000    # Local dev: HTTP + OpenAPI + MCP + Studio (/__blok) + SQLite (.blok/dev.sqlite); hot-reloads nodes/ + workflows/
 blokctl dev --vm           # Same, with the Node.js/Bun workers in a microVM built like the production image (macOS on Apple Silicon or Linux; fetches libkrun once)
-blokctl serve --port 8080  # Production/Serverless: HS256 JWT (BLOK_JWT_SECRET), DATABASE_URL, SIGTERM drain
+blokctl serve --port 8080  # Production/Serverless: JWT with exp (BLOK_JWT_SECRET or BLOK_JWT_JWKS_URL), DATABASE_URL, SIGTERM drain, /ready
+blokctl migrate new <name> # Write migrations/NNNN_<name>.sql; `blokctl migrate up|status` applies or lists them
 blokctl build              # Compile polyglot workers into .blok/build/<lang>/ without serving
 blokctl deploy init --target keda|cloudrun|fly|aws-lambda  # Multi-stage Dockerfile (workers prebuilt per language) + scale-to-zero manifests
 blokctl obs list && blokctl obs add metrics|logging|tracing|alerting|dashboards|stack [--tier lite|full]
@@ -102,6 +105,7 @@ blokctl connection add <provider> --name <alias> --field key=val
 blokctl check && blokctl doctor
 blokctl dev --port 3000                                  # Local dev + Studio (/__blok) + SQLite
 blokctl serve --port 8080                                # Production/Serverless (BLOK_JWT_SECRET, DATABASE_URL, SIGTERM)
+blokctl migrate new <name> && blokctl migrate up|status  # App tables in migrations/NNNN_<name>.sql
 blokctl build                                            # Compile polyglot workers ahead of time
 blokctl deploy init --target keda|cloudrun|fly|aws-lambda # Generate Dockerfile (workers prebuilt) + scale-to-zero manifests
 blokctl obs add metrics|logging|tracing|alerting|dashboards|stack [--tier lite|full]

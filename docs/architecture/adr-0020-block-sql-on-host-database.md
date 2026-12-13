@@ -59,8 +59,13 @@ The host answers with one line on the worker's stdin:
 
 ```
 {"ok": true, "results": [{"rows": [{"id": "usr_1"}], "rowsAffected": 0}]}
-{"ok": false, "code": "sql_error" | "capability_denied" | "sql_unavailable", "message": "…"}
+{"ok": false, "code": "sql_error" | "sql_expect_failed" | "capability_denied" | "sql_unavailable", "message": "…"}
 ```
+
+- A list whose `expect` fails answers `sql_expect_failed` (ADR 0027), in every
+  language; pass `expect` in the list form (`ctx.sql([{sql, params, expect: {rows: n}}])`,
+  `sql([]map[string]any{...})` in Go, `Blok.Sql(JsonArray)` in C#). Every other
+  database failure stays `sql_error`.
 
 - One statement runs on its own; several run in order in one transaction
   (all or nothing).

@@ -69,7 +69,8 @@ rules the control plane needs, with `path:line` for each. About half are met. Th
   lease is within the stop margin of expiry, the run's future is cancelled.
 - **Step rows are first-write-wins** (`ON CONFLICT DO NOTHING`).
 - **Events:** a new append-only `blok_run_events` table records started, succeeded, failed, suspended,
-  `undo_started`, `undo_finished`, `undo_failed` and `signal_consumed`, written insert-or-ignore.
+  `undo_started`, `undo_finished` and `undo_failed`, written insert-or-ignore. A consumed signal
+  writes no event: its `blok_run_signals` row's `taken_by` is the only record.
 - **Retries:** journal writes retry with jittered backoff until they land or the lease is lost. The end of a
   run is never dropped.
 

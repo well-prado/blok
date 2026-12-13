@@ -23,7 +23,10 @@ separately deployed services.
 ### Protocol (all languages)
 
 - Request, one line on stdin:
-  `{"ctx": {"connections", "nodeId", "runId"}, "id": n, "input": {...}, "module": "<absolute handler path>"}`.
+  `{"ctx": {"attempt", "connections", "nodeId", "runId", "stepKey"}, "id": n, "input": {...}, "module": "<absolute handler path>"}`.
+  `stepKey` is `<runId>:<step path>`, the same on every retry and replay of that step in its run (null
+  outside a run's step); `attempt` is 1 on the first try and higher on each retry. A handler passes
+  `stepKey` to an outside service as the idempotency key of an effect.
   A worker that writes the request's `id` in its frames takes many requests at
   once (Node.js and Bun; Rust while its requests wait on `ctx.sql`); the others
   take one at a time (ADR 0025).
@@ -32,6 +35,16 @@ separately deployed services.
 - The leading ASCII record separator marks a frame. Every other stdout byte is
   user output and is forwarded to stderr, so a stray `print`, `fmt.Println` or
   native library writing to fd 1 can never corrupt the stream.
+- A worker whose process ends or breaks the protocol fails each request on it
+  with `worker_lost` (Dependency, retryable, 503 with `Retry-After: 1`; the
+  message carries the pid and exit status or signal) and, if it died under
+  requests, is replaced at once. An idempotent node retries it in-process like
+  `timeout`; a durable run retries the step. A request abandoned (step timeout,
+  client gone) whose worker gives no answer within 2 s gets the worker killed;
+  on a worker that runs one request per thread (Rust, ADR 0025) it is killed
+  even if other requests answered meanwhile. The Node/Bun bootstrap exits on an
+  uncaught exception or unhandled rejection. A worker gets 60 s to answer its
+  boot probe.
 - A request for an unknown module answers an `invalid_handler` frame; the pool
   uses this as its readiness probe, with `"id": 0`.
 
