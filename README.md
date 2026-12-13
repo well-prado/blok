@@ -253,7 +253,7 @@ To ship it, generate a Dockerfile and the manifests for your platform:
 blokctl deploy init --target cloudrun   # or fly, aws-lambda, keda
 ```
 
-The Dockerfile builds each compiled language in its own stage and ships only the workers. Metrics, structured logs and tracing are opt-in with `blokctl obs add metrics|logging|tracing`.
+The Dockerfile builds each compiled language in its own stage and ships only the workers. Observability is opt-in: `blokctl obs add metrics|tracing|logging|alerting|dashboards`. It adds Prometheus `/metrics` per workflow, step and node, including durable runs (waiting, due, orphaned, retrying), `ctx.sql` time and the trace writer. It also adds one OTLP trace per run that keeps the caller's `traceparent`, JSON logs with `trace_id`, `/ready` for load balancers, and Prometheus alerts with a Grafana dashboard ([ADR 0031](docs/architecture/adr-0031-observability-off-the-request-path.md)).
 
 ## Commands
 
@@ -283,7 +283,7 @@ The Dockerfile builds each compiled language in its own stage and ships only the
   - [ADR 0023](docs/architecture/adr-0023-workflows-as-code.md): workflows written in TypeScript and Rust.
   - [ADR 0024](docs/architecture/adr-0024-one-tree-per-crossing.md): typed Rust nodes and the cost of a step.
   - [ADR 0025](docs/architecture/adr-0025-one-worker-many-requests.md): one worker, many requests.
-- [Security model](docs/architecture/security-model.md) and [observability](docs/architecture/observability.md).
+- [Security model](docs/architecture/security-model.md) and [observability](docs/architecture/observability.md) (and [ADR 0031](docs/architecture/adr-0031-observability-off-the-request-path.md)).
 
 ## Contributing
 
