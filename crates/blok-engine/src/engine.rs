@@ -829,8 +829,6 @@ impl Engine {
         }
         match self.retry_later(options, &err).await {
             Ok(false) => {}
-            // A caller that retries the run itself (a queue job) gets the retryable cause.
-            Ok(true) if options.caller_retries.is_some() => return err,
             Ok(true) => return self.still_running(options, err),
             Err(stored) => return self.still_running(options, stored),
         }

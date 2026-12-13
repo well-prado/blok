@@ -162,10 +162,10 @@ or the caller re-runs it with `caller_retries`), so its caller must not start
 it again. That is the case when the run was released for a worker to retry,
 when it lost its lease (from a step or from the lease watchdog), and when the
 journal write that ends it (release, undo or final status, success included)
-failed. A run released for its own caller to retry (`caller_retries`, a queue
-job) answers the retryable cause instead: the caller retries it now, while a
-queue that gets `run_retrying` keeps its claim until the claim runs out, as for
-a run that may still be going on elsewhere.
+failed. A queue job (`caller_retries`) gets `run_retrying` too: the queue keeps
+its claim only when the cause is `lease_lost` (another replica holds the run),
+and frees the job at once for any other cause. The engine counts the job's tries
+by the run's own attempts, so a claim that only waited uses none up.
 
 ```json
 { "code": "run_retrying", "category": "<the cause's>", "retryable": <the cause's>,
