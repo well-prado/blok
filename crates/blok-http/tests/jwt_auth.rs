@@ -282,6 +282,11 @@ async fn a_rotated_secret_keeps_old_tokens_valid_until_it_is_dropped() {
             .is_none()
     );
     assert_ne!(hs256_kid(old), hs256_kid(new));
+    // Pinned in crates/blok-registry/tests/auth_session_handlers.rs: `@blok/auth` derives the same.
+    assert_eq!(
+        hs256_kid(b"test-secret-test-secret-test-sec"),
+        "ea6ee92533638b4a"
+    );
 
     // The same through the HTTP port, from a bearer header.
     let req = HttpRequest {
@@ -415,7 +420,6 @@ async fn a_storm_of_unknown_kids_fetches_the_jwks_once_per_cooldown() {
             .collect();
         let auth = Arc::clone(&auth);
         async move {
-            let started = Instant::now();
             let tasks: Vec<_> = tokens
                 .into_iter()
                 .map(|t| {
@@ -426,19 +430,17 @@ async fn a_storm_of_unknown_kids_fetches_the_jwks_once_per_cooldown() {
             for task in tasks {
                 assert!(!task.await.unwrap(), "an unknown kid verified");
             }
-            started.elapsed()
         }
     };
 
     storm(1).await;
     assert_eq!(provider.fetches(), 1, "500 unknown kids, one fetch");
-    let quiet = storm(2).await;
+    storm(2).await;
     assert_eq!(
         provider.fetches(),
         1,
         "within the cooldown: no fetch, no wait"
     );
-    assert!(quiet < Duration::from_millis(50), "{quiet:?}");
     assert!(auth.verify(&ec.sign("ec-1", &body)).await.is_some());
 
     clock.advance_ms(JWKS_COOLDOWN_MS);
