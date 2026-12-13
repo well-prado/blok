@@ -44,6 +44,15 @@ struct TestNode {
     act: Act,
     calls: Arc<AtomicU32>,
     hang: Arc<AtomicBool>,
+    probes: Probes,
+}
+
+/// What the measurements read from inside a node: how long its first `ctx.sql` took (its wait
+/// for a connection included), and a signal once it wrote.
+#[derive(Clone, Default)]
+struct Probes {
+    sql_took: Arc<std::sync::Mutex<Vec<Duration>>>,
+    wrote: Arc<tokio::sync::Notify>,
 }
 
 #[async_trait]
@@ -68,7 +77,10 @@ impl NodeHandler for TestNode {
                 touched(db.run(&sql("then")).await?)
             }
             Act::SqlThenWait => {
+                let start = std::time::Instant::now();
                 let done = touched(ctx.sql.as_ref().unwrap().run(&sql("statements")).await?);
+                self.probes.sql_took.lock().unwrap().push(start.elapsed());
+                self.probes.wrote.notify_one();
                 let ms = input.get("waitMs").and_then(Value::as_u64).unwrap_or(0);
                 tokio::time::sleep(Duration::from_millis(ms)).await;
                 done
@@ -94,6 +106,7 @@ fn touched(results: Vec<blok_engine::SqlResult>) -> u64 {
 struct Nodes {
     calls: BTreeMap<&'static str, Arc<AtomicU32>>,
     hang: Arc<AtomicBool>,
+    probes: Probes,
 }
 
 const NODES: &[(&str, Act, &[&str])] = &[
@@ -106,6 +119,7 @@ const NODES: &[(&str, Act, &[&str])] = &[
     ("t/try@1", Act::TryThen, &["db"]),
     ("t/charge@1", Act::SqlThenHang, &["db"]),
     ("t/hold@1", Act::SqlThenWait, &["db"]),
+    ("t/pay-http@1", Act::SqlThenWait, &["db", "http"]),
     ("t/queue@1", Act::Sql, &["queue"]),
     ("t/http@1", Act::Sql, &["network"]),
 ];
@@ -115,7 +129,7 @@ impl Nodes {
         let calls = NODES.iter().map(|(id, ..)| (*id, Arc::default())).collect();
         Self {
             calls,
-            hang: Arc::default(),
+            ..Self::default()
         }
     }
 
@@ -152,6 +166,7 @@ impl Nodes {
                 act: *act,
                 calls: Arc::clone(&self.calls[id]),
                 hang: Arc::clone(&self.hang),
+                probes: self.probes.clone(),
             }));
         }
         builder.build().map_err(|p| p.join("; ")).unwrap().0
@@ -603,6 +618,7 @@ where
             act: Act::Sql,
             calls: Arc::default(),
             hang: Arc::default(),
+            probes: Probes::default(),
         }));
     }
     let problems = builder.build().err().unwrap().join("; ");
@@ -766,6 +782,147 @@ async fn held(db: &str, store: &Arc<SqlStore>, apart: &Arc<SqlStore>, table: &st
             let took = start.elapsed();
             let rate = 256.0 / took.as_secs_f64();
             println!("{db} held 20 ms, 64 at once, {rows}, {label}: {took:?} ({rate:.0} runs/s)");
+        }
+    }
+}
+
+/// Pool pressure under a step's own transaction: runs at once of one durable `db` step that writes
+/// its own row then waits, on a Postgres pool of 8 and of 32 (`serve` opens 10). Prints p50/p99
+/// per run, the p99 of the step's first `ctx.sql` (its wait for a connection) and failed runs.
+#[tokio::test]
+#[ignore = "a measurement, run by hand"]
+async fn pool_pressure() {
+    let Ok(dsn) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    for pool in [8, 32] {
+        let open = |size| SqlStore::connect_with_max_connections(&dsn, size);
+        let store = Arc::new(open(pool).await.unwrap());
+        // Before: the same connections, half for the journal and half for `ctx.sql`.
+        let halves = (open(pool / 2).await.unwrap(), open(pool / 2).await.unwrap());
+        let halves = (Arc::new(halves.0), Arc::new(halves.1));
+        let log = fresh(&format!("t_pool{pool}_"));
+        let create = stmt(&format!("CREATE TABLE {log} (v BIGINT NOT NULL)"));
+        store.run(&[create]).await.unwrap();
+        for (wait_ms, at_once) in [(0, 64), (20, 64), (20, 256), (200, 256)] {
+            let insert = st(&format!("INSERT INTO {log} (v) VALUES (1)"), Some(1));
+            let hold = json!({ "name": "hold", "node": "t/hold@1",
+                "inputs": { "statements": [insert], "waitMs": wait_ms } });
+            let wf = workflow(vec![hold]);
+            for own_tx in [false, true] {
+                let nodes = Nodes::new();
+                let engine = if own_tx {
+                    nodes.engine(&store, &wf, 30_000)
+                } else {
+                    nodes.engine_apart(&halves.0, &halves.1, &wf, 30_000)
+                };
+                let tag = format!("{log}_{wait_ms}_{at_once}_{own_tx}");
+                let (took, failed, wall) = at_once_runs(&engine, &tag, 512, at_once).await;
+                let sql = std::mem::take(&mut *nodes.probes.sql_took.lock().unwrap());
+                let label = if own_tx { "own tx" } else { "before" };
+                println!(
+                    "pool {pool}, {at_once} at once, step waits {wait_ms} ms, {label}: run p50 {:?} \
+                     p99 {:?}, first ctx.sql p50 {:?} p99 {:?}, {:.0} runs/s, failed {failed:?}",
+                    pct(&took, 50),
+                    pct(&took, 99),
+                    pct(&sql, 50),
+                    pct(&sql, 99),
+                    512.0 / wall.as_secs_f64(),
+                );
+            }
+        }
+    }
+}
+
+/// `runs` runs of `engine`'s workflow, `at_once` at a time: each one's time, the codes of those
+/// that failed, and the time of all.
+async fn at_once_runs(
+    engine: &Engine,
+    tag: &str,
+    runs: usize,
+    at_once: usize,
+) -> (Vec<Duration>, BTreeMap<String, usize>, Duration) {
+    use futures::StreamExt;
+    let start = std::time::Instant::now();
+    let calls = futures::stream::iter(0..runs).map(|i| async move {
+        let run = format!("{tag}_{i}");
+        let begun = std::time::Instant::now();
+        let out = engine.call_with_options("workflows/pay@1", json!({}), run_opts(&run));
+        out.await.map(|_| begun.elapsed())
+    });
+    let done: Vec<_> = calls.buffer_unordered(at_once).collect().await;
+    let (mut took, mut failed) = (Vec::new(), BTreeMap::new());
+    for one in done {
+        match one {
+            Ok(time) => took.push(time),
+            Err(err) => *failed.entry(err.code).or_insert(0) += 1,
+        }
+    }
+    (took, failed, start.elapsed())
+}
+
+fn pct(times: &[Duration], at: usize) -> Duration {
+    let mut sorted = times.to_vec();
+    sorted.sort();
+    sorted
+        .get((sorted.len() * at / 100).min(sorted.len().saturating_sub(1)))
+        .copied()
+        .unwrap_or_default()
+}
+
+/// A step whose node also declares `http`: it updates a row, then waits as on a call to a
+/// provider. Another writer of that row waits for the step's commit, so for the whole call; with
+/// the journal apart (before) the write committed at once. Prints how long that writer waited.
+#[tokio::test]
+#[ignore = "a measurement, run by hand"]
+async fn lock_across_an_outside_call() {
+    let dir = std::env::temp_dir().join(format!("blok-tx-lock-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.join("lock.sqlite").display());
+    let mut dbs = vec![("sqlite", url)];
+    if let Ok(dsn) = std::env::var("BLOK_TEST_POSTGRES_URL") {
+        dbs.push(("postgres", dsn));
+    }
+    for (db, url) in dbs {
+        let store = Arc::new(SqlStore::connect(&url).await.unwrap());
+        let apart = Arc::new(SqlStore::connect(&url).await.unwrap());
+        let table = fresh(&format!("t_{db}_lock"));
+        accounts(&store, &table).await;
+        for call_ms in [200, 1_000] {
+            let pay = st(
+                &format!("UPDATE {table} SET balance = balance + 1 WHERE id = 'b'"),
+                Some(1),
+            );
+            let step = json!({ "name": "pay", "node": "t/pay-http@1",
+                "inputs": { "statements": [pay], "waitMs": call_ms } });
+            let wf = workflow(vec![step]);
+            for own_tx in [false, true] {
+                let nodes = Nodes::new();
+                let engine = if own_tx {
+                    nodes.engine(&store, &wf, 30_000)
+                } else {
+                    nodes.engine_apart(&apart, &store, &wf, 30_000)
+                };
+                let run = format!("{table}_{call_ms}_{own_tx}");
+                let call = engine.call_with_options("workflows/pay@1", json!({}), run_opts(&run));
+                let other = async {
+                    nodes.probes.wrote.notified().await;
+                    let start = std::time::Instant::now();
+                    let same = format!("UPDATE {table} SET balance = balance WHERE id = 'b'");
+                    store.run(&[stmt(&same)]).await.unwrap();
+                    start.elapsed()
+                };
+                let (ran, waited) = tokio::join!(call, other);
+                ran.unwrap();
+                let label = if own_tx {
+                    "own tx"
+                } else {
+                    "journal apart (before)"
+                };
+                println!(
+                    "{db}, call {call_ms} ms, {label}: another writer of the row waited {waited:?}"
+                );
+            }
         }
     }
 }

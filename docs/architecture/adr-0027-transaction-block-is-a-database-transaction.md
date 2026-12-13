@@ -136,11 +136,21 @@ after the rollback.
   contract allows; a durable retry of the run starts from nothing.
 
 This needs the database to be the journal's store (`serve --db`, and
-`.blok/dev.sqlite` in `blokctl dev`). With the app database in another store
-than the journal, nothing can commit both at once: a step's writes commit on
-their own and its row after, as before this ADR, and a crash between them runs
-the step again on replay. Such a node keeps its writes idempotent (a unique key
-made from the run and the step).
+`.blok/dev.sqlite` in `blokctl dev`). **With the app database in another store
+than the journal, the duplicate write stays open**: nothing can commit both at
+once, so a step's writes commit on their own and its row after, as before this
+ADR, and a crash between them runs the step again on replay. The answer for
+that case is an outbox in the app database: the step's writes and a row naming
+its run and step key commit together there, and the replay reads that row
+before running the step again. It is not built here; until then such a node
+keeps its writes idempotent (a unique key made from the run and the step).
+
+A node that also calls an outside service (`effects: ["db", "http"]`) holds the
+transaction, its connection and its row locks across that call when its
+`ctx.sql` comes first (see Numbers). Such a node calls the provider first, with
+an idempotency key, and writes its answer last: the lock then lasts only the
+write and the commit, and a crash before the write repeats only the call, which
+the provider deduplicates.
 
 ### 5. A run that stops without ending answers `run_retrying`
 
@@ -221,6 +231,36 @@ node lasts after its first list. On Postgres the pool's 10 connections bound
 it, and a hot row's lock is held until the step commits, so steps that update
 one row run one at a time. A node with its `ctx.sql` at its end holds almost
 nothing; one that waits on a provider after its write pays this.
+
+Pool pressure on Postgres (`pool_pressure`, load average 5), 512 runs of one
+durable `db` step that inserts its own row and then waits; "before" splits the
+same connections in two pools (journal, `ctx.sql`). The first `ctx.sql` time is
+the step's wait for a connection. No run failed and no acquire timed out (sqlx
+waits 30 s):
+
+| pool | at once | step waits | run p99 before | run p99 now | first `ctx.sql` p99 now | runs/s before → now |
+| --- | --- | --- | --- | --- | --- | --- |
+| 8 | 64 | 0 ms | 43 ms | 59 ms | 22 ms | 1822 → 1322 |
+| 8 | 64 | 20 ms | 102 ms | 252 ms | 178 ms | 810 → 287 |
+| 8 | 256 | 20 ms | 216 ms | 945 ms | 811 ms | 1371 → 279 |
+| 8 | 256 | 200 ms | 379 ms | 6.65 s | 6.36 s | 778 → 39 |
+| 32 | 64 | 0 ms | 74 ms | 119 ms | 27 ms | 1334 → 1338 |
+| 32 | 64 | 20 ms | 65 ms | 100 ms | 38 ms | 1296 → 776 |
+| 32 | 256 | 20 ms | 255 ms | 347 ms | 216 ms | 1128 → 743 |
+| 32 | 256 | 200 ms | 390 ms | 1.78 s | 1.46 s | 768 → 145 |
+
+Throughput tops out at pool size / time the step holds its connection (8 / 0.2 s
+= 40 runs/s). A wait passes sqlx's 30 s acquire timeout once more than about
+30 s × that rate of steps wait at once (1,200 at a pool of 8 and 200 ms).
+
+Row locks across an outside call (`lock_across_an_outside_call`): a node with
+`effects: ["db", "http"]` updates a row and then waits as on a call to a
+provider; another writer of that row waits:
+
+| call | SQLite before | SQLite now | Postgres before | Postgres now |
+| --- | --- | --- | --- | --- |
+| 200 ms | 0.05 ms | 204 ms | 3.1 ms | 203 ms |
+| 1 s | 0.03 ms | 1.002 s | 0.17 ms | 1.002 s |
 
 `resilience_queue_kill` (branch `resiliencia`, real `blokctl serve --workers`
 replicas on Postgres, `@blok/queue`, 300 jobs, 6 replicas killed with SIGKILL
