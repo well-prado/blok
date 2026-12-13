@@ -79,7 +79,8 @@ impl Pg {
 
     fn pg_ctl(&self, args: &[&str]) -> bool {
         let opts = format!(
-            "-p {} -c listen_addresses=127.0.0.1 -c unix_socket_directories='' -c max_connections=400",
+            "-p {} -c listen_addresses=127.0.0.1 -c unix_socket_directories='' \
+             -c max_connections=400 -c max_wal_size=256MB -c min_wal_size=64MB",
             self.port
         );
         Command::new("pg_ctl")
