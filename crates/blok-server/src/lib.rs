@@ -5,15 +5,23 @@
 #![forbid(unsafe_code)]
 
 pub mod app;
+pub mod health;
 pub mod metrics;
+pub mod otlp;
 pub mod realtime;
 pub mod studio_api;
 pub mod telemetry;
+pub mod trace_context;
 
 pub use app::{BlokServer, BlokServerBuilder, ServerConfig};
-pub use metrics::{CompositeSpanSink, PrometheusMetricsRegistry, metrics_router};
+pub use health::{Readiness, ReadyCheck, ready_router};
+pub use metrics::{
+    CompositeSpanSink, MeteredSqlGateway, PrometheusMetricsRegistry, metrics_router,
+};
+pub use otlp::OtlpTraceStore;
 pub use realtime::{
     ChannelSummary, PresenceGuard, PresenceMember, RealtimeEvent, RealtimeHub,
     RealtimeRouterConfig, realtime_router,
 };
-pub use telemetry::{JsonLogger, OtlpSpanSink, build_otlp_payload};
+pub use telemetry::{JsonLogger, OtlpSpanSink, build_otlp_payload, observe_request};
+pub use trace_context::TraceContext;

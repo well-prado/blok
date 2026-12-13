@@ -36,6 +36,10 @@ pub(crate) struct TraceQueue {
     failed: Mutex<Option<BlokError>>,
     /// Rows dropped since the last write, because the queue was full.
     dropped: AtomicU64,
+    /// Since boot: rows written, dropped on a full queue, and lost with a failed write (ADR 0031).
+    written_total: AtomicU64,
+    dropped_total: AtomicU64,
+    failed_total: AtomicU64,
 }
 
 #[derive(Debug)]
@@ -58,6 +62,7 @@ impl SqlStore {
             let mut rows = lock(&self.traces.rows);
             if rows.len() >= MAX_QUEUED {
                 self.traces.dropped.fetch_add(1, Ordering::Relaxed);
+                self.traces.dropped_total.fetch_add(1, Ordering::Relaxed);
                 return;
             }
             rows.push(row);
@@ -85,13 +90,26 @@ impl SqlStore {
         if dropped > 0 {
             eprintln!("[blok] trace writer fell behind: dropped {dropped} trace rows");
         }
-        let mut conn = self.conn().await?;
+        let mut conn = match self.conn().await {
+            Ok(conn) => conn,
+            Err(err) => {
+                self.traces
+                    .failed_total
+                    .fetch_add(rows.len() as u64, Ordering::Relaxed);
+                return Err(err);
+            }
+        };
         let mut written = Ok(());
         // A chunk that fails loses its own rows only.
         for chunk in rows.chunks(ROWS_PER_TX) {
-            if let Err(err) = self.write_traces(&mut conn, chunk).await {
-                written = Err(err);
-            }
+            let counter = match self.write_traces(&mut conn, chunk).await {
+                Ok(()) => &self.traces.written_total,
+                Err(err) => {
+                    written = Err(err);
+                    &self.traces.failed_total
+                }
+            };
+            counter.fetch_add(chunk.len() as u64, Ordering::Relaxed);
         }
         written
     }
@@ -363,6 +381,121 @@ impl TraceStore for SqlStore {
     }
 }
 
+/// The trace writer since boot, for `/metrics` (ADR 0031).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TraceWriterStats {
+    /// Rows waiting for the background writer now.
+    pub queued: u64,
+    pub written_total: u64,
+    /// Rows refused because `MAX_QUEUED` rows were already waiting.
+    pub dropped_total: u64,
+    /// Rows lost with a write that failed.
+    pub failed_total: u64,
+}
+
+/// The Postgres pool now: connections open, idle among them, and the most it may open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PoolStats {
+    pub size: u32,
+    pub idle: u32,
+    pub max: u32,
+}
+
+/// Unfinished durable runs of one workflow in one status (`running` or `waiting`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunGauge {
+    pub workflow_id: String,
+    pub status: String,
+    pub count: u64,
+    /// Claimable now: their next attempt is due and no live process holds their lease.
+    pub due: u64,
+    /// Held by a process whose lease ran out: it stopped renewing (it crashed or hangs).
+    pub orphaned: u64,
+    /// On a retry: their attempt counter passed the first.
+    pub retrying: u64,
+    /// When the oldest of them started.
+    pub oldest_created_at_ms: Option<u64>,
+    /// The earliest `next_at_ms` among the due ones: how far behind the claimers are.
+    pub oldest_due_at_ms: Option<u64>,
+}
+
+/// One row per workflow and status; reads only the unfinished runs the claim index covers.
+const RUN_GAUGES_SQL: &str = "SELECT workflow_id, status, COUNT(*) AS n,
+        SUM(CASE WHEN next_at_ms <= $1 AND (lease_until_ms IS NULL OR lease_until_ms <= $1)
+            THEN 1 ELSE 0 END) AS due,
+        SUM(CASE WHEN owner IS NOT NULL AND lease_until_ms <= $1 THEN 1 ELSE 0 END) AS orphaned,
+        SUM(CASE WHEN attempt > 1 THEN 1 ELSE 0 END) AS retrying,
+        MIN(created_at_ms) AS oldest,
+        MIN(CASE WHEN next_at_ms <= $1 AND (lease_until_ms IS NULL OR lease_until_ms <= $1)
+            THEN next_at_ms END) AS oldest_due
+     FROM blok_runs WHERE status IN ('running', 'waiting')
+     GROUP BY workflow_id, status";
+
+impl SqlStore {
+    pub fn trace_writer_stats(&self) -> TraceWriterStats {
+        let load = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
+        TraceWriterStats {
+            queued: lock(&self.traces.rows).len() as u64,
+            written_total: load(&self.traces.written_total),
+            dropped_total: load(&self.traces.dropped_total),
+            failed_total: load(&self.traces.failed_total),
+        }
+    }
+
+    /// The Postgres pool's state; `None` on SQLite, which lends its one connection in turn.
+    pub fn pool_stats(&self) -> Option<PoolStats> {
+        match &self.db {
+            crate::store::Db::Pool(pool) => Some(PoolStats {
+                size: pool.size(),
+                idle: u32::try_from(pool.num_idle()).unwrap_or(u32::MAX),
+                max: pool.options().get_max_connections(),
+            }),
+            crate::store::Db::Sqlite(_) => None,
+        }
+    }
+
+    /// `SELECT 1` on a connection of the store, for `/ready`.
+    pub async fn ping(&self) -> Result<(), BlokError> {
+        sqlx::query("SELECT 1")
+            .execute(&mut *self.conn().await?)
+            .await
+            .map(|_| ())
+            .map_err(|e| map_sql_err("ping", &e))
+    }
+
+    /// The unfinished durable runs at `now_ms`, for `/metrics`.
+    pub async fn run_gauges(&self, now_ms: u64) -> Result<Vec<RunGauge>, BlokError> {
+        let rows = sqlx::query(RUN_GAUGES_SQL)
+            .bind(to_i64(now_ms))
+            .fetch_all(&mut *self.conn().await?)
+            .await
+            .map_err(|e| map_sql_err("run_gauges", &e))?;
+        rows.iter().map(run_gauge).collect()
+    }
+}
+
+fn run_gauge(row: &sqlx::any::AnyRow) -> Result<RunGauge, BlokError> {
+    let int = |col: &str| -> Result<Option<i64>, BlokError> {
+        row.try_get(col)
+            .map_err(|e| map_sql_err("run_gauges.row", &e))
+    };
+    let count = |col: &str| int(col).map(|v| from_i64(v.unwrap_or(0)));
+    Ok(RunGauge {
+        workflow_id: row
+            .try_get("workflow_id")
+            .map_err(|e| map_sql_err("run_gauges.workflow", &e))?,
+        status: row
+            .try_get("status")
+            .map_err(|e| map_sql_err("run_gauges.status", &e))?,
+        count: count("n")?,
+        due: count("due")?,
+        orphaned: count("orphaned")?,
+        retrying: count("retrying")?,
+        oldest_created_at_ms: int("oldest")?.map(from_i64),
+        oldest_due_at_ms: int("oldest_due")?.map(from_i64),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use blok_domain::{Span, UnitKind};
@@ -429,5 +562,104 @@ mod tests {
         store.save_span(&span("run_f", "a")).await.unwrap();
         assert!(store.flush().await.is_err());
         assert!(store.flush().await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn run_gauges_count_unfinished_runs_due_orphaned_and_retrying() {
+        check_run_gauges(&SqlStore::in_memory_sqlite().await.unwrap()).await;
+        assert_eq!(
+            SqlStore::in_memory_sqlite().await.unwrap().pool_stats(),
+            None,
+            "SQLite has no pool"
+        );
+    }
+
+    #[tokio::test]
+    async fn run_gauges_on_postgres() {
+        let Ok(dsn) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+            return;
+        };
+        let store = SqlStore::connect(&dsn).await.unwrap();
+        clear_gauge_rows(&store).await;
+        check_run_gauges(&store).await;
+        // The orphaned rows would be claimed by the next test that recovers runs on this database.
+        clear_gauge_rows(&store).await;
+        let pool = store.pool_stats().unwrap();
+        assert!(pool.size >= 1 && pool.max == 10, "{pool:?}");
+    }
+
+    async fn clear_gauge_rows(store: &SqlStore) {
+        sqlx::query("DELETE FROM blok_runs WHERE workflow_id = 'gauge_wf'")
+            .execute(&mut *store.conn().await.unwrap())
+            .await
+            .unwrap();
+    }
+
+    async fn check_run_gauges(store: &SqlStore) {
+        // (id, status, owner, attempt, lease_until, next_at, created)
+        let rows = [
+            (
+                "r1",
+                "running",
+                Some("p1"),
+                1,
+                Some(2_000),
+                Some(5_000),
+                100,
+            ),
+            ("r2", "running", Some("dead"), 2, Some(900), Some(800), 50),
+            ("r3", "waiting", None, 1, None, Some(700), 300),
+            ("r4", "waiting", None, 1, None, Some(9_000), 400),
+            ("r5", "completed", None, 1, None, None, 10),
+        ];
+        for (id, status, owner, attempt, lease, next, created) in rows {
+            sqlx::query(
+                "INSERT INTO blok_runs (run_id, workflow_id, status, input_json, created_at_ms,
+                    updated_at_ms, owner, attempt, lease_until_ms, next_at_ms)
+                 VALUES ($1, 'gauge_wf', $2, '{}', $3, $3, $4, $5, $6, $7)",
+            )
+            .bind(format!("gauge_{id}_{}", std::process::id()))
+            .bind(status)
+            .bind(i64::from(created))
+            .bind(owner)
+            .bind(i64::from(attempt))
+            .bind(lease.map(i64::from))
+            .bind(next.map(i64::from))
+            .execute(&mut *store.conn().await.unwrap())
+            .await
+            .unwrap();
+        }
+        let mut gauges = store.run_gauges(1_000).await.unwrap();
+        gauges.retain(|g| g.workflow_id == "gauge_wf");
+        gauges.sort_by(|a, b| a.status.cmp(&b.status));
+        let running = &gauges[0];
+        assert_eq!((running.status.as_str(), running.count), ("running", 2));
+        assert_eq!((running.due, running.orphaned, running.retrying), (1, 1, 1));
+        assert_eq!(running.oldest_created_at_ms, Some(50));
+        assert_eq!(running.oldest_due_at_ms, Some(800));
+        let waiting = &gauges[1];
+        assert_eq!((waiting.count, waiting.due, waiting.orphaned), (2, 1, 0));
+        assert_eq!(waiting.oldest_due_at_ms, Some(700));
+        assert_eq!(gauges.len(), 2, "finished runs are not counted");
+        store.ping().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_trace_writer_counts_written_and_lost_rows() {
+        let store = SqlStore::in_memory_sqlite().await.unwrap();
+        store.save_span(&span("run_s", "a")).await.unwrap();
+        assert_eq!(store.trace_writer_stats().queued, 1);
+        store.flush().await.unwrap();
+        sqlx::query("DROP TABLE blok_trace_spans")
+            .execute(&mut *store.conn().await.unwrap())
+            .await
+            .unwrap();
+        store.save_span(&span("run_s", "b")).await.unwrap();
+        assert!(store.flush().await.is_err());
+        let stats = store.trace_writer_stats();
+        assert_eq!(
+            (stats.queued, stats.written_total, stats.failed_total),
+            (0, 1, 1)
+        );
     }
 }

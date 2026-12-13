@@ -3,6 +3,8 @@
 //! New Blok projects start minimal (zero Prometheus/Grafana/Loki/Tempo bloat). Developers opt into
 //! only the observability layers their app needs via `blokctl obs add <module>`.
 
+pub mod wire;
+
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -27,31 +29,31 @@ pub const OBS_MODULES: &[ObsModuleSpec] = &[
     ObsModuleSpec {
         id: "metrics",
         label: "Prometheus Metrics",
-        description: "Opt-in GET /metrics endpoint (workflow runs, p95 latency histograms, node errors).",
+        description: "GET /metrics: runs by outcome and code, run/step latency histograms, retries, durable runs, journal lag, ctx.sql, pool, trace writer.",
         deps: &[],
     },
     ObsModuleSpec {
         id: "logging",
         label: "Structured JSON Logging",
-        description: "NDJSON structured logs to stderr (Grafana Loki / Promtail / CloudWatch ready).",
+        description: "NDJSON logs to stderr with the request's trace_id (Grafana Loki / Promtail / CloudWatch ready).",
         deps: &[],
     },
     ObsModuleSpec {
         id: "tracing",
         label: "OTLP Distributed Tracing",
-        description: "Non-blocking OTLP/HTTP span exporter (/v1/traces -> Grafana Tempo / Jaeger).",
+        description: "OTLP/HTTP export: a run is one trace, a span per step; honors the incoming W3C traceparent.",
         deps: &[],
     },
     ObsModuleSpec {
         id: "alerting",
         label: "Prometheus Alert Rules",
-        description: "Ready-to-use alert rules (error rate > 5%, p95 latency > 1s) under observability/alerts/.",
+        description: "Payment-gateway alert rules (errors, p99, retries, stuck runs, journal lag, lost telemetry).",
         deps: &["metrics"],
     },
     ObsModuleSpec {
         id: "dashboards",
         label: "Grafana Dashboards",
-        description: "Pre-provisioned Grafana overview dashboard + datasources for Blok 3 metrics.",
+        description: "Grafana dashboard (rates, errors by code, p50/p95/p99, retries, durable runs, pool) + datasources.",
         deps: &["metrics"],
     },
     ObsModuleSpec {
@@ -190,6 +192,7 @@ pub fn cmd_obs_status(project_dir: &Path) -> Result<String, BlokError> {
     if project.observability.has("metrics") {
         out.push_str("  Endpoint: GET /metrics (Prometheus text 0.0.4)\n");
     }
+    out.push_str("  Probes:   GET /health (alive), GET /ready (database and workers usable)\n");
     if let Some(ep) = &project.observability.otlp_endpoint {
         let _ = writeln!(&mut out, "  OTLP:     {ep}/v1/traces");
     }
