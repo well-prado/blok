@@ -12,14 +12,11 @@ use async_trait::async_trait;
 use axum::Router;
 use blok_domain::{BlokError, ErrorCategory, Principal, RUNTIME_BUN, RUNTIME_NODEJS, Workflow};
 use blok_engine::{
-    Clock, ConcurrencyLeaseStore, DispatchStore, Engine, HostBinaryProbe, Logger, RunJournal,
-    RuntimeManager, SpanSink, SqlGateway, StudioMetadataStore, SystemClock, TraceStore,
+    Clock, ConcurrencyLeaseStore, DispatchStore, Engine, HostBinaryProbe, RunJournal,
+    RuntimeManager, SqlGateway, StudioMetadataStore, SystemClock, TraceStore,
 };
 use blok_http::{Authenticator, HttpRequest};
-use blok_server::{
-    BlokServer, BlokServerBuilder, CompositeSpanSink, JsonLogger, OtlpSpanSink,
-    PrometheusMetricsRegistry, RealtimeHub, ServerConfig,
-};
+use blok_server::{BlokServer, BlokServerBuilder, RealtimeHub, ServerConfig};
 use blok_store_memory::MemoryStore;
 use blok_store_sql::SqlStore;
 use blok_triggers::{CronJob, CronScheduler, PolyglotWorkers, QueueWorker, SystemBinaryProbe};
@@ -29,6 +26,7 @@ use crate::commands::dev_vm;
 use crate::commands::engine_loader::{
     require_polyglot_workers, runtimes_probed_at_boot, warm_polyglot_workers,
 };
+use crate::commands::obs::wire::Observability;
 use crate::commands::workflow::{SharedWorkers, build_project_engine};
 use crate::commands::{migrate, retention};
 use crate::project::{BlokProjectConfig, cli_io};
@@ -144,7 +142,7 @@ pub(crate) struct ServerParts {
     probe: Arc<dyn HostBinaryProbe>,
     stores: ServerStores,
     surface: Surface,
-    obs: OptInObservability,
+    obs: Observability,
     realtime_hub: Arc<RealtimeHub>,
 }
 
@@ -157,13 +155,22 @@ impl ServerParts {
         stores: ServerStores,
         surface: Surface,
     ) -> Self {
+        let obs = Observability::from_project(project);
+        // `--memory` keeps runs in memory: the SQLite beside them holds no journal to watch.
+        if !surface.is_memory {
+            obs.watch_database(&stores.sql);
+        }
+        let stores = ServerStores {
+            trace: obs.trace_store(stores.trace),
+            ..stores
+        };
         Self {
             project_dir: project_dir.to_path_buf(),
             studio_dir: studio_dir.map(Path::to_path_buf),
             probe,
             stores,
             surface,
-            obs: build_opt_in_observability(project),
+            obs,
             realtime_hub: Arc::new(RealtimeHub::new()),
         }
     }
@@ -176,10 +183,8 @@ impl ServerParts {
             .journal(Arc::clone(&self.stores.journal))
             .http_idempotency(Arc::clone(&self.stores.sql) as Arc<dyn blok_http::IdempotencyKeys>)
             .realtime_hub(Arc::clone(&self.realtime_hub));
-        if let Some(log) = &self.obs.logger {
-            builder = builder.logger(Arc::clone(log));
-        }
-        if let Some(reg) = &self.obs.metrics_registry {
+        builder = builder.logger(Arc::clone(&self.obs.logger));
+        if let Some(reg) = &self.obs.metrics {
             builder = builder.metrics_registry(Arc::clone(reg));
         }
         if let Some(auth) = &self.surface.authenticator {
@@ -296,7 +301,6 @@ pub async fn cmd_dev(
     RuntimeManager::with_builtin_catalog().assert_project_ready(&probed, probe)?;
     let stores = open_stores(project_dir, opts.db.as_deref(), opts.memory).await?;
     let store_label = stores.label.clone();
-    let trace = Arc::clone(&stores.trace);
     if dev_reload::enabled() {
         migrate::watch(Arc::clone(&stores.sql), project_dir.to_path_buf());
     }
@@ -315,16 +319,20 @@ pub async fn cmd_dev(
         stores,
         surface,
     );
+    // The OTLP-wrapped store, so a shutdown flush also sends what the exporter holds.
+    let trace = Arc::clone(&parts.stores.trace);
+    let readiness = parts.obs.readiness();
     let workers = SharedWorkers {
         vm,
         ..SharedWorkers::default()
     };
     let bundle = first_generation(&parts, &workers).await?;
-    let app = if dev_reload::enabled() {
+    let mut app = if dev_reload::enabled() {
         DevReloader::start(parts, workers, bundle)
     } else {
         ServeApp::from(bundle)
     };
+    app.router = Observability::mount(app.router, readiness);
     let out = run_http_server(
         &opts.host,
         opts.port,
@@ -360,7 +368,6 @@ pub async fn cmd_serve(
         .or_else(|| std::env::var("BLOK_JWT_SECRET").ok());
     let stores = open_stores(project_dir, db.as_deref(), opts.memory).await?;
     let store_label = stores.label.clone();
-    let trace = Arc::clone(&stores.trace);
     let surface = Surface::production(jwt_secret, opts.enable_studio, opts.memory)?;
     let parts = ServerParts::new(
         project_dir,
@@ -370,7 +377,16 @@ pub async fn cmd_serve(
         stores,
         surface,
     );
+    let trace = Arc::clone(&parts.stores.trace);
     let bundle = serving_generation(&parts).await?;
+    let mut app = ServeApp::from(bundle);
+    let readiness = parts.obs.readiness();
+    app.router = Observability::mount(app.router, readiness.clone());
+    // `/ready` answers 503 from the first SIGTERM while in-flight requests finish.
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        readiness.drain();
+    });
     let retention = (opts.enable_workers && !opts.memory).then(|| {
         eprintln!("blok: {}", retention::describe(retention_age));
         retention_age.map(|age| parts.stores.sql.spawn_retention(age))
@@ -383,7 +399,7 @@ pub async fn cmd_serve(
         opts.enable_studio,
         opts.enable_workers,
         (opts.poll_ms, opts.max_runs),
-        ServeApp::from(bundle),
+        app,
     )
     .await;
     if let Some(Some(task)) = retention {
@@ -738,13 +754,20 @@ pub(crate) async fn assemble_server(
         &project,
         attach_stateful.then(|| Arc::clone(&parts.stores.journal)),
         attach_stateful.then(|| Arc::clone(&parts.stores.trace)),
-        Some(Arc::clone(&parts.stores.sql) as Arc<dyn SqlGateway>),
+        Some(
+            parts
+                .obs
+                .sql_gateway(Arc::clone(&parts.stores.sql) as Arc<dyn SqlGateway>),
+        ),
         parts.obs.span_sink.clone(),
-        parts.obs.logger.clone(),
+        Some(Arc::clone(&parts.obs.logger)),
         workers,
         parts.surface.jwt_secret.as_deref(),
     )
     .await?;
+    if let Some(polyglot) = &assembled.polyglot {
+        parts.obs.watch_workers(polyglot);
+    }
     let engine = Arc::new(assembled.engine);
     let workflows = assembled.workflows;
     let builder = BlokServerBuilder::new(Arc::clone(&engine), workflows.clone(), assembled.shapes)
@@ -795,50 +818,6 @@ fn configure_web_options(mut builder: BlokServerBuilder, project_dir: &Path) -> 
         }
     }
     builder
-}
-
-struct OptInObservability {
-    metrics_registry: Option<Arc<PrometheusMetricsRegistry>>,
-    span_sink: Option<Arc<dyn SpanSink>>,
-    logger: Option<Arc<dyn Logger>>,
-}
-
-fn build_opt_in_observability(project: &BlokProjectConfig) -> OptInObservability {
-    let mut sinks: Vec<Arc<dyn SpanSink>> = Vec::new();
-    let metrics_registry = if project.observability.has("metrics") {
-        let reg = Arc::new(PrometheusMetricsRegistry::new(&project.name));
-        sinks.push(Arc::clone(&reg) as Arc<dyn SpanSink>);
-        Some(reg)
-    } else {
-        None
-    };
-
-    if project.observability.has("tracing") {
-        let endpoint = std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| project.observability.otlp_endpoint.clone());
-        if let Some(ep) = endpoint
-            && tokio::runtime::Handle::try_current().is_ok()
-        {
-            sinks.push(Arc::new(OtlpSpanSink::spawn(&project.name, ep)));
-        }
-    }
-
-    let span_sink = match sinks.len() {
-        0 => None,
-        1 => sinks.pop(),
-        _ => Some(Arc::new(CompositeSpanSink::new(sinks)) as Arc<dyn SpanSink>),
-    };
-    // Always on: without it a 500 or a failed trace write leaves no trace in the server's stderr.
-    // `blokctl obs add logging` adds the stack that ships these lines (Loki).
-    let logger = Some(Arc::new(JsonLogger::new(&project.name)) as Arc<dyn Logger>);
-
-    OptInObservability {
-        metrics_registry,
-        span_sink,
-        logger,
-    }
 }
 
 fn resolve_studio_dist_dir(project_dir: &Path, explicit: Option<&Path>) -> Option<PathBuf> {
