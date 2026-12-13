@@ -31,6 +31,24 @@ pub(super) struct WorkerCtx<'a> {
     pub connections: &'a ResolvedConnections,
     pub node_id: &'a str,
     pub run_id: Option<&'a str>,
+    /// `<runId>:<step path>`, the same on every retry and replay of this step in this run: an
+    /// idempotency key for the outside world (a PSP charge). None outside a run's step.
+    pub step_key: Option<String>,
+}
+
+impl<'a> WorkerCtx<'a> {
+    pub(super) fn of(ctx: &'a NodeContext) -> Self {
+        let step_key = match (&ctx.run_id, &ctx.step_key) {
+            (Some(run), Some(step)) => Some(format!("{run}:{step}")),
+            _ => None,
+        };
+        Self {
+            connections: &ctx.connections,
+            node_id: &ctx.contract.id,
+            run_id: ctx.run_id.as_deref(),
+            step_key,
+        }
+    }
 }
 
 /// The host's answer to a worker's call, carrying the id of the request that made it.

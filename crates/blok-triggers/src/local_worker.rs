@@ -3,7 +3,7 @@
 //! Enforces the zero process-per-step rule: long-lived worker processes are spawned lazily per
 //! runtime and reused across all invocations. Every language speaks the same protocol:
 //!
-//! - request line (stdin): `{"ctx": {connections, nodeId, runId}, "id": n, "input": {..}, "module": "<abs path>"}`
+//! - request line (stdin): `{"ctx": {connections, nodeId, runId, stepKey}, "id": n, "input": {..}, "module": "<abs path>"}`
 //! - response frame (stdout): `\x1e` + `{"ok": true, "output": ..}` or `{"ok": false, "code", "message"}` + `\n`
 //! - call frame (stdout): `\x1e` + `{"call": "sql", "statements": [..]}` + `\n`, answered on stdin
 //!
@@ -27,7 +27,7 @@ use serde_json::Value;
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
-pub use pool::PersistentLocalWorker;
+pub use pool::{CODE_WORKER_LOST, PersistentLocalWorker};
 use scripts::{JS_WORKER_SCRIPT, PYTHON_WORKER_SCRIPT};
 
 use crate::syntax_check::check_handler_syntax;
@@ -267,5 +267,7 @@ pub fn discover_local_handler(
     None
 }
 
+#[cfg(test)]
+mod faults;
 #[cfg(test)]
 mod tests;
