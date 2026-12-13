@@ -195,7 +195,7 @@ async fn install_packages(
     let node_modules = stage.join("node_modules");
     let stamp_path = stage.join(".stamp");
     if std::fs::read_to_string(&stamp_path).ok().as_deref() != Some(stamp.as_str()) {
-        eprintln!("blok: installing the project's packages for Linux in the VM ({step})");
+        eprintln!("blok: installing the project's packages for Linux in the VM, as the image does");
         vm.run(root, &stage, step, &stage.join("install.log"))
             .await?;
         std::fs::write(&stamp_path, stamp).map_err(|e| cli_io("write .blok/vm stamp", &e))?;
@@ -248,8 +248,9 @@ fn find_libkrun(home: &Path) -> Result<PathBuf, BlokError> {
         .ok_or_else(|| {
             vm_error(format!(
                 "libkrun ({name}) was not found. Install it (macOS: `brew tap slp/krun && brew \
-                 install libkrun`; Linux: your distribution's libkrun package) or point \
-                 BLOK_VM_LIBKRUN at it, or run `blokctl dev` without --vm"
+                 trust --tap slp/krun && brew install slp/krun/libkrun`; Linux: your \
+                 distribution's libkrun package) or point BLOK_VM_LIBKRUN at it, or run \
+                 `blokctl dev` without --vm"
             ))
         })
 }
