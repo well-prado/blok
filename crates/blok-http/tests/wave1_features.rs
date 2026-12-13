@@ -153,6 +153,8 @@ async fn declarative_auth_enforces_401_403_200_fail_closed_and_openapi() {
         version: Some("1.0.0".to_owned()),
         trigger: Some(Trigger {
             http: Some(HttpTrigger {
+                idempotency: None,
+                rate_limit: None,
                 method: HttpMethod::Get,
                 path: "/me".to_owned(),
                 accept: None,
@@ -255,6 +257,8 @@ fn static_checker_rejects_auth_placeholder_on_public_route() {
         version: Some("1.0.0".to_owned()),
         trigger: Some(Trigger {
             http: Some(HttpTrigger {
+                idempotency: None,
+                rate_limit: None,
                 method: HttpMethod::Get,
                 path: "/public".to_owned(),
                 accept: None,
@@ -544,6 +548,8 @@ async fn durable_wait_and_resume_preserves_authenticated_principal() {
         version: Some("1.0.0".to_owned()),
         trigger: Some(Trigger {
             http: Some(HttpTrigger {
+                idempotency: None,
+                rate_limit: None,
                 method: HttpMethod::Post,
                 path: "/auth-wait".to_owned(),
                 accept: None,
@@ -633,6 +639,8 @@ async fn durable_run_header_never_persists_credential_headers_or_cookies() {
         version: Some("1.0.0".to_owned()),
         trigger: Some(Trigger {
             http: Some(HttpTrigger {
+                idempotency: None,
+                rate_limit: None,
                 method: HttpMethod::Post,
                 path: "/echo".to_owned(),
                 accept: None,

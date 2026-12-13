@@ -519,6 +519,7 @@ dependencies = [
  "async-trait",
  "blok-domain",
  "blok-engine",
+ "blok-http",
  "blok-store-memory",
  "futures",
  "serde_json",

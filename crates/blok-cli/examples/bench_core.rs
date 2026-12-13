@@ -87,6 +87,8 @@ async fn main() {
         version: Some("1.0.0".to_owned()),
         trigger: Some(Trigger {
             http: Some(HttpTrigger {
+                idempotency: None,
+                rate_limit: None,
                 method: HttpMethod::Post,
                 path: "/bench".to_owned(),
                 accept: None,
