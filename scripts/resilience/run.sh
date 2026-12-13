@@ -12,7 +12,7 @@
 #
 # Knobs: BLOK_RES_OUTAGE_S, BLOK_RES_LONG_OUTAGE_S, BLOK_RES_JOBS, BLOK_RES_RUNS, BLOK_SOAK_MINUTES,
 # BLOK_RESILIENCE_KEEP=1 keeps the Postgres data dir. Logs and samples go to $BLOK_RESILIENCE_OUT
-# (default target/resilience).
+# (default $CARGO_TARGET_DIR/resilience, else target/resilience).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -26,18 +26,20 @@ case "${1:-}" in
 esac
 
 free_gb=$(df -g / | awk 'NR==2 {print $4}')
-if [ "$free_gb" -lt 5 ]; then
+if [ "$free_gb" -lt "${BLOK_RESILIENCE_MIN_FREE_GB:-8}" ]; then
   echo "Only ${free_gb} GB free on /: not starting a build." >&2
   exit 1
 fi
 
-out="${BLOK_RESILIENCE_OUT:-target/resilience}"
+target="${CARGO_TARGET_DIR:-target}"
+out="${BLOK_RESILIENCE_OUT:-$target/resilience}"
 mkdir -p "$out"
+out=$(cd "$out" && pwd)
 cargo build --offline -p blok-cli --bin blokctl
-# A private copy: a shared target/ may be rebuilt by another checkout while replicas restart.
-cp target/debug/blokctl "$out/blokctl"
-export BLOK_RESILIENCE_BIN="$PWD/$out/blokctl"
-export BLOK_RESILIENCE_OUT="$PWD/$out"
+# A private copy: the target dir may be rebuilt by another checkout while replicas restart.
+cp "$target/debug/blokctl" "$out/blokctl"
+export BLOK_RESILIENCE_BIN="$out/blokctl"
+export BLOK_RESILIENCE_OUT="$out"
 
 status=0
 for test in "${tests[@]}"; do

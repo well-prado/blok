@@ -66,7 +66,7 @@ async fn two_replicas_under_mixed_load_stay_flat() {
         let sample = sample(minute, &db, &pg, [&a, &b], &sink).await;
         log_sample(&csv, &sample);
         samples.push(sample);
-        assert!(disk_free_gb() >= 4, "under 4 GB free on /: soak stopped");
+        assert!(disk_free_gb() >= 3, "under 3 GB free on /: soak stopped");
     }
     stop.store(true, Ordering::Relaxed);
     for worker in workers {
