@@ -98,6 +98,9 @@ pub const CODE_FORBIDDEN: &str = "forbidden";
 pub const CODE_INVALID_SIGNATURE: &str = "invalid_signature";
 pub const CODE_WORKFLOW_SUSPENDED: &str = "workflow_suspended";
 pub const CODE_LEASE_LOST: &str = "lease_lost";
+/// A request whose worker process died, hung or broke the protocol under it (ADR 0019). Retryable:
+/// a fresh worker takes the next attempt.
+pub const CODE_WORKER_LOST: &str = "worker_lost";
 
 impl BlokError {
     /// Constructs a canonical error with category-derived retryability.
@@ -271,8 +274,9 @@ impl BlokError {
     }
 
     /// True if this error may be retried when the node is marked idempotent (`PATTERN.md` step 7).
-    /// Only `unexpected` and `timeout` are retried; business errors are answers, never retried.
+    /// Only `unexpected`, `timeout` and `worker_lost` are retried; business errors are answers,
+    /// never retried.
     pub fn is_retryable_by_kernel(&self) -> bool {
-        self.code == CODE_UNEXPECTED || self.code == CODE_TIMEOUT
+        self.code == CODE_UNEXPECTED || self.code == CODE_TIMEOUT || self.code == CODE_WORKER_LOST
     }
 }

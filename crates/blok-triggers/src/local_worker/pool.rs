@@ -30,9 +30,7 @@ const ABANDON_GRACE: Duration = Duration::from_secs(2);
 const BOOT_TIMEOUT: Duration = Duration::from_secs(60);
 const EXITED: &str = "persistent worker exited before returning a response";
 
-/// The code a request gets when its worker dies, hangs or breaks the protocol under it. Retryable:
-/// a fresh worker takes the next attempt.
-pub const CODE_WORKER_LOST: &str = "worker_lost";
+pub use blok_domain::error::CODE_WORKER_LOST;
 
 fn worker_lost(why: String, node_id: &str) -> BlokError {
     BlokError::new(CODE_WORKER_LOST, why, node_id, ErrorCategory::Dependency)

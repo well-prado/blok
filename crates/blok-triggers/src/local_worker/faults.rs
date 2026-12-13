@@ -41,6 +41,7 @@ const JS: &str = r#"export default async function (input, ctx) {
   if (input.mode === "sql") await ctx.sql("SELECT 1");
   if (input.mode === "loop") for (;;) {}
   if (input.mode === "slow-first" && ctx.attempt === 1) await new Promise((resolve) => setTimeout(resolve, 1_000));
+  if (input.mode === "die-first" && ctx.attempt === 1) process.kill(process.pid, "SIGKILL");
   if (input.mode === "crash") {
     setTimeout(() => { throw new Error("thrown outside the handler"); }, 0);
     await sleep();
@@ -480,7 +481,36 @@ export default async function (input, ctx) {
 /// tells the retry from the first try.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_durable_retry_after_a_worker_death_keeps_the_step_key() {
-    let path = source("charge", "charge.mjs", CHARGE);
+    let (engine, clock, log) = charge_engine("charge");
+    let err = first_charge(&engine, "run_pay_1").await;
+    assert_eq!(err.code, blok_engine::CODE_RUN_RETRYING, "{err}");
+    clock.advance_ms(3_000);
+    let retried = engine.process_claimed(10).await.unwrap();
+    assert_eq!(retried.len(), 1, "the run is retried");
+    let output = retried[0].1.as_ref().unwrap();
+    assert_eq!(output["idempotencyKey"], "run_pay_1:charge");
+    assert_eq!(output["attempt"], 2, "the retry knows it is one");
+    let keys = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        keys, "run_pay_1:charge 1\nrun_pay_1:charge 2\n",
+        "both attempts sent one key"
+    );
+}
+
+/// A run resumed by hand (`resume_run`) after its worker died runs its step as attempt 2.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_manual_resume_after_a_worker_death_is_the_next_attempt() {
+    let (engine, _, log) = charge_engine("charge-resume");
+    first_charge(&engine, "run_pay_2").await;
+    let output = engine.resume_run("run_pay_2").await.unwrap();
+    assert_eq!(output["attempt"], 2, "the resume knows it is one");
+    let keys = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(keys, "run_pay_2:charge 1\nrun_pay_2:charge 2\n");
+}
+
+/// The `pay` workflow's engine, its clock, and the log its charge writes each attempt to.
+fn charge_engine(name: &str) -> (Engine, Arc<blok_engine::FixedClock>, PathBuf) {
+    let path = source(name, "charge.mjs", CHARGE);
     let log = path.with_file_name("charges.log");
     std::fs::write(&log, "").unwrap();
     let input = BTreeMap::from([("log".to_owned(), JsonSchema::kind("string"))]);
@@ -504,31 +534,30 @@ async fn a_durable_retry_after_a_worker_death_keeps_the_step_key() {
         .journal(Arc::new(blok_store_memory::MemoryStore::new()))
         .build()
         .unwrap();
+    (engine, clock, log)
+}
 
+/// Starts run `run_id`, whose worker dies in the charge: the run is released for a retry.
+async fn first_charge(engine: &Engine, run_id: &str) -> BlokError {
     let run = CallOptions {
-        run_id: Some("run_pay_1".to_owned()),
+        run_id: Some(run_id.to_owned()),
         ..CallOptions::default()
     };
     let err = engine
         .call_with_options("workflows/pay@1", json!({}), run)
         .await
         .unwrap_err();
-    assert_eq!(err.code, CODE_WORKER_LOST, "{err}");
-    clock.advance_ms(3_000);
-    let retried = engine.process_claimed(10).await.unwrap();
-    assert_eq!(retried.len(), 1, "the run is retried");
-    let output = retried[0].1.as_ref().unwrap();
-    assert_eq!(output["idempotencyKey"], "run_pay_1:charge");
-    assert_eq!(output["attempt"], 2, "the retry knows it is one");
-    let keys = std::fs::read_to_string(&log).unwrap();
+    let cause = err.extra.as_ref().and_then(|e| e.details.as_ref());
     assert_eq!(
-        keys, "run_pay_1:charge 1\nrun_pay_1:charge 2\n",
-        "both attempts sent one key"
+        cause.map(|d| &d["cause"]),
+        Some(&json!(CODE_WORKER_LOST)),
+        "{err}"
     );
+    err
 }
 
-/// An idempotent step retried in-process after its timeout runs again as attempt 2, on the same
-/// worker, with the same step key.
+/// An idempotent step retried in-process, after its timeout or its worker's death (`worker_lost`),
+/// runs again as attempt 2, with the same step key.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_in_process_retry_sees_the_next_attempt() {
     let lang = scripted(LocalWorkerKind::NodeJs, &[]);
@@ -544,10 +573,12 @@ async fn an_in_process_retry_sees_the_next_attempt() {
         key: Some("retry".to_owned()),
         ..CallOptions::default()
     };
-    let out = engine
-        .call_with_options("test/retry@1", json!({ "mode": "slow-first" }), step)
-        .await
-        .unwrap();
-    assert_eq!(out["attempt"], 2, "the timed-out try was attempt 1");
-    assert_eq!(out["stepKey"], "run_retry:retry");
+    for mode in ["slow-first", "die-first"] {
+        let out = engine
+            .call_with_options("test/retry@1", json!({ "mode": mode }), step.clone())
+            .await
+            .unwrap_or_else(|err| panic!("{mode}: {err}"));
+        assert_eq!(out["attempt"], 2, "{mode}: the failed try was attempt 1");
+        assert_eq!(out["stepKey"], "run_retry:retry", "{mode}");
+    }
 }

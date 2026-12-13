@@ -1,7 +1,9 @@
 //! The lines the host writes to a worker and the frames it reads back (ADR 0019, ADR 0025).
 
 use blok_domain::{BlokError, DB_READ};
-use blok_engine::{NodeContext, ResolvedConnections, SqlResult, SqlStatement};
+use blok_engine::{
+    CODE_SQL_EXPECT_FAILED, NodeContext, ResolvedConnections, SqlResult, SqlStatement,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -232,6 +234,11 @@ pub(super) async fn answer_call(frame: &WorkerResponse, ctx: &NodeContext, id: u
             ok: true,
             results,
         },
+        // A failed `expect` is the handler's answer to give (ADR 0027); any other failure is
+        // the database's, `sql_error` (ADR 0020).
+        Err(err) if err.code == CODE_SQL_EXPECT_FAILED => {
+            CallReply::refused(id, CODE_SQL_EXPECT_FAILED, err.message)
+        }
         Err(err) => CallReply::refused(id, "sql_error", err.message),
     }
 }

@@ -3,12 +3,8 @@
 use std::sync::Arc;
 
 use blok_domain::{BlokError, CODE_LEASE_LOST};
-use blok_engine::{CallOptions, Clock, DispatchItem, DispatchStore, Engine};
+use blok_engine::{CODE_RUN_RETRYING, CallOptions, Clock, DispatchItem, DispatchStore, Engine};
 use serde_json::{Value, json};
-
-/// The error of a run that carries on without this attempt: another holder runs it
-/// (`lease_lost`), or its engine retries it (`run_retrying`, ADR 0022).
-const RUN_GOES_ON: [&str; 2] = [CODE_LEASE_LOST, "run_retrying"];
 
 /// Result of processing a single claimed queue job.
 #[derive(Debug)]
@@ -140,15 +136,18 @@ impl QueueWorker {
             }
             Err(error) => error,
         };
-        // The run lives on: the job keeps its claim until it runs out and then comes back to a
-        // free run. Releasing it now would spin on the run (and its attempts) meanwhile.
-        if RUN_GOES_ON.contains(&error.code.as_str()) {
+        // Another replica holds the job's run: the job keeps its claim until it runs out, then
+        // comes back to a free run. Released now, it would be claimed again at once, over and over.
+        if held_elsewhere(&error) {
             return Ok(QueueJobOutcome::Retried {
                 job_id: item.id,
                 error,
             });
         }
-        if error.retryable && item.attempts < self.max_attempts {
+        // `run_retrying`: the engine released the run for another try, which it counts by the
+        // run's own attempts (ADR 0022), so a claim that only waited above never uses one up.
+        if error.code == CODE_RUN_RETRYING || (error.retryable && item.attempts < self.max_attempts)
+        {
             self.dispatch
                 .release_claim(&item.id, &self.worker_id)
                 .await?;
@@ -165,16 +164,45 @@ impl QueueWorker {
     }
 }
 
+/// The job's run is held by another replica: refused at its start (`lease_lost`), or stopped
+/// mid-run when its lease went to another (`run_retrying` caused by `lease_lost`).
+fn held_elsewhere(error: &BlokError) -> bool {
+    let cause = || {
+        let details = error.extra.as_ref()?.details.as_ref()?;
+        details.get("cause")?.as_str().map(ToOwned::to_owned)
+    };
+    error.code == CODE_LEASE_LOST
+        || (error.code == CODE_RUN_RETRYING && cause().as_deref() == Some(CODE_LEASE_LOST))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use blok_domain::ErrorCategory;
-    use blok_engine::{DispatchStatus, EngineBuilder, FixedClock};
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use async_trait::async_trait;
+    use blok_domain::{ErrorCategory, JsonSchema, NodeContract};
+    use blok_engine::{
+        DispatchStatus, EngineBuilder, FixedClock, NodeContext, NodeHandler, RunJournal,
+    };
     use blok_store_memory::MemoryStore;
 
     use super::*;
 
     const LEASE_MS: u64 = 30_000;
+
+    fn job() -> DispatchItem {
+        DispatchItem {
+            id: "job_1".to_owned(),
+            queue: "q".to_owned(),
+            payload: json!({}),
+            status: DispatchStatus::Pending,
+            claimed_by: None,
+            lease_until_ms: None,
+            attempts: 0,
+            created_at_ms: 1_000,
+        }
+    }
 
     /// A job claimed on its last attempt, and the worker that holds it.
     async fn claimed(store: &Arc<MemoryStore>) -> (QueueWorker, DispatchItem) {
@@ -184,40 +212,67 @@ mod tests {
         let worker = QueueWorker::new(Arc::new(engine), dispatch, clock, "q", "wf", "w1")
             .with_lease_ms(LEASE_MS)
             .with_max_attempts(1);
-        let job = DispatchItem {
-            id: "job_1".to_owned(),
-            queue: "q".to_owned(),
-            payload: json!({}),
-            status: DispatchStatus::Pending,
-            claimed_by: None,
-            lease_until_ms: None,
-            attempts: 0,
-            created_at_ms: 1_000,
-        };
-        store.enqueue(&job).await.unwrap();
+        store.enqueue(&job()).await.unwrap();
         let item = store.claim_next("q", "w1", LEASE_MS, 1_000).await.unwrap();
         (worker, item.unwrap())
     }
 
-    /// A4: a job whose run another replica holds (its claim ran out first), or whose engine
-    /// retries it, was completed as failed and never ran again. It keeps its claim, even on
-    /// its last attempt, and comes back once the claim runs out.
+    /// A4: a job whose run another replica holds (its claim ran out first) was completed as
+    /// failed and never ran again. It keeps its claim, even on its last attempt, and comes back
+    /// once the claim runs out.
     #[tokio::test]
-    async fn a_job_whose_run_goes_on_elsewhere_comes_back() {
-        for code in RUN_GOES_ON {
-            let store = Arc::new(MemoryStore::new());
-            let (worker, item) = claimed(&store).await;
-            let error = BlokError::new(code, "run held", "engine", ErrorCategory::Conflict);
-            let outcome = worker.settle(item, Err(error)).await.unwrap();
-            assert!(
-                matches!(outcome, QueueJobOutcome::Retried { .. }),
-                "{code}: {outcome:?}"
-            );
-            let early = store.claim_next("q", "w2", LEASE_MS, 2_000).await.unwrap();
-            assert!(early.is_none(), "{code}: the claim holds until it runs out");
-            let back = store.claim_next("q", "w2", LEASE_MS, 31_000).await.unwrap();
-            assert_eq!(back.map(|j| j.id).as_deref(), Some("job_1"), "{code}");
-        }
+    async fn a_job_whose_run_another_replica_holds_comes_back() {
+        let store = Arc::new(MemoryStore::new());
+        let (worker, item) = claimed(&store).await;
+        let error = BlokError::lease_lost("job:job_1", "engine");
+        let outcome = worker.settle(item, Err(error)).await.unwrap();
+        assert!(
+            matches!(outcome, QueueJobOutcome::Retried { .. }),
+            "{outcome:?}"
+        );
+        let early = store.claim_next("q", "w2", LEASE_MS, 2_000).await.unwrap();
+        assert!(early.is_none(), "the claim holds until it runs out");
+        let back = store.claim_next("q", "w2", LEASE_MS, 31_000).await.unwrap();
+        assert_eq!(back.map(|j| j.id).as_deref(), Some("job_1"));
+    }
+
+    /// A run stopped because another replica took its lease (`run_retrying` caused by
+    /// `lease_lost`) keeps its job's claim too.
+    #[tokio::test]
+    async fn a_run_whose_lease_went_elsewhere_keeps_its_claim() {
+        let store = Arc::new(MemoryStore::new());
+        let (worker, item) = claimed(&store).await;
+        let error = BlokError::new(CODE_RUN_RETRYING, "lost", "engine", ErrorCategory::Conflict)
+            .with_details(json!({ "runId": "job:job_1", "cause": CODE_LEASE_LOST }));
+        let outcome = worker.settle(item, Err(error)).await.unwrap();
+        assert!(
+            matches!(outcome, QueueJobOutcome::Retried { .. }),
+            "{outcome:?}"
+        );
+        let early = store.claim_next("q", "w2", LEASE_MS, 2_000).await.unwrap();
+        assert!(early.is_none(), "the claim holds until it runs out");
+    }
+
+    /// A run its engine released for a retry (`run_retrying`) frees its job at once, even on the
+    /// job's last attempt: the engine counts the tries.
+    #[tokio::test]
+    async fn a_run_the_engine_retries_frees_its_job_at_once() {
+        let store = Arc::new(MemoryStore::new());
+        let (worker, item) = claimed(&store).await;
+        let error = BlokError::new(
+            CODE_RUN_RETRYING,
+            "again",
+            "engine",
+            ErrorCategory::Dependency,
+        )
+        .with_details(json!({ "runId": "job:job_1", "cause": "timeout" }));
+        let outcome = worker.settle(item, Err(error)).await.unwrap();
+        assert!(
+            matches!(outcome, QueueJobOutcome::Retried { .. }),
+            "{outcome:?}"
+        );
+        let back = store.claim_next("q", "w2", LEASE_MS, 1_000).await.unwrap();
+        assert_eq!(back.map(|j| j.id).as_deref(), Some("job_1"));
     }
 
     /// Any other failure on the last attempt still ends the job.
@@ -230,5 +285,122 @@ mod tests {
         assert!(matches!(outcome, QueueJobOutcome::FailedPermanent { .. }));
         let again = store.claim_next("q", "w2", LEASE_MS, 31_000).await.unwrap();
         assert!(again.is_none(), "completed");
+    }
+
+    const MAX: u32 = 3;
+
+    /// Hangs on its first call (the replica running it dies), then fails retryably every time.
+    struct Flaky(AtomicU32, NodeContract);
+
+    #[async_trait]
+    impl NodeHandler for Flaky {
+        fn contract(&self) -> &NodeContract {
+            &self.1
+        }
+
+        async fn run(&self, _: Value, _: &NodeContext) -> Result<Value, BlokError> {
+            if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+                std::future::pending::<()>().await;
+            }
+            Err(BlokError::new(
+                "flaky",
+                "down",
+                "q/flaky@1",
+                ErrorCategory::Dependency,
+            ))
+        }
+    }
+
+    fn engine(
+        flaky: &Arc<Flaky>,
+        store: &Arc<MemoryStore>,
+        clock: &Arc<FixedClock>,
+    ) -> Arc<Engine> {
+        let workflow = serde_json::from_value(json!({
+            "name": "flaky",
+            "steps": [{ "name": "flaky", "node": "q/flaky@1" }]
+        }))
+        .unwrap();
+        let (engine, _) = EngineBuilder::new()
+            .node(Arc::clone(flaky) as Arc<dyn NodeHandler>)
+            .workflow("workflows/flaky@1", workflow)
+            .clock(Arc::clone(clock) as Arc<dyn Clock>)
+            .journal(Arc::clone(store) as Arc<dyn RunJournal>)
+            .build()
+            .unwrap();
+        Arc::new(engine)
+    }
+
+    /// Note 4: a claim that only waited for a run another replica held (A4) does not use up one of
+    /// the job's tries. Replica B claims the job, runs it and dies; its claim runs out before the
+    /// run's lease, so replica A's first claim only waits. The job still gets `MAX` real tries.
+    #[tokio::test]
+    async fn a_claim_that_only_waited_uses_no_try() {
+        let store = Arc::new(MemoryStore::new());
+        let clock = Arc::new(FixedClock::new(1_000));
+        let mut contract = NodeContract::new("q/flaky@1", open(), open());
+        contract.errors.push("flaky".to_owned());
+        let flaky = Arc::new(Flaky(AtomicU32::new(0), contract));
+        store.enqueue(&job()).await.unwrap();
+
+        // Replica B: claims the job (10 s), starts its run (30 s lease) and dies in the node.
+        store
+            .claim_next("q", "b", 10_000, 1_000)
+            .await
+            .unwrap()
+            .unwrap();
+        let b = engine(&flaky, &store, &clock);
+        let opts = CallOptions {
+            run_id: Some("job:job_1".to_owned()),
+            caller_retries: Some(MAX),
+            ..CallOptions::default()
+        };
+        let dying = tokio::spawn(async move {
+            b.call_with_options("workflows/flaky@1", json!({}), opts)
+                .await
+        });
+        while flaky.0.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+        dying.abort();
+
+        let dispatch = Arc::clone(&store) as Arc<dyn DispatchStore>;
+        let a = QueueWorker::new(
+            engine(&flaky, &store, &clock),
+            dispatch,
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            "q",
+            "workflows/flaky@1",
+            "a",
+        )
+        .with_lease_ms(30_000)
+        .with_max_attempts(MAX);
+        clock.advance_ms(11_000);
+        let waited = a.poll_once().await.unwrap().unwrap();
+        assert!(
+            matches!(&waited, QueueJobOutcome::Retried { error, .. } if error.code == CODE_LEASE_LOST),
+            "{waited:?}"
+        );
+        clock.advance_ms(31_000);
+        let mut outcomes = Vec::new();
+        while let Some(outcome) = a.poll_once().await.unwrap() {
+            outcomes.push(outcome);
+        }
+        assert_eq!(
+            flaky.0.load(Ordering::SeqCst),
+            MAX,
+            "every try ran: {outcomes:?}"
+        );
+        assert!(
+            matches!(
+                outcomes.last(),
+                Some(QueueJobOutcome::FailedPermanent { .. })
+            ),
+            "{outcomes:?}"
+        );
+    }
+
+    fn open() -> JsonSchema {
+        JsonSchema::object(std::collections::BTreeMap::new(), vec![])
     }
 }

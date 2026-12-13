@@ -20,8 +20,8 @@ use std::time::Instant;
 use async_trait::async_trait;
 use blok_domain::{BlokError, JsonSchema, NodeContract};
 use blok_engine::{
-    CallOptions, Engine, EngineBuilder, NodeContext, NoopLogger, SqlGateway, SqlResult,
-    SqlStatement,
+    CODE_SQL_EXPECT_FAILED, CallOptions, Engine, EngineBuilder, NodeContext, NoopLogger,
+    SqlGateway, SqlResult, SqlStatement,
 };
 use blok_store_sql::SqlStore;
 use blok_triggers::{
@@ -63,6 +63,7 @@ fn contract(id: &str) -> NodeContract {
     );
     contract.errors.push("forbidden_name".to_owned());
     contract.errors.push("sql_error".to_owned());
+    contract.errors.push(CODE_SQL_EXPECT_FAILED.to_owned());
     contract.effects.push("db".to_owned());
     contract
 }
@@ -178,6 +179,14 @@ async fn prove_calls(engine: &Engine, lang: PolyLang) {
         "{} ctx.sql error: {err}",
         lang.slug()
     );
+    // ADR 0027: `expect` reaches the host as written and its failure keeps its own code.
+    let err = step(engine, "expect").await.unwrap_err();
+    assert_eq!(
+        err.code,
+        CODE_SQL_EXPECT_FAILED,
+        "{} ctx.sql expect: {err}",
+        lang.slug()
+    );
     let after = step(engine, "Grace").await.unwrap();
     assert_eq!(after["greeting"], "Hello, Grace!");
     assert_eq!(
@@ -195,6 +204,7 @@ def execute(input, ctx)
   puts "ruby debug log must go to stderr"
   raise BlokError.new("forbidden_name", "forbidden name") if input["name"] == "bad"
   ctx["sql"].call([{ "sql" => "SELECT 1" }, { "sql" => "SELECT nope FROM missing_table" }]) if input["name"] == "sql"
+  ctx["sql"].call([{ "sql" => "SELECT 1", "expect" => { "rows" => 2 } }]) if input["name"] == "expect"
   greeting = ctx["sql"].call("SELECT 'Hello, ' || $1 || '!' AS greeting", [input["name"]])["rows"][0]["greeting"]
   { "greeting" => greeting, "node" => ctx["nodeId"], "pid" => Process.pid, "stepKey" => ctx["stepKey"], "attempt" => ctx["attempt"] }
 end
@@ -220,6 +230,9 @@ return function (array $input, array $ctx) {
     if ($input['name'] === 'sql') {
         $ctx['sql']([['sql' => 'SELECT 1'], ['sql' => 'SELECT nope FROM missing_table']]);
     }
+    if ($input['name'] === 'expect') {
+        $ctx['sql']([['sql' => 'SELECT 1', 'expect' => ['rows' => 2]]]);
+    }
     $greeting = $ctx['sql']("SELECT 'Hello, ' || \$1 || '!' AS greeting", [$input['name']])['rows'][0]['greeting'];
     return ['greeting' => $greeting, 'node' => $ctx['nodeId'], 'pid' => getmypid(), 'stepKey' => $ctx['stepKey'], 'attempt' => $ctx['attempt']];
 };
@@ -242,6 +255,7 @@ defmodule Greet do
     IO.puts("elixir debug log must go to stderr")
     if input["name"] == "bad", do: raise(Blok.Error, code: "forbidden_name", message: "forbidden name")
     if input["name"] == "sql", do: ctx["sql"].([%{"sql" => "SELECT 1"}, %{"sql" => "SELECT nope FROM missing_table"}], [])
+    if input["name"] == "expect", do: ctx["sql"].([%{"sql" => "SELECT 1", "expect" => %{"rows" => 2}}], [])
     [row] = ctx["sql"].("SELECT 'Hello, ' || $1 || '!' AS greeting", [input["name"]])["rows"]
     %{"greeting" => row["greeting"], "node" => ctx["nodeId"], "pid" => String.to_integer(System.pid()), "stepKey" => ctx["stepKey"], "attempt" => ctx["attempt"]}
   end
@@ -282,6 +296,10 @@ func Execute(input map[string]any, ctx map[string]any) (any, error) {
 		_, err := sql([]map[string]any{{"sql": "SELECT 1"}, {"sql": "SELECT nope FROM missing_table"}})
 		return nil, err
 	}
+	if name == "expect" {
+		_, err := sql([]map[string]any{{"sql": "SELECT 1", "expect": map[string]any{"rows": 2}}})
+		return nil, err
+	}
 	res, err := sql(`SELECT 'Hello, ' || $1 || '!' AS greeting`, name)
 	if err != nil {
 		return nil, err
@@ -305,6 +323,9 @@ pub fn execute(input: Value, ctx: Value) -> Result<Value, NodeError> {
     }
     if name == "sql" {
         sql(json!([{ "sql": "SELECT 1" }, { "sql": "SELECT nope FROM missing_table" }]), Value::Null)?;
+    }
+    if name == "expect" {
+        sql(json!([{ "sql": "SELECT 1", "expect": { "rows": 2 } }]), Value::Null)?;
     }
     let res = sql("SELECT 'Hello, ' || $1 || '!' AS greeting", json!([name]))?;
     Ok(json!({ "greeting": res["rows"][0]["greeting"], "node": ctx["nodeId"], "pid": std::process::id(), "stepKey": ctx["stepKey"], "attempt": ctx["attempt"] }))
@@ -588,6 +609,7 @@ func execute(_ input: [String: Any], _ ctx: [String: Any]) throws -> Any {
     if name == "bad" { throw NodeError(code: "forbidden_name", message: "forbidden name") }
     let sql = ctx["sql"] as! (Any, [Any]) throws -> Any
     if name == "sql" { _ = try sql([["sql": "SELECT 1"], ["sql": "SELECT nope FROM missing_table"]], []) }
+    if name == "expect" { _ = try sql([["sql": "SELECT 1", "expect": ["rows": 2]]], []) }
     let res = try sql("SELECT 'Hello, ' || $1 || '!' AS greeting", [name]) as! [String: Any]
     let greeting = (res["rows"] as! [[String: Any]])[0]["greeting"] as! String
     return ["greeting": greeting, "node": ctx["nodeId"] as? String ?? "", "pid": Int(ProcessInfo.processInfo.processIdentifier), "stepKey": ctx["stepKey"] as? String ?? "", "attempt": ctx["attempt"] as? Int ?? 0]
@@ -630,6 +652,7 @@ public final class Greet {
         if (name.equals("bad")) throw new NodeError("forbidden_name", "forbidden name");
         BiFunction<Object, Object, Object> sql = (BiFunction<Object, Object, Object>) ctx.get("sql");
         if (name.equals("sql")) sql.apply(List.of(Map.of("sql", "SELECT 1"), Map.of("sql", "SELECT nope FROM missing_table")), null);
+        if (name.equals("expect")) sql.apply(List.of(Map.of("sql", "SELECT 1", "expect", Map.of("rows", 2))), null);
         Map<String, Object> res = (Map<String, Object>) sql.apply("SELECT 'Hello, ' || $1 || '!' AS greeting", List.of(name));
         Object greeting = ((List<Map<String, Object>>) res.get("rows")).get(0).get("greeting");
         return Map.of("greeting", greeting, "node", ctx.get("nodeId"), "pid", ProcessHandle.current().pid(), "stepKey", ctx.get("stepKey"), "attempt", ctx.get("attempt"));
@@ -651,6 +674,7 @@ fun execute(input: Map<String, Any?>, ctx: Map<String, Any?>): Any? {
     @Suppress("UNCHECKED_CAST")
     val sql = ctx["sql"] as java.util.function.BiFunction<Any?, Any?, Any?>
     if (name == "sql") sql.apply(listOf(mapOf("sql" to "SELECT 1"), mapOf("sql" to "SELECT nope FROM missing_table")), null)
+    if (name == "expect") sql.apply(listOf(mapOf("sql" to "SELECT 1", "expect" to mapOf("rows" to 2))), null)
     @Suppress("UNCHECKED_CAST")
     val res = sql.apply("SELECT 'Hello, ' || \$1 || '!' AS greeting", listOf(name)) as Map<String, Any?>
     @Suppress("UNCHECKED_CAST")
@@ -685,6 +709,7 @@ public static class Greet
         var name = input["name"]?.GetValue<string>() ?? "";
         if (name == "bad") throw new NodeError("forbidden_name", "forbidden name");
         if (name == "sql") Blok.Sql(new JsonArray(new JsonObject { ["sql"] = "SELECT 1" }, new JsonObject { ["sql"] = "SELECT nope FROM missing_table" }));
+        if (name == "expect") Blok.Sql(new JsonArray(new JsonObject { ["sql"] = "SELECT 1", ["expect"] = new JsonObject { ["rows"] = 2 } }));
         var greeting = Blok.Sql("SELECT 'Hello, ' || $1 || '!' AS greeting", name)["rows"]![0]!["greeting"]!.GetValue<string>();
         return new Dictionary<string, object?>
         {
@@ -724,6 +749,7 @@ Future<Map<String, Object?>> execute(Map<String, dynamic> input, Map<String, dyn
   if (name == 'bad') throw NodeError('forbidden_name', 'forbidden name');
   final sql = ctx['sql'];
   if (name == 'sql') await sql([{'sql': 'SELECT 1'}, {'sql': 'SELECT nope FROM missing_table'}]);
+  if (name == 'expect') await sql([{'sql': 'SELECT 1', 'expect': {'rows': 2}}]);
   final res = await sql("SELECT 'Hello, ' || \$1 || '!' AS greeting", [name]) as Map;
   return {'greeting': res['rows'][0]['greeting'], 'node': ctx['nodeId'], 'pid': pid, 'stepKey': ctx['stepKey'], 'attempt': ctx['attempt']};
 }

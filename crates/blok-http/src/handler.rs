@@ -6,7 +6,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
-use blok_domain::error::{CODE_INVALID_INPUT, CODE_INVALID_SIGNATURE, CODE_NOT_IMPLEMENTED};
+use blok_domain::error::{
+    CODE_INVALID_INPUT, CODE_INVALID_SIGNATURE, CODE_NOT_IMPLEMENTED, CODE_WORKER_LOST,
+};
 use blok_domain::{AuthMode, AuthPolicy, HttpMethod, Principal, SignatureConfig, Workflow};
 use blok_engine::{CallOptions, Clock, Engine, Logger, NoopLogger, RunJournal, SystemClock};
 use serde::{Deserialize, Serialize};
@@ -409,14 +411,21 @@ pub(crate) fn error_to_answer(
         .copied()
         .or_else(|| default_http_status(&err.code));
     if let Some(status) = mapped {
-        HttpAnswer::json(
+        let mut answer = HttpAnswer::json(
             status,
             json!({
                 "error": err.code,
                 "message": err.message,
                 "node": err.node,
             }),
-        )
+        );
+        // A fresh worker is up within milliseconds (ADR 0019): the caller may try again at once.
+        if err.code == CODE_WORKER_LOST {
+            answer
+                .headers
+                .push(("retry-after".to_owned(), "1".to_owned()));
+        }
+        answer
     } else {
         options.log.error(&format!(
             "{} failed with \"{}\" at {}: {}",
@@ -511,6 +520,7 @@ fn default_http_status(code: &str) -> Option<u16> {
     match code {
         CODE_INVALID_INPUT => Some(400),
         CODE_NOT_IMPLEMENTED => Some(501),
+        CODE_WORKER_LOST => Some(503),
         _ => None,
     }
 }
@@ -534,6 +544,23 @@ mod tests {
             idempotency: None,
             rate_limit: None,
         }
+    }
+
+    #[test]
+    fn a_lost_worker_is_503_with_retry_after() {
+        let err = BlokError::new(
+            CODE_WORKER_LOST,
+            "worker pid 7 was killed by signal 9",
+            "pay/charge@1",
+            ErrorCategory::Dependency,
+        );
+        let ans = error_to_answer(&binding(), &err, &AnswerOptions::default());
+        assert_eq!(ans.status, 503);
+        assert_eq!(
+            ans.headers,
+            vec![("retry-after".to_owned(), "1".to_owned())]
+        );
+        assert_eq!(ans.body["error"], CODE_WORKER_LOST);
     }
 
     #[test]

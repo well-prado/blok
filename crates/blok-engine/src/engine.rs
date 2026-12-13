@@ -505,7 +505,8 @@ impl Engine {
             })
             .await?;
         let fence = self.fence_of(run_id, &lease)?;
-        self.run_held(record, fence).await
+        // The lease start_run returned: its attempt counts this resume.
+        self.run_held(RunRecord { lease, ..record }, fence).await
     }
 
     /// Replays a run this engine holds, first passing the wait it was suspended at.
