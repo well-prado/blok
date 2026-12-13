@@ -8,8 +8,34 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.2] — 2026-12-13
+
+Durable runs v2, workflows written in TypeScript and Rust, workers that take many requests at once, and
+`blokctl dev --vm`.
+
 ### Added
 
+- **Durable runs v2** ([ADR 0022](docs/architecture/adr-0022-durable-runs-v2.md)):
+  - A run finishes on the workflow version it started with, so an edit reaches new runs only.
+  - Runs hold a lease. `serve --workers` claims due and orphaned runs, so a replica killed mid-run is
+    finished by another without repeating an effect.
+  - Every run write is fenced: the first write wins.
+  - A retryable step error retries the run with backoff, up to the contract's `retries` + 1 attempts (else 5).
+  - Run keys, signals, and `wait: {event, timeout?}`. A signal is sent by the `run/signal@1` node or by
+    `POST /__blok/api/runs/:id/signals/:name`, and read as `${<waitName>.payload}`.
+- **Workflows as code** ([ADR 0023](docs/architecture/adr-0023-workflows-as-code.md)): a `.rs` file under
+  `workflows/` holding one `#[workflow] async fn`, or a `.ts` file holding `export default workflow(..)`, is
+  loaded like a JSON workflow and compiles to the same graph.
+- Conditions join comparisons with `&&`, `||` and `!`.
+- **One worker, many requests** ([ADR 0025](docs/architecture/adr-0025-one-worker-many-requests.md)):
+  Node.js, Bun and Rust workers take many requests at once while they wait on the host. Module-level
+  state in those handlers must be safe to share.
+- A Rust node reads and returns its own types ([ADR 0024](docs/architecture/adr-0024-one-tree-per-crossing.md)
+  phase 2).
+- **`blokctl dev --vm`** ([ADR 0026](docs/architecture/adr-0026-dev-workers-in-a-microvm.md)): the Node.js
+  and Bun workers run in a libkrun microVM built from the production image's steps, with the project's
+  packages installed for Linux. On first use, `blokctl` downloads libkrun and `blok-vm` from the
+  `blok-vm-v1` release (macOS arm64, Linux x64 and arm64) and checks their SHA-256.
 - `install.sh` installs `blokctl` from the GitHub releases after checking its SHA-256:
   `curl -fsSL https://raw.githubusercontent.com/well-prado/blok/main/install.sh | sh`.
 - Homebrew: `brew install well-prado/tap/blokctl`.
@@ -18,12 +44,33 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Changed
 
+- A run is durable (journaled, resumed after a crash) only when its workflow has a `wait`, an `undo`, or a
+  step whose node declares effects other than `db.read`, or when its caller holds it by key or retries it.
+  Other runs keep their trace but write no journal, so declare effects honestly.
+- `effects: ["db.read"]` lends the node a read-only database connection.
+- Each language's worker pool is eight per CPU (8 to 32; `BLOK_WORKER_POOL_SIZE` up to 64), and a request
+  no longer queues behind a busy worker while a slot is free.
 - `blokctl deploy init` builds on `ghcr.io/well-prado/blokctl:<its own version>` instead of
   `wellnz/blokctl:latest`, so a deployed app runs the `blokctl` that generated it. With 3.0.0-beta.1, pass
   `--base-image ghcr.io/well-prado/blokctl:3.0.0-beta.1` to get the same.
+- The image `deploy init` writes installs the project's JS packages (`npm ci --omit=dev`, or
+  `bun install --production`) and uses Node.js 26 LTS.
+- The host schema is a list of versioned migrations in `blok_schema_migrations`. A database made by an older
+  `blokctl` upgrades on connect.
+
+### Performance
+
+- On Laravel Rust's Chirper benchmark with one vCPU, a read-only feed serves twice the requests it did, and a
+  route reading one record costs 0.336 ms of CPU per request against Laravel Rust's 0.324 ms.
+- A step's output is held once, not copied.
+- Traces are written a batch at a time, in a few statements.
+- A pooled Postgres connection is pinged only after it sat idle a minute.
+- A WASI component's SHA-256 is verified once, when it is compiled.
 
 ### Fixed
 
+- A backlog of traces no longer runs Postgres out of locks.
+- Several stores opening one new SQLite file at once no longer fail with `database is locked`.
 - The PyO3 wheels take their version from the Cargo workspace (`3.0.0b1`). The first wheels attached to
   3.0.0-beta.1 said `3.0.0a0` and were replaced.
 
@@ -74,5 +121,6 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.1...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.2...HEAD
+[3.0.0-beta.2]: https://github.com/well-prado/blok/compare/v3.0.0-beta.1...v3.0.0-beta.2
 [3.0.0-beta.1]: https://github.com/well-prado/blok/releases/tag/v3.0.0-beta.1
