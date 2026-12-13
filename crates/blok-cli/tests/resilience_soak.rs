@@ -79,7 +79,48 @@ async fn two_replicas_under_mixed_load_stay_flat() {
         b.log()
     );
     audit_all(&db, &prefix).await;
+    leftovers(&db).await;
     flat(&samples);
+}
+
+/// What is left in the journal once the load stopped and every run settled: no run may still be
+/// running or waiting, no job pending or claimed, and no signal untaken.
+async fn leftovers(db: &Db) {
+    let group = |table: &str| {
+        format!("SELECT status, COUNT(*) AS n FROM {table} GROUP BY status ORDER BY status")
+    };
+    let pairs = |rows: Vec<serde_json::Map<String, Value>>| -> Vec<(String, i64)> {
+        rows.iter()
+            .map(|r| {
+                (
+                    r["status"].as_str().unwrap_or("?").to_owned(),
+                    as_i64(&r["n"]),
+                )
+            })
+            .collect()
+    };
+    let runs = pairs(db.rows(&group("blok_runs"), vec![]).await);
+    let jobs = pairs(db.rows(&group("blok_dispatch"), vec![]).await);
+    let untaken = "SELECT COUNT(*) AS n FROM blok_run_signals WHERE taken_by IS NULL";
+    let untaken = db.count(untaken, vec![]).await;
+    println!("RESULT soak/leftover: runs={runs:?} jobs={jobs:?} untaken_signals={untaken}");
+    let open = |set: &[(String, i64)], names: &[&str]| -> i64 {
+        set.iter()
+            .filter(|(s, _)| names.contains(&s.as_str()))
+            .map(|(_, n)| n)
+            .sum()
+    };
+    assert_eq!(
+        open(&runs, &["running", "waiting", "unwinding", "queued"]),
+        0,
+        "runs left open: {runs:?}"
+    );
+    assert_eq!(
+        open(&jobs, &["pending", "claimed"]),
+        0,
+        "jobs left open: {jobs:?}"
+    );
+    assert_eq!(untaken, 0, "signals never taken");
 }
 
 /// The mixed load: each task loops one kind of call with a pause, about 20 calls a second in all.
