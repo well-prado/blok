@@ -128,6 +128,7 @@ fn init_project(
         defaults: ProjectDefaultsConfig::default(),
         env: Vec::new(),
         retention: None,
+        redact: Vec::new(),
     }
     .save(project_dir)?;
     write_starter_files(project_dir, starter)?;

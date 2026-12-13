@@ -67,6 +67,10 @@ pub struct BlokProjectConfig {
     /// How long finished runs are kept (ADR 0029), kept as written so saving blok.json keeps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retention: Option<serde_json::Value>,
+    /// Key names the logs and the Studio run API hide, besides `blok_engine::DEFAULT_REDACT_KEYS`
+    /// (ADR 0030). Matched at any depth, ignoring case, `_` and `-`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub redact: Vec<String>,
 }
 
 /// Prefix that exposes a process environment variable to workflows without declaring it.
@@ -459,6 +463,20 @@ pub(crate) fn cli_io(op: &str, err: &std::io::Error) -> BlokError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redact_names_in_blok_json_add_to_the_default_list() {
+        let project: BlokProjectConfig =
+            serde_json::from_str(r#"{"name":"demo","version":"0.1.0","redact":["iban","taxId"]}"#)
+                .unwrap();
+        let redactor = blok_engine::Redactor::new(&project.redact);
+        assert!(redactor.hides("IBAN") && redactor.hides("tax_id") && redactor.hides("password"));
+        assert!(!redactor.hides("email"));
+        let old: BlokProjectConfig =
+            serde_json::from_str(r#"{"name":"demo","version":"0.1.0"}"#).unwrap();
+        assert_eq!(old.redact, Vec::<String>::new());
+        assert!(!serde_json::to_string(&old).unwrap().contains("redact"));
+    }
 
     #[test]
     fn workflow_env_keeps_only_blok_public_and_declared_names() {

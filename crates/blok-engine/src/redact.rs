@@ -1,13 +1,157 @@
-//! Credential redaction for trigger payloads before they reach durable storage (`RunJournal`).
+//! Credential redaction, at two points.
 //!
-//! A run header keeps the trigger input so Studio can show it and `resume_run` can replay it.
-//! Credentials must never land there: the authenticated `Principal` is stored on its own, and
-//! secrets reach nodes only through contract-declared `connections` (S10).
+//! Before storage (`redact_run_input`): a run header keeps the trigger input so `resume_run` can
+//! replay it, so credential headers and cookies never land there: the authenticated `Principal`
+//! is stored on its own, and secrets reach nodes only through `connections` (S10).
+//!
+//! Before people and tools read (`Redactor`, ADR 0030): the Studio run API and the logs hide
+//! sensitive keys at any depth. The journal keeps the real values, which a replay needs.
+
+use std::borrow::Cow;
+use std::sync::Arc;
 
 use serde_json::Value;
 
+use crate::ports::Logger;
+
 /// Value persisted in place of a redacted credential.
 pub const REDACTED: &str = "[REDACTED]";
+
+/// Keys whose values observers never see, on top of a project's `blok.json` `"redact"` list.
+pub const DEFAULT_REDACT_KEYS: &[&str] = &[
+    "password",
+    "secret",
+    "token",
+    "accessToken",
+    "refreshToken",
+    "apiKey",
+    "authorization",
+    "cardNumber",
+    "pan",
+    "cvv",
+    "cvc",
+];
+
+/// Names of five letters or more also match as a suffix (`clientSecret`, `x-api-key`); shorter
+/// ones (`pan`, `cvv`) only whole, so `span` or `company` stay visible.
+const SUFFIX_MIN_LEN: usize = 5;
+
+/// Hides sensitive values from what people and tools read. A key matches a name when they are
+/// equal ignoring case, `_` and `-` (`refresh_token` is `refreshToken`), or when it ends with a
+/// name of five letters or more (`newPassword`, `clientSecret`).
+#[derive(Debug, Clone)]
+pub struct Redactor {
+    names: Vec<String>,
+}
+
+impl Default for Redactor {
+    fn default() -> Self {
+        Self::new(std::iter::empty::<&str>())
+    }
+}
+
+impl Redactor {
+    /// [`DEFAULT_REDACT_KEYS`] plus `extra`.
+    pub fn new<I, S>(extra: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let extra = extra.into_iter().map(|name| normalize(name.as_ref()));
+        let mut names: Vec<String> = DEFAULT_REDACT_KEYS
+            .iter()
+            .map(|name| normalize(name))
+            .chain(extra)
+            .filter(|name| !name.is_empty())
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        Self { names }
+    }
+
+    /// True when the value under `key` is hidden.
+    pub fn hides(&self, key: &str) -> bool {
+        let key = normalize(key);
+        self.names.iter().any(|name| {
+            key == *name || (name.len() >= SUFFIX_MIN_LEN && key.ends_with(name.as_str()))
+        })
+    }
+
+    /// A copy of `value` with every hidden key's value, at any depth, set to [`REDACTED`].
+    pub fn value(&self, value: &Value) -> Value {
+        let mut copy = value.clone();
+        self.redact(&mut copy);
+        copy
+    }
+
+    /// Redacts `value` where it is. A `null` stays `null`: it hides nothing.
+    pub fn redact(&self, value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                for (key, inner) in map.iter_mut() {
+                    if !self.hides(key) {
+                        self.redact(inner);
+                    } else if !inner.is_null() {
+                        *inner = Value::String(REDACTED.to_owned());
+                    }
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(|item| self.redact(item)),
+            _ => {}
+        }
+    }
+
+    /// A log line with the JSON it ends with redacted (`login input: {"password":..}`); a line
+    /// without JSON comes back as it is.
+    pub fn message<'a>(&self, message: &'a str) -> Cow<'a, str> {
+        let Some(start) = message.find(['{', '[']) else {
+            return Cow::Borrowed(message);
+        };
+        let Ok(mut json) = serde_json::from_str::<Value>(&message[start..]) else {
+            return Cow::Borrowed(message);
+        };
+        self.redact(&mut json);
+        Cow::Owned(format!("{}{json}", &message[..start]))
+    }
+}
+
+fn normalize(name: &str) -> String {
+    name.chars()
+        .filter(|c| *c != '_' && *c != '-')
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// A logger whose lines go through a [`Redactor`] first. The engine wraps its own logger in one,
+/// so handlers' lines are covered too.
+pub(crate) struct RedactingLogger {
+    inner: Arc<dyn Logger>,
+    redactor: Arc<Redactor>,
+}
+
+impl RedactingLogger {
+    pub(crate) fn new(inner: Arc<dyn Logger>, redactor: Arc<Redactor>) -> Self {
+        Self { inner, redactor }
+    }
+}
+
+impl std::fmt::Debug for RedactingLogger {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RedactingLogger")
+            .field("redactor", &self.redactor)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Logger for RedactingLogger {
+    fn info(&self, message: &str) {
+        self.inner.info(&self.redactor.message(message));
+    }
+
+    fn error(&self, message: &str) {
+        self.inner.error(&self.redactor.message(message));
+    }
+}
 
 /// Header-name fragments that mark a credential (matched case-insensitively).
 const SENSITIVE_HEADER_FRAGMENTS: &[&str] = &[
@@ -57,7 +201,68 @@ pub fn is_sensitive_header(name: &str) -> bool {
 mod tests {
     use serde_json::json;
 
-    use super::{REDACTED, redact_run_input};
+    use super::{REDACTED, Redactor, redact_run_input};
+
+    #[test]
+    fn hides_listed_keys_at_any_depth_whatever_their_case() {
+        let redactor = Redactor::new(["iban"]);
+        let input = json!({
+            "body": {
+                "email": "a@b.dev",
+                "Password": "hunter22",
+                "card": { "CARD_NUMBER": "4242424242424242", "cvc": "123", "expMonth": 12 },
+                "items": [{ "sku": "a", "refresh_token": "rt_1" }, { "apiKey": { "k": 1 } }],
+                "IBAN": "DE00",
+                "newPassword": "x",
+                "x-api-key": "sk",
+                "clientSecret": "pi_secret",
+                "span": "kept",
+                "company": "kept",
+                "token": null
+            }
+        });
+        let out = redactor.value(&input);
+        let body = &out["body"];
+        for hidden in [
+            &body["Password"],
+            &body["card"]["CARD_NUMBER"],
+            &body["card"]["cvc"],
+            &body["items"][0]["refresh_token"],
+            &body["items"][1]["apiKey"],
+            &body["IBAN"],
+            &body["newPassword"],
+            &body["x-api-key"],
+            &body["clientSecret"],
+        ] {
+            assert_eq!(hidden, REDACTED);
+        }
+        assert_eq!(body["email"], "a@b.dev");
+        assert_eq!(body["card"]["expMonth"], 12);
+        assert_eq!(body["items"][0]["sku"], "a");
+        assert_eq!(
+            (&body["span"], &body["company"]),
+            (&json!("kept"), &json!("kept"))
+        );
+        assert!(body["token"].is_null());
+        assert!(!out.to_string().contains("hunter22"));
+    }
+
+    #[test]
+    fn log_lines_lose_the_secrets_of_the_json_they_carry() {
+        let redactor = Redactor::default();
+        let line = r#"login input: {"email":"a@b.dev","password":"hunter22"}"#;
+        let out = redactor.message(line);
+        assert!(!out.contains("hunter22"), "{out}");
+        assert!(
+            out.starts_with("login input: {") && out.contains("a@b.dev"),
+            "{out}"
+        );
+        assert_eq!(
+            redactor.message("run r1 lost its lease"),
+            "run r1 lost its lease"
+        );
+        assert_eq!(redactor.message("odd { not json"), "odd { not json");
+    }
 
     #[test]
     fn redacts_credential_headers_and_every_cookie() {

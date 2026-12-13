@@ -28,7 +28,7 @@ use crate::ports::{
     RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus, SecretStore, SignalTarget,
     SpanSink, SqlGateway, SqlTransaction, SystemClock, TraceRun, TraceStore, run_backoff_ms,
 };
-use crate::redact::redact_run_input;
+use crate::redact::{RedactingLogger, Redactor, redact_run_input};
 use crate::run_trace::{
     RunTraceSink, collect_spans, inside_traced_run, next_run_id, next_worker_id, persist_run,
 };
@@ -51,6 +51,7 @@ pub struct EngineBuilder {
     sql: Option<Arc<dyn SqlGateway>>,
     extra_layers: Vec<Arc<dyn StepLayer>>,
     run_lease_ms: u64,
+    redactor: Arc<Redactor>,
 }
 
 impl std::fmt::Debug for EngineBuilder {
@@ -85,6 +86,7 @@ impl EngineBuilder {
             sql: None,
             extra_layers: Vec::new(),
             run_lease_ms: RUN_LEASE_MS,
+            redactor: Arc::new(Redactor::default()),
         }
     }
 
@@ -125,6 +127,17 @@ impl EngineBuilder {
 
     pub fn logger(mut self, logger: Arc<dyn Logger>) -> Self {
         self.log = logger;
+        self
+    }
+
+    /// Key names hidden from the logs and the Studio run API besides `DEFAULT_REDACT_KEYS`
+    /// (`blok.json` `"redact"`, ADR 0030). The journal keeps real values for replay.
+    pub fn redact_keys<I, S>(mut self, keys: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        self.redactor = Arc::new(Redactor::new(keys));
         self
     }
 
@@ -227,6 +240,7 @@ impl EngineBuilder {
     }
 
     pub fn build(mut self) -> Result<(Engine, BTreeMap<String, WorkflowShape>), Vec<String>> {
+        self.log = Arc::new(RedactingLogger::new(self.log, Arc::clone(&self.redactor)));
         self.register_system_nodes();
         let contracts: BTreeMap<String, NodeContract> = self
             .nodes
@@ -278,6 +292,7 @@ impl EngineBuilder {
             layers,
             worker: next_worker_id(),
             run_lease_ms: self.run_lease_ms,
+            redactor: self.redactor,
         };
         Ok((engine, shapes))
     }
@@ -303,6 +318,7 @@ pub struct Engine {
     /// The owner this engine writes on the runs it holds.
     worker: String,
     run_lease_ms: u64,
+    redactor: Arc<Redactor>,
 }
 
 impl std::fmt::Debug for Engine {
@@ -443,6 +459,17 @@ impl Engine {
 
     pub fn logger(&self) -> &Arc<dyn Logger> {
         &self.log
+    }
+
+    /// What answers read by people and tools (the Studio run API) pass through (ADR 0030).
+    pub fn redactor(&self) -> &Arc<Redactor> {
+        &self.redactor
+    }
+
+    /// `log` with its lines passed through this engine's redactor, for loggers the engine does
+    /// not own (the HTTP layer's).
+    pub fn redact_log(&self, log: Arc<dyn Logger>) -> Arc<dyn Logger> {
+        Arc::new(RedactingLogger::new(log, Arc::clone(&self.redactor)))
     }
 
     pub fn clock(&self) -> &Arc<dyn Clock> {
