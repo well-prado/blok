@@ -63,7 +63,7 @@ jobs:
         shell: bash
         run: |
           fetch() { # fetch <file> <url> <sha256>
-            curl -fsSL -o "$1" "$2"
+            curl -fsSL --retry 8 -o "$1" "$2"
             echo "$3  $1" | shasum -a 256 -c -
           }
           fetch libkrun.tar.gz "https://github.com/containers/libkrun/archive/refs/tags/v$LIBKRUN_VERSION.tar.gz" "$LIBKRUN_SHA256"
@@ -161,9 +161,9 @@ jobs:
       # libkrunfw's kernel is GPL-2.0: its source ships from the same place as the binary.
       - name: Attach the libkrunfw and Linux kernel sources
         run: |
-          curl -fsSL -o "dist/libkrunfw-$LIBKRUNFW_VERSION-source.tar.gz" \
+          curl -fsSL --retry 8 -o "dist/libkrunfw-$LIBKRUNFW_VERSION-source.tar.gz" \
             "https://github.com/libkrun/libkrunfw/archive/refs/tags/v$LIBKRUNFW_VERSION.tar.gz"
-          curl -fsSL -o "dist/linux-${KERNEL_TAG#v}-source.tar.gz" \
+          curl -fsSL --retry 8 -o "dist/linux-${KERNEL_TAG#v}-source.tar.gz" \
             "https://github.com/libkrun/linux/archive/refs/tags/$KERNEL_TAG.tar.gz"
           cd dist
           echo "$LIBKRUNFW_SHA256  libkrunfw-$LIBKRUNFW_VERSION-source.tar.gz" | sha256sum -c -
