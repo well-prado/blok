@@ -1,0 +1,183 @@
+name: blok-vm bundle release
+
+# libkrun for `blokctl dev --vm` (ADR 0026): per target, one blok-vm-<target>.tar.gz holding libkrun
+# built without its GPU support, libkrunfw and blok-vm, and its SHA-256.
+#
+# blokctl keeps each bundle's SHA-256 in crates/blok-cli/src/commands/dev_vm_bundle.rs, and a hash
+# exists only once the bundle is built. So the bundles have a release of their own (tag blok-vm-v<N>),
+# published before the blokctl release that lists them. Run by hand, this builds the bundles as
+# workflow artifacts and publishes nothing.
+
+on:
+  push:
+    tags:
+      - "blok-vm-v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  # The sources ADR 0026 measured, each checked against its SHA-256 before it is built.
+  LIBKRUN_VERSION: "1.19.8"
+  LIBKRUN_SHA256: "8896c71117462f868f41d26efd157c3270091814eaab3af27ca70c6857a85eb2"
+  LIBKRUNFW_VERSION: "5.6.4"
+  LIBKRUNFW_SHA256: "5b92b6f2a5ee6a16583bd37014a37794451a00d120fceee104f84404118757d0"
+  # The Linux kernel libkrunfw 5.6.4 carries (GPL-2.0), attached to the release with libkrunfw's source.
+  KERNEL_TAG: "v5.6.4-6.12.115"
+  KERNEL_SHA256: "050fcea96b607e49f135f270472bc95346c172c9d6df5f9256aeb6f7972675d5"
+  # The bundle loads on macOS 14 and later, whatever macOS the runner has.
+  MACOSX_DEPLOYMENT_TARGET: "14.0"
+
+jobs:
+  bundle:
+    name: Build blok-vm-${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # libkrun uses Hypervisor.framework on Apple Silicon only: no Intel Mac bundle.
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          # The oldest supported runners, like blokctl's own, so the bundle runs on older glibc.
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install the build tools
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            brew install lld llvm gnu-sed gnu-tar make libelf xz dtc
+          else
+            sudo apt-get update
+            sudo apt-get install -y bc bison flex cpio libelf-dev libssl-dev python3-pyelftools patchelf
+          fi
+      - name: Fetch the sources and check their SHA-256
+        shell: bash
+        run: |
+          fetch() { # fetch <file> <url> <sha256>
+            curl -fsSL -o "$1" "$2"
+            echo "$3  $1" | shasum -a 256 -c -
+          }
+          fetch libkrun.tar.gz "https://github.com/containers/libkrun/archive/refs/tags/v$LIBKRUN_VERSION.tar.gz" "$LIBKRUN_SHA256"
+          fetch libkrunfw.tar.gz "https://github.com/libkrun/libkrunfw/archive/refs/tags/v$LIBKRUNFW_VERSION.tar.gz" "$LIBKRUNFW_SHA256"
+          fetch kernel.tar.gz "https://github.com/libkrun/linux/archive/refs/tags/$KERNEL_TAG.tar.gz" "$KERNEL_SHA256"
+          mkdir -p src/libkrun src/libkrunfw/tarballs
+          tar -xzf libkrun.tar.gz --strip-components=1 -C src/libkrun
+          tar -xzf libkrunfw.tar.gz --strip-components=1 -C src/libkrunfw
+          # Where libkrunfw's Makefile looks for its kernel, so it downloads none of its own.
+          cp kernel.tar.gz "src/libkrunfw/tarballs/$KERNEL_TAG.tar.gz"
+      - name: Build libkrunfw (Linux)
+        if: runner.os == 'Linux'
+        working-directory: src/libkrunfw
+        run: |
+          make -j"$(nproc)"
+          make install PREFIX="$PWD/out" LIBDIR_Linux=lib
+      # The steps of Homebrew's libkrunfw formula: the kernel with GNU tools, LLVM and lld.
+      - name: Build libkrunfw (macOS)
+        if: runner.os == 'macOS'
+        working-directory: src/libkrunfw
+        run: |
+          kernel_path="$PATH"
+          for dir in "$(brew --prefix lld)/bin" "$(brew --prefix llvm)/bin" \
+            "$(brew --prefix gnu-sed)/libexec/gnubin" "$(brew --prefix gnu-tar)/libexec/gnubin" \
+            "$(brew --prefix make)/libexec/gnubin"; do
+            kernel_path="$dir:$kernel_path"
+          done
+          PATH="$kernel_path" "$(brew --prefix make)/libexec/gnubin/make" \
+            "linux-${KERNEL_TAG#v}/arch/arm64/boot/Image" MACOS_BUILDER=native -j"$(sysctl -n hw.ncpu)"
+          touch "linux-${KERNEL_TAG#v}/arch/arm64/boot/Image"
+          python3 -m venv venv
+          venv/bin/pip install pyelftools==0.33
+          PATH="$PWD/venv/bin:$PATH" make MACOS_BUILDER=native CC="$(brew --prefix llvm)/bin/clang"
+          make install PREFIX="$PWD/out" MACOS_BUILDER=native
+      - name: Build libkrun without its GPU support
+        working-directory: src/libkrun
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            PATH="$(brew --prefix lld)/bin:$PATH"
+            LIBRARY_PATH="$(brew --prefix)/lib"
+            export PATH LIBRARY_PATH
+          fi
+          make TIMESYNC=1
+          make install PREFIX="$PWD/out"
+      - name: Pack the bundle and its SHA-256
+        shell: bash
+        run: |
+          [ "$(ls src/libkrunfw/tarballs)" = "$KERNEL_TAG.tar.gz" ] || { echo "::error::libkrunfw used another kernel"; exit 1; }
+          cargo build --release -p blok-vm
+          mkdir -p bundle dist
+          if [ "$RUNNER_OS" = macOS ]; then
+            cp -L src/libkrun/out/lib/libkrun.dylib src/libkrunfw/out/lib/libkrunfw.5.dylib bundle/
+            needed=$(otool -L bundle/*.dylib | awk '!/:$/ {print $1}' | grep -vE '^(/usr/lib/|/System/|.*libkrun)' || true)
+          else
+            cp -L src/libkrun/out/lib*/libkrun.so.1 src/libkrunfw/out/lib*/libkrunfw.so.5 bundle/
+            needed=$(readelf -d bundle/*.so.* | awk '/NEEDED/ {print $5}' | grep -vE '^\[(libc|libm|libdl|libpthread|librt|libgcc_s)\.so|^\[ld-linux' || true)
+          fi
+          # Only the system's libraries: no GPU stack, nothing to install beside the bundle.
+          [ -z "$needed" ] || { echo "::error::the bundle links $needed"; exit 1; }
+          cp target/release/blok-vm bundle/
+          cp LICENSE bundle/LICENSE-blok-vm
+          cp src/libkrun/LICENSE bundle/LICENSE-libkrun
+          for license in src/libkrunfw/LICENSE-*; do cp "$license" "bundle/$(basename "$license" | sed 's/^LICENSE/LICENSE-libkrunfw/')"; done
+          cat > bundle/SOURCES <<EOF
+          libkrun $LIBKRUN_VERSION (Apache-2.0), built without GPU support:
+            https://github.com/containers/libkrun/archive/refs/tags/v$LIBKRUN_VERSION.tar.gz
+          libkrunfw $LIBKRUNFW_VERSION (LGPL-2.1-only), holding a Linux kernel (GPL-2.0-only):
+            https://github.com/libkrun/libkrunfw/archive/refs/tags/v$LIBKRUNFW_VERSION.tar.gz
+            https://github.com/libkrun/linux/archive/refs/tags/$KERNEL_TAG.tar.gz
+          blok-vm (Apache-2.0): https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA/crates/blok-vm
+          Both libkrunfw sources are attached to the release this bundle comes from.
+          EOF
+          tar -czf "dist/blok-vm-${{ matrix.target }}.tar.gz" -C bundle .
+          (cd dist && shasum -a 256 "blok-vm-${{ matrix.target }}.tar.gz" > "blok-vm-${{ matrix.target }}.sha256")
+          cat "dist/blok-vm-${{ matrix.target }}.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blok-vm-${{ matrix.target }}
+          path: dist/*
+
+  publish:
+    name: Publish the blok-vm release
+    needs: bundle
+    if: startsWith(github.ref, 'refs/tags/blok-vm-v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      # libkrunfw's kernel is GPL-2.0: its source ships from the same place as the binary.
+      - name: Attach the libkrunfw and Linux kernel sources
+        run: |
+          curl -fsSL -o "dist/libkrunfw-$LIBKRUNFW_VERSION-source.tar.gz" \
+            "https://github.com/libkrun/libkrunfw/archive/refs/tags/v$LIBKRUNFW_VERSION.tar.gz"
+          curl -fsSL -o "dist/linux-${KERNEL_TAG#v}-source.tar.gz" \
+            "https://github.com/libkrun/linux/archive/refs/tags/$KERNEL_TAG.tar.gz"
+          cd dist
+          echo "$LIBKRUNFW_SHA256  libkrunfw-$LIBKRUNFW_VERSION-source.tar.gz" | sha256sum -c -
+          echo "$KERNEL_SHA256  linux-${KERNEL_TAG#v}-source.tar.gz" | sha256sum -c -
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          # blokctl's own releases stay the latest.
+          make_latest: "false"
+          body: |
+            libkrun for `blokctl dev --vm` (ADR 0026), downloaded by `blokctl` on first use and checked
+            against the SHA-256 in `crates/blok-cli/src/commands/dev_vm_bundle.rs`.
+
+            Each `blok-vm-<target>.tar.gz` holds libkrun ${{ env.LIBKRUN_VERSION }} built without GPU
+            support (Apache-2.0), libkrunfw ${{ env.LIBKRUNFW_VERSION }} (LGPL-2.1-only, with a Linux
+            kernel under GPL-2.0-only) and `blok-vm`.
+
+            Sources: libkrun https://github.com/containers/libkrun/archive/refs/tags/v${{ env.LIBKRUN_VERSION }}.tar.gz;
+            libkrunfw and the Linux kernel it carries are attached below
+            (`libkrunfw-${{ env.LIBKRUNFW_VERSION }}-source.tar.gz`, `linux-*-source.tar.gz`).

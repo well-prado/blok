@@ -24,8 +24,8 @@ requests at once served 8,200 req/s against 14,700 natively.
 
 `blokctl dev --vm` runs the Node.js and Bun workers of a project inside a libkrun microVM
 (Hypervisor.framework on macOS, KVM on Linux) whose root filesystem is built from the same steps as the
-production image. `blokctl serve` and every production target stay plain processes. `--vm` is opt-in
-until BLOK publishes libkrun with its releases (see "Not decided here").
+production image. `blokctl serve` and every production target stay plain processes. `--vm` stays opt-in
+for now (see "Default").
 
 **The VM.** `blok-vm`, a small helper, loads libkrun at run time and becomes the VM. The project folder
 is shared at the same path (virtiofs), so handler paths need no mapping; the worker's stdin and stdout
@@ -41,10 +41,29 @@ are the VM's console; outbound TCP goes through the host's sockets (TSI).
   helper re-runs itself with libkrun's folder on the loader's path: set by `blokctl`, that variable
   would not survive a system program in between (macOS drops `DYLD_*` there).
 
-**libkrun and the helper.** `blokctl` looks for libkrun at `BLOK_VM_LIBKRUN`, `~/.blok/vm/lib`, then
-where Homebrew and Linux distributions install it, and fails with how to install it. `blok-vm` sits
-beside `blokctl` (or at `BLOK_VM_HELPER`). On macOS `blokctl` copies it to `~/.blok/vm/bin` and signs the
-copy ad hoc with the hypervisor entitlement, again whenever the helper changes.
+**libkrun and the helper.** BLOK publishes them, so a machine needs nothing but `blokctl`. A release of
+their own (tag `blok-vm-v<N>`, built by `.github/workflows/blok-vm-release.yml`) holds, per target, a
+`blok-vm-<target>.tar.gz` with libkrun built without its GPU support (so it needs only
+Hypervisor.framework or KVM, none of Homebrew's GPU libraries), libkrunfw and `blok-vm`, and its
+SHA-256. libkrunfw carries a Linux kernel (GPL-2.0): its source and the kernel's are attached to the same
+release.
+
+- `blokctl` keeps each bundle's SHA-256 in its source (`dev_vm_bundle.rs`). A hash exists only once the
+  bundle is built, so a bundle release comes first and the `blokctl` release that lists its hashes after.
+  A new bundle is a new tag and a new folder, so two `blokctl` versions never share one. Until the
+  first bundle release that list is empty, and `blokctl` says how to install libkrun by hand.
+- `blokctl` looks for `blok-vm` at `BLOK_VM_HELPER`, beside itself (a source build), then in
+  `~/.blok/vm/blok-vm-v<N>/`; for libkrun at `BLOK_VM_LIBKRUN`, in that folder, then where Homebrew and
+  Linux distributions install it.
+- Missing either, it downloads its target's bundle into that folder. It prints the size first, checks the
+  SHA-256, and unpacks beside the folder before renaming it in, so a download cut short never looks
+  installed. Without a bundle for its target it says how to install libkrun by hand.
+- libkrun runs on Apple Silicon Macs and on Linux: the bundles are `aarch64-apple-darwin`,
+  `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`. They pin libkrun 1.19.8 and libkrunfw
+  5.6.4, the versions measured below, and are built for macOS 14 or later.
+- libkrun and libkrunfw sit in the same folder, as the helper's re-run needs. On macOS `blokctl` copies
+  the helper to `~/.blok/vm/bin` and signs the copy ad hoc with the hypervisor entitlement, again
+  whenever the helper changes: no Apple account signs anything.
 
 **The image.** `blokctl` pulls the production base image (`debian:trixie-slim`) for the host's
 architecture from Docker Hub, checks each layer against its digest and unpacks it. It then runs, inside
@@ -71,6 +90,15 @@ inside the guest, and installed again when a package file or the image changes. 
 VM launch caps its pool at one process (`WorkerLaunch::max_processes`). Hot reload boots a new VM and
 swaps it in like any worker. Python and the compiled languages run natively.
 
+**Default.** `--vm` stays opt-in until the first bundle release is out, its hashes are in `blokctl`, and
+a clean Apple Silicon Mac and a Linux host with KVM run `dev --vm` from it with nothing else installed.
+Then `blokctl dev` runs the Node.js and Bun workers in the VM when the machine has a hypervisor
+(`kern.hv_support` on macOS, a writable `/dev/kvm` on Linux), and natively otherwise (Windows, Intel
+Macs, Linux without KVM, most CI, or no network for the first download), saying why in one line;
+`--no-vm` keeps them native. The VM is what lets a cloned project run without Node.js installed, with the
+production image's packages; it costs a 70 s first start per machine and set of runtimes, and 4–8% of
+throughput.
+
 ## Consequences
 
 Measured on an Apple Silicon Mac with release builds, each request an echo handler, `ab`, 3 rounds. The
@@ -87,14 +115,13 @@ VM ran Node.js 26, the native worker the host's Node.js 24.
 - The VM, after that load and an argon2 request, had a 283 MB footprint.
 - A hot reload of the Node.js handlers booted and swapped in a new VM in 316 ms.
 - A Node.js upgrade, a new apt package or a new runtime in `blok.json` is a new image, built once.
+- The bundle is about 15 MB: libkrunfw 5.6.4 and `blok-vm` pack to 13.7 MB, and Homebrew's libkrun, GPU
+  support included, gzips to 2.2 MB. The VM booted from a folder laid out like the bundle, libkrunfw
+  found only there.
 
 ## Not decided here
 
-- Publishing libkrun: a bundle per OS and architecture (libkrun built without its GPU support, libkrunfw,
-  `blok-vm`) in BLOK's releases, downloaded on first use and checked against a SHA-256 in `blokctl`.
-  libkrunfw contains a Linux kernel (GPL-2.0), so the release links its source. With it, `--vm` can
-  become the default, falling back to native workers without a hypervisor (Windows, Linux without
-  `/dev/kvm`, most CI).
+- A bundle for musl Linux (Alpine): `blokctl` has no musl build either.
 - Refreshing an image when the base tag moves: today it is rebuilt only when its steps change.
 - Running the worker as the production image's `blok` user rather than root.
 - Python and the other languages in the VM (several workers in one VM).

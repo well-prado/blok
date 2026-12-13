@@ -10,10 +10,15 @@ use blok_triggers::{LocalWorkerKind, WorkerLaunch};
 use sha2::{Digest, Sha256};
 
 use crate::commands::deploy::{js_deps_step, runtime_steps};
-use crate::commands::dev_vm_image;
+use crate::commands::{dev_vm_bundle, dev_vm_image};
 use crate::project::cli_io;
 
 const HELPER: &str = "blok-vm";
+pub(crate) const LIBKRUN: &str = if cfg!(target_os = "macos") {
+    "libkrun.dylib"
+} else {
+    "libkrun.so.1"
+};
 const RAM_MIB: &str = "2048";
 /// What `npm ci` / `bun install` read, copied to where the VM installs the packages.
 const PACKAGE_FILES: [&str; 6] = [
@@ -83,9 +88,16 @@ pub(crate) async fn prepare(
         std::path::absolute(project_dir).map_err(|e| cli_io("resolve the project", &e))?;
     let project = utf8(&project)?.to_owned();
     let home = vm_home()?;
+    if locate(&home)?.is_none() {
+        dev_vm_bundle::install(&home).await?;
+    }
+    let (helper, libkrun) = locate(&home)?.ok_or_else(|| {
+        let dir = dev_vm_bundle::dir(&home);
+        vm_error(format!("{} lacks libkrun or blok-vm", dir.display()))
+    })?;
     let vm = Vm {
-        helper: signed_helper(&home)?,
-        libkrun: find_libkrun(&home)?,
+        helper: signed_helper(&home, &helper)?,
+        libkrun,
     };
     let root = dev_vm_image::ensure(&vm, &home, &runtime_steps(runtimes)).await?;
     let node_modules = install_packages(&vm, &root, Path::new(&project), step).await?;
@@ -216,22 +228,29 @@ fn vm_home() -> Result<PathBuf, BlokError> {
         .ok_or_else(|| vm_error("HOME is not set: set BLOK_VM_HOME".to_owned()))
 }
 
-/// `BLOK_VM_LIBKRUN`, else libkrun where an install puts it.
-fn find_libkrun(home: &Path) -> Result<PathBuf, BlokError> {
-    if let Some(path) = std::env::var_os("BLOK_VM_LIBKRUN").map(PathBuf::from) {
-        if path.is_file() {
-            return Ok(path);
-        }
-        return Err(vm_error(format!(
-            "BLOK_VM_LIBKRUN: {} is not a file",
-            path.display()
-        )));
+/// `blok-vm` and libkrun, when this machine has both.
+pub(crate) fn locate(home: &Path) -> Result<Option<(PathBuf, PathBuf)>, BlokError> {
+    Ok(helper_source(home)?.zip(find_libkrun(home)?))
+}
+
+/// `BLOK_VM_HELPER`, else `blok-vm` beside `blokctl` (a source build), else the bundle's.
+fn helper_source(home: &Path) -> Result<Option<PathBuf>, BlokError> {
+    if let Some(path) = env_file("BLOK_VM_HELPER")? {
+        return Ok(Some(path));
     }
-    let name = if cfg!(target_os = "macos") {
-        "libkrun.dylib"
-    } else {
-        "libkrun.so.1"
-    };
+    let beside = std::env::current_exe()
+        .map_err(|e| cli_io("find blokctl", &e))?
+        .with_file_name(HELPER);
+    Ok([beside, dev_vm_bundle::dir(home).join(HELPER)]
+        .into_iter()
+        .find(|path| path.is_file()))
+}
+
+/// `BLOK_VM_LIBKRUN`, else the bundle's, else libkrun where an install puts it.
+fn find_libkrun(home: &Path) -> Result<Option<PathBuf>, BlokError> {
+    if let Some(path) = env_file("BLOK_VM_LIBKRUN")? {
+        return Ok(Some(path));
+    }
     let system = [
         "/opt/homebrew/lib",
         "/usr/local/lib",
@@ -241,37 +260,31 @@ fn find_libkrun(home: &Path) -> Result<PathBuf, BlokError> {
         "/usr/lib/x86_64-linux-gnu",
         "/usr/lib/aarch64-linux-gnu",
     ];
-    std::iter::once(home.join("lib"))
+    Ok(std::iter::once(dev_vm_bundle::dir(home))
         .chain(system.into_iter().map(PathBuf::from))
-        .map(|dir| dir.join(name))
-        .find(|path| path.exists())
-        .ok_or_else(|| {
-            vm_error(format!(
-                "libkrun ({name}) was not found. Install it (macOS: `brew tap slp/krun && brew \
-                 trust --tap slp/krun && brew install slp/krun/libkrun`; Linux: your \
-                 distribution's libkrun package) or point BLOK_VM_LIBKRUN at it, or run \
-                 `blokctl dev` without --vm"
-            ))
-        })
+        .map(|dir| dir.join(LIBKRUN))
+        .find(|path| path.exists()))
 }
 
-/// `blok-vm` beside `blokctl` (or `BLOK_VM_HELPER`). On macOS a copy signed with the hypervisor
-/// entitlement, made again when the helper changes.
-fn signed_helper(home: &Path) -> Result<PathBuf, BlokError> {
-    let source = match std::env::var_os("BLOK_VM_HELPER") {
-        Some(path) => PathBuf::from(path),
-        None => std::env::current_exe()
-            .map_err(|e| cli_io("find blokctl", &e))?
-            .with_file_name(HELPER),
+/// The file the variable `name` points at, when it is set.
+fn env_file(name: &str) -> Result<Option<PathBuf>, BlokError> {
+    let Some(path) = std::env::var_os(name).map(PathBuf::from) else {
+        return Ok(None);
     };
-    let meta = std::fs::metadata(&source).map_err(|_| {
-        vm_error(format!(
-            "{} was not found: build it (`cargo build -p blok-vm`) or point BLOK_VM_HELPER at it",
-            source.display()
-        ))
-    })?;
+    if path.is_file() {
+        return Ok(Some(path));
+    }
+    Err(vm_error(format!(
+        "{name}: {} is not a file",
+        path.display()
+    )))
+}
+
+/// On macOS a copy of `source` signed with the hypervisor entitlement, made again when it changes.
+fn signed_helper(home: &Path, source: &Path) -> Result<PathBuf, BlokError> {
+    let meta = std::fs::metadata(source).map_err(|e| cli_io("read blok-vm", &e))?;
     if !cfg!(target_os = "macos") {
-        return Ok(source);
+        return Ok(source.to_owned());
     }
     let modified = meta
         .modified()
@@ -288,7 +301,7 @@ fn signed_helper(home: &Path) -> Result<PathBuf, BlokError> {
     std::fs::create_dir_all(&bin).map_err(|e| cli_io("create the VM bin folder", &e))?;
     let entitlements = bin.join("entitlements.plist");
     std::fs::write(&entitlements, ENTITLEMENTS).map_err(|e| cli_io("write entitlements", &e))?;
-    std::fs::copy(&source, &signed).map_err(|e| cli_io("copy blok-vm", &e))?;
+    std::fs::copy(source, &signed).map_err(|e| cli_io("copy blok-vm", &e))?;
     let signing = std::process::Command::new("codesign")
         .arg("--entitlements")
         .arg(&entitlements)

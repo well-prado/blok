@@ -150,7 +150,7 @@ pub enum Command {
         #[arg(long)]
         studio_dir: Option<PathBuf>,
         /// Run the Node.js and Bun workers in a microVM built like the production image (ADR 0026;
-        /// macOS and Linux, needs libkrun).
+        /// macOS on Apple Silicon and Linux; libkrun is downloaded once).
         #[arg(long)]
         vm: bool,
     },

@@ -130,19 +130,26 @@ async fn unpack_layer(
     if got != digest {
         return Err(vm_error(format!("layer {digest} arrived as {got}")));
     }
-    let file = scratch.join("layer.tar.gz");
-    std::fs::write(&file, &bytes).map_err(|e| cli_io("save a layer", &e))?;
+    untar(&bytes, &scratch.join("layer.tar.gz"), root)
+}
+
+/// Unpacks the gzipped tar `bytes` into `root` with the system's `tar`, through the file `scratch`.
+pub(crate) fn untar(bytes: &[u8], scratch: &Path, root: &Path) -> Result<(), BlokError> {
+    std::fs::write(scratch, bytes).map_err(|e| cli_io("save an archive", &e))?;
     let out = std::process::Command::new("tar")
         .arg("-xpzf")
-        .arg(&file)
+        .arg(scratch)
         .arg("-C")
         .arg(root)
         .output()
         .map_err(|e| cli_io("run tar", &e))?;
-    std::fs::remove_file(&file).map_err(|e| cli_io("drop a layer", &e))?;
+    std::fs::remove_file(scratch).map_err(|e| cli_io("drop an archive", &e))?;
     if !out.status.success() {
         let why = String::from_utf8_lossy(&out.stderr);
-        return Err(vm_error(format!("unpacking {digest}: {why}")));
+        return Err(vm_error(format!(
+            "unpacking into {}: {why}",
+            root.display()
+        )));
     }
     Ok(())
 }
