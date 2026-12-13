@@ -262,6 +262,31 @@ fn start(
     });
 }
 
+/// Waits for every request on the broken worker: the looping one ends with the engine's
+/// `timeout`, every other with `worker_lost`, all retryable. Returns when each ended.
+async fn settle(mut calls: Outcomes, lang: &str, fault: Fault, broke: Duration) -> Vec<String> {
+    let mut errors = Vec::new();
+    loop {
+        let next = tokio::time::timeout(DONE_WITHIN, calls.join_next()).await;
+        let Some(done) = next.unwrap_or_else(|_| panic!("{lang} {fault:?}: a request hung")) else {
+            return errors;
+        };
+        let (mode, out, at) = done.unwrap();
+        let err = out.expect_err("a request on the broken worker cannot succeed");
+        let want = if mode == "loop" {
+            "timeout"
+        } else {
+            CODE_WORKER_LOST
+        };
+        assert_eq!(err.code, want, "{lang} {fault:?} {mode}: {err}");
+        assert!(err.retryable, "{lang} {fault:?} {mode}: {err}");
+        errors.push(format!(
+            "{mode} {} ms",
+            at.saturating_sub(broke).as_millis()
+        ));
+    }
+}
+
 /// Breaks the worker the way `fault` says while `lang.holds` are in flight on it, and checks
 /// that every request ends with the right error and a fresh worker is up.
 async fn breaks(lang: &Lang, fault: Fault) {
@@ -305,30 +330,7 @@ async fn breaks(lang: &Lang, fault: Fault) {
         Fault::Crash => start(&mut calls, &engine, HOLD, "crash", t0),
     }
 
-    let mut errors = Vec::new();
-    while let Some(done) = tokio::time::timeout(DONE_WITHIN, calls.join_next())
-        .await
-        .unwrap_or_else(|_| {
-            panic!(
-                "{} {fault:?}: a request on the broken worker hung",
-                lang.name
-            )
-        })
-    {
-        let (mode, out, at) = done.unwrap();
-        let err = out.expect_err("a request on the broken worker cannot succeed");
-        let want = if mode == "loop" {
-            "timeout"
-        } else {
-            "worker_lost"
-        };
-        assert_eq!(err.code, want, "{} {fault:?} {mode}: {err}", lang.name);
-        assert!(err.retryable, "{} {fault:?} {mode}: {err}", lang.name);
-        errors.push(format!(
-            "{mode} {} ms",
-            at.saturating_sub(broke).as_millis()
-        ));
-    }
+    let errors = settle(calls, lang.name, fault, broke).await;
 
     let fresh = fresh_worker(&workers, pid, t0).await.unwrap_or_else(|| {
         panic!(
