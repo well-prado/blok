@@ -107,12 +107,19 @@ async fn list_runs(
         limit: q.limit.unwrap_or(50).clamp(1, 500),
     };
     match store.query_runs(&query).await {
-        Ok(runs) => (StatusCode::OK, Json(json!({ "runs": runs }))),
+        Ok(runs) => shown(&state, json!({ "runs": runs })),
         Err(err) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": err.code, "message": err.message })),
         ),
     }
+}
+
+/// Every answer built from stored runs goes out through the engine's redactor: the journal keeps
+/// secrets for replay, people and tools see them hidden (ADR 0030).
+fn shown(state: &StudioState, mut answer: Value) -> (StatusCode, Json<Value>) {
+    state.engine.redactor().redact(&mut answer);
+    (StatusCode::OK, Json(answer))
 }
 
 async fn get_metrics(State(state): State<StudioState>) -> (StatusCode, Json<Value>) {
@@ -172,10 +179,7 @@ async fn get_run(
         };
         match found {
             Ok(Some((run, events))) => {
-                return (
-                    StatusCode::OK,
-                    Json(json!({ "run": run, "events": events })),
-                );
+                return shown(&state, json!({ "run": run, "events": events }));
             }
             Ok(None) => {}
             Err(err) => return server_error(&err),
@@ -203,10 +207,7 @@ async fn trace_run(state: &StudioState, run_id: &str) -> (StatusCode, Json<Value
     };
     match store.query_runs(&query).await {
         Ok(runs) => match runs.into_iter().next() {
-            Some(run) => (
-                StatusCode::OK,
-                Json(json!({ "run": run, "events": [], "durable": false })),
-            ),
+            Some(run) => shown(state, json!({ "run": run, "events": [], "durable": false })),
             None => not_found(),
         },
         Err(err) => server_error(&err),
@@ -238,7 +239,7 @@ async fn get_spans(
         );
     };
     match store.get_spans(&run_id).await {
-        Ok(spans) => (StatusCode::OK, Json(json!({ "spans": spans }))),
+        Ok(spans) => shown(&state, json!({ "spans": spans })),
         Err(err) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": err.code, "message": err.message })),
@@ -251,18 +252,17 @@ async fn resume_run(
     Path(run_id): Path<String>,
 ) -> (StatusCode, Json<Value>) {
     match state.engine.resume_run(&run_id).await {
-        Ok(output) => (
-            StatusCode::OK,
-            Json(json!({ "resumed": true, "output": output })),
-        ),
+        Ok(output) => shown(&state, json!({ "resumed": true, "output": output })),
         Err(err) => {
             let status = err
                 .http_status
                 .and_then(|s| StatusCode::from_u16(s).ok())
                 .unwrap_or(StatusCode::BAD_REQUEST);
+            // A node's message may quote what it was given.
+            let message = state.engine.redactor().message(&err.message).into_owned();
             (
                 status,
-                Json(json!({ "error": err.code, "message": err.message })),
+                Json(json!({ "error": err.code, "message": message })),
             )
         }
     }

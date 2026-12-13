@@ -67,6 +67,32 @@ max age of 0, more than 8 previous secrets, previous secrets without a current o
 not HTTPS refuses to boot. A secret shorter than 32 bytes boots with a warning: one token is enough to guess
 it offline.
 
+**Redaction: what people read, not what replay reads** (`blok-engine/src/redact.rs`). Passwords, tokens and
+card data reach the engine in run input and step output. A `Redactor` hides them wherever a person or a tool
+reads: every Studio route that reads runs (`/__blok/api/runs*` and `/__blok/runs*`: run lists, a run with its
+input, output and events, spans, the resume and replay answers, and a node's error message on resume) and
+every log line, handlers' lines included (the engine wraps its logger; the HTTP layer's logger goes through
+`Engine::redact_log`). It
+matches key names at any depth, ignoring case, `_` and `-`: `password`, `secret`, `token`, `accessToken`,
+`refreshToken`, `apiKey`, `authorization`, `cardNumber`, `pan`, `cvv`, `cvc`, plus the project's
+`blok.json` `"redact": [..]`. Names of five letters or more also match as a suffix (`newPassword`,
+`clientSecret`, `x-api-key`); shorter ones only whole, so `span` and `company` stay visible. A matched
+value becomes `"[REDACTED]"`, objects and arrays included; `null` stays `null`. A log line is redacted
+when it carries JSON (`login input: {..}`); free text is left as it is.
+
+Spans, the OTLP export and run events need nothing: they carry the step id, key, timing and an error
+code, never input or output. No route returns a step's output or a signal's payload on its own; they reach
+people only inside a run's output, which is redacted. Left as they are, on purpose: a workflow's own answer
+to its caller (HTTP, an MCP `tools/call`, an `Idempotency-Key` replay), since a login must hand over its
+token; MCP has no method that reads runs. Studio metadata (webhooks, dashboards, samples) is what the user
+typed, not run data, and the UI saves what it reads: hiding a webhook secret there would overwrite it.
+
+The run journal keeps the real values. A resumed run reads its input and each finished step's output from
+the journal, and a step that charges with `${issue.token}` must get the token, not `"[REDACTED]"`. So
+`blok_runs.input_json` and `blok_run_steps` hold secrets in the clear, protected only by access to the
+database (credential headers and cookies are still dropped before storage, as before). Encrypting those
+columns at rest, with a key outside the database, is the follow-up.
+
 ## Cost
 
 One verification, release build, Apple Silicon. The machine was shared with other builds (load average
@@ -84,6 +110,10 @@ ES256 with `ring` (the public exponent is small). Keys are parsed once per fetch
 set up on each verification, which is part of the 13 µs. A refused token costs no signature check: claims
 are checked first.
 
+Redaction, release build: the Studio view of a login run (run and events) takes 4.2–4.6 µs, once per
+opened run. A log line costs 62 ns without JSON and 0.62–0.69 µs with it. A request that logs nothing pays
+nothing: the request path does no redaction work.
+
 ## Consequences
 
 - `JwtHs256Authenticator` stays as an alias of `JwtAuthenticator`; `verify_token` (sync) verifies HS256
@@ -92,6 +122,6 @@ are checked first.
 - `ring` becomes a dependency of `blok-http` (it was already in `Cargo.lock` through rustls).
 - A durable refresh run that crashes between spending the token and issuing the next one ends that
   session: the user signs in again. That is the safe direction.
-- Not done: revoking a session on logout (`auth/logout`), per-tenant secrets, and keeping `password`,
-  `token` and `refreshToken` out of the run journal and traces (only credential headers are redacted
-  today, `blok-engine/src/redact.rs`).
+- Not done: revoking a session on logout (`auth/logout`), per-tenant secrets, and encrypting the
+  journal's run input and step output at rest. Lines that local workers print to stderr
+  (`console.log`, `print`) do not go through the `Logger` port and are not redacted.
