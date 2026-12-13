@@ -100,3 +100,52 @@ determinísticos.
 Nota: ADR 0022 cita um evento `signal_consumed` que não existe; é correção de doc (já registrada em
 `docs/architecture/blok-cloud/plan-first-phases.md:173`: o sinal consumido fica na linha do passo do wait e
 em `blok_run_signals.taken_by`). O teste conta `blok_run_signals` (linhas e `taken_by`) por run.
+
+## Cenário 4. Soak de 2 h: 2 réplicas + Postgres, carga mista: OK
+
+Comando: `scripts/resilience/run.sh soak` (`BLOK_SOAK_MINUTES=120`, réplicas em 3178/3179, build debug).
+Carga fechada, 9 clientes: `pay` 4 (pausa 400 ms), `ping` 2 (200 ms), `timer` 1, `checkout` 1 (sinal pela outra
+réplica), fila `payments` 1. CSV por minuto: `$CARGO_TARGET_DIR/resilience/soak-1797186073234.csv`.
+
+| Minuto | req/s | p50 ms | p99 ms | max ms | erros | RSS A MB | RSS B MB | conexões PG | PG MB | runs presos |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 21,1 | 10,8 | 1.781 | 4.414 | 0 | 103 | 87 | 21 | 43 | 0 |
+| 2 | 23,2 | 6,8 | 114 | 242 | 0 | 119 | 90 | 21 | 62 | 0 |
+| 10 | 23,2 | 4,8 | 107 | 139 | 0 | 180 | 103 | 22 | 118 | 0 |
+| 20 | 23,5 | 3,5 | 68 | 124 | 0 | 138 | 114 | 22 | 163 | 0 |
+| 30 | 23,4 | 3,0 | 63 | 93 | 0 | 162 | 209 | 12 | 209 | 0 |
+| 45 | 23,4 | 3,2 | 60 | 106 | 0 | 149 | 130 | 20 | 254 | 0 |
+| 60 | 23,5 | 2,6 | 63 | 107 | 0 | 153 | 147 | 17 | 300 | 0 |
+| 75 | 23,3 | 4,6 | 66 | 72 | 0 | 101 | 97 | 21 | 345 | 0 |
+| 90 | 23,4 | 3,3 | 61 | 70 | 0 | 135 | 122 | 22 | 390 | 0 |
+| 105 | 23,3 | 5,1 | 66 | 78 | 0 | 160 | 150 | 21 | 435 | 0 |
+| 120 | 23,4 | 4,0 | 65 | 66 | 0 | 159 | 135 | 21 | 496 | 0 |
+
+Por blocos de 20 min (RSS = soma das duas réplicas, árvore de processos com os workers Bun):
+
+| Minutos | req/s | p50 ms | p99 ms (média) | RSS médio / máx MB | conexões PG | PG MB no fim |
+|---|---|---|---|---|---|---|
+| 1-20 | 23,0 | 6,9 | 192 | 225 / 284 | 21,8 | 163 |
+| 21-40 | 23,4 | 3,4 | 67 | 285 / 374 | 19,8 | 239 |
+| 41-60 | 23,4 | 3,5 | 70 | 280 / 302 | 20,0 | 300 |
+| 61-80 | 23,4 | 4,1 | 71 | 223 / 290 | 20,1 | 360 |
+| 81-100 | 23,3 | 3,7 | 130 | 255 / 305 | 20,8 | 421 |
+| 101-120 | 23,3 | 4,3 | 67 | 296 / 317 | 21,4 | 496 |
+
+- **Pedidos:** 167.824 em 120 min (mediana 1.403/min, ~23,4 req/s); **0 erros**; 0 runs presos em nenhum minuto.
+- **Latência:** p50 mediano 3,7 ms, p99 mediano 65 ms. O minuto 1 é aquecimento dos workers (p99 1,8 s). Pico
+  nos minutos 82-85: p99 327-522 ms, max 1,25 s, sem erro; voltou sozinho no minuto 86. Não sei a causa: a máquina
+  tinha outras sessões compilando ao mesmo tempo, então não atribuo ao BLOK sem repetir isolado.
+- **Memória:** sobe e desce, sem tendência (225 → 285 → 280 → 223 → 255 → 296 MB por bloco). O teste compara o
+  primeiro e o último quinto: 232 → 296 MB, dentro do limite (×1,25 + 16 MB). Duas horas não bastam para
+  descartar um vazamento lento; para isso, rodar com `BLOK_SOAK_MINUTES=1440`.
+- **Conexões Postgres:** 12 a 22 (mediana 21), estáveis; 21,9 → 21,1 entre o primeiro e o último quinto.
+- **Tamanho do Postgres:** cresce linear, ~3,7 MB/min (43 → 496 MB). É o journal: nada é apagado (ADR 0022
+  linha 179, "Retention of finished runs, events and plans. Today nothing is deleted."). Nesse ritmo, ~5,3 GB
+  por dia a 23 req/s. Para um gateway, retenção precisa existir antes da produção.
+- **Auditoria no fim (todos `completed`, 0 dobrados, 0 runs duplicados, 0 efeitos perdidos):** `pay` 62.153
+  runs; `timer` 7.142; `checkout` 7.124; fila 14.185; 181.208 cobranças no total.
+- **O que sobrou aberto no fim:** runs `[completed 104.789]`, nenhum `running`/`waiting`/`unwinding`/`queued`;
+  jobs `[completed 14.185]`, nenhum `pending`/`claimed`; 0 sinais não tomados.
+- Linha final: `RESULT soak/flat: minutes=120 rss_mb 232 -> 296 pg_conns 21.9 -> 21.1 p99_ms 99 -> 66 errors=0
+  max_stuck_runs=0`; `test result: ok`, 7.217,85 s.
