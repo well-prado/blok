@@ -29,10 +29,8 @@ static TOOL_NAME_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[A-Za-z0-9_-]{1,64}$").expect("static tool name regex is valid")
 });
 
-/// External effects disallowed inside a `transaction` block (holding DB locks over network calls).
-const NON_TRANSACTIONAL_EFFECT_PREFIXES: &[&str] = &[
-    "http", "payment", "payments", "email", "mail", "network", "external",
-];
+/// The only effects a `transaction` block allows: a rollback undoes nothing else (ADR 0027).
+const TRANSACTIONAL_EFFECTS: &[&str] = &["db", "db.read"];
 
 /// Summary shape of a node or sub-workflow consulted by the static checker.
 #[derive(Debug, Clone, Default)]
@@ -597,12 +595,9 @@ impl<'a> WorkflowChecker<'a> {
 
     fn check_tx_effects(&mut self, at: &str, node: &str, effects: &[String]) {
         for effect in effects {
-            if NON_TRANSACTIONAL_EFFECT_PREFIXES
-                .iter()
-                .any(|prefix| effect.starts_with(prefix))
-            {
+            if !TRANSACTIONAL_EFFECTS.contains(&effect.as_str()) {
                 self.problems.push(format!(
-                    "{at}: \"{node}\" declares external effect \"{effect}\", which cannot run inside a transaction block."
+                    "{at}: \"{node}\" declares effect \"{effect}\", which cannot run inside a transaction block: a rollback cannot undo it."
                 ));
             }
         }

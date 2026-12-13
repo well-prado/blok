@@ -267,6 +267,7 @@ impl EngineBuilder {
             nodes: self.nodes,
             plans,
             stored_plans: std::sync::Mutex::default(),
+            plans_stored_at: std::sync::Mutex::default(),
             env: self.env,
             spans,
             log: self.log,
@@ -288,8 +289,10 @@ pub struct Engine {
     nodes: BTreeMap<String, Arc<dyn NodeHandler>>,
     /// Each loaded workflow's current plan, keyed by workflow id.
     plans: BTreeMap<String, Arc<RunPlan>>,
-    /// Plans this engine stored or read, keyed by hash, so each is written and read once.
+    /// Plans this engine stored or read, keyed by hash, so each is read once.
     stored_plans: std::sync::Mutex<BTreeMap<String, Arc<RunPlan>>>,
+    /// When this engine last wrote each plan, by hash: it writes it again once a day.
+    plans_stored_at: std::sync::Mutex<BTreeMap<String, u64>>,
     env: BTreeMap<String, String>,
     spans: Arc<dyn SpanSink>,
     log: Arc<dyn Logger>,
@@ -333,7 +336,7 @@ impl Engine {
         &'a self,
         id: &'a str,
         input: Value,
-        options: CallOptions,
+        mut options: CallOptions,
     ) -> Pin<Box<dyn std::future::Future<Output = Result<Value, BlokError>> + Send + 'a>> {
         Box::pin(async move {
             match &self.trace_store {
@@ -341,7 +344,14 @@ impl Engine {
                     self.dispatch_traced(store.as_ref(), id, input, options)
                         .await
                 }
-                _ => self.dispatch(id, input, options).await,
+                _ => {
+                    // A durable run is journaled under an id whether or not traces are kept.
+                    if self.journal.is_some() && options.parent.is_none() {
+                        let now = self.clock.now_ms();
+                        options.run_id.get_or_insert_with(|| next_run_id(now));
+                    }
+                    self.dispatch(id, input, options).await
+                }
             }
         })
     }
@@ -819,6 +829,8 @@ impl Engine {
         }
         match self.retry_later(options, &err).await {
             Ok(false) => {}
+            // A caller that retries the run itself (a queue job) gets the retryable cause.
+            Ok(true) if options.caller_retries.is_some() => return err,
             Ok(true) => return self.still_running(options, err),
             Err(stored) => return self.still_running(options, stored),
         }
@@ -956,19 +968,25 @@ impl Engine {
         self.fence_of(run_id, &lease).map(Some)
     }
 
-    /// Writes a plan before the first run that uses it; once per plan and engine.
+    /// Writes a plan before the first run that uses it, and again once a day: the write renews
+    /// the plan's age, so retention never deletes a plan an engine still starts runs with
+    /// (ADR 0029).
     async fn store_plan(
         &self,
         journal: &DeferredJournal,
         plan: &Arc<RunPlan>,
     ) -> Result<(), BlokError> {
-        if lock_plans(&self.stored_plans).contains_key(plan.hash()) {
+        const DAY_MS: u64 = 86_400_000;
+        let now = self.clock.now_ms();
+        let last = lock_plans(&self.plans_stored_at).get(plan.hash()).copied();
+        if last.is_some_and(|at| now < at.saturating_add(DAY_MS)) {
             return Ok(());
         }
         journal
             .put_plan(plan.hash(), plan.root(), plan.json())
             .await?;
         lock_plans(&self.stored_plans).insert(plan.hash().to_owned(), Arc::clone(plan));
+        lock_plans(&self.plans_stored_at).insert(plan.hash().to_owned(), now);
         Ok(())
     }
 
@@ -1739,9 +1757,7 @@ fn error_as_scope_value(err: &BlokError) -> Value {
     Value::Object(map)
 }
 
-fn lock_plans(
-    plans: &std::sync::Mutex<BTreeMap<String, Arc<RunPlan>>>,
-) -> std::sync::MutexGuard<'_, BTreeMap<String, Arc<RunPlan>>> {
+fn lock_plans<T>(plans: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     plans
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
