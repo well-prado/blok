@@ -29,6 +29,9 @@ A1 depende de onde o SIGKILL cai: medido, 8 de 12 kills caíram entre o INSERT e
 12 kills (e 500 jobs, para a fila não esvaziar antes do último kill) o código de hoje dobra alguma
 cobrança em praticamente toda rodada, e o código corrigido não pode dobrar nunca. A2 e A4 são
 determinísticos.
+Rodado exatamente como acima, depois do soak (target próprio): 500 jobs, 12 kills, cada kill com 1 job
+em mãos; 500 runs `completed`, 0 perdidos; `doubled=11` (gaps de 29,8 a 30,7 s); falhou em
+`resilience_queue_kill.rs:104` com `charges made twice`; 134 s de teste.
 
 ## A1. Efeito de banco feito duas vezes após SIGKILL no meio de um passo (cenário 2): FALHA
 
