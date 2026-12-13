@@ -1,5 +1,5 @@
 //! `blokctl monitor` — real-time terminal monitor connecting to a running Blok 3 server
-//! (`/__blok/health`, `/__blok/metrics`, `/__blok/runs`, `/metrics`).
+//! (`/__blok/health`, `/__blok/metrics`, `/__blok/runs`, `/metrics`, `/ready`).
 
 use std::fmt::Write as _;
 use std::time::Duration;
@@ -36,6 +36,7 @@ pub async fn fetch_monitor_snapshot(
     let prom_text = get_text(client, &format!("{base}/metrics"), token)
         .await
         .ok();
+    let ready = get_ready(client, &format!("{base}/ready")).await;
 
     Ok(render_monitor_view(
         base,
@@ -44,6 +45,7 @@ pub async fn fetch_monitor_snapshot(
         metrics.as_ref(),
         runs.as_ref(),
         prom_text.as_deref(),
+        ready.as_ref(),
     ))
 }
 
@@ -79,6 +81,7 @@ fn render_monitor_view(
     metrics: Option<&Value>,
     runs: Option<&Value>,
     prom_text: Option<&str>,
+    ready: Option<&Value>,
 ) -> String {
     let mut out = String::new();
     let status = health["status"].as_str().unwrap_or("unknown");
@@ -96,6 +99,10 @@ fn render_monitor_view(
          ======================================================================\n\
          Status: {status} | Engine: {engine} | Workflows: {wf_count} | Nodes: {nodes_count}"
     );
+
+    if let Some(ready) = ready {
+        append_ready(&mut out, ready);
+    }
 
     if let Some(m) = metrics {
         let total = m["totalRuns"].as_u64().unwrap_or(0);
@@ -125,10 +132,8 @@ fn render_monitor_view(
         );
         for line in prom
             .lines()
-            .filter(|l| {
-                l.starts_with("blok_workflow_runs_total") || l.starts_with("blok_node_errors_total")
-            })
-            .take(6)
+            .filter(|l| WATCHED.iter().any(|family| l.starts_with(family)))
+            .take(12)
         {
             let _ = writeln!(&mut out, "  {line}");
         }
@@ -140,6 +145,41 @@ fn render_monitor_view(
         append_recent_runs(&mut out, list);
     }
     out
+}
+
+/// The `/metrics` families the monitor prints: outcomes, errors, stuck runs and lost telemetry.
+const WATCHED: &[&str] = &[
+    "blok_workflow_runs_total{",
+    "blok_node_errors_total{",
+    "blok_durable_runs{",
+    "blok_durable_runs_orphaned{",
+    "blok_durable_run_due_lag_seconds{",
+    "blok_journal_up{",
+    "blok_trace_writer_rows_dropped_total{",
+    "blok_trace_writer_rows_failed_total{",
+    "blok_otlp_spans_dropped_total{",
+];
+
+/// `Ready: <status> | <check>: <verdict> ...` from `/ready`'s body.
+fn append_ready(out: &mut String, ready: &Value) {
+    let _ = write!(
+        out,
+        "Ready: {}",
+        ready["status"].as_str().unwrap_or("unknown")
+    );
+    for (name, verdict) in ready["checks"].as_object().into_iter().flatten() {
+        let _ = write!(out, " | {name}: {}", verdict.as_str().unwrap_or("?"));
+    }
+    out.push('\n');
+}
+
+/// `/ready`'s body, `503` included (it says what failed); `None` when the server has no `/ready`.
+async fn get_ready(client: &reqwest::Client, url: &str) -> Option<Value> {
+    let resp = client.get(url).send().await.ok()?;
+    if resp.status().as_u16() == 404 {
+        return None;
+    }
+    resp.json().await.ok()
 }
 
 fn append_recent_runs(out: &mut String, list: &[Value]) {
@@ -209,4 +249,31 @@ async fn get_text(
             "cli.monitor",
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_view_shows_readiness_and_only_the_watched_families() {
+        let ready = json!({ "status": "not_ready", "checks": { "database": "ok", "workers": "nodejs: boot failed" } });
+        let prom = "blok_durable_runs{workflow=\"pay\",status=\"waiting\"} 2\n\
+                    blok_durable_runs_due{workflow=\"pay\"} 1\n\
+                    blok_journal_up{service=\"gw\"} 1\n";
+        let view = render_monitor_view(
+            "http://x",
+            &json!({ "status": "ok", "workflows": 3 }),
+            None,
+            None,
+            None,
+            Some(prom),
+            Some(&ready),
+        );
+        assert!(view.contains("Ready: not_ready | database: ok | workers: nodejs: boot failed"));
+        assert!(view.contains("blok_durable_runs{workflow=\"pay\",status=\"waiting\"} 2"));
+        assert!(view.contains("blok_journal_up{"));
+        assert!(!view.contains("blok_durable_runs_due{"));
+    }
 }

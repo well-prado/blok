@@ -19,29 +19,124 @@ pub fn render_prometheus_yml(project_name: &str, scrape_port: u16, with_alerts: 
     )
 }
 
+/// Alert rules for a payment gateway (ADR 0031): errors, latency, retries, stuck durable runs,
+/// journal lag, saturation, and telemetry that went missing. Thresholds are starting points.
+const ALERTS_YML: &str = r#"groups:
+  - name: blok-__PROJECT__-runs
+    rules:
+      - alert: BlokWorkflowErrorRate
+        # Suspended runs (a `wait`) are not failures; business codes can be excluded with code!~"...".
+        expr: |
+          sum by (workflow) (rate(blok_workflow_runs_total{status="error"}[5m]))
+            / sum by (workflow) (rate(blok_workflow_runs_total{status=~"ok|error"}[5m])) > 0.02
+          and sum by (workflow) (increase(blok_workflow_runs_total{status="error"}[5m])) >= 3
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.workflow }}: {{ $value | humanizePercentage }} of runs fail"
+      - alert: BlokWorkflowP99Latency
+        expr: |
+          histogram_quantile(0.99, sum by (le, workflow) (rate(blok_workflow_duration_ms_bucket[5m]))) > 2000
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.workflow }}: p99 {{ $value | humanize }} ms"
+      - alert: BlokStepP99Latency
+        # A PSP call that slows down shows here first.
+        expr: |
+          histogram_quantile(0.99, sum by (le, workflow, step) (rate(blok_step_duration_ms_bucket[5m]))) > 5000
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.workflow }}/{{ $labels.step }}: p99 {{ $value | humanize }} ms"
+      - alert: BlokStepRetries
+        expr: sum by (workflow, step) (rate(blok_step_retries_total[5m])) > 0.2
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.workflow }}/{{ $labels.step }} retries {{ $value | humanize }}/s"
+  - name: blok-__PROJECT__-durable
+    rules:
+      - alert: BlokJournalDown
+        expr: blok_journal_up == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "The durable journal does not answer"
+      - alert: BlokJournalLag
+        # Due runs nobody claims: workers are off (serve without --workers) or saturated.
+        expr: max by (workflow) (blok_durable_run_due_lag_seconds) > 60
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.workflow }}: a due run waits {{ $value | humanize }} s to be claimed"
+      - alert: BlokOrphanedRuns
+        # A process died holding runs and no other one took them over.
+        expr: sum by (workflow) (blok_durable_runs_orphaned) > 0
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.workflow }}: {{ $value }} runs held by a dead process"
+      - alert: BlokStuckRunningRun
+        expr: max by (workflow) (blok_durable_run_oldest_age_seconds{status="running"}) > 900
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.workflow }}: a run has been running for {{ $value | humanizeDuration }}"
+      - alert: BlokDurableRunsRetrying
+        expr: sum by (workflow) (blok_durable_runs_retrying) > 0
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.workflow }}: {{ $value }} runs keep retrying"
+  - name: blok-__PROJECT__-capacity
+    rules:
+      - alert: BlokTargetDown
+        expr: up{job="__PROJECT__"} == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.instance }} is not scraped"
+      - alert: BlokDbPoolSaturated
+        expr: |
+          sum by (instance) (blok_db_pool_connections{state="busy"})
+            / sum by (instance) (blok_db_pool_max_connections) > 0.9
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.instance }}: Postgres pool {{ $value | humanizePercentage }} busy"
+      - alert: BlokSqlP99Latency
+        expr: |
+          histogram_quantile(0.99, sum by (le) (rate(blok_sql_duration_ms_bucket[5m]))) > 250
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "ctx.sql p99 {{ $value | humanize }} ms (pool wait included)"
+  - name: blok-__PROJECT__-telemetry
+    rules:
+      - alert: BlokRunHistoryLost
+        expr: |
+          increase(blok_trace_writer_rows_dropped_total[5m])
+            + increase(blok_trace_writer_rows_failed_total[5m]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value }} run-history rows were lost in 5 min"
+      - alert: BlokTraceWriterBacklog
+        expr: blok_trace_writer_queued > 10000
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value }} run-history rows wait for the writer"
+      - alert: BlokOtlpSpansLost
+        expr: |
+          increase(blok_otlp_spans_dropped_total[5m]) + increase(blok_otlp_spans_failed_total[5m]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value }} trace spans did not reach the collector in 5 min"
+"#;
+
 pub fn render_alerts_yml(project_name: &str) -> String {
-    format!(
-        "groups:\n\
-         \x20 - name: blok-{project_name}-alerts\n\
-         \x20   rules:\n\
-         \x20     - alert: BlokHighErrorRate\n\
-         \x20       expr: |\n\
-         \x20         sum(rate(blok_workflow_runs_total{{status=\"error\"}}[5m]))\n\
-         \x20         / clamp_min(sum(rate(blok_workflow_runs_total[5m])), 1) > 0.05\n\
-         \x20       for: 2m\n\
-         \x20       labels:\n\
-         \x20         severity: critical\n\
-         \x20       annotations:\n\
-         \x20         summary: \"Blok workflow error rate exceeded 5%\"\n\
-         \x20     - alert: BlokHighP95Latency\n\
-         \x20       expr: |\n\
-         \x20         histogram_quantile(0.95, sum(rate(blok_workflow_duration_ms_bucket[5m])) by (le, workflow)) > 1000\n\
-         \x20       for: 5m\n\
-         \x20       labels:\n\
-         \x20         severity: warning\n\
-         \x20       annotations:\n\
-         \x20         summary: \"Blok workflow p95 latency exceeded 1000ms\"\n"
-    )
+    ALERTS_YML.replace("__PROJECT__", project_name)
 }
 
 pub fn render_grafana_datasources(full: bool) -> String {
@@ -78,53 +173,228 @@ providers:\n\
 \x20   options:\n\
 \x20     path: /var/lib/grafana/dashboards\n";
 
+/// One dashboard panel: kind, title, grid position (x, y, w, h), unit and `(query, legend)` pairs.
+type Panel<'a> = (
+    &'a str,
+    &'a str,
+    [u32; 4],
+    &'a str,
+    &'a [(&'a str, &'a str)],
+);
+
+/// The payment-gateway dashboard (ADR 0031): rates, errors by code, latency percentiles, retries,
+/// durable runs, the database and the telemetry pipeline itself.
+const DASHBOARD_PANELS: &[Panel<'static>] = &[
+    (
+        "stat",
+        "Runs / s",
+        [0, 0, 4, 4],
+        "reqps",
+        &[(
+            r#"sum(rate(blok_workflow_runs_total{status=~"ok|error"}[1m]))"#,
+            "",
+        )],
+    ),
+    (
+        "stat",
+        "Error rate",
+        [4, 0, 4, 4],
+        "percentunit",
+        &[(
+            r#"sum(rate(blok_workflow_runs_total{status="error"}[5m])) / sum(rate(blok_workflow_runs_total{status=~"ok|error"}[5m]))"#,
+            "",
+        )],
+    ),
+    (
+        "stat",
+        "p99 (ms)",
+        [8, 0, 4, 4],
+        "ms",
+        &[(
+            "histogram_quantile(0.99, sum by (le) (rate(blok_workflow_duration_ms_bucket[5m])))",
+            "",
+        )],
+    ),
+    (
+        "stat",
+        "Durable runs waiting",
+        [12, 0, 4, 4],
+        "short",
+        &[(r#"sum(blok_durable_runs{status="waiting"})"#, "")],
+    ),
+    (
+        "stat",
+        "Journal lag (s)",
+        [16, 0, 4, 4],
+        "s",
+        &[("max(blok_durable_run_due_lag_seconds) or vector(0)", "")],
+    ),
+    (
+        "stat",
+        "Orphaned runs",
+        [20, 0, 4, 4],
+        "short",
+        &[("sum(blok_durable_runs_orphaned) or vector(0)", "")],
+    ),
+    (
+        "timeseries",
+        "Runs by outcome",
+        [0, 4, 12, 8],
+        "reqps",
+        &[(
+            "sum by (workflow, status) (rate(blok_workflow_runs_total[1m]))",
+            "{{workflow}} {{status}}",
+        )],
+    ),
+    (
+        "timeseries",
+        "Errors by code",
+        [12, 4, 12, 8],
+        "reqps",
+        &[(
+            r#"sum by (workflow, code) (rate(blok_workflow_runs_total{status="error"}[5m]))"#,
+            "{{workflow}} {{code}}",
+        )],
+    ),
+    (
+        "timeseries",
+        "Workflow latency (ms)",
+        [0, 12, 12, 8],
+        "ms",
+        &[
+            (
+                "histogram_quantile(0.5, sum by (le, workflow) (rate(blok_workflow_duration_ms_bucket[5m])))",
+                "p50 {{workflow}}",
+            ),
+            (
+                "histogram_quantile(0.95, sum by (le, workflow) (rate(blok_workflow_duration_ms_bucket[5m])))",
+                "p95 {{workflow}}",
+            ),
+            (
+                "histogram_quantile(0.99, sum by (le, workflow) (rate(blok_workflow_duration_ms_bucket[5m])))",
+                "p99 {{workflow}}",
+            ),
+        ],
+    ),
+    (
+        "timeseries",
+        "Step p99 (ms)",
+        [12, 12, 12, 8],
+        "ms",
+        &[(
+            "histogram_quantile(0.99, sum by (le, workflow, step) (rate(blok_step_duration_ms_bucket[5m])))",
+            "{{workflow}}/{{step}}",
+        )],
+    ),
+    (
+        "timeseries",
+        "Step retries / s",
+        [0, 20, 8, 8],
+        "short",
+        &[(
+            "sum by (workflow, step) (rate(blok_step_retries_total[5m]))",
+            "{{workflow}}/{{step}}",
+        )],
+    ),
+    (
+        "timeseries",
+        "Node errors by code",
+        [8, 20, 8, 8],
+        "short",
+        &[(
+            "sum by (node, code) (rate(blok_node_errors_total[5m]))",
+            "{{node}} {{code}}",
+        )],
+    ),
+    (
+        "timeseries",
+        "Durable runs",
+        [16, 20, 8, 8],
+        "short",
+        &[
+            ("sum by (status) (blok_durable_runs)", "{{status}}"),
+            ("sum(blok_durable_runs_due)", "due"),
+            ("sum(blok_durable_runs_retrying)", "retrying"),
+        ],
+    ),
+    (
+        "timeseries",
+        "Oldest unfinished run (s)",
+        [0, 28, 8, 8],
+        "s",
+        &[(
+            "max by (workflow, status) (blok_durable_run_oldest_age_seconds)",
+            "{{workflow}} {{status}}",
+        )],
+    ),
+    (
+        "timeseries",
+        "ctx.sql p99 (ms) and pool",
+        [8, 28, 8, 8],
+        "short",
+        &[
+            (
+                "histogram_quantile(0.99, sum by (le, op) (rate(blok_sql_duration_ms_bucket[5m])))",
+                "p99 {{op}} ms",
+            ),
+            (
+                r#"sum(blok_db_pool_connections{state="busy"})"#,
+                "pool busy",
+            ),
+            ("sum(blok_db_pool_max_connections)", "pool max"),
+        ],
+    ),
+    (
+        "timeseries",
+        "Telemetry pipeline",
+        [16, 28, 8, 8],
+        "short",
+        &[
+            ("sum(blok_trace_writer_queued)", "run-history queued"),
+            (
+                "sum(rate(blok_trace_writer_rows_dropped_total[5m]) + rate(blok_trace_writer_rows_failed_total[5m]))",
+                "run-history lost/s",
+            ),
+            (
+                "sum(rate(blok_otlp_spans_dropped_total[5m]) + rate(blok_otlp_spans_failed_total[5m]))",
+                "spans lost/s",
+            ),
+            ("sum(blok_http_requests_in_flight)", "HTTP in flight"),
+        ],
+    ),
+];
+
 pub fn render_grafana_overview_dashboard(project_name: &str) -> String {
-    format!(
-        r#"{{
-  "title": "Blok 3 — {project_name} Overview",
-  "uid": "blok-overview",
-  "schemaVersion": 39,
-  "refresh": "5s",
-  "panels": [
-    {{
-      "id": 1,
-      "type": "stat",
-      "title": "Workflow Runs / sec",
-      "gridPos": {{ "x": 0, "y": 0, "w": 8, "h": 6 }},
-      "targets": [{{ "expr": "sum(rate(blok_workflow_runs_total[1m]))" }}]
-    }},
-    {{
-      "id": 2,
-      "type": "stat",
-      "title": "Error Rate (%)",
-      "gridPos": {{ "x": 8, "y": 0, "w": 8, "h": 6 }},
-      "targets": [{{ "expr": "100 * sum(rate(blok_workflow_runs_total{{status=\"error\"}}[5m])) / clamp_min(sum(rate(blok_workflow_runs_total[5m])), 1)" }}]
-    }},
-    {{
-      "id": 3,
-      "type": "timeseries",
-      "title": "Workflow p95 Latency (ms)",
-      "gridPos": {{ "x": 16, "y": 0, "w": 8, "h": 6 }},
-      "targets": [{{ "expr": "histogram_quantile(0.95, sum(rate(blok_workflow_duration_ms_bucket[5m])) by (le, workflow))" }}]
-    }},
-    {{
-      "id": 4,
-      "type": "timeseries",
-      "title": "Node Calls by Status",
-      "gridPos": {{ "x": 0, "y": 6, "w": 12, "h": 8 }},
-      "targets": [{{ "expr": "sum by (node, status) (rate(blok_node_calls_total[1m]))" }}]
-    }},
-    {{
-      "id": 5,
-      "type": "timeseries",
-      "title": "Node Errors by Code",
-      "gridPos": {{ "x": 12, "y": 6, "w": 12, "h": 8 }},
-      "targets": [{{ "expr": "sum by (node, code) (rate(blok_node_errors_total[5m]))" }}]
-    }}
-  ]
-}}
-"#
-    )
+    let panels: Vec<serde_json::Value> = DASHBOARD_PANELS
+        .iter()
+        .zip(1_u32..)
+        .map(|(&(kind, title, [x, y, w, h], unit, queries), id)| {
+            let targets: Vec<serde_json::Value> = queries
+                .iter()
+                .zip('A'..)
+                .map(|(&(expr, legend), ref_id)| {
+                    serde_json::json!({ "expr": expr, "legendFormat": legend, "refId": ref_id.to_string() })
+                })
+                .collect();
+            serde_json::json!({
+                "id": id,
+                "type": kind,
+                "title": title,
+                "gridPos": { "x": x, "y": y, "w": w, "h": h },
+                "fieldConfig": { "defaults": { "unit": unit }, "overrides": [] },
+                "targets": targets,
+            })
+        })
+        .collect();
+    let dashboard = serde_json::json!({
+        "title": format!("Blok 3 — {project_name}"),
+        "uid": "blok-overview",
+        "schemaVersion": 39,
+        "refresh": "10s",
+        "time": { "from": "now-1h", "to": "now" },
+        "panels": panels,
+    });
+    serde_json::to_string_pretty(&dashboard).unwrap_or_default() + "\n"
 }
 
 pub const TEMPO_YML: &str = "server:\n\
@@ -183,4 +453,73 @@ pub fn render_docker_compose(full: bool) -> String {
         );
     }
     doc
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every family `blok-server` and `blokctl serve` emit (ADR 0031).
+    const EMITTED: &[&str] = &[
+        "blok_process_uptime_seconds",
+        "blok_http_requests_in_flight",
+        "blok_metrics_collectors_timed_out",
+        "blok_workflow_runs_total",
+        "blok_workflow_duration_ms",
+        "blok_step_duration_ms",
+        "blok_step_retries_total",
+        "blok_node_calls_total",
+        "blok_node_errors_total",
+        "blok_sql_duration_ms",
+        "blok_journal_up",
+        "blok_durable_runs",
+        "blok_durable_runs_due",
+        "blok_durable_runs_orphaned",
+        "blok_durable_runs_retrying",
+        "blok_durable_run_oldest_age_seconds",
+        "blok_durable_run_due_lag_seconds",
+        "blok_trace_writer_queued",
+        "blok_trace_writer_rows_written_total",
+        "blok_trace_writer_rows_dropped_total",
+        "blok_trace_writer_rows_failed_total",
+        "blok_db_pool_connections",
+        "blok_db_pool_max_connections",
+        "blok_otlp_spans_exported_total",
+        "blok_otlp_spans_dropped_total",
+        "blok_otlp_spans_failed_total",
+    ];
+
+    fn referenced(text: &str) -> Vec<String> {
+        let mut names = Vec::new();
+        for (idx, _) in text.match_indices("blok_") {
+            let name: String = text[idx..]
+                .chars()
+                .take_while(|c| c.is_ascii_lowercase() || *c == '_' || c.is_ascii_digit())
+                .collect();
+            let family = ["_bucket", "_sum", "_count"]
+                .iter()
+                .find_map(|suffix| name.strip_suffix(suffix))
+                .unwrap_or(&name)
+                .to_owned();
+            names.push(family);
+        }
+        names
+    }
+
+    #[test]
+    fn alerts_and_dashboard_only_query_families_the_server_emits() {
+        let alerts = render_alerts_yml("gw");
+        let dashboard = render_grafana_overview_dashboard("gw");
+        for text in [&alerts, &dashboard] {
+            for name in referenced(text) {
+                assert!(EMITTED.contains(&name.as_str()), "{name} is not emitted");
+            }
+        }
+        assert!(alerts.contains("up{job=\"gw\"}"));
+        let parsed: serde_json::Value = serde_json::from_str(&dashboard).unwrap();
+        assert_eq!(
+            parsed["panels"].as_array().unwrap().len(),
+            DASHBOARD_PANELS.len()
+        );
+    }
 }

@@ -1,15 +1,68 @@
-//! Opt-in structured JSON logger (`Loki` / `Promtail` ready) and non-blocking OTLP/HTTP span exporter
-//! (`Tempo` / `Jaeger` / `OpenTelemetry Collector` ready).
+//! Structured JSON logs (`Loki` / `CloudWatch` ready) correlated with the W3C trace context of
+//! the request being answered, and the HTTP middleware that captures that context (ADR 0031).
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use axum::extract::Request;
+use axum::middleware::Next;
+use axum::response::Response;
 use blok_domain::Span;
 use blok_engine::{Logger, SpanSink};
 use serde_json::json;
 use tokio::sync::mpsc;
 
-/// Structured NDJSON logger writing one JSON line per event to stderr (Grafana Loki / `CloudWatch` ready).
+use crate::trace_context::TraceContext;
+
+tokio::task_local! {
+    /// The `traceparent` the request being answered came with.
+    static INCOMING: TraceContext;
+}
+
+static IN_FLIGHT: AtomicI64 = AtomicI64::new(0);
+
+/// The `traceparent` of the HTTP request this task answers, if it came with a valid one.
+pub fn incoming_trace() -> Option<TraceContext> {
+    INCOMING.try_with(|ctx| *ctx).ok()
+}
+
+/// HTTP requests being answered now, across every server in the process.
+pub fn requests_in_flight() -> i64 {
+    IN_FLIGHT.load(Ordering::Relaxed)
+}
+
+/// Runs `fut` with `ctx` as the incoming trace context, for triggers other than HTTP (a queue job
+/// that carried a `traceparent`).
+pub async fn with_trace<F: std::future::Future>(ctx: Option<TraceContext>, fut: F) -> F::Output {
+    match ctx {
+        Some(ctx) => INCOMING.scope(ctx, fut).await,
+        None => fut.await,
+    }
+}
+
+struct InFlight;
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        IN_FLIGHT.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Axum middleware: counts the request in flight and keeps its `traceparent` for the logs and
+/// traces the run behind it writes (`axum::middleware::from_fn(observe_request)`).
+pub async fn observe_request(req: Request, next: Next) -> Response {
+    IN_FLIGHT.fetch_add(1, Ordering::Relaxed);
+    let _in_flight = InFlight;
+    let incoming = req
+        .headers()
+        .get("traceparent")
+        .and_then(|v| v.to_str().ok())
+        .and_then(TraceContext::parse);
+    with_trace(incoming, next.run(req)).await
+}
+
+/// Structured NDJSON logger writing one JSON line per event to stderr, with the `trace_id` of the
+/// request being answered.
 #[derive(Debug, Clone)]
 pub struct JsonLogger {
     service: String,
@@ -23,14 +76,20 @@ impl JsonLogger {
     }
 
     fn emit(&self, level: &str, message: &str) {
-        let ts_ms = now_unix_ms();
-        let line = json!({
-            "tsMs": ts_ms,
+        eprintln!("{}", self.line(level, message));
+    }
+
+    fn line(&self, level: &str, message: &str) -> serde_json::Value {
+        let mut line = json!({
+            "tsMs": now_unix_ms(),
             "level": level,
             "service": self.service,
             "msg": message,
         });
-        eprintln!("{line}");
+        if let Some(ctx) = incoming_trace() {
+            line["trace_id"] = json!(ctx.trace_id_hex());
+        }
+        line
     }
 }
 
@@ -44,7 +103,8 @@ impl Logger for JsonLogger {
     }
 }
 
-/// Non-blocking OTLP/HTTP JSON span sink pushing spans to `<endpoint>/v1/traces` on a background task.
+/// Legacy OTLP span sink: one trace per span, no run id. Superseded by `crate::otlp::OtlpTraceStore`
+/// (a run is one trace); delete once `blokctl serve` wires that one (ADR 0031).
 pub struct OtlpSpanSink {
     tx: mpsc::Sender<Span>,
 }
@@ -162,4 +222,60 @@ fn now_unix_ns() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     u64::try_from(dur.as_nanos()).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::Router;
+    use axum::body::Body;
+    use axum::http::Request;
+    use axum::routing::get;
+    use tower::ServiceExt;
+
+    use super::*;
+
+    const PARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+
+    #[tokio::test]
+    async fn a_request_with_traceparent_logs_its_trace_id() {
+        let app = Router::new()
+            .route(
+                "/x",
+                get(|| async {
+                    let line = JsonLogger::new("gw").line("info", "charged");
+                    let in_flight = requests_in_flight();
+                    format!(
+                        "{}|{in_flight}",
+                        line["trace_id"].as_str().unwrap_or("none")
+                    )
+                }),
+            )
+            .layer(axum::middleware::from_fn(observe_request));
+        let call = |header: Option<&str>| {
+            let mut req = Request::get("/x");
+            if let Some(h) = header {
+                req = req.header("traceparent", h);
+            }
+            app.clone().oneshot(req.body(Body::empty()).unwrap())
+        };
+        let body = |resp: Response| async {
+            let bytes = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+            String::from_utf8(bytes.to_vec()).unwrap()
+        };
+        let traced = body(call(Some(PARENT)).await.unwrap()).await;
+        assert!(
+            traced.starts_with("4bf92f3577b34da6a3ce929d0e0e4736|"),
+            "{traced}"
+        );
+        assert!(
+            !traced.ends_with("|0"),
+            "the request counts itself in flight"
+        );
+        assert!(body(call(None).await.unwrap()).await.starts_with("none|"));
+        assert!(
+            body(call(Some("garbage")).await.unwrap())
+                .await
+                .starts_with("none|")
+        );
+    }
 }
