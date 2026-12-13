@@ -40,11 +40,12 @@ const JS: &str = r#"export default async function (input, ctx) {
   if (input.mode === "sleep") await sleep();
   if (input.mode === "sql") await ctx.sql("SELECT 1");
   if (input.mode === "loop") for (;;) {}
+  if (input.mode === "slow-first" && ctx.attempt === 1) await new Promise((resolve) => setTimeout(resolve, 1_000));
   if (input.mode === "crash") {
     setTimeout(() => { throw new Error("thrown outside the handler"); }, 0);
     await sleep();
   }
-  return { pid: process.pid, stepKey: ctx.stepKey };
+  return { pid: process.pid, stepKey: ctx.stepKey, attempt: ctx.attempt };
 }
 "#;
 
@@ -58,7 +59,7 @@ def execute(inp, ctx):
             pass
     if mode == "crash":
         raise SystemExit(3)
-    return {"pid": os.getpid(), "stepKey": ctx["stepKey"]}
+    return {"pid": os.getpid(), "stepKey": ctx["stepKey"], "attempt": ctx["attempt"]}
 "#;
 
 const GO: &str = r#"package faults
@@ -79,7 +80,7 @@ func Execute(input map[string]any, ctx map[string]any) (any, error) {
 		go func() { panic("thrown outside the handler") }()
 		time.Sleep(time.Minute)
 	}
-	return map[string]any{"pid": os.Getpid(), "stepKey": ctx["stepKey"]}, nil
+	return map[string]any{"pid": os.Getpid(), "stepKey": ctx["stepKey"], "attempt": ctx["attempt"]}, nil
 }
 "#;
 
@@ -114,7 +115,7 @@ pub fn execute(input: Value, ctx: Value) -> Result<Out, NodeError> {
         }
         _ => {}
     }
-    Ok(Out(json!({ "pid": std::process::id(), "mode": input["mode"], "stepKey": ctx["stepKey"] })))
+    Ok(Out(json!({ "pid": std::process::id(), "mode": input["mode"], "stepKey": ctx["stepKey"], "attempt": ctx["attempt"] })))
 }
 "#;
 
@@ -306,6 +307,7 @@ async fn breaks(lang: &Lang, fault: Fault) {
         "{} reads ctx.stepKey",
         lang.name
     );
+    assert_eq!(first["attempt"], 1, "{} reads ctx.attempt", lang.name);
     let pid = u32::try_from(first["pid"].as_u64().unwrap()).unwrap();
     let workers = pool.worker_for(&lang.launch).await;
 
@@ -317,7 +319,9 @@ async fn breaks(lang: &Lang, fault: Fault) {
     if fault == Fault::Kill {
         start(&mut calls, &engine, HOLD, "sleep", t0);
     }
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // A request still queued when the worker breaks would rightly go to the fresh one.
+    sent(&workers, calls.len(), lang.name).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
     // From when the signal is sent, or the failing request starts.
     let mut broke = t0.elapsed();
     match fault {
@@ -350,6 +354,18 @@ async fn breaks(lang: &Lang, fault: Fault) {
         errors.join(", "),
         fresh.saturating_sub(broke).as_millis()
     );
+}
+
+/// Waits until the worker was sent `want` requests.
+async fn sent(workers: &PersistentLocalWorker, want: usize, lang: &str) {
+    let t = Instant::now();
+    while workers.in_flight() < want {
+        assert!(
+            t.elapsed() < DONE_WITHIN,
+            "{lang}: {want} requests never reached the worker"
+        );
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
 }
 
 /// When, since `t0`, a worker other than `dead` had answered its probe.
@@ -453,14 +469,15 @@ const CHARGE: &str = r#"import { appendFileSync, readFileSync } from "node:fs";
 // A charge whose worker dies on its first attempt, after the PSP got the request: the retry must
 // send the PSP the same idempotency key.
 export default async function (input, ctx) {
-  appendFileSync(input.log, `${ctx.stepKey}\n`);
+  appendFileSync(input.log, `${ctx.stepKey} ${ctx.attempt}\n`);
   if (readFileSync(input.log, "utf8").trim().split("\n").length === 1) process.kill(process.pid, "SIGKILL");
-  return { idempotencyKey: ctx.stepKey };
+  return { idempotencyKey: ctx.stepKey, attempt: ctx.attempt };
 }
 "#;
 
 /// PAG-5: a durable run whose step's worker dies mid-charge is retried, and the step sees the
-/// same `ctx.stepKey` again, so a PSP given it as the idempotency key charges once.
+/// same `ctx.stepKey` again, so a PSP given it as the idempotency key charges once; `ctx.attempt`
+/// tells the retry from the first try.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_durable_retry_after_a_worker_death_keeps_the_step_key() {
     let path = source("charge", "charge.mjs", CHARGE);
@@ -476,7 +493,7 @@ async fn a_durable_retry_after_a_worker_death_keeps_the_step_key() {
     let workflow: blok_domain::Workflow = serde_json::from_value(json!({
         "name": "pay",
         "steps": [{ "name": "charge", "node": "pay/charge@1", "inputs": { "log": log } }],
-        "result": { "idempotencyKey": "${charge.idempotencyKey}" }
+        "result": { "idempotencyKey": "${charge.idempotencyKey}", "attempt": "${charge.attempt}" }
     }))
     .unwrap();
     let clock = Arc::new(blok_engine::FixedClock::new(1_000_000));
@@ -502,9 +519,35 @@ async fn a_durable_retry_after_a_worker_death_keeps_the_step_key() {
     assert_eq!(retried.len(), 1, "the run is retried");
     let output = retried[0].1.as_ref().unwrap();
     assert_eq!(output["idempotencyKey"], "run_pay_1:charge");
+    assert_eq!(output["attempt"], 2, "the retry knows it is one");
     let keys = std::fs::read_to_string(&log).unwrap();
     assert_eq!(
-        keys, "run_pay_1:charge\nrun_pay_1:charge\n",
+        keys, "run_pay_1:charge 1\nrun_pay_1:charge 2\n",
         "both attempts sent one key"
     );
+}
+
+/// An idempotent step retried in-process after its timeout runs again as attempt 2, on the same
+/// worker, with the same step key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_in_process_retry_sees_the_next_attempt() {
+    let lang = scripted(LocalWorkerKind::NodeJs, &[]);
+    let open = || JsonSchema::object(BTreeMap::new(), vec![]);
+    let mut contract = NodeContract::new("test/retry@1", open(), open());
+    (contract.idempotent, contract.retries) = (true, 1);
+    contract.timeout_ms = Some(STEP_TIMEOUT_MS);
+    let pool = Arc::new(LocalWorkerPool::new());
+    let retry = LocalScriptNodeHandler::new(contract, lang.launch, lang.path, pool);
+    let (engine, _) = EngineBuilder::new().node(Arc::new(retry)).build().unwrap();
+    let step = CallOptions {
+        run_id: Some("run_retry".to_owned()),
+        key: Some("retry".to_owned()),
+        ..CallOptions::default()
+    };
+    let out = engine
+        .call_with_options("test/retry@1", json!({ "mode": "slow-first" }), step)
+        .await
+        .unwrap();
+    assert_eq!(out["attempt"], 2, "the timed-out try was attempt 1");
+    assert_eq!(out["stepKey"], "run_retry:retry");
 }

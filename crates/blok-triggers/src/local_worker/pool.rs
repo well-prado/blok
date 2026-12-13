@@ -505,6 +505,16 @@ impl PersistentLocalWorker {
             .collect()
     }
 
+    /// How many requests the alive workers were sent and have not answered.
+    #[cfg(test)]
+    pub(super) fn in_flight(&self) -> usize {
+        lock(&self.shared.workers)
+            .iter()
+            .filter(|w| w.alive.load(Ordering::Acquire))
+            .map(|w| lock(&w.routes).len())
+            .sum()
+    }
+
     /// A worker with a unit of capacity reserved for this request.
     async fn acquire(&self) -> Result<Arc<Worker>, BlokError> {
         loop {

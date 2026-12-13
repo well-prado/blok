@@ -3,7 +3,7 @@
 //! Enforces the zero process-per-step rule: long-lived worker processes are spawned lazily per
 //! runtime and reused across all invocations. Every language speaks the same protocol:
 //!
-//! - request line (stdin): `{"ctx": {connections, nodeId, runId, stepKey}, "id": n, "input": {..}, "module": "<abs path>"}`
+//! - request line (stdin): `{"ctx": {attempt, connections, nodeId, runId, stepKey}, "id": n, "input": {..}, "module": "<abs path>"}`
 //! - response frame (stdout): `\x1e` + `{"ok": true, "output": ..}` or `{"ok": false, "code", "message"}` + `\n`
 //! - call frame (stdout): `\x1e` + `{"call": "sql", "statements": [..]}` + `\n`, answered on stdin
 //!

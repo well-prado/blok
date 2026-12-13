@@ -34,6 +34,8 @@ pub(super) struct WorkerCtx<'a> {
     /// `<runId>:<step path>`, the same on every retry and replay of this step in this run: an
     /// idempotency key for the outside world (a PSP charge). None outside a run's step.
     pub step_key: Option<String>,
+    /// The attempt running this step, from 1 (`NodeContext::attempt`).
+    pub attempt: u32,
 }
 
 impl<'a> WorkerCtx<'a> {
@@ -47,6 +49,7 @@ impl<'a> WorkerCtx<'a> {
             node_id: &ctx.contract.id,
             run_id: ctx.run_id.as_deref(),
             step_key,
+            attempt: ctx.attempt,
         }
     }
 }
