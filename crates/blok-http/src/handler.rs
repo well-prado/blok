@@ -375,7 +375,7 @@ fn object_or_value(val: &Value) -> Value {
 
 /// The engine's code for a durable run that failed a retryable step and was released to run again
 /// later: the work is not lost, so the caller hears 202 with the run id, never a 500 it would retry.
-pub(crate) const CODE_RUN_RETRYING: &str = "run_retrying";
+pub(crate) use blok_engine::CODE_RUN_RETRYING;
 
 pub(crate) fn error_to_answer(
     binding: &HttpBinding,

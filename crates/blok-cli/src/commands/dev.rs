@@ -15,7 +15,7 @@ use blok_engine::{
     Clock, ConcurrencyLeaseStore, DispatchStore, Engine, HostBinaryProbe, Logger, RunJournal,
     RuntimeManager, SpanSink, SqlGateway, StudioMetadataStore, SystemClock, TraceStore,
 };
-use blok_http::{Authenticator, HttpRequest, JwtHs256Authenticator};
+use blok_http::{Authenticator, HttpRequest};
 use blok_server::{
     BlokServer, BlokServerBuilder, CompositeSpanSink, JsonLogger, OtlpSpanSink,
     PrometheusMetricsRegistry, RealtimeHub, ServerConfig,
@@ -115,18 +115,23 @@ struct Surface {
 
 impl Surface {
     /// The production surface: HS256 JWT auth with `jwt_secret` (none: auth routes refuse).
-    fn production(jwt_secret: Option<String>, enable_studio: bool, is_memory: bool) -> Self {
+    fn production(
+        jwt_secret: Option<String>,
+        enable_studio: bool,
+        is_memory: bool,
+    ) -> Result<Self, BlokError> {
         let jwt_secret = jwt_secret.filter(|s| !s.is_empty());
-        let authenticator = jwt_secret.as_ref().map(|s| {
-            Arc::new(JwtHs256Authenticator::new(s.as_bytes().to_vec())) as Arc<dyn Authenticator>
-        });
-        Self {
+        let authenticator =
+            super::auth_config::production_authenticator(jwt_secret.as_deref(), &|name| {
+                std::env::var(name).ok()
+            })?;
+        Ok(Self {
             authenticator,
             enable_studio,
             studio_require_auth: true,
             is_memory,
             jwt_secret,
-        }
+        })
     }
 }
 
@@ -169,6 +174,7 @@ impl ServerParts {
             .trace_store(Arc::clone(&self.stores.trace))
             .metadata_store(Arc::clone(&self.stores.metadata))
             .journal(Arc::clone(&self.stores.journal))
+            .http_idempotency(Arc::clone(&self.stores.sql) as Arc<dyn blok_http::IdempotencyKeys>)
             .realtime_hub(Arc::clone(&self.realtime_hub));
         if let Some(log) = &self.obs.logger {
             builder = builder.logger(Arc::clone(log));
@@ -244,7 +250,7 @@ pub async fn build_project_prod_server(
     let project = BlokProjectConfig::load(project_dir)?;
     RuntimeManager::with_builtin_catalog()
         .assert_project_ready(&runtimes_probed_at_boot(&project.runtimes), probe.as_ref())?;
-    let surface = Surface::production(jwt_secret.map(str::to_owned), enable_studio, true);
+    let surface = Surface::production(jwt_secret.map(str::to_owned), enable_studio, true)?;
     let parts = ServerParts::new(
         project_dir,
         &project,
@@ -355,7 +361,7 @@ pub async fn cmd_serve(
     let stores = open_stores(project_dir, db.as_deref(), opts.memory).await?;
     let store_label = stores.label.clone();
     let trace = Arc::clone(&stores.trace);
-    let surface = Surface::production(jwt_secret, opts.enable_studio, opts.memory);
+    let surface = Surface::production(jwt_secret, opts.enable_studio, opts.memory)?;
     let parts = ServerParts::new(
         project_dir,
         &project,
@@ -588,13 +594,17 @@ async fn run_http_server(
         "Blok 3 server ({mode}) listening on http://{addr}\n  Store:   {store_label}{studio_line}{workers_line}\n  Health:  http://{addr}/health\n  OpenAPI: http://{addr}/openapi.json\n  MCP:     http://{addr}/mcp\n  Live:    ws://{addr}/__blok/realtime/ws/:channel (SSE: /__blok/realtime/sse/:channel)"
     );
 
-    axum::serve(listener, app.router)
-        .with_graceful_shutdown(async move {
-            shutdown_signal().await;
-            let _ = shutdown_tx.send(true);
-        })
-        .await
-        .map_err(|e| BlokError::unexpected(format!("server exited: {e}"), "cli.serve"))?;
+    axum::serve(
+        listener,
+        app.router
+            .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        let _ = shutdown_tx.send(true);
+    })
+    .await
+    .map_err(|e| BlokError::unexpected(format!("server exited: {e}"), "cli.serve"))?;
 
     if let Some(handle) = worker_handle {
         let _ = handle.await;

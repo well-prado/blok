@@ -416,7 +416,7 @@ fn load_secret_store(
     if let Some(secret) = jwt_secret.filter(|s| !s.is_empty()) {
         store.insert(
             "jwt",
-            BTreeMap::from([("secret".to_owned(), secret.to_owned())]),
+            crate::commands::auth_config::jwt_connection(secret, &|name| std::env::var(name).ok()),
         );
     }
     for (alias, conn) in secrets_file.connections {
