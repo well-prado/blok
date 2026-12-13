@@ -148,11 +148,17 @@ fn check(shots: &[Shot], audit: &Audit, up_ms: u64) {
     );
 }
 
-/// Orders whose caller got an error while their run completed later, with both charges.
+/// Orders whose caller got an error while their run completed later, with both charges. A
+/// `202 {"status": "retrying", "runId"}` is not hidden: it tells the caller the run goes on (ADR 0027).
 fn hidden<'a>(shots: &'a [Shot], audit: &Audit) -> Vec<(&'a str, u16, String)> {
+    let still_running = |s: &Shot| {
+        s.answer.status == 202
+            && s.answer.body["status"] == "retrying"
+            && s.answer.body["runId"].is_string()
+    };
     shots
         .iter()
-        .filter(|s| s.answer.status != 200)
+        .filter(|s| s.answer.status != 200 && !still_running(s))
         .filter(|s| {
             audit
                 .runs

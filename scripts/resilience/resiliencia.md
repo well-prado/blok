@@ -25,6 +25,16 @@ Cada comando compila, copia os binários para `$CARGO_TARGET_DIR/resilience/`, r
 | A2 "500 mas pago" | `scripts/resilience/run.sh postgres` | `answered an error, yet the run completed and charged: [...]`, `hidden=7` e `hidden=12` | `hidden=0` nas duas variantes; ~5 min |
 | A4 job perdido | `scripts/resilience/run.sh queue claim_runs_out` | `the job was dropped`, `job: completed, run: running, next_at_ms: Null` | `run_completed=1`; ~2 min |
 
+**Rodado no `main` juntado (2026-12-13, depois do merge das sessões de núcleo): os três passam.**
+
+- A1: 500 jobs, 12 kills -9, todos com 1 job em voo; 500 runs `completed`, `doubled=0`,
+  `lost_effects=0`, `unfinished=0` (130 s, 3,8 jobs/s).
+- A2: Postgres fora 5 s (`fast`) e 40 s (`immediate`); `hidden=0`, `doubled=0`, `unfinished=0` nas duas.
+  Quem pegava um 500 com a cobrança feita agora recebe `202 {"status": "retrying", "runId"}` (1 e 12
+  respostas); os 500 restantes (17 e 9) são de runs que não cobraram. O teste conta o 202 com `runId`
+  como resposta honesta.
+- A4: o run termina (`run_completed=1`, job e run `completed`, cada cobrança uma vez).
+
 A1 depende de onde o SIGKILL cai: medido, 8 de 12 kills caíram entre o INSERT e a gravação do passo; com
 12 kills (e 500 jobs, para a fila não esvaziar antes do último kill) o código de hoje dobra alguma
 cobrança em praticamente toda rodada, e o código corrigido não pode dobrar nunca. A2 e A4 são
