@@ -68,18 +68,20 @@ else
 fi
 
 echo "==> [8/8] Running 312-case conformance suite on Node.js, Bun, and Python 3"
+# Copy the bindings this run built, wherever cargo puts them (a per-session CARGO_TARGET_DIR).
+RELEASE_DIR="${CARGO_TARGET_DIR:-target}/release"
 cargo build $OFFLINE_FLAG --release -p blok-napi -p blok-pyo3 -p blok-cli
 TMPBIND="$(mktemp -d /tmp/blok-ci-bind.XXXXXX)"
 trap 'rm -rf "$TMPBIND"' EXIT
 
 case "$(uname -s)" in
   Darwin)
-    cp target/release/libblok_napi.dylib "$TMPBIND/blok_napi.node"
-    cp target/release/libblok_pyo3.dylib "$TMPBIND/blok_pyo3.so"
+    cp "$RELEASE_DIR"/libblok_napi.dylib "$TMPBIND/blok_napi.node"
+    cp "$RELEASE_DIR"/libblok_pyo3.dylib "$TMPBIND/blok_pyo3.so"
     ;;
   Linux)
-    cp target/release/libblok_napi.so "$TMPBIND/blok_napi.node"
-    cp target/release/libblok_pyo3.so "$TMPBIND/blok_pyo3.so"
+    cp "$RELEASE_DIR"/libblok_napi.so "$TMPBIND/blok_napi.node"
+    cp "$RELEASE_DIR"/libblok_pyo3.so "$TMPBIND/blok_pyo3.so"
     ;;
   *)
     echo "Unsupported OS for local binding copy: $(uname -s)" >&2
