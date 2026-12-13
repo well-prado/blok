@@ -1,72 +1,94 @@
 <div align="center">
-  <img src="docs/assets/logo/dark.svg" alt="Blok" height="80">
+  <img src="docs/assets/logo/dark.svg" alt="BLOK" height="80">
 
   <h3>BLOK 3</h3>
 
-  <p>Backend workflows in JSON, nodes in any of 13 languages, durable runs, one Rust binary.</p>
+  <p>Backend workflows you can read, nodes in any of 13 languages, durable runs, one Rust binary.</p>
 
   <a href="https://github.com/well-prado/blok/releases"><img src="https://img.shields.io/github/v/release/well-prado/blok?include_prereleases&label=release" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/well-prado/blok" alt="License"></a>
   <a href="https://discord.gg/uFs9bYwfM9"><img src="https://img.shields.io/discord/1317176082268426240?label=discord" alt="Discord"></a>
 </div>
 
-> **Beta.** `3.0.0-beta.1` is the first public release of BLOK 3. The contract and workflow schemas may still change before 1.0.
+> **Beta.** BLOK 3 is in beta (`3.0.0-beta.1`). Until 1.0, contracts, workflows and commands may still change.
 
-## What it is
+## About BLOK
 
-In BLOK, a route is a **workflow**: a JSON file listing the steps a request goes through. Each step runs a **node**, a small function with a JSON contract that declares its input, its output, the errors it can raise and the side effects it has. `blokctl check` checks every workflow against those contracts before anything runs.
+BLOK is a backend framework for teams that want to see what their application does. Every route is a **workflow**, a short list of steps you can read top to bottom, and every step runs a **node**, a small function with a contract that says what goes in, what comes out, which errors it raises and what it touches. BLOK checks the whole application against those contracts before anything runs, then serves it from one Rust binary.
 
-- **13 languages, no process per step.** Nodes are written in Node.js, Bun, Python, Ruby, PHP, Elixir, Go, Rust, Swift, Java, Kotlin, C# or Dart. Each language runs on a pool of persistent workers. WASI 0.2 packages run sandboxed in Wasmtime, and remote services plug in as gRPC sidecars.
-- **Durable runs.** Every run is journaled step by step, in SQLite in development and Postgres in production. A `wait` can sleep for days across restarts, and replaying a run does not repeat the steps that had side effects.
-- **One binary serves everything.** It answers the HTTP routes and serves OpenAPI 3.1, an MCP server for agents and Studio, a web UI for runs, step inputs and outputs, errors and logs.
-- **Ready-made blocks.** `@blok/auth`, `billing`, `notifications`, `storage`, `queue`, `mail`, `webhooks` and `teams` are ejected into your project as source you own. `@blok/stripe` installs as a sandboxed WASI package.
-- **Deploy and observe.** `blokctl deploy init` writes a Dockerfile and manifests for Cloud Run, Fly, AWS Lambda or KEDA. Metrics, logs and tracing are opt-in with `blokctl obs add`.
+You write the workflows in JSON, TypeScript or Rust, and the nodes in the language that suits the job:
 
-## Install
+- **Nodes in [13 languages](docs/architecture/adr-0019-polyglot-local-workers.md)**: Node.js, Bun, Python, Ruby, PHP, Elixir, Go, Rust, Swift, Java, Kotlin, C# and Dart. Each language runs on a few persistent workers, never a process per step, and [Node.js, Bun and Rust workers take many requests at once](docs/architecture/adr-0025-one-worker-many-requests.md).
+- **[Workflows as code](docs/architecture/adr-0023-workflows-as-code.md)**: write a workflow as a TypeScript or Rust function and it compiles to the same graph as the JSON file, so the checker, Studio and durable runs see no difference.
+- **[The database, from any node](docs/architecture/adr-0020-block-sql-on-host-database.md)**: a node calls `ctx.sql(text, params)` and the server runs it on the project's database, SQLite in development and Postgres in production. No driver, no credentials in your code.
+- **[Durable runs](docs/architecture/adr-0022-durable-runs-v2.md)**: a run that changes the world is journaled step by step. It survives a crash, waits for days or for a signal, retries with backoff, and a replay never repeats a step whose effects already happened.
+- **Everything on one port**: your routes, an OpenAPI 3.1 document, an MCP server for AI agents, and Studio, a web UI that shows every run with its steps, inputs, outputs, errors and logs.
+- **Ready-made blocks**: `@blok/auth`, `billing`, `notifications`, `storage`, `queue`, `mail`, `webhooks` and `teams` are copied into your project as source you own.
 
-On macOS and Linux (x64 and arm64), the script picks the right binary and checks its SHA-256:
+Workers keep each node in its own process, so a crash or an endless loop in one node never takes the server down. That isolation costs little: on Laravel Rust's Chirper benchmark with one vCPU, a route that reads one record with two queries costs 0.336 ms of CPU per request, against Laravel Rust's 0.324 ms ([ADR 0024](docs/architecture/adr-0024-one-tree-per-crossing.md), which also tracks the work left on large responses).
+
+## Installation
+
+On macOS and Linux (x64 and arm64), the install script picks the right binary and checks its SHA-256:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/well-prado/blok/main/install.sh | sh
 ```
 
-It installs to `~/.local/bin`. `BLOK_INSTALL_DIR` changes the folder and `BLOK_VERSION=v3.0.0-beta.1` pins a release.
+It installs `blokctl` in `~/.local/bin`. Set `BLOK_INSTALL_DIR` to pick another folder, or `BLOK_VERSION=v3.0.0-beta.1` to pin a release. You can also use Homebrew:
 
-Or with Homebrew: `brew install well-prado/tap/blokctl`.
+```bash
+brew install well-prado/tap/blokctl
+```
 
-On Windows, download `blokctl-x86_64-pc-windows-msvc.exe` from the [releases](https://github.com/well-prado/blok/releases).
+On Windows, download `blokctl-x86_64-pc-windows-msvc.exe` from the [releases](https://github.com/well-prado/blok/releases). To build from source, run `cargo build --release -p blok-cli --bin blokctl`.
 
-To build from source: `cargo build --release -p blok-cli --bin blokctl`.
+`blokctl` itself needs nothing else. Each language you write nodes in needs its own toolchain on the machine (`node`, `bun`, `python3`, `cargo`, ...). `blokctl runtime list` shows which ones are ready.
 
 ## Quickstart
 
-Create a project and start the dev server. Node.js must be installed for this starter:
+Create a project and start the development server. This starter uses Node.js:
 
 ```bash
 blokctl init my-app --runtimes runtime.nodejs
 cd my-app
-blokctl dev --port 3000
+blokctl dev
 ```
 
-The starter already has a route:
+```text
+blok: watching nodes/ and workflows/ for changes (BLOK_DEV_WATCH=0 turns it off)
+Blok 3 server (dev) listening on http://127.0.0.1:3000
+  Store:   .../my-app/.blok/dev.sqlite
+  Studio:  http://127.0.0.1:3000/__blok
+  Health:  http://127.0.0.1:3000/health
+  OpenAPI: http://127.0.0.1:3000/openapi.json
+  MCP:     http://127.0.0.1:3000/mcp
+  Live:    ws://127.0.0.1:3000/__blok/realtime/ws/:channel (SSE: /__blok/realtime/sse/:channel)
+```
+
+The starter already has a route. Call it:
 
 ```bash
 curl -X POST http://127.0.0.1:3000/hello -H 'content-type: application/json' -d '{"name": "world"}'
 # {"greeting":"Hello, world!"}
 ```
 
-Studio is at http://127.0.0.1:3000/__blok and the OpenAPI document is at `/openapi.json`. The dev server reloads when `nodes/` or `workflows/` change.
+Open Studio at http://127.0.0.1:3000/__blok to see that run, step by step. Leave the server running: it reloads on its own when you change `nodes/` or `workflows/`.
 
-### Your first node and workflow
+<!-- A "First run after clone" section (zero-install dev workers) will go here. -->
 
-In another terminal, scaffold a node and a route that uses it:
+## Your first node and workflow
+
+In another terminal, inside `my-app`, scaffold a node and a route that calls it:
 
 ```bash
 blokctl new node math/add@1 --runtime runtime.nodejs
 blokctl new workflow add --node math/add@1
 ```
 
-Write the contract, `nodes/v1/add/add.contract.json`. The output is closed, so the node cannot return fields it did not declare:
+### The node
+
+A node is two files side by side. The contract, `nodes/v1/add/add.contract.json`, describes the node. Its output is closed, so the node can never return a field it did not declare:
 
 ```json
 {
@@ -88,7 +110,7 @@ Write the contract, `nodes/v1/add/add.contract.json`. The output is closed, so t
 }
 ```
 
-Write the handler, `nodes/v1/add/add.mjs`:
+The handler, `nodes/v1/add/add.mjs`, does the work:
 
 ```js
 export default async function execute(input) {
@@ -96,7 +118,9 @@ export default async function execute(input) {
 }
 ```
 
-Then write the workflow, `workflows/v1/add/add.json`. The `mcp` trigger also exposes the route as a tool for AI agents at `POST /mcp`:
+### The workflow
+
+The workflow, `workflows/v1/add/add.json`, turns the node into a route. The `mcp` trigger also offers it to AI agents as a tool at `POST /mcp`:
 
 ```json
 {
@@ -113,59 +137,158 @@ Then write the workflow, `workflows/v1/add/add.json`. The `mcp` trigger also exp
 }
 ```
 
-Check it and call it:
+Check the project and call the route. The contract guards the node's input, so a bad request never reaches your code:
 
 ```bash
 blokctl check
+# Check OK: 2 workflow(s) validated against 2 contract(s). ...
+
 curl -X POST http://127.0.0.1:3000/add -H 'content-type: application/json' -d '{"a": 2, "b": 3}'
 # {"sum":5}
+
 curl -X POST http://127.0.0.1:3000/add -H 'content-type: application/json' -d '{"a": "two", "b": 3}'
 # 400 {"error":"invalid_input","message":"a: expected number, got string","node":"math/add@1"}
 ```
 
-The same node can be written in any of the other languages: `blokctl new node <id> --runtime runtime.python3` (or `runtime.go`, `runtime.rust`, ...). `blokctl runtime list` shows which runtimes this machine has.
+### The same workflow, as code
 
-## Production
+If you prefer code to JSON, write the workflow in TypeScript. Replace `add.json` with `workflows/v1/add/add.ts`:
+
+```ts
+import { workflow, http, math } from "../../../.blok/workflow";
+
+export default workflow({ trigger: http.post("/add") }, async ({ request, step }) => {
+  const sum = await step(math.add, { a: request.body.a, b: request.body.b });
+  return sum;
+});
+```
+
+Or in Rust, as `workflows/v1/add/add.rs`:
+
+```rust
+use blok::prelude::*;
+
+#[workflow(http = "POST /add")]
+async fn add(request: Request<Numbers>) -> Flow<Sum> {
+    let sum = step(math::add, Numbers { a: request.body.a, b: request.body.b }).await?;
+    Ok(sum)
+}
+```
+
+Both answer `{"sum":5}` like the JSON file. `blokctl` never runs the body: it compiles it into the same steps, and each step takes the name of the variable that holds its output (`sum`). That is why a workflow holds steps, conditions, loops, waits and a result, and anything else, such as arithmetic, belongs in a node. It also means `blokctl` reads `add.rs` without compiling it, so `Numbers` and `Sum` need no declaration there. For TypeScript, `blokctl` writes `.blok/workflow.d.ts` with a type for every node, so your editor completes `math.add` and its fields. A mistake points at its line:
+
+```text
+error [invalid_input]: .../workflows/v1/add/add.rs:5:20: `math::ad` is not a node of this project: node `shop/create-order@1` is written `shop::create_order`, and `@2` `shop::create_order_v2`
+```
+
+Keep one file per route: a project with both `add.json` and `add.ts` fails `blokctl check`.
+
+## Nodes in any language
+
+Pick the language per node with `--runtime`. The scaffold writes a starter in that language and enables its runtime in `blok.json`:
 
 ```bash
-BLOK_JWT_SECRET=... blokctl serve --port 8080 --db postgres://user:pass@host/db
+blokctl new node pages/visit@1 --runtime runtime.bun
+blokctl new node math/multiply@1 --runtime runtime.rust
+```
+
+A node that needs the database declares `"effects": ["db"]` in its contract and calls `ctx.sql`. This Bun node, `nodes/v1/visit/visit.ts`, counts page visits. `$1, $2, …` placeholders work on SQLite and Postgres alike:
+
+```ts
+export default async function execute(input: { page: string }, ctx: any) {
+  await ctx.sql("CREATE TABLE IF NOT EXISTS visits (page TEXT PRIMARY KEY, n BIGINT NOT NULL)");
+  const { rows } = await ctx.sql(
+    "INSERT INTO visits (page, n) VALUES ($1, 1) ON CONFLICT (page) DO UPDATE SET n = visits.n + 1 RETURNING n",
+    [input.page],
+  );
+  return { visits: rows[0].n };
+}
+```
+
+A Rust node may take and return its own types. This is `nodes/v1/multiply/multiply.rs`, built into a persistent worker the first time it runs:
+
+```rust
+use serde_json::Value;
+
+#[derive(Deserialize)]
+pub struct Numbers { a: f64, b: f64 }
+
+#[derive(Serialize)]
+pub struct Product { product: f64 }
+
+pub fn execute(input: Numbers, _ctx: Value) -> Result<Product, NodeError> {
+    Ok(Product { product: input.a * input.b })
+}
+```
+
+Every language's handler signature, error type and `ctx.sql` call is in [AGENTS.md](AGENTS.md), [ADR 0019](docs/architecture/adr-0019-polyglot-local-workers.md) and [ADR 0020](docs/architecture/adr-0020-block-sql-on-host-database.md).
+
+## Running in production
+
+In production, `blokctl serve` runs the same project on Postgres:
+
+```bash
+BLOK_JWT_SECRET=... blokctl serve --db postgres://user:pass@host/db --workers
+```
+
+`serve` checks HS256 JWTs on routes that require auth, starts every language worker before it takes traffic, and drains on `SIGTERM`. `--workers` resumes durable runs whose wake-up is due or whose process died. Several replicas can share one Postgres. Studio stays off unless you pass `--studio`.
+
+To ship it, generate a Dockerfile and the manifests for your platform:
+
+```bash
 blokctl deploy init --target cloudrun   # or fly, aws-lambda, keda
 ```
 
-`serve` checks HS256 JWTs on routes that require auth, starts every language worker before it takes traffic, and drains on `SIGTERM`. Several replicas can share one Postgres.
+The Dockerfile builds each compiled language in its own stage and ships only the workers. Metrics, structured logs and tracing are opt-in with `blokctl obs add metrics|logging|tracing`.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `blokctl init <app>` | Create a project and check the runtimes it needs |
-| `blokctl new node` / `new workflow` | Scaffold a node (contract + handler) or an HTTP workflow |
+| `blokctl new node` / `new workflow` | Scaffold a node (contract and handler) or an HTTP workflow |
 | `blokctl check` / `doctor` | Check workflows against contracts; check runtimes and package integrity |
-| `blokctl dev` | Dev server: routes, OpenAPI, MCP, Studio, SQLite, hot reload |
-| `blokctl serve` | Production server: JWT auth, Postgres, graceful drain |
-| `blokctl blocks list` / `add block` | Browse and eject the official blocks |
-| `blokctl install` | Install a sandboxed WASI package, verified by SRI hash |
+| `blokctl dev` | Development server: routes, OpenAPI, MCP, Studio, SQLite, reload on save |
+| `blokctl run <id>` | Run one node or workflow once, without a server |
+| `blokctl serve` | Production server: JWT auth, Postgres, durable workers, graceful drain |
+| `blokctl runtime list` | Show which language runtimes this machine has |
+| `blokctl blocks list` / `add block` | Browse and copy in the official blocks |
+| `blokctl install` | Install a sandboxed WASI package, verified by its SRI hash |
 | `blokctl build` / `deploy init` | Prebuild compiled-language workers; write deployment files |
 | `blokctl obs add` / `monitor` | Add metrics, logging or tracing; watch a running server |
 
 `blokctl <command> --help` lists every option.
 
-## Learn more
+## Learning BLOK
 
-- [AGENTS.md](AGENTS.md) is the full authoring reference: folder layout, contracts, workflow expressions, auth, blocks and database access with `ctx.sql`. `blokctl init` copies an `AGENTS.md` into each project, so coding agents follow the same rules.
-- [ADR 0019](docs/architecture/adr-0019-polyglot-local-workers.md) covers the 13-language workers and each language's handler signature.
-- [ADR 0020](docs/architecture/adr-0020-block-sql-on-host-database.md) covers how nodes use the project database.
+- [AGENTS.md](AGENTS.md) is the full authoring reference: folder layout, contracts, workflow expressions, auth, durable runs and blocks. `blokctl init` copies an `AGENTS.md` into every project, so coding agents follow the same rules you do.
+- The architecture decisions explain how BLOK works and why:
+  - [ADR 0019](docs/architecture/adr-0019-polyglot-local-workers.md): persistent workers in 13 languages.
+  - [ADR 0020](docs/architecture/adr-0020-block-sql-on-host-database.md): `ctx.sql` and the `db` effect.
+  - [ADR 0022](docs/architecture/adr-0022-durable-runs-v2.md): durable runs, waits and signals.
+  - [ADR 0023](docs/architecture/adr-0023-workflows-as-code.md): workflows written in TypeScript and Rust.
+  - [ADR 0024](docs/architecture/adr-0024-one-tree-per-crossing.md): typed Rust nodes and the cost of a step.
+  - [ADR 0025](docs/architecture/adr-0025-one-worker-many-requests.md): one worker, many requests.
+- [Security model](docs/architecture/security-model.md) and [observability](docs/architecture/observability.md).
 
 ## Contributing
 
-The Rust workspace lives in `crates/`. Before opening a pull request, run the local CI. It runs fmt, clippy, the workspace tests, Postgres and the 312-case conformance suite on Node, Bun and Python:
+Thank you for considering a contribution! The Rust workspace lives in `crates/`. Before you open a pull request, run the local CI: formatting, clippy, the workspace tests, Postgres and the conformance suite on Node.js, Bun and Python.
 
 ```bash
 ./scripts/ci-rust-local.sh
 ```
 
-Questions and ideas are welcome in [issues](https://github.com/well-prado/blok/issues) and on [Discord](https://discord.gg/uFs9bYwfM9).
+[CONTRIBUTING.md](CONTRIBUTING.md) has the details. Questions and ideas are welcome in [issues](https://github.com/well-prado/blok/issues) and on [Discord](https://discord.gg/uFs9bYwfM9).
+
+## Code of Conduct
+
+To keep the BLOK community welcoming to everyone, please read and follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+
+## Security Vulnerabilities
+
+If you find a security vulnerability, please do not open a public issue. Follow [our security policy](SECURITY.md) to report it privately.
 
 ## License
 
-Apache License 2.0. See [LICENSE](LICENSE).
+BLOK is open-source software licensed under the [Apache License 2.0](LICENSE).
