@@ -774,6 +774,7 @@ async fn run_case_file(filename: &str) {
                 log: Arc::clone(&logger) as Arc<dyn Logger>,
                 clock: Arc::new(FixedClock(sent.now.unwrap_or(0))),
                 authenticate: None,
+                ..AnswerOptions::default()
             };
             let answered = answer(&binding, &engine, &req, &opts).await;
             assert_eq!(

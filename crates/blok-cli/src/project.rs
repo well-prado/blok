@@ -279,7 +279,10 @@ pub fn write_dynamic_workflow_schema(
             "name": { "type": "string" },
             "description": { "type": "string" },
             "version": { "type": "string" },
-            "trigger": { "type": "object" },
+            "trigger": {
+                "type": "object",
+                "properties": { "http": blok_domain::http_trigger_schema() }
+            },
             "steps": {
                 "type": "array",
                 "items": {

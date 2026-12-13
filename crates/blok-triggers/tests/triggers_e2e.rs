@@ -161,6 +161,8 @@ async fn axum_http_and_mcp_routers_serve_workflows_and_enforce_auth() {
         version: Some("1.0.0".to_owned()),
         trigger: Some(Trigger {
             http: Some(HttpTrigger {
+                idempotency: None,
+                rate_limit: None,
                 method: HttpMethod::Post,
                 path: "/greet/:who".to_owned(),
                 accept: None,

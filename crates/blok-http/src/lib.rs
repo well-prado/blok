@@ -3,16 +3,22 @@
 //! Shared across Axum (`blok-server`), Fastify/Hono/Express (`blok-napi`), and `FastAPI` (`blok-pyo3`).
 
 pub mod handler;
+pub mod idempotency;
 pub mod jwt;
 pub mod multipart;
 pub mod openapi;
+pub mod rate_limit;
 pub mod signature;
 
 pub use handler::{
     AnswerOptions, Authenticator, HeaderValue, HttpAnswer, HttpBinding, HttpRequest, answer,
     http_binding, validate_auth_bindings,
 };
+pub use idempotency::{
+    IdempotencyKeys, IdempotencyPolicy, KeySlot, REPLAYED_HEADER, validate_idempotency_bindings,
+};
 pub use jwt::{JwtHs256Authenticator, sign_jwt_hs256};
 pub use multipart::parse_multipart_form_data;
 pub use openapi::openapi_document;
+pub use rate_limit::{RateLimiter, client_ip};
 pub use signature::{sign_hmac_hex, verify_signature};

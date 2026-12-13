@@ -10,6 +10,7 @@ pub mod contract;
 pub mod cron;
 pub mod error;
 pub mod expr;
+pub mod http_guard;
 pub mod ids;
 pub mod ir;
 pub mod runtime;
@@ -32,6 +33,9 @@ pub use expr::{
     Condition, ConditionExpr, ConditionOp, ConditionRhs, Lookup, Scope, TemplatePart,
     eval_condition, parse_condition, parse_path, parse_template, read_path, render_json,
     render_string,
+};
+pub use http_guard::{
+    HttpIdempotency, HttpRateLimit, IDEMPOTENCY_TTL_MS, RateLimitBy, http_trigger_schema,
 };
 pub use ids::{ErrorCode, Sha256Digest, StepName, UnitId};
 pub use ir::{
