@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use blok_domain::{BlokError, ErrorCategory, WasiComponentManifestV1};
+use blok_domain::{BlokError, ErrorCategory, Sha256Digest, WasiComponentManifestV1};
 use blok_engine::{Logger, ResolvedConnections};
 use serde::Deserialize;
 use serde_json::Value;
@@ -211,7 +211,6 @@ impl WasmHost {
         log: Arc<dyn Logger>,
     ) -> Result<Value, BlokError> {
         verify_capabilities(manifest, &self.config.approved_capabilities, node_id)?;
-        verify_digest(wasm_bytes, &manifest.artifact.digest, node_id)?;
 
         let limits = self.config.resolve_limits(manifest.limits.as_ref());
         let input_json = serde_json::to_string(input)
@@ -228,7 +227,7 @@ impl WasmHost {
         }
 
         let component = self
-            .get_or_compile(manifest.artifact.digest.as_str(), wasm_bytes, node_id)
+            .get_or_compile(&manifest.artifact.digest, wasm_bytes, node_id)
             .await?;
         let raw_output = self
             .run_component(node_id, &component, input_json, limits, connections, log)
@@ -252,18 +251,21 @@ impl WasmHost {
         })
     }
 
+    /// The bytes are checked against the digest only when they are compiled: a cached component
+    /// was compiled from bytes that matched it, so a call never hashes the component again.
     async fn get_or_compile(
         &self,
-        digest: &str,
+        digest: &Sha256Digest,
         wasm_bytes: &[u8],
         node_id: &str,
     ) -> Result<Component, BlokError> {
         if let Ok(mut guard) = self.cache.lock()
-            && let Some(entry) = guard.get_mut(digest)
+            && let Some(entry) = guard.get_mut(digest.as_str())
         {
             entry.last_used = Instant::now();
             return Ok(entry.component.clone());
         }
+        verify_digest(wasm_bytes, digest, node_id)?;
 
         let engine = self.engine.clone();
         let owned_bytes = wasm_bytes.to_vec();
@@ -297,7 +299,7 @@ impl WasmHost {
                 guard.remove(&oldest_key);
             }
             guard.insert(
-                digest.to_owned(),
+                digest.as_str().to_owned(),
                 CachedComponent {
                     component: compiled.clone(),
                     last_used: Instant::now(),

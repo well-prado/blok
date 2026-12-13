@@ -357,3 +357,30 @@ async fn wasi_component_propagates_declared_business_error_and_blocks_undeclared
         .unwrap_err();
     assert_eq!(err2.code, "unexpected");
 }
+
+/// The digest is checked when the component is compiled, not on every call: a second call with
+/// bytes that would fail the check runs the component already verified, and nothing unverified.
+#[tokio::test]
+async fn a_verified_component_is_not_hashed_again_on_each_call() {
+    let bytes = OK_COMPONENT_WAT.as_bytes().to_vec();
+    let host = Arc::new(WasmHost::new(WasmHostConfig::default()).unwrap());
+    let manifest = manifest_for(&bytes, vec![], Some(100_000));
+    let run = |bytes: Vec<u8>| {
+        let handler = Arc::new(WasiNodeHandler::new(
+            ok_contract("wasm/ok@1"),
+            manifest.clone(),
+            bytes,
+            Arc::clone(&host),
+        ));
+        EngineBuilder::new().node(handler).build().unwrap().0
+    };
+    let first = run(bytes.clone())
+        .call("wasm/ok@1", json!({}))
+        .await
+        .unwrap();
+    let mut other = bytes;
+    other.extend_from_slice(b" ");
+    let again = run(other).call("wasm/ok@1", json!({})).await.unwrap();
+    assert_eq!(first, again);
+    assert_eq!(host.stats().cached_components, 1);
+}
