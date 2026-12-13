@@ -43,7 +43,7 @@ brew install well-prado/tap/blokctl
 
 On Windows, download `blokctl-x86_64-pc-windows-msvc.exe` from the [releases](https://github.com/well-prado/blok/releases). To build from source, run `cargo build --release -p blok-cli --bin blokctl`.
 
-`blokctl` itself needs nothing else. Each language you write nodes in needs its own toolchain on the machine (`node`, `bun`, `python3`, `cargo`, ...). `blokctl runtime list` shows which ones are ready.
+`blokctl` itself needs nothing else. Each language you write nodes in needs its own toolchain on the machine (`node`, `bun`, `python3`, `cargo`, ...), except Node.js and Bun under `blokctl dev --vm` ([below](#first-run-after-clone)). `blokctl runtime list` shows which ones are ready.
 
 ## Quickstart
 
@@ -75,7 +75,19 @@ curl -X POST http://127.0.0.1:3000/hello -H 'content-type: application/json' -d 
 
 Open Studio at http://127.0.0.1:3000/__blok to see that run, step by step. Leave the server running: it reloads on its own when you change `nodes/` or `workflows/`.
 
-<!-- A "First run after clone" section (zero-install dev workers) will go here. -->
+## First run after clone
+
+A project you clone should run as its author ran it, without installing its runtimes and packages first. `blokctl dev --vm` runs the Node.js and Bun workers in a small Linux microVM built from the same steps as the production image, so a package with a native addon (a password hasher, an image library) gets the Linux build it will have in production, whatever your machine is:
+
+```bash
+git clone https://github.com/you/your-app.git
+cd your-app
+blokctl dev --vm
+```
+
+The first run pulls `debian:trixie-slim`, installs the runtimes inside the VM and runs `npm ci --omit=dev` there: 70 s on an Apple Silicon Mac, once. After that, `dev --vm` starts like `dev`, and its first request waits about 0.3 s while the VM boots. The packages go in `.blok/vm/packages/` and are mounted over `node_modules` inside the VM only, so your own `node_modules` stays yours, for your editor and tests. Changing `package.json` or the lockfile installs them again on the next start. Python and the compiled languages still run on your machine's toolchains.
+
+`--vm` is a preview, on macOS and Linux. Until the releases ship them, it needs libkrun (on macOS, `brew tap slp/krun`, `brew trust --tap slp/krun`, then `brew install slp/krun/libkrun`; on Linux, your distribution's `libkrun` package) and the `blok-vm` helper beside `blokctl`: `cargo build --release -p blok-cli -p blok-vm` builds both. [ADR 0026](docs/architecture/adr-0026-dev-workers-in-a-microvm.md) has the design and the numbers.
 
 ## Your first node and workflow
 
@@ -248,7 +260,7 @@ The Dockerfile builds each compiled language in its own stage and ships only the
 | `blokctl init <app>` | Create a project and check the runtimes it needs |
 | `blokctl new node` / `new workflow` | Scaffold a node (contract and handler) or an HTTP workflow |
 | `blokctl check` / `doctor` | Check workflows against contracts; check runtimes and package integrity |
-| `blokctl dev` | Development server: routes, OpenAPI, MCP, Studio, SQLite, reload on save |
+| `blokctl dev` | Development server: routes, OpenAPI, MCP, Studio, SQLite, reload on save; `--vm` runs Node.js and Bun in a microVM |
 | `blokctl run <id>` | Run one node or workflow once, without a server |
 | `blokctl serve` | Production server: JWT auth, Postgres, durable workers, graceful drain |
 | `blokctl runtime list` | Show which language runtimes this machine has |
