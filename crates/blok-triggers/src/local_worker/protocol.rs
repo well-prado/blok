@@ -1,0 +1,216 @@
+//! The lines the host writes to a worker and the frames it reads back (ADR 0019, ADR 0025).
+
+use blok_domain::{BlokError, DB_READ};
+use blok_engine::{NodeContext, ResolvedConnections, SqlResult, SqlStatement};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{ChildStdin, ChildStdout};
+
+const MAX_RESPONSE_LINE_BYTES: u64 = 16 * 1024 * 1024;
+/// ASCII record separator that opens every protocol frame on a worker's stdout.
+const FRAME_MARKER: u8 = 0x1e;
+/// A request for no module, with id 0: every bootstrap answers it with an `invalid_handler` frame,
+/// which proves the process speaks the protocol; a concurrent one echoes the id, and one whose
+/// requests block their thread adds `"yields": "calls"` (ADR 0025).
+const PROBE: &[u8] =
+    b"{\"ctx\":{\"connections\":{},\"nodeId\":\"\",\"runId\":\"\"},\"id\":0,\"input\":{},\"module\":\"\"}\n";
+
+/// One request line, written straight from the borrowed input, its fields in key order.
+#[derive(Debug, Serialize)]
+pub(super) struct WorkerRequest<'a> {
+    pub ctx: WorkerCtx<'a>,
+    pub id: u64,
+    pub input: &'a Value,
+    pub module: &'a str,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct WorkerCtx<'a> {
+    pub connections: &'a ResolvedConnections,
+    pub node_id: &'a str,
+    pub run_id: Option<&'a str>,
+}
+
+/// The host's answer to a worker's call, carrying the id of the request that made it.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub(super) enum CallReply {
+    Done {
+        id: u64,
+        ok: bool,
+        results: Vec<SqlResult>,
+    },
+    Refused {
+        code: &'static str,
+        id: u64,
+        message: String,
+        ok: bool,
+    },
+}
+
+impl CallReply {
+    pub(super) fn refused(id: u64, code: &'static str, message: String) -> Self {
+        Self::Refused {
+            code,
+            id,
+            message,
+            ok: false,
+        }
+    }
+}
+
+/// A frame from a worker: a response, or a call (`"call": "sql"`) the host answers on stdin.
+/// `id` is the request's; a one-at-a-time worker leaves it out.
+#[derive(Debug, Deserialize)]
+pub(super) struct WorkerResponse {
+    pub id: Option<u64>,
+    #[serde(default)]
+    pub ok: bool,
+    pub output: Option<Value>,
+    pub code: Option<String>,
+    pub message: Option<String>,
+    pub call: Option<String>,
+    #[serde(default)]
+    pub statements: Vec<SqlStatement>,
+    /// In the probe's answer: `"calls"` when the worker takes more requests only at their calls.
+    pub yields: Option<String>,
+}
+
+/// How many requests a worker takes at once, from its answer to the probe (ADR 0025).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Takes {
+    /// One at a time; its frames carry no id.
+    One,
+    /// Many, whatever they are doing: an event loop.
+    Many,
+    /// Another only while each of its requests waits on a call: a request holds its thread.
+    AtCalls,
+}
+
+/// Round-trips the probe: whether the worker answered, and how many requests it takes at once.
+pub(super) async fn probe(
+    stdin: &mut ChildStdin,
+    stdout: &mut BufReader<ChildStdout>,
+    node_id: &str,
+) -> Result<Takes, BlokError> {
+    stdin
+        .write_all(PROBE)
+        .await
+        .map_err(|e| BlokError::unexpected(format!("write worker stdin: {e}"), node_id))?;
+    let (line, start) = read_frame(stdout)
+        .await
+        .map_err(|e| BlokError::unexpected(e, node_id))?;
+    Ok(match parse_frame(&line[start..]) {
+        Ok(frame) if frame.id == Some(0) && frame.yields.as_deref() == Some("calls") => {
+            Takes::AtCalls
+        }
+        Ok(frame) if frame.id == Some(0) => Takes::Many,
+        _ => Takes::One,
+    })
+}
+
+pub(super) fn encode_line(value: &impl Serialize) -> Result<Vec<u8>, String> {
+    let mut line = serde_json::to_vec(value).map_err(|e| format!("encode worker line: {e}"))?;
+    line.push(b'\n');
+    Ok(line)
+}
+
+pub(super) fn parse_frame(bytes: &[u8]) -> Result<WorkerResponse, String> {
+    serde_json::from_slice(bytes).map_err(|e| {
+        let preview: String = String::from_utf8_lossy(bytes).chars().take(160).collect();
+        format!("invalid worker JSON response ({e}): {preview}")
+    })
+}
+
+/// Reads stdout until the next protocol frame (`\x1e{..}\n`): the line, and where the frame starts
+/// in it. Bytes before the marker are user output (a stray `print`, native code writing to fd 1)
+/// and are forwarded to stderr.
+pub(super) async fn read_frame(
+    stdout: &mut BufReader<ChildStdout>,
+) -> Result<(Vec<u8>, usize), String> {
+    loop {
+        let mut line_buf = Vec::new();
+        let n = (&mut *stdout)
+            .take(MAX_RESPONSE_LINE_BYTES)
+            .read_until(b'\n', &mut line_buf)
+            .await
+            .map_err(|e| format!("read worker stdout: {e}"))?;
+        if n == 0 {
+            return Err("persistent worker exited before returning a response".to_owned());
+        }
+        if line_buf.last() != Some(&b'\n') && n as u64 >= MAX_RESPONSE_LINE_BYTES {
+            return Err("persistent worker response exceeded maximum line size".to_owned());
+        }
+        let Some(marker) = line_buf.iter().position(|b| *b == FRAME_MARKER) else {
+            forward_user_output(&line_buf);
+            continue;
+        };
+        forward_user_output(&line_buf[..marker]);
+        return Ok((line_buf, marker + 1));
+    }
+}
+
+fn forward_user_output(bytes: &[u8]) {
+    use std::io::Write as _;
+    if bytes.is_empty() {
+        return;
+    }
+    let mut err = std::io::stderr().lock();
+    let _ = err.write_all(bytes);
+    if bytes.last() != Some(&b'\n') {
+        let _ = err.write_all(b"\n");
+    }
+    let _ = err.flush();
+}
+
+/// What a response frame means for the step: its output, or the business error it carries.
+pub(super) fn outcome(frame: WorkerResponse, ctx: &NodeContext) -> Result<Value, BlokError> {
+    if frame.ok {
+        return Ok(frame
+            .output
+            .unwrap_or_else(|| Value::Object(serde_json::Map::new())));
+    }
+    let code = frame
+        .code
+        .unwrap_or_else(|| "node_runtime_error".to_owned());
+    let message = frame
+        .message
+        .unwrap_or_else(|| "local node handler failed".to_owned());
+    Err(ctx.fail(&code, message))
+}
+
+/// Answers request `id`'s call frame. `ctx.sql` reaches the database only when the engine lent it,
+/// that is when the node's contract declares `effects: ["db"]` (ADR 0020).
+pub(super) async fn answer_call(frame: &WorkerResponse, ctx: &NodeContext, id: u64) -> CallReply {
+    if frame.call.as_deref() != Some("sql") {
+        let call = frame.call.as_deref().unwrap_or_default();
+        let message = format!("The Blok host has no \"{call}\" call.");
+        return CallReply::refused(id, "unknown_call", message);
+    }
+    let Some(gateway) = &ctx.sql else {
+        if ctx
+            .contract
+            .effects
+            .iter()
+            .any(|e| e == "db" || e == DB_READ)
+        {
+            let message = "This Blok host has no database for ctx.sql.".to_owned();
+            return CallReply::refused(id, "sql_unavailable", message);
+        }
+        let message = format!(
+            "{} must declare effects: [\"db\"] in its contract to use ctx.sql ([\"db.read\"] to only read).",
+            ctx.contract.id
+        );
+        return CallReply::refused(id, "capability_denied", message);
+    };
+    match gateway.run(&frame.statements).await {
+        Ok(results) => CallReply::Done {
+            id,
+            ok: true,
+            results,
+        },
+        Err(err) => CallReply::refused(id, "sql_error", err.message),
+    }
+}

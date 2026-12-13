@@ -1,0 +1,201 @@
+use super::pool::pool_size_for;
+use super::*;
+use blok_domain::JsonSchema;
+use blok_engine::{NoopLogger, SqlGateway, SqlResult, SqlStatement};
+use serde_json::json;
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+/// A host that answers `ctx.sql` only once every request it expects is waiting on it.
+struct AllAtOnce(tokio::sync::Barrier);
+
+#[async_trait]
+impl SqlGateway for AllAtOnce {
+    async fn run(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
+        self.0.wait().await;
+        Ok(vec![SqlResult::default(); statements.len()])
+    }
+
+    async fn read(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
+        self.run(statements).await
+    }
+}
+
+/// A database that takes its time.
+struct Slow(Duration);
+
+#[async_trait]
+impl SqlGateway for Slow {
+    async fn run(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
+        tokio::time::sleep(self.0).await;
+        Ok(vec![SqlResult::default(); statements.len()])
+    }
+
+    async fn read(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
+        self.run(statements).await
+    }
+}
+
+fn script(label: &str, file: &str, body: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("blok-pool-{label}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(file);
+    std::fs::write(&path, body).unwrap();
+    path
+}
+
+fn ctx_with(host: Option<Arc<dyn SqlGateway>>) -> NodeContext {
+    let contract = NodeContract::new(
+        "test/pool@1",
+        JsonSchema::object(BTreeMap::new(), vec![]),
+        JsonSchema::object(BTreeMap::new(), vec![]),
+    );
+    let mut ctx = NodeContext::new(contract, Arc::new(NoopLogger));
+    ctx.sql = host;
+    ctx
+}
+
+async fn call(
+    pool: &PersistentLocalWorker,
+    path: &Path,
+    input: Value,
+    ctx: &NodeContext,
+) -> Result<Value, BlokError> {
+    pool.execute("test/pool@1", path, &input, ctx).await
+}
+
+async fn pids_of_eight_waiting_at_once(launch: WorkerLaunch, path: &Path, pool: usize) -> usize {
+    let pool = Arc::new(PersistentLocalWorker::with_pool_size(
+        Arc::new(launch),
+        pool,
+    ));
+    let host: Arc<dyn SqlGateway> = Arc::new(AllAtOnce(tokio::sync::Barrier::new(8)));
+    let mut calls = tokio::task::JoinSet::new();
+    for _ in 0..8 {
+        let (pool, path, ctx) = (
+            Arc::clone(&pool),
+            path.to_owned(),
+            ctx_with(Some(Arc::clone(&host))),
+        );
+        calls.spawn(async move {
+            let out = pool.execute("test/pool@1", &path, &json!({}), &ctx).await;
+            out.unwrap()["pid"].as_u64().unwrap()
+        });
+    }
+    let pids = tokio::time::timeout(Duration::from_secs(20), async {
+        let mut pids = BTreeSet::new();
+        while let Some(pid) = calls.join_next().await {
+            pids.insert(pid.unwrap());
+        }
+        pids
+    })
+    .await
+    .expect("eight requests never waited on the host at once");
+    pids.len()
+}
+
+/// A one-at-a-time worker holds its process while it waits on the host, so on one CPU the pool
+/// must still let eight requests wait on the database at once (two per CPU never would).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_cpu_serves_eight_requests_waiting_on_the_host_at_once() {
+    let path = script(
+        "wait",
+        "wait.py",
+        "import os\ndef execute(inp, ctx):\n    ctx['sql']('SELECT 1', [])\n    return {'pid': os.getpid()}\n",
+    );
+    let launch = LocalWorkerKind::Python3.launch();
+    let processes = pids_of_eight_waiting_at_once(launch, &path, pool_size_for(1)).await;
+    assert_eq!(
+        processes, 8,
+        "one Python worker per request waiting on the host"
+    );
+}
+
+/// A concurrent worker (ADR 0025) takes all eight on one process: the pool of one never grows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_concurrent_worker_serves_eight_requests_waiting_on_the_host() {
+    let path = script(
+        "many",
+        "wait.mjs",
+        "export default async function (input, ctx) {\n  await ctx.sql('SELECT 1');\n  return { pid: process.pid };\n}\n",
+    );
+    let processes = pids_of_eight_waiting_at_once(LocalWorkerKind::NodeJs.launch(), &path, 1).await;
+    assert_eq!(processes, 1, "eight requests on one Node.js worker");
+}
+
+/// A request dropped while the host runs its `ctx.sql` (a client gone, a timeout) has that call
+/// refused, so its handler finishes and the worker goes on serving, past the stuck-worker grace.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancelled_request_leaves_its_worker_serving() {
+    let path = script(
+        "cancel",
+        "cancel.mjs",
+        "export default async function (input, ctx) {\n  if (input.sql) await ctx.sql('SELECT 1');\n  return { pid: process.pid };\n}\n",
+    );
+    let pool = PersistentLocalWorker::with_pool_size(Arc::new(LocalWorkerKind::NodeJs.launch()), 1);
+    let ctx = ctx_with(Some(Arc::new(Slow(Duration::from_millis(400)))));
+    let run = |sql: bool| call(&pool, &path, json!({ "sql": sql }), &ctx);
+    let first = run(false).await.unwrap()["pid"].clone();
+    let cancelled = tokio::time::timeout(Duration::from_millis(100), run(true)).await;
+    assert!(cancelled.is_err(), "the slow call is cut by the timeout");
+    assert_eq!(run(false).await.unwrap()["pid"], first);
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert_eq!(
+        run(false).await.unwrap()["pid"],
+        first,
+        "the worker answered its cancelled request, so it was never killed"
+    );
+}
+
+/// A worker that never answers a cancelled request is killed after the grace, and replaced.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_stuck_on_a_cancelled_request_is_replaced() {
+    let path = script(
+        "stuck",
+        "stuck.py",
+        "import os, time\ndef execute(inp, ctx):\n    time.sleep(inp.get('sleep', 0))\n    return {'pid': os.getpid()}\n",
+    );
+    let pool =
+        PersistentLocalWorker::with_pool_size(Arc::new(LocalWorkerKind::Python3.launch()), 1);
+    let ctx = ctx_with(None);
+    let run = |sleep: u64| call(&pool, &path, json!({ "sleep": sleep }), &ctx);
+    let first = run(0).await.unwrap()["pid"].clone();
+    let stuck = tokio::time::timeout(Duration::from_millis(100), run(60)).await;
+    assert!(stuck.is_err());
+    let next = tokio::time::timeout(Duration::from_secs(10), run(0))
+        .await
+        .expect("the stuck worker was never replaced")
+        .unwrap();
+    assert_ne!(next["pid"], first, "a fresh worker took over");
+}
+
+#[tokio::test]
+async fn pool_reuses_one_worker_sequentially_and_scales_on_parallel_burst() {
+    let path = script(
+        "burst",
+        "pid.py",
+        "import os, time\ndef execute(inp, ctx):\n    time.sleep(inp.get('sleep', 0))\n    return {'pid': os.getpid()}\n",
+    );
+    let worker =
+        PersistentLocalWorker::with_pool_size(Arc::new(LocalWorkerKind::Python3.launch()), 2);
+    let ctx = ctx_with(None);
+
+    // Sequential calls reuse the same worker process.
+    let a = worker
+        .execute("test/pool@1", &path, &json!({}), &ctx)
+        .await
+        .unwrap();
+    let b = worker
+        .execute("test/pool@1", &path, &json!({}), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(a["pid"], b["pid"]);
+
+    // Two blocking calls at once fan out across both processes.
+    let sleep = json!({ "sleep": 0.15 });
+    let (r1, r2) = tokio::join!(
+        worker.execute("test/pool@1", &path, &sleep, &ctx),
+        worker.execute("test/pool@1", &path, &sleep, &ctx),
+    );
+    assert_ne!(r1.unwrap()["pid"], r2.unwrap()["pid"]);
+}

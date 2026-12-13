@@ -41,7 +41,7 @@ crates/
 
 - **Ring purity:** `blok-domain` and `blok-engine` must NEVER depend on `reqwest`, `axum`, `sqlx`, `wasmtime`, or `tonic`.
 - **Clean Code & Safety:** `#![forbid(unsafe_code)]` in Rings 1–3; zero `unwrap()`, `expect()`, `panic!()`, `todo!()`, `unimplemented!()`, or `dbg!()` in library `src/`; max 65 lines per function (`clippy.toml`); zero `process::exit()` inside CLI commands.
-- **No process-per-step:** local runtimes (`node`, `bun`, `python3`) run inside `PersistentLocalWorker` (one lazy long-lived child process per runtime).
+- **No process-per-step:** local runtimes run inside `PersistentLocalWorker`, a pool of long-lived child processes per runtime. Node.js, Bun and Rust workers take many requests at once, so a request waiting on `ctx.sql` holds no process (ADR 0025): keep module-level state in those handlers safe to share between requests. The other languages take one request per process.
 - **Local CI Gate (mirrors GitHub Actions):** run `./scripts/ci-rust-local.sh` (fmt, strict clippy `-D warnings`, Ring 1–2 purity, workspace tests, live TCP gRPC, live HTTP Registry, ephemeral PostgreSQL, and 312-case conformance across Node, Bun, and Python 3).
 
 ### Blok 3 Authoring Surface (Projects Created with `blokctl`)

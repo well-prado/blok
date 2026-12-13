@@ -17,12 +17,15 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use blok_domain::{JsonSchema, NodeContract};
-use blok_engine::{Engine, EngineBuilder, SqlGateway};
+use async_trait::async_trait;
+use blok_domain::{BlokError, JsonSchema, NodeContract};
+use blok_engine::{
+    Engine, EngineBuilder, NodeContext, NoopLogger, SqlGateway, SqlResult, SqlStatement,
+};
 use blok_store_sql::SqlStore;
 use blok_triggers::{
-    LocalScriptNodeHandler, LocalWorkerPool, PolyHandler, PolyLang, discover_poly_handler,
-    prepare_poly_workers,
+    LocalScriptNodeHandler, LocalWorkerPool, PersistentLocalWorker, PolyHandler, PolyLang,
+    discover_poly_handler, prepare_poly_workers,
 };
 use serde_json::json;
 
@@ -304,6 +307,137 @@ pub fn execute(input: Value, ctx: Value) -> Result<Value, NodeError> {
         true,
     )
     .await;
+}
+
+/// A host that answers `ctx.sql` only once every request it expects is waiting on it.
+struct AllAtOnce(tokio::sync::Barrier);
+
+#[async_trait]
+impl SqlGateway for AllAtOnce {
+    async fn run(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
+        self.0.wait().await;
+        Ok(vec![SqlResult::default(); statements.len()])
+    }
+
+    async fn read(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
+        self.run(statements).await
+    }
+}
+
+/// A pool of Rust workers for one handler (`demo/wait@1`), or `None` when compiled workers are
+/// not built here (set `BLOK_POLYGLOT_E2E=1`).
+async fn rust_pool(
+    label: &str,
+    src: &str,
+    pool_size: usize,
+) -> Option<(
+    Arc<PersistentLocalWorker>,
+    std::path::PathBuf,
+    std::path::PathBuf,
+)> {
+    if std::env::var("BLOK_POLYGLOT_E2E").as_deref() != Ok("1")
+        || !toolchain_ready(&[("cargo", "--version")])
+    {
+        eprintln!("skip rust {label}: set BLOK_POLYGLOT_E2E=1 to build compiled workers");
+        return None;
+    }
+    let dir = std::env::temp_dir().join(format!("blok-poly-rust-{label}-{}", std::process::id()));
+    let node_dir = dir.join("nodes/v1/wait");
+    std::fs::create_dir_all(&node_dir).unwrap();
+    std::fs::write(node_dir.join("wait.contract.json"), "{}").unwrap();
+    std::fs::write(node_dir.join("wait.rs"), src).unwrap();
+    let (lang, path) = discover_poly_handler(&node_dir.join("wait.contract.json")).unwrap();
+    let handlers = [PolyHandler {
+        lang,
+        node_id: "demo/wait@1".to_owned(),
+        path: path.clone(),
+    }];
+    let workers = prepare_poly_workers(&dir, &handlers).await;
+    let Some(Ok(launch)) = workers.get(&PolyLang::Rust) else {
+        panic!(
+            "rust worker failed to prepare: {:?}",
+            workers.get(&PolyLang::Rust)
+        );
+    };
+    let pool = PersistentLocalWorker::with_pool_size(Arc::clone(launch), pool_size);
+    Some((Arc::new(pool), path, dir))
+}
+
+/// Runs `n` requests at once and returns the pid each ran on, in the order they finished.
+async fn pids_of(
+    pool: &Arc<PersistentLocalWorker>,
+    path: &std::path::Path,
+    n: usize,
+    host: Option<Arc<dyn SqlGateway>>,
+) -> Vec<u64> {
+    let mut calls = tokio::task::JoinSet::new();
+    for _ in 0..n {
+        let (pool, path, host) = (Arc::clone(pool), path.to_owned(), host.clone());
+        calls.spawn(async move {
+            let mut ctx = NodeContext::new(contract("demo/wait@1"), Arc::new(NoopLogger));
+            ctx.sql = host;
+            let out = pool.execute("demo/wait@1", &path, &json!({}), &ctx).await;
+            out.unwrap()["pid"].as_u64().unwrap()
+        });
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        let mut pids = Vec::new();
+        while let Some(pid) = calls.join_next().await {
+            pids.push(pid.unwrap());
+        }
+        pids
+    })
+    .await
+    .expect("the Rust requests never finished")
+}
+
+/// A Rust worker takes many requests at once (ADR 0025): eight handlers wait on the host's
+/// `ctx.sql` together, on one process.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rust_worker_serves_eight_requests_waiting_on_the_host_at_once() {
+    let src = r#"use serde_json::{json, Value};
+
+pub fn execute(_input: Value, _ctx: Value) -> Result<Value, NodeError> {
+    sql("SELECT 1", Value::Null)?;
+    Ok(json!({ "pid": std::process::id() }))
+}
+"#;
+    let Some((pool, path, dir)) = rust_pool("many", src, 1).await else {
+        return;
+    };
+    let host: Arc<dyn SqlGateway> = Arc::new(AllAtOnce(tokio::sync::Barrier::new(8)));
+    let pids: std::collections::BTreeSet<u64> = pids_of(&pool, &path, 8, Some(host))
+        .await
+        .into_iter()
+        .collect();
+    assert_eq!(pids.len(), 1, "eight requests on one Rust worker");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A Rust handler that blocks its thread (a synchronous HTTP call, a sleep) holds its worker, so
+/// the host sends the next request to another worker instead of queueing it behind (ADR 0025).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_blocking_rust_handler_does_not_hold_back_the_next_request() {
+    let src = r#"use serde_json::{json, Value};
+
+pub fn execute(_input: Value, _ctx: Value) -> Result<Value, NodeError> {
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    Ok(json!({ "pid": std::process::id() }))
+}
+"#;
+    let Some((pool, path, dir)) = rust_pool("blocking", src, 2).await else {
+        return;
+    };
+    pool.prewarm().await.unwrap();
+    let started = Instant::now();
+    let pids = pids_of(&pool, &path, 2, None).await;
+    let took = started.elapsed();
+    assert_ne!(pids[0], pids[1], "the second request ran on another worker");
+    assert!(
+        took.as_millis() < 1500,
+        "the two ran side by side, not in turn: {took:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A Rust handler may read and return its own types (ADR 0024): it shares the worker with a

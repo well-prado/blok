@@ -23,14 +23,17 @@ separately deployed services.
 ### Protocol (all languages)
 
 - Request, one line on stdin:
-  `{"module": "<absolute handler path>", "input": {...}, "ctx": {"runId", "nodeId", "connections"}}`
+  `{"ctx": {"connections", "nodeId", "runId"}, "id": n, "input": {...}, "module": "<absolute handler path>"}`.
+  A worker that writes the request's `id` in its frames takes many requests at
+  once (Node.js and Bun; Rust while its requests wait on `ctx.sql`); the others
+  take one at a time (ADR 0025).
 - Response frame on stdout: `\x1e` + `{"ok": true, "output": ...}` or
   `{"ok": false, "code": "...", "message": "..."}` + `\n`.
 - The leading ASCII record separator marks a frame. Every other stdout byte is
   user output and is forwarded to stderr, so a stray `print`, `fmt.Println` or
   native library writing to fd 1 can never corrupt the stream.
 - A request for an unknown module answers an `invalid_handler` frame; the pool
-  uses this as its readiness probe.
+  uses this as its readiness probe, with `"id": 0`.
 
 ### Handler contract per language
 
