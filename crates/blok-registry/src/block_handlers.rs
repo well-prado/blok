@@ -7,7 +7,8 @@
 pub(crate) const AUTH_VERIFY_HANDLER: &str = r#"// Official @blok/auth credential verifier (adapter: {{ADAPTER}}).
 // Uses salted scrypt password hashing + timing-safe compare + HS256 JWT signing.
 // Unknown emails are refused unless the workflow step passes `allowSignup: true`.
-import { createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
+// A session is a short access token plus a single-use refresh token (`auth/refresh@1`).
+import { createHash, createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,6 +24,9 @@ function findProjectRoot(url) {
   return process.cwd();
 }
 const PROJECT_ROOT = findProjectRoot(import.meta.url);
+// The access token expires soon; the refresh token renews it until the session ends (ADR 0030).
+const ACCESS_TTL_SECONDS = 15 * 60;
+const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
 let cachedDb;
 
 async function openDb(ctx) {
@@ -41,6 +45,15 @@ async function openDb(ctx) {
       password_hash TEXT NOT NULL,
       adapter TEXT NOT NULL,
       created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS blok_auth_refresh_tokens (
+      token_hash TEXT PRIMARY KEY,
+      family_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      expires_at INTEGER NOT NULL,
+      used_at INTEGER,
+      revoked_at INTEGER,
+      created_at INTEGER NOT NULL
     );
   `);
   cachedDb = db;
@@ -63,11 +76,35 @@ function verifyPassword(password, stored) {
   return expected.length === actual.length && timingSafeEqual(expected, actual);
 }
 
+// The `kid` names the secret, so `blokctl serve` keeps accepting this token after BLOK_JWT_SECRET
+// rotates (the old secret moves to BLOK_JWT_PREVIOUS_SECRETS).
 function signHs256Jwt(secret, payload) {
-  const h = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+  const kid = createHmac("sha256", secret).update("blok-kid").digest("hex").slice(0, 16);
+  const h = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT", kid })).toString("base64url");
   const b = Buffer.from(JSON.stringify(payload)).toString("base64url");
   const sig = createHmac("sha256", secret).update(`${h}.${b}`).digest("base64url");
   return `${h}.${b}.${sig}`;
+}
+
+// `dev:` tokens are accepted only by `blokctl dev`; `blokctl serve` rejects them.
+function accessToken(ctx, user, now) {
+  const jwt = ctx?.connections?.jwt;
+  if (!jwt?.secret) return `dev:${user.id}`;
+  const claims = { sub: user.id, email: user.email, iat: now, exp: now + ACCESS_TTL_SECONDS };
+  if (jwt.issuer) claims.iss = jwt.issuer;
+  if (jwt.audience) claims.aud = jwt.audience;
+  return signHs256Jwt(jwt.secret, claims);
+}
+
+const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+
+// The refresh token is random and single-use; only its SHA-256 is stored.
+function issueSession(ctx, db, user, familyId, sessionEndsAt, now) {
+  const refreshToken = `rt_${randomBytes(32).toString("base64url")}`;
+  db.prepare(
+    "INSERT INTO blok_auth_refresh_tokens (token_hash, family_id, user_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?)",
+  ).run(sha256(refreshToken), familyId, user.id, sessionEndsAt, now);
+  return { userId: user.id, token: accessToken(ctx, user, now), expiresIn: ACCESS_TTL_SECONDS, refreshToken };
 }
 
 function fail(code, message) {
@@ -97,12 +134,121 @@ export default async function execute(input, ctx) {
     fail("invalid_credentials", "Invalid email or password.");
   }
 
-  // `dev:` tokens are accepted only by `blokctl dev`; `blokctl serve` rejects them.
-  const secret = ctx?.connections?.jwt?.secret;
-  const token = secret
-    ? signHs256Jwt(secret, { sub: row.id, email: row.email, exp: Math.floor(Date.now() / 1000) + 604800 })
-    : `dev:${row.id}`;
-  return { userId: row.id, token };
+  const now = Math.floor(Date.now() / 1000);
+  return issueSession(ctx, db, row, randomUUID(), now + SESSION_TTL_SECONDS, now);
+}
+"#;
+
+pub(crate) const AUTH_REFRESH_HANDLER: &str = r#"// Official @blok/auth refresh (adapter: {{ADAPTER}}).
+// Exchanges a refresh token for a new access token and a new refresh token. Each refresh token
+// works once: presenting a spent one again (a stolen or replayed token) more than
+// REUSE_GRACE_SECONDS after its use ends its whole session.
+// A session never outlives the 30 days `auth/verify-credentials@1` gives it at sign-in.
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import { existsSync, mkdirSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+function findProjectRoot(url) {
+  let dir = dirname(fileURLToPath(url));
+  for (let i = 0; i < 8; i += 1) {
+    if (existsSync(resolve(dir, "blok.json"))) return dir;
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return process.cwd();
+}
+const PROJECT_ROOT = findProjectRoot(import.meta.url);
+const ACCESS_TTL_SECONDS = 15 * 60;
+const REUSE_GRACE_SECONDS = 10;
+let cachedDb;
+
+async function openDb(ctx) {
+  if (cachedDb) return cachedDb;
+  const dbPath = ctx?.connections?.db?.path || resolve(PROJECT_ROOT, ".blok/blocks.sqlite");
+  mkdirSync(dirname(dbPath), { recursive: true });
+  const db = typeof Bun !== "undefined"
+    ? new (await import("bun:sqlite")).Database(dbPath, { create: true })
+    : new (await import("node:sqlite")).DatabaseSync(dbPath);
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA busy_timeout = 5000;
+    CREATE TABLE IF NOT EXISTS blok_auth_refresh_tokens (
+      token_hash TEXT PRIMARY KEY,
+      family_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      expires_at INTEGER NOT NULL,
+      used_at INTEGER,
+      revoked_at INTEGER,
+      created_at INTEGER NOT NULL
+    );
+  `);
+  cachedDb = db;
+  return db;
+}
+
+// The `kid` names the secret, so `blokctl serve` keeps accepting this token after BLOK_JWT_SECRET
+// rotates (the old secret moves to BLOK_JWT_PREVIOUS_SECRETS).
+function signHs256Jwt(secret, payload) {
+  const kid = createHmac("sha256", secret).update("blok-kid").digest("hex").slice(0, 16);
+  const h = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT", kid })).toString("base64url");
+  const b = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const sig = createHmac("sha256", secret).update(`${h}.${b}`).digest("base64url");
+  return `${h}.${b}.${sig}`;
+}
+
+// `dev:` tokens are accepted only by `blokctl dev`; `blokctl serve` rejects them.
+function accessToken(ctx, user, now) {
+  const jwt = ctx?.connections?.jwt;
+  if (!jwt?.secret) return `dev:${user.id}`;
+  const claims = { sub: user.id, email: user.email, iat: now, exp: now + ACCESS_TTL_SECONDS };
+  if (jwt.issuer) claims.iss = jwt.issuer;
+  if (jwt.audience) claims.aud = jwt.audience;
+  return signHs256Jwt(jwt.secret, claims);
+}
+
+const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+
+// The refresh token is random and single-use; only its SHA-256 is stored.
+function issueSession(ctx, db, user, familyId, sessionEndsAt, now) {
+  const refreshToken = `rt_${randomBytes(32).toString("base64url")}`;
+  db.prepare(
+    "INSERT INTO blok_auth_refresh_tokens (token_hash, family_id, user_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?)",
+  ).run(sha256(refreshToken), familyId, user.id, sessionEndsAt, now);
+  return { userId: user.id, token: accessToken(ctx, user, now), expiresIn: ACCESS_TTL_SECONDS, refreshToken };
+}
+
+function fail(code, message) {
+  const err = new Error(message);
+  err.code = code;
+  throw err;
+}
+
+export default async function execute(input, ctx) {
+  const presented = String(input.refreshToken || "");
+  if (!presented.startsWith("rt_")) fail("invalid_refresh_token", "Sign in again.");
+  const db = await openDb(ctx);
+  const now = Math.floor(Date.now() / 1000);
+  const hash = sha256(presented);
+  // Spends the token: of two refreshes racing on this file, exactly one wins.
+  const { changes } = db.prepare(
+    "UPDATE blok_auth_refresh_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?",
+  ).run(now, hash, now);
+  const spent = db.prepare(
+    "SELECT family_id, user_id, expires_at, used_at FROM blok_auth_refresh_tokens WHERE token_hash = ?",
+  ).get(hash);
+  if (Number(changes) !== 1) {
+    // Two tabs refreshing at once spend the same token: within the grace the loser is only refused.
+    if (spent && spent.used_at != null && now - Number(spent.used_at) > REUSE_GRACE_SECONDS) {
+      db.prepare("UPDATE blok_auth_refresh_tokens SET revoked_at = ? WHERE family_id = ? AND revoked_at IS NULL")
+        .run(now, spent.family_id);
+    }
+    fail("invalid_refresh_token", "Sign in again.");
+  }
+  const user = db.prepare("SELECT id, email FROM blok_auth_users WHERE id = ?").get(spent.user_id);
+  if (!user) fail("invalid_refresh_token", "Sign in again.");
+  return issueSession(ctx, db, user, spent.family_id, Number(spent.expires_at), now);
 }
 "#;
 

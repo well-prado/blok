@@ -12,9 +12,9 @@ use std::collections::BTreeMap;
 use blok_domain::{RUNTIME_BUN, RUNTIME_NODEJS};
 
 use crate::block_handlers::{
-    AUTH_PROFILE_HANDLER, AUTH_VERIFY_HANDLER, BILLING_INVOICE_HANDLER, MAIL_SEND_HANDLER,
-    NOTIF_DISPATCH_HANDLER, QUEUE_ENQUEUE_HANDLER, STORAGE_PRESIGN_HANDLER, TEAMS_CREATE_HANDLER,
-    WEBHOOK_DELIVER_HANDLER,
+    AUTH_PROFILE_HANDLER, AUTH_REFRESH_HANDLER, AUTH_VERIFY_HANDLER, BILLING_INVOICE_HANDLER,
+    MAIL_SEND_HANDLER, NOTIF_DISPATCH_HANDLER, QUEUE_ENQUEUE_HANDLER, STORAGE_PRESIGN_HANDLER,
+    TEAMS_CREATE_HANDLER, WEBHOOK_DELIVER_HANDLER,
 };
 use crate::block_sql as sql;
 use crate::layer2::{BlockFile, BlockTemplate};
@@ -22,7 +22,7 @@ use crate::layer2::{BlockFile, BlockTemplate};
 /// Built-in modular block catalog (8 official blocks).
 pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
     vec![
-        auth_block_template("2.2.0"),
+        auth_block_template("2.3.0"),
         billing_block_template("2.1.0"),
         notifications_block_template("2.1.0"),
         storage_block_template("1.0.0"),
@@ -88,54 +88,68 @@ fn data_block(
 }
 
 fn auth_block_template(version: &str) -> BlockTemplate {
+    const NODES: &str = "nodes/v1/auth";
+    const FLOWS: &str = "workflows/v1/auth";
+    // (path, project-database file, `memory` file): the same paths with both.
+    let files = [
+        (
+            format!("{NODES}/verify-credentials/verify-credentials.contract.json"),
+            sql::AUTH_VERIFY_CONTRACT,
+            AUTH_VERIFY_CONTRACT,
+        ),
+        (
+            format!("{NODES}/verify-credentials/verify-credentials.mjs"),
+            sql::AUTH_VERIFY_HANDLER,
+            AUTH_VERIFY_HANDLER,
+        ),
+        (
+            format!("{NODES}/refresh/refresh.contract.json"),
+            sql::AUTH_REFRESH_CONTRACT,
+            AUTH_REFRESH_CONTRACT,
+        ),
+        (
+            format!("{NODES}/refresh/refresh.mjs"),
+            sql::AUTH_REFRESH_HANDLER,
+            AUTH_REFRESH_HANDLER,
+        ),
+        (
+            format!("{NODES}/profile/profile.contract.json"),
+            sql::AUTH_PROFILE_CONTRACT,
+            AUTH_PROFILE_CONTRACT,
+        ),
+        (
+            format!("{NODES}/profile/profile.mjs"),
+            sql::AUTH_PROFILE_HANDLER,
+            AUTH_PROFILE_HANDLER,
+        ),
+        (
+            format!("{FLOWS}/login/login.json"),
+            sql::AUTH_LOGIN_WORKFLOW,
+            AUTH_LOGIN_WORKFLOW,
+        ),
+        (
+            format!("{FLOWS}/refresh/refresh.json"),
+            sql::AUTH_REFRESH_WORKFLOW,
+            AUTH_REFRESH_WORKFLOW,
+        ),
+        (
+            format!("{FLOWS}/me/me.json"),
+            sql::AUTH_ME_WORKFLOW,
+            AUTH_ME_WORKFLOW,
+        ),
+    ];
+    let shared: Vec<(&str, &str)> = files.iter().map(|(p, s, _)| (p.as_str(), *s)).collect();
+    let memory: Vec<(&str, &str)> = files.iter().map(|(p, _, m)| (p.as_str(), *m)).collect();
     data_block(
         (
             "@blok/auth",
             "auth",
             version,
-            "Authentication modular block: login & /auth/me with declarative AuthPolicy.",
+            "Authentication modular block: login, refresh & /auth/me with declarative AuthPolicy.",
         ),
         &["memory", "sql", "drizzle"],
-        &[
-            (
-                "nodes/v1/auth/verify-credentials/verify-credentials.contract.json",
-                sql::AUTH_VERIFY_CONTRACT,
-            ),
-            (
-                "nodes/v1/auth/verify-credentials/verify-credentials.mjs",
-                sql::AUTH_VERIFY_HANDLER,
-            ),
-            (
-                "nodes/v1/auth/profile/profile.contract.json",
-                sql::AUTH_PROFILE_CONTRACT,
-            ),
-            (
-                "nodes/v1/auth/profile/profile.mjs",
-                sql::AUTH_PROFILE_HANDLER,
-            ),
-            (
-                "workflows/v1/auth/login/login.json",
-                sql::AUTH_LOGIN_WORKFLOW,
-            ),
-            ("workflows/v1/auth/me/me.json", sql::AUTH_ME_WORKFLOW),
-        ],
-        &[
-            (
-                "nodes/v1/auth/verify-credentials/verify-credentials.contract.json",
-                AUTH_VERIFY_CONTRACT,
-            ),
-            (
-                "nodes/v1/auth/verify-credentials/verify-credentials.mjs",
-                AUTH_VERIFY_HANDLER,
-            ),
-            (
-                "nodes/v1/auth/profile/profile.contract.json",
-                AUTH_PROFILE_CONTRACT,
-            ),
-            ("nodes/v1/auth/profile/profile.mjs", AUTH_PROFILE_HANDLER),
-            ("workflows/v1/auth/login/login.json", AUTH_LOGIN_WORKFLOW),
-            ("workflows/v1/auth/me/me.json", AUTH_ME_WORKFLOW),
-        ],
+        &shared,
+        &memory,
     )
 }
 
@@ -374,7 +388,7 @@ fn teams_block_template(version: &str) -> BlockTemplate {
 
 const AUTH_VERIFY_CONTRACT: &str = r#"{
   "id": "auth/verify-credentials@1",
-  "description": "Verifies email/password credentials against the {{ADAPTER}} user store. Unknown emails are refused unless the step passes allowSignup: true. Signs HS256 tokens with the jwt connection: `blokctl serve` binds it to its BLOK_JWT_SECRET unless the project binds its own. Without it (`blokctl dev`) it returns a dev: token, which only `blokctl dev` accepts.",
+  "description": "Verifies email/password credentials against the {{ADAPTER}} user store. Unknown emails are refused unless the step passes allowSignup: true. Returns a 15-minute access token and a single-use refresh token (auth/refresh@1) for a 30-day session. Signs HS256 tokens with the jwt connection: `blokctl serve` binds it to its BLOK_JWT_SECRET unless the project binds its own. Without it (`blokctl dev`) it returns a dev: token, which only `blokctl dev` accepts.",
   "input": {
     "type": "object",
     "properties": {
@@ -386,11 +400,44 @@ const AUTH_VERIFY_CONTRACT: &str = r#"{
   },
   "output": {
     "type": "object",
-    "properties": { "userId": { "type": "string" }, "token": { "type": "string" } },
-    "required": ["userId", "token"],
+    "properties": {
+      "userId": { "type": "string" },
+      "token": { "type": "string" },
+      "expiresIn": { "type": "integer" },
+      "refreshToken": { "type": "string" }
+    },
+    "required": ["userId", "token", "expiresIn", "refreshToken"],
     "additionalProperties": false
   },
   "errors": ["invalid_credentials"],
+  "effects": ["db"],
+  "connections": {
+    "jwt": { "provider": "jwt", "optional": true },
+    "db": { "provider": "sqlite", "optional": true }
+  }
+}
+"#;
+
+const AUTH_REFRESH_CONTRACT: &str = r#"{
+  "id": "auth/refresh@1",
+  "description": "Exchanges a refresh token for a new access token and a new refresh token ({{ADAPTER}} store). Each refresh token works once; presenting a spent one ends its whole session. A session lasts 30 days from sign-in.",
+  "input": {
+    "type": "object",
+    "properties": { "refreshToken": { "type": "string" } },
+    "required": ["refreshToken"]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "userId": { "type": "string" },
+      "token": { "type": "string" },
+      "expiresIn": { "type": "integer" },
+      "refreshToken": { "type": "string" }
+    },
+    "required": ["userId", "token", "expiresIn", "refreshToken"],
+    "additionalProperties": false
+  },
+  "errors": ["invalid_refresh_token"],
   "effects": ["db"],
   "connections": {
     "jwt": { "provider": "jwt", "optional": true },
@@ -436,6 +483,25 @@ const AUTH_LOGIN_WORKFLOW: &str = r#"{
         "password": "${request.body.password}",
         "allowSignup": false
       },
+      "connect": { "jwt": "jwt", "db": "blocks-db" }
+    }
+  ]
+}
+"#;
+
+const AUTH_REFRESH_WORKFLOW: &str = r#"{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "AuthRefresh",
+  "description": "Renews a session: a new access token and a new refresh token ({{ADAPTER}}).",
+  "version": "1.0.0",
+  "trigger": {
+    "http": { "method": "POST", "path": "/auth/refresh", "status": 200, "errors": { "invalid_refresh_token": 401 } }
+  },
+  "steps": [
+    {
+      "name": "session",
+      "node": "auth/refresh@1",
+      "inputs": { "refreshToken": "${request.body.refreshToken}" },
       "connect": { "jwt": "jwt", "db": "blocks-db" }
     }
   ]
@@ -866,9 +932,9 @@ mod tests {
                 }
             }
         }
-        // sql + drizzle: auth 2 nodes x2; sql: billing, notifications, webhooks; sql + nats: queue x2;
+        // sql + drizzle: auth 3 nodes x2; sql: billing, notifications, webhooks; sql + nats: queue x2;
         // sql + drizzle: teams x2.
-        assert_eq!(host_sql_variants, 4 + 3 + 2 + 2);
+        assert_eq!(host_sql_variants, 6 + 3 + 2 + 2);
     }
 
     #[test]
@@ -990,7 +1056,7 @@ mod tests {
         let report = upgrade_block(&dir, "auth", &current).unwrap();
         assert_eq!(
             (report.from_version.as_str(), report.to_version.as_str()),
-            ("1.0.0", "2.2.0")
+            ("1.0.0", "2.3.0")
         );
         assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
         let merged = std::fs::read_to_string(&login).unwrap();

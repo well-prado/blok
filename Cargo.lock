@@ -358,6 +358,7 @@ dependencies = [
  "blok-engine",
  "blok-store-memory",
  "chrono",
+ "ring",
  "serde",
  "serde_json",
  "sha2",

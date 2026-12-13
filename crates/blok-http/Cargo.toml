@@ -18,8 +18,10 @@ sha2.workspace = true
 base64.workspace = true
 subtle.workspace = true
 async-trait.workspace = true
+tokio.workspace = true
+# RS256/ES256 verification (ADR 0030): already in Cargo.lock through rustls.
+ring = "0.17"
 
 [dev-dependencies]
 chrono.workspace = true
-tokio.workspace = true
 blok-store-memory.workspace = true

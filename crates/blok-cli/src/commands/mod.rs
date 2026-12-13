@@ -1,5 +1,6 @@
 //! CLI command modules cleanly separated by domain.
 
+pub mod auth_config;
 pub mod build;
 pub mod deploy;
 pub mod dev;

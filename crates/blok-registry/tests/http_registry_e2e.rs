@@ -65,11 +65,12 @@ fn all_eight_official_modular_blocks_eject_and_pass_static_checker() {
         workflows.push((workflow_id(&parts.join("/"), &wf), wf));
     }
 
-    assert_eq!(contracts.len(), 9);
-    assert_eq!(workflows.len(), 9);
+    // 8 blocks; @blok/auth brings 3 nodes (login, refresh, profile) and 3 workflows.
+    assert_eq!(contracts.len(), 10);
+    assert_eq!(workflows.len(), 10);
     let (problems, shapes) = check_workflows(&workflows, &contracts);
     assert_eq!(problems.len(), 0, "checker problems: {problems:?}");
-    assert_eq!(shapes.len(), 9);
+    assert_eq!(shapes.len(), 10);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1,0 +1,97 @@
+# ADR 0030: JWT fit for a payment gateway — exp, key rotation, JWKS, short sessions
+
+- Status: Accepted
+- Date: 2026-12-13
+- Scope: `blok-http` (`jwt.rs`, `jwt/jwks.rs`), `blok-cli` (`commands/auth_config.rs`), `@blok/auth`
+  (`blok-registry`)
+
+## Context
+
+`blokctl serve` checked JWTs with one HS256 secret, and `exp` was optional: a token without `exp` never
+expired. Rotating `BLOK_JWT_SECRET` logged everyone out. A login from an external provider (Auth0, Cognito,
+Keycloak, Google) could not be accepted, since those sign with RS256 or ES256 and publish their keys as a
+JWKS. `@blok/auth` issued 7-day tokens with no way to end a session early. A payment gateway built on
+BLOK asks for the opposite on every point: nothing accepted forever, nothing lost on a rotation, nothing
+hidden.
+
+## Decision
+
+**Claims.** Every token carries `exp` and is refused from `exp + leeway` on. `nbf` and `iat` are checked when
+present (`iat` in the future is refused). Optional checks: `iss`, `aud` (a string, or one entry of an
+array) and a maximum age measured from `iat` (a token without `iat` is then refused). The leeway is 0 in the
+library (`JwtPolicy::default()`) and 30 s in `blokctl serve`, at most 300 s. Claims are checked before the
+signature, so a refused token costs no signature and no key fetch; nothing is trusted until the signature
+verifies.
+
+**Algorithms.** HS256, RS256 and ES256. `none`, `HS384`, `PS256` and everything else are refused, and so is
+a header with `crit`. A key serves exactly one algorithm: HS256 uses only the configured secrets, RS256 only
+RSA keys of 2048 bits or more, ES256 only P-256 keys. An HS256 token "signed" with a provider's public key
+(the classic `alg` confusion) therefore never verifies.
+
+**HS256 rotation.** One current secret signs; up to 8 previous ones verify only
+(`BLOK_JWT_PREVIOUS_SECRETS`). Each secret has a `kid`, derived rather than configured: the first 16 hex
+characters of `HMAC-SHA256(secret, "blok-kid")`. An issuer that holds the secret (`@blok/auth`) derives it
+with no setting, and it reveals nothing a token signed with the secret does not. A token's `kid` picks its
+secret; a token with no `kid` (issued before this ADR) or a foreign one is tried against each secret.
+Rotation: move the old secret to `BLOK_JWT_PREVIOUS_SECRETS`, set the new one, and drop the old one once the
+longest-lived token it signed has expired (15 minutes for `@blok/auth` access tokens).
+
+**JWKS** (`BLOK_JWT_JWKS_URL`). Fetched through a `JwksFetcher` the host supplies, so `blok-http` (also used
+by `blok-napi` and `blok-pyo3`) does no I/O. `blokctl serve` fetches over HTTPS (plain HTTP only on
+loopback), with a 5 s timeout, no redirects and a 64 KiB cap. The cache keeps at most 16 usable keys and is
+fetched again:
+
+- when older than 10 minutes: the request that takes the gate refetches, the others keep verifying with the
+  keys held, so a key the provider withdrew stops verifying within 10 minutes;
+- when a token names a `kid` the set lacks (the provider rotated): requests wait for the one fetch in
+  flight, and at most one fetch starts per 30 s cooldown. 500 concurrent tokens with made-up `kid`s cost
+  the provider 1 request (500 without the cooldown).
+
+A failed fetch keeps the keys held (the provider being down logs no one out), is retried at most once per
+cooldown, and is logged by the host (`[blok] JWKS fetch from … failed`). If a provider starts signing with a
+key less than 30 s after BLOK last fetched, tokens with the new `kid` are refused until the cooldown ends;
+providers publish keys well before they sign with them, so this window is not reached in practice.
+
+**`@blok/auth` sessions.** Sign-in returns a 15-minute access token (`kid`, `iat`, `exp`, and `iss`/`aud` when
+the `jwt` connection carries `issuer`/`audience`) and a refresh token: 32 random bytes, stored only as its
+SHA-256 in `blok_auth_refresh_tokens`. `POST /auth/refresh` (`auth/refresh@1`) spends the token with one
+conditional `UPDATE` (of two refreshes racing on any replicas, one wins) and issues a new pair in the same
+session. A session ends 30 days after sign-in, however often it is refreshed. A spent token presented again
+more than 10 s after its use is taken as stolen or replayed and revokes the whole session; within 10 s (two
+tabs refreshing at once) it is only refused, so a race does not log the user out.
+
+**Configuration** (`blokctl serve`, `commands/auth_config.rs`): `BLOK_JWT_SECRET` (or `--jwt-secret`),
+`BLOK_JWT_PREVIOUS_SECRETS`, `BLOK_JWT_JWKS_URL`, `BLOK_JWT_ISSUER`, `BLOK_JWT_AUDIENCE`,
+`BLOK_JWT_MAX_AGE_SECONDS`, `BLOK_JWT_LEEWAY_SECONDS`. A value that does not parse, a leeway over 300 s, a
+max age of 0, more than 8 previous secrets, previous secrets without a current one, or a JWKS URL that is
+not HTTPS refuses to boot. A secret shorter than 32 bytes boots with a warning: one token is enough to guess
+it offline.
+
+## Cost
+
+One verification, release build, Apple Silicon. The machine was shared with other builds (load average
+28–95), so each figure is the fastest of 18 rounds, run in turns with a binary built from the commit
+before this change (`ff4a70d4`). Medians under that load were about twice as high, before and after alike.
+
+| | Before | After |
+|---|---|---|
+| HS256 | 1.4–1.5 µs | 1.6 µs |
+| RS256 (2048-bit) | — | 13 µs |
+| ES256 (P-256) | — | 32 µs |
+
+HS256 pays about 0.1 µs more for the `kid` lookup and the claim checks. RS256 verification is cheaper than
+ES256 with `ring` (the public exponent is small). Keys are parsed once per fetch; the RSA modulus is still
+set up on each verification, which is part of the 13 µs. A refused token costs no signature check: claims
+are checked first.
+
+## Consequences
+
+- `JwtHs256Authenticator` stays as an alias of `JwtAuthenticator`; `verify_token` (sync) verifies HS256
+  only, `verify` (async) every algorithm. `sign_jwt_hs256` adds the `kid` and, when the payload lacks one,
+  an `exp` an hour ahead.
+- `ring` becomes a dependency of `blok-http` (it was already in `Cargo.lock` through rustls).
+- A durable refresh run that crashes between spending the token and issuing the next one ends that
+  session: the user signs in again. That is the safe direction.
+- Not done: revoking a session on logout (`auth/logout`), per-tenant secrets, and keeping `password`,
+  `token` and `refreshToken` out of the run journal and traces (only credential headers are redacted
+  today, `blok-engine/src/redact.rs`).
