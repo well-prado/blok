@@ -54,10 +54,10 @@ jobs:
         shell: bash
         run: |
           if [ "$RUNNER_OS" = macOS ]; then
-            brew install lld llvm gnu-sed gnu-tar make libelf xz dtc
+            brew install lld llvm gnu-sed gnu-tar make libelf xz
           else
             sudo apt-get update
-            sudo apt-get install -y bc bison flex cpio libelf-dev libssl-dev python3-pyelftools patchelf
+            sudo apt-get install -y bc bison flex cpio libelf-dev libssl-dev python3-pyelftools libclang-dev
           fi
       - name: Fetch the sources and check their SHA-256
         shell: bash
@@ -96,18 +96,21 @@ jobs:
           touch "linux-${KERNEL_TAG#v}/arch/arm64/boot/Image"
           python3 -m venv venv
           venv/bin/pip install pyelftools==0.33
-          PATH="$PWD/venv/bin:$PATH" make MACOS_BUILDER=native CC="$(brew --prefix llvm)/bin/clang"
+          PATH="$PWD/venv/bin:$PATH" make MACOS_BUILDER=native
           make install PREFIX="$PWD/out" MACOS_BUILDER=native
+      # Its default features: no GPU, so it links only Hypervisor.framework or KVM. The workspace still
+      # builds krun-display and krun-input, whose bindgen needs libclang; on macOS, lld links the
+      # guest's init against a Debian sysroot the Makefile downloads.
       - name: Build libkrun without its GPU support
         working-directory: src/libkrun
         shell: bash
         run: |
           if [ "$RUNNER_OS" = macOS ]; then
             PATH="$(brew --prefix lld)/bin:$PATH"
-            LIBRARY_PATH="$(brew --prefix)/lib"
-            export PATH LIBRARY_PATH
+            LIBCLANG_PATH="$(brew --prefix llvm)/lib"
+            export PATH LIBCLANG_PATH
           fi
-          make TIMESYNC=1
+          make
           make install PREFIX="$PWD/out"
       - name: Pack the bundle and its SHA-256
         shell: bash

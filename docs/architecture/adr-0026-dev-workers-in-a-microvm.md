@@ -115,9 +115,12 @@ VM ran Node.js 26, the native worker the host's Node.js 24.
 - The VM, after that load and an argon2 request, had a 283 MB footprint.
 - A hot reload of the Node.js handlers booted and swapped in a new VM in 316 ms.
 - A Node.js upgrade, a new apt package or a new runtime in `blok.json` is a new image, built once.
-- The bundle is about 15 MB: libkrunfw 5.6.4 and `blok-vm` pack to 13.7 MB, and Homebrew's libkrun, GPU
-  support included, gzips to 2.2 MB. The VM booted from a folder laid out like the bundle, libkrunfw
-  found only there.
+- Built as the workflow builds it, the Apple Silicon bundle is 15.3 MB. libkrun without its GPU support
+  is 4.1 MB and links only Hypervisor.framework, libiconv and libSystem. libkrunfw was Homebrew's 5.6.4:
+  its kernel build was left to the workflow.
+- With that bundle on a local server, the first `dev --vm` of a project without packages, in an empty
+  `~/.blok/vm`, printed the size, downloaded and checked the bundle, built the image and listened in
+  38 s. Its handler answered from Linux arm64 in 0.20 s. The next start downloaded nothing.
 
 ## Not decided here
 
