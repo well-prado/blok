@@ -69,8 +69,10 @@ it offline.
 
 **Redaction: what people read, not what replay reads** (`blok-engine/src/redact.rs`). Passwords, tokens and
 card data reach the engine in run input and step output. A `Redactor` hides them wherever a person or a tool
-reads: the Studio run API (`/__blok/api/runs/:id` and the replay answer) and every log line, handlers' lines
-included (the engine wraps its logger; the HTTP layer's logger goes through `Engine::redact_log`). It
+reads: every Studio route that reads runs (`/__blok/api/runs*` and `/__blok/runs*`: run lists, a run with its
+input, output and events, spans, the resume and replay answers, and a node's error message on resume) and
+every log line, handlers' lines included (the engine wraps its logger; the HTTP layer's logger goes through
+`Engine::redact_log`). It
 matches key names at any depth, ignoring case, `_` and `-`: `password`, `secret`, `token`, `accessToken`,
 `refreshToken`, `apiKey`, `authorization`, `cardNumber`, `pan`, `cvv`, `cvc`, plus the project's
 `blok.json` `"redact": [..]`. Names of five letters or more also match as a suffix (`newPassword`,
@@ -79,7 +81,11 @@ value becomes `"[REDACTED]"`, objects and arrays included; `null` stays `null`. 
 when it carries JSON (`login input: {..}`); free text is left as it is.
 
 Spans, the OTLP export and run events need nothing: they carry the step id, key, timing and an error
-code, never input or output.
+code, never input or output. No route returns a step's output or a signal's payload on its own; they reach
+people only inside a run's output, which is redacted. Left as they are, on purpose: a workflow's own answer
+to its caller (HTTP, an MCP `tools/call`, an `Idempotency-Key` replay), since a login must hand over its
+token; MCP has no method that reads runs. Studio metadata (webhooks, dashboards, samples) is what the user
+typed, not run data, and the UI saves what it reads: hiding a webhook secret there would overwrite it.
 
 The run journal keeps the real values. A resumed run reads its input and each finished step's output from
 the journal, and a step that charges with `${issue.token}` must get the token, not `"[REDACTED]"`. So

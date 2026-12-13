@@ -82,6 +82,7 @@ pub(crate) async fn build_project_engine(
     let loaded = load_project_units(project_dir)?;
     let secret_store = load_secret_store(project_dir, jwt_secret)?;
     let mut builder = EngineBuilder::new()
+        .redact_keys(&project.redact)
         .env(project.workflow_env(std::env::vars()))
         .secrets(Arc::new(secret_store) as Arc<dyn SecretStore>);
     if let Some(j) = journal {
