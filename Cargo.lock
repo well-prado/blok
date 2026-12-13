@@ -298,6 +298,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "tokio-stream",
  "tonic",
@@ -546,6 +547,13 @@ dependencies = [
  "tokio",
  "tower 0.4.13",
  "tracing",
+]
+
+[[package]]
+name = "blok-vm"
+version = "3.0.0-beta.1"
+dependencies = [
+ "libloading",
 ]
 
 [[package]]

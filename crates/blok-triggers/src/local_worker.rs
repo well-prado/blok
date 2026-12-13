@@ -80,6 +80,8 @@ pub struct WorkerLaunch {
     pub program: String,
     pub args: Vec<String>,
     pub cwd: Option<PathBuf>,
+    /// At most this many processes, for a launch that costs more than a process (a VM, ADR 0026).
+    pub max_processes: Option<usize>,
 }
 
 impl WorkerLaunch {
@@ -93,6 +95,7 @@ impl WorkerLaunch {
             program: program.into(),
             args: args.into_iter().map(Into::into).collect(),
             cwd: None,
+            max_processes: None,
         }
     }
 

@@ -16,6 +16,7 @@ members = [
     "crates/blok-pyo3",
     "crates/blok-registry",
     "crates/blok-cli",
+    "crates/blok-vm",
     "crates/blok-macros",
     "crates/blok-lower",
     "crates/blok",
@@ -76,6 +77,7 @@ tracing = "0.1"
 
 # Ring 3 (Adapters)
 sha2 = "0.10"
+libloading = "0.8"
 base64 = "0.22"
 subtle = "2"
 tonic = "0.12"

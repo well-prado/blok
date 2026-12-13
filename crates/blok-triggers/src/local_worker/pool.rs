@@ -336,7 +336,8 @@ impl PersistentLocalWorker {
     }
 
     pub fn new(launch: Arc<WorkerLaunch>) -> Self {
-        Self::with_pool_size(launch, default_pool_size())
+        let size = launch.max_processes.unwrap_or_else(default_pool_size);
+        Self::with_pool_size(launch, size)
     }
 
     pub fn with_pool_size(launch: Arc<WorkerLaunch>, pool_size: usize) -> Self {

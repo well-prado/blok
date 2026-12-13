@@ -4,6 +4,8 @@ pub mod build;
 pub mod deploy;
 pub mod dev;
 pub(crate) mod dev_reload;
+pub(crate) mod dev_vm;
+pub(crate) mod dev_vm_image;
 pub mod engine_loader;
 pub mod marketplace;
 pub mod monitor;

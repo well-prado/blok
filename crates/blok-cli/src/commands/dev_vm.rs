@@ -1,0 +1,365 @@
+//! `blokctl dev --vm`: the Node.js and Bun workers run in a libkrun microVM whose root is built from
+//! the production image's own steps, so a package with a native addon behaves as it will deployed
+//! (ADR 0026). `serve` never uses it.
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+use blok_domain::{BlokError, ErrorCategory, ProjectRuntimeConfig};
+use blok_triggers::{LocalWorkerKind, WorkerLaunch};
+use sha2::{Digest, Sha256};
+
+use crate::commands::deploy::{js_deps_step, runtime_steps};
+use crate::commands::dev_vm_image;
+use crate::project::cli_io;
+
+const HELPER: &str = "blok-vm";
+const RAM_MIB: &str = "2048";
+/// What `npm ci` / `bun install` read, copied to where the VM installs the packages.
+const PACKAGE_FILES: [&str; 6] = [
+    "package.json",
+    "package-lock.json",
+    "npm-shrinkwrap.json",
+    ".npmrc",
+    "bun.lock",
+    "bun.lockb",
+];
+const ENTITLEMENTS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>com.apple.security.hypervisor</key><true/></dict></plist>
+"#;
+
+/// The VM the JavaScript workers of one `dev` run in.
+#[derive(Debug)]
+pub(crate) struct DevVm {
+    vm: Vm,
+    root: PathBuf,
+    project: String,
+    node_modules: Option<String>,
+}
+
+impl DevVm {
+    /// `launch` run in the VM; Python still runs natively (ADR 0026, "Not decided here").
+    pub(crate) fn wrap(&self, kind: LocalWorkerKind, launch: WorkerLaunch) -> WorkerLaunch {
+        let guest = match kind {
+            LocalWorkerKind::NodeJs => "node",
+            LocalWorkerKind::Bun => "bun",
+            LocalWorkerKind::Python3 => return launch,
+        };
+        let mut args = self.vm.args(&self.root, &self.project);
+        if let Some(packages) = &self.node_modules {
+            args.extend([
+                "--bind".to_owned(),
+                format!("{packages}={}/node_modules", self.project),
+            ]);
+        }
+        args.extend(["--".to_owned(), guest.to_owned()]);
+        args.extend(launch.args);
+        WorkerLaunch {
+            program: self.vm.helper.display().to_string(),
+            args,
+            // One worker takes many requests (ADR 0025): one VM, not one per CPU.
+            max_processes: Some(1),
+            ..launch
+        }
+    }
+}
+
+/// Finds libkrun and the helper, builds the image and installs the packages, as needed.
+pub(crate) async fn prepare(
+    project_dir: &Path,
+    runtimes: &ProjectRuntimeConfig,
+) -> Result<DevVm, BlokError> {
+    if !cfg!(any(target_os = "macos", target_os = "linux")) {
+        return Err(vm_error("`dev --vm` runs on macOS and Linux".to_owned()));
+    }
+    // Only the Node.js and Bun runtimes come with a package step.
+    let Some(step) = js_deps_step(runtimes) else {
+        return Err(vm_error(
+            "`dev --vm` runs Node.js and Bun workers, and blok.json enables neither".to_owned(),
+        ));
+    };
+    let project =
+        std::path::absolute(project_dir).map_err(|e| cli_io("resolve the project", &e))?;
+    let project = utf8(&project)?.to_owned();
+    let home = vm_home()?;
+    let vm = Vm {
+        helper: signed_helper(&home)?,
+        libkrun: find_libkrun(&home)?,
+    };
+    let root = dev_vm_image::ensure(&vm, &home, &runtime_steps(runtimes)).await?;
+    let node_modules = install_packages(&vm, &root, Path::new(&project), step).await?;
+    eprintln!(
+        "blok: Node.js and Bun workers run in a VM built from {}",
+        root.display()
+    );
+    Ok(DevVm {
+        vm,
+        root,
+        project,
+        node_modules,
+    })
+}
+
+/// How to start `blok-vm`.
+#[derive(Debug)]
+pub(crate) struct Vm {
+    helper: PathBuf,
+    libkrun: PathBuf,
+}
+
+impl Vm {
+    fn args(&self, root: &Path, share: &str) -> Vec<String> {
+        let cpus = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+        [
+            "--libkrun",
+            &self.libkrun.display().to_string(),
+            "--root",
+            &root.display().to_string(),
+            "--share",
+            share,
+            "--cpus",
+            &cpus.to_string(),
+            "--ram",
+            RAM_MIB,
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    }
+
+    /// Runs `script` as root in a VM on `root` with `share` mounted, its output in `log`.
+    pub(crate) async fn run(
+        &self,
+        root: &Path,
+        share: &Path,
+        script: &str,
+        log: &Path,
+    ) -> Result<(), BlokError> {
+        let out = std::fs::File::create(log).map_err(|e| cli_io("create the VM log", &e))?;
+        let err = out
+            .try_clone()
+            .map_err(|e| cli_io("create the VM log", &e))?;
+        let status = tokio::process::Command::new(&self.helper)
+            .args(self.args(root, utf8(share)?))
+            .args(["--", "/bin/sh", "-c", script])
+            .stdin(Stdio::null())
+            .stdout(out)
+            .stderr(err)
+            .status()
+            .await
+            .map_err(|e| cli_io("start blok-vm", &e))?;
+        if status.success() {
+            return Ok(());
+        }
+        let text = std::fs::read_to_string(log).unwrap_or_default();
+        let lines: Vec<&str> = text.lines().collect();
+        let tail = lines[lines.len().saturating_sub(15)..].join("\n");
+        Err(vm_error(format!(
+            "the VM step failed ({status}); log: {}\n{tail}",
+            log.display()
+        )))
+    }
+}
+
+/// Installs the project's packages for Linux, with the production image's step, in
+/// `.blok/vm/packages/`: mounted over `node_modules` in the VM, the project's own stays the
+/// developer's. Runs again only when a package file changes.
+async fn install_packages(
+    vm: &Vm,
+    root: &Path,
+    project: &Path,
+    step: &str,
+) -> Result<Option<String>, BlokError> {
+    if !project.join("package.json").is_file() {
+        return Ok(None);
+    }
+    let stage = project.join(".blok/vm/packages");
+    std::fs::create_dir_all(&stage).map_err(|e| cli_io("create .blok/vm/packages", &e))?;
+    let mut hash = Sha256::new();
+    hash.update(root.as_os_str().as_encoded_bytes());
+    for name in PACKAGE_FILES {
+        let staged = stage.join(name);
+        match std::fs::read(project.join(name)) {
+            Ok(bytes) => {
+                hash.update(name);
+                hash.update(&bytes);
+                std::fs::write(&staged, bytes).map_err(|e| cli_io("stage package files", &e))?;
+            }
+            Err(_) if staged.exists() => {
+                std::fs::remove_file(&staged).map_err(|e| cli_io("stage package files", &e))?;
+            }
+            Err(_) => {}
+        }
+    }
+    let stamp = format!("{:x}", hash.finalize());
+    let node_modules = stage.join("node_modules");
+    let stamp_path = stage.join(".stamp");
+    if std::fs::read_to_string(&stamp_path).ok().as_deref() != Some(stamp.as_str()) {
+        eprintln!("blok: installing the project's packages for Linux in the VM ({step})");
+        vm.run(root, &stage, step, &stage.join("install.log"))
+            .await?;
+        std::fs::write(&stamp_path, stamp).map_err(|e| cli_io("write .blok/vm stamp", &e))?;
+    }
+    if !node_modules.is_dir() {
+        return Ok(None);
+    }
+    Ok(Some(utf8(&node_modules)?.to_owned()))
+}
+
+/// `BLOK_VM_HOME`, else `~/.blok/vm`: shared by every project on the machine.
+fn vm_home() -> Result<PathBuf, BlokError> {
+    if let Some(dir) = std::env::var_os("BLOK_VM_HOME") {
+        return Ok(dir.into());
+    }
+    std::env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join(".blok/vm"))
+        .ok_or_else(|| vm_error("HOME is not set: set BLOK_VM_HOME".to_owned()))
+}
+
+/// `BLOK_VM_LIBKRUN`, else libkrun where an install puts it.
+fn find_libkrun(home: &Path) -> Result<PathBuf, BlokError> {
+    if let Some(path) = std::env::var_os("BLOK_VM_LIBKRUN").map(PathBuf::from) {
+        if path.is_file() {
+            return Ok(path);
+        }
+        return Err(vm_error(format!(
+            "BLOK_VM_LIBKRUN: {} is not a file",
+            path.display()
+        )));
+    }
+    let name = if cfg!(target_os = "macos") {
+        "libkrun.dylib"
+    } else {
+        "libkrun.so.1"
+    };
+    let system = [
+        "/opt/homebrew/lib",
+        "/usr/local/lib",
+        "/usr/local/lib64",
+        "/usr/lib64",
+        "/usr/lib",
+        "/usr/lib/x86_64-linux-gnu",
+        "/usr/lib/aarch64-linux-gnu",
+    ];
+    std::iter::once(home.join("lib"))
+        .chain(system.into_iter().map(PathBuf::from))
+        .map(|dir| dir.join(name))
+        .find(|path| path.exists())
+        .ok_or_else(|| {
+            vm_error(format!(
+                "libkrun ({name}) was not found. Install it (macOS: `brew tap slp/krun && brew \
+                 install libkrun`; Linux: your distribution's libkrun package) or point \
+                 BLOK_VM_LIBKRUN at it, or run `blokctl dev` without --vm"
+            ))
+        })
+}
+
+/// `blok-vm` beside `blokctl` (or `BLOK_VM_HELPER`). On macOS a copy signed with the hypervisor
+/// entitlement, made again when the helper changes.
+fn signed_helper(home: &Path) -> Result<PathBuf, BlokError> {
+    let source = match std::env::var_os("BLOK_VM_HELPER") {
+        Some(path) => PathBuf::from(path),
+        None => std::env::current_exe()
+            .map_err(|e| cli_io("find blokctl", &e))?
+            .with_file_name(HELPER),
+    };
+    let meta = std::fs::metadata(&source).map_err(|_| {
+        vm_error(format!(
+            "{} was not found: build it (`cargo build -p blok-vm`) or point BLOK_VM_HELPER at it",
+            source.display()
+        ))
+    })?;
+    if !cfg!(target_os = "macos") {
+        return Ok(source);
+    }
+    let modified = meta
+        .modified()
+        .ok()
+        .map(|t| format!("{t:?}"))
+        .unwrap_or_default();
+    let version = format!("{} {} {modified}", source.display(), meta.len());
+    let bin = home.join("bin");
+    let signed = bin.join(HELPER);
+    let stamp = bin.join("blok-vm.source");
+    if signed.exists() && std::fs::read_to_string(&stamp).ok() == Some(version.clone()) {
+        return Ok(signed);
+    }
+    std::fs::create_dir_all(&bin).map_err(|e| cli_io("create the VM bin folder", &e))?;
+    let entitlements = bin.join("entitlements.plist");
+    std::fs::write(&entitlements, ENTITLEMENTS).map_err(|e| cli_io("write entitlements", &e))?;
+    std::fs::copy(&source, &signed).map_err(|e| cli_io("copy blok-vm", &e))?;
+    let signing = std::process::Command::new("codesign")
+        .arg("--entitlements")
+        .arg(&entitlements)
+        .args(["--force", "-s", "-"])
+        .arg(&signed)
+        .output()
+        .map_err(|e| cli_io("run codesign", &e))?;
+    if !signing.status.success() {
+        let why = String::from_utf8_lossy(&signing.stderr);
+        return Err(vm_error(format!("signing {}: {why}", signed.display())));
+    }
+    std::fs::write(&stamp, version).map_err(|e| cli_io("write blok-vm stamp", &e))?;
+    Ok(signed)
+}
+
+fn utf8(path: &Path) -> Result<&str, BlokError> {
+    path.to_str()
+        .ok_or_else(|| vm_error(format!("{} is not UTF-8", path.display())))
+}
+
+pub(crate) fn vm_error(message: String) -> BlokError {
+    BlokError::new(
+        "dev_vm_failed",
+        message,
+        "cli.dev_vm",
+        ErrorCategory::Dependency,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use blok_triggers::LocalWorkerKind;
+
+    use super::{DevVm, Vm};
+
+    fn vm(node_modules: Option<&str>) -> DevVm {
+        DevVm {
+            vm: Vm {
+                helper: "/h/blok-vm".into(),
+                libkrun: "/l/libkrun.dylib".into(),
+            },
+            root: "/images/abc".into(),
+            project: "/p/app".to_owned(),
+            node_modules: node_modules.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn node_runs_in_one_vm_over_the_linux_packages() {
+        let launch = LocalWorkerKind::NodeJs.launch();
+        let wrapped = vm(Some("/p/app/.blok/vm/packages/node_modules"))
+            .wrap(LocalWorkerKind::NodeJs, launch.clone());
+        assert_eq!(wrapped.program, "/h/blok-vm");
+        assert_eq!(wrapped.max_processes, Some(1));
+        let args = wrapped.args.join(" ");
+        assert!(args.starts_with("--libkrun /l/libkrun.dylib --root /images/abc --share /p/app "));
+        assert!(args.contains(
+            " --bind /p/app/.blok/vm/packages/node_modules=/p/app/node_modules -- node "
+        ));
+        let dashes = wrapped.args.iter().position(|a| a == "--").unwrap();
+        assert_eq!(wrapped.args[dashes + 2..], launch.args[..]);
+    }
+
+    #[test]
+    fn python_stays_native_and_no_packages_means_no_bind() {
+        let launch = LocalWorkerKind::Python3.launch();
+        assert_eq!(
+            vm(None).wrap(LocalWorkerKind::Python3, launch.clone()),
+            launch
+        );
+        let bun = vm(None).wrap(LocalWorkerKind::Bun, LocalWorkerKind::Bun.launch());
+        assert!(!bun.args.contains(&"--bind".to_owned()));
+        assert!(bun.args.join(" ").contains(" -- bun "));
+    }
+}

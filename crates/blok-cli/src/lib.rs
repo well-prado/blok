@@ -17,7 +17,7 @@ use clap::{Parser, Subcommand};
 
 use crate::commands::build::cmd_build;
 use crate::commands::deploy::cmd_deploy_init;
-use crate::commands::dev::{ServeOptions, cmd_dev, cmd_serve};
+use crate::commands::dev::{DevOptions, ServeOptions, cmd_dev, cmd_serve};
 use crate::commands::monitor::{MonitorOptions, cmd_monitor};
 use crate::commands::obs::{cmd_obs_add, cmd_obs_list, cmd_obs_remove, cmd_obs_status};
 use crate::commands::runtime::{
@@ -149,6 +149,10 @@ pub enum Command {
         /// Optional path to built `apps/studio/dist` static SPA directory.
         #[arg(long)]
         studio_dir: Option<PathBuf>,
+        /// Run the Node.js and Bun workers in a microVM built like the production image (ADR 0026;
+        /// macOS and Linux, needs libkrun).
+        #[arg(long)]
+        vm: bool,
     },
     /// Start the production / serverless Blok 3 HTTP server (HS256 JWT auth, `PORT` env, `SIGTERM` graceful drain).
     Serve {
@@ -459,17 +463,17 @@ async fn dispatch_server(
             db,
             memory,
             studio_dir,
+            vm,
         } => {
-            cmd_dev(
-                dir,
-                &host,
+            let opts = DevOptions {
+                host,
                 port,
-                db.as_deref(),
+                db,
                 memory,
-                studio_dir.as_deref(),
-                probe,
-            )
-            .await
+                studio_dir,
+                vm,
+            };
+            cmd_dev(dir, &opts, probe).await
         }
         Command::Serve {
             host,

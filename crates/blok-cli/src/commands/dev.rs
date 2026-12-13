@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::Router;
-use blok_domain::{BlokError, ErrorCategory, Principal, Workflow};
+use blok_domain::{BlokError, ErrorCategory, Principal, RUNTIME_BUN, RUNTIME_NODEJS, Workflow};
 use blok_engine::{
     Clock, ConcurrencyLeaseStore, DispatchStore, Engine, HostBinaryProbe, Logger, RunJournal,
     RuntimeManager, SpanSink, SqlGateway, StudioMetadataStore, SystemClock, TraceStore,
@@ -25,6 +25,7 @@ use blok_store_sql::SqlStore;
 use blok_triggers::{CronJob, CronScheduler, PolyglotWorkers, QueueWorker, SystemBinaryProbe};
 
 use crate::commands::dev_reload::{self, DevReloader};
+use crate::commands::dev_vm;
 use crate::commands::engine_loader::{
     require_polyglot_workers, runtimes_probed_at_boot, warm_polyglot_workers,
 };
@@ -253,37 +254,60 @@ pub async fn build_project_prod_server(
     Ok(serving_generation(&parts).await?.server)
 }
 
-/// `blokctl dev [--host 127.0.0.1] [--port 3000] [--db <url-or-path>] [--memory] [--studio-dir <path>]`.
+/// Options of `blokctl dev`.
+#[derive(Debug, Clone)]
+pub struct DevOptions {
+    pub host: String,
+    pub port: u16,
+    pub db: Option<String>,
+    pub memory: bool,
+    pub studio_dir: Option<PathBuf>,
+    /// Node.js and Bun workers in a microVM (ADR 0026).
+    pub vm: bool,
+}
+
+/// `blokctl dev [--host 127.0.0.1] [--port 3000] [--db <url-or-path>] [--memory] [--studio-dir <path>] [--vm]`.
 pub async fn cmd_dev(
     project_dir: &Path,
-    host: &str,
-    port: u16,
-    db: Option<&str>,
-    memory: bool,
-    studio_dir: Option<&Path>,
+    opts: &DevOptions,
     probe: &dyn HostBinaryProbe,
 ) -> Result<String, BlokError> {
     let project = BlokProjectConfig::load(project_dir)?;
-    RuntimeManager::with_builtin_catalog().assert_project_ready(&project.runtimes, probe)?;
-    let stores = open_stores(project_dir, db, memory).await?;
+    let mut probed = project.runtimes.clone();
+    let vm = if opts.vm {
+        // Node.js and Bun come with the VM's image, not from the host.
+        probed
+            .enabled
+            .retain(|id, _| id != RUNTIME_NODEJS && id != RUNTIME_BUN);
+        Some(Arc::new(
+            dev_vm::prepare(project_dir, &project.runtimes).await?,
+        ))
+    } else {
+        None
+    };
+    RuntimeManager::with_builtin_catalog().assert_project_ready(&probed, probe)?;
+    let stores = open_stores(project_dir, opts.db.as_deref(), opts.memory).await?;
     let store_label = stores.label.clone();
     let trace = Arc::clone(&stores.trace);
     let surface = Surface {
         authenticator: Some(Arc::new(DevBearerAuthenticator)),
         enable_studio: true,
         studio_require_auth: false,
-        is_memory: memory,
+        is_memory: opts.memory,
         jwt_secret: None,
     };
     let parts = ServerParts::new(
         project_dir,
         &project,
-        studio_dir,
+        opts.studio_dir.as_deref(),
         Arc::new(SystemBinaryProbe::new()),
         stores,
         surface,
     );
-    let workers = SharedWorkers::default();
+    let workers = SharedWorkers {
+        vm,
+        ..SharedWorkers::default()
+    };
     let bundle = first_generation(&parts, &workers).await?;
     let app = if dev_reload::enabled() {
         DevReloader::start(parts, workers, bundle)
@@ -291,8 +315,8 @@ pub async fn cmd_dev(
         ServeApp::from(bundle)
     };
     let out = run_http_server(
-        host,
-        port,
+        &opts.host,
+        opts.port,
         "dev",
         &store_label,
         true,

@@ -25,6 +25,7 @@ use blok_triggers::{
 };
 use serde_json::{Value, json};
 
+use crate::commands::dev_vm::DevVm;
 use crate::project::{BlokProjectConfig, ConnectionSecretsFile, cli_io, load_project_units};
 
 struct ContractStubNode(NodeContract);
@@ -48,6 +49,8 @@ pub(crate) struct SharedWorkers {
     pub pool: Arc<LocalWorkerPool>,
     /// The polyglot workers of the engine being replaced, if any.
     pub polyglot: Option<Arc<PolyglotWorkers>>,
+    /// `dev --vm`: the VM the JavaScript workers run in (ADR 0026).
+    pub vm: Option<Arc<DevVm>>,
 }
 
 /// Assembled project engine, workflows, contracts, and inferred shapes shared by `run`, `dev`, and `serve`.
@@ -157,9 +160,13 @@ fn register_local_nodes(
         if let Some((kind, handler_path)) =
             contract_path.and_then(|p| discover_local_handler(p, prefer_bun))
         {
+            let launch = match &workers.vm {
+                Some(vm) => vm.wrap(kind, kind.launch()),
+                None => kind.launch(),
+            };
             builder = builder.node(Arc::new(LocalScriptNodeHandler::new(
                 contract,
-                Arc::new(kind.launch()),
+                Arc::new(launch),
                 handler_path,
                 Arc::clone(&workers.pool),
             )));

@@ -75,6 +75,7 @@ blokctl check              # Static contract, path, auth, and transaction check 
 blokctl doctor             # Verify host runtimes, blok.lock SRI digests, and workflows
 blokctl openapi            # Preview OpenAPI 3.1 spec
 blokctl dev --port 3000    # Local dev: HTTP + OpenAPI + MCP + Studio (/__blok) + SQLite (.blok/dev.sqlite); hot-reloads nodes/ + workflows/
+blokctl dev --vm           # Same, with the Node.js/Bun workers in a microVM built like the production image (needs libkrun)
 blokctl serve --port 8080  # Production/Serverless: HS256 JWT (BLOK_JWT_SECRET), DATABASE_URL, SIGTERM drain
 blokctl build              # Compile polyglot workers into .blok/build/<lang>/ without serving
 blokctl deploy init --target keda|cloudrun|fly|aws-lambda  # Multi-stage Dockerfile (workers prebuilt per language) + scale-to-zero manifests
