@@ -10,6 +10,7 @@ fn st(sql: &str) -> SqlStatement {
     SqlStatement {
         sql: sql.to_owned(),
         params: Vec::new(),
+        expect: None,
     }
 }
 

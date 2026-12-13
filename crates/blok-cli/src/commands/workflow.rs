@@ -61,6 +61,7 @@ async fn stale_runs_note(project_dir: &Path, workflows: &[(String, Workflow)]) -
               WHERE r.status IN ('running', 'waiting')"
             .to_owned(),
         params: Vec::new(),
+        expect: None,
     };
     let rows = store.run(&[query]).await.map(|mut out| out.remove(0).rows);
     store.close().await;
