@@ -195,12 +195,18 @@ instead gave ±30% between windows of the same mode, more than the effect being 
 | `tracing` | `serde_json::Value` per span, a task wake-up per row | 3 | +17.4% | +15.8% to +18.1% |
 | `tracing` | `Value` per span, batched queue | 3 | +13.2% | +12.7% to +14.9% |
 | `tracing` | collector port closed (encode only) | 3 | +13.3% | +13.1% to +14.5% |
-| `tracing` | hand-written JSON, batched queue | 4 | +1.2% | +0.3% to +2.4% |
+| `tracing` | hand-written JSON, batched queue | 7 | +2.4% | +0.3% to +4.9% |
+| `logging` | — | 4 | 0.0% | −1.0% to +0.6% |
 | `metrics`, `tracing`, `logging` | `Value` per span | 5 | +14.5% | +13.1% to +17.1% |
-| `metrics`, `tracing`, `logging` | hand-written JSON, batched queue | 8 | +3.7% | +2.2% to +9.4% |
+| `metrics`, `tracing`, `logging` | hand-written JSON, batched queue | 11 | +3.8% | +2.2% to +9.4% |
 
 The closed-port row located the cost: delivery was free, building a `Value` tree per span (about 60
-allocations) was not. With everything on, the median is above the 3% target and the spread is wide:
-the window at +9.4% ran while the host was saturated (p99 12 ms for both servers). The parts alone
-add to about 1.3%; what the rest is (the scrape's journal query, or noise) is not settled by these
-runs. p99 moved by under 0.3 ms in every window with the hand-written exporter.
+allocations) was not. Three windows of each, alternated one by one (everything, tracing,
+everything, ...), gave +3.8% to +4.7% with everything on and +3.3% to +4.9% with tracing alone: what
+remains is the exporter, and metrics and logging stay within noise. So the 3% target holds without
+`tracing` and does not hold with it: about 15 µs a request (median +2.4% alone, +3.8% with
+everything), more on a busy host (the +9.4% window ran with p99 at 12 ms for both servers). Where
+those microseconds go is not located yet; a profile of the `on` server is the next step, and
+exporting only the traces the caller marks sampled (the `traceparent` flag) or a sampling ratio
+would cut the cost in proportion. p99 moved by under 0.3 ms in every window with the hand-written
+exporter.
