@@ -6,11 +6,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use axum::Json;
-use axum::Router;
-use axum::http::StatusCode;
+use axum::extract::{Request, State};
+use axum::http::{Method, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::{Json, Router};
 use futures::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
@@ -85,15 +85,17 @@ impl Readiness {
     }
 }
 
-/// Mounts `GET /ready`.
-pub fn ready_router(readiness: Readiness) -> Router {
-    Router::new().route(
-        "/ready",
-        get(move || {
-            let readiness = readiness.clone();
-            async move { answer(&readiness).await }
-        }),
-    )
+/// Answers `GET /ready` in front of `router`'s routes: a workflow bound at `/ready` neither
+/// collides with it (axum panics on overlapping routes) nor hides it from the load balancer.
+pub fn with_ready(router: Router, readiness: Readiness) -> Router {
+    router.layer(axum::middleware::from_fn_with_state(readiness, ready_layer))
+}
+
+async fn ready_layer(State(readiness): State<Readiness>, req: Request, next: Next) -> Response {
+    if req.method() == Method::GET && req.uri().path() == "/ready" {
+        return answer(&readiness).await;
+    }
+    next.run(req).await
 }
 
 async fn answer(readiness: &Readiness) -> Response {
@@ -109,7 +111,7 @@ async fn answer(readiness: &Readiness) -> Response {
 #[cfg(test)]
 mod tests {
     use axum::body::{Body, to_bytes};
-    use axum::http::Request;
+    use axum::routing::get;
     use tower::ServiceExt;
 
     use super::*;
@@ -122,7 +124,11 @@ mod tests {
     }
 
     async fn get_ready(readiness: Readiness) -> (StatusCode, Value) {
-        let resp = ready_router(readiness)
+        // A project route at `/ready` must not collide with the probe or hide it.
+        let app = Router::new()
+            .route("/ready", get(|| async { "workflow" }))
+            .route("/pay", get(|| async { "paid" }));
+        let resp = with_ready(app, readiness)
             .oneshot(Request::get("/ready").body(Body::empty()).unwrap())
             .await
             .unwrap();
@@ -149,5 +155,21 @@ mod tests {
         let (code, body) = get_ready(mounted).await;
         assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(body["status"], "draining");
+    }
+    #[tokio::test]
+    async fn other_routes_and_unknown_paths_pass_through() {
+        let app = Router::new().route("/pay", get(|| async { "paid" }));
+        let app = with_ready(app, Readiness::default());
+        let pay = app
+            .clone()
+            .oneshot(Request::get("/pay").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(to_bytes(pay.into_body(), 64).await.unwrap(), "paid");
+        let missing = app
+            .oneshot(Request::get("/nope").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
     }
 }

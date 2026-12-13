@@ -10,7 +10,7 @@ use blok_server::metrics::{Collector, Family};
 use blok_server::otlp::OtlpStats;
 use blok_server::{
     JsonLogger, MeteredSqlGateway, OtlpTraceStore, PrometheusMetricsRegistry, Readiness,
-    ReadyCheck, observe_request, ready_router,
+    ReadyCheck, observe_request, with_ready,
 };
 use blok_store_sql::SqlStore;
 use blok_triggers::polyglot::PolyglotWorkers;
@@ -135,9 +135,7 @@ impl Observability {
     /// `GET /ready` on `readiness`, and the middleware that keeps each request's `traceparent` for
     /// its run's logs and trace and counts it in flight.
     pub fn mount(router: Router, readiness: Readiness) -> Router {
-        router
-            .merge(ready_router(readiness))
-            .layer(axum::middleware::from_fn(observe_request))
+        with_ready(router, readiness).layer(axum::middleware::from_fn(observe_request))
     }
 
     fn collect(&self, collector: Collector) {

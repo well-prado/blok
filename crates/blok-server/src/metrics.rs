@@ -16,7 +16,9 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use blok_domain::{BlokError, CODE_WORKFLOW_SUSPENDED, Span, UnitKind};
-use blok_engine::{SpanSink, SqlGateway, SqlResult, SqlStatement};
+use blok_engine::{
+    BlockJournal, Fence, SpanSink, SqlGateway, SqlResult, SqlStatement, SqlTransaction,
+};
 use futures::future::BoxFuture;
 
 /// Upper bounds of the duration buckets, in milliseconds: fine below 100 ms for p99 of fast
@@ -391,7 +393,8 @@ impl<'a> Family<'a> {
     }
 }
 
-/// `SqlGateway` decorator timing every `ctx.sql` call into `blok_sql_duration_ms`.
+/// `SqlGateway` decorator timing every `ctx.sql` call into `blok_sql_duration_ms`: `op` is `run`,
+/// `read`, `tx` (a list inside a `transaction` block) or `commit` (the block's commit).
 pub struct MeteredSqlGateway {
     inner: Arc<dyn SqlGateway>,
     metrics: Arc<PrometheusMetricsRegistry>,
@@ -407,11 +410,15 @@ impl MeteredSqlGateway {
     pub fn new(inner: Arc<dyn SqlGateway>, metrics: Arc<PrometheusMetricsRegistry>) -> Self {
         Self { inner, metrics }
     }
+}
 
-    fn observe<T>(&self, op: &'static str, start: Instant, result: &Result<T, BlokError>) {
-        let ms = start.elapsed().as_secs_f64() * 1000.0;
-        self.metrics.observe_sql(op, result.is_ok(), ms);
-    }
+fn observe<T>(
+    metrics: &PrometheusMetricsRegistry,
+    op: &'static str,
+    start: Instant,
+    result: &Result<T, BlokError>,
+) {
+    metrics.observe_sql(op, result.is_ok(), start.elapsed().as_secs_f64() * 1000.0);
 }
 
 #[async_trait]
@@ -419,15 +426,54 @@ impl SqlGateway for MeteredSqlGateway {
     async fn run(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
         let start = Instant::now();
         let result = self.inner.run(statements).await;
-        self.observe("run", start, &result);
+        observe(&self.metrics, "run", start, &result);
         result
     }
 
     async fn read(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
         let start = Instant::now();
         let result = self.inner.read(statements).await;
-        self.observe("read", start, &result);
+        observe(&self.metrics, "read", start, &result);
         result
+    }
+
+    async fn begin(&self) -> Result<Arc<dyn SqlTransaction>, BlokError> {
+        let inner = self.inner.begin().await?;
+        Ok(Arc::new(MeteredTransaction {
+            inner,
+            metrics: Arc::clone(&self.metrics),
+        }))
+    }
+}
+
+/// The transaction of a `transaction` block (ADR 0027), timed like the gateway that opened it.
+struct MeteredTransaction {
+    inner: Arc<dyn SqlTransaction>,
+    metrics: Arc<PrometheusMetricsRegistry>,
+}
+
+#[async_trait]
+impl SqlTransaction for MeteredTransaction {
+    async fn run(
+        &self,
+        statements: &[SqlStatement],
+        read_only: bool,
+    ) -> Result<Vec<SqlResult>, BlokError> {
+        let start = Instant::now();
+        let result = self.inner.run(statements, read_only).await;
+        observe(&self.metrics, "tx", start, &result);
+        result
+    }
+
+    async fn commit(&self, journal: Option<(&Fence, &BlockJournal)>) -> Result<(), BlokError> {
+        let start = Instant::now();
+        let result = self.inner.commit(journal).await;
+        observe(&self.metrics, "commit", start, &result);
+        result
+    }
+
+    async fn rollback(&self) -> Result<(), BlokError> {
+        self.inner.rollback().await
     }
 }
 
@@ -577,5 +623,50 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("blok_metrics_collectors_timed_out{service=\"gw\"} 1"));
+    }
+
+    struct FakeDb;
+
+    #[async_trait]
+    impl SqlGateway for FakeDb {
+        async fn run(&self, _: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
+            Ok(Vec::new())
+        }
+        async fn read(&self, _: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
+            Ok(Vec::new())
+        }
+        async fn begin(&self) -> Result<Arc<dyn SqlTransaction>, BlokError> {
+            Ok(Arc::new(FakeDb))
+        }
+    }
+
+    #[async_trait]
+    impl SqlTransaction for FakeDb {
+        async fn run(&self, _: &[SqlStatement], _: bool) -> Result<Vec<SqlResult>, BlokError> {
+            Ok(Vec::new())
+        }
+        async fn commit(&self, _: Option<(&Fence, &BlockJournal)>) -> Result<(), BlokError> {
+            Ok(())
+        }
+        async fn rollback(&self) -> Result<(), BlokError> {
+            Ok(())
+        }
+    }
+
+    /// Without its own `begin`, the decorator fell back to the port's default, which refuses every
+    /// `transaction` block whenever metrics were on.
+    #[tokio::test]
+    async fn a_metered_database_still_opens_transaction_blocks_and_times_them() {
+        let reg = Arc::new(PrometheusMetricsRegistry::new("gw"));
+        let db = MeteredSqlGateway::new(Arc::new(FakeDb), Arc::clone(&reg));
+        let tx = db.begin().await.unwrap();
+        tx.run(&[], false).await.unwrap();
+        tx.commit(None).await.unwrap();
+        let text = reg.render_prometheus();
+        for op in ["tx", "commit"] {
+            let line =
+                format!("blok_sql_duration_ms_count{{service=\"gw\",op=\"{op}\",status=\"ok\"}} 1");
+            assert!(text.contains(&line), "{line} missing from:\n{text}");
+        }
     }
 }

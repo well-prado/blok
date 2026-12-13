@@ -41,7 +41,7 @@ counters. A collector that takes over 2 s is left out of that scrape and counted
 | `blok_step_duration_ms` | histogram | workflow, step, node | spans |
 | `blok_step_retries_total` | counter | workflow, step, node | spans (`attempts - 1`) |
 | `blok_node_calls_total`, `blok_node_errors_total` | counter | node, status / code | spans |
-| `blok_sql_duration_ms` | histogram | op (`run`, `read`), status | `MeteredSqlGateway` |
+| `blok_sql_duration_ms` | histogram | op (`run`, `read`, `tx`, `commit`), status | `MeteredSqlGateway` |
 | `blok_http_requests_in_flight` | gauge | — | HTTP middleware |
 | `blok_durable_runs`, `_due`, `_orphaned`, `_retrying` | gauge | workflow, status | journal |
 | `blok_durable_run_oldest_age_seconds` | gauge | workflow, status | journal |
@@ -93,10 +93,9 @@ Rules:
   and then its spans, so every span arrives with its run id. On the request path a save pushes the
   row onto a bounded queue (16,384) under a short lock and wakes nothing: the first row into an
   empty queue schedules one export a second later, and a full batch of 512 goes at once. The export
-  encodes the rows and POSTs them to `{endpoint}/v1/traces`. A first version woke an exporter task
-  on every row (a channel `send` and a timer per span); that cost about 20 µs of CPU per span,
-  close to 17% of a request (see Measurements). `flush()` (called on shutdown) sends what is
-  queued first.
+  writes each span's JSON straight into the batch's body and POSTs it to `{endpoint}/v1/traces`. A
+  first version built a `serde_json::Value` tree per span: about 60 allocations a span, 15% of a
+  request's CPU (see Measurements). `flush()` (called on shutdown) sends what is queued first.
   Every run is exported, whatever the incoming sampled flag: for payments the trace is the record.
 
 ### 3. Logs
@@ -112,8 +111,11 @@ once, each within 2 s: `database` (`SELECT 1` on the durable store) and `workers
 each polyglot language, warmed in its own task so a probe that times out never cancels a boot;
 Node.js, Bun and Python pools are not checked yet, because `LocalWorkerPool` exposes no probe). It
 answers `200 {"status":"ready"}` or `503` with each check's verdict, and `503 {"status":"draining"}`
-once `Readiness::drain()` is called, so a load balancer stops sending before a graceful shutdown.
-Checks can be replaced after the route is mounted (`blokctl dev` reloads its workers).
+once `Readiness::drain()` is called; `serve` calls it on the first SIGTERM, so a load balancer stops
+sending while in-flight requests finish. Checks can be replaced after the route is mounted
+(`blokctl dev` reloads its workers). `/ready` is answered by a middleware in front of the routes
+(`with_ready`), not a route: a workflow bound at `/ready` neither collides with it (axum panics on
+overlapping routes) nor hides it.
 
 ### 5. Alerts and dashboard (`blokctl obs add alerting|dashboards`)
 
@@ -130,22 +132,29 @@ every metric the rules and the dashboard query is one the server emits.
 
 `blokctl obs`'s runtime side is `commands/obs/wire.rs`: `Observability::from_project` builds the
 registry, span sink and logger from `blok.json`; `trace_store`, `sql_gateway`, `watch_database`,
-`watch_workers` and `mount` (route `/ready` and the middleware) are each one call for `serve` and
-`dev`.
+`watch_workers` and `mount` (`/ready` and the middleware) are each one call for `serve` and `dev`.
+The timed gateway forwards `begin`, so `transaction` blocks (ADR 0027) keep working with metrics on;
+each list inside one is timed as `tx`, and its commit as `commit`.
 
 ## Changes in other files
 
-- `crates/blok-cli/src/commands/dev.rs`: the patch `dev-rs-wiring.patch` (replaces
-  `build_opt_in_observability`; wraps the trace store and the SQL gateway; watches the database and
-  the workers; mounts `/ready` and the middleware). On SIGTERM, call `readiness.drain()` and wait a
-  few seconds before closing the listener. After it lands, delete `OtlpSpanSink` and
-  `build_otlp_payload` from `telemetry.rs`.
-- `crates/blok-server/src/app.rs`: add `"/ready"` to `is_reserved_path`, so a workflow cannot bind it
-  (axum panics on overlapping routes when `/ready` is merged).
+Done in this change: `dev.rs` builds `Observability` from the project (replacing
+`build_opt_in_observability`), wraps the run history with the OTLP exporter and the `ctx.sql`
+gateway with its timer, watches the database (not with `--memory`) and the polyglot workers, mounts
+`/ready` and the middleware, and drains on SIGTERM. `trace.rs` writes a run row for spans whose run
+row was lost (ADR 0029: retention ages spans by it). No new table is keyed by `run_id`, so
+`retention::RUN_TABLES` is unchanged.
+
+Still needed elsewhere:
+
+- `telemetry.rs`: delete `OtlpSpanSink` and `build_otlp_payload` once nothing outside this repository
+  uses them (`dev.rs` no longer does).
 - Engine (`blok-engine`): move `trace_context.rs` there verbatim (it is `std` only) with the
   `INCOMING` task-local, and scope the current run (`run_id` and its segment context) around each
   top-level execution; give `NodeContext` a `traceparent` (the segment's header). `JsonLogger` then
-  adds `run_id` and `trace_id` to every line written during a run.
+  adds `run_id` and `trace_id` to every line written during a run. If the engine starts to redact
+  secrets in spans (`redact.rs`), the exporter needs nothing more: it only reads span names, step
+  keys, node ids, error codes and timings, never inputs or outputs.
 - Worker shims: pass `ctx.traceparent` to handlers (request line `ctx`), and write `console.log` /
   `print` as JSON lines carrying the current request's run id and trace id (AsyncLocalStorage in
   Node.js and Bun, `contextvars` in Python). Expose pool stats per language (workers, busy,
@@ -156,6 +165,8 @@ registry, span sink and logger from `blok.json`; `trace_store`, `sql_gateway`, `
   (`blok_db_pool_wait_ms`); `blok_sql_duration_ms` includes the wait today.
 - Journal: keep the incoming `traceparent` with a durable run, so its resumes stay in the caller's
   trace (today they land in the run's own derived trace).
+- Engine: write the trace run row when a run starts, if spans ever get saved before their run ends;
+  today `persist_run` saves the run row before its spans, so the row above only covers a lost row.
 
 ## Consequences
 
@@ -168,15 +179,28 @@ registry, span sink and logger from `blok.json`; `trace_store`, `sql_gateway`, `
 
 ## Measurements
 
-Method: `blokctl serve` (Linux release build) runs in the production image with 2 CPUs and a SQLite
-journal. k6 posts `/pay` (two Node.js steps) at a constant 400 requests a second for 20 s after a
-5 s warm-up, from a container in the server's network namespace. CPU per request is the server
-container's cgroup `usage_usec` over the measured window divided by the requests served. "Off" has
-no `observability` modules. "On" has `metrics`, `tracing` and `logging`, an OTLP sink in the same
-namespace, and a `/metrics` scrape every 5 s. Rounds alternate off and on, three of each; the table
-gives medians.
+Method. `blokctl serve` (Linux release build, the production image with Node.js 26, SQLite journal)
+runs twice at once, 2 CPUs each: "off" has no `observability` modules; "on" has the modules named
+below, an OTLP sink in its network namespace and a `/metrics` scrape every 5 s. Each gets k6 at a
+constant 400 requests a second on `/pay` (two Node.js steps) for 30 s, in the same window, so the
+host's load (eight sessions compiling on the same machine) hits both alike. CPU per request is the
+server container's cgroup `usage_usec` (the server and its Node.js workers) over the window divided
+by the requests served; "off" was 270 to 620 µs a request depending on that load. Each row gives
+"on" over "off" per window: the median and the range. Running "off" and "on" one after the other
+instead gave ±30% between windows of the same mode, more than the effect being measured.
 
-| | CPU per request | p50 | p99 |
-|---|---|---|---|
-| off | (pending) | | |
-| on | (pending) | | |
+| On | Exporter | Windows | Median | Range |
+|---|---|---|---|---|
+| `metrics` | — | 3 | +0.1% | −0.5% to +0.9% |
+| `tracing` | `serde_json::Value` per span, a task wake-up per row | 3 | +17.4% | +15.8% to +18.1% |
+| `tracing` | `Value` per span, batched queue | 3 | +13.2% | +12.7% to +14.9% |
+| `tracing` | collector port closed (encode only) | 3 | +13.3% | +13.1% to +14.5% |
+| `tracing` | hand-written JSON, batched queue | 4 | +1.2% | +0.3% to +2.4% |
+| `metrics`, `tracing`, `logging` | `Value` per span | 5 | +14.5% | +13.1% to +17.1% |
+| `metrics`, `tracing`, `logging` | hand-written JSON, batched queue | 8 | +3.7% | +2.2% to +9.4% |
+
+The closed-port row located the cost: delivery was free, building a `Value` tree per span (about 60
+allocations) was not. With everything on, the median is above the 3% target and the spread is wide:
+the window at +9.4% ran while the host was saturated (p99 12 ms for both servers). The parts alone
+add to about 1.3%; what the rest is (the scrape's journal query, or noise) is not settled by these
+runs. p99 moved by under 0.3 ms in every window with the hand-written exporter.

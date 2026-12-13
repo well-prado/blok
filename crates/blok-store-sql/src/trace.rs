@@ -134,6 +134,7 @@ impl SqlStore {
             lock_runs(&mut tx, &spans).await?;
         }
         insert_runs(&mut tx, &runs).await?;
+        ensure_runs(&mut tx, &runs, &spans).await?;
         insert_spans(&mut tx, &spans).await?;
         tx.commit()
             .await
@@ -210,6 +211,7 @@ async fn insert_runs(conn: &mut AnyConnection, runs: &[&TraceRun]) -> Result<(),
             (run_id, workflow_id, ok, error_code, duration_ms, started_at_ms)
          VALUES {}
          ON CONFLICT (run_id) DO UPDATE SET
+            workflow_id = EXCLUDED.workflow_id,
             ok = EXCLUDED.ok,
             error_code = EXCLUDED.error_code,
             duration_ms = EXCLUDED.duration_ms",
@@ -234,6 +236,44 @@ async fn insert_runs(conn: &mut AnyConnection, runs: &[&TraceRun]) -> Result<(),
 
 /// Numbers each run's spans after the ones it has, in the order they were saved: one statement for
 /// the batch, where a statement per span cost a round trip each.
+/// A run row for each span whose run is not in this batch (ADR 0029): retention ages spans by
+/// their run's row, so spans whose run row was lost (a failed batch, a full queue) would never be
+/// deleted. A row already there wins (`DO NOTHING`); the run's own row, if it comes, replaces the
+/// empty workflow id.
+async fn ensure_runs(
+    conn: &mut AnyConnection,
+    runs: &[&TraceRun],
+    spans: &[SpanRow<'_>],
+) -> Result<(), BlokError> {
+    let mut seen: std::collections::HashSet<&str> =
+        runs.iter().map(|run| run.run_id.as_str()).collect();
+    let missing: Vec<(&str, u64)> = spans
+        .iter()
+        .filter(|span| seen.insert(span.0))
+        .map(|span| (span.0, span.2))
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    // `WHERE true`: SQLite reads `ON CONFLICT` after a bare `SELECT ... FROM` as a join clause.
+    let sql = format!(
+        "INSERT INTO blok_trace_runs
+            (run_id, workflow_id, ok, error_code, duration_ms, started_at_ms)
+         SELECT v.column1, '', 0, NULL, 0, v.column2 FROM (VALUES {}) AS v WHERE true
+         ON CONFLICT (run_id) DO NOTHING",
+        placeholders(missing.len(), 2)
+    );
+    let mut query = sqlx::query(&sql).persistent(false);
+    for (run_id, recorded_at_ms) in missing {
+        query = query.bind(run_id).bind(to_i64(recorded_at_ms));
+    }
+    query
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| map_sql_err("trace.save_span.run", &e))?;
+    Ok(())
+}
+
 async fn insert_spans(conn: &mut AnyConnection, spans: &[SpanRow<'_>]) -> Result<(), BlokError> {
     if spans.is_empty() {
         return Ok(());
@@ -661,5 +701,40 @@ mod tests {
             (stats.queued, stats.written_total, stats.failed_total),
             (0, 1, 1)
         );
+    }
+
+    /// Retention ages spans by their run's row (ADR 0029): spans whose run row was lost still get
+    /// one, and a run saved later keeps its own data.
+    #[tokio::test]
+    async fn spans_without_their_run_row_get_one_that_retention_can_age() {
+        let store = SqlStore::in_memory_sqlite().await.unwrap();
+        store.save_span(&span("run_lost", "a")).await.unwrap();
+        store.flush().await.unwrap();
+        let row: (String, i64) = sqlx::query_as(
+            "SELECT workflow_id, started_at_ms FROM blok_trace_runs WHERE run_id = 'run_lost'",
+        )
+        .fetch_one(&mut *store.conn().await.unwrap())
+        .await
+        .unwrap();
+        assert_eq!(row, (String::new(), 1));
+        let run = blok_engine::TraceRun {
+            run_id: "run_lost".to_owned(),
+            workflow_id: "pay".to_owned(),
+            ok: true,
+            error_code: None,
+            duration_ms: 4.0,
+            started_at_ms: 1,
+        };
+        store.save_run(&run).await.unwrap();
+        store.save_span(&span("run_lost", "b")).await.unwrap();
+        store.flush().await.unwrap();
+        let runs = store.get_spans("run_lost").await.unwrap();
+        assert_eq!(runs.len(), 2);
+        let wf: String =
+            sqlx::query_scalar("SELECT workflow_id FROM blok_trace_runs WHERE run_id = 'run_lost'")
+                .fetch_one(&mut *store.conn().await.unwrap())
+                .await
+                .unwrap();
+        assert_eq!(wf, "pay");
     }
 }
