@@ -285,7 +285,7 @@ impl BlokServerBuilder {
                 &AxumHttpConfig {
                     authenticator: self.authenticator.clone(),
                     clock: Arc::clone(&self.clock),
-                    log: Arc::clone(&self.log),
+                    log: self.engine.redact_log(Arc::clone(&self.log)),
                     idempotency: self.http_idempotency.clone(),
                     runs: self.journal.clone(),
                 },
