@@ -11,7 +11,12 @@ pub(crate) const AUTH_VERIFY_HANDLER: &str = r#"// Official @blok/auth credentia
 // Users live in the project database (`ctx.sql`), shared by every replica of the server.
 // Uses salted scrypt password hashing + timing-safe compare + HS256 JWT signing.
 // Unknown emails are refused unless the workflow step passes `allowSignup: true`.
-import { createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
+// A session is a short access token plus a single-use refresh token (`auth/refresh@1`).
+import { createHash, createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
+
+// The access token expires soon; the refresh token renews it until the session ends (ADR 0030).
+const ACCESS_TTL_SECONDS = 15 * 60;
+const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
 
 const SCHEMA = [
   {
@@ -21,6 +26,17 @@ const SCHEMA = [
       password_hash TEXT NOT NULL,
       adapter TEXT NOT NULL,
       created_at TEXT NOT NULL
+    )`,
+  },
+  {
+    sql: `CREATE TABLE IF NOT EXISTS blok_auth_refresh_tokens (
+      token_hash TEXT PRIMARY KEY,
+      family_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      expires_at BIGINT NOT NULL,
+      used_at BIGINT,
+      revoked_at BIGINT,
+      created_at BIGINT NOT NULL
     )`,
   },
 ];
@@ -51,11 +67,36 @@ function verifyPassword(password, stored) {
   return expected.length === actual.length && timingSafeEqual(expected, actual);
 }
 
+// The `kid` names the secret, so `blokctl serve` keeps accepting this token after BLOK_JWT_SECRET
+// rotates (the old secret moves to BLOK_JWT_PREVIOUS_SECRETS).
 function signHs256Jwt(secret, payload) {
-  const h = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+  const kid = createHmac("sha256", secret).update("blok-kid").digest("hex").slice(0, 16);
+  const h = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT", kid })).toString("base64url");
   const b = Buffer.from(JSON.stringify(payload)).toString("base64url");
   const sig = createHmac("sha256", secret).update(`${h}.${b}`).digest("base64url");
   return `${h}.${b}.${sig}`;
+}
+
+// `dev:` tokens are accepted only by `blokctl dev`; `blokctl serve` rejects them.
+function accessToken(ctx, user, now) {
+  const jwt = ctx?.connections?.jwt;
+  if (!jwt?.secret) return `dev:${user.id}`;
+  const claims = { sub: user.id, email: user.email, iat: now, exp: now + ACCESS_TTL_SECONDS };
+  if (jwt.issuer) claims.iss = jwt.issuer;
+  if (jwt.audience) claims.aud = jwt.audience;
+  return signHs256Jwt(jwt.secret, claims);
+}
+
+const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+
+// The refresh token is random and single-use; only its SHA-256 is stored.
+async function issueSession(ctx, user, familyId, sessionEndsAt, now) {
+  const refreshToken = `rt_${randomBytes(32).toString("base64url")}`;
+  await ctx.sql(
+    "INSERT INTO blok_auth_refresh_tokens (token_hash, family_id, user_id, expires_at, created_at) VALUES ($1, $2, $3, $4, $5)",
+    [sha256(refreshToken), familyId, user.id, sessionEndsAt, now],
+  );
+  return { userId: user.id, token: accessToken(ctx, user, now), expiresIn: ACCESS_TTL_SECONDS, refreshToken };
 }
 
 function fail(code, message) {
@@ -92,12 +133,112 @@ export default async function execute(input, ctx) {
     fail("invalid_credentials", "Invalid email or password.");
   }
 
-  // `dev:` tokens are accepted only by `blokctl dev`; `blokctl serve` rejects them.
-  const secret = ctx?.connections?.jwt?.secret;
-  const token = secret
-    ? signHs256Jwt(secret, { sub: row.id, email: row.email, exp: Math.floor(Date.now() / 1000) + 604800 })
-    : `dev:${row.id}`;
-  return { userId: row.id, token };
+  const now = Math.floor(Date.now() / 1000);
+  return issueSession(ctx, row, randomUUID(), now + SESSION_TTL_SECONDS, now);
+}
+"#;
+
+pub(crate) const AUTH_REFRESH_HANDLER: &str = r#"// Official @blok/auth refresh (adapter: {{ADAPTER}}).
+// Exchanges a refresh token for a new access token and a new refresh token. Each refresh token
+// works once: presenting a spent one again (a stolen or replayed token) more than
+// REUSE_GRACE_SECONDS after its use ends its whole session.
+// A session never outlives the 30 days `auth/verify-credentials@1` gives it at sign-in.
+import { createHash, createHmac, randomBytes } from "node:crypto";
+
+const ACCESS_TTL_SECONDS = 15 * 60;
+const REUSE_GRACE_SECONDS = 10;
+
+const SCHEMA = [
+  {
+    sql: `CREATE TABLE IF NOT EXISTS blok_auth_refresh_tokens (
+      token_hash TEXT PRIMARY KEY,
+      family_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      expires_at BIGINT NOT NULL,
+      used_at BIGINT,
+      revoked_at BIGINT,
+      created_at BIGINT NOT NULL
+    )`,
+  },
+];
+let schemaReady;
+
+// Once per worker; replicas creating the table at once take turns on the host.
+function ensureSchema(ctx) {
+  schemaReady ??= ctx.sql(SCHEMA).catch((err) => {
+    schemaReady = undefined;
+    throw err;
+  });
+  return schemaReady;
+}
+
+// The `kid` names the secret, so `blokctl serve` keeps accepting this token after BLOK_JWT_SECRET
+// rotates (the old secret moves to BLOK_JWT_PREVIOUS_SECRETS).
+function signHs256Jwt(secret, payload) {
+  const kid = createHmac("sha256", secret).update("blok-kid").digest("hex").slice(0, 16);
+  const h = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT", kid })).toString("base64url");
+  const b = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const sig = createHmac("sha256", secret).update(`${h}.${b}`).digest("base64url");
+  return `${h}.${b}.${sig}`;
+}
+
+// `dev:` tokens are accepted only by `blokctl dev`; `blokctl serve` rejects them.
+function accessToken(ctx, user, now) {
+  const jwt = ctx?.connections?.jwt;
+  if (!jwt?.secret) return `dev:${user.id}`;
+  const claims = { sub: user.id, email: user.email, iat: now, exp: now + ACCESS_TTL_SECONDS };
+  if (jwt.issuer) claims.iss = jwt.issuer;
+  if (jwt.audience) claims.aud = jwt.audience;
+  return signHs256Jwt(jwt.secret, claims);
+}
+
+const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+
+// The refresh token is random and single-use; only its SHA-256 is stored.
+async function issueSession(ctx, user, familyId, sessionEndsAt, now) {
+  const refreshToken = `rt_${randomBytes(32).toString("base64url")}`;
+  await ctx.sql(
+    "INSERT INTO blok_auth_refresh_tokens (token_hash, family_id, user_id, expires_at, created_at) VALUES ($1, $2, $3, $4, $5)",
+    [sha256(refreshToken), familyId, user.id, sessionEndsAt, now],
+  );
+  return { userId: user.id, token: accessToken(ctx, user, now), expiresIn: ACCESS_TTL_SECONDS, refreshToken };
+}
+
+function fail(code, message) {
+  const err = new Error(message);
+  err.code = code;
+  throw err;
+}
+
+export default async function execute(input, ctx) {
+  const presented = String(input.refreshToken || "");
+  if (!presented.startsWith("rt_")) fail("invalid_refresh_token", "Sign in again.");
+  await ensureSchema(ctx);
+  const now = Math.floor(Date.now() / 1000);
+  const hash = sha256(presented);
+  // Spends the token: of two refreshes racing on any replicas, exactly one wins.
+  const { rowsAffected } = await ctx.sql(
+    "UPDATE blok_auth_refresh_tokens SET used_at = $1 WHERE token_hash = $2 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > $1",
+    [now, hash],
+  );
+  const { rows } = await ctx.sql(
+    "SELECT family_id, user_id, expires_at, used_at FROM blok_auth_refresh_tokens WHERE token_hash = $1",
+    [hash],
+  );
+  const spent = rows[0];
+  if (rowsAffected !== 1) {
+    // Two tabs refreshing at once spend the same token: within the grace the loser is only refused.
+    if (spent && spent.used_at != null && now - Number(spent.used_at) > REUSE_GRACE_SECONDS) {
+      await ctx.sql(
+        "UPDATE blok_auth_refresh_tokens SET revoked_at = $1 WHERE family_id = $2 AND revoked_at IS NULL",
+        [now, spent.family_id],
+      );
+    }
+    fail("invalid_refresh_token", "Sign in again.");
+  }
+  const user = (await ctx.sql("SELECT id, email FROM blok_auth_users WHERE id = $1", [spent.user_id])).rows[0];
+  if (!user) fail("invalid_refresh_token", "Sign in again.");
+  return issueSession(ctx, user, spent.family_id, Number(spent.expires_at), now);
 }
 "#;
 
@@ -387,7 +528,7 @@ export default async function execute(input, ctx) {
 
 pub(crate) const AUTH_VERIFY_CONTRACT: &str = r#"{
   "id": "auth/verify-credentials@1",
-  "description": "Verifies email/password credentials against the users in the project database ({{ADAPTER}} adapter). Unknown emails are refused unless the step passes allowSignup: true. Bind the jwt connection (secret = BLOK_JWT_SECRET) to issue HS256 tokens; without it only `blokctl dev` accepts the returned dev: token.",
+  "description": "Verifies email/password credentials against the users in the project database ({{ADAPTER}} adapter). Unknown emails are refused unless the step passes allowSignup: true. Returns a 15-minute access token and a single-use refresh token (auth/refresh@1) for a 30-day session. Bind the jwt connection (secret = BLOK_JWT_SECRET) to issue HS256 tokens; without it only `blokctl dev` accepts the returned dev: token.",
   "input": {
     "type": "object",
     "properties": {
@@ -399,11 +540,43 @@ pub(crate) const AUTH_VERIFY_CONTRACT: &str = r#"{
   },
   "output": {
     "type": "object",
-    "properties": { "userId": { "type": "string" }, "token": { "type": "string" } },
-    "required": ["userId", "token"],
+    "properties": {
+      "userId": { "type": "string" },
+      "token": { "type": "string" },
+      "expiresIn": { "type": "integer" },
+      "refreshToken": { "type": "string" }
+    },
+    "required": ["userId", "token", "expiresIn", "refreshToken"],
     "additionalProperties": false
   },
   "errors": ["invalid_credentials"],
+  "effects": ["db"],
+  "connections": {
+    "jwt": { "provider": "jwt", "optional": true }
+  }
+}
+"#;
+
+pub(crate) const AUTH_REFRESH_CONTRACT: &str = r#"{
+  "id": "auth/refresh@1",
+  "description": "Exchanges a refresh token for a new access token and a new refresh token, in the project database ({{ADAPTER}} adapter). Each refresh token works once; presenting a spent one ends its whole session. A session lasts 30 days from sign-in.",
+  "input": {
+    "type": "object",
+    "properties": { "refreshToken": { "type": "string" } },
+    "required": ["refreshToken"]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "userId": { "type": "string" },
+      "token": { "type": "string" },
+      "expiresIn": { "type": "integer" },
+      "refreshToken": { "type": "string" }
+    },
+    "required": ["userId", "token", "expiresIn", "refreshToken"],
+    "additionalProperties": false
+  },
+  "errors": ["invalid_refresh_token"],
   "effects": ["db"],
   "connections": {
     "jwt": { "provider": "jwt", "optional": true }
@@ -447,6 +620,25 @@ pub(crate) const AUTH_LOGIN_WORKFLOW: &str = r#"{
         "password": "${request.body.password}",
         "allowSignup": false
       },
+      "connect": { "jwt": "jwt" }
+    }
+  ]
+}
+"#;
+
+pub(crate) const AUTH_REFRESH_WORKFLOW: &str = r#"{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "AuthRefresh",
+  "description": "Renews a session: a new access token and a new refresh token ({{ADAPTER}}).",
+  "version": "1.0.0",
+  "trigger": {
+    "http": { "method": "POST", "path": "/auth/refresh", "status": 200, "errors": { "invalid_refresh_token": 401 } }
+  },
+  "steps": [
+    {
+      "name": "session",
+      "node": "auth/refresh@1",
+      "inputs": { "refreshToken": "${request.body.refreshToken}" },
       "connect": { "jwt": "jwt" }
     }
   ]

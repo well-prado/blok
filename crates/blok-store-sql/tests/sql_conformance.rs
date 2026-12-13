@@ -81,7 +81,10 @@ async fn postgres_migrate_survives_replicas_booting_together_when_dsn_configured
     for boot in booted {
         boot.unwrap().unwrap();
     }
-    assert_eq!(count, 5, "each host migration is recorded once");
+    let fresh = SqlStore::in_memory_sqlite().await.unwrap();
+    let all = "SELECT COUNT(*) AS c FROM blok_schema_migrations";
+    let all = fresh.run(&[st(all, json!([]))]).await.unwrap()[0].rows[0]["c"].clone();
+    assert_eq!(count, all, "each host migration is recorded once");
 }
 
 /// Replicas creating a handler's table at once all succeed, so handlers need no retry: `ctx.sql`
@@ -122,6 +125,7 @@ fn st(sql: &str, params: Value) -> SqlStatement {
     SqlStatement {
         sql: sql.to_owned(),
         params: serde_json::from_value(params).unwrap(),
+        expect: None,
     }
 }
 

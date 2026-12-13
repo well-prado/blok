@@ -218,59 +218,8 @@ impl RunJournal for SqlStore {
         step_key: &str,
         payload: &Value,
     ) -> Result<(), BlokError> {
-        let run_id = fence.run_id.as_str();
-        let payload_json =
-            serde_json::to_string(payload).map_err(|e| map_json_err("record_undo", &e))?;
         let mut conn = self.conn().await?;
-        let mut tx = conn
-            .begin()
-            .await
-            .map_err(|e| map_sql_err("record_undo.begin", &e))?;
-        if self.is_postgres {
-            sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), 101)")
-                .bind(run_id)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| map_sql_err("record_undo.lock", &e))?;
-        }
-        check_fence(&mut tx, fence).await?;
-        let exists = sqlx::query(
-            "SELECT seq FROM blok_run_undos WHERE run_id = $1 AND step_key = $2 LIMIT 1",
-        )
-        .bind(run_id)
-        .bind(step_key)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|e| map_sql_err("record_undo.exists", &e))?;
-        if exists.is_some() {
-            return Ok(());
-        }
-        let max_row = sqlx::query(
-            "SELECT COALESCE(MAX(seq), 0) AS max_seq FROM blok_run_undos WHERE run_id = $1",
-        )
-        .bind(run_id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|e| map_sql_err("record_undo.max_seq", &e))?;
-        let next_seq: i64 = max_row
-            .try_get::<i64, _>("max_seq")
-            .map_err(|e| map_sql_err("record_undo.seq", &e))?
-            + 1;
-        sqlx::query(
-            "INSERT INTO blok_run_undos (run_id, seq, step_key, payload_json)
-             VALUES ($1, $2, $3, $4)",
-        )
-        .bind(run_id)
-        .bind(next_seq)
-        .bind(step_key)
-        .bind(payload_json)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| map_sql_err("record_undo.insert", &e))?;
-        tx.commit()
-            .await
-            .map_err(|e| map_sql_err("record_undo.commit", &e))?;
-        Ok(())
+        insert_undo(&mut conn, self.is_postgres, fence, step_key, payload).await
     }
 
     async fn list_undos(&self, run_id: &str) -> Result<Vec<UndoEntry>, BlokError> {
@@ -546,30 +495,7 @@ impl RunJournal for SqlStore {
     }
 
     async fn append_event(&self, event: &RunEvent) -> Result<(), BlokError> {
-        let mut conn = self.conn().await?;
-        let done = sqlx::query(
-            "INSERT INTO blok_run_events (run_id, generation, step_key, kind, at_ms, detail)
-             SELECT $1, $2, $3, $4, $5, $6
-             WHERE EXISTS (SELECT 1 FROM blok_runs WHERE run_id = $1 AND generation = $2)
-             ON CONFLICT (run_id, generation, step_key, kind) DO NOTHING",
-        )
-        .bind(&event.run_id)
-        .bind(to_i64(event.generation))
-        .bind(&event.step_key)
-        .bind(event.kind.as_str())
-        .bind(to_i64(event.at_ms))
-        .bind(event.detail.as_deref())
-        .execute(&mut *conn)
-        .await
-        .map_err(|e| map_sql_err("append_event", &e))?;
-        if done.rows_affected() == 0 {
-            let fence = Fence {
-                run_id: event.run_id.clone(),
-                generation: event.generation,
-            };
-            check_fence(&mut conn, &fence).await?;
-        }
-        Ok(())
+        insert_event(&mut *self.conn().await?, event).await
     }
 
     async fn list_events(&self, run_id: &str) -> Result<Vec<RunEvent>, BlokError> {
@@ -728,7 +654,7 @@ const RUN_COLUMNS: &str = "run_id, workflow_id, status, input_json, auth_json, o
     generation, attempt, lease_until_ms, next_at_ms, run_key";
 
 /// How a run ended, as `complete_run` records it.
-struct RunEnd<'a> {
+pub(crate) struct RunEnd<'a> {
     status: RunStatus,
     output: Option<&'a Value>,
     error: Option<&'a str>,
@@ -777,7 +703,7 @@ const STEP_ROWS: usize = 1000;
 
 /// Each key's first output as JSON, oldest first: first write wins inside a batch too, since
 /// two executions of a run may hand in the same step.
-fn step_rows(steps: &[(String, Value)]) -> Result<Vec<(&str, String)>, BlokError> {
+pub(crate) fn step_rows(steps: &[(String, Value)]) -> Result<Vec<(&str, String)>, BlokError> {
     let mut seen = HashSet::new();
     steps
         .iter()
@@ -792,7 +718,7 @@ fn step_rows(steps: &[(String, Value)]) -> Result<Vec<(&str, String)>, BlokError
 /// One statement for the rows, first write wins, only while `fence` holds the run: `$1` is the
 /// run, `$2` the generation, `$3` the time, then key and output per row. With `end` (Postgres
 /// only) the same statement also records the run's end.
-async fn insert_steps(
+pub(crate) async fn insert_steps(
     conn: &mut AnyConnection,
     fence: &Fence,
     rows: &[(&str, String)],
@@ -850,4 +776,125 @@ async fn insert_steps(
         }
         None => Ok(()),
     }
+}
+
+/// Records an undo once per step key, fenced; inside a transaction block's transaction (ADR 0027)
+/// its own transaction is a savepoint.
+pub(crate) async fn insert_undo(
+    conn: &mut AnyConnection,
+    is_postgres: bool,
+    fence: &Fence,
+    step_key: &str,
+    payload: &Value,
+) -> Result<(), BlokError> {
+    let run_id = fence.run_id.as_str();
+    let payload_json =
+        serde_json::to_string(payload).map_err(|e| map_json_err("record_undo", &e))?;
+    let mut tx = conn
+        .begin()
+        .await
+        .map_err(|e| map_sql_err("record_undo.begin", &e))?;
+    if is_postgres {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), 101)")
+            .bind(run_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| map_sql_err("record_undo.lock", &e))?;
+    }
+    check_fence(&mut tx, fence).await?;
+    let exists =
+        sqlx::query("SELECT seq FROM blok_run_undos WHERE run_id = $1 AND step_key = $2 LIMIT 1")
+            .bind(run_id)
+            .bind(step_key)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| map_sql_err("record_undo.exists", &e))?;
+    if exists.is_some() {
+        return Ok(());
+    }
+    let max_row = sqlx::query(
+        "SELECT COALESCE(MAX(seq), 0) AS max_seq FROM blok_run_undos WHERE run_id = $1",
+    )
+    .bind(run_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| map_sql_err("record_undo.max_seq", &e))?;
+    let next_seq: i64 = max_row
+        .try_get::<i64, _>("max_seq")
+        .map_err(|e| map_sql_err("record_undo.seq", &e))?
+        + 1;
+    sqlx::query(
+        "INSERT INTO blok_run_undos (run_id, seq, step_key, payload_json)
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(run_id)
+    .bind(next_seq)
+    .bind(step_key)
+    .bind(payload_json)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| map_sql_err("record_undo.insert", &e))?;
+    tx.commit()
+        .await
+        .map_err(|e| map_sql_err("record_undo.commit", &e))?;
+    Ok(())
+}
+
+/// Appends a run event, fenced by its own generation.
+pub(crate) async fn insert_event(
+    conn: &mut AnyConnection,
+    event: &RunEvent,
+) -> Result<(), BlokError> {
+    let done = sqlx::query(
+        "INSERT INTO blok_run_events (run_id, generation, step_key, kind, at_ms, detail)
+         SELECT $1, $2, $3, $4, $5, $6
+         WHERE EXISTS (SELECT 1 FROM blok_runs WHERE run_id = $1 AND generation = $2)
+         ON CONFLICT (run_id, generation, step_key, kind) DO NOTHING",
+    )
+    .bind(&event.run_id)
+    .bind(to_i64(event.generation))
+    .bind(&event.step_key)
+    .bind(event.kind.as_str())
+    .bind(to_i64(event.at_ms))
+    .bind(event.detail.as_deref())
+    .execute(&mut *conn)
+    .await
+    .map_err(|e| map_sql_err("append_event", &e))?;
+    if done.rows_affected() == 0 {
+        let fence = Fence {
+            run_id: event.run_id.clone(),
+            generation: event.generation,
+        };
+        check_fence(conn, &fence).await?;
+    }
+    Ok(())
+}
+
+/// Inside a transaction block's transaction (ADR 0027), the row that says the block committed, or
+/// a lone step's own output. A fence that moved on, or a row an earlier holder's commit already
+/// wrote under this key, answers `lease_lost`: the caller rolls back and the run replays.
+pub(crate) async fn insert_block_marker(
+    conn: &mut AnyConnection,
+    fence: &Fence,
+    (marker, value): &(String, Value),
+) -> Result<(), BlokError> {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+    let value = serde_json::to_string(value).map_err(|e| map_json_err("commit_block", &e))?;
+    let done = sqlx::query(
+        "INSERT INTO blok_run_steps (run_id, step_key, output_json, generation, at_ms)
+         SELECT $1, $3, $5, $2, $4
+         WHERE EXISTS (SELECT 1 FROM blok_runs WHERE run_id = $1 AND generation = $2)
+         ON CONFLICT (run_id, step_key) DO NOTHING",
+    )
+    .bind(&fence.run_id)
+    .bind(to_i64(fence.generation))
+    .bind(marker)
+    .bind(now_ms)
+    .bind(value)
+    .execute(&mut *conn)
+    .await
+    .map_err(|e| map_sql_err("commit_block", &e))?;
+    fenced(done.rows_affected(), fence)
 }

@@ -1,20 +1,21 @@
 //! Thin Axum HTTP transport adapter delegating 100% of protocol logic to `blok_http::answer`.
 
 use std::collections::{BTreeMap, HashMap};
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, State};
 use axum::http::header::{CONTENT_TYPE, HeaderName, HeaderValue as AxumHeaderValue};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, delete, get, patch, post, put};
 use axum::{Json, Router};
 use blok_domain::HttpMethod;
-use blok_engine::{Clock, Engine, Logger, NoopLogger, SystemClock};
+use blok_engine::{Clock, Engine, Logger, NoopLogger, RunJournal, SystemClock};
 use blok_http::{
-    AnswerOptions, Authenticator, HeaderValue, HttpBinding, HttpRequest, answer,
-    parse_multipart_form_data,
+    AnswerOptions, Authenticator, HeaderValue, HttpBinding, HttpRequest, IdempotencyKeys, answer,
+    client_ip, parse_multipart_form_data,
 };
 use serde_json::{Map, Value};
 
@@ -24,12 +25,17 @@ pub struct AxumHttpConfig {
     pub authenticator: Option<Arc<dyn Authenticator>>,
     pub clock: Arc<dyn Clock>,
     pub log: Arc<dyn Logger>,
+    /// Where `Idempotency-Key` records live (ADR 0028); routes with `idempotency` need it.
+    pub idempotency: Option<Arc<dyn IdempotencyKeys>>,
+    /// The run journal, to answer a key whose first request died before it answered.
+    pub runs: Option<Arc<dyn RunJournal>>,
 }
 
 impl std::fmt::Debug for AxumHttpConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AxumHttpConfig")
             .field("has_authenticator", &self.authenticator.is_some())
+            .field("has_idempotency", &self.idempotency.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -40,6 +46,8 @@ impl Default for AxumHttpConfig {
             authenticator: None,
             clock: Arc::new(SystemClock),
             log: Arc::new(NoopLogger),
+            idempotency: None,
+            runs: None,
         }
     }
 }
@@ -108,6 +116,7 @@ pub fn openapi_router(doc: Value) -> Router {
 async fn handle_request(
     State(state): State<RouteState>,
     method: Method,
+    peer: Option<ConnectInfo<SocketAddr>>,
     params: Option<Path<HashMap<String, String>>>,
     Query(query_pairs): Query<Vec<(String, String)>>,
     headers: HeaderMap,
@@ -130,6 +139,13 @@ async fn handle_request(
         clock: Arc::clone(&state.config.clock),
         log: Arc::clone(&state.config.log),
         authenticate: state.config.authenticator.clone(),
+        idempotency: state.config.idempotency.clone(),
+        runs: state.config.runs.clone(),
+        // Only a limited route pays for working out who the caller is.
+        client_ip: state.binding.rate_limit.as_ref().and_then(|_| {
+            let forwarded = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok());
+            client_ip(peer.map(|ConnectInfo(addr)| addr.ip()), forwarded)
+        }),
     };
     let ans = answer(&state.binding, &state.engine, &request, &options).await;
     let status = StatusCode::from_u16(ans.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);

@@ -183,7 +183,7 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_and_openapi()
     .await
     .unwrap();
     let check_out = run_args(&dir, &["check"], &probe).await.unwrap();
-    assert!(check_out.contains("Check OK: 5 workflow(s)"));
+    assert!(check_out.contains("Check OK: 6 workflow(s)"));
 
     // 6. Layer 1 Marketplace: install `@blok/stripe` WASI 0.2 component with provenance + execute LIVE!
     let install_out = run_args(
@@ -375,7 +375,7 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_and_openapi()
     )
     .unwrap();
     assert_eq!(st_health_json["engine"], "rust");
-    assert_eq!(st_health_json["workflows"], 6);
+    assert_eq!(st_health_json["workflows"], 7);
 
     let openapi_res = dev_app
         .oneshot(Request::get("/openapi.json").body(Body::empty()).unwrap())
@@ -1584,6 +1584,7 @@ async fn sql_rows(dsn: &str, sql: &str, params: Vec<Value>) -> Vec<serde_json::M
     let statement = SqlStatement {
         sql: sql.to_owned(),
         params,
+        expect: None,
     };
     store.run(&[statement]).await.unwrap().remove(0).rows
 }
@@ -1914,7 +1915,7 @@ async fn upgrade_block_moves_a_pre_adr_0020_sql_block_to_the_project_database() 
         .await
         .unwrap();
     assert!(
-        out.contains("(1.0.0 -> 2.2.0)") && out.contains(" 0 conflict(s)"),
+        out.contains("(1.0.0 -> 2.3.0)") && out.contains(" 0 conflict(s)"),
         "{out}"
     );
     assert!(out.contains("are not copied"), "{out}");

@@ -64,6 +64,9 @@ pub struct BlokProjectConfig {
     /// secrets belong in node `connections` (S10), never in `env`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub env: Vec<String>,
+    /// How long finished runs are kept (ADR 0029), kept as written so saving blok.json keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention: Option<serde_json::Value>,
 }
 
 /// Prefix that exposes a process environment variable to workflows without declaring it.
@@ -279,7 +282,10 @@ pub fn write_dynamic_workflow_schema(
             "name": { "type": "string" },
             "description": { "type": "string" },
             "version": { "type": "string" },
-            "trigger": { "type": "object" },
+            "trigger": {
+                "type": "object",
+                "properties": { "http": blok_domain::http_trigger_schema() }
+            },
             "steps": {
                 "type": "array",
                 "items": {

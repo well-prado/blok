@@ -1,0 +1,22 @@
+{
+  "id": "pay/charge@1",
+  "description": "Records one charge of an order step (a plain INSERT: every row is one effect), then holds for holdMs, as a call to a payment provider would.",
+  "effects": ["db"],
+  "errors": [],
+  "input": {
+    "type": "object",
+    "properties": {
+      "order": { "type": "string" },
+      "step": { "type": "string" },
+      "holdMs": { "type": "integer" }
+    },
+    "required": ["order", "step"],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": { "recorded": { "type": "boolean" } },
+    "required": ["recorded"],
+    "additionalProperties": false
+  }
+}

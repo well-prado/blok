@@ -22,10 +22,11 @@ use blok_domain::{
     OrderedInputs, Span, Step, UnitKind, WaitEntry, WaitSpec, Workflow,
 };
 use blok_engine::{
-    CODE_RUN_KEY_BUSY, CallOptions, Clock, ConcurrencyLeaseStore, DispatchItem, DispatchStatus,
-    DispatchStore, EngineBuilder, Fence, FixedClock, IdempotencyStore, MetadataRecord, NodeContext,
-    NodeHandler, RUN_LEASE_MS, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus,
-    SignalTarget, StudioMetadataStore, TraceQuery, TraceRun, TraceSpan, TraceStore,
+    CODE_RUN_KEY_BUSY, CODE_RUN_RETRYING, CallOptions, Clock, ConcurrencyLeaseStore, DispatchItem,
+    DispatchStatus, DispatchStore, EngineBuilder, Fence, FixedClock, IdempotencyStore,
+    MetadataRecord, NodeContext, NodeHandler, RUN_LEASE_MS, RunEvent, RunEventKind, RunJournal,
+    RunLease, RunRecord, RunStatus, SignalTarget, StudioMetadataStore, TraceQuery, TraceRun,
+    TraceSpan, TraceStore,
 };
 use serde_json::{Value, json};
 
@@ -1937,7 +1938,15 @@ where
         .unwrap()
         .0;
     let started = engine.call_with_options("workflows/retry@1", json!({}), run_opts("run_retry"));
-    assert!(started.await.unwrap_err().retryable);
+    // The caller hears that the run will still finish (ADR 0027), so it never starts it again.
+    let err = started.await.unwrap_err();
+    assert!(err.retryable);
+    assert_eq!(err.code, CODE_RUN_RETRYING);
+    let details = err.extra.and_then(|extra| extra.details);
+    assert_eq!(
+        details,
+        Some(json!({ "runId": "run_retry", "cause": "timeout" }))
+    );
     let mut gaps = Vec::new();
     for attempt in 1..=2 {
         let run = store.get_run("run_retry").await.unwrap().unwrap();

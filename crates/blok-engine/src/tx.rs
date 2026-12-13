@@ -1,0 +1,368 @@
+//! A workflow `transaction` block as one database transaction (ADR 0027).
+//!
+//! The engine opens the block's transaction and every `ctx.sql` list its steps make joins it.
+//! The journal writes of those steps (outputs, undos, events) wait in the block and commit with
+//! its database writes, under a marker row that says the block committed: after a crash the
+//! block is either whole in the journal, and replays from it, or absent, and runs again whole.
+//! A durable step that writes the database runs the same way outside a block, as a block of one.
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use async_trait::async_trait;
+use blok_domain::{BlokError, CODE_LEASE_LOST, DB_READ, ErrorCategory, UnitKind};
+use serde_json::Value;
+
+use crate::context::CallOptions;
+use crate::deferred::DeferredJournal;
+use crate::layers::{Next, StepCall, StepFailure, StepLayer, StepOutcome};
+use crate::ports::{
+    BlockJournal, Clock, Fence, RunEvent, RunEventKind, RunJournal, SqlGateway, SqlResult,
+    SqlStatement, SqlTransaction,
+};
+
+/// The journal key of a block's commit marker, after the block's own prefix.
+pub(crate) const COMMITTED: &str = "__committed";
+/// Appended to a step's key for the error of a step that failed inside a committed block.
+const FAILED: &str = "#error";
+
+/// The transaction block a step runs in: open (its transaction holds the writes) or, when it
+/// committed before a crash, replayed from the journal.
+#[derive(Clone)]
+pub struct TxBlock {
+    open: Option<Arc<OpenBlock>>,
+}
+
+pub(crate) struct OpenBlock {
+    pub(crate) tx: Arc<dyn SqlTransaction>,
+    held: Mutex<BlockJournal>,
+}
+
+impl std::fmt::Debug for TxBlock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mode = if self.open.is_some() {
+            "open"
+        } else {
+            "replay"
+        };
+        f.debug_tuple("TxBlock").field(&mode).finish()
+    }
+}
+
+impl TxBlock {
+    pub(crate) fn open(tx: Arc<dyn SqlTransaction>) -> Self {
+        let held = Mutex::new(BlockJournal::default());
+        Self {
+            open: Some(Arc::new(OpenBlock { tx, held })),
+        }
+    }
+
+    pub(crate) fn replay() -> Self {
+        Self { open: None }
+    }
+
+    /// The running block, whose journal writes wait for its commit; none on a replay.
+    pub(crate) fn running(&self) -> Option<&OpenBlock> {
+        self.open.as_deref()
+    }
+}
+
+impl OpenBlock {
+    fn held(&self) -> std::sync::MutexGuard<'_, BlockJournal> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn hold_step(&self, key: String, output: Value) {
+        self.held().steps.push((key, output));
+    }
+
+    pub(crate) fn hold_undo(&self, key: &str, payload: &Value) {
+        self.held().undos.push((key.to_owned(), payload.clone()));
+    }
+
+    pub(crate) fn hold_event(&self, event: RunEvent) {
+        self.held().events.push(event);
+    }
+
+    /// What the block's commit writes, under `marker`.
+    pub(crate) fn take(&self, marker: String) -> BlockJournal {
+        let held = std::mem::take(&mut *self.held());
+        BlockJournal {
+            marker: (marker, Value::Bool(true)),
+            ..held
+        }
+    }
+}
+
+/// A step's key in the run's journal, as the journal layer writes it.
+fn step_key(options: &CallOptions) -> Option<String> {
+    let key = options.key.as_ref()?;
+    Some(match &options.step_key_prefix {
+        Some(prefix) => format!("{prefix}:{key}"),
+        None => key.clone(),
+    })
+}
+
+fn failure(error: BlokError) -> StepFailure {
+    StepFailure { error, attempts: 0 }
+}
+
+/// Before the journal layer: inside a block, refuses a node whose effects a rollback cannot
+/// undo, and journals the step itself (the journal layer, without the fence, stands aside).
+/// Outside a block, a durable step that writes the database runs as a block of its own.
+pub(crate) struct TxStepLayer {
+    pub(crate) journal: Option<Arc<DeferredJournal>>,
+    pub(crate) clock: Arc<dyn Clock>,
+    /// The database, when it is also the journal's store: only then can a step's writes and
+    /// its journal row commit together.
+    pub(crate) lone: Option<Arc<dyn SqlGateway>>,
+}
+
+#[async_trait]
+impl StepLayer for TxStepLayer {
+    async fn call(&self, mut req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure> {
+        let Some(block) = req.options.transaction.clone() else {
+            return match (&self.journal, &self.lone) {
+                (Some(journal), Some(db)) if writes_alone(&req) => {
+                    self.lone_step(journal, db, req, next).await
+                }
+                _ => next.run(req).await,
+            };
+        };
+        let contract = req.handler.contract();
+        if let Some(effect) = contract
+            .effects
+            .iter()
+            .find(|e| *e != "db" && *e != DB_READ)
+        {
+            return Err(failure(BlokError::new(
+                "transaction_effect",
+                format!(
+                    "{} declares effect \"{effect}\", which a transaction block cannot roll back.",
+                    contract.id
+                ),
+                &contract.id,
+                ErrorCategory::Configuration,
+            )));
+        }
+        let (Some(fence), Some(key)) = (req.options.fence.take(), step_key(&req.options)) else {
+            return next.run(req).await;
+        };
+        match block.running() {
+            Some(open) => self.held(open, &fence, key, req, next).await,
+            None => self.replayed(&fence, &key).await,
+        }
+    }
+}
+
+impl TxStepLayer {
+    /// Runs the step; its output (or its error, which a replay gives back) and its events wait
+    /// for the block's commit.
+    async fn held(
+        &self,
+        open: &OpenBlock,
+        fence: &Fence,
+        key: String,
+        req: StepCall,
+        next: Next<'_>,
+    ) -> Result<StepOutcome, StepFailure> {
+        let contract = req.handler.contract();
+        let changes = contract.kind == UnitKind::Node && contract.changes_state();
+        let event = |kind, detail| RunEvent {
+            run_id: fence.run_id.clone(),
+            generation: fence.generation,
+            step_key: key.clone(),
+            kind,
+            at_ms: self.clock.now_ms(),
+            detail,
+        };
+        if changes {
+            open.hold_event(event(RunEventKind::Started, None));
+        }
+        match next.run(req).await {
+            Ok(outcome) => {
+                open.hold_step(key, outcome.output.clone());
+                Ok(outcome)
+            }
+            Err(failed) => {
+                if !failed.error.stops_run() {
+                    if changes {
+                        let code = Some(failed.error.code.clone());
+                        open.hold_event(event(RunEventKind::Failed, code));
+                    }
+                    let error = serde_json::to_value(&failed.error).unwrap_or(Value::Null);
+                    open.hold_step(format!("{key}{FAILED}"), error);
+                }
+                Err(failed)
+            }
+        }
+    }
+
+    /// A step of a block that committed before: its stored output or error, never a new run.
+    async fn replayed(&self, fence: &Fence, key: &str) -> Result<StepOutcome, StepFailure> {
+        let Some(journal) = &self.journal else {
+            return Err(failure(not_in_block(key)));
+        };
+        let run_id = fence.run_id.as_str();
+        if let Some(output) = journal.get_step(run_id, key).await.map_err(failure)? {
+            return Ok(StepOutcome {
+                output,
+                attempts: 0,
+            });
+        }
+        let failed = journal.get_step(run_id, &format!("{key}{FAILED}")).await;
+        match failed.map_err(failure)? {
+            Some(error) => Err(failure(
+                serde_json::from_value(error).unwrap_or_else(|_| not_in_block(key)),
+            )),
+            None => Err(failure(not_in_block(key))),
+        }
+    }
+}
+
+/// A journaled step of a node that writes the database.
+fn writes_alone(req: &StepCall) -> bool {
+    let contract = req.handler.contract();
+    req.options.fence.is_some()
+        && req.options.key.is_some()
+        && contract.kind == UnitKind::Node
+        && contract.effects.iter().any(|e| e == "db")
+}
+
+impl TxStepLayer {
+    /// A durable step that writes the database, outside a block: its `ctx.sql` writes and its
+    /// journal row commit in one transaction, so a crash between the two never makes a replay
+    /// write again. The transaction begins at the node's first `ctx.sql` and holds a connection
+    /// until the step ends.
+    async fn lone_step(
+        &self,
+        journal: &DeferredJournal,
+        db: &Arc<dyn SqlGateway>,
+        mut req: StepCall,
+        next: Next<'_>,
+    ) -> Result<StepOutcome, StepFailure> {
+        let (Some(fence), Some(key)) = (req.options.fence.take(), step_key(&req.options)) else {
+            return next.run(req).await;
+        };
+        if let Some(output) = journal
+            .get_step(&fence.run_id, &key)
+            .await
+            .map_err(failure)?
+        {
+            return Ok(StepOutcome {
+                output,
+                attempts: 0,
+            });
+        }
+        // Earlier effect-free results land first: the step never commits before its inputs.
+        journal.save_steps(&fence, &[]).await.map_err(failure)?;
+        let event = |kind, detail| RunEvent {
+            run_id: fence.run_id.clone(),
+            generation: fence.generation,
+            step_key: key.clone(),
+            kind,
+            at_ms: self.clock.now_ms(),
+            detail,
+        };
+        journal
+            .append_event(&event(RunEventKind::Started, None))
+            .await
+            .map_err(failure)?;
+        let tx = db.begin().await.map_err(failure)?;
+        req.options.transaction = Some(TxBlock::open(Arc::clone(&tx)));
+        match next.run(req).await {
+            Ok(outcome) => {
+                let held = BlockJournal {
+                    marker: (key.clone(), outcome.output.clone()),
+                    ..BlockJournal::default()
+                };
+                commit_alone(journal, &tx, &fence, &held)
+                    .await
+                    .map_err(|error| StepFailure {
+                        error,
+                        attempts: outcome.attempts,
+                    })?;
+                Ok(outcome)
+            }
+            Err(failed) => {
+                // A rollback that fails still ends: the connection rolls back when dropped.
+                let _ = tx.rollback().await;
+                if failed.error.stops_run() {
+                    return Err(failed);
+                }
+                let detail = Some(failed.error.code.clone());
+                match journal
+                    .append_event(&event(RunEventKind::Failed, detail))
+                    .await
+                {
+                    Ok(()) => Err(failed),
+                    Err(error) => Err(StepFailure { error, ..failed }),
+                }
+            }
+        }
+    }
+}
+
+/// Commits a lone step; a commit whose answer was lost counts as done when its row landed.
+async fn commit_alone(
+    journal: &DeferredJournal,
+    tx: &Arc<dyn SqlTransaction>,
+    fence: &Fence,
+    held: &BlockJournal,
+) -> Result<(), BlokError> {
+    let Err(err) = tx.commit(Some((fence, held))).await else {
+        return Ok(());
+    };
+    if err.code != CODE_LEASE_LOST
+        && let Ok(Some(_)) = journal.get_step(&fence.run_id, &held.marker.0).await
+    {
+        return Ok(());
+    }
+    let _ = tx.rollback().await;
+    Err(err)
+}
+
+/// A step the committed block never ran: running it now would write outside the block.
+fn not_in_block(key: &str) -> BlokError {
+    BlokError::unexpected(
+        format!(
+            "Step \"{key}\" did not run in its committed transaction block, so a replay cannot run it."
+        ),
+        "engine.transaction",
+    )
+}
+
+/// After the SQL capability layer: inside a running block, the node's `ctx.sql` joins the
+/// block's transaction instead of the database.
+pub(crate) struct TxSqlLayer;
+
+#[async_trait]
+impl StepLayer for TxSqlLayer {
+    async fn call(&self, mut req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure> {
+        let open = req.options.transaction.as_ref().and_then(TxBlock::running);
+        if let (Some(_), Some(open)) = (&req.sql, open) {
+            let read_only = !req.handler.contract().effects.iter().any(|e| e == "db");
+            req.sql = Some(Arc::new(BlockSql {
+                tx: Arc::clone(&open.tx),
+                read_only,
+            }));
+        }
+        next.run(req).await
+    }
+}
+
+/// The block's transaction lent to one node; `read_only` for `db.read` nodes.
+struct BlockSql {
+    tx: Arc<dyn SqlTransaction>,
+    read_only: bool,
+}
+
+#[async_trait]
+impl SqlGateway for BlockSql {
+    async fn run(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
+        self.tx.run(statements, self.read_only).await
+    }
+
+    async fn read(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
+        self.tx.run(statements, true).await
+    }
+}

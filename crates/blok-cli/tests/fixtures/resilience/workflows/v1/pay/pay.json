@@ -1,0 +1,13 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "Pay",
+  "version": "1.0.0",
+  "description": "Two charges with a pause between them; durable, since charge writes the database.",
+  "trigger": { "http": { "method": "POST", "path": "/pay", "status": 200 } },
+  "steps": [
+    { "name": "first", "node": "pay/charge@1", "inputs": { "order": "${request.body.order}", "step": "first", "holdMs": "${request.body.hold}" } },
+    { "name": "pause", "node": "pay/slow@1", "inputs": { "ms": "${request.body.ms}" } },
+    { "name": "second", "node": "pay/charge@1", "inputs": { "order": "${request.body.order}", "step": "second", "holdMs": "${request.body.hold}" } }
+  ],
+  "result": { "first": "${first.recorded}", "second": "${second.recorded}" }
+}

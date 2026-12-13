@@ -18,7 +18,8 @@ use blok_engine::{
     StudioMetadataStore, SystemClock, TraceStore,
 };
 use blok_http::{
-    Authenticator, HttpBinding, http_binding, openapi_document, validate_auth_bindings,
+    Authenticator, HttpBinding, IdempotencyKeys, http_binding, openapi_document,
+    validate_auth_bindings, validate_idempotency_bindings,
 };
 use blok_triggers::{
     AxumHttpConfig, McpConfig, McpServer, SystemBinaryProbe, build_http_router, mcp_axum_router,
@@ -114,6 +115,7 @@ pub struct BlokServerBuilder {
     trace_store: Option<Arc<dyn TraceStore>>,
     metadata_store: Option<Arc<dyn StudioMetadataStore>>,
     journal: Option<Arc<dyn RunJournal>>,
+    http_idempotency: Option<Arc<dyn IdempotencyKeys>>,
     metrics_registry: Option<Arc<PrometheusMetricsRegistry>>,
     realtime_hub: Arc<RealtimeHub>,
     runtime_manager: Arc<RuntimeManager>,
@@ -152,6 +154,7 @@ impl BlokServerBuilder {
             trace_store: None,
             metadata_store: None,
             journal: None,
+            http_idempotency: None,
             metrics_registry: None,
             realtime_hub: Arc::new(RealtimeHub::new()),
             runtime_manager: Arc::new(RuntimeManager::with_builtin_catalog()),
@@ -222,6 +225,12 @@ impl BlokServerBuilder {
         self
     }
 
+    /// Where HTTP `Idempotency-Key` records live (ADR 0028); routes with `idempotency` need it.
+    pub fn http_idempotency(mut self, keys: Arc<dyn IdempotencyKeys>) -> Self {
+        self.http_idempotency = Some(keys);
+        self
+    }
+
     /// Opt-in: exposes `GET /metrics` in Prometheus text format `0.0.4`.
     pub fn metrics_registry(mut self, registry: Arc<PrometheusMetricsRegistry>) -> Self {
         self.metrics_registry = Some(registry);
@@ -277,6 +286,8 @@ impl BlokServerBuilder {
                     authenticator: self.authenticator.clone(),
                     clock: Arc::clone(&self.clock),
                     log: Arc::clone(&self.log),
+                    idempotency: self.http_idempotency.clone(),
+                    runs: self.journal.clone(),
                 },
             ))
             .merge(openapi_router(openapi.clone()));
@@ -373,6 +384,16 @@ impl BlokServerBuilder {
                 ErrorCategory::Configuration,
             )
         })?;
+        validate_idempotency_bindings(&bindings, self.http_idempotency.is_some()).map_err(
+            |msg| {
+                BlokError::new(
+                    "missing_idempotency_store",
+                    msg,
+                    "server",
+                    ErrorCategory::Configuration,
+                )
+            },
+        )?;
         Ok(bindings)
     }
 

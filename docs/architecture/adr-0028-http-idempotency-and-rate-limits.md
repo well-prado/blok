@@ -1,0 +1,166 @@
+# ADR 0028: `Idempotency-Key` and rate limits on http triggers
+
+- Status: Accepted
+- Date: 2026-12-13
+- Scope: `blok-domain` (`HttpTrigger`, its JSON Schema), `blok-http` (`answer`, `idempotency`,
+  `rate_limit`, OpenAPI), `blok-store-sql` (`blok_idempotency`), `blok-triggers` (axum adapter),
+  `blok-server` (builder)
+
+## Context
+
+A payment gateway on BLOK (`~/Projects/blok-pagamentos`, PAG-4) needs two things from an http route:
+
+- A double click, a client retry after a timeout, or a mobile app resending on reconnect must not charge
+  twice. The engine already keeps a run per key (`run_key`, ADR 0022), but no trigger set one, and a key
+  only blocked a second run *while* the first was open: after it ended, the same key started a new run.
+- A card-testing bot or a buggy client must get 429, not the PSP.
+
+## Decision
+
+### Configuration
+
+```json
+"trigger": { "http": {
+  "method": "POST", "path": "/checkout/:session/pay",
+  "auth": { "mode": "required" },
+  "idempotency": { "required": true, "ttl": "24h" },
+  "rateLimit": { "limit": 10, "per": "1m", "by": "subject" }
+} }
+```
+
+- `idempotency.required`: a request without `Idempotency-Key` gets 400 `idempotency_key_required`. When
+  false, a request with the header is idempotent and one without runs as before.
+- `idempotency.ttl` (default `24h`): how long an answer is kept for replay, counted from the end of the
+  request. A key reused after that is a new request.
+- `rateLimit.by`: `subject` (default; the client's address when the caller is anonymous) or `ip`.
+- Both objects refuse unknown fields; the workflow JSON Schema now describes `trigger.http` with
+  `additionalProperties: false`, so an editor flags `"idempotncy"` instead of silently dropping the guard.
+  A bad duration or a zero limit stops `serve`/`dev` at boot.
+
+### Idempotency: one record per key, the run journal as the truth
+
+The key's scope is the route (`POST /checkout/:session/pay`) and the caller (tenant and subject; empty for
+anonymous callers). Its record is one row of the existing `blok_idempotency` table (`runtime_kind =
+'http.trigger'`, `step_id` = the route), so no migration. The record holds the SHA-256 of the request's
+params, query and body (parsed JSON, keys sorted, so a client that reorders fields sends the same request),
+a run id, and, once the request is over, the answer: status, headers, body.
+
+1. **Claim.** One `INSERT … ON CONFLICT DO UPDATE … WHERE expired`. A new key costs this one statement. A
+   pending record has no expiry, so only a settled answer can run out.
+2. **Run.** The claimant runs the workflow with that run id and `run_key` = `"<route> <key> <tenant>/<subject>"`
+   (visible in Studio, and usable by `/__blok/api/keys/:key/signals/:name`). A run with a key is always
+   journaled (ADR 0022), whatever its effects.
+3. **Settle.** The answer is written with `UPDATE … WHERE value_json = <the pending record>` (compare and set)
+   and kept for `ttl`.
+
+A request that finds the key taken:
+
+| The record | The answer |
+|---|---|
+| another hash | 422 `idempotency_key_reused` |
+| settled | the stored answer, with `Idempotent-Replayed: true` |
+| pending, its run open, the first request answered 202 (suspended or retrying) | that 202 again, with `Idempotent-Replayed: true` |
+| pending, its run open, no answer yet (the first request is still in it) | 409 `idempotency_key_in_use`, `Retry-After: 1`, `runId` |
+| pending, its run over | the answer the run gives (output, or its error mapped through the trigger's `errors`); settled now |
+| pending, no run after 60 s (`CLAIM_GRACE_MS`) | the claimant died before starting: this request runs it, **with the same run id** |
+
+Why 409 and not wait: a waiting request holds a connection and a worker slot per retry, and a client retry
+storm would pile up behind one slow PSP call; the IETF draft (`draft-ietf-httpapi-idempotency-key-header`)
+answers 409 too. The body carries the `runId`, so a client that lost a 202 can still follow its run.
+
+When is an answer final? When the run is over. A business error (402 `card_declined`) is final and replayed;
+a client must send a new key to try again, which is what keeps an ambiguous failure from becoming a second
+charge. A suspended run (202) and a run released for a retry (ADR 0022) are not over: the 202 is kept
+in the record as an interim answer, never as the final one. Until the run ends a retry gets that 202
+again; once it ends, the run's own outcome, which is then settled. A request that ran nothing
+(the run never started, for example the database refused `start_run`) frees the key.
+
+### A run released for a retry answers 202, not 500
+
+With Postgres down for 40 s, 8 of 1,028 clients got a 500 while their payment completed later: the
+engine had released the durable run for a retry (ADR 0022), and `answer()` turned that error into a 500,
+which a client retries, maybe with a new key. The engine now says so with the code `run_retrying` and
+the run id in its details; `answer()` maps exactly that code to `202 {"status": "retrying", "runId"}`,
+like a suspended run, and every other error keeps its status. With an `Idempotency-Key`, the key stays
+pending: a retry gets the same 202 while the run goes on, then the run's own answer (a test: the first
+answer is `run_retrying`, a worker completes the run, the same key returns 200 with its output).
+
+Why the journal and not only the record: a process can die after its run ended and before it wrote the
+answer, or in the middle of the run (a worker then finishes it, ADR 0022). The record still says pending,
+and the journal says how the run ended, so the retry answers from it instead of running again. Reusing the
+run id on takeover makes the lease (ADR 0022) arbitrate a claimant that was only slow: two executions that
+start the same run cannot both hold it (`lease_lost`, answered 409).
+
+What is left:
+
+- A claimant stalled more than 60 s between its claim and `start_run` (a frozen process) whose takeover
+  finished first would resume the finished run: its steps come from the journal, so a completed run repeats
+  nothing; a failed one retries its failed step once more.
+- A run released for a retry needs `serve --workers` to finish; without workers its key answers 202 until
+  someone runs it.
+- An engine without a journal (`blok-ffi`, embedded uses) has no run to look at: a failed request's answer
+  is settled at once, and a key whose request died is taken over after the grace.
+- On a public route all anonymous callers share one scope: keys must be unguessable (a UUID v4). A guessed
+  key with a different body gets 422; with the same body, the same answer.
+
+### Rate limits: GCRA in memory, per replica
+
+Each route keeps, per caller, one integer: the time its allowance is full again (GCRA, the generic cell
+rate algorithm). A caller gets a burst of `limit`, then one request every `per / limit`; the next gets 429
+`rate_limited` with `Retry-After` in whole seconds. A refused request spends nothing. No timer and no task:
+callers whose allowance is full are swept when the map doubles (amortized O(1)).
+
+The caller is the authenticated subject (`by: "subject"`), else the client's address: the TCP peer, or,
+when the peer is a proxy on a private, loopback or link-local network (or unknown), the **last**
+`X-Forwarded-For` entry, the one that proxy appended; a client cannot pick it. IPv6 callers count by /64.
+
+**Several replicas.** Each replica counts on its own, so N replicas behind a load balancer let a caller
+through up to N × `limit`. Divide the limit by the replica count, or put the global limit at the edge.
+A shared counter would cost a database round trip on every request of the route; the limiter costs
+about 0.1 µs (see the numbers below). Restarting a replica resets its counters.
+
+### Wiring
+
+- `AnswerOptions` gains `idempotency` (the `IdempotencyKeys` port), `runs` (the run journal) and
+  `client_ip`; `HttpBinding` gains the parsed policy and the route's limiter. `answer()` checks the
+  signature, then auth, then the rate limit, then the key.
+- `IdempotencyKeys` (claim, settle, release by compare and set) lives in `blok-http`; `SqlStore` implements
+  it, so `blok-store-sql` now depends on `blok-http`. It also sweeps expired `blok_idempotency` rows, the
+  engine's step results included, in a background task once a minute per process.
+- `BlokServerBuilder::http_idempotency(keys)`; `build()` refuses to boot when a route has `idempotency` and
+  no store was given (`missing_idempotency_store`).
+- The OpenAPI document lists the `Idempotency-Key` header and the 409, 422 and 429 answers.
+
+## Numbers
+
+`BLOK_BENCH=1 cargo test --release -p blok-triggers --test http_guards bench -- --nocapture`: 2,000
+sequential requests through the axum router in process (no TCP), best of three interleaved rounds. One
+step with `effects: ["network"]` and the store as journal and trace store, as `dev` and `serve` wire them,
+so the plain route's run is journaled too and the difference is what the key adds. Apple M-series,
+SQLite file (WAL) and Postgres on localhost.
+
+| Per request | SQLite file | Postgres |
+|---|---|---|
+| the route, no guard (a journaled run) | 509 µs | 1,171 µs |
+| with `rateLimit` | 530 µs (+21, noise) | 1,107 µs (−64, noise) |
+| with `idempotency`, a new key | 907 µs (+398) | 1,595 µs (+424) |
+| with `idempotency`, a replay | 48 µs | 247 µs |
+
+- The rate limiter's check is 56 to 132 ns (1,000 callers, a tight loop), below the noise of a request.
+- A new key adds two writes, the claim and the settle, about 0.4 ms in all. A replay answers from one
+  claim attempt and a read: 10 times cheaper than running the route on SQLite, 5 times on Postgres.
+- An engine without a trace store (`blok-ffi`, embedded uses) gives an HTTP call no run id, so it does
+  not journal an unkeyed run; a keyed run is always journaled, so there the key also pays for the
+  journal (the first row's cost).
+
+## Consequences
+
+- A payment route opts in with two lines and gets exactly-once answers per key across restarts and
+  replicas, with the run journal as the record of what happened.
+- `blokctl dev`/`serve` must pass the store (`.http_idempotency(sql)`) and serve with connect info
+  (`into_make_service_with_connect_info::<SocketAddr>()`), or a direct client could pick its rate-limit
+  address with `X-Forwarded-For`.
+- Workflows written in TypeScript or Rust (ADR 0023) cannot set `idempotency` or `rateLimit` yet: their
+  `http` options are a closed list in `blok-lower` and `.blok/workflow.d.ts`.
+- Not done: a cluster-wide rate limit, `RateLimit-*` headers, metrics for replays, 409s and 429s (they are
+  not logged either, so an attack does not flood the log).

@@ -1,8 +1,16 @@
-//! Production HS256 JWT `Authenticator` using constant-time HMAC-SHA256 verification.
+//! Production JWT `Authenticator` (ADR 0030).
 //!
-//! Validates `alg == "HS256"`, signature in constant time, optional `exp` / `nbf` timestamps
-//! against an injected `Clock`, and maps standard claims (`sub`, `tenant_id`/`tenantId`,
-//! `roles`, `scope`/`scopes`) into `blok_domain::Principal`.
+//! - HS256 with a current secret plus previous ones kept for verification only, so a secret
+//!   rotates without logging anyone out. A token's `kid` picks the secret; a token without one
+//!   (issued before ADR 0030) is tried against each.
+//! - RS256 and ES256 against a JWKS URL ([`JwksCache`]), for logins issued by an external
+//!   provider. A key is bound to its algorithm, so an HS256 token "signed" with a public key never
+//!   verifies.
+//! - Every token carries `exp`; `nbf`, `iat`, `iss`, `aud` and a maximum age are checked against
+//!   an injected `Clock`, with the leeway of [`JwtPolicy`].
+//! - Standard claims (`sub`, `tenant_id`/`tenantId`, `roles`, `scope`/`scopes`) map to `Principal`.
+
+mod jwks;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -14,32 +22,169 @@ use blok_domain::Principal;
 use blok_engine::{Clock, SystemClock};
 use serde_json::{Map, Value, json};
 
-use crate::handler::{Authenticator, HttpRequest, parse_cookie_header};
-use crate::signature::{constant_time_eq, header_first, hmac_sha256};
+pub use jwks::{
+    JWKS_COOLDOWN_MS, JWKS_MAX_BYTES, JWKS_MAX_KEYS, JWKS_TTL_MS, JwksCache, JwksFetcher,
+};
 
-/// Constant-time HS256 JWT authenticator supporting `Authorization: Bearer`, HTTP-only session
-/// cookies (`session-id`, `blok_session`, or custom names), and signed `X-API-Key` headers.
-pub struct JwtHs256Authenticator {
+use crate::handler::{Authenticator, HttpRequest, parse_cookie_header};
+use crate::signature::{constant_time_eq, header_first, hmac_sha256, sign_hmac_hex};
+
+/// Longest compact token read; a longer one is refused before any decoding.
+const MAX_TOKEN_LEN: usize = 8 * 1024;
+const MAX_KID_LEN: usize = 256;
+
+/// The signing algorithms accepted. Anything else (`none`, `HS512`, `PS256`, ...) is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Alg {
+    Hs256,
+    Rs256,
+    Es256,
+}
+
+/// Claim checks beyond the signature. `Default` is strict: no leeway, no `iss`, `aud` or age
+/// check; `blokctl serve` sets a 30 s leeway (`BLOK_JWT_LEEWAY_SECONDS`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct JwtPolicy {
+    /// Seconds of clock skew tolerated on `exp`, `nbf` and `iat`.
+    pub leeway_secs: u64,
+    /// Required `iss` claim.
+    pub issuer: Option<String>,
+    /// Required `aud` claim: the string itself, or one entry of an array.
+    pub audience: Option<String>,
+    /// Oldest `iat` accepted, in seconds. When set, a token without `iat` is refused.
+    pub max_age_secs: Option<u64>,
+}
+
+struct HsKey {
+    kid: String,
     secret: Vec<u8>,
+}
+
+impl HsKey {
+    fn new(secret: Vec<u8>) -> Self {
+        Self {
+            kid: hs256_kid(&secret),
+            secret,
+        }
+    }
+}
+
+/// The `kid` of an HS256 secret: 16 hex characters of `HMAC-SHA256(secret, "blok-kid")`. Issuers
+/// holding the secret (`@blok/auth`) derive it with no configuration, and it tells an attacker
+/// nothing a token signed with the secret does not.
+pub fn hs256_kid(secret: &[u8]) -> String {
+    sign_hmac_hex(secret, b"blok-kid")[..16].to_owned()
+}
+
+/// A compact JWS, split and decoded. Nothing in it is trusted until its signature verifies.
+struct Compact<'a> {
+    alg: Alg,
+    kid: Option<String>,
+    signing_input: &'a str,
+    signature: Vec<u8>,
+    claims: Map<String, Value>,
+}
+
+impl<'a> Compact<'a> {
+    fn parse(token: &'a str) -> Option<Self> {
+        if token.len() > MAX_TOKEN_LEN {
+            return None;
+        }
+        let (signing_input, sig_b64) = token.rsplit_once('.')?;
+        let (header_b64, payload_b64) = signing_input.split_once('.')?;
+        if payload_b64.contains('.') {
+            return None;
+        }
+        let header = decode_json(header_b64)?;
+        // RFC 7515 §4.1.11: an extension this verifier does not understand must not be ignored.
+        if header.contains_key("crit") {
+            return None;
+        }
+        let alg = match header.get("alg")?.as_str()? {
+            "HS256" => Alg::Hs256,
+            "RS256" => Alg::Rs256,
+            "ES256" => Alg::Es256,
+            _ => return None,
+        };
+        let kid = match header.get("kid") {
+            None => None,
+            Some(Value::String(kid)) if kid.len() <= MAX_KID_LEN => Some(kid.clone()),
+            Some(_) => return None,
+        };
+        Some(Self {
+            alg,
+            kid,
+            signing_input,
+            signature: B64URL.decode(sig_b64).ok()?,
+            claims: decode_json(payload_b64)?,
+        })
+    }
+}
+
+fn decode_json(b64: &str) -> Option<Map<String, Value>> {
+    serde_json::from_slice(&B64URL.decode(b64).ok()?).ok()
+}
+
+/// JWT authenticator reading `Authorization: Bearer`, signed `X-API-Key` headers and HTTP-only
+/// session cookies (`session-id`, `blok_session`, or custom names).
+pub struct JwtAuthenticator {
+    hs_keys: Vec<HsKey>,
+    jwks: Option<Arc<JwksCache>>,
+    policy: JwtPolicy,
     clock: Arc<dyn Clock>,
     cookie_names: Vec<String>,
 }
 
-impl std::fmt::Debug for JwtHs256Authenticator {
+/// Its name before ADR 0030, when only HS256 was accepted.
+pub type JwtHs256Authenticator = JwtAuthenticator;
+
+impl std::fmt::Debug for JwtAuthenticator {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("JwtHs256Authenticator")
-            .field("secret_len", &self.secret.len())
+        let kids: Vec<&str> = self.hs_keys.iter().map(|k| k.kid.as_str()).collect();
+        f.debug_struct("JwtAuthenticator")
+            .field("hs256_kids", &kids)
+            .field("jwks", &self.jwks)
+            .field("policy", &self.policy)
             .finish_non_exhaustive()
     }
 }
 
-impl JwtHs256Authenticator {
+impl JwtAuthenticator {
+    /// Verifies HS256 tokens with `secret`, the one tokens are signed with (an empty one
+    /// verifies nothing).
     pub fn new(secret: impl Into<Vec<u8>>) -> Self {
         Self {
-            secret: secret.into(),
+            hs_keys: Vec::new(),
+            jwks: None,
+            policy: JwtPolicy::default(),
             clock: Arc::new(SystemClock),
             cookie_names: vec!["session-id".to_owned(), "blok_session".to_owned()],
         }
+        .with_previous_secrets([secret])
+    }
+
+    /// Also verifies tokens signed with these retired secrets, so rotating the secret logs no one
+    /// out. They verify only; nothing signs with them.
+    pub fn with_previous_secrets<I, S>(mut self, secrets: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<Vec<u8>>,
+    {
+        let secrets = secrets.into_iter().map(Into::into);
+        self.hs_keys
+            .extend(secrets.filter(|s| !s.is_empty()).map(HsKey::new));
+        self
+    }
+
+    /// Verifies RS256 and ES256 tokens with the keys of `jwks`.
+    pub fn with_jwks(mut self, jwks: Arc<JwksCache>) -> Self {
+        self.jwks = Some(jwks);
+        self
+    }
+
+    pub fn with_policy(mut self, policy: JwtPolicy) -> Self {
+        self.policy = policy;
+        self
     }
 
     pub fn with_cookie_names(mut self, names: Vec<String>) -> Self {
@@ -52,84 +197,136 @@ impl JwtHs256Authenticator {
         self
     }
 
-    /// Verifies a raw JWT string (`header.payload.signature`) and extracts its `Principal`.
-    #[allow(clippy::cast_precision_loss)]
+    /// Verifies an HS256 token (`header.payload.signature`) without I/O and extracts its
+    /// `Principal`. RS256 and ES256 tokens need [`Self::verify`], which may fetch the JWKS.
     pub fn verify_token(&self, token: &str) -> Option<Principal> {
-        if self.secret.is_empty() {
-            return None;
+        let jwt = self.parse_checked(token)?;
+        if jwt.alg == Alg::Hs256 && self.hs256_ok(&jwt) {
+            principal(jwt.claims)
+        } else {
+            None
         }
-        let mut parts = token.split('.');
-        let header_b64 = parts.next()?;
-        let payload_b64 = parts.next()?;
-        let sig_b64 = parts.next()?;
-        if parts.next().is_some() {
-            return None;
-        }
+    }
 
-        let header: Value = serde_json::from_slice(&B64URL.decode(header_b64).ok()?).ok()?;
-        if header.get("alg").and_then(Value::as_str) != Some("HS256") {
-            return None;
-        }
-
-        let signing_input = format!("{header_b64}.{payload_b64}");
-        let expected_sig = hmac_sha256(&self.secret, &[], signing_input.as_bytes());
-        let provided_sig = B64URL.decode(sig_b64).ok()?;
-        if !constant_time_eq(&expected_sig, &provided_sig) {
-            return None;
-        }
-
-        let payload: Map<String, Value> =
-            serde_json::from_slice(&B64URL.decode(payload_b64).ok()?).ok()?;
-        let now_sec = (self.clock.now_ms() as f64) / 1_000.0;
-        if let Some(exp_val) = payload.get("exp") {
-            let exp = exp_val.as_f64().filter(|v| v.is_finite())?;
-            if now_sec >= exp {
-                return None;
+    /// Verifies a token of any accepted algorithm and extracts its `Principal`.
+    pub async fn verify(&self, token: &str) -> Option<Principal> {
+        let jwt = self.parse_checked(token)?;
+        let verified = match (jwt.alg, &self.jwks) {
+            (Alg::Hs256, _) => self.hs256_ok(&jwt),
+            (alg, Some(jwks)) => {
+                let input = jwt.signing_input.as_bytes();
+                jwks.verify(alg, jwt.kid.as_deref(), input, &jwt.signature)
+                    .await
             }
+            (_, None) => false,
+        };
+        if verified {
+            principal(jwt.claims)
+        } else {
+            None
         }
-        if let Some(nbf_val) = payload.get("nbf") {
-            let nbf = nbf_val.as_f64().filter(|v| v.is_finite())?;
-            if now_sec < nbf {
-                return None;
-            }
+    }
+
+    /// Parses `token` and checks its claims first: a refusal costs no signature or key fetch.
+    fn parse_checked<'a>(&self, token: &'a str) -> Option<Compact<'a>> {
+        let jwt = Compact::parse(token)?;
+        self.claims_ok(&jwt.claims).then_some(jwt)
+    }
+
+    fn hs256_ok(&self, jwt: &Compact<'_>) -> bool {
+        let input = jwt.signing_input.as_bytes();
+        let signed_by =
+            |key: &HsKey| constant_time_eq(&hmac_sha256(&key.secret, &[], input), &jwt.signature);
+        let named = jwt.kid.as_deref();
+        match named.and_then(|kid| self.hs_keys.iter().find(|k| k.kid == kid)) {
+            Some(key) => signed_by(key),
+            // No `kid`, or one another issuer chose: try each secret (a handful at most).
+            None => self.hs_keys.iter().any(signed_by),
         }
+    }
 
-        let subject = payload
-            .get("sub")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())?
-            .to_owned();
-        let tenant_id = payload
-            .get("tenant_id")
-            .or_else(|| payload.get("tenantId"))
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned);
-        let roles = extract_string_list(payload.get("roles"));
-        let scopes = extract_scopes(&payload);
-        let claims: BTreeMap<String, Value> = payload.into_iter().collect();
-
-        Some(Principal {
-            subject,
-            tenant_id,
-            roles,
-            scopes,
-            claims,
-        })
+    #[allow(clippy::cast_precision_loss)]
+    fn claims_ok(&self, claims: &Map<String, Value>) -> bool {
+        let (Ok(Some(exp)), Ok(nbf), Ok(iat)) = (
+            timestamp(claims, "exp"),
+            timestamp(claims, "nbf"),
+            timestamp(claims, "iat"),
+        ) else {
+            return false;
+        };
+        let now = (self.clock.now_ms() as f64) / 1_000.0;
+        let leeway = self.policy.leeway_secs as f64;
+        let too_old = |max_age: u64| iat.is_none_or(|iat| now - iat > max_age as f64 + leeway);
+        if now >= exp + leeway
+            || nbf.is_some_and(|nbf| now + leeway < nbf)
+            || iat.is_some_and(|iat| iat > now + leeway)
+            || self.policy.max_age_secs.is_some_and(too_old)
+        {
+            return false;
+        }
+        let issuer = claims.get("iss").and_then(Value::as_str);
+        let iss_ok = self
+            .policy
+            .issuer
+            .as_deref()
+            .is_none_or(|iss| issuer == Some(iss));
+        let aud_ok = (self.policy.audience.as_deref())
+            .is_none_or(|aud| audience_has(claims.get("aud"), aud));
+        iss_ok && aud_ok
     }
 }
 
+/// `Ok(None)` when absent; `Err(())` when present but not a finite number (fail closed).
+fn timestamp(claims: &Map<String, Value>, name: &str) -> Result<Option<f64>, ()> {
+    claims
+        .get(name)
+        .map(|v| v.as_f64().filter(|t| t.is_finite()).ok_or(()))
+        .transpose()
+}
+
+fn audience_has(aud: Option<&Value>, wanted: &str) -> bool {
+    match aud {
+        Some(Value::String(aud)) => aud == wanted,
+        Some(Value::Array(list)) => list.iter().any(|a| a.as_str() == Some(wanted)),
+        _ => false,
+    }
+}
+
+fn principal(claims: Map<String, Value>) -> Option<Principal> {
+    let subject = claims
+        .get("sub")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())?
+        .to_owned();
+    let tenant_id = claims
+        .get("tenant_id")
+        .or_else(|| claims.get("tenantId"))
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let roles = extract_string_list(claims.get("roles"));
+    let scopes = extract_scopes(&claims);
+    let claims: BTreeMap<String, Value> = claims.into_iter().collect();
+    Some(Principal {
+        subject,
+        tenant_id,
+        roles,
+        scopes,
+        claims,
+    })
+}
+
 #[async_trait]
-impl Authenticator for JwtHs256Authenticator {
+impl Authenticator for JwtAuthenticator {
     async fn authenticate(&self, req: &HttpRequest) -> Option<Principal> {
         if let Some(header) = header_first(&req.headers, "authorization")
             && let Some((scheme, rest)) = header.split_once(' ')
             && scheme.eq_ignore_ascii_case("bearer")
-            && let Some(p) = self.verify_token(rest.trim())
+            && let Some(p) = self.verify(rest.trim()).await
         {
             return Some(p);
         }
         if let Some(api_key) = header_first(&req.headers, "x-api-key")
-            && let Some(p) = self.verify_token(api_key.trim())
+            && let Some(p) = self.verify(api_key.trim()).await
         {
             return Some(p);
         }
@@ -137,7 +334,7 @@ impl Authenticator for JwtHs256Authenticator {
             let cookies = parse_cookie_header(raw_cookie);
             for name in &self.cookie_names {
                 if let Some(tok) = cookies.get(name)
-                    && let Some(p) = self.verify_token(tok)
+                    && let Some(p) = self.verify(tok).await
                 {
                     return Some(p);
                 }
@@ -147,13 +344,25 @@ impl Authenticator for JwtHs256Authenticator {
     }
 }
 
-/// Signs a JSON payload object as a compact HS256 JWT (for testing and local token tooling).
+/// Signs `payload` as a compact HS256 JWT carrying the secret's `kid` (tests and local token
+/// tooling). A payload without `exp` gets one an hour ahead: every token must expire.
 pub fn sign_jwt_hs256(secret: &[u8], payload: &Value) -> String {
-    let header_b64 = B64URL.encode(json!({ "alg": "HS256", "typ": "JWT" }).to_string());
-    let payload_b64 = B64URL.encode(payload.to_string());
-    let signing_input = format!("{header_b64}.{payload_b64}");
-    let sig = hmac_sha256(secret, &[], signing_input.as_bytes());
-    let sig_b64 = B64URL.encode(sig);
+    let mut payload = payload.clone();
+    if let Some(claims) = payload.as_object_mut()
+        && !claims.contains_key("exp")
+    {
+        claims.insert(
+            "exp".to_owned(),
+            json!(SystemClock.now_ms() / 1_000 + 3_600),
+        );
+    }
+    let header = json!({ "alg": "HS256", "typ": "JWT", "kid": hs256_kid(secret) });
+    let signing_input = format!(
+        "{}.{}",
+        B64URL.encode(header.to_string()),
+        B64URL.encode(payload.to_string())
+    );
+    let sig_b64 = B64URL.encode(hmac_sha256(secret, &[], signing_input.as_bytes()));
     format!("{signing_input}.{sig_b64}")
 }
 

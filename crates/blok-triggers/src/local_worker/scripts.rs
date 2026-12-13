@@ -1,8 +1,18 @@
 //! The bootstraps the JavaScript and Python workers run (ADR 0019).
 
 pub(super) const JS_WORKER_SCRIPT: &str = r#"
+import { writeSync } from "node:fs";
 import readline from "node:readline";
 import { pathToFileURL } from "node:url";
+
+// An error no request caught leaves the worker in an unknown state: it dies, so the host fails the
+// requests in flight with worker_lost and starts a fresh one (Bun would otherwise keep running).
+const die = (err) => {
+  writeSync(2, `blok worker: uncaught ${err?.stack ?? err}\n`);
+  process.exit(1);
+};
+process.on("uncaughtException", die);
+process.on("unhandledRejection", die);
 
 const protoWrite = process.stdout.write.bind(process.stdout);
 const frame = (obj) => protoWrite("\x1e" + JSON.stringify(obj) + "\n");

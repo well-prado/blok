@@ -365,7 +365,10 @@ fn serve() {
     let handlers = HANDLERS.get_or_init(registry);
     while let Some((id, line)) = next(Want::Request) {
         REQUEST.with(|r| r.set(id));
-        let payload = handle(handlers, line.trim());
+        // A panic past the handler's own (its output's `Serialize`) must not end this thread
+        // with the request unanswered.
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handle(handlers, line.trim())))
+            .unwrap_or_else(|panic| failure("node_runtime_error", &panic_message(panic)));
         REQUEST.with(|r| r.set(None));
         respond(id, &payload);
     }

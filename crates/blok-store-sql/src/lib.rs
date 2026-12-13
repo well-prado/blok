@@ -5,14 +5,18 @@
 //! LSP Store Conformance & Crash-Replay Chaos Suite.
 #![forbid(unsafe_code)]
 
+mod app_migrations;
 mod dispatch;
 mod gateway;
 mod idempotency;
 mod journal;
 mod leases;
 mod metadata;
+mod retention;
 mod schema;
 mod store;
 mod trace;
 
+pub use app_migrations::{APP_SCOPE, AppMigration, AppliedMigration};
+pub use retention::{RETENTION_BATCH, RetentionReport};
 pub use store::SqlStore;

@@ -1,0 +1,18 @@
+{
+  "id": "pay/slow@1",
+  "description": "Waits ms milliseconds and changes nothing, so a process can be killed in the middle of a run.",
+  "effects": [],
+  "errors": [],
+  "input": {
+    "type": "object",
+    "properties": { "ms": { "type": "integer" } },
+    "required": ["ms"],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": { "waited": { "type": "integer" } },
+    "required": ["waited"],
+    "additionalProperties": false
+  }
+}

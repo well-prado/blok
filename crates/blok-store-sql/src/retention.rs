@@ -1,0 +1,341 @@
+//! Retention (ADR 0029): deletes what a project no longer needs, in small batches, so no lock is
+//! held long:
+//! - finished runs older than the retention age, with every row keyed by their id;
+//! - traces of runs with no journal (`"durable": false`) older than the age;
+//! - stored plans no run references, once a newer plan of their workflow exists;
+//! - idempotency rows past their expiry.
+//!
+//! A run is finished only in a status of [`FINISHED`]; any other status, including one added
+//! later, is kept.
+
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
+use std::time::{Duration, Instant};
+
+use blok_domain::BlokError;
+use blok_engine::ConcurrencyLeaseStore;
+use sqlx::AnyConnection;
+
+use crate::store::{SqlStore, map_sql_err, now_ms, to_i64};
+
+/// Statuses a run never leaves. Must match the predicate of the `blok_runs_finished` index.
+const FINISHED: &str = "('completed', 'failed', 'compensated', 'abandoned')";
+
+/// Tables keyed by `run_id` whose rows go with their run. A table that adds rows to a run (a
+/// deadline, a child) adds itself here.
+const RUN_TABLES: &[&str] = &[
+    "blok_run_steps",
+    "blok_run_events",
+    "blok_run_undos",
+    "blok_run_signals",
+    "blok_trace_spans",
+    "blok_trace_runs",
+];
+
+/// Traces of runs with no journal row older than `$1`; returns their ids.
+const UNJOURNALED_TRACES: &str = "DELETE FROM blok_trace_runs WHERE run_id IN (
+    SELECT t.run_id FROM blok_trace_runs t
+    WHERE t.started_at_ms < $1
+      AND NOT EXISTS (SELECT 1 FROM blok_runs r WHERE r.run_id = t.run_id)
+    LIMIT $2) RETURNING run_id";
+
+const UNUSED_PLANS: &str = "DELETE FROM blok_workflow_plans WHERE plan_hash IN (
+    SELECT p.plan_hash FROM blok_workflow_plans p
+    WHERE p.created_at_ms < $1
+      AND NOT EXISTS (SELECT 1 FROM blok_runs r WHERE r.plan_hash = p.plan_hash)
+      AND EXISTS (SELECT 1 FROM blok_workflow_plans n
+                  WHERE n.workflow_id = p.workflow_id AND n.created_at_ms > p.created_at_ms)
+    LIMIT $2)";
+
+const EXPIRED_IDEMPOTENCY: &str = "DELETE FROM blok_idempotency
+    WHERE (workflow, step_id, runtime_kind, idem_key) IN (
+        SELECT workflow, step_id, runtime_kind, idem_key FROM blok_idempotency
+        WHERE expires_at_ms IS NOT NULL AND expires_at_ms <= $1 LIMIT $2)";
+
+/// Rows of each kind one batch deletes, each kind in its own short transaction.
+pub const RETENTION_BATCH: u64 = 500;
+
+/// How often a replica tries to run a pass, and how long its lease on the pass lasts.
+const PERIOD: Duration = Duration::from_secs(600);
+const FIRST_PASS_AFTER: Duration = Duration::from_secs(5);
+const LEASE_MS: u64 = 60_000;
+const LEASE: (&str, &str) = ("blok.retention", "pass");
+
+/// Rows one retention step or pass deleted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RetentionReport {
+    pub runs: u64,
+    pub traces: u64,
+    pub plans: u64,
+    pub idempotency: u64,
+}
+
+impl RetentionReport {
+    fn add(&mut self, other: Self) {
+        self.runs += other.runs;
+        self.traces += other.traces;
+        self.plans += other.plans;
+        self.idempotency += other.idempotency;
+    }
+
+    /// Whether a kind filled its batch, so more may be left.
+    fn full(&self) -> bool {
+        [self.runs, self.traces, self.plans, self.idempotency]
+            .iter()
+            .any(|n| *n >= RETENTION_BATCH)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl SqlStore {
+    /// Deletes everything older than `cutoff_ms` (idempotency rows: expired at `now_ms`), batch
+    /// after batch, until nothing is left.
+    pub async fn retention_pass(
+        &self,
+        cutoff_ms: u64,
+        now_ms: u64,
+    ) -> Result<RetentionReport, BlokError> {
+        let mut total = RetentionReport::default();
+        loop {
+            let step = self.retention_step(cutoff_ms, now_ms).await?;
+            total.add(step);
+            if !step.full() {
+                return Ok(total);
+            }
+        }
+    }
+
+    /// One batch of each kind, each in its own transaction.
+    pub async fn retention_step(
+        &self,
+        cutoff_ms: u64,
+        now_ms: u64,
+    ) -> Result<RetentionReport, BlokError> {
+        let cutoff = to_i64(cutoff_ms);
+        let runs = self
+            .delete_batch(&finished_runs(self.is_postgres), cutoff)
+            .await?;
+        // A durable run's trace went with its run; these are runs with no journal row.
+        let traces = self.delete_batch(UNJOURNALED_TRACES, cutoff).await?;
+        Ok(RetentionReport {
+            runs,
+            traces,
+            plans: self.delete_unused_plans(cutoff).await?,
+            idempotency: self.delete_expired_idempotency(to_i64(now_ms)).await?,
+        })
+    }
+
+    /// Runs `delete` (which returns the run ids it deleted) and deletes their rows in
+    /// [`RUN_TABLES`], in one transaction.
+    async fn delete_batch(&self, delete: &str, cutoff: i64) -> Result<u64, BlokError> {
+        let err = |e: sqlx::Error| map_sql_err("retention.delete", &e);
+        let mut conn = self.conn().await?;
+        let mut tx = sqlx::Connection::begin(&mut *conn).await.map_err(err)?;
+        let ids: Vec<String> = sqlx::query_scalar(delete)
+            .bind(cutoff)
+            .bind(to_i64(RETENTION_BATCH))
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(err)?;
+        if !ids.is_empty() {
+            delete_run_rows(&mut tx, &ids).await?;
+        }
+        tx.commit().await.map_err(err)?;
+        Ok(u64::try_from(ids.len()).unwrap_or(u64::MAX))
+    }
+
+    /// Plans no run references. The newest plan of each workflow stays: an engine that stored it
+    /// once keeps using it without storing it again (`Engine::store_plan`).
+    async fn delete_unused_plans(&self, cutoff: i64) -> Result<u64, BlokError> {
+        sqlx::query(UNUSED_PLANS)
+            .bind(cutoff)
+            .bind(to_i64(RETENTION_BATCH))
+            .execute(&mut *self.conn().await?)
+            .await
+            .map(|done| done.rows_affected())
+            .map_err(|e| map_sql_err("retention.plans", &e))
+    }
+
+    async fn delete_expired_idempotency(&self, now: i64) -> Result<u64, BlokError> {
+        sqlx::query(EXPIRED_IDEMPOTENCY)
+            .bind(now)
+            .bind(to_i64(RETENTION_BATCH))
+            .execute(&mut *self.conn().await?)
+            .await
+            .map(|done| done.rows_affected())
+            .map_err(|e| map_sql_err("retention.idempotency", &e))
+    }
+
+    /// Every `PERIOD`, the replica holding the retention lease deletes what is older than `age`,
+    /// so replicas under `serve --workers` take turns. Aborting the task rolls back the batch in
+    /// flight.
+    pub fn spawn_retention(&self, age: Duration) -> tokio::task::JoinHandle<()> {
+        let store = self.clone();
+        let mut hasher = RandomState::new().build_hasher();
+        hasher.write_u32(std::process::id());
+        let owner = format!("blok-retention-{:016x}", hasher.finish());
+        tokio::spawn(async move {
+            tokio::time::sleep(FIRST_PASS_AFTER).await;
+            loop {
+                if let Err(err) = store.leased_pass(&owner, age).await {
+                    eprintln!("[blok-retention] pass failed: {}", err.message);
+                }
+                tokio::time::sleep(PERIOD).await;
+            }
+        })
+    }
+
+    async fn leased_pass(&self, owner: &str, age: Duration) -> Result<(), BlokError> {
+        let started = Instant::now();
+        let age_ms = u64::try_from(age.as_millis()).unwrap_or(u64::MAX);
+        let mut total = RetentionReport::default();
+        loop {
+            let now = now_ms();
+            // Taken, then renewed before every step; another replica holding it skips the pass.
+            if !self
+                .acquire(LEASE.0, LEASE.1, 1, owner, LEASE_MS, now)
+                .await?
+            {
+                return Ok(());
+            }
+            let step = self.retention_step(now.saturating_sub(age_ms), now).await?;
+            total.add(step);
+            if !step.full() {
+                break;
+            }
+        }
+        self.release(LEASE.0, LEASE.1, owner).await?;
+        if !total.is_empty() {
+            eprintln!(
+                "[blok-retention] deleted {} runs, {} traces, {} plans and {} expired idempotency rows in {} ms",
+                total.runs,
+                total.traces,
+                total.plans,
+                total.idempotency,
+                started.elapsed().as_millis()
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Deletes a batch of finished runs older than `$1` and returns their ids. Postgres locks the rows
+/// it picks, skipping one another transaction holds (an abandon in flight): the next pass takes
+/// it. Repeating the status test outside would make SQLite search every finished run by status.
+/// SQLite names the index: with no statistics it would search `idx_blok_runs_wakeup` by status,
+/// reading every finished run to find the old ones.
+fn finished_runs(postgres: bool) -> String {
+    let (index, skip_locked) = if postgres {
+        ("", " FOR UPDATE SKIP LOCKED")
+    } else {
+        (" INDEXED BY blok_runs_finished", "")
+    };
+    format!(
+        "DELETE FROM blok_runs WHERE run_id IN (SELECT run_id FROM blok_runs{index}
+         WHERE status IN {FINISHED} AND updated_at_ms < $1 LIMIT $2{skip_locked})
+         RETURNING run_id"
+    )
+}
+
+/// Deletes the rows of `ids` in every [`RUN_TABLES`] table.
+async fn delete_run_rows(conn: &mut AnyConnection, ids: &[String]) -> Result<(), BlokError> {
+    let list = (1..=ids.len())
+        .map(|i| format!("${i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    for table in RUN_TABLES {
+        let sql = format!("DELETE FROM {table} WHERE run_id IN ({list})");
+        let mut query = sqlx::query(&sql).persistent(false);
+        for id in ids {
+            query = query.bind(id);
+        }
+        query
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| map_sql_err("retention.run_rows", &e))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use blok_engine::{ConcurrencyLeaseStore, SqlGateway, SqlStatement};
+    use serde_json::{Value, json};
+
+    use super::{
+        EXPIRED_IDEMPOTENCY, LEASE, LEASE_MS, UNJOURNALED_TRACES, UNUSED_PLANS, finished_runs,
+    };
+    use crate::store::{SqlStore, now_ms};
+
+    async fn sql(store: &SqlStore, text: &str) -> Vec<Value> {
+        let st = SqlStatement {
+            sql: text.to_owned(),
+            params: Vec::new(),
+            expect: None,
+        };
+        let out = store.run(&[st]).await.unwrap();
+        out[0].rows.iter().cloned().map(Value::Object).collect()
+    }
+
+    #[tokio::test]
+    async fn a_replica_holding_the_lease_keeps_the_others_out() {
+        let store = SqlStore::in_memory_sqlite().await.unwrap();
+        sql(
+            &store,
+            "INSERT INTO blok_runs (run_id, workflow_id, status, input_json, created_at_ms,
+                updated_at_ms) VALUES ('r1', 'wf@1', 'completed', '{}', 1, 1)",
+        )
+        .await;
+        let count = "SELECT COUNT(*) AS n FROM blok_runs";
+        let (scope, key) = LEASE;
+        let now = now_ms();
+        assert!(
+            store
+                .acquire(scope, key, 1, "other", LEASE_MS, now)
+                .await
+                .unwrap()
+        );
+        let age = std::time::Duration::from_secs(3600);
+        store.leased_pass("me", age).await.unwrap();
+        assert_eq!(sql(&store, count).await, [json!({ "n": 1 })]);
+        store.release(scope, key, "other").await.unwrap();
+        store.leased_pass("me", age).await.unwrap();
+        assert_eq!(sql(&store, count).await, [json!({ "n": 0 })]);
+        assert_eq!(
+            store.active_count(scope, key, now).await.unwrap(),
+            0,
+            "released"
+        );
+    }
+
+    /// Every batch searches an index; none scans a table that grows with traffic.
+    #[tokio::test]
+    async fn sqlite_retention_reads_through_indexes() {
+        let store = SqlStore::in_memory_sqlite().await.unwrap();
+        for (text, index) in [
+            (finished_runs(false).as_str(), "blok_runs_finished"),
+            (UNJOURNALED_TRACES, "idx_blok_trace_runs_started"),
+            (UNUSED_PLANS, "blok_runs_plan"),
+            (EXPIRED_IDEMPOTENCY, "idx_blok_idempotency_exp"),
+        ] {
+            let text = text.replace("$1", "5").replace("$2", "500");
+            let plan: Vec<String> = sql(&store, &format!("EXPLAIN QUERY PLAN {text}"))
+                .await
+                .iter()
+                .map(|row| row["detail"].as_str().unwrap().to_owned())
+                .collect();
+            assert!(plan.iter().any(|d| d.contains(index)), "{index}: {plan:?}");
+            // Only the plans table, one row per workflow version, is read whole.
+            assert!(
+                plan.iter().all(|d| !d.contains("idx_blok_runs_wakeup")
+                    && (!d.starts_with("SCAN") || d == "SCAN p")),
+                "{plan:?}"
+            );
+        }
+    }
+}

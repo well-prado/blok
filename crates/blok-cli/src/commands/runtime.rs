@@ -127,6 +127,7 @@ fn init_project(
         observability: ProjectObservabilityConfig::default(),
         defaults: ProjectDefaultsConfig::default(),
         env: Vec::new(),
+        retention: None,
     }
     .save(project_dir)?;
     write_starter_files(project_dir, starter)?;

@@ -12,6 +12,8 @@ workspace = true
 [dependencies]
 blok-domain.workspace = true
 blok-engine.workspace = true
+# `IdempotencyKeys`, the port of HTTP `Idempotency-Key` records (ADR 0028).
+blok-http.workspace = true
 async-trait.workspace = true
 futures.workspace = true
 serde_json.workspace = true

@@ -128,6 +128,7 @@ where
             connections: ctx.connections.clone(),
             run_id: ctx.run_id.clone(),
             step_key: ctx.step_key.clone(),
+            attempt: ctx.attempt,
             sql: ctx.sql.clone(),
         };
         (self.func)(input, owned).await
@@ -774,6 +775,7 @@ async fn run_case_file(filename: &str) {
                 log: Arc::clone(&logger) as Arc<dyn Logger>,
                 clock: Arc::new(FixedClock(sent.now.unwrap_or(0))),
                 authenticate: None,
+                ..AnswerOptions::default()
             };
             let answered = answer(&binding, &engine, &req, &opts).await;
             assert_eq!(

@@ -9,6 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 use crate::contract::AuthPolicy;
+use crate::http_guard::{HttpIdempotency, HttpRateLimit};
 
 /// Insertion-order-preserving map for JSON step inputs (zero extra dependencies).
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -157,6 +158,12 @@ pub struct HttpTrigger {
     pub signature: Option<SignatureConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auth: Option<AuthPolicy>,
+    /// Replays the first answer to a retry with the same `Idempotency-Key` (ADR 0028).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idempotency: Option<HttpIdempotency>,
+    /// At most so many requests per caller, on each replica (ADR 0028).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rate_limit: Option<HttpRateLimit>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

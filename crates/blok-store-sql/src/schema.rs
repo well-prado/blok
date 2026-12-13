@@ -96,6 +96,21 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
             )",
         ],
     },
+    Migration {
+        version: 6,
+        name: "app_migrations_and_retention",
+        statements: &[
+            // An app migration records the checksum of the file it ran (ADR 0029).
+            "ALTER TABLE blok_schema_migrations ADD COLUMN checksum TEXT",
+            // Retention finds finished runs by age, and plans still in use, without a scan. The
+            // status list must match `retention::FINISHED` word for word, or the planner skips it.
+            "CREATE INDEX blok_runs_finished ON blok_runs (updated_at_ms)
+                WHERE status IN ('completed', 'failed', 'compensated', 'abandoned')",
+            "CREATE INDEX blok_runs_plan ON blok_runs (plan_hash)",
+            "CREATE INDEX blok_workflow_plans_age
+                ON blok_workflow_plans (workflow_id, created_at_ms)",
+        ],
+    },
 ];
 
 /// Version 1: the DDL that existed before migrations, all `IF NOT EXISTS`, so a database created

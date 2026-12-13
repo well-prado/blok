@@ -1,0 +1,928 @@
+//! ADR 0027: a workflow `transaction` block is one database transaction, and a `ctx.sql` list can
+//! assert the rows each statement touches. Every scenario runs on SQLite (a file, so a "crash"
+//! drops the connection) and on Postgres when `BLOK_TEST_POSTGRES_URL` is set.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::needless_pass_by_value
+)]
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use blok_domain::{BlokError, JsonSchema, NodeContract, Workflow};
+use blok_engine::{
+    CODE_SQL_EXPECT_FAILED, CallOptions, Engine, EngineBuilder, NodeContext, NodeHandler,
+    RunEventKind, RunJournal, RunStatus, SqlGateway, SqlStatement,
+};
+use blok_store_sql::SqlStore;
+use serde_json::{Value, json};
+
+/// What a test node does when called.
+#[derive(Clone, Copy)]
+enum Act {
+    /// Runs `input.statements` with `ctx.sql`.
+    Sql,
+    /// Fails with the declared business error `boom`.
+    Boom,
+    /// Never answers while `hang` is set: the process "dies" there.
+    Hang,
+    /// Runs `input.statements`, swallows its failure, then runs `input.then`.
+    TryThen,
+    /// Runs `input.statements`, then never answers while `hang` is set.
+    SqlThenHang,
+    /// Runs `input.statements`, then takes `input.waitMs`, as a call to a provider would.
+    SqlThenWait,
+}
+
+struct TestNode {
+    contract: NodeContract,
+    act: Act,
+    calls: Arc<AtomicU32>,
+    hang: Arc<AtomicBool>,
+    probes: Probes,
+}
+
+/// What the measurements read from inside a node: how long its first `ctx.sql` took (its wait
+/// for a connection included), and a signal once it wrote.
+#[derive(Clone, Default)]
+struct Probes {
+    sql_took: Arc<std::sync::Mutex<Vec<Duration>>>,
+    wrote: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait]
+impl NodeHandler for TestNode {
+    fn contract(&self) -> &NodeContract {
+        &self.contract
+    }
+
+    async fn run(&self, input: Value, ctx: &NodeContext) -> Result<Value, BlokError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let sql = |key: &str| -> Vec<SqlStatement> {
+            serde_json::from_value(input.get(key).cloned().unwrap_or(json!([]))).unwrap()
+        };
+        let touched = match self.act {
+            Act::Boom => return Err(ctx.fail("boom", "the third step failed")),
+            Act::Hang if self.hang.load(Ordering::SeqCst) => std::future::pending().await,
+            Act::Hang => 0,
+            Act::Sql => touched(ctx.sql.as_ref().unwrap().run(&sql("statements")).await?),
+            Act::TryThen => {
+                let db = ctx.sql.as_ref().unwrap();
+                assert!(db.run(&sql("statements")).await.is_err());
+                touched(db.run(&sql("then")).await?)
+            }
+            Act::SqlThenWait => {
+                let start = std::time::Instant::now();
+                let done = touched(ctx.sql.as_ref().unwrap().run(&sql("statements")).await?);
+                self.probes.sql_took.lock().unwrap().push(start.elapsed());
+                self.probes.wrote.notify_one();
+                let ms = input.get("waitMs").and_then(Value::as_u64).unwrap_or(0);
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+                done
+            }
+            Act::SqlThenHang => {
+                let done = touched(ctx.sql.as_ref().unwrap().run(&sql("statements")).await?);
+                if self.hang.load(Ordering::SeqCst) {
+                    std::future::pending::<()>().await;
+                }
+                done
+            }
+        };
+        Ok(json!({ "touched": touched }))
+    }
+}
+
+fn touched(results: Vec<blok_engine::SqlResult>) -> u64 {
+    results.iter().map(|r| r.rows_affected).sum()
+}
+
+/// The nodes of every scenario, sharing call counters across "processes".
+#[derive(Clone, Default)]
+struct Nodes {
+    calls: BTreeMap<&'static str, Arc<AtomicU32>>,
+    hang: Arc<AtomicBool>,
+    probes: Probes,
+}
+
+const NODES: &[(&str, Act, &[&str])] = &[
+    ("t/debit@1", Act::Sql, &["db"]),
+    ("t/credit@1", Act::Sql, &["db"]),
+    ("t/sql@1", Act::Sql, &["db"]),
+    ("t/read@1", Act::Sql, &["db.read"]),
+    ("t/boom@1", Act::Boom, &["db"]),
+    ("t/hang@1", Act::Hang, &["db"]),
+    ("t/try@1", Act::TryThen, &["db"]),
+    ("t/charge@1", Act::SqlThenHang, &["db"]),
+    ("t/hold@1", Act::SqlThenWait, &["db"]),
+    ("t/pay-http@1", Act::SqlThenWait, &["db", "http"]),
+    ("t/queue@1", Act::Sql, &["queue"]),
+    ("t/http@1", Act::Sql, &["network"]),
+];
+
+impl Nodes {
+    fn new() -> Self {
+        let calls = NODES.iter().map(|(id, ..)| (*id, Arc::default())).collect();
+        Self {
+            calls,
+            ..Self::default()
+        }
+    }
+
+    fn calls(&self, id: &str) -> u32 {
+        self.calls[id].load(Ordering::SeqCst)
+    }
+
+    fn engine(&self, store: &Arc<SqlStore>, workflow: &Workflow, lease_ms: u64) -> Engine {
+        self.engine_apart(store, store, workflow, lease_ms)
+    }
+
+    /// The journal in `journal`, the database in `db`: the same store, or two (another database).
+    fn engine_apart(
+        &self,
+        journal: &Arc<SqlStore>,
+        db: &Arc<SqlStore>,
+        workflow: &Workflow,
+        lease_ms: u64,
+    ) -> Engine {
+        let mut builder = EngineBuilder::new()
+            .journal(Arc::clone(journal) as Arc<dyn RunJournal>)
+            .sql(Arc::clone(db) as Arc<dyn SqlGateway>)
+            .run_lease_ms(lease_ms)
+            .workflow("workflows/pay@1", workflow.clone());
+        for (id, act, effects) in NODES {
+            let mut out = BTreeMap::new();
+            out.insert("touched".to_owned(), JsonSchema::kind("integer"));
+            let mut contract =
+                NodeContract::new(*id, inputs(), JsonSchema::object(out, vec![]).closed());
+            contract.effects = effects.iter().map(|e| (*e).to_owned()).collect();
+            contract.errors = vec!["boom".to_owned(), CODE_SQL_EXPECT_FAILED.to_owned()];
+            builder = builder.node(Arc::new(TestNode {
+                contract,
+                act: *act,
+                calls: Arc::clone(&self.calls[id]),
+                hang: Arc::clone(&self.hang),
+                probes: self.probes.clone(),
+            }));
+        }
+        builder.build().map_err(|p| p.join("; ")).unwrap().0
+    }
+}
+
+/// The inputs of every test node: the lists it runs.
+fn inputs() -> JsonSchema {
+    let mut props = BTreeMap::new();
+    props.insert("statements".to_owned(), JsonSchema::kind("array"));
+    props.insert("then".to_owned(), JsonSchema::kind("array"));
+    props.insert("waitMs".to_owned(), JsonSchema::kind("integer"));
+    JsonSchema::object(props, vec![])
+}
+
+fn run_opts(run_id: &str) -> CallOptions {
+    CallOptions {
+        run_id: Some(run_id.to_owned()),
+        ..CallOptions::default()
+    }
+}
+
+/// One statement, optionally with `expect`.
+fn st(sql: &str, expect: Option<u64>) -> Value {
+    match expect {
+        Some(rows) => json!({ "sql": sql, "params": [], "expect": { "rows": rows } }),
+        None => json!({ "sql": sql, "params": [] }),
+    }
+}
+
+fn step(name: &str, node: &str, statements: Vec<Value>) -> Value {
+    json!({ "name": name, "node": node, "inputs": { "statements": statements } })
+}
+
+fn workflow(steps: Vec<Value>) -> Workflow {
+    serde_json::from_value(json!({ "name": "pay", "version": "1.0.0", "steps": steps })).unwrap()
+}
+
+fn tx(steps: Vec<Value>) -> Value {
+    json!({ "transaction": "pay", "steps": steps })
+}
+
+/// A table of accounts `a` (100) and `b` (0), its name unique to the scenario.
+async fn accounts(store: &SqlStore, table: &str) {
+    store
+        .run(&[
+            stmt(&format!("DROP TABLE IF EXISTS {table}")),
+            stmt(&format!(
+                "CREATE TABLE {table} (id TEXT PRIMARY KEY, balance BIGINT NOT NULL)"
+            )),
+            stmt(&format!(
+                "INSERT INTO {table} (id, balance) VALUES ('a', 100), ('b', 0)"
+            )),
+        ])
+        .await
+        .unwrap();
+}
+
+fn stmt(sql: &str) -> SqlStatement {
+    serde_json::from_value(st(sql, None)).unwrap()
+}
+
+async fn balances(store: &SqlStore, table: &str) -> (i64, i64) {
+    let rows = store
+        .run(&[stmt(&format!(
+            "SELECT id, balance FROM {table} ORDER BY id"
+        ))])
+        .await
+        .unwrap()
+        .remove(0)
+        .rows;
+    let at = |i: usize| rows[i]["balance"].as_i64().unwrap();
+    (at(0), at(1))
+}
+
+fn debit(table: &str) -> Value {
+    step(
+        "debit",
+        "t/debit@1",
+        vec![st(
+            &format!("UPDATE {table} SET balance = balance - 10 WHERE id = 'a'"),
+            Some(1),
+        )],
+    )
+}
+
+fn credit(table: &str) -> Value {
+    step(
+        "credit",
+        "t/credit@1",
+        vec![st(
+            &format!("UPDATE {table} SET balance = balance + 10 WHERE id = 'b'"),
+            Some(1),
+        )],
+    )
+}
+
+/// Every scenario against one database; `open` is a fresh connection, as a restarted process.
+async fn all_scenarios<F, Fut>(open: F, tag: &str)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Arc<SqlStore>>,
+{
+    a_failing_third_step_undoes_the_first_two(&open, &format!("{tag}_fail")).await;
+    a_crash_after_a_step_wrote_never_writes_twice(&open, &format!("{tag}_lone")).await;
+    a_crash_mid_block_replays_it_whole(&open, &format!("{tag}_crash")).await;
+    a_crash_after_commit_never_runs_the_block_again(&open, &format!("{tag}_after")).await;
+    a_failed_expect_rolls_back_its_list(&open, &format!("{tag}_expect")).await;
+    a_failed_list_leaves_the_block_usable(&open, &format!("{tag}_try")).await;
+    a_read_node_sees_the_block_and_cannot_write(&open, &format!("{tag}_read")).await;
+    effects_a_rollback_cannot_undo_are_refused(&open, &format!("{tag}_fx")).await;
+}
+
+async fn a_failing_third_step_undoes_the_first_two<F, Fut>(open: &F, table: &str)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Arc<SqlStore>>,
+{
+    let store = open().await;
+    accounts(&store, table).await;
+    let nodes = Nodes::new();
+    let third = json!({ "name": "third", "node": "t/boom@1" });
+
+    // Before ADR 0027 the block was only a scope: the same steps leave the money moved.
+    let loose = workflow(vec![debit(table), credit(table), third.clone()]);
+    let engine = nodes.engine(&store, &loose, 30_000);
+    let run = format!("{table}_loose");
+    let err = engine.call_with_options("workflows/pay@1", json!({}), run_opts(&run));
+    assert_eq!(err.await.unwrap_err().code, "boom");
+    assert_eq!(balances(&store, table).await, (90, 10));
+
+    accounts(&store, table).await;
+    let atomic = workflow(vec![tx(vec![debit(table), credit(table), third])]);
+    let engine = nodes.engine(&store, &atomic, 30_000);
+    let run = format!("{table}_atomic");
+    let err = engine.call_with_options("workflows/pay@1", json!({}), run_opts(&run));
+    assert_eq!(err.await.unwrap_err().code, "boom");
+    assert_eq!(
+        balances(&store, table).await,
+        (100, 0),
+        "the block rolled back"
+    );
+    assert_eq!(store.get_step(&run, "t0:debit").await.unwrap(), None);
+    assert_eq!(store.get_step(&run, "t0:__committed").await.unwrap(), None);
+    // The history still shows what ran.
+    let kinds: Vec<(String, RunEventKind)> = store
+        .list_events(&run)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| (e.step_key, e.kind))
+        .collect();
+    assert!(kinds.contains(&("t0:debit".to_owned(), RunEventKind::Started)));
+    assert!(kinds.contains(&("t0:third".to_owned(), RunEventKind::Failed)));
+}
+
+/// A1: a step's `ctx.sql` writes and its journal row commit together. A process that dies after
+/// the step wrote, before its row, leaves nothing: the replay writes once. With the journal in
+/// another store (as before ADR 0027, or another database), the same death writes twice.
+async fn a_crash_after_a_step_wrote_never_writes_twice<F, Fut>(open: &F, table: &str)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Arc<SqlStore>>,
+{
+    let charge = st(
+        &format!("UPDATE {table} SET balance = balance + 1 WHERE id = 'b'"),
+        Some(1),
+    );
+    let wf = workflow(vec![step("charge", "t/charge@1", vec![charge])]);
+    for (apart, after_crash, after_replay) in [(true, 1, 2), (false, 0, 1)] {
+        let nodes = Nodes::new();
+        let run = format!("{table}_{apart}");
+        let journal = open().await;
+        {
+            let db = if apart {
+                open().await
+            } else {
+                Arc::clone(&journal)
+            };
+            accounts(&db, table).await;
+            nodes.hang.store(true, Ordering::SeqCst);
+            let engine = nodes.engine_apart(&journal, &db, &wf, 300);
+            let call = engine.call_with_options("workflows/pay@1", json!({}), run_opts(&run));
+            let died = tokio::time::timeout(Duration::from_millis(500), call).await;
+            assert!(!matches!(died, Ok(Ok(_))), "{died:?}");
+        }
+        drop(journal);
+        let store = open().await;
+        assert_eq!(
+            balances(&store, table).await,
+            (100, after_crash),
+            "apart: {apart}"
+        );
+        nodes.hang.store(false, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        nodes
+            .engine(&store, &wf, 300)
+            .resume_run(&run)
+            .await
+            .unwrap();
+        assert_eq!(
+            balances(&store, table).await,
+            (100, after_replay),
+            "apart: {apart}"
+        );
+        assert_eq!(nodes.calls("t/charge@1"), 2);
+    }
+}
+
+async fn a_crash_mid_block_replays_it_whole<F, Fut>(open: &F, table: &str)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Arc<SqlStore>>,
+{
+    let wf = workflow(vec![tx(vec![
+        debit(table),
+        credit(table),
+        json!({ "name": "third", "node": "t/hang@1" }),
+    ])]);
+    let nodes = Nodes::new();
+    let run = format!("{table}_run");
+    {
+        let store = open().await;
+        accounts(&store, table).await;
+        nodes.hang.store(true, Ordering::SeqCst);
+        let engine = nodes.engine(&store, &wf, 300);
+        let call = engine.call_with_options("workflows/pay@1", json!({}), run_opts(&run));
+        // The process dies inside the block, after two writes. On SQLite the block holds the
+        // one connection, so the lease cannot renew and the run stops first: a death too.
+        let died = tokio::time::timeout(Duration::from_millis(500), call).await;
+        assert!(!matches!(died, Ok(Ok(_))), "{died:?}");
+        assert_eq!(nodes.calls("t/credit@1"), 1);
+    }
+    let store = open().await;
+    assert_eq!(
+        balances(&store, table).await,
+        (100, 0),
+        "nothing half-applied"
+    );
+    nodes.hang.store(false, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let engine = nodes.engine(&store, &wf, 300);
+    engine.resume_run(&run).await.unwrap();
+    assert_eq!(balances(&store, table).await, (90, 10), "applied once");
+    assert_eq!(nodes.calls("t/debit@1"), 2, "the block ran again whole");
+    let status = store.get_run(&run).await.unwrap().unwrap().status;
+    assert_eq!(status, RunStatus::Completed);
+}
+
+async fn a_crash_after_commit_never_runs_the_block_again<F, Fut>(open: &F, table: &str)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Arc<SqlStore>>,
+{
+    let wf = workflow(vec![
+        tx(vec![debit(table), credit(table)]),
+        json!({ "name": "after", "node": "t/hang@1" }),
+    ]);
+    let nodes = Nodes::new();
+    let run = format!("{table}_run");
+    {
+        let store = open().await;
+        accounts(&store, table).await;
+        nodes.hang.store(true, Ordering::SeqCst);
+        let engine = nodes.engine(&store, &wf, 300);
+        let call = engine.call_with_options("workflows/pay@1", json!({}), run_opts(&run));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), call)
+                .await
+                .is_err()
+        );
+    }
+    let store = open().await;
+    assert_eq!(
+        balances(&store, table).await,
+        (90, 10),
+        "the block committed"
+    );
+    nodes.hang.store(false, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let engine = nodes.engine(&store, &wf, 300);
+    let out = engine.resume_run(&run).await.unwrap();
+    assert_eq!(out, json!({ "touched": 0 }));
+    assert_eq!(balances(&store, table).await, (90, 10), "never twice");
+    assert_eq!(nodes.calls("t/debit@1"), 1, "replayed from the journal");
+    assert_eq!(nodes.calls("t/hang@1"), 2);
+}
+
+async fn a_failed_expect_rolls_back_its_list<F, Fut>(open: &F, table: &str)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Arc<SqlStore>>,
+{
+    let store = open().await;
+    accounts(&store, table).await;
+    let guarded = |amount: i64| {
+        st(
+            &format!(
+                "UPDATE {table} SET balance = balance - {amount} WHERE id = 'a' AND balance >= {amount}"
+            ),
+            Some(1),
+        )
+    };
+    let credit_b = st(
+        &format!("UPDATE {table} SET balance = balance + 1000 WHERE id = 'b'"),
+        Some(1),
+    );
+    let list: Vec<SqlStatement> =
+        serde_json::from_value(json!([credit_b.clone(), guarded(1000)])).unwrap();
+    let err = store.run(&list).await.unwrap_err();
+    assert_eq!(err.code, CODE_SQL_EXPECT_FAILED);
+    assert!(!err.retryable);
+    assert_eq!(
+        balances(&store, table).await,
+        (100, 0),
+        "the credit rolled back"
+    );
+
+    // SQLite reports a SELECT with the last write's count: a guard must not pass on it.
+    let select = st(
+        &format!("SELECT id FROM {table} WHERE balance > 1000"),
+        Some(1),
+    );
+    let list: Vec<SqlStatement> = serde_json::from_value(json!([credit_b, select])).unwrap();
+    assert_eq!(
+        store.run(&list).await.unwrap_err().code,
+        CODE_SQL_EXPECT_FAILED
+    );
+    assert_eq!(balances(&store, table).await, (100, 0));
+
+    let list: Vec<SqlStatement> = serde_json::from_value(json!([guarded(30)])).unwrap();
+    assert_eq!(store.run(&list).await.unwrap()[0].rows_affected, 1);
+    assert_eq!(balances(&store, table).await, (70, 0));
+
+    // In a block, the failed guard fails its step and rolls the whole block back.
+    let wf = workflow(vec![tx(vec![
+        credit(table),
+        step("guard", "t/sql@1", vec![guarded(1000)]),
+    ])]);
+    let engine = Nodes::new().engine(&store, &wf, 30_000);
+    let run = format!("{table}_run");
+    let err = engine.call_with_options("workflows/pay@1", json!({}), run_opts(&run));
+    assert_eq!(err.await.unwrap_err().code, CODE_SQL_EXPECT_FAILED);
+    assert_eq!(balances(&store, table).await, (70, 0));
+}
+
+async fn a_failed_list_leaves_the_block_usable<F, Fut>(open: &F, table: &str)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Arc<SqlStore>>,
+{
+    let store = open().await;
+    accounts(&store, table).await;
+    // A handler that catches a failed list goes on in the same transaction, on Postgres too.
+    let attempt = json!({
+        "name": "attempt",
+        "node": "t/try@1",
+        "inputs": {
+            "statements": [
+                st(&format!("UPDATE {table} SET balance = balance + 5 WHERE id = 'b'"), None),
+                st(&format!("INSERT INTO {table} (id, balance) VALUES ('a', 1)"), None),
+            ],
+            "then": [st(&format!("UPDATE {table} SET balance = balance + 7 WHERE id = 'b'"), Some(1))],
+        },
+    });
+    let wf = workflow(vec![tx(vec![debit(table), attempt])]);
+    let engine = Nodes::new().engine(&store, &wf, 30_000);
+    let run = format!("{table}_run");
+    engine
+        .call_with_options("workflows/pay@1", json!({}), run_opts(&run))
+        .await
+        .unwrap();
+    assert_eq!(
+        balances(&store, table).await,
+        (90, 7),
+        "the failed list left nothing"
+    );
+}
+
+async fn a_read_node_sees_the_block_and_cannot_write<F, Fut>(open: &F, table: &str)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Arc<SqlStore>>,
+{
+    let store = open().await;
+    accounts(&store, table).await;
+    let read = step(
+        "read",
+        "t/read@1",
+        vec![st(
+            &format!("SELECT balance FROM {table} WHERE id = 'a' AND balance = 90"),
+            Some(1),
+        )],
+    );
+    let wf = workflow(vec![tx(vec![debit(table), read, credit(table)])]);
+    let engine = Nodes::new().engine(&store, &wf, 30_000);
+    let run = format!("{table}_run");
+    engine
+        .call_with_options("workflows/pay@1", json!({}), run_opts(&run))
+        .await
+        .unwrap();
+    assert_eq!(balances(&store, table).await, (90, 10));
+
+    let write = step(
+        "write",
+        "t/read@1",
+        vec![st(
+            &format!("UPDATE {table} SET balance = 0 WHERE id = 'a'"),
+            None,
+        )],
+    );
+    let wf = workflow(vec![tx(vec![write, credit(table)])]);
+    let engine = Nodes::new().engine(&store, &wf, 30_000);
+    let run = format!("{table}_write");
+    let call = engine.call_with_options("workflows/pay@1", json!({}), run_opts(&run));
+    assert!(
+        call.await.is_err(),
+        "a db.read node cannot write in a block"
+    );
+    // The refused write left no read-only connection behind.
+    assert_eq!(balances(&store, table).await, (90, 10));
+    let wf = workflow(vec![tx(vec![credit(table)])]);
+    let engine = Nodes::new().engine(&store, &wf, 30_000);
+    let run = format!("{table}_after");
+    engine
+        .call_with_options("workflows/pay@1", json!({}), run_opts(&run))
+        .await
+        .unwrap();
+    assert_eq!(balances(&store, table).await, (90, 20));
+}
+
+async fn effects_a_rollback_cannot_undo_are_refused<F, Fut>(open: &F, table: &str)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Arc<SqlStore>>,
+{
+    let store = open().await;
+    accounts(&store, table).await;
+    // `blokctl check` refuses network-like effects inside a block before anything runs...
+    let http = json!({ "name": "call", "node": "t/http@1" });
+    let wf = workflow(vec![tx(vec![debit(table), http])]);
+    let mut builder = EngineBuilder::new().workflow("workflows/pay@1", wf);
+    for id in ["t/debit@1", "t/http@1"] {
+        let mut contract =
+            NodeContract::new(id, inputs(), JsonSchema::object(BTreeMap::new(), vec![]));
+        contract.effects = vec![if id == "t/http@1" { "network" } else { "db" }.to_owned()];
+        builder = builder.node(Arc::new(TestNode {
+            contract,
+            act: Act::Sql,
+            calls: Arc::default(),
+            hang: Arc::default(),
+            probes: Probes::default(),
+        }));
+    }
+    let problems = builder.build().err().unwrap().join("; ");
+    assert!(
+        problems.contains("cannot run inside a transaction block"),
+        "{problems}"
+    );
+
+    // ...and the engine refuses at run time every other effect but the database.
+    let queue = step("enqueue", "t/queue@1", vec![]);
+    let wf = workflow(vec![tx(vec![debit(table), queue])]);
+    let engine = Nodes::new().engine(&store, &wf, 30_000);
+    let run = format!("{table}_run");
+    let err = engine.call_with_options("workflows/pay@1", json!({}), run_opts(&run));
+    assert_eq!(err.await.unwrap_err().code, "transaction_effect");
+    assert_eq!(balances(&store, table).await, (100, 0));
+}
+
+/// A tag no earlier test run used: run ids and tables stay apart across runs on one database.
+fn fresh(db: &str) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    format!("{db}{}", now.as_millis() % 100_000_000)
+}
+
+#[tokio::test]
+async fn sqlite_transaction_blocks_are_all_or_nothing() {
+    let dir = std::env::temp_dir().join(format!("blok-tx-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.join("tx.sqlite").display());
+    tokio::time::timeout(
+        Duration::from_secs(60),
+        all_scenarios(
+            || {
+                let url = url.clone();
+                async move { Arc::new(SqlStore::connect(&url).await.unwrap()) }
+            },
+            &fresh("sq"),
+        ),
+    )
+    .await
+    .expect("a scenario deadlocked on SQLite's one connection");
+}
+
+#[tokio::test]
+async fn postgres_transaction_blocks_are_all_or_nothing_when_dsn_configured() {
+    let Ok(dsn) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    tokio::time::timeout(
+        Duration::from_secs(60),
+        all_scenarios(
+            || {
+                let dsn = dsn.clone();
+                async move { Arc::new(SqlStore::connect(&dsn).await.unwrap()) }
+            },
+            &fresh("pg"),
+        ),
+    )
+    .await
+    .expect("a scenario hung on Postgres");
+}
+
+/// What ADR 0027 costs (its Numbers): a block and lone steps against the same steps with the
+/// journal in a second store, which is how steps ran before it; then a connection held for a
+/// node's duration, under 64 runs at once.
+/// `cargo test -p blok-store-sql --test tx_block -- --ignored --nocapture`.
+#[tokio::test]
+#[ignore = "a measurement, run by hand"]
+async fn transaction_block_cost() {
+    let dir = std::env::temp_dir().join(format!("blok-tx-cost-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.join("cost.sqlite").display());
+    let open = || async { Arc::new(SqlStore::connect(&url).await.unwrap()) };
+    measure("sqlite", open().await, open().await).await;
+    if let Ok(dsn) = std::env::var("BLOK_TEST_POSTGRES_URL") {
+        let open = || async { Arc::new(SqlStore::connect(&dsn).await.unwrap()) };
+        measure("postgres", open().await, open().await).await;
+    }
+}
+
+/// Runs every shape in turn, so a drift of the machine hits all alike; prints p50/p95/mean.
+async fn measure(db: &str, store: Arc<SqlStore>, apart: Arc<SqlStore>) {
+    const WARMUP: usize = 30;
+    const RUNS: usize = 300;
+    let table = fresh(&format!("t_{db}_cost"));
+    accounts(&store, &table).await;
+    let nodes = Nodes::new();
+    let steps = workflow(vec![debit(&table), credit(&table)]);
+    let block = workflow(vec![tx(vec![debit(&table), credit(&table)])]);
+    let shapes = [
+        (
+            "steps, journal apart (before)",
+            nodes.engine_apart(&apart, &store, &steps, 30_000),
+        ),
+        (
+            "steps, each its own tx",
+            nodes.engine(&store, &steps, 30_000),
+        ),
+        ("transaction block", nodes.engine(&store, &block, 30_000)),
+    ];
+    let mut times = vec![Vec::new(); shapes.len()];
+    for i in 0..WARMUP + RUNS {
+        for (at, (_, engine)) in shapes.iter().enumerate() {
+            let run = format!("{table}_{at}_{i}");
+            let start = std::time::Instant::now();
+            let call = engine.call_with_options("workflows/pay@1", json!({}), run_opts(&run));
+            call.await.unwrap();
+            if i >= WARMUP {
+                times[at].push(start.elapsed());
+            }
+        }
+    }
+    for ((label, _), mut took) in shapes.iter().zip(times) {
+        took.sort();
+        let mean = took.iter().sum::<Duration>() / u32::try_from(took.len()).unwrap();
+        let (p50, p95) = (took[took.len() / 2], took[took.len() * 95 / 100]);
+        println!("{db} {label}: p50 {p50:?} p95 {p95:?} mean {mean:?} ({RUNS} runs)");
+    }
+    held(db, &store, &apart, &table).await;
+}
+
+/// 256 runs, 64 at once, of one step that writes then waits 20 ms: before, the connection goes
+/// back after the write; now it stays with the step until its commit. Each run writes its own row,
+/// or all write one hot row, whose lock now also lasts until the commit.
+async fn held(db: &str, store: &Arc<SqlStore>, apart: &Arc<SqlStore>, table: &str) {
+    use futures::StreamExt;
+    let log = format!("{table}_log");
+    store
+        .run(&[stmt(&format!("CREATE TABLE {log} (v BIGINT NOT NULL)"))])
+        .await
+        .unwrap();
+    let writes = [
+        ("own row", format!("INSERT INTO {log} (v) VALUES (1)")),
+        (
+            "hot row",
+            format!("UPDATE {table} SET balance = balance + 1 WHERE id = 'b'"),
+        ),
+    ];
+    let nodes = Nodes::new();
+    for (rows, write) in writes {
+        let hold = json!({ "name": "hold", "node": "t/hold@1",
+            "inputs": { "statements": [st(&write, Some(1))], "waitMs": 20 } });
+        let wf = workflow(vec![hold]);
+        let shapes = [
+            (
+                "journal apart (before)",
+                nodes.engine_apart(apart, store, &wf, 30_000),
+            ),
+            ("own tx", nodes.engine(store, &wf, 30_000)),
+        ];
+        for (label, engine) in &shapes {
+            let start = std::time::Instant::now();
+            let runs = futures::stream::iter(0..256).map(|i| {
+                let run = format!("{table}_held_{rows}_{label}_{i}");
+                engine.call_with_options("workflows/pay@1", json!({}), run_opts(&run))
+            });
+            let done: Vec<_> = runs.buffer_unordered(64).collect().await;
+            assert!(done.iter().all(Result::is_ok));
+            let took = start.elapsed();
+            let rate = 256.0 / took.as_secs_f64();
+            println!("{db} held 20 ms, 64 at once, {rows}, {label}: {took:?} ({rate:.0} runs/s)");
+        }
+    }
+}
+
+/// Pool pressure under a step's own transaction: runs at once of one durable `db` step that writes
+/// its own row then waits, on a Postgres pool of 8 and of 32 (`serve` opens 10). Prints p50/p99
+/// per run, the p99 of the step's first `ctx.sql` (its wait for a connection) and failed runs.
+#[tokio::test]
+#[ignore = "a measurement, run by hand"]
+async fn pool_pressure() {
+    let Ok(dsn) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    for pool in [8, 32] {
+        let open = |size| SqlStore::connect_with_max_connections(&dsn, size);
+        let store = Arc::new(open(pool).await.unwrap());
+        // Before: the same connections, half for the journal and half for `ctx.sql`.
+        let halves = (open(pool / 2).await.unwrap(), open(pool / 2).await.unwrap());
+        let halves = (Arc::new(halves.0), Arc::new(halves.1));
+        let log = fresh(&format!("t_pool{pool}_"));
+        let create = stmt(&format!("CREATE TABLE {log} (v BIGINT NOT NULL)"));
+        store.run(&[create]).await.unwrap();
+        for (wait_ms, at_once) in [(0, 64), (20, 64), (20, 256), (200, 256)] {
+            let insert = st(&format!("INSERT INTO {log} (v) VALUES (1)"), Some(1));
+            let hold = json!({ "name": "hold", "node": "t/hold@1",
+                "inputs": { "statements": [insert], "waitMs": wait_ms } });
+            let wf = workflow(vec![hold]);
+            for own_tx in [false, true] {
+                let nodes = Nodes::new();
+                let engine = if own_tx {
+                    nodes.engine(&store, &wf, 30_000)
+                } else {
+                    nodes.engine_apart(&halves.0, &halves.1, &wf, 30_000)
+                };
+                let tag = format!("{log}_{wait_ms}_{at_once}_{own_tx}");
+                let (took, failed, wall) = at_once_runs(&engine, &tag, 512, at_once).await;
+                let sql = std::mem::take(&mut *nodes.probes.sql_took.lock().unwrap());
+                let label = if own_tx { "own tx" } else { "before" };
+                println!(
+                    "pool {pool}, {at_once} at once, step waits {wait_ms} ms, {label}: run p50 {:?} \
+                     p99 {:?}, first ctx.sql p50 {:?} p99 {:?}, {:.0} runs/s, failed {failed:?}",
+                    pct(&took, 50),
+                    pct(&took, 99),
+                    pct(&sql, 50),
+                    pct(&sql, 99),
+                    512.0 / wall.as_secs_f64(),
+                );
+            }
+        }
+    }
+}
+
+/// `runs` runs of `engine`'s workflow, `at_once` at a time: each one's time, the codes of those
+/// that failed, and the time of all.
+async fn at_once_runs(
+    engine: &Engine,
+    tag: &str,
+    runs: usize,
+    at_once: usize,
+) -> (Vec<Duration>, BTreeMap<String, usize>, Duration) {
+    use futures::StreamExt;
+    let start = std::time::Instant::now();
+    let calls = futures::stream::iter(0..runs).map(|i| async move {
+        let run = format!("{tag}_{i}");
+        let begun = std::time::Instant::now();
+        let out = engine.call_with_options("workflows/pay@1", json!({}), run_opts(&run));
+        out.await.map(|_| begun.elapsed())
+    });
+    let done: Vec<_> = calls.buffer_unordered(at_once).collect().await;
+    let (mut took, mut failed) = (Vec::new(), BTreeMap::new());
+    for one in done {
+        match one {
+            Ok(time) => took.push(time),
+            Err(err) => *failed.entry(err.code).or_insert(0) += 1,
+        }
+    }
+    (took, failed, start.elapsed())
+}
+
+fn pct(times: &[Duration], at: usize) -> Duration {
+    let mut sorted = times.to_vec();
+    sorted.sort();
+    sorted
+        .get((sorted.len() * at / 100).min(sorted.len().saturating_sub(1)))
+        .copied()
+        .unwrap_or_default()
+}
+
+/// A step whose node also declares `http`: it updates a row, then waits as on a call to a
+/// provider. Another writer of that row waits for the step's commit, so for the whole call; with
+/// the journal apart (before) the write committed at once. Prints how long that writer waited.
+#[tokio::test]
+#[ignore = "a measurement, run by hand"]
+async fn lock_across_an_outside_call() {
+    let dir = std::env::temp_dir().join(format!("blok-tx-lock-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.join("lock.sqlite").display());
+    let mut dbs = vec![("sqlite", url)];
+    if let Ok(dsn) = std::env::var("BLOK_TEST_POSTGRES_URL") {
+        dbs.push(("postgres", dsn));
+    }
+    for (db, url) in dbs {
+        let store = Arc::new(SqlStore::connect(&url).await.unwrap());
+        let apart = Arc::new(SqlStore::connect(&url).await.unwrap());
+        let table = fresh(&format!("t_{db}_lock"));
+        accounts(&store, &table).await;
+        for call_ms in [200, 1_000] {
+            let pay = st(
+                &format!("UPDATE {table} SET balance = balance + 1 WHERE id = 'b'"),
+                Some(1),
+            );
+            let step = json!({ "name": "pay", "node": "t/pay-http@1",
+                "inputs": { "statements": [pay], "waitMs": call_ms } });
+            let wf = workflow(vec![step]);
+            for own_tx in [false, true] {
+                let nodes = Nodes::new();
+                let engine = if own_tx {
+                    nodes.engine(&store, &wf, 30_000)
+                } else {
+                    nodes.engine_apart(&apart, &store, &wf, 30_000)
+                };
+                let run = format!("{table}_{call_ms}_{own_tx}");
+                let call = engine.call_with_options("workflows/pay@1", json!({}), run_opts(&run));
+                let other = async {
+                    nodes.probes.wrote.notified().await;
+                    let start = std::time::Instant::now();
+                    let same = format!("UPDATE {table} SET balance = balance WHERE id = 'b'");
+                    store.run(&[stmt(&same)]).await.unwrap();
+                    start.elapsed()
+                };
+                let (ran, waited) = tokio::join!(call, other);
+                ran.unwrap();
+                let label = if own_tx {
+                    "own tx"
+                } else {
+                    "journal apart (before)"
+                };
+                println!(
+                    "{db}, call {call_ms} ms, {label}: another writer of the row waited {waited:?}"
+                );
+            }
+        }
+    }
+}

@@ -130,7 +130,44 @@ fn build_operation(
             .or_insert_with(|| json!({ "description": "Forbidden" }));
     }
     op.insert("responses".to_owned(), Value::Object(responses));
+    document_guards(http, &mut op);
     Value::Object(op)
+}
+
+/// The header and answers that `idempotency` and `rateLimit` add to a route (ADR 0028).
+fn document_guards(http: &blok_domain::HttpTrigger, op: &mut Map<String, Value>) {
+    let mut answers = Vec::new();
+    if let Some(idem) = &http.idempotency {
+        let header = json!({
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": idem.required,
+            "description": "Names the request: a retry with the same key gets the first answer back.",
+            "schema": { "type": "string", "minLength": 1, "maxLength": 255 }
+        });
+        match op.get_mut("parameters").and_then(Value::as_array_mut) {
+            Some(list) => list.push(header),
+            None => drop(op.insert("parameters".to_owned(), json!([header]))),
+        }
+        answers.push((
+            "409",
+            "The first request with this Idempotency-Key has not finished",
+        ));
+        answers.push((
+            "422",
+            "This Idempotency-Key was sent with a different request",
+        ));
+    }
+    if http.rate_limit.is_some() {
+        answers.push(("429", "Too many requests; see Retry-After"));
+    }
+    if let Some(responses) = op.get_mut("responses").and_then(Value::as_object_mut) {
+        for (status, why) in answers {
+            responses
+                .entry(status.to_owned())
+                .or_insert_with(|| json!({ "description": why }));
+        }
+    }
 }
 
 fn build_parameters(request: Option<&JsonSchema>) -> Vec<Value> {

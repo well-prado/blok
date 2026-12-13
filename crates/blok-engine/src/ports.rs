@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -599,12 +600,64 @@ pub trait StudioMetadataStore: Send + Sync {
     async fn delete(&self, namespace: &str, key: &str) -> Result<bool, BlokError>;
 }
 
+/// The code of a `ctx.sql` list whose statement touched other than its `expect`ed rows: the whole
+/// list rolled back, and retrying it changes nothing (ADR 0027).
+pub const CODE_SQL_EXPECT_FAILED: &str = "sql_expect_failed";
+
 /// One parameterized statement a node runs on the project database (`$1, $2, …` placeholders).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SqlStatement {
     pub sql: String,
     #[serde(default)]
     pub params: Vec<Value>,
+    /// The rows the statement must touch, or its whole list rolls back (`sql_expect_failed`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect: Option<SqlExpect>,
+}
+
+/// `"expect": { "rows": n }`: the statement changed (`INSERT`, `UPDATE`, `DELETE`) or returned
+/// (`SELECT`, `RETURNING`) exactly `n` rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SqlExpect {
+    pub rows: u64,
+}
+
+/// The code of a durable run that stopped without ending: it will still finish on a later attempt
+/// (a claim of the run, or its caller's retry), so its caller must not start it again. The details
+/// carry `runId` and the `cause` code (ADR 0027).
+pub const CODE_RUN_RETRYING: &str = "run_retrying";
+
+/// The journal writes of a `transaction` block, or of a lone step that writes the database, which
+/// commit with its database writes (ADR 0027). `marker` (key, value) is written first and only
+/// once: a block's `<prefix>:__committed` with `true`, or the lone step's own output. Then each
+/// step's output, undo and event.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BlockJournal {
+    pub marker: (String, Value),
+    pub steps: Vec<(String, Value)>,
+    pub undos: Vec<(String, Value)>,
+    pub events: Vec<RunEvent>,
+}
+
+/// One database transaction a workflow `transaction` block holds from its start to its end
+/// (ADR 0027): every `ctx.sql` list its steps run joins it.
+#[async_trait]
+pub trait SqlTransaction: Send + Sync {
+    /// Runs one list inside the transaction as one unit: a list that fails leaves nothing behind
+    /// and the transaction goes on. `read_only` refuses writes (`db.read` nodes).
+    async fn run(
+        &self,
+        statements: &[SqlStatement],
+        read_only: bool,
+    ) -> Result<Vec<SqlResult>, BlokError>;
+
+    /// Writes `journal` for the run `fence` holds, then commits. A block someone already
+    /// committed, or a lost fence, rolls back with `lease_lost`.
+    async fn commit(&self, journal: Option<(&Fence, &BlockJournal)>) -> Result<(), BlokError>;
+
+    /// Undoes everything the block wrote.
+    async fn rollback(&self) -> Result<(), BlokError>;
 }
 
 /// Rows (column name → JSON value) and affected row count of one `SqlStatement`.
@@ -624,6 +677,16 @@ pub trait SqlGateway: Send + Sync {
 
     /// Runs `statements` as `run` does, where the database refuses any write (`db.read` nodes).
     async fn read(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError>;
+
+    /// Opens the transaction of a workflow `transaction` block (ADR 0027).
+    async fn begin(&self) -> Result<Arc<dyn SqlTransaction>, BlokError> {
+        Err(BlokError::new(
+            "sql_transaction_unavailable",
+            "This database cannot hold a transaction block.",
+            "sql",
+            blok_domain::ErrorCategory::Configuration,
+        ))
+    }
 }
 
 /// Segregated Port: telemetry span collector.

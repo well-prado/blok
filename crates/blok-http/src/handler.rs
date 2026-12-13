@@ -8,10 +8,12 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use blok_domain::error::{CODE_INVALID_INPUT, CODE_INVALID_SIGNATURE, CODE_NOT_IMPLEMENTED};
 use blok_domain::{AuthMode, AuthPolicy, HttpMethod, Principal, SignatureConfig, Workflow};
-use blok_engine::{CallOptions, Clock, Engine, Logger, NoopLogger, SystemClock};
+use blok_engine::{CallOptions, Clock, Engine, Logger, NoopLogger, RunJournal, SystemClock};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::idempotency::{IdempotencyKeys, IdempotencyPolicy, answer_once};
+use crate::rate_limit::{RateLimiter, limit};
 use crate::signature::verify_signature;
 
 /// HTTP header value supporting either single string or repeated header array.
@@ -80,6 +82,10 @@ pub struct HttpBinding {
     pub status: BTreeMap<String, u16>,
     pub signature: Option<SignatureConfig>,
     pub auth: Option<AuthPolicy>,
+    /// Replays answers by `Idempotency-Key` (ADR 0028).
+    pub idempotency: Option<IdempotencyPolicy>,
+    /// The route's limit per caller and its counters (ADR 0028).
+    pub rate_limit: Option<Arc<RateLimiter>>,
 }
 
 /// Host-provided authentication port (JWT, session cookie, `BetterAuth`, Clerk, etc.).
@@ -94,6 +100,12 @@ pub struct AnswerOptions {
     pub log: Arc<dyn Logger>,
     pub clock: Arc<dyn Clock>,
     pub authenticate: Option<Arc<dyn Authenticator>>,
+    /// Where `Idempotency-Key` records live; routes with `idempotency` need it (ADR 0028).
+    pub idempotency: Option<Arc<dyn IdempotencyKeys>>,
+    /// The run journal: how a key whose request died learns how its run ended.
+    pub runs: Option<Arc<dyn RunJournal>>,
+    /// The client's address, for `rateLimit` (see `rate_limit::client_ip`).
+    pub client_ip: Option<String>,
 }
 
 impl std::fmt::Debug for AnswerOptions {
@@ -101,6 +113,8 @@ impl std::fmt::Debug for AnswerOptions {
         f.debug_struct("AnswerOptions")
             .field("has_raw", &self.raw.is_some())
             .field("has_authenticator", &self.authenticate.is_some())
+            .field("has_idempotency", &self.idempotency.is_some())
+            .field("client_ip", &self.client_ip)
             .finish_non_exhaustive()
     }
 }
@@ -112,6 +126,9 @@ impl Default for AnswerOptions {
             log: Arc::new(NoopLogger),
             clock: Arc::new(SystemClock),
             authenticate: None,
+            idempotency: None,
+            runs: None,
+            client_ip: None,
         }
     }
 }
@@ -139,6 +156,25 @@ pub fn http_binding(
         None
     };
 
+    let idempotency = http
+        .idempotency
+        .as_ref()
+        .map(|i| {
+            i.ttl_ms().map(|ttl_ms| IdempotencyPolicy {
+                required: i.required,
+                ttl_ms,
+            })
+        })
+        .transpose()
+        .map_err(|why| format!("{workflow_id}: {why}"))?;
+    let rate_limit = http
+        .rate_limit
+        .as_ref()
+        .map(RateLimiter::new)
+        .transpose()
+        .map_err(|why| format!("{workflow_id}: {why}"))?
+        .map(Arc::new);
+
     Ok(Some(HttpBinding {
         workflow_id: workflow_id.to_owned(),
         method: http.method,
@@ -147,6 +183,8 @@ pub fn http_binding(
         status: http.errors.clone(),
         signature,
         auth: http.auth.clone(),
+        idempotency,
+        rate_limit,
     }))
 }
 
@@ -189,6 +227,22 @@ pub async fn answer(
         Ok(p) => p,
         Err(auth_err) => return auth_err,
     };
+    if let Some(limited) = limit(binding, principal.as_ref(), options) {
+        return limited;
+    }
+    if let Some(policy) = binding.idempotency
+        && let Some(ans) = answer_once(
+            binding,
+            policy,
+            engine,
+            request,
+            options,
+            principal.as_ref(),
+        )
+        .await
+    {
+        return ans;
+    }
 
     let call_opts = CallOptions {
         auth: principal,
@@ -209,7 +263,7 @@ pub async fn answer(
 
 /// Unwraps optional `{ "$http": { "status"?, "headers"?, "body"? } }` response envelope so
 /// workflows can emit `Set-Cookie`, `Location` (`302`), `204 No Content`, or raw arrays cleanly.
-fn unwrap_http_response(default_status: u16, out: Value) -> HttpAnswer {
+pub(crate) fn unwrap_http_response(default_status: u16, out: Value) -> HttpAnswer {
     if let Value::Object(mut map) = out {
         if let Some(Value::Object(mut env)) = map.remove("$http") {
             let status = env
@@ -259,7 +313,7 @@ fn extract_response_headers(raw: Option<Value>) -> Vec<(String, String)> {
     out
 }
 
-fn build_request_payload(request: &HttpRequest) -> Value {
+pub(crate) fn build_request_payload(request: &HttpRequest) -> Value {
     let mut req_obj = Map::new();
     req_obj.insert("method".to_owned(), Value::String(request.method.clone()));
     req_obj.insert("body".to_owned(), object_or_value(&request.body));
@@ -319,17 +373,23 @@ fn object_or_value(val: &Value) -> Value {
     }
 }
 
-fn error_to_answer(
+/// The engine's code for a durable run that failed a retryable step and was released to run again
+/// later: the work is not lost, so the caller hears 202 with the run id, never a 500 it would retry.
+pub(crate) use blok_engine::CODE_RUN_RETRYING;
+
+pub(crate) fn error_to_answer(
     binding: &HttpBinding,
     err: &blok_domain::BlokError,
     options: &AnswerOptions,
 ) -> HttpAnswer {
-    if err.code == blok_domain::CODE_WORKFLOW_SUSPENDED {
-        let details = err
-            .extra
+    let details = || {
+        err.extra
             .as_ref()
             .and_then(|ex| ex.details.clone())
-            .unwrap_or_else(|| json!({}));
+            .unwrap_or_else(|| json!({}))
+    };
+    if err.code == blok_domain::CODE_WORKFLOW_SUSPENDED {
+        let details = details();
         return HttpAnswer::json(
             202,
             json!({
@@ -338,6 +398,10 @@ fn error_to_answer(
                 "wakeupAtMs": details.get("wakeupAtMs").cloned().unwrap_or(Value::Null),
             }),
         );
+    }
+    if err.code == CODE_RUN_RETRYING {
+        let run_id = details().get("runId").cloned().unwrap_or(Value::Null);
+        return HttpAnswer::json(202, json!({ "status": "retrying", "runId": run_id }));
     }
     let mapped = binding
         .status
@@ -448,5 +512,59 @@ fn default_http_status(code: &str) -> Option<u16> {
         CODE_INVALID_INPUT => Some(400),
         CODE_NOT_IMPLEMENTED => Some(501),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use blok_domain::{BlokError, ErrorCategory};
+
+    use super::*;
+
+    fn binding() -> HttpBinding {
+        HttpBinding {
+            workflow_id: "workflows/pay@1".to_owned(),
+            method: HttpMethod::Post,
+            path: "/pay".to_owned(),
+            success: 200,
+            status: BTreeMap::new(),
+            signature: None,
+            auth: None,
+            idempotency: None,
+            rate_limit: None,
+        }
+    }
+
+    #[test]
+    fn a_run_released_for_a_retry_is_202_with_its_run_id() {
+        let err = BlokError::new(
+            CODE_RUN_RETRYING,
+            "The run will be retried.",
+            "workflows/pay@1",
+            ErrorCategory::Dependency,
+        )
+        .with_details(json!({ "runId": "run_1" }));
+        let ans = error_to_answer(&binding(), &err, &AnswerOptions::default());
+        assert_eq!(
+            (ans.status, ans.body),
+            (202, json!({ "status": "retrying", "runId": "run_1" }))
+        );
+    }
+
+    #[test]
+    fn other_failures_keep_their_status() {
+        let timeout = BlokError::timeout("pay/charge@1");
+        assert_eq!(
+            error_to_answer(&binding(), &timeout, &AnswerOptions::default()).status,
+            500
+        );
+        let mut mapped = binding();
+        mapped.status.insert("card_declined".to_owned(), 402);
+        let declined = BlokError::business("card_declined", "Declined.", "pay/charge@1");
+        assert_eq!(
+            error_to_answer(&mapped, &declined, &AnswerOptions::default()).status,
+            402
+        );
     }
 }
