@@ -54,6 +54,7 @@ async fn query(url: &str, sql: &str) -> Value {
     let st = SqlStatement {
         sql: sql.to_owned(),
         params: Vec::new(),
+        expect: None,
     };
     let out = store.run(&[st]).await;
     store.close().await;

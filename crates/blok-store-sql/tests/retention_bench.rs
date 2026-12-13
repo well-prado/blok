@@ -37,6 +37,7 @@ async fn exec(store: &SqlStore, sql: &str) -> Vec<Value> {
     let st = SqlStatement {
         sql: sql.to_owned(),
         params: Vec::new(),
+        expect: None,
     };
     let out = store.run(&[st]).await.unwrap();
     out[0].rows.iter().cloned().map(Value::Object).collect()
@@ -203,11 +204,13 @@ async fn write(store: Arc<SqlStore>, stop: Arc<AtomicBool>, tag: &'static str) -
                         created_at_ms, updated_at_ms) VALUES ($1, 'pay@1', 'running', '{}', $2, $2)"
                     .to_owned(),
                 params: vec![json!(id), json!(NOW)],
+                expect: None,
             },
             SqlStatement {
                 sql: "INSERT INTO blok_run_steps (run_id, step_key, output_json) VALUES ($1, 's', '{}')"
                     .to_owned(),
                 params: vec![json!(id)],
+                expect: None,
             },
         ];
         store.run(&batch).await.unwrap();

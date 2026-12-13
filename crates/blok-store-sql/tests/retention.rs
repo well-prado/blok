@@ -17,6 +17,7 @@ async fn exec(store: &SqlStore, sql: &str, params: &[Value]) -> Value {
     let st = SqlStatement {
         sql: sql.to_owned(),
         params: params.to_vec(),
+        expect: None,
     };
     let out = store.run(&[st]).await.unwrap();
     Value::Array(out[0].rows.iter().cloned().map(Value::Object).collect())

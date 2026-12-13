@@ -158,6 +158,7 @@ impl Db {
         let statement = SqlStatement {
             sql: sql.to_owned(),
             params,
+            expect: None,
         };
         let mut out = self.0.run(&[statement]).await.ok()?;
         Some(out.remove(0).rows)

@@ -276,6 +276,7 @@ mod tests {
         let st = SqlStatement {
             sql: text.to_owned(),
             params: Vec::new(),
+            expect: None,
         };
         let out = store.run(&[st]).await.unwrap();
         out[0].rows.iter().cloned().map(Value::Object).collect()

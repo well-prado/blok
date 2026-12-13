@@ -19,6 +19,7 @@ async fn rows(store: &SqlStore, sql: &str) -> Value {
     let st = SqlStatement {
         sql: sql.to_owned(),
         params: Vec::new(),
+        expect: None,
     };
     let out = store.run(&[st]).await.unwrap();
     Value::Array(out[0].rows.iter().cloned().map(Value::Object).collect())
@@ -97,6 +98,7 @@ async fn a_failed_file_is_rolled_back_and_stops_the_rest(url: &str) {
         let probe = SqlStatement {
             sql: format!("SELECT 1 FROM {table}"),
             params: Vec::new(),
+            expect: None,
         };
         assert!(store.run(&[probe]).await.is_err(), "{table} exists");
     }
