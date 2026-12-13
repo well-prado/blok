@@ -164,14 +164,14 @@ fn with_jwks(provider: &Arc<Provider>, clock: &Arc<FixedClock>) -> JwtAuthentica
         Arc::clone(provider) as Arc<dyn JwksFetcher>,
         Arc::clone(clock) as _,
     );
-    JwtAuthenticator::new(b"hs-secret-hs-secret-hs-secret-32".to_vec())
+    JwtAuthenticator::new(vec![b'h'; 32])
         .with_jwks(Arc::new(cache))
         .with_clock(Arc::clone(clock) as _)
 }
 
 #[test]
 fn every_token_must_carry_exp_and_expires_with_a_small_leeway() {
-    let secret = b"0123456789abcdef0123456789abcdef";
+    let secret = &[b'k'; 32];
     let header = json!({ "alg": "HS256" });
     let policy = JwtPolicy {
         leeway_secs: 30,
@@ -209,7 +209,7 @@ fn every_token_must_carry_exp_and_expires_with_a_small_leeway() {
 
 #[test]
 fn issuer_audience_and_max_age_are_enforced() {
-    let secret = b"0123456789abcdef0123456789abcdef";
+    let secret = &[b'k'; 32];
     let header = json!({ "alg": "HS256" });
     let policy = JwtPolicy {
         leeway_secs: 0,
@@ -284,8 +284,8 @@ async fn a_rotated_secret_keeps_old_tokens_valid_until_it_is_dropped() {
     assert_ne!(hs256_kid(old), hs256_kid(new));
     // Pinned in crates/blok-registry/tests/auth_session_handlers.rs: `@blok/auth` derives the same.
     assert_eq!(
-        hs256_kid(b"test-secret-test-secret-test-sec"),
-        "ea6ee92533638b4a"
+        hs256_kid(b"ssssssssssssssssssssssssssssssss"),
+        "1c5407e603976059"
     );
 
     // The same through the HTTP port, from a bearer header.
@@ -384,7 +384,7 @@ async fn alg_confusion_and_unsigned_tokens_are_refused() {
         sig
     });
     assert!(auth.verify(&es_by_rsa).await.is_none());
-    let secret = b"hs-secret-hs-secret-hs-secret-32";
+    let secret = &[b'h'; 32];
     for header in [
         json!({ "alg": "HS512" }),
         json!({ "alg": "PS256" }),
@@ -466,7 +466,7 @@ async fn measure_verification_cost_per_request() {
     let clock = Arc::new(FixedClock::new(NOW * 1_000));
     let auth = with_jwks(&provider, &clock).with_previous_secrets([b"old".to_vec()]);
     let body = json!({ "sub": "usr_1", "roles": ["admin"], "exp": 4_102_444_800_u64 });
-    let hs = sign_jwt_hs256(b"hs-secret-hs-secret-hs-secret-32", &body);
+    let hs = sign_jwt_hs256(&[b'h'; 32], &body);
 
     let start = Instant::now();
     for _ in 0..ROUNDS * 10 {

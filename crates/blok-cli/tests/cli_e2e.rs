@@ -1166,7 +1166,7 @@ async fn run_wf_json(dir: &Path, wf: &str, input: &str, probe: &FakeBinaryProbe)
 }
 
 async fn verify_auth_and_data_blocks(dir: &Path, probe: &FakeBinaryProbe) {
-    let creds = r#"{"body":{"email":"a@b.dev","password":"password123"}}"#;
+    let creds = r#"{"body":{"email":"a@b.dev","password":"pw-pw-pw-pw"}}"#;
     let refused = run_args(
         dir,
         &["run", "workflows/auth/login@1", "--input", creds],
@@ -1696,7 +1696,7 @@ async fn serve_replicas_share_block_rows_through_the_project_database() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let creds = json!({ "email": format!("twin-{nanos}@blok.dev"), "password": "password123" });
+    let creds = json!({ "email": format!("twin-{nanos}@blok.dev"), "password": "pw-pw-pw-pw" });
 
     let a = Replica::start(&dir, &dsn, secret).await;
     let b = Replica::start(&dir, &dsn, secret).await;
@@ -1907,7 +1907,7 @@ async fn upgrade_block_moves_a_pre_adr_0020_sql_block_to_the_project_database() 
         login_src.replace(r#""allowSignup": false"#, r#""allowSignup": true"#),
     )
     .unwrap();
-    let creds = r#"{"body":{"email":"old@b.dev","password":"password123"}}"#;
+    let creds = r#"{"body":{"email":"old@b.dev","password":"pw-pw-pw-pw"}}"#;
     run_wf_json(&dir, "workflows/auth/login@1", creds, &probe).await;
     assert!(dir.join(".blok/blocks.sqlite").is_file());
 

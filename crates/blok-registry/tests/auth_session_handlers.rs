@@ -9,10 +9,10 @@ use std::process::Command;
 use blok_registry::find_builtin_block;
 use serde_json::Value;
 
-const SECRET: &str = "test-secret-test-secret-test-sec";
+const SECRET: &str = "ssssssssssssssssssssssssssssssss";
 /// `hs256_kid(SECRET)`, pinned by `crates/blok-http/tests/jwt_auth.rs` too: issuer and verifier
 /// must derive the same `kid`.
-const KID: &str = "ea6ee92533638b4a";
+const KID: &str = "1c5407e603976059";
 
 /// Signs up, refreshes, races, replays, expires; prints what each step returned.
 const DRIVER: &str = r#"
@@ -37,7 +37,7 @@ if (adapter !== "memory") {
   ctx = { connections: { jwt }, sql };
 }
 const outcome = async (p) => p.then(() => "ok", (e) => e.code ?? String(e));
-const creds = { email: "a@b.dev", password: "password123" };
+const creds = { email: "a@b.dev", password: "pw-pw-pw-pw" };
 
 const s1 = await login({ ...creds, allowSignup: true }, ctx);
 const s2 = await refresh({ refreshToken: s1.refreshToken }, ctx);

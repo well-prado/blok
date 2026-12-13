@@ -240,7 +240,7 @@ mod tests {
         assert_eq!(policy.leeway_secs, DEFAULT_LEEWAY_SECS);
         assert_eq!(policy.max_age_secs, Some(86_400));
 
-        let auth = production_authenticator(Some("current-secret"), &env)
+        let auth = production_authenticator(Some("cur-cur-cur-cur"), &env)
             .unwrap()
             .unwrap();
         let bearer = |secret: &[u8], iss: &str| {
@@ -259,17 +259,17 @@ mod tests {
         let pay = "https://pay.example";
         assert!(auth.authenticate(&bearer(b"old-2", pay)).await.is_some());
         assert!(
-            auth.authenticate(&bearer(b"current-secret", pay))
+            auth.authenticate(&bearer(b"cur-cur-cur-cur", pay))
                 .await
                 .is_some()
         );
         assert!(auth.authenticate(&bearer(b"other", pay)).await.is_none());
         assert!(
-            auth.authenticate(&bearer(b"current-secret", "https://evil.example"))
+            auth.authenticate(&bearer(b"cur-cur-cur-cur", "https://evil.example"))
                 .await
                 .is_none()
         );
-        let fields = jwt_connection("current-secret", &env);
+        let fields = jwt_connection("cur-cur-cur-cur", &env);
         assert_eq!(fields["issuer"], "https://pay.example");
         assert_eq!(fields["audience"], "payments");
     }

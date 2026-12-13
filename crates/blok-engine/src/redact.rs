@@ -209,13 +209,13 @@ mod tests {
         let input = json!({
             "body": {
                 "email": "a@b.dev",
-                "Password": "hunter22",
+                "Password": "pw-pw-pw-pw",
                 "card": { "CARD_NUMBER": "4242424242424242", "cvc": "123", "expMonth": 12 },
                 "items": [{ "sku": "a", "refresh_token": "rt_1" }, { "apiKey": { "k": 1 } }],
                 "IBAN": "DE00",
                 "newPassword": "x",
                 "x-api-key": "sk",
-                "clientSecret": "pi_secret",
+                "clientSecret": "cs-cs",
                 "span": "kept",
                 "company": "kept",
                 "token": null
@@ -244,15 +244,15 @@ mod tests {
             (&json!("kept"), &json!("kept"))
         );
         assert!(body["token"].is_null());
-        assert!(!out.to_string().contains("hunter22"));
+        assert!(!out.to_string().contains("pw-pw-pw-pw"));
     }
 
     #[test]
     fn log_lines_lose_the_secrets_of_the_json_they_carry() {
         let redactor = Redactor::default();
-        let line = r#"login input: {"email":"a@b.dev","password":"hunter22"}"#;
+        let line = r#"login input: {"email":"a@b.dev","password":"pw-pw-pw-pw"}"#;
         let out = redactor.message(line);
-        assert!(!out.contains("hunter22"), "{out}");
+        assert!(!out.contains("pw-pw-pw-pw"), "{out}");
         assert!(
             out.starts_with("login input: {") && out.contains("a@b.dev"),
             "{out}"

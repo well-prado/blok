@@ -21,8 +21,8 @@ use blok_http::{AnswerOptions, HttpRequest, answer, http_binding};
 use blok_store_memory::MemoryStore;
 use serde_json::{Value, json};
 
-const PASSWORD: &str = "hunter22-pw";
-const TOKEN: &str = "eyJhbGciOiJIUzI1NiJ9.live.sig";
+const PASSWORD: &str = "pw-pw-pw-pw-http";
+const TOKEN: &str = "tok-tok-tok-http";
 const REFRESH: &str = "rt_live_refresh";
 
 /// A careless login node: it logs its whole input, password included.

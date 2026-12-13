@@ -23,8 +23,8 @@ use blok_store_memory::MemoryStore;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-const PASSWORD: &str = "hunter22-studio";
-const TOKEN: &str = "eyJhbGciOiJIUzI1NiJ9.studio.sig";
+const PASSWORD: &str = "pw-pw-pw-pw-studio";
+const TOKEN: &str = "tok-tok-tok-studio";
 const REFRESH: &str = "rt_studio_refresh";
 const CARD: &str = "4242424242424242";
 const RUN: &str = "run_login_studio";

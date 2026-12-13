@@ -1,0 +1,6 @@
+# GitGuardian (ggshield and repository scans): test code holds fake credentials on purpose.
+version: 2
+secret:
+  ignored_paths:
+    - "crates/*/tests/**"
+    - "**/fixtures/**"
