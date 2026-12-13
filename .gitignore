@@ -200,3 +200,6 @@ skills-lock.json
 
 # Internal research dossiers (not part of the Mintlify docs site)
 research-notes/
+
+# Elixir/BEAM crash dumps
+erl_crash.dump
