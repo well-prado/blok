@@ -1,0 +1,324 @@
+//! App migrations and retention through `blokctl` (ADR 0029): `migrate new|up|status`, two
+//! `serve --workers` replicas booting together on one database (Postgres when
+//! `BLOK_TEST_POSTGRES_URL` is set, else one SQLite file), a changed migration stopping the boot,
+//! retention deleting an old finished run from one replica, and `dev` applying a new file while
+//! it serves. Ports 3140-3149.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::too_many_lines
+)]
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use blok_cli::{Cli, execute_cli};
+use blok_domain::HostOs;
+use blok_engine::{FakeBinaryProbe, SqlGateway, SqlStatement};
+use blok_store_sql::SqlStore;
+use clap::Parser;
+use serde_json::{Value, json};
+
+const BIN: &str = env!("CARGO_BIN_EXE_blokctl");
+
+fn project(label: &str) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("blok-migrate-e2e-{label}-{nanos}"));
+    std::fs::create_dir_all(dir.join("migrations")).unwrap();
+    std::fs::write(
+        dir.join("blok.json"),
+        r#"{"name":"ledger","version":"0.1.0"}"#,
+    )
+    .unwrap();
+    dir
+}
+
+async fn cli(dir: &Path, args: &[&str]) -> Result<String, blok_domain::BlokError> {
+    let mut full = vec!["blokctl"];
+    full.extend_from_slice(args);
+    execute_cli(
+        Cli::parse_from(full),
+        dir,
+        &FakeBinaryProbe::new(HostOs::MacOs),
+    )
+    .await
+}
+
+async fn query(url: &str, sql: &str) -> Value {
+    let store = SqlStore::connect(url).await.unwrap();
+    let st = SqlStatement {
+        sql: sql.to_owned(),
+        params: Vec::new(),
+    };
+    let out = store.run(&[st]).await;
+    store.close().await;
+    Value::Array(
+        out.unwrap()[0]
+            .rows
+            .iter()
+            .cloned()
+            .map(Value::Object)
+            .collect(),
+    )
+}
+
+/// A database for one test: a fresh schema of the configured Postgres, else a SQLite file.
+/// Returns its URL and, on Postgres, what drops it.
+async fn database(dir: &Path, label: &str) -> (String, Option<(String, String)>) {
+    let Ok(dsn) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        let file = format!("sqlite://{}?mode=rwc", dir.join("app.sqlite").display());
+        return (file, None);
+    };
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let schema = format!("blok_mig_e2e_{label}_{nanos}");
+    query(&dsn, &format!("CREATE SCHEMA {schema}")).await;
+    let sep = if dsn.contains('?') { '&' } else { '?' };
+    let url = format!("{dsn}{sep}options=-c%20search_path%3D{schema}");
+    (url, Some((dsn, format!("DROP SCHEMA {schema} CASCADE"))))
+}
+
+#[tokio::test]
+async fn migrate_new_up_and_status() {
+    let dir = project("cmds");
+    let db = format!("sqlite://{}?mode=rwc", dir.join("app.sqlite").display());
+    let db = db.as_str();
+    assert_eq!(
+        cli(&dir, &["migrate", "new", "create ledger"])
+            .await
+            .unwrap(),
+        "Created migrations/0001_create_ledger.sql\n"
+    );
+    let err = cli(&dir, &["migrate", "up", "--db", db]).await.unwrap_err();
+    assert_eq!(err.code, "migration_empty", "{}", err.message);
+    let file = dir.join("migrations/0001_create_ledger.sql");
+    let template = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(
+        &file,
+        format!("{template}CREATE TABLE ledger (id BIGINT PRIMARY KEY);\n"),
+    )
+    .unwrap();
+    let status = cli(&dir, &["migrate", "status", "--db", db]).await.unwrap();
+    assert!(
+        status.contains("0001_create_ledger.sql") && status.contains("pending"),
+        "{status}"
+    );
+    let up = cli(&dir, &["migrate", "up", "--db", db]).await.unwrap();
+    assert!(up.contains("0001_create_ledger.sql"), "{up}");
+    let up = cli(&dir, &["migrate", "up", "--db", db]).await.unwrap();
+    assert!(up.starts_with("No pending migrations"), "{up}");
+    let status = cli(&dir, &["migrate", "status", "--db", db]).await.unwrap();
+    assert!(status.ends_with("1 applied, 0 pending\n"), "{status}");
+
+    std::fs::write(&file, "CREATE TABLE ledger (id TEXT PRIMARY KEY);\n").unwrap();
+    let status = cli(&dir, &["migrate", "status", "--db", db]).await.unwrap();
+    assert!(status.contains("CHANGED"), "{status}");
+    let err = cli(&dir, &["migrate", "up", "--db", db]).await.unwrap_err();
+    assert_eq!(err.code, "migration_changed", "{}", err.message);
+}
+
+struct Server {
+    child: Child,
+    log: PathBuf,
+    port: u16,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Server {
+    fn spawn(dir: &Path, args: &[&str], port: u16, env: &[(&str, &str)]) -> Self {
+        let log = dir.join(format!("server-{port}.log"));
+        let mut cmd = Command::new(BIN);
+        cmd.arg("--cwd")
+            .arg(dir)
+            .args(args)
+            .args(["--host", "127.0.0.1", "--port", &port.to_string()])
+            .env_remove("DATABASE_URL")
+            .env_remove("BLOK_DEV_WATCH")
+            .env_remove("BLOK_RETENTION_AGE")
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&log).unwrap());
+        for (key, value) in env {
+            cmd.env(key, value);
+        }
+        Self {
+            child: cmd.spawn().unwrap(),
+            log,
+            port,
+        }
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(&self.log).unwrap_or_default()
+    }
+
+    async fn healthy(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while Instant::now() < deadline {
+            assert!(
+                self.child.try_wait().unwrap().is_none(),
+                "blokctl exited:\n{}",
+                self.log()
+            );
+            let health = reqwest::get(format!("http://127.0.0.1:{}/health", self.port)).await;
+            if health.is_ok_and(|res| res.status().is_success()) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("blokctl never became healthy:\n{}", self.log());
+    }
+}
+
+async fn wait_for(url: &str, sql: &str, expected: &Value, secs: u64) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    while Instant::now() < deadline {
+        if &query(url, sql).await == expected {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    false
+}
+
+/// Every boot would fail if a file ran twice: `CREATE TABLE` has no `IF NOT EXISTS`.
+const LEDGER: &str = "CREATE TABLE ledger (id BIGINT PRIMARY KEY, amount_minor BIGINT NOT NULL);
+CREATE TABLE boots (n BIGINT NOT NULL);
+INSERT INTO boots (n) VALUES (1);\n";
+
+#[tokio::test]
+async fn serve_replicas_migrate_once_retain_from_one_and_refuse_a_changed_file() {
+    let dir = project("serve");
+    std::fs::write(dir.join("migrations/0001_ledger.sql"), LEDGER).unwrap();
+    std::fs::write(
+        dir.join("migrations/0002_refunds.sql"),
+        "ALTER TABLE ledger ADD COLUMN refunded_minor BIGINT NOT NULL DEFAULT 0;\n",
+    )
+    .unwrap();
+    let (db, drop_schema) = database(&dir, "serve").await;
+    // A run that finished two days ago, for retention to find.
+    SqlStore::connect(&db).await.unwrap().close().await;
+    let two_days_ago = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis()
+        - 2 * 86_400_000;
+    query(
+        &db,
+        &format!(
+            "INSERT INTO blok_runs (run_id, workflow_id, status, input_json, created_at_ms,
+                updated_at_ms) VALUES ('old-run', 'pay@1', 'completed', '{{}}', {two_days_ago},
+                {two_days_ago})"
+        ),
+    )
+    .await;
+
+    let serve = ["serve", "--db", &db, "--workers"];
+    let env = [("BLOK_RETENTION_AGE", "1d")];
+    let mut a = Server::spawn(&dir, &serve, 3140, &env);
+    let mut b = Server::spawn(&dir, &serve, 3141, &env);
+    a.healthy().await;
+    b.healthy().await;
+    assert_eq!(
+        query(&db, "SELECT n FROM boots").await,
+        json!([{ "n": 1 }]),
+        "{}\n{}",
+        a.log(),
+        b.log()
+    );
+    let recorded = "SELECT version, name FROM blok_schema_migrations WHERE scope = 'app' \
+                    ORDER BY version";
+    assert_eq!(
+        query(&db, recorded).await,
+        json!([
+            { "version": 1, "name": "0001_ledger.sql" },
+            { "version": 2, "name": "0002_refunds.sql" }
+        ])
+    );
+    let gone = "SELECT COUNT(*) AS n FROM blok_runs WHERE run_id = 'old-run'";
+    assert!(
+        wait_for(&db, gone, &json!([{ "n": 0 }]), 30).await,
+        "retention never deleted the old run:\n{}\n{}",
+        a.log(),
+        b.log()
+    );
+    let deleted = [a.log(), b.log()]
+        .iter()
+        .filter(|log| log.contains("[blok-retention] deleted 1 runs"))
+        .count();
+    assert_eq!(
+        deleted,
+        1,
+        "one replica holds the pass:\n{}\n{}",
+        a.log(),
+        b.log()
+    );
+    drop((a, b));
+
+    std::fs::write(
+        dir.join("migrations/0001_ledger.sql"),
+        format!("{LEDGER}-- edited\n"),
+    )
+    .unwrap();
+    let mut c = Server::spawn(&dir, &serve, 3142, &[]);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = c.child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "booted on a changed migration:\n{}",
+            c.log()
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert!(!status.success());
+    assert!(c.log().contains("migration_changed"), "{}", c.log());
+    assert!(c.log().contains("0001_ledger.sql"), "{}", c.log());
+    if let Some((dsn, drop_schema)) = drop_schema {
+        query(&dsn, &drop_schema).await;
+    }
+}
+
+#[tokio::test]
+async fn dev_applies_a_new_migration_while_it_serves() {
+    let dir = project("dev");
+    std::fs::write(dir.join("migrations/0001_ledger.sql"), LEDGER).unwrap();
+    let db = format!("sqlite://{}?mode=rwc", dir.join("dev.sqlite").display());
+    let mut dev = Server::spawn(&dir, &["dev", "--db", &db], 3143, &[]);
+    dev.healthy().await;
+    std::fs::write(
+        dir.join("migrations/0002_payouts.sql"),
+        "CREATE TABLE payouts (id BIGINT PRIMARY KEY);\nINSERT INTO payouts (id) VALUES (7);\n",
+    )
+    .unwrap();
+    assert!(
+        wait_for(
+            &db,
+            "SELECT COUNT(*) AS n FROM blok_schema_migrations WHERE scope = 'app'",
+            &json!([{ "n": 2 }]),
+            15
+        )
+        .await,
+        "dev never applied 0002:\n{}",
+        dev.log()
+    );
+    assert_eq!(
+        query(&db, "SELECT id FROM payouts").await,
+        json!([{ "id": 7 }])
+    );
+    assert!(dev.log().contains("0002_payouts.sql"), "{}", dev.log());
+}

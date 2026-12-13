@@ -18,6 +18,7 @@ use clap::{Parser, Subcommand};
 use crate::commands::build::cmd_build;
 use crate::commands::deploy::cmd_deploy_init;
 use crate::commands::dev::{DevOptions, ServeOptions, cmd_dev, cmd_serve};
+use crate::commands::migrate::{cmd_migrate_new, cmd_migrate_status, cmd_migrate_up};
 use crate::commands::monitor::{MonitorOptions, cmd_monitor};
 use crate::commands::obs::{cmd_obs_add, cmd_obs_list, cmd_obs_remove, cmd_obs_status};
 use crate::commands::runtime::{
@@ -186,6 +187,11 @@ pub enum Command {
         #[arg(long, default_value_t = 32)]
         max_runs: usize,
     },
+    /// Apply and inspect the project's SQL migrations (`migrations/NNNN_name.sql`).
+    Migrate {
+        #[command(subcommand)]
+        action: MigrateAction,
+    },
     /// Compile the polyglot workers (Go, Rust, Swift, Java, Kotlin, C#, Dart) into `.blok/build/` without serving.
     Build {
         /// Only these languages (`go`, `runtime.java`, ...; comma-separated). Default: every language with handlers.
@@ -221,6 +227,24 @@ pub enum Command {
         #[arg(long)]
         once: bool,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum MigrateAction {
+    /// List each migration: applied, pending, or changed since it was applied.
+    Status {
+        /// PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
+        #[arg(long)]
+        db: Option<String>,
+    },
+    /// Apply the pending migrations in name order, each in its own transaction.
+    Up {
+        /// PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
+        #[arg(long)]
+        db: Option<String>,
+    },
+    /// Create `migrations/NNNN_<name>.sql` with the next number.
+    New { name: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -380,6 +404,7 @@ pub async fn execute_cli(
         Command::Dev { .. } | Command::Serve { .. } => {
             dispatch_server(dir, cli.command, probe).await
         }
+        Command::Migrate { action } => dispatch_migrate(dir, action).await,
         Command::Build { langs, out } => cmd_build(dir, &langs, out.as_deref()).await,
         Command::Deploy {
             action:
@@ -411,6 +436,14 @@ pub async fn execute_cli(
             })
             .await
         }
+    }
+}
+
+async fn dispatch_migrate(dir: &Path, action: MigrateAction) -> Result<String, BlokError> {
+    match action {
+        MigrateAction::Status { db } => cmd_migrate_status(dir, db.as_deref()).await,
+        MigrateAction::Up { db } => cmd_migrate_up(dir, db.as_deref()).await,
+        MigrateAction::New { name } => cmd_migrate_new(dir, &name),
     }
 }
 
