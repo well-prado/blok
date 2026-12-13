@@ -87,7 +87,7 @@ blokctl dev --vm
 
 The first run pulls `debian:trixie-slim`, installs the runtimes inside the VM and runs `npm ci --omit=dev` there: 70 s on an Apple Silicon Mac, once. After that, `dev --vm` starts like `dev`, and its first request waits about 0.3 s while the VM boots. The packages go in `.blok/vm/packages/` and are mounted over `node_modules` inside the VM only, so your own `node_modules` stays yours, for your editor and tests. Changing `package.json` or the lockfile installs them again on the next start. Python and the compiled languages still run on your machine's toolchains.
 
-`--vm` is a preview, on macOS and Linux. Until the releases ship them, it needs libkrun (on macOS, `brew tap slp/krun`, `brew trust --tap slp/krun`, then `brew install slp/krun/libkrun`; on Linux, your distribution's `libkrun` package) and the `blok-vm` helper beside `blokctl`: `cargo build --release -p blok-cli -p blok-vm` builds both. [ADR 0026](docs/architecture/adr-0026-dev-workers-in-a-microvm.md) has the design and the numbers.
+`--vm` is a preview, on Apple Silicon Macs and Linux. The first `dev --vm` downloads libkrun and the `blok-vm` helper (about 15 MB) from BLOK's `blok-vm-v1` release into `~/.blok/vm/`, checked against a SHA-256 built into `blokctl`. Until that release is published, install libkrun yourself (on macOS, `brew tap slp/krun`, `brew trust --tap slp/krun`, then `brew install slp/krun/libkrun`; on Linux, your distribution's `libkrun` package) and build the `blok-vm` helper beside `blokctl`: `cargo build --release -p blok-cli -p blok-vm` builds both. [ADR 0026](docs/architecture/adr-0026-dev-workers-in-a-microvm.md) has the design and the numbers.
 
 ## Your first node and workflow
 
