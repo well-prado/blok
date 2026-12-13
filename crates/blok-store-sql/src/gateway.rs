@@ -1,19 +1,32 @@
 //! `SqlGateway` over `SqlStore`: the project database lent to nodes that declare `effects: ["db"]`
 //! (ADR 0020), or read-only to `db.read` nodes. Statements run on the store's own pool, the same
-//! database as the run journal.
+//! database as the run journal, so a `transaction` block's journal writes commit with its own
+//! (ADR 0027).
 
+use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use blok_domain::{BlokError, ErrorCategory};
-use blok_engine::{SqlGateway, SqlResult, SqlStatement};
+use blok_engine::{
+    BlockJournal, CODE_SQL_EXPECT_FAILED, Fence, SqlGateway, SqlResult, SqlStatement,
+    SqlTransaction,
+};
 use futures::TryStreamExt;
 use serde_json::{Map, Value, json};
 use sqlx::any::{AnyArguments, AnyRow, AnyTypeInfoKind};
+use sqlx::pool::PoolConnection;
 use sqlx::query::Query;
-use sqlx::{Any, AnyConnection, Column, Connection, Either, Executor, Row, ValueRef};
+use sqlx::{
+    Any, AnyConnection, Column, Connection, Database, Either, Executor, Row, TransactionManager,
+    ValueRef,
+};
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
+use crate::journal::{insert_block_marker, insert_event, insert_steps, insert_undo, step_rows};
 use crate::store::{Db, SCHEMA_LOCK, SqlStore, map_sql_err};
+
+type Manager = <Any as Database>::TransactionManager;
 
 #[async_trait]
 impl SqlGateway for SqlStore {
@@ -43,21 +56,235 @@ impl SqlGateway for SqlStore {
         let (conn, statements) = (Arc::clone(conn), statements.to_vec());
         tokio::spawn(async move {
             let mut conn = conn.lock().await;
-            query_only(&mut conn, true).await?;
-            let results = run_all(&mut conn, &statements, false).await;
-            query_only(&mut conn, false).await?;
-            results
+            read_sqlite(&mut conn, &statements).await
         })
         .await
-        .map_err(|e| {
-            BlokError::new(
-                "sql_read_failed",
-                e.to_string(),
-                "store.sql",
-                ErrorCategory::Internal,
-            )
-        })?
+        .map_err(|e| read_failed(&e))?
     }
+
+    async fn begin(&self) -> Result<Arc<dyn SqlTransaction>, BlokError> {
+        Ok(Arc::new(StoreTx {
+            db: self.db.clone(),
+            conn: Arc::new(Mutex::new(Slot::Idle)),
+            is_postgres: self.is_postgres,
+        }))
+    }
+}
+
+fn read_failed(e: &tokio::task::JoinError) -> BlokError {
+    BlokError::new(
+        "sql_read_failed",
+        e.to_string(),
+        "store.sql",
+        ErrorCategory::Internal,
+    )
+}
+
+/// SQLite: `statements` with every write refused, inside or outside a transaction.
+async fn read_sqlite(
+    conn: &mut AnyConnection,
+    statements: &[SqlStatement],
+) -> Result<Vec<SqlResult>, BlokError> {
+    query_only(conn, true).await?;
+    let results = run_all(conn, statements, false).await;
+    query_only(conn, false).await?;
+    results
+}
+
+/// The connection a transaction block holds from its start to its end.
+enum Held {
+    Pooled(PoolConnection<Any>),
+    Sqlite(OwnedMutexGuard<AnyConnection>),
+}
+
+impl Deref for Held {
+    type Target = AnyConnection;
+
+    fn deref(&self) -> &AnyConnection {
+        match self {
+            Self::Pooled(conn) => conn,
+            Self::Sqlite(conn) => conn,
+        }
+    }
+}
+
+impl DerefMut for Held {
+    fn deref_mut(&mut self) -> &mut AnyConnection {
+        match self {
+            Self::Pooled(conn) => conn,
+            Self::Sqlite(conn) => conn,
+        }
+    }
+}
+
+impl Drop for Held {
+    /// A block abandoned mid-way (its run was cancelled) rolls back before anyone else gets the
+    /// connection, as sqlx's own `Transaction` does on drop.
+    fn drop(&mut self) {
+        if Manager::get_transaction_depth(self) > 0 {
+            Manager::start_rollback(self);
+        }
+    }
+}
+
+/// A `transaction` block's transaction (ADR 0027), or a lone step's. It takes a connection at its
+/// first list, not before, and each list runs in a savepoint, so a failed list leaves the
+/// transaction usable on Postgres as on SQLite.
+struct StoreTx {
+    db: Db,
+    conn: Arc<Mutex<Slot>>,
+    is_postgres: bool,
+}
+
+enum Slot {
+    /// No list ran yet: no connection held.
+    Idle,
+    Open(Held),
+    /// Committed or rolled back: a late list gets `transaction_closed`.
+    Closed,
+}
+
+/// Takes a connection and begins. On SQLite the write lock comes up front: a lock upgrade
+/// mid-block could fail with "busy".
+async fn start(db: &Db) -> Result<Held, BlokError> {
+    let (mut conn, begin) = match db {
+        Db::Pool(pool) => {
+            let conn = pool
+                .acquire()
+                .await
+                .map_err(|e| map_sql_err("acquire", &e))?;
+            (Held::Pooled(conn), None)
+        }
+        Db::Sqlite(conn) => (
+            Held::Sqlite(Arc::clone(conn).lock_owned().await),
+            Some("BEGIN IMMEDIATE".into()),
+        ),
+    };
+    Manager::begin(&mut conn, begin)
+        .await
+        .map_err(|e| map_sql_err("transaction.begin", &e))?;
+    Ok(conn)
+}
+
+/// The transaction's connection, begun at its first use.
+async fn open<'a>(db: &Db, slot: &'a mut Slot) -> Result<&'a mut Held, BlokError> {
+    if matches!(slot, Slot::Idle) {
+        *slot = Slot::Open(start(db).await?);
+    }
+    match slot {
+        Slot::Open(conn) => Ok(conn),
+        Slot::Idle | Slot::Closed => Err(closed()),
+    }
+}
+
+fn closed() -> BlokError {
+    BlokError::new(
+        "transaction_closed",
+        "The transaction block already ended.",
+        "store.sql",
+        ErrorCategory::Conflict,
+    )
+    .with_retryable(false)
+}
+
+#[async_trait]
+impl SqlTransaction for StoreTx {
+    async fn run(
+        &self,
+        statements: &[SqlStatement],
+        read_only: bool,
+    ) -> Result<Vec<SqlResult>, BlokError> {
+        if !read_only {
+            let mut slot = self.conn.lock().await;
+            let conn = open(&self.db, &mut slot).await?;
+            return run_all(conn, statements, self.is_postgres).await;
+        }
+        if self.is_postgres {
+            let mut slot = self.conn.lock().await;
+            return read_postgres(open(&self.db, &mut slot).await?, statements).await;
+        }
+        // Its own task, so a caller that gives up mid-read never leaves the block read-only.
+        let (db, conn) = (self.db.clone(), Arc::clone(&self.conn));
+        let statements = statements.to_vec();
+        tokio::spawn(async move {
+            let mut slot = conn.lock().await;
+            read_sqlite(open(&db, &mut slot).await?, &statements).await
+        })
+        .await
+        .map_err(|e| read_failed(&e))?
+    }
+
+    async fn commit(&self, journal: Option<(&Fence, &BlockJournal)>) -> Result<(), BlokError> {
+        let mut slot = self.conn.lock().await;
+        if journal.is_none() && matches!(*slot, Slot::Idle) {
+            *slot = Slot::Closed;
+            return Ok(());
+        }
+        open(&self.db, &mut slot).await?;
+        let Slot::Open(mut conn) = std::mem::replace(&mut *slot, Slot::Closed) else {
+            return Err(closed());
+        };
+        if let Some((fence, held)) = journal {
+            write_journal(&mut conn, self.is_postgres, fence, held).await?;
+        }
+        Manager::commit(&mut conn)
+            .await
+            .map_err(|e| map_sql_err("transaction.commit", &e))
+    }
+
+    async fn rollback(&self) -> Result<(), BlokError> {
+        let slot = std::mem::replace(&mut *self.conn.lock().await, Slot::Closed);
+        let Slot::Open(mut conn) = slot else {
+            return Ok(());
+        };
+        Manager::rollback(&mut conn)
+            .await
+            .map_err(|e| map_sql_err("transaction.rollback", &e))
+    }
+}
+
+/// Postgres: `statements` in a savepoint that refuses writes, rolled back after (which also
+/// undoes `SET LOCAL`), so the block's transaction stays writable.
+async fn read_postgres(
+    conn: &mut AnyConnection,
+    statements: &[SqlStatement],
+) -> Result<Vec<SqlResult>, BlokError> {
+    let mut savepoint = conn
+        .begin()
+        .await
+        .map_err(|e| map_sql_err("sql.begin", &e))?;
+    sqlx::query("SET LOCAL transaction_read_only = on")
+        .execute(&mut *savepoint)
+        .await
+        .map_err(|e| map_sql_err("sql.read", &e))?;
+    let results = run_all(&mut savepoint, statements, true).await;
+    savepoint
+        .rollback()
+        .await
+        .map_err(|e| map_sql_err("sql.read", &e))?;
+    results
+}
+
+/// The block's journal writes, inside its transaction: the marker first, so a block an earlier
+/// holder already committed rolls back here.
+async fn write_journal(
+    conn: &mut AnyConnection,
+    is_postgres: bool,
+    fence: &Fence,
+    held: &BlockJournal,
+) -> Result<(), BlokError> {
+    insert_block_marker(conn, fence, &held.marker).await?;
+    let rows = step_rows(&held.steps)?;
+    for chunk in rows.chunks(1000) {
+        insert_steps(conn, fence, chunk, None).await?;
+    }
+    for (key, payload) in &held.undos {
+        insert_undo(conn, is_postgres, fence, key, payload).await?;
+    }
+    for event in &held.events {
+        insert_event(conn, event).await?;
+    }
+    Ok(())
 }
 
 /// SQLite refuses every write on this connection while `query_only` is on.
@@ -74,7 +301,8 @@ async fn query_only(conn: &mut AnyConnection, on: bool) -> Result<(), BlokError>
         .map_err(|e| map_sql_err("sql.read", &e))
 }
 
-/// Runs `statements` in order: one alone, more than one in a single transaction.
+/// Runs `statements` in order: one alone, more than one in a single transaction (a savepoint
+/// inside a block's transaction).
 async fn run_all(
     conn: &mut AnyConnection,
     statements: &[SqlStatement],
@@ -82,8 +310,12 @@ async fn run_all(
 ) -> Result<Vec<SqlResult>, BlokError> {
     // Replicas creating the same table at once take turns, so handlers need no retry.
     let schema_change = is_postgres && statements.iter().any(|s| changes_schema(&s.sql));
+    // A statement with `expect` must be undone when it fails; inside a block, a failed one alone
+    // must not abort the block's transaction on Postgres.
     if let [single] = statements
         && !schema_change
+        && single.expect.is_none()
+        && Manager::get_transaction_depth(conn) == 0
     {
         return Ok(vec![run_statement(conn, single).await?]);
     }
@@ -98,8 +330,8 @@ async fn run_all(
             .map_err(|e| map_sql_err("sql.lock", &e))?;
     }
     let mut results = Vec::with_capacity(statements.len());
-    for statement in statements {
-        results.push(run_statement(&mut tx, statement).await?);
+    for (at, statement) in statements.iter().enumerate() {
+        results.push(run_expected(&mut tx, statement, at + 1, is_postgres).await?);
     }
     tx.commit()
         .await
@@ -117,6 +349,51 @@ fn changes_schema(sql: &str) -> bool {
         .iter()
         .any(|kw| first.eq_ignore_ascii_case(kw))
         && !words.any(|w| w.eq_ignore_ascii_case("CONCURRENTLY"))
+}
+
+/// Runs statement number `at` and checks its `expect`. The count is the rows it changed or
+/// returned: Postgres reports it per statement; SQLite reports a `SELECT` with the last write's
+/// count, so its writes are counted by `total_changes()` around it (triggers' writes included).
+async fn run_expected(
+    conn: &mut AnyConnection,
+    statement: &SqlStatement,
+    at: usize,
+    is_postgres: bool,
+) -> Result<SqlResult, BlokError> {
+    let Some(expect) = statement.expect else {
+        return run_statement(conn, statement).await;
+    };
+    let before = if is_postgres {
+        0
+    } else {
+        total_changes(conn).await?
+    };
+    let result = run_statement(conn, statement).await?;
+    let touched = if is_postgres {
+        result.rows_affected
+    } else {
+        let returned = u64::try_from(result.rows.len()).unwrap_or(u64::MAX);
+        (total_changes(conn).await? - before).max(returned)
+    };
+    if touched == expect.rows {
+        return Ok(result);
+    }
+    Err(BlokError::business(
+        CODE_SQL_EXPECT_FAILED,
+        format!(
+            "Statement {at} touched {touched} rows where it expected {}, so its list rolled back.",
+            expect.rows
+        ),
+        "store.sql",
+    ))
+}
+
+async fn total_changes(conn: &mut AnyConnection) -> Result<u64, BlokError> {
+    let count: i64 = sqlx::query_scalar("SELECT total_changes()")
+        .fetch_one(conn)
+        .await
+        .map_err(|e| map_sql_err("sql.expect", &e))?;
+    Ok(u64::try_from(count).unwrap_or(0))
 }
 
 async fn run_statement(

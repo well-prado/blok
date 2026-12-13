@@ -122,6 +122,7 @@ fn st(sql: &str, params: Value) -> SqlStatement {
     SqlStatement {
         sql: sql.to_owned(),
         params: serde_json::from_value(params).unwrap(),
+        expect: None,
     }
 }
 

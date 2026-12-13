@@ -545,7 +545,14 @@ mod tests {
             .call_with_options("t/run@1", json!({}), options)
             .await;
         let took = start.elapsed();
-        assert_eq!(out.map_err(|e| e.code), Err(CODE_LEASE_LOST.to_owned()));
+        // The caller hears the run stopped without ending: it will still finish (ADR 0027).
+        let err = out.unwrap_err();
+        assert_eq!(err.code, crate::ports::CODE_RUN_RETRYING);
+        let details = err.extra.and_then(|extra| extra.details);
+        assert_eq!(
+            details,
+            Some(json!({ "runId": "r", "cause": CODE_LEASE_LOST }))
+        );
         // The stop margin is a sixth of the lease: it stops at 250 ms of 300.
         assert!(took < Duration::from_millis(300), "stopped after {took:?}");
         tokio::time::sleep(Duration::from_millis(900)).await;

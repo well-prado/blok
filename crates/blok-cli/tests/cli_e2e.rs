@@ -1584,6 +1584,7 @@ async fn sql_rows(dsn: &str, sql: &str, params: Vec<Value>) -> Vec<serde_json::M
     let statement = SqlStatement {
         sql: sql.to_owned(),
         params,
+        expect: None,
     };
     store.run(&[statement]).await.unwrap().remove(0).rows
 }

@@ -7,6 +7,7 @@ use blok_domain::{BlokError, NodeContract, Principal};
 
 use crate::plan::RunPlan;
 use crate::ports::{Fence, Logger, SqlGateway};
+use crate::tx::TxBlock;
 
 /// Resolved credentials map scoped strictly to one step execution (`handle -> { field -> secret }`).
 pub type ResolvedConnections = BTreeMap<String, BTreeMap<String, String>>;
@@ -96,4 +97,6 @@ pub struct CallOptions {
     /// The run's key (ADR 0022): starting a run on a key an unfinished run holds fails with
     /// `run_key_busy`.
     pub run_key: Option<String>,
+    /// The `transaction` block the call runs in, set by the engine (ADR 0027).
+    pub transaction: Option<TxBlock>,
 }

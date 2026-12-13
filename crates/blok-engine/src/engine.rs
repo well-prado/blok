@@ -6,10 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use blok_domain::{
-    BlokError, Branch, CODE_WORKFLOW_SUSPENDED, Entry, ErrorCategory, Lookup, NodeContract, Scope,
-    Span, Step, UnitKind, WaitEntry, Workflow, WorkflowShape, check_workflows, coerce_request,
-    dig_json, eval_condition, normalize_json_in_place, parse_duration_ms, parse_rfc3339_ms,
-    render_json, render_string, required_paths,
+    BlokError, Branch, CODE_LEASE_LOST, CODE_WORKFLOW_SUSPENDED, Entry, ErrorCategory, Lookup,
+    NodeContract, Scope, Span, Step, UnitKind, WaitEntry, Workflow, WorkflowShape, check_workflows,
+    coerce_request, dig_json, eval_condition, normalize_json_in_place, parse_duration_ms,
+    parse_rfc3339_ms, render_json, render_string, required_paths,
 };
 use futures::future::join_all;
 use serde_json::{Map, Value, json};
@@ -23,16 +23,17 @@ use crate::layers::{
 };
 use crate::plan::{LoadedWorkflow, RunPlan, seal_plans};
 use crate::ports::{
-    CODE_WAIT_TIMEOUT, Clock, Fence, IdempotencyStore, Logger, MemorySecretStore, NodeHandler,
-    NoopLogger, NoopSpanSink, RUN_LEASE_MS, RUN_MAX_ATTEMPTS, RunEvent, RunEventKind, RunJournal,
-    RunLease, RunRecord, RunStatus, SecretStore, SignalTarget, SpanSink, SqlGateway, SystemClock,
-    TraceRun, TraceStore, run_backoff_ms,
+    BlockJournal, CODE_RUN_RETRYING, CODE_WAIT_TIMEOUT, Clock, Fence, IdempotencyStore, Logger,
+    MemorySecretStore, NodeHandler, NoopLogger, NoopSpanSink, RUN_LEASE_MS, RUN_MAX_ATTEMPTS,
+    RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus, SecretStore, SignalTarget,
+    SpanSink, SqlGateway, SqlTransaction, SystemClock, TraceRun, TraceStore, run_backoff_ms,
 };
 use crate::redact::redact_run_input;
 use crate::run_trace::{
     RunTraceSink, collect_spans, inside_traced_run, next_run_id, next_worker_id, persist_run,
 };
 use crate::signal::{SIGNAL_NODE, SignalNode, fresh_dedupe_key};
+use crate::tx::{COMMITTED, TxBlock, TxSqlLayer, TxStepLayer};
 
 /// Builder enforcing explicit dependency injection (DIP — zero singletons, zero `std::env`).
 pub struct EngineBuilder {
@@ -159,6 +160,8 @@ impl EngineBuilder {
     }
 
     /// Lends the project database to nodes that declare `effects: ["db"]` (`ctx.sql`, ADR 0020).
+    /// The project database (ADR 0020). When it is the same store as the journal, a
+    /// `transaction` block's journal writes commit with its database writes (ADR 0027).
     pub fn sql(mut self, gateway: Arc<dyn SqlGateway>) -> Self {
         self.sql = Some(gateway);
         self
@@ -180,6 +183,49 @@ impl EngineBuilder {
         }
     }
 
+    /// The step pipeline, outermost first.
+    fn step_layers(
+        &mut self,
+        spans: &Arc<dyn SpanSink>,
+        journal: Option<&Arc<DeferredJournal>>,
+        journal_in_tx: bool,
+    ) -> Vec<Arc<dyn StepLayer>> {
+        let mut layers: Vec<Arc<dyn StepLayer>> = vec![
+            Arc::new(SpanLayer::new(Arc::clone(spans))),
+            Arc::new(ValidationLayer),
+        ];
+        if self.sql.is_some() {
+            layers.push(Arc::new(TxStepLayer {
+                journal: journal.cloned(),
+                clock: Arc::clone(&self.clock),
+                lone: self.sql.clone().filter(|_| journal_in_tx),
+            }));
+        }
+        if let Some(journal) = journal {
+            layers.push(Arc::new(JournalLayer::deferred(
+                Arc::clone(journal),
+                Arc::clone(&self.clock),
+            )));
+        }
+        if let Some((store, ttl)) = self.idempotency.take() {
+            layers.push(Arc::new(IdempotencyLayer::new(
+                store,
+                Arc::clone(&self.clock),
+                ttl,
+            )));
+        }
+        layers.push(Arc::new(ConnectionInjectionLayer::new(Arc::clone(
+            &self.secrets,
+        ))));
+        if let Some(gateway) = &self.sql {
+            layers.push(Arc::new(SqlCapabilityLayer::new(Arc::clone(gateway))));
+            layers.push(Arc::new(TxSqlLayer));
+        }
+        layers.extend(std::mem::take(&mut self.extra_layers));
+        layers.push(Arc::new(RetryTimeoutLayer));
+        layers
+    }
+
     pub fn build(mut self) -> Result<(Engine, BTreeMap<String, WorkflowShape>), Vec<String>> {
         self.register_system_nodes();
         let contracts: BTreeMap<String, NodeContract> = self
@@ -192,42 +238,25 @@ impl EngineBuilder {
             return Err(problems);
         }
 
-        let loaded = load_workflows(self.workflows, &self.built_requests, &shapes);
-
         let spans: Arc<dyn SpanSink> = if self.trace_store.is_some() {
-            Arc::new(RunTraceSink::new(self.spans, Arc::clone(&self.clock)))
+            Arc::new(RunTraceSink::new(
+                Arc::clone(&self.spans),
+                Arc::clone(&self.clock),
+            ))
         } else {
-            self.spans
+            Arc::clone(&self.spans)
         };
-        let mut layers: Vec<Arc<dyn StepLayer>> = vec![
-            Arc::new(SpanLayer::new(Arc::clone(&spans))),
-            Arc::new(ValidationLayer),
-        ];
+        let journal_in_tx = matches!(
+            (&self.journal, &self.sql),
+            (Some(j), Some(s)) if std::ptr::addr_eq(Arc::as_ptr(j), Arc::as_ptr(s))
+        );
         let patience = std::time::Duration::from_millis(self.run_lease_ms);
         let journal = self
             .journal
+            .take()
             .map(|j| Arc::new(DeferredJournal::new(j, patience)));
-        if let Some(journal) = &journal {
-            layers.push(Arc::new(JournalLayer::deferred(
-                Arc::clone(journal),
-                Arc::clone(&self.clock),
-            )));
-        }
-        if let Some((store, ttl)) = self.idempotency {
-            layers.push(Arc::new(IdempotencyLayer::new(
-                store,
-                Arc::clone(&self.clock),
-                ttl,
-            )));
-        }
-        layers.push(Arc::new(ConnectionInjectionLayer::new(Arc::clone(
-            &self.secrets,
-        ))));
-        if let Some(gateway) = self.sql {
-            layers.push(Arc::new(SqlCapabilityLayer::new(gateway)));
-        }
-        layers.extend(self.extra_layers);
-        layers.push(Arc::new(RetryTimeoutLayer));
+        let layers = self.step_layers(&spans, journal.as_ref(), journal_in_tx);
+        let loaded = load_workflows(self.workflows, &self.built_requests, &shapes);
 
         let effects = |id: &str| {
             let node = self.nodes.get(id)?;
@@ -243,6 +272,8 @@ impl EngineBuilder {
             log: self.log,
             clock: self.clock,
             journal,
+            journal_in_tx,
+            sql: self.sql,
             trace_store: self.trace_store,
             layers,
             worker: next_worker_id(),
@@ -264,6 +295,9 @@ pub struct Engine {
     log: Arc<dyn Logger>,
     clock: Arc<dyn Clock>,
     journal: Option<Arc<DeferredJournal>>,
+    /// The journal is the database's own store: a block's journal writes join its transaction.
+    journal_in_tx: bool,
+    sql: Option<Arc<dyn SqlGateway>>,
     trace_store: Option<Arc<dyn TraceStore>>,
     layers: Vec<Arc<dyn StepLayer>>,
     /// The owner this engine writes on the runs it holds.
@@ -657,7 +691,7 @@ impl Engine {
         };
         tokio::select! {
             out = work => out,
-            lost = self.watchdog(journal, fence) => Err(lost),
+            lost = self.watchdog(journal, fence) => Err(self.still_running(options, lost)),
         }
     }
 
@@ -743,22 +777,7 @@ impl Engine {
             .run_entries(&wf.id, &wf.workflow.steps, &mut scope, &mut undos, options)
             .await
         {
-            if err.code == CODE_WORKFLOW_SUSPENDED {
-                self.suspend_run(options, &err).await?;
-            }
-            if err.stops_run() || self.retry_later(options, &err).await? {
-                return Err(err);
-            }
-            let had_undos = !undos.is_empty();
-            self.run_undos(&wf.id, undos, &err, options).await?;
-            let status = if had_undos {
-                RunStatus::Compensated
-            } else {
-                RunStatus::Failed
-            };
-            self.record_run_finish(options, status, None, Some(&err))
-                .await?;
-            return Err(err);
+            return Err(self.end_failed(&wf.id, undos, err, options).await);
         }
 
         let output = if let Some(result_tpl) = &wf.workflow.result {
@@ -773,8 +792,70 @@ impl Engine {
             scope.into_root("prev").unwrap_or(Value::Null)
         };
         self.record_run_finish(options, RunStatus::Completed, Some(&output), None)
-            .await?;
+            .await
+            .map_err(|err| self.still_running(options, err))?;
         Ok(output)
+    }
+
+    /// Ends a run whose steps failed: undone and failed, or released for a retry. The error says
+    /// which, so a caller never starts again a run that will still finish.
+    async fn end_failed(
+        &self,
+        wf_id: &str,
+        undos: Vec<UndoRecord>,
+        err: BlokError,
+        options: &CallOptions,
+    ) -> BlokError {
+        if err.code == CODE_WORKFLOW_SUSPENDED {
+            return match self.suspend_run(options, &err).await {
+                Ok(()) => err,
+                Err(stored) => stored,
+            };
+        }
+        if err.stops_run() {
+            return self.still_running(options, err);
+        }
+        match self.retry_later(options, &err).await {
+            Ok(false) => {}
+            Ok(true) => return self.still_running(options, err),
+            Err(stored) => return self.still_running(options, stored),
+        }
+        let had_undos = !undos.is_empty();
+        if let Err(undo) = self.run_undos(wf_id, undos, &err, options).await {
+            return self.still_running(options, undo);
+        }
+        let status = if had_undos {
+            RunStatus::Compensated
+        } else {
+            RunStatus::Failed
+        };
+        match self
+            .record_run_finish(options, status, None, Some(&err))
+            .await
+        {
+            Ok(()) => err,
+            Err(stored) => self.still_running(options, stored),
+        }
+    }
+
+    /// The error of a durable run that stopped without ending, `run_retrying`: a claim of the run
+    /// (or its caller, with `caller_retries`) finishes it later. Any other call keeps `cause`.
+    fn still_running(&self, options: &CallOptions, cause: BlokError) -> BlokError {
+        let (Some(_), Some(fence), None) = (&self.journal, &options.fence, &options.parent) else {
+            return cause;
+        };
+        let message = format!(
+            "Run \"{}\" did not finish yet and will on a later attempt: {}",
+            fence.run_id, cause.message
+        );
+        BlokError::new(
+            CODE_RUN_RETRYING,
+            message,
+            cause.node.clone(),
+            cause.category,
+        )
+        .with_retryable(cause.retryable)
+        .with_details(json!({ "runId": fence.run_id, "cause": cause.code }))
     }
 
     /// Suspends the run until the earliest of its pending waits, which `err` carries: the
@@ -907,16 +988,21 @@ impl Engine {
         let (Some(journal), Some(fence)) = (&self.journal, &options.fence) else {
             return Ok(());
         };
-        journal
-            .append_event(&RunEvent {
-                run_id: fence.run_id.clone(),
-                generation: fence.generation,
-                step_key,
-                kind,
-                at_ms: self.clock.now_ms(),
-                detail,
-            })
-            .await
+        let event = RunEvent {
+            run_id: fence.run_id.clone(),
+            generation: fence.generation,
+            step_key,
+            kind,
+            at_ms: self.clock.now_ms(),
+            detail,
+        };
+        match options.transaction.as_ref().and_then(TxBlock::running) {
+            Some(block) => {
+                block.hold_event(event);
+                Ok(())
+            }
+            None => journal.append_event(&event).await,
+        }
     }
 
     /// Records the run's end; the journal retries it until it lands or the lease is lost.
@@ -968,7 +1054,7 @@ impl Engine {
                     }
                     Entry::Transaction(tx) => {
                         let nested = child_prefix_options(options, &format!("t{idx}"));
-                        self.run_entries(wf_id, &tx.steps, scope, undos, &nested)
+                        self.run_transaction(wf_id, &tx.steps, scope, undos, &nested)
                             .await?;
                     }
                     Entry::Fail(fail) => {
@@ -1012,6 +1098,14 @@ impl Engine {
         scope: &mut Scope,
         options: &CallOptions,
     ) -> Result<(), BlokError> {
+        if options.transaction.is_some() {
+            return Err(BlokError::new(
+                "transaction_wait",
+                "A wait cannot run inside a transaction block: the transaction would stay open.",
+                wf_id,
+                blok_domain::ErrorCategory::Configuration,
+            ));
+        }
         let now = self.clock.now_ms();
         let (Some(journal), Some(fence)) = (&self.journal, &options.fence) else {
             if wait.wait.event.is_some() {
@@ -1202,7 +1296,10 @@ impl Engine {
         if step.undo.is_some()
             && let (Some(journal), Some(fence)) = (&self.journal, &options.fence)
         {
-            journal.record_undo(fence, &step.name, &output).await?;
+            match options.transaction.as_ref().and_then(TxBlock::running) {
+                Some(block) => block.hold_undo(&step.name, &output),
+                None => journal.record_undo(fence, &step.name, &output).await?,
+            }
         }
         scope.set(&step.name, output);
         if let Some(undo_steps) = &step.undo {
@@ -1337,6 +1434,7 @@ impl Engine {
             fence: parent_options.fence.clone(),
             caller_retries: parent_options.caller_retries,
             run_key: None,
+            transaction: parent_options.transaction.clone(),
         };
         self.call_with_options(&step.node, payload, child_opts)
             .await
@@ -1382,6 +1480,132 @@ impl Engine {
         }
         Ok(())
     }
+
+    /// A `transaction` block as one database transaction (ADR 0027): its steps' SQL and journal
+    /// writes commit together when it ends, or roll back together when a step fails. A block
+    /// inside a block joins it; without a database there is nothing to hold together.
+    async fn run_transaction(
+        &self,
+        wf_id: &str,
+        steps: &[Entry],
+        scope: &mut Scope,
+        undos: &mut Vec<UndoRecord>,
+        options: &CallOptions,
+    ) -> Result<(), BlokError> {
+        let Some(gateway) = self.sql.as_ref().filter(|_| options.transaction.is_none()) else {
+            return self.run_entries(wf_id, steps, scope, undos, options).await;
+        };
+        let prefix = options.step_key_prefix.as_deref().unwrap_or_default();
+        let marker = format!("{prefix}:{COMMITTED}");
+        let mut inner = options.clone();
+        if self.block_committed(options, &marker).await? {
+            inner.transaction = Some(TxBlock::replay());
+            return self.run_entries(wf_id, steps, scope, undos, &inner).await;
+        }
+        let tx = gateway.begin().await?;
+        let block = TxBlock::open(Arc::clone(&tx));
+        inner.transaction = Some(block.clone());
+        let before = undos.len();
+        let ran = self.run_entries(wf_id, steps, scope, undos, &inner).await;
+        let held = block
+            .running()
+            .map(|open| open.take(marker))
+            .unwrap_or_default();
+        let ended = match ran {
+            Ok(()) => self.commit_block(&tx, options, &held).await,
+            Err(err) => Err(err),
+        };
+        let Err(err) = ended else {
+            return Ok(());
+        };
+        if let Err(e) = tx.rollback().await {
+            self.log.error(&format!(
+                "{wf_id}: transaction rollback failed: {}",
+                e.message
+            ));
+        }
+        // Nothing the block did is left to undo; its events still tell what happened.
+        undos.truncate(before);
+        self.append_events(&held.events).await;
+        Err(err)
+    }
+
+    /// Whether the block committed before a crash, by its marker. If not, the run's deferred
+    /// results are written first, so the block never commits before the inputs it used.
+    async fn block_committed(
+        &self,
+        options: &CallOptions,
+        marker: &str,
+    ) -> Result<bool, BlokError> {
+        let (Some(journal), Some(fence)) = (&self.journal, &options.fence) else {
+            return Ok(false);
+        };
+        if journal.get_step(&fence.run_id, marker).await?.is_some() {
+            return Ok(true);
+        }
+        journal.save_steps(fence, &[]).await?;
+        Ok(false)
+    }
+
+    /// Commits the block with its journal writes. A commit whose answer was lost counts as done
+    /// when its marker landed.
+    async fn commit_block(
+        &self,
+        tx: &Arc<dyn SqlTransaction>,
+        options: &CallOptions,
+        held: &BlockJournal,
+    ) -> Result<(), BlokError> {
+        let (Some(journal), Some(fence)) = (&self.journal, &options.fence) else {
+            return tx.commit(None).await;
+        };
+        if !self.journal_in_tx {
+            // Another store keeps the journal: it hears of the block once the block committed.
+            tx.commit(None).await?;
+            return write_block(journal, fence, held).await;
+        }
+        let Err(err) = tx.commit(Some((fence, held))).await else {
+            return Ok(());
+        };
+        if err.code != CODE_LEASE_LOST
+            && let Ok(Some(_)) = journal.get_step(&fence.run_id, &held.marker.0).await
+        {
+            return Ok(());
+        }
+        Err(err)
+    }
+
+    /// The events of a block that rolled back, so the run's history still shows its steps.
+    async fn append_events(&self, events: &[RunEvent]) {
+        let Some(journal) = &self.journal else {
+            return;
+        };
+        for event in events {
+            if let Err(err) = journal.append_event(event).await {
+                self.log.error(&format!(
+                    "journal append_event({}) failed: {}",
+                    event.run_id, err.message
+                ));
+            }
+        }
+    }
+}
+
+/// A committed block's journal writes, for a journal kept in another store than the database.
+async fn write_block(
+    journal: &DeferredJournal,
+    fence: &Fence,
+    held: &BlockJournal,
+) -> Result<(), BlokError> {
+    let mut steps = held.steps.clone();
+    steps.push(held.marker.clone());
+    journal.save_steps(fence, &steps).await?;
+    for (key, payload) in &held.undos {
+        journal.record_undo(fence, key, payload).await?;
+    }
+    for event in &held.events {
+        journal.append_event(event).await?;
+    }
+    Ok(())
 }
 
 /// A wait's journal key: its name, or its position among `options`' entries.
