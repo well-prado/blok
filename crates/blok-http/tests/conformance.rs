@@ -128,6 +128,7 @@ where
             connections: ctx.connections.clone(),
             run_id: ctx.run_id.clone(),
             step_key: ctx.step_key.clone(),
+            attempt: ctx.attempt,
             sql: ctx.sql.clone(),
         };
         (self.func)(input, owned).await

@@ -522,6 +522,7 @@ impl Engine {
             auth: record.auth,
             plan,
             fence: Some(fence),
+            attempt: u32::try_from(record.lease.attempt).unwrap_or(u32::MAX),
             ..CallOptions::default()
         };
         self.call_with_options(&record.workflow_id, record.input, opts)
@@ -1337,6 +1338,7 @@ impl Engine {
             fence: parent_options.fence.clone(),
             caller_retries: parent_options.caller_retries,
             run_key: None,
+            attempt: parent_options.attempt,
         };
         self.call_with_options(&step.node, payload, child_opts)
             .await

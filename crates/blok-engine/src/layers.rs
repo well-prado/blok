@@ -86,6 +86,7 @@ impl<'a> Next<'a> {
                     None => key,
                 });
             ctx.run_id = call.options.run_id;
+            ctx.attempt = call.options.attempt.max(1);
             ctx.sql = call.sql;
             match call.handler.run(call.input, &ctx).await {
                 Ok(mut output) => {
@@ -521,13 +522,19 @@ impl StepLayer for RetryTimeoutLayer {
             0
         };
         let mut attempts: u32 = 0;
+        // Each run attempt numbers its own block of tries, so no two tries share an attempt.
+        let first = (req.options.attempt.max(1) - 1)
+            .saturating_mul(max_retries.saturating_add(1))
+            .saturating_add(1);
 
         loop {
             attempts = attempts.saturating_add(1);
+            let mut options = req.options.clone();
+            options.attempt = first.saturating_add(attempts - 1);
             let attempt_call = StepCall {
                 handler: Arc::clone(&req.handler),
                 input: req.input.clone(),
-                options: req.options.clone(),
+                options,
                 log: Arc::clone(&req.log),
                 connections: req.connections.clone(),
                 sql: req.sql.clone(),
