@@ -1,0 +1,13 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "Deliver",
+  "version": "1.0.0",
+  "description": "Consumes the payments queue: one job is one run (job:<id>) with two charges.",
+  "trigger": { "queue": { "name": "payments" } },
+  "steps": [
+    { "name": "first", "node": "pay/charge@1", "inputs": { "order": "${request.body.order}", "step": "first", "holdMs": "${request.body.hold}" } },
+    { "name": "pause", "node": "pay/slow@1", "inputs": { "ms": "${request.body.ms}" } },
+    { "name": "second", "node": "pay/charge@1", "inputs": { "order": "${request.body.order}", "step": "second", "holdMs": "${request.body.hold}" } }
+  ],
+  "result": { "order": "${request.body.order}" }
+}

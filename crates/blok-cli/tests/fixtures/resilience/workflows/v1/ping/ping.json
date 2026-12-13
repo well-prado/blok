@@ -1,0 +1,11 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "Ping",
+  "version": "1.0.0",
+  "description": "An effect-free call: no journal, the cheap end of the mixed load.",
+  "trigger": { "http": { "method": "GET", "path": "/ping", "status": 200 } },
+  "steps": [
+    { "name": "nap", "node": "pay/slow@1", "inputs": { "ms": 1 } }
+  ],
+  "result": { "ok": true }
+}
