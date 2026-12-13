@@ -93,7 +93,8 @@ impl RunJournal for SqlStore {
         sqlx::query(
             "INSERT INTO blok_workflow_plans (plan_hash, workflow_id, ir_json, created_at_ms)
              VALUES ($1, $2, $3, $4)
-             ON CONFLICT (plan_hash) DO NOTHING",
+             ON CONFLICT (plan_hash) DO UPDATE SET created_at_ms = EXCLUDED.created_at_ms
+             WHERE blok_workflow_plans.created_at_ms < EXCLUDED.created_at_ms - 86400000",
         )
         .bind(plan_hash)
         .bind(workflow_id)

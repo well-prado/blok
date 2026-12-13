@@ -149,6 +149,18 @@ impl Nodes {
         workflow: &Workflow,
         lease_ms: u64,
     ) -> Engine {
+        let builder = self.builder(journal, db, workflow, lease_ms);
+        builder.build().map_err(|p| p.join("; ")).unwrap().0
+    }
+
+    /// The engine's builder, before `build`, for a scenario that adds a workflow.
+    fn builder(
+        &self,
+        journal: &Arc<SqlStore>,
+        db: &Arc<SqlStore>,
+        workflow: &Workflow,
+        lease_ms: u64,
+    ) -> EngineBuilder {
         let mut builder = EngineBuilder::new()
             .journal(Arc::clone(journal) as Arc<dyn RunJournal>)
             .sql(Arc::clone(db) as Arc<dyn SqlGateway>)
@@ -169,7 +181,7 @@ impl Nodes {
                 probes: self.probes.clone(),
             }));
         }
-        builder.build().map_err(|p| p.join("; ")).unwrap().0
+        builder
     }
 }
 
@@ -605,32 +617,28 @@ where
 {
     let store = open().await;
     accounts(&store, table).await;
-    // `blokctl check` refuses network-like effects inside a block before anything runs...
-    let http = json!({ "name": "call", "node": "t/http@1" });
-    let wf = workflow(vec![tx(vec![debit(table), http])]);
-    let mut builder = EngineBuilder::new().workflow("workflows/pay@1", wf);
-    for id in ["t/debit@1", "t/http@1"] {
-        let mut contract =
-            NodeContract::new(id, inputs(), JsonSchema::object(BTreeMap::new(), vec![]));
-        contract.effects = vec![if id == "t/http@1" { "network" } else { "db" }.to_owned()];
-        builder = builder.node(Arc::new(TestNode {
-            contract,
-            act: Act::Sql,
-            calls: Arc::default(),
-            hang: Arc::default(),
-            probes: Probes::default(),
-        }));
+    // `blokctl check` refuses every effect but the database inside a block before anything runs...
+    let nodes = Nodes::new();
+    for node in ["t/http@1", "t/queue@1"] {
+        let wf = workflow(vec![tx(vec![debit(table), step("call", node, vec![])])]);
+        let built = nodes.builder(&store, &store, &wf, 30_000).build();
+        let problems = built.err().unwrap().join("; ");
+        assert!(
+            problems.contains("which cannot run inside a transaction block"),
+            "{problems}"
+        );
     }
-    let problems = builder.build().err().unwrap().join("; ");
-    assert!(
-        problems.contains("cannot run inside a transaction block"),
-        "{problems}"
-    );
 
-    // ...and the engine refuses at run time every other effect but the database.
-    let queue = step("enqueue", "t/queue@1", vec![]);
-    let wf = workflow(vec![tx(vec![debit(table), queue])]);
-    let engine = Nodes::new().engine(&store, &wf, 30_000);
+    // ...and the engine refuses at run time one a sub-workflow brings in, which the check does
+    // not see.
+    let sub = workflow(vec![step("enqueue", "t/queue@1", vec![])]);
+    let wf = workflow(vec![tx(vec![
+        debit(table),
+        json!({ "name": "sub", "node": "workflows/enqueue@1" }),
+    ])]);
+    let builder = nodes.builder(&store, &store, &wf, 30_000);
+    let built = builder.workflow("workflows/enqueue@1", sub).build();
+    let engine = built.map_err(|p| p.join("; ")).unwrap().0;
     let run = format!("{table}_run");
     let err = engine.call_with_options("workflows/pay@1", json!({}), run_opts(&run));
     assert_eq!(err.await.unwrap_err().code, "transaction_effect");

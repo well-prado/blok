@@ -54,9 +54,10 @@ as before: there is nothing to hold together.
 Inside a block the engine refuses, at run time, a node that declares any effect
 other than `db` / `db.read` (`transaction_effect`), and any `wait`
 (`transaction_wait`): a rollback cannot undo a network call or a signal, and a
-transaction cannot stay open across a suspension. `blokctl check` already
-refuses `wait` and network-like effects (`http`, `payment`, `email`, `mail`,
-`network`, `external`) inside a block before anything runs.
+transaction cannot stay open across a suspension. `blokctl check` refuses the
+same before anything runs: any `wait`, and any node in the block that declares
+an effect other than `db` / `db.read`. The check does not see the effects of a
+sub-workflow called from the block; the run-time refusal covers those.
 
 ### 2. What the journal records, and what a crash does
 
@@ -158,9 +159,13 @@ A durable top-level run that stops without ending answers its caller with
 `run_retrying` (`blok_engine::CODE_RUN_RETRYING`) instead of the error that
 stopped it: the run will still finish on a later attempt (a worker claims it,
 or the caller re-runs it with `caller_retries`), so its caller must not start
-it again. That is the case when the run was released for a retry, when it lost
-its lease (from a step or from the lease watchdog), and when the journal write
-that ends it (release, undo or final status, success included) failed.
+it again. That is the case when the run was released for a worker to retry,
+when it lost its lease (from a step or from the lease watchdog), and when the
+journal write that ends it (release, undo or final status, success included)
+failed. A run released for its own caller to retry (`caller_retries`, a queue
+job) answers the retryable cause instead: the caller retries it now, while a
+queue that gets `run_retrying` keeps its claim until the claim runs out, as for
+a run that may still be going on elsewhere.
 
 ```json
 { "code": "run_retrying", "category": "<the cause's>", "retryable": <the cause's>,
@@ -169,8 +174,7 @@ that ends it (release, undo or final status, success included) failed.
 ```
 
 The category, `retryable` and node stay the cause's (`ErrorCategory` has no
-"retrying" kind), so a queue job still retries on `retryable` exactly as
-before. The HTTP trigger maps it to `202 {"status": "retrying", "runId": …}`
+"retrying" kind). The HTTP trigger maps it to `202 {"status": "retrying", "runId": …}`
 (done in `blok-http`, apart from this ADR). A run that ends failed, or that
 suspends at a `wait`, answers as before.
 
