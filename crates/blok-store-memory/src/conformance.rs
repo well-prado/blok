@@ -568,7 +568,63 @@ pub async fn assert_trace_conformance<S: TraceStore>(store: &S) {
     let spans = store.get_spans("tr_1").await.unwrap();
     assert_eq!(spans.len(), 1);
     assert_eq!(spans[0].span.id, "billing/charge@1");
+    assert_spans_keep_their_order_across_runs(store).await;
     assert_a_burst_of_traces_is_kept(store).await;
+}
+
+/// Spans of several runs saved together keep each run's order, after the spans the run already had;
+/// a run saved twice keeps its last save.
+async fn assert_spans_keep_their_order_across_runs<S: TraceStore>(store: &S) {
+    let span = |run_id: &str, id: &str| TraceSpan {
+        run_id: run_id.to_owned(),
+        span: Span {
+            id: id.to_owned(),
+            kind: UnitKind::Node,
+            parent: None,
+            key: None,
+            ms: 1.0,
+            attempts: 1,
+            ok: true,
+            error: None,
+        },
+        recorded_at_ms: 1,
+    };
+    let run = |ok: bool| TraceRun {
+        run_id: "order_1".to_owned(),
+        workflow_id: "workflows/order@1".to_owned(),
+        ok,
+        error_code: None,
+        duration_ms: 1.0,
+        started_at_ms: 1,
+    };
+    store.save_span(&span("order_1", "a")).await.unwrap();
+    store.flush().await.unwrap();
+    for (run_id, id) in [
+        ("order_2", "x"),
+        ("order_1", "b"),
+        ("order_2", "y"),
+        ("order_1", "c"),
+    ] {
+        store.save_span(&span(run_id, id)).await.unwrap();
+    }
+    store.save_run(&run(false)).await.unwrap();
+    store.save_run(&run(true)).await.unwrap();
+    for (run_id, want) in [
+        ("order_1", vec!["a", "b", "c"]),
+        ("order_2", vec!["x", "y"]),
+    ] {
+        let spans = store.get_spans(run_id).await.unwrap();
+        let ids: Vec<&str> = spans.iter().map(|s| s.span.id.as_str()).collect();
+        assert_eq!(ids, want, "spans of {run_id}");
+    }
+    let one = TraceQuery {
+        run_id: Some("order_1".to_owned()),
+        limit: 10,
+        ..TraceQuery::default()
+    };
+    let found = store.query_runs(&one).await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert!(found[0].ok, "the run's last save wins");
 }
 
 /// More runs at once than Postgres has locks for (64 per connection, shared): all are kept, and

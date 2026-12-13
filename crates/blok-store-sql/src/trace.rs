@@ -101,6 +101,7 @@ impl SqlStore {
         conn: &mut AnyConnection,
         rows: &[TraceRow],
     ) -> Result<(), BlokError> {
+        let (runs, spans) = split(rows);
         let mut tx = conn
             .begin()
             .await
@@ -112,90 +113,135 @@ impl SqlStore {
                 .execute(&mut *tx)
                 .await
                 .map_err(|e| map_sql_err("trace.write.async_commit", &e))?;
+            lock_runs(&mut tx, &spans).await?;
         }
-        for row in rows {
-            match row {
-                TraceRow::Run(run) => insert_run(&mut tx, run).await?,
-                TraceRow::Span {
-                    run_id,
-                    span_json,
-                    recorded_at_ms,
-                } => {
-                    insert_span(
-                        &mut tx,
-                        self.is_postgres,
-                        run_id,
-                        span_json,
-                        *recorded_at_ms,
-                    )
-                    .await?;
-                }
-            }
-        }
+        insert_runs(&mut tx, &runs).await?;
+        insert_spans(&mut tx, &spans).await?;
         tx.commit()
             .await
             .map_err(|e| map_sql_err("trace.write.commit", &e))
     }
 }
 
-async fn insert_run(conn: &mut AnyConnection, run: &TraceRun) -> Result<(), BlokError> {
-    sqlx::query(
+/// A span to write: its run, its JSON and when it was recorded.
+type SpanRow<'a> = (&'a str, &'a str, u64);
+
+/// A batch's runs and spans. A run saved twice keeps its last save, since one statement cannot
+/// update a row twice; spans keep the order they were saved in.
+fn split(rows: &[TraceRow]) -> (Vec<&TraceRun>, Vec<SpanRow<'_>>) {
+    let mut runs: Vec<&TraceRun> = Vec::new();
+    let mut spans = Vec::new();
+    for row in rows {
+        match row {
+            TraceRow::Run(run) => match runs.iter_mut().find(|saved| saved.run_id == run.run_id) {
+                Some(saved) => *saved = run,
+                None => runs.push(run),
+            },
+            TraceRow::Span {
+                run_id,
+                span_json,
+                recorded_at_ms,
+            } => spans.push((run_id.as_str(), span_json.as_str(), *recorded_at_ms)),
+        }
+    }
+    (runs, spans)
+}
+
+/// `($1, $2), ($3, $4)`: `rows` tuples of `width` parameters each.
+fn placeholders(rows: usize, width: usize) -> String {
+    let tuple = |row: usize| {
+        let params: Vec<String> = (1..=width)
+            .map(|col| format!("${}", row * width + col))
+            .collect();
+        format!("({})", params.join(", "))
+    };
+    (0..rows).map(tuple).collect::<Vec<_>>().join(", ")
+}
+
+/// Locks the runs whose spans the batch numbers, so no other writer numbers them at the same time.
+/// Every writer takes its locks in one order, so two of them cannot deadlock.
+async fn lock_runs(conn: &mut AnyConnection, spans: &[SpanRow<'_>]) -> Result<(), BlokError> {
+    let mut run_ids: Vec<&str> = spans.iter().map(|span| span.0).collect();
+    run_ids.sort_unstable();
+    run_ids.dedup();
+    if run_ids.is_empty() {
+        return Ok(());
+    }
+    let sql = format!(
+        "SELECT pg_advisory_xact_lock(hashtext(v.column1), 102)
+         FROM (VALUES {}) AS v ORDER BY hashtext(v.column1)",
+        placeholders(run_ids.len(), 1)
+    );
+    let mut query = sqlx::query(&sql).persistent(false);
+    for run_id in run_ids {
+        query = query.bind(run_id);
+    }
+    query
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| map_sql_err("trace.save_span.lock", &e))?;
+    Ok(())
+}
+
+async fn insert_runs(conn: &mut AnyConnection, runs: &[&TraceRun]) -> Result<(), BlokError> {
+    if runs.is_empty() {
+        return Ok(());
+    }
+    let sql = format!(
         "INSERT INTO blok_trace_runs
             (run_id, workflow_id, ok, error_code, duration_ms, started_at_ms)
-         VALUES ($1, $2, $3, $4, $5, $6)
+         VALUES {}
          ON CONFLICT (run_id) DO UPDATE SET
             ok = EXCLUDED.ok,
             error_code = EXCLUDED.error_code,
             duration_ms = EXCLUDED.duration_ms",
-    )
-    .bind(&run.run_id)
-    .bind(&run.workflow_id)
-    .bind(i64::from(run.ok))
-    .bind(run.error_code.as_deref())
-    .bind(run.duration_ms)
-    .bind(to_i64(run.started_at_ms))
-    .execute(&mut *conn)
-    .await
-    .map_err(|e| map_sql_err("trace.save_run", &e))?;
+        placeholders(runs.len(), 6)
+    );
+    let mut query = sqlx::query(&sql).persistent(false);
+    for run in runs {
+        query = query
+            .bind(&run.run_id)
+            .bind(&run.workflow_id)
+            .bind(i64::from(run.ok))
+            .bind(run.error_code.as_deref())
+            .bind(run.duration_ms)
+            .bind(to_i64(run.started_at_ms));
+    }
+    query
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| map_sql_err("trace.save_run", &e))?;
     Ok(())
 }
 
-async fn insert_span(
-    conn: &mut AnyConnection,
-    is_postgres: bool,
-    run_id: &str,
-    span_json: &str,
-    recorded_at_ms: u64,
-) -> Result<(), BlokError> {
-    if is_postgres {
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1), 102)")
-            .bind(run_id)
-            .execute(&mut *conn)
-            .await
-            .map_err(|e| map_sql_err("trace.save_span.lock", &e))?;
+/// Numbers each run's spans after the ones it has, in the order they were saved: one statement for
+/// the batch, where a statement per span cost a round trip each.
+async fn insert_spans(conn: &mut AnyConnection, spans: &[SpanRow<'_>]) -> Result<(), BlokError> {
+    if spans.is_empty() {
+        return Ok(());
     }
-    let max_row = sqlx::query(
-        "SELECT COALESCE(MAX(seq), 0) AS max_seq FROM blok_trace_spans WHERE run_id = $1",
-    )
-    .bind(run_id)
-    .fetch_one(&mut *conn)
-    .await
-    .map_err(|e| map_sql_err("trace.save_span.max_seq", &e))?;
-    let next_seq: i64 = max_row
-        .try_get::<i64, _>("max_seq")
-        .map_err(|e| map_sql_err("trace.save_span.seq", &e))?
-        + 1;
-    sqlx::query(
+    let sql = format!(
         "INSERT INTO blok_trace_spans (run_id, seq, span_json, recorded_at_ms)
-         VALUES ($1, $2, $3, $4)",
-    )
-    .bind(run_id)
-    .bind(next_seq)
-    .bind(span_json)
-    .bind(to_i64(recorded_at_ms))
-    .execute(&mut *conn)
-    .await
-    .map_err(|e| map_sql_err("trace.save_span.insert", &e))?;
+         SELECT v.column2,
+                COALESCE((SELECT MAX(s.seq) FROM blok_trace_spans s WHERE s.run_id = v.column2), 0)
+                    + ROW_NUMBER() OVER (PARTITION BY v.column2 ORDER BY v.column1),
+                v.column3,
+                v.column4
+         FROM (VALUES {}) AS v",
+        placeholders(spans.len(), 4)
+    );
+    let mut query = sqlx::query(&sql).persistent(false);
+    for (ord, (run_id, span_json, recorded_at_ms)) in spans.iter().enumerate() {
+        query = query
+            .bind(i64::try_from(ord).unwrap_or(i64::MAX))
+            .bind(*run_id)
+            .bind(*span_json)
+            .bind(to_i64(*recorded_at_ms));
+    }
+    query
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| map_sql_err("trace.save_span.insert", &e))?;
     Ok(())
 }
 

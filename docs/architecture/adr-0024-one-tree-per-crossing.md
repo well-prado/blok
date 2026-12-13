@@ -184,4 +184,6 @@ vCPUs, k6 with 2 vCPUs on the same network, a fresh database from the same seed 
 - Phase 4, and a faster JSON parser.
 - Compiling Rust nodes into the server (Option 4).
 - The trace writer's one INSERT per row. The macOS profile put it at 30% of the server's CPU; on Linux it was
-  within the noise. It is measured on its own.
+  within the noise. It is measured on its own. Since done: a batch writes its runs in one statement and
+  its spans in another. With Postgres 0.5 ms away, 30 s at 500 req/s left 8% of the runs written at the
+  end, and all of them after, at 3% less CPU a request.
