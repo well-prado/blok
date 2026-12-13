@@ -191,16 +191,7 @@ impl SqlStore {
     pub async fn migrate(&self) -> Result<(), BlokError> {
         let err = |err: sqlx::Error| map_sql_err("migrate", &err);
         let mut conn = self.conn().await?;
-        let mut tx = if self.is_postgres {
-            let mut tx = conn.begin().await.map_err(err)?;
-            sqlx::query(SCHEMA_LOCK)
-                .execute(&mut *tx)
-                .await
-                .map_err(err)?;
-            tx
-        } else {
-            conn.begin_with("BEGIN IMMEDIATE").await.map_err(err)?
-        };
+        let mut tx = self.begin_schema_tx(&mut conn).await?;
         sqlx::query(MIGRATIONS_TABLE)
             .execute(&mut *tx)
             .await
@@ -217,6 +208,24 @@ impl SqlStore {
             }
         }
         tx.commit().await.map_err(err)
+    }
+
+    /// A transaction holding the schema lock: Postgres takes [`SCHEMA_LOCK`], SQLite `BEGIN
+    /// IMMEDIATE`, so replicas changing the schema take turns.
+    pub(crate) async fn begin_schema_tx<'c>(
+        &self,
+        conn: &'c mut AnyConnection,
+    ) -> Result<sqlx::Transaction<'c, Any>, BlokError> {
+        let err = |err: sqlx::Error| map_sql_err("migrate.lock", &err);
+        if !self.is_postgres {
+            return conn.begin_with("BEGIN IMMEDIATE").await.map_err(err);
+        }
+        let mut tx = conn.begin().await.map_err(err)?;
+        sqlx::query(SCHEMA_LOCK)
+            .execute(&mut *tx)
+            .await
+            .map_err(err)?;
+        Ok(tx)
     }
 
     async fn apply(
@@ -242,9 +251,6 @@ impl SqlStore {
                     .await;
             }
         }
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
         sqlx::query(
             "INSERT INTO blok_schema_migrations (scope, version, name, applied_at_ms)
              VALUES ($1, $2, $3, $4)",
@@ -252,7 +258,7 @@ impl SqlStore {
         .bind(HOST_SCOPE)
         .bind(migration.version)
         .bind(migration.name)
-        .bind(now_ms)
+        .bind(to_i64(now_ms()))
         .execute(&mut **tx)
         .await
         .map_err(err)?;
@@ -307,6 +313,13 @@ fn is_sqlite_busy(err: &sqlx::Error) -> bool {
     err.as_database_error()
         .and_then(sqlx::error::DatabaseError::code)
         .is_some_and(|code| code == "5")
+}
+
+/// Milliseconds since the Unix epoch (0 if the clock is before it).
+pub(crate) fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 pub(crate) fn to_i64(val: u64) -> i64 {

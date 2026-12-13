@@ -30,6 +30,7 @@ use crate::commands::engine_loader::{
     require_polyglot_workers, runtimes_probed_at_boot, warm_polyglot_workers,
 };
 use crate::commands::workflow::{SharedWorkers, build_project_engine};
+use crate::commands::{migrate, retention};
 use crate::project::{BlokProjectConfig, cli_io};
 
 /// Fail-closed local dev authenticator (`Authorization: Bearer dev:<subject>`); never used in `serve`.
@@ -63,8 +64,9 @@ struct ServerStores {
     metadata: Arc<dyn StudioMetadataStore>,
     dispatch: Arc<dyn DispatchStore>,
     leases: Arc<dyn ConcurrencyLeaseStore>,
-    /// The project database lent to nodes that declare `effects: ["db"]` (`ctx.sql`, ADR 0020).
-    sql: Arc<dyn SqlGateway>,
+    /// The project database lent to nodes that declare `effects: ["db"]` (`ctx.sql`, ADR 0020),
+    /// with the app migrations applied (ADR 0029).
+    sql: Arc<SqlStore>,
     label: String,
 }
 
@@ -223,7 +225,7 @@ pub async fn build_project_dev_server(
         &project,
         studio_dir,
         probe,
-        memory_stores().await?,
+        memory_stores(project_dir).await?,
         surface,
     );
     Ok(first_generation(&parts, &SharedWorkers::default())
@@ -248,7 +250,7 @@ pub async fn build_project_prod_server(
         &project,
         studio_dir,
         probe,
-        memory_stores().await?,
+        memory_stores(project_dir).await?,
         surface,
     );
     Ok(serving_generation(&parts).await?.server)
@@ -289,6 +291,9 @@ pub async fn cmd_dev(
     let stores = open_stores(project_dir, opts.db.as_deref(), opts.memory).await?;
     let store_label = stores.label.clone();
     let trace = Arc::clone(&stores.trace);
+    if dev_reload::enabled() {
+        migrate::watch(Arc::clone(&stores.sql), project_dir.to_path_buf());
+    }
     let surface = Surface {
         authenticator: Some(Arc::new(DevBearerAuthenticator)),
         enable_studio: true,
@@ -338,6 +343,7 @@ pub async fn cmd_serve(
     let project = BlokProjectConfig::load(project_dir)?;
     RuntimeManager::with_builtin_catalog()
         .assert_project_ready(&runtimes_probed_at_boot(&project.runtimes), probe)?;
+    let retention_age = retention::age(project_dir)?;
     let db = opts
         .db
         .clone()
@@ -359,6 +365,10 @@ pub async fn cmd_serve(
         surface,
     );
     let bundle = serving_generation(&parts).await?;
+    let retention = (opts.enable_workers && !opts.memory).then(|| {
+        eprintln!("blok: {}", retention::describe(retention_age));
+        retention_age.map(|age| parts.stores.sql.spawn_retention(age))
+    });
     let out = run_http_server(
         &opts.host,
         opts.port,
@@ -370,6 +380,9 @@ pub async fn cmd_serve(
         ServeApp::from(bundle),
     )
     .await;
+    if let Some(Some(task)) = retention {
+        task.abort();
+    }
     flush_traces(trace.as_ref()).await;
     out
 }
@@ -609,8 +622,11 @@ async fn shutdown_signal() {
     }
 }
 
-/// `--memory`: nothing outlives the process. Blocks still get a database, an in-memory SQLite.
-async fn memory_stores() -> Result<ServerStores, BlokError> {
+/// `--memory`: nothing outlives the process. Blocks still get a database, an in-memory SQLite,
+/// with the app migrations applied.
+async fn memory_stores(project_dir: &Path) -> Result<ServerStores, BlokError> {
+    let sql = Arc::new(SqlStore::in_memory_sqlite().await?);
+    migrate::apply_at_boot(&sql, project_dir).await?;
     let mem = Arc::new(MemoryStore::new());
     Ok(ServerStores {
         journal: Arc::clone(&mem) as Arc<dyn RunJournal>,
@@ -618,7 +634,7 @@ async fn memory_stores() -> Result<ServerStores, BlokError> {
         metadata: Arc::clone(&mem) as Arc<dyn StudioMetadataStore>,
         dispatch: Arc::clone(&mem) as Arc<dyn DispatchStore>,
         leases: mem as Arc<dyn ConcurrencyLeaseStore>,
-        sql: Arc::new(SqlStore::in_memory_sqlite().await?),
+        sql,
         label: "memory (ephemeral)".to_owned(),
     })
 }
@@ -629,10 +645,11 @@ async fn open_stores(
     memory: bool,
 ) -> Result<ServerStores, BlokError> {
     if memory {
-        return memory_stores().await;
+        return memory_stores(project_dir).await;
     }
     let (dsn, label) = resolve_db_dsn(project_dir, db)?;
     let sql = Arc::new(SqlStore::connect(&dsn).await?);
+    migrate::apply_at_boot(&sql, project_dir).await?;
     Ok(ServerStores {
         journal: Arc::clone(&sql) as Arc<dyn RunJournal>,
         trace: Arc::clone(&sql) as Arc<dyn TraceStore>,
@@ -711,7 +728,7 @@ pub(crate) async fn assemble_server(
         &project,
         attach_stateful.then(|| Arc::clone(&parts.stores.journal)),
         attach_stateful.then(|| Arc::clone(&parts.stores.trace)),
-        Some(Arc::clone(&parts.stores.sql)),
+        Some(Arc::clone(&parts.stores.sql) as Arc<dyn SqlGateway>),
         parts.obs.span_sink.clone(),
         parts.obs.logger.clone(),
         workers,
