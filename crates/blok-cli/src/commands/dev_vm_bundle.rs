@@ -17,7 +17,20 @@ const RELEASE: &str = "blok-vm-v1";
 /// Each target's bundle and its SHA-256, from the `.sha256` files of `RELEASE`. A bundle's hash is
 /// known only once it is built, so the release comes before the `blokctl` that lists it. libkrun
 /// runs on Apple Silicon Macs and on Linux.
-const BUNDLES: &[(&str, &str)] = &[];
+const BUNDLES: &[(&str, &str)] = &[
+    (
+        "aarch64-apple-darwin",
+        "a892e371c8c8407a093a017807d1e7a00e4e97cef3edfa299ef0b6c63af9b5fc",
+    ),
+    (
+        "x86_64-unknown-linux-gnu",
+        "4f158893c0f287ab543dfb8974ecfabe2c9844d3fbcc9c245ce9c406d844f07e",
+    ),
+    (
+        "aarch64-unknown-linux-gnu",
+        "1927c0db93a66bcdbb8d3818a8c95576da3b19dde8e9a6df5867e109004a5aca",
+    ),
+];
 
 /// Where the bundle unpacks: the first place `blokctl` looks for libkrun and `blok-vm`.
 pub(crate) fn dir(home: &Path) -> PathBuf {
