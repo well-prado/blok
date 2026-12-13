@@ -14,7 +14,7 @@ pub mod telemetry;
 pub mod trace_context;
 
 pub use app::{BlokServer, BlokServerBuilder, ServerConfig};
-pub use health::{Readiness, ReadyCheck, ready_router};
+pub use health::{Readiness, ReadyCheck, with_ready};
 pub use metrics::{
     CompositeSpanSink, MeteredSqlGateway, PrometheusMetricsRegistry, metrics_router,
 };
