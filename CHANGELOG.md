@@ -8,6 +8,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.4] — 2026-12-14
+
+beta.3 with its dependencies past 48 known vulnerabilities, the WASI sandbox escapes among them.
+
 ### Security
 
 - **Dependencies with known vulnerabilities upgraded.** wasmtime and wasmtime-wasi 29 → 48 (the LTS
@@ -194,7 +198,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.3...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.4...HEAD
+[3.0.0-beta.4]: https://github.com/well-prado/blok/compare/v3.0.0-beta.3...v3.0.0-beta.4
 [3.0.0-beta.3]: https://github.com/well-prado/blok/compare/v3.0.0-beta.2...v3.0.0-beta.3
 [3.0.0-beta.2]: https://github.com/well-prado/blok/compare/v3.0.0-beta.1...v3.0.0-beta.2
 [3.0.0-beta.1]: https://github.com/well-prado/blok/releases/tag/v3.0.0-beta.1
