@@ -444,6 +444,10 @@ impl SqlGateway for MeteredSqlGateway {
             metrics: Arc::clone(&self.metrics),
         }))
     }
+
+    fn store_addr(&self) -> *const () {
+        self.inner.store_addr()
+    }
 }
 
 /// The transaction of a `transaction` block (ADR 0027), timed like the gateway that opened it.
@@ -658,7 +662,10 @@ mod tests {
     #[tokio::test]
     async fn a_metered_database_still_opens_transaction_blocks_and_times_them() {
         let reg = Arc::new(PrometheusMetricsRegistry::new("gw"));
-        let db = MeteredSqlGateway::new(Arc::new(FakeDb), Arc::clone(&reg));
+        let inner: Arc<dyn SqlGateway> = Arc::new(FakeDb);
+        let db = MeteredSqlGateway::new(Arc::clone(&inner), Arc::clone(&reg));
+        // The engine finds the journal's store under the timer (ADR 0027 §4).
+        assert!(std::ptr::addr_eq(db.store_addr(), Arc::as_ptr(&inner)));
         let tx = db.begin().await.unwrap();
         tx.run(&[], false).await.unwrap();
         tx.commit(None).await.unwrap();

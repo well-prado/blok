@@ -137,10 +137,14 @@ after the rollback.
   contract allows; a durable retry of the run starts from nothing.
 
 This needs the database to be the journal's store (`serve --db`, and
-`.blok/dev.sqlite` in `blokctl dev`). **With the app database in another store
-than the journal, the duplicate write stays open**: nothing can commit both at
-once, so a step's writes commit on their own and its row after, as before this
-ADR, and a crash between them runs the step again on replay. The answer for
+`.blok/dev.sqlite` in `blokctl dev`). The engine tells by
+`SqlGateway::store_addr`, which a decorator of the database (the `metrics`
+module's timer) forwards to the store under it: comparing the gateway object
+itself saw the decorator, so with `metrics` on every durable `db` step and
+every block committed before its journal row. **With the app database in
+another store than the journal, the duplicate write stays open**: nothing can
+commit both at once, so a step's writes commit on their own and its row after,
+as before this ADR, and a crash between them runs the step again on replay. The answer for
 that case is an outbox in the app database: the step's writes and a row naming
 its run and step key commit together there, and the replay reads that row
 before running the step again. It is not built here; until then such a node

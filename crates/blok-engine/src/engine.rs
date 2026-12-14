@@ -260,9 +260,10 @@ impl EngineBuilder {
         } else {
             Arc::clone(&self.spans)
         };
+        // The store under any decorator (the `metrics` timer), not the gateway object itself.
         let journal_in_tx = matches!(
             (&self.journal, &self.sql),
-            (Some(j), Some(s)) if std::ptr::addr_eq(Arc::as_ptr(j), Arc::as_ptr(s))
+            (Some(j), Some(s)) if std::ptr::addr_eq(Arc::as_ptr(j), s.store_addr())
         );
         let patience = std::time::Duration::from_millis(self.run_lease_ms);
         let journal = self
