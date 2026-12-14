@@ -48,6 +48,24 @@ Ready for a payment gateway: nothing charged twice, nothing lost, every run visi
 - A manual resume runs as the run's next attempt.
 - A durable run is journaled whether or not a trace store is configured.
 
+### Fixed
+
+Found by the payment gateway's crash and property batteries; each has a test that failed before.
+
+- CORE-21: under `serve --workers` each queue and each cron run in their own task, and a queue runs
+  up to its trigger's `concurrency` jobs at once per replica (1 when unset). One slow job or cron no
+  longer stalls every queue and cron of the replica.
+- CORE-26: `ctx.sql` on Postgres no longer keeps a statement's parameter types from its first call
+  on a connection. The same SQL run with 100 then 2.5 read a wrong number (2.5 after 100 came back as
+  4.6e18), and null, a string or a bool after another type failed with a 0x00 error. A `null` into a
+  non-text column now always needs a cast (`$1::bigint`), as ADR 0020 says; before it only failed on
+  a fresh connection.
+- CORE-29: a queue job, cron fire or Idempotency-Key run started again after a crash runs its steps
+  with the run's next `ctx.attempt` instead of 1 again, so a call armed on attempt 1 is not sent twice.
+- CORE-34: with the `metrics` module on, a durable `db` step's writes and a `transaction` block commit
+  with their journal row again (ADR 0027 §4); the timing wrapper hid the journal's store from the
+  engine, so a kill between the two left the effect applied but not journaled.
+
 ## [3.0.0-beta.2] — 2026-12-13
 
 Durable runs v2, workflows written in TypeScript and Rust, workers that take many requests at once, and

@@ -189,6 +189,40 @@ async fn a_job_that_hangs_holds_neither_another_queue_nor_a_cron() {
     assert_eq!(left.map(|j| j.id).as_deref(), Some("a2"));
 }
 
+/// A cron whose run hangs (a daily reconciliation waiting on a PSP) used to hold every other cron
+/// of the replica, the minute sweeps that rescue lost work included.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cron_that_hangs_holds_no_other_cron() {
+    let store = Arc::new(MemoryStore::new());
+    let clock = Arc::new(FixedClock::new(59_900)); // 100 ms before a minute starts
+    let slow = Gate::new("t/slow@1", 0);
+    let tick = Gate::new("t/tick@1", 1_000);
+    let workflows = [
+        workflow("t/slow@1", &json!({ "cron": { "schedule": "* * * * *" } })),
+        workflow("t/tick@1", &json!({ "cron": { "schedule": "* * * * *" } })),
+    ];
+    let engine = engine(&[&slow, &tick], &workflows, &store, &clock);
+    let (shutdown, handle) = start(engine, &store, &workflows);
+    clock.advance_ms(200); // the minute starts: both crons are due
+    assert!(
+        eventually(|| Gate::count(&slow.running) == 1).await,
+        "the slow cron never started"
+    );
+    clock.advance_ms(60_000); // the next minute
+    assert!(
+        eventually(|| Gate::count(&tick.done) >= 2).await,
+        "the other cron stopped firing while one cron hangs (fired {})",
+        Gate::count(&tick.done)
+    );
+
+    shutdown.send(true).unwrap();
+    slow.permits.add_permits(1);
+    tokio::time::timeout(BOUND, handle)
+        .await
+        .expect("the workers did not stop")
+        .unwrap();
+}
+
 /// `"concurrency": 2` runs two jobs of the queue at the same time, never a third, and takes the
 /// next job as soon as one of them ends.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

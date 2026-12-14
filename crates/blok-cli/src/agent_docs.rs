@@ -67,7 +67,7 @@ Scaffold with `blokctl new workflow <name|group/name> --method POST --path /<rou
 - **Auth rule:** any workflow reading `${auth.*}` MUST set `"auth": { "mode": "required" }` (enforced statically by `blokctl check`).
 - **Transactions:** a `transaction` block is one database transaction: inside it, only nodes whose `effects` are `db` or `db.read`, and no `wait`; `blokctl check` refuses anything else (a rollback cannot undo it). Use `undo` compensation or `@blok/queue` for the rest.
 - **Money routes:** set `"idempotency": { "required": true }` and `"rateLimit": { "limit": 10, "per": "1m" }` on the `http` trigger, and pass `ctx.stepKey` (stable across retries and replays) to the provider as the idempotency key of each charge.
-- **Queue workflows:** `"trigger": { "queue": { "name": "payments", "concurrency": 4 } }` runs up to 4 jobs of that queue at once per replica (1 when unset); under `serve --workers` each queue and the crons run on their own, so a slow job holds only its own queue.
+- **Queue workflows:** `"trigger": { "queue": { "name": "payments", "concurrency": 4 } }` runs up to 4 jobs of that queue at once per replica (1 when unset); under `serve --workers` each queue and each cron run on their own, so a slow job or cron holds only itself.
 - **App tables:** create and change them with `migrations/NNNN_name.sql` (`blokctl migrate new <name>`), applied at `serve`/`dev` boot; never `CREATE TABLE` from a handler, never edit an applied migration.
 - **Map declared errors to HTTP status:** `"errors": { "invalid_credentials": 401 }`.
 

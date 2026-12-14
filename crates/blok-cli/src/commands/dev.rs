@@ -417,7 +417,7 @@ async fn flush_traces(trace: &dyn TraceStore) {
 }
 
 /// Spawns the background workers, each in its own task so none waits for another: the durable
-/// run claimer, the distributed `CronScheduler` ticks, and one task per queue running up to its
+/// run claimer, one task per cron workflow, and one task per queue running up to its
 /// trigger's `concurrency` jobs at once (1 when unset). The handle ends once all of them drained.
 pub fn spawn_background_workers(
     engine: Arc<Engine>,
@@ -441,7 +441,7 @@ pub fn spawn_background_workers(
         .into_iter()
         .map(|(worker, limit)| spawn_queue(worker, limit, period, shutdown.clone()))
         .collect();
-    if let Some(cron) = build_cron_scheduler(&engine, leases, &clock, workflows, &worker_id) {
+    for cron in build_cron_schedulers(&engine, leases, &clock, workflows, &worker_id) {
         tasks.push(spawn_cron(cron, &clock, period, shutdown.clone()));
     }
     tasks.push(spawn_run_claimer(engine, max_runs, period, shutdown));
@@ -452,7 +452,7 @@ pub fn spawn_background_workers(
     })
 }
 
-/// Ticks the crons every `period` in their own task, so no queue job delays them.
+/// Ticks one cron every `period` in its own task, so no queue job nor other cron delays it.
 fn spawn_cron(
     cron: CronScheduler,
     clock: &Arc<dyn Clock>,
@@ -573,37 +573,38 @@ fn build_queue_workers(
         .collect()
 }
 
-fn build_cron_scheduler(
+/// One scheduler per cron workflow, each ticked in its own task: a cron whose run hangs (a
+/// reconciliation waiting on a PSP) holds no other cron of this replica.
+fn build_cron_schedulers(
     engine: &Arc<Engine>,
     leases: &Arc<dyn ConcurrencyLeaseStore>,
     clock: &Arc<dyn Clock>,
     workflows: &[(String, Workflow)],
     worker_id: &str,
-) -> Option<CronScheduler> {
-    let mut jobs = Vec::new();
+) -> Vec<CronScheduler> {
+    let mut schedulers = Vec::new();
     for (wf_id, wf) in workflows {
-        if let Some(c) = wf.trigger.as_ref().and_then(|t| t.cron.as_ref()) {
-            match CronJob::parse(
-                wf_id,
-                &c.schedule,
-                c.timezone.as_deref(),
-                c.body.clone(),
-                60_000,
-            ) {
-                Ok(job) => jobs.push(job),
-                Err(err) => eprintln!("[blok-worker] invalid cron \"{wf_id}\": {}", err.message),
-            }
+        let Some(c) = wf.trigger.as_ref().and_then(|t| t.cron.as_ref()) else {
+            continue;
+        };
+        match CronJob::parse(
+            wf_id,
+            &c.schedule,
+            c.timezone.as_deref(),
+            c.body.clone(),
+            60_000,
+        ) {
+            Ok(job) => schedulers.push(CronScheduler::new(
+                Arc::clone(engine),
+                Arc::clone(leases),
+                Arc::clone(clock),
+                worker_id.to_owned(),
+                vec![job],
+            )),
+            Err(err) => eprintln!("[blok-worker] invalid cron \"{wf_id}\": {}", err.message),
         }
     }
-    (!jobs.is_empty()).then(|| {
-        CronScheduler::new(
-            Arc::clone(engine),
-            Arc::clone(leases),
-            Arc::clone(clock),
-            worker_id.to_owned(),
-            jobs,
-        )
-    })
+    schedulers
 }
 
 #[allow(clippy::too_many_arguments)]
