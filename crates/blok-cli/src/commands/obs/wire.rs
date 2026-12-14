@@ -351,6 +351,17 @@ fn write_runs(out: &mut String, service: &str, now: u64, rows: &[RunRow<'_>]) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+    use std::time::Duration;
+
+    use async_trait::async_trait;
+    use blok_domain::{BlokError, JsonSchema, NodeContract};
+    use blok_engine::{
+        BlockJournal, CallOptions, Engine, EngineBuilder, Fence, NodeContext, NodeHandler,
+        RunJournal, SqlResult, SqlStatement, SqlTransaction,
+    };
+    use serde_json::{Value, json};
+
     use super::*;
 
     fn project(modules: &[&str]) -> BlokProjectConfig {
@@ -388,6 +399,163 @@ mod tests {
         }
         let (ready, body) = obs.readiness().evaluate().await;
         assert!(ready, "{body}");
+    }
+
+    /// A node that runs `input.statements` with `ctx.sql`, then, when `dies`, never answers: the
+    /// process is killed right after the write.
+    struct Write {
+        contract: NodeContract,
+        dies: bool,
+    }
+
+    #[async_trait]
+    impl NodeHandler for Write {
+        fn contract(&self) -> &NodeContract {
+            &self.contract
+        }
+
+        async fn run(&self, input: Value, ctx: &NodeContext) -> Result<Value, BlokError> {
+            let statements: Vec<SqlStatement> =
+                serde_json::from_value(input["statements"].clone()).unwrap();
+            ctx.sql.as_ref().unwrap().run(&statements).await?;
+            if self.dies {
+                std::future::pending::<()>().await;
+            }
+            Ok(json!({}))
+        }
+    }
+
+    /// The store, killed right after a transaction commits. Like every decorator of the database,
+    /// it forwards `store_addr`.
+    struct DiesAfterCommit(Arc<SqlStore>);
+
+    #[async_trait]
+    impl SqlGateway for DiesAfterCommit {
+        async fn run(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
+            self.0.run(statements).await
+        }
+
+        async fn read(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
+            self.0.read(statements).await
+        }
+
+        async fn begin(&self) -> Result<Arc<dyn SqlTransaction>, BlokError> {
+            Ok(Arc::new(DyingTx(self.0.begin().await?)))
+        }
+
+        fn store_addr(&self) -> *const () {
+            self.0.store_addr()
+        }
+    }
+
+    struct DyingTx(Arc<dyn SqlTransaction>);
+
+    #[async_trait]
+    impl SqlTransaction for DyingTx {
+        async fn run(
+            &self,
+            sql: &[SqlStatement],
+            read_only: bool,
+        ) -> Result<Vec<SqlResult>, BlokError> {
+            self.0.run(sql, read_only).await
+        }
+
+        async fn commit(&self, journal: Option<(&Fence, &BlockJournal)>) -> Result<(), BlokError> {
+            self.0.commit(journal).await?;
+            std::future::pending().await
+        }
+
+        async fn rollback(&self) -> Result<(), BlokError> {
+            self.0.rollback().await
+        }
+    }
+
+    fn statement(sql: &str) -> SqlStatement {
+        serde_json::from_value(json!({ "sql": sql, "params": [] })).unwrap()
+    }
+
+    /// Accounts `a` (100) and `b` (0), and an engine wired as `assemble_server` wires it with
+    /// every module on: the journal is the store, the database is `obs.sql_gateway` over it.
+    async fn metered_engine(workflow: Value) -> (Observability, Arc<SqlStore>, Engine) {
+        let all = ["metrics", "logging", "tracing", "alerting", "dashboards"];
+        let obs = Observability::from_project(&project(&all));
+        let store = Arc::new(SqlStore::in_memory_sqlite().await.unwrap());
+        let setup = [
+            statement("CREATE TABLE acct (id TEXT PRIMARY KEY, balance BIGINT NOT NULL)"),
+            statement("INSERT INTO acct (id, balance) VALUES ('a', 100), ('b', 0)"),
+        ];
+        store.run(&setup).await.unwrap();
+        let mut builder = EngineBuilder::new()
+            .journal(Arc::clone(&store) as Arc<dyn RunJournal>)
+            .sql(obs.sql_gateway(Arc::new(DiesAfterCommit(Arc::clone(&store)))))
+            .workflow("workflows/pay@1", serde_json::from_value(workflow).unwrap());
+        for (id, dies) in [("t/write@1", false), ("t/write-then-die@1", true)] {
+            let props = BTreeMap::from([("statements".to_owned(), JsonSchema::kind("array"))]);
+            let output = JsonSchema::object(BTreeMap::new(), vec![]).closed();
+            let mut contract = NodeContract::new(id, JsonSchema::object(props, vec![]), output);
+            contract.effects = vec!["db".to_owned()];
+            builder = builder.node(Arc::new(Write { contract, dies }));
+        }
+        let engine = builder.build().map_err(|p| p.join("; ")).unwrap().0;
+        (obs, store, engine)
+    }
+
+    fn write(name: &str, node: &str, sql: &str) -> Value {
+        let statements = [json!({ "sql": sql, "params": [] })];
+        json!({ "name": name, "node": node, "inputs": { "statements": statements } })
+    }
+
+    /// Runs `pay@1` as run `run` until the process "dies" (the call never answers).
+    async fn killed(engine: &Engine, run: &str) {
+        let options = CallOptions {
+            run_id: Some(run.to_owned()),
+            ..CallOptions::default()
+        };
+        let call = engine.call_with_options("workflows/pay@1", json!({}), options);
+        let died = tokio::time::timeout(Duration::from_millis(500), call).await;
+        assert!(died.is_err(), "the run answered: {died:?}");
+    }
+
+    async fn balances(store: &SqlStore) -> Vec<Value> {
+        let read = [statement("SELECT balance FROM acct ORDER BY id")];
+        let rows = store.run(&read).await.unwrap().remove(0).rows;
+        rows.into_iter().map(|r| r["balance"].clone()).collect()
+    }
+
+    /// ADR 0027 §4: with `metrics` on the engine saw the timed gateway, not the journal's store,
+    /// so a durable db step's `ctx.sql` writes committed before its journal row: a kill in between
+    /// left the money moved and the step unjournaled, and the replay moved it again.
+    #[tokio::test]
+    async fn with_metrics_on_a_db_step_and_its_journal_row_still_commit_together() {
+        let sql = "UPDATE acct SET balance = balance + 1 WHERE id = 'b'";
+        let charge = write("charge", "t/write-then-die@1", sql);
+        let wf = json!({ "name": "pay", "version": "1.0.0", "steps": [charge] });
+        let (obs, store, engine) = metered_engine(wf).await;
+        killed(&engine, "lone").await;
+        drop(engine);
+        assert_eq!(balances(&store).await, [100, 0], "the write rolled back");
+        let row = store.get_step("lone", "charge").await.unwrap();
+        assert_eq!(row, None);
+        let text = obs.metrics.as_ref().unwrap().render_prometheus();
+        let timed = "blok_sql_duration_ms_count{service=\"gw\",op=\"tx\",status=\"ok\"} 1";
+        assert!(text.contains(timed), "{timed} missing from:\n{text}");
+    }
+
+    /// The same for a `transaction` block: its writes and its `__committed` marker commit at once,
+    /// so a kill right after the commit leaves the block whole in the journal, never run twice.
+    #[tokio::test]
+    async fn with_metrics_on_a_transaction_block_commits_with_its_marker() {
+        let block = json!({ "transaction": "pay", "steps": [
+            write("debit", "t/write@1", "UPDATE acct SET balance = balance - 10 WHERE id = 'a'"),
+            write("credit", "t/write@1", "UPDATE acct SET balance = balance + 10 WHERE id = 'b'"),
+        ] });
+        let wf = json!({ "name": "pay", "version": "1.0.0", "steps": [block] });
+        let (_obs, store, engine) = metered_engine(wf).await;
+        killed(&engine, "block").await;
+        drop(engine);
+        assert_eq!(balances(&store).await, [90, 10], "the block committed");
+        let marker = store.get_step("block", "t0:__committed").await.unwrap();
+        assert_eq!(marker, Some(json!(true)));
     }
 
     #[test]

@@ -134,7 +134,9 @@ every metric the rules and the dashboard query is one the server emits.
 registry, span sink and logger from `blok.json`; `trace_store`, `sql_gateway`, `watch_database`,
 `watch_workers` and `mount` (`/ready` and the middleware) are each one call for `serve` and `dev`.
 The timed gateway forwards `begin`, so `transaction` blocks (ADR 0027) keep working with metrics on;
-each list inside one is timed as `tx`, and its commit as `commit`.
+each list inside one is timed as `tx`, and its commit as `commit`. It forwards `store_addr` too, so
+the engine still finds the journal's store under it and commits a `db` step's writes with its
+journal row (ADR 0027 §4); any decorator of the database must forward both.
 
 ## Changes in other files
 

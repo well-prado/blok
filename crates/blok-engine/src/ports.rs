@@ -688,6 +688,13 @@ pub trait SqlGateway: Send + Sync {
             blok_domain::ErrorCategory::Configuration,
         ))
     }
+
+    /// The address of the store this gateway runs on. A decorator (timing, tracing) returns its
+    /// inner gateway's: the engine compares it with the journal's to commit a step's writes with
+    /// its journal row (ADR 0027 §4), and one that doesn't silently loses that.
+    fn store_addr(&self) -> *const () {
+        std::ptr::from_ref(self).cast()
+    }
 }
 
 /// Segregated Port: telemetry span collector.
