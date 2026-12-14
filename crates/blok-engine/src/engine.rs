@@ -1486,6 +1486,8 @@ impl Engine {
             run_key: None,
             transaction: parent_options.transaction.clone(),
             attempt: parent_options.attempt,
+            // Each step counts its own starts, in the journal layer.
+            step_starts: 0,
         };
         self.call_with_options(&step.node, payload, child_opts)
             .await

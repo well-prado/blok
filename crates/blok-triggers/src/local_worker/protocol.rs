@@ -38,6 +38,9 @@ pub(super) struct WorkerCtx<'a> {
     pub step_key: Option<String>,
     /// The attempt running this step, from 1 (`NodeContext::attempt`).
     pub attempt: u32,
+    /// How many times this step has started in its run, this call included
+    /// (`NodeContext::step_starts`).
+    pub step_starts: u32,
 }
 
 impl<'a> WorkerCtx<'a> {
@@ -52,6 +55,7 @@ impl<'a> WorkerCtx<'a> {
             run_id: ctx.run_id.as_deref(),
             step_key,
             attempt: ctx.attempt,
+            step_starts: ctx.step_starts,
         }
     }
 }

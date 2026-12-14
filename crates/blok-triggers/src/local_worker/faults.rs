@@ -46,7 +46,7 @@ const JS: &str = r#"export default async function (input, ctx) {
     setTimeout(() => { throw new Error("thrown outside the handler"); }, 0);
     await sleep();
   }
-  return { pid: process.pid, stepKey: ctx.stepKey, attempt: ctx.attempt };
+  return { pid: process.pid, stepKey: ctx.stepKey, attempt: ctx.attempt, stepStarts: ctx.stepStarts };
 }
 "#;
 
@@ -60,7 +60,7 @@ def execute(inp, ctx):
             pass
     if mode == "crash":
         raise SystemExit(3)
-    return {"pid": os.getpid(), "stepKey": ctx["stepKey"], "attempt": ctx["attempt"]}
+    return {"pid": os.getpid(), "stepKey": ctx["stepKey"], "attempt": ctx["attempt"], "stepStarts": ctx["stepStarts"]}
 "#;
 
 const GO: &str = r#"package faults
@@ -81,7 +81,7 @@ func Execute(input map[string]any, ctx map[string]any) (any, error) {
 		go func() { panic("thrown outside the handler") }()
 		time.Sleep(time.Minute)
 	}
-	return map[string]any{"pid": os.Getpid(), "stepKey": ctx["stepKey"], "attempt": ctx["attempt"]}, nil
+	return map[string]any{"pid": os.Getpid(), "stepKey": ctx["stepKey"], "attempt": ctx["attempt"], "stepStarts": ctx["stepStarts"]}, nil
 }
 "#;
 
@@ -116,7 +116,7 @@ pub fn execute(input: Value, ctx: Value) -> Result<Out, NodeError> {
         }
         _ => {}
     }
-    Ok(Out(json!({ "pid": std::process::id(), "mode": input["mode"], "stepKey": ctx["stepKey"], "attempt": ctx["attempt"] })))
+    Ok(Out(json!({ "pid": std::process::id(), "mode": input["mode"], "stepKey": ctx["stepKey"], "attempt": ctx["attempt"], "stepStarts": ctx["stepStarts"] })))
 }
 "#;
 
@@ -309,6 +309,7 @@ async fn breaks(lang: &Lang, fault: Fault) {
         lang.name
     );
     assert_eq!(first["attempt"], 1, "{} reads ctx.attempt", lang.name);
+    assert_eq!(first["stepStarts"], 1, "{} reads ctx.stepStarts", lang.name);
     let pid = u32::try_from(first["pid"].as_u64().unwrap()).unwrap();
     let workers = pool.worker_for(&lang.launch).await;
 
@@ -472,7 +473,7 @@ const CHARGE: &str = r#"import { appendFileSync, readFileSync } from "node:fs";
 export default async function (input, ctx) {
   appendFileSync(input.log, `${ctx.stepKey} ${ctx.attempt}\n`);
   if (readFileSync(input.log, "utf8").trim().split("\n").length === 1) process.kill(process.pid, "SIGKILL");
-  return { idempotencyKey: ctx.stepKey, attempt: ctx.attempt };
+  return { idempotencyKey: ctx.stepKey, attempt: ctx.attempt, stepStarts: ctx.stepStarts };
 }
 "#;
 
@@ -490,6 +491,7 @@ async fn a_durable_retry_after_a_worker_death_keeps_the_step_key() {
     let output = retried[0].1.as_ref().unwrap();
     assert_eq!(output["idempotencyKey"], "run_pay_1:charge");
     assert_eq!(output["attempt"], 2, "the retry knows it is one");
+    assert_eq!(output["stepStarts"], 2, "the charge began before the crash");
     let keys = std::fs::read_to_string(&log).unwrap();
     assert_eq!(
         keys, "run_pay_1:charge 1\nrun_pay_1:charge 2\n",
@@ -523,7 +525,11 @@ fn charge_engine(name: &str) -> (Engine, Arc<blok_engine::FixedClock>, PathBuf) 
     let workflow: blok_domain::Workflow = serde_json::from_value(json!({
         "name": "pay",
         "steps": [{ "name": "charge", "node": "pay/charge@1", "inputs": { "log": log } }],
-        "result": { "idempotencyKey": "${charge.idempotencyKey}", "attempt": "${charge.attempt}" }
+        "result": {
+            "idempotencyKey": "${charge.idempotencyKey}",
+            "attempt": "${charge.attempt}",
+            "stepStarts": "${charge.stepStarts}"
+        }
     }))
     .unwrap();
     let clock = Arc::new(blok_engine::FixedClock::new(1_000_000));
@@ -579,6 +585,10 @@ async fn an_in_process_retry_sees_the_next_attempt() {
             .await
             .unwrap_or_else(|err| panic!("{mode}: {err}"));
         assert_eq!(out["attempt"], 2, "{mode}: the failed try was attempt 1");
+        assert_eq!(
+            out["stepStarts"], 2,
+            "{mode}: the failed try was a start too"
+        );
         assert_eq!(out["stepKey"], "run_retry:retry", "{mode}");
     }
 }

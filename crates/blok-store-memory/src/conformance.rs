@@ -1336,7 +1336,8 @@ impl NodeHandler for StallOnceNode {
 }
 
 /// The `ctx.attempt` and `ctx.stepKey` of each call.
-type Seen = Arc<Mutex<Vec<(u32, Option<String>)>>>;
+/// What each call saw: `(attempt, step key, step starts)`.
+type Seen = Arc<Mutex<Vec<(u32, Option<String>, u32)>>>;
 
 /// Keeps what each call sees; its first call never returns.
 struct AttemptNode {
@@ -1353,7 +1354,7 @@ impl NodeHandler for AttemptNode {
     async fn run(&self, _input: Value, ctx: &NodeContext) -> Result<Value, BlokError> {
         let call = {
             let mut seen = self.seen.lock().unwrap();
-            seen.push((ctx.attempt, ctx.step_key.clone()));
+            seen.push((ctx.attempt, ctx.step_key.clone(), ctx.step_starts));
             seen.len()
         };
         if call == 1 {
@@ -1777,15 +1778,22 @@ where
 {
     let seen: Seen = Arc::default();
     let clock = Arc::new(FixedClock::new(700_000));
+    let node = |id: &str| {
+        Arc::new(AttemptNode {
+            contract: effect_contract(id, vec![]),
+            seen: Arc::clone(&seen),
+        })
+    };
     let engine = |store: S| {
         EngineBuilder::new()
-            .node(Arc::new(AttemptNode {
-                contract: effect_contract("job/pay@1", vec![]),
-                seen: Arc::clone(&seen),
-            }))
+            .node(node("job/hold@1"))
+            .node(node("job/pay@1"))
             .workflow(
                 "workflows/job-pay@1",
-                workflow_of(&json!([{ "name": "pay", "node": "job/pay@1" }])),
+                workflow_of(&json!([
+                    { "name": "hold", "node": "job/hold@1" },
+                    { "name": "pay", "node": "job/pay@1" }
+                ])),
             )
             .clock(Arc::clone(&clock) as Arc<dyn Clock>)
             .journal(Arc::new(store))
@@ -1812,14 +1820,25 @@ where
         .await;
     assert!(out.is_ok(), "{out:?}");
     let seen = seen.lock().unwrap().clone();
-    assert_eq!(seen.len(), 2, "{seen:?}");
-    assert_eq!(seen[0].0, 1, "{seen:?}");
+    let [hold_1, hold_2, pay] = seen.as_slice() else {
+        panic!("hold, hold again, then pay: {seen:?}");
+    };
+    assert_eq!((hold_1.0, hold_1.2), (1, 1), "{seen:?}");
     assert_eq!(
-        seen[1].0, 2,
+        hold_2.0, 2,
         "the job delivered again is attempt 2: {seen:?}"
     );
-    assert!(seen[0].1.is_some(), "{seen:?}");
-    assert_eq!(seen[0].1, seen[1].1, "the same step key: {seen:?}");
+    assert!(hold_1.1.is_some(), "{seen:?}");
+    assert_eq!(hold_1.1, hold_2.1, "the same step key: {seen:?}");
+    assert_eq!(
+        hold_2.2, 2,
+        "hold started before the crash, so twice now: {seen:?}"
+    );
+    assert_eq!(
+        (pay.0, pay.2),
+        (2, 1),
+        "pay, first reached on attempt 2, starts for the first time: {seen:?}"
+    );
 }
 
 /// P0-4: a run longer than its lease renews it, so no other engine claims it while it runs.

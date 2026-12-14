@@ -514,6 +514,22 @@ impl RunJournal for SqlStore {
         .map_err(|e| map_sql_err("list_events", &e))?;
         rows.iter().map(|row| decode_event(run_id, row)).collect()
     }
+
+    async fn count_step_starts(&self, run_id: &str, step_key: &str) -> Result<u32, BlokError> {
+        let row = sqlx::query(
+            "SELECT COUNT(*) AS n FROM blok_run_events
+             WHERE run_id = $1 AND step_key = $2 AND kind = 'started'",
+        )
+        .bind(run_id)
+        .bind(step_key)
+        .fetch_one(&mut *self.conn().await?)
+        .await
+        .map_err(|e| map_sql_err("count_step_starts", &e))?;
+        let n: i64 = row
+            .try_get("n")
+            .map_err(|e| map_sql_err("count_step_starts", &e))?;
+        Ok(u32::try_from(n).unwrap_or(u32::MAX))
+    }
 }
 
 fn decode_event(run_id: &str, row: &AnyRow) -> Result<RunEvent, BlokError> {

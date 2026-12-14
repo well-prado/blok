@@ -408,6 +408,17 @@ pub trait RunJournal: Send + Sync {
     async fn append_event(&self, _event: &RunEvent) -> Result<(), BlokError> {
         Ok(())
     }
+    /// How many generations of the run started step `step_key`: its `started` events, each
+    /// committed apart from the step (ADR 0022). Read from `list_events` unless the store counts.
+    async fn count_step_starts(&self, run_id: &str, step_key: &str) -> Result<u32, BlokError> {
+        let events = self.list_events(run_id).await?;
+        let started = events
+            .iter()
+            .filter(|e| e.kind == RunEventKind::Started && e.step_key == step_key)
+            .count();
+        Ok(u32::try_from(started).unwrap_or(u32::MAX))
+    }
+
     /// The run's events with its stored steps as `succeeded`, oldest first.
     async fn list_events(&self, _run_id: &str) -> Result<Vec<RunEvent>, BlokError> {
         Ok(Vec::new())

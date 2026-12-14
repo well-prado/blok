@@ -87,6 +87,7 @@ impl<'a> Next<'a> {
                 });
             ctx.run_id = call.options.run_id;
             ctx.attempt = call.options.attempt.max(1);
+            ctx.step_starts = call.options.step_starts.max(1);
             ctx.sql = call.sql;
             match call.handler.run(call.input, &ctx).await {
                 Ok(mut output) => {
@@ -343,6 +344,17 @@ impl JournalLayer {
         Self { journal, clock }
     }
 
+    /// How many earlier generations of the run started this step. A run's first generation has
+    /// none, so a first run reads nothing for it.
+    async fn earlier_starts(&self, fence: &Fence, step_key: &str) -> Result<u32, BlokError> {
+        if fence.generation <= 1 {
+            return Ok(0);
+        }
+        self.journal
+            .count_step_starts(&fence.run_id, step_key)
+            .await
+    }
+
     async fn event(
         &self,
         fence: &Fence,
@@ -365,7 +377,7 @@ impl JournalLayer {
 
 #[async_trait]
 impl StepLayer for JournalLayer {
-    async fn call(&self, req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure> {
+    async fn call(&self, mut req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure> {
         let (Some(fence), Some(raw_key)) = (req.options.fence.clone(), req.options.key.clone())
         else {
             return next.run(req).await;
@@ -389,6 +401,7 @@ impl StepLayer for JournalLayer {
         let contract = req.handler.contract();
         let effect_free = contract.kind == UnitKind::Node && !contract.changes_state();
         if !effect_free {
+            req.options.step_starts = self.earlier_starts(&fence, &step_key).await.map_err(fail)?;
             self.event(&fence, &step_key, RunEventKind::Started, None)
                 .await
                 .map_err(fail)?;
@@ -531,6 +544,7 @@ impl StepLayer for RetryTimeoutLayer {
             attempts = attempts.saturating_add(1);
             let mut options = req.options.clone();
             options.attempt = first.saturating_add(attempts - 1);
+            options.step_starts = req.options.step_starts.saturating_add(attempts);
             let attempt_call = StepCall {
                 handler: Arc::clone(&req.handler),
                 input: req.input.clone(),

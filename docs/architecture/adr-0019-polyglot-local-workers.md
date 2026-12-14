@@ -23,11 +23,16 @@ separately deployed services.
 ### Protocol (all languages)
 
 - Request, one line on stdin:
-  `{"ctx": {"attempt", "connections", "nodeId", "runId", "stepKey"}, "id": n, "input": {...}, "module": "<absolute handler path>"}`.
+  `{"ctx": {"attempt", "connections", "nodeId", "runId", "stepKey", "stepStarts"}, "id": n, "input": {...}, "module": "<absolute handler path>"}`.
   `stepKey` is `<runId>:<step path>`, the same on every retry and replay of that step in its run (null
   outside a run's step); `attempt` is 1 on the first try and higher on each retry, of the step or of
-  its run (a queue job delivered again after a crash included). A handler passes
-  `stepKey` to an outside service as the idempotency key of an effect.
+  its run (a queue job delivered again after a crash included). `stepStarts` counts the starts of
+  this step only, in its run and this one included: a step first reached on a retried run sees 1,
+  and a start that may have reached the outside world (a crash or timeout after it began) makes
+  every later one 2 or more. A handler passes `stepKey` to an outside service as the idempotency
+  key of an effect, and sends an effect whose receiver takes no such key only when `stepStarts` is
+  1. The engine reads the count from the run's `started` events only once the run is past its
+  first generation, so a first run pays no read for it.
   A worker that writes the request's `id` in its frames takes many requests at
   once (Node.js and Bun; Rust while its requests wait on `ctx.sql`); the others
   take one at a time (ADR 0025).

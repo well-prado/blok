@@ -339,6 +339,10 @@ impl RunJournal for DeferredJournal {
     async fn list_events(&self, run_id: &str) -> Result<Vec<RunEvent>, BlokError> {
         self.inner.list_events(run_id).await
     }
+
+    async fn count_step_starts(&self, run_id: &str, step_key: &str) -> Result<u32, BlokError> {
+        self.inner.count_step_starts(run_id, step_key).await
+    }
 }
 
 #[cfg(test)]

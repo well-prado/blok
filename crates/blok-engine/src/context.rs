@@ -24,6 +24,12 @@ pub struct NodeContext {
     /// each retry of its durable run (ADR 0022), so a step first reached on a retried run starts
     /// above 1.
     pub attempt: u32,
+    /// How many times this step's handler has started in its run, this call included: 1 the
+    /// first time. Unlike `attempt` it counts this step only, so a step first reached on a retried
+    /// run sees 1, and a call that may have reached the outside world (a crash or a timeout after
+    /// it began) makes every later one see 2 or more. An effect with no idempotency key at its
+    /// receiver is sent only when it is 1.
+    pub step_starts: u32,
     /// The project database, only for nodes whose contract declares `effects: ["db"]` (ADR 0020).
     pub sql: Option<Arc<dyn SqlGateway>>,
 }
@@ -50,6 +56,7 @@ impl NodeContext {
             run_id: None,
             step_key: None,
             attempt: 1,
+            step_starts: 1,
             sql: None,
         }
     }
@@ -107,4 +114,7 @@ pub struct CallOptions {
     /// The run's attempt (ADR 0022) from 1, 0 when unknown; `RetryTimeoutLayer` turns it into the
     /// step's own attempt, which the handler sees as `NodeContext::attempt`.
     pub attempt: u32,
+    /// How many times earlier generations of the run started this step, set by the journal
+    /// layer; `RetryTimeoutLayer` adds its tries to it for `NodeContext::step_starts`.
+    pub step_starts: u32,
 }
