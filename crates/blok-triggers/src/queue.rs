@@ -83,18 +83,25 @@ impl QueueWorker {
         }
     }
 
-    /// Claims and executes at most one pending job from `queue`; a job that loses its claim
-    /// while it runs stops with `lease_lost`.
+    /// Claims and executes at most one pending job from `queue`.
     pub async fn poll_once(&self) -> Result<Option<QueueJobOutcome>, BlokError> {
-        let now = self.clock.now_ms();
-        let Some(item) = self
-            .dispatch
-            .claim_next(&self.queue, &self.worker_id, self.lease_ms, now)
-            .await?
-        else {
+        let Some(item) = self.claim().await? else {
             return Ok(None);
         };
+        self.run(item).await.map(Some)
+    }
 
+    /// Claims the oldest pending job of `queue` for this worker, if there is one.
+    pub async fn claim(&self) -> Result<Option<DispatchItem>, BlokError> {
+        let now = self.clock.now_ms();
+        self.dispatch
+            .claim_next(&self.queue, &self.worker_id, self.lease_ms, now)
+            .await
+    }
+
+    /// Executes a job `claim` returned; a job that loses its claim while it runs stops with
+    /// `lease_lost`.
+    pub async fn run(&self, item: DispatchItem) -> Result<QueueJobOutcome, BlokError> {
         let payload = json!({
             "body": item.payload,
             "params": {
@@ -117,7 +124,7 @@ impl QueueWorker {
             out = call => out,
             lost = self.keep_claim(&item.id) => return Err(lost),
         };
-        self.settle(item, outcome).await.map(Some)
+        self.settle(item, outcome).await
     }
 
     /// Completes, releases or keeps the job by how its run ended.

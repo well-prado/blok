@@ -13,7 +13,7 @@ use axum::Router;
 use blok_domain::{BlokError, ErrorCategory, Principal, RUNTIME_BUN, RUNTIME_NODEJS, Workflow};
 use blok_engine::{
     Clock, ConcurrencyLeaseStore, DispatchStore, Engine, HostBinaryProbe, RunJournal,
-    RuntimeManager, SqlGateway, StudioMetadataStore, SystemClock, TraceStore,
+    RuntimeManager, SqlGateway, StudioMetadataStore, TraceStore,
 };
 use blok_http::{Authenticator, HttpRequest};
 use blok_server::{BlokServer, BlokServerBuilder, RealtimeHub, ServerConfig};
@@ -416,17 +416,18 @@ async fn flush_traces(trace: &dyn TraceStore) {
     }
 }
 
-/// Spawns the cooperative background worker loop processing due durable `wait` wakeups,
-/// `DispatchStore` queue jobs, and distributed `CronScheduler` ticks.
+/// Spawns the background workers, each in its own task so none waits for another: the durable
+/// run claimer, the distributed `CronScheduler` ticks, and one task per queue running up to its
+/// trigger's `concurrency` jobs at once (1 when unset). The handle ends once all of them drained.
 pub fn spawn_background_workers(
     engine: Arc<Engine>,
     dispatch: &Arc<dyn DispatchStore>,
     leases: &Arc<dyn ConcurrencyLeaseStore>,
     workflows: &[(String, Workflow)],
     (poll_ms, max_runs): (u64, usize),
-    mut shutdown: tokio::sync::watch::Receiver<bool>,
+    shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
-    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let clock = Arc::clone(engine.clock());
     // Container PIDs are commonly 1 across replicas; mix a per-process random salt to keep leases unique.
     let mut hasher = RandomState::new().build_hasher();
     hasher.write_u32(std::process::id());
@@ -435,27 +436,82 @@ pub fn spawn_background_workers(
         hasher.finish() & 0xffff_ffff,
         std::process::id()
     );
-    let queue_workers = build_queue_workers(&engine, dispatch, &clock, workflows, &worker_id);
-    let cron_scheduler = build_cron_scheduler(&engine, leases, &clock, workflows, &worker_id);
     let period = Duration::from_millis(poll_ms.max(50));
-    let runs = spawn_run_claimer(engine, max_runs, period, shutdown.clone());
+    let mut tasks: Vec<_> = build_queue_workers(&engine, dispatch, &clock, workflows, &worker_id)
+        .into_iter()
+        .map(|(worker, limit)| spawn_queue(worker, limit, period, shutdown.clone()))
+        .collect();
+    if let Some(cron) = build_cron_scheduler(&engine, leases, &clock, workflows, &worker_id) {
+        tasks.push(spawn_cron(cron, &clock, period, shutdown.clone()));
+    }
+    tasks.push(spawn_run_claimer(engine, max_runs, period, shutdown));
     tokio::spawn(async move {
-        let mut last_cron_ms = clock.now_ms();
+        for task in tasks {
+            let _ = task.await;
+        }
+    })
+}
+
+/// Ticks the crons every `period` in their own task, so no queue job delays them.
+fn spawn_cron(
+    cron: CronScheduler,
+    clock: &Arc<dyn Clock>,
+    period: Duration,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
+    let clock = Arc::clone(clock);
+    let mut last_ms = clock.now_ms();
+    tokio::spawn(async move {
         loop {
-            if let Some(cron) = &cron_scheduler {
-                let now_ms = clock.now_ms();
-                if let Err(err) = cron.tick_window(last_cron_ms, now_ms).await {
-                    eprintln!("[blok-worker] cron tick error: {}", err.message);
-                }
-                last_cron_ms = now_ms;
+            let now_ms = clock.now_ms();
+            if let Err(err) = cron.tick_window(last_ms, now_ms).await {
+                eprintln!("[blok-worker] cron tick error: {}", err.message);
             }
-            poll_queue_batch(&queue_workers).await;
+            last_ms = now_ms;
             tokio::select! {
                 () = tokio::time::sleep(period) => {},
                 _ = shutdown.changed() => break,
             }
         }
-        let _ = runs.await;
+    })
+}
+
+/// Serves one queue: claims while fewer than `limit` of its jobs run here, then waits for one to
+/// end or for `period`. On shutdown it claims no more and lets the jobs in flight finish.
+fn spawn_queue(
+    worker: QueueWorker,
+    limit: usize,
+    period: Duration,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
+    let worker = Arc::new(worker);
+    tokio::spawn(async move {
+        let mut running = tokio::task::JoinSet::new();
+        loop {
+            while running.len() < limit && !*shutdown.borrow() {
+                match worker.claim().await {
+                    Ok(Some(job)) => {
+                        let worker = Arc::clone(&worker);
+                        running.spawn(async move {
+                            if let Err(err) = worker.run(job).await {
+                                eprintln!("[blok-worker] queue job error: {}", err.message);
+                            }
+                        });
+                    }
+                    Ok(None) => break,
+                    Err(err) => {
+                        eprintln!("[blok-worker] queue poll error: {}", err.message);
+                        break;
+                    }
+                }
+            }
+            tokio::select! {
+                () = tokio::time::sleep(period) => {},
+                Some(_) = running.join_next(), if !running.is_empty() => {},
+                _ = shutdown.changed() => break,
+            }
+        }
+        while running.join_next().await.is_some() {}
     })
 }
 
@@ -499,19 +555,20 @@ fn build_queue_workers(
     clock: &Arc<dyn Clock>,
     workflows: &[(String, Workflow)],
     worker_id: &str,
-) -> Vec<QueueWorker> {
+) -> Vec<(QueueWorker, usize)> {
     workflows
         .iter()
         .filter_map(|(wf_id, wf)| {
             let q = wf.trigger.as_ref()?.queue.as_ref()?;
-            Some(QueueWorker::new(
+            let worker = QueueWorker::new(
                 Arc::clone(engine),
                 Arc::clone(dispatch),
                 Arc::clone(clock),
                 q.name.clone(),
                 wf_id.clone(),
                 worker_id.to_owned(),
-            ))
+            );
+            Some((worker, q.concurrency.unwrap_or(1).max(1)))
         })
         .collect()
 }
@@ -547,21 +604,6 @@ fn build_cron_scheduler(
             jobs,
         )
     })
-}
-
-async fn poll_queue_batch(workers: &[QueueWorker]) {
-    for worker in workers {
-        for _ in 0..32 {
-            match worker.poll_once().await {
-                Ok(Some(_)) => {}
-                Ok(None) => break,
-                Err(err) => {
-                    eprintln!("[blok-worker] queue poll error: {}", err.message);
-                    break;
-                }
-            }
-        }
-    }
 }
 
 #[allow(clippy::too_many_arguments)]

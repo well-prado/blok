@@ -59,7 +59,9 @@ rules the control plane needs, with `path:line` for each. About half are met. Th
     back to resume a run, counts as durable.
 - **`serve --workers`** runs claimed runs concurrently, bounded by `--max-runs`.
 - **`blok_dispatch` stays** the table of the `queue` trigger. A queue job becomes one run across all its
-  attempts (`job:<id>`).
+  attempts (`job:<id>`). Each queue is served by its own task, running up to its trigger's `concurrency`
+  jobs at once per replica (1 when unset: a handler written for one job at a time stays safe), and the
+  crons tick in another, so a slow job holds only its own queue (CORE-21).
 
 ### Every write is fenced
 
