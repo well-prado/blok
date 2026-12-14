@@ -7,6 +7,8 @@ all-features = true
 allow = [
     "MIT",
     "Apache-2.0",
+    # wasmtime and cranelift (Bytecode Alliance): Apache 2.0 plus an exception that only widens it.
+    "Apache-2.0 WITH LLVM-exception",
     "BSD-2-Clause",
     "BSD-3-Clause",
     "ISC",

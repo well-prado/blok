@@ -47,6 +47,8 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      # The official blocks' TypeScript handlers run on Bun in the e2e tests.
+      - uses: oven-sh/setup-bun@v2
 
       - name: Check formatting
         run: cargo fmt --all --check
