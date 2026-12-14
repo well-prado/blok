@@ -8,10 +8,17 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.3] — 2026-12-14
+
 Ready for a payment gateway: nothing charged twice, nothing lost, every run visible.
 
 ### Added
 
+- **`ctx.stepStarts`**: how many times a step has started in its run, this call included, in every
+  language. A step first reached on a retried run sees 1; a start that may have reached the outside
+  world (a crash or timeout after it began) makes every later one 2 or more. An effect whose receiver
+  takes no idempotency key is sent only when it is 1. Read from the run's `started` events only once
+  the run is past its first generation, so a first run pays no read for it.
 - **A `transaction` block is a database transaction** ([ADR 0027](docs/architecture/adr-0027-transaction-block-is-a-database-transaction.md)):
   its `db` steps commit or roll back together. `ctx.sql` statements take `expect: { rows: n }`, which
   rolls the list back with `sql_expect_failed`. A durable `db` step outside a block commits its writes
@@ -179,6 +186,7 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.2...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.3...HEAD
+[3.0.0-beta.3]: https://github.com/well-prado/blok/compare/v3.0.0-beta.2...v3.0.0-beta.3
 [3.0.0-beta.2]: https://github.com/well-prado/blok/compare/v3.0.0-beta.1...v3.0.0-beta.2
 [3.0.0-beta.1]: https://github.com/well-prado/blok/releases/tag/v3.0.0-beta.1
