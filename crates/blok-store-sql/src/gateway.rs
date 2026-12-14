@@ -3,6 +3,7 @@
 //! database as the run journal, so a `transaction` block's journal writes commit with its own
 //! (ADR 0027).
 
+use std::borrow::Cow;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
@@ -400,10 +401,8 @@ async fn run_statement(
     conn: &mut AnyConnection,
     statement: &SqlStatement,
 ) -> Result<SqlResult, BlokError> {
-    let query = statement
-        .params
-        .iter()
-        .fold(sqlx::query(&statement.sql), bind_json);
+    let sql = keyed(conn, statement);
+    let query = statement.params.iter().fold(sqlx::query(&sql), bind_json);
     let mut result = SqlResult::default();
     let mut stream = conn.fetch_many(query);
     while let Some(item) = stream
@@ -433,6 +432,28 @@ fn bind_json<'q>(
         },
         Value::String(s) => query.bind(s.clone()),
         other => query.bind(other.to_string()),
+    }
+}
+
+/// sqlx caches a statement per connection by its text alone, prepared with the parameter types of
+/// its first run, and Postgres reads a later run's bytes as those types: 2.5 after 100 reads as an
+/// int8 (CORE-26). The types `bind_json` gives lead the text, so each type list has its own
+/// statement; leading, so a trailing `--` comment cannot swallow them. SQLite types per value.
+fn keyed<'a>(conn: &AnyConnection, statement: &'a SqlStatement) -> Cow<'a, str> {
+    if statement.params.is_empty() || conn.backend_name() != <sqlx::Postgres as Database>::NAME {
+        return Cow::Borrowed(&statement.sql);
+    }
+    let kinds: String = statement.params.iter().map(bound_kind).collect();
+    Cow::Owned(format!("/* blok:{kinds} */ {}", statement.sql))
+}
+
+/// The SQL type `bind_json` binds `param` as: bool, int8, float8, or text (null, objects, arrays).
+fn bound_kind(param: &Value) -> char {
+    match param {
+        Value::Bool(_) => 'b',
+        Value::Number(n) if n.is_i64() => 'i',
+        Value::Number(_) => 'f',
+        _ => 't',
     }
 }
 
