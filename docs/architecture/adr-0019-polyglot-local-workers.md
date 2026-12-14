@@ -25,7 +25,8 @@ separately deployed services.
 - Request, one line on stdin:
   `{"ctx": {"attempt", "connections", "nodeId", "runId", "stepKey"}, "id": n, "input": {...}, "module": "<absolute handler path>"}`.
   `stepKey` is `<runId>:<step path>`, the same on every retry and replay of that step in its run (null
-  outside a run's step); `attempt` is 1 on the first try and higher on each retry. A handler passes
+  outside a run's step); `attempt` is 1 on the first try and higher on each retry, of the step or of
+  its run (a queue job delivered again after a crash included). A handler passes
   `stepKey` to an outside service as the idempotency key of an effect.
   A worker that writes the request's `id` in its frames takes many requests at
   once (Node.js and Bun; Rust while its requests wait on `ctx.sql`); the others

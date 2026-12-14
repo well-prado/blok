@@ -786,6 +786,7 @@ where
     assert_a_read_only_run_skips_the_journal(&open_store).await;
     assert_resume_replays_the_stored_plan(&open_store).await;
     assert_orphaned_run_is_claimed_after_its_lease(&open_store).await;
+    assert_a_job_delivered_again_runs_its_next_attempt(&open_store).await;
     assert_a_live_run_keeps_its_lease(&open_store).await;
     assert_two_engines_never_claim_the_same_run(&open_store).await;
     assert_claimed_runs_execute_concurrently(&open_store).await;
@@ -1334,6 +1335,34 @@ impl NodeHandler for StallOnceNode {
     }
 }
 
+/// The `ctx.attempt` and `ctx.stepKey` of each call.
+type Seen = Arc<Mutex<Vec<(u32, Option<String>)>>>;
+
+/// Keeps what each call sees; its first call never returns.
+struct AttemptNode {
+    contract: NodeContract,
+    seen: Seen,
+}
+
+#[async_trait]
+impl NodeHandler for AttemptNode {
+    fn contract(&self) -> &NodeContract {
+        &self.contract
+    }
+
+    async fn run(&self, _input: Value, ctx: &NodeContext) -> Result<Value, BlokError> {
+        let call = {
+            let mut seen = self.seen.lock().unwrap();
+            seen.push((ctx.attempt, ctx.step_key.clone()));
+            seen.len()
+        };
+        if call == 1 {
+            std::future::pending::<()>().await;
+        }
+        Ok(json!({ "ok": true, "call": call }))
+    }
+}
+
 fn plain_step(name: &str, node: &str) -> Entry {
     Entry::Step(Step {
         name: name.to_owned(),
@@ -1735,6 +1764,62 @@ where
         .unwrap();
     assert_eq!(run.status, RunStatus::Completed);
     assert_eq!(run.lease.generation, 2);
+}
+
+/// CORE-29: a queue job's replica dies mid-step after its handler saw `ctx.attempt` 1; the job,
+/// delivered again, starts the same run again (`caller_retries`). The step runs on the run's
+/// attempt 2 with the same step key, so a payment armed on attempt 1 is not sent again.
+async fn assert_a_job_delivered_again_runs_its_next_attempt<F, Fut, S>(open_store: &F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+    S: RunJournal + 'static,
+{
+    let seen: Seen = Arc::default();
+    let clock = Arc::new(FixedClock::new(700_000));
+    let engine = |store: S| {
+        EngineBuilder::new()
+            .node(Arc::new(AttemptNode {
+                contract: effect_contract("job/pay@1", vec![]),
+                seen: Arc::clone(&seen),
+            }))
+            .workflow(
+                "workflows/job-pay@1",
+                workflow_of(&json!([{ "name": "pay", "node": "job/pay@1" }])),
+            )
+            .clock(Arc::clone(&clock) as Arc<dyn Clock>)
+            .journal(Arc::new(store))
+            .build()
+            .unwrap()
+            .0
+    };
+    let delivery = || CallOptions {
+        caller_retries: Some(3),
+        ..run_opts("job:pay_1")
+    };
+    let first = engine(open_store().await);
+    let call = first.call_with_options("workflows/job-pay@1", json!({}), delivery());
+    tokio::select! {
+        out = call => panic!("the stalled run ended: {out:?}"),
+        () = wait_until(|| seen.lock().unwrap().len() == 1) => {}
+    }
+    drop(first);
+
+    clock.advance_ms(RUN_LEASE_MS + 1);
+    let second = engine(open_store().await);
+    let out = second
+        .call_with_options("workflows/job-pay@1", json!({}), delivery())
+        .await;
+    assert!(out.is_ok(), "{out:?}");
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert_eq!(seen[0].0, 1, "{seen:?}");
+    assert_eq!(
+        seen[1].0, 2,
+        "the job delivered again is attempt 2: {seen:?}"
+    );
+    assert!(seen[0].1.is_some(), "{seen:?}");
+    assert_eq!(seen[0].1, seen[1].1, "the same step key: {seen:?}");
 }
 
 /// P0-4: a run longer than its lease renews it, so no other engine claims it while it runs.
