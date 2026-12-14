@@ -3,13 +3,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use blok_cli::commands::dev::spawn_background_workers;
-use blok_domain::{BlokError, JsonSchema, NodeContract, Workflow};
+use blok_domain::{BlokError, ErrorCategory, JsonSchema, NodeContract, Workflow};
 use blok_engine::{
     Clock, ConcurrencyLeaseStore, DispatchItem, DispatchStatus, DispatchStore, Engine,
     EngineBuilder, FixedClock, NodeContext, NodeHandler, RunJournal,
@@ -67,6 +67,63 @@ impl NodeHandler for Gate {
     }
 }
 
+/// A payment node: its first call gives up on the PSP (retryable), every later call holds until
+/// one of its `permits`. It records the run of each call and how many it held at once.
+struct Flaky {
+    contract: NodeContract,
+    permits: Semaphore,
+    failed: AtomicBool,
+    running: AtomicUsize,
+    peak: AtomicUsize,
+    runs: Mutex<Vec<String>>,
+}
+
+impl Flaky {
+    fn new(id: &str, effects: &[&str]) -> Arc<Self> {
+        let open = || JsonSchema::object(BTreeMap::new(), vec![]);
+        let mut contract = NodeContract::new(id, open(), open());
+        contract.effects = effects.iter().map(|e| (*e).to_owned()).collect();
+        Arc::new(Self {
+            contract,
+            permits: Semaphore::new(0),
+            failed: AtomicBool::new(false),
+            running: AtomicUsize::new(0),
+            peak: AtomicUsize::new(0),
+            runs: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn runs(&self) -> Vec<String> {
+        self.runs.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl NodeHandler for Flaky {
+    fn contract(&self) -> &NodeContract {
+        &self.contract
+    }
+
+    async fn run(&self, _: Value, ctx: &NodeContext) -> Result<Value, BlokError> {
+        self.runs
+            .lock()
+            .unwrap()
+            .push(ctx.run_id.clone().unwrap_or_default());
+        let now = self.running.fetch_add(1, SeqCst) + 1;
+        self.peak.fetch_max(now, SeqCst);
+        let out = if self.failed.swap(true, SeqCst) {
+            self.permits.acquire().await.unwrap().forget();
+            Ok(json!({}))
+        } else {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let (code, msg) = ("psp_timeout", "the PSP did not answer");
+            Err(BlokError::new(code, msg, "t/pay", ErrorCategory::Timeout).with_retryable(true))
+        };
+        self.running.fetch_sub(1, SeqCst);
+        out
+    }
+}
+
 fn workflow(node: &str, trigger: &Value) -> (String, Workflow) {
     let name = node.trim_start_matches("t/").trim_end_matches("@1");
     let wf =
@@ -77,8 +134,12 @@ fn workflow(node: &str, trigger: &Value) -> (String, Workflow) {
     )
 }
 
+fn h<T: NodeHandler + 'static>(node: &Arc<T>) -> Arc<dyn NodeHandler> {
+    Arc::clone(node) as Arc<dyn NodeHandler>
+}
+
 fn engine(
-    nodes: &[&Arc<Gate>],
+    nodes: &[Arc<dyn NodeHandler>],
     workflows: &[(String, Workflow)],
     store: &Arc<MemoryStore>,
     clock: &Arc<FixedClock>,
@@ -87,7 +148,7 @@ fn engine(
         .clock(Arc::clone(clock) as Arc<dyn Clock>)
         .journal(Arc::clone(store) as Arc<dyn RunJournal>);
     for node in nodes {
-        builder = builder.node(Arc::clone(node) as Arc<dyn NodeHandler>);
+        builder = builder.node(Arc::clone(node));
     }
     for (id, wf) in workflows {
         builder = builder.workflow(id, wf.clone());
@@ -148,7 +209,7 @@ async fn a_job_that_hangs_holds_neither_another_queue_nor_a_cron() {
         workflow("t/fast@1", &json!({ "queue": { "name": "b" } })),
         workflow("t/tick@1", &json!({ "cron": { "schedule": "* * * * *" } })),
     ];
-    let engine = engine(&[&slow, &fast, &tick], &workflows, &store, &clock);
+    let engine = engine(&[h(&slow), h(&fast), h(&tick)], &workflows, &store, &clock);
     enqueue(&store, "a", "a1").await;
     enqueue(&store, "a", "a2").await;
     let (shutdown, handle) = start(engine, &store, &workflows);
@@ -201,7 +262,7 @@ async fn a_cron_that_hangs_holds_no_other_cron() {
         workflow("t/slow@1", &json!({ "cron": { "schedule": "* * * * *" } })),
         workflow("t/tick@1", &json!({ "cron": { "schedule": "* * * * *" } })),
     ];
-    let engine = engine(&[&slow, &tick], &workflows, &store, &clock);
+    let engine = engine(&[h(&slow), h(&tick)], &workflows, &store, &clock);
     let (shutdown, handle) = start(engine, &store, &workflows);
     clock.advance_ms(200); // the minute starts: both crons are due
     assert!(
@@ -234,7 +295,7 @@ async fn a_queue_runs_up_to_its_concurrency_at_once() {
         "t/slow@1",
         &json!({ "queue": { "name": "q", "concurrency": 2 } }),
     )];
-    let engine = engine(&[&slow], &workflows, &store, &clock);
+    let engine = engine(&[h(&slow)], &workflows, &store, &clock);
     for id in ["j1", "j2", "j3"] {
         enqueue(&store, "q", id).await;
     }
@@ -261,4 +322,51 @@ async fn a_queue_runs_up_to_its_concurrency_at_once() {
         .expect("the workers did not stop")
         .unwrap();
     assert_eq!(Gate::count(&slow.done), 3);
+}
+
+/// The gateway saw a second refund finish while the first was "still waiting" on a queue of
+/// `concurrency` 1. A job whose try fails retryably goes back to the queue ahead of the jobs
+/// behind it: its retry runs before the next job starts, and never two jobs at once, whether its
+/// run is durable (an effect) or not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_that_retries_keeps_its_place_in_a_queue_of_one() {
+    for effects in [&[][..], &["http"][..]] {
+        let store = Arc::new(MemoryStore::new());
+        let clock = Arc::new(FixedClock::new(1_000));
+        let pay = Flaky::new("t/pay@1", effects);
+        let workflows = [workflow(
+            "t/pay@1",
+            &json!({ "queue": { "name": "refunds" } }),
+        )];
+        let engine = engine(&[h(&pay)], &workflows, &store, &clock);
+        enqueue(&store, "refunds", "j1").await;
+        enqueue(&store, "refunds", "j2").await;
+        let (shutdown, handle) = start(engine, &store, &workflows);
+
+        assert!(
+            eventually(|| pay.runs().len() == 2).await,
+            "{effects:?}: j1 was not retried: {:?}",
+            pay.runs()
+        );
+        tokio::time::sleep(Duration::from_millis(5 * POLL_MS)).await;
+        assert_eq!(
+            pay.runs(),
+            ["job:j1", "job:j1"],
+            "{effects:?}: j2 went ahead"
+        );
+        pay.permits.add_permits(1);
+        assert!(
+            eventually(|| pay.runs().len() == 3).await,
+            "{effects:?}: j2 never ran"
+        );
+        assert_eq!(pay.runs()[2], "job:j2", "{effects:?}");
+        assert_eq!(Gate::count(&pay.peak), 1, "{effects:?}: two jobs at once");
+
+        shutdown.send(true).unwrap();
+        pay.permits.add_permits(1);
+        tokio::time::timeout(BOUND, handle)
+            .await
+            .expect("the workers did not stop")
+            .unwrap();
+    }
 }
