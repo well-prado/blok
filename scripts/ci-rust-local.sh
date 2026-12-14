@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Local full CI runner for the Blok 3 Rust core (mirrors .github/workflows/rust-core.yml).
-# Runs fmt, strict clippy, Clean Architecture ring purity, workspace tests, live TCP gRPC,
+# Runs fmt, strict clippy, Clean Architecture ring purity, cargo-deny, workspace tests, live TCP gRPC,
 # live HTTP Registry, polyglot worker builds (every installed toolchain), ephemeral PostgreSQL
 # (if initdb/pg_ctl installed), and 312-case conformance across Node.js, Bun, and Python 3.
 set -euo pipefail
@@ -19,14 +19,25 @@ cargo fmt --all --check
 echo "==> [2/8] Running strict Clippy (-D warnings)"
 cargo clippy $OFFLINE_FLAG --workspace --all-targets -- -D warnings
 
-echo "==> [3/8] Verifying Clean Architecture Ring 1 & Ring 2 purity"
+echo "==> [3/8] Verifying Clean Architecture Ring 1 & Ring 2 purity and cargo-deny"
 for pkg in blok-domain blok-engine; do
   if cargo tree $OFFLINE_FLAG -p "$pkg" -e normal | grep -Eiq "reqwest|axum|sqlx|wasmtime|tonic"; then
     echo "ERROR: Infrastructure dependency leaked into $pkg!" >&2
     exit 1
   fi
 done
+if cargo tree $OFFLINE_FLAG -p blok-domain -e normal | grep -q "tokio"; then
+  echo "ERROR: an async runtime leaked into blok-domain!" >&2
+  exit 1
+fi
 echo "    blok-domain & blok-engine: 0 infrastructure dependencies."
+# The GitHub cargo-deny job: licenses, ring bans and RustSec advisories (fetches the advisory DB).
+if ! command -v cargo-deny >/dev/null 2>&1; then
+  echo "ERROR: cargo-deny is not installed: cargo install cargo-deny --locked" >&2
+  exit 1
+fi
+cargo deny --log-level warn --all-features check bans licenses advisories
+echo "    cargo-deny: bans, licenses and advisories ok."
 
 echo "==> [4/8] Running full workspace test suite"
 cargo test $OFFLINE_FLAG --workspace

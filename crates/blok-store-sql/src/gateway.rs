@@ -15,13 +15,14 @@ use blok_engine::{
 };
 use futures::TryStreamExt;
 use serde_json::{Map, Value, json};
+use sqlx::AssertSqlSafe;
 use sqlx::any::{AnyArguments, AnyRow, AnyTypeInfoKind};
 use sqlx::pool::PoolConnection;
 use sqlx::query::Query;
 use sqlx::{
-    Any, AnyConnection, Column, Connection, Database, Either, Executor, Row, TransactionManager,
-    ValueRef,
+    Any, AnyConnection, Column, Connection, Database, Either, Executor, Row, SqlStr, ValueRef,
 };
+use sqlx_core::transaction::TransactionManager;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::journal::{insert_block_marker, insert_event, insert_steps, insert_undo, step_rows};
@@ -158,7 +159,7 @@ async fn start(db: &Db) -> Result<Held, BlokError> {
         }
         Db::Sqlite(conn) => (
             Held::Sqlite(Arc::clone(conn).lock_owned().await),
-            Some("BEGIN IMMEDIATE".into()),
+            Some(SqlStr::from_static("BEGIN IMMEDIATE")),
         ),
     };
     Manager::begin(&mut conn, begin)
@@ -402,7 +403,10 @@ async fn run_statement(
     statement: &SqlStatement,
 ) -> Result<SqlResult, BlokError> {
     let sql = keyed(conn, statement);
-    let query = statement.params.iter().fold(sqlx::query(&sql), bind_json);
+    let query = statement
+        .params
+        .iter()
+        .fold(sqlx::query(AssertSqlSafe(sql.into_owned())), bind_json);
     let mut result = SqlResult::default();
     let mut stream = conn.fetch_many(query);
     while let Some(item) = stream
@@ -420,9 +424,9 @@ async fn run_statement(
 
 /// JSON parameter → SQL value. `null` is a text-typed NULL; objects and arrays bind as JSON text.
 fn bind_json<'q>(
-    query: Query<'q, Any, AnyArguments<'q>>,
+    query: Query<'q, Any, AnyArguments>,
     param: &Value,
-) -> Query<'q, Any, AnyArguments<'q>> {
+) -> Query<'q, Any, AnyArguments> {
     match param {
         Value::Null => query.bind(None::<String>),
         Value::Bool(b) => query.bind(*b),

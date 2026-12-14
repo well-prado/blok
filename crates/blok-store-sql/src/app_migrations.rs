@@ -3,6 +3,7 @@
 //! `blok_schema_migrations` with scope `app` and the file's checksum.
 
 use blok_domain::{BlokError, ErrorCategory};
+use sqlx::AssertSqlSafe;
 use sqlx::{Executor, Row};
 
 use crate::store::{SqlStore, map_sql_err, now_ms, to_i64};
@@ -106,7 +107,7 @@ impl SqlStore {
         }
         // `raw_sql`: a file holds several statements; Postgres runs them as one simple query.
         // Through `Executor` itself: `RawSql::execute`'s future is not `Send`.
-        Executor::execute(&mut *tx, sqlx::raw_sql(&file.sql))
+        Executor::execute(&mut *tx, sqlx::raw_sql(AssertSqlSafe(file.sql.as_str())))
             .await
             .map_err(|e| failed(file, &e))?;
         sqlx::query(

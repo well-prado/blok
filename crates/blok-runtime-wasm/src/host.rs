@@ -9,9 +9,9 @@ use blok_domain::{BlokError, ErrorCategory, Sha256Digest, WasiComponentManifestV
 use blok_engine::{Logger, ResolvedConnections};
 use serde::Deserialize;
 use serde_json::Value;
-use wasmtime::component::{Component, Linker, ResourceTable};
+use wasmtime::component::{Component, HasSelf, Linker, ResourceTable};
 use wasmtime::{Config, Engine as WasmEngine, Store, StoreLimits, StoreLimitsBuilder, Trap};
-use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiView};
+use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
 use crate::limits::{EffectiveLimits, WasmHostConfig, verify_capabilities, verify_digest};
 
@@ -25,7 +25,8 @@ mod bindings {
     wasmtime::component::bindgen!({
         world: "blok-node",
         path: "wit/blok-node.wit",
-        async: true,
+        imports: { default: async },
+        exports: { default: async },
     });
 }
 
@@ -81,12 +82,11 @@ struct GuestState {
 }
 
 impl WasiView for GuestState {
-    fn table(&mut self) -> &mut ResourceTable {
-        &mut self.table
-    }
-
-    fn ctx(&mut self) -> &mut WasiCtx {
-        &mut self.wasi
+    fn ctx(&mut self) -> WasiCtxView<'_> {
+        WasiCtxView {
+            ctx: &mut self.wasi,
+            table: &mut self.table,
+        }
     }
 }
 
@@ -141,7 +141,6 @@ impl WasmHost {
     pub fn new(config: WasmHostConfig) -> Result<Self, BlokError> {
         let mut engine_cfg = Config::new();
         engine_cfg.wasm_component_model(true);
-        engine_cfg.async_support(true);
         engine_cfg.consume_fuel(true);
         engine_cfg.epoch_interruption(true);
 
@@ -155,7 +154,7 @@ impl WasmHost {
         })?;
 
         let mut linker = Linker::<GuestState>::new(&engine);
-        wasmtime_wasi::add_to_linker_async(&mut linker).map_err(|err| {
+        wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(|err| {
             BlokError::new(
                 "wasi_host_init_failed",
                 format!("Failed to register WASI 0.2 host interfaces: {err}"),
@@ -163,14 +162,15 @@ impl WasmHost {
                 ErrorCategory::Configuration,
             )
         })?;
-        BlokNode::add_to_linker(&mut linker, |state: &mut GuestState| state).map_err(|err| {
-            BlokError::new(
-                "wasi_host_init_failed",
-                format!("Failed to register blok:runtime/host interface: {err}"),
-                "runtime.wasi",
-                ErrorCategory::Configuration,
-            )
-        })?;
+        BlokNode::add_to_linker::<_, HasSelf<_>>(&mut linker, |state: &mut GuestState| state)
+            .map_err(|err| {
+                BlokError::new(
+                    "wasi_host_init_failed",
+                    format!("Failed to register blok:runtime/host interface: {err}"),
+                    "runtime.wasi",
+                    ErrorCategory::Configuration,
+                )
+            })?;
 
         let epoch_stop = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::clone(&epoch_stop);

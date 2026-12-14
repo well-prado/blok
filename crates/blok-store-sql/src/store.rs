@@ -235,7 +235,7 @@ impl SqlStore {
     ) -> Result<(), BlokError> {
         let err = |err: sqlx::Error| map_sql_err("migrate", &err);
         for stmt in migration.statements {
-            sqlx::query(stmt).execute(&mut **tx).await.map_err(err)?;
+            sqlx::query(*stmt).execute(&mut **tx).await.map_err(err)?;
         }
         if migration.version == 1 {
             // Databases created before 2026-12-10 lack auth_json; SQLite has no ADD COLUMN IF NOT
@@ -295,7 +295,7 @@ async fn open_sqlite(database_url: &str) -> Result<AnyConnection, BlokError> {
 /// Switching a new file to WAL needs an exclusive lock, and SQLite answers "database is locked"
 /// (code 5) at once, without the busy handler, when waiting could deadlock with another
 /// connection; so a busy pragma is retried for as long as `busy_timeout` would wait.
-async fn run_pragma(conn: &mut AnyConnection, pragma: &str) -> Result<(), BlokError> {
+async fn run_pragma(conn: &mut AnyConnection, pragma: &'static str) -> Result<(), BlokError> {
     let mut waited_ms = 0;
     loop {
         match sqlx::query(pragma).execute(&mut *conn).await {
@@ -357,10 +357,12 @@ mod tests {
     use super::SqlStore;
 
     async fn pragma(store: &SqlStore, name: &str) -> String {
-        sqlx::query_scalar::<_, String>(&format!("SELECT CAST(({name}) AS TEXT)"))
-            .fetch_one(&mut *store.conn().await.unwrap())
-            .await
-            .unwrap()
+        sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
+            "SELECT CAST(({name}) AS TEXT)"
+        )))
+        .fetch_one(&mut *store.conn().await.unwrap())
+        .await
+        .unwrap()
     }
 
     #[tokio::test]

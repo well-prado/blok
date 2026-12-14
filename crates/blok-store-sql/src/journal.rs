@@ -9,6 +9,7 @@ use blok_engine::{
     SignalTarget, UndoEntry, jitter_permille, run_key_busy,
 };
 use serde_json::Value;
+use sqlx::AssertSqlSafe;
 use sqlx::any::AnyRow;
 use sqlx::{AnyConnection, Connection, Row};
 
@@ -56,7 +57,7 @@ impl RunJournal for SqlStore {
              RETURNING owner, generation, attempt, lease_until_ms, next_at_ms"
             .replace("{FREE}", free);
         let lease = &record.lease;
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(AssertSqlSafe(sql))
             .bind(&record.run_id)
             .bind(&record.workflow_id)
             .bind(record.status.as_str())
@@ -115,9 +116,9 @@ impl RunJournal for SqlStore {
     }
 
     async fn get_run(&self, run_id: &str) -> Result<Option<RunRecord>, BlokError> {
-        let row = sqlx::query(&format!(
+        let row = sqlx::query(AssertSqlSafe(format!(
             "SELECT {RUN_COLUMNS} FROM blok_runs WHERE run_id = $1"
-        ))
+        )))
         .bind(run_id)
         .fetch_optional(&mut *self.conn().await?)
         .await
@@ -291,7 +292,7 @@ impl RunJournal for SqlStore {
                  WHERE s.run_id = $2 AND s.taken_by IS NULL AND s.name IN ({}))",
             names.join(", ")
         );
-        let mut query = sqlx::query(&sql)
+        let mut query = sqlx::query(AssertSqlSafe(sql))
             .bind(to_i64(updated_at_ms))
             .bind(&fence.run_id)
             .bind(to_i64(fence.generation));
@@ -325,11 +326,11 @@ impl RunJournal for SqlStore {
             .await
             .map_err(|e| map_sql_err("signal.begin", &e))?;
         // Holds the run's row until commit, so a suspension in flight sees this signal.
-        let held = sqlx::query(&format!(
+        let held = sqlx::query(AssertSqlSafe(format!(
             "UPDATE blok_runs SET updated_at_ms = updated_at_ms
              WHERE {column} = $1 AND status IN ('running', 'waiting')
              RETURNING run_id, status"
-        ))
+        )))
         .bind(id)
         .fetch_optional(&mut *tx)
         .await
@@ -448,7 +449,7 @@ impl RunJournal for SqlStore {
                 ORDER BY next_at_ms, run_id LIMIT $5 {lock})
              RETURNING {RUN_COLUMNS}"
         );
-        let rows = sqlx::query(&sql)
+        let rows = sqlx::query(AssertSqlSafe(sql))
             .bind(worker)
             .bind(to_i64(now_ms))
             .bind(to_i64(now_ms.saturating_add(lease_ms)))
@@ -688,10 +689,10 @@ async fn finish_run(
         .map(serde_json::to_string)
         .transpose()
         .map_err(|e| map_json_err("complete_run", &e))?;
-    let done = sqlx::query(&format!(
+    let done = sqlx::query(AssertSqlSafe(format!(
         "UPDATE blok_runs SET {} WHERE run_id = $5 AND generation = $6",
         end_columns(1)
-    ))
+    )))
     .bind(end.status.as_str())
     .bind(output_json)
     .bind(end.error)
@@ -763,7 +764,7 @@ pub(crate) async fn insert_steps(
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
-    let mut query = sqlx::query(&sql)
+    let mut query = sqlx::query(AssertSqlSafe(sql))
         .bind(&fence.run_id)
         .bind(to_i64(fence.generation))
         .bind(now_ms);

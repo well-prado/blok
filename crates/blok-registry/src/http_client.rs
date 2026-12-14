@@ -341,7 +341,7 @@ pub fn decode_hex(hex: &str) -> Result<Vec<u8>, BlokError> {
     }
     let bytes = hex.as_bytes();
     let mut out = Vec::with_capacity(bytes.len() / 2);
-    for pair in bytes.chunks_exact(2) {
+    for pair in bytes.as_chunks::<2>().0 {
         let s = std::str::from_utf8(pair)
             .map_err(|_| BlokError::invalid_input("Non-UTF8 hex.", "registry.http"))?;
         let val = u8::from_str_radix(s, 16)

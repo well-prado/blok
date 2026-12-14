@@ -8,6 +8,7 @@ use blok_domain::BlokError;
 use blok_engine::IdempotencyStore;
 use blok_http::{IdempotencyKeys, KeySlot};
 use serde_json::Value;
+use sqlx::AssertSqlSafe;
 use sqlx::Row;
 
 use crate::store::{SqlStore, map_json_err, map_sql_err, to_i64};
@@ -140,9 +141,9 @@ impl IdempotencyKeys for SqlStore {
             if stored.rows_affected() > 0 {
                 return Ok(None);
             }
-            let held: Option<String> = sqlx::query_scalar(&format!(
+            let held: Option<String> = sqlx::query_scalar(AssertSqlSafe(format!(
                 "SELECT value_json FROM blok_idempotency WHERE {SLOT}"
-            ))
+            )))
             .bind(&slot.workflow)
             .bind(&slot.route)
             .bind(HTTP_KEYS)
@@ -167,10 +168,10 @@ impl IdempotencyKeys for SqlStore {
         record: &str,
         expires_at_ms: u64,
     ) -> Result<bool, BlokError> {
-        let res = sqlx::query(&format!(
+        let res = sqlx::query(AssertSqlSafe(format!(
             "UPDATE blok_idempotency SET value_json = $6, expires_at_ms = $7
              WHERE {SLOT} AND value_json = $5"
-        ))
+        )))
         .bind(&slot.workflow)
         .bind(&slot.route)
         .bind(HTTP_KEYS)
@@ -185,9 +186,9 @@ impl IdempotencyKeys for SqlStore {
     }
 
     async fn release(&self, slot: &KeySlot, held: &str) -> Result<bool, BlokError> {
-        let res = sqlx::query(&format!(
+        let res = sqlx::query(AssertSqlSafe(format!(
             "DELETE FROM blok_idempotency WHERE {SLOT} AND value_json = $5"
-        ))
+        )))
         .bind(&slot.workflow)
         .bind(&slot.route)
         .bind(HTTP_KEYS)

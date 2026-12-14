@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    Argument, ArrowFunctionExpression, BinaryExpression, BinaryOperator, BindingPatternKind,
+    Argument, ArrowFunctionExpression, BinaryExpression, BinaryOperator, BindingPattern,
     CallExpression, Expression, ForOfStatement, ForStatementLeft, FormalParameters, IfStatement,
     LogicalOperator, ObjectExpression, ObjectPropertyKind, Program, Statement, TemplateLiteral,
     TryStatement, UnaryOperator, VariableDeclaration,
@@ -373,7 +373,7 @@ impl Lower<'_> {
         let Some(param) = params.items.first() else {
             return Ok(());
         };
-        let BindingPatternKind::ObjectPattern(object) = &param.pattern.kind else {
+        let BindingPattern::ObjectPattern(object) = &param.pattern else {
             return refuse(param.span, usage);
         };
         if object.rest.is_some() {
@@ -381,7 +381,7 @@ impl Lower<'_> {
         }
         for property in &object.properties {
             let key = property.key.static_name().unwrap_or_default();
-            let BindingPatternKind::BindingIdentifier(local) = &property.value.kind else {
+            let BindingPattern::BindingIdentifier(local) = &property.value else {
                 return refuse(property.span, usage);
             };
             match key.as_ref() {
@@ -454,17 +454,17 @@ impl Lower<'_> {
         let Some(init) = &declarator.init else {
             return refuse(d.span, "a `const` in a workflow holds a step's output");
         };
-        match &declarator.id.kind {
-            BindingPatternKind::BindingIdentifier(id) => {
+        match &declarator.id {
+            BindingPattern::BindingIdentifier(id) => {
                 self.expression(init, Some((id.name.as_str(), id.span)))
             }
-            BindingPatternKind::ArrayPattern(pattern) if pattern.rest.is_none() => {
+            BindingPattern::ArrayPattern(pattern) if pattern.rest.is_none() => {
                 let names = pattern
                     .elements
                     .iter()
-                    .map(|element| match element.as_ref().map(|p| &p.kind) {
+                    .map(|element| match element.as_ref() {
                         None => Ok(None),
-                        Some(BindingPatternKind::BindingIdentifier(id)) => {
+                        Some(BindingPattern::BindingIdentifier(id)) => {
                             Ok(Some((id.name.as_str(), id.span)))
                         }
                         Some(other) => refuse(other.span(), "bind one name per step"),
@@ -578,8 +578,8 @@ impl Lower<'_> {
         let usage = "the function takes one name: `(out) => ..`";
         let param = match (&arrow.params.items[..], &arrow.params.rest) {
             ([], None) => None,
-            ([param], None) => match &param.pattern.kind {
-                BindingPatternKind::BindingIdentifier(id) => Some(id.name.as_str()),
+            ([param], None) => match &param.pattern {
+                BindingPattern::BindingIdentifier(id) => Some(id.name.as_str()),
                 _ => return refuse(param.span, usage),
             },
             _ => return refuse(arrow.params.span, usage),
@@ -692,7 +692,7 @@ impl Lower<'_> {
         let ([declarator], false) = (&d.declarations[..], for_of.r#await) else {
             return refuse(for_of.span, usage);
         };
-        let BindingPatternKind::BindingIdentifier(item) = &declarator.id.kind else {
+        let BindingPattern::BindingIdentifier(item) = &declarator.id else {
             return refuse(declarator.span, usage);
         };
         let list = self.template(&for_of.right)?;
@@ -726,9 +726,9 @@ impl Lower<'_> {
         if step.get("node").is_none() {
             return refuse(attempt.block.span, one);
         }
-        let param = match handler.param.as_ref().map(|p| &p.pattern.kind) {
+        let param = match handler.param.as_ref().map(|p| &p.pattern) {
             None => None,
-            Some(BindingPatternKind::BindingIdentifier(id)) => Some(id.name.as_str()),
+            Some(BindingPattern::BindingIdentifier(id)) => Some(id.name.as_str()),
             Some(other) => {
                 return refuse(
                     other.span(),

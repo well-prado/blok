@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use blok_domain::BlokError;
 use blok_engine::ConcurrencyLeaseStore;
 use sqlx::AnyConnection;
+use sqlx::AssertSqlSafe;
 
 use crate::store::{SqlStore, map_sql_err, now_ms, to_i64};
 
@@ -134,7 +135,7 @@ impl SqlStore {
         let err = |e: sqlx::Error| map_sql_err("retention.delete", &e);
         let mut conn = self.conn().await?;
         let mut tx = sqlx::Connection::begin(&mut *conn).await.map_err(err)?;
-        let ids: Vec<String> = sqlx::query_scalar(delete)
+        let ids: Vec<String> = sqlx::query_scalar(AssertSqlSafe(delete))
             .bind(cutoff)
             .bind(to_i64(RETENTION_BATCH))
             .fetch_all(&mut *tx)
@@ -248,7 +249,7 @@ async fn delete_run_rows(conn: &mut AnyConnection, ids: &[String]) -> Result<(),
         .join(", ");
     for table in RUN_TABLES {
         let sql = format!("DELETE FROM {table} WHERE run_id IN ({list})");
-        let mut query = sqlx::query(&sql).persistent(false);
+        let mut query = sqlx::query(AssertSqlSafe(sql)).persistent(false);
         for id in ids {
             query = query.bind(id);
         }

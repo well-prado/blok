@@ -88,12 +88,12 @@ impl BlokKernelBuilder {
                             .map_err(|e| BlokError::unexpected(e.to_string(), &call_ctx.node_id))?;
                         let node_id = call_ctx.node_id.clone();
                         tokio::task::spawn_blocking(move || {
-                            Python::with_gil(|py| {
+                            Python::attach(|py| {
                                 let res =
                                     callable.call1(py, (input_json, ctx_json)).map_err(|e| {
                                         BlokError::unexpected(e.value(py).to_string(), &node_id)
                                     })?;
-                                let out_str: String = res.extract(py).map_err(|e| {
+                                let out_str = res.extract::<String>(py).map_err(|e: PyErr| {
                                     BlokError::invalid_output(e.to_string(), &node_id)
                                 })?;
                                 serde_json::from_str::<Value>(&out_str)
@@ -196,7 +196,7 @@ impl BlokKernel {
     ) -> PyResult<String> {
         let kernel = Arc::clone(&self.inner);
         let rt = shared_runtime()?;
-        py.allow_threads(move || {
+        py.detach(move || {
             rt.block_on(async move {
                 kernel
                     .call_json(&id, &input_json, options_json.as_deref())
@@ -209,7 +209,7 @@ impl BlokKernel {
     fn resume_run(&self, py: Python<'_>, run_id: String) -> PyResult<String> {
         let kernel = Arc::clone(&self.inner);
         let rt = shared_runtime()?;
-        py.allow_threads(move || rt.block_on(async move { kernel.resume_run_json(&run_id).await }))
+        py.detach(move || rt.block_on(async move { kernel.resume_run_json(&run_id).await }))
             .map_err(map_blok_err)
     }
 
@@ -224,7 +224,7 @@ impl BlokKernel {
     ) -> PyResult<String> {
         let kernel = Arc::clone(&self.inner);
         let rt = shared_runtime()?;
-        py.allow_threads(move || {
+        py.detach(move || {
             rt.block_on(async move {
                 kernel
                     .answer_http_at_json(&workflow_id, &request_json, raw_body, now_ms)

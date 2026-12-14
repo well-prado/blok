@@ -12,6 +12,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use blok_domain::{BlokError, Span};
 use blok_engine::{TraceQuery, TraceRun, TraceSpan, TraceStore};
+use sqlx::AssertSqlSafe;
 use sqlx::{AnyConnection, Connection, Row};
 
 use crate::store::{SqlStore, from_i64, map_json_err, map_sql_err, to_i64};
@@ -191,7 +192,7 @@ async fn lock_runs(conn: &mut AnyConnection, spans: &[SpanRow<'_>]) -> Result<()
          FROM (VALUES {}) AS v ORDER BY hashtext(v.column1)",
         placeholders(run_ids.len(), 1)
     );
-    let mut query = sqlx::query(&sql).persistent(false);
+    let mut query = sqlx::query(AssertSqlSafe(sql)).persistent(false);
     for run_id in run_ids {
         query = query.bind(run_id);
     }
@@ -217,7 +218,7 @@ async fn insert_runs(conn: &mut AnyConnection, runs: &[&TraceRun]) -> Result<(),
             duration_ms = EXCLUDED.duration_ms",
         placeholders(runs.len(), 6)
     );
-    let mut query = sqlx::query(&sql).persistent(false);
+    let mut query = sqlx::query(AssertSqlSafe(sql)).persistent(false);
     for run in runs {
         query = query
             .bind(&run.run_id)
@@ -263,7 +264,7 @@ async fn ensure_runs(
          ON CONFLICT (run_id) DO NOTHING",
         placeholders(missing.len(), 2)
     );
-    let mut query = sqlx::query(&sql).persistent(false);
+    let mut query = sqlx::query(AssertSqlSafe(sql)).persistent(false);
     for (run_id, recorded_at_ms) in missing {
         query = query.bind(run_id).bind(to_i64(recorded_at_ms));
     }
@@ -288,7 +289,7 @@ async fn insert_spans(conn: &mut AnyConnection, spans: &[SpanRow<'_>]) -> Result
          FROM (VALUES {}) AS v",
         placeholders(spans.len(), 4)
     );
-    let mut query = sqlx::query(&sql).persistent(false);
+    let mut query = sqlx::query(AssertSqlSafe(sql)).persistent(false);
     for (ord, (run_id, span_json, recorded_at_ms)) in spans.iter().enumerate() {
         query = query
             .bind(i64::try_from(ord).unwrap_or(i64::MAX))

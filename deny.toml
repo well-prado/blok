@@ -11,6 +11,8 @@ allow = [
     "Apache-2.0 WITH LLVM-exception",
     "BSD-2-Clause",
     "BSD-3-Clause",
+    # webpki-roots: the Mozilla CA root list, as data.
+    "CDLA-Permissive-2.0",
     "ISC",
     "Unicode-3.0",
     "Zlib",
@@ -21,13 +23,21 @@ multiple-versions = "warn"
 wildcards = "deny"
 # Enforce Clean Architecture Dependency Rule:
 # Ring 1 (`blok-domain`) MUST NEVER depend on async runtimes, I/O, HTTP, DB, gRPC or WASM.
+# tokio has too many third-party parents to list here; the "Architecture Ring Purity Check" step
+# of rust-core.yml keeps it out of blok-domain.
 deny = [
-    { crate = "tokio", wrappers = ["blok-engine", "blok-http", "blok-runtime-wasm", "blok-runtime-grpc", "blok-store-sql", "blok-triggers", "blok-server", "blok-ffi", "blok-napi", "blok-pyo3", "blok-cli", "futures", "tonic", "tokio-stream", "sqlx", "axum"] },
-    { crate = "wasmtime", wrappers = ["blok-runtime-wasm"] },
-    { crate = "tonic", wrappers = ["blok-proto", "blok-runtime-grpc"] },
+    { crate = "wasmtime", wrappers = ["blok-runtime-wasm", "wasmtime-wasi", "wasmtime-wasi-io", "wiggle"] },
+    { crate = "tonic", wrappers = ["blok-proto", "blok-runtime-grpc", "blok-cli"] },
     { crate = "sqlx", wrappers = ["blok-store-sql"] },
-    { crate = "axum", wrappers = ["blok-triggers", "blok-server", "blok-cli", "tonic"] },
+    { crate = "axum", wrappers = ["blok-triggers", "blok-server", "blok-cli", "blok-registry", "tonic"] },
     { crate = "reqwest", wrappers = ["blok-registry", "blok-server", "blok-cli"] },
+]
+
+[advisories]
+ignore = [
+    # Unmaintained notices, not vulnerabilities, and no maintained release to move to.
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; no known vulnerability" },
+    { id = "RUSTSEC-2026-0555", reason = "chrono-tz is unmaintained; no known vulnerability" },
 ]
 
 [sources]

@@ -8,6 +8,14 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Security
+
+- **Dependencies with known vulnerabilities upgraded.** wasmtime and wasmtime-wasi 29 → 48 (the LTS
+  line; 44 RustSec advisories, sandbox escapes through the WASI filesystem and Cranelift
+  miscompilations among them), pyo3 0.23 → 0.30 (RUSTSEC-2025-0020, RUSTSEC-2026-0177) and sqlx
+  0.8 → 0.9 with SQLite 3.54 (libsqlite3-sys 0.40, RUSTSEC-2026-0459). oxc goes 0.75 → 0.109, as
+  0.75 pins an older bumpalo than wasmtime 48 accepts. Building BLOK now needs Rust 1.95 or later.
+
 ## [3.0.0-beta.3] — 2026-12-14
 
 Ready for a payment gateway: nothing charged twice, nothing lost, every run visible.

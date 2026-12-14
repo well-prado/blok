@@ -65,6 +65,10 @@ jobs:
               exit 1
             fi
           done
+          if cargo tree -p blok-domain -e normal | grep -q "tokio"; then
+            echo "ERROR: an async runtime leaked into blok-domain!" >&2
+            exit 1
+          fi
 
       - name: Workspace Unit & Integration Tests
         run: cargo test --workspace

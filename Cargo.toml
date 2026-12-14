@@ -25,33 +25,33 @@ members = [
 [workspace.package]
 version = "3.0.0-beta.3"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.95"
 license = "Apache-2.0"
 repository = "https://github.com/deskree-inc/blok"
 
 [workspace.dependencies]
 # Internal crates (Clean Architecture rings)
-blok-domain = { path = "crates/blok-domain" }
-blok-engine = { path = "crates/blok-engine" }
-blok-http = { path = "crates/blok-http" }
-blok-proto = { path = "crates/blok-proto" }
-blok-runtime-wasm = { path = "crates/blok-runtime-wasm" }
-blok-runtime-grpc = { path = "crates/blok-runtime-grpc" }
-blok-store-memory = { path = "crates/blok-store-memory" }
-blok-store-sql = { path = "crates/blok-store-sql" }
-blok-triggers = { path = "crates/blok-triggers" }
-blok-server = { path = "crates/blok-server" }
-blok-ffi = { path = "crates/blok-ffi" }
-blok-registry = { path = "crates/blok-registry" }
-blok-macros = { path = "crates/blok-macros" }
-blok-lower = { path = "crates/blok-lower" }
-blok = { path = "crates/blok" }
+blok-domain = { path = "crates/blok-domain", version = "3.0.0-beta.3" }
+blok-engine = { path = "crates/blok-engine", version = "3.0.0-beta.3" }
+blok-http = { path = "crates/blok-http", version = "3.0.0-beta.3" }
+blok-proto = { path = "crates/blok-proto", version = "3.0.0-beta.3" }
+blok-runtime-wasm = { path = "crates/blok-runtime-wasm", version = "3.0.0-beta.3" }
+blok-runtime-grpc = { path = "crates/blok-runtime-grpc", version = "3.0.0-beta.3" }
+blok-store-memory = { path = "crates/blok-store-memory", version = "3.0.0-beta.3" }
+blok-store-sql = { path = "crates/blok-store-sql", version = "3.0.0-beta.3" }
+blok-triggers = { path = "crates/blok-triggers", version = "3.0.0-beta.3" }
+blok-server = { path = "crates/blok-server", version = "3.0.0-beta.3" }
+blok-ffi = { path = "crates/blok-ffi", version = "3.0.0-beta.3" }
+blok-registry = { path = "crates/blok-registry", version = "3.0.0-beta.3" }
+blok-macros = { path = "crates/blok-macros", version = "3.0.0-beta.3" }
+blok-lower = { path = "crates/blok-lower", version = "3.0.0-beta.3" }
+blok = { path = "crates/blok", version = "3.0.0-beta.3" }
 clap = { version = "4", features = ["derive"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 napi = { version = "2", default-features = false, features = ["napi8", "async", "tokio_rt", "serde-json"] }
 napi-derive = "2"
 napi-build = "2"
-pyo3 = { version = "0.23", features = ["abi3-py310", "extension-module"] }
+pyo3 = { version = "0.30", features = ["abi3-py310", "extension-module"] }
 
 # Ring 1 (Pure Domain)
 serde = { version = "1.0", features = ["derive"] }
@@ -63,11 +63,11 @@ regex = "1"
 syn = { version = "2", features = ["full", "visit-mut"] }
 quote = "1"
 proc-macro2 = "1"
-oxc_allocator = "0.75"
-oxc_ast = "0.75"
-oxc_diagnostics = "0.75"
-oxc_parser = "0.75"
-oxc_span = "0.75"
+oxc_allocator = "0.109"
+oxc_ast = "0.109"
+oxc_diagnostics = "0.109"
+oxc_parser = "0.109"
+oxc_span = "0.109"
 
 # Ring 2 (Application / Engine)
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "process", "io-util", "signal"] }
@@ -86,9 +86,11 @@ prost-types = "0.13"
 tonic-build = "0.12"
 protoc-bin-vendored = "3"
 tokio-stream = { version = "0.1", features = ["net"] }
-wasmtime = { version = "29", default-features = false, features = ["runtime", "cranelift", "component-model", "async", "wat"] }
-wasmtime-wasi = "29"
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "postgres", "any"] }
+wasmtime = { version = "48", default-features = false, features = ["runtime", "cranelift", "component-model", "async", "wat"] }
+wasmtime-wasi = "48"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "postgres", "any"] }
+# sqlx 0.9 no longer re-exports `TransactionManager`, which the db gateway drives by hand.
+sqlx-core = { version = "0.9", default-features = false }
 axum = { version = "0.7.9", default-features = false, features = ["json", "query", "matched-path", "original-uri", "tokio", "http1", "ws"] }
 bytes = "1.12.2"
 http = "1.6.0"

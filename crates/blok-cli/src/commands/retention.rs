@@ -9,7 +9,7 @@ use blok_domain::{BlokError, ErrorCategory};
 
 /// A month of history: a monthly billing cycle can be compared with the one before it, while the
 /// journal stays bounded. Money records live in the app's own tables, which retention never reads.
-const DEFAULT_AGE: Duration = Duration::from_secs(30 * 86_400);
+const DEFAULT_AGE: Duration = Duration::from_hours(30 * 24);
 
 const HOUR: u64 = 3_600;
 
@@ -47,7 +47,7 @@ pub(crate) fn describe(age: Option<Duration>) -> String {
         return "retention off: finished runs are kept forever".to_owned();
     };
     let hours = age.as_secs() / HOUR;
-    let age = if hours % 24 == 0 {
+    let age = if hours.is_multiple_of(24) {
         format!("{}d", hours / 24)
     } else {
         format!("{hours}h")
@@ -83,10 +83,7 @@ mod tests {
     fn ages_parse_in_days_or_hours_and_nothing_under_an_hour() {
         let src = "test";
         assert_eq!(parse("30d", src).unwrap(), Some(DEFAULT_AGE));
-        assert_eq!(
-            parse(" 12h ", src).unwrap(),
-            Some(Duration::from_secs(12 * 3600))
-        );
+        assert_eq!(parse(" 12h ", src).unwrap(), Some(Duration::from_hours(12)));
         assert_eq!(parse("off", src).unwrap(), None);
         for bad in ["0h", "0d", "30", "30m", "d", "-1d", "1.5d", "", "3€"] {
             assert_eq!(
@@ -105,7 +102,7 @@ mod tests {
         manifest(r#"{"name":"a","version":"1"}"#);
         assert_eq!(age(&dir).unwrap(), Some(DEFAULT_AGE));
         manifest(r#"{"name":"a","version":"1","retention":{"age":"7d"}}"#);
-        assert_eq!(age(&dir).unwrap(), Some(Duration::from_secs(7 * 86_400)));
+        assert_eq!(age(&dir).unwrap(), Some(Duration::from_hours(7 * 24)));
         manifest(r#"{"name":"a","version":"1","retention":{"age":"off"}}"#);
         assert_eq!(age(&dir).unwrap(), None);
         manifest(r#"{"name":"a","version":"1","retention":{"days":7}}"#);
