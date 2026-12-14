@@ -72,7 +72,11 @@ The host answers with one line on the worker's stdin:
 - `params` are JSON values: string → text, integer → bigint, float → double,
   boolean → boolean, object/array → JSON text, `null` → a text-typed `NULL`
   (Postgres rejects that for a non-text column: write `NULL` in the SQL or cast
-  `$3::bigint`).
+  `$3::bigint`). On Postgres a statement is prepared once per connection for
+  each list of those types (they lead its text as a `/* blok:it */` comment),
+  so the same text takes any JSON type in any position on a later call; before
+  that (CORE-26) it kept the types of its first call and read 2.5 after 100 as
+  a wrong integer.
 - Rows come back as objects keyed by column name; integer, float, text and
   boolean columns map to JSON, `NULL` to `null`, blobs to byte arrays.
   Postgres types the `Any` driver does not decode (`NUMERIC`, `TIMESTAMPTZ`,
