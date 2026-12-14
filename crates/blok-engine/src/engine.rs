@@ -711,7 +711,7 @@ impl Engine {
         mut options: CallOptions,
     ) -> Result<Value, BlokError> {
         let scope = self.workflow_scope(wf, given, &options)?;
-        options.fence = self.record_run_start(wf, given, &options).await?;
+        self.record_run_start(wf, given, &mut options).await?;
         let body = self.execute_workflow_body(wf, scope, &options);
         self.keep_lease(&options, body).await
     }
@@ -944,24 +944,25 @@ impl Engine {
         Ok(true)
     }
 
+    /// Takes the run's fence and attempt from the lease `start_run` returns.
     async fn record_run_start(
         &self,
         wf: &LoadedWorkflow,
         given: &Value,
-        options: &CallOptions,
-    ) -> Result<Option<Fence>, BlokError> {
+        options: &mut CallOptions,
+    ) -> Result<(), BlokError> {
         // A child step runs under its parent's fence; a claimed or resumed run holds one already.
         if options.parent.is_some() || options.fence.is_some() {
-            return Ok(options.fence.clone());
+            return Ok(());
         }
         let (Some(journal), Some(run_id)) = (&self.journal, &options.run_id) else {
-            return Ok(None);
+            return Ok(());
         };
         // A run that can do nothing that must not be lost or repeated runs unjournaled, unless
         // its caller holds it by key or retries it (a queue job).
         let held = options.run_key.is_some() || options.caller_retries.is_some();
         if !held && options.plan.as_ref().is_some_and(|plan| !plan.durable()) {
-            return Ok(None);
+            return Ok(());
         }
         let plan_hash = match &options.plan {
             Some(plan) => {
@@ -990,7 +991,10 @@ impl Engine {
                 lease: self.new_lease(now, options.caller_retries.is_none()),
             })
             .await?;
-        self.fence_of(run_id, &lease).map(Some)
+        options.fence = Some(self.fence_of(run_id, &lease)?);
+        // A run started again (a queue job delivered again after a crash) is its next attempt.
+        options.attempt = u32::try_from(lease.attempt).unwrap_or(u32::MAX);
+        Ok(())
     }
 
     /// Writes a plan before the first run that uses it, and again once a day: the write renews

@@ -45,7 +45,9 @@ rules the control plane needs, with `path:line` for each. About half are met. Th
   - Postgres uses `FOR UPDATE SKIP LOCKED`; SQLite runs the same logic in one transaction.
   - If the attempt fails without a write, that pre-written time is the retry.
 - **A run started by a caller** (HTTP, cron, queue, `blokctl run`) takes the lease when it is created, so a
-  crashed caller leaves a row that the claim picks up once the lease expires.
+  crashed caller leaves a row that the claim picks up once the lease expires. A caller that starts the
+  run again once that lease expired (a queue job delivered again) takes it the same way, as the run's
+  next `attempt`, which its steps read as `ctx.attempt`.
 - **A run that needs no journal takes no lease.**
   - A run needs the journal when its workflow, or a sub-workflow it calls, has a wait, an `undo`, or a step
     whose node declares effects other than `db.read` (or is not a known node). It also needs it when its caller holds it by key
