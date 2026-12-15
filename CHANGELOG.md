@@ -8,6 +8,14 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Changed
+
+- **`blokctl obs add stack` runs Prometheus 3.17** (was 2.55.1). Prometheus 3 range windows leave out
+  the sample on their left edge, so an alert now fires the way `promtool` 3 proves it. The generated
+  config and the 15 alert rules pass `promtool check config` 3.17, and a live stack scrapes
+  `/metrics`, evaluates every rule and answers Grafana 11.3. An existing project keeps 2.55.1 until its
+  `observability/docker-compose.yml` is generated again (`blokctl obs add stack`) or edited.
+
 ## [3.0.0-beta.4] — 2026-12-14
 
 beta.3 with its dependencies past 48 known vulnerabilities, the WASI sandbox escapes among them.

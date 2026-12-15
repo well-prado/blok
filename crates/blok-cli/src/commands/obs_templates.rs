@@ -416,7 +416,7 @@ pub fn render_docker_compose(full: bool) -> String {
         "# Opt-in Blok 3 Observability Stack — run: docker compose -f observability/docker-compose.yml up -d\n\
          services:\n\
          \x20 prometheus:\n\
-         \x20   image: prom/prometheus:v2.55.1\n\
+         \x20   image: prom/prometheus:v3.17.0\n\
          \x20   ports:\n\
          \x20     - \"9090:9090\"\n\
          \x20   extra_hosts:\n\
