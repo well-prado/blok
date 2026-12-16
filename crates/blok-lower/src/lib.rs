@@ -203,7 +203,7 @@ fn literals(meta: &ParseNestedMeta) -> syn::Result<Map<String, Value>> {
     Ok(out)
 }
 
-/// `mcp` or `mcp(tool = "..", description = "..", auth = "..", rate_limit(..))`: a tool for agents.
+/// `mcp` or `mcp(tool = "..", description = "..", auth = "..", rate_limit(..), idempotent = true)`.
 fn mcp(meta: &ParseNestedMeta) -> syn::Result<Map<String, Value>> {
     let mut out = Map::new();
     if !meta.input.peek(syn::token::Paren) {
@@ -215,11 +215,16 @@ fn mcp(meta: &ParseNestedMeta) -> syn::Result<Map<String, Value>> {
             out.insert("rateLimit".into(), Value::Object(literals(&field)?));
             return Ok(());
         }
+        if key == "idempotent" {
+            let on: syn::LitBool = field.value()?.parse()?;
+            out.insert(key, json!(on.value));
+            return Ok(());
+        }
         let text = field.value()?.parse::<LitStr>()?.value();
         let value = match key.as_str() {
             "tool" | "description" => json!(text),
             "auth" if ["required", "optional", "public"].contains(&text.as_str()) => json!({ "mode": text }),
-            _ => return Err(field.error("mcp takes tool, description, auth (required, optional or public) and rate_limit(..)")),
+            _ => return Err(field.error("mcp takes tool, description, auth (required, optional or public), rate_limit(..) and idempotent")),
         };
         out.insert(key, value);
         Ok(())

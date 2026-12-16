@@ -196,6 +196,10 @@ pub struct McpTrigger {
     /// Calls per caller to this tool, as on an http route (ADR 0028).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rate_limit: Option<HttpRateLimit>,
+    /// The same caller with the same arguments gets the same run (its answer, never a second
+    /// charge) for as long as the journal keeps it. A tool that moves money sets it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub idempotent: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]

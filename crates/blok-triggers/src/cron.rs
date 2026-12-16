@@ -1,12 +1,17 @@
 //! Distributed Cron scheduler powered by `blok_domain::cron` + `ConcurrencyLeaseStore`.
 //!
 //! Uses a distributed lease keyed by `(cron, "<workflow_id>:<fire_ms>")` with `limit = 1`
-//! so multi-replica clusters never double-fire the same scheduled tick.
+//! so multi-replica clusters never double-fire the same scheduled tick. With a mark store, each
+//! job keeps the last tick it handled (`blok.cron/<workflow_id>`): a tick due while every replica
+//! was down fires once when one comes back, and a job seen for the first time fires nothing past.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use blok_domain::{BlokError, Schedule, next_run, parse_schedule, parse_time_zone};
-use blok_engine::{CallOptions, Clock, ConcurrencyLeaseStore, Engine};
+use blok_engine::{
+    CallOptions, Clock, ConcurrencyLeaseStore, Engine, MetadataRecord, StudioMetadataStore,
+};
 use chrono::{DateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use serde_json::{Value, json};
@@ -65,7 +70,17 @@ pub struct CronScheduler {
     clock: Arc<dyn Clock>,
     owner_id: String,
     jobs: Vec<CronJob>,
+    marks: Option<Arc<dyn StudioMetadataStore>>,
+    /// When this scheduler was made: where a job without a mark starts.
+    born_ms: u64,
+    /// The last tick each job handled here, as read from or written to `marks`.
+    seen: Mutex<HashMap<String, u64>>,
 }
+
+/// Where each job's last handled tick is kept.
+pub const CRON_MARKS: &str = "blok.cron";
+/// Downtime longer than this catches up from this far back.
+const CATCH_UP_MS: u64 = 366 * 24 * 3_600_000;
 
 impl std::fmt::Debug for CronScheduler {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -85,12 +100,36 @@ impl CronScheduler {
         jobs: Vec<CronJob>,
     ) -> Self {
         Self {
+            born_ms: clock.now_ms(),
             engine,
             leases,
             clock,
             owner_id: owner_id.into(),
             jobs,
+            marks: None,
+            seen: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Keeps each job's last handled tick in `marks`, so [`Self::tick`] survives restarts.
+    #[must_use]
+    pub fn with_marks(mut self, marks: Arc<dyn StudioMetadataStore>) -> Self {
+        self.marks = Some(marks);
+        self
+    }
+
+    /// Fires, for each job, its latest tick due since the last one handled (once, however long
+    /// the cluster was down). A job without a mark starts when this scheduler was made. A store
+    /// error leaves the mark where it was, so the next tick tries again.
+    pub async fn tick(&self, now_ms: u64) -> Result<Vec<CronTickOutcome>, BlokError> {
+        let mut outcomes = Vec::new();
+        for job in &self.jobs {
+            let since = self.mark(job, now_ms).await?;
+            if let Some(fire_ms) = latest_fire(job, since, now_ms) {
+                outcomes.push(self.fire(job, fire_ms, now_ms).await?);
+            }
+        }
+        Ok(outcomes)
     }
 
     /// Evaluates every job for firings strictly inside `(window_start_ms, window_end_ms]`
@@ -112,41 +151,123 @@ impl CronScheduler {
             if fire_ms > window_end_ms {
                 continue;
             }
-            let lease_key = format!("{}:{fire_ms}", job.workflow_id);
-            let acquired = self
-                .leases
-                .acquire("cron", &lease_key, 1, &self.owner_id, job.lease_ms, now_ms)
-                .await?;
-            if !acquired {
-                outcomes.push(CronTickOutcome::SkippedLeaseHeld {
-                    workflow_id: job.workflow_id.clone(),
-                    fire_at_ms: fire_ms,
-                });
-                continue;
-            }
-            let payload = json!({
-                "body": job.body,
-                "params": {
-                    "scheduledAtMs": fire_ms,
-                    "timezone": job.timezone.name(),
-                }
-            });
-            let opts = CallOptions {
-                run_id: Some(format!("cron:{}:{fire_ms}", job.workflow_id)),
-                ..CallOptions::default()
-            };
-            let result = self
-                .engine
-                .call_with_options(&job.workflow_id, payload, opts)
-                .await;
-            outcomes.push(CronTickOutcome::Executed {
-                workflow_id: job.workflow_id.clone(),
-                fire_at_ms: fire_ms,
-                result,
-            });
+            outcomes.push(self.fire(job, fire_ms, now_ms).await?);
         }
         Ok(outcomes)
     }
+
+    /// Runs `job`'s tick at `fire_ms` unless another replica holds it; its mark moves first, so
+    /// a replica that dies mid-run leaves the run (durable runs resume) and never a second one.
+    async fn fire(
+        &self,
+        job: &CronJob,
+        fire_ms: u64,
+        now_ms: u64,
+    ) -> Result<CronTickOutcome, BlokError> {
+        let lease_key = format!("{}:{fire_ms}", job.workflow_id);
+        let acquired = self
+            .leases
+            .acquire("cron", &lease_key, 1, &self.owner_id, job.lease_ms, now_ms)
+            .await?;
+        if !acquired {
+            self.remember(&job.workflow_id, fire_ms);
+            return Ok(CronTickOutcome::SkippedLeaseHeld {
+                workflow_id: job.workflow_id.clone(),
+                fire_at_ms: fire_ms,
+            });
+        }
+        if let Err(err) = self.save_mark(job, fire_ms, now_ms).await {
+            self.leases
+                .release("cron", &lease_key, &self.owner_id)
+                .await?;
+            return Err(err);
+        }
+        let payload = json!({
+            "body": job.body,
+            "params": {
+                "scheduledAtMs": fire_ms,
+                "timezone": job.timezone.name(),
+            }
+        });
+        let opts = CallOptions {
+            run_id: Some(format!("cron:{}:{fire_ms}", job.workflow_id)),
+            ..CallOptions::default()
+        };
+        let result = self
+            .engine
+            .call_with_options(&job.workflow_id, payload, opts)
+            .await;
+        Ok(CronTickOutcome::Executed {
+            workflow_id: job.workflow_id.clone(),
+            fire_at_ms: fire_ms,
+            result,
+        })
+    }
+
+    /// The last tick `job` handled: remembered here, else stored, else (a new job) the moment
+    /// this scheduler was made, which its first tick may come after.
+    async fn mark(&self, job: &CronJob, now_ms: u64) -> Result<u64, BlokError> {
+        let cached = self
+            .seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&job.workflow_id)
+            .copied();
+        if let Some(at) = cached {
+            return Ok(at);
+        }
+        let stored = match &self.marks {
+            Some(marks) => marks
+                .get(CRON_MARKS, &job.workflow_id)
+                .await?
+                .and_then(|r| r.value["throughMs"].as_u64()),
+            None => None,
+        };
+        let at = if let Some(at) = stored {
+            at
+        } else {
+            let at = self.born_ms.min(now_ms);
+            self.save_mark(job, at, now_ms).await?;
+            at
+        };
+        self.remember(&job.workflow_id, at);
+        Ok(at)
+    }
+
+    async fn save_mark(&self, job: &CronJob, at: u64, now_ms: u64) -> Result<(), BlokError> {
+        if let Some(marks) = &self.marks {
+            let record = MetadataRecord {
+                namespace: CRON_MARKS.to_owned(),
+                key: job.workflow_id.clone(),
+                value: json!({ "throughMs": at }),
+                updated_at_ms: now_ms,
+            };
+            marks.put(&record).await?;
+        }
+        self.remember(&job.workflow_id, at);
+        Ok(())
+    }
+
+    fn remember(&self, workflow_id: &str, at: u64) {
+        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        let mark = seen.entry(workflow_id.to_owned()).or_insert(at);
+        *mark = (*mark).max(at);
+    }
+}
+
+/// The last tick of `job` in `(since, now_ms]`, if any.
+fn latest_fire(job: &CronJob, since: u64, now_ms: u64) -> Option<u64> {
+    let mut after = ms_to_utc(since.max(now_ms.saturating_sub(CATCH_UP_MS)));
+    let mut last = None;
+    while let Ok(next) = next_run(&job.schedule, after, job.timezone.name()) {
+        let fire_ms = u64::try_from(next.timestamp_millis()).ok()?;
+        if fire_ms > now_ms {
+            break;
+        }
+        last = Some(fire_ms);
+        after = next;
+    }
+    last
 }
 
 fn ms_to_utc(ms: u64) -> DateTime<Utc> {

@@ -754,7 +754,15 @@ pub(crate) const QUEUE_ENQUEUE_WORKFLOW: &str = r#"{
   "name": "QueueEnqueue",
   "description": "Pushes a background job to a named queue ({{ADAPTER}}).",
   "version": "1.0.0",
-  "trigger": { "http": { "method": "POST", "path": "/queues/:queue/jobs", "status": 202 } },
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/queues/:queue/jobs",
+      "status": 202,
+      "auth": { "mode": "required", "roles": ["admin"] },
+      "idempotency": { "required": true }
+    }
+  },
   "steps": [
     {
       "name": "job",

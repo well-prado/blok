@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use resilience_common::{Audit, Db, Pg, Replica, as_i64, client, now_ms, post};
+use resilience_common::{Audit, Db, Pg, Replica, as_i64, client, enqueue_job, now_ms};
 use serde_json::{Value, json};
 
 const PORTS: [u16; 3] = [3172, 3173, 3174];
@@ -126,7 +126,7 @@ async fn enqueue(bases: &[String], prefix: &str, jobs: usize) -> usize {
                     }
                     let url = format!("{}/queues/payments/jobs", bases[i % bases.len()]);
                     let body = json!({ "order": format!("{prefix}-{i}"), "ms": 200, "hold": 200 });
-                    let answer = post(&client, &url, &body).await;
+                    let answer = enqueue_job(&client, &url, &body).await;
                     if answer.status == 202 {
                         accepted.fetch_add(1, Ordering::Relaxed);
                     } else {
@@ -228,7 +228,7 @@ async fn a_job_whose_claim_runs_out_before_its_run_lease_is_not_lost() {
     let b = Replica::start(&dir, &pg.url, PORTS[1]).await;
     let order = format!("claim-first-{}", now_ms());
     let body = json!({ "order": order, "ms": 15_000, "hold": 0 });
-    let answer = post(
+    let answer = enqueue_job(
         &client(),
         &format!("{}/queues/payments/jobs", a.base),
         &body,

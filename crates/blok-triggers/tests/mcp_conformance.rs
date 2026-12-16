@@ -5,13 +5,15 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use blok_domain::{BlokError, JsonSchema, NodeContract, Workflow};
-use blok_engine::{EngineBuilder, NodeContext, NodeHandler};
+use blok_engine::{EngineBuilder, NodeContext, NodeHandler, RunJournal};
+use blok_store_memory::MemoryStore;
 use blok_triggers::{McpConfig, McpServer, mcp_axum_router};
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -200,4 +202,84 @@ async fn a_batch_answers_each_request_in_order_and_skips_notifications() {
     );
     let (_, empty) = post(&app, &json!([]), &[]).await;
     assert_eq!(empty["error"]["code"], -32600);
+}
+
+/// Charges once per call it receives; the first call fails as a provider timeout (retryable).
+struct Charge {
+    contract: NodeContract,
+    calls: Arc<AtomicU32>,
+}
+
+#[async_trait]
+impl NodeHandler for Charge {
+    fn contract(&self) -> &NodeContract {
+        &self.contract
+    }
+
+    async fn run(&self, input: Value, _ctx: &NodeContext) -> Result<Value, BlokError> {
+        if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            return Err(BlokError::timeout("pay/charge@1"));
+        }
+        Ok(json!({ "charged": input["cents"] }))
+    }
+}
+
+#[tokio::test]
+async fn an_idempotent_tool_charges_once_however_often_the_agent_calls() {
+    let calls = Arc::new(AtomicU32::new(0));
+    let inp = BTreeMap::from([("cents".to_owned(), JsonSchema::kind("integer"))]);
+    let out = BTreeMap::from([("charged".to_owned(), JsonSchema::kind("integer"))]);
+    let mut contract = NodeContract::new(
+        "pay/charge@1",
+        JsonSchema::object(inp, vec!["cents".to_owned()]),
+        JsonSchema::object(out, vec!["charged".to_owned()]).closed(),
+    );
+    contract.effects = vec!["network".to_owned()];
+    let wf: Workflow = serde_json::from_value(json!({
+        "name": "charge",
+        "description": "Charges an order.",
+        "trigger": { "mcp": { "idempotent": true } },
+        "steps": [{ "name": "pay", "node": "pay/charge@1", "inputs": { "cents": "${request.body.cents}" } }]
+    }))
+    .unwrap();
+    let workflows = [("workflows/charge@1".to_owned(), wf)];
+    let (engine, shapes) = EngineBuilder::new()
+        .node(Arc::new(Charge {
+            contract,
+            calls: Arc::clone(&calls),
+        }))
+        .workflow(&workflows[0].0, workflows[0].1.clone())
+        .journal(Arc::new(MemoryStore::new()) as Arc<dyn RunJournal>)
+        .build()
+        .unwrap();
+    let server =
+        McpServer::from_workflows(Arc::new(engine), &workflows, &shapes, McpConfig::default());
+    let app = mcp_axum_router(Arc::new(server.unwrap()));
+    let pay = |id: u32, cents: u32| {
+        json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                "params": { "name": "charge", "arguments": { "cents": cents } } })
+    };
+    let text = |answer: &Value| -> Value {
+        serde_json::from_str(answer["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+
+    // The provider times out: the run goes on, and the agent hears so, not an error.
+    let (_, first) = post(&app, &pay(1, 990), &[]).await;
+    assert_eq!(first["result"]["isError"], false, "{first}");
+    let pending = text(&first);
+    assert_eq!(pending["status"], "retrying", "{pending}");
+    let run_id = pending["runId"].as_str().unwrap().to_owned();
+    assert!(run_id.starts_with("mcp:charge:"), "{run_id}");
+
+    // The agent calls again: the same run finishes; again: its answer, no third charge.
+    for id in [2, 3] {
+        let (_, again) = post(&app, &pay(id, 990), &[]).await;
+        assert_eq!(text(&again), json!({ "charged": 990 }), "{again}");
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "one timeout, one charge");
+
+    // Other arguments are another charge.
+    let (_, other) = post(&app, &pay(4, 1500), &[]).await;
+    assert_eq!(text(&other), json!({ "charged": 1500 }));
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
 }

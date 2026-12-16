@@ -19,7 +19,9 @@ use blok_http::{Authenticator, HttpRequest};
 use blok_server::{BlokServer, BlokServerBuilder, RealtimeHub, ServerConfig};
 use blok_store_memory::MemoryStore;
 use blok_store_sql::SqlStore;
-use blok_triggers::{CronJob, CronScheduler, PolyglotWorkers, QueueWorker, SystemBinaryProbe};
+use blok_triggers::{
+    CronJob, CronScheduler, CronTickOutcome, PolyglotWorkers, QueueWorker, SystemBinaryProbe,
+};
 
 use crate::commands::dev_reload::{self, DevReloader};
 use crate::commands::dev_vm;
@@ -75,6 +77,7 @@ pub(crate) struct BuiltServerBundle {
     pub workflows: Vec<(String, Workflow)>,
     pub dispatch: Arc<dyn DispatchStore>,
     pub leases: Arc<dyn ConcurrencyLeaseStore>,
+    pub marks: Arc<dyn StudioMetadataStore>,
     pub polyglot: Option<Arc<PolyglotWorkers>>,
 }
 
@@ -85,6 +88,8 @@ pub(crate) struct ServeApp {
     pub workflows: Vec<(String, Workflow)>,
     pub dispatch: Arc<dyn DispatchStore>,
     pub leases: Arc<dyn ConcurrencyLeaseStore>,
+    /// Where each cron keeps the last tick it handled.
+    pub marks: Arc<dyn StudioMetadataStore>,
 }
 
 impl From<BuiltServerBundle> for ServeApp {
@@ -95,6 +100,7 @@ impl From<BuiltServerBundle> for ServeApp {
             workflows: bundle.workflows,
             dispatch: bundle.dispatch,
             leases: bundle.leases,
+            marks: bundle.marks,
         }
     }
 }
@@ -417,12 +423,14 @@ async fn flush_traces(trace: &dyn TraceStore) {
 }
 
 /// Spawns the background workers, each in its own task so none waits for another: the durable
-/// run claimer, one task per cron workflow, and one task per queue running up to its
-/// trigger's `concurrency` jobs at once (1 when unset). The handle ends once all of them drained.
+/// run claimer, one task per cron workflow (its last tick kept in `marks`), and one task per
+/// queue running up to its trigger's `concurrency` jobs at once (1 when unset). The handle ends
+/// once all of them drained.
 pub fn spawn_background_workers(
     engine: Arc<Engine>,
     dispatch: &Arc<dyn DispatchStore>,
     leases: &Arc<dyn ConcurrencyLeaseStore>,
+    marks: &Arc<dyn StudioMetadataStore>,
     workflows: &[(String, Workflow)],
     (poll_ms, max_runs): (u64, usize),
     shutdown: tokio::sync::watch::Receiver<bool>,
@@ -441,7 +449,7 @@ pub fn spawn_background_workers(
         .into_iter()
         .map(|(worker, limit)| spawn_queue(worker, limit, period, shutdown.clone()))
         .collect();
-    for cron in build_cron_schedulers(&engine, leases, &clock, workflows, &worker_id) {
+    for cron in build_cron_schedulers(&engine, (leases, marks), &clock, workflows, &worker_id) {
         tasks.push(spawn_cron(cron, &clock, period, shutdown.clone()));
     }
     tasks.push(spawn_run_claimer(engine, max_runs, period, shutdown));
@@ -460,20 +468,55 @@ fn spawn_cron(
     mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
     let clock = Arc::clone(clock);
-    let mut last_ms = clock.now_ms();
     tokio::spawn(async move {
         loop {
-            let now_ms = clock.now_ms();
-            if let Err(err) = cron.tick_window(last_ms, now_ms).await {
-                eprintln!("[blok-worker] cron tick error: {}", err.message);
+            match cron.tick(clock.now_ms()).await {
+                Ok(outcomes) => outcomes.iter().for_each(log_cron_failure),
+                Err(err) => eprintln!("[blok-worker] cron tick error: {}", err.message),
             }
-            last_ms = now_ms;
             tokio::select! {
                 () = tokio::time::sleep(period) => {},
                 _ = shutdown.changed() => break,
             }
         }
     })
+}
+
+/// Without `--workers` no cron fires and no queued job runs: the banner names the ones that wait.
+fn idle_workers_line(workflows: &[(String, Workflow)]) -> String {
+    let idle: Vec<&str> = workflows
+        .iter()
+        .filter(|(_, wf)| {
+            wf.trigger
+                .as_ref()
+                .is_some_and(|t| t.cron.is_some() || t.queue.is_some())
+        })
+        .map(|(id, _)| id.as_str())
+        .collect();
+    if idle.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n  Workers: OFF, so these never run: {} (serve --workers runs them)",
+        idle.join(", ")
+    )
+}
+
+/// A cron run that failed is logged; one that waits or retries later is not a failure.
+fn log_cron_failure(outcome: &CronTickOutcome) {
+    if let CronTickOutcome::Executed {
+        workflow_id,
+        fire_at_ms,
+        result: Err(err),
+    } = outcome
+        && err.code != blok_domain::CODE_WORKFLOW_SUSPENDED
+        && err.code != blok_engine::CODE_RUN_RETRYING
+    {
+        eprintln!(
+            "[blok-worker] cron {workflow_id} (tick {fire_at_ms}) failed with \"{}\": {}",
+            err.code, err.message
+        );
+    }
 }
 
 /// Serves one queue: claims while fewer than `limit` of its jobs run here, then waits for one to
@@ -577,7 +620,10 @@ fn build_queue_workers(
 /// reconciliation waiting on a PSP) holds no other cron of this replica.
 fn build_cron_schedulers(
     engine: &Arc<Engine>,
-    leases: &Arc<dyn ConcurrencyLeaseStore>,
+    (leases, marks): (
+        &Arc<dyn ConcurrencyLeaseStore>,
+        &Arc<dyn StudioMetadataStore>,
+    ),
     clock: &Arc<dyn Clock>,
     workflows: &[(String, Workflow)],
     worker_id: &str,
@@ -592,15 +638,19 @@ fn build_cron_schedulers(
             &c.schedule,
             c.timezone.as_deref(),
             c.body.clone(),
-            60_000,
+            // A tick's lease outlives any replica that could still reach it (a paused one).
+            86_400_000,
         ) {
-            Ok(job) => schedulers.push(CronScheduler::new(
-                Arc::clone(engine),
-                Arc::clone(leases),
-                Arc::clone(clock),
-                worker_id.to_owned(),
-                vec![job],
-            )),
+            Ok(job) => schedulers.push(
+                CronScheduler::new(
+                    Arc::clone(engine),
+                    Arc::clone(leases),
+                    Arc::clone(clock),
+                    worker_id.to_owned(),
+                    vec![job],
+                )
+                .with_marks(Arc::clone(marks)),
+            ),
             Err(err) => eprintln!("[blok-worker] invalid cron \"{wf_id}\": {}", err.message),
         }
     }
@@ -633,6 +683,7 @@ async fn run_http_server(
             Arc::clone(&app.engine),
             &app.dispatch,
             &app.leases,
+            &app.marks,
             &app.workflows,
             (poll_ms, max_runs),
             shutdown_rx,
@@ -647,7 +698,7 @@ async fn run_http_server(
     let workers_line = if workers_enabled {
         format!("\n  Workers: enabled (poll every {poll_ms}ms, up to {max_runs} runs at once)")
     } else {
-        String::new()
+        idle_workers_line(&app.workflows)
     };
     eprintln!(
         "Blok 3 server ({mode}) listening on http://{addr}\n  Store:   {store_label}{studio_line}{workers_line}\n  Health:  http://{addr}/health\n  OpenAPI: http://{addr}/openapi.json\n  MCP:     http://{addr}/mcp\n  Live:    ws://{addr}/__blok/realtime/ws/:channel (SSE: /__blok/realtime/sse/:channel)"
@@ -826,6 +877,7 @@ pub(crate) async fn assemble_server(
         workflows,
         dispatch: Arc::clone(&parts.stores.dispatch),
         leases: Arc::clone(&parts.stores.leases),
+        marks: Arc::clone(&parts.stores.metadata),
         polyglot: assembled.polyglot,
     })
 }
@@ -872,5 +924,35 @@ fn resolve_studio_dist_dir(project_dir: &Path, explicit: Option<&Path>) -> Optio
         Some(candidate)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::{Workflow, idle_workers_line};
+
+    fn workflow(trigger: &Value) -> Workflow {
+        serde_json::from_value(json!({ "name": "w", "trigger": trigger, "steps": [] })).unwrap()
+    }
+
+    #[test]
+    fn the_banner_names_the_crons_and_queues_that_wait_for_workers() {
+        let line = idle_workers_line(&[
+            (
+                "workflows/nightly@1".to_owned(),
+                workflow(&json!({ "cron": { "schedule": "0 2 * * *" } })),
+            ),
+            (
+                "workflows/api@1".to_owned(),
+                workflow(&json!({ "http": { "method": "GET", "path": "/x" } })),
+            ),
+        ]);
+        assert!(
+            line.contains("workflows/nightly@1") && !line.contains("api@1"),
+            "{line}"
+        );
+        assert_eq!(idle_workers_line(&[]), "");
     }
 }

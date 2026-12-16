@@ -162,9 +162,14 @@ SQLite file (WAL) and Postgres on localhost.
   address with `X-Forwarded-For`.
 - `trigger.mcp` takes the same `rateLimit`, counted per tool; a call over it gets JSON-RPC error
   `-32029` with `data.retryAfter` (seconds) instead of a 429.
+- `trigger.mcp.idempotent: true` is the agent's Idempotency-Key: a tool call's run id is a hash of
+  the tool, the caller (tenant and subject), the arguments and an `Idempotency-Key` header when the
+  client sends one, so an agent that calls again gets the same run, and its answer once it ended,
+  never a second charge. A run that waits or is retried later answers `isError: false` with
+  `{"status": "suspended" | "retrying" | "running", "runId"}`, as an http route answers 202.
 - Workflows written in TypeScript or Rust (ADR 0023) set them too: `http.post("/pay", { idempotency:
   { required: true }, rateLimit: { limit: 10, per: "1m" } })` and `mcp({ rateLimit: { .. } })`, or
   `#[workflow(http = "POST /pay", idempotency(required = true), rate_limit(limit = 10, per = "1m"))]`
-  and `mcp(rate_limit(..))`.
+  and `mcp(rate_limit(..), idempotent = true)` (TypeScript: `mcp({ rateLimit: { .. }, idempotent: true })`).
 - Not done: a cluster-wide rate limit, `RateLimit-*` headers, metrics for replays, 409s and 429s (they are
   not logged either, so an attack does not flood the log).

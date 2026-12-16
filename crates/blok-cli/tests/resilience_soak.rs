@@ -184,7 +184,18 @@ async fn call(
             202,
         ),
     };
-    let answer = send(client, method, &format!("{base}{path}"), &[], &body).await;
+    // The enqueue route takes an admin token and one Idempotency-Key per job.
+    let (bearer, key) = (format!("Bearer {}", token()), format!("job-{order}"));
+    let job = [
+        ("authorization", bearer.as_str()),
+        ("idempotency-key", key.as_str()),
+    ];
+    let headers: &[(&str, &str)] = if path.starts_with("/queues/") {
+        &job
+    } else {
+        &[]
+    };
+    let answer = send(client, method, &format!("{base}{path}"), headers, &body).await;
     record(sink, kind, answer.status, want, answer.ms, &answer.body);
     if kind != "checkout" || answer.status != 202 {
         return;

@@ -22,6 +22,10 @@ use blok_engine::{
 use blok_http::{Authenticator, HeaderValue, HttpRequest};
 use serde_json::{Value, json};
 
+/// The scope a token needs for Studio under `serve --studio`: it reads every run, signals and
+/// resumes them, so an app's own roles (a merchant's `admin`) never reach it.
+pub const STUDIO_SCOPE: &str = "blok:studio";
+
 /// Dependencies injected into the modular Studio API router (all segregated ISP ports are optional).
 #[derive(Clone)]
 pub struct StudioState {
@@ -102,10 +106,20 @@ async fn require_studio_auth(
         headers,
         ..HttpRequest::default()
     };
-    if auth.authenticate(&http_req).await.is_none() {
+    let Some(principal) = auth.authenticate(&http_req).await else {
         return (
             StatusCode::UNAUTHORIZED,
             axum::Json(json!({ "error": "unauthenticated", "message": "Valid bearer token required for Studio." })),
+        )
+            .into_response();
+    };
+    if !principal.has_all_scopes(&[STUDIO_SCOPE.to_owned()]) {
+        return (
+            StatusCode::FORBIDDEN,
+            axum::Json(json!({
+                "error": "forbidden",
+                "message": format!("Studio needs a token with the scope \"{STUDIO_SCOPE}\"."),
+            })),
         )
             .into_response();
     }

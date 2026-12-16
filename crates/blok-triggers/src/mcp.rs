@@ -12,13 +12,18 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use blok_domain::{AuthMode, AuthPolicy, Principal, Workflow, WorkflowShape, tool_name};
-use blok_engine::{CallOptions, Clock, Engine, SystemClock};
+use blok_domain::{
+    AuthMode, AuthPolicy, BlokError, CODE_LEASE_LOST, CODE_WORKFLOW_SUSPENDED, Principal, Workflow,
+    WorkflowShape, tool_name,
+};
+use blok_engine::{CODE_RUN_KEY_BUSY, CODE_RUN_RETRYING, CallOptions, Clock, Engine, SystemClock};
 use blok_http::{
     Authenticator, HeaderValue, HttpRequest, RateLimiter, build_request_payload, client_ip,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::fmt::Write as _;
 
 /// Metadata for a single exposed MCP tool derived from a `Workflow`.
 #[derive(Debug, Clone, Serialize)]
@@ -32,6 +37,8 @@ pub struct McpToolDef {
     pub auth: Option<AuthPolicy>,
     #[serde(skip)]
     pub rate_limit: Option<Arc<RateLimiter>>,
+    #[serde(skip)]
+    pub idempotent: bool,
 }
 
 /// Configuration for `McpServer`.
@@ -125,6 +132,7 @@ impl McpServer {
                     input_schema,
                     auth: mcp.auth.clone(),
                     rate_limit,
+                    idempotent: mcp.idempotent,
                 },
             );
         }
@@ -253,39 +261,19 @@ impl McpServer {
         {
             return rate_limited(id, seconds);
         }
+        let run_id = tool
+            .idempotent
+            .then(|| idempotent_run_id(tool, principal.as_ref(), &request));
         let opts = CallOptions {
             auth: principal,
+            run_id: run_id.clone(),
             ..CallOptions::default()
         };
-        match self
+        let outcome = self
             .engine
             .call_with_options(&tool.workflow_id, build_request_payload(&request), opts)
-            .await
-        {
-            Ok(output) => json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": {
-                    "content": [{ "type": "text", "text": output.to_string() }],
-                    "isError": false,
-                }
-            }),
-            Err(err) => {
-                let public_msg = if err.category == blok_domain::ErrorCategory::Internal {
-                    "Internal server error."
-                } else {
-                    err.message.as_str()
-                };
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": {
-                        "content": [{ "type": "text", "text": json!({ "error": err.code, "message": public_msg }).to_string() }],
-                        "isError": true,
-                    }
-                })
-            }
-        }
+            .await;
+        tool_result(id, outcome, run_id.as_deref())
     }
 
     async fn authorize_tool(
@@ -354,6 +342,80 @@ fn needs_no_answer(envelope: &Value) -> bool {
     } else {
         has("id") && (has("result") || has("error"))
     }
+}
+
+/// A tool call's answer: the output, the run still under way (an http route's 202), or the error.
+fn tool_result(id: &Value, outcome: Result<Value, BlokError>, run_id: Option<&str>) -> Value {
+    let (text, is_error) = match outcome {
+        Ok(output) => (output, false),
+        Err(err) => {
+            pending(&err, run_id).map_or_else(|| (public_error(&err), true), |p| (p, false))
+        }
+    };
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": {
+            "content": [{ "type": "text", "text": text.to_string() }],
+            "isError": is_error,
+        }
+    })
+}
+
+/// A run that goes on (waiting, released for a retry, or held by another call of the same
+/// arguments): the caller gets its id, never an error it would answer with a second run.
+fn pending(err: &BlokError, run_id: Option<&str>) -> Option<Value> {
+    let status = match err.code.as_str() {
+        CODE_WORKFLOW_SUSPENDED => "suspended",
+        CODE_RUN_RETRYING => "retrying",
+        CODE_LEASE_LOST | CODE_RUN_KEY_BUSY => "running",
+        _ => return None,
+    };
+    let details = err.extra.as_ref().and_then(|ex| ex.details.as_ref());
+    let run = details
+        .and_then(|d| d.get("runId"))
+        .cloned()
+        .or_else(|| run_id.map(Value::from))
+        .unwrap_or(Value::Null);
+    let mut out = json!({ "status": status, "runId": run });
+    if let Some(at) = details.and_then(|d| d.get("wakeupAtMs")) {
+        out["wakeupAtMs"] = at.clone();
+    }
+    Some(out)
+}
+
+fn public_error(err: &BlokError) -> Value {
+    let message = if err.category == blok_domain::ErrorCategory::Internal {
+        "Internal server error."
+    } else {
+        err.message.as_str()
+    };
+    json!({ "error": err.code, "message": message })
+}
+
+/// The run one call of an `idempotent` tool is: the tool, the caller and the arguments (and an
+/// `Idempotency-Key` header, when a client sends one), hashed. The journal replays a finished run.
+fn idempotent_run_id(
+    tool: &McpToolDef,
+    principal: Option<&Principal>,
+    request: &HttpRequest,
+) -> String {
+    let key = request
+        .headers
+        .get("idempotency-key")
+        .and_then(HeaderValue::first);
+    let tenant = principal.and_then(|p| p.tenant_id.as_deref());
+    let subject = principal.map(|p| p.subject.as_str());
+    let seed = json!([tool.name, tenant, subject, key, request.body]);
+    let digest = Sha256::digest(seed.to_string().as_bytes());
+    let hex = digest
+        .iter()
+        .take(16)
+        .fold(String::with_capacity(32), |mut hex, b| {
+            let _ = write!(hex, "{b:02x}");
+            hex
+        });
+    format!("mcp:{}:{hex}", tool.name)
 }
 
 /// A call over its tool's `rateLimit`: no run starts.

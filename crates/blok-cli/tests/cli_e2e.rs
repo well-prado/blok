@@ -489,18 +489,29 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_and_openapi()
         .await
         .unwrap();
     assert_eq!(studio_unauth.status(), StatusCode::UNAUTHORIZED);
-    let studio_auth = prod_studio_app
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/__blok/health")
-                .header("authorization", format!("Bearer {valid_jwt}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(studio_auth.status(), StatusCode::OK);
+    // An app user, even with the app's `admin` role, is not a Studio operator.
+    let studio_jwt = sign_jwt_hs256(
+        b"prod-super-secret",
+        &json!({ "sub": "ops", "scope": "blok:studio", "exp": 4_102_444_800_u64 }),
+    );
+    for (token, expected) in [
+        (&valid_jwt, StatusCode::FORBIDDEN),
+        (&studio_jwt, StatusCode::OK),
+    ] {
+        let studio = prod_studio_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/__blok/health")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(studio.status(), expected);
+    }
 
     // 14. `blokctl deploy init` generates runtime-aware Dockerfile + KEDA, Cloud Run, Fly.io, and AWS Lambda manifests!
     for target in ["keda", "cloudrun", "fly", "aws-lambda"] {
@@ -711,10 +722,12 @@ async fn production_s10_env_secrets_and_background_queue_workers_work_end_to_end
     let (tx, rx) = tokio::sync::watch::channel(false);
     let dispatch = Arc::clone(&mem) as Arc<dyn DispatchStore>;
     let leases = Arc::clone(&mem) as Arc<dyn blok_engine::ConcurrencyLeaseStore>;
+    let marks = Arc::clone(&mem) as Arc<dyn blok_engine::StudioMetadataStore>;
     let handle = spawn_background_workers(
         engine,
         &dispatch,
         &leases,
+        &marks,
         &[("workflows/count-job@1".to_owned(), wf)],
         (50, 32),
         rx,
@@ -1115,6 +1128,7 @@ async fn all_eight_official_layer2_blocks_execute_real_production_logic() {
     verify_auth_and_data_blocks(&dir, &probe).await;
     verify_io_blocks(&dir, &probe, hook_port, &got_sig).await;
     verify_teams_block_live(&dir).await;
+    verify_queue_route_is_closed(&dir).await;
     hook_task.abort();
 
     // ADR 0020: block rows live in the project database, never in a per-container file.
@@ -1156,6 +1170,53 @@ async fn verify_teams_block_live(dir: &std::path::Path) {
         serde_json::from_slice(&axum::body::to_bytes(res.into_body(), 8192).await.unwrap())
             .unwrap();
     assert!(body["teamId"].as_str().unwrap().starts_with("team_"));
+}
+
+/// `POST /queues/:queue/jobs` pushes work the workers run with the app's connections: only an
+/// admin enqueues, and a retried request with the same Idempotency-Key is the same job.
+async fn verify_queue_route_is_closed(dir: &Path) {
+    let probe = Arc::new(FakeBinaryProbe::new(HostOs::MacOs).with_binary("bun", "1.4.5"))
+        as Arc<dyn HostBinaryProbe>;
+    let app = build_project_prod_server(dir, Some("queue-secret-queue"), false, None, probe)
+        .await
+        .unwrap()
+        .into_router();
+    let bearer = |roles: Value| {
+        let claims = json!({ "sub": "usr_q", "roles": roles, "exp": 4_102_444_800_u64 });
+        format!("Bearer {}", sign_jwt_hs256(b"queue-secret-queue", &claims))
+    };
+    let (customer, admin) = (bearer(json!(["user"])), bearer(json!(["admin"])));
+    let enqueue = |token: Option<&str>, key: Option<&str>| {
+        let mut req =
+            Request::post("/queues/emails/jobs").header("content-type", "application/json");
+        if let Some(token) = token {
+            req = req.header("authorization", token);
+        }
+        if let Some(key) = key {
+            req = req.header("idempotency-key", key);
+        }
+        app.clone()
+            .oneshot(req.body(Body::from(r#"{"to":"q@b.dev"}"#)).unwrap())
+    };
+    let status = |res: axum::response::Response| res.status();
+    assert_eq!(
+        status(enqueue(None, Some("k1")).await.unwrap()),
+        StatusCode::UNAUTHORIZED
+    );
+    let as_customer = enqueue(Some(&customer), Some("k1")).await.unwrap();
+    assert_eq!(status(as_customer), StatusCode::FORBIDDEN);
+    let unkeyed = enqueue(Some(&admin), None).await.unwrap();
+    assert_eq!(status(unkeyed), StatusCode::BAD_REQUEST);
+    let mut jobs = Vec::new();
+    for _ in 0..2 {
+        let res = enqueue(Some(&admin), Some("k1")).await.unwrap();
+        assert_eq!(res.status(), StatusCode::ACCEPTED);
+        let body: Value =
+            serde_json::from_slice(&axum::body::to_bytes(res.into_body(), 8192).await.unwrap())
+                .unwrap();
+        jobs.push(body["jobId"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(jobs[0], jobs[1], "a retried request is the same job");
 }
 
 async fn run_wf_json(dir: &Path, wf: &str, input: &str, probe: &FakeBinaryProbe) -> Value {

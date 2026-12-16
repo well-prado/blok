@@ -23,7 +23,8 @@ export interface HttpOptions {
   auth?: AuthMode; status?: number; errors?: Record<string, number>;
   idempotency?: { required?: boolean; ttl?: string }; rateLimit?: RateLimit;
 }
-export interface McpOptions { tool?: string; description?: string; auth?: AuthMode; rateLimit?: RateLimit }
+/** `idempotent`: the same caller with the same arguments gets the same run, never a second charge. */
+export interface McpOptions { tool?: string; description?: string; auth?: AuthMode; rateLimit?: RateLimit; idempotent?: boolean }
 export interface Request<Body> {
   body: Body; params: Record<string, string>; query: Record<string, string>; headers: Record<string, string>;
 }

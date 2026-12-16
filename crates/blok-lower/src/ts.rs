@@ -197,7 +197,7 @@ fn workflow_options(expr: &Expression<'_>) -> Lowered<Options> {
 }
 
 fn trigger(expr: &Expression<'_>) -> Lowered<Map<String, Value>> {
-    let usage = "a trigger is `http.post(\"/path\", { auth, status, errors })`, `cron(\"0 9 * * *\")`, `queue(\"name\")` or `mcp({ tool, description, auth, rateLimit })`";
+    let usage = "a trigger is `http.post(\"/path\", { auth, status, errors })`, `cron(\"0 9 * * *\")`, `queue(\"name\")` or `mcp({ tool, description, auth, rateLimit, idempotent })`";
     let Expression::CallExpression(call) = expr.get_inner_expression() else {
         return refuse(expr.span(), usage);
     };
@@ -276,7 +276,7 @@ fn http(method: &str, args: &[&Expression<'_>], span: Span) -> Lowered<Value> {
 
 /// `mcp({ tool, description, auth, rateLimit })`: the workflow is a tool for agents (`POST /mcp`).
 fn mcp(options: Option<&Expression<'_>>) -> Lowered<Value> {
-    let usage = "the tool's options are `{ tool, description, auth, rateLimit }`";
+    let usage = "the tool's options are `{ tool, description, auth, rateLimit, idempotent }`";
     let mut mcp = Map::new();
     let Some(options) = options else {
         return Ok(Value::Object(mcp));
@@ -290,6 +290,10 @@ fn mcp(options: Option<&Expression<'_>>) -> Lowered<Value> {
             "description" => json!(text(value, "the description")?),
             "auth" => json!({ "mode": auth_mode(value)? }),
             "rateLimit" => plain_object(value)?,
+            "idempotent" => match literal(value) {
+                Some(Value::Bool(on)) => json!(on),
+                _ => return refuse(value.span(), "idempotent is true or false"),
+            },
             _ => return refuse(value.span(), usage),
         };
         mcp.insert(key, field);
@@ -1132,9 +1136,9 @@ mod tests {
         let ts_body = "async ({ request, step }) => { await step(shop.createOrder, { items: request.body.items }); }";
         let cases = [
             (
-                r#"mcp(tool = "orders", auth = "optional", rate_limit(limit = 5, per = "1m", by = "ip"))"#,
-                r#"mcp({ tool: "orders", auth: "optional", rateLimit: { limit: 5, per: "1m", by: "ip" } })"#,
-                json!({ "mcp": { "tool": "orders", "auth": { "mode": "optional" },
+                r#"mcp(tool = "orders", auth = "optional", rate_limit(limit = 5, per = "1m", by = "ip"), idempotent = true)"#,
+                r#"mcp({ tool: "orders", auth: "optional", rateLimit: { limit: 5, per: "1m", by: "ip" }, idempotent: true })"#,
+                json!({ "mcp": { "tool": "orders", "auth": { "mode": "optional" }, "idempotent": true,
                                   "rateLimit": { "limit": 5, "per": "1m", "by": "ip" } } }),
             ),
             (

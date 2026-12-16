@@ -178,7 +178,16 @@ fn start(
     let (tx, rx) = watch::channel(false);
     let dispatch = Arc::clone(store) as Arc<dyn DispatchStore>;
     let leases = Arc::clone(store) as Arc<dyn ConcurrencyLeaseStore>;
-    let handle = spawn_background_workers(engine, &dispatch, &leases, workflows, (POLL_MS, 32), rx);
+    let marks = Arc::clone(store) as Arc<dyn blok_engine::StudioMetadataStore>;
+    let handle = spawn_background_workers(
+        engine,
+        &dispatch,
+        &leases,
+        &marks,
+        workflows,
+        (POLL_MS, 32),
+        rx,
+    );
     (tx, handle)
 }
 

@@ -260,12 +260,12 @@ pub fn blokctl_bin() -> PathBuf {
     )
 }
 
-/// A bearer token the Studio API (signals) accepts.
+/// A bearer token the Studio API (signals) and the `@blok/queue` enqueue route accept.
 pub fn token() -> String {
     let exp = now_ms() / 1000 + 86_400;
     blok_http::sign_jwt_hs256(
         SECRET.as_bytes(),
-        &json!({ "sub": "resilience", "exp": exp }),
+        &json!({ "sub": "resilience", "roles": ["admin"], "scope": "blok:studio", "exp": exp }),
     )
 }
 
@@ -440,6 +440,17 @@ pub async fn send(
 
 pub async fn post(client: &reqwest::Client, url: &str, body: &Value) -> Answer {
     send(client, reqwest::Method::POST, url, &[], body).await
+}
+
+/// `POST /queues/<queue>/jobs` as an admin, keyed by the job's order (one job per order).
+pub async fn enqueue_job(client: &reqwest::Client, url: &str, body: &Value) -> Answer {
+    let bearer = format!("Bearer {}", token());
+    let key = format!("job-{}", body["order"].as_str().unwrap_or("?"));
+    let headers = [
+        ("authorization", bearer.as_str()),
+        ("idempotency-key", key.as_str()),
+    ];
+    send(client, reqwest::Method::POST, url, &headers, body).await
 }
 
 /// The `p`-th percentile (0..=100) of `values`, nearest rank; 0 when empty.
