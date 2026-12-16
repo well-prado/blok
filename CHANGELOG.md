@@ -8,6 +8,35 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.5] — 2026-12-16
+
+An MCP tool a merchant's agent keeps connected: it reads the request's headers (an app's own API key),
+takes a `rateLimit`, and answers `ping`, notifications and batches as the MCP spec says.
+
+### Added
+
+- **An MCP tool reads the request's headers.** `POST /mcp` hands a tool's workflow the same `request`
+  an http route gets (`method`, `body`, `headers`, `cookies`), so `${request.headers.authorization}`
+  works in a tool and an app can resolve its own API key under `"auth": { "mode": "optional" }`. A
+  durable run's journal blanks credential headers and cookies, as for http. `blokctl check` still
+  refuses `${request.query.*}` and `${request.params.*}` in a tool.
+- **`trigger.mcp.rateLimit`**, the http trigger's `{ "limit", "per", "by" }` (ADR 0028), counted per
+  tool. A call over the allowance gets JSON-RPC error `-32029` with `data.retryAfter` in seconds, and
+  no run starts. An invalid limit stops boot with the workflow's id.
+- **TypeScript and Rust workflows (ADR 0023) declare an MCP tool, `idempotency` and `rateLimit`.**
+  TypeScript: `trigger: mcp({ tool, description, auth, rateLimit })` and `http.post("/pay", { idempotency:
+  { required: true }, rateLimit: { limit: 10, per: "1m" } })`; `.blok/workflow.d.ts` types them and
+  `request.headers`. Rust: `#[workflow(mcp(tool = "..", auth = "optional", rate_limit(limit = 5, per =
+  "1m")))]`, and `idempotency(required = true)` and `rate_limit(..)` beside `http = ".."`.
+- **MCP batches.** `POST /mcp` takes a JSON-RPC array (MCP 2025-03-26) and answers each request in
+  order, leaving out notifications; a batch of notifications only gets 202.
+
+### Fixed
+
+- **MCP `ping` and notifications follow the spec.** `ping` answers an empty result (was `-32601`), and
+  a notification such as `notifications/initialized`, or a response, gets HTTP 202 with no body (was a
+  JSON-RPC error with `id: null`).
+
 ### Changed
 
 - **`blokctl obs add stack` runs Prometheus 3.17** (was 2.55.1). Prometheus 3 range windows leave out
@@ -206,7 +235,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.4...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.5...HEAD
+[3.0.0-beta.5]: https://github.com/well-prado/blok/compare/v3.0.0-beta.4...v3.0.0-beta.5
 [3.0.0-beta.4]: https://github.com/well-prado/blok/compare/v3.0.0-beta.3...v3.0.0-beta.4
 [3.0.0-beta.3]: https://github.com/well-prado/blok/compare/v3.0.0-beta.2...v3.0.0-beta.3
 [3.0.0-beta.2]: https://github.com/well-prado/blok/compare/v3.0.0-beta.1...v3.0.0-beta.2

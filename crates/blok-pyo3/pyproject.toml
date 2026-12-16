@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "blok-kernel"
-dynamic = ["version"]  # from the Cargo workspace (3.0.0-beta.4 -> 3.0.0b4)
+dynamic = ["version"]  # from the Cargo workspace (3.0.0-beta.5 -> 3.0.0b5)
 description = "Native Rust Blok 3 workflow engine binding for Python 3 & FastAPI via PyO3 (WASI 0.2, HMAC, OpenAPI 3.1, durable execution, pluggable runtimes)."
 license = { text = "Apache-2.0" }
 requires-python = ">=3.10"

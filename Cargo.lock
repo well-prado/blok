@@ -251,7 +251,7 @@ dependencies = [
 
 [[package]]
 name = "blok"
-version = "3.0.0-beta.4"
+version = "3.0.0-beta.5"
 dependencies = [
  "async-trait",
  "blok-domain",
@@ -265,7 +265,7 @@ dependencies = [
 
 [[package]]
 name = "blok-cli"
-version = "3.0.0-beta.4"
+version = "3.0.0-beta.5"
 dependencies = [
  "async-trait",
  "axum",
@@ -294,7 +294,7 @@ dependencies = [
 
 [[package]]
 name = "blok-domain"
-version = "3.0.0-beta.4"
+version = "3.0.0-beta.5"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -306,7 +306,7 @@ dependencies = [
 
 [[package]]
 name = "blok-engine"
-version = "3.0.0-beta.4"
+version = "3.0.0-beta.5"
 dependencies = [
  "async-trait",
  "blok-domain",
@@ -319,7 +319,7 @@ dependencies = [
 
 [[package]]
 name = "blok-ffi"
-version = "3.0.0-beta.4"
+version = "3.0.0-beta.5"
 dependencies = [
  "async-trait",
  "blok-domain",
@@ -337,7 +337,7 @@ dependencies = [
 
 [[package]]
 name = "blok-http"
-version = "3.0.0-beta.4"
+version = "3.0.0-beta.5"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -355,7 +355,7 @@ dependencies = [
 
 [[package]]
 name = "blok-lower"
-version = "3.0.0-beta.4"
+version = "3.0.0-beta.5"
 dependencies = [
  "oxc_allocator",
  "oxc_ast",
@@ -369,7 +369,7 @@ dependencies = [
 
 [[package]]
 name = "blok-macros"
-version = "3.0.0-beta.4"
+version = "3.0.0-beta.5"
 dependencies = [
  "blok-lower",
  "proc-macro2",
@@ -379,7 +379,7 @@ dependencies = [
 
 [[package]]
 name = "blok-napi"
-version = "3.0.0-beta.4"
+version = "3.0.0-beta.5"
 dependencies = [
  "blok-domain",
  "blok-ffi",
@@ -392,7 +392,7 @@ dependencies = [
 
 [[package]]
 name = "blok-proto"
-version = "3.0.0-beta.4"
+version = "3.0.0-beta.5"
 dependencies = [
  "blok-domain",
  "prost",
@@ -405,7 +405,7 @@ dependencies = [
 
 [[package]]
 name = "blok-pyo3"
-version = "3.0.0-beta.4"
+version = "3.0.0-beta.5"
 dependencies = [
  "blok-domain",
  "blok-ffi",
@@ -416,7 +416,7 @@ dependencies = [
 
 [[package]]
 name = "blok-registry"
-version = "3.0.0-beta.4"
+version = "3.0.0-beta.5"
 dependencies = [
  "axum",
  "blok-domain",
@@ -431,7 +431,7 @@ dependencies = [
 
 [[package]]
 name = "blok-runtime-grpc"
-version = "3.0.0-beta.4"
+version = "3.0.0-beta.5"
 dependencies = [
  "async-trait",
  "blok-domain",
@@ -453,7 +453,7 @@ dependencies = [
 
 [[package]]
 name = "blok-runtime-wasm"
-version = "3.0.0-beta.4"
+version = "3.0.0-beta.5"
 dependencies = [
  "async-trait",
  "blok-domain",
@@ -469,7 +469,7 @@ dependencies = [
 
 [[package]]
 name = "blok-server"
-version = "3.0.0-beta.4"
+version = "3.0.0-beta.5"
 dependencies = [
  "async-trait",
  "axum",
@@ -491,7 +491,7 @@ dependencies = [
 
 [[package]]
 name = "blok-store-memory"
-version = "3.0.0-beta.4"
+version = "3.0.0-beta.5"
 dependencies = [
  "async-trait",
  "blok-domain",
@@ -502,7 +502,7 @@ dependencies = [
 
 [[package]]
 name = "blok-store-sql"
-version = "3.0.0-beta.4"
+version = "3.0.0-beta.5"
 dependencies = [
  "async-trait",
  "blok-domain",
@@ -518,7 +518,7 @@ dependencies = [
 
 [[package]]
 name = "blok-triggers"
-version = "3.0.0-beta.4"
+version = "3.0.0-beta.5"
 dependencies = [
  "async-trait",
  "axum",
@@ -541,7 +541,7 @@ dependencies = [
 
 [[package]]
 name = "blok-vm"
-version = "3.0.0-beta.4"
+version = "3.0.0-beta.5"
 dependencies = [
  "libloading",
 ]
