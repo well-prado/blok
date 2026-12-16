@@ -183,6 +183,7 @@ async fn axum_http_and_mcp_routers_serve_workflows_and_enforce_auth() {
                     roles: vec!["admin".to_owned()],
                     scopes: vec!["tools:run".to_owned()],
                 }),
+                rate_limit: None,
             }),
             ..Trigger::default()
         }),
@@ -221,15 +222,18 @@ async fn axum_http_and_mcp_routers_serve_workflows_and_enforce_auth() {
         &[("workflows/greet@1".to_owned(), wf.clone())],
         &shapes,
     );
-    let mcp = Arc::new(McpServer::from_workflows(
-        Arc::clone(&engine),
-        &[("workflows/greet@1".to_owned(), wf)],
-        &shapes,
-        McpConfig {
-            authenticator: Some(Arc::new(TokenAuth)),
-            ..McpConfig::default()
-        },
-    ));
+    let mcp = Arc::new(
+        McpServer::from_workflows(
+            Arc::clone(&engine),
+            &[("workflows/greet@1".to_owned(), wf)],
+            &shapes,
+            McpConfig {
+                authenticator: Some(Arc::new(TokenAuth)),
+                ..McpConfig::default()
+            },
+        )
+        .unwrap(),
+    );
 
     let app = build_http_router(
         vec![binding],

@@ -315,7 +315,8 @@ fn extract_response_headers(raw: Option<Value>) -> Vec<(String, String)> {
     out
 }
 
-pub(crate) fn build_request_payload(request: &HttpRequest) -> Value {
+/// A workflow's `request`: method, body, query, params, lowercased headers and cookies.
+pub fn build_request_payload(request: &HttpRequest) -> Value {
     let mut req_obj = Map::new();
     req_obj.insert("method".to_owned(), Value::String(request.method.clone()));
     req_obj.insert("body".to_owned(), object_or_value(&request.body));

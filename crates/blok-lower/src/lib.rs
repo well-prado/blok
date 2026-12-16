@@ -7,7 +7,8 @@ mod ts;
 
 use proc_macro2::TokenStream;
 use serde_json::{Map, Value, json};
-use syn::{FnArg, ItemFn, LitInt, LitStr};
+use syn::meta::ParseNestedMeta;
+use syn::{FnArg, ItemFn, Lit, LitInt, LitStr};
 
 pub use lower::unraw;
 #[cfg(feature = "ts")]
@@ -144,6 +145,18 @@ fn options(attr: TokenStream) -> syn::Result<Options> {
             o.http.insert("errors".into(), Value::Object(errors));
             return Ok(());
         }
+        if let Some(field) = match key.as_str() {
+            "rate_limit" => Some("rateLimit"),
+            "idempotency" => Some("idempotency"),
+            _ => None,
+        } {
+            o.http.insert(field.into(), Value::Object(literals(&meta)?));
+            return Ok(());
+        }
+        if key == "mcp" {
+            o.trigger.insert("mcp".into(), Value::Object(mcp(&meta)?));
+            return Ok(());
+        }
         if key == "status" {
             let status: LitInt = meta.value()?.parse()?;
             o.http
@@ -161,12 +174,63 @@ fn options(attr: TokenStream) -> syn::Result<Options> {
             }
             "cron" => drop(o.trigger.insert("cron".into(), json!({ "schedule": value }))),
             "queue" => drop(o.trigger.insert("queue".into(), json!({ "name": value }))),
-            _ => return Err(meta.error("a workflow takes id, name, http, auth (required, optional or public), status, errors, cron or queue")),
+            _ => return Err(meta.error("a workflow takes id, name, http, auth (required, optional or public), status, errors, idempotency(..), rate_limit(..), cron, queue or mcp(..)")),
         }
         Ok(())
     });
     syn::parse::Parser::parse2(parser, attr)?;
     Ok(o)
+}
+
+/// `key(a = "x", b = 1, c = true)` as a JSON object; the engine checks its fields.
+fn literals(meta: &ParseNestedMeta) -> syn::Result<Map<String, Value>> {
+    let mut out = Map::new();
+    meta.parse_nested_meta(|field| {
+        let value = match field.value()?.parse::<Lit>()? {
+            Lit::Str(s) => json!(s.value()),
+            Lit::Int(i) => json!(i.base10_parse::<u64>()?),
+            Lit::Bool(b) => json!(b.value),
+            other => {
+                return Err(syn::Error::new(
+                    other.span(),
+                    "a value here is text, a whole number, true or false",
+                ));
+            }
+        };
+        out.insert(ident(&field.path), value);
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+/// `mcp` or `mcp(tool = "..", description = "..", auth = "..", rate_limit(..))`: a tool for agents.
+fn mcp(meta: &ParseNestedMeta) -> syn::Result<Map<String, Value>> {
+    let mut out = Map::new();
+    if !meta.input.peek(syn::token::Paren) {
+        return Ok(out);
+    }
+    meta.parse_nested_meta(|field| {
+        let key = ident(&field.path);
+        if key == "rate_limit" {
+            out.insert("rateLimit".into(), Value::Object(literals(&field)?));
+            return Ok(());
+        }
+        let text = field.value()?.parse::<LitStr>()?.value();
+        let value = match key.as_str() {
+            "tool" | "description" => json!(text),
+            "auth" if ["required", "optional", "public"].contains(&text.as_str()) => json!({ "mode": text }),
+            _ => return Err(field.error("mcp takes tool, description, auth (required, optional or public) and rate_limit(..)")),
+        };
+        out.insert(key, value);
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+fn ident(path: &syn::Path) -> String {
+    path.get_ident()
+        .map(ToString::to_string)
+        .unwrap_or_default()
 }
 
 fn http_route(http: &mut Map<String, Value>, route: &str) -> Result<(), String> {
@@ -212,7 +276,7 @@ pub fn workflow(attr: TokenStream, item: &ItemFn) -> syn::Result<Workflow> {
     if o.http.contains_key("method") {
         o.trigger.insert("http".into(), Value::Object(o.http));
     } else if !o.http.is_empty() {
-        let msg = "auth, status and errors belong to an http route: add `http = \"POST /path\"`";
+        let msg = "auth, status, errors, idempotency and rate_limit belong to an http route: add `http = \"POST /path\"`";
         return Err(syn::Error::new_spanned(&item.sig.ident, msg));
     }
     let mut ir =

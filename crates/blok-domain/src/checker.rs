@@ -1066,21 +1066,35 @@ impl<'a> WorkflowChecker<'a> {
             return;
         };
         let needed = required_paths(&self.request);
-        let non_http: [(&str, bool); 3] = [
-            ("a schedule", trigger.cron.is_some()),
-            ("a queue message", trigger.queue.is_some()),
-            ("an agent calling it as a tool", trigger.mcp.is_some()),
+        // What each trigger hands the workflow: an MCP call also brings its HTTP request's headers.
+        let body_only: &[&str] = &["body"];
+        let non_http: [(&str, bool, &[&str]); 3] = [
+            (
+                "a schedule, which hands it a body and nothing else",
+                trigger.cron.is_some(),
+                body_only,
+            ),
+            (
+                "a queue message, which hands it a body and nothing else",
+                trigger.queue.is_some(),
+                body_only,
+            ),
+            (
+                "an agent calling it as a tool, which hands it a body and the request's headers and cookies",
+                trigger.mcp.is_some(),
+                &["body", "headers", "cookies", "method"],
+            ),
         ];
-        for (label, present) in non_http {
+        for (label, present, given) in non_http {
             if !present {
                 continue;
             }
             for target in needed
                 .iter()
-                .filter(|p| p.first().map(String::as_str) != Some("body"))
+                .filter(|p| p.first().is_none_or(|part| !given.contains(&part.as_str())))
             {
                 self.problems.push(format!(
-                    "It is started by {label}, which hands it a body and nothing else, but a step needs ${{request.{}}}. Read it from the body.",
+                    "It is started by {label}, but a step needs ${{request.{}}}. Read it from the body.",
                     target.join(".")
                 ));
             }

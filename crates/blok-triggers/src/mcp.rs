@@ -1,17 +1,22 @@
 //! MCP (Model Context Protocol) JSON-RPC 2.0 adapter exposing Blok workflows as typed tools.
 //!
-//! Enforces `AuthPolicy` when declared on `trigger.mcp` and returns structured JSON-RPC errors.
+//! Enforces `AuthPolicy` and `rateLimit` when declared on `trigger.mcp` and returns structured
+//! JSON-RPC errors. A tool's workflow gets the same `request` an http route does (headers too).
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::extract::State;
-use axum::http::HeaderMap;
+use axum::extract::{ConnectInfo, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use blok_domain::{AuthMode, AuthPolicy, Principal, Workflow, WorkflowShape, tool_name};
-use blok_engine::{CallOptions, Engine};
-use blok_http::{Authenticator, HeaderValue, HttpRequest};
+use blok_engine::{CallOptions, Clock, Engine, SystemClock};
+use blok_http::{
+    Authenticator, HeaderValue, HttpRequest, RateLimiter, build_request_payload, client_ip,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -25,6 +30,8 @@ pub struct McpToolDef {
     pub input_schema: Value,
     #[serde(skip)]
     pub auth: Option<AuthPolicy>,
+    #[serde(skip)]
+    pub rate_limit: Option<Arc<RateLimiter>>,
 }
 
 /// Configuration for `McpServer`.
@@ -79,12 +86,13 @@ struct JsonRpcRequest {
 }
 
 impl McpServer {
+    /// One tool per workflow with `trigger.mcp`; an error names a workflow whose `rateLimit` is invalid.
     pub fn from_workflows(
         engine: Arc<Engine>,
         workflows: &[(String, Workflow)],
         shapes: &BTreeMap<String, WorkflowShape>,
         config: McpConfig,
-    ) -> Self {
+    ) -> Result<Self, String> {
         let mut tools = BTreeMap::new();
         for (wf_id, wf) in workflows {
             let Some(mcp) = wf.trigger.as_ref().and_then(|t| t.mcp.as_ref()) else {
@@ -101,6 +109,13 @@ impl McpServer {
                 .and_then(|s| s.request.properties.as_ref()?.get("body"))
                 .and_then(|body| serde_json::to_value(body).ok())
                 .unwrap_or_else(|| json!({ "type": "object" }));
+            let rate_limit = mcp
+                .rate_limit
+                .as_ref()
+                .map(RateLimiter::new)
+                .transpose()
+                .map_err(|why| format!("{wf_id}: {why}"))?
+                .map(Arc::new);
             tools.insert(
                 name.clone(),
                 McpToolDef {
@@ -109,30 +124,64 @@ impl McpServer {
                     description,
                     input_schema,
                     auth: mcp.auth.clone(),
+                    rate_limit,
                 },
             );
         }
-        Self {
+        Ok(Self {
             engine,
             config,
             tools,
-        }
+        })
     }
 
     pub fn tools(&self) -> Vec<&McpToolDef> {
         self.tools.values().collect()
     }
 
-    /// Processes a single JSON-RPC 2.0 MCP envelope (`initialize`, `tools/list`, `tools/call`).
+    /// Processes a JSON-RPC 2.0 MCP envelope (`initialize`, `ping`, `tools/list`, `tools/call`),
+    /// or a batch of them in order. `None` when nothing needs an answer, as for notifications and
+    /// responses (HTTP 202). `client_ip` names an anonymous caller for `rateLimit`.
     pub async fn handle_rpc(
         &self,
         envelope: Value,
         headers: &BTreeMap<String, HeaderValue>,
-    ) -> Value {
-        let Ok(req) = serde_json::from_value::<JsonRpcRequest>(envelope) else {
-            return rpc_error(&Value::Null, -32600, "Invalid JSON-RPC 2.0 request.");
+        client_ip: Option<&str>,
+    ) -> Option<Value> {
+        let Value::Array(batch) = envelope else {
+            return self.handle_one(envelope, headers, client_ip).await;
         };
-        match req.method.as_str() {
+        if batch.is_empty() {
+            return Some(rpc_error(
+                &Value::Null,
+                -32600,
+                "Invalid JSON-RPC 2.0 request: the batch is empty.",
+            ));
+        }
+        let mut answers = Vec::new();
+        for message in batch {
+            answers.extend(self.handle_one(message, headers, client_ip).await);
+        }
+        (!answers.is_empty()).then_some(Value::Array(answers))
+    }
+
+    async fn handle_one(
+        &self,
+        envelope: Value,
+        headers: &BTreeMap<String, HeaderValue>,
+        client_ip: Option<&str>,
+    ) -> Option<Value> {
+        if needs_no_answer(&envelope) {
+            return None;
+        }
+        let Ok(req) = serde_json::from_value::<JsonRpcRequest>(envelope) else {
+            return Some(rpc_error(
+                &Value::Null,
+                -32600,
+                "Invalid JSON-RPC 2.0 request.",
+            ));
+        };
+        Some(match req.method.as_str() {
             "initialize" => json!({
                 "jsonrpc": "2.0",
                 "id": req.id,
@@ -145,6 +194,7 @@ impl McpServer {
                     }
                 }
             }),
+            "ping" => json!({ "jsonrpc": "2.0", "id": req.id, "result": {} }),
             "tools/list" => {
                 let list: Vec<Value> = self
                     .tools
@@ -163,9 +213,12 @@ impl McpServer {
                     "result": { "tools": list }
                 })
             }
-            "tools/call" => self.handle_tool_call(&req.id, &req.params, headers).await,
+            "tools/call" => {
+                self.handle_tool_call(&req.id, &req.params, headers, client_ip)
+                    .await
+            }
             other => rpc_error(&req.id, -32601, &format!("Method \"{other}\" not found.")),
-        }
+        })
     }
 
     async fn handle_tool_call(
@@ -173,6 +226,7 @@ impl McpServer {
         id: &Value,
         params: &Value,
         headers: &BTreeMap<String, HeaderValue>,
+        client_ip: Option<&str>,
     ) -> Value {
         let Some(name) = params.get("name").and_then(Value::as_str) else {
             return rpc_error(id, -32602, "Missing required parameter \"name\".");
@@ -180,21 +234,32 @@ impl McpServer {
         let Some(tool) = self.tools.get(name) else {
             return rpc_error(id, -32602, &format!("Unknown MCP tool \"{name}\"."));
         };
-        let principal = match self.authorize_tool(tool, headers).await {
+        let request = HttpRequest {
+            method: "POST".to_owned(),
+            headers: headers.clone(),
+            body: params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({})),
+            ..HttpRequest::default()
+        };
+        let principal = match self.authorize_tool(tool, &request).await {
             Ok(p) => p,
             Err((code, msg)) => return rpc_error(id, code, &msg),
         };
-        let args = params
-            .get("arguments")
-            .cloned()
-            .unwrap_or_else(|| json!({}));
+        if let Some(limiter) = &tool.rate_limit
+            && let Some(seconds) =
+                limiter.check_caller(principal.as_ref(), client_ip, SystemClock.now_ms())
+        {
+            return rate_limited(id, seconds);
+        }
         let opts = CallOptions {
             auth: principal,
             ..CallOptions::default()
         };
         match self
             .engine
-            .call_with_options(&tool.workflow_id, json!({ "body": args }), opts)
+            .call_with_options(&tool.workflow_id, build_request_payload(&request), opts)
             .await
         {
             Ok(output) => json!({
@@ -226,7 +291,7 @@ impl McpServer {
     async fn authorize_tool(
         &self,
         tool: &McpToolDef,
-        headers: &BTreeMap<String, HeaderValue>,
+        req: &HttpRequest,
     ) -> Result<Option<Principal>, (i64, String)> {
         let Some(policy) = &tool.auth else {
             return Ok(None);
@@ -234,13 +299,8 @@ impl McpServer {
         if policy.mode == AuthMode::Public {
             return Ok(None);
         }
-        let req = HttpRequest {
-            method: "POST".to_owned(),
-            headers: headers.clone(),
-            ..HttpRequest::default()
-        };
         let principal = match &self.config.authenticator {
-            Some(auth) => auth.authenticate(&req).await,
+            Some(auth) => auth.authenticate(req).await,
             None => None,
         };
         let Some(p) = principal else {
@@ -269,11 +329,44 @@ pub fn mcp_axum_router(server: Arc<McpServer>) -> Router {
 
 async fn handle_mcp_http(
     State(server): State<Arc<McpServer>>,
+    peer: Option<ConnectInfo<SocketAddr>>,
     headers: HeaderMap,
     Json(body): Json<Value>,
-) -> Json<Value> {
+) -> Response {
     let header_map = crate::http_axum::build_headers_map(&headers);
-    Json(server.handle_rpc(body, &header_map).await)
+    let forwarded = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok());
+    let ip = client_ip(peer.map(|ConnectInfo(addr)| addr.ip()), forwarded);
+    match server.handle_rpc(body, &header_map, ip.as_deref()).await {
+        Some(answer) => Json(answer).into_response(),
+        None => StatusCode::ACCEPTED.into_response(),
+    }
+}
+
+/// A notification (a method, no `id`) or a response (an `id` with `result` or `error`, no method):
+/// JSON-RPC answers neither, and MCP's HTTP transport acknowledges them with 202 and no body.
+fn needs_no_answer(envelope: &Value) -> bool {
+    let Some(msg) = envelope.as_object() else {
+        return false;
+    };
+    let has = |key: &str| msg.contains_key(key);
+    if has("method") {
+        !has("id")
+    } else {
+        has("id") && (has("result") || has("error"))
+    }
+}
+
+/// A call over its tool's `rateLimit`: no run starts.
+fn rate_limited(id: &Value, seconds: u64) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {
+            "code": -32029,
+            "message": format!("Too many requests. Try again in {seconds} s."),
+            "data": { "error": "rate_limited", "retryAfter": seconds }
+        }
+    })
 }
 
 fn rpc_error(id: &Value, code: i64, message: &str) -> Value {

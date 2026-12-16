@@ -67,6 +67,23 @@ impl RateLimiter {
         }
         None
     }
+
+    /// Counts one request of the principal (under `by: subject`) or else of `client_ip`:
+    /// `None` lets it through, `Some(s)` is the whole seconds to wait (at least 1).
+    pub fn check_caller(
+        &self,
+        principal: Option<&Principal>,
+        client_ip: Option<&str>,
+        now_ms: u64,
+    ) -> Option<u64> {
+        let caller = principal
+            .filter(|_| self.by == RateLimitBy::Subject)
+            .map(|p| p.subject.as_str())
+            .or(client_ip)
+            .unwrap_or("unknown");
+        let wait_ms = self.check(caller, now_ms)?;
+        Some(wait_ms.div_ceil(1_000).max(1))
+    }
 }
 
 /// 429 when the caller spent its allowance on this route; `None` lets the request through.
@@ -75,14 +92,11 @@ pub(crate) fn limit(
     principal: Option<&Principal>,
     options: &AnswerOptions,
 ) -> Option<HttpAnswer> {
-    let limiter = binding.rate_limit.as_ref()?;
-    let caller = principal
-        .filter(|_| limiter.by == RateLimitBy::Subject)
-        .map(|p| p.subject.as_str())
-        .or(options.client_ip.as_deref())
-        .unwrap_or("unknown");
-    let wait_ms = limiter.check(caller, options.clock.now_ms())?;
-    let seconds = wait_ms.div_ceil(1_000).max(1);
+    let seconds = binding.rate_limit.as_ref()?.check_caller(
+        principal,
+        options.client_ip.as_deref(),
+        options.clock.now_ms(),
+    )?;
     Some(HttpAnswer {
         status: 429,
         headers: vec![("retry-after".to_owned(), seconds.to_string())],

@@ -12,7 +12,7 @@ pub mod signature;
 
 pub use handler::{
     AnswerOptions, Authenticator, HeaderValue, HttpAnswer, HttpBinding, HttpRequest, answer,
-    http_binding, validate_auth_bindings,
+    build_request_payload, http_binding, validate_auth_bindings,
 };
 pub use idempotency::{
     IdempotencyKeys, IdempotencyPolicy, KeySlot, REPLAYED_HEADER, validate_idempotency_bindings,

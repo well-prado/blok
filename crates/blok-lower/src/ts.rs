@@ -197,7 +197,7 @@ fn workflow_options(expr: &Expression<'_>) -> Lowered<Options> {
 }
 
 fn trigger(expr: &Expression<'_>) -> Lowered<Map<String, Value>> {
-    let usage = "a trigger is `http.post(\"/path\", { auth, status, errors })`, `cron(\"0 9 * * *\")` or `queue(\"name\")`";
+    let usage = "a trigger is `http.post(\"/path\", { auth, status, errors })`, `cron(\"0 9 * * *\")`, `queue(\"name\")` or `mcp({ tool, description, auth, rateLimit })`";
     let Expression::CallExpression(call) = expr.get_inner_expression() else {
         return refuse(expr.span(), usage);
     };
@@ -210,6 +210,9 @@ fn trigger(expr: &Expression<'_>) -> Lowered<Map<String, Value>> {
         }
         (Expression::Identifier(f), [queue]) if f.name == "queue" => {
             trigger.insert("queue".into(), json!({ "name": text(queue, "the queue")? }));
+        }
+        (Expression::Identifier(f), [] | [_]) if f.name == "mcp" => {
+            trigger.insert("mcp".into(), mcp(args.first().copied())?);
         }
         (Expression::StaticMemberExpression(m), _) if matches!(&m.object, Expression::Identifier(o) if o.name == "http") =>
         {
@@ -243,25 +246,15 @@ fn http(method: &str, args: &[&Expression<'_>], span: Span) -> Lowered<Value> {
     let Some(options) = options else {
         return Ok(http);
     };
+    let usage = "the route's options are `{ auth, status, errors, idempotency, rateLimit }`";
     let Expression::ObjectExpression(object) = options.get_inner_expression() else {
-        return refuse(
-            options.span(),
-            "the route's options are `{ auth, status, errors }`",
-        );
+        return refuse(options.span(), usage);
     };
     for (key, value) in properties(object)? {
         match key.as_str() {
-            "auth" => {
-                let mode = text(value, "the auth mode")?;
-                if !["required", "optional", "public"].contains(&mode.as_str()) {
-                    return refuse(
-                        value.span(),
-                        "auth is \"required\", \"optional\" or \"public\"",
-                    );
-                }
-                http["auth"] = json!({ "mode": mode });
-            }
+            "auth" => http["auth"] = json!({ "mode": auth_mode(value)? }),
             "status" => http["status"] = json!(status(value)?),
+            "idempotency" | "rateLimit" => http[key.as_str()] = plain_object(value)?,
             "errors" => {
                 let Expression::ObjectExpression(codes) = value.get_inner_expression() else {
                     return refuse(
@@ -275,15 +268,65 @@ fn http(method: &str, args: &[&Expression<'_>], span: Span) -> Lowered<Value> {
                 }
                 http["errors"] = Value::Object(errors);
             }
-            _ => {
-                return refuse(
-                    value.span(),
-                    "the route's options are `{ auth, status, errors }`",
-                );
-            }
+            _ => return refuse(value.span(), usage),
         }
     }
     Ok(http)
+}
+
+/// `mcp({ tool, description, auth, rateLimit })`: the workflow is a tool for agents (`POST /mcp`).
+fn mcp(options: Option<&Expression<'_>>) -> Lowered<Value> {
+    let usage = "the tool's options are `{ tool, description, auth, rateLimit }`";
+    let mut mcp = Map::new();
+    let Some(options) = options else {
+        return Ok(Value::Object(mcp));
+    };
+    let Expression::ObjectExpression(object) = options.get_inner_expression() else {
+        return refuse(options.span(), usage);
+    };
+    for (key, value) in properties(object)? {
+        let field = match key.as_str() {
+            "tool" => json!(text(value, "the tool's name")?),
+            "description" => json!(text(value, "the description")?),
+            "auth" => json!({ "mode": auth_mode(value)? }),
+            "rateLimit" => plain_object(value)?,
+            _ => return refuse(value.span(), usage),
+        };
+        mcp.insert(key, field);
+    }
+    Ok(Value::Object(mcp))
+}
+
+fn auth_mode(expr: &Expression<'_>) -> Lowered<String> {
+    let mode = text(expr, "the auth mode")?;
+    if ["required", "optional", "public"].contains(&mode.as_str()) {
+        return Ok(mode);
+    }
+    refuse(
+        expr.span(),
+        "auth is \"required\", \"optional\" or \"public\"",
+    )
+}
+
+/// `{ limit: 10, per: "1m" }`: an object of literals, as JSON; the engine checks its fields.
+fn plain_object(expr: &Expression<'_>) -> Lowered<Value> {
+    let Expression::ObjectExpression(object) = expr.get_inner_expression() else {
+        return refuse(
+            expr.span(),
+            "write it as an object: `{ limit: 10, per: \"1m\" }`",
+        );
+    };
+    let mut out = Map::new();
+    for (key, value) in properties(object)? {
+        let Some(literal) = literal(value) else {
+            return refuse(
+                value.span(),
+                "a value here is text, a number, true or false",
+            );
+        };
+        out.insert(key, literal);
+    }
+    Ok(Value::Object(out))
 }
 
 fn status(expr: &Expression<'_>) -> Lowered<u16> {
@@ -1079,6 +1122,45 @@ mod tests {
             lower_ts("export interface Body { sku: string }")?,
             Value::Null
         );
+        Ok(())
+    }
+
+    #[test]
+    fn mcp_rate_limit_and_idempotency_lower_alike_in_both_languages() -> Result<(), String> {
+        let body =
+            "{ step(shop::create_order, NewOrder { items: request.body.items }).await?; Ok(()) }";
+        let ts_body = "async ({ request, step }) => { await step(shop.createOrder, { items: request.body.items }); }";
+        let cases = [
+            (
+                r#"mcp(tool = "orders", auth = "optional", rate_limit(limit = 5, per = "1m", by = "ip"))"#,
+                r#"mcp({ tool: "orders", auth: "optional", rateLimit: { limit: 5, per: "1m", by: "ip" } })"#,
+                json!({ "mcp": { "tool": "orders", "auth": { "mode": "optional" },
+                                  "rateLimit": { "limit": 5, "per": "1m", "by": "ip" } } }),
+            ),
+            (
+                r#"http = "POST /pay", idempotency(required = true), rate_limit(limit = 10, per = "1m")"#,
+                r#"http.post("/pay", { idempotency: { required: true }, rateLimit: { limit: 10, per: "1m" } })"#,
+                json!({ "http": { "method": "POST", "path": "/pay", "idempotency": { "required": true },
+                                  "rateLimit": { "limit": 10, "per": "1m" } } }),
+            ),
+            ("mcp", "mcp()", json!({ "mcp": {} })),
+        ];
+        for (attr, trigger, expected) in cases {
+            let rust = format!(
+                "#[workflow({attr})]\nasync fn checkout(request: Request<Body>) -> Flow<()> {body}"
+            );
+            let rust = crate::file(&rust).map_err(|e| format!("{attr}: {e}"))?;
+            assert_eq!(rust[0].ir["trigger"], expected, "{attr}");
+            let ts = format!("export default workflow({{ trigger: {trigger} }}, {ts_body});");
+            assert_eq!(lower_ts(&ts)?["trigger"], expected, "{trigger}");
+        }
+        let error = crate::file(
+            "#[workflow(rate_limit(limit = 1, per = \"1s\"))]\nasync fn f() -> Flow<()> { Ok(()) }",
+        )
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_default();
+        assert!(error.contains("belong to an http route"), "{error}");
         Ok(())
     }
 

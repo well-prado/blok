@@ -437,7 +437,7 @@ impl BlokServerBuilder {
                 }
             }
         }
-        let mcp = Arc::new(McpServer::from_workflows(
+        let mcp = McpServer::from_workflows(
             Arc::clone(&self.engine),
             &self.workflows,
             &self.shapes,
@@ -446,7 +446,16 @@ impl BlokServerBuilder {
                 server_version: self.config.version.clone(),
                 authenticator: self.authenticator.clone(),
             },
-        ));
+        )
+        .map_err(|why| {
+            BlokError::new(
+                "invalid_mcp_trigger",
+                why,
+                "trigger.mcp",
+                ErrorCategory::Configuration,
+            )
+        })?;
+        let mcp = Arc::new(mcp);
         let count = mcp.tools().len();
         Ok((mcp_axum_router(mcp), count))
     }

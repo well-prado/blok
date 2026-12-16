@@ -193,6 +193,9 @@ pub struct McpTrigger {
     pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auth: Option<AuthPolicy>,
+    /// Calls per caller to this tool, as on an http route (ADR 0028).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rate_limit: Option<HttpRateLimit>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]

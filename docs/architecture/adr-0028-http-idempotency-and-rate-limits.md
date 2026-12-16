@@ -160,7 +160,11 @@ SQLite file (WAL) and Postgres on localhost.
 - `blokctl dev`/`serve` must pass the store (`.http_idempotency(sql)`) and serve with connect info
   (`into_make_service_with_connect_info::<SocketAddr>()`), or a direct client could pick its rate-limit
   address with `X-Forwarded-For`.
-- Workflows written in TypeScript or Rust (ADR 0023) cannot set `idempotency` or `rateLimit` yet: their
-  `http` options are a closed list in `blok-lower` and `.blok/workflow.d.ts`.
+- `trigger.mcp` takes the same `rateLimit`, counted per tool; a call over it gets JSON-RPC error
+  `-32029` with `data.retryAfter` (seconds) instead of a 429.
+- Workflows written in TypeScript or Rust (ADR 0023) set them too: `http.post("/pay", { idempotency:
+  { required: true }, rateLimit: { limit: 10, per: "1m" } })` and `mcp({ rateLimit: { .. } })`, or
+  `#[workflow(http = "POST /pay", idempotency(required = true), rate_limit(limit = 10, per = "1m"))]`
+  and `mcp(rate_limit(..))`.
 - Not done: a cluster-wide rate limit, `RateLimit-*` headers, metrics for replays, 409s and 429s (they are
   not logged either, so an attack does not flood the log).
