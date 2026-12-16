@@ -8,6 +8,48 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.6] — 2026-12-16
+
+The five triggers fixes a payment gateway cannot ship without: Studio only for operators, an MCP tool
+an agent can call again without paying twice, a queue route nobody outside can fill, crons that fire
+after a restart, and a production image that runs its workers.
+
+### Security
+
+- **Studio under `serve --studio` takes only a token with the scope `blok:studio`.** Any valid JWT
+  used to open it, so a merchant's customer could read every run, signal one and resume it. A token
+  without the scope now gets 403 `forbidden`; an app's own roles (its `admin`) do not reach Studio.
+  Mint operator tokens with `"scope": "blok:studio"` (or `"scopes": ["blok:studio"]`).
+- **The `@blok/queue` route `POST /queues/:queue/jobs` takes an admin token and an
+  `Idempotency-Key`.** It was open to anyone, and a retried POST queued the job twice. A block
+  ejected before this release keeps its open route: add `"auth": { "mode": "required", "roles":
+  ["admin"] }` and `"idempotency": { "required": true }` to its `workflows/v1/queue/enqueue/enqueue.json`
+  trigger, or eject it again.
+
+### Fixed
+
+- **An MCP tool whose run waits or is retried later no longer answers as an error.** It answers
+  `isError: false` with `{"status": "suspended" | "retrying" | "running", "runId"}`, as an http route
+  answers 202. As an error, an agent would call again and start a second run.
+- **A cron tick due while every replica was down fires once when one comes back.** Each cron keeps the
+  last tick it handled in the project database (`blok_studio_metadata`, namespace `blok.cron`); after
+  a deploy or a crash the latest missed tick fires once (not one per missed tick), a cron seen for the
+  first time fires nothing past, and a database error leaves the tick for the next try (it used to be
+  skipped for good). A tick's lease now lasts a day, and a cron run that fails is logged.
+- **`blokctl deploy init`: the image runs `blokctl serve --workers`** (without it no cron fired, no
+  queued job ran and no crashed durable run resumed; the Lambda image stays without, since Lambda
+  freezes the process between requests). A project with a cron keeps one replica up on KEDA, Cloud
+  Run and Fly; Cloud Run keeps CPU between requests for the workers; and the KEDA queue scaler counts
+  `blok_dispatch` (it queried `blok_dispatch_queue`, which does not exist). Run `deploy init` again to
+  regenerate the files.
+
+### Added
+
+- **`trigger.mcp.idempotent: true`** (ADR 0028): the same caller calling a tool with the same
+  arguments (and `Idempotency-Key` header, when sent) gets the same run, and its answer once it ended.
+  TypeScript `mcp({ idempotent: true })`, Rust `mcp(idempotent = true)`.
+- **`serve` without `--workers` names the cron and queue workflows that will not run**, in its banner.
+
 ## [3.0.0-beta.5] — 2026-12-16
 
 An MCP tool a merchant's agent keeps connected: it reads the request's headers (an app's own API key),
