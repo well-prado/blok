@@ -79,13 +79,20 @@ The panel's data needs, from the design hand-over, with paths under `/v1`:
 |---|---|
 | Projects | `GET /v1/projects` (name, status, plan, region, url, kind, last deploy, `next_wake_at` or replicas); `GET /v1/usage/summary` |
 | New project | `GET /v1/github/status` (app connected, install URL); `GET /v1/github/repos`; `POST /v1/detect {repo, ref, root_dir}`; `GET /v1/regions`; `POST /v1/projects {name, repo, branch, root_dir, plan, region, env[], connections{}}` returns `{project_id, deploy_id}` |
-| GitHub | `GET /v1/github/manifest` (the form the panel posts to GitHub); `GET /v1/github/callback?code&state`; `POST /v1/github/webhook` (public, HMAC `X-Hub-Signature-256`) |
+| GitHub | `GET /v1/github/manifest` (the form the panel posts to GitHub); `GET /v1/github/callback?code&state`; `POST /v1/github/webhook` (public, rate-limited; see below) |
 | First deploy | `GET /v1/deploys/:id` (n, sha, branch, phases[{name, status, started_at, finished_at}], url, timings); `GET /v1/deploys/:id/logs?after=` (build log, polled every 2 s) |
 | Overview | `GET /v1/projects/:id`; `GET /v1/projects/:id/usage`; `GET /v1/projects/:id/wakes?limit=3` |
 | Deployments | `GET /v1/projects/:id/deploys`; `POST /v1/projects/:id/deploys {apply_pending}`; `POST /v1/projects/:id/rollback {deploy_n}` |
 | Logs | `GET /v1/projects/:id/logs?q&level&after=` (runtime log stream, polled) |
 | Settings | `GET /v1/projects/:id/settings`; `PATCH /v1/projects/:id/pending`; `DELETE /v1/projects/:id/pending`; `POST /v1/projects/:id/domains {host}`; `POST /v1/projects/:id/domains/:host/verify`; `DELETE /v1/projects/:id/domains/:host`; `DELETE /v1/projects/:id {confirm_name}` |
 | CLI | `blokctl cloud deploy` keeps working on its own (v0). It moves onto this API later. |
+
+**The webhook trusts nothing it is sent.** A workflow sees the parsed body, not the raw bytes, so `X-Hub-Signature-256` cannot be checked. The push event is therefore only a nudge:
+1. The control plane takes `repository.full_name` and `ref` from it.
+2. For each project on that repository and branch, it reads the branch head from GitHub with its own installation token.
+3. It deploys only if the head differs from the last deployed sha.
+
+A forged call can, at most, cause one extra read of GitHub. Checking the signature becomes possible once `serve` exposes the raw body to a workflow, which is a separate gap.
 
 Auth uses `POST /auth/login` and `POST /auth/refresh` from `@blok/auth` (15-minute access token, single-use refresh token, 30-day session). Every `/v1` route requires auth except the webhook and the callback. The callback checks a `state` that the manifest step stored.
 
