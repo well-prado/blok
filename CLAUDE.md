@@ -20,6 +20,7 @@ blokctl init <app> --runtimes runtime.wasi,runtime.nodejs,runtime.bun,runtime.py
 blokctl blocks list                                      # Inspect 8 official ejectable modular blocks
 blokctl add block @blok/auth --db sql                    # Eject modular block (also: billing, notifications, storage, queue, mail, webhooks, teams)
 blokctl install @blok/stripe --require-provenance        # Install Layer 1 SRI-verified WASI 0.2 package into blok.lock
+blokctl catalog search <words> && blokctl add connector <name>  # Ready connectors (Slack, Stripe, MongoDB, OpenAI, ...) ejected into nodes/, pinned in blok.lock
 blokctl new node <domain/name@1> --runtime <lang>        # Scaffold closed contract + starter handler (13 languages, all on persistent local workers)
 blokctl new workflow <name|group/name> --node <domain/name@1>  # Scaffold versioned workflow (workflows/v1/...) wired to .blok/project-workflow.schema.json
 blokctl check && blokctl doctor                          # Static type/auth/effect check + SRI & host runtime check
@@ -36,7 +37,7 @@ blokctl monitor --host http://127.0.0.1:3000 [--once]     # Live terminal monito
 
 ### Blok 3 Authoring Rules (Must Follow)
 
-- **Reuse built-in blocks first:** `@blok/auth`, `@blok/billing`, `@blok/notifications`, `@blok/storage`, `@blok/queue`, `@blok/mail`, `@blok/webhooks`, `@blok/teams` (Layer 2 ejectable source) and `@blok/stripe` (Layer 1 WASI 0.2).
+- **Reuse built-in blocks first:** `@blok/auth`, `@blok/billing`, `@blok/notifications`, `@blok/storage`, `@blok/queue`, `@blok/mail`, `@blok/webhooks`, `@blok/teams` (Layer 2 ejectable source) and `@blok/stripe` (Layer 1 WASI 0.2); for an outside service, `blokctl catalog search` before writing a node, then `blokctl add connector <name>`.
 - **Canonical `v1/` folder layout (Nodes & JSON Workflows):**
   - **≤ 20 items:** `nodes/v1/<node>/<node>.{contract.json,ext}` and `workflows/v1/<wf>/<wf>.json` (`"$schema": "../../../.blok/project-workflow.schema.json"`).
   - **> 20 items (or official domain blocks):** `nodes/v1/<group>/<node>/<node>.{contract.json,ext}` and `workflows/v1/<group>/<wf>/<wf>.json` (`"$schema": "../../../../.blok/project-workflow.schema.json"`). Nested workflow IDs are collision-free (`workflows/<group>/<wf>@1`).

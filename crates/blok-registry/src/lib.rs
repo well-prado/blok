@@ -35,6 +35,7 @@ pub use layer2::{
     remove_block, upgrade_block,
 };
 pub use lockfile::{
-    BlockInstallManifest, BlokLockfile, LockedPackage, PackageKind, ProvenanceRecord,
+    BlockInstallManifest, BlokLockfile, LockedConnector, LockedPackage, PackageKind,
+    ProvenanceRecord,
 };
 pub use merge::{MergeOutcome, merge_three_way};

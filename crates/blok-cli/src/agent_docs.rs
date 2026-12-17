@@ -30,6 +30,8 @@ before creating or editing nodes, workflows, or runtimes.
 | Multi-tenant teams / workspaces | `@blok/teams` | `blokctl add block @blok/teams --db sql` | `teams/create@1` · `POST /teams` (`auth: required`) |
 | Sandboxed Stripe charge (WASI 0.2) | `@blok/stripe` | `blokctl install @blok/stripe --require-provenance` | `stripe/charge@1` (runs in Wasmtime, zero host deps) |
 
+**Outside services (Slack, Stripe, MongoDB, OpenAI, Google Sheets, ...): search the connector catalog before writing a node.** `blokctl catalog search <words>` lists ready connectors with their nodes; `blokctl add connector <name>` ejects their tested nodes into `nodes/` as code you own (pinned in `blok.lock`, packages added to `package.json`: run `bun install`) and prints the connection to create and bind with `"connect"`. `blokctl upgrade connector <name>` keeps your edits (3-way merge). Write your own node only when the catalog has none.
+
 ## 2. Authoring Custom Nodes (Canonical Version-First Folder Layout)
 
 Scaffold a node with `blokctl new node <domain/name@1> --runtime <nodejs|bun|python3|go|rust|java|kotlin|csharp|php|ruby|elixir|swift|dart>`.
@@ -109,6 +111,8 @@ blokctl runtime list                                     # Check installed host 
 blokctl blocks list                                      # See all 8 ready-made modular blocks
 blokctl add block @blok/<auth|billing|notifications|storage|queue|mail|webhooks|teams> --db <adapter>
 blokctl install @blok/stripe --require-provenance        # Install Layer 1 WASI 0.2 package
+blokctl catalog search <words>                           # Find a ready connector (Slack, Stripe, MongoDB, OpenAI, ...)
+blokctl add connector <name>[@version]                   # Eject its tested nodes into nodes/, pinned in blok.lock
 blokctl runtime add <lang> --endpoint http://127.0.0.1:<port>  # Optional: connect a remote Blok gRPC sidecar
 blokctl new node <domain/name@1> --runtime <nodejs|bun|python3|go|rust|java|kotlin|csharp|php|ruby|elixir|swift|dart>
 blokctl new workflow <name|group/name> --method POST --path /<route> --node <domain/name@1>

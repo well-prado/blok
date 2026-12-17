@@ -103,6 +103,8 @@ Before authoring custom nodes from scratch, check the built-in catalog (`blokctl
 | Multi-tenant workspaces/teams + RBAC | `@blok/teams` | `blokctl add block @blok/teams --db sql` | `teams/create@1` · `POST /teams` (`auth: required`) | `memory`, `sql`, `drizzle` |
 | Sandboxed Stripe charge (WASI 0.2 Layer 1) | `@blok/stripe` | `blokctl install @blok/stripe --require-provenance` | `stripe/charge@1` (runs in Wasmtime, zero host deps) | `runtime.wasi` |
 
+> **Outside services come from the connector catalog** (`well-prado/blok-catalog`): `blokctl catalog search <words>` lists ready connectors (Slack, Stripe, MongoDB, OpenAI, Google Sheets, ...) with their nodes; `blokctl add connector <name>[@version]` ejects their tested nodes into `nodes/` as app code (tracked in `blocks/<name>.block.json`, pinned in `blok.lock`, packages added to `package.json`) and prints the connection to bind; `blokctl upgrade connector <name>` merges a new version over local edits; `--from <folder|git URL>` or `BLOK_CATALOG` picks another catalog. Write a node for a service only when the catalog has none.
+
 > **Modular pluggable runtimes:** Always run `blokctl runtime list` first. Projects opt into runtimes in `blok.json`; if a required host runtime is missing or outdated, `blokctl` fails closed with OS-specific install commands.
 
 ---

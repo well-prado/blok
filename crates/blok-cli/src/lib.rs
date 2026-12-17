@@ -18,6 +18,9 @@ use blok_engine::HostBinaryProbe;
 use clap::{Parser, Subcommand};
 
 use crate::commands::build::cmd_build;
+use crate::commands::catalog::{
+    cmd_add_connector, cmd_catalog_search, cmd_remove_connector, cmd_upgrade_connector,
+};
 use crate::commands::cloud::{CloudDeployOptions, Tier, cmd_cloud_deploy, cmd_cloud_logs};
 use crate::commands::deploy::cmd_deploy_init;
 use crate::commands::dev::{DevOptions, ServeOptions, cmd_dev, cmd_serve};
@@ -110,7 +113,12 @@ pub enum Command {
         #[command(subcommand)]
         action: BlocksAction,
     },
-    /// Eject a Layer 2 modular block (`@blok/auth`, `@blok/billing`, `@blok/storage`, `@blok/teams`, ...).
+    /// Search the BLOK connector catalog (`Slack`, `Stripe`, `MongoDB`, `OpenAI`, ...).
+    Catalog {
+        #[command(subcommand)]
+        action: CatalogAction,
+    },
+    /// Eject a Layer 2 modular block (`@blok/auth`, ...) or a catalog connector into the app.
     Add {
         #[command(subcommand)]
         target: BlockAddTarget,
@@ -369,6 +377,17 @@ pub enum RuntimeAction {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum CatalogAction {
+    /// Connectors whose name, keywords, description or nodes hold every word.
+    Search {
+        words: Vec<String>,
+        /// A catalog folder or git URL (default: `BLOK_CATALOG`, else the official catalog).
+        #[arg(long)]
+        from: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 pub enum BlockAddTarget {
     Block {
         name: String,
@@ -377,16 +396,36 @@ pub enum BlockAddTarget {
         #[arg(long)]
         force: bool,
     },
+    /// A catalog connector, `name` or `name@version`.
+    Connector {
+        spec: String,
+        #[arg(long)]
+        from: Option<String>,
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
 pub enum BlockTarget {
-    Block { name: String },
+    Block {
+        name: String,
+    },
+    Connector {
+        spec: String,
+        #[arg(long)]
+        from: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
 pub enum BlockRemoveTarget {
     Block {
+        name: String,
+        #[arg(long)]
+        force: bool,
+    },
+    Connector {
         name: String,
         #[arg(long)]
         force: bool,
@@ -432,6 +471,9 @@ pub async fn execute_cli(
         Command::Blocks {
             action: BlocksAction::List,
         } => Ok(cmd_blocks_list()),
+        Command::Catalog {
+            action: CatalogAction::Search { words, from },
+        } => cmd_catalog_search(&words, from.as_deref()),
         Command::Add { .. } | Command::Upgrade { .. } | Command::Remove { .. } => {
             dispatch_block_cmd(dir, cli.command)
         }
@@ -528,12 +570,21 @@ fn dispatch_block_cmd(dir: &Path, command: Command) -> Result<String, BlokError>
                     force,
                 },
         } => cmd_add_block(dir, &name, &adapter, force),
+        Command::Add {
+            target: BlockAddTarget::Connector { spec, from, force },
+        } => cmd_add_connector(dir, &spec, from.as_deref(), force),
         Command::Upgrade {
             target: BlockTarget::Block { name },
         } => cmd_upgrade_block(dir, &name),
+        Command::Upgrade {
+            target: BlockTarget::Connector { spec, from },
+        } => cmd_upgrade_connector(dir, &spec, from.as_deref()),
         Command::Remove {
             target: BlockRemoveTarget::Block { name, force },
         } => cmd_remove_block(dir, &name, force),
+        Command::Remove {
+            target: BlockRemoveTarget::Connector { name, force },
+        } => cmd_remove_connector(dir, &name, force),
         _ => Err(BlokError::unexpected(
             "unexpected command in dispatch_block_cmd",
             "cli",
