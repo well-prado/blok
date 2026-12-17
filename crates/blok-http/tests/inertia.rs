@@ -422,3 +422,128 @@ fn the_checker_refuses_a_bad_component_and_an_unknown_redirect_value() {
     let msg = problems(json!({ "redirect": "/orders/${nope.id}" }));
     assert!(msg.contains("response redirect"), "{msg}");
 }
+
+// --- Part 2: deferred, optional, once, merge and scroll props (BLOK 2's page-step,
+// page-merge-once and page-scroll tests). ---
+
+const RULES: &str = r#"{ "deferred": { "default": ["stats"] }, "optional": ["audit"],
+    "once": ["plans"], "merge": ["feed"], "matchOn": ["feed.id"], "scroll": ["posts"] }"#;
+
+/// A page whose `stats` step runs only when the visit ships it, and whose `asked` prop shows
+/// `request.wants`.
+fn props_route() -> Route {
+    let wf: Workflow = serde_json::from_value(json!({
+        "name": "orders-show", "version": "1.0.0",
+        "trigger": { "http": { "method": "GET", "path": "/orders/:id" } },
+        "steps": [
+            { "name": "stats", "node": "data/map@1", "if": "${request.wants.stats}",
+              "inputs": { "total": 3 } },
+            { "name": "props", "node": "data/map@1", "inputs": {
+                "asked": "${request.wants}", "audit": "a", "plans": ["free"], "feed": [{ "id": 1 }],
+                "posts": { "data": [{ "id": 9 }], "previousPage": null, "nextPage": 2, "currentPage": 1 }
+            } }
+        ],
+        "result": { "stats": "${stats.total}", "asked": "${props.asked}", "audit": "${props.audit}",
+            "plans": "${props.plans}", "feed": "${props.feed}", "posts": "${props.posts}" },
+        "response": { "page": "Orders/Show", "props": serde_json::from_str::<Value>(RULES).unwrap() }
+    }))
+    .unwrap();
+    let (engine, _) = EngineBuilder::new()
+        .workflow("workflows/orders-show@1", wf.clone())
+        .build()
+        .unwrap();
+    Route { engine, wf }
+}
+
+/// An Inertia visit; `partial` headers make it a partial reload of `Orders/Show`.
+async fn visit(partial: &[(&str, &str)]) -> Value {
+    let mut headers = vec![("x-inertia", "true")];
+    if !partial.is_empty() {
+        headers.push(("x-inertia-partial-component", "Orders/Show"));
+    }
+    headers.extend_from_slice(partial);
+    let ans = call(&props_route(), &request("GET", &headers, ""), None).await;
+    assert_eq!(ans.status, 200, "{}", ans.body);
+    ans.body
+}
+
+#[tokio::test]
+async fn a_full_visit_holds_back_deferred_and_optional_props_and_announces_the_groups() {
+    let page = visit(&[]).await;
+    let props = &page["props"];
+    assert_eq!(
+        props["asked"],
+        json!({ "stats": false, "audit": false, "plans": true })
+    );
+    assert!(
+        props.get("stats").is_none() && props.get("audit").is_none(),
+        "{props}"
+    );
+    assert_eq!(props["plans"], json!(["free"]));
+    assert_eq!(page["deferredProps"], json!({ "default": ["stats"] }));
+    assert_eq!(
+        page["onceProps"],
+        json!({ "plans": { "prop": "plans", "expiresAt": null } })
+    );
+    assert_eq!(
+        page["scrollProps"],
+        json!({ "posts": { "pageName": "page", "previousPage": null, "nextPage": 2,
+            "currentPage": 1, "reset": false } })
+    );
+    // A full visit replaces every prop, so it carries no merge labels.
+    assert!(page.get("mergeProps").is_none() && page.get("matchPropsOn").is_none());
+}
+
+#[tokio::test]
+async fn the_partial_reload_for_a_group_runs_its_step_and_labels_the_merges() {
+    let page = visit(&[("x-inertia-partial-data", "stats")]).await;
+    assert_eq!(page["props"], json!({ "stats": 3, "errors": {} }));
+    assert!(page.get("deferredProps").is_none(), "{page}");
+    assert_eq!(page["mergeProps"], json!(["feed", "posts.data"]));
+    assert_eq!(page["matchPropsOn"], json!(["feed.id"]));
+    // An optional prop ships only when a reload names it.
+    let page = visit(&[("x-inertia-partial-data", "audit,asked")]).await;
+    assert_eq!(page["props"]["audit"], "a");
+    assert_eq!(page["props"]["asked"]["stats"], false);
+}
+
+#[tokio::test]
+async fn a_once_prop_the_client_holds_is_left_out_but_keeps_its_entry() {
+    let held = ("x-inertia-except-once-props", "plans");
+    let page = visit(&[]).await;
+    assert_eq!(page["props"]["plans"], json!(["free"]));
+    let headers = [("x-inertia", "true"), held];
+    let ans = call(&props_route(), &request("GET", &headers, ""), None).await;
+    assert!(ans.body["props"].get("plans").is_none(), "{}", ans.body);
+    assert_eq!(ans.body["props"]["asked"]["plans"], false);
+    assert_eq!(ans.body["onceProps"]["plans"]["prop"], "plans");
+    // A reload that names the prop wins over the header.
+    let page = visit(&[("x-inertia-partial-data", "plans"), held]).await;
+    assert_eq!(page["props"]["plans"], json!(["free"]));
+    // A reload that names nothing ships it, unless the client holds it.
+    let page = visit(&[("x-inertia-partial-except", "asked"), held]).await;
+    assert!(page["props"].get("plans").is_none(), "{page}");
+}
+
+#[tokio::test]
+async fn a_reset_drops_the_merge_labels_and_prepend_intent_moves_the_scroll_list() {
+    let page = visit(&[("x-inertia-reset", "feed,posts")]).await;
+    assert!(page.get("mergeProps").is_none(), "{page}");
+    assert!(page.get("matchPropsOn").is_none(), "{page}");
+    assert_eq!(page["scrollProps"]["posts"]["reset"], true);
+    let page = visit(&[("x-inertia-infinite-scroll-merge-intent", "prepend")]).await;
+    assert_eq!(page["mergeProps"], json!(["feed"]));
+    assert_eq!(page["prependProps"], json!(["posts.data"]));
+}
+
+#[test]
+fn the_checker_refuses_props_on_a_route_with_no_page() {
+    let wf = workflow("GET", &json!({ "props": { "once": ["plans"] } }));
+    let problems = EngineBuilder::new()
+        .workflow("workflows/orders-show@1", wf)
+        .build()
+        .err()
+        .map(|e| e.join("\n"))
+        .unwrap_or_default();
+    assert!(problems.contains("only a page has props"), "{problems}");
+}

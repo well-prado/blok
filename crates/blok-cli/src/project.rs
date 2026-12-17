@@ -357,6 +357,7 @@ fn response_schema() -> Value {
                 "pattern": "^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$",
                 "description": "The Inertia page component this route renders (\"Orders/Show\"); \"result\" is its props."
             },
+            "props": page_props_schema(),
             "redirect": {
                 "type": "string",
                 "description": "A path on this site to send the browser to instead (\"/orders/${order.id}\"): 302, or 303 after PUT, PATCH or DELETE."
@@ -379,6 +380,21 @@ fn response_schema() -> Value {
                     }
                 }
             }
+        }
+    })
+}
+
+/// How a page's props load (`"props"` next to `"page"`), in the protocol's own names.
+fn page_props_schema() -> Value {
+    let names = json!({ "type": "array", "items": { "type": "string" } });
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "description": "deferred and optional props skip the first visit (a step reads ${request.wants.<prop>}); once props ship until the client holds them; merge, prepend, deepMerge and matchOn merge on a partial reload; a scroll prop is { data, previousPage, nextPage, currentPage }.",
+        "properties": {
+            "deferred": { "type": "object", "additionalProperties": names, "description": "Group (\"default\") to the props the client loads after the first visit." },
+            "optional": names, "once": names, "merge": names, "prepend": names,
+            "deepMerge": names, "matchOn": names, "scroll": names
         }
     })
 }

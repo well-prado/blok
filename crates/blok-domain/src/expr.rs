@@ -157,6 +157,12 @@ impl Scope {
         self.entries.insert(key.into(), None);
     }
 
+    /// Marks `key` as a step its `if` skipped: reading it is absent, not an error, so a key of an
+    /// object `result` that reads it is left out.
+    pub fn skip(&mut self, key: &str) {
+        self.entries.insert(key.to_owned(), None);
+    }
+
     pub fn get_root(&self, key: &str) -> Option<&Value> {
         self.entries.get(key).and_then(Option::as_deref)
     }
@@ -414,6 +420,13 @@ pub fn read_path(path: &[String], scope: &Scope, workflow_id: &str) -> Result<Lo
         ));
     };
     let Some(mut current) = scope.get_root(root) else {
+        if scope
+            .entries
+            .get(root.as_str())
+            .is_some_and(Option::is_none)
+        {
+            return Ok(Lookup::Absent);
+        }
         return Err(BlokError::workflow_ref(
             format!(
                 "\"${{{}}}\" is not available at this point.",

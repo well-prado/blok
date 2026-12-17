@@ -5,12 +5,17 @@
 //! built on other assets gets 409 and reloads. A partial reload of the same component narrows the
 //! props with `X-Inertia-Partial-Data` and `X-Inertia-Partial-Except`; `errors` always ships.
 //!
-//! shortcut: no shared props, flash, error bags, deferred, merge, once or scroll props, and no SSR
-//! yet; they come back from BLOK 2 in the next parts of the port.
+//! `"props"` next to `"page"` (`blok_domain::PageProps`) holds deferred, optional and once props
+//! back, and labels merge, prepend, deep-merge, match-on and scroll props, as the protocol names
+//! them; a step reads `${request.wants.<prop>}` to compute a held-back prop only when it ships.
+//!
+//! shortcut: no shared props, flash, error bags or SSR yet; they come in the next parts of the
+//! port. `encryptHistory`, `clearHistory` and expiring once props are left out until an app asks.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use blok_domain::PageProps;
 use blok_engine::Logger;
 use serde_json::{Map, Value, json};
 
@@ -229,19 +234,178 @@ pub(crate) fn redirect(
     empty(if see_other { 303 } else { 302 }, headers)
 }
 
+/// What one request asks of a page: an Inertia visit or not and, on a partial reload of this
+/// component, the props it names (`Partial-Data`), drops (`Partial-Except`) and resets.
+pub(crate) struct Visit<'a> {
+    request: &'a HttpRequest,
+    component: &'a str,
+    inertia: bool,
+    partial: bool,
+    only: Vec<String>,
+    except: Vec<String>,
+    except_once: Vec<String>,
+    reset: Vec<String>,
+}
+
+impl<'a> Visit<'a> {
+    pub(crate) fn of(request: &'a HttpRequest, component: &'a str) -> Self {
+        let inertia = is_inertia(request);
+        let partial = inertia && header(request, "x-inertia-partial-component") == Some(component);
+        let list = |name: &str| {
+            if partial {
+                header_list(request, name)
+            } else {
+                Vec::new()
+            }
+        };
+        Self {
+            request,
+            component,
+            inertia,
+            partial,
+            only: list("x-inertia-partial-data"),
+            except: list("x-inertia-partial-except"),
+            except_once: header_list(request, "x-inertia-except-once-props"),
+            reset: list("x-inertia-reset"),
+        }
+    }
+
+    /// A partial reload that names `prop` (or a path in it), or names nothing and keeps it.
+    fn asks(&self, prop: &str) -> bool {
+        let names = |path: &String| path == prop || path.starts_with(&format!("{prop}."));
+        self.partial
+            && (self.only.is_empty() || self.only.iter().any(names))
+            && !self.except.iter().any(|p| p == prop)
+    }
+
+    /// A once prop ships unless the client says it holds it; a reload that names it wins.
+    fn wants_once(&self, prop: &str) -> bool {
+        if self.partial && !self.only.is_empty() {
+            return self.asks(prop);
+        }
+        !self.except_once.iter().any(|p| p == prop) && (!self.partial || self.asks(prop))
+    }
+
+    /// A reset path takes the merge label of its prop (`posts` resets `posts.data`).
+    fn resets(&self, label: &str) -> bool {
+        let root = label.split('.').next().unwrap_or(label);
+        self.reset.iter().any(|r| r == label || r == root)
+    }
+}
+
+/// `request.wants`: each deferred, optional and once prop, true when this visit ships it.
+pub(crate) fn wants(component: &str, rules: &PageProps, request: &HttpRequest) -> Value {
+    Value::Object(ships(&Visit::of(request, component), rules))
+}
+
+fn ships(at: &Visit, rules: &PageProps) -> Map<String, Value> {
+    let mut out = Map::new();
+    for prop in rules.lazy() {
+        let held = rules.deferred.values().flatten().chain(&rules.optional);
+        let lazy = held.into_iter().any(|p| p == prop);
+        let once = rules.once.contains(prop);
+        let yes = (!lazy || at.asks(prop)) && (!once || at.wants_once(prop));
+        out.insert(prop.clone(), Value::Bool(yes));
+    }
+    out
+}
+
+/// The page object's fields besides its props: the deferred groups (a full visit announces
+/// them), once entries, scroll cursors and, on a partial reload, the merge labels.
+fn prop_fields(at: &Visit, rules: &PageProps, props: &Map<String, Value>) -> Map<String, Value> {
+    let mut out = Map::new();
+    if !at.partial && !rules.deferred.is_empty() {
+        out.insert("deferredProps".to_owned(), json!(rules.deferred));
+    }
+    let once: Map<String, Value> = rules
+        .once
+        .iter()
+        .map(|p| (p.clone(), json!({ "prop": p, "expiresAt": null })))
+        .collect();
+    let scroll = scroll_props(at, rules, props);
+    for (key, map) in [("onceProps", once), ("scrollProps", scroll)] {
+        if !map.is_empty() {
+            out.insert(key.to_owned(), Value::Object(map));
+        }
+    }
+    if at.partial {
+        out.extend(merge_labels(at, rules));
+    }
+    out
+}
+
+/// A scroll prop's cursors, read from its value (`{ data, previousPage, nextPage, .. }`).
+fn scroll_props(at: &Visit, rules: &PageProps, props: &Map<String, Value>) -> Map<String, Value> {
+    let mut out = Map::new();
+    for prop in &rules.scroll {
+        let Some(Value::Object(value)) = props.get(prop) else {
+            continue;
+        };
+        let field = |key: &str| value.get(key).cloned().unwrap_or(Value::Null);
+        let page_name = value
+            .get("pageName")
+            .cloned()
+            .unwrap_or_else(|| json!("page"));
+        let entry = json!({
+            "pageName": page_name,
+            "previousPage": field("previousPage"),
+            "nextPage": field("nextPage"),
+            "currentPage": field("currentPage"),
+            "reset": at.resets(prop),
+        });
+        out.insert(prop.clone(), entry);
+    }
+    out
+}
+
+/// Merge labels, on a partial reload only (a full visit replaces every prop) and without the
+/// reset ones; a scroll prop's list appends, or goes first on the client's `prepend` intent.
+fn merge_labels(at: &Visit, rules: &PageProps) -> Map<String, Value> {
+    let kept = |list: &[String]| -> Vec<String> {
+        list.iter().filter(|p| !at.resets(p)).cloned().collect()
+    };
+    let (mut merge, mut prepend) = (kept(&rules.merge), kept(&rules.prepend));
+    let intent = header(at.request, "x-inertia-infinite-scroll-merge-intent");
+    for prop in rules.scroll.iter().filter(|p| !at.resets(p)) {
+        let label = format!("{prop}.data");
+        if intent == Some("prepend") {
+            prepend.push(label);
+        } else {
+            merge.push(label);
+        }
+    }
+    let match_on = rules.match_on.iter().filter(|key| {
+        let path = key.rsplit_once('.').map_or(key.as_str(), |(path, _)| path);
+        !at.resets(path)
+    });
+    let mut out = Map::new();
+    for (key, list) in [
+        ("mergeProps", merge),
+        ("prependProps", prepend),
+        ("deepMergeProps", kept(&rules.deep_merge)),
+        ("matchPropsOn", match_on.cloned().collect()),
+    ] {
+        if !list.is_empty() {
+            out.insert(key.to_owned(), json!(list));
+        }
+    }
+    out
+}
+
 /// A page route's answer, from the run's answer (its status, headers and `result`, the props).
 pub(crate) fn page(
     ans: HttpAnswer,
-    component: &str,
-    request: &HttpRequest,
+    at: &Visit,
+    rules: &PageProps,
     url: &str,
     setup: &Inertia,
     log: &dyn Logger,
 ) -> HttpAnswer {
+    let (request, component) = (at.request, at.component);
     let version = setup.version();
     let mut headers = ans.headers;
     let stale = header(request, "x-inertia-version").is_some_and(|v| v != version);
-    if is_inertia(request) && request.method.eq_ignore_ascii_case("GET") && stale {
+    if at.inertia && request.method.eq_ignore_ascii_case("GET") && stale {
         // No `X-Inertia` here: the client reads a 409 carrying it as a protocol error.
         headers.push(("X-Inertia-Location".to_owned(), url.to_owned()));
         headers.push(("X-Inertia-Version".to_owned(), version));
@@ -252,14 +416,22 @@ pub(crate) fn page(
         Value::Null => Map::new(),
         _ => return not_an_object(component),
     };
-    let page = json!({
-        "component": component,
-        "props": narrow(props, component, request),
-        "url": url,
-        "version": version,
-    });
+    let mut props = narrow(props, at);
+    for (prop, ships) in ships(at, rules) {
+        if ships == Value::Bool(false) {
+            props.remove(&prop);
+        }
+    }
+    let mut page = prop_fields(at, rules, &props);
+    page.extend([
+        ("component".to_owned(), json!(component)),
+        ("props".to_owned(), Value::Object(props)),
+        ("url".to_owned(), json!(url)),
+        ("version".to_owned(), json!(version)),
+    ]);
+    let page = Value::Object(page);
     headers.push(("Vary".to_owned(), "X-Inertia".to_owned()));
-    if is_inertia(request) {
+    if at.inertia {
         headers.push(("X-Inertia".to_owned(), "true".to_owned()));
         return HttpAnswer {
             status: ans.status,
@@ -295,23 +467,16 @@ fn not_an_object(component: &str) -> HttpAnswer {
 
 /// The props a partial reload of this component asked for: `Partial-Data` keeps those paths,
 /// then `Partial-Except` drops paths; `errors` (`{}` when none) always ships.
-fn narrow(
-    mut props: Map<String, Value>,
-    component: &str,
-    request: &HttpRequest,
-) -> Map<String, Value> {
+fn narrow(mut props: Map<String, Value>, at: &Visit) -> Map<String, Value> {
     let errors = props.remove("errors").unwrap_or_else(|| json!({}));
-    let partial =
-        is_inertia(request) && header(request, "x-inertia-partial-component") == Some(component);
-    let mut out = if partial {
-        let only = header_list(request, "x-inertia-partial-data");
-        let mut kept = if only.is_empty() {
+    let mut out = if at.partial {
+        let mut kept = if at.only.is_empty() {
             props
         } else {
-            pick(&props, &only)
+            pick(&props, &at.only)
         };
-        for path in header_list(request, "x-inertia-partial-except") {
-            remove(&mut kept, &path);
+        for path in &at.except {
+            remove(&mut kept, path);
         }
         kept
     } else {

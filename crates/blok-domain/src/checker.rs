@@ -258,6 +258,9 @@ struct WorkflowChecker<'a> {
     names: BTreeSet<String>,
     fails: BTreeMap<String, String>,
     returns: Option<JsonSchema>,
+    /// Steps an `if` may skip, by name: a key of an object `result` may still read one (a
+    /// page's deferred prop), since a key that reads nothing is left out.
+    skippable: Visible,
 }
 
 impl<'a> WorkflowChecker<'a> {
@@ -284,6 +287,7 @@ impl<'a> WorkflowChecker<'a> {
             names: BTreeSet::new(),
             fails: BTreeMap::new(),
             returns: None,
+            skippable: Visible::new(),
         }
     }
 
@@ -306,7 +310,13 @@ impl<'a> WorkflowChecker<'a> {
         let visible = self.walk(&self.workflow.steps, visible, true, true, false, lookup);
 
         if let Some(result) = &self.workflow.result {
-            self.returns = Some(self.check_value(result, None, &visible, "result", LOOSE));
+            let mut at_end = visible.clone();
+            if result.is_object() {
+                for (name, shape) in std::mem::take(&mut self.skippable) {
+                    at_end.entry(name).or_insert(shape);
+                }
+            }
+            self.returns = Some(self.check_value(result, None, &at_end, "result", LOOSE));
         } else if let Some(prev) = visible.get("prev") {
             self.returns.clone_from(prev);
         } else {
@@ -604,6 +614,7 @@ impl<'a> WorkflowChecker<'a> {
             if visible.contains_key("prev") {
                 visible.insert("prev".to_owned(), None);
             }
+            self.skippable.insert(step.name.clone(), result_shape);
         } else {
             visible.insert(step.name.clone(), result_shape.clone());
             visible.insert("prev".to_owned(), result_shape);
@@ -1086,6 +1097,12 @@ impl<'a> WorkflowChecker<'a> {
             self.problems.push(format!(
                 "response page \"{page}\": is not a component name (`Orders/Show`: letters, digits, `_` and `-`, joined by `/`)."
             ));
+        }
+        if !response.props.is_empty() && response.page.is_none() {
+            self.problems.push(
+                "response props: only a page has props; set \"page\" or remove \"props\"."
+                    .to_owned(),
+            );
         }
         if let Some(to) = &response.redirect {
             self.check_value(

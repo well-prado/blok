@@ -45,7 +45,7 @@ pub use ir::{
     Trigger, WaitEntry, WaitSpec, Workflow, parse_duration_ms, parse_rfc3339_ms, tool_name,
     workflow_id,
 };
-pub use response::{Cookie, HttpResponse, SameSite};
+pub use response::{Cookie, HttpResponse, PageProps, SameSite};
 pub use runtime::{
     BinaryCheckOutcome, EnabledRuntimeConfig, HostBinaryRequirement, HostOs, InstallHints,
     ProjectReadinessReport, ProjectRuntimeConfig, RUNTIME_BUN, RUNTIME_CSHARP, RUNTIME_DART,

@@ -51,6 +51,10 @@ pub(crate) fn answer(
     );
     if let Some(page) = &response.page {
         http.insert("page".to_owned(), Value::String(page.clone()));
+        if !response.props.is_empty() {
+            let props = serde_json::to_value(&response.props).unwrap_or(Value::Null);
+            http.insert("props".to_owned(), props);
+        }
     }
     let to = match &response.redirect {
         Some(template) => rendered(template, scope, wf_id, "redirect")?,

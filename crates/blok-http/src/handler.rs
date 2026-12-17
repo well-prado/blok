@@ -10,7 +10,7 @@ use blok_domain::error::{
     CODE_INVALID_INPUT, CODE_INVALID_SIGNATURE, CODE_NOT_IMPLEMENTED, CODE_WORKER_LOST,
 };
 use blok_domain::{
-    AuthMode, AuthPolicy, HttpMethod, JsonSchema, Principal, SignatureConfig, Workflow,
+    AuthMode, AuthPolicy, HttpMethod, JsonSchema, PageProps, Principal, SignatureConfig, Workflow,
 };
 use blok_engine::{CallOptions, Clock, Engine, Logger, NoopLogger, RunJournal, SystemClock};
 use serde::{Deserialize, Serialize};
@@ -93,6 +93,8 @@ pub struct HttpBinding {
     pub rate_limit: Option<Arc<RateLimiter>>,
     /// The query string's schema (`"query"` on the trigger).
     pub query: Option<JsonSchema>,
+    /// The Inertia page this route renders and how its props load, for `request.wants`.
+    pub page: Option<(String, PageProps)>,
 }
 
 /// Host-provided authentication port (JWT, session cookie, `BetterAuth`, Clerk, etc.).
@@ -199,6 +201,10 @@ pub fn http_binding(
         idempotency,
         rate_limit,
         query: http.query.clone(),
+        page: workflow
+            .response
+            .as_ref()
+            .and_then(|r| Some((r.page.clone()?, r.props.clone()))),
     }))
 }
 
@@ -268,16 +274,24 @@ pub async fn answer(
         ..CallOptions::default()
     };
     match engine
-        .call_with_options(
-            &binding.workflow_id,
-            build_request_payload(request),
-            call_opts,
-        )
+        .call_with_options(&binding.workflow_id, payload(binding, request), call_opts)
         .await
     {
         Ok(out) => respond(binding.success, out, request, options),
         Err(err) => error_to_answer(binding, &err, options),
     }
+}
+
+/// The run's `request`; a page route's also says which lazy props the visit asks for.
+fn payload(binding: &HttpBinding, request: &HttpRequest) -> Value {
+    let mut payload = build_request_payload(request);
+    if let (Some((component, props)), Value::Object(map)) = (&binding.page, &mut payload) {
+        map.insert(
+            "wants".to_owned(),
+            inertia::wants(component, props, request),
+        );
+    }
+    payload
 }
 
 /// The run's answer: a `redirect`, an Inertia `page` with the result as its props, or the result.
@@ -289,6 +303,12 @@ pub(crate) fn respond(
 ) -> HttpAnswer {
     let redirect = take_http_field(&mut out, "redirect");
     let page = take_http_field(&mut out, "page");
+    let rules = out
+        .get_mut("$http")
+        .and_then(Value::as_object_mut)
+        .and_then(|http| http.remove("props"))
+        .and_then(|v| serde_json::from_value::<PageProps>(v).ok())
+        .unwrap_or_default();
     let ans = unwrap_http_response(success, out);
     if let Some(to) = redirect {
         return inertia::redirect(ans.headers, &to, request);
@@ -298,7 +318,8 @@ pub(crate) fn respond(
     };
     let setup = options.inertia.clone().unwrap_or_default();
     let url = options.url.as_deref().unwrap_or("/");
-    inertia::page(ans, &component, request, url, &setup, options.log.as_ref())
+    let at = inertia::Visit::of(request, &component);
+    inertia::page(ans, &at, &rules, url, &setup, options.log.as_ref())
 }
 
 fn take_http_field(out: &mut Value, key: &str) -> Option<String> {
@@ -615,6 +636,7 @@ mod tests {
             idempotency: None,
             rate_limit: None,
             query: None,
+            page: None,
         }
     }
 

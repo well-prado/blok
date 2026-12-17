@@ -1368,6 +1368,7 @@ impl Engine {
         if let Some(cond) = &step.condition
             && !eval_condition(cond, scope, wf_id)?
         {
+            scope.skip(&step.name);
             return Ok(());
         }
         // Only a stored plan can name a node that is gone: loaded workflows are checked at build.

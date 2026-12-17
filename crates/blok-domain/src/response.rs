@@ -17,10 +17,57 @@ pub struct HttpResponse {
     /// The Inertia page component this route renders (`Orders/Show`); the `result` is its props.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<String>,
+    /// How the page's props load and merge.
+    #[serde(default, skip_serializing_if = "PageProps::is_empty")]
+    pub props: PageProps,
     /// A path on this site to send the browser to instead (a `${}` template; one that renders to
     /// nothing redirects nowhere): 302, or 303 after PUT, PATCH or DELETE.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redirect: Option<String>,
+}
+
+/// How an Inertia page's props load, named as the protocol's page object names them. `deferred`
+/// (group to props) and `optional` props skip the first visit: a deferred one loads with the
+/// partial reload the client makes for its group, an optional one only when a reload asks for
+/// it. A `once` prop ships until the client says it holds it. On a partial reload `merge` props
+/// append to what the client has, `prepend` ones go first, `deepMerge` ones merge objects, and
+/// `matchOn` (`feed.id`) merges list items by that key. A `scroll` prop is a page of an infinite
+/// list: `{ data, previousPage, nextPage, currentPage, pageName? }`. A step reads
+/// `${request.wants.<prop>}` to compute a deferred, optional or once prop only when it ships.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PageProps {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub deferred: BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub optional: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub once: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merge: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prepend: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deep_merge: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub match_on: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scroll: Vec<String>,
+}
+
+impl PageProps {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The props a step may leave out until the client asks for them.
+    pub fn lazy(&self) -> impl Iterator<Item = &String> {
+        self.deferred
+            .values()
+            .flatten()
+            .chain(&self.optional)
+            .chain(&self.once)
+    }
 }
 
 /// An Inertia component name: segments of letters, digits, `_` and `-`, joined by `/`.
