@@ -1,0 +1,19 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "DeploysList",
+  "description": "A project's last 100 deploys, newest first.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/v1/projects/:id/deploys",
+      "status": 200,
+      "auth": { "mode": "required" },
+      "errors": { "not_found": 404 }
+    }
+  },
+  "steps": [
+    { "name": "read", "node": "core/deploy-read@1", "inputs": { "project_id": "${request.params.id}" } }
+  ],
+  "result": { "deploys": "${read.deploys}" }
+}

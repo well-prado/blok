@@ -1,0 +1,12 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "AuthSignupStatus",
+  "description": "Whether signup is still open: { open: true } until the owner exists, so the panel shows signup or login.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": { "method": "GET", "path": "/auth/signup", "status": 200 }
+  },
+  "steps": [
+    { "name": "status", "node": "core/signup-status@1" }
+  ]
+}
