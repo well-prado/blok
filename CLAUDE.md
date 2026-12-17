@@ -19,6 +19,7 @@ blokctl runtime add go --endpoint http://127.0.0.1:9001  # Optional: wire a REMO
 blokctl init <app> --runtimes runtime.wasi,runtime.nodejs,runtime.bun,runtime.python3  # Creates ./<app>; omit <app> to initialize the current directory
 blokctl blocks list                                      # Inspect 8 official ejectable modular blocks
 blokctl add block @blok/auth --db sql                    # Eject modular block (also: billing, notifications, storage, queue, mail, webhooks, teams)
+blokctl add spa                                          # Inertia page app client: client/ (React + Vite + @blokjs/inertia-client), home page at /; dev runs its Vite
 blokctl install @blok/stripe --require-provenance        # Install Layer 1 SRI-verified WASI 0.2 package into blok.lock
 blokctl catalog search <words> && blokctl add connector <name>  # Ready connectors (Slack, Stripe, MongoDB, OpenAI, ...) ejected into nodes/, pinned in blok.lock
 blokctl add recipe <name>                                # Whole features: crud-api, webhook-to-slack, signup-with-team, recurring-billing (workflows, queries, numbered migrations)

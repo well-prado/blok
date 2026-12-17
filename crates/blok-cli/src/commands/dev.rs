@@ -343,6 +343,7 @@ pub async fn cmd_dev(
         ServeApp::from(bundle)
     };
     app.router = Observability::mount(app.router, readiness);
+    let client = super::client::start_dev(project_dir, opts.port);
     let out = run_http_server(
         &opts.host,
         opts.port,
@@ -354,6 +355,7 @@ pub async fn cmd_dev(
         app,
     )
     .await;
+    super::client::stop_dev(client, project_dir).await;
     flush_traces(trace.as_ref()).await;
     out
 }

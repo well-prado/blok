@@ -22,6 +22,7 @@ use crate::commands::catalog::{
     cmd_add_connector, cmd_add_recipe, cmd_catalog_search, cmd_remove_connector,
     cmd_upgrade_connector,
 };
+use crate::commands::client::cmd_add_spa;
 use crate::commands::cloud::{CloudDeployOptions, Tier, cmd_cloud_deploy, cmd_cloud_logs};
 use crate::commands::deploy::cmd_deploy_init;
 use crate::commands::dev::{DevOptions, ServeOptions, cmd_dev, cmd_serve};
@@ -418,6 +419,12 @@ pub enum BlockAddTarget {
         #[arg(long)]
         force: bool,
     },
+    /// A page app's client: `client/` (React, Vite and the BLOK Inertia plugin, building into
+    /// `public/`) and a home page at `/`.
+    Spa {
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -590,6 +597,9 @@ fn dispatch_block_cmd(dir: &Path, command: Command) -> Result<String, BlokError>
         Command::Add {
             target: BlockAddTarget::Recipe { spec, from, force },
         } => cmd_add_recipe(dir, &spec, from.as_deref(), force),
+        Command::Add {
+            target: BlockAddTarget::Spa { force },
+        } => cmd_add_spa(dir, force),
         Command::Upgrade {
             target: BlockTarget::Block { name },
         } => cmd_upgrade_block(dir, &name),
