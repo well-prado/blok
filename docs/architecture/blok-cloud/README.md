@@ -12,6 +12,16 @@ Both are shallow clones in BLOK Forge (`blok-forge/.blok/clones/{ubicloud,omicro
 there as projects `ubicloud` and `omicron`. Every claim in the maps cites `path:line` in those clones. Nine of
 those citations were checked by hand against the code on 2026-12-11.
 
+On 2026-12-16 a second round asked how BLOK Cloud could feel as easy as Vercel or Laravel Cloud, run on Azure
+Container Apps in Deskree's subscription. The proposal is [azure.md](azure.md). It rests on three more source
+maps, whose clones are also in Forge and TOS:
+
+- [reference-paas.md](reference-paas.md): Dokku, Coolify and Dokploy (deploys, previews, rollback).
+- [reference-serverless.md](reference-serverless.md): Knative Serving, the KEDA HTTP add-on and kamal-proxy
+  (scale from zero, revisions, the edge swap).
+- [reference-nitric-azure.md](reference-nitric-azure.md): Nitric's Azure provider (a framework on Container
+  Apps, and what a Contributor cannot do).
+
 ## The engine: what the control plane needs from BLOK's journal
 
 Both control planes are durable state machines on one SQL database. Ubicloud drives each resource with a
