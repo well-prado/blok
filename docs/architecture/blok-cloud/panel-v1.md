@@ -20,7 +20,7 @@ These are the acceptance tests, run against Azure, with nothing done by hand bet
 10. **Hibernate apps are woken by the clock** for due runs and cron fire times (azure.md §4.2).
 
 **Acceptance apps:**
-- **The gateway** at its current `main`, on Always-on, with the fake Asaas (`fake-asaas/`) and test connection values, deployed by GitHub push: all 35 migrations apply, `/ready` answers 200, the minute crons write, and rollback and the domain flow work. It is deleted afterwards. The real move is the user's.
+- **The gateway** at its current `main`, on Always-on, with the fake Asaas (`fake-asaas/`) and test connection values, deployed by GitHub push: every migration applies (42 at main on 2026-12-17), `/ready` answers 200, the minute crons write, and rollback and the domain flow work. It is deleted afterwards. The real move is the user's.
 - **A `blokctl init` app** on Hibernate, woken by the clock for a due `wait`.
 
 ## 2. Architecture
