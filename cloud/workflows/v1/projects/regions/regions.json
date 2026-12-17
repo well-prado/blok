@@ -1,0 +1,12 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "ProjectsRegions",
+  "description": "The regions a project can run in.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": { "method": "GET", "path": "/v1/regions", "status": 200, "auth": { "mode": "required" } }
+  },
+  "steps": [
+    { "name": "regions", "node": "core/regions@1" }
+  ]
+}

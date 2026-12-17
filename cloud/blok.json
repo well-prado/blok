@@ -1,0 +1,11 @@
+{
+  "name": "cloud",
+  "version": "0.1.0",
+  "runtimes": {
+    "enabled": {
+      "runtime.bun": {}
+    }
+  },
+  "env": ["BLOK_CLOUD_BASE_IMAGE", "BLOKCTL_PATH"],
+  "redact": ["value", "connections", "log_link"]
+}

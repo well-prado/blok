@@ -1,0 +1,17 @@
+{
+  "name": "@blok/auth",
+  "slug": "auth",
+  "version": "2.3.0",
+  "adapter": "sql",
+  "files": {
+    "nodes/v1/auth/profile/profile.contract.json": "sha256:f0a23dc1ecb82167fad616f55ed32e1a975559e0a697b9b4186b760918024f0f",
+    "nodes/v1/auth/profile/profile.mjs": "sha256:4aeffd0fb5658c3c513bc4fe6ab274729f918de5c98e04bf0799041c1ab51de6",
+    "nodes/v1/auth/refresh/refresh.contract.json": "sha256:669c5a92eef6673fefb2a4df466eff0c7b281779b0f1e26700dc77ed969de443",
+    "nodes/v1/auth/refresh/refresh.mjs": "sha256:da74b35fec8b29caa8b4527d25d434fc6f0db1faee6cd1475db33a0454fcf5bd",
+    "nodes/v1/auth/verify-credentials/verify-credentials.contract.json": "sha256:047fc7b75da4f72024b4ec7ed8cba345e05004026ef0630acdfbbd3b44bdd2f1",
+    "nodes/v1/auth/verify-credentials/verify-credentials.mjs": "sha256:d26a26a00532c910d278b3bf918bf6dfeefeeee763908dd068db86c5a6cb585b",
+    "workflows/v1/auth/login/login.json": "sha256:8af83a9b4a5649ae44c6a1426b6fa0a0a1950264fc7162e185870bd2688710f9",
+    "workflows/v1/auth/me/me.json": "sha256:2059d52bf088a9374e866db5ae3c42e671eb4d3b7093090b1fc1e414d9aefede",
+    "workflows/v1/auth/refresh/refresh.json": "sha256:9b464fe868d8cdce9ec64ffab5e19b0a7dd661dfab8f3495942295ca59d27106"
+  }
+}

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use axum::extract::{Request, State};
-use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -492,7 +492,9 @@ fn attach_public_and_cors(
     cors_origins: Vec<String>,
 ) -> Router {
     if let Some(dir) = public_dir {
-        router = router.fallback(move |uri: Uri| serve_public_spa(dir.clone(), uri));
+        router = router.fallback(move |method: Method, headers: HeaderMap, uri: Uri| {
+            serve_public_spa(dir.clone(), method, headers, uri)
+        });
     }
     if !cors_origins.is_empty() {
         router = router.layer(middleware::from_fn_with_state(
@@ -577,19 +579,37 @@ mod tests {
             .unwrap()
             .into_router();
 
+        let nav = "text/html,application/xhtml+xml,*/*;q=0.8";
         for uri in ["/", "/workspaces/acme/issues"] {
+            let req = Request::get(uri).header("accept", nav);
             let r = app
                 .clone()
-                .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+                .oneshot(req.body(Body::empty()).unwrap())
                 .await
                 .unwrap();
             assert_eq!(r.status(), StatusCode::OK);
         }
-        let missing = app
-            .oneshot(Request::get("/api/missing").body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        // Only a browser navigation gets the page: an API call to an unknown route gets JSON.
+        for (method, accept, uri) in [
+            ("GET", nav, "/api/missing"),
+            ("GET", "application/json", "/v1/nope"),
+            ("GET", "*/*", "/v1/projects/x/nope"),
+            ("POST", nav, "/auth/nope"),
+        ] {
+            let req = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("accept", accept);
+            let r = app
+                .clone()
+                .oneshot(req.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::NOT_FOUND, "{method} {uri}");
+            let body = axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap();
+            let json: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(json["error"], "not_found", "{method} {uri}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

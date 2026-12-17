@@ -1,0 +1,34 @@
+{
+  "id": "github/manifest@1",
+  "description": "The GitHub App manifest form (action URL and manifest JSON) for this control plane, with a one-time state stored for the return.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "public_url": {
+        "type": "string"
+      }
+    }
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string"
+      },
+      "manifest": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "action",
+      "manifest"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "public_url_missing"
+  ],
+  "effects": [
+    "db"
+  ]
+}

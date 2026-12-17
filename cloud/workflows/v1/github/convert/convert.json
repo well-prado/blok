@@ -1,0 +1,36 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "GitHubConvert",
+  "description": "The panel's /github/created page posts GitHub's code and the state here: the App is created and its keys sealed. Answers { app_slug, install_url }.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/v1/github/convert",
+      "status": 201,
+      "auth": {
+        "mode": "required"
+      },
+      "errors": {
+        "invalid_input": 400,
+        "state_invalid": 400,
+        "github_error": 502,
+        "root_key_invalid": 500
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "convert",
+      "node": "github/convert@1",
+      "inputs": {
+        "actor": "${auth.subject}",
+        "code": "${request.body.code}",
+        "state": "${request.body.state}"
+      },
+      "connect": {
+        "root-key": "root-key"
+      }
+    }
+  ]
+}

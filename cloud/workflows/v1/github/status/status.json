@@ -1,0 +1,30 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "GitHubStatus",
+  "description": "{ connected, app_slug, install_url, installations, token_fallback }.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/v1/github/status",
+      "status": 200,
+      "auth": {
+        "mode": "required"
+      },
+      "errors": {
+        "root_key_invalid": 500,
+        "unseal_failed": 500
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "status",
+      "node": "github/status@1",
+      "connect": {
+        "root-key": "root-key",
+        "github-token": "github-token"
+      }
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "ProjectsUsage",
+  "description": "Counts of projects by status and of deploys; cost is null for now.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": { "method": "GET", "path": "/v1/usage/summary", "status": 200, "auth": { "mode": "required" } }
+  },
+  "steps": [
+    { "name": "usage", "node": "core/usage-summary@1" }
+  ]
+}

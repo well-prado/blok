@@ -1,0 +1,46 @@
+{
+  "id": "logs/runtime@1",
+  "description": "The project's console lines after `after` (RFC 3339), filtered by text (q) and level (all or warn), with the `after` of the next poll. Empty while the app sleeps.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "project_id": {
+        "type": "string"
+      },
+      "after": {},
+      "q": {},
+      "level": {}
+    },
+    "required": [
+      "project_id"
+    ]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "lines": {
+        "type": "array"
+      },
+      "next": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "lines",
+      "next"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "not_found",
+    "azure_not_configured"
+  ],
+  "effects": [
+    "db.read"
+  ],
+  "connections": {
+    "azure": {
+      "provider": "azure"
+    }
+  }
+}

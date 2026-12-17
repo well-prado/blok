@@ -1,0 +1,28 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "GitHubManifest",
+  "description": "The GitHub App manifest form the panel posts to GitHub: { action, manifest }, with a one-time state.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/v1/github/manifest",
+      "status": 200,
+      "auth": {
+        "mode": "required"
+      },
+      "errors": {
+        "public_url_missing": 500
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "manifest",
+      "node": "github/manifest@1",
+      "inputs": {
+        "public_url": "${env.BLOK_PUBLIC_URL}"
+      }
+    }
+  ]
+}

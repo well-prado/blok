@@ -1,0 +1,54 @@
+{
+  "id": "clock/tick@1",
+  "description": "Each minute, for every Hibernate project: reads its tenant database (runs due within 75 s, queued jobs) and its live deploy's crons, and wakes the app with GET /ready when one is due. Reads only: clock/record stores the wakes it answers (planned ones too).",
+  "input": {
+    "type": "object",
+    "properties": {}
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "now": {
+        "type": "string"
+      },
+      "checked": {
+        "type": "integer"
+      },
+      "projects": {
+        "type": "array"
+      },
+      "wakes": {
+        "type": "array"
+      },
+      "woke": {
+        "type": "array"
+      },
+      "errors": {
+        "type": "array"
+      }
+    },
+    "required": [
+      "now",
+      "checked",
+      "projects",
+      "wakes",
+      "woke",
+      "errors"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "root_key_invalid",
+    "unseal_failed"
+  ],
+  "effects": [
+    "db.read",
+    "http"
+  ],
+  "timeoutMs": 110000,
+  "connections": {
+    "root-key": {
+      "provider": "root-key"
+    }
+  }
+}

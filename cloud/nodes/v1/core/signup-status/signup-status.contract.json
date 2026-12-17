@@ -1,0 +1,15 @@
+{
+  "id": "core/signup-status@1",
+  "description": "Whether signup is still open (no user yet), so the panel shows the first-run signup or the login.",
+  "input": { "type": "object", "properties": {} },
+  "output": {
+    "type": "object",
+    "properties": {
+      "open": { "type": "boolean" }
+    },
+    "required": ["open"],
+    "additionalProperties": false
+  },
+  "errors": [],
+  "effects": ["db.read"]
+}

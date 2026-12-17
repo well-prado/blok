@@ -1,0 +1,53 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "SettingsStage",
+  "description": "Stages settings edits (branch, root_dir, plan, env[], connections{}), merged into what is staged; answers the settings as GET /v1/projects/:id/settings does.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "PATCH",
+      "path": "/v1/projects/:id/pending",
+      "status": 200,
+      "auth": {
+        "mode": "required"
+      },
+      "errors": {
+        "invalid_input": 400,
+        "not_found": 404,
+        "pending_changed": 409,
+        "root_key_invalid": 500,
+        "unseal_failed": 500,
+        "envelope_invalid": 400,
+        "plan_change_unsupported": 409
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "stage",
+      "node": "core/pending-stage@1",
+      "inputs": {
+        "actor": "${auth.subject}",
+        "project_id": "${request.params.id}",
+        "branch": "${request.body.branch}",
+        "root_dir": "${request.body.root_dir}",
+        "plan": "${request.body.plan}",
+        "env": "${request.body.env}",
+        "connections": "${request.body.connections}"
+      },
+      "connect": {
+        "root-key": "root-key"
+      }
+    },
+    {
+      "name": "settings",
+      "node": "core/settings-get@1",
+      "inputs": {
+        "project_id": "${stage.project_id}"
+      },
+      "connect": {
+        "root-key": "root-key"
+      }
+    }
+  ]
+}

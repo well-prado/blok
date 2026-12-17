@@ -1,0 +1,28 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "AuthSignup",
+  "description": "First run only: creates the owner account and signs it in (the same answer as POST /auth/login). 409 signup_closed once any user exists.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/auth/signup",
+      "status": 201,
+      "rateLimit": { "limit": 10, "per": "1m", "by": "ip" },
+      "errors": { "invalid_input": 400, "signup_closed": 409, "invalid_credentials": 401 }
+    }
+  },
+  "steps": [
+    {
+      "name": "owner",
+      "node": "core/signup@1",
+      "inputs": { "email": "${request.body.email}", "password": "${request.body.password}" }
+    },
+    {
+      "name": "session",
+      "node": "auth/verify-credentials@1",
+      "inputs": { "email": "${request.body.email}", "password": "${request.body.password}", "allowSignup": false },
+      "connect": { "jwt": "jwt" }
+    }
+  ]
+}

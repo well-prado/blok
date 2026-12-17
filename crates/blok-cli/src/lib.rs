@@ -4,6 +4,16 @@
 //! accepts `HostBinaryProbe` via DIP for deterministic testing across simulated host OSes.
 #![forbid(unsafe_code)]
 
+/// `eprintln!` that hands stderr the whole line in one write. std's writes each format piece
+/// apart (stderr is unbuffered), so container logs showed one line as several entries.
+macro_rules! eprintln {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let line = format!("{}\n", format_args!($($arg)*));
+        let _ = std::io::stderr().lock().write_all(line.as_bytes());
+    }};
+}
+
 pub mod agent_docs;
 pub mod commands;
 pub mod project;

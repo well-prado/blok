@@ -1,0 +1,57 @@
+{
+  "id": "build/start@1",
+  "description": "Takes a queued deploy for the deploy job: marks it building and writes once what the later steps only read: the project's JWT secret and its database row (on the tier's server, with a sealed password), and for a rollback the target deploy's image. Answers skip when the deploy or its project is gone, it is no longer queued, or a newer deploy of the project replaces it (marked superseded). mode is build or rollback.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "deploy_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "deploy_id"
+    ]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "skip": {
+        "type": "boolean"
+      },
+      "mode": {
+        "type": "string"
+      },
+      "reason": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "skip",
+      "mode",
+      "reason"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "plan_change_unsupported",
+    "rollback_target_missing",
+    "database_not_configured",
+    "root_key_invalid"
+  ],
+  "effects": [
+    "db"
+  ],
+  "connections": {
+    "root-key": {
+      "provider": "root-key"
+    },
+    "pg-public": {
+      "provider": "postgres",
+      "optional": true
+    },
+    "pg-private": {
+      "provider": "postgres",
+      "optional": true
+    }
+  }
+}

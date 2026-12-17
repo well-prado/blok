@@ -1,0 +1,19 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "SettingsPublicKey",
+  "description": "The public key the panel envelopes each secret value with before sending it, so no secret reaches the run journal in plain text.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/v1/keys/public",
+      "status": 200,
+      "auth": { "mode": "required" },
+      "errors": { "root_key_invalid": 500 }
+    }
+  },
+  "steps": [
+    { "name": "key", "node": "core/public-key@1", "connect": { "root-key": "root-key" } }
+  ],
+  "result": { "kid": "${key.kid}", "jwk": "${key.jwk}" }
+}
