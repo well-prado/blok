@@ -556,6 +556,14 @@ impl<'a> WorkflowChecker<'a> {
             }
             if in_tx {
                 self.check_tx_effects(&at, &step.node, &found.effects);
+                let other_db = found.connections.iter().find(|(handle, req)| {
+                    req.provider == "sql" && step.connect.contains_key(*handle)
+                });
+                if let Some((handle, _)) = other_db {
+                    self.problems.push(format!(
+                        "{at}: binds \"{handle}\" to another database, which the block's transaction cannot hold. Move the step out of the \"transaction\" block."
+                    ));
+                }
             }
             self.check_step_connections(&at, step, &found.connections);
         } else {

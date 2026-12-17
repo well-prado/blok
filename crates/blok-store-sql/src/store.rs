@@ -133,6 +133,29 @@ impl SqlStore {
         database_url: &str,
         max_connections: u32,
     ) -> Result<Self, BlokError> {
+        let store = Self::open(database_url, max_connections).await?;
+        store.migrate().await?;
+        Ok(store)
+    }
+
+    /// Another Postgres database for `db/query@1` and `db/write@1` (ADR 0032): the same reads,
+    /// writes and decoding as the project's, and none of BLOK's tables.
+    pub async fn connect_external(
+        database_url: &str,
+        max_connections: u32,
+    ) -> Result<Self, BlokError> {
+        if !database_url.starts_with("postgres") {
+            return Err(BlokError::new(
+                "sql_url_unsupported",
+                "Another database is reached by a postgres:// URL.",
+                "store.sql",
+                ErrorCategory::Configuration,
+            ));
+        }
+        Self::open(database_url, max_connections).await
+    }
+
+    async fn open(database_url: &str, max_connections: u32) -> Result<Self, BlokError> {
         ensure_drivers();
         let is_postgres = database_url.starts_with("postgres");
         let (db, read_pool) = if is_postgres {
@@ -153,7 +176,6 @@ impl SqlStore {
             read_pool,
             shapes: is_postgres.then(|| Arc::new(Shapes::new(database_url))),
         };
-        store.migrate().await?;
         Ok(store)
     }
 

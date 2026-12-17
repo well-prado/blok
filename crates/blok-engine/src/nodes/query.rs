@@ -1,25 +1,58 @@
-//! `db/query@1`: runs a named query (`queries/<name>.sql`) read-only on the project database and
-//! returns its rows. A step types the rows with its `output`.
+//! `db/query@1`: runs a named query (`queries/<name>.sql`) read-only on the project database, or
+//! on the one its step's `db` connection names (ADR 0032), and returns its rows. A step types the
+//! rows with its `output`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use blok_domain::{BlokError, JsonSchema, NodeContract};
+use blok_domain::{BlokError, ConnectionRequirement, JsonSchema, NodeContract};
 use serde_json::{Value, json};
 
 use super::SystemDeps;
 use crate::context::NodeContext;
-use crate::ports::NodeHandler;
+use crate::ports::{ExternalSql, NodeHandler, SqlGateway};
 use crate::queries::{NamedQuery, statement};
 
 pub const ID: &str = "db/query@1";
+/// The optional connection naming another database: `{ "url": "postgres://..." }` (ADR 0032).
+pub(crate) const DB: &str = "db";
 
 /// Input `{query, params?}`; output `{rows}`.
 pub fn contract() -> NodeContract {
     let mut contract = NodeContract::new(ID, query_input(BTreeMap::new()), rows_output(false));
     contract.effects = vec!["db.read".to_owned()];
+    contract.connections = other_database();
     contract
+}
+
+pub(crate) fn other_database() -> BTreeMap<String, ConnectionRequirement> {
+    let db = ConnectionRequirement {
+        provider: "sql".to_owned(),
+        optional: true,
+    };
+    BTreeMap::from([(DB.to_owned(), db)])
+}
+
+/// The database a step runs on, and whether it is another one: the one its `db` connection
+/// names, else the project's.
+pub(crate) async fn database(
+    ctx: &NodeContext,
+    external: Option<&Arc<dyn ExternalSql>>,
+    node: &str,
+) -> Result<(Arc<dyn SqlGateway>, bool), BlokError> {
+    let Some(fields) = ctx.connections.get(DB) else {
+        let db = ctx.sql.clone().ok_or_else(|| no_database(node))?;
+        return Ok((db, false));
+    };
+    let url = fields.get("url").ok_or_else(|| {
+        let msg = format!("The \"db\" connection of {node} has no url field.");
+        BlokError::invalid_input(msg, node)
+    })?;
+    let external = external.ok_or_else(|| {
+        BlokError::invalid_input(format!("{node} cannot reach other databases here."), node)
+    })?;
+    Ok((external.gateway(url).await?, true))
 }
 
 /// `{query, params?}` and `more`, closed.
@@ -42,18 +75,22 @@ pub(crate) fn rows_output(affected: bool) -> JsonSchema {
     JsonSchema::object(props, required).closed()
 }
 
-/// Registered when the engine lends the project database.
+/// Registered when the engine lends the project database or reaches others.
 pub(crate) fn handler(deps: &SystemDeps) -> Option<Arc<dyn NodeHandler>> {
-    deps.sql.as_ref()?;
+    if deps.sql.is_none() && deps.external_sql.is_none() {
+        return None;
+    }
     Some(Arc::new(QueryNode {
         contract: contract(),
         queries: Arc::clone(&deps.queries),
+        external: deps.external_sql.clone(),
     }))
 }
 
 struct QueryNode {
     contract: NodeContract,
     queries: Arc<BTreeMap<String, NamedQuery>>,
+    external: Option<Arc<dyn ExternalSql>>,
 }
 
 #[async_trait]
@@ -64,8 +101,15 @@ impl NodeHandler for QueryNode {
 
     async fn run(&self, input: Value, ctx: &NodeContext) -> Result<Value, BlokError> {
         let statement = statement(&self.queries, &input, None, ID)?;
-        let db = ctx.sql.as_ref().ok_or_else(|| no_database(ID))?;
-        let mut done = db.run(std::slice::from_ref(&statement)).await?;
+        let (db, other) = database(ctx, self.external.as_ref(), ID).await?;
+        // The project's gateway is lent read-only to db.read steps already; another database's
+        // is not, so it reads in a transaction that refuses writes.
+        let statements = std::slice::from_ref(&statement);
+        let mut done = if other {
+            db.read(statements).await?
+        } else {
+            db.run(statements).await?
+        };
         let rows = done.pop().map(|r| r.rows).unwrap_or_default();
         Ok(json!({ "rows": rows }))
     }

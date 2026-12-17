@@ -245,7 +245,9 @@ impl StepLayer for ConnectionInjectionLayer {
                 });
             };
             let Some(fields) = self.secrets.resolve_connection(binding_name) else {
-                if requirement.optional {
+                // A bound `sql` connection must exist, or a db/query@1 meant for another
+                // database would quietly run on the project's (ADR 0032).
+                if requirement.optional && requirement.provider != "sql" {
                     continue;
                 }
                 return Err(StepFailure {

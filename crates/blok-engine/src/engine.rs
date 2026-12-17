@@ -57,6 +57,7 @@ pub struct EngineBuilder {
     queries: BTreeMap<String, String>,
     templates: BTreeMap<String, String>,
     http: Option<Arc<dyn HttpClient>>,
+    external_sql: Option<Arc<dyn crate::ports::ExternalSql>>,
     extra_layers: Vec<Arc<dyn StepLayer>>,
     run_lease_ms: u64,
     redactor: Arc<Redactor>,
@@ -95,6 +96,7 @@ impl EngineBuilder {
             queries: BTreeMap::new(),
             templates: BTreeMap::new(),
             http: None,
+            external_sql: None,
             extra_layers: Vec::new(),
             run_lease_ms: RUN_LEASE_MS,
             redactor: Arc::new(Redactor::default()),
@@ -211,6 +213,12 @@ impl EngineBuilder {
         self
     }
 
+    /// Other databases for `db/query@1` and `db/write@1` steps that bind a `db` connection.
+    pub fn external_sql(mut self, databases: Arc<dyn crate::ports::ExternalSql>) -> Self {
+        self.external_sql = Some(databases);
+        self
+    }
+
     pub fn layer(mut self, layer: Arc<dyn StepLayer>) -> Self {
         self.extra_layers.push(layer);
         self
@@ -230,6 +238,7 @@ impl EngineBuilder {
             queries: Arc::new(queries),
             templates: Arc::new(templates),
             http: self.http.clone(),
+            external_sql: self.external_sql.clone(),
         };
         for node in crate::nodes::handlers(&deps) {
             let id = node.contract().id.clone();

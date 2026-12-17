@@ -739,6 +739,14 @@ pub enum HttpFault {
 }
 
 /// Segregated Port: outbound HTTP, so the engine never links an HTTP client.
+/// Databases other than the project's, for `db/query@1` and `db/write@1` steps that bind a `db`
+/// connection (`{ "url": "postgres://..." }` or `mysql://...`): one pool per URL, kept by the host,
+/// and never given BLOK's own tables (ADR 0032).
+#[async_trait]
+pub trait ExternalSql: Send + Sync {
+    async fn gateway(&self, url: &str) -> Result<Arc<dyn SqlGateway>, BlokError>;
+}
+
 #[async_trait]
 pub trait HttpClient: Send + Sync {
     async fn send(&self, call: HttpCall) -> Result<HttpReply, HttpFault>;

@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::ports::{Clock, HttpClient, RunJournal, SqlGateway};
+use crate::ports::{Clock, ExternalSql, HttpClient, RunJournal, SqlGateway};
 use blok_domain::Workflow;
 
 use crate::queries::{NamedQuery, check_queries, named_queries};
@@ -25,6 +25,8 @@ pub(crate) struct SystemDeps {
     pub(crate) templates: Arc<BTreeMap<String, Template>>,
     /// Outbound HTTP, for `http/request@1`.
     pub(crate) http: Option<Arc<dyn HttpClient>>,
+    /// Other databases, for `db/query@1` and `db/write@1` steps with a `db` connection.
+    pub(crate) external_sql: Option<Arc<dyn ExternalSql>>,
 }
 
 /// Every problem in the project's `queries/` and `templates/` (by name) or in a step that names
