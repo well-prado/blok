@@ -15,6 +15,7 @@ mod leases;
 mod metadata;
 mod retention;
 mod schema;
+mod shape;
 mod store;
 mod trace;
 

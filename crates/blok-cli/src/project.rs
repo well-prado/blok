@@ -147,12 +147,15 @@ pub fn load_project_units(project_dir: &Path) -> Result<LoadedProject, BlokError
 
     for path in contract_files {
         let raw = std::fs::read_to_string(&path).map_err(|e| cli_io("read contract", &e))?;
-        let contract: NodeContract = serde_json::from_str(&raw).map_err(|e| {
+        let invalid = |e: serde_json::Error| {
             BlokError::invalid_input(
                 format!("Invalid contract {}: {e}", path.display()),
                 "cli.project",
             )
-        })?;
+        };
+        let mut doc: Value = serde_json::from_str(&raw).map_err(invalid)?;
+        crate::contract_refs::resolve_refs(&mut doc, &path, project_dir)?;
+        let contract: NodeContract = serde_json::from_value(doc).map_err(invalid)?;
         loaded.contract_paths.insert(contract.id.clone(), path);
         loaded.contracts.insert(contract.id.clone(), contract);
     }
@@ -266,6 +269,35 @@ fn rust_workflow(
     Ok(Some(lowered))
 }
 
+/// The generated schema of a workflow's `response`: headers and cookies besides its `result`.
+fn response_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "Headers and cookies the http route answers with besides \"result\"; values are ${} templates.",
+        "additionalProperties": false,
+        "properties": {
+            "headers": { "type": "object", "additionalProperties": { "type": "string" } },
+            "cookies": {
+                "type": "object",
+                "additionalProperties": {
+                    "type": "object",
+                    "required": ["value"],
+                    "additionalProperties": false,
+                    "properties": {
+                        "value": { "type": "string" },
+                        "maxAge": { "type": "integer", "description": "Seconds; 0 deletes the cookie." },
+                        "path": { "type": "string" },
+                        "domain": { "type": "string" },
+                        "httpOnly": { "type": "boolean", "default": true },
+                        "secure": { "type": "boolean", "default": true },
+                        "sameSite": { "enum": ["Strict", "Lax", "None"], "default": "Lax" }
+                    }
+                }
+            }
+        }
+    })
+}
+
 /// Generates a zero-Java JSON Schema (`project-workflow.schema.json`) listing every loaded node id,
 /// and `workflow.d.ts`, the types a TypeScript workflow imports.
 pub fn write_dynamic_workflow_schema(
@@ -298,11 +330,16 @@ pub fn write_dynamic_workflow_schema(
                         "name": { "type": "string" },
                         "node": { "type": "string", "enum": node_ids },
                         "inputs": { "type": "object" },
-                        "connect": { "type": "object" }
+                        "connect": { "type": "object" },
+                        "output": {
+                            "type": "object",
+                            "description": "What the node returns at this step, narrower than its contract (a query's rows): later steps are checked against it, and the output is validated against it."
+                        }
                     }
                 }
             },
-            "result": {}
+            "result": {},
+            "response": response_schema()
         }
     });
     let out_dir = project_dir.join(".blok");
@@ -312,6 +349,7 @@ pub fn write_dynamic_workflow_schema(
         .map_err(|e| BlokError::unexpected(e.to_string(), "cli.schema"))?;
     std::fs::write(&out_path, format!("{text}\n")).map_err(|e| cli_io("write schema", &e))?;
     crate::workflow_types::write_workflow_types(project_dir, contracts)?;
+    crate::node_types::write_node_types(project_dir, contracts)?;
     Ok(out_path)
 }
 

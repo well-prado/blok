@@ -17,6 +17,7 @@ use tokio::sync::Semaphore;
 
 use crate::context::CallOptions;
 use crate::deferred::{DeferredJournal, Tracked};
+use crate::enqueue::{ENQUEUE_NODE, EnqueueNode};
 use crate::layers::{
     ConnectionInjectionLayer, IdempotencyLayer, JournalLayer, Next, RetryTimeoutLayer, SpanLayer,
     SqlCapabilityLayer, StepCall, StepLayer, ValidationLayer,
@@ -192,6 +193,12 @@ impl EngineBuilder {
             let node = SignalNode::new(Arc::clone(journal), Arc::clone(&self.clock));
             self.nodes
                 .entry(SIGNAL_NODE.to_owned())
+                .or_insert_with(|| Arc::new(node));
+        }
+        if self.sql.is_some() {
+            let node = EnqueueNode::new(Arc::clone(&self.clock));
+            self.nodes
+                .entry(ENQUEUE_NODE.to_owned())
                 .or_insert_with(|| Arc::new(node));
         }
     }
@@ -820,6 +827,11 @@ impl Engine {
             return Err(self.end_failed(&wf.id, undos, err, options).await);
         }
 
+        // Headers and cookies for the http answer; a parent workflow gets the bare result.
+        let headers = match (&wf.workflow.response, &options.parent) {
+            (Some(response), None) => Some(crate::response::headers(response, &scope, &wf.id)?),
+            _ => None,
+        };
         let output = if let Some(result_tpl) = &wf.workflow.result {
             match render_json(result_tpl, &scope, &wf.id)? {
                 Lookup::Present(mut v) => {
@@ -830,6 +842,10 @@ impl Engine {
             }
         } else {
             scope.into_root("prev").unwrap_or(Value::Null)
+        };
+        let output = match headers {
+            Some(headers) => crate::response::envelope(headers, output),
+            None => output,
         };
         self.record_run_finish(options, RunStatus::Completed, Some(&output), None)
             .await
@@ -1488,6 +1504,9 @@ impl Engine {
             attempt: parent_options.attempt,
             // Each step counts its own starts, in the journal layer.
             step_starts: 0,
+            // shortcut: only a node's output is validated against it (ValidationLayer), not a
+            // sub-workflow's result; check it in `dispatch` if steps declare it on workflows.
+            output: step.output.clone(),
         };
         self.call_with_options(&step.node, payload, child_opts)
             .await

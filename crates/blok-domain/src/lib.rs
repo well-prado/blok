@@ -13,6 +13,7 @@ pub mod expr;
 pub mod http_guard;
 pub mod ids;
 pub mod ir;
+pub mod response;
 pub mod runtime;
 pub mod schema;
 
@@ -44,6 +45,7 @@ pub use ir::{
     Trigger, WaitEntry, WaitSpec, Workflow, parse_duration_ms, parse_rfc3339_ms, tool_name,
     workflow_id,
 };
+pub use response::{Cookie, HttpResponse, SameSite};
 pub use runtime::{
     BinaryCheckOutcome, EnabledRuntimeConfig, HostBinaryRequirement, HostOs, InstallHints,
     ProjectReadinessReport, ProjectRuntimeConfig, RUNTIME_BUN, RUNTIME_CSHARP, RUNTIME_DART,

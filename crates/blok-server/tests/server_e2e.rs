@@ -68,8 +68,10 @@ fn ping_workflow() -> Workflow {
             concurrency: None,
             on_error: None,
             undo: None,
+            output: None,
         })],
         result: None,
+        response: None,
     }
 }
 

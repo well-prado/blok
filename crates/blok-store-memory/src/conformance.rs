@@ -824,6 +824,7 @@ where
                 concurrency: None,
                 on_error: None,
                 undo: None,
+                output: None,
             }),
             Entry::Step(Step {
                 name: "s2".to_owned(),
@@ -835,6 +836,7 @@ where
                 concurrency: None,
                 on_error: None,
                 undo: None,
+                output: None,
             }),
             Entry::Step(Step {
                 name: "s3".to_owned(),
@@ -846,9 +848,11 @@ where
                 concurrency: None,
                 on_error: None,
                 undo: None,
+                output: None,
             }),
         ],
         result: Some(json!({ "s1": "${s1.call}", "s2": "${s2.call}", "s3": "${s3.call}" })),
+        response: None,
     };
 
     // Process 1: runs s1, s2, then crashes on s3 -> drop Engine AND Store!
@@ -978,7 +982,9 @@ where
                     concurrency: None,
                     on_error: None,
                     undo: None,
+                    output: None,
                 })]),
+                output: None,
             }),
             Entry::Wait(WaitEntry {
                 name: None,
@@ -999,9 +1005,11 @@ where
                 concurrency: None,
                 on_error: None,
                 undo: None,
+                output: None,
             }),
         ],
         result: Some(json!({ "before": "${before.call}", "after": "${after.call}" })),
+        response: None,
     };
 
     // Process 1: runs `before`, hits `wait: { for: "30s" }` -> suspends (202), NO undo executed!
@@ -1142,7 +1150,9 @@ where
                     concurrency: None,
                     on_error: None,
                     undo: None,
+                    output: None,
                 })]),
+                output: None,
             }),
             Entry::Step(Step {
                 name: "hold".to_owned(),
@@ -1163,7 +1173,9 @@ where
                     concurrency: None,
                     on_error: None,
                     undo: None,
+                    output: None,
                 })]),
+                output: None,
             }),
             Entry::Wait(WaitEntry {
                 name: None,
@@ -1185,9 +1197,11 @@ where
                 concurrency: None,
                 on_error: None,
                 undo: None,
+                output: None,
             }),
         ],
         result: None,
+        response: None,
     };
 
     // Process 1: reserve + hold commit to journal, then workflow suspends at `wait` -> process dies
@@ -1375,6 +1389,7 @@ fn plain_step(name: &str, node: &str) -> Entry {
         concurrency: None,
         on_error: None,
         undo: None,
+        output: None,
     })
 }
 
@@ -1408,6 +1423,7 @@ fn deferred_engine<S: RunJournal + 'static>(
         result: Some(json!({
             "p1": "${p1.call}", "e1": "${e1.call}", "p2": "${p2.call}", "last": "${last.call}"
         })),
+        response: None,
     };
     let (engine, _) = EngineBuilder::new()
         .node(Arc::new(counting(

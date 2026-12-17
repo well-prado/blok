@@ -402,6 +402,7 @@ async fn unified_workflow_chains_native_rust_wasi_sandbox_and_grpc_with_blob_cla
                 concurrency: None,
                 on_error: None,
                 undo: None,
+                output: None,
             }),
             Entry::Step(Step {
                 name: "enrich".to_owned(),
@@ -413,6 +414,7 @@ async fn unified_workflow_chains_native_rust_wasi_sandbox_and_grpc_with_blob_cla
                 concurrency: None,
                 on_error: None,
                 undo: None,
+                output: None,
             }),
             Entry::Step(Step {
                 name: "score".to_owned(),
@@ -428,6 +430,7 @@ async fn unified_workflow_chains_native_rust_wasi_sandbox_and_grpc_with_blob_cla
                 concurrency: None,
                 on_error: None,
                 undo: None,
+                output: None,
             }),
         ],
         result: Some(json!({
@@ -436,6 +439,7 @@ async fn unified_workflow_chains_native_rust_wasi_sandbox_and_grpc_with_blob_cla
             "receivedBytes": "${score.receivedBytes}",
             "runtime": "${score.runtime}"
         })),
+        response: None,
     };
 
     let mut builder = EngineBuilder::new()

@@ -183,9 +183,10 @@ struct ReloadPlan {
 fn plan(project_dir: &Path, changes: &[(PathBuf, Change)]) -> ReloadPlan {
     let mut plan = ReloadPlan::default();
     for (path, change) in changes {
+        // `schemas/` holds what contracts `$ref`.
         let in_workflows = path
             .strip_prefix(project_dir)
-            .is_ok_and(|rel| rel.starts_with("workflows"));
+            .is_ok_and(|rel| rel.starts_with("workflows") || rel.starts_with("schemas"));
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy())

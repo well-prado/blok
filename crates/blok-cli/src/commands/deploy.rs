@@ -618,7 +618,7 @@ fn render_keda_queue_scaler(slug: &str, min: u8) -> String {
          \x20 triggers:\n\
          \x20   - type: postgresql\n\
          \x20     metadata:\n\
-         \x20       query: \"SELECT COUNT(*) FROM blok_dispatch WHERE status = 'pending'\"\n\
+         \x20       query: \"SELECT COUNT(*) FROM blok_dispatch WHERE status = 'pending' AND (run_after_ms IS NULL OR run_after_ms <= EXTRACT(EPOCH FROM now()) * 1000)\"\n\
          \x20       targetQueryValue: \"10\"\n\
          \x20       connectionFromEnv: DATABASE_URL\n"
     )

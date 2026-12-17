@@ -188,16 +188,17 @@ impl StepLayer for ValidationLayer {
             }
         }
 
+        let declared = req.options.output.take();
         let mut outcome = next.run(req).await?;
         if contract.kind == UnitKind::Node {
-            let output = std::mem::take(&mut outcome.output);
-            outcome.output =
-                validate_and_apply_defaults(&contract.output, output).map_err(|msg| {
-                    StepFailure {
+            for schema in std::iter::once(&contract.output).chain(declared.as_deref()) {
+                let output = std::mem::take(&mut outcome.output);
+                outcome.output =
+                    validate_and_apply_defaults(schema, output).map_err(|msg| StepFailure {
                         error: BlokError::invalid_output(msg, &contract.id),
                         attempts: outcome.attempts,
-                    }
-                })?;
+                    })?;
+            }
         }
         Ok(outcome)
     }

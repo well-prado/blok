@@ -79,8 +79,17 @@ The host answers with one line on the worker's stdin:
   a wrong integer.
 - Rows come back as objects keyed by column name; integer, float, text and
   boolean columns map to JSON, `NULL` to `null`, blobs to byte arrays.
-  Postgres types the `Any` driver does not decode (`NUMERIC`, `TIMESTAMPTZ`,
-  `JSONB`, …) fail the statement: cast them in the query.
+  On Postgres the other types arrive too: `timestamptz`, `timestamp`, `date`
+  and `time` as ISO 8601 text (`"2026-12-17T12:34:56.789+00:00"`,
+  `"2026-12-17"`), `numeric`, `uuid`, enums and the rest as their exact text
+  (`"1234.50"`), `json`, `jsonb`, arrays and composites as JSON values. The
+  `Any` driver refuses those columns, and only after the statement ran, so the
+  host describes each statement once (on a connection of its own, giving up
+  after 50 ms on a lock) and runs one that returns such a column as a CTE that
+  casts them; a statement whose columns the driver reads runs as written. Not
+  covered: a statement whose own `WITH` holds a write cannot be nested, and one
+  that only a still-open transaction can see (a table it just created) cannot be
+  described; both fail as before, so cast those columns in the query.
 - The worker holds its slot for the whole request, so frames never interleave
   between requests. A worker writes its response only after its pending calls
   answered.

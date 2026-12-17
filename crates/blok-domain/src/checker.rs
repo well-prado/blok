@@ -312,6 +312,7 @@ impl<'a> WorkflowChecker<'a> {
                     .to_owned(),
             );
         }
+        self.check_response(&visible);
 
         self.check_http_trigger();
         self.check_non_http_triggers();
@@ -570,7 +571,12 @@ impl<'a> WorkflowChecker<'a> {
             self.walk(on_error, err_scope, false, counts, in_tx, lookup);
         }
 
-        let result_shape = match (&step.each, shape.and_then(|s| s.output)) {
+        let output = step
+            .output
+            .as_deref()
+            .cloned()
+            .or_else(|| shape.and_then(|s| s.output));
+        let result_shape = match (&step.each, output) {
             (Some(_), Some(output)) => Some(JsonSchema::array(output)),
             (Some(_), None) => Some(JsonSchema::kind("array")),
             (None, output) => output,
@@ -1023,6 +1029,50 @@ impl<'a> WorkflowChecker<'a> {
                 a.unwrap_or("something"),
                 b.unwrap_or("something")
             ));
+        }
+    }
+
+    /// A `response`'s names, cookie attributes and templates; it needs an http trigger.
+    fn check_response(&mut self, visible: &Visible) {
+        let Some(response) = &self.workflow.response else {
+            return;
+        };
+        if self
+            .workflow
+            .trigger
+            .as_ref()
+            .and_then(|t| t.http.as_ref())
+            .is_none()
+        {
+            self.problems.push(
+                "\"response\" sets http headers and cookies, so the workflow needs an http trigger."
+                    .to_owned(),
+            );
+        }
+        for (name, value) in &response.headers {
+            let at = format!("response header \"{name}\"");
+            if !crate::response::is_token(name) || name.eq_ignore_ascii_case("set-cookie") {
+                self.problems.push(format!(
+                    "{at}: is not a header name this route can set (cookies go in \"cookies\")."
+                ));
+            }
+            self.check_value(&Value::String(value.clone()), None, visible, &at, LOOSE);
+        }
+        for (name, cookie) in &response.cookies {
+            let at = format!("response cookie \"{name}\"");
+            if !crate::response::is_token(name) {
+                self.problems.push(format!("{at}: is not a cookie name."));
+            }
+            if let Some(problem) = cookie.problem() {
+                self.problems.push(format!("{at}: {problem}."));
+            }
+            self.check_value(
+                &Value::String(cookie.value.clone()),
+                None,
+                visible,
+                &at,
+                LOOSE,
+            );
         }
     }
 

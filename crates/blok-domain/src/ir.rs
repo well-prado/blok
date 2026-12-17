@@ -10,6 +10,8 @@ use serde_json::Value;
 
 use crate::contract::AuthPolicy;
 use crate::http_guard::{HttpIdempotency, HttpRateLimit};
+use crate::response::HttpResponse;
+use crate::schema::JsonSchema;
 
 /// Insertion-order-preserving map for JSON step inputs (zero extra dependencies).
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -234,6 +236,11 @@ pub struct Step {
     pub on_error: Option<Vec<Entry>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub undo: Option<Vec<Entry>>,
+    /// What this step's node returns here, narrower than its contract's `output` (a generic node:
+    /// a query's rows, a mapped object). References to the step are checked against it, and the
+    /// node's output is validated against it after the contract's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<Box<JsonSchema>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -318,6 +325,9 @@ pub struct Workflow {
     pub steps: Vec<Entry>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<Value>,
+    /// The headers and cookies an http route answers with besides its `result`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response: Option<HttpResponse>,
 }
 
 /// Derives the canonical workflow unit id: `workflows/<file-name>@<major>`.

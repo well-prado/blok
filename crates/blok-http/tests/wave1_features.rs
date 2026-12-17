@@ -182,8 +182,10 @@ async fn declarative_auth_enforces_401_403_200_fail_closed_and_openapi() {
             concurrency: None,
             on_error: None,
             undo: None,
+            output: None,
         })],
         result: None,
+        response: None,
     };
 
     let (engine, shapes) = EngineBuilder::new()
@@ -282,8 +284,10 @@ fn static_checker_rejects_auth_placeholder_on_public_route() {
             concurrency: None,
             on_error: None,
             undo: None,
+            output: None,
         })],
         result: None,
+        response: None,
     };
 
     let err = EngineBuilder::new()
@@ -322,8 +326,10 @@ async fn managed_connections_and_durable_journal_replay_work_end_to_end() {
             concurrency: None,
             on_error: None,
             undo: None,
+            output: None,
         })],
         result: None,
+        response: None,
     };
 
     let (engine, _) = EngineBuilder::new()
@@ -394,9 +400,11 @@ fn static_checker_blocks_external_effects_inside_transaction_and_unbound_connect
                 concurrency: None,
                 on_error: None,
                 undo: None,
+                output: None,
             })],
         })],
         result: None,
+        response: None,
     };
 
     let problems = EngineBuilder::new()
@@ -507,8 +515,10 @@ async fn each_loop_with_durable_journal_executes_every_item_distinctly() {
             concurrency: Some(2),
             on_error: None,
             undo: None,
+            output: None,
         })],
         result: None,
+        response: None,
     };
     let (engine, _) = EngineBuilder::new()
         .node(Arc::new(StripeChargeNode {
@@ -587,9 +597,11 @@ async fn durable_wait_and_resume_preserves_authenticated_principal() {
                 concurrency: None,
                 on_error: None,
                 undo: None,
+                output: None,
             }),
         ],
         result: None,
+        response: None,
     };
 
     let (engine, _) = EngineBuilder::new()
@@ -664,8 +676,10 @@ async fn durable_run_header_never_persists_credential_headers_or_cookies() {
             concurrency: None,
             on_error: None,
             undo: None,
+            output: None,
         })],
         result: None,
+        response: None,
     };
     // Effects make the run durable, so its input is stored, and must be redacted.
     let mut contract = whoami_contract();

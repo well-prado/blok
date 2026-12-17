@@ -11,6 +11,7 @@ use sqlx::pool::PoolConnection;
 use sqlx::{Any, AnyConnection, AnyPool, Connection};
 
 use crate::schema::{HOST_MIGRATIONS, HOST_SCOPE, MIGRATIONS_TABLE, Migration};
+use crate::shape::Shapes;
 use crate::trace::TraceQueue;
 
 static INSTALL_DRIVERS: Once = Once::new();
@@ -115,6 +116,8 @@ pub struct SqlStore {
     pub(crate) traces: Arc<TraceQueue>,
     /// Postgres connections that start read-only, for `db.read` nodes; opened on first use.
     pub(crate) read_pool: Option<AnyPool>,
+    /// Postgres: what each `ctx.sql` statement returns, so columns `Any` refuses still read.
+    pub(crate) shapes: Option<Arc<Shapes>>,
 }
 
 impl SqlStore {
@@ -148,6 +151,7 @@ impl SqlStore {
             is_postgres,
             traces: Arc::default(),
             read_pool,
+            shapes: is_postgres.then(|| Arc::new(Shapes::new(database_url))),
         };
         store.migrate().await?;
         Ok(store)
@@ -165,6 +169,7 @@ impl SqlStore {
             is_postgres: false,
             traces: Arc::default(),
             read_pool: None,
+            shapes: None,
         }
     }
 

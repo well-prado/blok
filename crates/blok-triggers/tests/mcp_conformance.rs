@@ -115,6 +115,25 @@ async fn a_tool_reads_the_request_headers_like_an_http_route() {
 }
 
 #[tokio::test]
+async fn a_route_with_a_response_answers_the_tool_with_its_result_only() {
+    let (id, mut wf) = tool("whoami", &json!({ "auth": { "mode": "optional" } }));
+    let both = json!({
+        "http": { "method": "GET", "path": "/whoami" },
+        "mcp": { "auth": { "mode": "optional" } }
+    });
+    wf.trigger = Some(serde_json::from_value(both).unwrap());
+    wf.response =
+        Some(serde_json::from_value(json!({ "headers": { "X-Echo": "${say.echo}" } })).unwrap());
+    let app = mcp_axum_router(Arc::new(server(&[(id, wf)]).unwrap()));
+    let (_, body) = post(&app, &call(1, "whoami"), &[("authorization", "Bearer k")]).await;
+    let text = body["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(text).unwrap(),
+        json!({ "echo": "Bearer k" })
+    );
+}
+
+#[tokio::test]
 async fn a_rate_limited_tool_refuses_the_caller_over_its_allowance() {
     let limited = json!({ "rateLimit": { "limit": 1, "per": "1h", "by": "ip" } });
     let app = mcp_axum_router(Arc::new(server(&[tool("limited", &limited)]).unwrap()));

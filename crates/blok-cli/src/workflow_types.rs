@@ -130,7 +130,7 @@ fn identifier(name: &str) -> bool {
 
 /// The TypeScript type of a JSON schema: a closed object is exact, so a typo in a field read
 /// is an error in the editor.
-fn ts_type(schema: &Value) -> String {
+pub(crate) fn ts_type(schema: &Value) -> String {
     if let Some(values) = schema.get("enum").and_then(Value::as_array) {
         return union(values.iter().map(Value::to_string));
     }

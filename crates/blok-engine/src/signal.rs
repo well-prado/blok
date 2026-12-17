@@ -40,7 +40,7 @@ pub fn signal_contract() -> NodeContract {
 
 /// The contracts of the nodes an engine with a journal registers by itself, for `blokctl check`.
 pub fn system_contracts() -> Vec<NodeContract> {
-    vec![signal_contract()]
+    vec![signal_contract(), crate::enqueue::enqueue_contract()]
 }
 
 /// A dedupe key no other signal has: for a signal sent outside a run's step.

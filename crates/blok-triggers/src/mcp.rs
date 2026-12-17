@@ -344,10 +344,18 @@ fn needs_no_answer(envelope: &Value) -> bool {
     }
 }
 
+/// A route's `response` wraps its result in the `$http` envelope; a tool answers with the result.
+fn body_of(mut output: Value) -> Value {
+    match output.get_mut("$http") {
+        Some(http) => http.get_mut("body").map(Value::take).unwrap_or_default(),
+        None => output,
+    }
+}
+
 /// A tool call's answer: the output, the run still under way (an http route's 202), or the error.
 fn tool_result(id: &Value, outcome: Result<Value, BlokError>, run_id: Option<&str>) -> Value {
     let (text, is_error) = match outcome {
-        Ok(output) => (output, false),
+        Ok(output) => (body_of(output), false),
         Err(err) => {
             pending(&err, run_id).map_or_else(|| (public_error(&err), true), |p| (p, false))
         }

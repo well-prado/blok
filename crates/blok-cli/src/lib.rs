@@ -6,6 +6,8 @@
 
 pub mod agent_docs;
 pub mod commands;
+mod contract_refs;
+mod node_types;
 pub mod project;
 mod workflow_types;
 

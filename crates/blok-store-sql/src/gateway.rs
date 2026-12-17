@@ -26,6 +26,7 @@ use sqlx_core::transaction::TransactionManager;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::journal::{insert_block_marker, insert_event, insert_steps, insert_undo, step_rows};
+use crate::shape::{Shapes, Wrapped};
 use crate::store::{Db, SCHEMA_LOCK, SqlStore, map_sql_err};
 
 type Manager = <Any as Database>::TransactionManager;
@@ -34,7 +35,13 @@ type Manager = <Any as Database>::TransactionManager;
 impl SqlGateway for SqlStore {
     async fn run(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
         let mut conn = self.conn().await?;
-        run_all(&mut conn, statements, self.is_postgres).await
+        run_all(
+            &mut conn,
+            statements,
+            self.is_postgres,
+            self.shapes.as_deref(),
+        )
+        .await
     }
 
     async fn read(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
@@ -43,7 +50,7 @@ impl SqlGateway for SqlStore {
                 .acquire()
                 .await
                 .map_err(|e| map_sql_err("acquire", &e))?;
-            return run_all(&mut conn, statements, true).await;
+            return run_all(&mut conn, statements, true, self.shapes.as_deref()).await;
         }
         // A Postgres store always has the read pool; only a `from_pool` store lands here.
         let Db::Sqlite(conn) = &self.db else {
@@ -69,6 +76,7 @@ impl SqlGateway for SqlStore {
             db: self.db.clone(),
             conn: Arc::new(Mutex::new(Slot::Idle)),
             is_postgres: self.is_postgres,
+            shapes: self.shapes.clone(),
         }))
     }
 }
@@ -88,7 +96,7 @@ async fn read_sqlite(
     statements: &[SqlStatement],
 ) -> Result<Vec<SqlResult>, BlokError> {
     query_only(conn, true).await?;
-    let results = run_all(conn, statements, false).await;
+    let results = run_all(conn, statements, false, None).await;
     query_only(conn, false).await?;
     results
 }
@@ -136,6 +144,7 @@ struct StoreTx {
     db: Db,
     conn: Arc<Mutex<Slot>>,
     is_postgres: bool,
+    shapes: Option<Arc<Shapes>>,
 }
 
 enum Slot {
@@ -199,11 +208,12 @@ impl SqlTransaction for StoreTx {
         if !read_only {
             let mut slot = self.conn.lock().await;
             let conn = open(&self.db, &mut slot).await?;
-            return run_all(conn, statements, self.is_postgres).await;
+            return run_all(conn, statements, self.is_postgres, self.shapes.as_deref()).await;
         }
         if self.is_postgres {
             let mut slot = self.conn.lock().await;
-            return read_postgres(open(&self.db, &mut slot).await?, statements).await;
+            let conn = open(&self.db, &mut slot).await?;
+            return read_postgres(conn, statements, self.shapes.as_deref()).await;
         }
         // Its own task, so a caller that gives up mid-read never leaves the block read-only.
         let (db, conn) = (self.db.clone(), Arc::clone(&self.conn));
@@ -250,6 +260,7 @@ impl SqlTransaction for StoreTx {
 async fn read_postgres(
     conn: &mut AnyConnection,
     statements: &[SqlStatement],
+    shapes: Option<&Shapes>,
 ) -> Result<Vec<SqlResult>, BlokError> {
     let mut savepoint = conn
         .begin()
@@ -259,7 +270,7 @@ async fn read_postgres(
         .execute(&mut *savepoint)
         .await
         .map_err(|e| map_sql_err("sql.read", &e))?;
-    let results = run_all(&mut savepoint, statements, true).await;
+    let results = run_all(&mut savepoint, statements, true, shapes).await;
     savepoint
         .rollback()
         .await
@@ -309,6 +320,7 @@ async fn run_all(
     conn: &mut AnyConnection,
     statements: &[SqlStatement],
     is_postgres: bool,
+    shapes: Option<&Shapes>,
 ) -> Result<Vec<SqlResult>, BlokError> {
     // Replicas creating the same table at once take turns, so handlers need no retry.
     let schema_change = is_postgres && statements.iter().any(|s| changes_schema(&s.sql));
@@ -319,7 +331,7 @@ async fn run_all(
         && single.expect.is_none()
         && Manager::get_transaction_depth(conn) == 0
     {
-        return Ok(vec![run_statement(conn, single).await?]);
+        return Ok(vec![run_statement(conn, single, shapes).await?]);
     }
     let mut tx = conn
         .begin()
@@ -333,7 +345,7 @@ async fn run_all(
     }
     let mut results = Vec::with_capacity(statements.len());
     for (at, statement) in statements.iter().enumerate() {
-        results.push(run_expected(&mut tx, statement, at + 1, is_postgres).await?);
+        results.push(run_expected(&mut tx, statement, at + 1, is_postgres, shapes).await?);
     }
     tx.commit()
         .await
@@ -361,16 +373,17 @@ async fn run_expected(
     statement: &SqlStatement,
     at: usize,
     is_postgres: bool,
+    shapes: Option<&Shapes>,
 ) -> Result<SqlResult, BlokError> {
     let Some(expect) = statement.expect else {
-        return run_statement(conn, statement).await;
+        return run_statement(conn, statement, shapes).await;
     };
     let before = if is_postgres {
         0
     } else {
         total_changes(conn).await?
     };
-    let result = run_statement(conn, statement).await?;
+    let result = run_statement(conn, statement, shapes).await?;
     let touched = if is_postgres {
         result.rows_affected
     } else {
@@ -401,10 +414,32 @@ async fn total_changes(conn: &mut AnyConnection) -> Result<u64, BlokError> {
 async fn run_statement(
     conn: &mut AnyConnection,
     statement: &SqlStatement,
+    shapes: Option<&Shapes>,
 ) -> Result<SqlResult, BlokError> {
-    let sql = keyed(conn, statement);
-    let query = statement
-        .params
+    let kinds: String = statement.params.iter().map(bound_kind).collect();
+    let wrapped = match shapes {
+        Some(shapes) => shapes.wrapped(&statement.sql, &kinds).await,
+        None => None,
+    };
+    let sql = wrapped
+        .as_ref()
+        .map_or(statement.sql.as_str(), |w| w.sql.as_str());
+    let sql = keyed(conn, sql, &kinds);
+    let result = fetch(conn, sql, &statement.params, wrapped.as_deref()).await;
+    if let (Err(_), Some(shapes)) = (&result, shapes) {
+        // Its table may have changed since it was described.
+        shapes.forget(&statement.sql, &kinds);
+    }
+    result
+}
+
+async fn fetch(
+    conn: &mut AnyConnection,
+    sql: Cow<'_, str>,
+    params: &[Value],
+    wrapped: Option<&Wrapped>,
+) -> Result<SqlResult, BlokError> {
+    let query = params
         .iter()
         .fold(sqlx::query(AssertSqlSafe(sql.into_owned())), bind_json);
     let mut result = SqlResult::default();
@@ -416,7 +451,13 @@ async fn run_statement(
     {
         match item {
             Either::Left(done) => result.rows_affected += done.rows_affected(),
-            Either::Right(row) => result.rows.push(row_to_json(&row)?),
+            Either::Right(row) => {
+                let mut row = row_to_json(&row)?;
+                if let Some(wrapped) = wrapped {
+                    wrapped.read(&mut row)?;
+                }
+                result.rows.push(row);
+            }
         }
     }
     Ok(result)
@@ -443,12 +484,11 @@ fn bind_json<'q>(
 /// its first run, and Postgres reads a later run's bytes as those types: 2.5 after 100 reads as an
 /// int8 (CORE-26). The types `bind_json` gives lead the text, so each type list has its own
 /// statement; leading, so a trailing `--` comment cannot swallow them. SQLite types per value.
-fn keyed<'a>(conn: &AnyConnection, statement: &'a SqlStatement) -> Cow<'a, str> {
-    if statement.params.is_empty() || conn.backend_name() != <sqlx::Postgres as Database>::NAME {
-        return Cow::Borrowed(&statement.sql);
+fn keyed<'a>(conn: &AnyConnection, sql: &'a str, kinds: &str) -> Cow<'a, str> {
+    if kinds.is_empty() || conn.backend_name() != <sqlx::Postgres as Database>::NAME {
+        return Cow::Borrowed(sql);
     }
-    let kinds: String = statement.params.iter().map(bound_kind).collect();
-    Cow::Owned(format!("/* blok:{kinds} */ {}", statement.sql))
+    Cow::Owned(format!("/* blok:{kinds} */ {sql}"))
 }
 
 /// The SQL type `bind_json` binds `param` as: bool, int8, float8, or text (null, objects, arrays).

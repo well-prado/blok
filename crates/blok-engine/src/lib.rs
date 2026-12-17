@@ -6,10 +6,12 @@
 pub mod context;
 mod deferred;
 pub mod engine;
+mod enqueue;
 pub mod layers;
 mod plan;
 pub mod ports;
 pub mod redact;
+mod response;
 mod run_trace;
 pub mod runtime;
 pub mod signal;
@@ -17,6 +19,7 @@ mod tx;
 
 pub use context::{CallOptions, NodeContext, ResolvedConnections};
 pub use engine::{Engine, EngineBuilder};
+pub use enqueue::{ENQUEUE_NODE, enqueue_contract};
 pub use layers::{
     ConnectionInjectionLayer, IdempotencyLayer, JournalLayer, Next, RetryTimeoutLayer, SpanLayer,
     SqlCapabilityLayer, StepCall, StepLayer, StepOutcome, ValidationLayer,

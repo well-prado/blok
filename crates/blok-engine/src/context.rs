@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use blok_domain::{BlokError, NodeContract, Principal};
+use blok_domain::{BlokError, JsonSchema, NodeContract, Principal};
 
 use crate::plan::RunPlan;
 use crate::ports::{Fence, Logger, SqlGateway};
@@ -117,4 +117,6 @@ pub struct CallOptions {
     /// How many times earlier generations of the run started this step, set by the journal
     /// layer; `RetryTimeoutLayer` adds its tries to it for `NodeContext::step_starts`.
     pub step_starts: u32,
+    /// The `output` the calling step declares, checked after the contract's.
+    pub output: Option<Box<JsonSchema>>,
 }
