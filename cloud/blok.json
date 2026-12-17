@@ -1,0 +1,10 @@
+{
+  "name": "cloud",
+  "version": "0.1.0",
+  "runtimes": {
+    "enabled": {
+      "runtime.bun": {}
+    }
+  },
+  "redact": ["value", "connections"]
+}
