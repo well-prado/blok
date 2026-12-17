@@ -25,8 +25,8 @@ const APPS_RESOURCE_GROUP: &str = "blokcloud-apps-centralus-rg";
 const LOCATION: &str = "centralus";
 const ACR_NAME: &str = "crblokcloudcus";
 const ACR_SERVER: &str = "crblokcloudcus.azurecr.io";
-/// shortcut: the `blokctl` image built in our ACR (sqlx with TLS); use the release image once CI publishes it.
-const DEFAULT_BASE_IMAGE: &str = "crblokcloudcus.azurecr.io/blokctl:3.0.0-beta.6-tls";
+/// shortcut: `blokctl` built in our ACR from commit 60d58d1 (TLS, `BLOK_DB_POOL_MAX`); use the release image once CI publishes it.
+const DEFAULT_BASE_IMAGE: &str = "crblokcloudcus.azurecr.io/blokctl:3.0.0-beta.6-60d58d1";
 const ARM: &str = "https://management.azure.com";
 const API_VERSION: &str = "2026-07-01";
 /// Under `$HOME`: the Postgres admin login and each app's database password and JWT secret.
