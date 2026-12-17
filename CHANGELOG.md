@@ -8,6 +8,54 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.7] — 2026-12-17
+
+Generic system nodes, the connector catalog and Inertia pages: an app reads and writes its tables,
+calls an outside API and renders its screens from workflows, without a handler for each.
+
+### Added
+
+- **Generic system nodes** (one file each in `crates/blok-engine/src/nodes/`, known to `blokctl
+  check`, OpenAPI and the generated types): `db/query@1` and `db/write@1` run `queries/<name>.sql`
+  with `:name` parameters (`check` refuses a missing query or a wrong parameter; a write takes
+  `expect`, and `"expect": 1` on a query answers 404 instead of a 500 on an empty result),
+  `http/request@1` (secrets only from its `auth` connection, a POST or PATCH sent once unless
+  `idempotencyHeader` carries `ctx.stepKey`), `data/map@1` and `render/template@1`.
+- **`db/query` and `db/write` on another Postgres database** (ADR 0032): a step binds `"connect":
+  { "db": "<name>" }` to a `sql` connection holding `url`; one pool per URL, no BLOK migrations
+  there, and a query runs in a read-only transaction.
+- **The connector catalog:** `blokctl catalog search`, `blokctl add|upgrade|remove connector`
+  (ejected into `nodes/`, pinned by SHA-256 in `blok.lock`, upgraded with a 3-way merge) and
+  `blokctl add recipe`.
+- **Inertia pages from workflows:** `"response": { "page": "Orders/Show" }` renders a component with
+  the result as its props (deferred, optional, once, merge and scroll props, flash, form errors,
+  shared props, error pages), `blokctl add spa` writes a React and Vite client, `.blok/pages.d.ts`
+  types each page's props, and `serve` runs the client's SSR bundle (restarted after a crash, and
+  refused when its port is taken).
+- **blok.json `"defaults": { "response": { "headers": {..} } }`** goes into every http workflow's
+  response headers (the workflow's own win), and an http trigger's `"query"` schema checks the
+  query string before the run (400 `invalid_request`), fills its defaults and may `$ref` a project
+  schema, as a step's `"output"` may.
+- **Contracts and steps share schemas:** a contract `$ref`s `schemas/*.json`, a step declares an
+  `"output"` narrower than its node's, and `blokctl check` writes `.blok/node.d.ts`
+  (`Handler<"id@1">` types a TypeScript handler). A contract's `"retryable"` lists the declared
+  errors that mean nothing was done.
+- **`blokctl dev --workers`** runs queued jobs, crons and durable retries as `serve --workers` does.
+- **`BLOK_DB_POOL_MAX`** caps each of `serve`'s two Postgres pools (default 10), and Postgres
+  connections take TLS (managed Postgres such as Azure, Neon or RDS refuses them without).
+- **`blokctl cloud deploy`** (BLOK Cloud v0): one command from a project to a live URL on Azure
+  Container Apps.
+
+### Fixed
+
+- **A statement that breaks a constraint or gets a value it cannot take fails with a business
+  error** (`sql_constraint_failed`, `sql_invalid_value`), never retried; it was a retryable store
+  error, so a PUT without a required field answered 202 retrying.
+- **`ctx.sql` on Postgres reads `timestamptz`, `date`, `jsonb`, arrays, `numeric` and `uuid`.**
+- **A `public/` SPA page answers browser navigations only**; an API call to an unknown route gets a
+  JSON 404, not `index.html` with 200.
+- **Each stderr line is written whole**, so a container runtime logs it as one entry.
+
 ## [3.0.0-beta.6] — 2026-12-16
 
 The five triggers fixes a payment gateway cannot ship without: Studio only for operators, an MCP tool
