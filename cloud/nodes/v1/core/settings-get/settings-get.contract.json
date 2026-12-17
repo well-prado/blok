@@ -18,9 +18,10 @@
       "region": { "type": "string" },
       "env": { "type": "array", "items": { "type": "object" } },
       "connections": { "type": "array", "items": { "type": "object" } },
+      "domains": { "type": "array", "items": { "type": "object" } },
       "pending": {}
     },
-    "required": ["project_id", "branch", "root_dir", "plan", "region", "env", "connections", "pending"],
+    "required": ["project_id", "branch", "root_dir", "plan", "region", "env", "connections", "domains", "pending"],
     "additionalProperties": false
   },
   "errors": ["not_found", "root_key_invalid", "unseal_failed"],

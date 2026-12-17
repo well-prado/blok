@@ -1,0 +1,54 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "GitHubWebhook",
+  "description": "GitHub's push webhook, a nudge only (panel-v1.md §4): the branch head is read with the control plane's own token and deployed (kind push) when it is not live or on its way. Public and rate-limited; a forged call costs at most one read of GitHub.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/v1/github/webhook",
+      "status": 200,
+      "rateLimit": {
+        "limit": 60,
+        "per": "1m",
+        "by": "ip"
+      },
+      "errors": {
+        "invalid_input": 400,
+        "not_found": 404,
+        "pending_changed": 409,
+        "root_key_invalid": 500,
+        "unseal_failed": 500
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "nudge",
+      "node": "github/nudge@1",
+      "inputs": {
+        "event": "${request.body}"
+      },
+      "connect": {
+        "root-key": "root-key",
+        "github-token": "github-token"
+      }
+    },
+    {
+      "name": "deploy",
+      "node": "core/deploy-create@1",
+      "each": "${nudge.deploy}",
+      "inputs": {
+        "actor": "github",
+        "project_id": "${item.project_id}",
+        "kind": "push",
+        "sha": "${item.sha}",
+        "message": "${item.message}"
+      }
+    }
+  ],
+  "result": {
+    "deployed": "${deploy}",
+    "skipped": "${nudge.skipped}"
+  }
+}

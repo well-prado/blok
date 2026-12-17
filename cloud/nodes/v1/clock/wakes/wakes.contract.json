@@ -1,0 +1,34 @@
+{
+  "id": "clock/wakes@1",
+  "description": "A project's next planned wakes, soonest first.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "project_id": {
+        "type": "string"
+      },
+      "limit": {}
+    },
+    "required": [
+      "project_id"
+    ]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "wakes": {
+        "type": "array"
+      }
+    },
+    "required": [
+      "wakes"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "not_found"
+  ],
+  "effects": [
+    "db.read"
+  ]
+}

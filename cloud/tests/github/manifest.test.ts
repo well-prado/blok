@@ -9,8 +9,8 @@ describe("manifest", () => {
     const m = buildManifest({ publicUrl: "https://cloud.example.com/", name: "BLOK Cloud" });
     expect(m.url).toBe("https://cloud.example.com");
     expect(m.hook_attributes.url).toBe("https://cloud.example.com/v1/github/webhook");
-    expect(m.redirect_url).toBe("https://cloud.example.com/v1/github/callback");
-    expect(m.setup_url.startsWith("https://cloud.example.com/")).toBe(true);
+    expect(m.redirect_url).toBe("https://cloud.example.com/github/created");
+    expect(m.setup_url).toBe("https://cloud.example.com/projects/new");
     expect(m.public).toBe(false);
     expect(m.default_permissions).toEqual({ contents: "read", metadata: "read", pull_requests: "read", statuses: "write" });
     expect(m.default_events).toEqual(["push", "pull_request"]);

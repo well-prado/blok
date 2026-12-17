@@ -1,0 +1,52 @@
+{
+  "id": "github/convert@1",
+  "description": "Spends the manifest state, converts GitHub's code into the new App, and seals its private key and webhook secret in cloud_github.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "actor": {
+        "type": "string"
+      },
+      "code": {
+        "type": "string"
+      },
+      "state": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "actor"
+    ]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "app_slug": {
+        "type": "string"
+      },
+      "install_url": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "app_slug",
+      "install_url"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_input",
+    "state_invalid",
+    "github_error",
+    "root_key_invalid"
+  ],
+  "effects": [
+    "db",
+    "http"
+  ],
+  "connections": {
+    "root-key": {
+      "provider": "root-key"
+    }
+  }
+}

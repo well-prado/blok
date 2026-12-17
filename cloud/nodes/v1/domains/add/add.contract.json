@@ -1,0 +1,70 @@
+{
+  "id": "domains/add@1",
+  "description": "Adds a custom domain to an Always-on project (409 plan_required on Hibernate) and answers the CNAME and TXT records to create.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "actor": {
+        "type": "string"
+      },
+      "project_id": {
+        "type": "string"
+      },
+      "host": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "actor",
+      "project_id"
+    ]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "host": {
+        "type": "string"
+      },
+      "status": {
+        "type": "string"
+      },
+      "cname": {
+        "type": "object"
+      },
+      "txt": {
+        "type": "object"
+      },
+      "error": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "host",
+      "status",
+      "cname",
+      "txt",
+      "error"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_input",
+    "not_found",
+    "plan_required",
+    "host_taken",
+    "not_deployed",
+    "azure_not_configured"
+  ],
+  "effects": [
+    "db",
+    "http"
+  ],
+  "connections": {
+    "azure": {
+      "provider": "azure"
+    }
+  }
+}

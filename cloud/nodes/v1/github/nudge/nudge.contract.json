@@ -1,0 +1,42 @@
+{
+  "id": "github/nudge@1",
+  "description": "Reads a push webhook as a nudge: for each project on the repository and branch, reads the branch head with the control plane's own token and lists it to deploy unless it is live or on its way.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "event": {}
+    }
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "deploy": {
+        "type": "array"
+      },
+      "skipped": {
+        "type": "array"
+      }
+    },
+    "required": [
+      "deploy",
+      "skipped"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "root_key_invalid",
+    "unseal_failed"
+  ],
+  "effects": [
+    "db.read"
+  ],
+  "connections": {
+    "root-key": {
+      "provider": "root-key"
+    },
+    "github-token": {
+      "provider": "github",
+      "optional": true
+    }
+  }
+}

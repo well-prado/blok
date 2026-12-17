@@ -1,0 +1,58 @@
+{
+  "id": "github/status@1",
+  "description": "Whether the GitHub App exists, its install URL, how many installations it has, and whether the github-token fallback is set.",
+  "input": {
+    "type": "object",
+    "properties": {}
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "connected": {
+        "type": "boolean"
+      },
+      "app_slug": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "install_url": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "installations": {
+        "type": "integer"
+      },
+      "token_fallback": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "connected",
+      "app_slug",
+      "install_url",
+      "installations",
+      "token_fallback"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "root_key_invalid",
+    "unseal_failed"
+  ],
+  "effects": [
+    "db.read"
+  ],
+  "connections": {
+    "root-key": {
+      "provider": "root-key"
+    },
+    "github-token": {
+      "provider": "github",
+      "optional": true
+    }
+  }
+}

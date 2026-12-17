@@ -1,0 +1,52 @@
+{
+  "id": "build/wait@1",
+  "description": "Follows the ACR build until it ends and answers the image; stops early when the deploy is replaced or gone.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "deploy_id": {
+        "type": "string"
+      },
+      "acr_run_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "deploy_id"
+    ]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "skip": {
+        "type": "boolean"
+      },
+      "image": {
+        "type": "string"
+      },
+      "digest": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "skip",
+      "image",
+      "digest"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "build_failed",
+    "azure_not_configured"
+  ],
+  "effects": [
+    "db.read",
+    "http"
+  ],
+  "timeoutMs": 2700000,
+  "connections": {
+    "azure": {
+      "provider": "azure"
+    }
+  }
+}

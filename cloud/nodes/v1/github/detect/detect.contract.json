@@ -1,0 +1,113 @@
+{
+  "id": "github/detect@1",
+  "description": "Reads a repository at a ref the way blokctl loads a project (lib/detect.ts), plus the commit sha. root_dir answers \"\" for the repository root, else \"dir/\".",
+  "input": {
+    "type": "object",
+    "properties": {
+      "repo": {
+        "type": "string"
+      },
+      "ref": {
+        "type": "string"
+      },
+      "root_dir": {
+        "type": "string"
+      },
+      "installation_id": {}
+    },
+    "required": [
+      "repo",
+      "ref"
+    ]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "sha": {
+        "type": "string"
+      },
+      "root_dir": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "blok_json_paths": {
+        "type": "array"
+      },
+      "name": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "runtimes": {
+        "type": "array"
+      },
+      "workflows": {
+        "type": "object"
+      },
+      "crons": {
+        "type": "array"
+      },
+      "migrations": {
+        "type": "integer"
+      },
+      "env": {
+        "type": "array"
+      },
+      "connections": {
+        "type": "array"
+      },
+      "has_dockerfile": {
+        "type": "boolean"
+      },
+      "needs_db": {
+        "type": "boolean"
+      },
+      "suggested_tier": {
+        "type": "string"
+      },
+      "warnings": {
+        "type": "array"
+      }
+    },
+    "required": [
+      "sha",
+      "root_dir",
+      "blok_json_paths",
+      "name",
+      "runtimes",
+      "workflows",
+      "crons",
+      "migrations",
+      "env",
+      "connections",
+      "has_dockerfile",
+      "needs_db",
+      "suggested_tier",
+      "warnings"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_input",
+    "not_found",
+    "github_error",
+    "github_not_connected",
+    "root_key_invalid",
+    "unseal_failed"
+  ],
+  "effects": [
+    "db.read"
+  ],
+  "connections": {
+    "root-key": {
+      "provider": "root-key"
+    },
+    "github-token": {
+      "provider": "github",
+      "optional": true
+    }
+  }
+}

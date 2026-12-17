@@ -1,5 +1,6 @@
 // The GitHub App manifest flow: the panel posts the manifest to GitHub, GitHub sends the
-// user back to /v1/github/callback with a code, and the code converts into the app's keys.
+// user back to the panel page /github/created with a code, and the panel posts the code to
+// POST /v1/github/convert, which converts it into the app's keys.
 import { github } from "./api";
 
 export interface Manifest {
@@ -20,7 +21,7 @@ export function buildManifest({ publicUrl, name }: { publicUrl: string; name: st
     name,
     url: base,
     hook_attributes: { url: `${base}/v1/github/webhook`, active: true },
-    redirect_url: `${base}/v1/github/callback`,
+    redirect_url: `${base}/github/created`,
     // After an install (or a change of its repositories) GitHub sends the user back to the panel.
     setup_url: `${base}/projects/new`,
     setup_on_update: true,

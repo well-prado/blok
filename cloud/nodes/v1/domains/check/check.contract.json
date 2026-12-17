@@ -1,0 +1,53 @@
+{
+  "id": "domains/check@1",
+  "description": "Azure's DNS check of a verifying domain: issuing when its TXT and CNAME records are right, else pending_dns with what is missing. Reads only; domains/record stores the answer.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "project_id": {
+        "type": "string"
+      },
+      "host": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "project_id",
+      "host"
+    ]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "ok": {
+        "type": "boolean"
+      },
+      "from": {
+        "type": "string"
+      },
+      "status": {
+        "type": "string"
+      },
+      "error": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "ok",
+      "from",
+      "status",
+      "error"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [],
+  "effects": [
+    "db.read",
+    "http"
+  ],
+  "connections": {
+    "azure": {
+      "provider": "azure"
+    }
+  }
+}
