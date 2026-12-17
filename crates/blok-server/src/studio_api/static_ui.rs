@@ -4,7 +4,7 @@ use std::path::{Component, Path, PathBuf};
 
 use axum::Router;
 use axum::extract::{Path as AxumPath, State};
-use axum::http::{HeaderValue, StatusCode, Uri, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 
@@ -19,10 +19,17 @@ pub fn router() -> Router<StudioState> {
 
 /// Serves static assets and SPA `index.html` fallback from a project's `public/` directory.
 /// Never shadows API/system prefixes (`/api`, `/__blok`, `/mcp`, `/metrics`, `/openapi.json`, `/health`).
-pub(crate) async fn serve_public_spa(dir: PathBuf, uri: Uri) -> Response {
+/// Only a browser navigation (GET/HEAD accepting `text/html`) gets `index.html`: an API call to
+/// a route no workflow serves gets a JSON 404, so a client never parses the page as data.
+pub(crate) async fn serve_public_spa(
+    dir: PathBuf,
+    method: Method,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
     let raw_path = uri.path();
-    if is_non_spa_prefix(raw_path) {
-        return StatusCode::NOT_FOUND.into_response();
+    if is_non_spa_prefix(raw_path) || (method != Method::GET && method != Method::HEAD) {
+        return not_found(&method, raw_path);
     }
     let trimmed = raw_path.trim_start_matches('/');
     if !trimmed.is_empty() {
@@ -34,11 +41,26 @@ pub(crate) async fn serve_public_spa(dir: PathBuf, uri: Uri) -> Response {
         }
     }
     let index = dir.join("index.html");
-    if index.is_file() {
+    if accepts_html(&headers) && index.is_file() {
         serve_file(&index).await
     } else {
-        StatusCode::NOT_FOUND.into_response()
+        not_found(&method, raw_path)
     }
+}
+
+fn accepts_html(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.contains("text/html"))
+}
+
+fn not_found(method: &Method, path: &str) -> Response {
+    let body = serde_json::json!({
+        "error": "not_found",
+        "message": format!("No route for {method} {path}."),
+    });
+    (StatusCode::NOT_FOUND, axum::Json(body)).into_response()
 }
 
 fn is_non_spa_prefix(path: &str) -> bool {
