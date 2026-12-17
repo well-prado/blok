@@ -271,7 +271,8 @@ function Configure({ repo }: { repo: Repo }) {
 				plan,
 				region: region || defaultRegion,
 				installation_id,
-				env: (det.data?.env ?? []).map((key) => ({ key, kind: envKind(key), value: env[key] ?? "" })),
+				// A name left blank stays unset rather than set to "".
+				env: (det.data?.env ?? []).filter((key) => env[key]).map((key) => ({ key, kind: envKind(key), value: env[key] as string })),
 				connections: Object.fromEntries(
 					Object.entries(conns).map(([n, rows]) => [n, Object.fromEntries(rows.filter(([k]) => k.trim()))]),
 				),
