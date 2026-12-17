@@ -9,7 +9,9 @@ const registry = (): string =>
   `${groupPath(AZURE.coreGroup)}/providers/Microsoft.ContainerRegistry/registries/${AZURE.acr}`;
 
 /** Folders never sent to the build, at any depth: walking them is what made `az acr build` take 24 min. */
-const SKIP_DIRS = new Set([".git", "node_modules", ".blok", "target"]);
+const SKIP_DIRS = new Set([".git", "node_modules", ".blok"]);
+/** Rust's build output, at the project's top only: a node may be named `target` (nodes/v1/x/target/). */
+const SKIP_TOP = new Set(["target"]);
 /** shortcut: a pull password lives a year and every deploy makes a new one; rotate on a timer if apps go a year without a deploy. */
 const PULL_PASSWORD_DAYS = 365;
 
@@ -55,7 +57,7 @@ export async function contextFiles(dir: string, dockerfile = "Dockerfile"): Prom
     for (const entry of await readdir(join(dir, rel), { withFileTypes: true })) {
       const path = rel ? `${rel}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
-        if (SKIP_DIRS.has(entry.name)) continue;
+        if (SKIP_DIRS.has(entry.name) || (!rel && SKIP_TOP.has(entry.name))) continue;
         if (!ignored(path, rules) || canReinclude) await walk(path);
       } else if (path === dockerfile || !ignored(path, rules)) {
         files.push(path);

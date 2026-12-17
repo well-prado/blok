@@ -48,6 +48,7 @@ const sample = () =>
     ".blok/dev.sqlite": "x",
     ".blok/connections.secret.json": "{}",
     "target/release/blokctl": "x",
+    "nodes/v1/anticipations/target/target.ts": "a node named target stays",
     "workflows/v1/a/a.json": "{}",
   });
 
@@ -57,6 +58,7 @@ test("contextFiles honours .dockerignore the way Docker does and keeps the Docke
     "Dockerfile",
     "README.md",
     "blok.json",
+    "nodes/v1/anticipations/target/target.ts",
     "nodes/v1/deploy/deploy.mjs",
     "workflows/v1/a/a.json",
   ]);
