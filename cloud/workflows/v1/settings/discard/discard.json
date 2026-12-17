@@ -8,22 +8,41 @@
       "method": "DELETE",
       "path": "/v1/projects/:id/pending",
       "status": 200,
-      "auth": { "mode": "required" },
-      "errors": { "invalid_input": 400, "not_found": 404, "pending_changed": 409, "root_key_invalid": 500, "unseal_failed": 500 }
+      "auth": {
+        "mode": "required"
+      },
+      "errors": {
+        "invalid_input": 400,
+        "not_found": 404,
+        "pending_changed": 409,
+        "root_key_invalid": 500,
+        "unseal_failed": 500,
+        "envelope_invalid": 400
+      }
     }
   },
   "steps": [
     {
       "name": "discard",
       "node": "core/pending-stage@1",
-      "inputs": { "actor": "${auth.subject}", "project_id": "${request.params.id}", "discard": true },
-      "connect": { "root-key": "root-key" }
+      "inputs": {
+        "actor": "${auth.subject}",
+        "project_id": "${request.params.id}",
+        "discard": true
+      },
+      "connect": {
+        "root-key": "root-key"
+      }
     },
     {
       "name": "settings",
       "node": "core/settings-get@1",
-      "inputs": { "project_id": "${discard.project_id}" },
-      "connect": { "root-key": "root-key" }
+      "inputs": {
+        "project_id": "${discard.project_id}"
+      },
+      "connect": {
+        "root-key": "root-key"
+      }
     }
   ]
 }

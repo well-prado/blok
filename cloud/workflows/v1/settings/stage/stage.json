@@ -8,13 +8,16 @@
       "method": "PATCH",
       "path": "/v1/projects/:id/pending",
       "status": 200,
-      "auth": { "mode": "required" },
+      "auth": {
+        "mode": "required"
+      },
       "errors": {
         "invalid_input": 400,
         "not_found": 404,
         "pending_changed": 409,
         "root_key_invalid": 500,
-        "unseal_failed": 500
+        "unseal_failed": 500,
+        "envelope_invalid": 400
       }
     }
   },
@@ -31,13 +34,19 @@
         "env": "${request.body.env}",
         "connections": "${request.body.connections}"
       },
-      "connect": { "root-key": "root-key" }
+      "connect": {
+        "root-key": "root-key"
+      }
     },
     {
       "name": "settings",
       "node": "core/settings-get@1",
-      "inputs": { "project_id": "${stage.project_id}" },
-      "connect": { "root-key": "root-key" }
+      "inputs": {
+        "project_id": "${stage.project_id}"
+      },
+      "connect": {
+        "root-key": "root-key"
+      }
     }
   ]
 }

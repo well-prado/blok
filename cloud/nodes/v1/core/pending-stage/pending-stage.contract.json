@@ -4,40 +4,81 @@
   "input": {
     "type": "object",
     "properties": {
-      "actor": { "type": "string" },
-      "project_id": { "type": "string" },
-      "discard": { "type": "boolean" },
-      "branch": { "type": "string" },
-      "root_dir": { "type": "string" },
-      "plan": { "type": "string" },
+      "actor": {
+        "type": "string"
+      },
+      "project_id": {
+        "type": "string"
+      },
+      "discard": {
+        "type": "boolean"
+      },
+      "branch": {
+        "type": "string"
+      },
+      "root_dir": {
+        "type": "string"
+      },
+      "plan": {
+        "type": "string"
+      },
       "env": {
         "type": "array",
         "items": {
           "type": "object",
           "properties": {
-            "key": { "type": "string" },
-            "kind": { "type": "string" },
-            "value": { "type": "string" },
-            "remove": { "type": "boolean" }
+            "key": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            },
+            "remove": {
+              "type": "boolean"
+            }
           },
-          "required": ["key"]
+          "required": [
+            "key"
+          ]
         }
       },
-      "connections": { "type": "object" }
+      "connections": {
+        "type": "object"
+      }
     },
-    "required": ["actor", "project_id"]
+    "required": [
+      "actor",
+      "project_id"
+    ]
   },
   "output": {
     "type": "object",
     "properties": {
-      "project_id": { "type": "string" }
+      "project_id": {
+        "type": "string"
+      }
     },
-    "required": ["project_id"],
+    "required": [
+      "project_id"
+    ],
     "additionalProperties": false
   },
-  "errors": ["invalid_input", "not_found", "pending_changed", "root_key_invalid"],
-  "effects": ["db"],
+  "errors": [
+    "invalid_input",
+    "not_found",
+    "pending_changed",
+    "root_key_invalid",
+    "envelope_invalid"
+  ],
+  "effects": [
+    "db"
+  ],
   "connections": {
-    "root-key": { "provider": "root-key" }
+    "root-key": {
+      "provider": "root-key"
+    }
   }
 }

@@ -8,8 +8,17 @@
       "method": "POST",
       "path": "/v1/projects",
       "status": 201,
-      "auth": { "mode": "required" },
-      "errors": { "invalid_input": 400, "not_found": 404, "slug_taken": 409, "pending_changed": 409, "root_key_invalid": 500 }
+      "auth": {
+        "mode": "required"
+      },
+      "errors": {
+        "invalid_input": 400,
+        "not_found": 404,
+        "slug_taken": 409,
+        "pending_changed": 409,
+        "root_key_invalid": 500,
+        "envelope_invalid": 400
+      }
     }
   },
   "steps": [
@@ -39,7 +48,9 @@
             "env": "${request.body.env}",
             "connections": "${request.body.connections}"
           },
-          "connect": { "root-key": "root-key" }
+          "connect": {
+            "root-key": "root-key"
+          }
         },
         {
           "name": "deploy",
@@ -54,5 +65,8 @@
       ]
     }
   ],
-  "result": { "project_id": "${project.project_id}", "deploy_id": "${deploy.deploy_id}" }
+  "result": {
+    "project_id": "${project.project_id}",
+    "deploy_id": "${deploy.deploy_id}"
+  }
 }

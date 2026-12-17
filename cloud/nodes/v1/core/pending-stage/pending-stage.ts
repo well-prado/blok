@@ -1,3 +1,4 @@
+import { openSecret } from "../../../../lib/envelope.ts";
 import { loadKey, seal } from "../../../../lib/seal.ts";
 
 type Input = {
@@ -40,7 +41,9 @@ function stageFields(pending: Pending, input: Input) {
   }
 }
 
-async function stageEnv(pending: Pending, env: NonNullable<Input["env"]>, key: () => Promise<CryptoKey>) {
+type Open = (value: string) => Promise<string>;
+
+async function stageEnv(pending: Pending, env: NonNullable<Input["env"]>, key: () => Promise<CryptoKey>, open: Open) {
   pending.env ??= {};
   for (const e of env) {
     if (typeof e?.key !== "string" || !/^[A-Za-z_][A-Za-z0-9_]{0,254}$/.test(e.key)) fail("invalid_input", `Invalid variable name "${e?.key}".`);
@@ -51,11 +54,12 @@ async function stageEnv(pending: Pending, env: NonNullable<Input["env"]>, key: (
     const kind = e.kind ?? "variable";
     if (!KINDS.includes(kind)) fail("invalid_input", `kind must be one of ${KINDS.join(", ")}.`);
     if (typeof e.value !== "string") fail("invalid_input", `Variable "${e.key}" needs a string value.`);
-    pending.env[e.key] = { kind, value_sealed: await seal(await key(), e.value) };
+    const value = kind === "secret" ? await open(e.value) : e.value;
+    pending.env[e.key] = { kind, value_sealed: await seal(await key(), value) };
   }
 }
 
-async function stageConnections(pending: Pending, conns: NonNullable<Input["connections"]>, key: () => Promise<CryptoKey>) {
+async function stageConnections(pending: Pending, conns: NonNullable<Input["connections"]>, key: () => Promise<CryptoKey>, open: Open) {
   pending.connections ??= {};
   for (const [name, fields] of Object.entries(conns)) {
     if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/.test(name)) fail("invalid_input", `Invalid connection name "${name}".`);
@@ -67,7 +71,9 @@ async function stageConnections(pending: Pending, conns: NonNullable<Input["conn
     if (!values.length || values.some((v) => typeof v !== "string")) {
       fail("invalid_input", `Connection "${name}" needs an object of string fields.`);
     }
-    pending.connections[name] = { fields: Object.keys(fields).sort(), fields_sealed: await seal(await key(), JSON.stringify(fields)) };
+    const opened: Record<string, string> = {};
+    for (const [field, v] of Object.entries(fields)) opened[field] = await open(v);
+    pending.connections[name] = { fields: Object.keys(fields).sort(), fields_sealed: await seal(await key(), JSON.stringify(opened)) };
   }
 }
 
@@ -80,10 +86,11 @@ export default async function execute(input: Input, ctx: any) {
   const key = () => (rootKey ??= loadKey(ctx.connections?.["root-key"]));
 
   stageFields(pending, input);
-  if (input.env !== undefined) await stageEnv(pending, input.env, key);
+  const open: Open = (v) => openSecret(v, ctx, key);
+  if (input.env !== undefined) await stageEnv(pending, input.env, key, open);
   if (input.connections !== undefined) {
     if (input.connections === null || Array.isArray(input.connections)) fail("invalid_input", "connections must be an object.");
-    await stageConnections(pending, input.connections, key);
+    await stageConnections(pending, input.connections, key, open);
   }
 
   const after = Object.keys(pending).length ? JSON.stringify(pending) : null;
