@@ -1,0 +1,30 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "DomainsVerify",
+  "description": "Starts the durable verification of a domain (workflows/domains/run) and answers it as verifying.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/v1/projects/:id/domains/:host/verify",
+      "status": 202,
+      "auth": {
+        "mode": "required"
+      },
+      "errors": {
+        "not_found": 404
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "verify",
+      "node": "domains/verify@1",
+      "inputs": {
+        "actor": "${auth.subject}",
+        "project_id": "${request.params.id}",
+        "host": "${request.params.host}"
+      }
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "id": "domains/issue@1",
+  "description": "Creates the managed certificate of an issuing domain, waits for it (20 minutes at most), binds it: active, or failed with Azure's reason.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "project_id": {
+        "type": "string"
+      },
+      "host": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "project_id",
+      "host"
+    ]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "ok": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "ok"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [],
+  "effects": [
+    "db",
+    "http"
+  ],
+  "timeoutMs": 1800000,
+  "connections": {
+    "azure": {
+      "provider": "azure"
+    }
+  }
+}

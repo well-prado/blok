@@ -1,0 +1,34 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "DomainsRemove",
+  "description": "Removes a custom domain: unbound, its certificate deleted, its row gone.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "DELETE",
+      "path": "/v1/projects/:id/domains/:host",
+      "status": 200,
+      "auth": {
+        "mode": "required"
+      },
+      "errors": {
+        "not_found": 404,
+        "azure_not_configured": 500
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "remove",
+      "node": "domains/remove@1",
+      "inputs": {
+        "actor": "${auth.subject}",
+        "project_id": "${request.params.id}",
+        "host": "${request.params.host}"
+      },
+      "connect": {
+        "azure": "azure"
+      }
+    }
+  ]
+}

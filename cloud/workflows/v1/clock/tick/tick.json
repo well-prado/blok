@@ -1,0 +1,20 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "ClockTick",
+  "description": "The clock (azure.md §4.2): each minute, wakes the Hibernate apps that have a run due, queued jobs or a cron about to fire.",
+  "version": "1.0.0",
+  "trigger": {
+    "cron": {
+      "schedule": "* * * * *"
+    }
+  },
+  "steps": [
+    {
+      "name": "tick",
+      "node": "clock/tick@1",
+      "connect": {
+        "root-key": "root-key"
+      }
+    }
+  ]
+}

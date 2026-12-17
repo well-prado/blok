@@ -1,0 +1,37 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "DomainsRun",
+  "description": "The domain job: Azure's DNS check, then the managed certificate, its wait and the binding. Each step records its outcome on the domain (pending_dns, issuing, active or failed).",
+  "version": "1.0.0",
+  "trigger": {
+    "queue": {
+      "name": "domains",
+      "concurrency": 2
+    }
+  },
+  "steps": [
+    {
+      "name": "check",
+      "node": "domains/check@1",
+      "inputs": {
+        "project_id": "${request.body.project_id}",
+        "host": "${request.body.host}"
+      },
+      "connect": {
+        "azure": "azure"
+      }
+    },
+    {
+      "name": "issue",
+      "node": "domains/issue@1",
+      "if": "${check.ok} == true",
+      "inputs": {
+        "project_id": "${request.body.project_id}",
+        "host": "${request.body.host}"
+      },
+      "connect": {
+        "azure": "azure"
+      }
+    }
+  ]
+}

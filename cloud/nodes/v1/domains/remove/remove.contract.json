@@ -1,0 +1,52 @@
+{
+  "id": "domains/remove@1",
+  "description": "Unbinds a custom domain from the app, deletes its certificate and its row.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "actor": {
+        "type": "string"
+      },
+      "project_id": {
+        "type": "string"
+      },
+      "host": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "actor",
+      "project_id",
+      "host"
+    ]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "host": {
+        "type": "string"
+      },
+      "deleted": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "host",
+      "deleted"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "not_found",
+    "azure_not_configured"
+  ],
+  "effects": [
+    "db",
+    "http"
+  ],
+  "connections": {
+    "azure": {
+      "provider": "azure"
+    }
+  }
+}
