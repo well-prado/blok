@@ -27,7 +27,7 @@ if (process.env.BLOKCLOUD_LIVE !== "1") {
 }
 
 const BLOKCTL = process.env.BLOKCTL ?? "blokctl";
-const BASE_IMAGE = "crblokcloudcus.azurecr.io/blokctl:3.0.0-beta.6-60d58d1";
+const BASE_IMAGE = "crblokcloudcus.azurecr.io/blokctl:3.0.0-beta.6-d3151f3";
 const hex = (bytes: number) => Buffer.from(crypto.getRandomValues(new Uint8Array(bytes))).toString("hex");
 const slug = `bcsmoke-${hex(3)}`;
 const app = `ca-${slug}`;

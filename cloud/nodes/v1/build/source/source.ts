@@ -9,7 +9,7 @@ import { fail } from "../../../../lib/wiring/deploy.ts";
 
 type Input = { deploy_id: string; base_image?: string; blokctl?: string; public_url?: string };
 
-const BASE_IMAGE = "crblokcloudcus.azurecr.io/blokctl:3.0.0-beta.6-60d58d1";
+const BASE_IMAGE = "crblokcloudcus.azurecr.io/blokctl:3.0.0-beta.6-d3151f3";
 const none = { skip: true, sha: "", message: "", acr_run_id: "", log_link: "", detection: {} };
 
 async function run(cmd: string[], cwd: string, stdin?: Uint8Array): Promise<void> {
