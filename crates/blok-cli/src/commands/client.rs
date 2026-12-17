@@ -380,11 +380,27 @@ mod tests {
         assert!(err.contains("500"), "{err}");
     }
 
+    /// Whether `pid` runs: a zombie (killed, not yet reaped by PID 1, which on Linux CI happens a
+    /// moment later) does not, though `kill -0` still finds it.
     fn alive(pid: &str) -> bool {
-        std::process::Command::new("kill")
-            .args(["-0", pid])
-            .status()
-            .is_ok_and(|s| s.success())
+        std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", pid])
+            .output()
+            .is_ok_and(|out| {
+                let stat = String::from_utf8_lossy(&out.stdout);
+                !stat.trim().is_empty() && !stat.trim().starts_with('Z')
+            })
+    }
+
+    /// Whether `pid` still runs 2 s after `stop_dev` returned.
+    async fn outlives(pid: &str) -> bool {
+        for _ in 0..100 {
+            if !alive(pid) {
+                return false;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        true
     }
 
     /// `bun run dev` is a parent of Vite: stopping it stops Vite too, and no dev descriptor stays.
@@ -413,7 +429,10 @@ mod tests {
         }
         assert!(alive(&grandchild), "{grandchild}");
         stop_dev(Some(child), &dir).await;
-        assert!(!alive(&grandchild), "the child's own child outlived it");
+        assert!(
+            !outlives(&grandchild).await,
+            "the child's own child outlived it"
+        );
         assert!(!descriptor.exists());
         std::fs::write(&descriptor, "{\n  \"mode\": \"build\"\n}").unwrap();
         let child = spawn_group(&mut tokio::process::Command::new("true")).unwrap();
