@@ -1,5 +1,6 @@
 //! A workflow's `response`: the headers and cookies an http route answers with besides its body
-//! (`result`), rendered from the run like the body.
+//! (`result`), rendered from the run like the body; the Inertia page the route renders, with the
+//! `result` as its props; or where it sends the browser instead.
 
 use std::collections::BTreeMap;
 
@@ -13,6 +14,33 @@ pub struct HttpResponse {
     pub headers: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub cookies: BTreeMap<String, Cookie>,
+    /// The Inertia page component this route renders (`Orders/Show`); the `result` is its props.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
+    /// A path on this site to send the browser to instead (a `${}` template; one that renders to
+    /// nothing redirects nowhere): 302, or 303 after PUT, PATCH or DELETE.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect: Option<String>,
+}
+
+/// An Inertia component name: segments of letters, digits, `_` and `-`, joined by `/`.
+pub fn is_component(name: &str) -> bool {
+    !name.is_empty()
+        && name.split('/').all(|seg| {
+            !seg.is_empty()
+                && seg
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        })
+}
+
+/// A redirect stays on this site: a path from the root, never `//host` or `/\host`, which a
+/// browser reads as another site.
+pub fn is_local_path(url: &str) -> bool {
+    url.starts_with('/')
+        && !url.starts_with("//")
+        && !url.starts_with("/\\")
+        && header_value_ok(url)
 }
 
 /// One `Set-Cookie`, safe by default: `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`.

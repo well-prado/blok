@@ -116,6 +116,7 @@ pub struct BlokServerBuilder {
     metadata_store: Option<Arc<dyn StudioMetadataStore>>,
     journal: Option<Arc<dyn RunJournal>>,
     http_idempotency: Option<Arc<dyn IdempotencyKeys>>,
+    inertia: Option<Arc<blok_http::Inertia>>,
     metrics_registry: Option<Arc<PrometheusMetricsRegistry>>,
     realtime_hub: Arc<RealtimeHub>,
     runtime_manager: Arc<RuntimeManager>,
@@ -155,6 +156,7 @@ impl BlokServerBuilder {
             metadata_store: None,
             journal: None,
             http_idempotency: None,
+            inertia: None,
             metrics_registry: None,
             realtime_hub: Arc::new(RealtimeHub::new()),
             runtime_manager: Arc::new(RuntimeManager::with_builtin_catalog()),
@@ -181,6 +183,12 @@ impl BlokServerBuilder {
     /// Optional static frontend / SPA directory served at `/` without shadowing API/system routes.
     pub fn public_dir(mut self, dir: PathBuf) -> Self {
         self.public_dir = Some(dir);
+        self
+    }
+
+    /// The Inertia shell and client build that routes with `response.page` render with.
+    pub fn inertia(mut self, setup: blok_http::Inertia) -> Self {
+        self.inertia = Some(Arc::new(setup));
         self
     }
 
@@ -259,6 +267,17 @@ impl BlokServerBuilder {
     }
 
     /// Validates runtime readiness, fail-closed auth bindings, and builds the complete Axum router.
+    fn http_config(&self) -> AxumHttpConfig {
+        AxumHttpConfig {
+            authenticator: self.authenticator.clone(),
+            clock: Arc::clone(&self.clock),
+            log: self.engine.redact_log(Arc::clone(&self.log)),
+            idempotency: self.http_idempotency.clone(),
+            runs: self.journal.clone(),
+            inertia: self.inertia.clone(),
+        }
+    }
+
     pub fn build(self) -> Result<BlokServer, BlokError> {
         if self.config.enforce_runtime_readiness {
             self.runtime_manager
@@ -282,13 +301,7 @@ impl BlokServerBuilder {
             .merge(build_http_router(
                 bindings,
                 &self.engine,
-                &AxumHttpConfig {
-                    authenticator: self.authenticator.clone(),
-                    clock: Arc::clone(&self.clock),
-                    log: self.engine.redact_log(Arc::clone(&self.log)),
-                    idempotency: self.http_idempotency.clone(),
-                    runs: self.journal.clone(),
-                },
+                &self.http_config(),
             ))
             .merge(openapi_router(openapi.clone()));
 

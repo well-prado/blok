@@ -1061,6 +1061,24 @@ impl<'a> WorkflowChecker<'a> {
                     .to_owned(),
             );
         }
+        if let Some(page) = response
+            .page
+            .as_deref()
+            .filter(|p| !crate::response::is_component(p))
+        {
+            self.problems.push(format!(
+                "response page \"{page}\": is not a component name (`Orders/Show`: letters, digits, `_` and `-`, joined by `/`)."
+            ));
+        }
+        if let Some(to) = &response.redirect {
+            self.check_value(
+                &Value::String(to.clone()),
+                None,
+                visible,
+                "response redirect",
+                LOOSE,
+            );
+        }
         for (name, value) in &response.headers {
             let at = format!("response header \"{name}\"");
             if !crate::response::is_token(name) || name.eq_ignore_ascii_case("set-cookie") {

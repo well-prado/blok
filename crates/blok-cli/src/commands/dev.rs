@@ -888,7 +888,8 @@ pub(crate) async fn assemble_server(
         .contracts(assembled.contracts)
         .project_runtimes(project.runtimes)
         .binary_probe(Arc::clone(&parts.probe));
-    let server = parts.finish(builder).build()?;
+    let builder = with_inertia(parts.finish(builder), &parts.project_dir, &workflows)?;
+    let server = builder.build()?;
     Ok(BuiltServerBundle {
         server,
         engine,
@@ -912,6 +913,26 @@ fn server_config(project: &BlokProjectConfig, surface: &Surface) -> ServerConfig
             .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true")),
         enforce_runtime_readiness: false,
     }
+}
+
+/// A project whose routes render Inertia pages gets its shell (`templates/app.html`, else the
+/// default) and serves its client build from `public/`, where the BLOK Vite plugin writes it.
+fn with_inertia(
+    builder: BlokServerBuilder,
+    project_dir: &Path,
+    workflows: &[(String, Workflow)],
+) -> Result<BlokServerBuilder, BlokError> {
+    let pages = workflows
+        .iter()
+        .any(|(_, wf)| wf.response.as_ref().is_some_and(|r| r.page.is_some()));
+    if !pages {
+        return Ok(builder);
+    }
+    let shell = std::fs::read_to_string(project_dir.join("templates/app.html")).ok();
+    let public = project_dir.join("public");
+    let setup = blok_http::Inertia::new(shell, Some(public.clone()))
+        .map_err(|msg| BlokError::invalid_input(msg, "cli.inertia"))?;
+    Ok(builder.inertia(setup).public_dir(public))
 }
 
 fn configure_web_options(mut builder: BlokServerBuilder, project_dir: &Path) -> BlokServerBuilder {

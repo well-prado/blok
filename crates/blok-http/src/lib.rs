@@ -4,6 +4,7 @@
 
 pub mod handler;
 pub mod idempotency;
+pub mod inertia;
 pub mod jwt;
 pub mod multipart;
 pub mod openapi;
@@ -17,6 +18,7 @@ pub use handler::{
 pub use idempotency::{
     IdempotencyKeys, IdempotencyPolicy, KeySlot, REPLAYED_HEADER, validate_idempotency_bindings,
 };
+pub use inertia::Inertia;
 pub use jwt::{JwtHs256Authenticator, sign_jwt_hs256};
 pub use multipart::parse_multipart_form_data;
 pub use openapi::openapi_document;

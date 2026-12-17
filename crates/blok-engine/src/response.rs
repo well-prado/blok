@@ -1,13 +1,14 @@
 //! Renders a workflow's `response` at the end of a run into the `$http` envelope the http
-//! trigger answers with: its headers, and one `set-cookie` line per cookie.
+//! trigger answers with: its headers, one `set-cookie` line per cookie, the Inertia `page` and
+//! the `redirect`.
 
-use blok_domain::response::header_value_ok;
+use blok_domain::response::{header_value_ok, is_local_path};
 use blok_domain::{BlokError, HttpResponse, Lookup, Scope, render_string};
 use serde_json::{Map, Value};
 
 /// The answer's headers. A header or cookie whose template renders to nothing is left out;
 /// errors name the header or cookie, never its value (a session token).
-pub(crate) fn headers(
+fn headers(
     response: &HttpResponse,
     scope: &Scope,
     wf_id: &str,
@@ -37,10 +38,36 @@ pub(crate) fn headers(
     Ok(headers)
 }
 
-/// `{ "$http": { headers, body } }`, which the http trigger unwraps.
-pub(crate) fn envelope(headers: Map<String, Value>, body: Value) -> Value {
+/// The `$http` fields: `headers`, and `page` and `redirect` when the route has them.
+pub(crate) fn answer(
+    response: &HttpResponse,
+    scope: &Scope,
+    wf_id: &str,
+) -> Result<Map<String, Value>, BlokError> {
     let mut http = Map::new();
-    http.insert("headers".to_owned(), Value::Object(headers));
+    http.insert(
+        "headers".to_owned(),
+        Value::Object(headers(response, scope, wf_id)?),
+    );
+    if let Some(page) = &response.page {
+        http.insert("page".to_owned(), Value::String(page.clone()));
+    }
+    let to = match &response.redirect {
+        Some(template) => rendered(template, scope, wf_id, "redirect")?,
+        None => None,
+    };
+    if let Some(to) = to {
+        if !is_local_path(&to) {
+            let msg = "\"redirect\" rendered a URL off this site; it must be a path from the root (`/orders/7`).";
+            return Err(BlokError::invalid_output(msg, wf_id));
+        }
+        http.insert("redirect".to_owned(), Value::String(to));
+    }
+    Ok(http)
+}
+
+/// `{ "$http": { headers, page?, redirect?, body } }`, which the http trigger unwraps.
+pub(crate) fn envelope(mut http: Map<String, Value>, body: Value) -> Value {
     http.insert("body".to_owned(), body);
     let mut out = Map::new();
     out.insert("$http".to_owned(), Value::Object(http));

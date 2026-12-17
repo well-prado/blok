@@ -307,13 +307,23 @@ pub fn with_system_contracts(
     all
 }
 
-/// The generated schema of a workflow's `response`: headers and cookies besides its `result`.
+/// The generated schema of a workflow's `response`: headers, cookies, the Inertia page and the
+/// redirect besides its `result`.
 fn response_schema() -> Value {
     json!({
         "type": "object",
         "description": "Headers and cookies the http route answers with besides \"result\"; values are ${} templates.",
         "additionalProperties": false,
         "properties": {
+            "page": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$",
+                "description": "The Inertia page component this route renders (\"Orders/Show\"); \"result\" is its props."
+            },
+            "redirect": {
+                "type": "string",
+                "description": "A path on this site to send the browser to instead (\"/orders/${order.id}\"): 302, or 303 after PUT, PATCH or DELETE."
+            },
             "headers": { "type": "object", "additionalProperties": { "type": "string" } },
             "cookies": {
                 "type": "object",

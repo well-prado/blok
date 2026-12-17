@@ -864,9 +864,10 @@ impl Engine {
             return Err(self.end_failed(&wf.id, undos, err, options).await);
         }
 
-        // Headers and cookies for the http answer; a parent workflow gets the bare result.
-        let headers = match (&wf.workflow.response, &options.parent) {
-            (Some(response), None) => Some(crate::response::headers(response, &scope, &wf.id)?),
+        // Headers, cookies, page and redirect for the http answer; a parent workflow gets the
+        // bare result.
+        let http = match (&wf.workflow.response, &options.parent) {
+            (Some(response), None) => Some(crate::response::answer(response, &scope, &wf.id)?),
             _ => None,
         };
         let output = if let Some(result_tpl) = &wf.workflow.result {
@@ -880,8 +881,8 @@ impl Engine {
         } else {
             scope.into_root("prev").unwrap_or(Value::Null)
         };
-        let output = match headers {
-            Some(headers) => crate::response::envelope(headers, output),
+        let output = match http {
+            Some(http) => crate::response::envelope(http, output),
             None => output,
         };
         self.record_run_finish(options, RunStatus::Completed, Some(&output), None)

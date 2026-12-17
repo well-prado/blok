@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::idempotency::{IdempotencyKeys, IdempotencyPolicy, answer_once};
+use crate::inertia::{self, Inertia};
 use crate::rate_limit::{RateLimiter, limit};
 use crate::signature::verify_signature;
 
@@ -108,6 +109,10 @@ pub struct AnswerOptions {
     pub runs: Option<Arc<dyn RunJournal>>,
     /// The client's address, for `rateLimit` (see `rate_limit::client_ip`).
     pub client_ip: Option<String>,
+    /// The request's path and query (`/orders?page=2`), the `url` of an Inertia page.
+    pub url: Option<String>,
+    /// The app's Inertia shell and client build, for routes with `response.page`.
+    pub inertia: Option<Arc<Inertia>>,
 }
 
 impl std::fmt::Debug for AnswerOptions {
@@ -131,6 +136,8 @@ impl Default for AnswerOptions {
             idempotency: None,
             runs: None,
             client_ip: None,
+            url: None,
+            inertia: None,
         }
     }
 }
@@ -258,8 +265,37 @@ pub async fn answer(
         )
         .await
     {
-        Ok(out) => unwrap_http_response(binding.success, out),
+        Ok(out) => respond(binding.success, out, request, options),
         Err(err) => error_to_answer(binding, &err, options),
+    }
+}
+
+/// The run's answer: a `redirect`, an Inertia `page` with the result as its props, or the result.
+pub(crate) fn respond(
+    success: u16,
+    mut out: Value,
+    request: &HttpRequest,
+    options: &AnswerOptions,
+) -> HttpAnswer {
+    let redirect = take_http_field(&mut out, "redirect");
+    let page = take_http_field(&mut out, "page");
+    let ans = unwrap_http_response(success, out);
+    if let Some(to) = redirect {
+        return inertia::redirect(ans.headers, &to, request);
+    }
+    let Some(component) = page else {
+        return ans;
+    };
+    let setup = options.inertia.clone().unwrap_or_default();
+    let url = options.url.as_deref().unwrap_or("/");
+    inertia::page(ans, &component, request, url, &setup, options.log.as_ref())
+}
+
+fn take_http_field(out: &mut Value, key: &str) -> Option<String> {
+    let http = out.get_mut("$http")?.as_object_mut()?;
+    match http.remove(key)? {
+        Value::String(text) => Some(text),
+        _ => None,
     }
 }
 

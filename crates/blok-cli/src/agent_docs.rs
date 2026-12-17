@@ -78,6 +78,7 @@ Scaffold with `blokctl new workflow <name|group/name> --method POST --path /<rou
 - **App tables:** create and change them with `migrations/NNNN_name.sql` (`blokctl migrate new <name>`), applied at `serve`/`dev` boot; never `CREATE TABLE` from a handler, never edit an applied migration.
 - **Map declared errors to HTTP status:** `"errors": { "invalid_credentials": 401 }`.
 - **Headers and cookies:** a route sets them in `"response"` next to `"result"` (the body), never in a node: `"response": { "headers": { "Location": "/orders/${order.id}" }, "cookies": { "sid": { "value": "${login.token}", "maxAge": 604800 } } }`. Cookies are `HttpOnly`, `Secure`, `SameSite=Lax` and `Path=/` unless set otherwise; `"maxAge": 0` deletes one; a value that renders to nothing is not sent.
+- **Pages:** a page is an Inertia component fed by a workflow, never HTML or a `.mjs` page: `"response": { "page": "Orders/Show" }` renders it with `"result"` as its props, in `templates/app.html` (it holds `<!--blok:assets-->` and `<!--blok:app-->`; without it, a default shell) with the client build from `public/`. After a form, `"response": { "redirect": "/orders/${order.id}" }` sends the browser on (303 after PUT, PATCH or DELETE); it must be a path on this site.
 - **Generic nodes:** a step can declare `"output": { ..schema.. }`, narrower than its node's contract (a query's rows); later steps are checked against it and the node's output is validated against it.
 
 ## 4. Verification Loop (Always Run After Changes)
