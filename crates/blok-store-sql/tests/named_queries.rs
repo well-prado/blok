@@ -122,6 +122,40 @@ async fn guards(store: &Arc<SqlStore>, table: &str) {
         .call("workflows/shop@1", json!({}))
         .await;
     assert!(refused.is_err(), "a db/query@1 step wrote: {refused:?}");
+    reads_one_and_constraints(store, table).await;
+}
+
+async fn reads_one_and_constraints(store: &Arc<SqlStore>, table: &str) {
+    let call = |steps: Value| async move {
+        engine(store, table, workflow(&steps))
+            .unwrap()
+            .call("workflows/shop@1", json!({}))
+            .await
+    };
+    // `expect` on a read: exactly one row, or `sql_expect_failed` (a route's 404).
+    let one = |name: &str| {
+        let mut s = step("one", "db/query@1", "shop/list", &json!({ "name": name }));
+        s["inputs"]["expect"] = json!(1);
+        s
+    };
+    assert_eq!(
+        call(json!([one("pen")])).await.unwrap()["rows"][0]["id"],
+        "a"
+    );
+    let err = call(json!([one("nothing")])).await.unwrap_err();
+    assert_eq!(err.code, "sql_expect_failed", "{}", err.message);
+
+    // A broken constraint fails the same way every time: an answer, never a retry.
+    for (id, name) in [("a", json!("again")), ("n0", Value::Null)] {
+        let add = step(
+            "add",
+            "db/write@1",
+            "shop/add",
+            &json!({ "id": id, "name": name, "cents": 1 }),
+        );
+        let err = call(json!([add])).await.unwrap_err();
+        assert_eq!(err.code, "sql_constraint_failed", "{id}: {}", err.message);
+    }
 }
 
 #[test]
@@ -164,6 +198,35 @@ fn a_step_that_misuses_a_query_is_refused_before_any_run() {
             .any(|p| p.contains("queries/bad.sql: Use :name")),
         "{problems:?}"
     );
+}
+
+#[tokio::test]
+async fn only_a_step_that_sets_expect_must_give_sql_expect_failed_a_status() {
+    let store = Arc::new(SqlStore::in_memory_sqlite().await.unwrap());
+    let problems = |expect: Option<i64>| {
+        let mut rename = step(
+            "r",
+            "db/write@1",
+            "shop/rename",
+            &json!({ "id": "a", "name": "x" }),
+        );
+        if let Some(rows) = expect {
+            rename["inputs"]["expect"] = json!(rows);
+        }
+        let wf: Workflow = serde_json::from_value(json!({ "name": "shop", "version": "1.0.0",
+            "trigger": { "http": { "method": "POST", "path": "/rename" } }, "steps": [rename] }))
+        .unwrap();
+        EngineBuilder::new()
+            .sql(Arc::clone(&store) as Arc<dyn SqlGateway>)
+            .queries(queries("items"))
+            .workflow("workflows/shop@1", wf)
+            .build()
+            .err()
+            .unwrap_or_default()
+            .join("\n")
+    };
+    assert_eq!(problems(None), "");
+    assert!(problems(Some(1)).contains("can fail with \"sql_expect_failed\""));
 }
 
 fn unique(tag: &str) -> String {

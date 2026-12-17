@@ -615,6 +615,10 @@ pub trait StudioMetadataStore: Send + Sync {
 /// The code of a `ctx.sql` list whose statement touched other than its `expect`ed rows: the whole
 /// list rolled back, and retrying it changes nothing (ADR 0027).
 pub const CODE_SQL_EXPECT_FAILED: &str = "sql_expect_failed";
+/// A statement broke a constraint (NOT NULL, UNIQUE, a foreign key, CHECK): the same statement
+/// fails the same way every time, so it is an answer (a route maps it, `400` or `409`), never a
+/// retry.
+pub const CODE_SQL_CONSTRAINT_FAILED: &str = "sql_constraint_failed";
 
 /// One parameterized statement a node runs on the project database (`$1, $2, …` placeholders).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

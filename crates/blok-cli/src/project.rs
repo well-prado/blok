@@ -160,6 +160,19 @@ pub fn load_project_units(project_dir: &Path) -> Result<LoadedProject, BlokError
         let mut doc: Value = serde_json::from_str(&raw).map_err(invalid)?;
         crate::contract_refs::resolve_refs(&mut doc, &path, project_dir)?;
         let contract: NodeContract = serde_json::from_value(doc).map_err(invalid)?;
+        if let Some(code) = contract
+            .retryable
+            .iter()
+            .find(|c| !contract.declares_error(c))
+        {
+            return Err(BlokError::invalid_input(
+                format!(
+                    "Invalid contract {}: retryable \"{code}\" is not one of its errors",
+                    path.display()
+                ),
+                "cli.project",
+            ));
+        }
         loaded.contract_paths.insert(contract.id.clone(), path);
         loaded.contracts.insert(contract.id.clone(), contract);
     }
@@ -550,6 +563,33 @@ pub(crate) fn cli_io(op: &str, err: &std::io::Error) -> BlokError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_retryable_code_must_be_one_of_the_contract_errors() {
+        let dir = std::env::temp_dir().join(format!("blok-retryable-{}", std::process::id()));
+        let node = dir.join("nodes/v1/pay");
+        std::fs::create_dir_all(&node).unwrap();
+        let contract = |retryable: &str| {
+            format!(
+                r#"{{"id":"pay/charge@1","input":{{"type":"object"}},"output":{{"type":"object"}},
+                "errors":["pay_unreachable"],"retryable":[{retryable}]}}"#
+            )
+        };
+        let file = node.join("pay.contract.json");
+        std::fs::write(&file, contract(r#""pay_unreachable""#)).unwrap();
+        let loaded = load_project_units(&dir).unwrap();
+        assert_eq!(
+            loaded.contracts["pay/charge@1"].retryable,
+            ["pay_unreachable"]
+        );
+        std::fs::write(&file, contract(r#""pay_down""#)).unwrap();
+        let err = load_project_units(&dir).unwrap_err();
+        assert!(
+            err.message
+                .contains(r#"retryable "pay_down" is not one of its errors"#),
+            "{err}"
+        );
+    }
 
     #[test]
     fn redact_names_in_blok_json_add_to_the_default_list() {

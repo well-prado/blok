@@ -47,6 +47,10 @@ pub struct NodeContract {
     pub idempotent: bool,
     #[serde(default)]
     pub retries: u32,
+    /// Declared errors that are passing (an outage, a rate limit): a durable run retries the step
+    /// on them, with backoff, like `timeout`; every other declared error fails it at once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retryable: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
     #[serde(default = "default_true")]
@@ -84,6 +88,7 @@ impl NodeContract {
             effects: Vec::new(),
             idempotent: false,
             retries: 0,
+            retryable: Vec::new(),
             timeout_ms: None,
             implemented: true,
             connections: BTreeMap::new(),

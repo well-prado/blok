@@ -10,8 +10,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use blok_domain::{BlokError, ErrorCategory};
 use blok_engine::{
-    BlockJournal, CODE_SQL_EXPECT_FAILED, Fence, SqlGateway, SqlResult, SqlStatement,
-    SqlTransaction,
+    BlockJournal, CODE_SQL_CONSTRAINT_FAILED, CODE_SQL_EXPECT_FAILED, Fence, SqlGateway, SqlResult,
+    SqlStatement, SqlTransaction,
 };
 use futures::TryStreamExt;
 use serde_json::{Map, Value, json};
@@ -444,11 +444,7 @@ async fn fetch(
         .fold(sqlx::query(AssertSqlSafe(sql.into_owned())), bind_json);
     let mut result = SqlResult::default();
     let mut stream = conn.fetch_many(query);
-    while let Some(item) = stream
-        .try_next()
-        .await
-        .map_err(|e| map_sql_err("sql.statement", &e))?
-    {
+    while let Some(item) = stream.try_next().await.map_err(|e| statement_err(&e))? {
         match item {
             Either::Left(done) => result.rows_affected += done.rows_affected(),
             Either::Right(row) => {
@@ -461,6 +457,19 @@ async fn fetch(
         }
     }
     Ok(result)
+}
+
+/// A statement that breaks a constraint fails the same way on every try: an answer for the
+/// route (`sql_constraint_failed`), not an outage a durable run should retry.
+fn statement_err(err: &sqlx::Error) -> BlokError {
+    match err.as_database_error() {
+        Some(db) if !matches!(db.kind(), sqlx::error::ErrorKind::Other) => BlokError::business(
+            CODE_SQL_CONSTRAINT_FAILED,
+            format!("The statement broke a constraint: {}", db.message()),
+            "store.sql",
+        ),
+        _ => map_sql_err("sql.statement", err),
+    }
 }
 
 /// JSON parameter → SQL value. `null` is a text-typed NULL; objects and arrays bind as JSON text.

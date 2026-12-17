@@ -176,7 +176,10 @@ async fn exercise_sql_gateway(store: &SqlStore) {
         ])
         .await
         .unwrap_err();
-    assert_eq!(err.code, "store_sql_error");
+    assert_eq!(
+        err.code, "sql_constraint_failed",
+        "a duplicate key is an answer, not an outage"
+    );
     let count = &store
         .run(&[st("SELECT COUNT(*) AS c FROM gw_items", json!([]))])
         .await

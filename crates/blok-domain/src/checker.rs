@@ -551,19 +551,15 @@ impl<'a> WorkflowChecker<'a> {
         if let Some(found) = &shape {
             if counts {
                 for code in &found.errors {
+                    // Only a step that sets `expect` can fail with it (ADR 0027).
+                    if code == "sql_expect_failed" && !step.inputs.contains_key("expect") {
+                        continue;
+                    }
                     self.fails.entry(code.clone()).or_insert_with(|| at.clone());
                 }
             }
             if in_tx {
-                self.check_tx_effects(&at, &step.node, &found.effects);
-                let other_db = found.connections.iter().find(|(handle, req)| {
-                    req.provider == "sql" && step.connect.contains_key(*handle)
-                });
-                if let Some((handle, _)) = other_db {
-                    self.problems.push(format!(
-                        "{at}: binds \"{handle}\" to another database, which the block's transaction cannot hold. Move the step out of the \"transaction\" block."
-                    ));
-                }
+                self.check_tx_step(&at, step, found);
             }
             self.check_step_connections(&at, step, &found.connections);
         } else {
@@ -611,6 +607,19 @@ impl<'a> WorkflowChecker<'a> {
         } else {
             visible.insert(step.name.clone(), result_shape.clone());
             visible.insert("prev".to_owned(), result_shape);
+        }
+    }
+
+    fn check_tx_step(&mut self, at: &str, step: &Step, found: &NodeShape) {
+        self.check_tx_effects(at, &step.node, &found.effects);
+        let other_db = found
+            .connections
+            .iter()
+            .find(|(handle, req)| req.provider == "sql" && step.connect.contains_key(*handle));
+        if let Some((handle, _)) = other_db {
+            self.problems.push(format!(
+                "{at}: binds \"{handle}\" to another database, which the block's transaction cannot hold. Move the step out of the \"transaction\" block."
+            ));
         }
     }
 

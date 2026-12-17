@@ -11,17 +11,20 @@ use serde_json::{Value, json};
 
 use super::SystemDeps;
 use crate::context::NodeContext;
-use crate::ports::{ExternalSql, NodeHandler, SqlGateway};
+use crate::ports::{CODE_SQL_EXPECT_FAILED, ExternalSql, NodeHandler, SqlExpect, SqlGateway};
 use crate::queries::{NamedQuery, statement};
 
 pub const ID: &str = "db/query@1";
 /// The optional connection naming another database: `{ "url": "postgres://..." }` (ADR 0032).
 pub(crate) const DB: &str = "db";
 
-/// Input `{query, params?}`; output `{rows}`.
+/// Input `{query, params?, expect?}`; output `{rows}`. With `expect`, another number of rows
+/// fails with `sql_expect_failed`: `"expect": 1` reads one row or answers not found.
 pub fn contract() -> NodeContract {
-    let mut contract = NodeContract::new(ID, query_input(BTreeMap::new()), rows_output(false));
+    let expect = BTreeMap::from([("expect".to_owned(), JsonSchema::kind("integer"))]);
+    let mut contract = NodeContract::new(ID, query_input(expect), rows_output(false));
     contract.effects = vec!["db.read".to_owned()];
+    contract.errors = vec![CODE_SQL_EXPECT_FAILED.to_owned()];
     contract.connections = other_database();
     contract
 }
@@ -100,7 +103,11 @@ impl NodeHandler for QueryNode {
     }
 
     async fn run(&self, input: Value, ctx: &NodeContext) -> Result<Value, BlokError> {
-        let statement = statement(&self.queries, &input, None, ID)?;
+        let expect = input
+            .get("expect")
+            .and_then(Value::as_u64)
+            .map(|rows| SqlExpect { rows });
+        let statement = statement(&self.queries, &input, expect, ID)?;
         let (db, other) = database(ctx, self.external.as_ref(), ID).await?;
         // The project's gateway is lent read-only to db.read steps already; another database's
         // is not, so it reads in a transaction that refuses writes.

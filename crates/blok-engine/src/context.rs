@@ -76,7 +76,8 @@ impl NodeContext {
             };
             return BlokError::unexpected(full, id);
         }
-        BlokError::business(code, message, &self.contract.id)
+        let passing = self.contract.retryable.iter().any(|c| c == code);
+        BlokError::business(code, message, &self.contract.id).with_retryable(passing)
     }
 
     /// Reads a resolved managed connection field (e.g. `ctx.connection("stripe", "apiKey")`).
@@ -119,4 +120,22 @@ pub struct CallOptions {
     pub step_starts: u32,
     /// The `output` the calling step declares, checked after the contract's.
     pub output: Option<Box<JsonSchema>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ports::NoopLogger;
+
+    #[test]
+    fn only_a_declared_error_the_contract_lists_as_retryable_is_retried() {
+        let mut contract = NodeContract::new("pay/charge@1", JsonSchema::any(), JsonSchema::any());
+        contract.errors = vec!["pay_refused".into(), "pay_unreachable".into()];
+        contract.retryable = vec!["pay_unreachable".into()];
+        let ctx = NodeContext::new(contract, Arc::new(NoopLogger));
+        assert!(ctx.fail("pay_unreachable", "down").retryable);
+        assert!(!ctx.fail("pay_refused", "no").retryable);
+        let undeclared = ctx.fail("pay_other", "?");
+        assert_eq!(undeclared.code, "unexpected");
+    }
 }
