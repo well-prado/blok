@@ -81,6 +81,7 @@ pub fn http_trigger_schema() -> Value {
         "properties": {
             "method": { "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"] },
             "path": { "type": "string", "pattern": "^/" },
+            "query": { "type": "object" },
             "accept": { "type": "string" },
             "status": { "type": "integer", "minimum": 100, "maximum": 599 },
             "errors": {

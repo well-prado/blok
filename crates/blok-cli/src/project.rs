@@ -229,7 +229,7 @@ fn load_workflows(project_dir: &Path, loaded: &mut LoadedProject) -> Result<(), 
     }
     for path in wf_files {
         let raw = std::fs::read_to_string(&path).map_err(|e| cli_io("read workflow", &e))?;
-        let Some((given_id, mut wf)) = read_workflow(&path, &raw, &node_paths)? else {
+        let Some((given_id, mut wf)) = read_workflow(&path, &raw, &node_paths, project_dir)? else {
             continue;
         };
         if !default_http_errors.is_empty()
@@ -253,10 +253,32 @@ fn load_workflows(project_dir: &Path, loaded: &mut LoadedProject) -> Result<(), 
 /// A workflow file's workflow and its `id` option: JSON, the `#[workflow]` of a `.rs` file, or
 /// the `export default workflow(..)` of a `.ts` file; `None` for a `.rs` or `.ts` file without
 /// one, such as a module of shared types.
+/// Resolves the `$ref`s in every step's `output` schema, as in a contract; nowhere else, since
+/// inputs are data and may hold a `$ref` key of their own.
+fn resolve_output_refs(doc: &mut Value, path: &Path, project_dir: &Path) -> Result<(), BlokError> {
+    match doc {
+        Value::Object(map) => {
+            for (key, value) in map.iter_mut() {
+                if key == "output" && value.is_object() {
+                    crate::contract_refs::resolve_refs(value, path, project_dir)?;
+                } else if key != "inputs" {
+                    resolve_output_refs(value, path, project_dir)?;
+                }
+            }
+            Ok(())
+        }
+        Value::Array(items) => items
+            .iter_mut()
+            .try_for_each(|v| resolve_output_refs(v, path, project_dir)),
+        _ => Ok(()),
+    }
+}
+
 fn read_workflow(
     path: &Path,
     raw: &str,
     node_paths: &BTreeMap<String, String>,
+    project_dir: &Path,
 ) -> Result<Option<(Option<String>, Workflow)>, BlokError> {
     let invalid =
         |at: String| BlokError::invalid_input(format!("{}:{at}", path.display()), "cli.project");
@@ -270,13 +292,15 @@ fn read_workflow(
             blok_lower::typescript(raw, name, &|ts| node_paths.get(ts).cloned()).map_err(invalid)?
         }
         _ => {
-            let wf = serde_json::from_str(raw).map_err(|e| {
+            let bad = |e: serde_json::Error| {
                 BlokError::invalid_input(
                     format!("Invalid workflow {}: {e}", path.display()),
                     "cli.project",
                 )
-            })?;
-            return Ok(Some((None, wf)));
+            };
+            let mut doc: Value = serde_json::from_str(raw).map_err(bad)?;
+            resolve_output_refs(&mut doc, path, project_dir)?;
+            return Ok(Some((None, serde_json::from_value(doc).map_err(bad)?)));
         }
     };
     let Some(lowered) = lowered else {
@@ -589,6 +613,43 @@ mod tests {
                 .contains(r#"retryable "pay_down" is not one of its errors"#),
             "{err}"
         );
+    }
+
+    #[test]
+    fn a_step_output_may_ref_a_project_schema_and_inputs_keep_their_ref_keys() {
+        let dir = std::env::temp_dir().join(format!("blok-wf-ref-{}", std::process::id()));
+        let wf_dir = dir.join("workflows/v1/shop");
+        std::fs::create_dir_all(&wf_dir).unwrap();
+        std::fs::create_dir_all(dir.join("schemas")).unwrap();
+        std::fs::write(
+            dir.join("schemas/sale.json"),
+            r#"{"type":"object","properties":{"id":{"type":"string"}}}"#,
+        )
+        .unwrap();
+        let wf = |target: &str| {
+            format!(
+                r#"{{"name":"shop","version":"1.0.0","steps":[{{"name":"s","node":"db/query@1",
+                "inputs":{{"query":"shop/sale","params":{{"output":{{"$ref":"kept"}}}}}},
+                "output":{{"type":"object","properties":{{"rows":{{"type":"array","items":{{"$ref":"{target}"}}}}}}}}}}]}}"#
+            )
+        };
+        let file = wf_dir.join("shop.json");
+        std::fs::write(&file, wf("../../../schemas/sale.json")).unwrap();
+        let loaded = load_project_units(&dir).unwrap();
+        let blok_domain::Entry::Step(step) = &loaded.workflows[0].1.steps[0] else {
+            panic!("not a step");
+        };
+        let rows = &step.output.as_ref().unwrap().properties.as_ref().unwrap()["rows"];
+        let sale = rows.items.as_ref().unwrap();
+        assert!(
+            sale.properties.as_ref().unwrap().contains_key("id"),
+            "{sale:?}"
+        );
+        let params = step.inputs.iter().find(|(k, _)| *k == "params").unwrap().1;
+        assert_eq!(params["output"]["$ref"], "kept");
+        std::fs::write(&file, wf("../../../schemas/gone.json")).unwrap();
+        let err = load_project_units(&dir).unwrap_err();
+        assert!(err.message.contains("gone.json"), "{err}");
     }
 
     #[test]

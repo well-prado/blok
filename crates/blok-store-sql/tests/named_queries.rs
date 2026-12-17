@@ -246,6 +246,36 @@ async fn named_queries_read_write_and_guard_on_sqlite() {
 }
 
 #[tokio::test]
+async fn a_value_postgres_cannot_take_is_the_callers_error_when_dsn_configured() {
+    let Ok(dsn) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let store = Arc::new(SqlStore::connect(&dsn).await.unwrap());
+    let day = |day: &str| {
+        let steps = json!([step("d", "db/query@1", "dates/day", &json!({ "day": day }))]);
+        let (engine, _) = EngineBuilder::new()
+            .journal(Arc::clone(&store) as Arc<dyn RunJournal>)
+            .sql(Arc::clone(&store) as Arc<dyn SqlGateway>)
+            .queries(BTreeMap::from([(
+                "dates/day".to_owned(),
+                "SELECT CAST(:day AS date)::text AS day".to_owned(),
+            )]))
+            .workflow("workflows/shop@1", workflow(&steps))
+            .build()
+            .unwrap();
+        async move { engine.call("workflows/shop@1", json!({})).await }
+    };
+    assert_eq!(
+        day("2026-02-28").await.unwrap()["rows"][0]["day"],
+        "2026-02-28"
+    );
+    // A day the calendar has not is the caller's input: an answer (a route's 400), never a retry.
+    let err = day("2026-02-30").await.unwrap_err();
+    assert_eq!(err.code, "sql_invalid_value", "{}", err.message);
+    assert!(!err.retryable);
+}
+
+#[tokio::test]
 async fn named_queries_read_write_and_guard_on_postgres() {
     let Ok(dsn) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
         return;

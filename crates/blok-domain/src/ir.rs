@@ -145,7 +145,7 @@ impl fmt::Debug for SignatureConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HttpTrigger {
     pub method: HttpMethod,
@@ -166,6 +166,10 @@ pub struct HttpTrigger {
     /// At most so many requests per caller, on each replica (ADR 0028).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rate_limit: Option<HttpRateLimit>,
+    /// The query string's schema: a request it refuses answers 400 `invalid_request` before the
+    /// workflow runs, and its `default`s fill the parameters the request left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<JsonSchema>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

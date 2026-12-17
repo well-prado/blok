@@ -97,6 +97,7 @@ fn workflow(name: &str, path: &str, steps: Vec<Entry>) -> Workflow {
         version: Some("1.0.0".to_owned()),
         trigger: Some(Trigger {
             http: Some(HttpTrigger {
+                query: None,
                 idempotency: None,
                 rate_limit: None,
                 method: HttpMethod::Post,

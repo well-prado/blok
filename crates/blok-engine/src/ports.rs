@@ -619,6 +619,9 @@ pub const CODE_SQL_EXPECT_FAILED: &str = "sql_expect_failed";
 /// fails the same way every time, so it is an answer (a route maps it, `400` or `409`), never a
 /// retry.
 pub const CODE_SQL_CONSTRAINT_FAILED: &str = "sql_constraint_failed";
+/// A statement got a value it cannot take (SQLSTATE class 22: a day the calendar has not, a number
+/// out of range): the caller's input, never retried; a route maps it to 400.
+pub const CODE_SQL_INVALID_VALUE: &str = "sql_invalid_value";
 
 /// One parameterized statement a node runs on the project database (`$1, $2, …` placeholders).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

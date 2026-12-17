@@ -10,8 +10,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use blok_domain::{BlokError, ErrorCategory};
 use blok_engine::{
-    BlockJournal, CODE_SQL_CONSTRAINT_FAILED, CODE_SQL_EXPECT_FAILED, Fence, SqlGateway, SqlResult,
-    SqlStatement, SqlTransaction,
+    BlockJournal, CODE_SQL_CONSTRAINT_FAILED, CODE_SQL_EXPECT_FAILED, CODE_SQL_INVALID_VALUE,
+    Fence, SqlGateway, SqlResult, SqlStatement, SqlTransaction,
 };
 use futures::TryStreamExt;
 use serde_json::{Map, Value, json};
@@ -463,6 +463,18 @@ async fn fetch(
 /// route (`sql_constraint_failed`), not an outage a durable run should retry.
 fn statement_err(err: &sqlx::Error) -> BlokError {
     match err.as_database_error() {
+        // SQLSTATE class 22 (a day the calendar has not, a number out of range); SQLite has none.
+        Some(db)
+            if db
+                .code()
+                .is_some_and(|c| c.len() == 5 && c.starts_with("22")) =>
+        {
+            BlokError::business(
+                CODE_SQL_INVALID_VALUE,
+                format!("The statement could not take a value: {}", db.message()),
+                "store.sql",
+            )
+        }
         Some(db) if !matches!(db.kind(), sqlx::error::ErrorKind::Other) => BlokError::business(
             CODE_SQL_CONSTRAINT_FAILED,
             format!("The statement broke a constraint: {}", db.message()),

@@ -9,7 +9,9 @@ use base64::engine::general_purpose::STANDARD as B64;
 use blok_domain::error::{
     CODE_INVALID_INPUT, CODE_INVALID_SIGNATURE, CODE_NOT_IMPLEMENTED, CODE_WORKER_LOST,
 };
-use blok_domain::{AuthMode, AuthPolicy, HttpMethod, Principal, SignatureConfig, Workflow};
+use blok_domain::{
+    AuthMode, AuthPolicy, HttpMethod, JsonSchema, Principal, SignatureConfig, Workflow,
+};
 use blok_engine::{CallOptions, Clock, Engine, Logger, NoopLogger, RunJournal, SystemClock};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -89,6 +91,8 @@ pub struct HttpBinding {
     pub idempotency: Option<IdempotencyPolicy>,
     /// The route's limit per caller and its counters (ADR 0028).
     pub rate_limit: Option<Arc<RateLimiter>>,
+    /// The query string's schema (`"query"` on the trigger).
+    pub query: Option<JsonSchema>,
 }
 
 /// Host-provided authentication port (JWT, session cookie, `BetterAuth`, Clerk, etc.).
@@ -194,6 +198,7 @@ pub fn http_binding(
         auth: http.auth.clone(),
         idempotency,
         rate_limit,
+        query: http.query.clone(),
     }))
 }
 
@@ -239,6 +244,11 @@ pub async fn answer(
     if let Some(limited) = limit(binding, principal.as_ref(), options) {
         return limited;
     }
+    let checked = match check_query(binding, request) {
+        Ok(checked) => checked,
+        Err(refused) => return refused,
+    };
+    let request = checked.as_ref().unwrap_or(request);
     if let Some(policy) = binding.idempotency
         && let Some(ans) = answer_once(
             binding,
@@ -478,6 +488,30 @@ pub(crate) fn error_to_answer(
     }
 }
 
+/// The request with the query string its route's schema accepted (defaults filled), `None` when the
+/// route has no schema; a query it refuses answers 400 `invalid_request`.
+fn check_query(
+    binding: &HttpBinding,
+    request: &HttpRequest,
+) -> Result<Option<HttpRequest>, HttpAnswer> {
+    let Some(schema) = &binding.query else {
+        return Ok(None);
+    };
+    match blok_domain::validate_and_apply_defaults(schema, request.query.clone()) {
+        Ok(query) => Ok(Some(HttpRequest {
+            query,
+            ..request.clone()
+        })),
+        Err(why) => Err(HttpAnswer::json(
+            400,
+            json!({ "error": CODE_INVALID_REQUEST, "message": format!("The query string {why}") }),
+        )),
+    }
+}
+
+/// The code a request its route refuses before the workflow runs answers with.
+pub const CODE_INVALID_REQUEST: &str = "invalid_request";
+
 fn check_signature(
     binding: &HttpBinding,
     request: &HttpRequest,
@@ -580,7 +614,42 @@ mod tests {
             auth: None,
             idempotency: None,
             rate_limit: None,
+            query: None,
         }
+    }
+
+    #[test]
+    fn a_query_its_route_refuses_is_400_before_the_run_and_defaults_fill_the_rest() {
+        let request = |query: Value| HttpRequest {
+            method: "GET".to_owned(),
+            body: Value::Null,
+            query,
+            params: json!({}),
+            headers: BTreeMap::new(),
+        };
+        assert!(matches!(
+            check_query(&binding(), &request(json!({ "s": "x" }))),
+            Ok(None)
+        ));
+        let mut route = binding();
+        route.query = Some(
+            serde_json::from_value(json!({ "type": "object", "properties": {
+                "status": { "enum": ["", "paid"] },
+                "page": { "type": "string", "default": "1" },
+            }}))
+            .unwrap(),
+        );
+        let Err(refused) = check_query(&route, &request(json!({ "status": "pago" }))) else {
+            panic!("a status the schema lacks passed");
+        };
+        assert_eq!(
+            (refused.status, &refused.body["error"]),
+            (400, &json!("invalid_request"))
+        );
+        let Ok(Some(checked)) = check_query(&route, &request(json!({ "status": "paid" }))) else {
+            panic!("a valid query was refused");
+        };
+        assert_eq!(checked.query, json!({ "status": "paid", "page": "1" }));
     }
 
     #[test]
