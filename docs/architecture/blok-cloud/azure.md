@@ -296,7 +296,7 @@ Base: **about $30 a month, or about $75 a month with B2s**. Hibernating apps cos
   - connections (`BLOK_CONNECTIONS_JSON`) and `blok.json` `env` values;
   - custom domains;
   - the Postgres firewall, which still admits only the proof operator's IP.
-- **C. The control plane** (`cloud/`, a BLOK app on its own Always-on tier). Needs the Owner request of §4.5.
+- **C. The control plane** (`cloud/`, a BLOK app on its own Always-on tier). Running on Azure since 2026-12-17 ([panel-v1.md](panel-v1.md) §5).
   - GitHub App, deploy admission, durable deploy runs, previews per PR, the clock, rollback.
   - Studio pages for apps, deploys, previews, domains and logs.
 - **D. The edge and our domain.** Front Door or Cloudflare for custom domains on Hibernate apps, and the wildcard domain.
@@ -305,7 +305,7 @@ Base: **about $30 a month, or about $75 a month with B2s**. Hibernating apps cos
 
 1. **Region:** decided, `centralus`. The user chose `eastus2`, where Postgres Flexible turned out to be restricted for this subscription (§1), then `centralus`.
 2. **Tiers:** Hibernate on Express plus Always-on on standard (recommended), or only one of them.
-3. **The Owner request to Deskree:** the managed identity scoped to `blokcloud-*` and the CanNotDelete lock. Until then, phase B runs with the user's own token.
+3. **The Owner request to Deskree:** the identity part is done (2026-12-17: Contributor on the three `blokcloud-*` groups). The CanNotDelete lock is not placed yet.
 4. **ADR 0021:** add `aca` as the first provider and keep hosts for later (recommended), or replace the host path.
 5. **Phase A go-ahead:** given, and run (§8).
 
