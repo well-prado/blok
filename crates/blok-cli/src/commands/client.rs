@@ -270,21 +270,98 @@ pub(crate) async fn stop_group(mut child: tokio::process::Child) {
 /// Where `bun run build` in `client/` writes the SSR bundle, when the client has `src/ssr.tsx`.
 const SSR_BUNDLE: &str = ".blok/build/ssr/ssr.js";
 
+/// The SSR server `serve` runs beside itself: a task that keeps the built bundle running.
+#[derive(Debug)]
+pub(crate) struct SsrProcess {
+    stop: tokio::sync::watch::Sender<bool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl SsrProcess {
+    /// Stops the SSR server (SIGTERM to its group) and its restarts.
+    pub(crate) async fn stop(self) {
+        let _ = self.stop.send(true);
+        let _ = self.task.await;
+    }
+}
+
 /// Starts the built SSR bundle with bun, in a process group of its own, when the client build
-/// wrote an SSR URL for it; `None`, with the reason on stderr, otherwise.
-pub(crate) fn start_ssr(project_dir: &Path) -> Option<tokio::process::Child> {
+/// wrote an SSR URL for it; `None`, with the reason on stderr, otherwise. Refused when something
+/// already listens there: pages would render through another app's SSR server, or a stale one a
+/// `serve` killed without its shutdown left behind.
+pub(crate) fn start_ssr(project_dir: &Path) -> Result<Option<SsrProcess>, BlokError> {
     let url = SsrServer::new(&project_dir.join("public")).url();
     if url.is_empty() || !project_dir.join(SSR_BUNDLE).is_file() {
-        return None;
+        return Ok(None);
     }
+    if let Some(addr) = listening(&url) {
+        return Err(BlokError::invalid_input(
+            format!("{addr}, where this app's SSR server listens ({url} in public/.blok-ssr-url), is taken by another process."),
+            "cli.serve.ssr",
+        )
+        .with_remediation(format!(
+            "Stop it (`lsof -ti tcp:{} | xargs kill`), or give this app another port: `ssr: {{ host: \"127.0.0.1\", port: 13715 }}` in client/vite.config.ts, then `bun run build`.",
+            addr.port()
+        )));
+    }
+    let Some(child) = spawn_ssr(project_dir) else {
+        return Ok(None);
+    };
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(supervise(child, project_dir.to_path_buf(), stopped));
+    Ok(Some(SsrProcess { stop, task }))
+}
+
+/// The address of `url` when something accepts connections there.
+fn listening(url: &str) -> Option<std::net::SocketAddr> {
+    let addrs = reqwest::Url::parse(url).ok()?.socket_addrs(|| None).ok()?;
+    addrs
+        .into_iter()
+        .find(|addr| std::net::TcpStream::connect_timeout(addr, Duration::from_millis(300)).is_ok())
+}
+
+fn spawn_ssr(project_dir: &Path) -> Option<tokio::process::Child> {
     let mut bun = tokio::process::Command::new("bun");
     bun.arg(SSR_BUNDLE).current_dir(project_dir);
-    match spawn_group(&mut bun) {
-        Ok(child) => Some(child),
-        Err(e) => {
-            eprintln!("  SSR:     not started; `bun {SSR_BUNDLE}`: {e}");
-            None
+    spawn_group(&mut bun)
+        .map_err(|e| eprintln!("  SSR:     not started; `bun {SSR_BUNDLE}`: {e}"))
+        .ok()
+}
+
+/// Starts the SSR server again each time it exits, after 1 s, doubling up to 30 s (1 s again
+/// after a minute up): a crash costs server rendering only until it is back.
+async fn supervise(
+    mut child: tokio::process::Child,
+    project_dir: PathBuf,
+    mut stopped: tokio::sync::watch::Receiver<bool>,
+) {
+    let mut delay = Duration::from_secs(1);
+    loop {
+        let up = std::time::Instant::now();
+        let exited = tokio::select! {
+            _ = stopped.changed() => None,
+            status = child.wait() => Some(status),
+        };
+        let Some(status) = exited else {
+            return stop_group(child).await;
+        };
+        if up.elapsed() > Duration::from_secs(60) {
+            delay = Duration::from_secs(1);
         }
+        let status = status.map_or_else(|e| e.to_string(), |s| s.to_string());
+        eprintln!(
+            "[blok] the SSR server stopped ({status}); starting it again in {} s",
+            delay.as_secs()
+        );
+        tokio::select! {
+            _ = stopped.changed() => return,
+            () = tokio::time::sleep(delay) => {}
+        }
+        delay = (delay * 2).min(Duration::from_secs(30));
+        let Some(next) = spawn_ssr(&project_dir) else {
+            return;
+        };
+        child = next;
     }
 }
 
@@ -481,47 +558,92 @@ mod tests {
         assert!(err.contains("500"), "{err}");
     }
 
-    /// Inertia's SSR server in miniature: it listens where `.blok-ssr-url` says, like the real one.
+    /// Inertia's SSR server in miniature: it listens where `.blok-ssr-url` says, like the real one,
+    /// renders with its pid, and `/crash` ends it.
     const FAKE_SSR: &str = r#"
 const url = new URL((await Bun.file("public/.blok-ssr-url").text()).trim());
 Bun.serve({
   hostname: url.hostname,
   port: Number(url.port),
-  fetch: async (req) => new URL(req.url).pathname === "/health"
-    ? Response.json({ status: "OK" })
-    : Response.json({ head: [], body: `<div data-server-rendered="true">${(await req.json()).component}</div>` }),
+  fetch: async (req) => {
+    const path = new URL(req.url).pathname;
+    if (path === "/crash") process.exit(1);
+    if (path === "/health") return Response.json({ status: "OK" });
+    return Response.json({ head: [], body: `<div data-server-rendered="true">${process.pid}</div>` });
+  },
 });
 "#;
 
-    /// `serve` runs the built SSR bundle with bun, takes traffic once it answers, and stops it.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn serve_runs_the_built_ssr_bundle_until_it_stops() {
-        let dir = temp("ssr-bundle");
-        let public = dir.join("public");
-        std::fs::create_dir_all(&public).unwrap();
+    /// A project with the fake SSR bundle built, its URL on a free port.
+    fn ssr_project(name: &str) -> (std::path::PathBuf, std::net::SocketAddr) {
+        let dir = temp(name);
+        std::fs::create_dir_all(dir.join("public")).unwrap();
         std::fs::create_dir_all(dir.join(".blok/build/ssr")).unwrap();
         std::fs::write(dir.join(SSR_BUNDLE), FAKE_SSR).unwrap();
-        assert!(
-            start_ssr(&dir).is_none(),
-            "the build wrote no SSR URL: no SSR"
-        );
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
+        let addr = std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
-            .unwrap()
-            .port();
-        let url = format!("http://127.0.0.1:{port}/render\n");
-        std::fs::write(public.join(".blok-ssr-url"), url).unwrap();
-        let child = start_ssr(&dir).unwrap();
-        let pid = child.id().unwrap().to_string();
-        assert!(wait_ssr(&public).await);
+            .unwrap();
+        let url = format!("http://{addr}/render\n");
+        std::fs::write(dir.join("public/.blok-ssr-url"), url).unwrap();
+        (dir, addr)
+    }
+
+    /// The pid of the SSR server that rendered a page.
+    async fn rendered_by(public: &Path) -> String {
         let page = serde_json::json!({ "component": "Home", "props": {} });
-        let rendered = SsrServer::new(&public).render(&page).await;
-        let body = rendered.unwrap().unwrap().body;
-        assert_eq!(body, "<div data-server-rendered=\"true\">Home</div>");
-        stop_group(child).await;
-        assert!(!alive(&pid), "the SSR server outlived serve");
+        let rendered = SsrServer::new(public).render(&page).await.unwrap().unwrap();
+        let body = rendered.body;
+        body.trim_start_matches("<div data-server-rendered=\"true\">")
+            .trim_end_matches("</div>")
+            .to_owned()
+    }
+
+    /// `serve` runs the built SSR bundle with bun, takes traffic once it answers, starts it again
+    /// when it exits, and stops it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn serve_runs_the_built_ssr_bundle_again_after_a_crash_until_it_stops() {
+        let (dir, addr) = ssr_project("ssr-bundle");
+        let public = dir.join("public");
+        let url = std::fs::read_to_string(public.join(".blok-ssr-url")).unwrap();
+        std::fs::write(public.join(".blok-ssr-url"), "").unwrap();
+        assert!(
+            start_ssr(&dir).unwrap().is_none(),
+            "the build wrote no SSR URL: no SSR"
+        );
+        std::fs::write(public.join(".blok-ssr-url"), url).unwrap();
+        let ssr = start_ssr(&dir).unwrap().unwrap();
+        assert!(wait_ssr(&public).await);
+        let first = rendered_by(&public).await;
+        let _ = reqwest::get(format!("http://{addr}/crash")).await;
+        assert!(
+            wait_ssr(&public).await,
+            "the SSR server was not started again"
+        );
+        let second = rendered_by(&public).await;
+        assert!(alive(&second) && second != first, "{first} then {second}");
+        ssr.stop().await;
+        assert!(!alive(&second), "the SSR server outlived serve");
+        assert!(std::net::TcpStream::connect(addr).is_err());
+    }
+
+    /// Another process on the SSR server's port would render this app's pages: `serve` refuses.
+    #[tokio::test]
+    async fn serve_refuses_an_ssr_port_another_process_holds() {
+        let (dir, addr) = ssr_project("ssr-taken");
+        let _other = std::net::TcpListener::bind(addr).unwrap();
+        let err = start_ssr(&dir).unwrap_err();
+        assert!(
+            err.message
+                .contains(&format!("{addr}, where this app's SSR server listens")),
+            "{err}"
+        );
+        let hint = err.extra.and_then(|e| e.remediation).unwrap_or_default();
+        assert!(
+            hint.contains(&format!("lsof -ti tcp:{}", addr.port())),
+            "{hint}"
+        );
     }
 
     fn alive(pid: &str) -> bool {
