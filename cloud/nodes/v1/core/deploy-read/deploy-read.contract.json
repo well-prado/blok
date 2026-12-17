@@ -1,0 +1,21 @@
+{
+  "id": "core/deploy-read@1",
+  "description": "Reads deploys: one by deploy_id (as deploy), or a project's last 100 by project_id, newest first (as deploys). Each carries its project's url; settings are versions and field names, never values.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "deploy_id": { "type": "string" },
+      "project_id": { "type": "string" }
+    }
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "deploy": { "type": "object" },
+      "deploys": { "type": "array", "items": { "type": "object" } }
+    },
+    "additionalProperties": false
+  },
+  "errors": ["not_found"],
+  "effects": ["db.read"]
+}

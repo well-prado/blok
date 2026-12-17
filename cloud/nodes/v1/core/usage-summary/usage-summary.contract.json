@@ -1,0 +1,21 @@
+{
+  "id": "core/usage-summary@1",
+  "description": "Counts for the Projects screen: projects by status and deploys. cost is null until billing data exists.",
+  "input": { "type": "object", "properties": {} },
+  "output": {
+    "type": "object",
+    "properties": {
+      "projects": { "type": "integer" },
+      "deploying": { "type": "integer" },
+      "running": { "type": "integer" },
+      "asleep": { "type": "integer" },
+      "failed": { "type": "integer" },
+      "deploys": { "type": "integer" },
+      "cost": {}
+    },
+    "required": ["projects", "deploying", "running", "asleep", "failed", "deploys", "cost"],
+    "additionalProperties": false
+  },
+  "errors": [],
+  "effects": ["db.read"]
+}

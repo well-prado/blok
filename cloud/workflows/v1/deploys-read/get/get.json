@@ -1,0 +1,19 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "DeploysGet",
+  "description": "One deploy: n, sha, branch, status, phases, url, image and timings.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/v1/deploys/:id",
+      "status": 200,
+      "auth": { "mode": "required" },
+      "errors": { "not_found": 404 }
+    }
+  },
+  "steps": [
+    { "name": "read", "node": "core/deploy-read@1", "inputs": { "deploy_id": "${request.params.id}" } }
+  ],
+  "result": "${read.deploy}"
+}

@@ -1,0 +1,20 @@
+{
+  "id": "core/project-read@1",
+  "description": "Reads projects with their last deploy and next wake: one by project_id (as project), or all of them, newest first (as projects).",
+  "input": {
+    "type": "object",
+    "properties": {
+      "project_id": { "type": "string" }
+    }
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "project": { "type": "object" },
+      "projects": { "type": "array", "items": { "type": "object" } }
+    },
+    "additionalProperties": false
+  },
+  "errors": ["not_found"],
+  "effects": ["db.read"]
+}
