@@ -1,10 +1,9 @@
 // Runs the BLOK Cloud control plane on this machine: panel and API on http://127.0.0.1:8787.
 //   bun scripts/local.ts            (from cloud/)
-// It stands in until the control plane is hosted on Azure (panel-v1.md §5). Its state lives in
-// Postgres on the private server, so the hosted one later picks up the same projects.
+// The control plane runs on Azure (scripts/host.ts); this one is for when that is down, and uses
+// the same database. Never run both: each would run the clock.
 // Needs: `az login` (Contributor on the blokcloud-* groups), `gh auth login` (repositories are
 // read with your token until a GitHub App is set up), ~/.blokcloud/azure-centralus.secret.json.
-// shortcut: the Hibernate clock and pushes only run while this process runs; hosting fixes both.
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";

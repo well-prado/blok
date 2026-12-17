@@ -1,6 +1,6 @@
 # BLOK Cloud panel v1: the control plane on Azure Container Apps
 
-- Status: working, 2026-12-17. This is phase C of [azure.md](azure.md) §6, cut to what makes the panel ready for a real app. §8 has the acceptance results. Until the Owner request (§5) is done, the control plane runs on the operator's machine: `cd cloud && bun scripts/local.ts`, then open http://127.0.0.1:8787.
+- Status: working, 2026-12-17. This is phase C of [azure.md](azure.md) §6, cut to what makes the panel ready for a real app. §8 has the acceptance results. Since 2026-12-17 the control plane runs on Azure at https://ca-blokcloud-control.orangesand-eef73467.centralus.azurecontainerapps.io (`cd cloud && bun scripts/host.ts` ships the committed `cloud/`); `bun scripts/local.ts` runs the same one on the operator's machine, against the same database, for when the hosted one is down. Never run both: each would run the clock.
 - The user's bar: "it has to be ready, and as simple as Vercel to get the app up fast." The first real tenant is the Hybrid Pay gateway (`well-prado/HybridPay`, app in `gateway/`), which moves off its VPS.
 - The design is the Claude Design canvas `EzGhmy6BRhAaNXpAtSBv2K`, with 4 screens: Projects, New project (one page), First deploy, and Project with Overview / Deployments / Logs / Settings. §4 lists the data each screen needs.
 
@@ -100,17 +100,14 @@ Auth uses `POST /auth/login` and `POST /auth/refresh` from `@blok/auth` (15-minu
 
 - **`psql-blokcloud-prv-centralus`** (B2s): public network access off, a private endpoint in a new subnet `snet-pe` of the VNet, and the private DNS zone `privatelink.postgres.database.azure.com` linked to it. It holds Always-on apps (the gateway's PII and payments) and the control plane's own database.
 - **The current public server stays** for Hibernate apps, because the Express environment has no VNet.
-- **The managed identity `id-blokcloud-control`** exists (created 2026-12-17; principal `6160c95f-27e1-4533-88ec-fe35e2bae82c`). It needs the Owner request below before the control plane can run in Azure. Until then the control plane runs locally with `az login` (`cloud/scripts/local.ts`: state in the database `blokcloud_control` on this server, secrets in `~/.blokcloud/control-plane/`, the operator IP kept in both servers' firewall as `operator-local`), so the hosted one later finds the same projects. Push deploys and the Hibernate clock run only while it runs, and a GitHub App waits for a public URL; until then repositories are read with the operator's `gh` token.
-
-**Owner request** (a Deskree subscription Owner runs these; nothing outside the `blokcloud-*` groups is granted):
-
-```bash
-for rg in blokcloud-core-centralus-rg blokcloud-apps-centralus-rg blokcloud-infra-centralus-rg; do
-  az role assignment create --assignee-object-id 6160c95f-27e1-4533-88ec-fe35e2bae82c \
-    --assignee-principal-type ServicePrincipal --role Contributor \
-    --scope /subscriptions/89e46918-776e-4dd0-acc1-e69c4e670306/resourceGroups/$rg
-done
-```
+- **The managed identity `id-blokcloud-control`** (principal `6160c95f-27e1-4533-88ec-fe35e2bae82c`) is Contributor on the three `blokcloud-*` groups since 2026-12-17, and nowhere else. The operator's account was given Role Based Access Control Administrator on the subscription by its Owner to grant it; use that role only on the `blokcloud-*` groups.
+- **The control plane, `ca-blokcloud-control`** (https://ca-blokcloud-control.orangesand-eef73467.centralus.azurecontainerapps.io), is made by `cloud/scripts/host.ts`:
+  1. It packs the committed `cloud/` (HEAD, without `panel/` and `tests/`), runs `deploy init` with the pinned base image, and builds `apps/blokcloud-control:<sha>` in ACR Tasks.
+  2. It puts the app with a tenant's body (`buildAppBody`), then changes it: the identity is attached and pulls the image (no registry password), one revision (`Single`), exactly one replica (two would both run the clock and the queues), and a pool of 10 connections.
+  3. Its secrets are the ones `local.ts` keeps in `~/.blokcloud/control-plane/` (root key, JWT, database password), and its connections are `root-key`, `azure` (`mode: identity` with the identity's client id), `pg-public` and `pg-private`. There is no `github-token`: the operator's personal token does not go to a subscription other people can read, so repositories are reached through the GitHub App, which is created from the hosted panel.
+  4. It reaches the private Postgres through the VNet, and the public one through its `allow-azure-services` rule, so the operator IP rule `operator-local` is needed only while `local.ts` runs (it adds the rule again on start).
+  5. The slug `blokcloud-control` is reserved: no project can take the app's name.
+- **Login is rate-limited per IP** (10 a minute for `/auth/login`, 30 for `/auth/refresh`, 10 for `/auth/signup`). Behind the Container Apps proxy the caller is the last `X-Forwarded-For` entry; a burst of 15 at once got 429 past the allowance.
 
 ## 6. Not in v1
 
