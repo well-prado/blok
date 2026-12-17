@@ -21,11 +21,13 @@ test("parseLogText keeps stdout/stderr lines and drops the stream's own", () => 
     "2026-12-17T11:06:28.25300  Successfully Connected to container: 'app'",
     "2026-12-17T11:06:18.538900206+00:00 stderr blok serve on 0.0.0.0:8080",
     "2026-12-17T11:06:19.000000000+00:00 stdout {\"level\":\"info\"}\r",
+    "2026-12-17T12:26:07.4207250Z stderr F   MCP:     http://0.0.0.0:8080/mcp",
     "",
   ].join("\n");
   expect(parseLogText(text, "r1")).toEqual([
     { at: "2026-12-17T11:06:18.538900206+00:00", replica: "r1", stream: "stderr", text: "blok serve on 0.0.0.0:8080" },
     { at: "2026-12-17T11:06:19.000000000+00:00", replica: "r1", stream: "stdout", text: "{\"level\":\"info\"}" },
+    { at: "2026-12-17T12:26:07.4207250Z", replica: "r1", stream: "stderr", text: "  MCP:     http://0.0.0.0:8080/mcp" },
   ]);
 });
 

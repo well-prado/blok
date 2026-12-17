@@ -60,7 +60,9 @@ export async function readAppLogs(app: string, opts: { tailLines?: number; revis
 export function parseLogText(text: string, replica: string): LogLine[] {
   const out: LogLine[] = [];
   for (const line of text.split("\n")) {
-    const m = /^(\S+) (stdout|stderr) ?(.*)$/.exec(line.replace(/\r$/, ""));
+    // The standard environment writes CRI lines (`<time> stderr F <text>`), Express plain ones.
+    // shortcut: a partial line (P) is shown as is, not joined to the next.
+    const m = /^(\S+) (stdout|stderr) ?(?:[FP] )?(.*)$/.exec(line.replace(/\r$/, ""));
     if (m) out.push({ at: m[1]!, replica, stream: m[2] as LogLine["stream"], text: m[3]! });
   }
   return out;
