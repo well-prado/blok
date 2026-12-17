@@ -759,6 +759,24 @@ async fn memory_stores(project_dir: &Path) -> Result<ServerStores, BlokError> {
     })
 }
 
+/// Connections per Postgres pool (`BLOK_DB_POOL_MAX`, default 10). A replica keeps two pools, read-write
+/// and read-only, so it opens up to twice this; small servers (Azure B1ms: 35) need it lower.
+fn db_pool_max() -> Result<u32, BlokError> {
+    let Ok(raw) = std::env::var("BLOK_DB_POOL_MAX") else {
+        return Ok(10);
+    };
+    raw.trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|n| *n > 0)
+        .ok_or_else(|| {
+            BlokError::invalid_input(
+                format!("BLOK_DB_POOL_MAX must be a whole number above 0, not \"{raw}\""),
+                "cli.serve",
+            )
+        })
+}
+
 async fn open_stores(
     project_dir: &Path,
     db: Option<&str>,
@@ -768,7 +786,7 @@ async fn open_stores(
         return memory_stores(project_dir).await;
     }
     let (dsn, label) = resolve_db_dsn(project_dir, db)?;
-    let sql = Arc::new(SqlStore::connect(&dsn).await?);
+    let sql = Arc::new(SqlStore::connect_with_max_connections(&dsn, db_pool_max()?).await?);
     migrate::apply_at_boot(&sql, project_dir).await?;
     Ok(ServerStores {
         journal: Arc::clone(&sql) as Arc<dyn RunJournal>,

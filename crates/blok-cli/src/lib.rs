@@ -16,6 +16,7 @@ use blok_engine::HostBinaryProbe;
 use clap::{Parser, Subcommand};
 
 use crate::commands::build::cmd_build;
+use crate::commands::cloud::{CloudDeployOptions, Tier, cmd_cloud_deploy, cmd_cloud_logs};
 use crate::commands::deploy::cmd_deploy_init;
 use crate::commands::dev::{DevOptions, ServeOptions, cmd_dev, cmd_serve};
 use crate::commands::migrate::{cmd_migrate_new, cmd_migrate_status, cmd_migrate_up};
@@ -206,6 +207,11 @@ pub enum Command {
         #[command(subcommand)]
         action: DeployAction,
     },
+    /// BLOK Cloud: deploy this project to a live URL on Azure Container Apps (needs `az login`).
+    Cloud {
+        #[command(subcommand)]
+        action: CloudAction,
+    },
     /// Manage opt-in modular observability packages (`metrics`, `logging`, `tracing`, `alerting`, `dashboards`, `stack`).
     #[command(alias = "observability")]
     Obs {
@@ -285,6 +291,34 @@ pub enum DeployAction {
         /// Public host domain for KEDA `HTTPScaledObject` routing.
         #[arg(long)]
         domain: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CloudAction {
+    /// Build the image in ACR, give the app its database, and create or update its container app.
+    Deploy {
+        /// `hibernate`: scales to zero and wakes on a request in about 3 s. `always-on`: one replica stays up.
+        #[arg(long, value_enum, default_value = "hibernate")]
+        tier: Tier,
+        /// Container app name (defaults to the slug of `blok.json` `name`).
+        #[arg(long)]
+        name: Option<String>,
+        /// Base `blokctl` image, passed to the Dockerfile as `BLOKCTL_IMAGE`.
+        #[arg(long)]
+        base_image: Option<String>,
+        /// Build with the local Docker and push, instead of ACR Tasks.
+        #[arg(long)]
+        local_docker: bool,
+    },
+    /// Print the app's console logs.
+    Logs {
+        /// Keep streaming new lines.
+        #[arg(short, long)]
+        follow: bool,
+        /// Container app name (defaults to the slug of `blok.json` `name`).
+        #[arg(long)]
+        name: Option<String>,
     },
 }
 
@@ -421,6 +455,7 @@ pub async fn execute_cli(
             base_image.as_deref(),
             domain.as_deref(),
         ),
+        Command::Cloud { action } => dispatch_cloud(dir, action).await,
         Command::Obs { action } => dispatch_obs(dir, action),
         Command::Monitor {
             host,
@@ -436,6 +471,26 @@ pub async fn execute_cli(
             })
             .await
         }
+    }
+}
+
+async fn dispatch_cloud(dir: &Path, action: CloudAction) -> Result<String, BlokError> {
+    match action {
+        CloudAction::Deploy {
+            tier,
+            name,
+            base_image,
+            local_docker,
+        } => {
+            let opts = CloudDeployOptions {
+                tier,
+                name,
+                base_image,
+                local_docker,
+            };
+            cmd_cloud_deploy(dir, &opts).await
+        }
+        CloudAction::Logs { follow, name } => cmd_cloud_logs(dir, name.as_deref(), follow),
     }
 }
 
