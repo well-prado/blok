@@ -150,6 +150,16 @@ test("waitReady polls /ready until it answers 200", async () => {
   expect(calls.length).toBe(2);
 });
 
+test("deleteApp waits out a lock conflict, then takes the 404 as done", async () => {
+  const lock = () => json({ error: { code: "ContainerAppLockConflict", message: "another operation is in progress" } }, 409);
+  const { calls, slept } = mockFetch(
+    routes({ "DELETE /containerApps/shop": [lock(), lock(), json({ error: { code: "ContainerAppNotFound" } }, 404)] }),
+  );
+  await deleteApp("shop");
+  expect(calls.length).toBe(3);
+  expect(slept).toEqual([5000, 5000]);
+});
+
 test("traffic, activate, deactivate and delete", async () => {
   const done = json({}, 200);
   const { calls } = mockFetch(

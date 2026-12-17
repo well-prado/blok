@@ -186,9 +186,15 @@ export async function deactivateRevision(name: string, revision: string): Promis
 
 /** Deletes the app and waits until it is gone; a missing app is fine. */
 export async function deleteApp(name: string): Promise<void> {
-  try {
-    await armRequest("DELETE", `${appPath(name)}?api-version=${API.app}`);
-  } catch (e) {
-    if (!(e instanceof ArmError && e.status === 404)) throw e;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await armRequest("DELETE", `${appPath(name)}?api-version=${API.app}`);
+      return;
+    } catch (e) {
+      if (e instanceof ArmError && e.status === 404) return;
+      // Another operation (often this same delete, retried after a 5xx) holds the app: wait, then ask again.
+      if (!(e instanceof ArmError && e.code === "ContainerAppLockConflict" && attempt < 24)) throw e;
+      await clock.sleep(5000);
+    }
   }
 }
