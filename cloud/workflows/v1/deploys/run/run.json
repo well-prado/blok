@@ -1,0 +1,182 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "DeploysRun",
+  "description": "The deploy job: one queued deploy at a time (panel-v1.md §2). start takes the deploy, image builds it in ACR (or takes the rollback target's), database readies the tenant's Postgres, release puts the container app with the deploy's exact values, ready waits for /ready and makes it live. Any step that fails marks the deploy failed at that step, then fails the run.",
+  "version": "1.0.0",
+  "trigger": {
+    "queue": {
+      "name": "deploys",
+      "concurrency": 1
+    }
+  },
+  "steps": [
+    {
+      "name": "start",
+      "node": "build/start@1",
+      "inputs": {
+        "deploy_id": "${request.body.deploy_id}"
+      },
+      "onError": [
+        {
+          "name": "start_failed",
+          "node": "publish/failed@1",
+          "inputs": {
+            "deploy_id": "${request.body.deploy_id}",
+            "step": "source",
+            "error": "${error.message}",
+            "public_url": "${env.BLOK_PUBLIC_URL}"
+          },
+          "connect": {
+            "root-key": "root-key",
+            "github-token": "github-token"
+          }
+        },
+        {
+          "fail": "deploy_failed",
+          "message": "${error.message}"
+        }
+      ]
+    },
+    {
+      "name": "image",
+      "node": "build/image@1",
+      "if": "${start.skip} == false",
+      "inputs": {
+        "deploy_id": "${request.body.deploy_id}",
+        "base_image": "${env.BLOK_CLOUD_BASE_IMAGE}",
+        "blokctl": "${env.BLOKCTL_PATH}",
+        "public_url": "${env.BLOK_PUBLIC_URL}"
+      },
+      "connect": {
+        "azure": "azure",
+        "root-key": "root-key",
+        "github-token": "github-token"
+      },
+      "onError": [
+        {
+          "name": "image_failed",
+          "node": "publish/failed@1",
+          "inputs": {
+            "deploy_id": "${request.body.deploy_id}",
+            "step": "build",
+            "error": "${error.message}",
+            "public_url": "${env.BLOK_PUBLIC_URL}"
+          },
+          "connect": {
+            "root-key": "root-key",
+            "github-token": "github-token"
+          }
+        },
+        {
+          "fail": "deploy_failed",
+          "message": "${error.message}"
+        }
+      ]
+    },
+    {
+      "name": "database",
+      "node": "publish/database@1",
+      "if": "${start.skip} == false",
+      "inputs": {
+        "deploy_id": "${request.body.deploy_id}"
+      },
+      "connect": {
+        "azure": "azure",
+        "root-key": "root-key",
+        "pg-public": "pg-public",
+        "pg-private": "pg-private"
+      },
+      "onError": [
+        {
+          "name": "database_failed",
+          "node": "publish/failed@1",
+          "inputs": {
+            "deploy_id": "${request.body.deploy_id}",
+            "step": "database",
+            "error": "${error.message}",
+            "public_url": "${env.BLOK_PUBLIC_URL}"
+          },
+          "connect": {
+            "root-key": "root-key",
+            "github-token": "github-token"
+          }
+        },
+        {
+          "fail": "deploy_failed",
+          "message": "${error.message}"
+        }
+      ]
+    },
+    {
+      "name": "release",
+      "node": "publish/release@1",
+      "if": "${start.skip} == false",
+      "inputs": {
+        "deploy_id": "${request.body.deploy_id}"
+      },
+      "connect": {
+        "azure": "azure",
+        "root-key": "root-key"
+      },
+      "onError": [
+        {
+          "name": "release_failed",
+          "node": "publish/failed@1",
+          "inputs": {
+            "deploy_id": "${request.body.deploy_id}",
+            "step": "release",
+            "error": "${error.message}",
+            "public_url": "${env.BLOK_PUBLIC_URL}"
+          },
+          "connect": {
+            "root-key": "root-key",
+            "github-token": "github-token"
+          }
+        },
+        {
+          "fail": "deploy_failed",
+          "message": "${error.message}"
+        }
+      ]
+    },
+    {
+      "name": "ready",
+      "node": "publish/ready@1",
+      "if": "${start.skip} == false",
+      "inputs": {
+        "deploy_id": "${request.body.deploy_id}",
+        "public_url": "${env.BLOK_PUBLIC_URL}"
+      },
+      "connect": {
+        "azure": "azure",
+        "root-key": "root-key",
+        "github-token": "github-token"
+      },
+      "onError": [
+        {
+          "name": "ready_failed",
+          "node": "publish/failed@1",
+          "inputs": {
+            "deploy_id": "${request.body.deploy_id}",
+            "step": "ready",
+            "error": "${error.message}",
+            "public_url": "${env.BLOK_PUBLIC_URL}"
+          },
+          "connect": {
+            "root-key": "root-key",
+            "github-token": "github-token"
+          }
+        },
+        {
+          "fail": "deploy_failed",
+          "message": "${error.message}"
+        }
+      ]
+    }
+  ],
+  "result": {
+    "deploy_id": "${request.body.deploy_id}",
+    "skipped": "${start.skip}",
+    "reason": "${start.reason}"
+  }
+}

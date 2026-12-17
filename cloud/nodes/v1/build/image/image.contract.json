@@ -1,0 +1,66 @@
+{
+  "id": "build/image@1",
+  "description": "The deploy's image. build: resolves the commit, downloads its tarball with the App's (or the fallback) token, writes a Dockerfile with `blokctl deploy init` when there is none, sends the context to ACR Tasks and follows the build (a retried step reuses the stored ACR run). rollback: takes the target deploy's image. Stores the image, the build log link and what the commit declares (crons, extensions).",
+  "input": {
+    "type": "object",
+    "properties": {
+      "deploy_id": {
+        "type": "string"
+      },
+      "base_image": {
+        "type": "string"
+      },
+      "blokctl": {
+        "type": "string"
+      },
+      "public_url": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "deploy_id"
+    ]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "skip": {
+        "type": "boolean"
+      },
+      "image": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "skip",
+      "image"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "build_failed",
+    "not_a_blok_project",
+    "rollback_target_missing",
+    "github_not_connected",
+    "azure_not_configured",
+    "root_key_invalid",
+    "unseal_failed"
+  ],
+  "effects": [
+    "db",
+    "http"
+  ],
+  "timeoutMs": 2700000,
+  "connections": {
+    "azure": {
+      "provider": "azure"
+    },
+    "root-key": {
+      "provider": "root-key"
+    },
+    "github-token": {
+      "provider": "github",
+      "optional": true
+    }
+  }
+}

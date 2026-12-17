@@ -1,0 +1,39 @@
+{
+  "id": "build/start@1",
+  "description": "Takes a queued deploy for the deploy job: marks it building (the build phase running), or answers skip when the deploy or its project is gone, it is no longer queued, or a newer deploy of the project replaces it. mode is build or rollback.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "deploy_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "deploy_id"
+    ]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "skip": {
+        "type": "boolean"
+      },
+      "mode": {
+        "type": "string"
+      },
+      "reason": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "skip",
+      "mode",
+      "reason"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [],
+  "effects": [
+    "db"
+  ]
+}

@@ -1,0 +1,64 @@
+{
+  "id": "publish/teardown@1",
+  "description": "Before a project's rows go: removes its custom domains and certificates, the container app, the pull token, the ACR repository, and the tenant database and role, when confirm_name equals its name. A project that never left the queue made nothing to remove.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "actor": {
+        "type": "string"
+      },
+      "project_id": {
+        "type": "string"
+      },
+      "confirm_name": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "actor",
+      "project_id"
+    ]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "project_id": {
+        "type": "string"
+      },
+      "removed": {
+        "type": "array"
+      }
+    },
+    "required": [
+      "project_id",
+      "removed"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "not_found",
+    "confirm_mismatch",
+    "azure_not_configured",
+    "database_not_configured",
+    "invalid_input"
+  ],
+  "effects": [
+    "db",
+    "http"
+  ],
+  "timeoutMs": 900000,
+  "connections": {
+    "azure": {
+      "provider": "azure",
+      "optional": true
+    },
+    "pg-public": {
+      "provider": "postgres",
+      "optional": true
+    },
+    "pg-private": {
+      "provider": "postgres",
+      "optional": true
+    }
+  }
+}

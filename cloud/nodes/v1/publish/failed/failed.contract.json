@@ -1,0 +1,51 @@
+{
+  "id": "publish/failed@1",
+  "description": "The deploy job's onError: marks the deploy failed at `step` (its running phase failed, with the error), the project failed when nothing of it is live, and sets the GitHub commit status when the App is set.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "deploy_id": {
+        "type": "string"
+      },
+      "step": {
+        "type": "string"
+      },
+      "error": {
+        "type": "string"
+      },
+      "public_url": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "deploy_id",
+      "step"
+    ]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "marked": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "marked"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [],
+  "effects": [
+    "db",
+    "http"
+  ],
+  "connections": {
+    "root-key": {
+      "provider": "root-key"
+    },
+    "github-token": {
+      "provider": "github",
+      "optional": true
+    }
+  }
+}

@@ -1,0 +1,66 @@
+{
+  "id": "publish/database@1",
+  "description": "Creates or re-passwords the project's Postgres role and database on its tier's server (pg-public for Hibernate, pg-private for Always-on) with GRANT CREATE ON SCHEMA public, allowing the extensions its migrations create. The password is made once and sealed in cloud_databases; it never leaves this node.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "deploy_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "deploy_id"
+    ]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "skip": {
+        "type": "boolean"
+      },
+      "database": {
+        "type": "string"
+      },
+      "server": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "skip",
+      "database",
+      "server"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "plan_change_unsupported",
+    "database_not_configured",
+    "extension_unavailable",
+    "database_failed",
+    "azure_not_configured",
+    "invalid_input",
+    "root_key_invalid",
+    "unseal_failed"
+  ],
+  "effects": [
+    "db",
+    "http"
+  ],
+  "timeoutMs": 600000,
+  "connections": {
+    "azure": {
+      "provider": "azure"
+    },
+    "root-key": {
+      "provider": "root-key"
+    },
+    "pg-public": {
+      "provider": "postgres",
+      "optional": true
+    },
+    "pg-private": {
+      "provider": "postgres",
+      "optional": true
+    }
+  }
+}
