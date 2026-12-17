@@ -1,7 +1,7 @@
-//! `blokctl catalog search` and `blokctl add|upgrade|remove connector`: connectors from the BLOK
-//! catalog (`well-prado/blok-catalog`), ejected into the app as code it owns, the way `add block`
-//! ejects a block: tracked in `blocks/<name>.block.json`, upgraded by 3-way merge, pinned in
-//! `blok.lock`.
+//! `blokctl catalog search`, `blokctl add|upgrade|remove connector` and `blokctl add recipe`:
+//! connectors and recipes from the BLOK catalog (`well-prado/blok-catalog`), ejected into the app
+//! as code it owns, the way `add block` ejects a block: tracked in `blocks/<name>.block.json`,
+//! upgraded by 3-way merge, pinned in `blok.lock`.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -14,7 +14,7 @@ use blok_registry::{
 };
 use serde_json::{Map, Value};
 
-use crate::commands::marketplace::enable_block_runtime;
+use crate::commands::marketplace::{cmd_add_block, enable_block_runtime};
 use crate::project::{load_project_units, write_dynamic_workflow_schema};
 
 /// Where the catalog comes from when neither `--from` nor `BLOK_CATALOG` says.
@@ -32,6 +32,8 @@ struct Catalog {
     root: PathBuf,
     source: String,
     connectors: Vec<Value>,
+    /// Workflows, queries and migrations that compose connectors and blocks into a feature.
+    recipes: Vec<Value>,
 }
 
 impl Catalog {
@@ -55,27 +57,36 @@ impl Catalog {
             .map_err(|e| unreadable(format!("no index.json ({e})")))?;
         let index: Value =
             serde_json::from_str(&text).map_err(|e| unreadable(format!("index.json: {e}")))?;
-        let connectors = index
-            .get("connectors")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+        let list = |key: &str| {
+            let entries = index.get(key).and_then(Value::as_array);
+            entries.cloned().unwrap_or_default()
+        };
         Ok(Self {
             root,
             source,
-            connectors,
+            connectors: list("connectors"),
+            recipes: list("recipes"),
         })
     }
 
     fn find(&self, name: &str) -> Result<&Value, BlokError> {
-        if let Some(entry) = self.connectors.iter().find(|c| text(c, "name") == name) {
+        self.find_in(&self.connectors, "connector", name)
+    }
+
+    fn find_in<'a>(
+        &'a self,
+        entries: &'a [Value],
+        kind: &str,
+        name: &str,
+    ) -> Result<&'a Value, BlokError> {
+        if let Some(entry) = entries.iter().find(|c| text(c, "name") == name) {
             return Ok(entry);
         }
-        let names: Vec<&str> = self.connectors.iter().map(|c| text(c, "name")).collect();
+        let names: Vec<&str> = entries.iter().map(|c| text(c, "name")).collect();
         Err(fail(
-            "connector_not_found",
+            &format!("{kind}_not_found"),
             format!(
-                "There is no connector \"{name}\" in {}. Search with `blokctl catalog search <words>`; it has: {}.",
+                "There is no {kind} \"{name}\" in {}. Search with `blokctl catalog search <words>`; it has: {}.",
                 self.source,
                 names.join(", ")
             ),
@@ -85,30 +96,86 @@ impl Catalog {
 
     /// The connector's `nodes/` folder as the files to eject, at the version asked for.
     fn template(&self, entry: &Value, version: Option<&str>) -> Result<BlockTemplate, BlokError> {
-        let name = text(entry, "name");
-        let have = text(entry, "version");
+        let dir = self.at_version(entry, version, "connector")?;
+        let mut files = Vec::new();
+        collect(&dir.join("nodes"), &dir, &mut files)?;
+        files.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+        Ok(block_template(entry, text(entry, "name"), files, RUNTIME))
+    }
+
+    /// A recipe's app files (`workflows/`, `queries/`, `migrations/`, `templates/`); its
+    /// migrations take the numbers after the app's own, so they run after them.
+    fn recipe_template(
+        &self,
+        entry: &Value,
+        version: Option<&str>,
+        project_dir: &Path,
+    ) -> Result<BlockTemplate, BlokError> {
+        let dir = self.at_version(entry, version, "recipe")?;
+        let mut files = Vec::new();
+        for part in ["workflows", "queries", "migrations", "templates"] {
+            if dir.join(part).is_dir() {
+                collect(&dir.join(part), &dir, &mut files)?;
+            }
+        }
+        files.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+        let mut next = crate::commands::migrate::load(project_dir)?
+            .last()
+            .map_or(1, |m| m.version + 1);
+        for file in &mut files {
+            if let Some(name) = file.relative_path.strip_prefix("migrations/") {
+                file.relative_path = format!("migrations/{next:04}_{name}");
+                next += 1;
+            }
+        }
+        let slug = format!("recipe-{}", text(entry, "name"));
+        Ok(block_template(entry, &slug, files, ""))
+    }
+
+    /// The entry's folder, when the catalog has the version asked for.
+    fn at_version(
+        &self,
+        entry: &Value,
+        version: Option<&str>,
+        kind: &str,
+    ) -> Result<PathBuf, BlokError> {
+        let (name, have) = (text(entry, "name"), text(entry, "version"));
         if let Some(want) = version.filter(|v| *v != have) {
             return Err(fail(
-                "connector_version_not_found",
+                &format!("{kind}_version_not_found"),
                 format!("{} has {name}@{have}, not {name}@{want}.", self.source),
                 ErrorCategory::NotFound,
             ));
         }
-        let dir = self.root.join(text(entry, "path"));
-        let mut files = Vec::new();
-        collect(&dir.join("nodes"), &dir, &mut files)?;
-        files.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
-        Ok(BlockTemplate {
-            name: name.to_owned(),
-            slug: name.to_owned(),
-            version: have.to_owned(),
-            description: text(entry, "description").to_owned(),
-            supported_adapters: vec![ADAPTER.to_owned()],
-            required_runtimes: vec![RUNTIME.to_owned()],
-            files,
-            adapter_files: BTreeMap::new(),
-        })
+        Ok(self.root.join(text(entry, "path")))
     }
+}
+
+fn block_template(
+    entry: &Value,
+    slug: &str,
+    files: Vec<BlockFile>,
+    runtime: &str,
+) -> BlockTemplate {
+    BlockTemplate {
+        name: text(entry, "name").to_owned(),
+        slug: slug.to_owned(),
+        version: text(entry, "version").to_owned(),
+        description: text(entry, "description").to_owned(),
+        supported_adapters: vec![ADAPTER.to_owned()],
+        required_runtimes: [runtime]
+            .into_iter()
+            .filter(|r| !r.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        files,
+        adapter_files: BTreeMap::new(),
+    }
+}
+
+fn strings<'a>(entry: &'a Value, key: &str) -> impl Iterator<Item = &'a str> {
+    let items = entry.get(key).and_then(Value::as_array);
+    items.into_iter().flatten().filter_map(Value::as_str)
 }
 
 fn text<'a>(entry: &'a Value, key: &str) -> &'a str {
@@ -166,14 +233,15 @@ fn collect(dir: &Path, base: &Path, files: &mut Vec<BlockFile>) -> Result<(), Bl
     Ok(())
 }
 
-/// `blokctl catalog search [words..]`: connectors whose name, keywords, description or nodes
-/// hold every word, best first; no words lists them all.
+/// `blokctl catalog search [words..]`: connectors and recipes whose name, keywords, description
+/// or nodes hold every word, best first; no words lists them all.
 pub fn cmd_catalog_search(words: &[String], from: Option<&str>) -> Result<String, BlokError> {
     let catalog = Catalog::open(from, None)?;
     let words: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
     let mut hits: Vec<(usize, &Value)> = catalog
         .connectors
         .iter()
+        .chain(&catalog.recipes)
         .filter_map(|c| score(c, &words).map(|s| (s, c)))
         .collect();
     hits.sort_by(|a, b| {
@@ -182,13 +250,31 @@ pub fn cmd_catalog_search(words: &[String], from: Option<&str>) -> Result<String
     });
     if hits.is_empty() {
         return Ok(format!(
-            "No connector in {} matches \"{}\".\n",
+            "Nothing in {} matches \"{}\".\n",
             catalog.source,
             words.join(" ")
         ));
     }
     let mut out = String::new();
     for (_, c) in hits {
+        if c.get("nodes").is_none() {
+            let needs: Vec<&str> = strings(c, "connectors")
+                .chain(strings(c, "blocks"))
+                .collect();
+            let _ = writeln!(
+                out,
+                "recipe {}@{}  {}\n    needs: {}",
+                text(c, "name"),
+                text(c, "version"),
+                text(c, "description"),
+                if needs.is_empty() {
+                    "nothing".to_owned()
+                } else {
+                    needs.join(", ")
+                }
+            );
+            continue;
+        }
         let _ = writeln!(
             out,
             "{}@{}  [{}]  {}",
@@ -207,7 +293,7 @@ pub fn cmd_catalog_search(words: &[String], from: Option<&str>) -> Result<String
             let _ = writeln!(out, "    {}  {about}", text(node, "id"));
         }
     }
-    out.push_str("Add one with `blokctl add connector <name>`.\n");
+    out.push_str("Add one with `blokctl add connector <name>` or `blokctl add recipe <name>`.\n");
     Ok(out)
 }
 
@@ -261,6 +347,16 @@ pub fn cmd_add_connector(
 ) -> Result<String, BlokError> {
     let (name, version) = split_spec(spec);
     let catalog = Catalog::open(from, version.map(|v| format!("{name}@{v}")).as_deref())?;
+    add_connector(&catalog, project_dir, name, version, force)
+}
+
+fn add_connector(
+    catalog: &Catalog,
+    project_dir: &Path,
+    name: &str,
+    version: Option<&str>,
+    force: bool,
+) -> Result<String, BlokError> {
     let entry = catalog.find(name)?;
     let template = catalog.template(entry, version)?;
     let report = add_block(project_dir, &template, ADAPTER, force)?;
@@ -272,7 +368,59 @@ pub fn cmd_add_connector(
         report.written_files.len(),
         report.manifest_path.display()
     );
-    finish(project_dir, &template, &catalog, entry, &mut out)?;
+    finish(project_dir, &template, catalog, entry, &mut out)?;
+    Ok(out)
+}
+
+/// `blokctl add recipe <name>[@version]`: adds the official blocks and catalog connectors it
+/// needs (those the app lacks), then ejects its workflows, queries and migrations.
+pub fn cmd_add_recipe(
+    project_dir: &Path,
+    spec: &str,
+    from: Option<&str>,
+    force: bool,
+) -> Result<String, BlokError> {
+    let (name, version) = split_spec(spec);
+    let catalog = Catalog::open(from, version.map(|v| format!("{name}@{v}")).as_deref())?;
+    let entry = catalog.find_in(&catalog.recipes, "recipe", name)?;
+    let added = |slug: &str| {
+        project_dir
+            .join(format!("blocks/{slug}.block.json"))
+            .exists()
+    };
+    let mut out = String::new();
+    for block in strings(entry, "blocks") {
+        if !added(block.rsplit('/').next().unwrap_or(block)) {
+            out.push_str(&cmd_add_block(project_dir, block, "sql", false)?);
+        }
+    }
+    for connector in strings(entry, "connectors") {
+        if !added(connector) {
+            out.push_str(&add_connector(
+                &catalog,
+                project_dir,
+                connector,
+                None,
+                false,
+            )?);
+        }
+    }
+    let template = catalog.recipe_template(entry, version, project_dir)?;
+    let report = add_block(project_dir, &template, ADAPTER, force)?;
+    let _ = writeln!(
+        out,
+        "Added recipe {name}@{} from {}: {} file(s), tracked in {}.",
+        template.version,
+        catalog.source,
+        report.written_files.len(),
+        report.manifest_path.display()
+    );
+    lock(project_dir, &template, &catalog.source, Kind::Recipe)?;
+    let loaded = load_project_units(project_dir)?;
+    let _ = write_dynamic_workflow_schema(project_dir, &loaded.contracts);
+    for step in strings(entry, "setup") {
+        let _ = writeln!(out, "Next: {step}");
+    }
     Ok(out)
 }
 
@@ -331,7 +479,7 @@ fn finish(
     entry: &Value,
     out: &mut String,
 ) -> Result<(), BlokError> {
-    lock(project_dir, template, &catalog.source)?;
+    lock(project_dir, template, &catalog.source, Kind::Connector)?;
     let packages = add_packages(project_dir, entry)?;
     if !packages.is_empty() {
         let _ = writeln!(
@@ -352,7 +500,18 @@ fn finish(
     Ok(())
 }
 
-fn lock(project_dir: &Path, template: &BlockTemplate, source: &str) -> Result<(), BlokError> {
+#[derive(Clone, Copy)]
+enum Kind {
+    Connector,
+    Recipe,
+}
+
+fn lock(
+    project_dir: &Path,
+    template: &BlockTemplate,
+    source: &str,
+    kind: Kind,
+) -> Result<(), BlokError> {
     let mut bytes = Vec::new();
     for file in &template.files {
         bytes.extend_from_slice(file.relative_path.as_bytes());
@@ -362,7 +521,11 @@ fn lock(project_dir: &Path, template: &BlockTemplate, source: &str) -> Result<()
     }
     let lock_path = project_dir.join("blok.lock");
     let mut lock = BlokLockfile::load_or_default(&lock_path)?;
-    lock.connectors.insert(
+    let pinned = match kind {
+        Kind::Connector => &mut lock.connectors,
+        Kind::Recipe => &mut lock.recipes,
+    };
+    pinned.insert(
         template.name.clone(),
         LockedConnector {
             version: template.version.clone(),

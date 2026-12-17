@@ -95,7 +95,7 @@ async fn search_finds_a_connector_by_its_words_and_only_when_every_word_matches(
     )
     .await
     .unwrap();
-    assert!(none.starts_with("No connector"), "{none}");
+    assert!(none.starts_with("Nothing in"), "{none}");
     let all = run(&app, &["catalog", "search", "--from", from])
         .await
         .unwrap();
@@ -229,4 +229,92 @@ async fn upgrade_keeps_the_apps_edits_and_remove_keeps_what_it_changed() {
             .get("connectors")
             .is_none()
     );
+}
+
+/// Adds to the catalog at `root` a recipe, `ping-log`, that needs the `pinger` connector: a
+/// workflow that pings and logs the pong, its query and its migration.
+fn write_recipe(root: &Path) {
+    let dir = root.join("recipes/ping-log");
+    let wf = dir.join("workflows/v1/ping/log");
+    std::fs::create_dir_all(&wf).unwrap();
+    std::fs::create_dir_all(dir.join("queries/ping")).unwrap();
+    std::fs::create_dir_all(dir.join("migrations")).unwrap();
+    std::fs::create_dir_all(dir.join("tests")).unwrap();
+    std::fs::write(dir.join("README.md"), "# ping-log\n").unwrap();
+    std::fs::write(dir.join("tests/ping-log.test.ts"), "// not ejected\n").unwrap();
+    std::fs::write(
+        dir.join("migrations/pings.sql"),
+        "CREATE TABLE pings (pong TEXT NOT NULL);\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("queries/ping/log.sql"),
+        "INSERT INTO pings (pong) VALUES (:pong)\n",
+    )
+    .unwrap();
+    let workflow = json!({
+        "$schema": "../../../../.blok/project-workflow.schema.json",
+        "name": "PingLog", "version": "1.0.0",
+        "trigger": { "http": { "method": "POST", "path": "/ping", "status": 200,
+            "errors": { "pinger_refused": 502 } } },
+        "steps": [
+            { "name": "ping", "node": "pinger/ping@1", "inputs": { "text": "${request.body.text}" },
+              "connect": { "pinger": "pinger" } },
+            { "name": "logged", "node": "db/write@1",
+              "inputs": { "query": "ping/log", "params": { "pong": "${ping.pong}" } } }
+        ],
+        "result": { "pong": "${ping.pong}" }
+    });
+    std::fs::write(wf.join("log.json"), workflow.to_string()).unwrap();
+    let mut index = read_json(&root.join("index.json"));
+    index["recipes"] = json!([{
+        "name": "ping-log", "version": "1.0.0",
+        "description": "Pings and logs each pong.",
+        "keywords": ["ping", "log", "audit"],
+        "path": "recipes/ping-log",
+        "connectors": ["pinger"], "blocks": [],
+        "setup": ["Bind the pinger token."]
+    }]);
+    std::fs::write(root.join("index.json"), index.to_string()).unwrap();
+}
+
+#[tokio::test]
+async fn add_recipe_brings_its_connectors_ejects_its_app_files_and_numbers_its_migrations() {
+    let catalog = fresh_dir("recipe");
+    write_catalog(&catalog, "0.2.0", HANDLER);
+    write_recipe(&catalog);
+    let from = catalog.to_str().unwrap();
+    let app = fresh_dir("recipe-app");
+    run(&app, &["init", "--runtimes", "runtime.wasi"])
+        .await
+        .unwrap();
+    run(&app, &["migrate", "new", "first"]).await.unwrap();
+
+    let found = run(&app, &["catalog", "search", "audit", "--from", from])
+        .await
+        .unwrap();
+    assert!(found.contains("recipe ping-log@1.0.0"), "{found}");
+    assert!(found.contains("needs: pinger"), "{found}");
+    let err = run(&app, &["add", "recipe", "ping-logs", "--from", from])
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "recipe_not_found");
+
+    let out = run(&app, &["add", "recipe", "ping-log", "--from", from])
+        .await
+        .unwrap();
+    assert!(out.contains("Added pinger@0.2.0"), "{out}");
+    assert!(out.contains("Next: Bind the pinger token."), "{out}");
+    assert!(app.join("nodes/v1/pinger/ping/ping.ts").is_file());
+    assert!(app.join("workflows/v1/ping/log/log.json").is_file());
+    assert!(app.join("queries/ping/log.sql").is_file());
+    assert!(
+        app.join("migrations/0002_pings.sql").is_file(),
+        "after 0001_first"
+    );
+    assert!(!app.join("tests/ping-log.test.ts").exists() && !app.join("README.md").exists());
+    let lock = read_json(&app.join("blok.lock"));
+    assert_eq!(lock["recipes"]["ping-log"]["version"], "1.0.0");
+    assert_eq!(lock["connectors"]["pinger"]["version"], "0.2.0");
+    run(&app, &["check"]).await.unwrap();
 }

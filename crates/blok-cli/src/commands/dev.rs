@@ -283,6 +283,10 @@ pub struct DevOptions {
     pub studio_dir: Option<PathBuf>,
     /// Node.js and Bun workers in a microVM (ADR 0026).
     pub vm: bool,
+    /// Queue, cron and durable-retry workers, as `serve --workers`.
+    // shortcut: they keep the engine dev booted with (a reload swaps only the router); restart dev
+    // after editing a queue or cron workflow, until the reloader restarts them too.
+    pub workers: bool,
 }
 
 /// `blokctl dev [--host 127.0.0.1] [--port 3000] [--db <url-or-path>] [--memory] [--studio-dir <path>] [--vm]`.
@@ -345,7 +349,7 @@ pub async fn cmd_dev(
         "dev",
         &store_label,
         true,
-        false,
+        opts.workers,
         (1_000, 32),
         app,
     )
@@ -497,7 +501,7 @@ fn idle_workers_line(workflows: &[(String, Workflow)]) -> String {
         return String::new();
     }
     format!(
-        "\n  Workers: OFF, so these never run: {} (serve --workers runs them)",
+        "\n  Workers: OFF, so these never run: {} (dev --workers or serve --workers runs them)",
         idle.join(", ")
     )
 }

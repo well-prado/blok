@@ -19,7 +19,8 @@ use clap::{Parser, Subcommand};
 
 use crate::commands::build::cmd_build;
 use crate::commands::catalog::{
-    cmd_add_connector, cmd_catalog_search, cmd_remove_connector, cmd_upgrade_connector,
+    cmd_add_connector, cmd_add_recipe, cmd_catalog_search, cmd_remove_connector,
+    cmd_upgrade_connector,
 };
 use crate::commands::cloud::{CloudDeployOptions, Tier, cmd_cloud_deploy, cmd_cloud_logs};
 use crate::commands::deploy::cmd_deploy_init;
@@ -165,6 +166,10 @@ pub enum Command {
         /// macOS on Apple Silicon and Linux; libkrun is downloaded once).
         #[arg(long)]
         vm: bool,
+        /// Run queued jobs, crons and durable retries, as `serve --workers` does. They run the
+        /// workflows dev booted with: restart dev after editing a queue or cron workflow.
+        #[arg(long)]
+        workers: bool,
     },
     /// Start the production / serverless Blok 3 HTTP server (HS256 JWT auth, `PORT` env, `SIGTERM` graceful drain).
     Serve {
@@ -404,6 +409,15 @@ pub enum BlockAddTarget {
         #[arg(long)]
         force: bool,
     },
+    /// A catalog recipe, `name` or `name@version`: its workflows, queries and migrations, plus
+    /// the blocks and connectors it needs.
+    Recipe {
+        spec: String,
+        #[arg(long)]
+        from: Option<String>,
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -573,6 +587,9 @@ fn dispatch_block_cmd(dir: &Path, command: Command) -> Result<String, BlokError>
         Command::Add {
             target: BlockAddTarget::Connector { spec, from, force },
         } => cmd_add_connector(dir, &spec, from.as_deref(), force),
+        Command::Add {
+            target: BlockAddTarget::Recipe { spec, from, force },
+        } => cmd_add_recipe(dir, &spec, from.as_deref(), force),
         Command::Upgrade {
             target: BlockTarget::Block { name },
         } => cmd_upgrade_block(dir, &name),
@@ -605,6 +622,7 @@ async fn dispatch_server(
             memory,
             studio_dir,
             vm,
+            workers,
         } => {
             let opts = DevOptions {
                 host,
@@ -613,6 +631,7 @@ async fn dispatch_server(
                 memory,
                 studio_dir,
                 vm,
+                workers,
             };
             cmd_dev(dir, &opts, probe).await
         }
