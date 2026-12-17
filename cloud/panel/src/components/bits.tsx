@@ -71,10 +71,12 @@ export function PlanPicker({
 	value,
 	onChange,
 	detailed,
+	disabled,
 }: {
 	value: Plan;
 	onChange: (p: Plan) => void;
 	detailed?: boolean;
+	disabled?: boolean;
 }) {
 	return (
 		<div role="radiogroup" aria-label="Plan" className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,230px),1fr))] gap-3">
@@ -86,6 +88,8 @@ export function PlanPicker({
 						className={cn(
 							"relative flex cursor-pointer flex-col gap-1 rounded-xl p-4 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-blok-600",
 							on ? "bg-[#f6fef9] shadow-[0_0_0_2px_#2BCD71]" : "bg-white shadow-[0_0_0_1px_#e5e5e5]",
+							disabled && "cursor-default",
+							disabled && !on && "opacity-50",
 						)}
 					>
 						<span className="flex items-center gap-2">
@@ -94,6 +98,7 @@ export function PlanPicker({
 								name="plan"
 								value={p.id}
 								checked={on}
+								disabled={disabled}
 								onChange={() => onChange(p.id)}
 								className="absolute size-px opacity-0"
 							/>

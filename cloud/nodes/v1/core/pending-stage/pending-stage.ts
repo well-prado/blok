@@ -23,7 +23,7 @@ function fail(code: string, message: string): never {
   throw Object.assign(new Error(message), { code });
 }
 
-function stageFields(pending: Pending, input: Input) {
+function stageFields(pending: Pending, input: Input, project: { tier: string; current_deploy_id: string | null }) {
   if (input.branch !== undefined) {
     if (!/^[A-Za-z0-9._\/-]{1,255}$/.test(input.branch) || input.branch.includes("..")) fail("invalid_input", "Invalid branch name.");
     pending.branch = input.branch;
@@ -37,6 +37,10 @@ function stageFields(pending: Pending, input: Input) {
   }
   if (input.plan !== undefined) {
     if (!PLANS.includes(input.plan)) fail("invalid_input", `plan must be one of ${PLANS.join(", ")}.`);
+    // Its database and environment were made for its plan (build/start refuses the move too).
+    if (input.plan !== project.tier && project.current_deploy_id) {
+      fail("plan_change_unsupported", "A deployed project keeps its plan for now; create a new project to use the other one.");
+    }
     pending.plan = input.plan;
   }
 }
@@ -78,14 +82,14 @@ async function stageConnections(pending: Pending, conns: NonNullable<Input["conn
 }
 
 export default async function execute(input: Input, ctx: any) {
-  const { rows } = await ctx.sql("SELECT pending_json FROM cloud_projects WHERE id = $1", [input.project_id]);
+  const { rows } = await ctx.sql("SELECT pending_json, tier, current_deploy_id FROM cloud_projects WHERE id = $1", [input.project_id]);
   if (!rows[0]) fail("not_found", "No such project.");
   const before: string = rows[0].pending_json ?? "";
   const pending: Pending = input.discard || !before ? {} : JSON.parse(before);
   let rootKey: Promise<CryptoKey> | undefined;
   const key = () => (rootKey ??= loadKey(ctx.connections?.["root-key"]));
 
-  stageFields(pending, input);
+  stageFields(pending, input, rows[0]);
   const open: Open = (v) => openSecret(v, ctx, key);
   if (input.env !== undefined) await stageEnv(pending, input.env, key, open);
   if (input.connections !== undefined) {

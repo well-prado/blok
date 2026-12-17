@@ -17,7 +17,8 @@
         "pending_changed": 409,
         "root_key_invalid": 500,
         "unseal_failed": 500,
-        "envelope_invalid": 400
+        "envelope_invalid": 400,
+        "plan_change_unsupported": 409
       }
     }
   },

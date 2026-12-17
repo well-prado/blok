@@ -1,6 +1,6 @@
 # BLOK Cloud panel v1: the control plane on Azure Container Apps
 
-- Status: building, 2026-12-17. This is phase C of [azure.md](azure.md) §6, cut to what makes the panel ready for a real app.
+- Status: working, 2026-12-17. This is phase C of [azure.md](azure.md) §6, cut to what makes the panel ready for a real app. §8 has the acceptance results. Until the Owner request (§5) is done, the control plane runs on the operator's machine: `cd cloud && bun scripts/local.ts`, then open http://127.0.0.1:8787.
 - The user's bar: "it has to be ready, and as simple as Vercel to get the app up fast." The first real tenant is the Hybrid Pay gateway (`well-prado/HybridPay`, app in `gateway/`), which moves off its VPS.
 - The design is the Claude Design canvas `EzGhmy6BRhAaNXpAtSBv2K`, with 4 screens: Projects, New project (one page), First deploy, and Project with Overview / Deployments / Logs / Settings. §4 lists the data each screen needs.
 
@@ -79,7 +79,7 @@ The panel's data needs, from the design hand-over, with paths under `/v1`:
 |---|---|
 | Projects | `GET /v1/projects` (name, status, plan, region, url, kind, last deploy, `next_wake_at` or replicas); `GET /v1/usage/summary` |
 | New project | `GET /v1/github/status` (app connected, install URL); `GET /v1/github/repos`; `POST /v1/detect {repo, ref, root_dir}`; `GET /v1/regions`; `POST /v1/projects {name, repo, branch, root_dir, plan, region, env[], connections{}}` returns `{project_id, deploy_id}` |
-| GitHub | `GET /v1/github/manifest` (the form the panel posts to GitHub); `GET /v1/github/callback?code&state`; `POST /v1/github/webhook` (public, rate-limited; see below) |
+| GitHub | `GET /v1/github/manifest` (the form the panel posts to GitHub); GitHub returns to the panel page `/github/created?code&state`, which calls `POST /v1/github/convert {code, state}` and then opens the install URL; `POST /v1/github/webhook` (public, rate-limited; see below). Without an App, a `github-token` connection lists repositories and reads tarballs |
 | First deploy | `GET /v1/deploys/:id` (n, sha, branch, phases[{name, status, started_at, finished_at}], url, timings); `GET /v1/deploys/:id/logs?after=` (build log, polled every 2 s) |
 | Overview | `GET /v1/projects/:id`; `GET /v1/projects/:id/usage`; `GET /v1/projects/:id/wakes?limit=3` |
 | Deployments | `GET /v1/projects/:id/deploys`; `POST /v1/projects/:id/deploys {apply_pending}`; `POST /v1/projects/:id/rollback {deploy_n}` |
@@ -94,13 +94,13 @@ The panel's data needs, from the design hand-over, with paths under `/v1`:
 
 A forged call can, at most, cause one extra read of GitHub. Checking the signature becomes possible once `serve` exposes the raw body to a workflow, which is a separate gap.
 
-Auth uses `POST /auth/login` and `POST /auth/refresh` from `@blok/auth` (15-minute access token, single-use refresh token, 30-day session). Every `/v1` route requires auth except the webhook and the callback. The callback checks a `state` that the manifest step stored.
+Auth uses `POST /auth/login` and `POST /auth/refresh` from `@blok/auth` (15-minute access token, single-use refresh token, 30-day session). Every `/v1` route requires auth except the webhook. `convert` checks and spends a `state` that the manifest step stored. A route no workflow serves answers a JSON 404; only a browser navigation gets the panel page.
 
 ## 5. Infrastructure added in v1
 
 - **`psql-blokcloud-prv-centralus`** (B2s): public network access off, a private endpoint in a new subnet `snet-pe` of the VNet, and the private DNS zone `privatelink.postgres.database.azure.com` linked to it. It holds Always-on apps (the gateway's PII and payments) and the control plane's own database.
 - **The current public server stays** for Hibernate apps, because the Express environment has no VNet.
-- **The managed identity `id-blokcloud-control`** exists (created 2026-12-17; principal `6160c95f-27e1-4533-88ec-fe35e2bae82c`). It needs the Owner request below before the control plane can run in Azure. Until then the control plane runs locally with `az login`, and push deploys wait for a public URL.
+- **The managed identity `id-blokcloud-control`** exists (created 2026-12-17; principal `6160c95f-27e1-4533-88ec-fe35e2bae82c`). It needs the Owner request below before the control plane can run in Azure. Until then the control plane runs locally with `az login` (`cloud/scripts/local.ts`: state in the database `blokcloud_control` on this server, secrets in `~/.blokcloud/control-plane/`, the operator IP kept in both servers' firewall as `operator-local`), so the hosted one later finds the same projects. Push deploys and the Hibernate clock run only while it runs, and a GitHub App waits for a public URL; until then repositories are read with the operator's `gh` token.
 
 **Owner request** (a Deskree subscription Owner runs these; nothing outside the `blokcloud-*` groups is granted):
 
@@ -134,3 +134,21 @@ The work is split into blocks, each of which owns its files, built in parallel w
 | C. Panel | `cloud/panel/`, `cloud/public/` | The 4 screens of the design against §4, a mock mode for development, `bun run build` writes `cloud/public/` |
 | D. GitHub | `cloud/lib/github/`, `cloud/lib/detect.ts`, `cloud/tests/github/` | Manifest and conversion, app JWT, installation token, repositories, tarball, file at a ref, webhook HMAC, and detection of a BLOK project (root dir, runtimes, triggers, migrations, env, connections) |
 | E. Wiring | `cloud/nodes/v1/{build,publish,clock,domains,logs,github}/`, `cloud/workflows/v1/{deploys,github,clock,domains,logs}/` | The deploy, rollback, push, domain, log and clock workflows, and the acceptance tests of §1 |
+
+## 8. Acceptance results (2026-12-17)
+
+The control plane ran locally under `serve --workers`; the apps ran on Azure. Everything below was deleted afterwards through `DELETE /v1/projects/:id`, which tears down the container app, the ACR repository and pull token, and the tenant database and role.
+
+| Test | Result |
+|---|---|
+| Gateway (`well-prado/HybridPay`, `gateway/`, Always-on, private Postgres, 12 fake connections) | queued to live in 153 s (source 10.8 s, ACR build 58.7 s, database 3.7 s, release 23.5 s, ready 55.7 s); all 42 migrations applied; `/ready` 200 |
+| Redeploy with a changed variable | 147 s; the new revision carries the new value |
+| Rollback to the earlier deploy | 59 s (no build; reactivates the old revision); back to the old value |
+| Runtime and build logs | runtime lines in about 1.8 s, polled with a cursor; the build log streams while ACR builds |
+| Hibernate app (`gateway/tests/fixtures/sweep-app`) | built and live; the control plane killed twice during the ready step resumed from its journal without rebuilding; scaled to zero after about 12 min; a queued job made the clock wake it within one tick (job done 10.3 s after it was queued) |
+| Push nudge | a push of the live head deploys nothing; a changed head queues one push deploy (simulated by changing the stored sha, not by pushing); a second nudge meanwhile is skipped |
+| Through the panel, on Postgres | signup, repositories from the `gh` token, detect (`gateway/`: 192 workflows, 42 migrations, 12 connections; the root picker switches to `sweep-app`), Hibernate deploy live in 1:52 (build 1:02, start 43.9 s) with the build log streaming, project overview, runtime logs, delete |
+
+**Not tested on Azure:** creating a GitHub App (it needs a public URL), commit statuses (they go through the App), custom domains (no test domain; unit tests only) and the cron wake of a Hibernate app (it shows in the plan, but its fire time was hours away).
+
+**Found by the runs and fixed:** the build context dropped every folder named `target`, not only the top one; a Hibernate deploy never reports a ready revision name, so readiness is the healthy revision on the new image; a long step that held its transaction made SQLite lose the run's lease, so steps that call Azure, GitHub or Postgres now only read and a short step records the answer; a second app delete hit Azure's lock conflict; an unknown API route answered the panel's HTML; `serve` wrote each log line in pieces.

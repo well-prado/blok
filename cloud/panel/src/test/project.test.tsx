@@ -38,22 +38,23 @@ test("settings wait for the next deploy: stage, discard, stage again and deploy"
 	};
 	renderApp(`${GATEWAY}/settings`, { api });
 
-	await userEvent.click(await screen.findByRole("radio", { name: /Hibernate/ }));
-	const bar = await screen.findByRole("region", { name: "Staged changes" });
-	expect(bar).toHaveTextContent("1 change waiting");
-	expect(bar).toHaveTextContent("Plan: Hibernate");
-	// Hibernate has no custom domains: the live one stays until the deploy, with a warning.
-	expect(screen.getByText(/pay-dev\.example\.com stop answering after the next deploy/)).toBeInTheDocument();
-
-	await userEvent.click(screen.getByRole("button", { name: "Discard" }));
-	await waitFor(() => expect(screen.queryByRole("region", { name: "Staged changes" })).not.toBeInTheDocument());
+	// A deployed project keeps its plan: the API refuses the move (plan_change_unsupported).
+	expect(await screen.findByRole("radio", { name: /Hibernate/ })).toBeDisabled();
 	expect(screen.getByRole("radio", { name: /Always-on/ })).toBeChecked();
 
 	// A secret variable: sealed before it leaves the browser, shown as dots, marked not deployed.
-	await userEvent.type(screen.getByLabelText("New variable name"), "PSP_TOKEN");
-	await userEvent.click(screen.getByRole("checkbox", { name: "Secret" }));
-	await userEvent.type(screen.getByLabelText("New variable value"), "tok-123");
-	await userEvent.click(screen.getByRole("button", { name: "Add variable" }));
+	const addSecret = async () => {
+		await userEvent.type(screen.getByLabelText("New variable name"), "PSP_TOKEN");
+		await userEvent.click(screen.getByRole("checkbox", { name: "Secret" }));
+		await userEvent.type(screen.getByLabelText("New variable value"), "tok-123");
+		await userEvent.click(screen.getByRole("button", { name: "Add variable" }));
+	};
+	await addSecret();
+	expect(await screen.findByRole("region", { name: "Staged changes" })).toHaveTextContent("1 change waiting");
+	await userEvent.click(screen.getByRole("button", { name: "Discard" }));
+	await waitFor(() => expect(screen.queryByRole("region", { name: "Staged changes" })).not.toBeInTheDocument());
+
+	await addSecret();
 	expect(await screen.findByRole("region", { name: "Staged changes" })).toHaveTextContent("Variable PSP_TOKEN");
 	expect(screen.getByText("Not deployed")).toBeInTheDocument();
 	const sent = patches.at(-1)?.env?.[0];

@@ -71,7 +71,8 @@
     "not_found",
     "pending_changed",
     "root_key_invalid",
-    "envelope_invalid"
+    "envelope_invalid",
+    "plan_change_unsupported"
   ],
   "effects": [
     "db"

@@ -36,15 +36,24 @@ export function SettingsTab({ p, settings }: { p: Project; settings: UseQueryRes
 	if (settings.isError) return <ErrorState error={settings.error} retry={() => settings.refetch()} />;
 	const s = settings.data;
 	const plan = s.pending?.plan ?? s.plan;
+	// The API refuses a plan change once deployed (plan_change_unsupported).
+	const planLocked = !!p.current_deploy_id;
 
 	return (
 		<>
 			{stage.isError && <ErrorState error={stage.error} />}
-			<Card title="Plan" sub="You can switch at any time. It takes effect on the next deploy.">
-				<PlanPicker value={plan} onChange={(next: Plan) => stage.mutate({ plan: next })} detailed />
+			<Card
+				title="Plan"
+				sub={
+					planLocked
+						? "Set when the project was created. To use the other plan, create a new project from the same repository."
+						: "You can switch at any time. It takes effect on the next deploy."
+				}
+			>
+				<PlanPicker value={plan} onChange={(next: Plan) => stage.mutate({ plan: next })} detailed disabled={planLocked} />
 			</Card>
 
-			<Domains p={p} s={s} onAlwaysOn={() => stage.mutate({ plan: "always_on" })} />
+			<Domains p={p} s={s} onAlwaysOn={planLocked ? undefined : () => stage.mutate({ plan: "always_on" })} />
 
 			<Variables s={s} stage={(env) => stage.mutate({ env })} busy={stage.isPending} />
 
@@ -119,7 +128,7 @@ const DOMAIN_STATUS: Record<Domain["status"], { text: string; color: string }> =
 	failed: { text: "Failed", color: "text-[#b91c1c]" },
 };
 
-function Domains({ p, s, onAlwaysOn }: { p: Project; s: Settings; onAlwaysOn: () => void }) {
+function Domains({ p, s, onAlwaysOn }: { p: Project; s: Settings; onAlwaysOn?: () => void }) {
 	const api = useApi();
 	const qc = useQueryClient();
 	const [draft, setDraft] = useState("");
@@ -238,9 +247,11 @@ function Domains({ p, s, onAlwaysOn }: { p: Project; s: Settings; onAlwaysOn: ()
 								Your own domain needs <b className="font-semibold">Always-on</b>. Hibernate apps run on a tier without custom
 								domains.
 							</span>
-							<Button variant="outline" onClick={onAlwaysOn}>
-								Switch to Always-on
-							</Button>
+							{onAlwaysOn && (
+								<Button variant="outline" onClick={onAlwaysOn}>
+									Switch to Always-on
+								</Button>
+							)}
 						</>
 					)}
 				</div>
