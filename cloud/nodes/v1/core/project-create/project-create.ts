@@ -25,6 +25,8 @@ export default async function execute(input: Input, ctx: any) {
   if (!name || name.length > 63 || !/^[a-z](?:[a-z0-9-]{0,27}[a-z0-9])?$/.test(slug)) {
     fail("invalid_input", "The name must start with a letter and give a slug of 1 to 29 letters, digits and dashes.");
   }
+  // The control plane itself runs as `ca-blokcloud-control` (scripts/host.ts): a project there would replace it.
+  if (slug === "blokcloud-control") fail("slug_taken", `The slug "${slug}" is reserved for BLOK Cloud itself.`);
   if (!/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(input.repo)) fail("invalid_input", "repo must be owner/name.");
   if (!/^[A-Za-z0-9._\/-]{1,255}$/.test(input.branch) || input.branch.includes("..")) fail("invalid_input", "Invalid branch name.");
   if (!/^[A-Za-z0-9._\/-]*$/.test(rootDir) || rootDir.startsWith("/") || rootDir.split("/").includes("..")) {

@@ -137,6 +137,8 @@ test("create a project: sealed variables, a secret never returned, deploy 1 queu
 
   const dup = await call("POST", "/v1/projects", { name: "hybrid-pay", repo: "a/b", branch: "main", plan: "hibernate" });
   expect(dup.status).toBe(409);
+  const reserved = await call("POST", "/v1/projects", { name: "BLOKCloud Control", repo: "a/b", branch: "main", plan: "hibernate" });
+  expect(reserved.status).toBe(409);
   expect(await rows("SELECT CAST(COUNT(*) AS INTEGER) AS n FROM cloud_deploys")).toEqual([{ n: 1 }]);
 
   const list = await call("GET", "/v1/projects");
