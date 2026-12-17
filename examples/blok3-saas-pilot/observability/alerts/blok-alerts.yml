@@ -1,0 +1,20 @@
+groups:
+  - name: blok-blok3-saas-pilot-alerts
+    rules:
+      - alert: BlokHighErrorRate
+        expr: |
+          sum(rate(blok_workflow_runs_total{status="error"}[5m]))
+          / clamp_min(sum(rate(blok_workflow_runs_total[5m])), 1) > 0.05
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Blok workflow error rate exceeded 5%"
+      - alert: BlokHighP95Latency
+        expr: |
+          histogram_quantile(0.95, sum(rate(blok_workflow_duration_ms_bucket[5m])) by (le, workflow)) > 1000
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Blok workflow p95 latency exceeded 1000ms"

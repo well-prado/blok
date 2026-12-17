@@ -1,0 +1,16 @@
+{
+  "id": "teams/create@1",
+  "description": "Creates a tenant-scoped team owned by the authenticated principal (sql).",
+  "input": {
+    "type": "object",
+    "properties": { "ownerId": { "type": "string" }, "name": { "type": "string" } },
+    "required": ["ownerId", "name"]
+  },
+  "output": {
+    "type": "object",
+    "properties": { "teamId": { "type": "string" }, "name": { "type": "string" } },
+    "required": ["teamId", "name"],
+    "additionalProperties": false
+  },
+  "effects": ["db"]
+}

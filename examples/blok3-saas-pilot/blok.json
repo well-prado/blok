@@ -1,0 +1,28 @@
+{
+  "name": "blok3-saas-pilot",
+  "version": "0.1.0",
+  "runtimes": {
+    "default": "runtime.wasi",
+    "enabled": {
+      "runtime.bun": {
+        "enabled": true
+      },
+      "runtime.nodejs": {
+        "enabled": true
+      },
+      "runtime.python3": {
+        "enabled": true
+      },
+      "runtime.wasi": {
+        "enabled": true
+      }
+    }
+  },
+  "observability": {
+    "enabled": [
+      "alerting",
+      "dashboards",
+      "metrics"
+    ]
+  }
+}

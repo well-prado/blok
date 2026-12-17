@@ -1,0 +1,43 @@
+{
+  "title": "Blok 3 — blok3-saas-pilot Overview",
+  "uid": "blok-overview",
+  "schemaVersion": 39,
+  "refresh": "5s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Workflow Runs / sec",
+      "gridPos": { "x": 0, "y": 0, "w": 8, "h": 6 },
+      "targets": [{ "expr": "sum(rate(blok_workflow_runs_total[1m]))" }]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Error Rate (%)",
+      "gridPos": { "x": 8, "y": 0, "w": 8, "h": 6 },
+      "targets": [{ "expr": "100 * sum(rate(blok_workflow_runs_total{status=\"error\"}[5m])) / clamp_min(sum(rate(blok_workflow_runs_total[5m])), 1)" }]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Workflow p95 Latency (ms)",
+      "gridPos": { "x": 16, "y": 0, "w": 8, "h": 6 },
+      "targets": [{ "expr": "histogram_quantile(0.95, sum(rate(blok_workflow_duration_ms_bucket[5m])) by (le, workflow))" }]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Node Calls by Status",
+      "gridPos": { "x": 0, "y": 6, "w": 12, "h": 8 },
+      "targets": [{ "expr": "sum by (node, status) (rate(blok_node_calls_total[1m]))" }]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Node Errors by Code",
+      "gridPos": { "x": 12, "y": 6, "w": 12, "h": 8 },
+      "targets": [{ "expr": "sum by (node, code) (rate(blok_node_errors_total[5m]))" }]
+    }
+  ]
+}

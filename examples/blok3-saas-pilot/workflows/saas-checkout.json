@@ -1,0 +1,71 @@
+{
+  "$schema": "../.blok/project-workflow.schema.json",
+  "name": "SaaS Polyglot Checkout",
+  "description": "Chains Bun TS pricing -> Python 3 fraud scoring -> WASI 0.2 Stripe charge -> Ejected SQL Billing invoice.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/orders/checkout",
+      "status": 201,
+      "auth": { "mode": "required" },
+      "errors": {
+        "invalid_plan": 422,
+        "high_risk": 403,
+        "card_declined": 402
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "quote",
+      "node": "pricing/quote@1",
+      "inputs": {
+        "plan": "${request.body.plan}",
+        "seats": "${request.body.seats}"
+      }
+    },
+    {
+      "name": "risk",
+      "node": "risk/score@1",
+      "inputs": {
+        "subject": "${auth.subject}",
+        "amountCents": "${quote.amountCents}"
+      }
+    },
+    {
+      "name": "charge",
+      "node": "stripe/charge@1",
+      "inputs": {
+        "amount": "${quote.amountCents}",
+        "currency": "${quote.currency}"
+      },
+      "connect": {
+        "stripe": "prod-stripe"
+      }
+    },
+    {
+      "name": "invoice",
+      "node": "billing/record-invoice@1",
+      "inputs": {
+        "amount": "${quote.amountCents}",
+        "currency": "${quote.currency}"
+      }
+    }
+  ],
+  "result": {
+    "customer": "${auth.subject}",
+    "amountCents": "${quote.amountCents}",
+    "discountPct": "${quote.discountPct}",
+    "riskScore": "${risk.score}",
+    "chargeId": "${charge.chargeId}",
+    "chargeStatus": "${charge.status}",
+    "invoiceId": "${invoice.invoiceId}",
+    "runtimes": {
+      "pricing": "${quote.runtime}",
+      "risk": "${risk.runtime}",
+      "payments": "wasi-0.2",
+      "billing": "modular-block"
+    }
+  }
+}

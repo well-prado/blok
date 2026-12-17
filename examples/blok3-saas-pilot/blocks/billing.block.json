@@ -1,0 +1,11 @@
+{
+  "name": "@blok/billing",
+  "slug": "billing",
+  "version": "1.0.0",
+  "adapter": "sql",
+  "files": {
+    "nodes/billing/record-invoice.contract.json": "sha256:45dd5c3e09f0153322f7dab80767dfb09b67f60e06cd9ddfce84ef2e76e2928e",
+    "nodes/billing/record-invoice.mjs": "sha256:fb15078e9cc70bdc2199aac567eb6485ac4500d3c768a3590e25c91c6bd237c7",
+    "workflows/billing-checkout.json": "sha256:9f704506e5c5de7137b64ba07f8669190b7adcc6193f8f72b9b415d120f9bf9b"
+  }
+}

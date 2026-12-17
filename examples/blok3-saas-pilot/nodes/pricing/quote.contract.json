@@ -1,0 +1,25 @@
+{
+  "id": "pricing/quote@1",
+  "description": "Computes SaaS subscription total in cents from plan and seat count (Bun TypeScript).",
+  "input": {
+    "type": "object",
+    "properties": {
+      "plan": { "type": "string" },
+      "seats": { "type": "integer", "minimum": 1 }
+    },
+    "required": ["plan", "seats"]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "amountCents": { "type": "integer" },
+      "currency": { "type": "string" },
+      "discountPct": { "type": "integer" },
+      "runtime": { "type": "string" }
+    },
+    "required": ["amountCents", "currency", "discountPct", "runtime"],
+    "additionalProperties": false
+  },
+  "errors": ["invalid_plan"],
+  "effects": []
+}

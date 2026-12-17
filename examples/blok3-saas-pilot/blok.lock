@@ -1,0 +1,20 @@
+{
+  "version": "1",
+  "packages": {
+    "@blok/stripe": {
+      "name": "@blok/stripe",
+      "version": "1.0.0",
+      "kind": "wasi-component",
+      "runtime": "runtime.wasi",
+      "sourceUrl": "https://registry.blok.dev/packages/@blok/stripe/1.0.0/component.wasm",
+      "integrity": "sha256:7761fabdabf1efd931ff3ebf2a60b0c8fd81a9937ed5959b41294105e73c89b9",
+      "artifactPath": ".blok/packages/_blok_stripe/1.0.0/component.wasm",
+      "contractPath": ".blok/packages/_blok_stripe/1.0.0/contract.json",
+      "provenance": {
+        "issuer": "https://token.actions.githubusercontent.com",
+        "subject": "https://github.com/deskree-inc/blok-registry/.github/workflows/release.yml",
+        "bundleDigest": "sha256:7761fabdabf1efd931ff3ebf2a60b0c8fd81a9937ed5959b41294105e73c89b9"
+      }
+    }
+  }
+}

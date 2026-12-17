@@ -1,0 +1,6 @@
+.git
+target
+node_modules
+.blok/connections.secret.json
+.blok/*.sqlite*
+deploy

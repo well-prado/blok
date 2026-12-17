@@ -1,0 +1,24 @@
+{
+  "id": "risk/score@1",
+  "description": "Scores checkout fraud risk using Python 3 persistent worker.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "subject": { "type": "string" },
+      "amountCents": { "type": "integer" }
+    },
+    "required": ["subject", "amountCents"]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "score": { "type": "integer" },
+      "decision": { "type": "string" },
+      "runtime": { "type": "string" }
+    },
+    "required": ["score", "decision", "runtime"],
+    "additionalProperties": false
+  },
+  "errors": ["high_risk"],
+  "effects": []
+}

@@ -1,0 +1,16 @@
+{
+  "id": "auth/profile@1",
+  "description": "Loads the authenticated user profile from the sql store.",
+  "input": {
+    "type": "object",
+    "properties": { "subject": { "type": "string" } },
+    "required": ["subject"]
+  },
+  "output": {
+    "type": "object",
+    "properties": { "subject": { "type": "string" }, "adapter": { "type": "string" } },
+    "required": ["subject", "adapter"],
+    "additionalProperties": false
+  },
+  "effects": ["db"]
+}

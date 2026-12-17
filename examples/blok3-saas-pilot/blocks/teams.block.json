@@ -1,0 +1,11 @@
+{
+  "name": "@blok/teams",
+  "slug": "teams",
+  "version": "1.0.0",
+  "adapter": "sql",
+  "files": {
+    "nodes/teams/create.contract.json": "sha256:98d1575fb37a56d26848a84c66eafec3c4b4385f1d5bacd65eedf79fab1a1023",
+    "nodes/teams/create.mjs": "sha256:4b2574a4211dfc35c2a4f2bb403e2dc95c984c8387979f31cd3493b2214802ee",
+    "workflows/teams-create.json": "sha256:960e964e1442d8f790ab7bc11a1632e736ee9fc8b839e2b10cdb4883df6e28dc"
+  }
+}

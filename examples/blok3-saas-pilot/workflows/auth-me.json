@@ -1,0 +1,12 @@
+{
+  "$schema": "../.blok/project-workflow.schema.json",
+  "name": "AuthMe",
+  "description": "Returns the currently authenticated principal (sql).",
+  "version": "1.0.0",
+  "trigger": {
+    "http": { "method": "GET", "path": "/auth/me", "auth": { "mode": "required" } }
+  },
+  "steps": [
+    { "name": "me", "node": "auth/profile@1", "inputs": { "subject": "${auth.subject}" } }
+  ]
+}
