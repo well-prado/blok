@@ -126,7 +126,7 @@ pub fn cmd_deploy_init(
 
 /// A cron fires only on a running replica: a project with one keeps one up (so does a project
 /// whose workflows do not load, since a cron may be among them).
-fn min_replicas(project_dir: &Path) -> u8 {
+pub(crate) fn min_replicas(project_dir: &Path) -> u8 {
     let crons = crate::project::load_project_units(project_dir).map(|p| {
         p.workflows
             .iter()
@@ -194,7 +194,7 @@ fn write_keda_files(
     )
 }
 
-fn render_dockerfile(runtimes: &ProjectRuntimeConfig, blokctl_base: &str) -> String {
+pub(crate) fn render_dockerfile(runtimes: &ProjectRuntimeConfig, blokctl_base: &str) -> String {
     render_dockerfile_inner(runtimes, blokctl_base, "", true)
 }
 
@@ -729,7 +729,7 @@ fn next_steps_hint(target: DeployTarget) -> &'static str {
     }
 }
 
-const DOCKERIGNORE_CONTENT: &str = ".git\n\
+pub(crate) const DOCKERIGNORE_CONTENT: &str = ".git\n\
 target\n\
 node_modules\n\
 .blok/connections.secret.json\n\

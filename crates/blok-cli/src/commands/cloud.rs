@@ -1,0 +1,931 @@
+//! `blokctl cloud deploy|logs`: BLOK Cloud v0, one command from a local BLOK 3 project to a live
+//! URL on Azure Container Apps (`docs/architecture/blok-cloud/azure.md` §6.B).
+//!
+//! It runs with the operator's own `az login`, on the shared resources made in `centralus`: the
+//! image builds in ACR Tasks, the app gets its own database and role on the shared Postgres and a
+//! pull-only ACR token, and its container app is created or replaced with one ARM PUT of JSON
+//! (`az containerapp create --yaml` fails on the current API versions). Every resource it creates
+//! or changes sits in a `blokcloud-*` group of the shared subscription.
+
+use std::fmt::Write as _;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use blok_domain::{BlokError, ErrorCategory};
+use blok_store_sql::PgAdmin;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::commands::deploy::{DOCKERIGNORE_CONTENT, min_replicas, render_dockerfile};
+use crate::project::{BlokProjectConfig, cli_io, sanitize_slug, write_project_file};
+
+const APPS_RESOURCE_GROUP: &str = "blokcloud-apps-centralus-rg";
+const LOCATION: &str = "centralus";
+const ACR_NAME: &str = "crblokcloudcus";
+const ACR_SERVER: &str = "crblokcloudcus.azurecr.io";
+/// shortcut: `blokctl` built in our ACR from commit 60d58d1 (TLS, `BLOK_DB_POOL_MAX`); use the release image once CI publishes it.
+const DEFAULT_BASE_IMAGE: &str = "crblokcloudcus.azurecr.io/blokctl:3.0.0-beta.6-60d58d1";
+const ARM: &str = "https://management.azure.com";
+const API_VERSION: &str = "2026-07-01";
+/// Under `$HOME`: the Postgres admin login and each app's database password and JWT secret.
+const SECRETS_FILE: &str = ".blokcloud/azure-centralus.secret.json";
+/// Connections per pool and replica (`serve` keeps two pools); the B1ms server takes 35 in all.
+const DB_POOL_MAX: u32 = 4;
+const MAX_REPLICAS: u32 = 2;
+/// shortcut: an app's pull token lives this long and every deploy renews it; the control plane rotates it in phase C.
+const ACR_TOKEN_DAYS: &str = "365";
+const PORT: u16 = 8080;
+const NODE: &str = "cli.cloud";
+
+/// Where an app runs: `hibernate` scales to zero on the Express environment and wakes in about
+/// 3 s; `always-on` keeps a replica up on the standard environment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum Tier {
+    Hibernate,
+    AlwaysOn,
+}
+
+impl Tier {
+    const fn environment(self) -> &'static str {
+        match self {
+            Self::Hibernate => "cae-blokcloud-xp-centralus",
+            Self::AlwaysOn => "cae-blokcloud-std-centralus",
+        }
+    }
+
+    const fn min_replicas(self) -> u32 {
+        match self {
+            Self::Hibernate => 0,
+            Self::AlwaysOn => 1,
+        }
+    }
+
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Hibernate => "hibernate",
+            Self::AlwaysOn => "always-on",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CloudDeployOptions {
+    pub tier: Tier,
+    /// The container app's name; defaults to the slug of `blok.json` `name`.
+    pub name: Option<String>,
+    pub base_image: Option<String>,
+    /// Build with the local Docker and push, instead of ACR Tasks.
+    pub local_docker: bool,
+}
+
+/// What the ARM body is built from; secret values land only in the app's ACA secrets.
+pub(crate) struct AppSpec<'a> {
+    pub name: &'a str,
+    pub tier: Tier,
+    pub environment_id: &'a str,
+    pub image: &'a str,
+    pub registry_username: &'a str,
+    pub registry_password: &'a str,
+    pub database_url: &'a str,
+    pub jwt_secret: &'a str,
+}
+
+/// `blokctl cloud deploy`: build, database, pull token, container app, then the URL once `/ready` answers.
+pub async fn cmd_cloud_deploy(
+    project_dir: &Path,
+    opts: &CloudDeployOptions,
+) -> Result<String, BlokError> {
+    let started = Instant::now();
+    let app = app_name(project_dir, opts.name.as_deref())?;
+    let mut secrets = SecretsFile::load()?;
+    let creds = secrets.app(&app)?;
+    let postgres = secrets.postgres()?;
+    let arm = Arm::login()?;
+    let base_image = opts.base_image.as_deref().unwrap_or(DEFAULT_BASE_IMAGE);
+    for rel in ensure_dockerfile(project_dir, base_image)? {
+        eprintln!("blok cloud: wrote {rel}");
+    }
+    if opts.tier == Tier::Hibernate && min_replicas(project_dir) == 1 {
+        eprintln!(
+            "blok cloud: warning: a cron fires only while a replica is up; a hibernating app runs one catch-up tick when it wakes (use --tier always-on)"
+        );
+    }
+    let image = build_image(project_dir, &app, base_image, opts.local_docker)?;
+    eprintln!("blok cloud: database {} on {}", creds.db, postgres.host);
+    provision_database(&postgres, &creds).await?;
+    eprintln!("blok cloud: pull token {app}-pull for apps/{app}");
+    let (registry_username, registry_password) = acr_pull_token(&app)?;
+    let environment_id = arm.environment_id(opts.tier);
+    let spec = AppSpec {
+        name: &app,
+        tier: opts.tier,
+        environment_id: &environment_id,
+        image: &image,
+        registry_username: &registry_username,
+        registry_password: &registry_password,
+        database_url: &creds.database_url(&postgres.host),
+        jwt_secret: &creds.jwt_secret,
+    };
+    eprintln!("blok cloud: container app {app} ({})", opts.tier.as_str());
+    let fqdn = arm
+        .put_container_app(&app, &container_app_body(&spec))
+        .await?;
+    let url = format!("https://{fqdn}");
+    let ready = wait_ready(&arm.client, &url).await;
+    Ok(deploy_summary(
+        &app, opts.tier, &url, &image, ready, started,
+    ))
+}
+
+/// `blokctl cloud logs [-f]`: the app's console logs, through `az containerapp logs show`.
+pub fn cmd_cloud_logs(
+    project_dir: &Path,
+    name: Option<&str>,
+    follow: bool,
+) -> Result<String, BlokError> {
+    let app = app_name(project_dir, name)?;
+    let follow = if follow { "true" } else { "false" };
+    let args = [
+        "containerapp",
+        "logs",
+        "show",
+        "--name",
+        &app,
+        "--resource-group",
+        APPS_RESOURCE_GROUP,
+        "--type",
+        "console",
+        "--format",
+        "text",
+        "--tail",
+        "100",
+        "--follow",
+        follow,
+    ];
+    run_az_streaming(&args, Stdio::inherit())?;
+    Ok(String::new())
+}
+
+fn deploy_summary(
+    app: &str,
+    tier: Tier,
+    url: &str,
+    image: &str,
+    ready: Option<Duration>,
+    started: Instant,
+) -> String {
+    let mut out = format!(
+        "Deployed {app} ({}) in {} s\n  URL:   {url}\n  Image: {image}\n",
+        tier.as_str(),
+        started.elapsed().as_secs()
+    );
+    let _ = match ready {
+        Some(took) => writeln!(
+            out,
+            "  Ready: /ready answered in {:.1} s",
+            took.as_secs_f64()
+        ),
+        None => writeln!(
+            out,
+            "  Ready: /ready did not answer within 2 min; read the logs"
+        ),
+    };
+    let _ = writeln!(out, "Logs: blokctl cloud logs -f --name {app}");
+    out
+}
+
+/// The container app's name: 2-32 lowercase letters, digits and single dashes, starting with a letter.
+fn app_name(project_dir: &Path, explicit: Option<&str>) -> Result<String, BlokError> {
+    let name = match explicit {
+        Some(name) => name.to_owned(),
+        None => sanitize_slug(&BlokProjectConfig::load(project_dir)?.name),
+    };
+    if valid_app_name(&name) {
+        return Ok(name);
+    }
+    Err(BlokError::invalid_input(
+        format!("\"{name}\" is not a valid container app name"),
+        NODE,
+    )
+    .with_remediation(
+        "pass --name with 2-32 lowercase letters, digits and single dashes, starting with a letter",
+    ))
+}
+
+fn valid_app_name(name: &str) -> bool {
+    (2..=32).contains(&name.len())
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && !name.ends_with('-')
+        && !name.contains("--")
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// The ARM body of one container app (`Microsoft.App/containerApps`, sent with PUT).
+pub(crate) fn container_app_body(spec: &AppSpec<'_>) -> Value {
+    json!({
+        "location": LOCATION,
+        "tags": { "project": "blok-cloud", "blok-app": spec.name },
+        "properties": {
+            "environmentId": spec.environment_id,
+            "configuration": {
+                "activeRevisionsMode": "Single",
+                "ingress": { "external": true, "targetPort": PORT, "transport": "auto" },
+                "registries": [{
+                    "server": ACR_SERVER,
+                    "username": spec.registry_username,
+                    "passwordSecretRef": "acr-pull",
+                }],
+                "secrets": [
+                    { "name": "acr-pull", "value": spec.registry_password },
+                    { "name": "db-url", "value": spec.database_url },
+                    { "name": "jwt", "value": spec.jwt_secret },
+                ],
+            },
+            "template": {
+                "containers": [{
+                    "name": "app",
+                    "image": spec.image,
+                    "resources": { "cpu": 0.5, "memory": "1Gi" },
+                    "env": [
+                        { "name": "DATABASE_URL", "secretRef": "db-url" },
+                        { "name": "BLOK_JWT_SECRET", "secretRef": "jwt" },
+                        { "name": "BLOK_DB_POOL_MAX", "value": DB_POOL_MAX.to_string() },
+                        { "name": "PORT", "value": PORT.to_string() },
+                    ],
+                    // ACA takes a failureThreshold of 1-48: 48 one-second tries cover a cold boot.
+                    "probes": [
+                        {
+                            "type": "Readiness",
+                            "httpGet": { "path": "/ready", "port": PORT },
+                            "periodSeconds": 1,
+                            "failureThreshold": 48,
+                        },
+                        {
+                            "type": "Liveness",
+                            "httpGet": { "path": "/health", "port": PORT },
+                            "periodSeconds": 10,
+                        },
+                    ],
+                }],
+                "scale": {
+                    "minReplicas": spec.tier.min_replicas(),
+                    "maxReplicas": MAX_REPLICAS,
+                    "rules": [{ "name": "http", "http": { "metadata": { "concurrentRequests": "50" } } }],
+                },
+            },
+        },
+    })
+}
+
+/// Writes the `deploy init` Dockerfile and `.dockerignore` when the project has none.
+fn ensure_dockerfile(project_dir: &Path, base_image: &str) -> Result<Vec<String>, BlokError> {
+    let mut written = Vec::new();
+    if !project_dir.join("Dockerfile").exists() {
+        let project = BlokProjectConfig::load(project_dir)?;
+        let dockerfile = render_dockerfile(&project.runtimes, base_image);
+        write_project_file(project_dir, "Dockerfile", &dockerfile, &mut written)?;
+    }
+    if !project_dir.join(".dockerignore").exists() {
+        write_project_file(
+            project_dir,
+            ".dockerignore",
+            DOCKERIGNORE_CONTENT,
+            &mut written,
+        )?;
+    }
+    Ok(written)
+}
+
+/// Builds and pushes `apps/<app>:v<unix time>`; the build log goes to stderr.
+fn build_image(
+    project_dir: &Path,
+    app: &str,
+    base_image: &str,
+    local_docker: bool,
+) -> Result<String, BlokError> {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let repo_tag = format!("apps/{app}:v{secs}");
+    let image = format!("{ACR_SERVER}/{repo_tag}");
+    let base_arg = format!("BLOKCTL_IMAGE={base_image}");
+    let context = project_dir.to_string_lossy();
+    eprintln!("blok cloud: building {image}");
+    if local_docker {
+        run_az_streaming(&["acr", "login", "--name", ACR_NAME], stderr())?;
+        let build = [
+            "build",
+            "--platform",
+            "linux/amd64",
+            "--build-arg",
+            &base_arg,
+            "--tag",
+            &image,
+            &context,
+        ];
+        run_streaming("docker", &build, stderr())?;
+        run_streaming("docker", &["push", &image], stderr())?;
+    } else {
+        let build = [
+            "acr",
+            "build",
+            "--registry",
+            ACR_NAME,
+            "--image",
+            &repo_tag,
+            "--build-arg",
+            &base_arg,
+            "--platform",
+            "linux/amd64",
+            &context,
+        ];
+        run_az_streaming(&build, stderr())?;
+    }
+    Ok(image)
+}
+
+/// A repository-scoped pull-only token for `apps/<app>` (a Contributor cannot grant `AcrPull`),
+/// with a fresh password1; returns the username and password.
+fn acr_pull_token(app: &str) -> Result<(String, String), BlokError> {
+    let token = format!("{app}-pull");
+    let repository = format!("apps/{app}");
+    let exists = az(&[
+        "acr", "token", "show", "-r", ACR_NAME, "-n", &token, "-o", "none",
+    ])
+    .is_ok();
+    if !exists {
+        let create = [
+            "acr",
+            "token",
+            "create",
+            "-r",
+            ACR_NAME,
+            "-n",
+            &token,
+            "--repository",
+            &repository,
+            "content/read",
+            "--no-passwords",
+            "-o",
+            "none",
+        ];
+        az(&create)?;
+    }
+    let generate = [
+        "acr",
+        "token",
+        "credential",
+        "generate",
+        "-r",
+        ACR_NAME,
+        "-n",
+        &token,
+        "--password1",
+        "--expiration-in-days",
+        ACR_TOKEN_DAYS,
+        "-o",
+        "json",
+    ];
+    let credentials = az_json(&generate)?;
+    let password = credentials["passwords"]
+        .as_array()
+        .and_then(|list| list.iter().find(|p| p["name"] == "password1"))
+        .and_then(|p| p["value"].as_str())
+        .ok_or_else(|| cloud_error("az acr token credential generate returned no password1"))?;
+    Ok((token, password.to_owned()))
+}
+
+/// The admin login of the shared Postgres server.
+struct Postgres {
+    host: String,
+    admin_user: String,
+    admin_password: String,
+}
+
+impl Postgres {
+    async fn connect(&self, database: &str) -> Result<PgAdmin, BlokError> {
+        PgAdmin::connect(&self.host, &self.admin_user, &self.admin_password, database)
+            .await
+            .map_err(|e| {
+                e.with_remediation(
+                    "the server takes only listed IPs: az postgres flexible-server firewall-rule create \
+                     -g blokcloud-core-centralus-rg --server-name <server> --name operator \
+                     --start-ip-address <your ip> --end-ip-address <your ip>",
+                )
+            })
+    }
+}
+
+/// One app's database login and JWT secret, kept in the secrets file across deploys.
+#[derive(Serialize, Deserialize)]
+struct AppCreds {
+    db: String,
+    role: String,
+    password: String,
+    jwt_secret: String,
+}
+
+impl AppCreds {
+    fn generate(app: &str) -> Result<Self, BlokError> {
+        let ident = format!("app_{}", app.replace('-', "_"));
+        Ok(Self {
+            db: ident.clone(),
+            role: ident,
+            password: random_hex(16)?,
+            jwt_secret: random_hex(32)?,
+        })
+    }
+
+    fn database_url(&self, host: &str) -> String {
+        format!(
+            "postgres://{}:{}@{host}:5432/{}?sslmode=require",
+            self.role, self.password, self.db
+        )
+    }
+}
+
+/// Creates (or re-passwords) the app's role, creates its database owned by that role, and lets
+/// the role create tables: on Azure `public` belongs to `azure_pg_admin`, so without the grant
+/// the app's first migration fails with `permission denied for schema public`.
+async fn provision_database(pg: &Postgres, creds: &AppCreds) -> Result<(), BlokError> {
+    let role = sql_ident(&creds.role)?;
+    let db = sql_ident(&creds.db)?;
+    if !creds.password.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err(cloud_error(format!(
+            "the stored password of role {role} must be letters and digits only"
+        )));
+    }
+    let mut admin = pg.connect("postgres").await?;
+    let role_exists = admin
+        .exists("SELECT 1 FROM pg_roles WHERE rolname = $1", &creds.role)
+        .await?;
+    let verb = if role_exists { "ALTER" } else { "CREATE" };
+    let password = &creds.password;
+    admin
+        .execute(format!(
+            "{verb} ROLE {role} WITH LOGIN PASSWORD '{password}'"
+        ))
+        .await?;
+    let db_exists = admin
+        .exists("SELECT 1 FROM pg_database WHERE datname = $1", &creds.db)
+        .await?;
+    if !db_exists {
+        // The admin must be able to SET ROLE to the owner it names (Postgres 16+).
+        admin
+            .execute(format!("GRANT {role} TO CURRENT_USER"))
+            .await?;
+        admin
+            .execute(format!("CREATE DATABASE {db} OWNER {role}"))
+            .await?;
+    }
+    admin.close().await;
+    let mut app_db = pg.connect(&creds.db).await?;
+    app_db
+        .execute(format!("GRANT CREATE ON SCHEMA public TO {role}"))
+        .await?;
+    app_db.close().await;
+    Ok(())
+}
+
+/// A Postgres identifier this module made itself (`app_<name>`), quoted.
+fn sql_ident(name: &str) -> Result<String, BlokError> {
+    let ok = (1..=63).contains(&name.len())
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    if ok {
+        Ok(format!("\"{name}\""))
+    } else {
+        Err(cloud_error(format!(
+            "\"{name}\" is not a database name this command made"
+        )))
+    }
+}
+
+/// shortcut: reads `/dev/urandom`, so `cloud deploy` runs on macOS and Linux; use `getrandom` for Windows.
+fn random_hex(bytes: usize) -> Result<String, BlokError> {
+    let mut buf = vec![0_u8; bytes];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut buf))
+        .map_err(|e| cli_io("read /dev/urandom", &e))?;
+    Ok(buf.iter().fold(String::new(), |mut hex, b| {
+        let _ = write!(hex, "{b:02x}");
+        hex
+    }))
+}
+
+/// `~/.blokcloud/azure-centralus.secret.json`: never printed, rewritten only to add an app.
+struct SecretsFile {
+    path: PathBuf,
+    doc: Value,
+}
+
+impl SecretsFile {
+    fn load() -> Result<Self, BlokError> {
+        let home = std::env::var_os("HOME").ok_or_else(|| cloud_error("HOME is not set"))?;
+        let path = PathBuf::from(home).join(SECRETS_FILE);
+        let text = std::fs::read_to_string(&path).map_err(|e| {
+            cli_io(&format!("read {}", path.display()), &e)
+                .with_remediation("BLOK Cloud v0 needs the secrets file made in phase A")
+        })?;
+        let doc = serde_json::from_str(&text)
+            .map_err(|e| cloud_error(format!("{} is not JSON: {e}", path.display())))?;
+        Ok(Self { path, doc })
+    }
+
+    fn postgres(&self) -> Result<Postgres, BlokError> {
+        let field = |key: &str| {
+            self.doc["postgres"][key]
+                .as_str()
+                .map(ToOwned::to_owned)
+                .ok_or_else(|| cloud_error(format!("the secrets file has no postgres.{key}")))
+        };
+        Ok(Postgres {
+            host: field("host")?,
+            admin_user: field("admin_user")?,
+            admin_password: field("admin_password")?,
+        })
+    }
+
+    /// The app's stored credentials, or new ones saved before anything uses them.
+    fn app(&mut self, app: &str) -> Result<AppCreds, BlokError> {
+        if let Some(entry) = self.doc["apps"].get(app) {
+            return serde_json::from_value(entry.clone())
+                .map_err(|e| cloud_error(format!("the secrets file entry apps.{app}: {e}")));
+        }
+        let creds = AppCreds::generate(app)?;
+        let entry = serde_json::to_value(&creds).map_err(|e| cloud_error(e.to_string()))?;
+        let apps = self
+            .doc
+            .as_object_mut()
+            .ok_or_else(|| cloud_error("the secrets file is not a JSON object"))?
+            .entry("apps")
+            .or_insert_with(|| json!({}));
+        apps.as_object_mut()
+            .ok_or_else(|| cloud_error("the secrets file's apps is not an object"))?
+            .insert(app.to_owned(), entry);
+        self.save()?;
+        Ok(creds)
+    }
+
+    /// Writes beside the file, then renames over it, so a crash never leaves it half written.
+    fn save(&self) -> Result<(), BlokError> {
+        let text =
+            serde_json::to_string_pretty(&self.doc).map_err(|e| cloud_error(e.to_string()))?;
+        let tmp = self.path.with_extension("json.tmp");
+        let io = |e: std::io::Error| cli_io("write the secrets file", &e);
+        std::fs::write(&tmp, "").map_err(io)?;
+        let perms = std::fs::metadata(&self.path).map_err(io)?.permissions();
+        std::fs::set_permissions(&tmp, perms).map_err(io)?;
+        std::fs::write(&tmp, format!("{text}\n")).map_err(io)?;
+        std::fs::rename(&tmp, &self.path).map_err(io)
+    }
+}
+
+/// The ARM REST API with the operator's `az login` token.
+struct Arm {
+    client: reqwest::Client,
+    token: String,
+    subscription: String,
+}
+
+impl Arm {
+    fn login() -> Result<Self, BlokError> {
+        let resource = format!("{ARM}/");
+        let access = az_json(&[
+            "account",
+            "get-access-token",
+            "--resource",
+            &resource,
+            "-o",
+            "json",
+        ])?;
+        let field = |key: &str| {
+            access[key]
+                .as_str()
+                .map(ToOwned::to_owned)
+                .ok_or_else(|| cloud_error(format!("az account get-access-token gave no {key}")))
+        };
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(60))
+            .build()
+            .map_err(|e| cloud_error(format!("http client: {e}")))?;
+        Ok(Self {
+            client,
+            token: field("accessToken")?,
+            subscription: field("subscription")?,
+        })
+    }
+
+    fn group_url(&self) -> String {
+        format!(
+            "{ARM}/subscriptions/{}/resourceGroups/{APPS_RESOURCE_GROUP}/providers/Microsoft.App",
+            self.subscription
+        )
+    }
+
+    fn environment_id(&self, tier: Tier) -> String {
+        let url = self.group_url();
+        let id = url.trim_start_matches(ARM);
+        format!("{id}/managedEnvironments/{}", tier.environment())
+    }
+
+    /// PUTs the body, then polls until the app is provisioned; returns its ingress FQDN.
+    async fn put_container_app(&self, app: &str, body: &Value) -> Result<String, BlokError> {
+        let url = format!(
+            "{}/containerApps/{app}?api-version={API_VERSION}",
+            self.group_url()
+        );
+        self.send(self.client.put(&url).json(body)).await?;
+        let deadline = Instant::now() + Duration::from_secs(600);
+        // A new app can read Failed for a few seconds (its first image pull, with a pull password
+        // minted moments before) and then go on to Succeeded: only a Failed that lasts counts.
+        let mut failed_since: Option<Instant> = None;
+        loop {
+            let state = self.send(self.client.get(&url)).await?;
+            let props = &state["properties"];
+            let provisioning = props["provisioningState"].as_str().unwrap_or("Unknown");
+            if provisioning == "Succeeded" {
+                return props["configuration"]["ingress"]["fqdn"]
+                    .as_str()
+                    .map(ToOwned::to_owned)
+                    .ok_or_else(|| {
+                        cloud_error(format!("container app {app} has no ingress FQDN"))
+                    });
+            }
+            let failed = matches!(provisioning, "Failed" | "Canceled");
+            failed_since = failed.then(|| failed_since.unwrap_or_else(Instant::now));
+            if failed_since.is_some_and(|since| since.elapsed() > Duration::from_secs(90)) {
+                return Err(cloud_error(format!(
+                    "container app {app}: provisioning {provisioning}"
+                ))
+                .with_remediation(format!("blokctl cloud logs --name {app}")));
+            }
+            if Instant::now() > deadline {
+                return Err(BlokError::timeout(NODE)
+                    .with_remediation(format!("container app {app} is still {provisioning}")));
+            }
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        }
+    }
+
+    async fn send(&self, request: reqwest::RequestBuilder) -> Result<Value, BlokError> {
+        let response = request
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .map_err(|e| cloud_error(format!("Azure Resource Manager: {e}")))?;
+        let status = response.status();
+        let body: Value = response.json().await.unwrap_or(Value::Null);
+        if status.is_success() {
+            return Ok(body);
+        }
+        let message = body["error"]["message"].as_str().unwrap_or("no message");
+        Err(cloud_error(format!(
+            "Azure Resource Manager {status}: {message}"
+        )))
+    }
+}
+
+/// Waits (up to 2 min) for the app's `/ready`, which also wakes a hibernating replica.
+async fn wait_ready(client: &reqwest::Client, url: &str) -> Option<Duration> {
+    let started = Instant::now();
+    let ready = format!("{url}/ready");
+    while started.elapsed() < Duration::from_secs(120) {
+        if let Ok(response) = client.get(&ready).send().await
+            && response.status().is_success()
+        {
+            return Some(started.elapsed());
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    None
+}
+
+fn stderr() -> Stdio {
+    Stdio::from(std::io::stderr())
+}
+
+fn az_command(args: &[&str]) -> Command {
+    let mut command = Command::new("az");
+    // The Azure CLI's own Python prints SyntaxWarnings on some installs.
+    command
+        .args(args)
+        .arg("--only-show-errors")
+        .env("PYTHONWARNINGS", "ignore");
+    command
+}
+
+/// Runs `az` and returns its stdout; its stderr becomes the error.
+fn az(args: &[&str]) -> Result<String, BlokError> {
+    let out = az_command(args)
+        .output()
+        .map_err(|e| spawn_error("az", &e))?;
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+    }
+    Err(cloud_error(format!(
+        "az {} failed: {}",
+        args.iter().take(3).copied().collect::<Vec<_>>().join(" "),
+        String::from_utf8_lossy(&out.stderr).trim()
+    )))
+}
+
+fn az_json(args: &[&str]) -> Result<Value, BlokError> {
+    serde_json::from_str(&az(args)?).map_err(|e| cloud_error(format!("az output: {e}")))
+}
+
+fn run_az_streaming(args: &[&str], stdout: Stdio) -> Result<(), BlokError> {
+    wait_streaming("az", az_command(args).stdout(stdout))
+}
+
+fn run_streaming(program: &str, args: &[&str], stdout: Stdio) -> Result<(), BlokError> {
+    wait_streaming(program, Command::new(program).args(args).stdout(stdout))
+}
+
+fn wait_streaming(program: &str, command: &mut Command) -> Result<(), BlokError> {
+    let status = command.status().map_err(|e| spawn_error(program, &e))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(cloud_error(format!("{program} exited with {status}")))
+    }
+}
+
+fn spawn_error(program: &str, err: &std::io::Error) -> BlokError {
+    cli_io(&format!("run {program}"), err)
+        .with_remediation("BLOK Cloud v0 needs the Azure CLI (`az`), logged in with `az login`")
+}
+
+fn cloud_error(message: impl Into<String>) -> BlokError {
+    BlokError::new("cloud_failed", message, NODE, ErrorCategory::Dependency)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Marker values, not credentials: each must land in exactly one ACA secret.
+    const TOKEN_NAME: &str = "shop-pull";
+    const MARK_ACR: &str = "marker-acr";
+    const MARK_DB: &str = "marker-db";
+    const MARK_JWT: &str = "marker-jwt";
+
+    fn spec(tier: Tier) -> AppSpec<'static> {
+        AppSpec {
+            name: "shop",
+            tier,
+            environment_id: "/subscriptions/s/resourceGroups/blokcloud-apps-centralus-rg/providers/Microsoft.App/managedEnvironments/env",
+            image: "crblokcloudcus.azurecr.io/apps/shop:v1",
+            registry_username: TOKEN_NAME,
+            registry_password: MARK_ACR,
+            database_url: MARK_DB,
+            jwt_secret: MARK_JWT,
+        }
+    }
+
+    #[test]
+    fn body_keeps_secret_values_in_aca_secrets_only() {
+        let body = container_app_body(&spec(Tier::Hibernate));
+        let config = &body["properties"]["configuration"];
+        let secrets = config["secrets"].as_array().unwrap();
+        let value = |name: &str| {
+            secrets
+                .iter()
+                .find(|s| s["name"] == name)
+                .and_then(|s| s["value"].as_str())
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(value("acr-pull"), MARK_ACR);
+        assert_eq!(value("db-url"), MARK_DB);
+        assert_eq!(value("jwt"), MARK_JWT);
+        let registry = &config["registries"][0];
+        assert_eq!(registry["username"], TOKEN_NAME);
+        let pull_ref = registry["passwordSecretRef"].as_str().unwrap();
+        assert_eq!(value(pull_ref), MARK_ACR);
+
+        let env = &body["properties"]["template"]["containers"][0]["env"];
+        let env_var = |name: &str| {
+            env.as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["name"] == name)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(
+            env_var("DATABASE_URL"),
+            json!({ "name": "DATABASE_URL", "secretRef": "db-url" })
+        );
+        assert_eq!(
+            env_var("BLOK_JWT_SECRET"),
+            json!({ "name": "BLOK_JWT_SECRET", "secretRef": "jwt" })
+        );
+        assert_eq!(env_var("BLOK_DB_POOL_MAX")["value"], "4");
+        // No secret value appears anywhere outside `configuration.secrets`.
+        let template = body["properties"]["template"].to_string();
+        for secret in [MARK_ACR, MARK_DB, MARK_JWT] {
+            assert!(
+                !template.contains(secret),
+                "{secret} leaked into the template"
+            );
+        }
+    }
+
+    #[test]
+    fn body_probes_ready_within_the_aca_threshold() {
+        let body = container_app_body(&spec(Tier::Hibernate));
+        let probes = body["properties"]["template"]["containers"][0]["probes"]
+            .as_array()
+            .unwrap();
+        let readiness = probes.iter().find(|p| p["type"] == "Readiness").unwrap();
+        assert_eq!(readiness["httpGet"]["path"], "/ready");
+        assert_eq!(readiness["httpGet"]["port"], 8080);
+        let threshold = readiness["failureThreshold"].as_u64().unwrap();
+        assert!((1..=48).contains(&threshold));
+        assert_eq!(
+            body["properties"]["configuration"]["ingress"]["targetPort"],
+            8080
+        );
+        assert_eq!(
+            body["properties"]["configuration"]["ingress"]["external"],
+            true
+        );
+    }
+
+    #[test]
+    fn tier_picks_environment_and_minimum_replicas() {
+        let hibernate = container_app_body(&spec(Tier::Hibernate));
+        assert_eq!(
+            hibernate["properties"]["template"]["scale"]["minReplicas"],
+            0
+        );
+        let always_on = container_app_body(&spec(Tier::AlwaysOn));
+        assert_eq!(
+            always_on["properties"]["template"]["scale"]["minReplicas"],
+            1
+        );
+        assert_eq!(Tier::Hibernate.environment(), "cae-blokcloud-xp-centralus");
+        assert_eq!(Tier::AlwaysOn.environment(), "cae-blokcloud-std-centralus");
+        assert_eq!(
+            always_on["properties"]["environmentId"],
+            spec(Tier::AlwaysOn).environment_id
+        );
+        assert_eq!(always_on["location"], "centralus");
+        assert_eq!(always_on["tags"]["project"], "blok-cloud");
+    }
+
+    #[test]
+    fn resources_stay_in_blokcloud_groups() {
+        assert!(APPS_RESOURCE_GROUP.starts_with("blokcloud-"));
+        let arm = Arm {
+            client: reqwest::Client::new(),
+            token: String::new(),
+            subscription: "sub".to_owned(),
+        };
+        assert_eq!(
+            arm.environment_id(Tier::Hibernate),
+            "/subscriptions/sub/resourceGroups/blokcloud-apps-centralus-rg/providers/Microsoft.App/managedEnvironments/cae-blokcloud-xp-centralus"
+        );
+    }
+
+    #[test]
+    fn app_names_follow_container_app_rules() {
+        assert!(valid_app_name("shop"));
+        assert!(valid_app_name("my-shop-2"));
+        for bad in [
+            "s",
+            "2shop",
+            "shop-",
+            "my--shop",
+            "Shop",
+            "shop_1",
+            &"a".repeat(33),
+        ] {
+            assert!(!valid_app_name(bad), "{bad} should be refused");
+        }
+    }
+
+    #[test]
+    fn app_credentials_are_random_and_url_safe() {
+        let a = AppCreds::generate("my-shop").unwrap();
+        let b = AppCreds::generate("my-shop").unwrap();
+        assert_eq!(a.db, "app_my_shop");
+        assert_eq!(a.role, "app_my_shop");
+        assert_eq!(a.password.len(), 32);
+        assert_eq!(a.jwt_secret.len(), 64);
+        assert_ne!(a.password, b.password);
+        let url = a.database_url("h.example");
+        let (login, place) = url.split_once('@').unwrap();
+        assert_eq!(login, ["postgres://", &a.role, ":", &a.password].concat());
+        assert_eq!(place, "h.example:5432/app_my_shop?sslmode=require");
+        assert_eq!(sql_ident(&a.role).unwrap(), "\"app_my_shop\"");
+        assert!(sql_ident("x\"; DROP").is_err());
+    }
+}

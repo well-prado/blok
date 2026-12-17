@@ -2,6 +2,7 @@
 
 pub(crate) mod auth_config;
 pub mod build;
+pub mod cloud;
 pub mod deploy;
 pub mod dev;
 pub(crate) mod dev_reload;

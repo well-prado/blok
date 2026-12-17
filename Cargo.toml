@@ -88,7 +88,8 @@ protoc-bin-vendored = "3"
 tokio-stream = { version = "0.1", features = ["net"] }
 wasmtime = { version = "48", default-features = false, features = ["runtime", "cranelift", "component-model", "async", "wat"] }
 wasmtime-wasi = "48"
-sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "postgres", "any"] }
+# tls-rustls: managed Postgres (Azure, Neon, RDS) refuses connections without TLS.
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "sqlite", "postgres", "any"] }
 # sqlx 0.9 no longer re-exports `TransactionManager`, which the db gateway drives by hand.
 sqlx-core = { version = "0.9", default-features = false }
 axum = { version = "0.7.9", default-features = false, features = ["json", "query", "matched-path", "original-uri", "tokio", "http1", "ws"] }

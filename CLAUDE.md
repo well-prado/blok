@@ -25,10 +25,11 @@ blokctl new workflow <name|group/name> --node <domain/name@1>  # Scaffold versio
 blokctl check && blokctl doctor                          # Static type/auth/effect check + SRI & host runtime check
 blokctl dev --port 3000                                  # Dev: HTTP + OpenAPI + MCP + Studio (/__blok) + SQLite (.blok/dev.sqlite); hot-reloads nodes/ + workflows/
 blokctl dev --vm                                         # Dev with the Node.js/Bun workers in a libkrun microVM built like the production image (ADR 0026)
-blokctl serve --port 8080 --db postgres://...            # Production/Serverless: JWT with exp (BLOK_JWT_SECRET + BLOK_JWT_PREVIOUS_SECRETS, or BLOK_JWT_JWKS_URL; ADR 0030), SIGTERM drain, /health + /ready; --workers resumes due and orphaned runs (--max-runs 32), runs each queue (up to its trigger's `concurrency`, 1 when unset) and each cron in its own task and deletes finished runs after 30 days (ADR 0029)
+blokctl serve --port 8080 --db postgres://...            # Production/Serverless: JWT with exp (BLOK_JWT_SECRET + BLOK_JWT_PREVIOUS_SECRETS, or BLOK_JWT_JWKS_URL; ADR 0030), SIGTERM drain, /health + /ready; --workers resumes due and orphaned runs (--max-runs 32), runs each queue (up to its trigger's `concurrency`, 1 when unset) and each cron in its own task and deletes finished runs after 30 days (ADR 0029); `BLOK_DB_POOL_MAX` caps each of its two Postgres pools (default 10)
 blokctl migrate new <name> && blokctl migrate up|status  # App tables: migrations/NNNN_<name>.sql, applied in order at serve/dev boot (ADR 0029)
 blokctl build [--lang go,java] [--out <dir>]             # Compile polyglot workers into .blok/build/<lang>/ without serving
 blokctl deploy init --target keda|cloudrun|fly|aws-lambda # Multi-stage Dockerfile (polyglot workers prebuilt per language) + scale-to-zero manifests
+blokctl cloud deploy --tier hibernate|always-on          # BLOK Cloud v0 (`az login` + ~/.blokcloud secrets): ACR build, app database + role, ARM PUT to Azure Container Apps, prints the URL; `blokctl cloud logs -f`
 blokctl obs list && blokctl obs add metrics|logging|tracing|alerting|dashboards|stack [--tier lite|full]   # /metrics, OTLP trace per run (OTEL_EXPORTER_OTLP_ENDPOINT), /ready, alerts + Grafana (ADR 0031)
 blokctl monitor --host http://127.0.0.1:3000 [--once]     # Live terminal monitor (/health, /__blok/runs, /metrics)
 ```
