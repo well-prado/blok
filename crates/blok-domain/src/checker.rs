@@ -78,6 +78,9 @@ struct UseContext {
     required: bool,
 }
 
+/// The system node that returns its inputs (`blok-engine` `nodes/map.rs`).
+const MAP_NODE: &str = "data/map@1";
+
 const LOOSE: UseContext = UseContext {
     certain: false,
     required: false,
@@ -255,6 +258,9 @@ struct WorkflowChecker<'a> {
     names: BTreeSet<String>,
     fails: BTreeMap<String, String>,
     returns: Option<JsonSchema>,
+    /// Steps an `if` may skip, by name: a key of an object `result` may still read one (a
+    /// page's deferred prop), since a key that reads nothing is left out.
+    skippable: Visible,
 }
 
 impl<'a> WorkflowChecker<'a> {
@@ -281,6 +287,7 @@ impl<'a> WorkflowChecker<'a> {
             names: BTreeSet::new(),
             fails: BTreeMap::new(),
             returns: None,
+            skippable: Visible::new(),
         }
     }
 
@@ -303,7 +310,13 @@ impl<'a> WorkflowChecker<'a> {
         let visible = self.walk(&self.workflow.steps, visible, true, true, false, lookup);
 
         if let Some(result) = &self.workflow.result {
-            self.returns = Some(self.check_value(result, None, &visible, "result", LOOSE));
+            let mut at_end = visible.clone();
+            if result.is_object() {
+                for (name, shape) in std::mem::take(&mut self.skippable) {
+                    at_end.entry(name).or_insert(shape);
+                }
+            }
+            self.returns = Some(self.check_value(result, None, &at_end, "result", LOOSE));
         } else if let Some(prev) = visible.get("prev") {
             self.returns.clone_from(prev);
         } else {
@@ -312,6 +325,7 @@ impl<'a> WorkflowChecker<'a> {
                     .to_owned(),
             );
         }
+        self.check_response(&visible);
 
         self.check_http_trigger();
         self.check_non_http_triggers();
@@ -547,11 +561,15 @@ impl<'a> WorkflowChecker<'a> {
         if let Some(found) = &shape {
             if counts {
                 for code in &found.errors {
+                    // Only a step that sets `expect` can fail with it (ADR 0027).
+                    if code == "sql_expect_failed" && !step.inputs.contains_key("expect") {
+                        continue;
+                    }
                     self.fails.entry(code.clone()).or_insert_with(|| at.clone());
                 }
             }
             if in_tx {
-                self.check_tx_effects(&at, &step.node, &found.effects);
+                self.check_tx_step(&at, step, found);
             }
             self.check_step_connections(&at, step, &found.connections);
         } else {
@@ -562,7 +580,7 @@ impl<'a> WorkflowChecker<'a> {
         }
 
         let inside = self.resolve_each_scope(step, visible, certain, &at);
-        self.check_step_inputs(step, shape.as_ref(), &inside, certain, &at);
+        let given = self.check_step_inputs(step, shape.as_ref(), &inside, certain, &at);
 
         if let Some(on_error) = &step.on_error {
             let mut err_scope = visible.clone();
@@ -570,7 +588,16 @@ impl<'a> WorkflowChecker<'a> {
             self.walk(on_error, err_scope, false, counts, in_tx, lookup);
         }
 
-        let result_shape = match (&step.each, shape.and_then(|s| s.output)) {
+        // `data/map@1` returns its inputs, so they are its output's type.
+        let output = step
+            .output
+            .as_deref()
+            .cloned()
+            .or_else(|| match step.node.as_str() {
+                MAP_NODE => Some(given),
+                _ => shape.and_then(|s| s.output),
+            });
+        let result_shape = match (&step.each, output) {
             (Some(_), Some(output)) => Some(JsonSchema::array(output)),
             (Some(_), None) => Some(JsonSchema::kind("array")),
             (None, output) => output,
@@ -587,9 +614,23 @@ impl<'a> WorkflowChecker<'a> {
             if visible.contains_key("prev") {
                 visible.insert("prev".to_owned(), None);
             }
+            self.skippable.insert(step.name.clone(), result_shape);
         } else {
             visible.insert(step.name.clone(), result_shape.clone());
             visible.insert("prev".to_owned(), result_shape);
+        }
+    }
+
+    fn check_tx_step(&mut self, at: &str, step: &Step, found: &NodeShape) {
+        self.check_tx_effects(at, &step.node, &found.effects);
+        let other_db = found
+            .connections
+            .iter()
+            .find(|(handle, req)| req.provider == "sql" && step.connect.contains_key(*handle));
+        if let Some((handle, _)) = other_db {
+            self.problems.push(format!(
+                "{at}: binds \"{handle}\" to another database, which the block's transaction cannot hold. Move the step out of the \"transaction\" block."
+            ));
         }
     }
 
@@ -654,6 +695,7 @@ impl<'a> WorkflowChecker<'a> {
         inside
     }
 
+    /// Checks a step's inputs against its node's; returns the type of what they render to.
     fn check_step_inputs(
         &mut self,
         step: &Step,
@@ -661,7 +703,7 @@ impl<'a> WorkflowChecker<'a> {
         inside: &Visible,
         certain: bool,
         at: &str,
-    ) {
+    ) -> JsonSchema {
         let input_schema = shape.and_then(|s| s.input.as_ref());
         let accepted = input_schema.and_then(|s| s.properties.as_ref());
         let required_keys = input_schema
@@ -676,6 +718,7 @@ impl<'a> WorkflowChecker<'a> {
             )
         );
 
+        let mut given = BTreeMap::new();
         for (key, value) in step.inputs.iter() {
             if let Some(props) = accepted
                 && !props.contains_key(key)
@@ -690,7 +733,7 @@ impl<'a> WorkflowChecker<'a> {
             }
             let expected = accepted.and_then(|props| props.get(key));
             let is_required = required_keys.iter().any(|req| req == key);
-            self.check_value(
+            let rendered = self.check_value(
                 value,
                 expected,
                 inside,
@@ -700,6 +743,7 @@ impl<'a> WorkflowChecker<'a> {
                     required: is_required,
                 },
             );
+            given.insert(key.clone(), rendered);
         }
 
         for req in required_keys {
@@ -708,6 +752,8 @@ impl<'a> WorkflowChecker<'a> {
                     .push(format!("{at}: \"{}\" needs input \"{req}\".", step.node));
             }
         }
+        let keys = given.keys().cloned().collect();
+        JsonSchema::object(given, keys).closed()
     }
 
     fn check_value(
@@ -1023,6 +1069,86 @@ impl<'a> WorkflowChecker<'a> {
                 a.unwrap_or("something"),
                 b.unwrap_or("something")
             ));
+        }
+    }
+
+    /// A `response`'s names, cookie attributes and templates; it needs an http trigger.
+    fn check_response(&mut self, visible: &Visible) {
+        let Some(response) = &self.workflow.response else {
+            return;
+        };
+        if self
+            .workflow
+            .trigger
+            .as_ref()
+            .and_then(|t| t.http.as_ref())
+            .is_none()
+        {
+            self.problems.push(
+                "\"response\" sets http headers and cookies, so the workflow needs an http trigger."
+                    .to_owned(),
+            );
+        }
+        self.check_page(response, visible);
+        if let Some(to) = &response.redirect {
+            self.check_value(
+                &Value::String(to.clone()),
+                None,
+                visible,
+                "response redirect",
+                LOOSE,
+            );
+        }
+        for (name, value) in &response.headers {
+            let at = format!("response header \"{name}\"");
+            if !crate::response::is_token(name) || name.eq_ignore_ascii_case("set-cookie") {
+                self.problems.push(format!(
+                    "{at}: is not a header name this route can set (cookies go in \"cookies\")."
+                ));
+            }
+            self.check_value(&Value::String(value.clone()), None, visible, &at, LOOSE);
+        }
+        for (name, cookie) in &response.cookies {
+            let at = format!("response cookie \"{name}\"");
+            if !crate::response::is_token(name) {
+                self.problems.push(format!("{at}: is not a cookie name."));
+            }
+            if let Some(problem) = cookie.problem() {
+                self.problems.push(format!("{at}: {problem}."));
+            }
+            self.check_value(
+                &Value::String(cookie.value.clone()),
+                None,
+                visible,
+                &at,
+                LOOSE,
+            );
+        }
+    }
+
+    /// A page's component, and its props, shared props and flash templates.
+    fn check_page(&mut self, response: &crate::HttpResponse, visible: &Visible) {
+        if let Some(page) = response
+            .page
+            .as_deref()
+            .filter(|p| !crate::response::is_component(p))
+        {
+            self.problems.push(format!(
+                "response page \"{page}\": is not a component name (`Orders/Show`: letters, digits, `_` and `-`, joined by `/`)."
+            ));
+        }
+        let has_props = !response.props.is_empty() || !response.share.is_empty();
+        if has_props && response.page.is_none() {
+            self.problems.push(
+                "response props: only a page has props; set \"page\" or remove \"props\" and \"share\"."
+                    .to_owned(),
+            );
+        }
+        for (kind, map) in [("share", &response.share), ("flash", &response.flash)] {
+            for (name, value) in map {
+                let at = format!("response {kind} \"{name}\"");
+                self.check_value(&Value::String(value.clone()), None, visible, &at, LOOSE);
+            }
         }
     }
 

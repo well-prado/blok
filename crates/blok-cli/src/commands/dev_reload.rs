@@ -183,9 +183,12 @@ struct ReloadPlan {
 fn plan(project_dir: &Path, changes: &[(PathBuf, Change)]) -> ReloadPlan {
     let mut plan = ReloadPlan::default();
     for (path, change) in changes {
-        let in_workflows = path
-            .strip_prefix(project_dir)
-            .is_ok_and(|rel| rel.starts_with("workflows"));
+        // `schemas/` holds what contracts `$ref`; `queries/` and `templates/` what system nodes run.
+        let in_workflows = path.strip_prefix(project_dir).is_ok_and(|rel| {
+            ["workflows", "schemas", "queries", "templates"]
+                .iter()
+                .any(|dir| rel.starts_with(dir))
+        });
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy())

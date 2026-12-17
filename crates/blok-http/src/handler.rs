@@ -9,12 +9,15 @@ use base64::engine::general_purpose::STANDARD as B64;
 use blok_domain::error::{
     CODE_INVALID_INPUT, CODE_INVALID_SIGNATURE, CODE_NOT_IMPLEMENTED, CODE_WORKER_LOST,
 };
-use blok_domain::{AuthMode, AuthPolicy, HttpMethod, Principal, SignatureConfig, Workflow};
+use blok_domain::{
+    AuthMode, AuthPolicy, HttpMethod, JsonSchema, PageProps, Principal, SignatureConfig, Workflow,
+};
 use blok_engine::{CallOptions, Clock, Engine, Logger, NoopLogger, RunJournal, SystemClock};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::idempotency::{IdempotencyKeys, IdempotencyPolicy, answer_once};
+use crate::inertia::{self, Inertia};
 use crate::rate_limit::{RateLimiter, limit};
 use crate::signature::verify_signature;
 
@@ -88,6 +91,10 @@ pub struct HttpBinding {
     pub idempotency: Option<IdempotencyPolicy>,
     /// The route's limit per caller and its counters (ADR 0028).
     pub rate_limit: Option<Arc<RateLimiter>>,
+    /// The query string's schema (`"query"` on the trigger).
+    pub query: Option<JsonSchema>,
+    /// The Inertia page this route renders and how its props load, for `request.wants`.
+    pub page: Option<(String, PageProps)>,
 }
 
 /// Host-provided authentication port (JWT, session cookie, `BetterAuth`, Clerk, etc.).
@@ -108,6 +115,10 @@ pub struct AnswerOptions {
     pub runs: Option<Arc<dyn RunJournal>>,
     /// The client's address, for `rateLimit` (see `rate_limit::client_ip`).
     pub client_ip: Option<String>,
+    /// The request's path and query (`/orders?page=2`), the `url` of an Inertia page.
+    pub url: Option<String>,
+    /// The app's Inertia shell and client build, for routes with `response.page`.
+    pub inertia: Option<Arc<Inertia>>,
 }
 
 impl std::fmt::Debug for AnswerOptions {
@@ -131,6 +142,8 @@ impl Default for AnswerOptions {
             idempotency: None,
             runs: None,
             client_ip: None,
+            url: None,
+            inertia: None,
         }
     }
 }
@@ -187,6 +200,11 @@ pub fn http_binding(
         auth: http.auth.clone(),
         idempotency,
         rate_limit,
+        query: http.query.clone(),
+        page: workflow
+            .response
+            .as_ref()
+            .and_then(|r| Some((r.page.clone()?, r.props.clone()))),
     }))
 }
 
@@ -222,6 +240,11 @@ pub async fn answer(
     request: &HttpRequest,
     options: &AnswerOptions,
 ) -> HttpAnswer {
+    if options.inertia.is_some()
+        && let Some(refused) = inertia::cross_origin(request)
+    {
+        return refused;
+    }
     if let Some(sig_err) = check_signature(binding, request, options) {
         return sig_err;
     }
@@ -232,6 +255,11 @@ pub async fn answer(
     if let Some(limited) = limit(binding, principal.as_ref(), options) {
         return limited;
     }
+    let checked = match check_query(binding, request) {
+        Ok(checked) => checked,
+        Err(refused) => return refused,
+    };
+    let request = checked.as_ref().unwrap_or(request);
     if let Some(policy) = binding.idempotency
         && let Some(ans) = answer_once(
             binding,
@@ -250,16 +278,101 @@ pub async fn answer(
         auth: principal,
         ..CallOptions::default()
     };
-    match engine
-        .call_with_options(
-            &binding.workflow_id,
-            build_request_payload(request),
-            call_opts,
-        )
+    let ans = match engine
+        .call_with_options(&binding.workflow_id, payload(binding, request), call_opts)
         .await
     {
-        Ok(out) => unwrap_http_response(binding.success, out),
-        Err(err) => error_to_answer(binding, &err, options),
+        Ok(out) => respond(binding.success, out, request, options),
+        Err(err) => {
+            let ans = error_to_answer(binding, &err, options);
+            match &options.inertia {
+                Some(setup) => {
+                    let page_route = binding.page.is_some();
+                    let at = (setup.as_ref(), options.url.as_deref().unwrap_or("/"));
+                    let log = options.log.as_ref();
+                    inertia::failed(ans, &err, page_route, request, at, log)
+                }
+                None => ans,
+            }
+        }
+    };
+    match &options.inertia {
+        Some(setup) => inertia::server_render(ans, setup, options.log.as_ref()).await,
+        None => ans,
+    }
+}
+
+/// The run's `request`; a page route's also says which lazy props the visit asks for.
+fn payload(binding: &HttpBinding, request: &HttpRequest) -> Value {
+    let mut payload = build_request_payload(request);
+    if let (Some((component, props)), Value::Object(map)) = (&binding.page, &mut payload) {
+        map.insert(
+            "wants".to_owned(),
+            inertia::wants(component, props, request),
+        );
+    }
+    payload
+}
+
+/// The run's answer: a `redirect`, an Inertia `page` with the result as its props, or the result.
+pub(crate) fn respond(
+    success: u16,
+    mut out: Value,
+    request: &HttpRequest,
+    options: &AnswerOptions,
+) -> HttpAnswer {
+    let redirect = take_http_field(&mut out, "redirect");
+    let page = take_http_field(&mut out, "page");
+    let rules = take_http_object(&mut out, "props")
+        .and_then(|v| serde_json::from_value::<PageProps>(Value::Object(v)).ok())
+        .unwrap_or_default();
+    let share = take_http_object(&mut out, "share");
+    let flash = take_http_object(&mut out, "flash");
+    let mut ans = unwrap_http_response(success, out);
+    if let (Some(flash), Some(setup)) = (flash, &options.inertia)
+        && let Some(line) = setup.flash_cookie(&json!({ "flash": flash }))
+    {
+        ans.headers.push(("Set-Cookie".to_owned(), line));
+    }
+    if let Some(to) = redirect {
+        return inertia::redirect(ans.headers, &to, request);
+    }
+    let Some(component) = page else {
+        return ans;
+    };
+    if let Some(shared) = share {
+        if ans.body.is_null() {
+            ans.body = json!({});
+        }
+        if let Value::Object(props) = &mut ans.body {
+            for (name, value) in shared {
+                props.entry(name).or_insert(value);
+            }
+        }
+    }
+    let setup = options.inertia.clone().unwrap_or_default();
+    let url = options.url.as_deref().unwrap_or("/");
+    let at = inertia::Visit::of(request, &component);
+    inertia::page(ans, &at, &rules, url, &setup, options.log.as_ref())
+}
+
+fn take_http_object(out: &mut Value, key: &str) -> Option<Map<String, Value>> {
+    match out.get_mut("$http")?.as_object_mut()?.remove(key)? {
+        Value::Object(map) => Some(map),
+        _ => None,
+    }
+}
+
+/// The request's cookies by name.
+pub(crate) fn request_cookies(request: &HttpRequest) -> Map<String, Value> {
+    parse_cookies_map(&request.headers)
+}
+
+fn take_http_field(out: &mut Value, key: &str) -> Option<String> {
+    let http = out.get_mut("$http")?.as_object_mut()?;
+    match http.remove(key)? {
+        Value::String(text) => Some(text),
+        _ => None,
     }
 }
 
@@ -442,6 +555,33 @@ pub(crate) fn error_to_answer(
     }
 }
 
+/// The request with the query string its route's schema accepted (values typed as it declares,
+/// defaults filled), `None` when the route has no schema; a query it refuses answers 400
+/// `invalid_request`.
+fn check_query(
+    binding: &HttpBinding,
+    request: &HttpRequest,
+) -> Result<Option<HttpRequest>, HttpAnswer> {
+    let Some(schema) = &binding.query else {
+        return Ok(None);
+    };
+    let mut query = request.query.clone();
+    blok_domain::coerce_text_fields(&mut query, schema);
+    match blok_domain::validate_and_apply_defaults(schema, query) {
+        Ok(query) => Ok(Some(HttpRequest {
+            query,
+            ..request.clone()
+        })),
+        Err(why) => Err(HttpAnswer::json(
+            400,
+            json!({ "error": CODE_INVALID_REQUEST, "message": format!("The query string {why}") }),
+        )),
+    }
+}
+
+/// The code a request its route refuses before the workflow runs answers with.
+pub const CODE_INVALID_REQUEST: &str = "invalid_request";
+
 fn check_signature(
     binding: &HttpBinding,
     request: &HttpRequest,
@@ -544,6 +684,82 @@ mod tests {
             auth: None,
             idempotency: None,
             rate_limit: None,
+            query: None,
+            page: None,
+        }
+    }
+
+    #[test]
+    fn a_query_its_route_refuses_is_400_before_the_run_and_defaults_fill_the_rest() {
+        let request = |query: Value| HttpRequest {
+            method: "GET".to_owned(),
+            body: Value::Null,
+            query,
+            params: json!({}),
+            headers: BTreeMap::new(),
+        };
+        assert!(matches!(
+            check_query(&binding(), &request(json!({ "s": "x" }))),
+            Ok(None)
+        ));
+        let mut route = binding();
+        route.query = Some(
+            serde_json::from_value(json!({ "type": "object", "properties": {
+                "status": { "enum": ["", "paid"] },
+                "page": { "type": "string", "default": "1" },
+            }}))
+            .unwrap(),
+        );
+        let Err(refused) = check_query(&route, &request(json!({ "status": "pago" }))) else {
+            panic!("a status the schema lacks passed");
+        };
+        assert_eq!(
+            (refused.status, &refused.body["error"]),
+            (400, &json!("invalid_request"))
+        );
+        let Ok(Some(checked)) = check_query(&route, &request(json!({ "status": "paid" }))) else {
+            panic!("a valid query was refused");
+        };
+        assert_eq!(checked.query, json!({ "status": "paid", "page": "1" }));
+    }
+
+    #[test]
+    fn query_values_take_the_type_their_schema_declares_or_answer_400() {
+        let request = |query: Value| HttpRequest {
+            method: "GET".to_owned(),
+            body: Value::Null,
+            query,
+            params: json!({}),
+            headers: BTreeMap::new(),
+        };
+        let mut route = binding();
+        route.query = Some(
+            serde_json::from_value(json!({ "type": "object", "properties": {
+                "page": { "type": "integer", "minimum": 1 },
+                "min": { "type": "number" },
+                "paid": { "type": "boolean" },
+                "q": { "type": "string" },
+            }}))
+            .unwrap(),
+        );
+        let given = json!({ "page": "2", "min": "9.5", "paid": "true", "q": "7" });
+        let Ok(Some(checked)) = check_query(&route, &request(given)) else {
+            panic!("a query of numbers and a boolean was refused");
+        };
+        assert_eq!(
+            checked.query,
+            json!({ "page": 2, "min": 9.5, "paid": true, "q": "7" })
+        );
+        for bad in [
+            json!({ "page": "two" }),
+            json!({ "page": "1.5" }),
+            json!({ "paid": "yes" }),
+        ] {
+            let Err(refused) = check_query(&route, &request(bad.clone())) else {
+                panic!("{bad} passed");
+            };
+            assert_eq!(refused.status, 400, "{bad}");
+            assert_eq!(refused.body["error"], "invalid_request");
         }
     }
 

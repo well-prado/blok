@@ -161,6 +161,7 @@ async fn axum_http_and_mcp_routers_serve_workflows_and_enforce_auth() {
         version: Some("1.0.0".to_owned()),
         trigger: Some(Trigger {
             http: Some(HttpTrigger {
+                query: None,
                 idempotency: None,
                 rate_limit: None,
                 method: HttpMethod::Post,
@@ -198,8 +199,10 @@ async fn axum_http_and_mcp_routers_serve_workflows_and_enforce_auth() {
             concurrency: None,
             on_error: None,
             undo: None,
+            output: None,
         })],
         result: None,
+        response: None,
     };
 
     let (engine, shapes) = EngineBuilder::new()
@@ -392,8 +395,10 @@ async fn distributed_cron_executes_once_across_competing_replicas_and_queue_work
             concurrency: None,
             on_error: None,
             undo: None,
+            output: None,
         })],
         result: None,
+        response: None,
     };
     let queue_wf = Workflow {
         schema: None,
@@ -411,8 +416,10 @@ async fn distributed_cron_executes_once_across_competing_replicas_and_queue_work
             concurrency: None,
             on_error: None,
             undo: None,
+            output: None,
         })],
         result: None,
+        response: None,
     };
 
     let (engine, _) = EngineBuilder::new()
@@ -528,8 +535,10 @@ async fn a_queue_job_longer_than_its_lease_is_not_claimed_twice() {
             concurrency: None,
             on_error: None,
             undo: None,
+            output: None,
         })],
         result: None,
+        response: None,
     };
     let (engine, _) = EngineBuilder::new()
         .node(Arc::new(EchoNode {
@@ -604,6 +613,7 @@ async fn a_queue_job_whose_second_step_fails_once_runs_its_first_step_once() {
             concurrency: None,
             on_error: None,
             undo: None,
+            output: None,
         })
     };
     let wf = Workflow {
@@ -614,6 +624,7 @@ async fn a_queue_job_whose_second_step_fails_once_runs_its_first_step_once() {
         trigger: None,
         steps: vec![step("one", "queue/one@1"), step("two", "queue/two@1")],
         result: None,
+        response: None,
     };
     let node = |id: &str, calls: &Arc<AtomicU32>, fail_first_retryable| EchoNode {
         contract: echo_contract(id),

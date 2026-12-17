@@ -39,11 +39,46 @@ pub struct ProjectDefaultsConfig {
     /// unless overridden per workflow).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub http_errors: BTreeMap<String, u16>,
+    /// What every HTTP workflow's `response` gets (its own value wins).
+    #[serde(default, skip_serializing_if = "ProjectResponseDefaults::is_empty")]
+    pub response: ProjectResponseDefaults,
 }
 
 impl ProjectDefaultsConfig {
     pub fn is_empty(&self) -> bool {
-        self.http_errors.is_empty()
+        self.http_errors.is_empty() && self.response.is_empty()
+    }
+}
+
+/// `defaults.response` in blok.json: headers (`${}` templates) every http route answers with,
+/// security headers say, unless the route or its node's `$http` answer sets the same name.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectResponseDefaults {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+}
+
+impl ProjectResponseDefaults {
+    pub fn is_empty(&self) -> bool {
+        self.headers.is_empty()
+    }
+}
+
+/// `"inertia"` in blok.json: props every page shares (`${}` templates, a page's own result wins)
+/// and the component that renders a failed page (`{ status, error, message }` as props).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectInertiaConfig {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub share: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_page: Option<String>,
+}
+
+impl ProjectInertiaConfig {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
     }
 }
 
@@ -59,6 +94,8 @@ pub struct BlokProjectConfig {
     pub observability: ProjectObservabilityConfig,
     #[serde(default, skip_serializing_if = "ProjectDefaultsConfig::is_empty")]
     pub defaults: ProjectDefaultsConfig,
+    #[serde(default, skip_serializing_if = "ProjectInertiaConfig::is_empty")]
+    pub inertia: ProjectInertiaConfig,
     /// Process environment variables workflows may read as `${env.NAME}`, besides every
     /// `BLOK_PUBLIC_*` variable. Nothing else from the process environment reaches a workflow:
     /// secrets belong in node `connections` (S10), never in `env`.
@@ -128,6 +165,10 @@ pub struct LoadedProject {
     pub contracts: BTreeMap<String, NodeContract>,
     pub contract_paths: BTreeMap<String, PathBuf>,
     pub workflows: Vec<(String, Workflow)>,
+    /// `queries/**/*.sql` by name (`portal/sales` for `queries/portal/sales.sql`).
+    pub queries: BTreeMap<String, String>,
+    /// `templates/**/*` by path (`emails/welcome.html`).
+    pub templates: BTreeMap<String, String>,
 }
 
 /// Loads all `nodes/**/*.contract.json`, `.blok/packages/**/contract.json`, and the workflows.
@@ -147,26 +188,65 @@ pub fn load_project_units(project_dir: &Path) -> Result<LoadedProject, BlokError
 
     for path in contract_files {
         let raw = std::fs::read_to_string(&path).map_err(|e| cli_io("read contract", &e))?;
-        let contract: NodeContract = serde_json::from_str(&raw).map_err(|e| {
+        let invalid = |e: serde_json::Error| {
             BlokError::invalid_input(
                 format!("Invalid contract {}: {e}", path.display()),
                 "cli.project",
             )
-        })?;
+        };
+        let mut doc: Value = serde_json::from_str(&raw).map_err(invalid)?;
+        crate::contract_refs::resolve_refs(&mut doc, &path, project_dir)?;
+        let contract: NodeContract = serde_json::from_value(doc).map_err(invalid)?;
+        if let Some(code) = contract
+            .retryable
+            .iter()
+            .find(|c| !contract.declares_error(c))
+        {
+            return Err(BlokError::invalid_input(
+                format!(
+                    "Invalid contract {}: retryable \"{code}\" is not one of its errors",
+                    path.display()
+                ),
+                "cli.project",
+            ));
+        }
         loaded.contract_paths.insert(contract.id.clone(), path);
         loaded.contracts.insert(contract.id.clone(), contract);
     }
 
     load_workflows(project_dir, &mut loaded)?;
+    loaded.queries = load_named_files(&project_dir.join("queries"), ".sql")?;
+    loaded.templates = load_named_files(&project_dir.join("templates"), "")?;
     Ok(loaded)
+}
+
+/// The files under `root` ending in `suffix`, by path without that suffix:
+/// `queries/portal/sales.sql` is `portal/sales`, `templates/emails/welcome.html` is
+/// `emails/welcome.html`.
+fn load_named_files(root: &Path, suffix: &str) -> Result<BTreeMap<String, String>, BlokError> {
+    let mut files = Vec::new();
+    collect_files_with_suffix(root, suffix, &mut files)?;
+    let mut named = BTreeMap::new();
+    for path in files {
+        let text = std::fs::read_to_string(&path).map_err(|e| cli_io("read named file", &e))?;
+        let rel = path.strip_prefix(root).unwrap_or(&path);
+        let parts: Vec<String> = rel
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        let name = parts.join("/");
+        named.insert(name.strip_suffix(suffix).unwrap_or(&name).to_owned(), text);
+    }
+    Ok(named)
 }
 
 /// Loads `workflows/**/*.json`, and the `#[workflow]` of each `workflows/**/*.rs`, read without
 /// compiling (ADR 0023): its node paths name the project's nodes, `shop::create_order` for
 /// `shop/create-order@1`.
 fn load_workflows(project_dir: &Path, loaded: &mut LoadedProject) -> Result<(), BlokError> {
-    let default_http_errors = BlokProjectConfig::load(project_dir)
-        .map(|p| p.defaults.http_errors)
+    let config = BlokProjectConfig::load(project_dir).ok();
+    let (defaults, shared) = config
+        .map(|p| (p.defaults, p.inertia.share))
         .unwrap_or_default();
     // A node's Rust path (`shop::create_order`) and TypeScript path (`shop.createOrder`) never
     // collide. shortcut: two ids with the same path (`a/b-c@1`, `a/b_c@1`): the later one wins.
@@ -187,14 +267,28 @@ fn load_workflows(project_dir: &Path, loaded: &mut LoadedProject) -> Result<(), 
     }
     for path in wf_files {
         let raw = std::fs::read_to_string(&path).map_err(|e| cli_io("read workflow", &e))?;
-        let Some((given_id, mut wf)) = read_workflow(&path, &raw, &node_paths)? else {
+        let Some((given_id, mut wf)) = read_workflow(&path, &raw, &node_paths, project_dir)? else {
             continue;
         };
-        if !default_http_errors.is_empty()
-            && let Some(http) = wf.trigger.as_mut().and_then(|t| t.http.as_mut())
-        {
-            for (code, status) in &default_http_errors {
+        if let Some(http) = wf.trigger.as_mut().and_then(|t| t.http.as_mut()) {
+            for (code, status) in &defaults.http_errors {
                 http.errors.entry(code.clone()).or_insert(*status);
+            }
+            if !defaults.response.is_empty() {
+                let own = &mut wf.response.get_or_insert_default().headers;
+                for (name, value) in &defaults.response.headers {
+                    if !own.keys().any(|k| k.eq_ignore_ascii_case(name)) {
+                        own.insert(name.clone(), value.clone());
+                    }
+                }
+            }
+        }
+        if let Some(response) = wf.response.as_mut().filter(|r| r.page.is_some()) {
+            for (name, template) in &shared {
+                response
+                    .share
+                    .entry(name.clone())
+                    .or_insert_with(|| template.clone());
             }
         }
         let id =
@@ -208,6 +302,27 @@ fn load_workflows(project_dir: &Path, loaded: &mut LoadedProject) -> Result<(), 
     Ok(())
 }
 
+/// Resolves the `$ref`s in every step's `output` schema, as in a contract; nowhere else, since
+/// inputs are data and may hold a `$ref` key of their own.
+fn resolve_output_refs(doc: &mut Value, path: &Path, project_dir: &Path) -> Result<(), BlokError> {
+    match doc {
+        Value::Object(map) => {
+            for (key, value) in map.iter_mut() {
+                if key == "output" && value.is_object() {
+                    crate::contract_refs::resolve_refs(value, path, project_dir)?;
+                } else if key != "inputs" {
+                    resolve_output_refs(value, path, project_dir)?;
+                }
+            }
+            Ok(())
+        }
+        Value::Array(items) => items
+            .iter_mut()
+            .try_for_each(|v| resolve_output_refs(v, path, project_dir)),
+        _ => Ok(()),
+    }
+}
+
 /// A workflow file's workflow and its `id` option: JSON, the `#[workflow]` of a `.rs` file, or
 /// the `export default workflow(..)` of a `.ts` file; `None` for a `.rs` or `.ts` file without
 /// one, such as a module of shared types.
@@ -215,6 +330,7 @@ fn read_workflow(
     path: &Path,
     raw: &str,
     node_paths: &BTreeMap<String, String>,
+    project_dir: &Path,
 ) -> Result<Option<(Option<String>, Workflow)>, BlokError> {
     let invalid =
         |at: String| BlokError::invalid_input(format!("{}:{at}", path.display()), "cli.project");
@@ -228,13 +344,18 @@ fn read_workflow(
             blok_lower::typescript(raw, name, &|ts| node_paths.get(ts).cloned()).map_err(invalid)?
         }
         _ => {
-            let wf = serde_json::from_str(raw).map_err(|e| {
+            let bad = |e: serde_json::Error| {
                 BlokError::invalid_input(
                     format!("Invalid workflow {}: {e}", path.display()),
                     "cli.project",
                 )
-            })?;
-            return Ok(Some((None, wf)));
+            };
+            let mut doc: Value = serde_json::from_str(raw).map_err(bad)?;
+            resolve_output_refs(&mut doc, path, project_dir)?;
+            if let Some(query) = doc.pointer_mut("/trigger/http/query") {
+                crate::contract_refs::resolve_refs(query, path, project_dir)?;
+            }
+            return Ok(Some((None, serde_json::from_value(doc).map_err(bad)?)));
         }
     };
     let Some(lowered) = lowered else {
@@ -266,12 +387,82 @@ fn rust_workflow(
     Ok(Some(lowered))
 }
 
+/// The project's contracts and the engine's own nodes (`run/signal@1`, `queue/enqueue@1`, …),
+/// which every project can use; a project contract with the same id wins.
+pub fn with_system_contracts(
+    contracts: &BTreeMap<String, NodeContract>,
+) -> BTreeMap<String, NodeContract> {
+    let mut all = contracts.clone();
+    for contract in blok_engine::system_contracts() {
+        all.entry(contract.id.clone()).or_insert(contract);
+    }
+    all
+}
+
+/// The generated schema of a workflow's `response`: headers, cookies, the Inertia page and the
+/// redirect besides its `result`.
+fn response_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "Headers and cookies the http route answers with besides \"result\"; values are ${} templates.",
+        "additionalProperties": false,
+        "properties": {
+            "page": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$",
+                "description": "The Inertia page component this route renders (\"Orders/Show\"); \"result\" is its props."
+            },
+            "props": page_props_schema(),
+            "share": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Props every page shares (${} templates); the result wins. blok.json inertia.share fills them in." },
+            "flash": { "type": "object", "additionalProperties": { "type": "string" }, "description": "One-shot messages for the next page (${} templates), in its page object's flash." },
+            "redirect": {
+                "type": "string",
+                "description": "A path on this site to send the browser to instead (\"/orders/${order.id}\"): 302, or 303 after PUT, PATCH or DELETE."
+            },
+            "headers": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Header name to a ${} template. blok.json defaults.response.headers adds the names a route does not set (in any case)." },
+            "cookies": {
+                "type": "object",
+                "additionalProperties": {
+                    "type": "object",
+                    "required": ["value"],
+                    "additionalProperties": false,
+                    "properties": {
+                        "value": { "type": "string" },
+                        "maxAge": { "type": "integer", "description": "Seconds; 0 deletes the cookie." },
+                        "path": { "type": "string" },
+                        "domain": { "type": "string" },
+                        "httpOnly": { "type": "boolean", "default": true },
+                        "secure": { "type": "boolean", "default": true },
+                        "sameSite": { "enum": ["Strict", "Lax", "None"], "default": "Lax" }
+                    }
+                }
+            }
+        }
+    })
+}
+
+/// How a page's props load (`"props"` next to `"page"`), in the protocol's own names.
+fn page_props_schema() -> Value {
+    let names = json!({ "type": "array", "items": { "type": "string" } });
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "description": "deferred and optional props skip the first visit (a step reads ${request.wants.<prop>}); once props ship until the client holds them; merge, prepend, deepMerge and matchOn merge on a partial reload; a scroll prop is { data, previousPage, nextPage, currentPage }.",
+        "properties": {
+            "deferred": { "type": "object", "additionalProperties": names, "description": "Group (\"default\") to the props the client loads after the first visit." },
+            "optional": names, "once": names, "merge": names, "prepend": names,
+            "deepMerge": names, "matchOn": names, "scroll": names
+        }
+    })
+}
+
 /// Generates a zero-Java JSON Schema (`project-workflow.schema.json`) listing every loaded node id,
 /// and `workflow.d.ts`, the types a TypeScript workflow imports.
 pub fn write_dynamic_workflow_schema(
     project_dir: &Path,
     contracts: &BTreeMap<String, NodeContract>,
 ) -> Result<PathBuf, BlokError> {
+    let contracts = &with_system_contracts(contracts);
     let node_ids: Vec<Value> = contracts
         .keys()
         .map(|id| Value::String(id.clone()))
@@ -298,11 +489,16 @@ pub fn write_dynamic_workflow_schema(
                         "name": { "type": "string" },
                         "node": { "type": "string", "enum": node_ids },
                         "inputs": { "type": "object" },
-                        "connect": { "type": "object" }
+                        "connect": { "type": "object" },
+                        "output": {
+                            "type": "object",
+                            "description": "What the node returns at this step, narrower than its contract (a query's rows): later steps are checked against it, and the output is validated against it."
+                        }
                     }
                 }
             },
-            "result": {}
+            "result": {},
+            "response": response_schema()
         }
     });
     let out_dir = project_dir.join(".blok");
@@ -312,6 +508,7 @@ pub fn write_dynamic_workflow_schema(
         .map_err(|e| BlokError::unexpected(e.to_string(), "cli.schema"))?;
     std::fs::write(&out_path, format!("{text}\n")).map_err(|e| cli_io("write schema", &e))?;
     crate::workflow_types::write_workflow_types(project_dir, contracts)?;
+    crate::node_types::write_node_types(project_dir, contracts)?;
     Ok(out_path)
 }
 
@@ -465,6 +662,105 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_retryable_code_must_be_one_of_the_contract_errors() {
+        let dir = std::env::temp_dir().join(format!("blok-retryable-{}", std::process::id()));
+        let node = dir.join("nodes/v1/pay");
+        std::fs::create_dir_all(&node).unwrap();
+        let contract = |retryable: &str| {
+            format!(
+                r#"{{"id":"pay/charge@1","input":{{"type":"object"}},"output":{{"type":"object"}},
+                "errors":["pay_unreachable"],"retryable":[{retryable}]}}"#
+            )
+        };
+        let file = node.join("pay.contract.json");
+        std::fs::write(&file, contract(r#""pay_unreachable""#)).unwrap();
+        let loaded = load_project_units(&dir).unwrap();
+        assert_eq!(
+            loaded.contracts["pay/charge@1"].retryable,
+            ["pay_unreachable"]
+        );
+        std::fs::write(&file, contract(r#""pay_down""#)).unwrap();
+        let err = load_project_units(&dir).unwrap_err();
+        assert!(
+            err.message
+                .contains(r#"retryable "pay_down" is not one of its errors"#),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_step_output_may_ref_a_project_schema_and_inputs_keep_their_ref_keys() {
+        let dir = std::env::temp_dir().join(format!("blok-wf-ref-{}", std::process::id()));
+        let wf_dir = dir.join("workflows/v1/shop");
+        std::fs::create_dir_all(&wf_dir).unwrap();
+        std::fs::create_dir_all(dir.join("schemas")).unwrap();
+        std::fs::write(
+            dir.join("schemas/sale.json"),
+            r#"{"type":"object","properties":{"id":{"type":"string"}}}"#,
+        )
+        .unwrap();
+        let wf = |target: &str| {
+            format!(
+                r#"{{"name":"shop","version":"1.0.0","steps":[{{"name":"s","node":"db/query@1",
+                "inputs":{{"query":"shop/sale","params":{{"output":{{"$ref":"kept"}}}}}},
+                "output":{{"type":"object","properties":{{"rows":{{"type":"array","items":{{"$ref":"{target}"}}}}}}}}}}]}}"#
+            )
+        };
+        let file = wf_dir.join("shop.json");
+        std::fs::write(&file, wf("../../../schemas/sale.json")).unwrap();
+        let loaded = load_project_units(&dir).unwrap();
+        let blok_domain::Entry::Step(step) = &loaded.workflows[0].1.steps[0] else {
+            panic!("not a step");
+        };
+        let rows = &step.output.as_ref().unwrap().properties.as_ref().unwrap()["rows"];
+        let sale = rows.items.as_ref().unwrap();
+        assert!(
+            sale.properties.as_ref().unwrap().contains_key("id"),
+            "{sale:?}"
+        );
+        let params = step.inputs.iter().find(|(k, _)| *k == "params").unwrap().1;
+        assert_eq!(params["output"]["$ref"], "kept");
+        std::fs::write(&file, wf("../../../schemas/gone.json")).unwrap();
+        let err = load_project_units(&dir).unwrap_err();
+        assert!(err.message.contains("gone.json"), "{err}");
+    }
+
+    #[test]
+    fn blok_json_inertia_share_reaches_every_page_and_only_pages() {
+        let dir = std::env::temp_dir().join(format!("blok-share-{}", std::process::id()));
+        for (name, response) in [
+            ("show", r#"{"page":"Orders/Show","share":{"app":"Mine"}}"#),
+            ("api", r#"{"headers":{"x-a":"1"}}"#),
+        ] {
+            let wf_dir = dir.join(format!("workflows/v1/{name}"));
+            std::fs::create_dir_all(&wf_dir).unwrap();
+            let wf = format!(
+                r#"{{"name":"{name}","version":"1.0.0","trigger":{{"http":{{"method":"GET","path":"/{name}"}}}},
+                "steps":[{{"name":"m","node":"data/map@1","inputs":{{"a":1}}}}],"result":"${{m}}","response":{response}}}"#
+            );
+            std::fs::write(wf_dir.join(format!("{name}.json")), wf).unwrap();
+        }
+        std::fs::write(
+            dir.join("blok.json"),
+            r#"{"name":"shop","version":"1.0.0","inertia":{"share":{"app":"Loja","year":"2026"}}}"#,
+        )
+        .unwrap();
+        let loaded = load_project_units(&dir).unwrap();
+        let share = |name: &str| {
+            let (_, wf) = loaded
+                .workflows
+                .iter()
+                .find(|(_, w)| w.name == name)
+                .unwrap();
+            wf.response.as_ref().unwrap().share.clone()
+        };
+        let page = share("show");
+        assert_eq!(page["app"], "Mine");
+        assert_eq!(page["year"], "2026");
+        assert!(share("api").is_empty());
+    }
+
+    #[test]
     fn redact_names_in_blok_json_add_to_the_default_list() {
         let project: BlokProjectConfig =
             serde_json::from_str(r#"{"name":"demo","version":"0.1.0","redact":["iban","taxId"]}"#)
@@ -525,6 +821,82 @@ mod tests {
             .unwrap();
         assert_eq!(http.errors.get("not_found"), Some(&404));
         assert_eq!(http.errors.get("forbidden"), Some(&401));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn defaults_response_headers_reach_every_http_workflow_and_its_own_win() {
+        let dir = std::env::temp_dir().join(format!("blok-default-headers-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("workflows")).unwrap();
+        std::fs::write(
+            dir.join("blok.json"),
+            r#"{"name":"demo","version":"0.1.0","defaults":{"response":{"headers":{"cache-control":"no-store","x-content-type-options":"nosniff"}}}}"#,
+        )
+        .unwrap();
+        let http = r#""trigger":{"http":{"method":"GET","path":"/p"}}"#;
+        for (name, rest) in [
+            (
+                "own",
+                format!(r#"{http},"response":{{"headers":{{"Cache-Control":"max-age=60"}}}}"#),
+            ),
+            ("bare", http.to_owned()),
+            (
+                "job",
+                r#""trigger":{"cron":{"schedule":"0 * * * *"}}"#.to_owned(),
+            ),
+        ] {
+            let wf = format!(r#"{{"name":"{name}","version":"1.0.0",{rest},"steps":[]}}"#);
+            std::fs::write(dir.join(format!("workflows/{name}.json")), wf).unwrap();
+        }
+        let loaded = load_project_units(&dir).unwrap();
+        let response = |name: &str| {
+            let (_, wf) = loaded
+                .workflows
+                .iter()
+                .find(|(_, w)| w.name == name)
+                .unwrap();
+            wf.response.clone()
+        };
+        let own = response("own").unwrap().headers;
+        assert_eq!(
+            own.get("Cache-Control").map(String::as_str),
+            Some("max-age=60")
+        );
+        assert_eq!(own.get("cache-control"), None, "{own:?}");
+        assert_eq!(own["x-content-type-options"], "nosniff");
+        assert_eq!(response("bare").unwrap().headers.len(), 2);
+        assert_eq!(response("job"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_http_query_schema_may_ref_a_project_schema() {
+        let dir = std::env::temp_dir().join(format!("blok-query-ref-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("workflows/v1/list")).unwrap();
+        std::fs::create_dir_all(dir.join("schemas")).unwrap();
+        std::fs::write(
+            dir.join("schemas/list-query.json"),
+            r#"{"type":"object","properties":{"page":{"type":"integer"}}}"#,
+        )
+        .unwrap();
+        let file = dir.join("workflows/v1/list/list.json");
+        let wf = |target: &str| {
+            format!(
+                r#"{{"name":"list","version":"1.0.0","trigger":{{"http":{{"method":"GET","path":"/list",
+                "query":{{"$ref":"{target}"}}}}}},"steps":[]}}"#
+            )
+        };
+        std::fs::write(&file, wf("../../../schemas/list-query.json")).unwrap();
+        let loaded = load_project_units(&dir).unwrap();
+        let trigger = loaded.workflows[0].1.trigger.as_ref().unwrap();
+        let query = trigger.http.as_ref().unwrap().query.as_ref().unwrap();
+        assert!(
+            query.properties.as_ref().unwrap().contains_key("page"),
+            "{query:?}"
+        );
+        std::fs::write(&file, wf("../../../schemas/gone.json")).unwrap();
+        let err = load_project_units(&dir).unwrap_err();
+        assert!(err.message.contains("gone.json"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

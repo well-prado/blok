@@ -11,6 +11,7 @@ use sqlx::pool::PoolConnection;
 use sqlx::{Any, AnyConnection, AnyPool, Connection};
 
 use crate::schema::{HOST_MIGRATIONS, HOST_SCOPE, MIGRATIONS_TABLE, Migration};
+use crate::shape::Shapes;
 use crate::trace::TraceQueue;
 
 static INSTALL_DRIVERS: Once = Once::new();
@@ -115,6 +116,8 @@ pub struct SqlStore {
     pub(crate) traces: Arc<TraceQueue>,
     /// Postgres connections that start read-only, for `db.read` nodes; opened on first use.
     pub(crate) read_pool: Option<AnyPool>,
+    /// Postgres: what each `ctx.sql` statement returns, so columns `Any` refuses still read.
+    pub(crate) shapes: Option<Arc<Shapes>>,
 }
 
 impl SqlStore {
@@ -130,6 +133,29 @@ impl SqlStore {
         database_url: &str,
         max_connections: u32,
     ) -> Result<Self, BlokError> {
+        let store = Self::open(database_url, max_connections).await?;
+        store.migrate().await?;
+        Ok(store)
+    }
+
+    /// Another Postgres database for `db/query@1` and `db/write@1` (ADR 0032): the same reads,
+    /// writes and decoding as the project's, and none of BLOK's tables.
+    pub async fn connect_external(
+        database_url: &str,
+        max_connections: u32,
+    ) -> Result<Self, BlokError> {
+        if !database_url.starts_with("postgres") {
+            return Err(BlokError::new(
+                "sql_url_unsupported",
+                "Another database is reached by a postgres:// URL.",
+                "store.sql",
+                ErrorCategory::Configuration,
+            ));
+        }
+        Self::open(database_url, max_connections).await
+    }
+
+    async fn open(database_url: &str, max_connections: u32) -> Result<Self, BlokError> {
         ensure_drivers();
         let is_postgres = database_url.starts_with("postgres");
         let (db, read_pool) = if is_postgres {
@@ -148,8 +174,8 @@ impl SqlStore {
             is_postgres,
             traces: Arc::default(),
             read_pool,
+            shapes: is_postgres.then(|| Arc::new(Shapes::new(database_url))),
         };
-        store.migrate().await?;
         Ok(store)
     }
 
@@ -165,6 +191,7 @@ impl SqlStore {
             is_postgres: false,
             traces: Arc::default(),
             read_pool: None,
+            shapes: None,
         }
     }
 

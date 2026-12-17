@@ -57,6 +57,9 @@ impl DispatchStore for SqlStore {
                  FROM blok_dispatch
                  WHERE queue = $1
                    AND (status = 'pending' OR (status = 'claimed' AND lease_until_ms <= $2))
+                   AND (run_after_ms IS NULL OR run_after_ms <= $2)
+                 -- shortcut: jobs not yet due are skipped row by row; index run_after_ms when
+                 -- queues hold many delayed jobs.
                  ORDER BY created_at_ms ASC, id ASC
                  LIMIT 1",
             )

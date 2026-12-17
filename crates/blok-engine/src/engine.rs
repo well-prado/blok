@@ -21,18 +21,23 @@ use crate::layers::{
     ConnectionInjectionLayer, IdempotencyLayer, JournalLayer, Next, RetryTimeoutLayer, SpanLayer,
     SqlCapabilityLayer, StepCall, StepLayer, ValidationLayer,
 };
+use crate::nodes::SystemDeps;
+use crate::nodes::parse_named_files;
+use crate::nodes::signal::fresh_dedupe_key;
 use crate::plan::{LoadedWorkflow, RunPlan, seal_plans};
 use crate::ports::{
-    BlockJournal, CODE_RUN_RETRYING, CODE_WAIT_TIMEOUT, Clock, Fence, IdempotencyStore, Logger,
-    MemorySecretStore, NodeHandler, NoopLogger, NoopSpanSink, RUN_LEASE_MS, RUN_MAX_ATTEMPTS,
-    RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus, SecretStore, SignalTarget,
-    SpanSink, SqlGateway, SqlTransaction, SystemClock, TraceRun, TraceStore, run_backoff_ms,
+    BlockJournal, CODE_RUN_RETRYING, CODE_WAIT_TIMEOUT, Clock, Fence, HttpClient, IdempotencyStore,
+    Logger, MemorySecretStore, NodeHandler, NoopLogger, NoopSpanSink, RUN_LEASE_MS,
+    RUN_MAX_ATTEMPTS, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus,
+    SecretStore, SignalTarget, SpanSink, SqlGateway, SqlTransaction, SystemClock, TraceRun,
+    TraceStore, run_backoff_ms,
 };
+use crate::queries::NamedQuery;
 use crate::redact::{RedactingLogger, Redactor, redact_run_input};
 use crate::run_trace::{
     RunTraceSink, collect_spans, inside_traced_run, next_run_id, next_worker_id, persist_run,
 };
-use crate::signal::{SIGNAL_NODE, SignalNode, fresh_dedupe_key};
+use crate::templates::Template;
 use crate::tx::{COMMITTED, TxBlock, TxSqlLayer, TxStepLayer};
 
 /// Builder enforcing explicit dependency injection (DIP — zero singletons, zero `std::env`).
@@ -49,6 +54,10 @@ pub struct EngineBuilder {
     idempotency: Option<(Arc<dyn IdempotencyStore>, Option<u64>)>,
     trace_store: Option<Arc<dyn TraceStore>>,
     sql: Option<Arc<dyn SqlGateway>>,
+    queries: BTreeMap<String, String>,
+    templates: BTreeMap<String, String>,
+    http: Option<Arc<dyn HttpClient>>,
+    external_sql: Option<Arc<dyn crate::ports::ExternalSql>>,
     extra_layers: Vec<Arc<dyn StepLayer>>,
     run_lease_ms: u64,
     redactor: Arc<Redactor>,
@@ -84,6 +93,10 @@ impl EngineBuilder {
             idempotency: None,
             trace_store: None,
             sql: None,
+            queries: BTreeMap::new(),
+            templates: BTreeMap::new(),
+            http: None,
+            external_sql: None,
             extra_layers: Vec::new(),
             run_lease_ms: RUN_LEASE_MS,
             redactor: Arc::new(Redactor::default()),
@@ -180,6 +193,32 @@ impl EngineBuilder {
         self
     }
 
+    /// The project's named queries (`queries/<name>.sql` by `<name>`), for `db/query@1` and
+    /// `db/write@1`; `build` refuses one that does not parse, and a step that misuses one.
+    pub fn queries(mut self, texts: BTreeMap<String, String>) -> Self {
+        self.queries = texts;
+        self
+    }
+
+    /// The project's templates (`templates/<name>` by `<name>`, `emails/welcome.html`), for
+    /// `render/template@1`; `build` refuses one that does not parse, and a step naming none.
+    pub fn templates(mut self, texts: BTreeMap<String, String>) -> Self {
+        self.templates = texts;
+        self
+    }
+
+    /// Outbound HTTP for `http/request@1`, which is registered only with it.
+    pub fn http(mut self, client: Arc<dyn HttpClient>) -> Self {
+        self.http = Some(client);
+        self
+    }
+
+    /// Other databases for `db/query@1` and `db/write@1` steps that bind a `db` connection.
+    pub fn external_sql(mut self, databases: Arc<dyn crate::ports::ExternalSql>) -> Self {
+        self.external_sql = Some(databases);
+        self
+    }
+
     pub fn layer(mut self, layer: Arc<dyn StepLayer>) -> Self {
         self.extra_layers.push(layer);
         self
@@ -187,12 +226,23 @@ impl EngineBuilder {
 
     /// Validates all workflows statically against node contracts before constructing `Engine`.
     /// An engine with a journal signals runs through `run/signal@1`, unless the project has one.
-    fn register_system_nodes(&mut self) {
-        if let Some(journal) = &self.journal {
-            let node = SignalNode::new(Arc::clone(journal), Arc::clone(&self.clock));
-            self.nodes
-                .entry(SIGNAL_NODE.to_owned())
-                .or_insert_with(|| Arc::new(node));
+    fn register_system_nodes(
+        &mut self,
+        queries: BTreeMap<String, NamedQuery>,
+        templates: BTreeMap<String, Template>,
+    ) {
+        let deps = SystemDeps {
+            journal: self.journal.clone(),
+            sql: self.sql.clone(),
+            clock: Arc::clone(&self.clock),
+            queries: Arc::new(queries),
+            templates: Arc::new(templates),
+            http: self.http.clone(),
+            external_sql: self.external_sql.clone(),
+        };
+        for node in crate::nodes::handlers(&deps) {
+            let id = node.contract().id.clone();
+            self.nodes.entry(id).or_insert(node);
         }
     }
 
@@ -241,13 +291,16 @@ impl EngineBuilder {
 
     pub fn build(mut self) -> Result<(Engine, BTreeMap<String, WorkflowShape>), Vec<String>> {
         self.log = Arc::new(RedactingLogger::new(self.log, Arc::clone(&self.redactor)));
-        self.register_system_nodes();
+        let (queries, templates, mut problems) =
+            parse_named_files(&self.workflows, &self.queries, &self.templates);
+        self.register_system_nodes(queries, templates);
         let contracts: BTreeMap<String, NodeContract> = self
             .nodes
             .iter()
             .map(|(id, h)| (id.clone(), h.contract().clone()))
             .collect();
-        let (problems, shapes) = check_workflows(&self.workflows, &contracts);
+        let (checked, shapes) = check_workflows(&self.workflows, &contracts);
+        problems.extend(checked);
         if !problems.is_empty() {
             return Err(problems);
         }
@@ -820,6 +873,12 @@ impl Engine {
             return Err(self.end_failed(&wf.id, undos, err, options).await);
         }
 
+        // Headers, cookies, page and redirect for the http answer; a parent workflow gets the
+        // bare result.
+        let http = match (&wf.workflow.response, &options.parent) {
+            (Some(response), None) => Some(crate::response::answer(response, &scope, &wf.id)?),
+            _ => None,
+        };
         let output = if let Some(result_tpl) = &wf.workflow.result {
             match render_json(result_tpl, &scope, &wf.id)? {
                 Lookup::Present(mut v) => {
@@ -830,6 +889,10 @@ impl Engine {
             }
         } else {
             scope.into_root("prev").unwrap_or(Value::Null)
+        };
+        let output = match http {
+            Some(http) => crate::response::envelope(http, output),
+            None => output,
         };
         self.record_run_finish(options, RunStatus::Completed, Some(&output), None)
             .await
@@ -1121,7 +1184,11 @@ impl Engine {
                                 Lookup::Absent => String::new(),
                             },
                         };
-                        return Err(BlokError::business(&fail.fail, msg, wf_id));
+                        let err = BlokError::business(&fail.fail, msg, wf_id);
+                        return Err(match &fail.field {
+                            Some(field) => err.with_details(serde_json::json!({ "field": field })),
+                            None => err,
+                        });
                     }
                     Entry::Wait(wait) => {
                         let wait_key = wait_key(options, wait, idx);
@@ -1305,6 +1372,7 @@ impl Engine {
         if let Some(cond) = &step.condition
             && !eval_condition(cond, scope, wf_id)?
         {
+            scope.skip(&step.name);
             return Ok(());
         }
         // Only a stored plan can name a node that is gone: loaded workflows are checked at build.
@@ -1488,6 +1556,9 @@ impl Engine {
             attempt: parent_options.attempt,
             // Each step counts its own starts, in the journal layer.
             step_starts: 0,
+            // shortcut: only a node's output is validated against it (ValidationLayer), not a
+            // sub-workflow's result; check it in `dispatch` if steps declare it on workflows.
+            output: step.output.clone(),
         };
         self.call_with_options(&step.node, payload, child_opts)
             .await

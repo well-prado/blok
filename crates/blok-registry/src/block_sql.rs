@@ -822,7 +822,7 @@ pub(crate) const TEAMS_CREATE_CONTRACT: &str = r#"{
   "description": "Creates a tenant-scoped team owned by the authenticated principal, in the project database ({{ADAPTER}} adapter).",
   "input": {
     "type": "object",
-    "properties": { "ownerId": { "type": "string" }, "name": { "type": "string" } },
+    "properties": { "ownerId": { "type": "string" }, "name": { "type": "string", "pattern": "\\S" } },
     "required": ["ownerId", "name"]
   },
   "output": {

@@ -64,6 +64,7 @@ pub fn cmd_deploy_init(
 ) -> Result<String, BlokError> {
     let target = DeployTarget::parse(target_raw)?;
     let project = BlokProjectConfig::load(project_dir)?;
+    let client = super::client::has_client(project_dir);
     let slug = Some(sanitize_slug(&project.name))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "blok-app".to_owned());
@@ -79,7 +80,7 @@ pub fn cmd_deploy_init(
     write_project_file(
         project_dir,
         "Dockerfile",
-        &render_dockerfile(&project.runtimes, blokctl_base),
+        &render_dockerfile(&project.runtimes, blokctl_base, client),
         &mut written,
     )?;
     write_project_file(
@@ -109,7 +110,7 @@ pub fn cmd_deploy_init(
             write_project_file(
                 project_dir,
                 "Dockerfile.lambda",
-                &render_lambda_dockerfile(&project.runtimes, blokctl_base),
+                &render_lambda_dockerfile(&project.runtimes, blokctl_base, client),
                 &mut written,
             )?;
             write_project_file(
@@ -194,14 +195,23 @@ fn write_keda_files(
     )
 }
 
-pub(crate) fn render_dockerfile(runtimes: &ProjectRuntimeConfig, blokctl_base: &str) -> String {
-    render_dockerfile_inner(runtimes, blokctl_base, "", true)
+/// `client`: the project has a page app client (`client/`) to build into `public/`.
+pub(crate) fn render_dockerfile(
+    runtimes: &ProjectRuntimeConfig,
+    blokctl_base: &str,
+    client: bool,
+) -> String {
+    render_dockerfile_inner(runtimes, (blokctl_base, client), "", true)
 }
 
-fn render_lambda_dockerfile(runtimes: &ProjectRuntimeConfig, blokctl_base: &str) -> String {
+fn render_lambda_dockerfile(
+    runtimes: &ProjectRuntimeConfig,
+    blokctl_base: &str,
+    client: bool,
+) -> String {
     render_dockerfile_inner(
         runtimes,
-        blokctl_base,
+        (blokctl_base, client),
         "# AWS Lambda Web Adapter runs `blokctl serve` directly inside AWS Lambda (scale-to-zero)\n\
          COPY --from=public.ecr.aws/awsguru/aws-lambda-adapter:0.8.4 /lambda-adapter /opt/extensions/lambda-adapter\n\
          ENV AWS_LWA_PORT=8080 AWS_LWA_READINESS_CHECK_PATH=/health\n\n",
@@ -456,11 +466,12 @@ fn render_prebuilt_copies(plan: &ImagePlan) -> String {
 
 fn render_dockerfile_inner(
     runtimes: &ProjectRuntimeConfig,
-    blokctl_base: &str,
+    (blokctl_base, client): (&str, bool),
     pre_user_extra: &str,
     workers: bool,
 ) -> String {
     let plan = ImagePlan::new(runtimes);
+    let (client_stage, client_copy) = super::client::docker_stage(client);
     let toolchain_args = render_toolchain_args(&plan);
     let build_stages = render_build_stages(&plan);
     let apt = apt_install(&plan);
@@ -481,6 +492,7 @@ fn render_dockerfile_inner(
          {toolchain_args}\
          FROM ${{BLOKCTL_IMAGE}} AS blok-bin\n\n\
          {build_stages}\
+         {client_stage}\
          FROM {BASE_IMAGE}\n\
          # Base tools and the run-time packages of the enabled runtimes\n\
          RUN {apt}\n\
@@ -492,6 +504,7 @@ fn render_dockerfile_inner(
          WORKDIR /app\n\
          COPY . .\n\
          {prebuilt}\
+         {client_copy}\
          {js_deps}\
          {py_deps}\
          RUN chown -R blok:blok /app\n\
@@ -618,7 +631,7 @@ fn render_keda_queue_scaler(slug: &str, min: u8) -> String {
          \x20 triggers:\n\
          \x20   - type: postgresql\n\
          \x20     metadata:\n\
-         \x20       query: \"SELECT COUNT(*) FROM blok_dispatch WHERE status = 'pending'\"\n\
+         \x20       query: \"SELECT COUNT(*) FROM blok_dispatch WHERE status = 'pending' AND (run_after_ms IS NULL OR run_after_ms <= EXTRACT(EPOCH FROM now()) * 1000)\"\n\
          \x20       targetQueryValue: \"10\"\n\
          \x20       connectionFromEnv: DATABASE_URL\n"
     )
@@ -731,7 +744,7 @@ fn next_steps_hint(target: DeployTarget) -> &'static str {
 
 pub(crate) const DOCKERIGNORE_CONTENT: &str = ".git\n\
 target\n\
-node_modules\n\
+**/node_modules\n\
 .blok/connections.secret.json\n\
 .blok/build\n\
 .blok/vm\n\
@@ -752,13 +765,13 @@ mod tests {
     }
 
     fn dockerfile(ids: &[&str]) -> String {
-        render_dockerfile(&runtimes(ids), "blokctl:test")
+        render_dockerfile(&runtimes(ids), "blokctl:test", false)
     }
 
     #[test]
     fn the_image_runs_the_workers_and_a_cron_keeps_a_replica_up() {
         assert!(dockerfile(&[]).contains(r#""serve", "--host", "0.0.0.0", "--workers"]"#));
-        let lambda = render_lambda_dockerfile(&runtimes(&[]), "blokctl:test");
+        let lambda = render_lambda_dockerfile(&runtimes(&[]), "blokctl:test", false);
         assert!(!lambda.contains("--workers"));
 
         let dir = std::env::temp_dir().join(format!("blok-deploy-min-{}", std::process::id()));
@@ -811,6 +824,52 @@ mod tests {
         assert!(df.contains("pip3 install --no-cache-dir"));
         assert!(df.contains("then npm ci --omit=dev;"), "{df}");
         assert!(df.contains("ARG BLOKCTL_IMAGE=blokctl:test\nFROM ${BLOKCTL_IMAGE} AS blok-bin"));
+    }
+
+    /// A page app's client builds in its own stage, and only its `public/` output enters the image.
+    #[test]
+    fn a_page_app_client_is_built_in_a_stage_and_copied_into_public() {
+        let df = render_dockerfile(&runtimes(&[]), "blokctl:test", true);
+        let stage = df.find("FROM oven/bun:1 AS client").unwrap();
+        let base = df.find(&format!("FROM {BASE_IMAGE}")).unwrap();
+        let copy = df
+            .find("COPY --from=client /app/public/ /app/public/")
+            .unwrap();
+        let app = df.find("COPY . .").unwrap();
+        assert!(stage < base && app < copy, "{df}");
+        assert!(df.contains("RUN bun run build"), "{df}");
+        assert!(!render_dockerfile(&runtimes(&[]), "blokctl:test", false).contains("AS client"));
+        assert!(DOCKERIGNORE_CONTENT.contains("**/node_modules\n"));
+    }
+
+    /// With `client/src/ssr.tsx`, the client stage's `bun run build` also writes the SSR bundle:
+    /// the image gets it and, only then, the bun that `serve` runs it with.
+    #[test]
+    fn a_page_app_ships_its_ssr_bundle_and_the_bun_that_runs_it() {
+        let df = render_dockerfile(&runtimes(&[]), "blokctl:test", true);
+        let client = stage(&df, "client");
+        let build = client.find("RUN bun run build\n").unwrap();
+        let bun = client
+            .find("if [ -f /app/.blok/build/ssr/ssr.js ]; then cp \"$(command -v bun)\" /ssr-bin/; fi")
+            .unwrap();
+        assert!(build < bun, "{client}");
+        assert!(
+            client.contains("mkdir -p /app/.blok/build/ssr /ssr-bin"),
+            "{client}"
+        );
+        let image = final_stage(&df);
+        assert!(
+            image.contains("COPY --from=client /app/.blok/build/ssr/ /app/.blok/build/ssr/\n"),
+            "{image}"
+        );
+        assert!(
+            image.contains("COPY --from=client /ssr-bin/ /usr/local/bin/\n"),
+            "{image}"
+        );
+        assert!(
+            !image.contains("bun.sh/install"),
+            "no Bun runtime: bun comes from the client stage"
+        );
     }
 
     /// `node_modules` is left out of the image, so the image installs the packages for Linux itself.
@@ -956,7 +1015,7 @@ mod tests {
         let cfg = runtimes(&["runtime.ruby"])
             .with_runtime("runtime.go", sidecar)
             .with_runtime("runtime.java", port_only);
-        let df = render_dockerfile(&cfg, "blokctl:test");
+        let df = render_dockerfile(&cfg, "blokctl:test", false);
         assert!(!df.contains(" AS build-"), "{df}");
         assert_eq!(packages(&df), "ca-certificates curl unzip ruby");
     }
@@ -986,7 +1045,7 @@ mod tests {
 
     #[test]
     fn the_lambda_image_keeps_the_adapter_and_the_build_stages() {
-        let df = render_lambda_dockerfile(&runtimes(&["runtime.go"]), "blokctl:test");
+        let df = render_lambda_dockerfile(&runtimes(&["runtime.go"]), "blokctl:test", false);
         assert!(df.contains("FROM ${GO_IMAGE} AS build-go"));
         let runtime = final_stage(&df);
         assert!(runtime.contains("/opt/extensions/lambda-adapter"));

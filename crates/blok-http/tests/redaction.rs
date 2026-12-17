@@ -85,6 +85,7 @@ fn step(name: &str, node: &str, inputs: &[(&str, &str)]) -> Entry {
         concurrency: None,
         on_error: None,
         undo: None,
+        output: None,
     })
 }
 
@@ -96,6 +97,7 @@ fn workflow(name: &str, path: &str, steps: Vec<Entry>) -> Workflow {
         version: Some("1.0.0".to_owned()),
         trigger: Some(Trigger {
             http: Some(HttpTrigger {
+                query: None,
                 idempotency: None,
                 rate_limit: None,
                 method: HttpMethod::Post,
@@ -110,6 +112,7 @@ fn workflow(name: &str, path: &str, steps: Vec<Entry>) -> Workflow {
         }),
         steps,
         result: None,
+        response: None,
     }
 }
 

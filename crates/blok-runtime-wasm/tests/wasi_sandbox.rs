@@ -226,8 +226,10 @@ async fn wasi_component_executes_logs_caches_and_runs_inside_engine() {
             concurrency: None,
             on_error: None,
             undo: None,
+            output: None,
         })],
         result: None,
+        response: None,
     };
 
     let (engine, _) = EngineBuilder::new()

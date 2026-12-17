@@ -49,6 +49,7 @@ fn temp_sqlite(tag: &str) -> (std::path::PathBuf, String) {
 async fn make_legacy(store: &SqlStore) {
     let legacy = [
         "DROP TABLE blok_schema_migrations",
+        "ALTER TABLE blok_dispatch DROP COLUMN run_after_ms",
         "DROP TABLE blok_workflow_plans",
         "DROP TABLE blok_run_events",
         "DROP TABLE blok_run_signals",
@@ -89,7 +90,8 @@ async fn sqlite_records_each_host_migration_once() {
         { "scope": "host", "version": 3, "name": "run_leases" },
         { "scope": "host", "version": 4, "name": "run_events" },
         { "scope": "host", "version": 5, "name": "run_signals" },
-        { "scope": "host", "version": 6, "name": "app_migrations_and_retention" }
+        { "scope": "host", "version": 6, "name": "app_migrations_and_retention" },
+        { "scope": "host", "version": 7, "name": "delayed_jobs" }
     ]);
     assert_eq!(host_migrations(&store).await, expected);
     store.migrate().await.unwrap();

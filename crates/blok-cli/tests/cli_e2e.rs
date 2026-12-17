@@ -667,8 +667,10 @@ async fn production_s10_env_secrets_and_background_queue_workers_work_end_to_end
             concurrency: None,
             on_error: None,
             undo: None,
+            output: None,
         })],
         result: None,
+        response: None,
     };
     let mem = Arc::new(MemoryStore::new());
     let (engine, _) = EngineBuilder::new()
@@ -1997,4 +1999,42 @@ async fn upgrade_block_moves_a_pre_adr_0020_sql_block_to_the_project_database() 
     .await;
     assert_eq!(users[0]["id"], login["userId"]);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn check_knows_the_engines_own_nodes() {
+    let dir = fresh_dir("system-nodes");
+    let probe = every_toolchain_probe();
+    run_args(&dir, &["init", ".", "--runtimes", "runtime.wasi"], &probe)
+        .await
+        .unwrap();
+    let wf = json!({
+        "name": "remind",
+        "trigger": { "http": { "method": "POST", "path": "/remind" } },
+        "steps": [
+            { "name": "job", "node": "queue/enqueue@1", "inputs": { "queue": "mail", "delay": "1h" } },
+            { "name": "out", "node": "data/map@1", "inputs": { "job": "${job.jobId}" } }
+        ]
+    });
+    let wf_dir = dir.join("workflows/v1/remind");
+    std::fs::create_dir_all(&wf_dir).unwrap();
+    std::fs::write(wf_dir.join("remind.json"), wf.to_string()).unwrap();
+    let out = run_args(&dir, &["check"], &probe).await.unwrap();
+    assert!(out.starts_with("Check OK"), "{out}");
+    let schema = std::fs::read_to_string(dir.join(".blok/project-workflow.schema.json")).unwrap();
+    assert!(schema.contains("\"queue/enqueue@1\""), "{schema}");
+
+    // A named query is checked too: `queries/shop/list.sql` exists, `shop/lst` does not.
+    std::fs::create_dir_all(dir.join("queries/shop")).unwrap();
+    std::fs::write(dir.join("queries/shop/list.sql"), "SELECT 1 AS one").unwrap();
+    let list = json!({ "name": "list", "steps": [{ "name": "q", "node": "db/query@1",
+        "inputs": { "query": "shop/lst" } }] });
+    std::fs::create_dir_all(dir.join("workflows/v1/list")).unwrap();
+    std::fs::write(dir.join("workflows/v1/list/list.json"), list.to_string()).unwrap();
+    let err = run_args(&dir, &["check"], &probe).await.unwrap_err();
+    assert!(
+        err.message.contains("there is no queries/shop/lst.sql"),
+        "{}",
+        err.message
+    );
 }

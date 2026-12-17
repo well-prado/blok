@@ -96,13 +96,12 @@ fn build_operation(
         .and_then(|s| s.output.as_ref())
         .cloned()
         .unwrap_or_else(JsonSchema::any);
-    responses.insert(
-        success,
-        json!({
-            "description": "Success",
-            "content": { "application/json": { "schema": out_schema } }
-        }),
-    );
+    let ok = json!({
+        "description": "Success",
+        "content": { "application/json": { "schema": out_schema } },
+        "headers": wf.response.as_ref().map_or_else(|| json!({}), response_headers)
+    });
+    responses.insert(success, ok);
     for (code, status) in &http.errors {
         let key = status.to_string();
         if let Some(existing) = responses.get_mut(&key)
@@ -135,6 +134,16 @@ fn build_operation(
 }
 
 /// The header and answers that `idempotency` and `rateLimit` add to a route (ADR 0028).
+/// The headers a workflow's `response` sets, cookies as `Set-Cookie`.
+fn response_headers(response: &blok_domain::HttpResponse) -> Value {
+    let cookies = (!response.cookies.is_empty()).then_some("Set-Cookie");
+    let names = response.headers.keys().map(String::as_str).chain(cookies);
+    let doc: Map<String, Value> = names
+        .map(|name| (name.to_owned(), json!({ "schema": { "type": "string" } })))
+        .collect();
+    Value::Object(doc)
+}
+
 fn document_guards(http: &blok_domain::HttpTrigger, op: &mut Map<String, Value>) {
     let mut answers = Vec::new();
     if let Some(idem) = &http.idempotency {

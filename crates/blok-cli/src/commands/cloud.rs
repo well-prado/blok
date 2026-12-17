@@ -286,7 +286,11 @@ fn ensure_dockerfile(project_dir: &Path, base_image: &str) -> Result<Vec<String>
     let mut written = Vec::new();
     if !project_dir.join("Dockerfile").exists() {
         let project = BlokProjectConfig::load(project_dir)?;
-        let dockerfile = render_dockerfile(&project.runtimes, base_image);
+        let dockerfile = render_dockerfile(
+            &project.runtimes,
+            base_image,
+            super::client::has_client(project_dir),
+        );
         write_project_file(project_dir, "Dockerfile", &dockerfile, &mut written)?;
     }
     if !project_dir.join(".dockerignore").exists() {

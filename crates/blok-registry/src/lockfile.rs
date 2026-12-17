@@ -41,6 +41,16 @@ pub struct LockedPackage {
     pub provenance: Option<ProvenanceRecord>,
 }
 
+/// A catalog connector ejected into the app (`blokctl add connector`): where it came from and
+/// the digest of the files as ejected.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LockedConnector {
+    pub version: String,
+    pub source: String,
+    pub integrity: Sha256Digest,
+}
+
 /// Project-wide deterministic lockfile stored at `blok.lock`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -48,6 +58,11 @@ pub struct BlokLockfile {
     pub version: String,
     #[serde(default)]
     pub packages: BTreeMap<String, LockedPackage>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub connectors: BTreeMap<String, LockedConnector>,
+    /// Catalog recipes (`blokctl add recipe`), pinned the same way.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub recipes: BTreeMap<String, LockedConnector>,
 }
 
 impl Default for BlokLockfile {
@@ -55,6 +70,8 @@ impl Default for BlokLockfile {
         Self {
             version: "1".to_owned(),
             packages: BTreeMap::new(),
+            connectors: BTreeMap::new(),
+            recipes: BTreeMap::new(),
         }
     }
 }

@@ -13,6 +13,7 @@ pub mod expr;
 pub mod http_guard;
 pub mod ids;
 pub mod ir;
+pub mod response;
 pub mod runtime;
 pub mod schema;
 
@@ -44,6 +45,7 @@ pub use ir::{
     Trigger, WaitEntry, WaitSpec, Workflow, parse_duration_ms, parse_rfc3339_ms, tool_name,
     workflow_id,
 };
+pub use response::{Cookie, HttpResponse, PageProps, SameSite};
 pub use runtime::{
     BinaryCheckOutcome, EnabledRuntimeConfig, HostBinaryRequirement, HostOs, InstallHints,
     ProjectReadinessReport, ProjectRuntimeConfig, RUNTIME_BUN, RUNTIME_CSHARP, RUNTIME_DART,
@@ -53,6 +55,6 @@ pub use runtime::{
     builtin_runtime_catalog, extract_semver_triple, normalize_runtime_id, version_meets_min,
 };
 pub use schema::{
-    JsonSchema, coerce_request, dig_json, format_json_value, normalize_json_in_place,
-    normalize_json_value, required_paths, validate_and_apply_defaults,
+    JsonSchema, coerce_request, coerce_text_fields, dig_json, format_json_value,
+    normalize_json_in_place, normalize_json_value, required_paths, validate_and_apply_defaults,
 };

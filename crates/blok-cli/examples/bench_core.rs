@@ -87,6 +87,7 @@ async fn main() {
         version: Some("1.0.0".to_owned()),
         trigger: Some(Trigger {
             http: Some(HttpTrigger {
+                query: None,
                 idempotency: None,
                 rate_limit: None,
                 method: HttpMethod::Post,
@@ -116,6 +117,7 @@ async fn main() {
                 concurrency: None,
                 on_error: None,
                 undo: None,
+                output: None,
             }),
             Entry::Step(Step {
                 name: "s2".to_owned(),
@@ -127,9 +129,11 @@ async fn main() {
                 concurrency: None,
                 on_error: None,
                 undo: None,
+                output: None,
             }),
         ],
         result: None,
+        response: None,
     };
 
     let (engine, _) = EngineBuilder::new()

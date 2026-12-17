@@ -46,6 +46,7 @@ fn ping_workflow() -> Workflow {
         version: Some("1.0.0".to_owned()),
         trigger: Some(Trigger {
             http: Some(HttpTrigger {
+                query: None,
                 idempotency: None,
                 rate_limit: None,
                 method: HttpMethod::Get,
@@ -68,8 +69,10 @@ fn ping_workflow() -> Workflow {
             concurrency: None,
             on_error: None,
             undo: None,
+            output: None,
         })],
         result: None,
+        response: None,
     }
 }
 

@@ -129,7 +129,10 @@ pub fn cmd_add_block(
 
 /// The block's handlers run on any one of `required` (e.g. Node.js or Bun). When the project
 /// enables none of them, enables the first, so `doctor`, `serve` and `deploy` account for it.
-fn enable_block_runtime<'a>(project_dir: &Path, required: &'a [String]) -> Option<&'a str> {
+pub(crate) fn enable_block_runtime<'a>(
+    project_dir: &Path,
+    required: &'a [String],
+) -> Option<&'a str> {
     let project = BlokProjectConfig::load(project_dir).ok()?;
     if required
         .iter()

@@ -80,6 +80,7 @@ fn step(name: &str, node: &str, inputs: &[(&str, &str)]) -> Entry {
         concurrency: None,
         on_error: None,
         undo: None,
+        output: None,
     })
 }
 
@@ -121,6 +122,7 @@ fn login_workflow() -> Workflow {
             ),
         ],
         result: None,
+        response: None,
     }
 }
 

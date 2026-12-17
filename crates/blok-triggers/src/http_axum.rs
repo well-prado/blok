@@ -7,15 +7,15 @@ use std::sync::Arc;
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, State};
 use axum::http::header::{CONTENT_TYPE, HeaderName, HeaderValue as AxumHeaderValue};
-use axum::http::{HeaderMap, Method, StatusCode};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, delete, get, patch, post, put};
 use axum::{Json, Router};
 use blok_domain::HttpMethod;
 use blok_engine::{Clock, Engine, Logger, NoopLogger, RunJournal, SystemClock};
 use blok_http::{
-    AnswerOptions, Authenticator, HeaderValue, HttpBinding, HttpRequest, IdempotencyKeys, answer,
-    client_ip, parse_multipart_form_data,
+    AnswerOptions, Authenticator, HeaderValue, HttpBinding, HttpRequest, IdempotencyKeys, Inertia,
+    answer, client_ip, parse_multipart_form_data,
 };
 use serde_json::{Map, Value};
 
@@ -29,6 +29,8 @@ pub struct AxumHttpConfig {
     pub idempotency: Option<Arc<dyn IdempotencyKeys>>,
     /// The run journal, to answer a key whose first request died before it answered.
     pub runs: Option<Arc<dyn RunJournal>>,
+    /// The app's Inertia shell and client build, for routes with `response.page`.
+    pub inertia: Option<Arc<Inertia>>,
 }
 
 impl std::fmt::Debug for AxumHttpConfig {
@@ -48,6 +50,7 @@ impl Default for AxumHttpConfig {
             log: Arc::new(NoopLogger),
             idempotency: None,
             runs: None,
+            inertia: None,
         }
     }
 }
@@ -113,9 +116,11 @@ pub fn openapi_router(doc: Value) -> Router {
     )
 }
 
+#[allow(clippy::too_many_arguments)] // each one is an axum extractor
 async fn handle_request(
     State(state): State<RouteState>,
     method: Method,
+    uri: Uri,
     peer: Option<ConnectInfo<SocketAddr>>,
     params: Option<Path<HashMap<String, String>>>,
     Query(query_pairs): Query<Vec<(String, String)>>,
@@ -146,6 +151,8 @@ async fn handle_request(
             let forwarded = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok());
             client_ip(peer.map(|ConnectInfo(addr)| addr.ip()), forwarded)
         }),
+        url: uri.path_and_query().map(|p| p.as_str().to_owned()),
+        inertia: state.config.inertia.clone(),
     };
     let ans = answer(&state.binding, &state.engine, &request, &options).await;
     let status = StatusCode::from_u16(ans.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);

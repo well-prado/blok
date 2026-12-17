@@ -530,8 +530,10 @@ mod tests {
                 concurrency: None,
                 on_error: None,
                 undo: None,
+                output: None,
             })],
             result: None,
+            response: None,
         };
         let (engine, _) = crate::EngineBuilder::new()
             .node(Arc::new(slow))

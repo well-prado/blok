@@ -111,6 +111,14 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
                 ON blok_workflow_plans (workflow_id, created_at_ms)",
         ],
     },
+    Migration {
+        version: 7,
+        name: "delayed_jobs",
+        statements: &[
+            // A job `queue/enqueue@1` put off (`delay`, `runAt`) is not claimed before then.
+            "ALTER TABLE blok_dispatch ADD COLUMN run_after_ms BIGINT",
+        ],
+    },
 ];
 
 /// Version 1: the DDL that existed before migrations, all `IF NOT EXISTS`, so a database created

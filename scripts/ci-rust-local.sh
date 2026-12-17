@@ -15,6 +15,8 @@ fi
 
 echo "==> [1/8] Checking formatting (rustfmt)"
 cargo fmt --all --check
+# System nodes are declared by blok-engine's build.rs, which `cargo fmt` does not follow.
+rustfmt --edition 2024 --check crates/blok-engine/src/nodes/*.rs
 
 echo "==> [2/8] Running strict Clippy (-D warnings)"
 cargo clippy $OFFLINE_FLAG --workspace --all-targets -- -D warnings

@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 
 use crate::handler::{
     AnswerOptions, CODE_RUN_RETRYING, HttpAnswer, HttpBinding, HttpRequest, build_request_payload,
-    error_to_answer, unwrap_http_response,
+    error_to_answer, respond,
 };
 
 /// The request header that names a request.
@@ -239,7 +239,7 @@ impl<'a> Once<'a> {
                 None => in_flight(&held.run_id),
             },
             Ok(Some(run)) => {
-                let ans = answer_of_run(self.binding, &run, self.options);
+                let ans = answer_of_run(self.binding, &run, self.request, self.options);
                 self.settle(&held, held_text, &ans).await;
                 replayed(ans)
             }
@@ -267,7 +267,7 @@ impl<'a> Once<'a> {
             .await;
         match outcome {
             Ok(out) => {
-                let ans = unwrap_http_response(self.binding.success, out);
+                let ans = respond(self.binding.success, out, self.request, self.options);
                 self.settle(record, text, &ans).await;
                 ans
             }
@@ -369,9 +369,15 @@ const fn is_open(status: RunStatus) -> bool {
 }
 
 /// The answer a run that is over would have given its request.
-fn answer_of_run(binding: &HttpBinding, run: &RunRecord, options: &AnswerOptions) -> HttpAnswer {
+fn answer_of_run(
+    binding: &HttpBinding,
+    run: &RunRecord,
+    request: &HttpRequest,
+    options: &AnswerOptions,
+) -> HttpAnswer {
     if run.status == RunStatus::Completed {
-        return unwrap_http_response(binding.success, run.output.clone().unwrap_or(Value::Null));
+        let out = run.output.clone().unwrap_or(Value::Null);
+        return respond(binding.success, out, request, options);
     }
     error_to_answer(binding, &error_of_text(run.error.as_deref()), options)
 }

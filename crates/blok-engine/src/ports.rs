@@ -615,6 +615,13 @@ pub trait StudioMetadataStore: Send + Sync {
 /// The code of a `ctx.sql` list whose statement touched other than its `expect`ed rows: the whole
 /// list rolled back, and retrying it changes nothing (ADR 0027).
 pub const CODE_SQL_EXPECT_FAILED: &str = "sql_expect_failed";
+/// A statement broke a constraint (NOT NULL, UNIQUE, a foreign key, CHECK): the same statement
+/// fails the same way every time, so it is an answer (a route maps it, `400` or `409`), never a
+/// retry.
+pub const CODE_SQL_CONSTRAINT_FAILED: &str = "sql_constraint_failed";
+/// A statement got a value it cannot take (SQLSTATE class 22: a day the calendar has not, a number
+/// out of range): the caller's input, never retried; a route maps it to 400.
+pub const CODE_SQL_INVALID_VALUE: &str = "sql_invalid_value";
 
 /// One parameterized statement a node runs on the project database (`$1, $2, …` placeholders).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -706,6 +713,50 @@ pub trait SqlGateway: Send + Sync {
     fn store_addr(&self) -> *const () {
         std::ptr::from_ref(self).cast()
     }
+}
+
+/// One outbound request of `http/request@1`; the adapter (reqwest, in `blok-server`) encodes
+/// `query` into the URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpCall {
+    pub method: String,
+    pub url: String,
+    pub query: Vec<(String, String)>,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<Vec<u8>>,
+    pub timeout_ms: u64,
+}
+
+/// A response, whatever its status.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpReply {
+    pub status: u16,
+    /// Lowercase names; a repeated header keeps each value.
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+/// Why no response came back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HttpFault {
+    /// The request never left (a bad URL, DNS, a refused connection): the receiver did nothing.
+    NotSent(String),
+    /// It may have reached the receiver (a timeout, a reset, a body that could not be read).
+    Lost(String),
+}
+
+/// Segregated Port: outbound HTTP, so the engine never links an HTTP client.
+/// Databases other than the project's, for `db/query@1` and `db/write@1` steps that bind a `db`
+/// connection (`{ "url": "postgres://..." }` or `mysql://...`): one pool per URL, kept by the host,
+/// and never given BLOK's own tables (ADR 0032).
+#[async_trait]
+pub trait ExternalSql: Send + Sync {
+    async fn gateway(&self, url: &str) -> Result<Arc<dyn SqlGateway>, BlokError>;
+}
+
+#[async_trait]
+pub trait HttpClient: Send + Sync {
+    async fn send(&self, call: HttpCall) -> Result<HttpReply, HttpFault>;
 }
 
 /// Segregated Port: telemetry span collector.

@@ -283,6 +283,10 @@ pub struct DevOptions {
     pub studio_dir: Option<PathBuf>,
     /// Node.js and Bun workers in a microVM (ADR 0026).
     pub vm: bool,
+    /// Queue, cron and durable-retry workers, as `serve --workers`.
+    // shortcut: they keep the engine dev booted with (a reload swaps only the router); restart dev
+    // after editing a queue or cron workflow, until the reloader restarts them too.
+    pub workers: bool,
 }
 
 /// `blokctl dev [--host 127.0.0.1] [--port 3000] [--db <url-or-path>] [--memory] [--studio-dir <path>] [--vm]`.
@@ -339,17 +343,19 @@ pub async fn cmd_dev(
         ServeApp::from(bundle)
     };
     app.router = Observability::mount(app.router, readiness);
+    let client = super::client::start_dev(project_dir, opts.port);
     let out = run_http_server(
         &opts.host,
         opts.port,
         "dev",
         &store_label,
         true,
-        false,
+        opts.workers,
         (1_000, 32),
         app,
     )
     .await;
+    super::client::stop_dev(client, project_dir).await;
     flush_traces(trace.as_ref()).await;
     out
 }
@@ -363,6 +369,8 @@ pub async fn cmd_serve(
     let project = BlokProjectConfig::load(project_dir)?;
     RuntimeManager::with_builtin_catalog()
         .assert_project_ready(&runtimes_probed_at_boot(&project.runtimes), probe)?;
+    // Started first, so the SSR server boots while the rest of the server does.
+    let ssr = super::client::start_ssr(project_dir)?;
     let retention_age = retention::age(project_dir)?;
     let db = opts
         .db
@@ -397,6 +405,9 @@ pub async fn cmd_serve(
         eprintln!("blok: {}", retention::describe(retention_age));
         retention_age.map(|age| parts.stores.sql.spawn_retention(age))
     });
+    if ssr.is_some() {
+        super::client::wait_ssr(&project_dir.join("public")).await;
+    }
     let out = run_http_server(
         &opts.host,
         opts.port,
@@ -410,6 +421,9 @@ pub async fn cmd_serve(
     .await;
     if let Some(Some(task)) = retention {
         task.abort();
+    }
+    if let Some(ssr) = ssr {
+        ssr.stop().await;
     }
     flush_traces(trace.as_ref()).await;
     out
@@ -497,7 +511,7 @@ fn idle_workers_line(workflows: &[(String, Workflow)]) -> String {
         return String::new();
     }
     format!(
-        "\n  Workers: OFF, so these never run: {} (serve --workers runs them)",
+        "\n  Workers: OFF, so these never run: {} (dev --workers or serve --workers runs them)",
         idle.join(", ")
     )
 }
@@ -880,6 +894,15 @@ pub(crate) async fn assemble_server(
     if let Some(polyglot) = &assembled.polyglot {
         parts.obs.watch_workers(polyglot);
     }
+    if parts.surface.enable_studio {
+        // dev: the page components' props follow each edit of a workflow.
+        let shapes = &assembled.shapes;
+        let _ = crate::workflow_types::write_page_types(
+            &parts.project_dir,
+            &assembled.workflows,
+            shapes,
+        );
+    }
     let engine = Arc::new(assembled.engine);
     let workflows = assembled.workflows;
     let builder = BlokServerBuilder::new(Arc::clone(&engine), workflows.clone(), assembled.shapes)
@@ -888,7 +911,14 @@ pub(crate) async fn assemble_server(
         .contracts(assembled.contracts)
         .project_runtimes(project.runtimes)
         .binary_probe(Arc::clone(&parts.probe));
-    let server = parts.finish(builder).build()?;
+    let secret = parts.surface.jwt_secret.clone();
+    let builder = with_inertia(
+        parts.finish(builder),
+        &parts.project_dir,
+        &workflows,
+        secret,
+    )?;
+    let server = builder.build()?;
     Ok(BuiltServerBundle {
         server,
         engine,
@@ -912,6 +942,37 @@ fn server_config(project: &BlokProjectConfig, surface: &Surface) -> ServerConfig
             .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true")),
         enforce_runtime_readiness: false,
     }
+}
+
+/// A project whose routes render Inertia pages gets its shell (`templates/app.html`, else the
+/// default) and serves its client build from `public/`, where the BLOK Vite plugin writes it.
+/// Its flash cookie is signed with the JWT secret, so every replica reads it (none: a key of
+/// this process's own); blok.json `inertia.errorPage` renders its failed pages.
+fn with_inertia(
+    builder: BlokServerBuilder,
+    project_dir: &Path,
+    workflows: &[(String, Workflow)],
+    secret: Option<String>,
+) -> Result<BlokServerBuilder, BlokError> {
+    let pages = workflows
+        .iter()
+        .any(|(_, wf)| wf.response.as_ref().is_some_and(|r| r.page.is_some()));
+    if !pages {
+        return Ok(builder);
+    }
+    let shell = std::fs::read_to_string(project_dir.join("templates/app.html")).ok();
+    let public = project_dir.join("public");
+    let error_page = BlokProjectConfig::load(project_dir)
+        .ok()
+        .and_then(|p| p.inertia.error_page);
+    let mut setup = blok_http::Inertia::new(shell, Some(public.clone()))
+        .and_then(|s| s.with_error_page(error_page))
+        .map_err(|msg| BlokError::invalid_input(msg, "cli.inertia"))?;
+    if let Some(secret) = secret {
+        setup = setup.with_secret(secret.as_bytes());
+    }
+    let setup = setup.with_ssr(Arc::new(super::client::SsrServer::new(&public)));
+    Ok(builder.inertia(setup).public_dir(public))
 }
 
 fn configure_web_options(mut builder: BlokServerBuilder, project_dir: &Path) -> BlokServerBuilder {

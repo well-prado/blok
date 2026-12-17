@@ -1,0 +1,124 @@
+//! ADR 0020: `ctx.sql` reads the Postgres columns sqlx's Any driver refuses. Times arrive as ISO
+//! 8601 text, `numeric`, `uuid` and enums as their exact text, `jsonb` and arrays as JSON values;
+//! in a list, a transaction block and a `db.read` read alike.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use blok_engine::{SqlExpect, SqlGateway, SqlStatement};
+use blok_store_sql::SqlStore;
+use serde_json::{Value, json};
+
+fn st(sql: &str, params: Value) -> SqlStatement {
+    let params = match params {
+        Value::Array(params) => params,
+        one => vec![one],
+    };
+    SqlStatement {
+        sql: sql.into(),
+        params,
+        expect: None,
+    }
+}
+
+fn row(t: &str) -> Value {
+    json!({
+        "id": 1,
+        "at": "2026-12-17T12:34:56.789+00:00",
+        "day": "2026-12-17",
+        "doc": {"a": [1, {"b": null}]},
+        "price": "1234.50",
+        "ref": "6f1c1b1e-0000-4000-8000-000000000001",
+        "tags": ["x", "y"],
+        "mood": "ok",
+        "note": "hi",
+        "table": t,
+    })
+}
+
+async fn setup(store: &SqlStore, t: &str) {
+    store
+        .run(&[
+            st(&format!("DROP TABLE IF EXISTS {t}"), json!([])),
+            st(&format!("DROP TYPE IF EXISTS {t}_mood"), json!([])),
+            st(
+                &format!("CREATE TYPE {t}_mood AS ENUM ('ok', 'sad')"),
+                json!([]),
+            ),
+            st(
+                &format!(
+                    "CREATE TABLE {t} (id bigint PRIMARY KEY, at timestamptz NOT NULL, \
+                     day date NOT NULL, doc jsonb NOT NULL, price numeric(12,2) NOT NULL, \
+                     ref uuid NOT NULL, tags text[] NOT NULL, mood {t}_mood NOT NULL, note text, \
+                     \"table\" text)"
+                ),
+                json!([]),
+            ),
+        ])
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn postgres_reads_times_json_numeric_uuid_arrays_and_enums_when_dsn_configured() {
+    let Ok(dsn) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let store = SqlStore::connect(&dsn).await.unwrap();
+    let t = format!("pg_types_{}", std::process::id());
+    setup(&store, &t).await;
+    let want = row(&t);
+
+    // A write that returns the row, checked by `expect`, ending in a `--` comment.
+    let mut insert = st(
+        &format!(
+            "INSERT INTO {t} VALUES ($1, '2026-12-17 12:34:56.789+00', '2026-12-17', \
+             '{{\"a\": [1, {{\"b\": null}}]}}', 1234.50, '6f1c1b1e-0000-4000-8000-000000000001', \
+             ARRAY['x','y'], 'ok', $2, $3) RETURNING * -- the new row"
+        ),
+        json!([1, "hi", t]),
+    );
+    insert.expect = Some(SqlExpect { rows: 1 });
+    let got = store.run(&[insert]).await.unwrap();
+    assert_eq!(Value::Object(got[0].rows[0].clone()), want);
+
+    let select = st(&format!("SELECT * FROM {t} WHERE id = $1;"), json!([1]));
+    let got = store.run(std::slice::from_ref(&select)).await.unwrap();
+    assert_eq!(Value::Object(got[0].rows[0].clone()), want);
+
+    // `db.read` (read-only connections) and a transaction block read it the same way.
+    let got = store.read(std::slice::from_ref(&select)).await.unwrap();
+    assert_eq!(Value::Object(got[0].rows[0].clone()), want);
+    let tx = store.begin().await.unwrap();
+    let got = tx.run(std::slice::from_ref(&select), false).await.unwrap();
+    assert_eq!(Value::Object(got[0].rows[0].clone()), want);
+    let got = tx.run(std::slice::from_ref(&select), true).await.unwrap();
+    assert_eq!(Value::Object(got[0].rows[0].clone()), want);
+    tx.commit(None).await.unwrap();
+
+    // A write led by a `WITH` that locks the row it changes.
+    let update = st(
+        &format!(
+            "WITH chosen AS (SELECT id FROM {t} WHERE id = $1 FOR UPDATE) \
+             UPDATE {t} SET day = day + 1 FROM chosen WHERE {t}.id = chosen.id \
+             RETURNING {t}.day, {t}.at, {t}.id"
+        ),
+        json!([1]),
+    );
+    let got = store.run(&[update]).await.unwrap();
+    assert_eq!(
+        Value::Object(got[0].rows[0].clone()),
+        json!({"day": "2026-12-18", "at": want["at"], "id": 1})
+    );
+
+    // A statement the database refuses still fails with its own error.
+    let missing = st(&format!("SELECT at FROM {t}_missing"), json!([]));
+    let err = store.run(&[missing]).await.unwrap_err();
+    assert!(err.message.contains("does not exist"), "{}", err.message);
+
+    store
+        .run(&[
+            st(&format!("DROP TABLE {t}"), json!([])),
+            st(&format!("DROP TYPE {t}_mood"), json!([])),
+        ])
+        .await
+        .unwrap();
+}
