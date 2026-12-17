@@ -47,6 +47,23 @@ impl ProjectDefaultsConfig {
     }
 }
 
+/// `"inertia"` in blok.json: props every page shares (`${}` templates, a page's own result wins)
+/// and the component that renders a failed page (`{ status, error, message }` as props).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectInertiaConfig {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub share: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_page: Option<String>,
+}
+
+impl ProjectInertiaConfig {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Root project manifest saved at `blok.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -59,6 +76,8 @@ pub struct BlokProjectConfig {
     pub observability: ProjectObservabilityConfig,
     #[serde(default, skip_serializing_if = "ProjectDefaultsConfig::is_empty")]
     pub defaults: ProjectDefaultsConfig,
+    #[serde(default, skip_serializing_if = "ProjectInertiaConfig::is_empty")]
+    pub inertia: ProjectInertiaConfig,
     /// Process environment variables workflows may read as `${env.NAME}`, besides every
     /// `BLOK_PUBLIC_*` variable. Nothing else from the process environment reaches a workflow:
     /// secrets belong in node `connections` (S10), never in `env`.
@@ -207,9 +226,12 @@ fn load_named_files(root: &Path, suffix: &str) -> Result<BTreeMap<String, String
 /// compiling (ADR 0023): its node paths name the project's nodes, `shop::create_order` for
 /// `shop/create-order@1`.
 fn load_workflows(project_dir: &Path, loaded: &mut LoadedProject) -> Result<(), BlokError> {
-    let default_http_errors = BlokProjectConfig::load(project_dir)
-        .map(|p| p.defaults.http_errors)
+    let config = BlokProjectConfig::load(project_dir).ok();
+    let default_http_errors = config
+        .as_ref()
+        .map(|p| p.defaults.http_errors.clone())
         .unwrap_or_default();
+    let shared = config.map(|p| p.inertia.share).unwrap_or_default();
     // A node's Rust path (`shop::create_order`) and TypeScript path (`shop.createOrder`) never
     // collide. shortcut: two ids with the same path (`a/b-c@1`, `a/b_c@1`): the later one wins.
     let node_paths: BTreeMap<String, String> = loaded
@@ -239,6 +261,14 @@ fn load_workflows(project_dir: &Path, loaded: &mut LoadedProject) -> Result<(), 
                 http.errors.entry(code.clone()).or_insert(*status);
             }
         }
+        if let Some(response) = wf.response.as_mut().filter(|r| r.page.is_some()) {
+            for (name, template) in &shared {
+                response
+                    .share
+                    .entry(name.clone())
+                    .or_insert_with(|| template.clone());
+            }
+        }
         let id =
             given_id.unwrap_or_else(|| workflow_id(&workflow_key_from_path(&wf_root, &path), &wf));
         if loaded.workflows.iter().any(|(taken, _)| *taken == id) {
@@ -250,9 +280,6 @@ fn load_workflows(project_dir: &Path, loaded: &mut LoadedProject) -> Result<(), 
     Ok(())
 }
 
-/// A workflow file's workflow and its `id` option: JSON, the `#[workflow]` of a `.rs` file, or
-/// the `export default workflow(..)` of a `.ts` file; `None` for a `.rs` or `.ts` file without
-/// one, such as a module of shared types.
 /// Resolves the `$ref`s in every step's `output` schema, as in a contract; nowhere else, since
 /// inputs are data and may hold a `$ref` key of their own.
 fn resolve_output_refs(doc: &mut Value, path: &Path, project_dir: &Path) -> Result<(), BlokError> {
@@ -274,6 +301,9 @@ fn resolve_output_refs(doc: &mut Value, path: &Path, project_dir: &Path) -> Resu
     }
 }
 
+/// A workflow file's workflow and its `id` option: JSON, the `#[workflow]` of a `.rs` file, or
+/// the `export default workflow(..)` of a `.ts` file; `None` for a `.rs` or `.ts` file without
+/// one, such as a module of shared types.
 fn read_workflow(
     path: &Path,
     raw: &str,
@@ -358,6 +388,8 @@ fn response_schema() -> Value {
                 "description": "The Inertia page component this route renders (\"Orders/Show\"); \"result\" is its props."
             },
             "props": page_props_schema(),
+            "share": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Props every page shares (${} templates); the result wins. blok.json inertia.share fills them in." },
+            "flash": { "type": "object", "additionalProperties": { "type": "string" }, "description": "One-shot messages for the next page (${} templates), in its page object's flash." },
             "redirect": {
                 "type": "string",
                 "description": "A path on this site to send the browser to instead (\"/orders/${order.id}\"): 302, or 303 after PUT, PATCH or DELETE."
@@ -666,6 +698,41 @@ mod tests {
         std::fs::write(&file, wf("../../../schemas/gone.json")).unwrap();
         let err = load_project_units(&dir).unwrap_err();
         assert!(err.message.contains("gone.json"), "{err}");
+    }
+
+    #[test]
+    fn blok_json_inertia_share_reaches_every_page_and_only_pages() {
+        let dir = std::env::temp_dir().join(format!("blok-share-{}", std::process::id()));
+        for (name, response) in [
+            ("show", r#"{"page":"Orders/Show","share":{"app":"Mine"}}"#),
+            ("api", r#"{"headers":{"x-a":"1"}}"#),
+        ] {
+            let wf_dir = dir.join(format!("workflows/v1/{name}"));
+            std::fs::create_dir_all(&wf_dir).unwrap();
+            let wf = format!(
+                r#"{{"name":"{name}","version":"1.0.0","trigger":{{"http":{{"method":"GET","path":"/{name}"}}}},
+                "steps":[{{"name":"m","node":"data/map@1","inputs":{{"a":1}}}}],"result":"${{m}}","response":{response}}}"#
+            );
+            std::fs::write(wf_dir.join(format!("{name}.json")), wf).unwrap();
+        }
+        std::fs::write(
+            dir.join("blok.json"),
+            r#"{"name":"shop","version":"1.0.0","inertia":{"share":{"app":"Loja","year":"2026"}}}"#,
+        )
+        .unwrap();
+        let loaded = load_project_units(&dir).unwrap();
+        let share = |name: &str| {
+            let (_, wf) = loaded
+                .workflows
+                .iter()
+                .find(|(_, w)| w.name == name)
+                .unwrap();
+            wf.response.as_ref().unwrap().share.clone()
+        };
+        let page = share("show");
+        assert_eq!(page["app"], "Mine");
+        assert_eq!(page["year"], "2026");
+        assert!(share("api").is_empty());
     }
 
     #[test]

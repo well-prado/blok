@@ -1184,7 +1184,11 @@ impl Engine {
                                 Lookup::Absent => String::new(),
                             },
                         };
-                        return Err(BlokError::business(&fail.fail, msg, wf_id));
+                        let err = BlokError::business(&fail.fail, msg, wf_id);
+                        return Err(match &fail.field {
+                            Some(field) => err.with_details(serde_json::json!({ "field": field })),
+                            None => err,
+                        });
                     }
                     Entry::Wait(wait) => {
                         let wait_key = wait_key(options, wait, idx);

@@ -126,6 +126,7 @@ fn init_project(
         runtimes: rt_cfg.clone(),
         observability: ProjectObservabilityConfig::default(),
         defaults: ProjectDefaultsConfig::default(),
+        inertia: crate::project::ProjectInertiaConfig::default(),
         env: Vec::new(),
         retention: None,
         redact: Vec::new(),

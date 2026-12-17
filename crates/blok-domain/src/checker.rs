@@ -1089,21 +1089,7 @@ impl<'a> WorkflowChecker<'a> {
                     .to_owned(),
             );
         }
-        if let Some(page) = response
-            .page
-            .as_deref()
-            .filter(|p| !crate::response::is_component(p))
-        {
-            self.problems.push(format!(
-                "response page \"{page}\": is not a component name (`Orders/Show`: letters, digits, `_` and `-`, joined by `/`)."
-            ));
-        }
-        if !response.props.is_empty() && response.page.is_none() {
-            self.problems.push(
-                "response props: only a page has props; set \"page\" or remove \"props\"."
-                    .to_owned(),
-            );
-        }
+        self.check_page(response, visible);
         if let Some(to) = &response.redirect {
             self.check_value(
                 &Value::String(to.clone()),
@@ -1137,6 +1123,32 @@ impl<'a> WorkflowChecker<'a> {
                 &at,
                 LOOSE,
             );
+        }
+    }
+
+    /// A page's component, and its props, shared props and flash templates.
+    fn check_page(&mut self, response: &crate::HttpResponse, visible: &Visible) {
+        if let Some(page) = response
+            .page
+            .as_deref()
+            .filter(|p| !crate::response::is_component(p))
+        {
+            self.problems.push(format!(
+                "response page \"{page}\": is not a component name (`Orders/Show`: letters, digits, `_` and `-`, joined by `/`)."
+            ));
+        }
+        let has_props = !response.props.is_empty() || !response.share.is_empty();
+        if has_props && response.page.is_none() {
+            self.problems.push(
+                "response props: only a page has props; set \"page\" or remove \"props\" and \"share\"."
+                    .to_owned(),
+            );
+        }
+        for (kind, map) in [("share", &response.share), ("flash", &response.flash)] {
+            for (name, value) in map {
+                let at = format!("response {kind} \"{name}\"");
+                self.check_value(&Value::String(value.clone()), None, visible, &at, LOOSE);
+            }
         }
     }
 

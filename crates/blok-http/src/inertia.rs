@@ -9,14 +9,22 @@
 //! back, and labels merge, prepend, deep-merge, match-on and scroll props, as the protocol names
 //! them; a step reads `${request.wants.<prop>}` to compute a held-back prop only when it ships.
 //!
-//! shortcut: no shared props, flash, error bags or SSR yet; they come in the next parts of the
-//! port. `encryptHistory`, `clearHistory` and expiring once props are left out until an app asks.
+//! A page app keeps `"flash"` messages and a failed form's errors for the next page in a signed
+//! cookie, merges `"share"` props under every page's result, renders its failed pages with
+//! blok.json `inertia.errorPage`, and refuses a write another site's page sent.
+//!
+//! shortcut: no SSR yet; it comes in the next part of the port. `encryptHistory`,
+//! `clearHistory`, expiring once props and trusted cross-origin callers are left out until an
+//! app asks.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use blok_domain::PageProps;
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64URL;
+use blok_domain::{BlokError, PageProps};
 use blok_engine::Logger;
+use ring::hmac;
 use serde_json::{Map, Value, json};
 
 use crate::handler::{HttpAnswer, HttpRequest};
@@ -49,11 +57,18 @@ pub const DEFAULT_SHELL: &str = "<!DOCTYPE html>
 const DESCRIPTOR_FILE: &str = ".blok-vite.json";
 const VERSION_FILE: &str = ".blok-asset-version";
 
-/// The app's Inertia setup: its HTML shell and where its client build lives.
+/// The cookie that carries flash messages and a failed form's errors to the next page.
+const FLASH_COOKIE: &str = "blok_flash";
+const FLASH_ATTRS: &str = "Path=/; HttpOnly; Secure; SameSite=Lax";
+
+/// The app's Inertia setup: its HTML shell, where its client build lives, the component of its
+/// error page and the key its flash cookie is signed with.
 #[derive(Debug, Clone)]
 pub struct Inertia {
     shell: String,
     assets_dir: Option<PathBuf>,
+    error_page: Option<String>,
+    key: Option<hmac::Key>,
 }
 
 impl Default for Inertia {
@@ -61,8 +76,19 @@ impl Default for Inertia {
         Self {
             shell: DEFAULT_SHELL.to_owned(),
             assets_dir: None,
+            error_page: None,
+            key: process_key(),
         }
     }
+}
+
+/// A key for this process alone, when the app gives none (a flash set on one replica is not
+/// read on another); `None` if the OS has no randomness to give, and then no flash is kept.
+fn process_key() -> Option<hmac::Key> {
+    use ring::rand::SecureRandom as _;
+    let mut bytes = [0u8; 32];
+    ring::rand::SystemRandom::new().fill(&mut bytes).ok()?;
+    Some(hmac::Key::new(hmac::HMAC_SHA256, &bytes))
 }
 
 impl Inertia {
@@ -74,7 +100,54 @@ impl Inertia {
                 "templates/app.html has no {APP_MARKER}, so the app has nowhere to mount. Put it in the <body>."
             ));
         }
-        Ok(Self { shell, assets_dir })
+        Ok(Self {
+            shell,
+            assets_dir,
+            ..Self::default()
+        })
+    }
+
+    /// The component a failed page renders with `{ status, error, message }` as its props.
+    pub fn with_error_page(mut self, component: Option<String>) -> Result<Self, String> {
+        if let Some(bad) = component
+            .as_deref()
+            .filter(|c| !blok_domain::response::is_component(c))
+        {
+            return Err(format!(
+                "blok.json inertia.errorPage \"{bad}\" is not a component name (`Errors/Show`)."
+            ));
+        }
+        self.error_page = component;
+        Ok(self)
+    }
+
+    /// Signs the flash cookie with `secret`, which every replica shares.
+    #[must_use]
+    pub fn with_secret(mut self, secret: &[u8]) -> Self {
+        self.key = Some(hmac::Key::new(hmac::HMAC_SHA256, secret));
+        self
+    }
+
+    /// The `Set-Cookie` line that carries `saved` to the next page.
+    pub(crate) fn flash_cookie(&self, saved: &Value) -> Option<String> {
+        let body = B64URL.encode(saved.to_string());
+        let tag = B64URL.encode(hmac::sign(self.key.as_ref()?, body.as_bytes()));
+        Some(format!(
+            "{FLASH_COOKIE}={body}.{tag}; Max-Age=300; {FLASH_ATTRS}"
+        ))
+    }
+
+    /// What the request's flash cookie saved, if it carries one this app signed.
+    fn read_flash(&self, request: &HttpRequest) -> Option<Map<String, Value>> {
+        let cookies = crate::handler::request_cookies(request);
+        let (body, tag) = cookies.get(FLASH_COOKIE)?.as_str()?.split_once('.')?;
+        let tag = B64URL.decode(tag).ok()?;
+        hmac::verify(self.key.as_ref()?, body.as_bytes(), &tag).ok()?;
+        let saved = serde_json::from_slice::<Value>(&B64URL.decode(body).ok()?).ok()?;
+        match saved {
+            Value::Object(map) => Some(map),
+            _ => None,
+        }
     }
 
     /// The client build's version: `.blok-asset-version` beside the bundle, `""` (untracked)
@@ -422,7 +495,11 @@ pub(crate) fn page(
             props.remove(&prop);
         }
     }
+    let flash = take_flash(at, setup, &mut props, &mut headers);
     let mut page = prop_fields(at, rules, &props);
+    if let Some(flash) = flash {
+        page.insert("flash".to_owned(), flash);
+    }
     page.extend([
         ("component".to_owned(), json!(component)),
         ("props".to_owned(), Value::Object(props)),
@@ -455,6 +532,167 @@ pub(crate) fn page(
         body: Value::Null,
         raw_body: Some(html.into_bytes()),
     }
+}
+
+/// What the flash cookie saved for this page: its messages (the page object's `flash`), and a
+/// failed form's errors as `errors`, under the form's error bag if it named one. The cookie is
+/// spent, unless this is a prefetch.
+fn take_flash(
+    at: &Visit,
+    setup: &Inertia,
+    props: &mut Map<String, Value>,
+    headers: &mut Vec<(String, String)>,
+) -> Option<Value> {
+    if header(at.request, "purpose") == Some("prefetch") {
+        return None;
+    }
+    let mut saved = setup.read_flash(at.request)?;
+    let spent = format!("{FLASH_COOKIE}=; Max-Age=0; {FLASH_ATTRS}");
+    headers.push(("Set-Cookie".to_owned(), spent));
+    if let Some(errors) = saved.remove("errors") {
+        let errors = match saved.remove("bag") {
+            Some(Value::String(bag)) => Value::Object(Map::from_iter([(bag, errors)])),
+            _ => errors,
+        };
+        props.insert("errors".to_owned(), errors);
+    }
+    saved
+        .remove("flash")
+        .filter(|f| f.as_object().is_some_and(|m| !m.is_empty()))
+}
+
+/// A page app's failed run. A form an Inertia visit sent (not a GET) that failed with 400, 409
+/// or 422 goes back where it came from, its message kept for that page as `errors.<field>` (the
+/// fail's `field`, else its code); a page route, or any Inertia visit, renders the app's error
+/// page; a browser's first visit to a failed page without one gets plain HTML, not JSON.
+pub(crate) fn failed(
+    ans: HttpAnswer,
+    err: &BlokError,
+    page_route: bool,
+    request: &HttpRequest,
+    (setup, url): (&Inertia, &str),
+    log: &dyn Logger,
+) -> HttpAnswer {
+    let inertia = is_inertia(request);
+    let get = ["GET", "HEAD"].contains(&request.method.to_ascii_uppercase().as_str());
+    if inertia && !get && [400, 409, 422].contains(&ans.status) {
+        return back_with_errors(ans, err, request, setup);
+    }
+    if !(page_route || inertia) {
+        return ans;
+    }
+    match &setup.error_page {
+        Some(component) => {
+            let props = json!({
+                "status": ans.status,
+                "error": ans.body.get("error"),
+                "message": ans.body.get("message"),
+            });
+            let at = Visit::of(request, component);
+            let ans = HttpAnswer {
+                body: props,
+                raw_body: None,
+                ..ans
+            };
+            page(ans, &at, &PageProps::default(), url, setup, log)
+        }
+        None if !inertia => error_html(ans),
+        None => ans,
+    }
+}
+
+fn back_with_errors(
+    ans: HttpAnswer,
+    err: &BlokError,
+    request: &HttpRequest,
+    setup: &Inertia,
+) -> HttpAnswer {
+    let field = err
+        .extra
+        .as_ref()
+        .and_then(|x| x.details.as_ref())
+        .and_then(|d| d.get("field"))
+        .and_then(Value::as_str)
+        .unwrap_or(&err.code);
+    let message = ans.body.get("message").cloned().unwrap_or(Value::Null);
+    let mut saved = json!({ "errors": Map::from_iter([(field.to_owned(), message)]) });
+    if let Some(bag) = header(request, "x-inertia-error-bag") {
+        saved["bag"] = json!(bag);
+    }
+    let mut headers = ans.headers;
+    if let Some(line) = setup.flash_cookie(&saved) {
+        headers.push(("Set-Cookie".to_owned(), line));
+    }
+    redirect(headers, &back(request), request)
+}
+
+/// Where a failed form goes back to: the page that sent it (`Referer`, on this host), else `/`.
+fn back(request: &HttpRequest) -> String {
+    let referer = header(request, "referer").unwrap_or("/");
+    let host = header(request, "host").unwrap_or_default();
+    let path = match ["https://", "http://"]
+        .iter()
+        .find_map(|scheme| referer.strip_prefix(scheme))
+    {
+        Some(rest) if !host.is_empty() => rest.strip_prefix(host),
+        Some(_) => None,
+        None => Some(referer),
+    };
+    path.filter(|p| blok_domain::response::is_local_path(p))
+        .unwrap_or("/")
+        .to_owned()
+}
+
+/// A failed page as plain HTML, for a browser's first visit when the app has no error page.
+fn error_html(ans: HttpAnswer) -> HttpAnswer {
+    let message = ans
+        .body
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("The request failed.");
+    let status = ans.status;
+    let html = format!(
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\" /><title>{status}</title></head>\n<body><h1>{status}</h1><p>{}</p></body>\n</html>\n",
+        text_escape(message)
+    );
+    let mut headers = ans.headers;
+    headers.push((
+        "Content-Type".to_owned(),
+        "text/html; charset=utf-8".to_owned(),
+    ));
+    HttpAnswer {
+        status,
+        headers,
+        body: Value::Null,
+        raw_body: Some(html.into_bytes()),
+    }
+}
+
+fn text_escape(text: &str) -> String {
+    attr(text).replace('>', "&gt;").replace('\'', "&#39;")
+}
+
+/// A page app refuses a write that another site's page sent (CSRF), as Go's
+/// `CrossOriginProtection` does: a browser says where a request comes from in `Sec-Fetch-Site`,
+/// or else in `Origin`; a client that sends neither (curl, a server) is no browser and passes.
+pub(crate) fn cross_origin(request: &HttpRequest) -> Option<HttpAnswer> {
+    let method = request.method.to_ascii_uppercase();
+    if ["GET", "HEAD", "OPTIONS"].contains(&method.as_str()) {
+        return None;
+    }
+    let allowed = match header(request, "sec-fetch-site") {
+        Some(site) => site == "same-origin" || site == "none",
+        None => header(request, "origin").is_none_or(|origin| {
+            let host = origin.split_once("://").map_or(origin, |(_, h)| h);
+            header(request, "host") == Some(host)
+        }),
+    };
+    (!allowed).then(|| {
+        HttpAnswer::json(
+            403,
+            json!({ "error": "cross_origin_request", "message": "A page on another site sent this request." }),
+        )
+    })
 }
 
 fn not_an_object(component: &str) -> HttpAnswer {

@@ -267,6 +267,10 @@ pub struct FailEntry {
     pub fail: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// The form field the error belongs to: a page app's failed form shows the message under it
+    /// (`errors.<field>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
     #[serde(rename = "if", skip_serializing_if = "Option::is_none")]
     pub condition: Option<String>,
 }

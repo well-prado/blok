@@ -892,7 +892,13 @@ pub(crate) async fn assemble_server(
         .contracts(assembled.contracts)
         .project_runtimes(project.runtimes)
         .binary_probe(Arc::clone(&parts.probe));
-    let builder = with_inertia(parts.finish(builder), &parts.project_dir, &workflows)?;
+    let secret = parts.surface.jwt_secret.clone();
+    let builder = with_inertia(
+        parts.finish(builder),
+        &parts.project_dir,
+        &workflows,
+        secret,
+    )?;
     let server = builder.build()?;
     Ok(BuiltServerBundle {
         server,
@@ -921,10 +927,13 @@ fn server_config(project: &BlokProjectConfig, surface: &Surface) -> ServerConfig
 
 /// A project whose routes render Inertia pages gets its shell (`templates/app.html`, else the
 /// default) and serves its client build from `public/`, where the BLOK Vite plugin writes it.
+/// Its flash cookie is signed with the JWT secret, so every replica reads it (none: a key of
+/// this process's own); blok.json `inertia.errorPage` renders its failed pages.
 fn with_inertia(
     builder: BlokServerBuilder,
     project_dir: &Path,
     workflows: &[(String, Workflow)],
+    secret: Option<String>,
 ) -> Result<BlokServerBuilder, BlokError> {
     let pages = workflows
         .iter()
@@ -934,8 +943,15 @@ fn with_inertia(
     }
     let shell = std::fs::read_to_string(project_dir.join("templates/app.html")).ok();
     let public = project_dir.join("public");
-    let setup = blok_http::Inertia::new(shell, Some(public.clone()))
+    let error_page = BlokProjectConfig::load(project_dir)
+        .ok()
+        .and_then(|p| p.inertia.error_page);
+    let mut setup = blok_http::Inertia::new(shell, Some(public.clone()))
+        .and_then(|s| s.with_error_page(error_page))
         .map_err(|msg| BlokError::invalid_input(msg, "cli.inertia"))?;
+    if let Some(secret) = secret {
+        setup = setup.with_secret(secret.as_bytes());
+    }
     Ok(builder.inertia(setup).public_dir(public))
 }
 

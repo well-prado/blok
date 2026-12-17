@@ -547,3 +547,214 @@ fn the_checker_refuses_props_on_a_route_with_no_page() {
         .unwrap_or_default();
     assert!(problems.contains("only a page has props"), "{problems}");
 }
+
+// --- Part 3: flash, a failed form's errors, shared props, error pages, cross-origin writes
+// (BLOK 2's flash, shared, error-pages and security tests). ---
+
+fn route_of(wf: Value) -> Route {
+    let wf: Workflow = serde_json::from_value(wf).unwrap();
+    let (engine, _) = EngineBuilder::new()
+        .workflow("workflows/orders-show@1", wf.clone())
+        .build()
+        .unwrap();
+    Route { engine, wf }
+}
+
+/// A route that fails with `email_taken` (409, on the `email` field) when the note is `taken`,
+/// and `order_gone` (404) when it is `gone`.
+fn failing(method: &str, response: &Value) -> Route {
+    route_of(json!({
+        "name": "orders-show", "version": "1.0.0",
+        "trigger": { "http": { "method": method, "path": "/orders/:id",
+            "errors": { "email_taken": 409, "order_gone": 404 } } },
+        "steps": [
+            { "fail": "email_taken", "message": "Esse e-mail já tem conta.", "field": "email",
+              "if": "${request.query.note} == 'taken'" },
+            { "fail": "order_gone", "message": "<b>Nenhum</b> pedido.",
+              "if": "${request.query.note} == 'gone'" },
+            { "name": "props", "node": "data/map@1", "inputs": { "ok": true } }
+        ],
+        "result": "${props}",
+        "response": response
+    }))
+}
+
+fn set_cookie(ans: &HttpAnswer) -> String {
+    let line = header(ans, "set-cookie").unwrap();
+    line.split(';').next().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn a_flash_rides_a_signed_cookie_to_the_next_page_once() {
+    let setup = Inertia::default().with_secret(b"s3cret");
+    let save = route(
+        "POST",
+        &json!({ "redirect": "/orders/7", "flash": { "success": "Pedido ${request.params.id} salvo." } }),
+    );
+    let ans = call(&save, &request("POST", &[], ""), Some(setup.clone())).await;
+    assert_eq!(ans.status, 302);
+    let cookie = set_cookie(&ans);
+    assert!(cookie.starts_with("blok_flash="), "{cookie}");
+    let show = |cookie: &str| request("GET", &[("x-inertia", "true"), ("cookie", cookie)], "");
+    let ans = call(&page_route(), &show(&cookie), Some(setup.clone())).await;
+    assert_eq!(ans.body["flash"], json!({ "success": "Pedido 7 salvo." }));
+    assert_eq!(
+        header(&ans, "set-cookie"),
+        Some("blok_flash=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax")
+    );
+    // A forged signature, or another app's key, shows nothing.
+    let (body, _) = cookie.split_once('.').unwrap();
+    let forged = format!("{body}.AAAA");
+    let ans = call(&page_route(), &show(&forged), Some(setup)).await;
+    assert!(ans.body.get("flash").is_none(), "{}", ans.body);
+    let other = Inertia::default().with_secret(b"other");
+    let ans = call(&page_route(), &show(&cookie), Some(other)).await;
+    assert!(ans.body.get("flash").is_none(), "{}", ans.body);
+}
+
+#[tokio::test]
+async fn a_failed_form_goes_back_with_its_error_under_the_field() {
+    let setup = Inertia::default().with_secret(b"s3cret");
+    let form = failing("POST", &json!({ "redirect": "/orders/7" }));
+    let sent = [
+        ("x-inertia", "true"),
+        ("referer", "https://shop.test/signup?step=2"),
+        ("host", "shop.test"),
+        ("x-inertia-error-bag", "signup"),
+    ];
+    let ans = call(&form, &request("POST", &sent, "taken"), Some(setup.clone())).await;
+    assert_eq!(
+        (ans.status, header(&ans, "location")),
+        (302, Some("/signup?step=2"))
+    );
+    let cookie = set_cookie(&ans);
+    let next = request("GET", &[("x-inertia", "true"), ("cookie", &cookie)], "");
+    let ans = call(&page_route(), &next, Some(setup.clone())).await;
+    assert_eq!(
+        ans.body["props"]["errors"],
+        json!({ "signup": { "email": "Esse e-mail já tem conta." } })
+    );
+    // From another site's page it goes back home; after a PUT, with 303.
+    let put = failing("PUT", &json!({ "redirect": "/orders/7" }));
+    let off = [
+        ("x-inertia", "true"),
+        ("referer", "https://shop.test.evil.test/x"),
+        ("host", "shop.test"),
+    ];
+    let ans = call(&put, &request("PUT", &off, "taken"), Some(setup.clone())).await;
+    assert_eq!((ans.status, header(&ans, "location")), (303, Some("/")));
+    // Not an Inertia visit: the JSON error, as before.
+    let ans = call(&form, &request("POST", &[], "taken"), Some(setup)).await;
+    assert_eq!(
+        (ans.status, &ans.body["error"]),
+        (409, &json!("email_taken"))
+    );
+}
+
+#[tokio::test]
+async fn shared_props_join_every_page_and_the_result_wins() {
+    let shared = route(
+        "GET",
+        &json!({ "page": "Orders/Show", "share": {
+            "app": "Loja", "user": "${request.query.note}", "none": "${request.query.nada}" } }),
+    );
+    let ans = call(
+        &shared,
+        &request("GET", &[("x-inertia", "true")], "x"),
+        None,
+    )
+    .await;
+    assert_eq!(ans.body["props"]["app"], "Loja");
+    assert_eq!(ans.body["props"]["user"]["name"], "Ana");
+    assert!(ans.body["props"].get("none").is_none(), "{}", ans.body);
+    let wf = workflow("GET", &json!({ "share": { "app": "Loja" } }));
+    let problems = EngineBuilder::new()
+        .workflow("workflows/orders-show@1", wf)
+        .build()
+        .err()
+        .map(|e| e.join("\n"))
+        .unwrap_or_default();
+    assert!(problems.contains("only a page has props"), "{problems}");
+}
+
+#[tokio::test]
+async fn a_failed_page_renders_the_error_page_or_plain_html() {
+    let page = failing("GET", &json!({ "page": "Orders/Show" }));
+    let setup = Inertia::default()
+        .with_error_page(Some("Errors/Show".to_owned()))
+        .unwrap();
+    let visit = request("GET", &[("x-inertia", "true")], "gone");
+    let ans = call(&page, &visit, Some(setup.clone())).await;
+    assert_eq!(
+        (ans.status, &ans.body["component"]),
+        (404, &json!("Errors/Show"))
+    );
+    assert_eq!(
+        ans.body["props"],
+        json!({ "status": 404, "error": "order_gone", "message": "<b>Nenhum</b> pedido.", "errors": {} })
+    );
+    let ans = call(&page, &request("GET", &[], "gone"), Some(setup)).await;
+    assert_eq!(ans.status, 404);
+    assert_eq!(boot_page(&text(&ans))["component"], "Errors/Show");
+    // Without an error page: plain, escaped HTML for a browser, JSON for an Inertia visit.
+    let plain = Inertia::default();
+    let ans = call(&page, &request("GET", &[], "gone"), Some(plain.clone())).await;
+    assert_eq!(
+        header(&ans, "content-type"),
+        Some("text/html; charset=utf-8")
+    );
+    assert!(
+        text(&ans).contains("<p>&lt;b&gt;Nenhum&lt;/b&gt; pedido.</p>"),
+        "{}",
+        text(&ans)
+    );
+    let ans = call(&page, &visit, Some(plain)).await;
+    assert_eq!(ans.body["error"], "order_gone");
+    assert!(
+        Inertia::default()
+            .with_error_page(Some("../x".to_owned()))
+            .is_err()
+    );
+}
+
+async fn status(
+    route: &Route,
+    method: &str,
+    headers: &[(&str, &str)],
+    setup: Option<Inertia>,
+) -> u16 {
+    call(route, &request(method, headers, ""), setup)
+        .await
+        .status
+}
+
+#[tokio::test]
+async fn a_page_app_refuses_a_write_another_site_sent() {
+    let form = route("POST", &json!({ "redirect": "/orders/7" }));
+    let app = Some(Inertia::default());
+    for (headers, want) in [
+        (vec![], 302),
+        (vec![("sec-fetch-site", "same-origin")], 302),
+        (vec![("sec-fetch-site", "none")], 302),
+        (vec![("sec-fetch-site", "cross-site")], 403),
+        (vec![("sec-fetch-site", "same-site")], 403),
+        (
+            vec![("origin", "https://evil.test"), ("host", "shop.test")],
+            403,
+        ),
+        (
+            vec![("origin", "https://shop.test"), ("host", "shop.test")],
+            302,
+        ),
+    ] {
+        assert_eq!(
+            status(&form, "POST", &headers, app.clone()).await,
+            want,
+            "{headers:?}"
+        );
+    }
+    let cross = [("sec-fetch-site", "cross-site")];
+    assert_eq!(status(&page_route(), "GET", &cross, app).await, 200);
+    // An app without pages takes cross-origin writes (CORS is its call).
+    assert_eq!(status(&form, "POST", &cross, None).await, 302);
+}

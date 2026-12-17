@@ -20,6 +20,14 @@ pub struct HttpResponse {
     /// How the page's props load and merge.
     #[serde(default, skip_serializing_if = "PageProps::is_empty")]
     pub props: PageProps,
+    /// Props every page shares, `${}` templates (blok.json `inertia.share` fills them in); the
+    /// page's own `result` wins over a shared prop of the same name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub share: BTreeMap<String, String>,
+    /// One-shot messages for the next page the browser renders (`{ "success": "Saved." }`),
+    /// `${}` templates; they ride a signed cookie into that page object's `flash`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub flash: BTreeMap<String, String>,
     /// A path on this site to send the browser to instead (a `${}` template; one that renders to
     /// nothing redirects nowhere): 302, or 303 after PUT, PATCH or DELETE.
     #[serde(default, skip_serializing_if = "Option::is_none")]

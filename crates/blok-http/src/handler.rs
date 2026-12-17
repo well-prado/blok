@@ -240,6 +240,11 @@ pub async fn answer(
     request: &HttpRequest,
     options: &AnswerOptions,
 ) -> HttpAnswer {
+    if options.inertia.is_some()
+        && let Some(refused) = inertia::cross_origin(request)
+    {
+        return refused;
+    }
     if let Some(sig_err) = check_signature(binding, request, options) {
         return sig_err;
     }
@@ -278,7 +283,18 @@ pub async fn answer(
         .await
     {
         Ok(out) => respond(binding.success, out, request, options),
-        Err(err) => error_to_answer(binding, &err, options),
+        Err(err) => {
+            let ans = error_to_answer(binding, &err, options);
+            match &options.inertia {
+                Some(setup) => {
+                    let page_route = binding.page.is_some();
+                    let at = (setup.as_ref(), options.url.as_deref().unwrap_or("/"));
+                    let log = options.log.as_ref();
+                    inertia::failed(ans, &err, page_route, request, at, log)
+                }
+                None => ans,
+            }
+        }
     }
 }
 
@@ -303,23 +319,49 @@ pub(crate) fn respond(
 ) -> HttpAnswer {
     let redirect = take_http_field(&mut out, "redirect");
     let page = take_http_field(&mut out, "page");
-    let rules = out
-        .get_mut("$http")
-        .and_then(Value::as_object_mut)
-        .and_then(|http| http.remove("props"))
-        .and_then(|v| serde_json::from_value::<PageProps>(v).ok())
+    let rules = take_http_object(&mut out, "props")
+        .and_then(|v| serde_json::from_value::<PageProps>(Value::Object(v)).ok())
         .unwrap_or_default();
-    let ans = unwrap_http_response(success, out);
+    let share = take_http_object(&mut out, "share");
+    let flash = take_http_object(&mut out, "flash");
+    let mut ans = unwrap_http_response(success, out);
+    if let (Some(flash), Some(setup)) = (flash, &options.inertia)
+        && let Some(line) = setup.flash_cookie(&json!({ "flash": flash }))
+    {
+        ans.headers.push(("Set-Cookie".to_owned(), line));
+    }
     if let Some(to) = redirect {
         return inertia::redirect(ans.headers, &to, request);
     }
     let Some(component) = page else {
         return ans;
     };
+    if let Some(shared) = share {
+        if ans.body.is_null() {
+            ans.body = json!({});
+        }
+        if let Value::Object(props) = &mut ans.body {
+            for (name, value) in shared {
+                props.entry(name).or_insert(value);
+            }
+        }
+    }
     let setup = options.inertia.clone().unwrap_or_default();
     let url = options.url.as_deref().unwrap_or("/");
     let at = inertia::Visit::of(request, &component);
     inertia::page(ans, &at, &rules, url, &setup, options.log.as_ref())
+}
+
+fn take_http_object(out: &mut Value, key: &str) -> Option<Map<String, Value>> {
+    match out.get_mut("$http")?.as_object_mut()?.remove(key)? {
+        Value::Object(map) => Some(map),
+        _ => None,
+    }
+}
+
+/// The request's cookies by name.
+pub(crate) fn request_cookies(request: &HttpRequest) -> Map<String, Value> {
+    parse_cookies_map(&request.headers)
 }
 
 fn take_http_field(out: &mut Value, key: &str) -> Option<String> {

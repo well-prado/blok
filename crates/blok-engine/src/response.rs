@@ -56,6 +56,12 @@ pub(crate) fn answer(
             http.insert("props".to_owned(), props);
         }
     }
+    for (key, map) in [("share", &response.share), ("flash", &response.flash)] {
+        let values = values(map, scope, wf_id)?;
+        if !values.is_empty() {
+            http.insert(key.to_owned(), Value::Object(values));
+        }
+    }
     let to = match &response.redirect {
         Some(template) => rendered(template, scope, wf_id, "redirect")?,
         None => None,
@@ -68,6 +74,24 @@ pub(crate) fn answer(
         http.insert("redirect".to_owned(), Value::String(to));
     }
     Ok(http)
+}
+
+/// The values of `share` or `flash`: any JSON a template renders, nothing for what renders to
+/// nothing.
+fn values(
+    map: &std::collections::BTreeMap<String, String>,
+    scope: &Scope,
+    wf_id: &str,
+) -> Result<Map<String, Value>, BlokError> {
+    let mut out = Map::new();
+    for (name, template) in map {
+        if let Lookup::Present(value) = render_string(template, scope, wf_id)?
+            && !value.is_null()
+        {
+            out.insert(name.clone(), value);
+        }
+    }
+    Ok(out)
 }
 
 /// `{ "$http": { headers, page?, redirect?, body } }`, which the http trigger unwraps.
