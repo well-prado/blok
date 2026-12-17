@@ -370,7 +370,7 @@ pub async fn cmd_serve(
     RuntimeManager::with_builtin_catalog()
         .assert_project_ready(&runtimes_probed_at_boot(&project.runtimes), probe)?;
     // Started first, so the SSR server boots while the rest of the server does.
-    let ssr = super::client::start_ssr(project_dir);
+    let ssr = super::client::start_ssr(project_dir)?;
     let retention_age = retention::age(project_dir)?;
     let db = opts
         .db
@@ -423,7 +423,7 @@ pub async fn cmd_serve(
         task.abort();
     }
     if let Some(ssr) = ssr {
-        super::client::stop_group(ssr).await;
+        ssr.stop().await;
     }
     flush_traces(trace.as_ref()).await;
     out
