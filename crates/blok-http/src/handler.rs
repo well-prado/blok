@@ -278,7 +278,7 @@ pub async fn answer(
         auth: principal,
         ..CallOptions::default()
     };
-    match engine
+    let ans = match engine
         .call_with_options(&binding.workflow_id, payload(binding, request), call_opts)
         .await
     {
@@ -295,6 +295,10 @@ pub async fn answer(
                 None => ans,
             }
         }
+    };
+    match &options.inertia {
+        Some(setup) => inertia::server_render(ans, setup, options.log.as_ref()).await,
+        None => ans,
     }
 }
 

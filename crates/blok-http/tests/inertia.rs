@@ -12,6 +12,7 @@ use blok_http::inertia::{APP_MARKER, serialize_page};
 use blok_http::{
     AnswerOptions, HeaderValue, HttpAnswer, HttpRequest, Inertia, answer, http_binding,
 };
+use blok_http::{PageRenderer, Rendered};
 use serde_json::{Value, json};
 
 const PROPS: &str = r#"{ "order": { "id": "${request.params.id}", "total": 42,
@@ -757,4 +758,62 @@ async fn a_page_app_refuses_a_write_another_site_sent() {
     assert_eq!(status(&page_route(), "GET", &cross, app).await, 200);
     // An app without pages takes cross-origin writes (CORS is its call).
     assert_eq!(status(&form, "POST", &cross, None).await, 302);
+}
+
+// --- Part 5: a first visit rendered on the server (BLOK 2's ssr tests). ---
+
+#[derive(Debug)]
+struct Ssr(
+    Result<Option<Rendered>, String>,
+    std::sync::atomic::AtomicUsize,
+);
+
+#[async_trait::async_trait]
+impl PageRenderer for Ssr {
+    async fn render(&self, page: &Value) -> Result<Option<Rendered>, String> {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(page["props"]["user"]["name"], "Ana", "{page}");
+        self.0.clone()
+    }
+}
+
+fn ssr(answer: Result<Option<Rendered>, String>) -> Arc<Ssr> {
+    Arc::new(Ssr(answer, std::sync::atomic::AtomicUsize::new(0)))
+}
+
+#[tokio::test]
+async fn a_first_visit_ships_the_page_rendered_on_the_server() {
+    let rendered = Rendered {
+        head: vec!["<title>Pedido 7</title>".to_owned()],
+        body: "<div id=\"app\" data-server-rendered=\"true\">Ana</div>".to_owned(),
+    };
+    let server = ssr(Ok(Some(rendered)));
+    let setup = Inertia::default().with_ssr(server.clone());
+    let ans = call(
+        &page_route(),
+        &request("GET", &[], "x"),
+        Some(setup.clone()),
+    )
+    .await;
+    let html = text(&ans);
+    assert_eq!(ans.status, 200);
+    assert!(html.contains("<title>Pedido 7</title>"), "{html}");
+    assert!(
+        html.contains("<div id=\"app\" data-server-rendered=\"true\">Ana</div>"),
+        "{html}"
+    );
+    assert!(!html.contains("<title data-inertia>"), "two titles: {html}");
+    assert!(!html.contains("<div id=\"app\"></div>"), "{html}");
+    // An Inertia visit is JSON for the client to render: the server renders nothing.
+    let visit = request("GET", &[("x-inertia", "true")], "x");
+    let ans = call(&page_route(), &visit, Some(setup)).await;
+    assert_eq!(ans.body["component"], "Orders/Show");
+    assert_eq!(server.1.load(std::sync::atomic::Ordering::SeqCst), 1);
+    // A renderer that fails, or has none to render with, leaves the page to the browser.
+    for answer in [Err("connection refused".to_owned()), Ok(None)] {
+        let setup = Inertia::default().with_ssr(ssr(answer));
+        let ans = call(&page_route(), &request("GET", &[], "x"), Some(setup)).await;
+        assert_eq!(ans.status, 200);
+        assert_eq!(boot_page(&text(&ans))["component"], "Orders/Show");
+    }
 }

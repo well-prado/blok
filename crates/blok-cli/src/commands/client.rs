@@ -3,10 +3,14 @@
 //! `blokctl dev` runs its Vite beside the server, and the `deploy init` Dockerfile builds it in a
 //! stage of its own.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 
+use async_trait::async_trait;
 use blok_domain::BlokError;
+use blok_http::{PageRenderer, Rendered};
+use serde_json::Value;
 
 use crate::project::cli_io;
 
@@ -153,6 +157,12 @@ pub fn cmd_add_spa(project_dir: &Path, force: bool) -> Result<String, BlokError>
         std::fs::write(&path, text).map_err(|e| cli_io("write client file", &e))?;
     }
     ignore_build_output(project_dir)?;
+    // The home page's props type (`BlokPages["Home"]`), before the first `blokctl dev`.
+    if let Ok(loaded) = crate::project::load_project_units(project_dir) {
+        let contracts = crate::project::with_system_contracts(&loaded.contracts);
+        let (_, shapes) = blok_domain::check_workflows(&loaded.workflows, &contracts);
+        crate::workflow_types::write_page_types(project_dir, &loaded.workflows, &shapes)?;
+    }
     let home_line = if with_home {
         "a home page at / (workflows/v1/home/home.json)"
     } else {
@@ -236,6 +246,50 @@ pub(crate) async fn stop_dev(child: Option<tokio::process::Child>, project_dir: 
     }
 }
 
+/// The client's SSR server, at the URL the BLOK Vite plugin writes in `public/.blok-ssr-url` when
+/// the client has an SSR entry (`src/ssr.tsx`): Vite's own `/__inertia_ssr` in dev, Inertia's
+/// SSR server (`:13714/render`) after a build. No URL there, no SSR.
+#[derive(Debug)]
+pub(crate) struct SsrServer {
+    url_file: PathBuf,
+    http: reqwest::Client,
+}
+
+impl SsrServer {
+    pub(crate) fn new(public: &Path) -> Self {
+        Self {
+            url_file: public.join(".blok-ssr-url"),
+            http: reqwest::Client::new(),
+        }
+    }
+}
+
+#[async_trait]
+impl PageRenderer for SsrServer {
+    async fn render(&self, page: &Value) -> Result<Option<Rendered>, String> {
+        // Read each time: Vite writes it when it starts, and a build rewrites it.
+        let url = std::fs::read_to_string(&self.url_file).unwrap_or_default();
+        let url = url.trim();
+        if url.is_empty() {
+            return Ok(None);
+        }
+        let sent = self
+            .http
+            .post(url)
+            .json(page)
+            .timeout(Duration::from_secs(2))
+            .send();
+        let res = sent.await.map_err(|e| format!("{url}: {e}"))?;
+        if !res.status().is_success() {
+            return Err(format!("{url} answered {}", res.status()));
+        }
+        res.json::<Rendered>()
+            .await
+            .map(Some)
+            .map_err(|e| format!("{url}: {e}"))
+    }
+}
+
 /// The Dockerfile stage that builds the client into `/app/public`, and the line that copies it
 /// into the image; nothing for a project without one.
 pub(crate) fn docker_stage(client: bool) -> (&'static str, &'static str) {
@@ -292,6 +346,38 @@ mod tests {
         assert!(again.contains("no home page"), "{again}");
         let ignore = std::fs::read_to_string(dir.join(".gitignore")).unwrap();
         assert_eq!(ignore.matches("public/assets/").count(), 1, "{ignore}");
+    }
+
+    /// Inertia's SSR protocol against a real server: the page goes as JSON, `{ head, body }` back.
+    #[tokio::test]
+    async fn the_ssr_server_renders_the_page_at_the_url_vite_wrote() {
+        use axum::{Json, Router, http::StatusCode, routing::post};
+        let app = Router::new()
+            .route(
+                "/render",
+                post(|Json(page): Json<Value>| async move {
+                    let body = format!("<div id=\"app\">{}</div>", page["props"]["greeting"]);
+                    Json(serde_json::json!({ "head": ["<title>Home</title>"], "body": body }))
+                }),
+            )
+            .route(
+                "/broken",
+                post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let dir = temp("ssr");
+        let ssr = SsrServer::new(&dir);
+        let page = serde_json::json!({ "component": "Home", "props": { "greeting": "Oi" } });
+        assert_eq!(ssr.render(&page).await, Ok(None), "no URL file, no SSR");
+        std::fs::write(dir.join(".blok-ssr-url"), format!("http://{addr}/render\n")).unwrap();
+        let rendered = ssr.render(&page).await.unwrap().unwrap();
+        assert_eq!(rendered.head, ["<title>Home</title>"]);
+        assert_eq!(rendered.body, "<div id=\"app\">\"Oi\"</div>");
+        std::fs::write(dir.join(".blok-ssr-url"), format!("http://{addr}/broken")).unwrap();
+        let err = ssr.render(&page).await.unwrap_err();
+        assert!(err.contains("500"), "{err}");
     }
 
     fn alive(pid: &str) -> bool {

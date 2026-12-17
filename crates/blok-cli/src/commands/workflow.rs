@@ -33,6 +33,7 @@ pub async fn cmd_check(project_dir: &Path) -> Result<String, BlokError> {
         &loaded.templates,
     ));
     let schema_path = write_dynamic_workflow_schema(project_dir, &loaded.contracts)?;
+    crate::workflow_types::write_page_types(project_dir, &loaded.workflows, &shapes)?;
     if !problems.is_empty() {
         return Err(BlokError::new(
             "workflow_check_failed",

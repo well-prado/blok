@@ -886,6 +886,15 @@ pub(crate) async fn assemble_server(
     if let Some(polyglot) = &assembled.polyglot {
         parts.obs.watch_workers(polyglot);
     }
+    if parts.surface.enable_studio {
+        // dev: the page components' props follow each edit of a workflow.
+        let shapes = &assembled.shapes;
+        let _ = crate::workflow_types::write_page_types(
+            &parts.project_dir,
+            &assembled.workflows,
+            shapes,
+        );
+    }
     let engine = Arc::new(assembled.engine);
     let workflows = assembled.workflows;
     let builder = BlokServerBuilder::new(Arc::clone(&engine), workflows.clone(), assembled.shapes)
@@ -954,6 +963,7 @@ fn with_inertia(
     if let Some(secret) = secret {
         setup = setup.with_secret(secret.as_bytes());
     }
+    let setup = setup.with_ssr(Arc::new(super::client::SsrServer::new(&public)));
     Ok(builder.inertia(setup).public_dir(public))
 }
 

@@ -13,12 +13,19 @@
 //! cookie, merges `"share"` props under every page's result, renders its failed pages with
 //! blok.json `inertia.errorPage`, and refuses a write another site's page sent.
 //!
-//! shortcut: no SSR yet; it comes in the next part of the port. `encryptHistory`,
-//! `clearHistory`, expiring once props and trusted cross-origin callers are left out until an
-//! app asks.
+//! With a [`PageRenderer`] (the client's SSR server), a first visit ships the page rendered on
+//! the server: its `<head>` tags at [`HEAD_MARKER`] and its markup in place of the empty root.
+//! A renderer that fails leaves the page to the browser, as if there were none.
+//!
+//! shortcut: `encryptHistory`, `clearHistory`, expiring once props and trusted cross-origin
+//! callers are left out until an app asks; an `Idempotency-Key` route's page is not rendered on
+//! the server.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+use async_trait::async_trait;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64URL;
@@ -57,6 +64,21 @@ pub const DEFAULT_SHELL: &str = "<!DOCTYPE html>
 const DESCRIPTOR_FILE: &str = ".blok-vite.json";
 const VERSION_FILE: &str = ".blok-asset-version";
 
+/// What a page's SSR rendered: the tags for its `<head>` and the app's markup.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct Rendered {
+    pub head: Vec<String>,
+    pub body: String,
+}
+
+/// Renders a first visit's page object on the server, as Inertia's SSR server does (`POST` the
+/// page, `{ head, body }` back). `Ok(None)`: no SSR for this app now; `Err`: it failed, and the
+/// browser renders the page.
+#[async_trait]
+pub trait PageRenderer: Send + Sync + std::fmt::Debug {
+    async fn render(&self, page: &Value) -> Result<Option<Rendered>, String>;
+}
+
 /// The cookie that carries flash messages and a failed form's errors to the next page.
 const FLASH_COOKIE: &str = "blok_flash";
 const FLASH_ATTRS: &str = "Path=/; HttpOnly; Secure; SameSite=Lax";
@@ -69,6 +91,7 @@ pub struct Inertia {
     assets_dir: Option<PathBuf>,
     error_page: Option<String>,
     key: Option<hmac::Key>,
+    ssr: Option<Arc<dyn PageRenderer>>,
 }
 
 impl Default for Inertia {
@@ -78,6 +101,7 @@ impl Default for Inertia {
             assets_dir: None,
             error_page: None,
             key: process_key(),
+            ssr: None,
         }
     }
 }
@@ -119,6 +143,13 @@ impl Inertia {
         }
         self.error_page = component;
         Ok(self)
+    }
+
+    /// Renders first visits on the server with `renderer`.
+    #[must_use]
+    pub fn with_ssr(mut self, renderer: Arc<dyn PageRenderer>) -> Self {
+        self.ssr = Some(renderer);
+        self
     }
 
     /// Signs the flash cookie with `secret`, which every replica shares.
@@ -251,12 +282,31 @@ pub fn serialize_page(page: &Value) -> String {
 /// The first visit's HTML: the shell with the app root and the page object at [`APP_MARKER`] and
 /// the bundle's tags at [`ASSETS_MARKER`].
 pub fn render_shell(shell: &str, page: &Value, assets: &str) -> String {
-    let boot = format!(
-        "<div id=\"app\"></div><script type=\"application/json\" data-page=\"app\">{}</script>",
-        serialize_page(page)
-    );
-    shell
-        .replacen(HEAD_MARKER, "", 1)
+    render_shell_with(shell, page, assets, None)
+}
+
+/// [`render_shell`], with what the page's SSR rendered in place of the empty root: its markup
+/// carries the page object itself, and a `<title>` in its head replaces the shell's
+/// `<title data-inertia>` (one title, not two).
+fn render_shell_with(shell: &str, page: &Value, assets: &str, ssr: Option<&Rendered>) -> String {
+    let (head, boot) = match ssr {
+        Some(rendered) => (rendered.head.join("\n"), rendered.body.clone()),
+        None => (
+            String::new(),
+            format!(
+                "<div id=\"app\"></div><script type=\"application/json\" data-page=\"app\">{}</script>",
+                serialize_page(page)
+            ),
+        ),
+    };
+    let mut html = shell.to_owned();
+    if head.contains("<title")
+        && let Some(start) = html.find("<title data-inertia")
+        && let Some(len) = html[start..].find("</title>")
+    {
+        html.replace_range(start..start + len + "</title>".len(), "");
+    }
+    html.replacen(HEAD_MARKER, &head, 1)
         .replacen(ASSETS_MARKER, assets, 1)
         .replacen(APP_MARKER, &boot, 1)
 }
@@ -526,11 +576,52 @@ pub(crate) fn page(
         "text/html; charset=utf-8".to_owned(),
     ));
     let html = render_shell(&setup.shell, &page, &assets);
+    // The page object stays in `body` (the HTML in `raw_body` is what goes out) for `server_render`.
     HttpAnswer {
         status: ans.status,
         headers,
-        body: Value::Null,
+        body: page,
         raw_body: Some(html.into_bytes()),
+    }
+}
+
+/// A first visit's page rendered on the server by the app's [`PageRenderer`], if it has one and
+/// it renders; any other answer goes out as it is.
+pub(crate) async fn server_render(
+    ans: HttpAnswer,
+    setup: &Inertia,
+    log: &dyn Logger,
+) -> HttpAnswer {
+    let Some(renderer) = &setup.ssr else {
+        return ans;
+    };
+    if ans.raw_body.is_none() || ans.body.get("component").is_none() {
+        return ans;
+    }
+    let ssr = match renderer.render(&ans.body).await {
+        Ok(Some(ssr)) => ssr,
+        Ok(None) => return ans,
+        Err(e) => {
+            // Once per component: a production app with no SSR server running would log each visit.
+            static FAILED: std::sync::Mutex<std::collections::BTreeSet<String>> =
+                std::sync::Mutex::new(std::collections::BTreeSet::new());
+            let component = ans.body["component"].as_str().unwrap_or_default();
+            let first = FAILED
+                .lock()
+                .is_ok_and(|mut seen| seen.insert(component.to_owned()));
+            if !first {
+                return ans;
+            }
+            log.error(&format!(
+                "Inertia: SSR of page \"{component}\" failed, so the browser renders it: {e}"
+            ));
+            return ans;
+        }
+    };
+    let html = render_shell_with(&setup.shell, &ans.body, &setup.asset_tags(), Some(&ssr));
+    HttpAnswer {
+        raw_body: Some(html.into_bytes()),
+        ..ans
     }
 }
 
