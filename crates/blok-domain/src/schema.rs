@@ -597,24 +597,27 @@ pub fn coerce_request(given: &Value, request_shape: Option<&JsonSchema>) -> Map<
     };
 
     for part in ["query", "params", "headers"] {
-        let Some(wanted) = shape
-            .properties
-            .as_ref()
-            .and_then(|p| p.get(part))
-            .and_then(|p| p.properties.as_ref())
-        else {
-            continue;
-        };
-        let Some(Value::Object(values)) = request.get_mut(part) else {
-            continue;
-        };
-        for (key, field_schema) in wanted {
-            if let Some(val) = values.get_mut(key) {
-                *val = coerce_text_value(val, Some(field_schema));
-            }
+        if let (Some(wanted), Some(values)) = (
+            shape.properties.as_ref().and_then(|p| p.get(part)),
+            request.get_mut(part),
+        ) {
+            coerce_text_fields(values, wanted);
         }
     }
     request
+}
+
+/// Turns the text values of an object (a query string) into the integer, number or boolean its
+/// schema's properties declare; a value that does not parse stays text, for validation to refuse.
+pub fn coerce_text_fields(values: &mut Value, schema: &JsonSchema) {
+    let (Value::Object(values), Some(wanted)) = (values, &schema.properties) else {
+        return;
+    };
+    for (key, field_schema) in wanted {
+        if let Some(val) = values.get_mut(key) {
+            *val = coerce_text_value(val, Some(field_schema));
+        }
+    }
 }
 
 fn coerce_text_value(value: &Value, shape: Option<&JsonSchema>) -> Value {

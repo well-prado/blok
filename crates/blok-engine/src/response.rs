@@ -94,12 +94,59 @@ fn values(
     Ok(out)
 }
 
-/// `{ "$http": { headers, page?, redirect?, body } }`, which the http trigger unwraps.
+/// `{ "$http": { headers, page?, redirect?, body } }`, which the http trigger unwraps. A result
+/// that already is such an answer (a node's HTML page) stays one: what it sets wins, and the
+/// route's headers (blok.json defaults among them) fill in the names it lacks, in any case.
 pub(crate) fn envelope(mut http: Map<String, Value>, body: Value) -> Value {
-    http.insert("body".to_owned(), body);
+    match body {
+        Value::Object(mut result) if result.get("$http").is_some_and(Value::is_object) => {
+            if let Some(Value::Object(own)) = result.remove("$http") {
+                merge_answer(&mut http, own);
+            }
+        }
+        body => {
+            http.insert("body".to_owned(), body);
+        }
+    }
     let mut out = Map::new();
     out.insert("$http".to_owned(), Value::Object(http));
     Value::Object(out)
+}
+
+/// Puts a node's own `$http` answer over the route's; both sides' cookies are sent.
+fn merge_answer(http: &mut Map<String, Value>, mut own: Map<String, Value>) {
+    let route = match http.remove("headers") {
+        Some(Value::Object(route)) => route,
+        _ => Map::new(),
+    };
+    let mut headers = match own.remove("headers") {
+        Some(Value::Object(headers)) => headers,
+        _ => Map::new(),
+    };
+    for (name, value) in route {
+        let Some(key) = headers
+            .keys()
+            .find(|k| k.eq_ignore_ascii_case(&name))
+            .cloned()
+        else {
+            headers.insert(name, value);
+            continue;
+        };
+        if let (true, Some(mine), Value::Array(more)) = (
+            name.eq_ignore_ascii_case("set-cookie"),
+            headers.get_mut(&key),
+            value,
+        ) {
+            let mut lines = match mine.take() {
+                Value::Array(lines) => lines,
+                one => vec![one],
+            };
+            lines.extend(more);
+            *mine = Value::Array(lines);
+        }
+    }
+    http.extend(own);
+    http.insert("headers".to_owned(), Value::Object(headers));
 }
 
 fn rendered(
@@ -117,4 +164,43 @@ fn rendered(
             return Err(BlokError::invalid_output(msg, wf_id));
         }
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_result_that_is_already_an_answer_keeps_what_it_sets_and_gains_the_rest() {
+        let route = json!({ "headers": {
+            "cache-control": "no-store", "x-a": "route", "set-cookie": ["s=1"]
+        }});
+        let Value::Object(route) = route else {
+            panic!("not an object")
+        };
+        let plain = envelope(route.clone(), json!({ "a": 1 }));
+        assert_eq!(plain["$http"]["body"], json!({ "a": 1 }));
+        assert_eq!(plain["$http"]["headers"]["x-a"], "route");
+
+        let own = json!({ "$http": { "status": 303, "rawText": "hi", "headers": {
+            "Cache-Control": "private", "location": "/x", "Set-Cookie": "t=2"
+        }}});
+        let out = envelope(route, own);
+        let http = &out["$http"];
+        assert_eq!(
+            (&http["status"], &http["rawText"]),
+            (&json!(303), &json!("hi"))
+        );
+        assert_eq!(http.get("body"), None, "{out}");
+        assert_eq!(
+            http["headers"],
+            json!({
+                "Cache-Control": "private", "location": "/x", "x-a": "route",
+                "Set-Cookie": ["t=2", "s=1"]
+            })
+        );
+    }
 }

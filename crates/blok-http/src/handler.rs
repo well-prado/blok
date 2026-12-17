@@ -555,8 +555,9 @@ pub(crate) fn error_to_answer(
     }
 }
 
-/// The request with the query string its route's schema accepted (defaults filled), `None` when the
-/// route has no schema; a query it refuses answers 400 `invalid_request`.
+/// The request with the query string its route's schema accepted (values typed as it declares,
+/// defaults filled), `None` when the route has no schema; a query it refuses answers 400
+/// `invalid_request`.
 fn check_query(
     binding: &HttpBinding,
     request: &HttpRequest,
@@ -564,7 +565,9 @@ fn check_query(
     let Some(schema) = &binding.query else {
         return Ok(None);
     };
-    match blok_domain::validate_and_apply_defaults(schema, request.query.clone()) {
+    let mut query = request.query.clone();
+    blok_domain::coerce_text_fields(&mut query, schema);
+    match blok_domain::validate_and_apply_defaults(schema, query) {
         Ok(query) => Ok(Some(HttpRequest {
             query,
             ..request.clone()
@@ -718,6 +721,46 @@ mod tests {
             panic!("a valid query was refused");
         };
         assert_eq!(checked.query, json!({ "status": "paid", "page": "1" }));
+    }
+
+    #[test]
+    fn query_values_take_the_type_their_schema_declares_or_answer_400() {
+        let request = |query: Value| HttpRequest {
+            method: "GET".to_owned(),
+            body: Value::Null,
+            query,
+            params: json!({}),
+            headers: BTreeMap::new(),
+        };
+        let mut route = binding();
+        route.query = Some(
+            serde_json::from_value(json!({ "type": "object", "properties": {
+                "page": { "type": "integer", "minimum": 1 },
+                "min": { "type": "number" },
+                "paid": { "type": "boolean" },
+                "q": { "type": "string" },
+            }}))
+            .unwrap(),
+        );
+        let given = json!({ "page": "2", "min": "9.5", "paid": "true", "q": "7" });
+        let Ok(Some(checked)) = check_query(&route, &request(given)) else {
+            panic!("a query of numbers and a boolean was refused");
+        };
+        assert_eq!(
+            checked.query,
+            json!({ "page": 2, "min": 9.5, "paid": true, "q": "7" })
+        );
+        for bad in [
+            json!({ "page": "two" }),
+            json!({ "page": "1.5" }),
+            json!({ "paid": "yes" }),
+        ] {
+            let Err(refused) = check_query(&route, &request(bad.clone())) else {
+                panic!("{bad} passed");
+            };
+            assert_eq!(refused.status, 400, "{bad}");
+            assert_eq!(refused.body["error"], "invalid_request");
+        }
     }
 
     #[test]
