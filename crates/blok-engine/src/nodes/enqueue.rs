@@ -10,11 +10,12 @@ use async_trait::async_trait;
 use blok_domain::{BlokError, JsonSchema, NodeContract, parse_duration_ms, parse_rfc3339_ms};
 use serde_json::{Value, json};
 
+use super::SystemDeps;
 use crate::context::NodeContext;
 use crate::ports::{Clock, NodeHandler, SqlStatement};
 use crate::run_trace::next_worker_id;
 
-pub const ENQUEUE_NODE: &str = "queue/enqueue@1";
+pub const ID: &str = "queue/enqueue@1";
 
 // A null parameter binds as text on Postgres, so the nullable `run_after_ms` is cast.
 const INSERT: &str = "INSERT INTO blok_dispatch
@@ -24,7 +25,7 @@ const INSERT: &str = "INSERT INTO blok_dispatch
 
 /// Input `{queue, payload?, id?, delay? | runAt?}`; output `{jobId, enqueued}`, `enqueued` false
 /// when a job with that id was already there.
-pub fn enqueue_contract() -> NodeContract {
+pub fn contract() -> NodeContract {
     let text = || JsonSchema::kind("string");
     let input = JsonSchema::object(
         BTreeMap::from([
@@ -45,23 +46,23 @@ pub fn enqueue_contract() -> NodeContract {
         vec!["jobId".to_owned(), "enqueued".to_owned()],
     )
     .closed();
-    let mut contract = NodeContract::new(ENQUEUE_NODE, input, output);
+    let mut contract = NodeContract::new(ID, input, output);
     contract.effects = vec!["db".to_owned()];
     contract
 }
 
-pub(crate) struct EnqueueNode {
-    contract: NodeContract,
-    clock: Arc<dyn Clock>,
+/// Registered when the engine lends the project database (`ctx.sql`).
+pub(crate) fn handler(deps: &SystemDeps) -> Option<Arc<dyn NodeHandler>> {
+    deps.sql.as_ref()?;
+    Some(Arc::new(EnqueueNode {
+        contract: contract(),
+        clock: Arc::clone(&deps.clock),
+    }))
 }
 
-impl EnqueueNode {
-    pub(crate) fn new(clock: Arc<dyn Clock>) -> Self {
-        Self {
-            contract: enqueue_contract(),
-            clock,
-        }
-    }
+struct EnqueueNode {
+    contract: NodeContract,
+    clock: Arc<dyn Clock>,
 }
 
 #[async_trait]
@@ -71,7 +72,7 @@ impl NodeHandler for EnqueueNode {
     }
 
     async fn run(&self, input: Value, ctx: &NodeContext) -> Result<Value, BlokError> {
-        let bad = |msg: String| BlokError::invalid_input(msg, ENQUEUE_NODE);
+        let bad = |msg: String| BlokError::invalid_input(msg, ID);
         let text = |field: &str| input.get(field).and_then(Value::as_str);
         let queue = text("queue").map(str::trim).unwrap_or_default();
         if queue.is_empty() {
@@ -93,7 +94,7 @@ impl NodeHandler for EnqueueNode {
         };
         let Some(db) = &ctx.sql else {
             let msg = "queue/enqueue@1 needs the project database (serve --db, or dev).";
-            return Err(BlokError::invalid_input(msg, ENQUEUE_NODE));
+            return Err(BlokError::invalid_input(msg, ID));
         };
         let payload = input.get("payload").cloned().unwrap_or_else(|| json!({}));
         let statement = SqlStatement {

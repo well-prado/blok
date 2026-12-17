@@ -6,6 +6,7 @@
 
 pub mod app;
 pub mod health;
+pub mod http_client;
 pub mod metrics;
 pub mod otlp;
 pub mod realtime;
@@ -15,6 +16,7 @@ pub mod trace_context;
 
 pub use app::{BlokServer, BlokServerBuilder, ServerConfig};
 pub use health::{Readiness, ReadyCheck, with_ready};
+pub use http_client::ReqwestHttpClient;
 pub use metrics::{
     CompositeSpanSink, MeteredSqlGateway, PrometheusMetricsRegistry, metrics_router,
 };

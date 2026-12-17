@@ -128,6 +128,10 @@ pub struct LoadedProject {
     pub contracts: BTreeMap<String, NodeContract>,
     pub contract_paths: BTreeMap<String, PathBuf>,
     pub workflows: Vec<(String, Workflow)>,
+    /// `queries/**/*.sql` by name (`portal/sales` for `queries/portal/sales.sql`).
+    pub queries: BTreeMap<String, String>,
+    /// `templates/**/*` by path (`emails/welcome.html`).
+    pub templates: BTreeMap<String, String>,
 }
 
 /// Loads all `nodes/**/*.contract.json`, `.blok/packages/**/contract.json`, and the workflows.
@@ -161,7 +165,29 @@ pub fn load_project_units(project_dir: &Path) -> Result<LoadedProject, BlokError
     }
 
     load_workflows(project_dir, &mut loaded)?;
+    loaded.queries = load_named_files(&project_dir.join("queries"), ".sql")?;
+    loaded.templates = load_named_files(&project_dir.join("templates"), "")?;
     Ok(loaded)
+}
+
+/// The files under `root` ending in `suffix`, by path without that suffix:
+/// `queries/portal/sales.sql` is `portal/sales`, `templates/emails/welcome.html` is
+/// `emails/welcome.html`.
+fn load_named_files(root: &Path, suffix: &str) -> Result<BTreeMap<String, String>, BlokError> {
+    let mut files = Vec::new();
+    collect_files_with_suffix(root, suffix, &mut files)?;
+    let mut named = BTreeMap::new();
+    for path in files {
+        let text = std::fs::read_to_string(&path).map_err(|e| cli_io("read named file", &e))?;
+        let rel = path.strip_prefix(root).unwrap_or(&path);
+        let parts: Vec<String> = rel
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        let name = parts.join("/");
+        named.insert(name.strip_suffix(suffix).unwrap_or(&name).to_owned(), text);
+    }
+    Ok(named)
 }
 
 /// Loads `workflows/**/*.json`, and the `#[workflow]` of each `workflows/**/*.rs`, read without
@@ -269,6 +295,18 @@ fn rust_workflow(
     Ok(Some(lowered))
 }
 
+/// The project's contracts and the engine's own nodes (`run/signal@1`, `queue/enqueue@1`, …),
+/// which every project can use; a project contract with the same id wins.
+pub fn with_system_contracts(
+    contracts: &BTreeMap<String, NodeContract>,
+) -> BTreeMap<String, NodeContract> {
+    let mut all = contracts.clone();
+    for contract in blok_engine::system_contracts() {
+        all.entry(contract.id.clone()).or_insert(contract);
+    }
+    all
+}
+
 /// The generated schema of a workflow's `response`: headers and cookies besides its `result`.
 fn response_schema() -> Value {
     json!({
@@ -304,6 +342,7 @@ pub fn write_dynamic_workflow_schema(
     project_dir: &Path,
     contracts: &BTreeMap<String, NodeContract>,
 ) -> Result<PathBuf, BlokError> {
+    let contracts = &with_system_contracts(contracts);
     let node_ids: Vec<Value> = contracts
         .keys()
         .map(|id| Value::String(id.clone()))

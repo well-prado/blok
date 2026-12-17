@@ -19,13 +19,19 @@ pub use crate::commands::marketplace::{
 };
 use crate::project::{
     BlokProjectConfig, ConnectionSecretsFile, StoredConnection, cli_io, load_project_units,
-    write_dynamic_workflow_schema,
+    with_system_contracts, write_dynamic_workflow_schema,
 };
 
 /// `blokctl check` — statically checks all workflows and writes `.blok/project-workflow.schema.json`.
 pub async fn cmd_check(project_dir: &Path) -> Result<String, BlokError> {
     let loaded = load_project_units(project_dir)?;
-    let (problems, shapes) = check_workflows(&loaded.workflows, &loaded.contracts);
+    let (mut problems, shapes) =
+        check_workflows(&loaded.workflows, &with_system_contracts(&loaded.contracts));
+    problems.extend(blok_engine::nodes::check_named_files(
+        &loaded.workflows,
+        &loaded.queries,
+        &loaded.templates,
+    ));
     let schema_path = write_dynamic_workflow_schema(project_dir, &loaded.contracts)?;
     if !problems.is_empty() {
         return Err(BlokError::new(
@@ -100,7 +106,8 @@ async fn stale_runs_note(project_dir: &Path, workflows: &[(String, Workflow)]) -
 pub fn cmd_openapi(project_dir: &Path, out_file: Option<&Path>) -> Result<String, BlokError> {
     let project = BlokProjectConfig::load(project_dir)?;
     let loaded = load_project_units(project_dir)?;
-    let (problems, shapes) = check_workflows(&loaded.workflows, &loaded.contracts);
+    let (problems, shapes) =
+        check_workflows(&loaded.workflows, &with_system_contracts(&loaded.contracts));
     if !problems.is_empty() {
         return Err(BlokError::new(
             "workflow_check_failed",

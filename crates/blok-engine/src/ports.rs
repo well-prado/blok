@@ -708,6 +708,42 @@ pub trait SqlGateway: Send + Sync {
     }
 }
 
+/// One outbound request of `http/request@1`; the adapter (reqwest, in `blok-server`) encodes
+/// `query` into the URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpCall {
+    pub method: String,
+    pub url: String,
+    pub query: Vec<(String, String)>,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<Vec<u8>>,
+    pub timeout_ms: u64,
+}
+
+/// A response, whatever its status.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpReply {
+    pub status: u16,
+    /// Lowercase names; a repeated header keeps each value.
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+/// Why no response came back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HttpFault {
+    /// The request never left (a bad URL, DNS, a refused connection): the receiver did nothing.
+    NotSent(String),
+    /// It may have reached the receiver (a timeout, a reset, a body that could not be read).
+    Lost(String),
+}
+
+/// Segregated Port: outbound HTTP, so the engine never links an HTTP client.
+#[async_trait]
+pub trait HttpClient: Send + Sync {
+    async fn send(&self, call: HttpCall) -> Result<HttpReply, HttpFault>;
+}
+
 /// Segregated Port: telemetry span collector.
 pub trait SpanSink: Send + Sync {
     fn record(&self, span: Span);

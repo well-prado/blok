@@ -84,7 +84,10 @@ pub(crate) async fn build_project_engine(
     let mut builder = EngineBuilder::new()
         .redact_keys(&project.redact)
         .env(project.workflow_env(std::env::vars()))
-        .secrets(Arc::new(secret_store) as Arc<dyn SecretStore>);
+        .secrets(Arc::new(secret_store) as Arc<dyn SecretStore>)
+        .queries(loaded.queries.clone())
+        .templates(loaded.templates.clone())
+        .http(Arc::new(blok_server::ReqwestHttpClient::new()));
     if let Some(j) = journal {
         builder = builder.journal(j);
     }

@@ -78,6 +78,9 @@ struct UseContext {
     required: bool,
 }
 
+/// The system node that returns its inputs (`blok-engine` `nodes/map.rs`).
+const MAP_NODE: &str = "data/map@1";
+
 const LOOSE: UseContext = UseContext {
     certain: false,
     required: false,
@@ -563,7 +566,7 @@ impl<'a> WorkflowChecker<'a> {
         }
 
         let inside = self.resolve_each_scope(step, visible, certain, &at);
-        self.check_step_inputs(step, shape.as_ref(), &inside, certain, &at);
+        let given = self.check_step_inputs(step, shape.as_ref(), &inside, certain, &at);
 
         if let Some(on_error) = &step.on_error {
             let mut err_scope = visible.clone();
@@ -571,11 +574,15 @@ impl<'a> WorkflowChecker<'a> {
             self.walk(on_error, err_scope, false, counts, in_tx, lookup);
         }
 
+        // `data/map@1` returns its inputs, so they are its output's type.
         let output = step
             .output
             .as_deref()
             .cloned()
-            .or_else(|| shape.and_then(|s| s.output));
+            .or_else(|| match step.node.as_str() {
+                MAP_NODE => Some(given),
+                _ => shape.and_then(|s| s.output),
+            });
         let result_shape = match (&step.each, output) {
             (Some(_), Some(output)) => Some(JsonSchema::array(output)),
             (Some(_), None) => Some(JsonSchema::kind("array")),
@@ -660,6 +667,7 @@ impl<'a> WorkflowChecker<'a> {
         inside
     }
 
+    /// Checks a step's inputs against its node's; returns the type of what they render to.
     fn check_step_inputs(
         &mut self,
         step: &Step,
@@ -667,7 +675,7 @@ impl<'a> WorkflowChecker<'a> {
         inside: &Visible,
         certain: bool,
         at: &str,
-    ) {
+    ) -> JsonSchema {
         let input_schema = shape.and_then(|s| s.input.as_ref());
         let accepted = input_schema.and_then(|s| s.properties.as_ref());
         let required_keys = input_schema
@@ -682,6 +690,7 @@ impl<'a> WorkflowChecker<'a> {
             )
         );
 
+        let mut given = BTreeMap::new();
         for (key, value) in step.inputs.iter() {
             if let Some(props) = accepted
                 && !props.contains_key(key)
@@ -696,7 +705,7 @@ impl<'a> WorkflowChecker<'a> {
             }
             let expected = accepted.and_then(|props| props.get(key));
             let is_required = required_keys.iter().any(|req| req == key);
-            self.check_value(
+            let rendered = self.check_value(
                 value,
                 expected,
                 inside,
@@ -706,6 +715,7 @@ impl<'a> WorkflowChecker<'a> {
                     required: is_required,
                 },
             );
+            given.insert(key.clone(), rendered);
         }
 
         for req in required_keys {
@@ -714,6 +724,8 @@ impl<'a> WorkflowChecker<'a> {
                     .push(format!("{at}: \"{}\" needs input \"{req}\".", step.node));
             }
         }
+        let keys = given.keys().cloned().collect();
+        JsonSchema::object(given, keys).closed()
     }
 
     fn check_value(

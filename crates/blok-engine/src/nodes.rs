@@ -1,0 +1,57 @@
+//! The system nodes an engine registers by itself, one file each in `src/nodes/`. `build.rs`
+//! declares every file it finds there, so a new node only adds its file, which defines `ID`,
+//! `contract()` and `handler(deps)` (`None` when the engine lacks what it needs).
+//!
+//! `cargo fmt` does not reach these files (they are declared in generated code), so the local CI
+//! checks them with `rustfmt --edition 2024 --check crates/blok-engine/src/nodes/*.rs`.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use crate::ports::{Clock, HttpClient, RunJournal, SqlGateway};
+use blok_domain::Workflow;
+
+use crate::queries::{NamedQuery, check_queries, named_queries};
+use crate::templates::{Template, check_templates, named_templates};
+
+/// What a system node may need from its engine.
+pub(crate) struct SystemDeps {
+    pub(crate) journal: Option<Arc<dyn RunJournal>>,
+    pub(crate) sql: Option<Arc<dyn SqlGateway>>,
+    pub(crate) clock: Arc<dyn Clock>,
+    /// The project's `queries/*.sql`, for `db/query@1` and `db/write@1`.
+    pub(crate) queries: Arc<BTreeMap<String, NamedQuery>>,
+    /// The project's `templates/*`, for `render/template@1`.
+    pub(crate) templates: Arc<BTreeMap<String, Template>>,
+    /// Outbound HTTP, for `http/request@1`.
+    pub(crate) http: Option<Arc<dyn HttpClient>>,
+}
+
+/// Every problem in the project's `queries/` and `templates/` (by name) or in a step that names
+/// one: what `blokctl check` reports and what stops an engine's build.
+pub fn check_named_files(
+    workflows: &[(String, Workflow)],
+    queries: &BTreeMap<String, String>,
+    templates: &BTreeMap<String, String>,
+) -> Vec<String> {
+    parse_named_files(workflows, queries, templates).2
+}
+
+pub(crate) fn parse_named_files(
+    workflows: &[(String, Workflow)],
+    queries: &BTreeMap<String, String>,
+    templates: &BTreeMap<String, String>,
+) -> (
+    BTreeMap<String, NamedQuery>,
+    BTreeMap<String, Template>,
+    Vec<String>,
+) {
+    let (queries, mut problems) = named_queries(queries);
+    problems.extend(check_queries(workflows, &queries));
+    let (templates, unparsed) = named_templates(templates);
+    problems.extend(unparsed);
+    problems.extend(check_templates(workflows, &templates));
+    (queries, templates, problems)
+}
+
+include!(concat!(env!("OUT_DIR"), "/system_nodes.rs"));

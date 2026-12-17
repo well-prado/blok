@@ -58,13 +58,12 @@ export declare function mcp(options?: McpOptions): Trigger;
 /// Names the API above takes: a node domain with one of them is left out of the file.
 const TAKEN: [&str; 5] = ["workflow", "http", "cron", "queue", "mcp"];
 
-/// Writes `.blok/workflow.d.ts` for these contracts and the engine's own nodes.
+/// Writes `.blok/workflow.d.ts` for these contracts (the engine's own nodes among them).
 pub(crate) fn write_workflow_types(
     project_dir: &Path,
     contracts: &BTreeMap<String, NodeContract>,
 ) -> Result<PathBuf, BlokError> {
-    let system = blok_engine::system_contracts();
-    let all = contracts.values().chain(system.iter());
+    let all = contracts.values();
     let path = project_dir.join(".blok/workflow.d.ts");
     std::fs::write(&path, declarations(all)).map_err(|e| cli_io("write workflow.d.ts", &e))?;
     Ok(path)
