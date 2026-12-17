@@ -54,7 +54,7 @@ const PLANS: { id: Plan; name: string; line: string; price: string; detail?: str
 	{
 		id: "hibernate",
 		name: "Hibernate",
-		line: "Sleeps when idle, wakes in about 1.5 s",
+		line: "Sleeps when idle, wakes in about 3 s",
 		price: "$0 while asleep · pay per second awake",
 	},
 	{

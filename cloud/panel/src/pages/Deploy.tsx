@@ -137,18 +137,20 @@ export function DeployPage({ id }: { id: string }) {
 
 // Measured in azure.md §8: image ~80 s, cold start ~3 s (Express) or ~31 s (standard).
 const EXPECTED = (d: Deploy, plan: Plan) => ({
-	build: d.phases[0]?.status === "skipped" ? 0 : 80,
-	start: d.kind === "rollback" ? (plan === "always_on" ? 35 : 7) : plan === "always_on" ? 31 : 3,
+	build: d.phases[0]?.status === "skipped" ? 0 : 65,
+	// Measured on Azure on 2026-12-17 (azure.md §8): a deploy's start is the database, the
+	// release PUT and the health check, not the 3 s cold start of a sleeping app.
+	start: d.kind === "rollback" ? (plan === "always_on" ? 55 : 30) : plan === "always_on" ? 80 : 45,
 	live: 1,
 });
 
 function stepSub(d: Deploy, p: Phase, plan: Plan) {
 	if (p.name === "build")
-		return p.status === "skipped" ? "Same image, nothing to build" : "Image · about 80 s";
+		return p.status === "skipped" ? "Same image, nothing to build" : "Image · about 65 s";
 	if (p.name === "start") {
 		if (d.kind === "rollback")
-			return plan === "always_on" ? "Reactivate the revision · about 35 s" : "Serve the earlier image · about 7 s";
-		return `Database, secrets, health check · about ${plan === "always_on" ? 30 : 3} s`;
+			return plan === "always_on" ? "Reactivate the revision · about 55 s" : "Serve the earlier image · about 30 s";
+		return `Database, secrets, health check · about ${plan === "always_on" ? 80 : 45} s`;
 	}
 	return "Your URL answers";
 }

@@ -145,7 +145,7 @@ function Header({ p, onRedeploy, busy }: { p: Project; onRedeploy: () => void; b
 			: p.status === "deploying"
 				? `Deploying #${p.last_deploy?.n}…`
 				: p.plan === "hibernate"
-					? "Wakes on the next request in about 1.5 s."
+					? "Wakes on the next request in about 3 s."
 					: `${p.replicas ?? 1} ${p.replicas === 1 || p.replicas == null ? "replica" : "replicas"}, always up.`;
 	return (
 		<div className="flex flex-wrap items-start gap-4">
