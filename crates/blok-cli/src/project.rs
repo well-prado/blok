@@ -39,11 +39,29 @@ pub struct ProjectDefaultsConfig {
     /// unless overridden per workflow).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub http_errors: BTreeMap<String, u16>,
+    /// What every HTTP workflow's `response` gets (its own value wins).
+    #[serde(default, skip_serializing_if = "ProjectResponseDefaults::is_empty")]
+    pub response: ProjectResponseDefaults,
 }
 
 impl ProjectDefaultsConfig {
     pub fn is_empty(&self) -> bool {
-        self.http_errors.is_empty()
+        self.http_errors.is_empty() && self.response.is_empty()
+    }
+}
+
+/// `defaults.response` in blok.json: headers (`${}` templates) every http route answers with,
+/// security headers say, unless the route or its node's `$http` answer sets the same name.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectResponseDefaults {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+}
+
+impl ProjectResponseDefaults {
+    pub fn is_empty(&self) -> bool {
+        self.headers.is_empty()
     }
 }
 
@@ -227,11 +245,9 @@ fn load_named_files(root: &Path, suffix: &str) -> Result<BTreeMap<String, String
 /// `shop/create-order@1`.
 fn load_workflows(project_dir: &Path, loaded: &mut LoadedProject) -> Result<(), BlokError> {
     let config = BlokProjectConfig::load(project_dir).ok();
-    let default_http_errors = config
-        .as_ref()
-        .map(|p| p.defaults.http_errors.clone())
+    let (defaults, shared) = config
+        .map(|p| (p.defaults, p.inertia.share))
         .unwrap_or_default();
-    let shared = config.map(|p| p.inertia.share).unwrap_or_default();
     // A node's Rust path (`shop::create_order`) and TypeScript path (`shop.createOrder`) never
     // collide. shortcut: two ids with the same path (`a/b-c@1`, `a/b_c@1`): the later one wins.
     let node_paths: BTreeMap<String, String> = loaded
@@ -254,11 +270,17 @@ fn load_workflows(project_dir: &Path, loaded: &mut LoadedProject) -> Result<(), 
         let Some((given_id, mut wf)) = read_workflow(&path, &raw, &node_paths, project_dir)? else {
             continue;
         };
-        if !default_http_errors.is_empty()
-            && let Some(http) = wf.trigger.as_mut().and_then(|t| t.http.as_mut())
-        {
-            for (code, status) in &default_http_errors {
+        if let Some(http) = wf.trigger.as_mut().and_then(|t| t.http.as_mut()) {
+            for (code, status) in &defaults.http_errors {
                 http.errors.entry(code.clone()).or_insert(*status);
+            }
+            if !defaults.response.is_empty() {
+                let own = &mut wf.response.get_or_insert_default().headers;
+                for (name, value) in &defaults.response.headers {
+                    if !own.keys().any(|k| k.eq_ignore_ascii_case(name)) {
+                        own.insert(name.clone(), value.clone());
+                    }
+                }
             }
         }
         if let Some(response) = wf.response.as_mut().filter(|r| r.page.is_some()) {
@@ -330,6 +352,9 @@ fn read_workflow(
             };
             let mut doc: Value = serde_json::from_str(raw).map_err(bad)?;
             resolve_output_refs(&mut doc, path, project_dir)?;
+            if let Some(query) = doc.pointer_mut("/trigger/http/query") {
+                crate::contract_refs::resolve_refs(query, path, project_dir)?;
+            }
             return Ok(Some((None, serde_json::from_value(doc).map_err(bad)?)));
         }
     };
@@ -394,7 +419,7 @@ fn response_schema() -> Value {
                 "type": "string",
                 "description": "A path on this site to send the browser to instead (\"/orders/${order.id}\"): 302, or 303 after PUT, PATCH or DELETE."
             },
-            "headers": { "type": "object", "additionalProperties": { "type": "string" } },
+            "headers": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Header name to a ${} template. blok.json defaults.response.headers adds the names a route does not set (in any case)." },
             "cookies": {
                 "type": "object",
                 "additionalProperties": {
@@ -796,6 +821,82 @@ mod tests {
             .unwrap();
         assert_eq!(http.errors.get("not_found"), Some(&404));
         assert_eq!(http.errors.get("forbidden"), Some(&401));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn defaults_response_headers_reach_every_http_workflow_and_its_own_win() {
+        let dir = std::env::temp_dir().join(format!("blok-default-headers-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("workflows")).unwrap();
+        std::fs::write(
+            dir.join("blok.json"),
+            r#"{"name":"demo","version":"0.1.0","defaults":{"response":{"headers":{"cache-control":"no-store","x-content-type-options":"nosniff"}}}}"#,
+        )
+        .unwrap();
+        let http = r#""trigger":{"http":{"method":"GET","path":"/p"}}"#;
+        for (name, rest) in [
+            (
+                "own",
+                format!(r#"{http},"response":{{"headers":{{"Cache-Control":"max-age=60"}}}}"#),
+            ),
+            ("bare", http.to_owned()),
+            (
+                "job",
+                r#""trigger":{"cron":{"schedule":"0 * * * *"}}"#.to_owned(),
+            ),
+        ] {
+            let wf = format!(r#"{{"name":"{name}","version":"1.0.0",{rest},"steps":[]}}"#);
+            std::fs::write(dir.join(format!("workflows/{name}.json")), wf).unwrap();
+        }
+        let loaded = load_project_units(&dir).unwrap();
+        let response = |name: &str| {
+            let (_, wf) = loaded
+                .workflows
+                .iter()
+                .find(|(_, w)| w.name == name)
+                .unwrap();
+            wf.response.clone()
+        };
+        let own = response("own").unwrap().headers;
+        assert_eq!(
+            own.get("Cache-Control").map(String::as_str),
+            Some("max-age=60")
+        );
+        assert_eq!(own.get("cache-control"), None, "{own:?}");
+        assert_eq!(own["x-content-type-options"], "nosniff");
+        assert_eq!(response("bare").unwrap().headers.len(), 2);
+        assert_eq!(response("job"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_http_query_schema_may_ref_a_project_schema() {
+        let dir = std::env::temp_dir().join(format!("blok-query-ref-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("workflows/v1/list")).unwrap();
+        std::fs::create_dir_all(dir.join("schemas")).unwrap();
+        std::fs::write(
+            dir.join("schemas/list-query.json"),
+            r#"{"type":"object","properties":{"page":{"type":"integer"}}}"#,
+        )
+        .unwrap();
+        let file = dir.join("workflows/v1/list/list.json");
+        let wf = |target: &str| {
+            format!(
+                r#"{{"name":"list","version":"1.0.0","trigger":{{"http":{{"method":"GET","path":"/list",
+                "query":{{"$ref":"{target}"}}}}}},"steps":[]}}"#
+            )
+        };
+        std::fs::write(&file, wf("../../../schemas/list-query.json")).unwrap();
+        let loaded = load_project_units(&dir).unwrap();
+        let trigger = loaded.workflows[0].1.trigger.as_ref().unwrap();
+        let query = trigger.http.as_ref().unwrap().query.as_ref().unwrap();
+        assert!(
+            query.properties.as_ref().unwrap().contains_key("page"),
+            "{query:?}"
+        );
+        std::fs::write(&file, wf("../../../schemas/gone.json")).unwrap();
+        let err = load_project_units(&dir).unwrap_err();
+        assert!(err.message.contains("gone.json"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

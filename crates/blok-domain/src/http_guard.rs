@@ -81,7 +81,10 @@ pub fn http_trigger_schema() -> Value {
         "properties": {
             "method": { "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"] },
             "path": { "type": "string", "pattern": "^/" },
-            "query": { "type": "object" },
+            "query": {
+                "type": "object",
+                "description": "The query string's JSON schema, or { \"$ref\": \"../../../schemas/<name>.json\" }: each value becomes the integer, number or boolean its property declares, and a query it refuses answers 400 invalid_request."
+            },
             "accept": { "type": "string" },
             "status": { "type": "integer", "minimum": 100, "maximum": 599 },
             "errors": {
