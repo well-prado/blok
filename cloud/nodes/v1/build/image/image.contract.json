@@ -1,66 +1,59 @@
 {
   "id": "build/image@1",
-  "description": "The deploy's image. build: resolves the commit, downloads its tarball with the App's (or the fallback) token, writes a Dockerfile with `blokctl deploy init` when there is none, sends the context to ACR Tasks and follows the build (a retried step reuses the stored ACR run). rollback: takes the target deploy's image. Stores the image, the build log link and what the commit declares (crons, extensions).",
+  "description": "Records the deploy's image build: once started (stage started: commit, ACR run, log link, detection) and once done (stage built: image and digest; the build phase done, the start phase running). A deploy that a newer one replaces is marked superseded instead.",
   "input": {
     "type": "object",
     "properties": {
       "deploy_id": {
         "type": "string"
       },
-      "base_image": {
+      "stage": {
         "type": "string"
       },
-      "blokctl": {
+      "skip": {
+        "type": "boolean"
+      },
+      "sha": {
         "type": "string"
       },
-      "public_url": {
+      "message": {
+        "type": "string"
+      },
+      "acr_run_id": {
+        "type": "string"
+      },
+      "log_link": {
+        "type": "string"
+      },
+      "detection": {
+        "type": "object"
+      },
+      "image": {
+        "type": "string"
+      },
+      "digest": {
         "type": "string"
       }
     },
     "required": [
-      "deploy_id"
+      "deploy_id",
+      "stage"
     ]
   },
   "output": {
     "type": "object",
     "properties": {
-      "skip": {
+      "recorded": {
         "type": "boolean"
-      },
-      "image": {
-        "type": "string"
       }
     },
     "required": [
-      "skip",
-      "image"
+      "recorded"
     ],
     "additionalProperties": false
   },
-  "errors": [
-    "build_failed",
-    "not_a_blok_project",
-    "rollback_target_missing",
-    "github_not_connected",
-    "azure_not_configured",
-    "root_key_invalid",
-    "unseal_failed"
-  ],
+  "errors": [],
   "effects": [
-    "db",
-    "http"
-  ],
-  "timeoutMs": 2700000,
-  "connections": {
-    "azure": {
-      "provider": "azure"
-    },
-    "root-key": {
-      "provider": "root-key"
-    },
-    "github-token": {
-      "provider": "github",
-      "optional": true
-    }
-  }
+    "db"
+  ]
 }

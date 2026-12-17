@@ -1,7 +1,7 @@
 import { deletePullToken, deleteRepository } from "../../../../lib/azure/acr.ts";
 import { deleteApp } from "../../../../lib/azure/containerapp.ts";
 import { removeDomain } from "../../../../lib/azure/domains.ts";
-import { appName, audit, ident, pgServerByHost, pgUrl, useAzure, withPg } from "../../../../lib/wiring/context.ts";
+import { appName, ident, pgServerByHost, pgUrl, useAzure, withPg } from "../../../../lib/wiring/context.ts";
 import { fail } from "../../../../lib/wiring/deploy.ts";
 
 type Input = { actor: string; project_id: string; confirm_name?: string };
@@ -9,7 +9,8 @@ type Input = { actor: string; project_id: string; confirm_name?: string };
 /**
  * Removes what a project made outside the control plane's database: its custom domains and
  * their certificates, the container app, the pull token, the ACR repository, and the tenant
- * database and role. The rows go after, in core/project-delete.
+ * database and role. Reads only (ADR 0027 §4): the rows and the audit entry go after, in
+ * core/project-delete, so a failure here leaves the project to delete again.
  */
 export default async function execute(input: Input, ctx: any) {
   const [projects, started, databases, domains] = await ctx.sql([
@@ -48,6 +49,5 @@ export default async function execute(input: Input, ctx: any) {
     });
     removed.push(`database ${db.db_name} and role ${db.role} on ${db.server}`);
   }
-  await ctx.sql([audit(input.actor, "project.teardown", input.project_id, { slug: p.slug, removed })]);
   return { project_id: input.project_id, removed };
 }

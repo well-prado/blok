@@ -5,19 +5,22 @@ import { fail } from "../../../../lib/wiring/deploy.ts";
 
 const ISSUE_MS = 20 * 60_000;
 
-/** Asks for the managed certificate, waits for it, binds it: active, or failed with Azure's reason. */
+/**
+ * Asks for the managed certificate, waits for it, binds it: active, or failed with Azure's
+ * reason. Reads only (the wait takes minutes); domains/record stores the answer.
+ */
 export default async function execute(input: { project_id: string; host: string }, ctx: any) {
   const { rows } = await ctx.sql(
     "SELECT d.host, d.status, p.slug FROM cloud_domains d JOIN cloud_projects p ON p.id = d.project_id WHERE d.host = $1 AND d.project_id = $2",
     [input.host, input.project_id],
   );
   const d = rows[0];
-  if (!d || d.status !== "issuing") return { ok: false };
+  if (!d || d.status !== "issuing") return { from: "", status: "", error: "", cert_id: "" };
   const app = appName(d.slug);
+  let certId = "";
   try {
     useAzure(ctx);
-    const certId = await createManagedCertificate(app, d.host);
-    await ctx.sql("UPDATE cloud_domains SET cert_id = $1 WHERE host = $2", [certId, d.host]);
+    certId = await createManagedCertificate(app, d.host);
     for (const started = clock.now(); ; await clock.sleep(15_000)) {
       const cert = await certificateStatus(d.host);
       if (cert.state === "Succeeded") break;
@@ -25,10 +28,8 @@ export default async function execute(input: { project_id: string; host: string 
       if (clock.now() - started > ISSUE_MS) fail("issue_failed", "The certificate was not issued within 20 minutes.");
     }
     await bindDomain(app, d.host, certId);
-    await ctx.sql("UPDATE cloud_domains SET status = 'active', error = NULL WHERE host = $1", [d.host]);
-    return { ok: true };
+    return { from: "issuing", status: "active", error: "", cert_id: certId };
   } catch (e: any) {
-    await ctx.sql("UPDATE cloud_domains SET status = 'failed', error = $1 WHERE host = $2", [String(e?.message ?? e).slice(0, 500), d.host]);
-    return { ok: false };
+    return { from: "issuing", status: "failed", error: String(e?.message ?? e).slice(0, 500), cert_id: certId };
   }
 }

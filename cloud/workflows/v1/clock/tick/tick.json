@@ -1,7 +1,7 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
   "name": "ClockTick",
-  "description": "The clock (azure.md §4.2): each minute, wakes the Hibernate apps that have a run due, queued jobs or a cron about to fire.",
+  "description": "The clock (azure.md §4.2): each minute, wakes the Hibernate apps that have a run due, queued jobs or a cron about to fire, then records the wakes.",
   "version": "1.0.0",
   "trigger": {
     "cron": {
@@ -15,6 +15,20 @@
       "connect": {
         "root-key": "root-key"
       }
+    },
+    {
+      "name": "record",
+      "node": "clock/record@1",
+      "inputs": {
+        "now": "${tick.now}",
+        "projects": "${tick.projects}",
+        "wakes": "${tick.wakes}"
+      }
     }
-  ]
+  ],
+  "result": {
+    "checked": "${tick.checked}",
+    "woke": "${tick.woke}",
+    "errors": "${tick.errors}"
+  }
 }

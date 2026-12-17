@@ -1,7 +1,7 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
   "name": "DomainsRun",
-  "description": "The domain job: Azure's DNS check, then the managed certificate, its wait and the binding. Each step records its outcome on the domain (pending_dns, issuing, active or failed).",
+  "description": "The domain job: Azure's DNS check, then the managed certificate, its wait and the binding. Each answer is recorded on the domain (pending_dns, issuing, active or failed).",
   "version": "1.0.0",
   "trigger": {
     "queue": {
@@ -22,16 +22,47 @@
       }
     },
     {
-      "name": "issue",
-      "node": "domains/issue@1",
-      "if": "${check.ok} == true",
+      "name": "checked",
+      "node": "domains/record@1",
       "inputs": {
         "project_id": "${request.body.project_id}",
-        "host": "${request.body.host}"
-      },
-      "connect": {
-        "azure": "azure"
+        "host": "${request.body.host}",
+        "from": "${check.from}",
+        "status": "${check.status}",
+        "error": "${check.error}"
       }
+    },
+    {
+      "conditions": [
+        {
+          "if": "${check.ok} == true",
+          "steps": [
+            {
+              "name": "issue",
+              "node": "domains/issue@1",
+              "inputs": {
+                "project_id": "${request.body.project_id}",
+                "host": "${request.body.host}"
+              },
+              "connect": {
+                "azure": "azure"
+              }
+            },
+            {
+              "name": "issued",
+              "node": "domains/record@1",
+              "inputs": {
+                "project_id": "${request.body.project_id}",
+                "host": "${request.body.host}",
+                "from": "${issue.from}",
+                "status": "${issue.status}",
+                "error": "${issue.error}",
+                "cert_id": "${issue.cert_id}"
+              }
+            }
+          ]
+        }
+      ]
     }
   ]
 }

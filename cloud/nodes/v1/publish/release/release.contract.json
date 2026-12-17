@@ -1,6 +1,6 @@
 {
   "id": "publish/release@1",
-  "description": "Puts the container app: the deploy's exact variables and connections (the versions its settings name, unsealed here), the database URL, the project's JWT secret, and a fresh pull token. Always-on keeps traffic on the live revision until the ready step moves it. A rollback on Always-on reactivates the old revision when its app-level secrets are unchanged.",
+  "description": "Puts the container app: the deploy's exact variables and connections (the versions its settings name, unsealed here), the database URL, the project's JWT secret, and a fresh pull token. Always-on keeps traffic on the live revision until publish/ready moves it. A rollback on Always-on reactivates the old revision when its app-level secrets are unchanged. Reads only; publish/record stores the revision.",
   "input": {
     "type": "object",
     "properties": {
@@ -40,7 +40,7 @@
     "unseal_failed"
   ],
   "effects": [
-    "db",
+    "db.read",
     "http"
   ],
   "timeoutMs": 600000,

@@ -1,6 +1,6 @@
 {
   "id": "publish/teardown@1",
-  "description": "Before a project's rows go: removes its custom domains and certificates, the container app, the pull token, the ACR repository, and the tenant database and role, when confirm_name equals its name. A project that never left the queue made nothing to remove.",
+  "description": "Before a project's rows go: removes its custom domains and certificates, the container app, the pull token, the ACR repository, and the tenant database and role, when confirm_name equals its name. A project that never left the queue made nothing to remove. Reads only: core/project-delete deletes the rows and writes the audit entry.",
   "input": {
     "type": "object",
     "properties": {
@@ -43,7 +43,7 @@
     "invalid_input"
   ],
   "effects": [
-    "db",
+    "db.read",
     "http"
   ],
   "timeoutMs": 900000,

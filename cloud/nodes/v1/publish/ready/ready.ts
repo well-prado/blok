@@ -2,7 +2,7 @@ import { clock } from "../../../../lib/azure/arm.ts";
 import { deactivateRevision, getApp, listRevisions, setTraffic, waitReady, waitSucceeded } from "../../../../lib/azure/containerapp.ts";
 import { setStatus } from "../../../../lib/github/repos.ts";
 import { activeDeploy, appName, githubToken, useAzure } from "../../../../lib/wiring/context.ts";
-import { fail, setPhase } from "../../../../lib/wiring/deploy.ts";
+import { fail } from "../../../../lib/wiring/deploy.ts";
 
 const READY_MS = 600_000;
 
@@ -48,30 +48,9 @@ export default async function execute(input: { deploy_id: string; public_url?: s
   if (d.settings.plan === "always_on") warnings = await standard(app, revision);
   else revision = await express(app, url);
 
-  const at = new Date().toISOString();
-  const phases = setPhase(setPhase(d.phases, "start", "done", at), "live", "done", at);
-  await ctx.sql([
-    {
-      sql: "UPDATE cloud_deploys SET status = 'live', phases_json = $1, revision = $2, finished_at = $3 WHERE id = $4 AND status = 'starting'",
-      params: [JSON.stringify(phases), revision, at, d.id],
-      expect: { rows: 1 }, // else nothing below happens
-    },
-    {
-      sql: "UPDATE cloud_deploys SET status = 'superseded' WHERE project_id = $1 AND status = 'live' AND id <> $2",
-      params: [d.project.id, d.id],
-    },
-    {
-      sql: "UPDATE cloud_projects SET status = 'running', url = $1, current_deploy_id = $2 WHERE id = $3",
-      params: [url, d.id, d.project.id],
-    },
-  ]).catch((e: any) => {
-    if (e?.code === "sql_expect_failed") fail("not_ready", "The deploy changed state while it started.");
-    throw e;
-  });
-  const sha = (await ctx.sql("SELECT sha FROM cloud_deploys WHERE id = $1", [d.id])).rows[0]?.sha;
-  if (sha && input.public_url) {
+  if (d.sha && input.public_url) {
     const gh = await githubToken(ctx, d.project.repo, d.project.installation_id).catch(() => null);
-    if (gh?.app) await setStatus(d.project.repo, sha, "success", `Deploy #${d.n} is live`, url, gh.token).catch(() => {});
+    if (gh?.app) await setStatus(d.project.repo, d.sha, "success", `Deploy #${d.n} is live`, url, gh.token).catch(() => {});
   }
   return { skip: false, url, revision, warnings };
 }

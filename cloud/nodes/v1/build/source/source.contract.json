@@ -1,0 +1,81 @@
+{
+  "id": "build/source@1",
+  "description": "Resolves the deploy's commit, downloads its tarball with the App's (or the fallback) token, writes a Dockerfile with `blokctl deploy init` when there is none, and starts the image build in ACR Tasks. Reads only: build/image records what it answers (the commit, the ACR run, the log link, what the commit declares).",
+  "input": {
+    "type": "object",
+    "properties": {
+      "deploy_id": {
+        "type": "string"
+      },
+      "base_image": {
+        "type": "string"
+      },
+      "blokctl": {
+        "type": "string"
+      },
+      "public_url": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "deploy_id"
+    ]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "skip": {
+        "type": "boolean"
+      },
+      "sha": {
+        "type": "string"
+      },
+      "message": {
+        "type": "string"
+      },
+      "acr_run_id": {
+        "type": "string"
+      },
+      "log_link": {
+        "type": "string"
+      },
+      "detection": {
+        "type": "object"
+      }
+    },
+    "required": [
+      "skip",
+      "sha",
+      "message",
+      "acr_run_id",
+      "log_link",
+      "detection"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "build_failed",
+    "not_a_blok_project",
+    "github_not_connected",
+    "azure_not_configured",
+    "root_key_invalid",
+    "unseal_failed"
+  ],
+  "effects": [
+    "db.read",
+    "http"
+  ],
+  "timeoutMs": 900000,
+  "connections": {
+    "azure": {
+      "provider": "azure"
+    },
+    "root-key": {
+      "provider": "root-key"
+    },
+    "github-token": {
+      "provider": "github",
+      "optional": true
+    }
+  }
+}

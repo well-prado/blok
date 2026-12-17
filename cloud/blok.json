@@ -7,5 +7,5 @@
     }
   },
   "env": ["BLOK_CLOUD_BASE_IMAGE", "BLOKCTL_PATH"],
-  "redact": ["value", "connections"]
+  "redact": ["value", "connections", "log_link"]
 }

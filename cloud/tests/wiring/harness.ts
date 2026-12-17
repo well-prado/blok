@@ -7,6 +7,11 @@ import { join } from "node:path";
 
 const MIGRATIONS = join(import.meta.dir, "../../migrations");
 export const ROOT_KEY = Buffer.alloc(32, 7).toString("base64");
+/** Fake admin logins: build/start only reads the hosts. */
+export const PG = {
+  "pg-public": { host: "public.example", admin_user: "admin", admin_password: "x" },
+  "pg-private": { host: "private.example", admin_user: "admin", admin_password: "x" },
+};
 
 type Statement = { sql: string; params?: unknown[]; expect?: { rows: number } };
 

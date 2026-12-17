@@ -187,26 +187,31 @@ export async function loadDeploy(ctx: Ctx, id: string): Promise<Deploy | null> {
 }
 
 /**
- * The deploy, while it is still worth running: in flight, its project there, no newer deploy.
- * Otherwise null, after marking one superseded that a newer deploy replaces before its release;
- * each step after `start` calls this first.
+ * The deploy, while it is still worth running: in flight, its project there, and not replaced by
+ * a newer deploy before its release. Read only: the long steps call it and write nothing (ADR 0027
+ * §4 holds a `db` step's transaction until the step ends); `publish/record` marks the rest.
  */
 export async function activeDeploy(ctx: Ctx, id: string): Promise<(Deploy & { project: NonNullable<Deploy["project"]> }) | null> {
   const d = await loadDeploy(ctx, id);
   if (!d || !d.project || !["building", "starting"].includes(d.status)) return null;
   // Once released (starting) the app already runs it, so it goes on to live; the newer one follows.
+  if (d.superseded && d.status === "building") return null;
+  return d as Deploy & { project: NonNullable<Deploy["project"]> };
+}
+
+/**
+ * For the short `db` steps that record what a long step answered: the deploy while it is in
+ * `status`, else null; one a newer deploy replaces before its release is marked superseded here.
+ */
+export async function recordable(ctx: Ctx, id: string, status: string): Promise<(Deploy & { project: NonNullable<Deploy["project"]> }) | null> {
+  const d = await loadDeploy(ctx, id);
+  if (!d || !d.project || d.status !== status) return null;
   if (d.superseded && d.status === "building") {
-    await ctx.sql(
-      "UPDATE cloud_deploys SET status = 'superseded', finished_at = $1 WHERE id = $2 AND status = 'building'",
-      [new Date().toISOString(), id],
-    );
+    await ctx.sql("UPDATE cloud_deploys SET status = 'superseded', finished_at = $1 WHERE id = $2 AND status = 'building'", [
+      new Date().toISOString(),
+      id,
+    ]);
     return null;
   }
   return d as Deploy & { project: NonNullable<Deploy["project"]> };
 }
-
-export const savePhases = (ctx: Ctx, id: string, phases: Phase[], extra: Record<string, unknown> = {}) => {
-  const cols = Object.keys(extra);
-  const set = ["phases_json = $1", ...cols.map((c, i) => `${c} = $${i + 3}`)].join(", ");
-  return ctx.sql(`UPDATE cloud_deploys SET ${set} WHERE id = $2`, [JSON.stringify(phases), id, ...cols.map((c) => extra[c])]);
-};

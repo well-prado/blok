@@ -1,19 +1,7 @@
 import { AZURE, armRequest, groupPath } from "../../../../lib/azure/arm.ts";
-import { seal, unseal } from "../../../../lib/seal.ts";
-import {
-  type PgServer,
-  activeDeploy,
-  hex,
-  ident,
-  pgServer,
-  pgUrl,
-  rootKey,
-  savePhases,
-  tenantDb,
-  useAzure,
-  withPg,
-} from "../../../../lib/wiring/context.ts";
-import { fail, setPhase } from "../../../../lib/wiring/deploy.ts";
+import { unseal } from "../../../../lib/seal.ts";
+import { type PgServer, activeDeploy, ident, pgServerByHost, pgUrl, rootKey, useAzure, withPg } from "../../../../lib/wiring/context.ts";
+import { fail } from "../../../../lib/wiring/deploy.ts";
 
 /** Lets the server create the extensions the app's migrations ask for (`azure.extensions`). */
 async function allowExtensions(server: PgServer, wanted: string[]): Promise<void> {
@@ -30,29 +18,18 @@ async function allowExtensions(server: PgServer, wanted: string[]): Promise<void
   }
 }
 
-/** The project's database row, made (with a new password, sealed) before anything uses it. */
-async function databaseRow(ctx: any, projectId: string, server: PgServer, db: string) {
-  const read = async () => (await ctx.sql("SELECT server, db_name, role, password_sealed FROM cloud_databases WHERE project_id = $1", [projectId])).rows[0];
-  let row = await read();
-  if (!row) {
-    await ctx.sql(
-      "INSERT INTO cloud_databases (project_id, server, db_name, role, password_sealed) VALUES ($1, $2, $3, $3, $4) ON CONFLICT (project_id) DO NOTHING",
-      [projectId, server.host, db, await seal(await rootKey(ctx), hex(16))],
-    );
-    row = await read();
-  }
-  return row;
-}
-
+/**
+ * Makes the tenant's role (with the password build/start sealed) and database on its server, and
+ * the extensions its migrations need. Reads only: the work happens on Azure and the tenant's
+ * Postgres, which a rollback of the control plane's database could not undo anyway.
+ */
 export default async function execute(input: { deploy_id: string }, ctx: any) {
   const d = await activeDeploy(ctx, input.deploy_id);
   if (!d) return { skip: true, database: "", server: "" };
-  await savePhases(ctx, d.id, setPhase(d.phases, "start", "running"));
-  const server = pgServer(ctx, d.settings.plan);
-  const row = await databaseRow(ctx, d.project.id, server, tenantDb(d.project.slug));
-  if (row.server !== server.host) {
-    fail("plan_change_unsupported", `The database lives on ${row.server}; moving a deployed project to another plan is not supported yet.`);
-  }
+  const { rows } = await ctx.sql("SELECT server, db_name, role, password_sealed FROM cloud_databases WHERE project_id = $1", [d.project.id]);
+  const row = rows[0];
+  if (!row) fail("database_failed", "The project has no database row; build/start makes it.");
+  const server = pgServerByHost(ctx, row.server);
   const extensions: string[] = d.detection?.extensions ?? [];
   if (extensions.length) {
     useAzure(ctx);

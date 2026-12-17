@@ -1,0 +1,37 @@
+{
+  "id": "clock/record@1",
+  "description": "Stores the wakes clock/tick planned and made, and forgets planned wakes that passed and history older than 7 days.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "now": {
+        "type": "string"
+      },
+      "projects": {
+        "type": "array"
+      },
+      "wakes": {
+        "type": "array"
+      }
+    },
+    "required": [
+      "now"
+    ]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "stored": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "stored"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [],
+  "effects": [
+    "db"
+  ]
+}

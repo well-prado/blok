@@ -1,6 +1,6 @@
 {
   "id": "publish/ready@1",
-  "description": "Waits for the app to provision and the new revision to answer /ready; on Always-on moves all traffic to it and deactivates the others. Marks the deploy live (the previous one superseded), the project running with its URL, and sets the GitHub commit status when the App is set.",
+  "description": "Waits for the app to provision and the new revision to answer /ready; on Always-on moves all traffic to it and deactivates the others. Sets the GitHub commit status when the App is set. Reads only; publish/record makes the deploy live.",
   "input": {
     "type": "object",
     "properties": {
@@ -44,7 +44,7 @@
     "azure_not_configured"
   ],
   "effects": [
-    "db",
+    "db.read",
     "http"
   ],
   "timeoutMs": 1500000,

@@ -1,21 +1,10 @@
 import { ensurePullToken } from "../../../../lib/azure/acr.ts";
 import { activateRevision, buildAppBody, listRevisions, putApp } from "../../../../lib/azure/containerapp.ts";
-import { seal, unseal } from "../../../../lib/seal.ts";
-import { type Deploy, activeDeploy, appName, hex, pgUrl, rootKey, useAzure } from "../../../../lib/wiring/context.ts";
+import { unseal } from "../../../../lib/seal.ts";
+import { type Deploy, activeDeploy, appName, pgUrl, rootKey, useAzure } from "../../../../lib/wiring/context.ts";
 import { fail, releaseValues, secretPart } from "../../../../lib/wiring/deploy.ts";
 
 type Active = Deploy & { project: NonNullable<Deploy["project"]> };
-
-/** The project's own JWT secret: made once, sealed, kept for every deploy after. */
-async function projectJwt(ctx: any, projectId: string, key: CryptoKey): Promise<string> {
-  const read = async () => (await ctx.sql("SELECT jwt_sealed FROM cloud_projects WHERE id = $1", [projectId])).rows[0]?.jwt_sealed;
-  let sealed = await read();
-  if (!sealed) {
-    await ctx.sql("UPDATE cloud_projects SET jwt_sealed = $1 WHERE id = $2 AND jwt_sealed IS NULL", [await seal(key, hex(32)), projectId]);
-    sealed = await read();
-  }
-  return unseal(key, sealed);
-}
 
 /** The sealed rows of exactly the versions the deploy's settings name. */
 async function sealedValues(ctx: any, d: Active) {
@@ -47,6 +36,10 @@ async function reactivate(ctx: any, d: Active, app: string): Promise<string | nu
   return t.revision;
 }
 
+/**
+ * Puts the container app with the deploy's exact values (or reactivates a rollback's revision).
+ * Reads only; publish/record stores the revision it answers.
+ */
 export default async function execute(input: { deploy_id: string }, ctx: any) {
   const d = await activeDeploy(ctx, input.deploy_id);
   if (!d) return { skip: true, revision: "", mode: "none" };
@@ -55,20 +48,18 @@ export default async function execute(input: { deploy_id: string }, ctx: any) {
   const app = appName(d.project.slug);
 
   const back = await reactivate(ctx, d, app);
-  if (back) {
-    await ctx.sql("UPDATE cloud_deploys SET status = 'starting', revision = $1 WHERE id = $2", [back, d.id]);
-    return { skip: false, revision: back, mode: "activate" };
-  }
+  if (back) return { skip: false, revision: back, mode: "activate" };
 
   const key = await rootKey(ctx);
   const values = await releaseValues(d.settings, await sealedValues(ctx, d), (s) => unseal(key, s));
   const { rows } = await ctx.sql(
-    `SELECT b.server, b.db_name, b.role, b.password_sealed, l.revision AS live_revision
+    `SELECT p.jwt_sealed, b.server, b.db_name, b.role, b.password_sealed, l.revision AS live_revision
      FROM cloud_projects p LEFT JOIN cloud_databases b ON b.project_id = p.id LEFT JOIN cloud_deploys l ON l.id = p.current_deploy_id
      WHERE p.id = $1`,
     [d.project.id],
   );
   const db = rows[0];
+  if (!values.jwtSecret && !db?.jwt_sealed) fail("release_failed", "The project has no JWT secret; build/start makes it.");
   const pull = await ensurePullToken(d.project.slug);
   const body = buildAppBody({
     name: app,
@@ -78,7 +69,7 @@ export default async function execute(input: { deploy_id: string }, ctx: any) {
     registryUsername: pull.username,
     registryPassword: pull.password,
     databaseUrl: db?.server ? pgUrl(db.server, db.role, await unseal(key, db.password_sealed), db.db_name) : undefined,
-    jwtSecret: values.jwtSecret ?? (await projectJwt(ctx, d.project.id, key)),
+    jwtSecret: values.jwtSecret ?? (await unseal(key, db.jwt_sealed)),
     connections: values.connections,
     variables: values.variables,
   });
@@ -86,7 +77,6 @@ export default async function execute(input: { deploy_id: string }, ctx: any) {
   const live = d.settings.plan === "always_on" ? db?.live_revision : null;
   if (live) body.properties.configuration.ingress.traffic = [{ revisionName: live, weight: 100 }];
   await putApp(app, body);
-  const revision = d.settings.plan === "always_on" ? `${app}--d${d.n}` : null;
-  await ctx.sql("UPDATE cloud_deploys SET status = 'starting', revision = $1 WHERE id = $2", [revision, d.id]);
-  return { skip: false, revision: revision ?? "", mode: "put" };
+  // Hibernate runs one revision, which Azure names: publish/ready reads it.
+  return { skip: false, revision: d.settings.plan === "always_on" ? `${app}--d${d.n}` : "", mode: "put" };
 }
