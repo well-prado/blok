@@ -842,6 +842,36 @@ mod tests {
         assert!(DOCKERIGNORE_CONTENT.contains("**/node_modules\n"));
     }
 
+    /// With `client/src/ssr.tsx`, the client stage's `bun run build` also writes the SSR bundle:
+    /// the image gets it and, only then, the bun that `serve` runs it with.
+    #[test]
+    fn a_page_app_ships_its_ssr_bundle_and_the_bun_that_runs_it() {
+        let df = render_dockerfile(&runtimes(&[]), "blokctl:test", true);
+        let client = stage(&df, "client");
+        let build = client.find("RUN bun run build\n").unwrap();
+        let bun = client
+            .find("if [ -f /app/.blok/build/ssr/ssr.js ]; then cp \"$(command -v bun)\" /ssr-bin/; fi")
+            .unwrap();
+        assert!(build < bun, "{client}");
+        assert!(
+            client.contains("mkdir -p /app/.blok/build/ssr /ssr-bin"),
+            "{client}"
+        );
+        let image = final_stage(&df);
+        assert!(
+            image.contains("COPY --from=client /app/.blok/build/ssr/ /app/.blok/build/ssr/\n"),
+            "{image}"
+        );
+        assert!(
+            image.contains("COPY --from=client /ssr-bin/ /usr/local/bin/\n"),
+            "{image}"
+        );
+        assert!(
+            !image.contains("bun.sh/install"),
+            "no Bun runtime: bun comes from the client stage"
+        );
+    }
+
     /// `node_modules` is left out of the image, so the image installs the packages for Linux itself.
     #[test]
     fn js_packages_are_installed_in_the_image_not_copied_from_the_host() {

@@ -1,7 +1,8 @@
 //! A page app's client: `client/`, a Vite project with the BLOK Inertia plugin
 //! (`@blokjs/inertia-client/vite`) that builds into `public/`. `blokctl add spa` writes it,
 //! `blokctl dev` runs its Vite beside the server, and the `deploy init` Dockerfile builds it in a
-//! stage of its own.
+//! stage of its own. With an SSR entry (`src/ssr.tsx`) the build also writes an SSR bundle,
+//! which `blokctl serve` runs with bun beside itself.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -20,7 +21,8 @@ const PACKAGE_JSON: &str = r#"{
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build"
+    "build": "vite build && bun run build:ssr",
+    "build:ssr": "test ! -f src/ssr.tsx || vite build --ssr src/ssr.tsx"
   },
   "dependencies": {
     "@inertiajs/react": "^3.0.0",
@@ -46,10 +48,21 @@ import { defineConfig } from "vite";
 
 // The build goes to the project's public/, where `blokctl dev` and `blokctl serve` read it. In
 // dev the plugin tells the server's HTML shell to load the app from this Vite (hot reload).
-export default defineConfig({
-  plugins: [react(), ...blokInertia({ pages: { path: "src/pages", extension: [".tsx"] } })],
-  build: { outDir: "../public", emptyOutDir: false },
-});
+// With src/ssr.tsx, `bun run build` also bundles it, packages included, into
+// ../.blok/build/ssr/ssr.js, which `blokctl serve` runs with bun on 127.0.0.1.
+export default defineConfig(({ isSsrBuild }) => ({
+  plugins: [
+    react(),
+    ...blokInertia({
+      pages: { path: "src/pages", extension: [".tsx"] },
+      ssr: { host: "127.0.0.1" },
+    }),
+  ],
+  build: isSsrBuild
+    ? { outDir: "../.blok/build/ssr", emptyOutDir: true }
+    : { outDir: "../public", emptyOutDir: false },
+  ssr: isSsrBuild ? { noExternal: true } : undefined,
+}));
 "#;
 
 // Vite reads the entry from here; the page itself is the BLOK server's HTML shell.
@@ -229,21 +242,68 @@ fn spawn_group(cmd: &mut tokio::process::Command) -> std::io::Result<tokio::proc
 /// descriptor itself. One that did not get to (killed after 3 s) leaves it behind, pointing
 /// `serve` at a Vite that is gone, so it goes here.
 pub(crate) async fn stop_dev(child: Option<tokio::process::Child>, project_dir: &Path) {
-    let Some(mut child) = child else { return };
-    #[cfg(unix)]
-    if let Some(pid) = child.id() {
-        let group = format!("-{pid}");
-        let _ = std::process::Command::new("kill")
-            .args(["-TERM", "--", &group])
-            .status();
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
-    }
-    drop(child);
+    let Some(child) = child else { return };
+    stop_group(child).await;
     let descriptor = project_dir.join("public/.blok-vite.json");
     let dev = std::fs::read_to_string(&descriptor).is_ok_and(|t| t.contains("\"mode\": \"dev\""));
     if dev {
         let _ = std::fs::remove_file(descriptor);
     }
+}
+
+/// SIGTERM to the whole group `child` leads, then a kill once 3 s have passed. Where there is
+/// no `kill` to send it (debian:trixie-slim has none), the kill comes at once.
+pub(crate) async fn stop_group(mut child: tokio::process::Child) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        let group = format!("-{pid}");
+        let sent = std::process::Command::new("kill")
+            .args(["-TERM", "--", &group])
+            .status();
+        if sent.is_ok() {
+            let _ = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
+        }
+    }
+    drop(child);
+}
+
+/// Where `bun run build` in `client/` writes the SSR bundle, when the client has `src/ssr.tsx`.
+const SSR_BUNDLE: &str = ".blok/build/ssr/ssr.js";
+
+/// Starts the built SSR bundle with bun, in a process group of its own, when the client build
+/// wrote an SSR URL for it; `None`, with the reason on stderr, otherwise.
+pub(crate) fn start_ssr(project_dir: &Path) -> Option<tokio::process::Child> {
+    let url = SsrServer::new(&project_dir.join("public")).url();
+    if url.is_empty() || !project_dir.join(SSR_BUNDLE).is_file() {
+        return None;
+    }
+    let mut bun = tokio::process::Command::new("bun");
+    bun.arg(SSR_BUNDLE).current_dir(project_dir);
+    match spawn_group(&mut bun) {
+        Ok(child) => Some(child),
+        Err(e) => {
+            eprintln!("  SSR:     not started; `bun {SSR_BUNDLE}`: {e}");
+            None
+        }
+    }
+}
+
+/// Waits up to 5 s for the SSR server `start_ssr` started to answer, so the server takes traffic
+/// (and `/ready` passes) with first visits rendered; until it does, they render in the browser.
+pub(crate) async fn wait_ssr(public: &Path) -> bool {
+    let ssr = SsrServer::new(public);
+    for _ in 0..50 {
+        if ssr.answers().await {
+            eprintln!("  SSR:     {} (bun {SSR_BUNDLE})", ssr.url());
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    eprintln!(
+        "  SSR:     {} gave no answer in 5 s; pages render in the browser until it does",
+        ssr.url()
+    );
+    false
 }
 
 /// The client's SSR server, at the URL the BLOK Vite plugin writes in `public/.blok-ssr-url` when
@@ -262,20 +322,34 @@ impl SsrServer {
             http: reqwest::Client::new(),
         }
     }
+
+    /// Read each time: Vite writes it when it starts, and a build rewrites it.
+    fn url(&self) -> String {
+        let url = std::fs::read_to_string(&self.url_file).unwrap_or_default();
+        url.trim().to_owned()
+    }
+
+    /// Whether the server answers at all: its `/health`, since `/render` wants a page.
+    async fn answers(&self) -> bool {
+        let Ok(mut health) = reqwest::Url::parse(&self.url()) else {
+            return false;
+        };
+        health.set_path("/health");
+        let sent = self.http.get(health).timeout(Duration::from_secs(1)).send();
+        sent.await.is_ok()
+    }
 }
 
 #[async_trait]
 impl PageRenderer for SsrServer {
     async fn render(&self, page: &Value) -> Result<Option<Rendered>, String> {
-        // Read each time: Vite writes it when it starts, and a build rewrites it.
-        let url = std::fs::read_to_string(&self.url_file).unwrap_or_default();
-        let url = url.trim();
+        let url = self.url();
         if url.is_empty() {
             return Ok(None);
         }
         let sent = self
             .http
-            .post(url)
+            .post(&url)
             .json(page)
             .timeout(Duration::from_secs(2))
             .send();
@@ -290,8 +364,10 @@ impl PageRenderer for SsrServer {
     }
 }
 
-/// The Dockerfile stage that builds the client into `/app/public`, and the line that copies it
-/// into the image; nothing for a project without one.
+/// The Dockerfile stage that builds the client into `/app/public` (and, with an SSR entry, its
+/// SSR bundle, with the bun that runs it), and the lines that copy them into the image; nothing
+/// for a project without a client. The build decides, so a Dockerfile written before
+/// `src/ssr.tsx` existed ships its SSR all the same.
 pub(crate) fn docker_stage(client: bool) -> (&'static str, &'static str) {
     if !client {
         return ("", "");
@@ -303,8 +379,13 @@ pub(crate) fn docker_stage(client: bool) -> (&'static str, &'static str) {
          COPY client/package.json client/bun.lock* ./\n\
          RUN bun install\n\
          COPY client/ ./\n\
-         RUN bun run build\n\n",
-        "COPY --from=client /app/public/ /app/public/\n",
+         RUN bun run build\n\
+         # With src/ssr.tsx the build also wrote .blok/build/ssr/ssr.js, which `serve` runs with bun\n\
+         RUN mkdir -p /app/.blok/build/ssr /ssr-bin \\\n\
+         \t&& if [ -f /app/.blok/build/ssr/ssr.js ]; then cp \"$(command -v bun)\" /ssr-bin/; fi\n\n",
+        "COPY --from=client /app/public/ /app/public/\n\
+         COPY --from=client /app/.blok/build/ssr/ /app/.blok/build/ssr/\n\
+         COPY --from=client /ssr-bin/ /usr/local/bin/\n",
     )
 }
 
@@ -327,6 +408,26 @@ mod tests {
         assert!(has_client(&dir));
         let config = std::fs::read_to_string(dir.join("client/vite.config.ts")).unwrap();
         assert!(config.contains("@blokjs/inertia-client/vite") && config.contains("../public"));
+        // The SSR build: one file with its packages, which `serve` finds and runs on loopback.
+        for line in [
+            r#"{ outDir: "../.blok/build/ssr", emptyOutDir: true }"#,
+            "ssr: isSsrBuild ? { noExternal: true } : undefined",
+            r#"ssr: { host: "127.0.0.1" }"#,
+        ] {
+            assert!(config.contains(line), "{line}: {config}");
+        }
+        let package: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("client/package.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            package["scripts"]["build"],
+            "vite build && bun run build:ssr"
+        );
+        assert_eq!(
+            package["scripts"]["build:ssr"],
+            "test ! -f src/ssr.tsx || vite build --ssr src/ssr.tsx"
+        );
         let home: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(dir.join("workflows/v1/home/home.json")).unwrap(),
         )
@@ -378,6 +479,49 @@ mod tests {
         std::fs::write(dir.join(".blok-ssr-url"), format!("http://{addr}/broken")).unwrap();
         let err = ssr.render(&page).await.unwrap_err();
         assert!(err.contains("500"), "{err}");
+    }
+
+    /// Inertia's SSR server in miniature: it listens where `.blok-ssr-url` says, like the real one.
+    const FAKE_SSR: &str = r#"
+const url = new URL((await Bun.file("public/.blok-ssr-url").text()).trim());
+Bun.serve({
+  hostname: url.hostname,
+  port: Number(url.port),
+  fetch: async (req) => new URL(req.url).pathname === "/health"
+    ? Response.json({ status: "OK" })
+    : Response.json({ head: [], body: `<div data-server-rendered="true">${(await req.json()).component}</div>` }),
+});
+"#;
+
+    /// `serve` runs the built SSR bundle with bun, takes traffic once it answers, and stops it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn serve_runs_the_built_ssr_bundle_until_it_stops() {
+        let dir = temp("ssr-bundle");
+        let public = dir.join("public");
+        std::fs::create_dir_all(&public).unwrap();
+        std::fs::create_dir_all(dir.join(".blok/build/ssr")).unwrap();
+        std::fs::write(dir.join(SSR_BUNDLE), FAKE_SSR).unwrap();
+        assert!(
+            start_ssr(&dir).is_none(),
+            "the build wrote no SSR URL: no SSR"
+        );
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let url = format!("http://127.0.0.1:{port}/render\n");
+        std::fs::write(public.join(".blok-ssr-url"), url).unwrap();
+        let child = start_ssr(&dir).unwrap();
+        let pid = child.id().unwrap().to_string();
+        assert!(wait_ssr(&public).await);
+        let page = serde_json::json!({ "component": "Home", "props": {} });
+        let rendered = SsrServer::new(&public).render(&page).await;
+        let body = rendered.unwrap().unwrap().body;
+        assert_eq!(body, "<div data-server-rendered=\"true\">Home</div>");
+        stop_group(child).await;
+        assert!(!outlives(&pid).await, "the SSR server outlived serve");
     }
 
     /// Whether `pid` runs: a zombie (killed, not yet reaped by PID 1, which on Linux CI happens a
