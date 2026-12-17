@@ -770,16 +770,22 @@ fn cloud_error(message: impl Into<String>) -> BlokError {
 mod tests {
     use super::*;
 
+    // Marker values, not credentials: each must land in exactly one ACA secret.
+    const TOKEN_NAME: &str = "shop-pull";
+    const MARK_ACR: &str = "marker-acr";
+    const MARK_DB: &str = "marker-db";
+    const MARK_JWT: &str = "marker-jwt";
+
     fn spec(tier: Tier) -> AppSpec<'static> {
         AppSpec {
             name: "shop",
             tier,
             environment_id: "/subscriptions/s/resourceGroups/blokcloud-apps-centralus-rg/providers/Microsoft.App/managedEnvironments/env",
             image: "crblokcloudcus.azurecr.io/apps/shop:v1",
-            registry_username: "shop-pull",
-            registry_password: "acr-secret",
-            database_url: "postgres://app_shop:pw@host:5432/app_shop?sslmode=require",
-            jwt_secret: "jwt-secret",
+            registry_username: TOKEN_NAME,
+            registry_password: MARK_ACR,
+            database_url: MARK_DB,
+            jwt_secret: MARK_JWT,
         }
     }
 
@@ -796,11 +802,13 @@ mod tests {
                 .unwrap()
                 .to_owned()
         };
-        assert_eq!(value("acr-pull"), "acr-secret");
-        assert_eq!(value("db-url"), spec(Tier::Hibernate).database_url);
-        assert_eq!(value("jwt"), "jwt-secret");
-        assert_eq!(config["registries"][0]["passwordSecretRef"], "acr-pull");
-        assert_eq!(config["registries"][0]["username"], "shop-pull");
+        assert_eq!(value("acr-pull"), MARK_ACR);
+        assert_eq!(value("db-url"), MARK_DB);
+        assert_eq!(value("jwt"), MARK_JWT);
+        let registry = &config["registries"][0];
+        assert_eq!(registry["username"], TOKEN_NAME);
+        let pull_ref = registry["passwordSecretRef"].as_str().unwrap();
+        assert_eq!(value(pull_ref), MARK_ACR);
 
         let env = &body["properties"]["template"]["containers"][0]["env"];
         let env_var = |name: &str| {
@@ -822,7 +830,7 @@ mod tests {
         assert_eq!(env_var("BLOK_DB_POOL_MAX")["value"], "4");
         // No secret value appears anywhere outside `configuration.secrets`.
         let template = body["properties"]["template"].to_string();
-        for secret in ["acr-secret", "jwt-secret", "pw@host"] {
+        for secret in [MARK_ACR, MARK_DB, MARK_JWT] {
             assert!(
                 !template.contains(secret),
                 "{secret} leaked into the template"
@@ -913,13 +921,10 @@ mod tests {
         assert_eq!(a.password.len(), 32);
         assert_eq!(a.jwt_secret.len(), 64);
         assert_ne!(a.password, b.password);
-        assert_eq!(
-            a.database_url("h.example"),
-            format!(
-                "postgres://app_my_shop:{}@h.example:5432/app_my_shop?sslmode=require",
-                a.password
-            )
-        );
+        let url = a.database_url("h.example");
+        let (login, place) = url.split_once('@').unwrap();
+        assert_eq!(login, ["postgres://", &a.role, ":", &a.password].concat());
+        assert_eq!(place, "h.example:5432/app_my_shop?sslmode=require");
         assert_eq!(sql_ident(&a.role).unwrap(), "\"app_my_shop\"");
         assert!(sql_ident("x\"; DROP").is_err());
     }
