@@ -369,6 +369,8 @@ pub async fn cmd_serve(
     let project = BlokProjectConfig::load(project_dir)?;
     RuntimeManager::with_builtin_catalog()
         .assert_project_ready(&runtimes_probed_at_boot(&project.runtimes), probe)?;
+    // Started first, so the SSR server boots while the rest of the server does.
+    let ssr = super::client::start_ssr(project_dir);
     let retention_age = retention::age(project_dir)?;
     let db = opts
         .db
@@ -403,6 +405,9 @@ pub async fn cmd_serve(
         eprintln!("blok: {}", retention::describe(retention_age));
         retention_age.map(|age| parts.stores.sql.spawn_retention(age))
     });
+    if ssr.is_some() {
+        super::client::wait_ssr(&project_dir.join("public")).await;
+    }
     let out = run_http_server(
         &opts.host,
         opts.port,
@@ -416,6 +421,9 @@ pub async fn cmd_serve(
     .await;
     if let Some(Some(task)) = retention {
         task.abort();
+    }
+    if let Some(ssr) = ssr {
+        super::client::stop_group(ssr).await;
     }
     flush_traces(trace.as_ref()).await;
     out
