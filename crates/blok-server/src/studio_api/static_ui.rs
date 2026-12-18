@@ -32,20 +32,35 @@ pub(crate) async fn serve_public_spa(
         return not_found(&method, raw_path);
     }
     let trimmed = raw_path.trim_start_matches('/');
+    let mut safe_rel = PathBuf::new();
     if !trimmed.is_empty() {
-        let Some(safe_rel) = sanitize_rel_path(trimmed) else {
+        let Some(rel) = sanitize_rel_path(trimmed) else {
             return StatusCode::BAD_REQUEST.into_response();
         };
-        if let Some(resolved) = resolve_contained_file(dir.clone(), safe_rel).await {
+        if let Some(resolved) = resolve_contained_file(dir.clone(), rel.clone()).await {
             return serve_file(&resolved).await;
         }
+        safe_rel = rel;
     }
-    let index = dir.join("index.html");
-    if accepts_html(&headers) && index.is_file() {
-        serve_file(&index).await
-    } else {
-        not_found(&method, raw_path)
+    if !accepts_html(&headers) {
+        return not_found(&method, raw_path);
     }
+    match nearest_index(dir, safe_rel).await {
+        Some(index) => serve_file(&index).await,
+        None => not_found(&method, raw_path),
+    }
+}
+
+/// The `index.html` of the deepest directory on the path that has one, so several SPAs can share
+/// `public/` (`/god-mode/settings` gets `public/god-mode/index.html`, anything else the root's).
+async fn nearest_index(dir: PathBuf, rel: PathBuf) -> Option<PathBuf> {
+    // Deepest first, the path itself included: `/god-mode` is the admin app's own root.
+    for candidate in rel.ancestors().map(|a| a.join("index.html")) {
+        if let Some(found) = resolve_contained_file(dir.clone(), candidate).await {
+            return Some(found);
+        }
+    }
+    None
 }
 
 fn accepts_html(headers: &HeaderMap) -> bool {
