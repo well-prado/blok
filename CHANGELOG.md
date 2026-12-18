@@ -8,6 +8,24 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.8] — 2026-12-18
+
+Two fixes: a worker no longer cuts input that holds a Unicode line separator, and wasmtime is patched.
+
+### Fixed
+
+- **U+2028 and U+2029 reach a worker whole.** The host writes each request to a local worker as one
+  JSON line, and JSON leaves these characters raw inside strings, but Node's `readline` also ends a
+  line at them. Input holding one (a UTM value, a name, a product title) reached the Node.js or Bun
+  worker cut in half and failed with a 500 (`SyntaxError: Unterminated string in JSON`). The host now
+  sends them as `\u2028` and `\u2029`, the same JSON value, so every worker language decodes the same
+  input as before (#1121).
+
+### Security
+
+- **wasmtime 48.0.12** (from 48.0.11) for RUSTSEC-2026-0691, RUSTSEC-2026-0692 and
+  RUSTSEC-2026-0693 (#1122).
+
 ## [3.0.0-beta.7] — 2026-12-17
 
 Generic system nodes, the connector catalog and Inertia pages: an app reads and writes its tables,
@@ -325,7 +343,10 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.5...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.8...HEAD
+[3.0.0-beta.8]: https://github.com/well-prado/blok/compare/v3.0.0-beta.7...v3.0.0-beta.8
+[3.0.0-beta.7]: https://github.com/well-prado/blok/compare/v3.0.0-beta.6...v3.0.0-beta.7
+[3.0.0-beta.6]: https://github.com/well-prado/blok/compare/v3.0.0-beta.5...v3.0.0-beta.6
 [3.0.0-beta.5]: https://github.com/well-prado/blok/compare/v3.0.0-beta.4...v3.0.0-beta.5
 [3.0.0-beta.4]: https://github.com/well-prado/blok/compare/v3.0.0-beta.3...v3.0.0-beta.4
 [3.0.0-beta.3]: https://github.com/well-prado/blok/compare/v3.0.0-beta.2...v3.0.0-beta.3
