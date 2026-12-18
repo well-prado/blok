@@ -348,7 +348,7 @@ pub enum CloudAction {
     },
     /// Sign the CLI in to a BLOK Cloud panel (opens the browser to approve a code, like `vercel login`); deploys then go through your account.
     Login {
-        /// The panel's address, e.g. https://cloud.example.com (else BLOK_CLOUD_URL, else the last one used).
+        /// The panel's address, e.g. `https://cloud.example.com` (else `BLOK_CLOUD_URL`, else the last one used).
         #[arg(long)]
         url: Option<String>,
         /// Print the approval link instead of opening the browser.
