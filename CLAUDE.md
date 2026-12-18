@@ -33,7 +33,7 @@ blokctl serve --port 8080 --db postgres://...            # Production/Serverless
 blokctl migrate new <name> && blokctl migrate up|status  # App tables: migrations/NNNN_<name>.sql, applied in order at serve/dev boot (ADR 0029)
 blokctl build [--lang go,java] [--out <dir>]             # Compile polyglot workers into .blok/build/<lang>/ without serving
 blokctl deploy init --target keda|cloudrun|fly|aws-lambda # Multi-stage Dockerfile (polyglot workers prebuilt per language) + scale-to-zero manifests
-blokctl cloud deploy --tier hibernate|always-on          # BLOK Cloud v0 (`az login` + ~/.blokcloud secrets): ACR build, app database + role, ARM PUT to Azure Container Apps, prints the URL; `blokctl cloud logs -f`
+blokctl cloud deploy --tier hibernate|always-on          # BLOK Cloud (`az login` + the install profile ~/.blokcloud/<BLOK_CLOUD_PROFILE>.secret.json, written from the install's Terraform outputs; BLOK Cloud itself lives in a private repository): ACR build, app database + role, ARM PUT to Azure Container Apps, prints the URL; `blokctl cloud logs -f`
 blokctl obs list && blokctl obs add metrics|logging|tracing|alerting|dashboards|stack [--tier lite|full]   # /metrics, OTLP trace per run (OTEL_EXPORTER_OTLP_ENDPOINT), /ready, alerts + Grafana (ADR 0031)
 blokctl monitor --host http://127.0.0.1:3000 [--once]     # Live terminal monitor (/health, /__blok/runs, /metrics)
 ```
