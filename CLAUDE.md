@@ -9,6 +9,7 @@ authoring rules change.
 ```bash
 # Local CI & workspace checks (no GitHub Actions required)
 ./scripts/ci-rust-local.sh
+git config core.hooksPath .githooks                     # Once per clone: pre-push runs fmt + strict clippy (the usual CI breakers)
 cargo fmt --all --check
 cargo clippy --offline --workspace --all-targets -- -D warnings
 cargo test --offline --workspace

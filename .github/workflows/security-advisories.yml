@@ -1,0 +1,41 @@
+name: Security Advisories (daily)
+
+# A new RustSec advisory (e.g. the wasmtime ones) fails cargo-deny on whatever PR runs next,
+# even when that PR touched nothing related. This job checks main every day instead, and opens
+# (or comments on) one issue labelled `ci-failure` so the advisory is fixed on its own.
+on:
+  schedule:
+    - cron: "17 9 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  advisories:
+    name: cargo-deny advisories on main
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: deny
+        uses: EmbarkStudios/cargo-deny-action@v2
+        continue-on-error: true
+        with:
+          command: check advisories
+      - name: Open or update the ci-failure issue
+        if: steps.deny.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="cargo-deny: new RustSec advisory on main"
+          body="The daily advisory check failed on main: $RUN_URL. Bump the affected crate (cargo update -p <crate>) or record a justified ignore in deny.toml."
+          gh label create ci-failure --color B60205 --description "CI broke without a code change" 2>/dev/null || true
+          num=$(gh issue list --state open --label ci-failure --search "$title in:title" --json number --jq '.[0].number')
+          if [ -n "$num" ]; then
+            gh issue comment "$num" --body "Still failing: $RUN_URL"
+          else
+            gh issue create --title "$title" --label ci-failure --body "$body"
+          fi
+          exit 1

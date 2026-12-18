@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Fast pre-push gate for the Rust core: the two checks that broke CI most often in Dec 2026
+# (rustfmt drift and strict Clippy, including doc lints). Enable once per clone with:
+#   git config core.hooksPath .githooks
+# Skip in an emergency with `git push --no-verify`; the full suite is ./scripts/ci-rust-local.sh.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+if git diff --quiet "@{upstream}" -- Cargo.toml Cargo.lock crates proto 2>/dev/null; then
+  exit 0
+fi
+echo "pre-push: cargo fmt --check"
+cargo fmt --all --check
+rustfmt --edition 2024 --check crates/blok-engine/src/nodes/*.rs
+echo "pre-push: cargo clippy -D warnings"
+cargo clippy --workspace --all-targets -- -D warnings
