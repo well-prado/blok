@@ -425,11 +425,18 @@ pub async fn deploy_via_api(project_dir: &Path, opts: &ApiDeploy<'_>) -> Result<
     let link = api
         .post(
             "/v1/cli/projects",
-            &json!({ "name": opts.app, "plan": opts.plan, "region": "centralus" }),
+            &json!({ "name": opts.app, "plan": opts.plan, "region": "centralus", "git": git_link(project_dir) }),
             "link the project",
         )
         .await?;
     let project_id = link["project_id"].as_str().unwrap_or_default().to_owned();
+    if let Some(git) = link["git"].as_str().filter(|g| !g.is_empty()) {
+        eprintln!(
+            "blok cloud: linked to {git}: every push to it deploys (turn it off in the panel's Settings)"
+        );
+    } else if let Some(warning) = link["git_warning"].as_str().filter(|w| !w.is_empty()) {
+        eprintln!("blok cloud: not linked to GitHub: {warning}");
+    }
     if link["adopted"] == json!(true) {
         eprintln!(
             "blok cloud: adopted the existing app {} into the panel",
@@ -710,10 +717,13 @@ pub fn pack_context(dir: &Path) -> Result<(Vec<u8>, usize), BlokError> {
         std::fs::write(&list, files.join("\0")).map_err(|e| cli_io("write the file list", &e))?;
         // COPYFILE_DISABLE: macOS tar would add an AppleDouble `._<name>` file for every file
         // that carries extended attributes (com.apple.provenance), which then reach the build.
+        // --no-xattrs: ACR answers "failed to download context" for a tarball with xattr pax
+        // headers, which macOS tar writes for those attributes (the panel packs the same way).
         let status = Command::new("tar")
             .env("COPYFILE_DISABLE", "1")
             .arg("-czf")
             .arg(&archive)
+            .arg("--no-xattrs")
             .arg("--null")
             .arg("-T")
             .arg(&list)
@@ -764,6 +774,51 @@ pub fn detection(dir: &Path, base_image: &str) -> Value {
     json!({ "extensions": extensions, "migrations": migrations, "base_image": base_image, "source": "cli" })
 }
 
+/// `owner/name` of a GitHub remote URL (https, ssh or scp-like), else None.
+pub fn github_repo(remote: &str) -> Option<String> {
+    let rest = remote
+        .trim()
+        .strip_prefix("https://github.com/")
+        .or_else(|| remote.trim().strip_prefix("git@github.com:"))
+        .or_else(|| remote.trim().strip_prefix("ssh://git@github.com/"))?;
+    let rest = rest.trim_end_matches('/');
+    let rest = rest.strip_suffix(".git").unwrap_or(rest);
+    let mut parts = rest.split('/');
+    let (owner, name) = (parts.next()?, parts.next()?);
+    let ok = |s: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+    };
+    (parts.next().is_none() && ok(owner) && ok(name)).then(|| format!("{owner}/{name}"))
+}
+
+/// The GitHub repository, default branch and folder of a checkout, so the panel links the
+/// project to it (Vercel's Git integration): every push to that branch then deploys it.
+pub fn git_link(dir: &Path) -> Value {
+    let run = |args: &[&str]| {
+        Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+    };
+    let Some(repo) = run(&["remote", "get-url", "origin"])
+        .as_deref()
+        .and_then(github_repo)
+    else {
+        return Value::Null;
+    };
+    let branch = run(&["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+        .and_then(|b| b.strip_prefix("origin/").map(str::to_owned))
+        .filter(|b| !b.is_empty())
+        .unwrap_or_else(|| "main".to_owned());
+    let root = run(&["rev-parse", "--show-prefix"]).unwrap_or_default();
+    json!({ "repo": repo, "branch": branch, "root_dir": root.trim_end_matches('/') })
+}
+
 /// The commit and its subject, when the folder is a git checkout.
 pub fn git_head(dir: &Path) -> (Option<String>, Option<String>) {
     let run = |args: &[&str]| {
@@ -785,6 +840,30 @@ pub fn git_head(dir: &Path) -> (Option<String>, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_github_remotes() {
+        for url in [
+            "https://github.com/well-prado/blok-forge.git",
+            "https://github.com/well-prado/blok-forge",
+            "git@github.com:well-prado/blok-forge.git",
+            "ssh://git@github.com/well-prado/blok-forge.git",
+        ] {
+            assert_eq!(
+                github_repo(url).as_deref(),
+                Some("well-prado/blok-forge"),
+                "{url}"
+            );
+        }
+        for url in [
+            "https://gitlab.com/a/b.git",
+            "https://github.com/a",
+            "https://github.com/a/b/c",
+            "",
+        ] {
+            assert_eq!(github_repo(url), None, "{url}");
+        }
+    }
 
     #[test]
     fn uploads_leave_out_secrets_dependencies_and_builds() {
