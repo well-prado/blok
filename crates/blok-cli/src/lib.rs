@@ -336,6 +336,12 @@ pub enum CloudAction {
         /// Build with the local Docker and push, instead of ACR Tasks.
         #[arg(long)]
         local_docker: bool,
+        /// The app's S10 connections in BLOK Cloud, shaped like `.blok/connections.secret.json` (default: `.blok/connections.cloud.secret.json` when present). Sent as one ACA secret.
+        #[arg(long)]
+        connections: Option<PathBuf>,
+        /// A plain environment variable, `NAME=VALUE` (repeatable; secrets go in `--connections`).
+        #[arg(long = "env", value_name = "NAME=VALUE")]
+        env: Vec<String>,
     },
     /// Print the app's console logs.
     Logs {
@@ -556,12 +562,16 @@ async fn dispatch_cloud(dir: &Path, action: CloudAction) -> Result<String, BlokE
             name,
             base_image,
             local_docker,
+            connections,
+            env,
         } => {
             let opts = CloudDeployOptions {
                 tier,
                 name,
                 base_image,
                 local_docker,
+                connections,
+                env,
             };
             cmd_cloud_deploy(dir, &opts).await
         }

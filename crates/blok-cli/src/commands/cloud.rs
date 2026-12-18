@@ -38,6 +38,8 @@ const MAX_REPLICAS: u32 = 2;
 /// shortcut: an app's pull token lives this long and every deploy renews it; the control plane rotates it in phase C.
 const ACR_TOKEN_DAYS: &str = "365";
 const PORT: u16 = 8080;
+/// The connections an app gets in BLOK Cloud when `--connections` is not given (gitignored, never in the image).
+const CLOUD_CONNECTIONS_FILE: &str = ".blok/connections.cloud.secret.json";
 const NODE: &str = "cli.cloud";
 
 /// Where an app runs: `hibernate` scales to zero on the Express environment and wakes in about
@@ -79,6 +81,10 @@ pub struct CloudDeployOptions {
     pub base_image: Option<String>,
     /// Build with the local Docker and push, instead of ACR Tasks.
     pub local_docker: bool,
+    /// The app's S10 connections file; defaults to `.blok/connections.cloud.secret.json` when present.
+    pub connections: Option<PathBuf>,
+    /// Plain `--env NAME=VALUE` values.
+    pub env: Vec<String>,
 }
 
 /// One BLOK Cloud install on Azure: the profile's `azure` object (Terraform's `config` output).
@@ -132,6 +138,10 @@ pub(crate) struct AppSpec<'a> {
     pub registry_password: &'a str,
     pub database_url: &'a str,
     pub jwt_secret: &'a str,
+    /// The app's S10 connections as JSON: one ACA secret, read by `serve` as `BLOK_CONNECTIONS_JSON`.
+    pub connections_json: Option<&'a str>,
+    /// Plain environment variables (`--env NAME=VALUE`), never secrets.
+    pub env: &'a [(String, String)],
 }
 
 /// `blokctl cloud deploy`: build, database, pull token, container app, then the URL once `/ready` answers.
@@ -141,6 +151,8 @@ pub async fn cmd_cloud_deploy(
 ) -> Result<String, BlokError> {
     let started = Instant::now();
     let app = app_name(project_dir, opts.name.as_deref())?;
+    let env = parse_env(&opts.env)?;
+    let connections = load_cloud_connections(project_dir, opts.connections.as_deref())?;
     let mut secrets = SecretsFile::load()?;
     let install = Install::from_profile(&secrets.doc)?;
     let creds = secrets.app(&app)?;
@@ -176,6 +188,8 @@ pub async fn cmd_cloud_deploy(
         registry_password: &registry_password,
         database_url: &creds.database_url(&postgres.host),
         jwt_secret: &creds.jwt_secret,
+        connections_json: connections.as_deref(),
+        env: &env,
     };
     eprintln!("blok cloud: container app {app} ({})", opts.tier.as_str());
     let fqdn = arm
@@ -289,23 +303,14 @@ pub(crate) fn container_app_body(spec: &AppSpec<'_>) -> Value {
                     "username": spec.registry_username,
                     "passwordSecretRef": "acr-pull",
                 }],
-                "secrets": [
-                    { "name": "acr-pull", "value": spec.registry_password },
-                    { "name": "db-url", "value": spec.database_url },
-                    { "name": "jwt", "value": spec.jwt_secret },
-                ],
+                "secrets": app_secrets(spec),
             },
             "template": {
                 "containers": [{
                     "name": "app",
                     "image": spec.image,
                     "resources": { "cpu": 0.5, "memory": "1Gi" },
-                    "env": [
-                        { "name": "DATABASE_URL", "secretRef": "db-url" },
-                        { "name": "BLOK_JWT_SECRET", "secretRef": "jwt" },
-                        { "name": "BLOK_DB_POOL_MAX", "value": DB_POOL_MAX.to_string() },
-                        { "name": "PORT", "value": PORT.to_string() },
-                    ],
+                    "env": app_env(spec),
                     // ACA takes a failureThreshold of 1-48: 48 one-second tries cover a cold boot.
                     "probes": [
                         {
@@ -329,6 +334,116 @@ pub(crate) fn container_app_body(spec: &AppSpec<'_>) -> Value {
             },
         },
     })
+}
+
+/// The app's ACA secrets: the pull token, its database URL, its JWT secret and, when given, its connections.
+fn app_secrets(spec: &AppSpec<'_>) -> Value {
+    let mut secrets = vec![
+        json!({ "name": "acr-pull", "value": spec.registry_password }),
+        json!({ "name": "db-url", "value": spec.database_url }),
+        json!({ "name": "jwt", "value": spec.jwt_secret }),
+    ];
+    if let Some(connections) = spec.connections_json {
+        secrets.push(json!({ "name": "connections", "value": connections }));
+    }
+    Value::Array(secrets)
+}
+
+/// The container's environment: secrets by reference only, then the plain `--env` values.
+fn app_env(spec: &AppSpec<'_>) -> Value {
+    let mut env = vec![
+        json!({ "name": "DATABASE_URL", "secretRef": "db-url" }),
+        json!({ "name": "BLOK_JWT_SECRET", "secretRef": "jwt" }),
+        json!({ "name": "BLOK_DB_POOL_MAX", "value": DB_POOL_MAX.to_string() }),
+        json!({ "name": "PORT", "value": PORT.to_string() }),
+    ];
+    if spec.connections_json.is_some() {
+        env.push(json!({ "name": "BLOK_CONNECTIONS_JSON", "secretRef": "connections" }));
+    }
+    for (name, value) in spec.env {
+        env.push(json!({ "name": name, "value": value }));
+    }
+    Value::Array(env)
+}
+
+/// Names `blokctl cloud` sets itself, or that carry secrets and so belong in `--connections`.
+fn reserved_env(name: &str) -> bool {
+    matches!(
+        name,
+        "DATABASE_URL" | "BLOK_JWT_SECRET" | "BLOK_DB_POOL_MAX" | "PORT" | "BLOK_CONNECTIONS_JSON"
+    ) || name.starts_with("BLOK_CONN_")
+        || name.starts_with("BLOK_JWT_")
+}
+
+/// Parses `--env NAME=VALUE` values, refusing reserved and malformed names.
+pub fn parse_env(values: &[String]) -> Result<Vec<(String, String)>, BlokError> {
+    let mut env = Vec::with_capacity(values.len());
+    for raw in values {
+        let (name, value) = raw
+            .split_once('=')
+            .ok_or_else(|| cloud_error(format!("--env {raw}: expected NAME=VALUE")))?;
+        let valid = !name.is_empty()
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && !name.as_bytes()[0].is_ascii_digit();
+        if !valid {
+            return Err(cloud_error(format!(
+                "--env {name}: not an environment variable name"
+            )));
+        }
+        if reserved_env(name) {
+            return Err(cloud_error(format!(
+                "--env {name}: blokctl cloud sets it, or it carries a secret (put secrets in --connections)"
+            )));
+        }
+        env.push((name.to_owned(), value.to_owned()));
+    }
+    Ok(env)
+}
+
+/// The project's cloud connections: `--connections <file>`, else `.blok/connections.cloud.secret.json`
+/// when it exists. Same shape as `.blok/connections.secret.json`; checked, then sent compact.
+fn load_cloud_connections(
+    project_dir: &Path,
+    explicit: Option<&Path>,
+) -> Result<Option<String>, BlokError> {
+    let path = match explicit {
+        Some(path) => project_dir.join(path),
+        None => project_dir.join(CLOUD_CONNECTIONS_FILE),
+    };
+    if explicit.is_none() && !path.exists() {
+        return Ok(None);
+    }
+    ensure_ignored(project_dir, &path)?;
+    let text = std::fs::read_to_string(&path).map_err(|e| cli_io("read cloud connections", &e))?;
+    let mut store = blok_engine::MemorySecretStore::new();
+    let count = crate::commands::engine_loader::merge_connections_from_json(&mut store, &text)?;
+    let compact: Value =
+        serde_json::from_str(&text).map_err(|e| cloud_error(format!("{}: {e}", path.display())))?;
+    eprintln!("blok cloud: {count} connection(s) from {}", path.display());
+    Ok(Some(compact.to_string()))
+}
+
+/// Refuses a connections file inside the project that `.dockerignore` would let into the image.
+fn ensure_ignored(project_dir: &Path, path: &Path) -> Result<(), BlokError> {
+    let Ok(rel) = path.strip_prefix(project_dir) else {
+        return Ok(());
+    };
+    let rel = rel.to_string_lossy().replace('\\', "/");
+    let ignore = std::fs::read_to_string(project_dir.join(".dockerignore")).unwrap_or_default();
+    let covered = ignore.lines().map(str::trim).any(|line| {
+        line == rel
+            || (line == ".blok/*.secret.json"
+                && rel.starts_with(".blok/")
+                && !rel[6..].contains('/')
+                && rel.ends_with(".secret.json"))
+    });
+    if covered {
+        return Ok(());
+    }
+    Err(cloud_error(format!(
+        "{rel} would be copied into the image: .dockerignore does not exclude it"
+    ))
+    .with_remediation("add `.blok/*.secret.json` to .dockerignore"))
 }
 
 /// Writes the `deploy init` Dockerfile and `.dockerignore` when the project has none.
@@ -868,7 +983,64 @@ mod tests {
             registry_password: MARK_ACR,
             database_url: MARK_DB,
             jwt_secret: MARK_JWT,
+            connections_json: None,
+            env: &[],
         }
+    }
+
+    #[test]
+    fn connections_go_in_one_secret_and_env_stays_plain() {
+        const MARK_CONN: &str = r#"{"plane":{"token":"marker-conn"}}"#;
+        let env = vec![("FORGE_MODE".to_owned(), "cloud".to_owned())];
+        let mut with = spec(Tier::AlwaysOn);
+        with.connections_json = Some(MARK_CONN);
+        with.env = &env;
+        let body = container_app_body(&with);
+        let secrets = body["properties"]["configuration"]["secrets"]
+            .as_array()
+            .unwrap();
+        assert!(secrets.contains(&json!({ "name": "connections", "value": MARK_CONN })));
+        let vars = body["properties"]["template"]["containers"][0]["env"]
+            .as_array()
+            .unwrap();
+        assert!(
+            vars.contains(&json!({ "name": "BLOK_CONNECTIONS_JSON", "secretRef": "connections" }))
+        );
+        assert!(vars.contains(&json!({ "name": "FORGE_MODE", "value": "cloud" })));
+        let rendered = body["properties"]["template"].to_string();
+        assert!(!rendered.contains("marker-conn"));
+        let without = container_app_body(&spec(Tier::AlwaysOn)).to_string();
+        assert!(!without.contains("BLOK_CONNECTIONS_JSON"));
+    }
+
+    #[test]
+    fn env_refuses_reserved_and_malformed_names() {
+        let ok = parse_env(&["A_B=1=2".to_owned()]).unwrap();
+        assert_eq!(ok, vec![("A_B".to_owned(), "1=2".to_owned())]);
+        for bad in [
+            "DATABASE_URL=x",
+            "BLOK_CONN_PLANE__TOKEN=x",
+            "BLOK_JWT_SECRET=x",
+            "1A=x",
+            "A-B=x",
+            "NOVALUE",
+        ] {
+            assert!(parse_env(&[bad.to_owned()]).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn connections_file_must_be_dockerignored() {
+        let dir =
+            std::env::temp_dir().join(format!("blok-cloud-ignore-{}", random_hex(6).unwrap()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(".blok/connections.cloud.secret.json");
+        assert!(ensure_ignored(&dir, &file).is_err());
+        std::fs::write(dir.join(".dockerignore"), DOCKERIGNORE_CONTENT).unwrap();
+        assert!(ensure_ignored(&dir, &file).is_ok());
+        assert!(ensure_ignored(&dir, &dir.join("conn.json")).is_err());
+        assert!(ensure_ignored(&dir, Path::new("/elsewhere/conn.json")).is_ok());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -745,7 +745,7 @@ fn next_steps_hint(target: DeployTarget) -> &'static str {
 pub(crate) const DOCKERIGNORE_CONTENT: &str = ".git\n\
 target\n\
 **/node_modules\n\
-.blok/connections.secret.json\n\
+.blok/*.secret.json\n\
 .blok/build\n\
 .blok/vm\n\
 .blok/*.sqlite*\n\
