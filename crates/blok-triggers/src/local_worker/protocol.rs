@@ -139,9 +139,15 @@ pub(super) async fn probe(
 }
 
 pub(super) fn encode_line(value: &impl Serialize) -> Result<Vec<u8>, String> {
-    let mut line = serde_json::to_vec(value).map_err(|e| format!("encode worker line: {e}"))?;
-    line.push(b'\n');
-    Ok(line)
+    let mut json = serde_json::to_string(value).map_err(|e| format!("encode worker line: {e}"))?;
+    // Node's readline also ends a line at U+2028/U+2029, which JSON leaves raw in strings.
+    if json.contains(['\u{2028}', '\u{2029}']) {
+        json = json
+            .replace('\u{2028}', "\\u2028")
+            .replace('\u{2029}', "\\u2029");
+    }
+    json.push('\n');
+    Ok(json.into_bytes())
 }
 
 pub(super) fn parse_frame(bytes: &[u8]) -> Result<WorkerResponse, String> {
