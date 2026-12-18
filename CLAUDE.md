@@ -26,6 +26,7 @@ blokctl add recipe <name>                                # Whole features: crud-
 blokctl new node <domain/name@1> --runtime <lang>        # Scaffold closed contract + starter handler (13 languages, all on persistent local workers)
 blokctl new workflow <name|group/name> --node <domain/name@1>  # Scaffold versioned workflow (workflows/v1/...) wired to .blok/project-workflow.schema.json
 blokctl check && blokctl doctor                          # Static type/auth/effect check + SRI & host runtime check
+blokctl upgrade [--check] [--to <version>]               # Newest BLOK 3: blokctl itself (SHA-256 checked), then blocks, connectors, AGENTS.md/CLAUDE.md, deploy files, @blokjs/* (3-way merged) + the CHANGELOG `### Upgrade` notes since blok.json "blok" (ADR 0033)
 blokctl dev --port 3000                                  # Dev: HTTP + OpenAPI + MCP + Studio (/__blok) + SQLite (.blok/dev.sqlite); hot-reloads nodes/ + workflows/
 blokctl dev --vm                                         # Dev with the Node.js/Bun workers in a libkrun microVM built like the production image (ADR 0026)
 blokctl dev --workers                                    # Dev that also runs queued jobs, crons and durable retries (as serve --workers)

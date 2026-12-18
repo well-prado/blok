@@ -2,11 +2,33 @@
 
 All notable changes to BLOK 3 are recorded here. Versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html), and the git tag `vX.Y.Z` is the canonical version.
+What an app must do to take a release goes under its `### Upgrade` heading: `blokctl upgrade` prints
+those items (and the `Breaking`, `Security`, `Changed` and `Removed` headlines) for every release a
+project moves through.
 
 The TypeScript line (0.x to 2.x) has its own [frozen changelog](docs/history/CHANGELOG-ts.md). Its code
 stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
+
+### Added
+
+- **`blokctl upgrade`** (ADR 0033): one command moves a project to the newest release. It installs
+  the newest `blokctl` (SHA-256 checked, `--to <version>` for another), then upgrades the project
+  with it: the notes of every release since the one `blok.json` names (`"blok"`, now written by
+  `init` and `upgrade`), the ejected `@blok/*` blocks and catalog connectors, `AGENTS.md`,
+  `CLAUDE.md` and the `deploy init` files (3-way merged with your edits), the `@blokjs/*` packages,
+  then `blokctl check`. `--check` shows it all and writes nothing; `--no-self` keeps this binary.
+- **`blokctl doctor` says when a project is on another BLOK release than the binary.**
+
+### Upgrade
+
+- **Run `blokctl upgrade --from <your version>` once** (e.g. `--from 3.0.0-beta.4`): blok.json gets
+  its `"blok"` version, so later upgrades show their notes without `--from`. `AGENTS.md`,
+  `CLAUDE.md` and deploy files written before this release have no generated copy to merge from:
+  where you edited them, the new version is left in `.blok/upgrade/` to merge by hand (or run
+  `blokctl deploy init` again), and from then on they merge by themselves. Commit
+  `.blok/managed-base/` and `.blok/deploy.json`.
 
 ## [3.0.0-beta.8] — 2026-12-18
 
@@ -74,6 +96,14 @@ calls an outside API and renders its screens from workflows, without a handler f
   JSON 404, not `index.html` with 200.
 - **Each stderr line is written whole**, so a container runtime logs it as one entry.
 
+### Upgrade
+
+- **`sql_constraint_failed` and `sql_invalid_value` are no longer retried.** A durable run that
+  counted on a retry after such an error now fails with it: answer it as a business error.
+- **An http trigger's `"query"` schema is enforced.** A query string it refuses gets 400
+  `invalid_request` before the run, and values arrive typed (integer, number, boolean): check that
+  the schema allows what clients send.
+
 ## [3.0.0-beta.6] — 2026-12-16
 
 The five triggers fixes a payment gateway cannot ship without: Studio only for operators, an MCP tool
@@ -108,6 +138,13 @@ after a restart, and a production image that runs its workers.
   Run and Fly; Cloud Run keeps CPU between requests for the workers; and the KEDA queue scaler counts
   `blok_dispatch` (it queried `blok_dispatch_queue`, which does not exist). Run `deploy init` again to
   regenerate the files.
+
+### Upgrade
+
+- **Mint Studio tokens with `"scope": "blok:studio"`**: `serve --studio` refuses any other token.
+- **Fix or eject again `@blok/queue`'s enqueue route** (`workflows/v1/queue/enqueue/enqueue.json`):
+  `"auth": { "mode": "required", "roles": ["admin"] }` and `"idempotency": { "required": true }`.
+- **Run `blokctl deploy init` again**: the image runs `serve --workers`, crons keep a replica up.
 
 ### Added
 

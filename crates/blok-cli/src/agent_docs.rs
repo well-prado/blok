@@ -5,7 +5,7 @@ use std::path::Path;
 
 use blok_domain::BlokError;
 
-use crate::project::cli_io;
+use crate::commands::managed::write_managed;
 
 pub const PROJECT_AGENTS_MD: &str = r#"# AGENTS.md — Blok 3 Project Guide
 
@@ -88,6 +88,7 @@ Scaffold with `blokctl new workflow <name|group/name> --method POST --path /<rou
 ```bash
 blokctl check              # Static contract, path, auth, and transaction check + schema regen
 blokctl doctor             # Verify host runtimes, blok.lock SRI digests, and workflows
+blokctl upgrade            # Newest BLOK release: blokctl, blocks, connectors, these guides, deploy files (your edits kept); --check to preview
 blokctl openapi            # Preview OpenAPI 3.1 spec
 blokctl dev --port 3000    # Local dev: HTTP + OpenAPI + MCP + Studio (/__blok) + SQLite (.blok/dev.sqlite); hot-reloads nodes/ + workflows/
 blokctl dev --vm           # Same, with the Node.js/Bun workers in a microVM built like the production image (macOS on Apple Silicon or Linux; fetches libkrun once)
@@ -120,6 +121,7 @@ blokctl new node <domain/name@1> --runtime <nodejs|bun|python3|go|rust|java|kotl
 blokctl new workflow <name|group/name> --method POST --path /<route> --node <domain/name@1>
 blokctl connection add <provider> --name <alias> --field key=val
 blokctl check && blokctl doctor
+blokctl upgrade --check   # A newer BLOK release, what it changes here and what to do
 blokctl dev --port 3000                                  # Local dev + Studio (/__blok) + SQLite
 blokctl serve --port 8080                                # Production/Serverless (BLOK_JWT_SECRET, DATABASE_URL, SIGTERM)
 blokctl migrate new <name> && blokctl migrate up|status  # App tables in migrations/NNNN_<name>.sql
@@ -141,17 +143,19 @@ blokctl monitor --host http://127.0.0.1:3000 [--once]     # Real-time terminal m
 - Always run `blokctl check` and `blokctl doctor` after edits.
 "#;
 
-/// Writes `AGENTS.md` and `CLAUDE.md` to a newly initialized project (preserving existing files).
+/// The agent guides `blokctl` writes into a project, by path (`blokctl upgrade` refreshes them).
+pub const PROJECT_AGENT_DOCS: [(&str, &str); 2] = [
+    ("AGENTS.md", PROJECT_AGENTS_MD),
+    ("CLAUDE.md", PROJECT_CLAUDE_MD),
+];
+
+/// Writes `AGENTS.md` and `CLAUDE.md` to a newly initialized project (preserving existing files),
+/// keeping a generated copy of each so `blokctl upgrade` can merge a newer release's guide in.
 pub fn write_project_agent_docs(project_dir: &Path) -> Result<(), BlokError> {
-    let agents_path = project_dir.join("AGENTS.md");
-    if !agents_path.exists() {
-        std::fs::write(&agents_path, PROJECT_AGENTS_MD)
-            .map_err(|e| cli_io("write AGENTS.md", &e))?;
-    }
-    let claude_path = project_dir.join("CLAUDE.md");
-    if !claude_path.exists() {
-        std::fs::write(&claude_path, PROJECT_CLAUDE_MD)
-            .map_err(|e| cli_io("write CLAUDE.md", &e))?;
+    for (rel, content) in PROJECT_AGENT_DOCS {
+        if !project_dir.join(rel).exists() {
+            write_managed(project_dir, rel, content)?;
+        }
     }
     Ok(())
 }

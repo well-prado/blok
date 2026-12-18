@@ -13,6 +13,9 @@ use blok_domain::{BlokError, ProjectRuntimeConfig, RUNTIME_BUN, RUNTIME_NODEJS, 
 use blok_triggers::PolyLang;
 
 use crate::commands::engine_loader::is_local_polyglot;
+use serde::{Deserialize, Serialize};
+
+use crate::commands::managed::write_managed;
 use crate::project::{BlokProjectConfig, sanitize_slug, write_project_file};
 
 /// The image CI publishes for this very release, so a deployed app runs the blokctl that generated it.
@@ -54,6 +57,51 @@ impl DeployTarget {
     }
 }
 
+/// What `deploy init` was asked for, kept in `.blok/deploy.json` so `blokctl upgrade` renders the
+/// same files again with a newer release (and merges them into the app's edits).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DeploySettings {
+    pub target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    /// Only when given: else the image of the `blokctl` that renders the files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_image: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+}
+
+/// Where `deploy init` keeps its settings.
+pub(crate) const DEPLOY_SETTINGS: &str = ".blok/deploy.json";
+
+impl DeploySettings {
+    /// The settings of the last `deploy init`, when it kept them (from 3.0.0-beta.9).
+    pub(crate) fn load(project_dir: &Path) -> Option<Self> {
+        let raw = std::fs::read_to_string(project_dir.join(DEPLOY_SETTINGS)).ok()?;
+        serde_json::from_str(&raw).ok()
+    }
+
+    /// The target of a project whose `deploy init` kept no settings, from the files it wrote.
+    pub(crate) fn infer(project_dir: &Path) -> Option<Self> {
+        let target = [
+            ("deploy/keda", "keda"),
+            ("deploy/cloudrun", "cloudrun"),
+            ("fly.toml", "fly"),
+            ("Dockerfile.lambda", "aws-lambda"),
+        ]
+        .into_iter()
+        .find(|(file, _)| project_dir.join(file).exists())?
+        .1;
+        Some(Self {
+            target: target.to_owned(),
+            image: None,
+            base_image: None,
+            domain: None,
+        })
+    }
+}
+
 /// Generates a runtime-minimal `Dockerfile`, `.dockerignore`, and target serverless manifests.
 pub fn cmd_deploy_init(
     project_dir: &Path,
@@ -64,65 +112,115 @@ pub fn cmd_deploy_init(
 ) -> Result<String, BlokError> {
     let target = DeployTarget::parse(target_raw)?;
     let project = BlokProjectConfig::load(project_dir)?;
-    let client = super::client::has_client(project_dir);
+    let settings = DeploySettings {
+        target: target.as_str().to_owned(),
+        image: image.map(str::to_owned),
+        base_image: base_image.map(str::to_owned),
+        domain: host_domain.map(str::to_owned),
+    };
+    let mut written = Vec::new();
+    for (rel, content) in render_deploy_files(project_dir, &project, &settings)? {
+        write_managed(project_dir, &rel, &content)?;
+        written.push(rel);
+    }
+    let json = serde_json::to_string_pretty(&settings)
+        .map_err(|e| BlokError::unexpected(e.to_string(), "cli.deploy"))?;
+    write_project_file(
+        project_dir,
+        DEPLOY_SETTINGS,
+        &format!("{json}\n"),
+        &mut Vec::new(),
+    )?;
+    Ok(deploy_summary(&project, target, &written))
+}
+
+/// The files `deploy init` writes for `settings`, as `(path, content)`.
+pub(crate) fn render_deploy_files(
+    project_dir: &Path,
+    project: &BlokProjectConfig,
+    settings: &DeploySettings,
+) -> Result<Vec<(String, String)>, BlokError> {
+    let target = DeployTarget::parse(&settings.target)?;
     let slug = Some(sanitize_slug(&project.name))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "blok-app".to_owned());
-    let image_ref = image.map_or_else(
-        || format!("ghcr.io/your-org/{slug}:latest"),
-        ToOwned::to_owned,
-    );
-    let blokctl_base = base_image.unwrap_or(DEFAULT_BLOKCTL_IMAGE);
-    let domain = host_domain.map_or_else(|| format!("{slug}.example.com"), ToOwned::to_owned);
-    let min = min_replicas(project_dir);
+    let r = Render {
+        runtimes: &project.runtimes,
+        client: super::client::has_client(project_dir),
+        image: settings
+            .image
+            .clone()
+            .unwrap_or_else(|| format!("ghcr.io/your-org/{slug}:latest")),
+        base: settings
+            .base_image
+            .as_deref()
+            .unwrap_or(DEFAULT_BLOKCTL_IMAGE),
+        domain: settings
+            .domain
+            .clone()
+            .unwrap_or_else(|| format!("{slug}.example.com")),
+        min: min_replicas(project_dir),
+        slug,
+    };
+    let mut files = vec![
+        file(
+            "Dockerfile",
+            render_dockerfile(r.runtimes, r.base, r.client),
+        ),
+        file(".dockerignore", DOCKERIGNORE_CONTENT.to_owned()),
+    ];
+    files.extend(r.target_files(target));
+    Ok(files)
+}
 
-    let mut written = Vec::new();
-    write_project_file(
-        project_dir,
-        "Dockerfile",
-        &render_dockerfile(&project.runtimes, blokctl_base, client),
-        &mut written,
-    )?;
-    write_project_file(
-        project_dir,
-        ".dockerignore",
-        DOCKERIGNORE_CONTENT,
-        &mut written,
-    )?;
+fn file(rel: &str, content: String) -> (String, String) {
+    (rel.to_owned(), content)
+}
 
-    match target {
-        DeployTarget::Keda => {
-            write_keda_files(project_dir, &slug, &image_ref, &domain, min, &mut written)?;
-        }
-        DeployTarget::CloudRun => write_project_file(
-            project_dir,
-            "deploy/cloudrun/service.yaml",
-            &render_cloudrun_yaml(&slug, &image_ref, min),
-            &mut written,
-        )?,
-        DeployTarget::Fly => write_project_file(
-            project_dir,
-            "fly.toml",
-            &render_fly_toml(&slug, min),
-            &mut written,
-        )?,
-        DeployTarget::AwsLambda => {
-            write_project_file(
-                project_dir,
-                "Dockerfile.lambda",
-                &render_lambda_dockerfile(&project.runtimes, blokctl_base, client),
-                &mut written,
-            )?;
-            write_project_file(
-                project_dir,
-                "deploy/aws-lambda/template.yaml",
-                &render_sam_template(&slug),
-                &mut written,
-            )?;
+/// The values the deploy files are rendered with.
+struct Render<'a> {
+    runtimes: &'a ProjectRuntimeConfig,
+    client: bool,
+    slug: String,
+    image: String,
+    base: &'a str,
+    domain: String,
+    min: u8,
+}
+
+impl Render<'_> {
+    fn target_files(&self, target: DeployTarget) -> Vec<(String, String)> {
+        let (slug, min) = (self.slug.as_str(), self.min);
+        match target {
+            DeployTarget::Keda => vec![
+                file(
+                    "deploy/keda/deployment.yaml",
+                    render_keda_deployment(slug, &self.image, min),
+                ),
+                file("deploy/keda/service.yaml", render_keda_service(slug)),
+                file(
+                    "deploy/keda/http-scaled-object.yaml",
+                    render_keda_http_scaler(slug, &self.domain, min),
+                ),
+                file(
+                    "deploy/keda/queue-scaled-object.yaml",
+                    render_keda_queue_scaler(slug, min),
+                ),
+            ],
+            DeployTarget::CloudRun => vec![file(
+                "deploy/cloudrun/service.yaml",
+                render_cloudrun_yaml(slug, &self.image, min),
+            )],
+            DeployTarget::Fly => vec![file("fly.toml", render_fly_toml(slug, min))],
+            DeployTarget::AwsLambda => vec![
+                file(
+                    "Dockerfile.lambda",
+                    render_lambda_dockerfile(self.runtimes, self.base, self.client),
+                ),
+                file("deploy/aws-lambda/template.yaml", render_sam_template(slug)),
+            ],
         }
     }
-
-    Ok(deploy_summary(&project, target, &written))
 }
 
 /// A cron fires only on a running replica: a project with one keeps one up (so does a project
@@ -159,40 +257,6 @@ fn deploy_summary(project: &BlokProjectConfig, target: DeployTarget, written: &[
     }
     out.push_str(next_steps_hint(target));
     out
-}
-
-fn write_keda_files(
-    project_dir: &Path,
-    slug: &str,
-    image: &str,
-    domain: &str,
-    min: u8,
-    written: &mut Vec<String>,
-) -> Result<(), BlokError> {
-    write_project_file(
-        project_dir,
-        "deploy/keda/deployment.yaml",
-        &render_keda_deployment(slug, image, min),
-        written,
-    )?;
-    write_project_file(
-        project_dir,
-        "deploy/keda/service.yaml",
-        &render_keda_service(slug),
-        written,
-    )?;
-    write_project_file(
-        project_dir,
-        "deploy/keda/http-scaled-object.yaml",
-        &render_keda_http_scaler(slug, domain, min),
-        written,
-    )?;
-    write_project_file(
-        project_dir,
-        "deploy/keda/queue-scaled-object.yaml",
-        &render_keda_queue_scaler(slug, min),
-        written,
-    )
 }
 
 /// `client`: the project has a page app client (`client/`) to build into `public/`.
