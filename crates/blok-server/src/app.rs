@@ -576,6 +576,45 @@ mod tests {
     use tower::ServiceExt as _;
 
     #[tokio::test]
+    async fn nested_spa_gets_its_own_index() {
+        let dir = std::env::temp_dir().join(format!("blok-spa-nested-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("god-mode")).unwrap();
+        std::fs::write(dir.join("index.html"), "<html>web</html>").unwrap();
+        std::fs::write(dir.join("god-mode/index.html"), "<html>admin</html>").unwrap();
+        let (engine, _) = EngineBuilder::new().build().unwrap();
+        let app = BlokServerBuilder::new(Arc::new(engine), vec![], BTreeMap::new())
+            .config(ServerConfig {
+                enable_studio: false,
+                enforce_runtime_readiness: false,
+                ..ServerConfig::default()
+            })
+            .public_dir(dir.clone())
+            .build()
+            .unwrap()
+            .into_router();
+        let nav = "text/html,*/*;q=0.8";
+        for (uri, page) in [
+            ("/", "web"),
+            ("/acme/projects", "web"),
+            ("/god-mode", "admin"),
+            ("/god-mode/", "admin"),
+            ("/god-mode/general/settings", "admin"),
+            ("/god-modex/a", "web"),
+        ] {
+            let req = Request::get(uri).header("accept", nav);
+            let r = app
+                .clone()
+                .oneshot(req.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::OK, "{uri}");
+            let body = axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap();
+            assert_eq!(body, format!("<html>{page}</html>").as_bytes(), "{uri}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn serves_public_spa_without_shadowing_api() {
         let dir = std::env::temp_dir().join(format!("blok-spa-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

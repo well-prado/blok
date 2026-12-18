@@ -525,7 +525,7 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_and_openapi()
     assert!(dockerfile.contains("COPY . ."));
     assert!(dockerfile.contains("blokctl\", \"serve\""));
     let dockerignore = std::fs::read_to_string(dir.join(".dockerignore")).unwrap();
-    assert!(dockerignore.contains(".blok/connections.secret.json"));
+    assert!(dockerignore.contains(".blok/*.secret.json"));
     assert!(dockerignore.contains(".blok/*.sqlite*"));
     let keda_http =
         std::fs::read_to_string(dir.join("deploy/keda/http-scaled-object.yaml")).unwrap();
