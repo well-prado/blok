@@ -708,7 +708,10 @@ pub fn pack_context(dir: &Path) -> Result<(Vec<u8>, usize), BlokError> {
     let archive = scratch.join("context.tar.gz");
     let result = (|| {
         std::fs::write(&list, files.join("\0")).map_err(|e| cli_io("write the file list", &e))?;
+        // COPYFILE_DISABLE: macOS tar would add an AppleDouble `._<name>` file for every file
+        // that carries extended attributes (com.apple.provenance), which then reach the build.
         let status = Command::new("tar")
+            .env("COPYFILE_DISABLE", "1")
             .arg("-czf")
             .arg(&archive)
             .arg("--null")
