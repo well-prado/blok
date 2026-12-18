@@ -111,7 +111,7 @@ em mãos; 500 runs `completed`, 0 perdidos; `doubled=11` (gaps de 29,8 a 30,7 s)
 | 3. Checkout, 150 runs, sinal 2× em réplicas diferentes com a mesma `Idempotency-Key` | 300 × 202; 1 linha de sinal por run, tomada 1×; 150 `completed` com o próprio payload | OK |
 
 Nota: ADR 0022 cita um evento `signal_consumed` que não existe; é correção de doc (já registrada em
-`docs/architecture/blok-cloud/plan-first-phases.md:173`: o sinal consumido fica na linha do passo do wait e
+`plan-first-phases.md:173` do BLOK Cloud (repositório privado): o sinal consumido fica na linha do passo do wait e
 em `blok_run_signals.taken_by`). O teste conta `blok_run_signals` (linhas e `taken_by`) por run.
 
 ## Cenário 4. Soak de 2 h: 2 réplicas + Postgres, carga mista: OK

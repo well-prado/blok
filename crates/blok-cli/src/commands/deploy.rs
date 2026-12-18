@@ -16,7 +16,7 @@ use crate::commands::engine_loader::is_local_polyglot;
 use crate::project::{BlokProjectConfig, sanitize_slug, write_project_file};
 
 /// The image CI publishes for this very release, so a deployed app runs the blokctl that generated it.
-const DEFAULT_BLOKCTL_IMAGE: &str =
+pub(crate) const DEFAULT_BLOKCTL_IMAGE: &str =
     concat!("ghcr.io/well-prado/blokctl:", env!("CARGO_PKG_VERSION"));
 
 /// Supported serverless deployment targets.

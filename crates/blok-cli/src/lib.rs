@@ -233,7 +233,7 @@ pub enum Command {
         #[command(subcommand)]
         action: DeployAction,
     },
-    /// BLOK Cloud: deploy this project to a live URL on Azure Container Apps (needs `az login`).
+    /// BLOK Cloud: deploy this project to a live URL on Azure Container Apps (needs `az login` and the install profile `~/.blokcloud/<BLOK_CLOUD_PROFILE>.secret.json`).
     Cloud {
         #[command(subcommand)]
         action: CloudAction,

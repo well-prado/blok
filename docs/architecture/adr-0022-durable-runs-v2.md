@@ -7,9 +7,9 @@
 
 ## Context
 
-[ADR 0021](adr-0021-blok-cloud-order-and-bar.md) builds the BLOK Cloud control plane on durable runs: one run
+ADR 0021 builds the BLOK Cloud control plane on durable runs: one run
 per resource, as Ubicloud's strands, with omicron's saga discipline. The gap analysis in
-[blok-cloud/plan.md §1](blok-cloud/plan.md#1-the-engine-gap-analysis) checks today's journal against the 14
+BLOK Cloud's `plan.md` §1 (ADR 0021 and the BLOK Cloud plans now live in BLOK Cloud's private repository) checks today's journal against the 14
 rules the control plane needs, with `path:line` for each. About half are met. The ones that are not:
 
 - Runs have no owner and no lease. A process that dies mid-run leaves the row `running` forever; only Studio's
@@ -171,7 +171,7 @@ The worker waits on the wake source or the poll period, whichever comes first.
   - editing a workflow no longer changes runs in flight.
 - **Studio's resume** becomes "wake now": it sets `next_at_ms` to now.
 - **Tests:**
-  - The work lands as the Phase 0 tasks of [plan-first-phases.md](blok-cloud/plan-first-phases.md#phase-0)
+  - The work lands as the Phase 0 tasks of BLOK Cloud's `plan-first-phases.md`
     (Plane CLOUD-23 to CLOUD-39), each one PR that passes the local CI.
   - The fault-injection kit of P0-14 (fail at every step, run every action and every undo twice, lose the
     lease) proves the whole.
