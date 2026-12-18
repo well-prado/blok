@@ -717,10 +717,13 @@ pub fn pack_context(dir: &Path) -> Result<(Vec<u8>, usize), BlokError> {
         std::fs::write(&list, files.join("\0")).map_err(|e| cli_io("write the file list", &e))?;
         // COPYFILE_DISABLE: macOS tar would add an AppleDouble `._<name>` file for every file
         // that carries extended attributes (com.apple.provenance), which then reach the build.
+        // --no-xattrs: ACR answers "failed to download context" for a tarball with xattr pax
+        // headers, which macOS tar writes for those attributes (the panel packs the same way).
         let status = Command::new("tar")
             .env("COPYFILE_DISABLE", "1")
             .arg("-czf")
             .arg(&archive)
+            .arg("--no-xattrs")
             .arg("--null")
             .arg("-T")
             .arg(&list)
