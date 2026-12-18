@@ -199,3 +199,18 @@ async fn pool_reuses_one_worker_sequentially_and_scales_on_parallel_burst() {
     );
     assert_ne!(r1.unwrap()["pid"], r2.unwrap()["pid"]);
 }
+
+/// Node's readline ends a line at U+2028 and U+2029 too, which JSON leaves raw in a string (CORE-45).
+#[tokio::test]
+async fn a_string_holding_unicode_line_separators_reaches_a_node_handler_whole() {
+    let path = script(
+        "seps",
+        "echo.mjs",
+        "export default async function (input) {\n  return { text: input.text };\n}\n",
+    );
+    let worker =
+        PersistentLocalWorker::with_pool_size(Arc::new(LocalWorkerKind::NodeJs.launch()), 1);
+    let text = "utm\u{2028}one\u{2029}two";
+    let out = call(&worker, &path, json!({ "text": text }), &ctx_with(None)).await;
+    assert_eq!(out.unwrap()["text"], text);
+}
