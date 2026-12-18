@@ -1,0 +1,851 @@
+//! `blokctl cloud login|logout|whoami` and `blokctl cloud deploy` through the BLOK Cloud panel's
+//! API, the way `vercel login` and `vercel deploy` work: the CLI signs in as a person (OAuth 2.0
+//! device authorization grant, RFC 8628), and every deploy is a deploy of that person's project in
+//! the panel, which builds and releases it, so the panel shows every app, deploy and log.
+//!
+//! The session lives in `~/.blokcloud/auth.json` (mode 0600): the panel URL, the email, a
+//! 15-minute access token and the single-use refresh token that renews it (30 days, like a panel
+//! sign-in). A deploy uploads the project folder (files git tracks or would track, never
+//! `.blok/*.secret.json`, `.env*`, `node_modules/` or `target/`) to the registry's build storage
+//! through a short-lived upload URL, then asks the panel to deploy it. Connection values cross
+//! the API sealed (`e2.` envelopes: P-256 ECDH, HKDF-SHA256, AES-256-GCM), so the panel's run
+//! journal never holds them in plain text.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+use blok_domain::{BlokError, ErrorCategory};
+use ring::rand::{SecureRandom as _, SystemRandom};
+use ring::{aead, agreement, hkdf};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::project::cli_io;
+
+const NODE: &str = "cli.cloud";
+const AUTH_FILE: &str = "auth.json";
+const E2_INFO: &[u8] = b"blok-cloud e2";
+/// Renew the access token when less than this is left.
+const REFRESH_MARGIN_SECS: u64 = 60;
+const DEPLOY_TIMEOUT: Duration = Duration::from_mins(25);
+/// Path segments never uploaded: VCS data, dependencies and build output.
+const SKIP_DIRS: &[&str] = &[".git", "node_modules", "target"];
+
+/// `~/.blokcloud/auth.json`: who the CLI is signed in as, and where.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Session {
+    pub url: String,
+    pub email: String,
+    pub token: String,
+    /// Unix seconds when `token` expires.
+    pub expires_at: u64,
+    pub refresh_token: String,
+}
+
+// Never prints the tokens.
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session")
+            .field("url", &self.url)
+            .field("email", &self.email)
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
+}
+
+fn cloud_error(message: impl Into<String>) -> BlokError {
+    BlokError::new("cloud_failed", message, NODE, ErrorCategory::Dependency)
+}
+
+fn not_signed_in() -> BlokError {
+    BlokError::new(
+        "cloud_unauthenticated",
+        "the CLI is not signed in to BLOK Cloud",
+        NODE,
+        ErrorCategory::Validation,
+    )
+    .with_remediation("run `blokctl cloud login --url <your BLOK Cloud panel URL>`")
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn blokcloud_dir() -> Result<PathBuf, BlokError> {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .ok_or_else(|| cloud_error("HOME is not set"))?;
+    Ok(PathBuf::from(home).join(".blokcloud"))
+}
+
+fn auth_path() -> Result<PathBuf, BlokError> {
+    Ok(blokcloud_dir()?.join(AUTH_FILE))
+}
+
+/// The saved session, if the CLI signed in.
+pub fn load_session() -> Result<Option<Session>, BlokError> {
+    let path = auth_path()?;
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(cli_io(&format!("read {}", path.display()), &e)),
+    };
+    serde_json::from_str(&text)
+        .map(Some)
+        .map_err(|e| cloud_error(format!("{}: {e}", path.display())))
+}
+
+fn save_session(session: &Session) -> Result<(), BlokError> {
+    let dir = blokcloud_dir()?;
+    std::fs::create_dir_all(&dir).map_err(|e| cli_io("create ~/.blokcloud", &e))?;
+    let path = dir.join(AUTH_FILE);
+    let text = serde_json::to_string_pretty(session)
+        .map_err(|e| cloud_error(format!("auth.json: {e}")))?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options
+        .open(&path)
+        .map_err(|e| cli_io(&format!("write {}", path.display()), &e))?;
+    std::io::Write::write_all(&mut file, text.as_bytes())
+        .map_err(|e| cli_io(&format!("write {}", path.display()), &e))
+}
+
+fn http_client() -> Result<reqwest::Client, BlokError> {
+    reqwest::Client::builder()
+        .timeout(Duration::from_mins(2))
+        .user_agent(client_name())
+        .build()
+        .map_err(|e| cloud_error(format!("http client: {e}")))
+}
+
+fn client_name() -> String {
+    format!(
+        "blokctl {} on {}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS
+    )
+}
+
+/// The panel's origin: `--url`, else `BLOK_CLOUD_URL`, else the saved session's.
+fn panel_url(explicit: Option<&str>) -> Result<String, BlokError> {
+    let from_env = std::env::var("BLOK_CLOUD_URL")
+        .ok()
+        .filter(|v| !v.is_empty());
+    let saved = load_session()?.map(|s| s.url);
+    let url = explicit
+        .map(ToOwned::to_owned)
+        .or(from_env)
+        .or(saved)
+        .ok_or_else(|| {
+            cloud_error("no BLOK Cloud URL")
+                .with_remediation("pass --url with your panel's address (or set BLOK_CLOUD_URL)")
+        })?;
+    let url = url.trim_end_matches('/').to_owned();
+    if !(url.starts_with("https://")
+        || url.starts_with("http://127.0.0.1")
+        || url.starts_with("http://localhost"))
+    {
+        return Err(cloud_error(format!("{url}: the panel must be https")));
+    }
+    Ok(url)
+}
+
+/// Reads an API answer: the JSON body, or the panel's `{ error, message }` as an error.
+async fn read_json(response: reqwest::Response, what: &str) -> Result<Value, BlokError> {
+    let status = response.status();
+    let text = response
+        .text()
+        .await
+        .map_err(|e| cloud_error(format!("{what}: {e}")))?;
+    let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    if status.is_success() {
+        return Ok(body);
+    }
+    let code = body["error"].as_str().unwrap_or("http_error");
+    let message = body["message"].as_str().unwrap_or(text.as_str());
+    Err(BlokError::new(
+        code,
+        format!("{what}: {message} (HTTP {})", status.as_u16()),
+        NODE,
+        ErrorCategory::Dependency,
+    ))
+}
+
+fn session_from(url: &str, body: &Value) -> Result<Session, BlokError> {
+    let field = |key: &str| {
+        body[key]
+            .as_str()
+            .map(ToOwned::to_owned)
+            .ok_or_else(|| cloud_error(format!("the panel's session has no {key}")))
+    };
+    Ok(Session {
+        url: url.to_owned(),
+        email: field("email")?,
+        token: field("token")?,
+        expires_at: now_secs() + body["expiresIn"].as_u64().unwrap_or(900),
+        refresh_token: field("refreshToken")?,
+    })
+}
+
+/// Opens the approval page in the default browser; the printed URL is the fallback.
+fn open_browser(url: &str) {
+    let opener = if cfg!(target_os = "macos") {
+        ("open", vec![url])
+    } else if cfg!(windows) {
+        ("cmd", vec!["/C", "start", "", url])
+    } else {
+        ("xdg-open", vec![url])
+    };
+    let _ = Command::new(opener.0)
+        .args(&opener.1)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+}
+
+/// `blokctl cloud login`: device code, approval in the panel, session saved.
+pub async fn cmd_cloud_login(url: Option<&str>, no_browser: bool) -> Result<String, BlokError> {
+    let url = panel_url(url)?;
+    let http = http_client()?;
+    let start = http
+        .post(format!("{url}/cli/login"))
+        .json(&json!({ "client": client_name() }))
+        .send()
+        .await
+        .map_err(|e| cloud_error(format!("reach {url}: {e}")))?;
+    let start = read_json(start, "start the sign-in").await?;
+    let code = start["user_code"].as_str().unwrap_or_default();
+    let device = start["device_code"].as_str().unwrap_or_default();
+    let link = start["verification_uri_complete"]
+        .as_str()
+        .unwrap_or_default();
+    if device.is_empty() || code.is_empty() {
+        return Err(cloud_error("the panel answered no device code"));
+    }
+    eprintln!("blok cloud: your code is {code}");
+    eprintln!("blok cloud: approve it at {link}");
+    if !no_browser {
+        open_browser(link);
+    }
+    let interval = Duration::from_secs(start["interval"].as_u64().unwrap_or(2).max(1));
+    let deadline =
+        Instant::now() + Duration::from_secs(start["expires_in"].as_u64().unwrap_or(600));
+    let session = poll_token(&http, &url, device, interval, deadline).await?;
+    save_session(&session)?;
+    Ok(format!("Signed in to {url} as {}\n", session.email))
+}
+
+async fn poll_token(
+    http: &reqwest::Client,
+    url: &str,
+    device: &str,
+    interval: Duration,
+    deadline: Instant,
+) -> Result<Session, BlokError> {
+    while Instant::now() < deadline {
+        tokio::time::sleep(interval).await;
+        let response = http
+            .post(format!("{url}/cli/token"))
+            .json(&json!({ "device_code": device }))
+            .send()
+            .await
+            .map_err(|e| cloud_error(format!("reach {url}: {e}")))?;
+        match read_json(response, "sign in").await {
+            Ok(body) => return session_from(url, &body),
+            Err(e) if e.code == "authorization_pending" => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(cloud_error("the code expired before it was approved")
+        .with_remediation("run `blokctl cloud login` again"))
+}
+
+/// `blokctl cloud logout`: ends the session in the panel and forgets it here.
+pub async fn cmd_cloud_logout() -> Result<String, BlokError> {
+    let Some(session) = load_session()? else {
+        return Ok("Not signed in.\n".to_owned());
+    };
+    let http = http_client()?;
+    let revoked = http
+        .post(format!("{}/cli/logout", session.url))
+        .json(&json!({ "refreshToken": session.refresh_token }))
+        .send()
+        .await;
+    if let Err(e) = revoked {
+        eprintln!(
+            "blok cloud: could not reach the panel to end the session ({e}); forgetting it here"
+        );
+    }
+    let path = auth_path()?;
+    std::fs::remove_file(&path).map_err(|e| cli_io(&format!("remove {}", path.display()), &e))?;
+    Ok(format!("Signed out of {}\n", session.url))
+}
+
+/// `blokctl cloud whoami`.
+pub async fn cmd_cloud_whoami() -> Result<String, BlokError> {
+    let mut api = Api::signed_in().await?;
+    let me = api.get("/auth/me", "read the account").await?;
+    let email = me["email"]
+        .as_str()
+        .unwrap_or(api.session.email.as_str())
+        .to_owned();
+    Ok(format!("{email} on {}\n", api.session.url))
+}
+
+/// The signed-in panel API: renews the access token before it expires.
+#[derive(Debug)]
+pub struct Api {
+    http: reqwest::Client,
+    pub session: Session,
+}
+
+impl Api {
+    pub async fn signed_in() -> Result<Self, BlokError> {
+        let session = load_session()?.ok_or_else(not_signed_in)?;
+        let mut api = Self {
+            http: http_client()?,
+            session,
+        };
+        api.fresh().await?;
+        Ok(api)
+    }
+
+    async fn fresh(&mut self) -> Result<(), BlokError> {
+        if self.session.expires_at > now_secs() + REFRESH_MARGIN_SECS {
+            return Ok(());
+        }
+        let response = self
+            .http
+            .post(format!("{}/auth/refresh", self.session.url))
+            .json(&json!({ "refreshToken": self.session.refresh_token }))
+            .send()
+            .await
+            .map_err(|e| cloud_error(format!("reach {}: {e}", self.session.url)))?;
+        let body = read_json(response, "renew the session")
+            .await
+            .map_err(|e| match e.code.as_str() {
+                "invalid_refresh_token" => not_signed_in(),
+                _ => e,
+            })?;
+        let email = self.session.email.clone();
+        self.session = session_from(
+            &self.session.url,
+            &json!({ "email": email, "token": body["token"], "expiresIn": body["expiresIn"], "refreshToken": body["refreshToken"] }),
+        )?;
+        save_session(&self.session)
+    }
+
+    async fn send(
+        &mut self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&Value>,
+        what: &str,
+    ) -> Result<Value, BlokError> {
+        self.fresh().await?;
+        let mut request = self
+            .http
+            .request(method, format!("{}{path}", self.session.url))
+            .bearer_auth(&self.session.token);
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|e| cloud_error(format!("{what}: {e}")))?;
+        read_json(response, what).await
+    }
+
+    pub async fn get(&mut self, path: &str, what: &str) -> Result<Value, BlokError> {
+        self.send(reqwest::Method::GET, path, None, what).await
+    }
+
+    pub async fn post(&mut self, path: &str, body: &Value, what: &str) -> Result<Value, BlokError> {
+        self.send(reqwest::Method::POST, path, Some(body), what)
+            .await
+    }
+
+    /// PUTs the packed context to the upload URL (a SAS: never printed).
+    async fn upload(&self, upload_url: &str, bytes: Vec<u8>) -> Result<(), BlokError> {
+        let response = self
+            .http
+            .put(upload_url)
+            .header("x-ms-blob-type", "BlockBlob")
+            .timeout(Duration::from_mins(10))
+            .body(bytes)
+            .send()
+            .await
+            .map_err(|e| cloud_error(format!("upload the project: {}", e.without_url())))?;
+        if response.status().is_success() {
+            return Ok(());
+        }
+        Err(cloud_error(format!(
+            "upload the project: HTTP {}",
+            response.status().as_u16()
+        )))
+    }
+}
+
+/// A secret text whose `Debug` never shows it.
+pub struct Redacted(pub String);
+
+impl std::fmt::Debug for Redacted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+// ---- deploy -------------------------------------------------------------------------------
+
+/// What `blokctl cloud deploy` sends through the panel.
+#[derive(Debug)]
+pub struct ApiDeploy<'a> {
+    pub app: &'a str,
+    /// `hibernate` or `always_on`, as the panel names plans.
+    pub plan: &'a str,
+    pub base_image: &'a str,
+    /// The connections file, sealed field by field before it leaves.
+    pub connections: Option<Redacted>,
+    pub env: &'a [(String, String)],
+}
+
+/// Deploys the folder as the signed-in person's project: link (or adopt) it, upload the
+/// context, queue the deploy, then follow its build log and phases until it is live.
+pub async fn deploy_via_api(project_dir: &Path, opts: &ApiDeploy<'_>) -> Result<String, BlokError> {
+    let started = Instant::now();
+    let mut api = Api::signed_in().await?;
+    let link = api
+        .post(
+            "/v1/cli/projects",
+            &json!({ "name": opts.app, "plan": opts.plan, "region": "centralus" }),
+            "link the project",
+        )
+        .await?;
+    let project_id = link["project_id"].as_str().unwrap_or_default().to_owned();
+    if link["adopted"] == json!(true) {
+        eprintln!(
+            "blok cloud: adopted the existing app {} into the panel",
+            opts.app
+        );
+    } else if link["created"] == json!(true) {
+        eprintln!("blok cloud: created the project {} in the panel", opts.app);
+    }
+    let body = deploy_body(project_dir, &mut api, &project_id, opts).await?;
+    let queued = api
+        .post(
+            &format!("/v1/projects/{project_id}/cli-deploys"),
+            &body,
+            "queue the deploy",
+        )
+        .await?;
+    let deploy_id = queued["deploy_id"].as_str().unwrap_or_default().to_owned();
+    eprintln!(
+        "blok cloud: deploy #{} queued: {}/deploys/{deploy_id}",
+        queued["n"], api.session.url
+    );
+    let done = follow_deploy(&mut api, &deploy_id).await?;
+    let status = done["status"].as_str().unwrap_or("unknown");
+    let url = done["url"].as_str().unwrap_or_default();
+    if status != "live" {
+        return Err(cloud_error(format!(
+            "deploy #{} {status}{}",
+            done["n"],
+            done["failed_step"]
+                .as_str()
+                .map(|s| format!(" at {s}"))
+                .unwrap_or_default()
+        ))
+        .with_remediation(format!(
+            "read it in the panel: {}/deploys/{deploy_id}",
+            api.session.url
+        )));
+    }
+    Ok(format!(
+        "Deployed {} in {} s\n  URL:   {url}\n  Panel: {}/deploys/{deploy_id}\n",
+        opts.app,
+        started.elapsed().as_secs(),
+        api.session.url
+    ))
+}
+
+/// Packs and uploads the folder; the deploy request with its sealed connections.
+async fn deploy_body(
+    project_dir: &Path,
+    api: &mut Api,
+    project_id: &str,
+    opts: &ApiDeploy<'_>,
+) -> Result<Value, BlokError> {
+    let (bytes, count) = pack_context(project_dir)?;
+    eprintln!(
+        "blok cloud: uploading {count} files ({} KiB)",
+        bytes.len() / 1024
+    );
+    let slot = api
+        .post(
+            &format!("/v1/projects/{project_id}/uploads"),
+            &json!({}),
+            "get an upload URL",
+        )
+        .await?;
+    let upload_url = slot["upload_url"].as_str().unwrap_or_default();
+    api.upload(upload_url, bytes).await?;
+    let (sha, subject) = git_head(project_dir);
+    let mut body = json!({
+        "source_path": slot["source_path"],
+        "detection": detection(project_dir, opts.base_image),
+        "message": subject.unwrap_or_else(|| "blokctl cloud deploy".to_owned()),
+    });
+    if let Some(sha) = sha {
+        body["sha"] = json!(sha);
+    }
+    if let Some(connections) = &opts.connections {
+        let key = api.get("/v1/keys/cli", "read the panel's key").await?;
+        let kid = key["kid"].as_str().unwrap_or_default();
+        body["connections"] = seal_connections(&connections.0, kid, &key["jwk"])?;
+    }
+    if !opts.env.is_empty() {
+        body["env"] = Value::Array(
+            opts.env
+                .iter()
+                .map(|(k, v)| json!({ "key": k, "value": v, "kind": "variable" }))
+                .collect(),
+        );
+    }
+    Ok(body)
+}
+
+/// Prints the build log as it grows and each phase as it moves, until the deploy ends.
+async fn follow_deploy(api: &mut Api, deploy_id: &str) -> Result<Value, BlokError> {
+    let deadline = Instant::now() + DEPLOY_TIMEOUT;
+    let mut log_from = 0_u64;
+    let mut seen = String::new();
+    while Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let d = api
+            .get(&format!("/v1/deploys/{deploy_id}"), "read the deploy")
+            .await?;
+        let status = d["status"].as_str().unwrap_or_default().to_owned();
+        if status == "building"
+            && let Ok(chunk) = api
+                .get(
+                    &format!("/v1/deploys/{deploy_id}/logs?after={log_from}"),
+                    "read the build log",
+                )
+                .await
+        {
+            eprint!("{}", chunk["text"].as_str().unwrap_or_default());
+            log_from = chunk["next"].as_u64().unwrap_or(log_from);
+        }
+        if status != seen {
+            eprintln!("blok cloud: deploy {status}");
+            seen = status.clone();
+        }
+        if ["live", "failed", "superseded"].contains(&status.as_str()) {
+            return Ok(d);
+        }
+    }
+    Err(cloud_error("the deploy did not finish within 25 minutes"))
+}
+
+// ---- e2 envelopes -------------------------------------------------------------------------
+
+/// Seals one secret for the panel's P-256 key: `e2.<kid>.<epk>.<iv>.<ciphertext+tag>`.
+pub fn seal_e2(value: &str, kid: &str, jwk: &Value) -> Result<String, BlokError> {
+    let coord = |k: &str| {
+        jwk[k]
+            .as_str()
+            .and_then(|v| B64.decode(v).ok())
+            .filter(|b| b.len() == 32)
+            .ok_or_else(|| cloud_error(format!("the panel's CLI key has no valid {k}")))
+    };
+    let mut server = vec![4_u8];
+    server.extend(coord("x")?);
+    server.extend(coord("y")?);
+    let rng = SystemRandom::new();
+    let fail = |_| cloud_error("seal a secret");
+    let eph =
+        agreement::EphemeralPrivateKey::generate(&agreement::ECDH_P256, &rng).map_err(fail)?;
+    let epk = eph.compute_public_key().map_err(fail)?;
+    let peer = agreement::UnparsedPublicKey::new(&agreement::ECDH_P256, server);
+    let key = agreement::agree_ephemeral(eph, &peer, |shared| {
+        hkdf::Salt::new(hkdf::HKDF_SHA256, &[])
+            .extract(shared)
+            .expand(&[E2_INFO], &aead::AES_256_GCM)
+            .map(aead::UnboundKey::from)
+    })
+    .map_err(fail)?
+    .map_err(fail)?;
+    let mut iv = [0_u8; 12];
+    rng.fill(&mut iv).map_err(fail)?;
+    let mut buf = value.as_bytes().to_vec();
+    aead::LessSafeKey::new(key)
+        .seal_in_place_append_tag(
+            aead::Nonce::assume_unique_for_key(iv),
+            aead::Aad::empty(),
+            &mut buf,
+        )
+        .map_err(fail)?;
+    Ok(format!(
+        "e2.{kid}.{}.{}.{}",
+        B64.encode(epk.as_ref()),
+        B64.encode(iv),
+        B64.encode(&buf)
+    ))
+}
+
+/// The connections file (`{ name: { field: value } }`) with every field value sealed.
+pub fn seal_connections(compact: &str, kid: &str, jwk: &Value) -> Result<Value, BlokError> {
+    let doc: Map<String, Value> =
+        serde_json::from_str(compact).map_err(|e| cloud_error(format!("connections: {e}")))?;
+    let mut out = Map::new();
+    for (name, fields) in doc {
+        let Value::Object(fields) = fields else {
+            return Err(cloud_error(format!(
+                "connection {name} is not an object of fields"
+            )));
+        };
+        let mut sealed = Map::new();
+        for (field, value) in fields {
+            let text = match value {
+                Value::String(s) => s,
+                other => other.to_string(),
+            };
+            sealed.insert(field, Value::String(seal_e2(&text, kid, jwk)?));
+        }
+        out.insert(name, Value::Object(sealed));
+    }
+    Ok(Value::Object(out))
+}
+
+// ---- the build context --------------------------------------------------------------------
+
+/// Whether a project file stays out of the upload: secrets, VCS data, dependencies, builds.
+pub fn skipped(rel: &str) -> bool {
+    let parts: Vec<&str> = rel.split('/').collect();
+    if parts.iter().any(|p| SKIP_DIRS.contains(p)) {
+        return true;
+    }
+    let name = parts.last().copied().unwrap_or_default();
+    if name == ".env" || name.starts_with(".env.") || name.ends_with(".secret.json") {
+        return true;
+    }
+    rel.starts_with(".blok/build/")
+        || rel.starts_with(".blok/vm/")
+        || (rel.starts_with(".blok/") && name.contains(".sqlite"))
+}
+
+/// The files to upload: what git tracks or would track (gitignore applies), else every file.
+fn context_files(dir: &Path) -> Result<Vec<String>, BlokError> {
+    let listed = Command::new("git")
+        .args([
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ])
+        .current_dir(dir)
+        .output()
+        .ok()
+        .filter(|o| o.status.success());
+    let files: Vec<String> = match listed {
+        Some(out) => String::from_utf8_lossy(&out.stdout)
+            .split('\0')
+            .filter(|p| !p.is_empty() && dir.join(p).is_file())
+            .map(ToOwned::to_owned)
+            .collect(),
+        None => walk(dir, dir)?,
+    };
+    let mut files: Vec<String> = files.into_iter().filter(|p| !skipped(p)).collect();
+    files.sort();
+    files.dedup();
+    Ok(files)
+}
+
+fn walk(root: &Path, dir: &Path) -> Result<Vec<String>, BlokError> {
+    let mut out = Vec::new();
+    let entries =
+        std::fs::read_dir(dir).map_err(|e| cli_io(&format!("read {}", dir.display()), &e))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(rel) = path.strip_prefix(root) else {
+            continue;
+        };
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() && !skipped(&format!("{rel}/x")) {
+            out.extend(walk(root, &path)?);
+        } else if kind.is_file() {
+            out.push(rel);
+        }
+    }
+    Ok(out)
+}
+
+/// The project folder as a `.tar.gz` (system `tar`), and how many files it holds.
+pub fn pack_context(dir: &Path) -> Result<(Vec<u8>, usize), BlokError> {
+    let files = context_files(dir)?;
+    if !files.iter().any(|f| f == "Dockerfile") {
+        return Err(cloud_error("the project has no Dockerfile to build"));
+    }
+    let scratch = std::env::temp_dir().join(format!(
+        "blokctl-upload-{}-{}",
+        std::process::id(),
+        now_secs()
+    ));
+    std::fs::create_dir_all(&scratch).map_err(|e| cli_io("create a temp folder", &e))?;
+    let list = scratch.join("files");
+    let archive = scratch.join("context.tar.gz");
+    let result = (|| {
+        std::fs::write(&list, files.join("\0")).map_err(|e| cli_io("write the file list", &e))?;
+        let status = Command::new("tar")
+            .arg("-czf")
+            .arg(&archive)
+            .arg("--null")
+            .arg("-T")
+            .arg(&list)
+            .current_dir(dir)
+            .status()
+            .map_err(|e| cli_io("run tar", &e))?;
+        if !status.success() {
+            return Err(cloud_error(format!("tar exited with {status}")));
+        }
+        std::fs::read(&archive).map_err(|e| cli_io("read the packed project", &e))
+    })();
+    let _ = std::fs::remove_dir_all(&scratch);
+    Ok((result?, files.len()))
+}
+
+/// What the panel would detect in a repository, from the folder: the Postgres extensions the
+/// migrations create (the database step allows them), and the base image to build on.
+pub fn detection(dir: &Path, base_image: &str) -> Value {
+    let mut extensions: Vec<String> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(dir.join("migrations")) {
+        for entry in entries.flatten() {
+            let text = std::fs::read_to_string(entry.path())
+                .unwrap_or_default()
+                .to_lowercase();
+            for line in text.lines() {
+                let Some(rest) = line.trim().strip_prefix("create extension") else {
+                    continue;
+                };
+                let rest = rest.trim().trim_start_matches("if not exists").trim();
+                let name: String = rest
+                    .trim_matches('"')
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                    .collect();
+                if !name.is_empty() {
+                    extensions.push(name);
+                }
+            }
+        }
+    }
+    extensions.sort();
+    extensions.dedup();
+    let migrations = std::fs::read_dir(dir.join("migrations")).map_or(0, |d| {
+        d.flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "sql"))
+            .count()
+    });
+    json!({ "extensions": extensions, "migrations": migrations, "base_image": base_image, "source": "cli" })
+}
+
+/// The commit and its subject, when the folder is a git checkout.
+pub fn git_head(dir: &Path) -> (Option<String>, Option<String>) {
+    let run = |args: &[&str]| {
+        Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+            .filter(|s| !s.is_empty())
+    };
+    (
+        run(&["rev-parse", "HEAD"]),
+        run(&["log", "-1", "--format=%s"]),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uploads_leave_out_secrets_dependencies_and_builds() {
+        for rel in [
+            ".blok/connections.secret.json",
+            ".blok/connections.cloud.secret.json",
+            ".env",
+            ".env.local",
+            "web/node_modules/x/index.js",
+            "target/release/blokctl",
+            ".git/config",
+            ".blok/dev.sqlite",
+            ".blok/build/go/app",
+        ] {
+            assert!(skipped(rel), "{rel} must stay out");
+        }
+        for rel in [
+            "Dockerfile",
+            "blok.json",
+            "nodes/v1/a/a.ts",
+            ".blok/project-workflow.schema.json",
+            "web/src/env.ts",
+        ] {
+            assert!(!skipped(rel), "{rel} must go up");
+        }
+    }
+
+    #[test]
+    fn e2_envelopes_have_the_panels_shape_and_differ_each_time() {
+        // A fixed P-256 public key (the generator point): only the shape is checked here; the
+        // control plane's tests open envelopes made by this code (tests/core/envelope.test.ts).
+        let jwk = json!({
+            "kty": "EC", "crv": "P-256",
+            "x": "axfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpY",
+            "y": "T-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU"
+        });
+        let a = seal_e2("secret", "kid1", &jwk).unwrap_or_default();
+        let b = seal_e2("secret", "kid1", &jwk).unwrap_or_default();
+        let parts: Vec<&str> = a.split('.').collect();
+        assert_eq!(parts.len(), 5);
+        assert_eq!(parts[..2], ["e2", "kid1"]);
+        assert_eq!(B64.decode(parts[2]).map_or(0, |k| k.len()), 65);
+        assert_eq!(B64.decode(parts[3]).map_or(0, |k| k.len()), 12);
+        assert_eq!(
+            B64.decode(parts[4]).map_or(0, |k| k.len()),
+            "secret".len() + 16
+        );
+        assert_ne!(a, b);
+        assert!(!a.contains("secret"));
+        assert!(seal_e2("x", "k", &json!({ "x": "short" })).is_err());
+    }
+
+    #[test]
+    fn detection_reads_the_extensions_migrations_create() {
+        let dir = std::env::temp_dir().join(format!("blokctl-detect-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(dir.join("migrations"));
+        let _ = std::fs::write(
+            dir.join("migrations/0001_init.sql"),
+            "CREATE EXTENSION IF NOT EXISTS \"pgcrypto\";\ncreate extension vector;\nCREATE TABLE t (id int);\n",
+        );
+        let d = detection(&dir, "img:1");
+        assert_eq!(d["extensions"], json!(["pgcrypto", "vector"]));
+        assert_eq!(d["migrations"], json!(1));
+        assert_eq!(d["base_image"], json!("img:1"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

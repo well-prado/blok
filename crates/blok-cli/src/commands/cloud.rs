@@ -20,6 +20,7 @@ use blok_store_sql::PgAdmin;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::commands::cloud_api;
 use crate::commands::deploy::{
     DEFAULT_BLOKCTL_IMAGE, DOCKERIGNORE_CONTENT, min_replicas, render_dockerfile,
 };
@@ -85,6 +86,8 @@ pub struct CloudDeployOptions {
     pub connections: Option<PathBuf>,
     /// Plain `--env NAME=VALUE` values.
     pub env: Vec<String>,
+    /// Deploy with the operator's own `az login`, outside the panel (v0), even when signed in.
+    pub direct: bool,
 }
 
 /// One BLOK Cloud install on Azure: the profile's `azure` object (Terraform's `config` output).
@@ -149,6 +152,46 @@ pub async fn cmd_cloud_deploy(
     project_dir: &Path,
     opts: &CloudDeployOptions,
 ) -> Result<String, BlokError> {
+    if !opts.direct && cloud_api::load_session()?.is_some() {
+        return deploy_through_panel(project_dir, opts).await;
+    }
+    deploy_direct(project_dir, opts).await
+}
+
+/// Signed in (`blokctl cloud login`): the panel builds and releases the folder as the person's
+/// project, so it shows the app, every deploy and its logs.
+async fn deploy_through_panel(
+    project_dir: &Path,
+    opts: &CloudDeployOptions,
+) -> Result<String, BlokError> {
+    if opts.local_docker {
+        return Err(cloud_error(
+            "--local-docker needs --direct: the panel builds in ACR Tasks",
+        ));
+    }
+    let app = app_name(project_dir, opts.name.as_deref())?;
+    let env = parse_env(&opts.env)?;
+    let connections = load_cloud_connections(project_dir, opts.connections.as_deref())?;
+    let base_image = opts.base_image.as_deref().unwrap_or(DEFAULT_BLOKCTL_IMAGE);
+    for rel in ensure_dockerfile(project_dir, base_image)? {
+        eprintln!("blok cloud: wrote {rel}");
+    }
+    let plan = match opts.tier {
+        Tier::Hibernate => "hibernate",
+        Tier::AlwaysOn => "always_on",
+    };
+    let request = cloud_api::ApiDeploy {
+        app: &app,
+        plan,
+        base_image,
+        connections: connections.map(cloud_api::Redacted),
+        env: &env,
+    };
+    cloud_api::deploy_via_api(project_dir, &request).await
+}
+
+/// v0: everything from this machine with the operator's `az login` and install profile.
+async fn deploy_direct(project_dir: &Path, opts: &CloudDeployOptions) -> Result<String, BlokError> {
     let started = Instant::now();
     let app = app_name(project_dir, opts.name.as_deref())?;
     let env = parse_env(&opts.env)?;

@@ -269,6 +269,7 @@ version = "3.0.0-beta.8"
 dependencies = [
  "async-trait",
  "axum",
+ "base64 0.22.1",
  "blok-domain",
  "blok-engine",
  "blok-http",
@@ -283,6 +284,7 @@ dependencies = [
  "blok-triggers",
  "clap",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.10.9",
