@@ -17,6 +17,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   one, `oneOf` exactly one, and the keywords next to them are applied too (with the defaults of the
   members that matched). A property a matched member declares counts as declared for an
   `additionalProperties: false` beside it.
+- **`${auth}` is null for an anonymous caller on an `auth: optional` route (CORE-41).** Reading
+  `${auth.subject}` there failed the run with `workflow_ref`. Now `${auth}` is null and each of its
+  fields reads as null, so `"if": "${auth.subject} == null"` picks the anonymous branch, and
+  `blokctl check` accepts comparing any value with `null`.
 
 ### Upgrade
 

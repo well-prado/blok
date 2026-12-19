@@ -1061,7 +1061,14 @@ impl<'a> WorkflowChecker<'a> {
         let bad = if op.is_ordered() {
             !is_numeric_kind(a) || !is_numeric_kind(b)
         } else {
-            a.is_some() && b.is_some() && a != b && !(is_numeric_kind(a) && is_numeric_kind(b))
+            // `== null` / `!= null` asks whether a value is there (an anonymous `${auth}` on an
+            // `auth: optional` route is null), so it is fine whatever the value's kind.
+            let presence = a == Some("null") || b == Some("null");
+            a.is_some()
+                && b.is_some()
+                && a != b
+                && !presence
+                && !(is_numeric_kind(a) && is_numeric_kind(b))
         };
         if bad {
             self.problems.push(format!(

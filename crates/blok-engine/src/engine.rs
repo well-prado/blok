@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use blok_domain::{
     BlokError, Branch, CODE_LEASE_LOST, CODE_WORKFLOW_SUSPENDED, Entry, ErrorCategory, Lookup,
-    NodeContract, Scope, Span, Step, UnitKind, WaitEntry, Workflow, WorkflowShape, check_workflows,
-    coerce_request, dig_json, eval_condition, normalize_json_in_place, parse_duration_ms,
-    parse_rfc3339_ms, render_json, render_string, required_paths,
+    NodeContract, Principal, Scope, Span, Step, UnitKind, WaitEntry, Workflow, WorkflowShape,
+    check_workflows, coerce_request, dig_json, eval_condition, normalize_json_in_place,
+    parse_duration_ms, parse_rfc3339_ms, render_json, render_string, required_paths,
 };
 use futures::future::join_all;
 use serde_json::{Map, Value, json};
@@ -849,9 +849,13 @@ impl Engine {
             .map(|(k, v)| (k.clone(), Value::String(v.clone())))
             .collect();
         scope.set("env", Value::Object(env_obj));
-        if let Some(principal) = &options.auth {
-            scope.set("auth", principal.to_json());
-        }
+        // No principal (an `auth: optional` route called anonymously): `${auth}` is null and
+        // each of its fields reads as null, so `${auth.subject} == null` tells the two apart.
+        let principal = options
+            .auth
+            .as_ref()
+            .map_or(Value::Null, Principal::to_json);
+        scope.set("auth", principal);
         scope.clear_root("prev");
         Ok(scope)
     }
