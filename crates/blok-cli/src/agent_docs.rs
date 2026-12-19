@@ -32,6 +32,8 @@ before creating or editing nodes, workflows, or runtimes.
 
 **Outside services (Slack, Stripe, MongoDB, OpenAI, Google Sheets, ...): search the connector catalog before writing a node.** `blokctl catalog search <words>` lists ready connectors with their nodes; `blokctl add connector <name>` ejects their tested nodes into `nodes/` as code you own (pinned in `blok.lock`, packages added to `package.json`: run `bun install`) and prints the connection to create and bind with `"connect"`. `blokctl upgrade connector <name>` keeps your edits (3-way merge). Write your own node only when the catalog has none. Whole features come as recipes: `blokctl add recipe <name>` (`crud-api`, `webhook-to-slack`, `signup-with-team`, `recurring-billing`) ejects their workflows, queries and migrations (numbered after the app's) once the connectors and `@blok` blocks they name are added, pins them in `blok.lock` and prints their setup steps; `blokctl catalog search` finds them too.
 
+**Does it already exist? Ask before every `blokctl new node`,** and stop at the first rung that fits: (1) a built-in node: `db/query@1` / `db/write@1` for SQL on the project database (`queries/<name>.sql`), `http/request@1` for an HTTP call, `queue/enqueue@1` for a job, `render/template@1` for HTML/text, `data/map@1` to reshape data, `run/signal@1` to wake a run; (2) an `@blok/*` block (table above); (3) a tested catalog node or connector (`blokctl node search <words>`, `blokctl catalog search <words>`); (4) a node this project already has. Only then write a node, one operation per node, and answer in its contract: `"reuse": { "checked": ["db/query@1", "node search: stripe"], "why": "why none fits" }` (`blokctl new node` writes it empty). `blokctl doctor --reuse` fails while a custom node looks like a built-in, a block or a catalog connector, duplicates another node, packs several operations behind an `op` input, or has no `why`; it also prints how many workflow steps run ready-made nodes.
+
 ## 2. Authoring Custom Nodes (Canonical Version-First Folder Layout)
 
 Scaffold a node with `blokctl new node <domain/name@1> --runtime <nodejs|bun|python3|go|rust|java|kotlin|csharp|php|ruby|elixir|swift|dart>`.
@@ -89,6 +91,7 @@ Scaffold with `blokctl new workflow <name|group/name> --method POST --path /<rou
 blokctl check              # Static contract, path, auth, and transaction check + schema regen
 blokctl doctor             # Verify host runtimes, blok.lock SRI digests, and workflows
 blokctl upgrade            # Newest BLOK release: blokctl, blocks, connectors, these guides, deploy files (your edits kept); --check to preview
+blokctl doctor --reuse     # Reuse lint: fails while a custom node duplicates a built-in, block or catalog node, or has no "reuse"."why"
 blokctl openapi            # Preview OpenAPI 3.1 spec
 blokctl dev --port 3000    # Local dev: HTTP + OpenAPI + MCP + Studio (/__blok) + SQLite (.blok/dev.sqlite); hot-reloads nodes/ + workflows/
 blokctl dev --vm           # Same, with the Node.js/Bun workers in a microVM built like the production image (macOS on Apple Silicon or Linux; fetches libkrun once)
@@ -122,6 +125,7 @@ blokctl new workflow <name|group/name> --method POST --path /<route> --node <dom
 blokctl connection add <provider> --name <alias> --field key=val
 blokctl check && blokctl doctor
 blokctl upgrade --check   # A newer BLOK release, what it changes here and what to do
+blokctl doctor --reuse [--json]                          # Reuse lint: custom nodes a built-in, block or catalog node already covers
 blokctl dev --port 3000                                  # Local dev + Studio (/__blok) + SQLite
 blokctl serve --port 8080                                # Production/Serverless (BLOK_JWT_SECRET, DATABASE_URL, SIGTERM)
 blokctl migrate new <name> && blokctl migrate up|status  # App tables in migrations/NNNN_<name>.sql
@@ -135,12 +139,13 @@ blokctl monitor --host http://127.0.0.1:3000 [--once]     # Real-time terminal m
 
 - Follow the canonical `v1/` folder layout: `nodes/v1/<node>/` and `workflows/v1/<wf>/` for ≤ 20 items, or `nodes/v1/<group>/<node>/` and `workflows/v1/<group>/<wf>/` for > 20 items.
 - Reuse built-in `@blok/*` blocks before creating auth, billing, storage, queue, mail, notifications, webhooks, or teams from scratch.
+- Before every new node ask "does this already exist?": a built-in node (`db/query@1`, `db/write@1`, `http/request@1`, `queue/enqueue@1`, `render/template@1`, `data/map@1`), a block, `blokctl node search <words>`, or a node already in `nodes/`. A node you still write says why in its contract's `"reuse": { "checked": [..], "why": ".." }`, and `blokctl doctor --reuse` must pass.
 - Keep node `output` schemas closed (`"additionalProperties": false`) and declare every business error in `"errors"`.
 - Read external secrets from `ctx.connections` (configured via `blokctl connection add`), never `process.env` / `os.environ`.
 - Keep data in the project database through `ctx.sql` (declare `"effects": ["db"]`), never in a file inside the container: replicas and redeploys would lose it.
 - `${env.NAME}` in a workflow only sees `BLOK_PUBLIC_*` variables and names listed in `blok.json` `"env": [...]`.
 - Never use `${auth.*}` without `"auth": { "mode": "required" }` on the trigger.
-- Always run `blokctl check` and `blokctl doctor` after edits.
+- Always run `blokctl check`, `blokctl doctor` and `blokctl doctor --reuse` after edits.
 "#;
 
 /// The agent guides `blokctl` writes into a project, by path (`blokctl upgrade` refreshes them).
