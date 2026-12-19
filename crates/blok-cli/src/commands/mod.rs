@@ -32,4 +32,5 @@ pub mod scaffold;
 pub mod scaffold_templates;
 pub(crate) mod self_update;
 pub mod upgrade;
+pub mod services;
 pub mod workflow;

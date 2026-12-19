@@ -41,6 +41,9 @@ pub(super) struct WorkerCtx<'a> {
     /// How many times this step has started in its run, this call included
     /// (`NodeContext::step_starts`).
     pub step_starts: u32,
+    /// The run's W3C `traceparent` (`NodeContext::traceparent`): a handler that calls another
+    /// service sends it, so that service joins the run's trace (ADR 0031).
+    pub traceparent: Option<&'a str>,
 }
 
 impl<'a> WorkerCtx<'a> {
@@ -56,6 +59,7 @@ impl<'a> WorkerCtx<'a> {
             step_key,
             attempt: ctx.attempt,
             step_starts: ctx.step_starts,
+            traceparent: ctx.traceparent.as_deref(),
         }
     }
 }

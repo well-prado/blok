@@ -79,6 +79,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   page app, observability and deploy files; then it runs `blokctl check` and pins the blueprint in
   `blok.lock`. Four ship in the binary (`api`, `saas`, `internal-tool`, `event-pipeline`), a catalog
   adds its own with `--from`, and `blokctl blueprints list|show` tell them apart.
+- **A project of services, traced end to end (ADR 0038).** A root `blok.json` lists its services
+  (`"services": { "payments": { "path": "services/payments" } }`); `blokctl check` checks each one,
+  `blokctl dev` runs them all, one port each, and `blokctl cloud deploy` publishes one app per service,
+  with a public URL only for `"public": true` ones. `http/request@1` calls a service by name
+  (`"service": "payments", "path": "/charges"`, from `BLOK_SERVICE_PAYMENTS_URL` or the service's
+  `url`) and sends the run's `traceparent` on every request, so the service called lands in the
+  caller's trace as a child of its run. Handlers read it as `ctx.traceparent`.
+- **`BLOK_OBSERVABILITY=metrics,tracing`** turns observability modules on from the environment, and
+  `OTEL_SERVICE_NAME` names the service in traces and logs: how BLOK Cloud traces every app it runs.
 
 ## [3.0.0-beta.8] — 2026-12-18
 

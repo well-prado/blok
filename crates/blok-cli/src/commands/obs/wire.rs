@@ -42,25 +42,35 @@ impl std::fmt::Debug for Observability {
 
 impl Observability {
     pub fn from_project(project: &BlokProjectConfig) -> Self {
-        let metrics = project
-            .observability
-            .has("metrics")
-            .then(|| Arc::new(PrometheusMetricsRegistry::new(&project.name)));
-        let otlp_endpoint = project
-            .observability
-            .has("tracing")
+        Self::from_env(project, |name| std::env::var(name).ok())
+    }
+
+    /// `from_project` with the process environment given: `BLOK_OBSERVABILITY` (`metrics,tracing`)
+    /// turns modules on besides `blok.json`'s, so a platform (BLOK Cloud) can trace every app it
+    /// runs; `OTEL_SERVICE_NAME` names the service in traces and logs (default: the project).
+    pub(crate) fn from_env(
+        project: &BlokProjectConfig,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> Self {
+        let set = |name: &str| env(name).filter(|v| !v.trim().is_empty());
+        let platform = set("BLOK_OBSERVABILITY").unwrap_or_default();
+        let on = |module: &str| {
+            project.observability.has(module) || platform.split(',').any(|m| m.trim() == module)
+        };
+        let service = set("OTEL_SERVICE_NAME").unwrap_or_else(|| project.name.clone());
+        let metrics =
+            on("metrics").then(|| Arc::new(PrometheusMetricsRegistry::new(&project.name)));
+        let otlp_endpoint = on("tracing")
             .then(|| {
-                std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT")
-                    .ok()
-                    .filter(|s| !s.trim().is_empty())
+                set("OTEL_EXPORTER_OTLP_ENDPOINT")
                     .or_else(|| project.observability.otlp_endpoint.clone())
             })
             .flatten();
         Self {
-            service: project.name.clone(),
             span_sink: metrics.clone().map(|m| m as Arc<dyn SpanSink>),
             metrics,
-            logger: Arc::new(JsonLogger::new(&project.name)),
+            logger: Arc::new(JsonLogger::new(&service)),
+            service,
             otlp_endpoint,
             readiness: Readiness::default(),
         }
@@ -371,6 +381,23 @@ mod tests {
             "observability": { "modules": modules },
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn the_platform_turns_tracing_and_metrics_on_and_names_the_service() {
+        let env = |name: &str| match name {
+            "BLOK_OBSERVABILITY" => Some("metrics, tracing".to_owned()),
+            "OTEL_EXPORTER_OTLP_ENDPOINT" => Some("http://otel".to_owned()),
+            "OTEL_SERVICE_NAME" => Some("shop-payments".to_owned()),
+            _ => None,
+        };
+        let obs = Observability::from_env(&project(&[]), env);
+        assert!(obs.metrics.is_some());
+        assert_eq!(obs.otlp_endpoint.as_deref(), Some("http://otel"));
+        assert_eq!(obs.service, "shop-payments");
+        let off = Observability::from_env(&project(&[]), |_| None);
+        assert!(off.metrics.is_none() && off.otlp_endpoint.is_none());
+        assert_eq!(off.service, "gw");
     }
 
     #[tokio::test]
