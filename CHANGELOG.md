@@ -88,6 +88,49 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   caller's trace as a child of its run. Handlers read it as `ctx.traceparent`.
 - **`BLOK_OBSERVABILITY=metrics,tracing`** turns observability modules on from the environment, and
   `OTEL_SERVICE_NAME` names the service in traces and logs: how BLOK Cloud traces every app it runs.
+- **`${request.ip}`: the caller's address on an http route (CORE-37).** The address `rateLimit`
+  picks (the peer, or behind a proxy on a private network the last `X-Forwarded-For` entry), as
+  text, an IPv6 address whole rather than its /64. `blokctl check` refuses it on a cron, queue or
+  MCP workflow and where a number or object is needed; `Request` in `.blok/workflow.d.ts` has `ip`.
+
+### Fixed
+
+- **A contract's `anyOf` no longer hides the keywords next to it, and `oneOf`/`allOf` are applied
+  (CORE-47).** The validator stopped at an `anyOf` and skipped the `required`, `properties`,
+  `additionalProperties` and bounds beside it, and it did not know `oneOf` or `allOf` at all, so input
+  outside the contract reached the handler. Now, at every level, `allOf` wants each member, `anyOf`
+  one, `oneOf` exactly one, and the keywords next to them are applied too (with the defaults of the
+  members that matched). A property a matched member declares counts as declared for an
+  `additionalProperties: false` beside it.
+- **`${auth}` is null for an anonymous caller on an `auth: optional` route (CORE-41).** Reading
+  `${auth.subject}` there failed the run with `workflow_ref`. Now `${auth}` is null and each of its
+  fields reads as null, so `"if": "${auth.subject} == null"` picks the anonymous branch, and
+  `blokctl check` accepts comparing any value with `null`.
+- **An ended run no longer keeps its input's secrets at rest (CORE-39, ADR 0030 addendum).**
+  `blok_runs.input_json` dropped credential headers and cookies but kept the body, so a login's
+  `password` stayed for 30 days. Once a durable run has ended (completed, failed or compensated),
+  its stored input now goes through the same redaction as logs and Studio (`password`, `token`,
+  `cardNumber`, ..., plus blok.json `"redact"`). An open run (running, waiting, retrying) keeps the
+  real values, since its resume or retry replays them. A failed run whose input lost secrets is
+  refused by Studio replay / `resume_run` with `run_input_redacted` instead of running with
+  `"[REDACTED]"` placeholders. A custom `RunJournal` gets a no-op `redact_finished_input` by default.
+- **`rateLimit` finds the caller behind a proxy that writes its own `X-Forwarded-For` line or a
+  port (CORE-38).** Only the first line of the header was read, and an entry such as
+  `198.51.100.7:51234` or `[2001:db8::1]:443` did not parse, so every caller counted as the proxy.
+  All lines are now read as one list and a port is dropped from the entry used; which entry is
+  trusted (the last one, only when the peer is a private-network proxy) is unchanged. MCP tools
+  count callers the same way.
+
+### Upgrade
+
+- Input a contract with `anyOf`, `oneOf` or `allOf` used to let through (a missing `required` field
+  next to an `anyOf`, an extra key under `additionalProperties: false`, a body matching two `oneOf`
+  members) is now refused with `invalid_input` (`invalid_output` for a node's output). Run your
+  tests; fix the contract or the caller that relied on it.
+- Replaying a failed run from Studio no longer works when its input carried a redacted key
+  (`password`, `token`, `cardNumber`, ...): it answers `run_input_redacted`; send the request again.
+  A `RunJournal` you implemented yourself keeps the old behaviour until it overrides
+  `redact_finished_input`.
 
 ## [3.0.0-beta.8] — 2026-12-18
 

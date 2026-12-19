@@ -96,6 +96,14 @@ pub async fn assert_run_journal_conformance<S: RunJournal>(store: &S) {
         (Some("caller"), 1)
     );
     let g1 = fence(1);
+    // An open run keeps the input its resume replays (ADR 0030 addendum).
+    let hidden = json!({ "orderId": "[REDACTED]" });
+    store
+        .redact_finished_input("run_j1", &hidden)
+        .await
+        .unwrap();
+    let open = store.get_run("run_j1").await.unwrap().unwrap();
+    assert_eq!(open.input, json!({ "orderId": "ord_1" }));
 
     assert_eq!(store.get_step("run_j1", "charge").await.unwrap(), None);
     store
@@ -172,6 +180,13 @@ pub async fn assert_run_journal_conformance<S: RunJournal>(store: &S) {
     let done = store.get_run("run_j1").await.unwrap().unwrap();
     assert_eq!(done.status, RunStatus::Completed);
     assert_eq!(done.output, Some(json!({ "done": true })));
+    // An ended run's input can lose its secrets.
+    store
+        .redact_finished_input("run_j1", &hidden)
+        .await
+        .unwrap();
+    let done = store.get_run("run_j1").await.unwrap().unwrap();
+    assert_eq!(done.input, hidden);
 
     // A long `each` of effect-free steps: past what one SQL statement may bind (~32k values).
     let many: Vec<(String, Value)> = (0..33_000)

@@ -411,6 +411,9 @@ fn strip_matching_quotes(raw: &str) -> Option<&str> {
     None
 }
 
+/// The scope root holding the caller's principal (null when the caller is anonymous).
+const AUTH_ROOT: &str = "auth";
+
 /// Reads a path from `scope`, returning `Lookup::Absent` if a trailing object key does not exist.
 pub fn read_path(path: &[String], scope: &Scope, workflow_id: &str) -> Result<Lookup, BlokError> {
     let Some((root, rest)) = path.split_first() else {
@@ -445,6 +448,8 @@ pub fn read_path(path: &[String], scope: &Scope, workflow_id: &str) -> Result<Lo
                     return Ok(Lookup::Absent);
                 }
             }
+            // An anonymous caller's `${auth}` is null; every field of it reads as null too.
+            Value::Null if root == AUTH_ROOT => return Ok(Lookup::Present(Value::Null)),
             _ => {
                 return Err(BlokError::workflow_ref(
                     format!("\"${{{}}}\" has nothing at \"{field}\".", path.join(".")),
@@ -657,6 +662,20 @@ mod tests {
         let undo = scope.child();
         assert_eq!(scope.into_root("prev"), Some(page.clone()));
         assert_eq!(undo.into_root("out"), Some(page));
+    }
+
+    #[test]
+    fn an_anonymous_auth_reads_as_null_at_every_depth() {
+        let mut scope = Scope::new();
+        scope.set("auth", Value::Null);
+        scope.set("order", Value::Null);
+        let path = |text: &str| parse_path(text).unwrap_or_default();
+        for text in ["auth", "auth.subject", "auth.claims.plan"] {
+            let read = read_path(&path(text), &scope, "wf").ok();
+            assert!(matches!(read, Some(Lookup::Present(Value::Null))), "{text}");
+        }
+        // Only `auth`: a field of another null value is still a wrong reference.
+        assert!(read_path(&path("order.id"), &scope, "wf").is_err());
     }
 
     #[test]

@@ -115,6 +115,8 @@ pub struct AnswerOptions {
     pub runs: Option<Arc<dyn RunJournal>>,
     /// The client's address, for `rateLimit` (see `rate_limit::client_ip`).
     pub client_ip: Option<String>,
+    /// The client's whole address (see `rate_limit::client_addr`), the run's `request.ip`.
+    pub remote_ip: Option<String>,
     /// The request's path and query (`/orders?page=2`), the `url` of an Inertia page.
     pub url: Option<String>,
     /// The app's Inertia shell and client build, for routes with `response.page`.
@@ -142,6 +144,7 @@ impl Default for AnswerOptions {
             idempotency: None,
             runs: None,
             client_ip: None,
+            remote_ip: None,
             url: None,
             inertia: None,
         }
@@ -279,7 +282,11 @@ pub async fn answer(
         ..CallOptions::default()
     };
     let ans = match engine
-        .call_with_options(&binding.workflow_id, payload(binding, request), call_opts)
+        .call_with_options(
+            &binding.workflow_id,
+            payload(binding, request, options.remote_ip.as_deref()),
+            call_opts,
+        )
         .await
     {
         Ok(out) => respond(binding.success, out, request, options),
@@ -302,9 +309,13 @@ pub async fn answer(
     }
 }
 
-/// The run's `request`; a page route's also says which lazy props the visit asks for.
-fn payload(binding: &HttpBinding, request: &HttpRequest) -> Value {
+/// The run's `request`, with the caller's address as `ip` when it is known; a page route's also
+/// says which lazy props the visit asks for.
+pub(crate) fn payload(binding: &HttpBinding, request: &HttpRequest, ip: Option<&str>) -> Value {
     let mut payload = build_request_payload(request);
+    if let (Some(ip), Value::Object(map)) = (ip, &mut payload) {
+        map.insert("ip".to_owned(), Value::String(ip.to_owned()));
+    }
     if let (Some((component, props)), Value::Object(map)) = (&binding.page, &mut payload) {
         map.insert(
             "wants".to_owned(),

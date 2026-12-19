@@ -496,6 +496,21 @@ impl RunJournal for SqlStore {
         fenced(done.rows_affected(), fence)
     }
 
+    async fn redact_finished_input(&self, run_id: &str, input: &Value) -> Result<(), BlokError> {
+        let input_json =
+            serde_json::to_string(input).map_err(|e| map_json_err("redact_finished_input", &e))?;
+        sqlx::query(
+            "UPDATE blok_runs SET input_json = $1
+             WHERE run_id = $2 AND status IN ('completed', 'failed', 'compensated')",
+        )
+        .bind(input_json)
+        .bind(run_id)
+        .execute(&mut *self.conn().await?)
+        .await
+        .map_err(|e| map_sql_err("redact_finished_input", &e))?;
+        Ok(())
+    }
+
     async fn append_event(&self, event: &RunEvent) -> Result<(), BlokError> {
         insert_event(&mut *self.conn().await?, event).await
     }
