@@ -112,6 +112,20 @@ pub struct BlokProjectConfig {
     /// (ADR 0030). Matched at any depth, ignoring case, `_` and `-`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub redact: Vec<String>,
+    /// What `blokctl check` does with an import that leaves its node's folder without being
+    /// declared in `uses`: `warn` (unset), `strict` (fails the check) or `off`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolation: Option<IsolationMode>,
+}
+
+/// How `blokctl check` treats a node that reaches outside its folder (`blok.json` `isolation`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IsolationMode {
+    #[default]
+    Warn,
+    Strict,
+    Off,
 }
 
 /// Prefix that exposes a process environment variable to workflows without declaring it.

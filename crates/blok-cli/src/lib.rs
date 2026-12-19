@@ -17,6 +17,8 @@ macro_rules! eprintln {
 pub mod agent_docs;
 pub mod commands;
 mod contract_refs;
+pub mod isolation;
+mod isolation_imports;
 mod node_types;
 pub mod project;
 mod workflow_types;
