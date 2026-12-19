@@ -10,6 +10,11 @@
 //! through a short-lived upload URL, then asks the panel to deploy it. Connection values cross
 //! the API sealed (`e2.` envelopes: P-256 ECDH, HKDF-SHA256, AES-256-GCM), so the panel's run
 //! journal never holds them in plain text.
+//!
+//! In CI, `BLOK_CLOUD_TOKEN` (an API token, `bkc_...`, made on the panel's Tokens page) stands in
+//! for the saved session: it is exchanged at `POST /v1/tokens/exchange` for the same 15-minute
+//! access token, renewed the same way, and nothing is written to `~/.blokcloud/`. The panel's URL
+//! then comes from `BLOK_CLOUD_URL`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -43,6 +48,10 @@ pub struct Session {
     /// Unix seconds when `token` expires.
     pub expires_at: u64,
     pub refresh_token: String,
+    /// `BLOK_CLOUD_TOKEN`: the session is an exchange of this API token, renewed by exchanging it
+    /// again, and never saved.
+    #[serde(skip)]
+    pub api_token: Option<String>,
 }
 
 // Never prints the tokens.
@@ -191,6 +200,52 @@ fn session_from(url: &str, body: &Value) -> Result<Session, BlokError> {
         token: field("token")?,
         expires_at: now_secs() + body["expiresIn"].as_u64().unwrap_or(900),
         refresh_token: field("refreshToken")?,
+        api_token: None,
+    })
+}
+
+/// `BLOK_CLOUD_TOKEN`, when set and not empty.
+fn env_api_token() -> Option<String> {
+    std::env::var("BLOK_CLOUD_TOKEN")
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+}
+
+/// Trades an API token for a session at `POST /v1/tokens/exchange`.
+async fn exchange_token(
+    http: &reqwest::Client,
+    url: &str,
+    api_token: &str,
+) -> Result<Session, BlokError> {
+    let response = http
+        .post(format!("{url}/v1/tokens/exchange"))
+        .json(&json!({ "token": api_token }))
+        .send()
+        .await
+        .map_err(|e| cloud_error(format!("reach {url}: {e}")))?;
+    let body = read_json(response, "exchange BLOK_CLOUD_TOKEN")
+        .await
+        .map_err(|e| match e.code.as_str() {
+            "unauthorized" => e.with_remediation(
+                "BLOK_CLOUD_TOKEN is unknown, revoked or expired: make a new one on the panel's Tokens page",
+            ),
+            _ => e,
+        })?;
+    let token = body["token"]
+        .as_str()
+        .ok_or_else(|| cloud_error("the panel's exchange has no token"))?;
+    Ok(Session {
+        url: url.to_owned(),
+        email: body["email"]
+            .as_str()
+            .or_else(|| body["userId"].as_str())
+            .unwrap_or("api token")
+            .to_owned(),
+        token: token.to_owned(),
+        expires_at: now_secs() + body["expiresIn"].as_u64().unwrap_or(900),
+        refresh_token: String::new(),
+        api_token: Some(api_token.to_owned()),
     })
 }
 
@@ -308,17 +363,24 @@ pub struct Api {
 
 impl Api {
     pub async fn signed_in() -> Result<Self, BlokError> {
+        let http = http_client()?;
+        if let Some(api_token) = env_api_token() {
+            let url = panel_url(None)?;
+            let session = exchange_token(&http, &url, &api_token).await?;
+            return Ok(Self { http, session });
+        }
         let session = load_session()?.ok_or_else(not_signed_in)?;
-        let mut api = Self {
-            http: http_client()?,
-            session,
-        };
+        let mut api = Self { http, session };
         api.fresh().await?;
         Ok(api)
     }
 
     async fn fresh(&mut self) -> Result<(), BlokError> {
         if self.session.expires_at > now_secs() + REFRESH_MARGIN_SECS {
+            return Ok(());
+        }
+        if let Some(api_token) = self.session.api_token.clone() {
+            self.session = exchange_token(&self.http, &self.session.url, &api_token).await?;
             return Ok(());
         }
         let response = self
@@ -415,6 +477,10 @@ pub struct ApiDeploy<'a> {
     /// The connections file, sealed field by field before it leaves.
     pub connections: Option<Redacted>,
     pub env: &'a [(String, String)],
+    /// `{group, name, public}` when the folder is one service of a project of services
+    /// (`blok.json` `services`): the panel runs the group's services side by side, reaching each
+    /// other by name, and gives a public URL only to the `public` ones.
+    pub service: Option<Value>,
 }
 
 /// Deploys the folder as the signed-in person's project: link (or adopt) it, upload the
@@ -425,7 +491,7 @@ pub async fn deploy_via_api(project_dir: &Path, opts: &ApiDeploy<'_>) -> Result<
     let link = api
         .post(
             "/v1/cli/projects",
-            &json!({ "name": opts.app, "plan": opts.plan, "region": "centralus", "git": git_link(project_dir) }),
+            &link_body(project_dir, opts),
             "link the project",
         )
         .await?;
@@ -481,6 +547,15 @@ pub async fn deploy_via_api(project_dir: &Path, opts: &ApiDeploy<'_>) -> Result<
         started.elapsed().as_secs(),
         api.session.url
     ))
+}
+
+/// What links (or adopts) the folder's project in the panel.
+fn link_body(project_dir: &Path, opts: &ApiDeploy<'_>) -> Value {
+    let mut body = json!({ "name": opts.app, "plan": opts.plan, "region": "centralus", "git": git_link(project_dir) });
+    if let Some(service) = &opts.service {
+        body["service"] = service.clone();
+    }
+    body
 }
 
 /// Packs and uploads the folder; the deploy request with its sealed connections.
@@ -560,6 +635,79 @@ async fn follow_deploy(api: &mut Api, deploy_id: &str) -> Result<Value, BlokErro
         }
     }
     Err(cloud_error("the deploy did not finish within 25 minutes"))
+}
+
+// ---- run ----------------------------------------------------------------------------------
+
+/// How long `blokctl cloud run` follows a command (the panel stops it at 30 minutes).
+const RUN_TIMEOUT: Duration = Duration::from_mins(31);
+
+/// The panel's id of the project named `app` (its name or slug).
+async fn project_id(api: &mut Api, app: &str) -> Result<String, BlokError> {
+    let list = api.get("/v1/projects", "list the projects").await?;
+    let found = list["projects"].as_array().and_then(|projects| {
+        projects
+            .iter()
+            .find(|p| p["name"].as_str() == Some(app) || p["slug"].as_str() == Some(app))
+    });
+    found
+        .and_then(|p| p["id"].as_str())
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            cloud_error(format!("no project named {app} in the panel")).with_remediation(
+                "deploy it first with `blokctl cloud deploy`, or pass its name as the first argument",
+            )
+        })
+}
+
+/// Runs `argv` (`blokctl migrate status`, `blokctl run <workflow>`, ...) once against the
+/// published app, with its image, secrets and variables, and prints its output as it comes.
+pub async fn cmd_cloud_run(app: &str, argv: &[String]) -> Result<String, BlokError> {
+    let mut api = Api::signed_in().await?;
+    let id = project_id(&mut api, app).await?;
+    let started = api
+        .post(
+            &format!("/v1/projects/{id}/commands"),
+            &json!({ "argv": argv }),
+            "start the command",
+        )
+        .await?;
+    let command = started["id"].as_str().unwrap_or_default().to_owned();
+    eprintln!("blok cloud: running `{}` on {app}", argv.join(" "));
+    let status = follow_command(&mut api, &id, &command).await?;
+    if status == "succeeded" {
+        return Ok(String::new());
+    }
+    Err(
+        cloud_error(format!("the command {status}")).with_remediation(format!(
+            "its output is above; the panel keeps it: {}/projects/{id}",
+            api.session.url
+        )),
+    )
+}
+
+/// Prints the command's new console lines every 2 s until it ends; answers its last status.
+async fn follow_command(api: &mut Api, id: &str, command: &str) -> Result<String, BlokError> {
+    let deadline = Instant::now() + RUN_TIMEOUT;
+    let mut after = String::new();
+    while Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let read = api
+            .get(
+                &format!("/v1/projects/{id}/commands/{command}?after={after}"),
+                "read the command",
+            )
+            .await?;
+        for line in read["lines"].as_array().into_iter().flatten() {
+            println!("{}", line["text"].as_str().unwrap_or_default());
+        }
+        after = read["next"].as_str().unwrap_or(&after).to_owned();
+        let status = read["status"].as_str().unwrap_or("running");
+        if status != "running" {
+            return Ok(status.to_owned());
+        }
+    }
+    Err(cloud_error("the command did not finish within 31 minutes"))
 }
 
 // ---- e2 envelopes -------------------------------------------------------------------------

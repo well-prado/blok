@@ -452,6 +452,16 @@ pub enum CloudAction {
     Logout,
     /// Print who the CLI is signed in as, and to which panel.
     Whoami,
+    /// Run one command against the published app, with its image, secrets and variables
+    /// (`blokctl cloud run forge -- blokctl migrate status`); allowed: blokctl migrate, run,
+    /// check, doctor and openapi. Needs `blokctl cloud login` (or `BLOK_CLOUD_TOKEN`).
+    Run {
+        /// The project's name in the panel (defaults to the slug of `blok.json` `name`).
+        name: Option<String>,
+        /// The command, after `--`.
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
+    },
     /// Print the app's console logs.
     Logs {
         /// Keep streaming new lines.
@@ -776,6 +786,10 @@ async fn dispatch_cloud(dir: &Path, action: CloudAction) -> Result<String, BlokE
         CloudAction::Logout => crate::commands::cloud_api::cmd_cloud_logout().await,
         CloudAction::Whoami => crate::commands::cloud_api::cmd_cloud_whoami().await,
         CloudAction::Logs { follow, name } => cmd_cloud_logs(dir, name.as_deref(), follow),
+        CloudAction::Run { name, argv } => {
+            let app = crate::commands::cloud::app_name(dir, name.as_deref())?;
+            crate::commands::cloud_api::cmd_cloud_run(&app, &argv).await
+        }
     }
 }
 
@@ -894,6 +908,24 @@ fn dispatch_block_cmd(dir: &Path, command: Command) -> Result<String, BlokError>
     }
 }
 
+/// `blokctl dev`: every service of a project of services (ADR 0038), else the app itself.
+async fn dev_project(
+    dir: &Path,
+    opts: &DevOptions,
+    probe: &dyn HostBinaryProbe,
+) -> Result<String, BlokError> {
+    let services = crate::commands::services::DevServicesOptions {
+        host: opts.host.clone(),
+        port: opts.port,
+        memory: opts.memory,
+        workers: opts.workers,
+    };
+    if let Some(out) = crate::commands::services::dev_services(dir, &services).await? {
+        return Ok(out);
+    }
+    cmd_dev(dir, opts, probe).await
+}
+
 async fn dispatch_server(
     dir: &Path,
     command: Command,
@@ -918,7 +950,7 @@ async fn dispatch_server(
                 vm,
                 workers,
             };
-            cmd_dev(dir, &opts, probe).await
+            dev_project(dir, &opts, probe).await
         }
         Command::Serve {
             host,

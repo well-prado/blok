@@ -17,9 +17,7 @@ use blok_domain::{
     WorkflowShape, tool_name,
 };
 use blok_engine::{CODE_RUN_KEY_BUSY, CODE_RUN_RETRYING, CallOptions, Clock, Engine, SystemClock};
-use blok_http::{
-    Authenticator, HeaderValue, HttpRequest, RateLimiter, build_request_payload, client_ip,
-};
+use blok_http::{Authenticator, HeaderValue, HttpRequest, RateLimiter, build_request_payload};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -322,8 +320,7 @@ async fn handle_mcp_http(
     Json(body): Json<Value>,
 ) -> Response {
     let header_map = crate::http_axum::build_headers_map(&headers);
-    let forwarded = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok());
-    let ip = client_ip(peer.map(|ConnectInfo(addr)| addr.ip()), forwarded);
+    let ip = crate::http_axum::caller_addr(peer.as_ref(), &headers).map(blok_http::rate_limit_key);
     match server.handle_rpc(body, &header_map, ip.as_deref()).await {
         Some(answer) => Json(answer).into_response(),
         None => StatusCode::ACCEPTED.into_response(),
