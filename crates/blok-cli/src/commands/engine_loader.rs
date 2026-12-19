@@ -88,6 +88,7 @@ pub(crate) async fn build_project_engine(
         .queries(loaded.queries.clone())
         .templates(loaded.templates.clone())
         .http(Arc::new(blok_server::ReqwestHttpClient::new()))
+        .services(project.service_urls(std::env::vars()))
         .external_sql(Arc::new(blok_store_sql::ExternalDatabases::default()));
     if let Some(j) = journal {
         builder = builder.journal(j);

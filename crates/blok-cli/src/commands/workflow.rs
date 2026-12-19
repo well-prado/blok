@@ -24,6 +24,9 @@ use crate::project::{
 
 /// `blokctl check` — statically checks all workflows and writes `.blok/project-workflow.schema.json`.
 pub async fn cmd_check(project_dir: &Path) -> Result<String, BlokError> {
+    if let Some(out) = crate::commands::services::check_services(project_dir).await? {
+        return Ok(out);
+    }
     let loaded = load_project_units(project_dir)?;
     let (mut problems, shapes) =
         check_workflows(&loaded.workflows, &with_system_contracts(&loaded.contracts));

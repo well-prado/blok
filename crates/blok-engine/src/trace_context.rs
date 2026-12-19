@@ -1,8 +1,44 @@
 //! W3C Trace Context (`traceparent`) for Blok runs (ADR 0031).
 //!
-//! Pure functions over `std` only, so the engine can hand nodes the same ids the OTLP exporter
+//! Pure functions over `std` only, so the engine hands nodes the same ids the OTLP exporter
 //! writes: a run's trace is the incoming request's, else one derived from its run id, so a durable
 //! run resumed by another process lands in the same trace without storing anything.
+//!
+//! Two task-locals carry the context through a run without new parameters: `INCOMING`, the
+//! `traceparent` the request (or queue job) came with, which the server's middleware sets, and
+//! `SEGMENT`, the execution of the run now going, which the engine sets around a top-level run so
+//! each step's `NodeContext::traceparent` names it and an outgoing call joins the trace.
+
+tokio::task_local! {
+    /// The `traceparent` the request being answered came with.
+    static INCOMING: TraceContext;
+    /// The execution of the run this task is executing.
+    static SEGMENT: TraceContext;
+}
+
+/// The `traceparent` of the HTTP request (or queue job) this task answers, if it came with one.
+pub fn incoming_trace() -> Option<TraceContext> {
+    INCOMING.try_with(|ctx| *ctx).ok()
+}
+
+/// Runs `fut` with `ctx` as the incoming trace context (a request or a queue job that carried a
+/// `traceparent`).
+pub async fn with_trace<F: std::future::Future>(ctx: Option<TraceContext>, fut: F) -> F::Output {
+    match ctx {
+        Some(ctx) => INCOMING.scope(ctx, fut).await,
+        None => fut.await,
+    }
+}
+
+/// The execution of the run this task is executing, if the engine started one.
+pub fn current_segment() -> Option<TraceContext> {
+    SEGMENT.try_with(|ctx| *ctx).ok()
+}
+
+/// Runs `fut` as the execution `ctx` of a run: its steps see it as their `traceparent`.
+pub(crate) async fn in_segment<F: std::future::Future>(ctx: TraceContext, fut: F) -> F::Output {
+    SEGMENT.scope(ctx, fut).await
+}
 
 /// One `traceparent`: the trace, the span the next hop is a child of, and the sampled flag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

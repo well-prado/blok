@@ -108,6 +108,39 @@ pub struct BlokProjectConfig {
     /// (ADR 0030). Matched at any depth, ignoring case, `_` and `-`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub redact: Vec<String>,
+    /// The project's services (ADR 0038): at a project's root, each one a BLOK app in its own
+    /// folder (`path`) that `blokctl check`, `dev` and `cloud deploy` take in turn; in any app, the
+    /// services its `http/request@1` steps call by name (`url`, unless `BLOK_SERVICE_<NAME>_URL`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub services: BTreeMap<String, ProjectService>,
+}
+
+/// One entry of `blok.json` `services`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectService {
+    /// The service's folder, relative to this blok.json, holding its own blok.json.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Where the service answers when no `BLOK_SERVICE_<NAME>_URL` says otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Whether the service gets a public URL on BLOK Cloud; the others are reachable only by the
+    /// project's own services.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub public: bool,
+    /// The port `blokctl dev` runs it on (default: the next free one after the root's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+}
+
+/// The process variable holding a service's base URL: `BLOK_SERVICE_PAYMENTS_API_URL` for
+/// `payments-api`.
+pub fn service_url_var(name: &str) -> String {
+    format!(
+        "BLOK_SERVICE_{}_URL",
+        blok_engine::nodes::request::service_key(name)
+    )
 }
 
 /// Prefix that exposes a process environment variable to workflows without declaring it.
@@ -126,6 +159,74 @@ impl BlokProjectConfig {
                     || self.env.iter().any(|allowed| allowed == name)
             })
             .collect()
+    }
+
+    /// Base URL of every service a step may call by name: each `BLOK_SERVICE_<NAME>_URL` of the
+    /// process, else the `url` the service has in `blok.json`. Keyed as `service_key` keys them.
+    pub fn service_urls<I>(&self, vars: I) -> BTreeMap<String, String>
+    where
+        I: IntoIterator<Item = (String, String)>,
+    {
+        let mut urls: BTreeMap<String, String> = self
+            .services
+            .iter()
+            .filter_map(|(name, s)| {
+                Some((
+                    blok_engine::nodes::request::service_key(name),
+                    s.url.clone()?,
+                ))
+            })
+            .collect();
+        for (name, value) in vars {
+            let key = name
+                .strip_prefix("BLOK_SERVICE_")
+                .and_then(|rest| rest.strip_suffix("_URL"));
+            if let Some(key) = key.filter(|k| !k.is_empty())
+                && !value.trim().is_empty()
+            {
+                urls.insert(key.to_owned(), value.trim().to_owned());
+            }
+        }
+        urls
+    }
+
+    /// Problems with `services`: names must be lowercase words joined by `-`, and a `path` must
+    /// stay inside the project and hold a blok.json.
+    pub fn service_problems(&self, project_dir: &Path) -> Vec<String> {
+        let mut problems = Vec::new();
+        for (name, service) in &self.services {
+            let well_named = !name.is_empty()
+                && name.len() <= 24
+                && name.starts_with(|c: char| c.is_ascii_lowercase())
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                && !name.ends_with('-');
+            if !well_named {
+                problems.push(format!("services.{name}: a name is lowercase letters, digits and '-', starts with a letter, at most 24 characters"));
+            }
+            if let Some(path) = &service.path {
+                let rel = Path::new(path);
+                if rel.is_absolute()
+                    || rel
+                        .components()
+                        .any(|c| matches!(c, std::path::Component::ParentDir))
+                {
+                    problems.push(format!(
+                        "services.{name}.path: \"{path}\" must be a folder inside the project"
+                    ));
+                } else if !project_dir.join(rel).join("blok.json").is_file() {
+                    problems.push(format!(
+                        "services.{name}.path: {path}/blok.json does not exist"
+                    ));
+                }
+            } else if service.url.is_none() {
+                problems.push(format!(
+                    "services.{name}: give it a path (a service of this project) or a url"
+                ));
+            }
+        }
+        problems
     }
 
     pub fn load(project_dir: &Path) -> Result<Self, BlokError> {

@@ -305,6 +305,25 @@ When deploying to production or serverless platforms:
    - Pass `--workers` to enable the cooperative background loop for durable `wait` wakeups and `DispatchStore` queue workers.
    - Rejects `Bearer dev:*` tokens, disables Studio by default (enable only with `--studio`), and drains in-flight requests cleanly on `SIGTERM` / `SIGINT`.
 
+### A project of services (ADR 0038)
+
+When the system is more than one app (an `api` in front, a `payments` service behind it), make the
+root `blok.json` list them and give each its own folder, a BLOK app of its own:
+
+```json
+{ "name": "shop", "version": "0.1.0",
+  "services": { "api": { "path": "services/api", "public": true }, "payments": { "path": "services/payments" } } }
+```
+
+- `blokctl check`, `blokctl dev` and `blokctl cloud deploy` at the root take every service. `dev` runs
+  each on its own port (`port`, else the next free one) and sets `BLOK_SERVICE_<NAME>_URL` of all of
+  them; BLOK Cloud runs one app per service, and only `"public": true` ones get a public URL.
+- One service calls another with `http/request@1` by name, never by address:
+  `{ "service": "payments", "path": "/charges", "method": "POST", "idempotencyHeader": "Idempotency-Key" }`.
+  `blokctl check` refuses a name the project does not declare.
+- Every request carries the run's `traceparent`, so the service called is one trace with its caller
+  (a child of the caller's run); a handler making its own call sends `ctx.traceparent`.
+
 ---
 
 ## Step 7 — Opt-In Modular Observability & Live Monitor

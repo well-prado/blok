@@ -38,6 +38,7 @@ use crate::run_trace::{
     RunTraceSink, collect_spans, inside_traced_run, next_run_id, next_worker_id, persist_run,
 };
 use crate::templates::Template;
+use crate::trace_context::{TraceContext, current_segment, in_segment, incoming_trace};
 use crate::tx::{COMMITTED, TxBlock, TxSqlLayer, TxStepLayer};
 
 /// Builder enforcing explicit dependency injection (DIP — zero singletons, zero `std::env`).
@@ -58,6 +59,7 @@ pub struct EngineBuilder {
     templates: BTreeMap<String, String>,
     http: Option<Arc<dyn HttpClient>>,
     external_sql: Option<Arc<dyn crate::ports::ExternalSql>>,
+    services: BTreeMap<String, String>,
     extra_layers: Vec<Arc<dyn StepLayer>>,
     run_lease_ms: u64,
     redactor: Arc<Redactor>,
@@ -97,6 +99,7 @@ impl EngineBuilder {
             templates: BTreeMap::new(),
             http: None,
             external_sql: None,
+            services: BTreeMap::new(),
             extra_layers: Vec::new(),
             run_lease_ms: RUN_LEASE_MS,
             redactor: Arc::new(Redactor::default()),
@@ -213,6 +216,26 @@ impl EngineBuilder {
         self
     }
 
+    /// Base URLs of the project's other services (`blok.json` `services`, `BLOK_SERVICE_*_URL`),
+    /// by name, for `http/request@1` steps that name a `service`.
+    pub fn services<I, K, V>(mut self, services: I) -> Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: AsRef<str>,
+        V: Into<String>,
+    {
+        self.services = services
+            .into_iter()
+            .map(|(name, url)| {
+                (
+                    crate::nodes::request::service_key(name.as_ref()),
+                    url.into(),
+                )
+            })
+            .collect();
+        self
+    }
+
     /// Other databases for `db/query@1` and `db/write@1` steps that bind a `db` connection.
     pub fn external_sql(mut self, databases: Arc<dyn crate::ports::ExternalSql>) -> Self {
         self.external_sql = Some(databases);
@@ -239,6 +262,7 @@ impl EngineBuilder {
             templates: Arc::new(templates),
             http: self.http.clone(),
             external_sql: self.external_sql.clone(),
+            services: Arc::new(self.services.clone()),
         };
         for node in crate::nodes::handlers(&deps) {
             let id = node.contract().id.clone();
@@ -416,11 +440,16 @@ impl Engine {
                 }
                 _ => {
                     // A durable run is journaled under an id whether or not traces are kept.
+                    let now = self.clock.now_ms();
                     if self.journal.is_some() && options.parent.is_none() {
-                        let now = self.clock.now_ms();
                         options.run_id.get_or_insert_with(|| next_run_id(now));
                     }
-                    self.dispatch(id, input, options).await
+                    match untraced_segment(&options, now) {
+                        Some(seg) => {
+                            Box::pin(in_segment(seg, self.dispatch(id, input, options))).await
+                        }
+                        None => self.dispatch(id, input, options).await,
+                    }
                 }
             }
         })
@@ -440,7 +469,12 @@ impl Engine {
             .unwrap_or_else(|| next_run_id(started_at_ms));
         options.run_id.get_or_insert_with(|| run_id.clone());
         let start = std::time::Instant::now();
-        let (outcome, spans) = collect_spans(self.dispatch(id, input, options)).await;
+        let seg = TraceContext::for_segment(incoming_trace(), &run_id, started_at_ms);
+        let (outcome, spans) = Box::pin(in_segment(
+            seg,
+            collect_spans(self.dispatch(id, input, options)),
+        ))
+        .await;
         let run = TraceRun {
             run_id,
             workflow_id: id.to_owned(),
@@ -1887,4 +1921,17 @@ fn load_workflows(
             (id, loaded)
         })
         .collect()
+}
+
+/// The execution an untraced top-level call runs as: the run's own when it has an id (a durable
+/// run), else the incoming request's context as it came; none inside a run, which keeps its own.
+fn untraced_segment(options: &CallOptions, now_ms: u64) -> Option<TraceContext> {
+    if options.parent.is_some() || current_segment().is_some() {
+        return None;
+    }
+    let incoming = incoming_trace();
+    match &options.run_id {
+        Some(run_id) => Some(TraceContext::for_segment(incoming, run_id, now_ms)),
+        None => incoming,
+    }
 }

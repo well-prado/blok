@@ -89,6 +89,7 @@ impl<'a> Next<'a> {
             ctx.attempt = call.options.attempt.max(1);
             ctx.step_starts = call.options.step_starts.max(1);
             ctx.sql = call.sql;
+            ctx.traceparent = crate::trace_context::current_segment().map(|seg| seg.header());
             match call.handler.run(call.input, &ctx).await {
                 Ok(mut output) => {
                     normalize_json_in_place(&mut output);

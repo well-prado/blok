@@ -32,6 +32,9 @@ pub struct NodeContext {
     pub step_starts: u32,
     /// The project database, only for nodes whose contract declares `effects: ["db"]` (ADR 0020).
     pub sql: Option<Arc<dyn SqlGateway>>,
+    /// The W3C `traceparent` of the run's execution (ADR 0031): a call to another service sends
+    /// it, so that service's run joins this trace as a child. None outside a run.
+    pub traceparent: Option<String>,
 }
 
 impl std::fmt::Debug for NodeContext {
@@ -58,6 +61,7 @@ impl NodeContext {
             attempt: 1,
             step_starts: 1,
             sql: None,
+            traceparent: None,
         }
     }
 

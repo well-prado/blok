@@ -22,4 +22,5 @@ pub(crate) mod retention;
 pub mod runtime;
 pub mod scaffold;
 pub mod scaffold_templates;
+pub mod services;
 pub mod workflow;

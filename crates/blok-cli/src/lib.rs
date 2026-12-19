@@ -662,6 +662,24 @@ fn dispatch_block_cmd(dir: &Path, command: Command) -> Result<String, BlokError>
     }
 }
 
+/// `blokctl dev`: every service of a project of services (ADR 0038), else the app itself.
+async fn dev_project(
+    dir: &Path,
+    opts: &DevOptions,
+    probe: &dyn HostBinaryProbe,
+) -> Result<String, BlokError> {
+    let services = crate::commands::services::DevServicesOptions {
+        host: opts.host.clone(),
+        port: opts.port,
+        memory: opts.memory,
+        workers: opts.workers,
+    };
+    if let Some(out) = crate::commands::services::dev_services(dir, &services).await? {
+        return Ok(out);
+    }
+    cmd_dev(dir, opts, probe).await
+}
+
 async fn dispatch_server(
     dir: &Path,
     command: Command,
@@ -686,7 +704,7 @@ async fn dispatch_server(
                 vm,
                 workers,
             };
-            cmd_dev(dir, &opts, probe).await
+            dev_project(dir, &opts, probe).await
         }
         Command::Serve {
             host,

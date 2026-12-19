@@ -415,6 +415,10 @@ pub struct ApiDeploy<'a> {
     /// The connections file, sealed field by field before it leaves.
     pub connections: Option<Redacted>,
     pub env: &'a [(String, String)],
+    /// `{group, name, public}` when the folder is one service of a project of services
+    /// (`blok.json` `services`): the panel runs the group's services side by side, reaching each
+    /// other by name, and gives a public URL only to the `public` ones.
+    pub service: Option<Value>,
 }
 
 /// Deploys the folder as the signed-in person's project: link (or adopt) it, upload the
@@ -425,7 +429,7 @@ pub async fn deploy_via_api(project_dir: &Path, opts: &ApiDeploy<'_>) -> Result<
     let link = api
         .post(
             "/v1/cli/projects",
-            &json!({ "name": opts.app, "plan": opts.plan, "region": "centralus", "git": git_link(project_dir) }),
+            &link_body(project_dir, opts),
             "link the project",
         )
         .await?;
@@ -481,6 +485,15 @@ pub async fn deploy_via_api(project_dir: &Path, opts: &ApiDeploy<'_>) -> Result<
         started.elapsed().as_secs(),
         api.session.url
     ))
+}
+
+/// What links (or adopts) the folder's project in the panel.
+fn link_body(project_dir: &Path, opts: &ApiDeploy<'_>) -> Value {
+    let mut body = json!({ "name": opts.app, "plan": opts.plan, "region": "centralus", "git": git_link(project_dir) });
+    if let Some(service) = &opts.service {
+        body["service"] = service.clone();
+    }
+    body
 }
 
 /// Packs and uploads the folder; the deploy request with its sealed connections.
