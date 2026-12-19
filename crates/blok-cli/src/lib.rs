@@ -29,6 +29,7 @@ use blok_domain::BlokError;
 use blok_engine::HostBinaryProbe;
 use clap::{Parser, Subcommand};
 
+use crate::commands::blueprint::{NewApp, cmd_blueprints_list, cmd_blueprints_show, cmd_new_app};
 use crate::commands::build::cmd_build;
 use crate::commands::catalog::{
     cmd_add_connector, cmd_add_recipe, cmd_catalog_search, cmd_remove_connector,
@@ -91,10 +92,28 @@ pub enum Command {
         #[command(subcommand)]
         action: RuntimeAction,
     },
-    /// Scaffold a new custom node (`domain/name@1`) or HTTP workflow.
+    /// Scaffold a new custom node (`domain/name@1`) or HTTP workflow, or a whole app from a
+    /// blueprint: `blokctl new <app> --blueprint <name>`.
+    #[command(args_conflicts_with_subcommands = true)]
     New {
         #[command(subcommand)]
-        target: NewTarget,
+        target: Option<NewTarget>,
+        /// The app's folder to create (`.` for the current one), with `--blueprint`.
+        app: Option<String>,
+        /// A blueprint (`blokctl blueprints list`), `name` or `name@version` from a catalog.
+        #[arg(long)]
+        blueprint: Option<String>,
+        /// A catalog folder or git URL for the blueprint and its connectors and recipes.
+        #[arg(long)]
+        from: Option<String>,
+        /// Overwrite an existing `blok.json` and starter files.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Whole systems to start from: `blokctl new <app> --blueprint <name>`.
+    Blueprints {
+        #[command(subcommand)]
+        action: BlueprintsAction,
     },
     /// Check host runtimes, blok.lock SRI integrity, and static workflow contracts.
     Doctor {
@@ -433,6 +452,16 @@ pub enum CloudAction {
     Logout,
     /// Print who the CLI is signed in as, and to which panel.
     Whoami,
+    /// Run one command against the published app, with its image, secrets and variables
+    /// (`blokctl cloud run forge -- blokctl migrate status`); allowed: blokctl migrate, run,
+    /// check, doctor and openapi. Needs `blokctl cloud login` (or `BLOK_CLOUD_TOKEN`).
+    Run {
+        /// The project's name in the panel (defaults to the slug of `blok.json` `name`).
+        name: Option<String>,
+        /// The command, after `--`.
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
+    },
     /// Print the app's console logs.
     Logs {
         /// Keep streaming new lines.
@@ -461,6 +490,21 @@ pub enum NewTarget {
         path: Option<String>,
         #[arg(long, default_value = "demo/greet@1")]
         node: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BlueprintsAction {
+    /// The official blueprints, or a catalog's with `--from`.
+    List {
+        #[arg(long)]
+        from: Option<String>,
+    },
+    /// What a blueprint makes: blocks, resources, page app, observability, deploy.
+    Show {
+        name: String,
+        #[arg(long)]
+        from: Option<String>,
     },
 }
 
@@ -658,7 +702,7 @@ pub async fn execute_cli(
             runtimes,
             force,
         } => cmd_init(dir, &name, &runtimes, force, probe),
-        Command::New { target } => dispatch_new(dir, target),
+        Command::New { .. } | Command::Blueprints { .. } => scaffold(dir, cli.command, probe).await,
         Command::Runtime { action } => dispatch_runtime(dir, action, probe),
         Command::Doctor { reuse, json } => dispatch_doctor(dir, reuse, json, probe),
         Command::Check => cmd_check(dir).await,
@@ -742,6 +786,10 @@ async fn dispatch_cloud(dir: &Path, action: CloudAction) -> Result<String, BlokE
         CloudAction::Logout => crate::commands::cloud_api::cmd_cloud_logout().await,
         CloudAction::Whoami => crate::commands::cloud_api::cmd_cloud_whoami().await,
         CloudAction::Logs { follow, name } => cmd_cloud_logs(dir, name.as_deref(), follow),
+        CloudAction::Run { name, argv } => {
+            let app = crate::commands::cloud::app_name(dir, name.as_deref())?;
+            crate::commands::cloud_api::cmd_cloud_run(&app, &argv).await
+        }
     }
 }
 
@@ -860,6 +908,24 @@ fn dispatch_block_cmd(dir: &Path, command: Command) -> Result<String, BlokError>
     }
 }
 
+/// `blokctl dev`: every service of a project of services (ADR 0038), else the app itself.
+async fn dev_project(
+    dir: &Path,
+    opts: &DevOptions,
+    probe: &dyn HostBinaryProbe,
+) -> Result<String, BlokError> {
+    let services = crate::commands::services::DevServicesOptions {
+        host: opts.host.clone(),
+        port: opts.port,
+        memory: opts.memory,
+        workers: opts.workers,
+    };
+    if let Some(out) = crate::commands::services::dev_services(dir, &services).await? {
+        return Ok(out);
+    }
+    cmd_dev(dir, opts, probe).await
+}
+
 async fn dispatch_server(
     dir: &Path,
     command: Command,
@@ -884,7 +950,7 @@ async fn dispatch_server(
                 vm,
                 workers,
             };
-            cmd_dev(dir, &opts, probe).await
+            dev_project(dir, &opts, probe).await
         }
         Command::Serve {
             host,
@@ -964,6 +1030,60 @@ async fn dispatch_run(
         Command::Run { id, input, run_id } => cmd_run(dir, &id, &input, run_id, probe).await,
         _ => Err(BlokError::unexpected("not a run command", "cli")),
     }
+}
+
+async fn scaffold(
+    dir: &Path,
+    command: Command,
+    probe: &dyn HostBinaryProbe,
+) -> Result<String, BlokError> {
+    match command {
+        Command::New {
+            target: Some(target),
+            ..
+        } => dispatch_new(dir, target),
+        Command::New {
+            target: None,
+            app,
+            blueprint,
+            from,
+            force,
+        } => dispatch_new_app(dir, app, blueprint, from, force, probe).await,
+        Command::Blueprints {
+            action: BlueprintsAction::List { from },
+        } => cmd_blueprints_list(from.as_deref()),
+        Command::Blueprints {
+            action: BlueprintsAction::Show { name, from },
+        } => cmd_blueprints_show(&name, from.as_deref()),
+        _ => Err(BlokError::unexpected("not a scaffold command", "cli")),
+    }
+}
+
+async fn dispatch_new_app(
+    dir: &Path,
+    app: Option<String>,
+    blueprint: Option<String>,
+    from: Option<String>,
+    force: bool,
+    probe: &dyn HostBinaryProbe,
+) -> Result<String, BlokError> {
+    let Some(blueprint) = blueprint else {
+        return Err(BlokError::invalid_input(
+            "`blokctl new` makes a node, a workflow, or an app from a blueprint.",
+            "cli.new",
+        )
+        .with_remediation(
+            "`blokctl new node <id>`, `blokctl new workflow <name>`, or `blokctl new <app> --blueprint <name>` (`blokctl blueprints list`).",
+        ));
+    };
+    let name = app.unwrap_or_else(|| ".".to_owned());
+    let app = NewApp {
+        name: &name,
+        blueprint: &blueprint,
+        from: from.as_deref(),
+        force,
+    };
+    cmd_new_app(dir, &app, probe).await
 }
 
 fn dispatch_new(dir: &Path, target: NewTarget) -> Result<String, BlokError> {

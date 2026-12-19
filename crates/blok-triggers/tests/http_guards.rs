@@ -671,7 +671,18 @@ async fn a_caller_over_the_limit_gets_429_with_retry_after() {
         send(&app, &from("198.51.100.2"), &one).await.0,
         StatusCode::OK
     );
-    assert_eq!(charge.calls(), 6, "a refused request runs nothing");
+    // CORE-38: a proxy that adds its entry as a header line of its own, with a port, still
+    // names the same caller.
+    let own_line = [
+        ("x-forwarded-for", "6.6.6.6"),
+        ("x-forwarded-for", "198.51.100.2:51234"),
+    ];
+    assert_eq!(send(&app, &own_line, &one).await.0, StatusCode::OK);
+    assert_eq!(
+        send(&app, &from("198.51.100.2"), &one).await.0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(charge.calls(), 7, "a refused request runs nothing");
 }
 
 /// Microseconds per request over `n` sequential requests, after a warm-up.

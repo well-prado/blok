@@ -5,7 +5,9 @@
 //! is stored on its own, and secrets reach nodes only through `connections` (S10).
 //!
 //! Before people and tools read (`Redactor`, ADR 0030): the Studio run API and the logs hide
-//! sensitive keys at any depth. The journal keeps the real values, which a replay needs.
+//! sensitive keys at any depth. The journal keeps the real values while a run can still resume
+//! (a retry or a crash replays its input); once it has ended, its stored input loses them too
+//! (`Redactor::finished_input`, ADR 0030 addendum), and such a run cannot be replayed.
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -101,6 +103,14 @@ impl Redactor {
         }
     }
 
+    /// What a run that has ended keeps of its stored input (ADR 0030, addendum): a copy with
+    /// every hidden key's value replaced, or `None` when it hides nothing (most runs).
+    pub fn finished_input(&self, stored: &Value) -> Option<Value> {
+        let mut copy = stored.clone();
+        self.redact(&mut copy);
+        (copy != *stored).then_some(copy)
+    }
+
     /// A log line with the JSON it ends with redacted (`login input: {"password":..}`); a line
     /// without JSON comes back as it is.
     pub fn message<'a>(&self, message: &'a str) -> Cow<'a, str> {
@@ -188,6 +198,25 @@ pub fn redact_run_input(input: &Value) -> Value {
     out
 }
 
+/// True when a stored run input lost values to [`Redactor::finished_input`]: a value outside
+/// `headers` and `cookies` (always redacted) reads [`REDACTED`]. Such a run cannot be replayed.
+pub fn input_lost_secrets(input: &Value) -> bool {
+    fn holds(value: &Value) -> bool {
+        match value {
+            Value::String(text) => text == REDACTED,
+            Value::Array(items) => items.iter().any(holds),
+            Value::Object(map) => map.values().any(holds),
+            _ => false,
+        }
+    }
+    match input {
+        Value::Object(map) => map
+            .iter()
+            .any(|(key, value)| key != "headers" && key != "cookies" && holds(value)),
+        other => holds(other),
+    }
+}
+
 /// True when a header with this name carries a credential (`Authorization`, `Cookie`,
 /// `X-Api-Key`, `X-Auth-Token`, `X-Session-Id`, ...).
 pub fn is_sensitive_header(name: &str) -> bool {
@@ -201,7 +230,29 @@ pub fn is_sensitive_header(name: &str) -> bool {
 mod tests {
     use serde_json::json;
 
-    use super::{REDACTED, Redactor, redact_run_input};
+    use super::{REDACTED, Redactor, input_lost_secrets, redact_run_input};
+
+    #[test]
+    fn an_ended_runs_input_loses_its_secrets_and_says_so() {
+        let redactor = Redactor::new(["cpf"]);
+        let stored = redact_run_input(&json!({
+            "body": { "email": "a@b.dev", "password": "pw", "payer": { "cpf": "123" } },
+            "query": { "token": "t" },
+            "headers": { "authorization": "Bearer x", "accept": "*/*" }
+        }));
+        assert!(!input_lost_secrets(&stored), "headers alone do not count");
+        let ended = redactor.finished_input(&stored).unwrap_or_default();
+        assert_eq!(ended["body"]["password"], REDACTED);
+        assert_eq!(ended["body"]["payer"]["cpf"], REDACTED);
+        assert_eq!(ended["query"]["token"], REDACTED);
+        assert_eq!(ended["body"]["email"], "a@b.dev");
+        assert!(input_lost_secrets(&ended));
+        // Nothing to hide: nothing to write.
+        assert_eq!(
+            redactor.finished_input(&json!({ "body": { "sku": "a" } })),
+            None
+        );
+    }
 
     #[test]
     fn hides_listed_keys_at_any_depth_whatever_their_case() {

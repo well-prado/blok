@@ -1,4 +1,5 @@
-//! ADR 0030: what people and tools read hides secrets; what replay reads keeps them.
+//! ADR 0030: what people and tools read hides secrets; what replay reads keeps them (an ended
+//! run's stored input excepted, per the addendum).
 //!
 //! 1. A login run's spans, run events, logs and Studio view carry no password or token.
 //! 2. A durable run replays a step whose output holds a `token` with the real value.
@@ -203,8 +204,9 @@ async fn a_login_run_shows_no_password_or_token_to_observers() {
         "the run was traced"
     );
 
-    // The journal keeps the real values: a replay of this run needs them.
-    assert_eq!(record.input["body"]["password"], PASSWORD);
+    // The run has ended, so its stored input lost the password (ADR 0030 addendum); its step
+    // outputs keep the real values a replay reads.
+    assert_eq!(record.input["body"]["password"], REDACTED);
     let verify = store.get_step(&run_id, "verify").await.unwrap().unwrap();
     assert_eq!(verify["token"], TOKEN);
 }

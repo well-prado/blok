@@ -91,7 +91,8 @@ The run journal keeps the real values. A resumed run reads its input and each fi
 the journal, and a step that charges with `${issue.token}` must get the token, not `"[REDACTED]"`. So
 `blok_runs.input_json` and `blok_run_steps` hold secrets in the clear, protected only by access to the
 database (credential headers and cookies are still dropped before storage, as before). Encrypting those
-columns at rest, with a key outside the database, is the follow-up.
+columns at rest, with a key outside the database, is the follow-up. (Since the addendum below, an ended
+run's input loses its secrets; an open run's input and step outputs keep them.)
 
 ## Cost
 
@@ -125,3 +126,37 @@ nothing: the request path does no redaction work.
 - Not done: revoking a session on logout (`auth/logout`), per-tenant secrets, and encrypting the
   journal's run input and step output at rest. Lines that local workers print to stderr
   (`console.log`, `print`) do not go through the `Logger` port and are not redacted.
+
+## Addendum (2026-12, CORE-39): an ended run's input forgets its secrets
+
+`redact_run_input` dropped credential headers and cookies before storage, but the body was kept as
+sent, so a login's `password` (or a payment's `cardNumber`) stayed in `blok_runs.input_json` until
+retention deleted the run, 30 days later.
+
+Redacting the body at the start of a run is not safe. A durable run replays its input whenever it
+resumes: after a crash, after a `wait`, and on every retry of a retryable step error, which a
+worker runs from the journal. Effect-free steps are written with the run's next durable write, so
+even a step that already ran may run again from the stored input. A signup that hashes
+`${request.body.password}` would store the hash of `"[REDACTED]"`; a charge would send it to the
+PSP. Narrowing redaction to fields no step reads does not help either: a login reads its password.
+
+Decision: the input keeps its real values while the run is open (running or waiting), and loses
+them once the run has ended. After the engine records the end of a top-level journaled run
+(completed, failed or compensated), it applies the same `Redactor` the logs and Studio use
+(`password`, `token`, `cardNumber`, ..., plus blok.json `"redact"`) to the stored input, at any
+depth (body, query, params), and writes it back with `RunJournal::redact_finished_input`. The store
+changes the row only when its status is one of the three ended ones, so an open run can never
+lose what its replay reads. A run whose input hides nothing writes nothing: the cost is one walk
+of the input per ended durable run, plus one `UPDATE` for the runs that carried a secret.
+
+Order and failure: the end is written first, then the input. A crash between the two leaves the
+secret at rest (as before this change), never a resumable run without it. A failed write is logged
+and does not change the run's answer.
+
+What it costs: an ended run is not resumed on its own, and `resume_run` already refuses a
+completed or compensated one. A failed run could still be replayed by hand (Studio "replay");
+when its stored input lost values (a value outside `headers` and `cookies` reads `"[REDACTED]"`),
+`resume_run` now refuses it with `run_input_redacted` instead of replaying placeholders. The client
+sends the request again. Step outputs (`blok_run_steps`) and the run's output are unchanged: a
+resumed run reads them, and they are hidden from people by the `Redactor` as before. Encrypting
+the journal at rest remains the follow-up for secrets of open runs and step outputs.

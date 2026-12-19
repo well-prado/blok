@@ -1,6 +1,8 @@
 //! CLI command modules cleanly separated by domain.
 
 pub(crate) mod auth_config;
+pub mod blueprint;
+pub mod blueprint_resources;
 pub mod build;
 pub mod catalog;
 pub mod client;
@@ -29,5 +31,6 @@ pub mod runtime;
 pub mod scaffold;
 pub mod scaffold_templates;
 pub(crate) mod self_update;
+pub mod services;
 pub mod upgrade;
 pub mod workflow;

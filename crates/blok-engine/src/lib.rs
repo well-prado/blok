@@ -17,10 +17,11 @@ mod run_trace;
 pub mod runtime;
 mod stdlib;
 pub mod templates;
+pub mod trace_context;
 mod tx;
 
 pub use context::{CallOptions, NodeContext, ResolvedConnections};
-pub use engine::{Engine, EngineBuilder};
+pub use engine::{Engine, EngineBuilder, SubUndos};
 pub use layers::{
     ConnectionInjectionLayer, IdempotencyLayer, JournalLayer, Next, RetryTimeoutLayer, SpanLayer,
     SqlCapabilityLayer, StepCall, StepLayer, StepOutcome, ValidationLayer,
@@ -39,6 +40,10 @@ pub use ports::{
     SqlTransaction, StudioMetadataStore, SystemClock, TraceQuery, TraceRun, TraceSpan, TraceStore,
     UndoEntry, jitter_permille, run_backoff_base_ms, run_backoff_ms, run_key_busy,
 };
-pub use redact::{DEFAULT_REDACT_KEYS, REDACTED, Redactor, is_sensitive_header, redact_run_input};
+pub use redact::{
+    DEFAULT_REDACT_KEYS, REDACTED, Redactor, input_lost_secrets, is_sensitive_header,
+    redact_run_input,
+};
 pub use runtime::{FakeBinaryProbe, HostBinaryProbe, RuntimeManager, RuntimePlugin};
+pub use trace_context::TraceContext;
 pub use tx::TxBlock;

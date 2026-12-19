@@ -283,12 +283,13 @@ blokctl new workflow orders/create --method POST --path /orders --node orders/cr
 ### Workflow Rules (Enforced Statically by `blokctl check`)
 
 1. **Schema binding:** Always keep `"$schema": "../.blok/project-workflow.schema.json"`.
-2. **Interpolation syntax:** Use `${request.body.*}`, `${request.params.*}`, `${request.query.*}`, `${request.headers.*}`, `${auth.subject}`, `${auth.tenantId}`, `${<stepName>.<field>}`. Never use legacy `"js/ctx..."` or `${ctx...}` strings.
-3. **Auth safety:** Any reference to `${auth.*}` REQUIRES `"auth": { "mode": "required" }` on the trigger — public routes referencing `${auth.*}` fail `blokctl check`.
+2. **Interpolation syntax:** Use `${request.body.*}`, `${request.params.*}`, `${request.query.*}`, `${request.headers.*}`, `${request.ip}` (http routes: the caller's address, the peer or the last `X-Forwarded-For` entry a private-network proxy added), `${auth.subject}`, `${auth.tenantId}`, `${<stepName>.<field>}`. Never use legacy `"js/ctx..."` or `${ctx...}` strings.
+3. **Auth safety:** Any reference to `${auth.*}` REQUIRES `"auth": { "mode": "required" }` on the trigger — public routes referencing `${auth.*}` fail `blokctl check`. With `"mode": "optional"` an anonymous caller's `${auth}` is null and its fields read as null (`"if": "${auth.subject} == null"`).
 4. **S10 connection binding:** If a node declares a required connection handle (`payments`), the step MUST bind it in `"connect": { "payments": "<saved-alias>" }`.
 5. **Transactions & side effects:** A `transaction` block is one database transaction (ADR 0027): inside it only nodes whose `effects` are `db` or `db.read`, and no `wait`; `blokctl check` refuses anything else. Use `undo` compensation steps or enqueue async work via `@blok/queue`. Inside a node, `ctx.sql([{ sql, params, expect: { rows: 1 } }])` rolls the whole list back with `sql_expect_failed` when a statement touches another row count.
    - **Money routes:** set `"idempotency": { "required": true }` and `"rateLimit": { "limit": 10, "per": "1m" }` on the `http` trigger (ADR 0028), and pass `ctx.stepKey` (`<runId>:<step path>`, stable across retries and replays) to the provider as the idempotency key of each charge. Add sensitive key names to blok.json `"redact"` (ADR 0030).
    - **Agent tools:** an agent tool (`"trigger": { "mcp": { "description": "..", "auth": { "mode": "optional" }, "rateLimit": { "limit": 60, "per": "1m" } } }`, served on `POST /mcp`) reads `${request.body.*}` and `${request.headers.*}` (an API key the app resolves itself), never `query` or `params`, and a tool that moves money sets `"idempotent": true` (the same caller with the same arguments gets the same run; a run that waits or retries answers `{"status", "runId"}`, not an error).
+   - **Workflow as a step:** A step whose `node` is a workflow id (`{ "name": "pay", "node": "workflows/billing/charge@1", "inputs": {..} }`) runs that workflow inside the run (ADR 0035): `inputs` become its `request.body`, its `result` is the step's output, its steps are keyed `pay:<step>` so a resume skips what it finished, its undos run with the caller's only when the run fails for good, and its spans nest under the call. Write a repeated flow once as a workflow (no trigger keeps it internal) instead of copying its steps.
 6. **Webhooks & Signatures:** For inbound provider webhooks, configure `"signature"` (`stripe`, `github`, `slack`, `hmac`) on the HTTP trigger; never verify signatures manually inside business nodes.
 7. **Durable Waits & Scheduling:** Use `wait` steps for durable pauses (persisted in SQLite/PostgreSQL and resumed via `POST /__blok/runs/:id/replay` or wakeup pollers) and `cron` / `queue` triggers for background work.
 
@@ -331,6 +332,25 @@ When deploying to production or serverless platforms:
    - Reads `PORT` (default `8080`), `DATABASE_URL` (PostgreSQL or SQLite), `BLOK_JWT_SECRET` (HS256 JWT bearer verification; fails closed on boot if any route requires auth and no secret is provided; also bound as the `jwt` connection, so the `@blok/auth` login signs tokens with it unless the project binds its own), and `BLOK_CONNECTIONS_JSON` / `BLOK_CONN_<ALIAS>__<FIELD>` for production S10 secrets.
    - Pass `--workers` to enable the cooperative background loop for durable `wait` wakeups and `DispatchStore` queue workers.
    - Rejects `Bearer dev:*` tokens, disables Studio by default (enable only with `--studio`), and drains in-flight requests cleanly on `SIGTERM` / `SIGINT`.
+
+### A project of services (ADR 0038)
+
+When the system is more than one app (an `api` in front, a `payments` service behind it), make the
+root `blok.json` list them and give each its own folder, a BLOK app of its own:
+
+```json
+{ "name": "shop", "version": "0.1.0",
+  "services": { "api": { "path": "services/api", "public": true }, "payments": { "path": "services/payments" } } }
+```
+
+- `blokctl check`, `blokctl dev` and `blokctl cloud deploy` at the root take every service. `dev` runs
+  each on its own port (`port`, else the next free one) and sets `BLOK_SERVICE_<NAME>_URL` of all of
+  them; BLOK Cloud runs one app per service, and only `"public": true` ones get a public URL.
+- One service calls another with `http/request@1` by name, never by address:
+  `{ "service": "payments", "path": "/charges", "method": "POST", "idempotencyHeader": "Idempotency-Key" }`.
+  `blokctl check` refuses a name the project does not declare.
+- Every request carries the run's `traceparent`, so the service called is one trace with its caller
+  (a child of the caller's run); a handler making its own call sends `ctx.traceparent`.
 
 ---
 
