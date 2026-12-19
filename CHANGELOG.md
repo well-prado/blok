@@ -72,6 +72,13 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `validate/email@1`, `validate/br-document@1` (CPF and CNPJ, the alphanumeric CNPJ included),
   `data/cursor@1` and `data/page@1`. None has an effect; each ships its cases in
   `crates/blok-engine/src/nodes/tests/<domain>.<name>.test.json`, run by `cargo test`.
+- **Blueprints: a whole system in one command** (ADR 0034). `blokctl new <app> --blueprint <name>`
+  creates the app and adds every part a blueprint names: `@blok` blocks, catalog connectors and
+  recipes, CRUD `resources` (a migration, named queries, a row schema and five routes per entity on
+  the built-in `db/query@1` and `db/write@1`, each user seeing only their rows), files of its own, the
+  page app, observability and deploy files; then it runs `blokctl check` and pins the blueprint in
+  `blok.lock`. Four ship in the binary (`api`, `saas`, `internal-tool`, `event-pipeline`), a catalog
+  adds its own with `--from`, and `blokctl blueprints list|show` tell them apart.
 
 ## [3.0.0-beta.8] — 2026-12-18
 
