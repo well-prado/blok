@@ -43,6 +43,7 @@ use crate::commands::runtime::{
     cmd_doctor, cmd_init, cmd_runtime_add, cmd_runtime_list, cmd_runtime_remove,
 };
 use crate::commands::scaffold::{cmd_new_node, cmd_new_workflow};
+use crate::commands::upgrade::{UpgradeOptions, cmd_upgrade};
 use crate::commands::workflow::{
     cmd_add_block, cmd_blocks_list, cmd_check, cmd_connection_add, cmd_connection_list,
     cmd_connection_remove, cmd_install, cmd_openapi, cmd_publish, cmd_remove_block, cmd_run,
@@ -144,10 +145,16 @@ pub enum Command {
         #[command(subcommand)]
         target: BlockAddTarget,
     },
-    /// Upgrade an ejected Layer 2 modular block via lossless 3-way merge.
+    /// Upgrade to the newest BLOK 3 release: `blokctl` itself (SHA-256 checked), then the project
+    /// (ejected blocks and connectors, AGENTS.md/CLAUDE.md, deploy files, `@blokjs/*` packages;
+    /// 3-way merged, your edits kept) with the notes of every release since. `upgrade block` and
+    /// `upgrade connector` upgrade just one.
+    #[command(args_conflicts_with_subcommands = true)]
     Upgrade {
         #[command(subcommand)]
-        target: BlockTarget,
+        target: Option<BlockTarget>,
+        #[command(flatten)]
+        args: UpgradeArgs,
     },
     /// Safely remove an ejected Layer 2 modular block (protects user-modified files).
     Remove {
@@ -268,6 +275,43 @@ pub enum Command {
         #[arg(long)]
         once: bool,
     },
+}
+
+/// `blokctl upgrade` flags (the whole project; see `commands::upgrade`).
+#[derive(Debug, Clone, clap::Args)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct UpgradeArgs {
+    /// Show what would change (and the notes of the newer release); write nothing.
+    #[arg(long)]
+    pub check: bool,
+    /// Upgrade the project with this blokctl; do not look for a newer one.
+    #[arg(long)]
+    pub no_self: bool,
+    /// The release to install (e.g. `3.0.0-beta.9`); default: the newest.
+    #[arg(long)]
+    pub to: Option<String>,
+    /// The BLOK version the project is on, when blok.json has no `"blok"` yet.
+    #[arg(long)]
+    pub from: Option<String>,
+    /// Leave catalog connectors as they are.
+    #[arg(long)]
+    pub skip_connectors: bool,
+    /// Catalog folder or git URL for the connectors (default: `BLOK_CATALOG`, else the official one).
+    #[arg(long)]
+    pub catalog: Option<String>,
+}
+
+impl From<UpgradeArgs> for UpgradeOptions {
+    fn from(a: UpgradeArgs) -> Self {
+        Self {
+            check: a.check,
+            no_self: a.no_self,
+            to: a.to,
+            from: a.from,
+            skip_connectors: a.skip_connectors,
+            catalog: a.catalog,
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -551,7 +595,7 @@ pub async fn execute_cli(
             action: CatalogAction::Search { words, from },
         } => cmd_catalog_search(&words, from.as_deref()),
         Command::Add { .. } | Command::Upgrade { .. } | Command::Remove { .. } => {
-            dispatch_block_cmd(dir, cli.command)
+            dispatch_ejectable(dir, cli.command).await
         }
         Command::Connection { action } => dispatch_connection(dir, action),
         Command::Run { id, input, run_id } => cmd_run(dir, &id, &input, run_id, probe).await,
@@ -647,6 +691,14 @@ fn dispatch_obs(dir: &Path, action: ObsAction) -> Result<String, BlokError> {
     }
 }
 
+/// `upgrade` alone is the whole project (async: it downloads); the rest is one block or connector.
+async fn dispatch_ejectable(dir: &Path, command: Command) -> Result<String, BlokError> {
+    match command {
+        Command::Upgrade { target: None, args } => cmd_upgrade(dir, &args.into()).await,
+        other => dispatch_block_cmd(dir, other),
+    }
+}
+
 fn dispatch_block_cmd(dir: &Path, command: Command) -> Result<String, BlokError> {
     match command {
         Command::Add {
@@ -667,10 +719,12 @@ fn dispatch_block_cmd(dir: &Path, command: Command) -> Result<String, BlokError>
             target: BlockAddTarget::Spa { force },
         } => cmd_add_spa(dir, force),
         Command::Upgrade {
-            target: BlockTarget::Block { name },
+            target: Some(BlockTarget::Block { name }),
+            ..
         } => cmd_upgrade_block(dir, &name),
         Command::Upgrade {
-            target: BlockTarget::Connector { spec, from },
+            target: Some(BlockTarget::Connector { spec, from }),
+            ..
         } => cmd_upgrade_connector(dir, &spec, from.as_deref()),
         Command::Remove {
             target: BlockRemoveTarget::Block { name, force },

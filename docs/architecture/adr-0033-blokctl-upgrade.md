@@ -1,0 +1,58 @@
+# ADR 0033: `blokctl upgrade` moves a project to a new release in one command
+
+- Status: Accepted
+- Date: 2026-12-18
+- Scope: `blok-cli` (`commands/upgrade.rs`, `self_update.rs`, `release_notes.rs`, `managed.rs`,
+  `deploy.rs`, `agent_docs.rs`), `blok.json` (`"blok"`), `CHANGELOG.md` (`### Upgrade`)
+- Extends: the Layer 2 3-way merge of `upgrade block` and `upgrade connector`
+
+## Context
+
+A BLOK 3 beta ships every few days, and each one can change what a project holds: the blocks it
+ejected, the catalog connectors it pinned, the `deploy init` Dockerfile (beta.6 had to tell every
+app to run `deploy init` again), the `AGENTS.md` and `CLAUDE.md` its coding agents read, and the
+`@blokjs/*` packages of its client. Apps such as Hybrid Pay upgraded by reading the changelog and
+redoing each step by hand, so they drifted several releases behind and missed steps.
+
+## Decision
+
+`blokctl upgrade` does it all, in this order:
+
+1. **The binary.** It asks GitHub for the newest release that ships this machine's binary (or
+   takes `--to`), downloads it with its `.sha256`, checks it as `install.sh` does and swaps it in
+   by renames beside the running file. It then runs the new binary as
+   `blokctl upgrade --no-self` on the project, because the blocks, guides and templates are
+   compiled into the binary: only the new one knows the new files. When GitHub cannot be reached
+   it says so and upgrades the project with the binary it has.
+2. **The notes.** `CHANGELOG.md` is compiled into `blokctl`. The project's `blok.json` names the
+   release it is on (`"blok": "3.0.0-beta.8"`, written by `init` and by every `upgrade`), so the
+   upgrade prints the `Upgrade` and `Breaking` items (whole) and the `Security`, `Changed` and
+   `Removed` headlines of every release since. A release that asks the developer to act writes
+   that in a `### Upgrade` section.
+3. **Ejected code.** Every `@blok/*` block whose files differ from this release's goes through
+   `upgrade block`; every connector in `blok.lock` whose catalog version moved goes through
+   `upgrade connector` (one catalog fetch; `--skip-connectors` leaves them).
+4. **Generated files.** `AGENTS.md`, `CLAUDE.md` and the `deploy init` files are *managed*: when
+   `blokctl` writes one it keeps a copy in `.blok/managed-base/<path>`, and `deploy init` keeps
+   its flags in `.blok/deploy.json`. The upgrade renders each again and merges it like a block
+   file: unedited files are replaced, edited ones merged, a clash left with conflict markers.
+   A file written before this ADR has no copy; when it differs from the new version, the new
+   version is written to `.blok/upgrade/<path>` to merge by hand and the file is not touched.
+5. **Packages.** The `@blokjs/*` ranges this release's `add spa` writes are set in the app's
+   `package.json` and `client/package.json` where they differ, in place (key order kept).
+6. **Record and check.** `blok.json` gets the new `"blok"`, then `blokctl check` runs.
+
+`--check` reports all of it (with the newer release's notes, read from its tag's changelog) and
+writes nothing. `blokctl doctor` notes a project whose `"blok"` differs from the binary.
+
+## Consequences
+
+- One command per release for Hybrid Pay, Blok Forge and every app; the notes it prints are the
+  steps no tool can take (minting `blok:studio` tokens, reading new error codes).
+- A release must keep `CHANGELOG.md` actionable: anything an app must do goes under `### Upgrade`.
+- `.blok/managed-base/` and `.blok/deploy.json` are committed with the app, like
+  `.blok/blocks-base/`.
+- The binary swap needs write access to the folder `blokctl` lives in; a package manager install
+  gets an error naming `install.sh` instead.
+- Migrations of the app's own tables stay the app's (`blokctl migrate`); BLOK's own tables are
+  migrated by `serve` and `dev` at boot as before.

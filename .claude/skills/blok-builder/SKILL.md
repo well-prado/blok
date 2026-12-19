@@ -280,6 +280,7 @@ Never finish a change without running these commands and confirming exit code `0
 ```bash
 blokctl check              # Static contract, reference, auth, connection, and transaction check
 blokctl doctor             # Verifies host runtimes, blok.lock SRI integrity, and all workflows
+blokctl upgrade --check    # Newer BLOK release? What it changes here; `blokctl upgrade` applies it (binary, blocks, connectors, AGENTS.md/CLAUDE.md, deploy files; edits kept)
 blokctl doctor --reuse     # Reuse lint: fails while a custom node duplicates a built-in, block or catalog node, or has no "reuse"."why"
 blokctl openapi            # Confirms OpenAPI 3.1 contract matches expected routes & errors
 blokctl run <id> --input '{}'   # Fast direct execution test of a node or workflow
