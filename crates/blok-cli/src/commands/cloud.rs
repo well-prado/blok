@@ -170,10 +170,49 @@ async fn deploy_through_panel(
         ));
     }
     let app = app_name(project_dir, opts.name.as_deref())?;
+    let services = crate::commands::services::local_services(project_dir);
+    if services.is_empty() {
+        return deploy_one(project_dir, &app, None, opts).await;
+    }
+    if matches!(opts.tier, Tier::Hibernate) {
+        return Err(cloud_error(
+            "a project of services runs on Always-on, where its services reach each other",
+        )
+        .with_remediation("deploy with --tier always-on"));
+    }
+    let problems = BlokProjectConfig::load(project_dir)?.service_problems(project_dir);
+    if !problems.is_empty() {
+        return Err(BlokError::invalid_input(problems.join("\n"), NODE));
+    }
+    // A project of services: one app per service, in one group, each linked to its own folder.
+    let mut out = String::new();
+    for service in &services {
+        let name = format!("{app}-{}", service.name);
+        if !valid_app_name(&name) {
+            return Err(BlokError::invalid_input(
+                format!("\"{name}\" is not a valid container app name"),
+                NODE,
+            )
+            .with_remediation("shorten the project's --name or the service's name: together at most 31 characters"));
+        }
+        eprintln!("blok cloud: service {} -> {name}", service.name);
+        let group = json!({ "group": app, "name": service.name, "public": service.spec.public });
+        out.push_str(&Box::pin(deploy_one(&service.dir, &name, Some(group), opts)).await?);
+    }
+    Ok(out)
+}
+
+/// Deploys one folder as one app through the panel; `service` places it in a group of services.
+async fn deploy_one(
+    dir: &Path,
+    app: &str,
+    service: Option<Value>,
+    opts: &CloudDeployOptions,
+) -> Result<String, BlokError> {
     let env = parse_env(&opts.env)?;
-    let connections = load_cloud_connections(project_dir, opts.connections.as_deref())?;
+    let connections = load_cloud_connections(dir, opts.connections.as_deref())?;
     let base_image = opts.base_image.as_deref().unwrap_or(DEFAULT_BLOKCTL_IMAGE);
-    for rel in ensure_dockerfile(project_dir, base_image)? {
+    for rel in ensure_dockerfile(dir, base_image)? {
         eprintln!("blok cloud: wrote {rel}");
     }
     let plan = match opts.tier {
@@ -181,17 +220,25 @@ async fn deploy_through_panel(
         Tier::AlwaysOn => "always_on",
     };
     let request = cloud_api::ApiDeploy {
-        app: &app,
+        app,
         plan,
         base_image,
         connections: connections.map(cloud_api::Redacted),
         env: &env,
+        service,
     };
-    cloud_api::deploy_via_api(project_dir, &request).await
+    cloud_api::deploy_via_api(dir, &request).await
 }
 
 /// v0: everything from this machine with the operator's `az login` and install profile.
 async fn deploy_direct(project_dir: &Path, opts: &CloudDeployOptions) -> Result<String, BlokError> {
+    if !crate::commands::services::local_services(project_dir).is_empty() {
+        return Err(
+            cloud_error("a project of services deploys through the panel").with_remediation(
+                "sign in with `blokctl cloud login`, then deploy without --direct",
+            ),
+        );
+    }
     let started = Instant::now();
     let app = app_name(project_dir, opts.name.as_deref())?;
     let env = parse_env(&opts.env)?;

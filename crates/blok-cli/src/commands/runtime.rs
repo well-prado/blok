@@ -1,5 +1,6 @@
 //! `blokctl init`, `runtime list|add|remove`, and `doctor` commands (modular pluggable runtimes!).
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Component, Path};
 
@@ -145,6 +146,7 @@ fn init_project(
         retention: None,
         redact: Vec::new(),
         isolation: None,
+        services: BTreeMap::new(),
     }
     .save(project_dir)?;
     write_starter_files(project_dir, starter)?;

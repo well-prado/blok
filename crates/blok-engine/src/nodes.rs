@@ -27,6 +27,9 @@ pub(crate) struct SystemDeps {
     pub(crate) http: Option<Arc<dyn HttpClient>>,
     /// Other databases, for `db/query@1` and `db/write@1` steps with a `db` connection.
     pub(crate) external_sql: Option<Arc<dyn ExternalSql>>,
+    /// Base URL of each other service of the project by `request::service_key`, for
+    /// `http/request@1` steps that name a `service`.
+    pub(crate) services: Arc<BTreeMap<String, String>>,
 }
 
 /// Every problem in the project's `queries/` and `templates/` (by name) or in a step that names

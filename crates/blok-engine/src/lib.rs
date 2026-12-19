@@ -17,6 +17,7 @@ mod run_trace;
 pub mod runtime;
 mod stdlib;
 pub mod templates;
+pub mod trace_context;
 mod tx;
 
 pub use context::{CallOptions, NodeContext, ResolvedConnections};
@@ -41,4 +42,5 @@ pub use ports::{
 };
 pub use redact::{DEFAULT_REDACT_KEYS, REDACTED, Redactor, is_sensitive_header, redact_run_input};
 pub use runtime::{FakeBinaryProbe, HostBinaryProbe, RuntimeManager, RuntimePlugin};
+pub use trace_context::TraceContext;
 pub use tx::TxBlock;

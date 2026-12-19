@@ -13,31 +13,13 @@ use serde_json::json;
 use tokio::sync::mpsc;
 
 use crate::trace_context::TraceContext;
-
-tokio::task_local! {
-    /// The `traceparent` the request being answered came with.
-    static INCOMING: TraceContext;
-}
+pub use crate::trace_context::{incoming_trace, with_trace};
 
 static IN_FLIGHT: AtomicI64 = AtomicI64::new(0);
-
-/// The `traceparent` of the HTTP request this task answers, if it came with a valid one.
-pub fn incoming_trace() -> Option<TraceContext> {
-    INCOMING.try_with(|ctx| *ctx).ok()
-}
 
 /// HTTP requests being answered now, across every server in the process.
 pub fn requests_in_flight() -> i64 {
     IN_FLIGHT.load(Ordering::Relaxed)
-}
-
-/// Runs `fut` with `ctx` as the incoming trace context, for triggers other than HTTP (a queue job
-/// that carried a `traceparent`).
-pub async fn with_trace<F: std::future::Future>(ctx: Option<TraceContext>, fut: F) -> F::Output {
-    match ctx {
-        Some(ctx) => INCOMING.scope(ctx, fut).await,
-        None => fut.await,
-    }
 }
 
 struct InFlight;
