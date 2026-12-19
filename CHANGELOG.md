@@ -11,6 +11,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.9] — 2026-12-19
+
+One command to take a release (`blokctl upgrade`), and BLOK Cloud deploys like Vercel: sign in once,
+deploy a folder, and every push to its GitHub repository deploys it again.
+
 ### Added
 
 - **`blokctl upgrade`** (ADR 0033): one command moves a project to the newest release. It installs
@@ -20,6 +25,32 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `CLAUDE.md` and the `deploy init` files (3-way merged with your edits), the `@blokjs/*` packages,
   then `blokctl check`. `--check` shows it all and writes nothing; `--no-self` keeps this binary.
 - **`blokctl doctor` says when a project is on another BLOK release than the binary.**
+- **`blokctl cloud login`, `logout` and `whoami`**: the CLI signs in through the BLOK Cloud panel
+  (device code approved in the browser, RFC 8628; session in `~/.blokcloud/auth.json`, mode 0600).
+  Signed in, `blokctl cloud deploy` uploads the folder (git-tracked files, never
+  `.blok/*.secret.json` or `.env*`) and the panel builds, releases and lists it under your account,
+  adopting an app an older `deploy` made with that name. `--direct` keeps the `az login` path.
+- **`cloud deploy` links a GitHub checkout**: the folder's `origin` repository, its default branch
+  and the folder inside it go to the panel, so every push there deploys again (Settings in the panel
+  turns that off). A folder GitHub cannot serve stays a CLI project, and the CLI says why.
+- **An app's connections and plain env reach BLOK Cloud**: `.blok/connections.cloud.secret.json`
+  (or `--connections <file>`) is sealed to the panel (P-256 ECDH, HKDF-SHA256, AES-256-GCM) and read
+  by `serve` as `BLOK_CONNECTIONS_JSON`; `--env NAME=VALUE` passes plain values. Names `blokctl` sets
+  itself or that carry secrets are refused, and so is a connections file the image would copy.
+- **Several SPAs share `public/`**: a browser navigation that matches no file gets the `index.html`
+  of the deepest folder on its path (an app at `/`, its admin at `/admin/`), not always the root's.
+
+### Changed
+
+- **BLOK Cloud's control plane moved to its own private repository**, with ADR 0021 and its design
+  docs. `blokctl cloud` reads the names of an install from its profile's `azure` object
+  (`BLOK_CLOUD_PROFILE`, default `azure-centralus`) and falls back to the release `blokctl` image.
+- **`deploy init`'s `.dockerignore` leaves out `.blok/*.secret.json`.**
+
+### Fixed
+
+- **A build context uploaded from macOS builds**: no AppleDouble `._*` files and no xattr headers
+  (ACR failed with "failed to download context").
 
 ### Upgrade
 
@@ -380,7 +411,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.8...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.9...HEAD
+[3.0.0-beta.9]: https://github.com/well-prado/blok/compare/v3.0.0-beta.8...v3.0.0-beta.9
 [3.0.0-beta.8]: https://github.com/well-prado/blok/compare/v3.0.0-beta.7...v3.0.0-beta.8
 [3.0.0-beta.7]: https://github.com/well-prado/blok/compare/v3.0.0-beta.6...v3.0.0-beta.7
 [3.0.0-beta.6]: https://github.com/well-prado/blok/compare/v3.0.0-beta.5...v3.0.0-beta.6
