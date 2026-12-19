@@ -8,6 +8,17 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **Node isolation: `uses` in the contract, checked by `blokctl check`.** A contract declares what
+  its code reaches outside its folder, `"uses": { "modules": ["orders/lib@1"], "packages": { "zod": "^3" } }`,
+  and code shared by several nodes becomes a module: a folder under `nodes/` or `lib/` with a
+  `module.json` (`{ "id": "orders/lib@1" }`). `blokctl check` reads the handlers of every language
+  and warns about each import that leaves the node folder undeclared (`../../lib`, a path alias,
+  `sys.path`, an undeclared package); `blok.json` `"isolation": "strict"` makes them errors and
+  `"off"` skips the scan. A node folder plus what it lists can be copied into another project
+  ([node isolation](docs/architecture/node-isolation.md)).
+
 ## [3.0.0-beta.8] — 2026-12-18
 
 Two fixes: a worker no longer cuts input that holds a Unicode line separator, and wasmtime is patched.
