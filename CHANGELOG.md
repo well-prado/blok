@@ -11,6 +11,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.9] — 2026-12-19
+
+Node catalog release: BLOK 3 ships a standard library of 18 built-in nodes, a catalog of single
+tested nodes (`blokctl node search/add/publish`), tests inside every node (`blokctl test`), node
+isolation, the reuse lint, blueprints for whole systems, a workflow as a step, projects of services
+with one trace across them, and `blokctl upgrade` to take a release. BLOK Cloud deploys like Vercel:
+sign in once, deploy a folder, and every push to its GitHub repository deploys it again.
+`blokctl serve` now closes `/metrics` and `/openapi.json` and sends security headers.
+
 ### Security
 
 - **`blokctl serve` closes `/metrics` and `/openapi.json` to the internet.** Both map the whole
@@ -33,20 +42,6 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `CLAUDE.md` and the `deploy init` files (3-way merged with your edits), the `@blokjs/*` packages,
   then `blokctl check`. `--check` shows it all and writes nothing; `--no-self` keeps this binary.
 - **`blokctl doctor` says when a project is on another BLOK release than the binary.**
-
-### Upgrade
-
-- **A scraper of `/metrics` in production needs `BLOK_METRICS_TOKEN`:** set the same value on the
-  app and as the scraper's bearer token, or it gets 401. Tools that read `/openapi.json` from a
-  served app need a `blok:studio` token, or set `BLOK_PUBLIC_OPENAPI=1` on the app.
-- **A page that must be framed by another site** sets its own `X-Frame-Options` (or a CSP
-  `frame-ancestors`) in `"response": { "headers": .. }`: the default is now `SAMEORIGIN`.
-- **Run `blokctl upgrade --from <your version>` once** (e.g. `--from 3.0.0-beta.4`): blok.json gets
-  its `"blok"` version, so later upgrades show their notes without `--from`. `AGENTS.md`,
-  `CLAUDE.md` and deploy files written before this release have no generated copy to merge from:
-  where you edited them, the new version is left in `.blok/upgrade/` to merge by hand (or run
-  `blokctl deploy init` again), and from then on they merge by themselves. Commit
-  `.blok/managed-base/` and `.blok/deploy.json`.
 - **`blokctl doctor --reuse [--json]`, the reuse lint.** It reads every custom node (contract and
   handler) and says which ones a built-in node (`db/query@1`, `db/write@1`, `http/request@1`,
   `queue/enqueue@1`, `render/template@1`, `data/map@1`), an `@blok/*` block or a catalog connector
@@ -82,14 +77,6 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   every reason a node that is not closed, declared, tested and self-contained, and rewrites the
   catalog's `index.json` and `NODES.md`, the page agents and the Brain read. `catalog search` lists
   published nodes too.
-- A standard library of 18 built-in nodes, so a project composes them instead of writing the same
-  handler again (the ones Hybrid Pay and Blok Forge wrote by hand most): `id/uuid@1`,
-  `crypto/hash@1`, `crypto/hmac@1`, `crypto/hmac-verify@1`, `crypto/random@1`, `password/hash@1`,
-  `password/verify@1` (scrypt, the `@blok/auth` format), `time/now@1`, `time/add@1`,
-  `time/diff@1`, `time/format@1`, `encode/base64@1`, `url/build@1`, `text/slug@1`,
-  `validate/email@1`, `validate/br-document@1` (CPF and CNPJ, the alphanumeric CNPJ included),
-  `data/cursor@1` and `data/page@1`. None has an effect; each ships its cases in
-  `crates/blok-engine/src/nodes/tests/<domain>.<name>.test.json`, run by `cargo test`.
 - **Blueprints: a whole system in one command** (ADR 0034). `blokctl new <app> --blueprint <name>`
   creates the app and adds every part a blueprint names: `@blok` blocks, catalog connectors and
   recipes, CRUD `resources` (a migration, named queries, a row schema and five routes per entity on
@@ -112,6 +99,43 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   picks (the peer, or behind a proxy on a private network the last `X-Forwarded-For` entry), as
   text, an IPv6 address whole rather than its /64. `blokctl check` refuses it on a cron, queue or
   MCP workflow and where a number or object is needed; `Request` in `.blok/workflow.d.ts` has `ip`.
+- **A standard library of 18 built-in nodes**, so a project composes them instead of writing the same
+  handler again (the ones Hybrid Pay and Blok Forge wrote by hand most): `id/uuid@1`,
+  `crypto/hash@1`, `crypto/hmac@1`, `crypto/hmac-verify@1`, `crypto/random@1`, `password/hash@1`,
+  `password/verify@1` (scrypt, the `@blok/auth` format), `time/now@1`, `time/add@1`,
+  `time/diff@1`, `time/format@1`, `encode/base64@1`, `url/build@1`, `text/slug@1`,
+  `validate/email@1`, `validate/br-document@1` (CPF and CNPJ, the alphanumeric CNPJ included),
+  `data/cursor@1` and `data/page@1`. None has an effect; each ships its cases in
+  `crates/blok-engine/src/nodes/tests/<domain>.<name>.test.json`, run by `cargo test`.
+- **A workflow as a step of another workflow (ADR 0035).** A step whose `node` is a workflow id
+  (`{ "name": "pay", "node": "workflows/billing/charge@1", "inputs": {..}, "output": {..} }`) runs
+  that workflow inside the run: typed by its `output`, journaled and resumed with its parent, its
+  `undo` steps compensated by the parent, and traced as a child of the calling step.
+- **`BLOK_CLOUD_TOKEN` for CI, and `blokctl cloud run`.** With `BLOK_CLOUD_TOKEN=bkc_...` (the
+  panel's Tokens page) and `BLOK_CLOUD_URL`, every `blokctl cloud` command signs in without a browser
+  and writes nothing to `~/.blokcloud/`. `blokctl cloud run [name] -- blokctl migrate status` runs a
+  one-off command in the published app (a Container Apps Job with its image and secrets).
+- **`blokctl cloud login`, `logout` and `whoami`**: the CLI signs in through the BLOK Cloud panel
+  (device code approved in the browser, RFC 8628; session in `~/.blokcloud/auth.json`, mode 0600).
+  Signed in, `blokctl cloud deploy` uploads the folder (git-tracked files, never
+  `.blok/*.secret.json` or `.env*`) and the panel builds, releases and lists it under your account,
+  adopting an app an older `deploy` made with that name. `--direct` keeps the `az login` path.
+- **`cloud deploy` links a GitHub checkout**: the folder's `origin` repository, its default branch
+  and the folder inside it go to the panel, so every push there deploys again (Settings in the panel
+  turns that off). A folder GitHub cannot serve stays a CLI project, and the CLI says why.
+- **An app's connections and plain env reach BLOK Cloud**: `.blok/connections.cloud.secret.json`
+  (or `--connections <file>`) is sealed to the panel (P-256 ECDH, HKDF-SHA256, AES-256-GCM) and read
+  by `serve` as `BLOK_CONNECTIONS_JSON`; `--env NAME=VALUE` passes plain values. Names `blokctl` sets
+  itself or that carry secrets are refused, and so is a connections file the image would copy.
+- **Several SPAs share `public/`**: a browser navigation that matches no file gets the `index.html`
+  of the deepest folder on its path (an app at `/`, its admin at `/admin/`), not always the root's.
+
+### Changed
+
+- **BLOK Cloud's control plane moved to its own private repository**, with ADR 0021 and its design
+  docs. `blokctl cloud` reads the names of an install from its profile's `azure` object
+  (`BLOK_CLOUD_PROFILE`, default `azure-centralus`) and falls back to the release `blokctl` image.
+- **`deploy init`'s `.dockerignore` leaves out `.blok/*.secret.json`.**
 
 ### Fixed
 
@@ -140,9 +164,22 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   All lines are now read as one list and a port is dropped from the entry used; which entry is
   trusted (the last one, only when the peer is a private-network proxy) is unchanged. MCP tools
   count callers the same way.
+- **A build context uploaded from macOS builds**: no AppleDouble `._*` files and no xattr headers
+  (ACR failed with "failed to download context").
 
 ### Upgrade
 
+- **A scraper of `/metrics` in production needs `BLOK_METRICS_TOKEN`:** set the same value on the
+  app and as the scraper's bearer token, or it gets 401. Tools that read `/openapi.json` from a
+  served app need a `blok:studio` token, or set `BLOK_PUBLIC_OPENAPI=1` on the app.
+- **A page that must be framed by another site** sets its own `X-Frame-Options` (or a CSP
+  `frame-ancestors`) in `"response": { "headers": .. }`: the default is now `SAMEORIGIN`.
+- **Run `blokctl upgrade --from <your version>` once** (e.g. `--from 3.0.0-beta.4`): blok.json gets
+  its `"blok"` version, so later upgrades show their notes without `--from`. `AGENTS.md`,
+  `CLAUDE.md` and deploy files written before this release have no generated copy to merge from:
+  where you edited them, the new version is left in `.blok/upgrade/` to merge by hand (or run
+  `blokctl deploy init` again), and from then on they merge by themselves. Commit
+  `.blok/managed-base/` and `.blok/deploy.json`.
 - Input a contract with `anyOf`, `oneOf` or `allOf` used to let through (a missing `required` field
   next to an `anyOf`, an extra key under `additionalProperties: false`, a body matching two `oneOf`
   members) is now refused with `invalid_input` (`invalid_output` for a node's output). Run your
@@ -502,7 +539,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.8...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.9...HEAD
+[3.0.0-beta.9]: https://github.com/well-prado/blok/compare/v3.0.0-beta.8...v3.0.0-beta.9
 [3.0.0-beta.8]: https://github.com/well-prado/blok/compare/v3.0.0-beta.7...v3.0.0-beta.8
 [3.0.0-beta.7]: https://github.com/well-prado/blok/compare/v3.0.0-beta.6...v3.0.0-beta.7
 [3.0.0-beta.6]: https://github.com/well-prado/blok/compare/v3.0.0-beta.5...v3.0.0-beta.6
