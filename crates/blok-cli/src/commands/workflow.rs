@@ -18,8 +18,8 @@ pub use crate::commands::marketplace::{
     cmd_add_block, cmd_blocks_list, cmd_install, cmd_publish, cmd_remove_block, cmd_upgrade_block,
 };
 use crate::project::{
-    BlokProjectConfig, ConnectionSecretsFile, StoredConnection, cli_io, load_project_units,
-    with_system_contracts, write_dynamic_workflow_schema,
+    BlokProjectConfig, ConnectionSecretsFile, IsolationMode, StoredConnection, cli_io,
+    load_project_units, with_system_contracts, write_dynamic_workflow_schema,
 };
 
 /// `blokctl check` — statically checks all workflows and writes `.blok/project-workflow.schema.json`.
@@ -34,21 +34,55 @@ pub async fn cmd_check(project_dir: &Path) -> Result<String, BlokError> {
     ));
     let schema_path = write_dynamic_workflow_schema(project_dir, &loaded.contracts)?;
     crate::workflow_types::write_page_types(project_dir, &loaded.workflows, &shapes)?;
+    let isolation = isolation_report(project_dir, &loaded, &mut problems)?;
     if !problems.is_empty() {
         return Err(BlokError::new(
             "workflow_check_failed",
-            problems.join("\n"),
+            problems.join("\n") + &isolation,
             "cli.check",
             ErrorCategory::Validation,
         ));
     }
     let note = stale_runs_note(project_dir, &loaded.workflows).await;
     Ok(format!(
-        "Check OK: {} workflow(s) validated against {} contract(s). Schema written to {}.\n{note}",
+        "Check OK: {} workflow(s) validated against {} contract(s). Schema written to {}.\n{note}{isolation}",
         shapes.len(),
         loaded.contracts.len(),
         schema_path.display()
     ))
+}
+
+/// Node isolation (`blok.json` `isolation`): under `strict` each finding joins `problems`; under
+/// `warn` (the default) they come back as a warning block for the check's output.
+fn isolation_report(
+    project_dir: &Path,
+    loaded: &crate::project::LoadedProject,
+    problems: &mut Vec<String>,
+) -> Result<String, BlokError> {
+    let mode = BlokProjectConfig::load(project_dir)
+        .ok()
+        .and_then(|p| p.isolation)
+        .unwrap_or_default();
+    if mode == IsolationMode::Off {
+        return Ok(String::new());
+    }
+    let found = crate::isolation::check_isolation(project_dir, loaded)?;
+    if found.is_empty() {
+        return Ok(String::new());
+    }
+    if mode == IsolationMode::Strict {
+        problems.extend(found);
+        return Ok(String::new());
+    }
+    let mut out = format!(
+        "\nIsolation: {} warning(s). A node imports only its own folder and what its contract \
+         declares in \"uses\"; blok.json \"isolation\": \"strict\" makes these errors.\n",
+        found.len()
+    );
+    for line in found {
+        let _ = writeln!(out, "  warning: {line}");
+    }
+    Ok(out)
 }
 
 /// Unfinished runs in `.blok/dev.sqlite` whose stored plan differs from the workflows on disk:

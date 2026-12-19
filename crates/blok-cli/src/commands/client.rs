@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use crate::project::cli_io;
 
-const PACKAGE_JSON: &str = r#"{
+pub(crate) const PACKAGE_JSON: &str = r#"{
   "name": "client",
   "private": true,
   "type": "module",

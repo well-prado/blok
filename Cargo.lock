@@ -283,6 +283,7 @@ dependencies = [
  "blok-store-sql",
  "blok-triggers",
  "clap",
+ "regex",
  "reqwest",
  "ring",
  "serde",
