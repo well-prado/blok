@@ -95,7 +95,7 @@ blokctl runtime add go --endpoint http://127.0.0.1:9001
 Always scaffold first so the contract, handler, and `.blok/project-workflow.schema.json` stay in sync:
 
 ```bash
-blokctl new node <domain>/<name>@1 --runtime nodejs   # creates .contract.json + .mjs
+blokctl new node <domain>/<name>@1 --runtime nodejs   # creates .contract.json + .mjs + .test.json
 blokctl new node <domain>/<name>@1 --runtime bun      # creates .contract.json + .ts
 blokctl new node <domain>/<name>@1 --runtime python3  # creates .contract.json + .py
 blokctl new node <domain>/<name>@1 --runtime go       # also rust, java, kotlin, csharp, php, ruby, elixir, swift, dart (local workers)
@@ -109,6 +109,26 @@ Every node lives in its own dedicated folder under `nodes/v<major>/`, co-locatin
 - **> 20 nodes in project (or official domain blocks):** `nodes/v1/<group>/<node-name>/<node-name>.contract.json` + `<node-name>.<ext>`
 
 `blokctl new node` automatically switches from flat `nodes/v1/<name>/` to grouped `nodes/v1/<group>/<name>/` once the project has more than 20 nodes.
+
+### Every Node Carries Its Tests (`<name>.test.json`)
+
+`blokctl new node` writes `<name>.test.json` beside the contract. Keep it, and add a case for each declared error and each effect:
+
+```json
+{
+  "node": "shop/pay@1",
+  "connections": { "psp": { "key": "sk_test_1" } },
+  "setup": [{ "sql": "INSERT INTO orders (id, total) VALUES (?, ?)", "params": ["o1", 10] }],
+  "cases": [
+    { "name": "pays", "input": { "orderId": "o1" },
+      "expect": { "output": { "ok": true },
+                  "sql": [{ "sql": "SELECT paid FROM orders WHERE id = ?", "params": ["o1"], "rows": [{ "paid": 1 }] }] } },
+    { "name": "refuses an unknown order", "input": { "orderId": "zz" }, "expect": { "error": "order_not_found" } }
+  ]
+}
+```
+
+`blokctl test [<node id or path>...] [--json]` calls each node directly in its own language's worker, on a fresh SQLite database with the project's migrations applied and then `setup`, with only the connections the file declares (never `.blok/connections.secret.json`). `"output"` and rows match as a subset. A case may add its own `"connections"` and `"setup"`. The command fails when a case fails and lists nodes without a test; run it after every node edit.
 
 ### Contract Rules (`nodes/v1/[<group>/]<name>/<name>.contract.json`)
 
