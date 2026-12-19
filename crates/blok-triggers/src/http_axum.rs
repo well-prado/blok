@@ -1,7 +1,7 @@
 //! Thin Axum HTTP transport adapter delegating 100% of protocol logic to `blok_http::answer`.
 
 use std::collections::{BTreeMap, HashMap};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -15,7 +15,7 @@ use blok_domain::HttpMethod;
 use blok_engine::{Clock, Engine, Logger, NoopLogger, RunJournal, SystemClock};
 use blok_http::{
     AnswerOptions, Authenticator, HeaderValue, HttpBinding, HttpRequest, IdempotencyKeys, Inertia,
-    answer, client_ip, join_forwarded_for, parse_multipart_form_data,
+    answer, client_addr, join_forwarded_for, parse_multipart_form_data, rate_limit_key,
 };
 use serde_json::{Map, Value};
 
@@ -139,6 +139,7 @@ async fn handle_request(
         params: build_params_object(params.map(|Path(m)| m).unwrap_or_default()),
         headers: req_headers,
     };
+    let caller = caller_addr(peer.as_ref(), &headers);
     let options = AnswerOptions {
         raw: Some(raw_body.to_vec()),
         clock: Arc::clone(&state.config.clock),
@@ -146,12 +147,14 @@ async fn handle_request(
         authenticate: state.config.authenticator.clone(),
         idempotency: state.config.idempotency.clone(),
         runs: state.config.runs.clone(),
-        // Only a limited route pays for working out who the caller is.
+        // The rate-limit key (an IPv6 caller by its /64), only on a limited route.
         client_ip: state
             .binding
             .rate_limit
             .as_ref()
-            .and_then(|_| caller_ip(peer.as_ref(), &headers)),
+            .and(caller)
+            .map(rate_limit_key),
+        remote_ip: caller.map(|ip| ip.to_string()),
         url: uri.path_and_query().map(|p| p.as_str().to_owned()),
         inertia: state.config.inertia.clone(),
     };
@@ -270,19 +273,19 @@ fn build_query_object(pairs: Vec<(String, String)>) -> Value {
     Value::Object(map)
 }
 
-/// The caller's address as the rate limiter counts it: the peer, or behind a proxy on a private
+/// The caller's address as the rate limiter picks it: the peer, or behind a proxy on a private
 /// network the entry it added to `X-Forwarded-For` (every line of the header read, a port dropped).
-pub(crate) fn caller_ip(
+pub(crate) fn caller_addr(
     peer: Option<&ConnectInfo<SocketAddr>>,
     headers: &HeaderMap,
-) -> Option<String> {
+) -> Option<IpAddr> {
     let forwarded = join_forwarded_for(
         headers
             .get_all("x-forwarded-for")
             .iter()
             .filter_map(|v| v.to_str().ok()),
     );
-    client_ip(
+    client_addr(
         peer.map(|ConnectInfo(addr)| addr.ip()),
         forwarded.as_deref(),
     )

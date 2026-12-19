@@ -320,7 +320,7 @@ async fn handle_mcp_http(
     Json(body): Json<Value>,
 ) -> Response {
     let header_map = crate::http_axum::build_headers_map(&headers);
-    let ip = crate::http_axum::caller_ip(peer.as_ref(), &headers);
+    let ip = crate::http_axum::caller_addr(peer.as_ref(), &headers).map(blok_http::rate_limit_key);
     match server.handle_rpc(body, &header_map, ip.as_deref()).await {
         Some(answer) => Json(answer).into_response(),
         None => StatusCode::ACCEPTED.into_response(),

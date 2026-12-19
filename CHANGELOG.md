@@ -8,6 +8,13 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **`${request.ip}`: the caller's address on an http route (CORE-37).** The address `rateLimit`
+  picks (the peer, or behind a proxy on a private network the last `X-Forwarded-For` entry), as
+  text, an IPv6 address whole rather than its /64. `blokctl check` refuses it on a cron, queue or
+  MCP workflow and where a number or object is needed; `Request` in `.blok/workflow.d.ts` has `ip`.
+
 ### Fixed
 
 - **A contract's `anyOf` no longer hides the keywords next to it, and `oneOf`/`allOf` are applied

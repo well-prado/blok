@@ -17,8 +17,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::handler::{
-    AnswerOptions, CODE_RUN_RETRYING, HttpAnswer, HttpBinding, HttpRequest, build_request_payload,
-    error_to_answer, respond,
+    AnswerOptions, CODE_RUN_RETRYING, HttpAnswer, HttpBinding, HttpRequest, error_to_answer,
+    respond,
 };
 
 /// The request header that names a request.
@@ -260,7 +260,8 @@ impl<'a> Once<'a> {
             run_key: Some(self.run_key.clone()),
             ..CallOptions::default()
         };
-        let input = build_request_payload(self.request);
+        let ip = self.options.remote_ip.as_deref();
+        let input = crate::handler::payload(self.binding, self.request, ip);
         let outcome = self
             .engine
             .call_with_options(&self.binding.workflow_id, input, call)

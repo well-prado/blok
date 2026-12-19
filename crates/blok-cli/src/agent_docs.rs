@@ -69,7 +69,7 @@ JSON workflows follow the **same** version-first folder convention as nodes, wit
 Scaffold with `blokctl new workflow <name|group/name> --method POST --path /<route> --node <domain/name@1>`.
 
 - Always include the relative `"$schema"` pointing to `.blok/project-workflow.schema.json`.
-- Reference values with `${request.body.*}`, `${request.params.*}`, `${request.query.*}`, `${auth.subject}`, `${<stepName>.<field>}`.
+- Reference values with `${request.body.*}`, `${request.params.*}`, `${request.query.*}`, `${auth.subject}`, `${<stepName>.<field>}`; on an http route `${request.ip}` is the caller's address (the peer, or the last `X-Forwarded-For` entry a private-network proxy added). On an `"auth": { "mode": "optional" }` route an anonymous caller's `${auth}` and its fields read as null (`"if": "${auth.subject} == null"`).
 - **Auth rule:** any workflow reading `${auth.*}` MUST set `"auth": { "mode": "required" }` (enforced statically by `blokctl check`).
 - **Transactions:** a `transaction` block is one database transaction: inside it, only nodes whose `effects` are `db` or `db.read`, and no `wait`; `blokctl check` refuses anything else (a rollback cannot undo it). Use `undo` compensation or `@blok/queue` for the rest.
 - **Money routes:** set `"idempotency": { "required": true }` and `"rateLimit": { "limit": 10, "per": "1m" }` on the `http` trigger, and pass `ctx.stepKey` (stable across retries and replays) to the provider as the idempotency key of each charge; a provider without idempotency keys is called only when `ctx.stepStarts` (how many times this step has started in its run, this call included) is 1, else its state is read first.
