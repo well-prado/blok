@@ -13,15 +13,6 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
-- A standard library of 18 built-in nodes, so a project composes them instead of writing the same
-  handler again (the ones Hybrid Pay and Blok Forge wrote by hand most): `id/uuid@1`,
-  `crypto/hash@1`, `crypto/hmac@1`, `crypto/hmac-verify@1`, `crypto/random@1`, `password/hash@1`,
-  `password/verify@1` (scrypt, the `@blok/auth` format), `time/now@1`, `time/add@1`,
-  `time/diff@1`, `time/format@1`, `encode/base64@1`, `url/build@1`, `text/slug@1`,
-  `validate/email@1`, `validate/br-document@1` (CPF and CNPJ, the alphanumeric CNPJ included),
-  `data/cursor@1` and `data/page@1`. None has an effect; each ships its cases in
-  `crates/blok-engine/src/nodes/tests/<domain>.<name>.test.json`, run by `cargo test` and by
-  `blokctl test --builtin`.
 - **`blokctl upgrade`** (ADR 0033): one command moves a project to the newest release. It installs
   the newest `blokctl` (SHA-256 checked, `--to <version>` for another), then upgrades the project
   with it: the notes of every release since the one `blok.json` names (`"blok"`, now written by
@@ -63,6 +54,24 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   worker, so one runner covers all 13 languages; it never reads `.blok/connections.secret.json`,
   fails with `node_tests_failed` when a case fails, and lists the nodes without a test.
   `blokctl new node` and `blokctl init` write a starter test.
+- **A catalog of single nodes.** `blokctl node search <words> [--json]` finds any node of the BLOK
+  catalog, published alone or as one of a connector's; `blokctl node add <family>/<name>@<major>`
+  ejects just that node into `nodes/v<major>/<family>/<name>/` (a connector's node brings its `lib/`
+  helpers), tracked in `blocks/node-<family>-<name>.block.json` and pinned in `blok.lock` under the
+  new `nodes` map; `node upgrade` merges a new version over the app's edits and `node remove` keeps
+  what it changed. `blokctl node publish <id> --to <catalog checkout>` shares one of the app's nodes
+  as a pack (`nodes/<family>/<name>/` with `node.json`, `README.md`, `CHANGELOG.md`), refusing with
+  every reason a node that is not closed, declared, tested and self-contained, and rewrites the
+  catalog's `index.json` and `NODES.md`, the page agents and the Brain read. `catalog search` lists
+  published nodes too.
+- A standard library of 18 built-in nodes, so a project composes them instead of writing the same
+  handler again (the ones Hybrid Pay and Blok Forge wrote by hand most): `id/uuid@1`,
+  `crypto/hash@1`, `crypto/hmac@1`, `crypto/hmac-verify@1`, `crypto/random@1`, `password/hash@1`,
+  `password/verify@1` (scrypt, the `@blok/auth` format), `time/now@1`, `time/add@1`,
+  `time/diff@1`, `time/format@1`, `encode/base64@1`, `url/build@1`, `text/slug@1`,
+  `validate/email@1`, `validate/br-document@1` (CPF and CNPJ, the alphanumeric CNPJ included),
+  `data/cursor@1` and `data/page@1`. None has an effect; each ships its cases in
+  `crates/blok-engine/src/nodes/tests/<domain>.<name>.test.json`, run by `cargo test`.
 
 ## [3.0.0-beta.8] — 2026-12-18
 

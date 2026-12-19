@@ -171,46 +171,6 @@ pub async fn cmd_test(
     finish(&report, as_json)
 }
 
-/// `blokctl test --builtin [filter...] [--json]`: runs the cases the system nodes ship
-/// (`blok_engine::system_node_tests()`, from `crates/blok-engine/src/nodes/tests/`) on an engine
-/// with no project, each file on its own throwaway database.
-pub async fn cmd_test_builtin(filters: &[String], as_json: bool) -> Result<String, BlokError> {
-    let mut report = TestReport::default();
-    for (name, raw) in blok_engine::system_node_tests() {
-        let shown = format!("builtin/{name}");
-        let file = parse_test_file(raw, &shown)?;
-        let node = file.node.clone().unwrap_or_default();
-        if !filters.is_empty()
-            && !filters
-                .iter()
-                .any(|f| node.contains(f) || shown.contains(f))
-        {
-            continue;
-        }
-        let started = Instant::now();
-        let cases = match TestBench::builtin(&file).await {
-            Ok(bench) => {
-                let mut cases = Vec::new();
-                for (index, case) in file.cases.iter().enumerate() {
-                    cases.push(bench.run_case(&node, &file, index, case).await);
-                }
-                bench.close();
-                cases
-            }
-            Err(err) => vec![failed_start(
-                started,
-                format!("[{}] {}", err.code, err.message),
-            )],
-        };
-        report.add(FileReport {
-            path: shown,
-            node,
-            cases,
-        });
-    }
-    finish(&report, as_json)
-}
-
 /// Reads and parses one test file.
 pub fn read_test_file(path: &Path) -> Result<NodeTestFile, BlokError> {
     let raw = std::fs::read_to_string(path).map_err(|e| cli_io("read test file", &e))?;
@@ -360,24 +320,12 @@ struct TestBench {
 static NEXT_DB: AtomicU64 = AtomicU64::new(0);
 
 impl TestBench {
-    /// A bench for a system node's file: the engine's own nodes, no project, no migrations.
-    async fn builtin(file: &NodeTestFile) -> Result<Self, BlokError> {
-        let (db_path, database) = Self::database().await?;
-        run_setup(database.as_ref(), &file.setup).await?;
-        let (engine, _) = EngineBuilder::new()
-            .sql(Arc::clone(&database) as Arc<dyn SqlGateway>)
-            .secrets(Arc::new(test_secrets(file)))
-            .build()
-            .map_err(|problems| BlokError::unexpected(problems.join("; "), SCOPE))?;
-        Ok(Self {
-            engine,
-            database,
-            db_path,
-        })
-    }
-
-    /// A fresh SQLite file in the temp folder.
-    async fn database() -> Result<(PathBuf, Arc<SqlStore>), BlokError> {
+    async fn start(
+        project_dir: &Path,
+        project: &BlokProjectConfig,
+        workers: &SharedWorkers,
+        file: &NodeTestFile,
+    ) -> Result<Self, BlokError> {
         let db_path = std::env::temp_dir().join(format!(
             "blok-test-{}-{}.sqlite",
             std::process::id(),
@@ -385,16 +333,7 @@ impl TestBench {
         ));
         let _ = std::fs::remove_file(&db_path);
         let dsn = format!("sqlite://{}?mode=rwc", db_path.display());
-        Ok((db_path, Arc::new(SqlStore::connect(&dsn).await?)))
-    }
-
-    async fn start(
-        project_dir: &Path,
-        project: &BlokProjectConfig,
-        workers: &SharedWorkers,
-        file: &NodeTestFile,
-    ) -> Result<Self, BlokError> {
-        let (db_path, database) = Self::database().await?;
+        let database = Arc::new(SqlStore::connect(&dsn).await?);
         crate::commands::migrate::apply(&database, project_dir).await?;
         run_setup(database.as_ref(), &file.setup).await?;
         let builder = EngineBuilder::new().sql(Arc::clone(&database) as Arc<dyn SqlGateway>);
@@ -665,17 +604,5 @@ mod tests {
     fn unknown_keys_in_a_test_file_are_refused() {
         let err = parse_test_file(r#"{ "cases": [], "casez": [] }"#, "t.json");
         assert!(err.is_err_and(|e| e.code == "invalid_node_test"));
-    }
-
-    #[tokio::test]
-    async fn the_builtin_nodes_pass_their_own_cases() {
-        let out = super::cmd_test_builtin(&["url/".to_owned()], true).await;
-        let report: serde_json::Value =
-            serde_json::from_str(&out.unwrap_or_default()).unwrap_or_default();
-        assert_eq!(report["failed"], 0, "{report}");
-        assert!(
-            report["passed"].as_u64().unwrap_or_default() >= 3,
-            "{report}"
-        );
     }
 }

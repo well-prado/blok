@@ -63,6 +63,9 @@ pub struct BlokLockfile {
     /// Catalog recipes (`blokctl add recipe`), pinned the same way.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub recipes: BTreeMap<String, LockedConnector>,
+    /// Catalog nodes added one by one (`blokctl node add`), by node id, pinned the same way.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub nodes: BTreeMap<String, LockedConnector>,
 }
 
 impl Default for BlokLockfile {
@@ -72,6 +75,7 @@ impl Default for BlokLockfile {
             packages: BTreeMap::new(),
             connectors: BTreeMap::new(),
             recipes: BTreeMap::new(),
+            nodes: BTreeMap::new(),
         }
     }
 }

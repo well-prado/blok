@@ -23,23 +23,25 @@ pub const DEFAULT_CATALOG: &str = "https://github.com/well-prado/blok-catalog";
 const ADAPTER: &str = "bun";
 const RUNTIME: &str = "runtime.bun";
 
-fn fail(code: &str, message: String, category: ErrorCategory) -> BlokError {
+pub(crate) fn fail(code: &str, message: String, category: ErrorCategory) -> BlokError {
     BlokError::new(code, message, "cli.catalog", category)
 }
 
 /// A catalog checked out on disk and its `index.json` entries.
-struct Catalog {
-    root: PathBuf,
-    source: String,
-    connectors: Vec<Value>,
+pub(crate) struct Catalog {
+    pub(crate) root: PathBuf,
+    pub(crate) source: String,
+    pub(crate) connectors: Vec<Value>,
     /// Workflows, queries and migrations that compose connectors and blocks into a feature.
-    recipes: Vec<Value>,
+    pub(crate) recipes: Vec<Value>,
+    /// Nodes published one by one (`blokctl node publish`), each in `nodes/<family>/<name>/`.
+    pub(crate) nodes: Vec<Value>,
 }
 
 impl Catalog {
     /// `from`, else `BLOK_CATALOG`, else the official repo: a folder is read in place, anything
     /// else is cloned with git (at `tag` when given).
-    fn open(from: Option<&str>, tag: Option<&str>) -> Result<Self, BlokError> {
+    pub(crate) fn open(from: Option<&str>, tag: Option<&str>) -> Result<Self, BlokError> {
         let source = from
             .map(str::to_owned)
             .or_else(|| std::env::var("BLOK_CATALOG").ok())
@@ -66,6 +68,7 @@ impl Catalog {
             source,
             connectors: list("connectors"),
             recipes: list("recipes"),
+            nodes: list("nodes"),
         })
     }
 
@@ -173,12 +176,12 @@ fn block_template(
     }
 }
 
-fn strings<'a>(entry: &'a Value, key: &str) -> impl Iterator<Item = &'a str> {
+pub(crate) fn strings<'a>(entry: &'a Value, key: &str) -> impl Iterator<Item = &'a str> {
     let items = entry.get(key).and_then(Value::as_array);
     items.into_iter().flatten().filter_map(Value::as_str)
 }
 
-fn text<'a>(entry: &'a Value, key: &str) -> &'a str {
+pub(crate) fn text<'a>(entry: &'a Value, key: &str) -> &'a str {
     entry.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
@@ -207,7 +210,11 @@ fn clone(url: &str, tag: Option<&str>) -> Result<PathBuf, BlokError> {
 }
 
 /// Every file under `dir`, named by its path from `base` with `/`.
-fn collect(dir: &Path, base: &Path, files: &mut Vec<BlockFile>) -> Result<(), BlokError> {
+pub(crate) fn collect(
+    dir: &Path,
+    base: &Path,
+    files: &mut Vec<BlockFile>,
+) -> Result<(), BlokError> {
     let io = |e: std::io::Error| {
         let msg = format!("Could not read {}: {e}", dir.display());
         fail("catalog_unreadable", msg, ErrorCategory::Configuration)
@@ -242,6 +249,7 @@ pub fn cmd_catalog_search(words: &[String], from: Option<&str>) -> Result<String
         .connectors
         .iter()
         .chain(&catalog.recipes)
+        .chain(&catalog.nodes)
         .filter_map(|c| score(c, &words).map(|s| (s, c)))
         .collect();
     hits.sort_by(|a, b| {
@@ -257,22 +265,12 @@ pub fn cmd_catalog_search(words: &[String], from: Option<&str>) -> Result<String
     }
     let mut out = String::new();
     for (_, c) in hits {
+        if c.get("contract").is_some() {
+            node_line(c, &mut out);
+            continue;
+        }
         if c.get("nodes").is_none() {
-            let needs: Vec<&str> = strings(c, "connectors")
-                .chain(strings(c, "blocks"))
-                .collect();
-            let _ = writeln!(
-                out,
-                "recipe {}@{}  {}\n    needs: {}",
-                text(c, "name"),
-                text(c, "version"),
-                text(c, "description"),
-                if needs.is_empty() {
-                    "nothing".to_owned()
-                } else {
-                    needs.join(", ")
-                }
-            );
+            recipe_line(c, &mut out);
             continue;
         }
         let _ = writeln!(
@@ -293,8 +291,35 @@ pub fn cmd_catalog_search(words: &[String], from: Option<&str>) -> Result<String
             let _ = writeln!(out, "    {}  {about}", text(node, "id"));
         }
     }
-    out.push_str("Add one with `blokctl add connector <name>` or `blokctl add recipe <name>`.\n");
+    out.push_str(
+        "Add one with `blokctl add connector <name>`, `blokctl add recipe <name>` or `blokctl node add <id>`.\n",
+    );
     Ok(out)
+}
+
+/// A recipe and what it needs, in `catalog search`.
+fn recipe_line(c: &Value, out: &mut String) {
+    let needs: Vec<&str> = strings(c, "connectors")
+        .chain(strings(c, "blocks"))
+        .collect();
+    let _ = writeln!(
+        out,
+        "recipe {}@{}  {}\n    needs: {}",
+        text(c, "name"),
+        text(c, "version"),
+        text(c, "description"),
+        if needs.is_empty() {
+            "nothing".to_owned()
+        } else {
+            needs.join(", ")
+        }
+    );
+}
+
+/// A node published alone, in `catalog search`.
+fn node_line(entry: &Value, out: &mut String) {
+    let (id, version) = (text(entry, "id"), text(entry, "version"));
+    let _ = writeln!(out, "node {id}  v{version}  {}", text(entry, "description"));
 }
 
 /// How well `entry` matches: none unless every word is found; a name counts most.
@@ -330,7 +355,7 @@ fn score(entry: &Value, words: &[String]) -> Option<usize> {
 }
 
 /// `telegram` or `telegram@0.1.0`.
-fn split_spec(spec: &str) -> (&str, Option<&str>) {
+pub(crate) fn split_spec(spec: &str) -> (&str, Option<&str>) {
     match spec.split_once('@') {
         Some((name, version)) if !name.is_empty() => (name, Some(version)),
         _ => (spec, None),
@@ -547,12 +572,13 @@ fn finish(
 }
 
 #[derive(Clone, Copy)]
-enum Kind {
+pub(crate) enum Kind {
     Connector,
     Recipe,
+    Node,
 }
 
-fn lock(
+pub(crate) fn lock(
     project_dir: &Path,
     template: &BlockTemplate,
     source: &str,
@@ -570,6 +596,7 @@ fn lock(
     let pinned = match kind {
         Kind::Connector => &mut lock.connectors,
         Kind::Recipe => &mut lock.recipes,
+        Kind::Node => &mut lock.nodes,
     };
     pinned.insert(
         template.name.clone(),
@@ -584,7 +611,7 @@ fn lock(
 
 /// The connector's packages into the app's `package.json`; a package the app already pins keeps
 /// its version.
-fn add_packages(project_dir: &Path, entry: &Value) -> Result<Vec<String>, BlokError> {
+pub(crate) fn add_packages(project_dir: &Path, entry: &Value) -> Result<Vec<String>, BlokError> {
     let wanted = entry.get("dependencies").and_then(Value::as_object);
     let Some(wanted) = wanted.filter(|w| !w.is_empty()) else {
         return Ok(Vec::new());
@@ -633,7 +660,7 @@ fn add_packages(project_dir: &Path, entry: &Value) -> Result<Vec<String>, BlokEr
 }
 
 /// How to give the connector its secrets: one connection per handle, bound in the step.
-fn explain_connections(entry: &Value, out: &mut String) {
+pub(crate) fn explain_connections(entry: &Value, out: &mut String) {
     let Some(connections) = entry.get("connections").and_then(Value::as_object) else {
         return;
     };
