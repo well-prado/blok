@@ -8,6 +8,17 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **Every node carries its own tests: `<name>.test.json` and `blokctl test`.** A node folder now holds
+  its contract, its handler and a test file of cases (`input`, then `expect.output` matched as a
+  subset, `expect.error` a declared code, or `expect.sql` rows read afterwards), with fake
+  `connections` and SQL `setup`. `blokctl test [<node id or path>...] [--json]` runs each file on a
+  fresh SQLite database with the app's migrations, calling the node directly in its own language's
+  worker, so one runner covers all 13 languages; it never reads `.blok/connections.secret.json`,
+  fails with `node_tests_failed` when a case fails, and lists the nodes without a test.
+  `blokctl new node` and `blokctl init` write a starter test.
+
 ## [3.0.0-beta.8] — 2026-12-18
 
 Two fixes: a worker no longer cuts input that holds a Unicode line separator, and wasmtime is patched.

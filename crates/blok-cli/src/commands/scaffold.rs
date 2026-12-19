@@ -7,6 +7,7 @@ use blok_domain::{BlokError, EnabledRuntimeConfig, ErrorCategory, normalize_runt
 use blok_registry::validate_path_segment;
 use serde_json::json;
 
+use crate::commands::node_test::starter_test;
 use crate::commands::scaffold_templates::render_node_template;
 use crate::project::{
     BlokProjectConfig, cli_io, load_project_units, sanitize_slug, write_dynamic_workflow_schema,
@@ -51,15 +52,18 @@ pub fn cmd_new_node(project_dir: &Path, node_id: &str, runtime: &str) -> Result<
     std::fs::write(&contract_path, format!("{contract_json}\n"))
         .map_err(|e| cli_io("write contract", &e))?;
     std::fs::write(&handler_path, rendered.source).map_err(|e| cli_io("write node handler", &e))?;
+    let test_path = dir.join(format!("{stem}.test.json"));
+    std::fs::write(&test_path, starter_test(node_id)).map_err(|e| cli_io("write node test", &e))?;
 
     let loaded = load_project_units(project_dir)?;
     let _ = write_dynamic_workflow_schema(project_dir, &loaded.contracts);
 
     let mut out = format!(
-        "Created node \"{node_id}\" ({}):\n  - {}\n  - {}\n",
+        "Created node \"{node_id}\" ({}):\n  - {}\n  - {}\n  - {} (run it: blokctl test {node_id})\n",
         rendered.runtime_id,
         contract_path.display(),
-        handler_path.display()
+        handler_path.display(),
+        test_path.display()
     );
     if enable_runtime(project_dir, rendered.runtime_id) {
         let _ = writeln!(

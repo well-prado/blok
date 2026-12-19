@@ -34,6 +34,19 @@ const STARTER_CONTRACT: &str = r#"{
 }
 "#;
 
+/// The starter node's own test, run by `blokctl test`.
+const STARTER_TEST: &str = r#"{
+  "node": "demo/greet@1",
+  "cases": [
+    {
+      "name": "greets by name",
+      "input": { "name": "Blok" },
+      "expect": { "output": { "greeting": "Hello, Blok!" } }
+    }
+  ]
+}
+"#;
+
 const STARTER_WORKFLOW: &str = r#"{
   "$schema": "../../../.blok/project-workflow.schema.json",
   "name": "Hello",
@@ -198,6 +211,11 @@ fn write_starter_files(
         STARTER_CONTRACT,
     )
     .map_err(|e| cli_io("write starter contract", &e))?;
+    std::fs::write(
+        project_dir.join("nodes/v1/greet/greet.test.json"),
+        STARTER_TEST,
+    )
+    .map_err(|e| cli_io("write starter test", &e))?;
     if let Some((_, ext, source)) = starter {
         std::fs::write(
             project_dir.join(format!("nodes/v1/greet/greet.{ext}")),

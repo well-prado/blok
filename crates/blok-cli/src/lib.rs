@@ -38,6 +38,7 @@ use crate::commands::deploy::cmd_deploy_init;
 use crate::commands::dev::{DevOptions, ServeOptions, cmd_dev, cmd_serve};
 use crate::commands::migrate::{cmd_migrate_new, cmd_migrate_status, cmd_migrate_up};
 use crate::commands::monitor::{MonitorOptions, cmd_monitor};
+use crate::commands::node_test::cmd_test;
 use crate::commands::obs::{cmd_obs_add, cmd_obs_list, cmd_obs_remove, cmd_obs_status};
 use crate::commands::runtime::{
     cmd_doctor, cmd_init, cmd_runtime_add, cmd_runtime_list, cmd_runtime_remove,
@@ -149,6 +150,14 @@ pub enum Command {
     Connection {
         #[command(subcommand)]
         action: ConnectionAction,
+    },
+    /// Run the tests each node carries beside its contract (`<name>.test.json`), in every language.
+    Test {
+        /// Only nodes whose id or test file path contains one of these (all when none).
+        filters: Vec<String>,
+        /// Print the report as JSON (`passed`, `failed`, `untested`, `files`).
+        #[arg(long)]
+        json: bool,
     },
     /// Execute a node or workflow locally after verifying host runtime readiness.
     Run {
@@ -531,7 +540,7 @@ pub async fn execute_cli(
             dispatch_block_cmd(dir, cli.command)
         }
         Command::Connection { action } => dispatch_connection(dir, action),
-        Command::Run { id, input, run_id } => cmd_run(dir, &id, &input, run_id, probe).await,
+        Command::Test { .. } | Command::Run { .. } => dispatch_run(dir, cli.command, probe).await,
         Command::Dev { .. } | Command::Serve { .. } => {
             dispatch_server(dir, cli.command, probe).await
         }
@@ -752,6 +761,19 @@ async fn dispatch_registry(dir: &Path, command: Command) -> Result<String, BlokE
             "unexpected command in dispatch_registry",
             "cli",
         )),
+    }
+}
+
+/// `blokctl test` and `blokctl run`: call the project's nodes and workflows locally.
+async fn dispatch_run(
+    dir: &Path,
+    command: Command,
+    probe: &dyn HostBinaryProbe,
+) -> Result<String, BlokError> {
+    match command {
+        Command::Test { filters, json } => cmd_test(dir, &filters, json).await,
+        Command::Run { id, input, run_id } => cmd_run(dir, &id, &input, run_id, probe).await,
+        _ => Err(BlokError::unexpected("not a run command", "cli")),
     }
 }
 

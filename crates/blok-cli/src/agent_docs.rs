@@ -40,7 +40,7 @@ Every node lives in its own dedicated folder under `nodes/v<major>/`:
 - **≤ 20 nodes in the project:** `nodes/v1/<node-name>/<node-name>.contract.json` + `<node-name>.<ext>` (+ any helper files belonging to that node).
 - **> 20 nodes in the project (or official domain blocks):** `nodes/v1/<group>/<node-name>/<node-name>.contract.json` + `<node-name>.<ext>` (+ sibling files).
 
-Each node folder holds:
+Each node folder holds its contract, its handler and its own tests (`<node-name>.test.json`, run by `blokctl test`):
 
 - **`<node-name>.contract.json`** — language-neutral contract:
   - Always set `"additionalProperties": false` on `output` (closed schema).
@@ -52,6 +52,10 @@ Each node folder holds:
   - A `null` parameter binds as text on Postgres: cast it where the column is not text (`CAST($2 AS BIGINT)`, `CAST($3 AS timestamptz)`), which SQLite reads too.
   - Declare external secrets in `"connections": { "<handle>": { "provider": "..." } }` — never read secrets from `process.env` or `os.environ`; read `ctx.connections.<handle>.<field>` instead (`blokctl connection add`).
   - A schema several contracts share lives in `schemas/<name>.json`: point at it with `{ "$ref": "../../../schemas/<name>.json" }` (relative to the contract; `#/$defs/<Name>` for one inside a file). A `$ref` that names nothing fails `blokctl check`.
+- **`<node-name>.test.json`** — the node's own tests, written as a starter by `blokctl new node`:
+  - `{ "node": "<domain>/<name>@1", "connections": { "<handle>": { "key": "fake" } }, "setup": [{ "sql": "INSERT ...", "params": [] }], "cases": [{ "name": "..", "input": {..}, "expect": { "output": {..} } }, { "name": "..", "input": {..}, "expect": { "error": "<declared code>" } }] }`; a case may add its own `"connections"` and `"setup"`, and `"expect": { "sql": [{ "sql": "SELECT ..", "params": [], "rows": [{..}] }] }` reads the rows a write left.
+  - `"output"` and each row match as a subset: an object may hold more keys, arrays and scalars must be equal.
+  - `blokctl test` calls the node directly in its own language's worker, on a fresh SQLite database with the migrations applied, then `setup`, with only the connections the file declares (never `.blok/connections.secret.json`). It fails when a case fails and lists nodes without a test. Give each declared error and each effect a case; run `blokctl test` after every node edit.
 - **Handler (`<node-name>.mjs`, `<node-name>.ts`, or `<node-name>.py`):**
   - JS/TS: `export default async function execute(input, ctx) { return { ... }; }`
   - TypeScript checks a handler against its contract with the types `blokctl check` writes to `.blok/node.d.ts`: `import type { Handler } from "../../../.blok/node"; const execute: Handler<"<domain>/<name>@1"> = async (input, ctx) => { … }; export default execute;` (input, output, declared error codes as `BlokError<ErrorCode<"…">>`, `ctx.connections`, `ctx.sql`).
@@ -117,6 +121,7 @@ blokctl add connector <name>[@version]                   # Eject its tested node
 blokctl add recipe <name>                                # Eject a whole feature (workflows, queries, migrations) and what it needs
 blokctl runtime add <lang> --endpoint http://127.0.0.1:<port>  # Optional: connect a remote Blok gRPC sidecar
 blokctl new node <domain/name@1> --runtime <nodejs|bun|python3|go|rust|java|kotlin|csharp|php|ruby|elixir|swift|dart>
+blokctl test [<node id or path>...] [--json]             # Run every node's own <name>.test.json
 blokctl new workflow <name|group/name> --method POST --path /<route> --node <domain/name@1>
 blokctl connection add <provider> --name <alias> --field key=val
 blokctl check && blokctl doctor
