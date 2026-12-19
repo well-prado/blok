@@ -17,6 +17,8 @@ macro_rules! eprintln {
 pub mod agent_docs;
 pub mod commands;
 mod contract_refs;
+pub mod isolation;
+mod isolation_imports;
 mod node_types;
 pub mod project;
 mod workflow_types;
@@ -42,11 +44,13 @@ use crate::commands::node_catalog::{
     cmd_node_add, cmd_node_remove, cmd_node_search, cmd_node_upgrade,
 };
 use crate::commands::node_publish::{PublishOptions, cmd_node_publish};
+use crate::commands::node_test::cmd_test;
 use crate::commands::obs::{cmd_obs_add, cmd_obs_list, cmd_obs_remove, cmd_obs_status};
 use crate::commands::runtime::{
     cmd_doctor, cmd_init, cmd_runtime_add, cmd_runtime_list, cmd_runtime_remove,
 };
 use crate::commands::scaffold::{cmd_new_node, cmd_new_workflow};
+use crate::commands::upgrade::{UpgradeOptions, cmd_upgrade};
 use crate::commands::workflow::{
     cmd_add_block, cmd_blocks_list, cmd_check, cmd_connection_add, cmd_connection_list,
     cmd_connection_remove, cmd_install, cmd_openapi, cmd_publish, cmd_remove_block, cmd_run,
@@ -93,7 +97,16 @@ pub enum Command {
         target: NewTarget,
     },
     /// Check host runtimes, blok.lock SRI integrity, and static workflow contracts.
-    Doctor,
+    Doctor {
+        /// Run only the reuse lint: custom nodes that look like a built-in node, an `@blok/*`
+        /// block or a catalog connector, and how many steps run ready-made nodes. Fails while a
+        /// finding has no answer in its contract's `"reuse": { "checked", "why" }`.
+        #[arg(long)]
+        reuse: bool,
+        /// With `--reuse`: print the report as JSON (on failure, the error message is that JSON).
+        #[arg(long, requires = "reuse")]
+        json: bool,
+    },
     /// Statically check all workflows and emit `.blok/project-workflow.schema.json`.
     Check,
     /// Generate `OpenAPI` 3.1 JSON for all HTTP workflows.
@@ -145,10 +158,16 @@ pub enum Command {
         #[command(subcommand)]
         target: BlockAddTarget,
     },
-    /// Upgrade an ejected Layer 2 modular block via lossless 3-way merge.
+    /// Upgrade to the newest BLOK 3 release: `blokctl` itself (SHA-256 checked), then the project
+    /// (ejected blocks and connectors, AGENTS.md/CLAUDE.md, deploy files, `@blokjs/*` packages;
+    /// 3-way merged, your edits kept) with the notes of every release since. `upgrade block` and
+    /// `upgrade connector` upgrade just one.
+    #[command(args_conflicts_with_subcommands = true)]
     Upgrade {
         #[command(subcommand)]
-        target: BlockTarget,
+        target: Option<BlockTarget>,
+        #[command(flatten)]
+        args: UpgradeArgs,
     },
     /// Safely remove an ejected Layer 2 modular block (protects user-modified files).
     Remove {
@@ -159,6 +178,14 @@ pub enum Command {
     Connection {
         #[command(subcommand)]
         action: ConnectionAction,
+    },
+    /// Run the tests each node carries beside its contract (`<name>.test.json`), in every language.
+    Test {
+        /// Only nodes whose id or test file path contains one of these (all when none).
+        filters: Vec<String>,
+        /// Print the report as JSON (`passed`, `failed`, `untested`, `files`).
+        #[arg(long)]
+        json: bool,
     },
     /// Execute a node or workflow locally after verifying host runtime readiness.
     Run {
@@ -269,6 +296,43 @@ pub enum Command {
         #[arg(long)]
         once: bool,
     },
+}
+
+/// `blokctl upgrade` flags (the whole project; see `commands::upgrade`).
+#[derive(Debug, Clone, clap::Args)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct UpgradeArgs {
+    /// Show what would change (and the notes of the newer release); write nothing.
+    #[arg(long)]
+    pub check: bool,
+    /// Upgrade the project with this blokctl; do not look for a newer one.
+    #[arg(long)]
+    pub no_self: bool,
+    /// The release to install (e.g. `3.0.0-beta.9`); default: the newest.
+    #[arg(long)]
+    pub to: Option<String>,
+    /// The BLOK version the project is on, when blok.json has no `"blok"` yet.
+    #[arg(long)]
+    pub from: Option<String>,
+    /// Leave catalog connectors as they are.
+    #[arg(long)]
+    pub skip_connectors: bool,
+    /// Catalog folder or git URL for the connectors (default: `BLOK_CATALOG`, else the official one).
+    #[arg(long)]
+    pub catalog: Option<String>,
+}
+
+impl From<UpgradeArgs> for UpgradeOptions {
+    fn from(a: UpgradeArgs) -> Self {
+        Self {
+            check: a.check,
+            no_self: a.no_self,
+            to: a.to,
+            from: a.from,
+            skip_connectors: a.skip_connectors,
+            catalog: a.catalog,
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -567,6 +631,20 @@ pub enum ConnectionAction {
     },
 }
 
+/// `doctor`, or with `--reuse` only the reuse lint.
+fn dispatch_doctor(
+    dir: &Path,
+    reuse: bool,
+    json: bool,
+    probe: &dyn HostBinaryProbe,
+) -> Result<String, BlokError> {
+    if reuse {
+        commands::reuse::cmd_doctor_reuse(dir, json)
+    } else {
+        cmd_doctor(dir, probe)
+    }
+}
+
 /// Executes a parsed `Cli` command against `project_dir` and an injected `HostBinaryProbe`.
 pub async fn execute_cli(
     cli: Cli,
@@ -582,7 +660,7 @@ pub async fn execute_cli(
         } => cmd_init(dir, &name, &runtimes, force, probe),
         Command::New { target } => dispatch_new(dir, target),
         Command::Runtime { action } => dispatch_runtime(dir, action, probe),
-        Command::Doctor => cmd_doctor(dir, probe),
+        Command::Doctor { reuse, json } => dispatch_doctor(dir, reuse, json, probe),
         Command::Check => cmd_check(dir).await,
         Command::Openapi { out } => cmd_openapi(dir, out.as_deref()),
         Command::Install { .. } | Command::Publish { .. } => {
@@ -593,10 +671,10 @@ pub async fn execute_cli(
         } => Ok(cmd_blocks_list()),
         Command::Catalog { .. } | Command::Node { .. } => dispatch_catalog(dir, cli.command),
         Command::Add { .. } | Command::Upgrade { .. } | Command::Remove { .. } => {
-            dispatch_block_cmd(dir, cli.command)
+            dispatch_ejectable(dir, cli.command).await
         }
         Command::Connection { action } => dispatch_connection(dir, action),
-        Command::Run { id, input, run_id } => cmd_run(dir, &id, &input, run_id, probe).await,
+        Command::Test { .. } | Command::Run { .. } => dispatch_run(dir, cli.command, probe).await,
         Command::Dev { .. } | Command::Serve { .. } => {
             dispatch_server(dir, cli.command, probe).await
         }
@@ -689,6 +767,14 @@ fn dispatch_obs(dir: &Path, action: ObsAction) -> Result<String, BlokError> {
     }
 }
 
+/// `upgrade` alone is the whole project (async: it downloads); the rest is one block or connector.
+async fn dispatch_ejectable(dir: &Path, command: Command) -> Result<String, BlokError> {
+    match command {
+        Command::Upgrade { target: None, args } => cmd_upgrade(dir, &args.into()).await,
+        other => dispatch_block_cmd(dir, other),
+    }
+}
+
 fn dispatch_catalog(dir: &Path, command: Command) -> Result<String, BlokError> {
     match command {
         Command::Catalog {
@@ -754,10 +840,12 @@ fn dispatch_block_cmd(dir: &Path, command: Command) -> Result<String, BlokError>
             target: BlockAddTarget::Spa { force },
         } => cmd_add_spa(dir, force),
         Command::Upgrade {
-            target: BlockTarget::Block { name },
+            target: Some(BlockTarget::Block { name }),
+            ..
         } => cmd_upgrade_block(dir, &name),
         Command::Upgrade {
-            target: BlockTarget::Connector { spec, from },
+            target: Some(BlockTarget::Connector { spec, from }),
+            ..
         } => cmd_upgrade_connector(dir, &spec, from.as_deref()),
         Command::Remove {
             target: BlockRemoveTarget::Block { name, force },
@@ -862,6 +950,19 @@ async fn dispatch_registry(dir: &Path, command: Command) -> Result<String, BlokE
             "unexpected command in dispatch_registry",
             "cli",
         )),
+    }
+}
+
+/// `blokctl test` and `blokctl run`: call the project's nodes and workflows locally.
+async fn dispatch_run(
+    dir: &Path,
+    command: Command,
+    probe: &dyn HostBinaryProbe,
+) -> Result<String, BlokError> {
+    match command {
+        Command::Test { filters, json } => cmd_test(dir, &filters, json).await,
+        Command::Run { id, input, run_id } => cmd_run(dir, &id, &input, run_id, probe).await,
+        _ => Err(BlokError::unexpected("not a run command", "cli")),
     }
 }
 
