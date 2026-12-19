@@ -11,6 +11,19 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Security
+
+- **`blokctl serve` closes `/metrics` and `/openapi.json` to the internet.** Both map the whole
+  app (every route, every counter). In production they now answer only a token with the scope
+  `blok:studio`; `/metrics` also takes `Authorization: Bearer $BLOK_METRICS_TOKEN` for a
+  Prometheus scraper. `BLOK_PUBLIC_OPENAPI=1` keeps `/openapi.json` public for an API whose docs
+  are meant to be read. `blokctl dev` is unchanged.
+- **`blokctl serve` adds security headers** to every response that sets none of its own:
+  `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`,
+  `Referrer-Policy: strict-origin-when-cross-origin` and
+  `Strict-Transport-Security: max-age=31536000; includeSubDomains`. A route's own header, or
+  blok.json `defaults.response.headers`, wins.
+
 ### Added
 
 - **`blokctl upgrade`** (ADR 0033): one command moves a project to the newest release. It installs
@@ -23,6 +36,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Upgrade
 
+- **A scraper of `/metrics` in production needs `BLOK_METRICS_TOKEN`:** set the same value on the
+  app and as the scraper's bearer token, or it gets 401. Tools that read `/openapi.json` from a
+  served app need a `blok:studio` token, or set `BLOK_PUBLIC_OPENAPI=1` on the app.
+- **A page that must be framed by another site** sets its own `X-Frame-Options` (or a CSP
+  `frame-ancestors`) in `"response": { "headers": .. }`: the default is now `SAMEORIGIN`.
 - **Run `blokctl upgrade --from <your version>` once** (e.g. `--from 3.0.0-beta.4`): blok.json gets
   its `"blok"` version, so later upgrades show their notes without `--from`. `AGENTS.md`,
   `CLAUDE.md` and deploy files written before this release have no generated copy to merge from:
