@@ -54,6 +54,16 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   worker, so one runner covers all 13 languages; it never reads `.blok/connections.secret.json`,
   fails with `node_tests_failed` when a case fails, and lists the nodes without a test.
   `blokctl new node` and `blokctl init` write a starter test.
+- **A catalog of single nodes.** `blokctl node search <words> [--json]` finds any node of the BLOK
+  catalog, published alone or as one of a connector's; `blokctl node add <family>/<name>@<major>`
+  ejects just that node into `nodes/v<major>/<family>/<name>/` (a connector's node brings its `lib/`
+  helpers), tracked in `blocks/node-<family>-<name>.block.json` and pinned in `blok.lock` under the
+  new `nodes` map; `node upgrade` merges a new version over the app's edits and `node remove` keeps
+  what it changed. `blokctl node publish <id> --to <catalog checkout>` shares one of the app's nodes
+  as a pack (`nodes/<family>/<name>/` with `node.json`, `README.md`, `CHANGELOG.md`), refusing with
+  every reason a node that is not closed, declared, tested and self-contained, and rewrites the
+  catalog's `index.json` and `NODES.md`, the page agents and the Brain read. `catalog search` lists
+  published nodes too.
 
 ## [3.0.0-beta.8] — 2026-12-18
 

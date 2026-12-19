@@ -40,6 +40,10 @@ use crate::commands::deploy::cmd_deploy_init;
 use crate::commands::dev::{DevOptions, ServeOptions, cmd_dev, cmd_serve};
 use crate::commands::migrate::{cmd_migrate_new, cmd_migrate_status, cmd_migrate_up};
 use crate::commands::monitor::{MonitorOptions, cmd_monitor};
+use crate::commands::node_catalog::{
+    cmd_node_add, cmd_node_remove, cmd_node_search, cmd_node_upgrade,
+};
+use crate::commands::node_publish::{PublishOptions, cmd_node_publish};
 use crate::commands::node_test::cmd_test;
 use crate::commands::obs::{cmd_obs_add, cmd_obs_list, cmd_obs_remove, cmd_obs_status};
 use crate::commands::runtime::{
@@ -142,6 +146,12 @@ pub enum Command {
     Catalog {
         #[command(subcommand)]
         action: CatalogAction,
+    },
+    /// One node at a time from the BLOK catalog: search, add, upgrade, remove, and publish one
+    /// of the app's nodes to a catalog.
+    Node {
+        #[command(subcommand)]
+        action: NodeAction,
     },
     /// Eject a Layer 2 modular block (`@blok/auth`, ...) or a catalog connector into the app.
     Add {
@@ -490,6 +500,63 @@ pub enum CatalogAction {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum NodeAction {
+    /// Catalog nodes (published alone or in a connector) whose id, keywords or contract hold
+    /// every word, best first.
+    Search {
+        words: Vec<String>,
+        /// A catalog folder or git URL (default: `BLOK_CATALOG`, else the official catalog).
+        #[arg(long)]
+        from: Option<String>,
+        /// One JSON array, for an agent: id, version, source, description, effects, errors, add.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Eject one catalog node, `<family>/<name>@<major>`, into `nodes/v<major>/<family>/<name>/`.
+    Add {
+        id: String,
+        /// The version the catalog must have (default: the one it has).
+        #[arg(long)]
+        version: Option<String>,
+        #[arg(long)]
+        from: Option<String>,
+        #[arg(long)]
+        force: bool,
+    },
+    /// Bring in the catalog's version of a node added with `node add`, keeping the app's edits.
+    Upgrade {
+        id: String,
+        #[arg(long)]
+        version: Option<String>,
+        #[arg(long)]
+        from: Option<String>,
+    },
+    /// Remove a node added with `node add` (files the app edited are kept without --force).
+    Remove {
+        id: String,
+        #[arg(long)]
+        force: bool,
+    },
+    /// Copy one of the app's nodes into a catalog folder as its own pack, after checking it is
+    /// closed, tested and self-contained; updates the catalog's `index.json` and `NODES.md`.
+    Publish {
+        id: String,
+        /// The catalog folder (a checkout of the catalog repository).
+        #[arg(long)]
+        to: PathBuf,
+        /// Default: the published version with its patch bumped, else `<major>.0.0`.
+        #[arg(long)]
+        version: Option<String>,
+        /// Search words, comma separated.
+        #[arg(long, value_delimiter = ',')]
+        keywords: Vec<String>,
+        /// The CHANGELOG line for this version.
+        #[arg(long)]
+        message: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 pub enum BlockAddTarget {
     Block {
         name: String,
@@ -602,9 +669,7 @@ pub async fn execute_cli(
         Command::Blocks {
             action: BlocksAction::List,
         } => Ok(cmd_blocks_list()),
-        Command::Catalog {
-            action: CatalogAction::Search { words, from },
-        } => cmd_catalog_search(&words, from.as_deref()),
+        Command::Catalog { .. } | Command::Node { .. } => dispatch_catalog(dir, cli.command),
         Command::Add { .. } | Command::Upgrade { .. } | Command::Remove { .. } => {
             dispatch_ejectable(dir, cli.command).await
         }
@@ -707,6 +772,51 @@ async fn dispatch_ejectable(dir: &Path, command: Command) -> Result<String, Blok
     match command {
         Command::Upgrade { target: None, args } => cmd_upgrade(dir, &args.into()).await,
         other => dispatch_block_cmd(dir, other),
+    }
+}
+
+fn dispatch_catalog(dir: &Path, command: Command) -> Result<String, BlokError> {
+    match command {
+        Command::Catalog {
+            action: CatalogAction::Search { words, from },
+        } => cmd_catalog_search(&words, from.as_deref()),
+        Command::Node { action } => dispatch_node(dir, action),
+        _ => Err(BlokError::unexpected(
+            "unexpected command in dispatch_catalog",
+            "cli",
+        )),
+    }
+}
+
+fn dispatch_node(dir: &Path, action: NodeAction) -> Result<String, BlokError> {
+    match action {
+        NodeAction::Search { words, from, json } => cmd_node_search(&words, from.as_deref(), json),
+        NodeAction::Add {
+            id,
+            version,
+            from,
+            force,
+        } => cmd_node_add(dir, &id, version.as_deref(), from.as_deref(), force),
+        NodeAction::Upgrade { id, version, from } => {
+            cmd_node_upgrade(dir, &id, version.as_deref(), from.as_deref())
+        }
+        NodeAction::Remove { id, force } => cmd_node_remove(dir, &id, force),
+        NodeAction::Publish {
+            id,
+            to,
+            version,
+            keywords,
+            message,
+        } => {
+            let to = if to.is_absolute() { to } else { dir.join(to) };
+            let options = PublishOptions {
+                to,
+                version,
+                keywords,
+                message,
+            };
+            cmd_node_publish(dir, &id, &options)
+        }
     }
 }
 

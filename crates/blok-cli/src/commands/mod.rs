@@ -17,6 +17,8 @@ pub(crate) mod managed;
 pub mod marketplace;
 pub mod migrate;
 pub mod monitor;
+pub mod node_catalog;
+pub mod node_publish;
 pub mod node_test;
 pub mod obs;
 pub mod obs_templates;
