@@ -59,6 +59,30 @@ pub struct NodeContract {
     pub connections: BTreeMap<String, ConnectionRequirement>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capability_manifest: Option<CapabilityManifestV1>,
+    /// What the node's code may reach outside its own folder: shared project modules and
+    /// third-party packages. `blokctl check` flags any other import that leaves the folder, so a
+    /// node folder can be copied into another project with exactly what it lists.
+    #[serde(default, skip_serializing_if = "NodeUses::is_empty")]
+    pub uses: NodeUses,
+}
+
+/// The dependencies a node (or a shared module) declares in `"uses"`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NodeUses {
+    /// Shared modules by id (`orders/lib@1`): a folder holding a `module.json` with that id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modules: Vec<String>,
+    /// Third-party packages (npm, `PyPI`, `RubyGems`) by name, with the version range they need.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub packages: BTreeMap<String, String>,
+}
+
+impl NodeUses {
+    /// True when nothing is declared.
+    pub fn is_empty(&self) -> bool {
+        self.modules.is_empty() && self.packages.is_empty()
+    }
 }
 
 const fn default_true() -> bool {
@@ -93,6 +117,7 @@ impl NodeContract {
             implemented: true,
             connections: BTreeMap::new(),
             capability_manifest: None,
+            uses: NodeUses::default(),
         }
     }
 
@@ -180,6 +205,14 @@ pub struct Span {
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The call's place in its run: the step path a handler's `ctx.stepKey` carries after the
+    /// run id (`charge`, `charge:validate`, `fan[1]:begin`). None for the run's own workflow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The `path` of the sub-workflow step this call runs inside (ADR 0035), so a trace nests it
+    /// under that call even when the same workflow is called twice. None at the run's top level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within: Option<String>,
 }
 
 #[cfg(test)]

@@ -1,0 +1,608 @@
+//! `blokctl test`: runs the tests every node carries beside its contract.
+//!
+//! A node folder holds `<name>.contract.json`, its handler, and `<name>.test.json`:
+//!
+//! ```json
+//! {
+//!   "node": "shop/charge@1",
+//!   "connections": { "psp": { "key": "sk_test_1" } },
+//!   "setup": [{ "sql": "INSERT INTO orders (id, total) VALUES (?, ?)", "params": ["o1", 10] }],
+//!   "cases": [
+//!     { "name": "charges", "input": { "orderId": "o1" }, "expect": { "output": { "ok": true } } },
+//!     { "name": "refuses", "input": { "orderId": "nope" }, "expect": { "error": "order_not_found" } }
+//!   ]
+//! }
+//! ```
+//!
+//! Each file runs on an engine of its own, built like `blokctl run`'s, with a fresh `SQLite`
+//! database (the project's migrations applied, then `setup`) and only the connections the file
+//! declares: a test never reads `.blok/connections.secret.json`, so it runs the same on a laptop,
+//! in CI and in the catalog. The node is called directly, in its own language's worker, so one
+//! runner covers all 13 languages. `expect.output` matches as a subset (objects may hold more
+//! keys; arrays and scalars must be equal); the contract's closed `output` schema is checked by
+//! the engine on every call anyway.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
+
+use blok_domain::{BlokError, ErrorCategory};
+use blok_engine::{CallOptions, EngineBuilder, MemorySecretStore, SqlGateway, SqlStatement};
+use blok_store_sql::SqlStore;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::commands::engine_loader::{SharedWorkers, assemble_engine};
+use crate::project::{BlokProjectConfig, cli_io, load_project_units};
+
+const SCOPE: &str = "cli.test";
+
+/// The connections a test lends its node: handle -> fields.
+type Connections = BTreeMap<String, BTreeMap<String, String>>;
+
+/// One `<name>.test.json`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeTestFile {
+    /// The node under test; defaults to the contract beside the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    #[serde(default, rename = "$schema", skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
+    /// Fake connections, by the handle the contract's `connections` names.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub connections: Connections,
+    /// Statements run once on the file's fresh database, after the migrations.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub setup: Vec<SqlStatement>,
+    pub cases: Vec<NodeTestCase>,
+}
+
+/// One case: the input, and what the node must answer.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeTestCase {
+    pub name: String,
+    #[serde(default)]
+    pub input: Value,
+    /// Replaces the file's connection of the same handle for this case.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub connections: Connections,
+    /// Statements run just before this case, after the cases above it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub setup: Vec<SqlStatement>,
+    #[serde(default)]
+    pub expect: Expectation,
+}
+
+/// What a case expects: an output (matched as a subset) or a declared error code, and the rows
+/// queries read afterwards.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Expectation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sql: Vec<SqlCheck>,
+}
+
+/// A query run after the case, and the rows it must return (each row matched as a subset).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SqlCheck {
+    pub sql: String,
+    #[serde(default)]
+    pub params: Vec<Value>,
+    pub rows: Vec<Value>,
+}
+
+/// The result of one case.
+#[derive(Debug, Clone, Serialize)]
+pub struct CaseReport {
+    pub name: String,
+    pub ok: bool,
+    pub ms: u128,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// The result of one test file.
+#[derive(Debug, Clone, Serialize)]
+pub struct FileReport {
+    pub path: String,
+    pub node: String,
+    pub cases: Vec<CaseReport>,
+}
+
+/// The result of `blokctl test`.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct TestReport {
+    pub passed: usize,
+    pub failed: usize,
+    /// Nodes in `nodes/` without a test file.
+    pub untested: Vec<String>,
+    pub files: Vec<FileReport>,
+}
+
+/// The test file that belongs beside a contract: `<name>.contract.json` -> `<name>.test.json`
+/// (`contract.json` -> `test.json` in a package folder).
+#[must_use]
+pub fn test_path_for(contract_path: &Path) -> Option<PathBuf> {
+    let name = contract_path.file_name()?.to_str()?;
+    let stem = name.strip_suffix("contract.json")?;
+    Some(contract_path.with_file_name(format!("{stem}test.json")))
+}
+
+/// `blokctl test [filter...] [--json]`: runs every node test whose node id or path contains one
+/// of `filters` (all when none). Fails with `node_tests_failed`, carrying the report, when any
+/// case fails.
+pub async fn cmd_test(
+    project_dir: &Path,
+    filters: &[String],
+    as_json: bool,
+) -> Result<String, BlokError> {
+    let project = BlokProjectConfig::load(project_dir)?;
+    let loaded = load_project_units(project_dir)?;
+    let mut report = TestReport::default();
+    let mut targets = Vec::new();
+    for (id, contract_path) in &loaded.contract_paths {
+        let Some(test_path) = test_path_for(contract_path).filter(|p| p.is_file()) else {
+            if contract_path.starts_with(project_dir.join("nodes")) {
+                report.untested.push(id.clone());
+            }
+            continue;
+        };
+        let shown = display_path(project_dir, &test_path);
+        if filters.is_empty() || filters.iter().any(|f| id.contains(f) || shown.contains(f)) {
+            targets.push((id.clone(), test_path, shown));
+        }
+    }
+    let workers = SharedWorkers::default();
+    for (id, test_path, shown) in targets {
+        let file = read_test_file(&test_path)?;
+        let file_report = run_test_file(project_dir, &project, &workers, &id, &file, shown).await;
+        report.add(file_report);
+    }
+    finish(&report, as_json)
+}
+
+/// Reads and parses one test file.
+pub fn read_test_file(path: &Path) -> Result<NodeTestFile, BlokError> {
+    let raw = std::fs::read_to_string(path).map_err(|e| cli_io("read test file", &e))?;
+    parse_test_file(&raw, &path.display().to_string())
+}
+
+/// Parses test file text; `origin` names it in errors.
+pub fn parse_test_file(raw: &str, origin: &str) -> Result<NodeTestFile, BlokError> {
+    serde_json::from_str(raw).map_err(|e| {
+        BlokError::new(
+            "invalid_node_test",
+            format!("Invalid node test {origin}: {e}"),
+            SCOPE,
+            ErrorCategory::Validation,
+        )
+    })
+}
+
+impl TestReport {
+    fn add(&mut self, file: FileReport) {
+        for case in &file.cases {
+            if case.ok {
+                self.passed += 1;
+            } else {
+                self.failed += 1;
+            }
+        }
+        self.files.push(file);
+    }
+
+    /// Human-readable lines: one per case, then the totals and the untested nodes.
+    #[must_use]
+    pub fn render(&self) -> String {
+        let mut out = String::new();
+        for file in &self.files {
+            let _ = writeln!(out, "{} ({})", file.node, file.path);
+            for case in &file.cases {
+                let mark = if case.ok { "ok  " } else { "FAIL" };
+                let _ = writeln!(out, "  {mark} {} ({} ms)", case.name, case.ms);
+                if let Some(message) = &case.message {
+                    for line in message.lines() {
+                        let _ = writeln!(out, "       {line}");
+                    }
+                }
+            }
+        }
+        let _ = writeln!(
+            out,
+            "\n{} passed, {} failed, {} test files.",
+            self.passed,
+            self.failed,
+            self.files.len()
+        );
+        if !self.untested.is_empty() {
+            let _ = writeln!(
+                out,
+                "{} nodes have no <name>.test.json: {}",
+                self.untested.len(),
+                self.untested.join(", ")
+            );
+        }
+        out
+    }
+}
+
+fn finish(report: &TestReport, as_json: bool) -> Result<String, BlokError> {
+    let text = if as_json {
+        serde_json::to_string_pretty(&report)
+            .map(|s| format!("{s}\n"))
+            .map_err(|e| BlokError::unexpected(e.to_string(), SCOPE))?
+    } else {
+        report.render()
+    };
+    if report.failed == 0 {
+        return Ok(text);
+    }
+    Err(BlokError::new(
+        "node_tests_failed",
+        format!(
+            "{} of {} node test cases failed.\n{text}",
+            report.failed,
+            report.passed + report.failed
+        ),
+        SCOPE,
+        ErrorCategory::Validation,
+    ))
+}
+
+fn display_path(project_dir: &Path, path: &Path) -> String {
+    path.strip_prefix(project_dir)
+        .unwrap_or(path)
+        .display()
+        .to_string()
+}
+
+/// Runs one file on a fresh engine and database; a file that cannot start fails as one case.
+pub(crate) async fn run_test_file(
+    project_dir: &Path,
+    project: &BlokProjectConfig,
+    workers: &SharedWorkers,
+    contract_id: &str,
+    file: &NodeTestFile,
+    path: String,
+) -> FileReport {
+    let node = file.node.clone().unwrap_or_else(|| contract_id.to_owned());
+    let started = Instant::now();
+    let cases = match TestBench::start(project_dir, project, workers, file).await {
+        Ok(bench) if node == contract_id => {
+            let mut cases = Vec::new();
+            for (index, case) in file.cases.iter().enumerate() {
+                cases.push(bench.run_case(&node, file, index, case).await);
+            }
+            bench.close();
+            cases
+        }
+        Ok(bench) => {
+            bench.close();
+            vec![failed_start(
+                started,
+                format!("the file names {node}, but the contract beside it is {contract_id}"),
+            )]
+        }
+        Err(err) => vec![failed_start(
+            started,
+            format!("[{}] {}", err.code, err.message),
+        )],
+    };
+    FileReport { path, node, cases }
+}
+
+fn failed_start(started: Instant, message: String) -> CaseReport {
+    CaseReport {
+        name: "(setup)".to_owned(),
+        ok: false,
+        ms: started.elapsed().as_millis(),
+        message: Some(message),
+    }
+}
+
+/// One file's engine and its throwaway database.
+struct TestBench {
+    engine: blok_engine::Engine,
+    database: Arc<SqlStore>,
+    db_path: PathBuf,
+}
+
+static NEXT_DB: AtomicU64 = AtomicU64::new(0);
+
+impl TestBench {
+    async fn start(
+        project_dir: &Path,
+        project: &BlokProjectConfig,
+        workers: &SharedWorkers,
+        file: &NodeTestFile,
+    ) -> Result<Self, BlokError> {
+        let db_path = std::env::temp_dir().join(format!(
+            "blok-test-{}-{}.sqlite",
+            std::process::id(),
+            NEXT_DB.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_file(&db_path);
+        let dsn = format!("sqlite://{}?mode=rwc", db_path.display());
+        let database = Arc::new(SqlStore::connect(&dsn).await?);
+        crate::commands::migrate::apply(&database, project_dir).await?;
+        run_setup(database.as_ref(), &file.setup).await?;
+        let builder = EngineBuilder::new().sql(Arc::clone(&database) as Arc<dyn SqlGateway>);
+        let secrets = test_secrets(file);
+        let assembled = assemble_engine(project_dir, project, builder, secrets, workers).await?;
+        Ok(Self {
+            engine: assembled.engine,
+            database,
+            db_path,
+        })
+    }
+
+    async fn run_case(
+        &self,
+        node: &str,
+        file: &NodeTestFile,
+        index: usize,
+        case: &NodeTestCase,
+    ) -> CaseReport {
+        let started = Instant::now();
+        let message = self.case_outcome(node, file, index, case).await.err();
+        CaseReport {
+            name: case.name.clone(),
+            ok: message.is_none(),
+            ms: started.elapsed().as_millis(),
+            message,
+        }
+    }
+
+    async fn case_outcome(
+        &self,
+        node: &str,
+        file: &NodeTestFile,
+        index: usize,
+        case: &NodeTestCase,
+    ) -> Result<(), String> {
+        run_setup(self.database.as_ref(), &case.setup)
+            .await
+            .map_err(|e| format!("setup failed: [{}] {}", e.code, e.message))?;
+        let options = CallOptions {
+            connect: case_bindings(file, index, case),
+            ..CallOptions::default()
+        };
+        let answer = self
+            .engine
+            .call_with_options(node, case.input.clone(), options)
+            .await;
+        check_answer(&case.expect, answer)?;
+        for check in &case.expect.sql {
+            self.check_rows(check).await?;
+        }
+        Ok(())
+    }
+
+    async fn check_rows(&self, check: &SqlCheck) -> Result<(), String> {
+        let statement = SqlStatement {
+            sql: check.sql.clone(),
+            params: check.params.clone(),
+            expect: None,
+        };
+        let results = self.database.read(&[statement]).await.map_err(|e| {
+            format!(
+                "sql check `{}` failed: [{}] {}",
+                check.sql, e.code, e.message
+            )
+        })?;
+        let rows: Vec<Value> = results
+            .into_iter()
+            .flat_map(|r| r.rows)
+            .map(Value::Object)
+            .collect();
+        subset_mismatch(
+            &Value::Array(check.rows.clone()),
+            &Value::Array(rows.clone()),
+            "rows",
+        )
+        .map_or(Ok(()), |why| {
+            Err(format!(
+                "sql check `{}`: {why}\n  got rows: {}",
+                check.sql,
+                json!(rows)
+            ))
+        })
+    }
+
+    fn close(self) {
+        drop(self.engine);
+        let path = self.db_path;
+        drop(self.database);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+}
+
+/// Every connection the file or a case declares: the file's under its handle, a case's under an
+/// alias of its own, so it replaces the file's only for that case.
+fn test_secrets(file: &NodeTestFile) -> MemorySecretStore {
+    let mut store = MemorySecretStore::new();
+    for (handle, fields) in &file.connections {
+        store.insert(handle.clone(), fields.clone());
+    }
+    for (index, case) in file.cases.iter().enumerate() {
+        for (handle, fields) in &case.connections {
+            store.insert(case_alias(index, handle), fields.clone());
+        }
+    }
+    store
+}
+
+fn case_alias(index: usize, handle: &str) -> String {
+    format!("case{index}:{handle}")
+}
+
+/// The handle -> alias map a case's call binds: its own connections first, then the file's.
+fn case_bindings(
+    file: &NodeTestFile,
+    index: usize,
+    case: &NodeTestCase,
+) -> BTreeMap<String, String> {
+    let mut bindings: BTreeMap<String, String> = file
+        .connections
+        .keys()
+        .map(|handle| (handle.clone(), handle.clone()))
+        .collect();
+    for handle in case.connections.keys() {
+        bindings.insert(handle.clone(), case_alias(index, handle));
+    }
+    bindings
+}
+
+async fn run_setup(database: &SqlStore, statements: &[SqlStatement]) -> Result<(), BlokError> {
+    for statement in statements {
+        database.run(std::slice::from_ref(statement)).await?;
+    }
+    Ok(())
+}
+
+/// Compares the node's answer with the case's expectation.
+fn check_answer(expect: &Expectation, answer: Result<Value, BlokError>) -> Result<(), String> {
+    match (answer, &expect.error) {
+        (Ok(output), Some(code)) => Err(format!(
+            "expected error `{code}`, the node answered: {output}"
+        )),
+        (Err(err), Some(code)) if &err.code == code => Ok(()),
+        (Err(err), Some(code)) => Err(format!(
+            "expected error `{code}`, got [{}] {}",
+            err.code, err.message
+        )),
+        (Err(err), None) => Err(format!("the node failed: [{}] {}", err.code, err.message)),
+        (Ok(output), None) => match &expect.output {
+            Some(want) => subset_mismatch(want, &output, "output")
+                .map_or(Ok(()), |why| Err(format!("{why}\n  got: {output}"))),
+            None => Ok(()),
+        },
+    }
+}
+
+/// Where `got` differs from `want`, or `None` when it matches: objects in `want` may leave keys
+/// out, arrays must have the same length with each item matching, scalars must be equal.
+#[must_use]
+pub fn subset_mismatch(want: &Value, got: &Value, at: &str) -> Option<String> {
+    match (want, got) {
+        (Value::Object(want_map), Value::Object(got_map)) => want_map.iter().find_map(|(k, w)| {
+            let path = format!("{at}.{k}");
+            match got_map.get(k) {
+                Some(g) => subset_mismatch(w, g, &path),
+                None => Some(format!("{path}: missing (want {w})")),
+            }
+        }),
+        (Value::Array(want_items), Value::Array(got_items)) => {
+            if want_items.len() != got_items.len() {
+                return Some(format!(
+                    "{at}: want {} items, got {}",
+                    want_items.len(),
+                    got_items.len()
+                ));
+            }
+            want_items
+                .iter()
+                .zip(got_items)
+                .enumerate()
+                .find_map(|(i, (w, g))| subset_mismatch(w, g, &format!("{at}[{i}]")))
+        }
+        _ if numbers_equal(want, got) || want == got => None,
+        _ => Some(format!("{at}: want {want}, got {got}")),
+    }
+}
+
+/// `1` and `1.0` are the same number to a test (languages differ in how they print them).
+fn numbers_equal(want: &Value, got: &Value) -> bool {
+    match (want.as_f64(), got.as_f64()) {
+        (Some(w), Some(g)) => want.is_number() && got.is_number() && (w - g).abs() < f64::EPSILON,
+        _ => false,
+    }
+}
+
+/// The starter test `blokctl new node` writes beside the starter handler, which answers
+/// `{ "ok": true, "echo": input }`. Written by hand so `node` comes first.
+#[must_use]
+pub fn starter_test(node_id: &str) -> String {
+    let node = Value::String(node_id.to_owned());
+    format!(
+        r#"{{
+  "node": {node},
+  "cases": [
+    {{
+      "name": "answers ok and echoes its input",
+      "input": {{ "hello": "blok" }},
+      "expect": {{ "output": {{ "ok": true, "echo": {{ "hello": "blok" }} }} }}
+    }}
+  ]
+}}
+"#
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_matches_as_a_subset() {
+        let want = json!({ "ok": true, "items": [{ "id": 1 }] });
+        let got = json!({ "ok": true, "extra": 3, "items": [{ "id": 1.0, "name": "a" }] });
+        assert_eq!(subset_mismatch(&want, &got, "output"), None);
+        let missing = subset_mismatch(&json!({ "id": "x" }), &json!({}), "output");
+        assert_eq!(missing.as_deref(), Some("output.id: missing (want \"x\")"));
+        let short = subset_mismatch(&json!([1, 2]), &json!([1]), "output");
+        assert_eq!(short.as_deref(), Some("output: want 2 items, got 1"));
+    }
+
+    #[test]
+    fn an_expected_error_must_be_the_declared_code() {
+        let expect = Expectation {
+            error: Some("not_found".into()),
+            ..Expectation::default()
+        };
+        let err = BlokError::new("not_found", "gone", "x@1", ErrorCategory::NotFound);
+        assert!(check_answer(&expect, Err(err)).is_ok());
+        assert!(check_answer(&expect, Ok(json!({ "ok": true }))).is_err());
+        let other = BlokError::new("boom", "gone", "x@1", ErrorCategory::NotFound);
+        assert!(check_answer(&expect, Err(other)).is_err());
+    }
+
+    #[test]
+    fn the_test_file_sits_beside_its_contract() {
+        let path = Path::new("nodes/v1/charge/charge.contract.json");
+        assert_eq!(
+            test_path_for(path),
+            Some(PathBuf::from("nodes/v1/charge/charge.test.json"))
+        );
+        assert_eq!(
+            test_path_for(Path::new(".blok/packages/x/contract.json")),
+            Some(PathBuf::from(".blok/packages/x/test.json"))
+        );
+    }
+
+    #[test]
+    fn the_starter_test_parses_and_names_its_node() {
+        let file = parse_test_file(&starter_test("shop/charge@1"), "starter");
+        assert!(
+            file.is_ok_and(|f| f.node.as_deref() == Some("shop/charge@1") && f.cases.len() == 1)
+        );
+    }
+
+    #[test]
+    fn unknown_keys_in_a_test_file_are_refused() {
+        let err = parse_test_file(r#"{ "cases": [], "casez": [] }"#, "t.json");
+        assert!(err.is_err_and(|e| e.code == "invalid_node_test"));
+    }
+}

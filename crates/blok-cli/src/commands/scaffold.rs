@@ -7,6 +7,7 @@ use blok_domain::{BlokError, EnabledRuntimeConfig, ErrorCategory, normalize_runt
 use blok_registry::validate_path_segment;
 use serde_json::json;
 
+use crate::commands::node_test::starter_test;
 use crate::commands::scaffold_templates::render_node_template;
 use crate::project::{
     BlokProjectConfig, cli_io, load_project_units, sanitize_slug, write_dynamic_workflow_schema,
@@ -43,7 +44,8 @@ pub fn cmd_new_node(project_dir: &Path, node_id: &str, runtime: &str) -> Result<
             "additionalProperties": false
         },
         "errors": [],
-        "effects": []
+        "effects": [],
+        "reuse": { "checked": [], "why": "" }
     });
     let contract_json = serde_json::to_string_pretty(&contract_val)
         .map_err(|e| BlokError::unexpected(e.to_string(), "cli.new"))?;
@@ -51,15 +53,18 @@ pub fn cmd_new_node(project_dir: &Path, node_id: &str, runtime: &str) -> Result<
     std::fs::write(&contract_path, format!("{contract_json}\n"))
         .map_err(|e| cli_io("write contract", &e))?;
     std::fs::write(&handler_path, rendered.source).map_err(|e| cli_io("write node handler", &e))?;
+    let test_path = dir.join(format!("{stem}.test.json"));
+    std::fs::write(&test_path, starter_test(node_id)).map_err(|e| cli_io("write node test", &e))?;
 
     let loaded = load_project_units(project_dir)?;
     let _ = write_dynamic_workflow_schema(project_dir, &loaded.contracts);
 
     let mut out = format!(
-        "Created node \"{node_id}\" ({}):\n  - {}\n  - {}\n",
+        "Created node \"{node_id}\" ({}):\n  - {}\n  - {}\n  - {} (run it: blokctl test {node_id})\n",
         rendered.runtime_id,
         contract_path.display(),
-        handler_path.display()
+        handler_path.display(),
+        test_path.display()
     );
     if enable_runtime(project_dir, rendered.runtime_id) {
         let _ = writeln!(
@@ -81,8 +86,12 @@ pub fn cmd_new_node(project_dir: &Path, node_id: &str, runtime: &str) -> Result<
             "Compiled into .blok/build/ on first use (warmed when `blokctl dev`/`serve` boots); rebuilt only when a handler changes."
         );
     }
+    out.push_str(REUSE_NOTE);
     Ok(out)
 }
+
+/// Printed after `new node`: the node is not done until its contract answers "does this exist?".
+const REUSE_NOTE: &str = "Reuse first: before writing this handler, check the built-in nodes (db/query@1, db/write@1, http/request@1, queue/enqueue@1, render/template@1, data/map@1, ...), `blokctl blocks list` and `blokctl node search <words>`. Then fill the contract's \"reuse\": { \"checked\": [..], \"why\": \"..\" }, or delete this node; `blokctl doctor --reuse` fails until it says why.\n";
 
 /// The folder for a new node: flat (`nodes/v1/<name>/`) while the project is small, grouped by
 /// domain (`nodes/v1/<domain>/<name>/`) past [`GROUPING_THRESHOLD`] or when another domain's node
