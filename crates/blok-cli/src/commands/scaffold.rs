@@ -43,7 +43,8 @@ pub fn cmd_new_node(project_dir: &Path, node_id: &str, runtime: &str) -> Result<
             "additionalProperties": false
         },
         "errors": [],
-        "effects": []
+        "effects": [],
+        "reuse": { "checked": [], "why": "" }
     });
     let contract_json = serde_json::to_string_pretty(&contract_val)
         .map_err(|e| BlokError::unexpected(e.to_string(), "cli.new"))?;
@@ -81,8 +82,12 @@ pub fn cmd_new_node(project_dir: &Path, node_id: &str, runtime: &str) -> Result<
             "Compiled into .blok/build/ on first use (warmed when `blokctl dev`/`serve` boots); rebuilt only when a handler changes."
         );
     }
+    out.push_str(REUSE_NOTE);
     Ok(out)
 }
+
+/// Printed after `new node`: the node is not done until its contract answers "does this exist?".
+const REUSE_NOTE: &str = "Reuse first: before writing this handler, check the built-in nodes (db/query@1, db/write@1, http/request@1, queue/enqueue@1, render/template@1, data/map@1, ...), `blokctl blocks list` and `blokctl node search <words>`. Then fill the contract's \"reuse\": { \"checked\": [..], \"why\": \"..\" }, or delete this node; `blokctl doctor --reuse` fails until it says why.\n";
 
 /// The folder for a new node: flat (`nodes/v1/<name>/`) while the project is small, grouped by
 /// domain (`nodes/v1/<domain>/<name>/`) past [`GROUPING_THRESHOLD`] or when another domain's node
