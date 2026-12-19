@@ -1,0 +1,60 @@
+{
+  "node": "crypto/hmac-verify@1",
+  "connections": {
+    "key": {
+      "secret": "key-key-key-key"
+    }
+  },
+  "cases": [
+    {
+      "name": "a good signature",
+      "input": {
+        "value": "{\"id\":\"evt_1\"}",
+        "signature": "sha256=5105C03BED27C086D1A3E1F68BF46EBAA0224FB9EBB1F346DACA9DD943A0DE1F",
+        "prefix": "sha256="
+      },
+      "expect": {
+        "output": {
+          "valid": true
+        }
+      }
+    },
+    {
+      "name": "a changed body",
+      "input": {
+        "value": "{\"id\":\"evt_2\"}",
+        "signature": "5105c03bed27c086d1a3e1f68bf46ebaa0224fb9ebb1f346daca9dd943a0de1f"
+      },
+      "expect": {
+        "output": {
+          "valid": false
+        }
+      }
+    },
+    {
+      "name": "not even hex",
+      "input": {
+        "value": "x",
+        "signature": "nothex"
+      },
+      "expect": {
+        "output": {
+          "valid": false
+        }
+      }
+    },
+    {
+      "name": "no secret",
+      "input": {
+        "value": "x",
+        "signature": "5105c03bed27c086d1a3e1f68bf46ebaa0224fb9ebb1f346daca9dd943a0de1f"
+      },
+      "connections": {
+        "key": {}
+      },
+      "expect": {
+        "error": "key_missing"
+      }
+    }
+  ]
+}

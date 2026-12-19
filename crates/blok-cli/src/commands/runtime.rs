@@ -34,6 +34,19 @@ const STARTER_CONTRACT: &str = r#"{
 }
 "#;
 
+/// The starter node's own test, run by `blokctl test`.
+const STARTER_TEST: &str = r#"{
+  "node": "demo/greet@1",
+  "cases": [
+    {
+      "name": "greets by name",
+      "input": { "name": "Blok" },
+      "expect": { "output": { "greeting": "Hello, Blok!" } }
+    }
+  ]
+}
+"#;
+
 const STARTER_WORKFLOW: &str = r#"{
   "$schema": "../../../.blok/project-workflow.schema.json",
   "name": "Hello",
@@ -123,6 +136,7 @@ fn init_project(
     BlokProjectConfig {
         name: name.to_owned(),
         version: "0.1.0".to_owned(),
+        blok: Some(env!("CARGO_PKG_VERSION").to_owned()),
         runtimes: rt_cfg.clone(),
         observability: ProjectObservabilityConfig::default(),
         defaults: ProjectDefaultsConfig::default(),
@@ -130,6 +144,7 @@ fn init_project(
         env: Vec::new(),
         retention: None,
         redact: Vec::new(),
+        isolation: None,
     }
     .save(project_dir)?;
     write_starter_files(project_dir, starter)?;
@@ -198,6 +213,11 @@ fn write_starter_files(
         STARTER_CONTRACT,
     )
     .map_err(|e| cli_io("write starter contract", &e))?;
+    std::fs::write(
+        project_dir.join("nodes/v1/greet/greet.test.json"),
+        STARTER_TEST,
+    )
+    .map_err(|e| cli_io("write starter test", &e))?;
     if let Some((_, ext, source)) = starter {
         std::fs::write(
             project_dir.join(format!("nodes/v1/greet/greet.{ext}")),
@@ -365,9 +385,30 @@ pub fn cmd_doctor(project_dir: &Path, probe: &dyn HostBinaryProbe) -> Result<Str
     }
 
     Ok(format!(
-        "Doctor OK: {} runtime(s) ready, {} contract(s), {} workflow(s), lockfile verified.\n",
+        "Doctor OK: {} runtime(s) ready, {} contract(s), {} workflow(s), lockfile verified.\n{}",
         readiness.runtimes.len(),
         loaded.contracts.len(),
-        loaded.workflows.len()
+        loaded.workflows.len(),
+        version_note(&project)
     ))
+}
+
+/// When blok.json names another BLOK release than this `blokctl`, what to run.
+fn version_note(project: &BlokProjectConfig) -> String {
+    use crate::commands::release_notes::{CURRENT, Version};
+    let here = Version::parse(CURRENT);
+    match project.blok.as_deref().map(|v| (v, Version::parse(v))) {
+        None => format!(
+            "Note: blok.json does not say which BLOK release it is on; `blokctl upgrade --from \
+             <version>` upgrades it to {CURRENT} and records it.\n"
+        ),
+        Some((raw, Some(v))) if Some(&v) < here.as_ref() => format!(
+            "Note: this project is on BLOK {raw}; this blokctl is {CURRENT}. Run `blokctl upgrade`.\n"
+        ),
+        Some((raw, Some(v))) if Some(&v) > here.as_ref() => format!(
+            "Note: this project is on BLOK {raw}, newer than this blokctl ({CURRENT}). Run \
+             `blokctl upgrade` to install it.\n"
+        ),
+        _ => String::new(),
+    }
 }

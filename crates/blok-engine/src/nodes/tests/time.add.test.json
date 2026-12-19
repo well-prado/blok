@@ -1,0 +1,14 @@
+{
+  "node": "time/add@1",
+  "cases": [
+    { "name": "30 days after a date", "input": { "date": "2026-12-19T14:00:00Z", "days": 30 },
+      "expect": { "output": { "iso": "2027-01-18T14:00:00.000Z", "unixMs": 1800280800000, "date": "2027-01-18" } } },
+    { "name": "a month from 31 January ends in February", "input": { "date": "2027-01-31", "months": 1 },
+      "expect": { "output": { "date": "2027-02-28" } } },
+    { "name": "going back in São Paulo", "input": { "date": "2026-12-19", "days": -1, "hours": 9, "timezone": "America/Sao_Paulo" },
+      "expect": { "output": { "iso": "2026-12-18T09:00:00.000-03:00", "date": "2026-12-18" } } },
+    { "name": "milliseconds in", "input": { "date": 0, "seconds": 90 },
+      "expect": { "output": { "iso": "1970-01-01T00:01:30.000Z" } } },
+    { "name": "not a date", "input": { "date": "19/12/2026", "days": 1 }, "expect": { "error": "invalid_date" } }
+  ]
+}

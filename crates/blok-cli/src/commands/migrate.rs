@@ -101,7 +101,7 @@ fn has_no_sql(sql: &str) -> bool {
 }
 
 /// Applies the pending migrations and returns their names.
-async fn apply(store: &SqlStore, project_dir: &Path) -> Result<Vec<String>, BlokError> {
+pub(crate) async fn apply(store: &SqlStore, project_dir: &Path) -> Result<Vec<String>, BlokError> {
     let files = load(project_dir)?;
     if let Some(empty) = files.iter().find(|f| has_no_sql(&f.sql)) {
         return Err(invalid(

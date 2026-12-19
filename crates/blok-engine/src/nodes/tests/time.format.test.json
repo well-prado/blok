@@ -1,0 +1,10 @@
+{
+  "node": "time/format@1",
+  "cases": [
+    { "name": "a Brazilian date and time", "input": { "date": "2026-12-19T14:00:00Z", "format": "%d/%m/%Y %H:%M", "timezone": "America/Sao_Paulo" },
+      "expect": { "output": { "text": "19/12/2026 11:00" } } },
+    { "name": "names in English", "input": { "date": "2026-12-19", "format": "%A, %B %-d" },
+      "expect": { "output": { "text": "Saturday, December 19" } } },
+    { "name": "an unknown code", "input": { "date": "2026-12-19", "format": "%Q" }, "expect": { "error": "invalid_format" } }
+  ]
+}
