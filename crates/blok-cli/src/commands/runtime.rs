@@ -1,5 +1,6 @@
 //! `blokctl init`, `runtime list|add|remove`, and `doctor` commands (modular pluggable runtimes!).
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Component, Path};
 
@@ -31,6 +32,19 @@ const STARTER_CONTRACT: &str = r#"{
     "required": ["greeting"],
     "additionalProperties": false
   }
+}
+"#;
+
+/// The starter node's own test, run by `blokctl test`.
+const STARTER_TEST: &str = r#"{
+  "node": "demo/greet@1",
+  "cases": [
+    {
+      "name": "greets by name",
+      "input": { "name": "Blok" },
+      "expect": { "output": { "greeting": "Hello, Blok!" } }
+    }
+  ]
 }
 "#;
 
@@ -131,6 +145,8 @@ fn init_project(
         env: Vec::new(),
         retention: None,
         redact: Vec::new(),
+        isolation: None,
+        services: BTreeMap::new(),
     }
     .save(project_dir)?;
     write_starter_files(project_dir, starter)?;
@@ -199,6 +215,11 @@ fn write_starter_files(
         STARTER_CONTRACT,
     )
     .map_err(|e| cli_io("write starter contract", &e))?;
+    std::fs::write(
+        project_dir.join("nodes/v1/greet/greet.test.json"),
+        STARTER_TEST,
+    )
+    .map_err(|e| cli_io("write starter test", &e))?;
     if let Some((_, ext, source)) = starter {
         std::fs::write(
             project_dir.join(format!("nodes/v1/greet/greet.{ext}")),

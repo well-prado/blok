@@ -403,6 +403,19 @@ impl RunJournal for MemoryStore {
         Ok(())
     }
 
+    async fn redact_finished_input(&self, run_id: &str, input: &Value) -> Result<(), BlokError> {
+        let mut st = self.write()?;
+        if let Some(run) = st.runs.get_mut(run_id)
+            && matches!(
+                run.status,
+                RunStatus::Completed | RunStatus::Failed | RunStatus::Compensated
+            )
+        {
+            run.input = input.clone();
+        }
+        Ok(())
+    }
+
     async fn append_event(&self, event: &RunEvent) -> Result<(), BlokError> {
         let mut st = self.write()?;
         st.fenced(&Fence {

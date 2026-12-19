@@ -1,0 +1,7 @@
+{
+  "node": "id/uuid@1",
+  "cases": [
+    { "name": "a v4 id", "input": {}, "expect": { "output": {} } },
+    { "name": "a v7 id with a prefix and no dashes", "input": { "version": 7, "prefix": "ord_", "dashes": false }, "expect": { "output": {} } }
+  ]
+}

@@ -90,10 +90,12 @@ blokctl runtime add go --endpoint http://127.0.0.1:9001
 
 ## Step 3 — Author Custom Nodes (Best Practices)
 
+**Does it already exist? (reuse ladder, before any `blokctl new node`)** Stop at the first rung that fits: (1) a built-in node: `db/query@1` / `db/write@1` for SQL on the project database (`queries/<name>.sql`), `http/request@1` for an HTTP call, `queue/enqueue@1` for a job, `render/template@1` for HTML/text, `data/map@1` to reshape data, `run/signal@1` to wake a run (`blokctl doctor --reuse` prints the full list); (2) an official block (`blokctl blocks list`, `blokctl add block @blok/<name>`); (3) a tested catalog node or connector (`blokctl node search <words>`, `blokctl catalog search <words>`); (4) a node this project already has (look in `nodes/` before adding a twin). Only then write a node, one operation per node, and answer in its contract: `"reuse": { "checked": ["db/query@1", "node search: stripe"], "why": "why none fits" }` (`blokctl new node` writes it empty). `blokctl doctor --reuse` fails while a custom node looks like a built-in, a block or a catalog connector, duplicates another node, packs several operations behind an `op` input, or has no `why`; run it after every node you add (`--json` for tools).
+
 Always scaffold first so the contract, handler, and `.blok/project-workflow.schema.json` stay in sync:
 
 ```bash
-blokctl new node <domain>/<name>@1 --runtime nodejs   # creates .contract.json + .mjs
+blokctl new node <domain>/<name>@1 --runtime nodejs   # creates .contract.json + .mjs + .test.json
 blokctl new node <domain>/<name>@1 --runtime bun      # creates .contract.json + .ts
 blokctl new node <domain>/<name>@1 --runtime python3  # creates .contract.json + .py
 blokctl new node <domain>/<name>@1 --runtime go       # also rust, java, kotlin, csharp, php, ruby, elixir, swift, dart (local workers)
@@ -107,6 +109,26 @@ Every node lives in its own dedicated folder under `nodes/v<major>/`, co-locatin
 - **> 20 nodes in project (or official domain blocks):** `nodes/v1/<group>/<node-name>/<node-name>.contract.json` + `<node-name>.<ext>`
 
 `blokctl new node` automatically switches from flat `nodes/v1/<name>/` to grouped `nodes/v1/<group>/<name>/` once the project has more than 20 nodes.
+
+### Every Node Carries Its Tests (`<name>.test.json`)
+
+`blokctl new node` writes `<name>.test.json` beside the contract. Keep it, and add a case for each declared error and each effect:
+
+```json
+{
+  "node": "shop/pay@1",
+  "connections": { "psp": { "key": "sk_test_1" } },
+  "setup": [{ "sql": "INSERT INTO orders (id, total) VALUES (?, ?)", "params": ["o1", 10] }],
+  "cases": [
+    { "name": "pays", "input": { "orderId": "o1" },
+      "expect": { "output": { "ok": true },
+                  "sql": [{ "sql": "SELECT paid FROM orders WHERE id = ?", "params": ["o1"], "rows": [{ "paid": 1 }] }] } },
+    { "name": "refuses an unknown order", "input": { "orderId": "zz" }, "expect": { "error": "order_not_found" } }
+  ]
+}
+```
+
+`blokctl test [<node id or path>...] [--json]` calls each node directly in its own language's worker, on a fresh SQLite database with the project's migrations applied and then `setup`, with only the connections the file declares (never `.blok/connections.secret.json`). `"output"` and rows match as a subset. A case may add its own `"connections"` and `"setup"`. The command fails when a case fails and lists nodes without a test; run it after every node edit.
 
 ### Contract Rules (`nodes/v1/[<group>/]<name>/<name>.contract.json`)
 
@@ -152,6 +174,7 @@ Every node lives in its own dedicated folder under `nodes/v<major>/`, co-locatin
    Read them via `ctx.connections.payments.apiKey` (JS/TS) or `ctx["connections"]["payments"]["apiKey"]` (Python).
 5. **Single purpose & JSON-only I/O:** Keep each node focused on one responsibility; return plain JSON-serializable objects matching `output`.
 6. **Logging:** `console.log` / `print` / `puts` / `fmt.Println` / `println!` go to `stderr`: protocol frames start with `\x1e`, so user output can never corrupt the NDJSON channel.
+7. **Isolated node folder:** A node's code imports only files in its own folder and what its contract declares in `"uses": { "modules": ["orders/lib@1"], "packages": { "zod": "^3.23.0" } }`. Code shared by several nodes is a module: a folder under `nodes/` or `lib/` with a `module.json` (`{ "id": "orders/lib@1", "uses": {..} }`), listed by id in `uses.modules`. `blokctl check` warns about any other import that leaves the folder (`../../lib`, a path alias, `sys.path`); `"isolation": "strict"` in `blok.json` makes it an error. Copy a node into another project with exactly the modules and packages it lists.
 
 ### Handler Templates
 
@@ -260,12 +283,13 @@ blokctl new workflow orders/create --method POST --path /orders --node orders/cr
 ### Workflow Rules (Enforced Statically by `blokctl check`)
 
 1. **Schema binding:** Always keep `"$schema": "../.blok/project-workflow.schema.json"`.
-2. **Interpolation syntax:** Use `${request.body.*}`, `${request.params.*}`, `${request.query.*}`, `${request.headers.*}`, `${auth.subject}`, `${auth.tenantId}`, `${<stepName>.<field>}`. Never use legacy `"js/ctx..."` or `${ctx...}` strings.
-3. **Auth safety:** Any reference to `${auth.*}` REQUIRES `"auth": { "mode": "required" }` on the trigger — public routes referencing `${auth.*}` fail `blokctl check`.
+2. **Interpolation syntax:** Use `${request.body.*}`, `${request.params.*}`, `${request.query.*}`, `${request.headers.*}`, `${request.ip}` (http routes: the caller's address, the peer or the last `X-Forwarded-For` entry a private-network proxy added), `${auth.subject}`, `${auth.tenantId}`, `${<stepName>.<field>}`. Never use legacy `"js/ctx..."` or `${ctx...}` strings.
+3. **Auth safety:** Any reference to `${auth.*}` REQUIRES `"auth": { "mode": "required" }` on the trigger — public routes referencing `${auth.*}` fail `blokctl check`. With `"mode": "optional"` an anonymous caller's `${auth}` is null and its fields read as null (`"if": "${auth.subject} == null"`).
 4. **S10 connection binding:** If a node declares a required connection handle (`payments`), the step MUST bind it in `"connect": { "payments": "<saved-alias>" }`.
 5. **Transactions & side effects:** A `transaction` block is one database transaction (ADR 0027): inside it only nodes whose `effects` are `db` or `db.read`, and no `wait`; `blokctl check` refuses anything else. Use `undo` compensation steps or enqueue async work via `@blok/queue`. Inside a node, `ctx.sql([{ sql, params, expect: { rows: 1 } }])` rolls the whole list back with `sql_expect_failed` when a statement touches another row count.
    - **Money routes:** set `"idempotency": { "required": true }` and `"rateLimit": { "limit": 10, "per": "1m" }` on the `http` trigger (ADR 0028), and pass `ctx.stepKey` (`<runId>:<step path>`, stable across retries and replays) to the provider as the idempotency key of each charge. Add sensitive key names to blok.json `"redact"` (ADR 0030).
    - **Agent tools:** an agent tool (`"trigger": { "mcp": { "description": "..", "auth": { "mode": "optional" }, "rateLimit": { "limit": 60, "per": "1m" } } }`, served on `POST /mcp`) reads `${request.body.*}` and `${request.headers.*}` (an API key the app resolves itself), never `query` or `params`, and a tool that moves money sets `"idempotent": true` (the same caller with the same arguments gets the same run; a run that waits or retries answers `{"status", "runId"}`, not an error).
+   - **Workflow as a step:** A step whose `node` is a workflow id (`{ "name": "pay", "node": "workflows/billing/charge@1", "inputs": {..} }`) runs that workflow inside the run (ADR 0035): `inputs` become its `request.body`, its `result` is the step's output, its steps are keyed `pay:<step>` so a resume skips what it finished, its undos run with the caller's only when the run fails for good, and its spans nest under the call. Write a repeated flow once as a workflow (no trigger keeps it internal) instead of copying its steps.
 6. **Webhooks & Signatures:** For inbound provider webhooks, configure `"signature"` (`stripe`, `github`, `slack`, `hmac`) on the HTTP trigger; never verify signatures manually inside business nodes.
 7. **Durable Waits & Scheduling:** Use `wait` steps for durable pauses (persisted in SQLite/PostgreSQL and resumed via `POST /__blok/runs/:id/replay` or wakeup pollers) and `cron` / `queue` triggers for background work.
 
@@ -279,6 +303,7 @@ Never finish a change without running these commands and confirming exit code `0
 blokctl check              # Static contract, reference, auth, connection, and transaction check
 blokctl doctor             # Verifies host runtimes, blok.lock SRI integrity, and all workflows
 blokctl upgrade --check    # Newer BLOK release? What it changes here; `blokctl upgrade` applies it (binary, blocks, connectors, AGENTS.md/CLAUDE.md, deploy files; edits kept)
+blokctl doctor --reuse     # Reuse lint: fails while a custom node duplicates a built-in, block or catalog node, or has no "reuse"."why"
 blokctl openapi            # Confirms OpenAPI 3.1 contract matches expected routes & errors
 blokctl run <id> --input '{}'   # Fast direct execution test of a node or workflow
 blokctl dev --port 3000    # Live server: HTTP + OpenAPI (/openapi.json) + MCP (/mcp) + Studio (/__blok) + SQLite (.blok/dev.sqlite)
@@ -307,6 +332,25 @@ When deploying to production or serverless platforms:
    - Reads `PORT` (default `8080`), `DATABASE_URL` (PostgreSQL or SQLite), `BLOK_JWT_SECRET` (HS256 JWT bearer verification; fails closed on boot if any route requires auth and no secret is provided; also bound as the `jwt` connection, so the `@blok/auth` login signs tokens with it unless the project binds its own), and `BLOK_CONNECTIONS_JSON` / `BLOK_CONN_<ALIAS>__<FIELD>` for production S10 secrets.
    - Pass `--workers` to enable the cooperative background loop for durable `wait` wakeups and `DispatchStore` queue workers.
    - Rejects `Bearer dev:*` tokens, disables Studio by default (enable only with `--studio`), and drains in-flight requests cleanly on `SIGTERM` / `SIGINT`.
+
+### A project of services (ADR 0038)
+
+When the system is more than one app (an `api` in front, a `payments` service behind it), make the
+root `blok.json` list them and give each its own folder, a BLOK app of its own:
+
+```json
+{ "name": "shop", "version": "0.1.0",
+  "services": { "api": { "path": "services/api", "public": true }, "payments": { "path": "services/payments" } } }
+```
+
+- `blokctl check`, `blokctl dev` and `blokctl cloud deploy` at the root take every service. `dev` runs
+  each on its own port (`port`, else the next free one) and sets `BLOK_SERVICE_<NAME>_URL` of all of
+  them; BLOK Cloud runs one app per service, and only `"public": true` ones get a public URL.
+- One service calls another with `http/request@1` by name, never by address:
+  `{ "service": "payments", "path": "/charges", "method": "POST", "idempotencyHeader": "Idempotency-Key" }`.
+  `blokctl check` refuses a name the project does not declare.
+- Every request carries the run's `traceparent`, so the service called is one trace with its caller
+  (a child of the caller's run); a handler making its own call sends `ctx.traceparent`.
 
 ---
 

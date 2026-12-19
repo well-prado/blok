@@ -27,6 +27,8 @@ export interface HttpOptions {
 export interface McpOptions { tool?: string; description?: string; auth?: AuthMode; rateLimit?: RateLimit; idempotent?: boolean }
 export interface Request<Body> {
   body: Body; params: Record<string, string>; query: Record<string, string>; headers: Record<string, string>;
+  /** The caller's address on an http route: the peer, or the entry a private-network proxy added to X-Forwarded-For. */
+  ip: string;
 }
 export interface Auth { subject: string; roles: string[]; scopes: string[] }
 export interface Signal<T> { payload: T; at: number }

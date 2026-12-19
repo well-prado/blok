@@ -1,0 +1,11 @@
+{
+  "node": "validate/email@1",
+  "cases": [
+    { "name": "normalized", "input": { "email": "  Maria.Silva+promo@Gmail.COM " },
+      "expect": { "output": { "valid": true, "email": "maria.silva+promo@gmail.com", "domain": "gmail.com" } } },
+    { "name": "no at sign", "input": { "email": "maria.gmail.com" }, "expect": { "output": { "valid": false, "reason": "no_at" } } },
+    { "name": "a domain with no dot", "input": { "email": "maria@localhost" }, "expect": { "output": { "valid": false, "reason": "domain" } } },
+    { "name": "two dots in a row", "input": { "email": "maria..silva@x.com" }, "expect": { "output": { "valid": false, "reason": "local_part" } } },
+    { "name": "empty", "input": { "email": "" }, "expect": { "output": { "valid": false, "email": "", "reason": "empty" } } }
+  ]
+}

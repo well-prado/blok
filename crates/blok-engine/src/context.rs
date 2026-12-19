@@ -32,6 +32,9 @@ pub struct NodeContext {
     pub step_starts: u32,
     /// The project database, only for nodes whose contract declares `effects: ["db"]` (ADR 0020).
     pub sql: Option<Arc<dyn SqlGateway>>,
+    /// The W3C `traceparent` of the run's execution (ADR 0031): a call to another service sends
+    /// it, so that service's run joins this trace as a child. None outside a run.
+    pub traceparent: Option<String>,
 }
 
 impl std::fmt::Debug for NodeContext {
@@ -58,6 +61,7 @@ impl NodeContext {
             attempt: 1,
             step_starts: 1,
             sql: None,
+            traceparent: None,
         }
     }
 
@@ -120,6 +124,12 @@ pub struct CallOptions {
     pub step_starts: u32,
     /// The `output` the calling step declares, checked after the contract's.
     pub output: Option<Box<JsonSchema>>,
+    /// The step path of the sub-workflow call this call runs inside (ADR 0035); its spans carry
+    /// it as `within`, so a trace nests them under that call. None at the run's top level.
+    pub within: Option<String>,
+    /// Set by the engine on a sub-workflow call: where its finished steps' undos go, for the
+    /// calling step to take on (ADR 0035).
+    pub sub_undos: Option<crate::engine::SubUndos>,
 }
 
 #[cfg(test)]

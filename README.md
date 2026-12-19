@@ -260,7 +260,8 @@ The Dockerfile builds each compiled language in its own stage and ships only the
 | Command | What it does |
 |---|---|
 | `blokctl init <app>` | Create a project and check the runtimes it needs |
-| `blokctl new node` / `new workflow` | Scaffold a node (contract and handler) or an HTTP workflow |
+| `blokctl new node` / `new workflow` | Scaffold a node (contract, handler and `<name>.test.json`) or an HTTP workflow |
+| `blokctl test` | Run every node's own tests (`<name>.test.json`) in its language's worker, on a fresh database |
 | `blokctl check` / `doctor` | Check workflows against contracts; check runtimes and package integrity |
 | `blokctl dev` | Development server: routes, OpenAPI, MCP, Studio, SQLite, reload on save; `--vm` runs Node.js and Bun in a microVM |
 | `blokctl run <id>` | Run one node or workflow once, without a server |

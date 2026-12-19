@@ -17,3 +17,10 @@ tokio.workspace = true
 async-trait.workspace = true
 futures.workspace = true
 sha2.workspace = true
+# The standard library nodes (`src/nodes/`): ids, hashes, signatures, passwords, time, encodings.
+ring.workspace = true
+base64.workspace = true
+chrono.workspace = true
+chrono-tz.workspace = true
+scrypt.workspace = true
+subtle.workspace = true

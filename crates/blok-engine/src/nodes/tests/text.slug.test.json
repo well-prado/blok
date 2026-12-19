@@ -1,0 +1,9 @@
+{
+  "node": "text/slug@1",
+  "cases": [
+    { "name": "accents and punctuation", "input": { "text": "  Promoção de Natal! 50% OFF  " }, "expect": { "output": { "slug": "promocao-de-natal-50-off" } } },
+    { "name": "another separator", "input": { "text": "Curso Avançado: Módulo 2", "separator": "_" }, "expect": { "output": { "slug": "curso_avancado_modulo_2" } } },
+    { "name": "cut on a word", "input": { "text": "um titulo bem comprido", "maxLength": 12 }, "expect": { "output": { "slug": "um-titulo" } } },
+    { "name": "nothing left", "input": { "text": "!!!" }, "expect": { "output": { "slug": "" } } }
+  ]
+}

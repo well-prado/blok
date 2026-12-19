@@ -13,8 +13,25 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [3.0.0-beta.9] — 2026-12-19
 
-One command to take a release (`blokctl upgrade`), and BLOK Cloud deploys like Vercel: sign in once,
-deploy a folder, and every push to its GitHub repository deploys it again.
+Node catalog release: BLOK 3 ships a standard library of 18 built-in nodes, a catalog of single
+tested nodes (`blokctl node search/add/publish`), tests inside every node (`blokctl test`), node
+isolation, the reuse lint, blueprints for whole systems, a workflow as a step, projects of services
+with one trace across them, and `blokctl upgrade` to take a release. BLOK Cloud deploys like Vercel:
+sign in once, deploy a folder, and every push to its GitHub repository deploys it again.
+`blokctl serve` now closes `/metrics` and `/openapi.json` and sends security headers.
+
+### Security
+
+- **`blokctl serve` closes `/metrics` and `/openapi.json` to the internet.** Both map the whole
+  app (every route, every counter). In production they now answer only a token with the scope
+  `blok:studio`; `/metrics` also takes `Authorization: Bearer $BLOK_METRICS_TOKEN` for a
+  Prometheus scraper. `BLOK_PUBLIC_OPENAPI=1` keeps `/openapi.json` public for an API whose docs
+  are meant to be read. `blokctl dev` is unchanged.
+- **`blokctl serve` adds security headers** to every response that sets none of its own:
+  `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`,
+  `Referrer-Policy: strict-origin-when-cross-origin` and
+  `Strict-Transport-Security: max-age=31536000; includeSubDomains`. A route's own header, or
+  blok.json `defaults.response.headers`, wins.
 
 ### Added
 
@@ -25,6 +42,79 @@ deploy a folder, and every push to its GitHub repository deploys it again.
   `CLAUDE.md` and the `deploy init` files (3-way merged with your edits), the `@blokjs/*` packages,
   then `blokctl check`. `--check` shows it all and writes nothing; `--no-self` keeps this binary.
 - **`blokctl doctor` says when a project is on another BLOK release than the binary.**
+- **`blokctl doctor --reuse [--json]`, the reuse lint.** It reads every custom node (contract and
+  handler) and says which ones a built-in node (`db/query@1`, `db/write@1`, `http/request@1`,
+  `queue/enqueue@1`, `render/template@1`, `data/map@1`), an `@blok/*` block or a catalog connector
+  already covers, which duplicate another node, and which pack several operations behind an `op`
+  input; it prints how many workflow steps run ready-made nodes. A node answers in its contract,
+  `"reuse": { "checked": [..], "why": ".." }`; the lint fails while a finding has no `why`.
+  `blokctl new node` writes that key empty, so a new node fails until its author says why nothing
+  that exists fits. The agent rules (AGENTS.md, CLAUDE.md, the `blok-builder` skill, the `blok-3`
+  plugin and the files `blokctl init` writes) now ask "does this already exist?" before every node.
+- **Node isolation: `uses` in the contract, checked by `blokctl check`.** A contract declares what
+  its code reaches outside its folder, `"uses": { "modules": ["orders/lib@1"], "packages": { "zod": "^3" } }`,
+  and code shared by several nodes becomes a module: a folder under `nodes/` or `lib/` with a
+  `module.json` (`{ "id": "orders/lib@1" }`). `blokctl check` reads the handlers of every language
+  and warns about each import that leaves the node folder undeclared (`../../lib`, a path alias,
+  `sys.path`, an undeclared package); `blok.json` `"isolation": "strict"` makes them errors and
+  `"off"` skips the scan. A node folder plus what it lists can be copied into another project
+  ([node isolation](docs/architecture/node-isolation.md)).
+- **Every node carries its own tests: `<name>.test.json` and `blokctl test`.** A node folder now holds
+  its contract, its handler and a test file of cases (`input`, then `expect.output` matched as a
+  subset, `expect.error` a declared code, or `expect.sql` rows read afterwards), with fake
+  `connections` and SQL `setup`. `blokctl test [<node id or path>...] [--json]` runs each file on a
+  fresh SQLite database with the app's migrations, calling the node directly in its own language's
+  worker, so one runner covers all 13 languages; it never reads `.blok/connections.secret.json`,
+  fails with `node_tests_failed` when a case fails, and lists the nodes without a test.
+  `blokctl new node` and `blokctl init` write a starter test.
+- **A catalog of single nodes.** `blokctl node search <words> [--json]` finds any node of the BLOK
+  catalog, published alone or as one of a connector's; `blokctl node add <family>/<name>@<major>`
+  ejects just that node into `nodes/v<major>/<family>/<name>/` (a connector's node brings its `lib/`
+  helpers), tracked in `blocks/node-<family>-<name>.block.json` and pinned in `blok.lock` under the
+  new `nodes` map; `node upgrade` merges a new version over the app's edits and `node remove` keeps
+  what it changed. `blokctl node publish <id> --to <catalog checkout>` shares one of the app's nodes
+  as a pack (`nodes/<family>/<name>/` with `node.json`, `README.md`, `CHANGELOG.md`), refusing with
+  every reason a node that is not closed, declared, tested and self-contained, and rewrites the
+  catalog's `index.json` and `NODES.md`, the page agents and the Brain read. `catalog search` lists
+  published nodes too.
+- **Blueprints: a whole system in one command** (ADR 0034). `blokctl new <app> --blueprint <name>`
+  creates the app and adds every part a blueprint names: `@blok` blocks, catalog connectors and
+  recipes, CRUD `resources` (a migration, named queries, a row schema and five routes per entity on
+  the built-in `db/query@1` and `db/write@1`, each user seeing only their rows, ids from
+  `id/uuid@1` version 7, lists paged 50 at a time by `data/cursor@1` and `data/page@1` as
+  `{items, hasMore, nextCursor}`), files of its own, the
+  page app, observability and deploy files; then it runs `blokctl check` and pins the blueprint in
+  `blok.lock`. Four ship in the binary (`api`, `saas`, `internal-tool`, `event-pipeline`), a catalog
+  adds its own with `--from`, and `blokctl blueprints list|show` tell them apart.
+- **A project of services, traced end to end (ADR 0038).** A root `blok.json` lists its services
+  (`"services": { "payments": { "path": "services/payments" } }`); `blokctl check` checks each one,
+  `blokctl dev` runs them all, one port each, and `blokctl cloud deploy` publishes one app per service,
+  with a public URL only for `"public": true` ones. `http/request@1` calls a service by name
+  (`"service": "payments", "path": "/charges"`, from `BLOK_SERVICE_PAYMENTS_URL` or the service's
+  `url`) and sends the run's `traceparent` on every request, so the service called lands in the
+  caller's trace as a child of its run. Handlers read it as `ctx.traceparent`.
+- **`BLOK_OBSERVABILITY=metrics,tracing`** turns observability modules on from the environment, and
+  `OTEL_SERVICE_NAME` names the service in traces and logs: how BLOK Cloud traces every app it runs.
+- **`${request.ip}`: the caller's address on an http route (CORE-37).** The address `rateLimit`
+  picks (the peer, or behind a proxy on a private network the last `X-Forwarded-For` entry), as
+  text, an IPv6 address whole rather than its /64. `blokctl check` refuses it on a cron, queue or
+  MCP workflow and where a number or object is needed; `Request` in `.blok/workflow.d.ts` has `ip`.
+- **A standard library of 18 built-in nodes**, so a project composes them instead of writing the same
+  handler again (the ones Hybrid Pay and Blok Forge wrote by hand most): `id/uuid@1`,
+  `crypto/hash@1`, `crypto/hmac@1`, `crypto/hmac-verify@1`, `crypto/random@1`, `password/hash@1`,
+  `password/verify@1` (scrypt, the `@blok/auth` format), `time/now@1`, `time/add@1`,
+  `time/diff@1`, `time/format@1`, `encode/base64@1`, `url/build@1`, `text/slug@1`,
+  `validate/email@1`, `validate/br-document@1` (CPF and CNPJ, the alphanumeric CNPJ included),
+  `data/cursor@1` and `data/page@1`. None has an effect; each ships its cases in
+  `crates/blok-engine/src/nodes/tests/<domain>.<name>.test.json`, run by `cargo test`.
+- **A workflow as a step of another workflow (ADR 0035).** A step whose `node` is a workflow id
+  (`{ "name": "pay", "node": "workflows/billing/charge@1", "inputs": {..}, "output": {..} }`) runs
+  that workflow inside the run: typed by its `output`, journaled and resumed with its parent, its
+  `undo` steps compensated by the parent, and traced as a child of the calling step.
+- **`BLOK_CLOUD_TOKEN` for CI, and `blokctl cloud run`.** With `BLOK_CLOUD_TOKEN=bkc_...` (the
+  panel's Tokens page) and `BLOK_CLOUD_URL`, every `blokctl cloud` command signs in without a browser
+  and writes nothing to `~/.blokcloud/`. `blokctl cloud run [name] -- blokctl migrate status` runs a
+  one-off command in the published app (a Container Apps Job with its image and secrets).
 - **`blokctl cloud login`, `logout` and `whoami`**: the CLI signs in through the BLOK Cloud panel
   (device code approved in the browser, RFC 8628; session in `~/.blokcloud/auth.json`, mode 0600).
   Signed in, `blokctl cloud deploy` uploads the folder (git-tracked files, never
@@ -49,17 +139,55 @@ deploy a folder, and every push to its GitHub repository deploys it again.
 
 ### Fixed
 
+- **A contract's `anyOf` no longer hides the keywords next to it, and `oneOf`/`allOf` are applied
+  (CORE-47).** The validator stopped at an `anyOf` and skipped the `required`, `properties`,
+  `additionalProperties` and bounds beside it, and it did not know `oneOf` or `allOf` at all, so input
+  outside the contract reached the handler. Now, at every level, `allOf` wants each member, `anyOf`
+  one, `oneOf` exactly one, and the keywords next to them are applied too (with the defaults of the
+  members that matched). A property a matched member declares counts as declared for an
+  `additionalProperties: false` beside it.
+- **`${auth}` is null for an anonymous caller on an `auth: optional` route (CORE-41).** Reading
+  `${auth.subject}` there failed the run with `workflow_ref`. Now `${auth}` is null and each of its
+  fields reads as null, so `"if": "${auth.subject} == null"` picks the anonymous branch, and
+  `blokctl check` accepts comparing any value with `null`.
+- **An ended run no longer keeps its input's secrets at rest (CORE-39, ADR 0030 addendum).**
+  `blok_runs.input_json` dropped credential headers and cookies but kept the body, so a login's
+  `password` stayed for 30 days. Once a durable run has ended (completed, failed or compensated),
+  its stored input now goes through the same redaction as logs and Studio (`password`, `token`,
+  `cardNumber`, ..., plus blok.json `"redact"`). An open run (running, waiting, retrying) keeps the
+  real values, since its resume or retry replays them. A failed run whose input lost secrets is
+  refused by Studio replay / `resume_run` with `run_input_redacted` instead of running with
+  `"[REDACTED]"` placeholders. A custom `RunJournal` gets a no-op `redact_finished_input` by default.
+- **`rateLimit` finds the caller behind a proxy that writes its own `X-Forwarded-For` line or a
+  port (CORE-38).** Only the first line of the header was read, and an entry such as
+  `198.51.100.7:51234` or `[2001:db8::1]:443` did not parse, so every caller counted as the proxy.
+  All lines are now read as one list and a port is dropped from the entry used; which entry is
+  trusted (the last one, only when the peer is a private-network proxy) is unchanged. MCP tools
+  count callers the same way.
 - **A build context uploaded from macOS builds**: no AppleDouble `._*` files and no xattr headers
   (ACR failed with "failed to download context").
 
 ### Upgrade
 
+- **A scraper of `/metrics` in production needs `BLOK_METRICS_TOKEN`:** set the same value on the
+  app and as the scraper's bearer token, or it gets 401. Tools that read `/openapi.json` from a
+  served app need a `blok:studio` token, or set `BLOK_PUBLIC_OPENAPI=1` on the app.
+- **A page that must be framed by another site** sets its own `X-Frame-Options` (or a CSP
+  `frame-ancestors`) in `"response": { "headers": .. }`: the default is now `SAMEORIGIN`.
 - **Run `blokctl upgrade --from <your version>` once** (e.g. `--from 3.0.0-beta.4`): blok.json gets
   its `"blok"` version, so later upgrades show their notes without `--from`. `AGENTS.md`,
   `CLAUDE.md` and deploy files written before this release have no generated copy to merge from:
   where you edited them, the new version is left in `.blok/upgrade/` to merge by hand (or run
   `blokctl deploy init` again), and from then on they merge by themselves. Commit
   `.blok/managed-base/` and `.blok/deploy.json`.
+- Input a contract with `anyOf`, `oneOf` or `allOf` used to let through (a missing `required` field
+  next to an `anyOf`, an extra key under `additionalProperties: false`, a body matching two `oneOf`
+  members) is now refused with `invalid_input` (`invalid_output` for a node's output). Run your
+  tests; fix the contract or the caller that relied on it.
+- Replaying a failed run from Studio no longer works when its input carried a redacted key
+  (`password`, `token`, `cardNumber`, ...): it answers `run_input_redacted`; send the request again.
+  A `RunJournal` you implemented yourself keeps the old behaviour until it overrides
+  `redact_finished_input`.
 
 ## [3.0.0-beta.8] — 2026-12-18
 
