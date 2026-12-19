@@ -1,0 +1,12 @@
+{
+  "node": "time/diff@1",
+  "cases": [
+    { "name": "a day and a half later", "input": { "from": "2026-12-19T00:00:00Z", "to": "2026-12-20T12:00:00Z" },
+      "expect": { "output": { "ms": 129600000, "seconds": 129600, "minutes": 2160, "hours": 36, "days": 1, "calendarDays": 1 } } },
+    { "name": "earlier is negative", "input": { "from": "2026-12-20", "to": "2026-12-19" },
+      "expect": { "output": { "days": -1, "calendarDays": -1 } } },
+    { "name": "calendar days follow the zone", "input": { "from": "2026-12-19T23:00:00-03:00", "to": "2026-12-20T01:00:00-03:00", "timezone": "America/Sao_Paulo" },
+      "expect": { "output": { "hours": 2, "days": 0, "calendarDays": 1 } } },
+    { "name": "not a date", "input": { "from": "ontem", "to": "2026-12-19" }, "expect": { "error": "invalid_date" } }
+  ]
+}

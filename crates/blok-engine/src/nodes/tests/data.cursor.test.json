@@ -1,0 +1,37 @@
+{
+  "node": "data/cursor@1",
+  "cases": [
+    {
+      "name": "the first page",
+      "input": {},
+      "expect": {
+        "output": {
+          "after": null
+        }
+      }
+    },
+    {
+      "name": "a page cursor",
+      "input": {
+        "cursor": "WyIyMDI2LTEyLTE5Iiw3XQ"
+      },
+      "expect": {
+        "output": {
+          "after": [
+            "2026-12-19",
+            7
+          ]
+        }
+      }
+    },
+    {
+      "name": "a made-up cursor",
+      "input": {
+        "cursor": "bm90IGpzb24"
+      },
+      "expect": {
+        "error": "invalid_cursor"
+      }
+    }
+  ]
+}
