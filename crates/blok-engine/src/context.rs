@@ -120,6 +120,12 @@ pub struct CallOptions {
     pub step_starts: u32,
     /// The `output` the calling step declares, checked after the contract's.
     pub output: Option<Box<JsonSchema>>,
+    /// The step path of the sub-workflow call this call runs inside (ADR 0035); its spans carry
+    /// it as `within`, so a trace nests them under that call. None at the run's top level.
+    pub within: Option<String>,
+    /// Set by the engine on a sub-workflow call: where its finished steps' undos go, for the
+    /// calling step to take on (ADR 0035).
+    pub sub_undos: Option<crate::engine::SubUndos>,
 }
 
 #[cfg(test)]

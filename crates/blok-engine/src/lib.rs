@@ -20,7 +20,7 @@ pub mod templates;
 mod tx;
 
 pub use context::{CallOptions, NodeContext, ResolvedConnections};
-pub use engine::{Engine, EngineBuilder};
+pub use engine::{Engine, EngineBuilder, SubUndos};
 pub use layers::{
     ConnectionInjectionLayer, IdempotencyLayer, JournalLayer, Next, RetryTimeoutLayer, SpanLayer,
     SqlCapabilityLayer, StepCall, StepLayer, StepOutcome, ValidationLayer,
