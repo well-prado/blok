@@ -88,6 +88,10 @@ impl ProjectInertiaConfig {
 pub struct BlokProjectConfig {
     pub name: String,
     pub version: String,
+    /// The BLOK release the project was created or last upgraded with (`blokctl upgrade` reads
+    /// it to show the notes of every release since, and writes it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blok: Option<String>,
     #[serde(default)]
     pub runtimes: ProjectRuntimeConfig,
     #[serde(default, skip_serializing_if = "ProjectObservabilityConfig::is_empty")]

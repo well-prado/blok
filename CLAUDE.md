@@ -26,6 +26,8 @@ blokctl add recipe <name>                                # Whole features: crud-
 blokctl new node <domain/name@1> --runtime <lang>        # Scaffold closed contract + starter handler (13 languages, all on persistent local workers)
 blokctl new workflow <name|group/name> --node <domain/name@1>  # Scaffold versioned workflow (workflows/v1/...) wired to .blok/project-workflow.schema.json
 blokctl check && blokctl doctor                          # Static type/auth/effect check + SRI & host runtime check
+blokctl upgrade [--check] [--to <version>]               # Newest BLOK 3: blokctl itself (SHA-256 checked), then blocks, connectors, AGENTS.md/CLAUDE.md, deploy files, @blokjs/* (3-way merged) + the CHANGELOG `### Upgrade` notes since blok.json "blok" (ADR 0033)
+blokctl doctor --reuse [--json]                          # Reuse lint: custom nodes a built-in, block or catalog node already covers; % of steps on ready-made nodes
 blokctl dev --port 3000                                  # Dev: HTTP + OpenAPI + MCP + Studio (/__blok) + SQLite (.blok/dev.sqlite); hot-reloads nodes/ + workflows/
 blokctl dev --vm                                         # Dev with the Node.js/Bun workers in a libkrun microVM built like the production image (ADR 0026)
 blokctl dev --workers                                    # Dev that also runs queued jobs, crons and durable retries (as serve --workers)
@@ -41,6 +43,7 @@ blokctl monitor --host http://127.0.0.1:3000 [--once]     # Live terminal monito
 ### Blok 3 Authoring Rules (Must Follow)
 
 - **Reuse built-in blocks first:** `@blok/auth`, `@blok/billing`, `@blok/notifications`, `@blok/storage`, `@blok/queue`, `@blok/mail`, `@blok/webhooks`, `@blok/teams` (Layer 2 ejectable source) and `@blok/stripe` (Layer 1 WASI 0.2); for an outside service, `blokctl catalog search` before writing a node, then `blokctl add connector <name>`.
+- **Reuse ladder before writing a node:** built-in node (`db/query@1`, `db/write@1`, `http/request@1`, `queue/enqueue@1`, `render/template@1`, `data/map@1`, `run/signal@1`), then `@blok/*` block, then `blokctl node search <words>` / `blokctl catalog search <words>`, then a node the project already has. A node you still write answers in its contract `"reuse": { "checked": [..], "why": ".." }` (`new node` writes it empty), and `blokctl doctor --reuse` must pass: it fails while a custom node looks like something that exists, duplicates another, packs several operations behind an `op` input, or has no `why`.
 - **Canonical `v1/` folder layout (Nodes & JSON Workflows):**
   - **≤ 20 items:** `nodes/v1/<node>/<node>.{contract.json,ext}` and `workflows/v1/<wf>/<wf>.json` (`"$schema": "../../../.blok/project-workflow.schema.json"`).
   - **> 20 items (or official domain blocks):** `nodes/v1/<group>/<node>/<node>.{contract.json,ext}` and `workflows/v1/<group>/<wf>/<wf>.json` (`"$schema": "../../../../.blok/project-workflow.schema.json"`). Nested workflow IDs are collision-free (`workflows/<group>/<wf>@1`).
