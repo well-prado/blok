@@ -36,6 +36,8 @@ pub(crate) struct Catalog {
     pub(crate) recipes: Vec<Value>,
     /// Nodes published one by one (`blokctl node publish`), each in `nodes/<family>/<name>/`.
     pub(crate) nodes: Vec<Value>,
+    /// Whole systems: `blueprint.json` and the files it adds (`blokctl new <app> --blueprint`).
+    pub(crate) blueprints: Vec<Value>,
 }
 
 impl Catalog {
@@ -69,6 +71,7 @@ impl Catalog {
             connectors: list("connectors"),
             recipes: list("recipes"),
             nodes: list("nodes"),
+            blueprints: list("blueprints"),
         })
     }
 
@@ -680,4 +683,39 @@ pub(crate) fn explain_connections(entry: &Value, out: &mut String) {
             fields.join(" ")
         );
     }
+}
+
+/// A catalog blueprint: its `blueprint.json` text, its `files/` folder when it has one, and where
+/// it came from.
+pub(crate) struct CatalogBlueprint {
+    pub text: String,
+    pub files: Option<PathBuf>,
+    pub source: String,
+}
+
+/// The catalog's blueprints (`index.json` `blueprints`) and where they came from.
+pub(crate) fn catalog_blueprints(from: Option<&str>) -> Result<(Vec<Value>, String), BlokError> {
+    let catalog = Catalog::open(from, None)?;
+    Ok((catalog.blueprints, catalog.source))
+}
+
+/// `name` or `name@version` from the catalog.
+pub(crate) fn catalog_blueprint(
+    from: Option<&str>,
+    spec: &str,
+) -> Result<CatalogBlueprint, BlokError> {
+    let (name, version) = split_spec(spec);
+    let catalog = Catalog::open(from, version.map(|v| format!("{name}@{v}")).as_deref())?;
+    let entry = catalog.find_in(&catalog.blueprints, "blueprint", name)?;
+    let dir = catalog.at_version(entry, version, "blueprint")?;
+    let text = std::fs::read_to_string(dir.join("blueprint.json")).map_err(|e| {
+        let msg = format!("{} has no {name}/blueprint.json ({e})", catalog.source);
+        fail("catalog_unreadable", msg, ErrorCategory::Configuration)
+    })?;
+    let files = Some(dir.join("files")).filter(|f| f.is_dir());
+    Ok(CatalogBlueprint {
+        text,
+        files,
+        source: catalog.source,
+    })
 }

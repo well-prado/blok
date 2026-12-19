@@ -126,6 +126,7 @@ blokctl node search <words> && blokctl node add <id>     # Find and add one test
 blokctl node publish <id> --to <catalog checkout>        # Share one of your nodes as a catalog pack
 blokctl add connector <name>[@version]                   # Eject its tested nodes into nodes/, pinned in blok.lock
 blokctl add recipe <name>                                # Eject a whole feature (workflows, queries, migrations) and what it needs
+blokctl blueprints list && blokctl new <app> --blueprint <name>  # A whole system (api, saas, internal-tool, event-pipeline): blocks, CRUD resources, page app, obs, deploy
 blokctl runtime add <lang> --endpoint http://127.0.0.1:<port>  # Optional: connect a remote Blok gRPC sidecar
 blokctl new node <domain/name@1> --runtime <nodejs|bun|python3|go|rust|java|kotlin|csharp|php|ruby|elixir|swift|dart>
 blokctl test [<node id or path>...] [--json]             # Run every node's own <name>.test.json
