@@ -57,6 +57,10 @@ pub struct JsonSchema {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub any_of: Option<Vec<JsonSchema>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub one_of: Option<Vec<JsonSchema>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub all_of: Option<Vec<JsonSchema>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default: Option<Value>,
@@ -133,7 +137,7 @@ impl JsonSchema {
         if let Some(st) = &self.schema_type {
             return Some(st.kinds());
         }
-        if let Some(members) = &self.any_of {
+        if let Some(members) = self.any_of.as_ref().or(self.one_of.as_ref()) {
             let mut out = Vec::new();
             for member in members {
                 let inner = member.kinds()?;
@@ -149,7 +153,10 @@ impl JsonSchema {
     }
 
     pub fn as_kind(&self, kind: &str) -> Option<&Self> {
-        if let Some(members) = &self.any_of {
+        if self.schema_type.is_some() {
+            return Some(self);
+        }
+        if let Some(members) = self.any_of.as_ref().or(self.one_of.as_ref()) {
             return members
                 .iter()
                 .find(|member| member.kinds().is_some_and(|kinds| kinds.contains(&kind)));
@@ -166,6 +173,14 @@ impl JsonSchema {
         }
         if let Some(props) = &mut copy.properties {
             for inner in props.values_mut() {
+                *inner = inner.without_required();
+            }
+        }
+        for members in [&mut copy.any_of, &mut copy.one_of, &mut copy.all_of]
+            .into_iter()
+            .flatten()
+        {
+            for inner in members.iter_mut() {
                 *inner = inner.without_required();
             }
         }
@@ -186,25 +201,9 @@ pub fn validate_and_apply_defaults(schema: &JsonSchema, value: Value) -> Result<
     }
 }
 
+/// Validates `value` against `schema`: `type` and `enum`, then `allOf`/`anyOf`/`oneOf`, then
+/// the keywords next to them (`properties`, `required`, `additionalProperties`, bounds).
 fn validate_node(schema: &JsonSchema, value: &mut Value, path: &str, errors: &mut Vec<String>) {
-    if let Some(members) = &schema.any_of {
-        let matched = members.iter().any(|member| {
-            let mut clone = value.clone();
-            let mut inner_errors = Vec::new();
-            validate_node(member, &mut clone, path, &mut inner_errors);
-            if inner_errors.is_empty() {
-                *value = clone;
-                true
-            } else {
-                false
-            }
-        });
-        if !matched {
-            errors.push(format_err(path, "does not match any allowed schema"));
-        }
-        return;
-    }
-
     if let Some(st) = &schema.schema_type {
         let allowed = st.kinds();
         if !allowed.iter().any(|kind| matches_json_kind(value, kind)) {
@@ -226,13 +225,98 @@ fn validate_node(schema: &JsonSchema, value: &mut Value, path: &str, errors: &mu
         errors.push(format_err(path, "value is not in allowed enum"));
     }
 
+    // Keys a matched composition member declares; a sibling `additionalProperties` lets them in.
+    let mut known = Vec::new();
+    if !validate_compositions(schema, value, path, errors, &mut known) {
+        return;
+    }
+
     match value {
         Value::String(text) => validate_string(schema, text, path, errors),
         Value::Number(num) => validate_number(schema, num, path, errors),
         Value::Array(items) => validate_array(schema, items, path, errors),
-        Value::Object(map) => validate_object(schema, map, path, errors),
+        Value::Object(map) => validate_object(schema, map, path, errors, &known),
         Value::Null | Value::Bool(_) => {}
     }
+}
+
+/// Tries `member` on a copy of `value`: the copy (with the member's defaults) when it matches.
+fn try_member(member: &JsonSchema, value: &Value, path: &str) -> Result<Value, Vec<String>> {
+    let mut clone = value.clone();
+    let mut inner_errors = Vec::new();
+    validate_node(member, &mut clone, path, &mut inner_errors);
+    if inner_errors.is_empty() {
+        Ok(clone)
+    } else {
+        Err(inner_errors)
+    }
+}
+
+/// Applies `allOf`, `anyOf` and `oneOf` (each member against the whole value, its defaults
+/// kept), adding the property names of the members that matched to `known`. Returns false
+/// when a composition failed, so the sibling keywords are not checked on a half-valid value.
+fn validate_compositions(
+    schema: &JsonSchema,
+    value: &mut Value,
+    path: &str,
+    errors: &mut Vec<String>,
+    known: &mut Vec<String>,
+) -> bool {
+    let before = errors.len();
+    for member in schema.all_of.iter().flatten() {
+        match try_member(member, value, path) {
+            Ok(next) => {
+                *value = next;
+                known.extend(member_keys(member));
+            }
+            Err(inner) => errors.extend(inner),
+        }
+    }
+    if let Some(members) = &schema.any_of {
+        let found = members
+            .iter()
+            .find_map(|member| try_member(member, value, path).ok().map(|v| (member, v)));
+        match found {
+            Some((member, next)) => {
+                *value = next;
+                known.extend(member_keys(member));
+            }
+            None => errors.push(format_err(path, "does not match any allowed schema")),
+        }
+    }
+    if let Some(members) = &schema.one_of {
+        let matched: Vec<(&JsonSchema, Value)> = members
+            .iter()
+            .filter_map(|member| try_member(member, value, path).ok().map(|v| (member, v)))
+            .collect();
+        match matched.as_slice() {
+            [(member, next)] => {
+                *value = next.clone();
+                known.extend(member_keys(member));
+            }
+            [] => errors.push(format_err(path, "does not match any allowed schema")),
+            _ => errors.push(format_err(path, "matches more than one allowed schema")),
+        }
+    }
+    errors.len() == before
+}
+
+/// The property names a schema declares, its own and those of its compositions.
+fn member_keys(schema: &JsonSchema) -> Vec<String> {
+    let mut keys: Vec<String> = schema
+        .properties
+        .iter()
+        .flat_map(|props| props.keys().cloned())
+        .collect();
+    for members in [&schema.all_of, &schema.any_of, &schema.one_of]
+        .into_iter()
+        .flatten()
+    {
+        for member in members {
+            keys.extend(member_keys(member));
+        }
+    }
+    keys
 }
 
 fn validate_string(schema: &JsonSchema, text: &str, path: &str, errors: &mut Vec<String>) {
@@ -305,6 +389,7 @@ fn validate_object(
     map: &mut Map<String, Value>,
     path: &str,
     errors: &mut Vec<String>,
+    composed: &[String],
 ) {
     if let Some(props) = &schema.properties {
         for (key, prop_schema) in props {
@@ -334,7 +419,7 @@ fn validate_object(
         let known = schema.properties.as_ref();
         let extra_keys: Vec<String> = map
             .keys()
-            .filter(|k| known.is_none_or(|p| !p.contains_key(*k)))
+            .filter(|k| known.is_none_or(|p| !p.contains_key(*k)) && !composed.contains(*k))
             .cloned()
             .collect();
         for key in extra_keys {
@@ -698,7 +783,101 @@ fn parse_js_number(text: &str) -> Option<Value> {
 mod tests {
     use serde_json::json;
 
-    use super::{normalize_json_in_place, normalize_json_value};
+    use super::{
+        JsonSchema, normalize_json_in_place, normalize_json_value, validate_and_apply_defaults,
+    };
+
+    fn schema(raw: serde_json::Value) -> JsonSchema {
+        serde_json::from_value(raw).unwrap_or_default()
+    }
+
+    // CORE-47: the keywords next to a top-level `anyOf` were skipped, so input outside the
+    // contract passed.
+    #[test]
+    fn keywords_next_to_any_of_are_applied() {
+        let contract = schema(json!({
+            "type": "object",
+            "properties": { "amount": { "type": "integer" }, "pix": { "type": "string" },
+                            "card": { "type": "string" }, "currency": { "type": "string", "default": "BRL" } },
+            "required": ["amount"],
+            "additionalProperties": false,
+            "anyOf": [ { "required": ["pix"] }, { "required": ["card"] } ]
+        }));
+        let ok = validate_and_apply_defaults(&contract, json!({ "amount": 5, "pix": "k" }));
+        assert_eq!(
+            ok,
+            Ok(json!({ "amount": 5, "pix": "k", "currency": "BRL" }))
+        );
+        let no_amount = validate_and_apply_defaults(&contract, json!({ "pix": "k" }));
+        assert_eq!(no_amount, Err("amount: is required".to_owned()));
+        let extra =
+            validate_and_apply_defaults(&contract, json!({ "amount": 5, "pix": "k", "x": 1 }));
+        assert_eq!(extra, Err("x: is not allowed".to_owned()));
+        let wrong = validate_and_apply_defaults(&contract, json!({ "amount": "5", "card": "c" }));
+        assert_eq!(
+            wrong,
+            Err("amount: expected integer, got string".to_owned())
+        );
+        let neither = validate_and_apply_defaults(&contract, json!({ "amount": 5 }));
+        assert_eq!(neither, Err("does not match any allowed schema".to_owned()));
+    }
+
+    #[test]
+    fn one_of_wants_exactly_one_member_and_all_of_every_member() {
+        let one = schema(json!({
+            "type": "object",
+            "oneOf": [ { "required": ["pix"] }, { "required": ["card"] } ]
+        }));
+        assert!(validate_and_apply_defaults(&one, json!({ "pix": "k" })).is_ok());
+        assert_eq!(
+            validate_and_apply_defaults(&one, json!({ "pix": "k", "card": "c" })),
+            Err("matches more than one allowed schema".to_owned())
+        );
+        let all = schema(json!({
+            "allOf": [
+                { "type": "object", "properties": { "a": { "type": "string" } }, "required": ["a"] },
+                { "properties": { "b": { "type": "integer", "default": 1 } } }
+            ],
+            "additionalProperties": false
+        }));
+        assert_eq!(
+            validate_and_apply_defaults(&all, json!({ "a": "x" })),
+            Ok(json!({ "a": "x", "b": 1 }))
+        );
+        assert_eq!(
+            validate_and_apply_defaults(&all, json!({ "b": 2 })),
+            Err("a: is required".to_owned())
+        );
+        assert_eq!(
+            validate_and_apply_defaults(&all, json!({ "a": "x", "c": 0 })),
+            Err("c: is not allowed".to_owned())
+        );
+    }
+
+    #[test]
+    fn compositions_apply_at_every_level() {
+        let nested = schema(json!({
+            "type": "object",
+            "properties": { "payer": {
+                "type": "object",
+                "properties": { "doc": { "type": "string" } },
+                "required": ["doc"],
+                "anyOf": [ { "properties": { "doc": { "minLength": 11 } } } ]
+            } }
+        }));
+        assert_eq!(
+            validate_and_apply_defaults(&nested, json!({ "payer": {} })),
+            Err("payer.doc: is required".to_owned())
+        );
+        assert_eq!(
+            validate_and_apply_defaults(&nested, json!({ "payer": { "doc": "123" } })),
+            Err("payer: does not match any allowed schema".to_owned())
+        );
+        assert!(
+            validate_and_apply_defaults(&nested, json!({ "payer": { "doc": "12345678901" } }))
+                .is_ok()
+        );
+    }
 
     #[test]
     fn whole_floats_become_integers_and_nothing_else_changes() {

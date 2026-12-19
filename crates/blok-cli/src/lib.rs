@@ -17,6 +17,8 @@ macro_rules! eprintln {
 pub mod agent_docs;
 pub mod commands;
 mod contract_refs;
+pub mod isolation;
+mod isolation_imports;
 mod node_types;
 pub mod project;
 mod workflow_types;
@@ -27,6 +29,7 @@ use blok_domain::BlokError;
 use blok_engine::HostBinaryProbe;
 use clap::{Parser, Subcommand};
 
+use crate::commands::blueprint::{NewApp, cmd_blueprints_list, cmd_blueprints_show, cmd_new_app};
 use crate::commands::build::cmd_build;
 use crate::commands::catalog::{
     cmd_add_connector, cmd_add_recipe, cmd_catalog_search, cmd_remove_connector,
@@ -38,11 +41,17 @@ use crate::commands::deploy::cmd_deploy_init;
 use crate::commands::dev::{DevOptions, ServeOptions, cmd_dev, cmd_serve};
 use crate::commands::migrate::{cmd_migrate_new, cmd_migrate_status, cmd_migrate_up};
 use crate::commands::monitor::{MonitorOptions, cmd_monitor};
+use crate::commands::node_catalog::{
+    cmd_node_add, cmd_node_remove, cmd_node_search, cmd_node_upgrade,
+};
+use crate::commands::node_publish::{PublishOptions, cmd_node_publish};
+use crate::commands::node_test::cmd_test;
 use crate::commands::obs::{cmd_obs_add, cmd_obs_list, cmd_obs_remove, cmd_obs_status};
 use crate::commands::runtime::{
     cmd_doctor, cmd_init, cmd_runtime_add, cmd_runtime_list, cmd_runtime_remove,
 };
 use crate::commands::scaffold::{cmd_new_node, cmd_new_workflow};
+use crate::commands::upgrade::{UpgradeOptions, cmd_upgrade};
 use crate::commands::workflow::{
     cmd_add_block, cmd_blocks_list, cmd_check, cmd_connection_add, cmd_connection_list,
     cmd_connection_remove, cmd_install, cmd_openapi, cmd_publish, cmd_remove_block, cmd_run,
@@ -83,13 +92,40 @@ pub enum Command {
         #[command(subcommand)]
         action: RuntimeAction,
     },
-    /// Scaffold a new custom node (`domain/name@1`) or HTTP workflow.
+    /// Scaffold a new custom node (`domain/name@1`) or HTTP workflow, or a whole app from a
+    /// blueprint: `blokctl new <app> --blueprint <name>`.
+    #[command(args_conflicts_with_subcommands = true)]
     New {
         #[command(subcommand)]
-        target: NewTarget,
+        target: Option<NewTarget>,
+        /// The app's folder to create (`.` for the current one), with `--blueprint`.
+        app: Option<String>,
+        /// A blueprint (`blokctl blueprints list`), `name` or `name@version` from a catalog.
+        #[arg(long)]
+        blueprint: Option<String>,
+        /// A catalog folder or git URL for the blueprint and its connectors and recipes.
+        #[arg(long)]
+        from: Option<String>,
+        /// Overwrite an existing `blok.json` and starter files.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Whole systems to start from: `blokctl new <app> --blueprint <name>`.
+    Blueprints {
+        #[command(subcommand)]
+        action: BlueprintsAction,
     },
     /// Check host runtimes, blok.lock SRI integrity, and static workflow contracts.
-    Doctor,
+    Doctor {
+        /// Run only the reuse lint: custom nodes that look like a built-in node, an `@blok/*`
+        /// block or a catalog connector, and how many steps run ready-made nodes. Fails while a
+        /// finding has no answer in its contract's `"reuse": { "checked", "why" }`.
+        #[arg(long)]
+        reuse: bool,
+        /// With `--reuse`: print the report as JSON (on failure, the error message is that JSON).
+        #[arg(long, requires = "reuse")]
+        json: bool,
+    },
     /// Statically check all workflows and emit `.blok/project-workflow.schema.json`.
     Check,
     /// Generate `OpenAPI` 3.1 JSON for all HTTP workflows.
@@ -130,15 +166,27 @@ pub enum Command {
         #[command(subcommand)]
         action: CatalogAction,
     },
+    /// One node at a time from the BLOK catalog: search, add, upgrade, remove, and publish one
+    /// of the app's nodes to a catalog.
+    Node {
+        #[command(subcommand)]
+        action: NodeAction,
+    },
     /// Eject a Layer 2 modular block (`@blok/auth`, ...) or a catalog connector into the app.
     Add {
         #[command(subcommand)]
         target: BlockAddTarget,
     },
-    /// Upgrade an ejected Layer 2 modular block via lossless 3-way merge.
+    /// Upgrade to the newest BLOK 3 release: `blokctl` itself (SHA-256 checked), then the project
+    /// (ejected blocks and connectors, AGENTS.md/CLAUDE.md, deploy files, `@blokjs/*` packages;
+    /// 3-way merged, your edits kept) with the notes of every release since. `upgrade block` and
+    /// `upgrade connector` upgrade just one.
+    #[command(args_conflicts_with_subcommands = true)]
     Upgrade {
         #[command(subcommand)]
-        target: BlockTarget,
+        target: Option<BlockTarget>,
+        #[command(flatten)]
+        args: UpgradeArgs,
     },
     /// Safely remove an ejected Layer 2 modular block (protects user-modified files).
     Remove {
@@ -149,6 +197,14 @@ pub enum Command {
     Connection {
         #[command(subcommand)]
         action: ConnectionAction,
+    },
+    /// Run the tests each node carries beside its contract (`<name>.test.json`), in every language.
+    Test {
+        /// Only nodes whose id or test file path contains one of these (all when none).
+        filters: Vec<String>,
+        /// Print the report as JSON (`passed`, `failed`, `untested`, `files`).
+        #[arg(long)]
+        json: bool,
     },
     /// Execute a node or workflow locally after verifying host runtime readiness.
     Run {
@@ -233,7 +289,7 @@ pub enum Command {
         #[command(subcommand)]
         action: DeployAction,
     },
-    /// BLOK Cloud: deploy this project to a live URL on Azure Container Apps (needs `az login` and the install profile `~/.blokcloud/<BLOK_CLOUD_PROFILE>.secret.json`).
+    /// BLOK Cloud: deploy this project to a live URL. Signed in (`blokctl cloud login`), the panel builds and releases it under your account; else (or with `--direct`) it uses `az login` and the install profile `~/.blokcloud/<BLOK_CLOUD_PROFILE>.secret.json`.
     Cloud {
         #[command(subcommand)]
         action: CloudAction,
@@ -259,6 +315,43 @@ pub enum Command {
         #[arg(long)]
         once: bool,
     },
+}
+
+/// `blokctl upgrade` flags (the whole project; see `commands::upgrade`).
+#[derive(Debug, Clone, clap::Args)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct UpgradeArgs {
+    /// Show what would change (and the notes of the newer release); write nothing.
+    #[arg(long)]
+    pub check: bool,
+    /// Upgrade the project with this blokctl; do not look for a newer one.
+    #[arg(long)]
+    pub no_self: bool,
+    /// The release to install (e.g. `3.0.0-beta.9`); default: the newest.
+    #[arg(long)]
+    pub to: Option<String>,
+    /// The BLOK version the project is on, when blok.json has no `"blok"` yet.
+    #[arg(long)]
+    pub from: Option<String>,
+    /// Leave catalog connectors as they are.
+    #[arg(long)]
+    pub skip_connectors: bool,
+    /// Catalog folder or git URL for the connectors (default: `BLOK_CATALOG`, else the official one).
+    #[arg(long)]
+    pub catalog: Option<String>,
+}
+
+impl From<UpgradeArgs> for UpgradeOptions {
+    fn from(a: UpgradeArgs) -> Self {
+        Self {
+            check: a.check,
+            no_self: a.no_self,
+            to: a.to,
+            from: a.from,
+            skip_connectors: a.skip_connectors,
+            catalog: a.catalog,
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -342,6 +435,32 @@ pub enum CloudAction {
         /// A plain environment variable, `NAME=VALUE` (repeatable; secrets go in `--connections`).
         #[arg(long = "env", value_name = "NAME=VALUE")]
         env: Vec<String>,
+        /// Deploy with your own `az login` and install profile, outside the panel (v0), even when signed in.
+        #[arg(long)]
+        direct: bool,
+    },
+    /// Sign the CLI in to a BLOK Cloud panel (opens the browser to approve a code, like `vercel login`); deploys then go through your account.
+    Login {
+        /// The panel's address, e.g. `https://cloud.example.com` (else `BLOK_CLOUD_URL`, else the last one used).
+        #[arg(long)]
+        url: Option<String>,
+        /// Print the approval link instead of opening the browser.
+        #[arg(long)]
+        no_browser: bool,
+    },
+    /// Sign the CLI out of BLOK Cloud (ends the session in the panel too).
+    Logout,
+    /// Print who the CLI is signed in as, and to which panel.
+    Whoami,
+    /// Run one command against the published app, with its image, secrets and variables
+    /// (`blokctl cloud run forge -- blokctl migrate status`); allowed: blokctl migrate, run,
+    /// check, doctor and openapi. Needs `blokctl cloud login` (or `BLOK_CLOUD_TOKEN`).
+    Run {
+        /// The project's name in the panel (defaults to the slug of `blok.json` `name`).
+        name: Option<String>,
+        /// The command, after `--`.
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
     },
     /// Print the app's console logs.
     Logs {
@@ -371,6 +490,21 @@ pub enum NewTarget {
         path: Option<String>,
         #[arg(long, default_value = "demo/greet@1")]
         node: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BlueprintsAction {
+    /// The official blueprints, or a catalog's with `--from`.
+    List {
+        #[arg(long)]
+        from: Option<String>,
+    },
+    /// What a blueprint makes: blocks, resources, page app, observability, deploy.
+    Show {
+        name: String,
+        #[arg(long)]
+        from: Option<String>,
     },
 }
 
@@ -406,6 +540,63 @@ pub enum CatalogAction {
         /// A catalog folder or git URL (default: `BLOK_CATALOG`, else the official catalog).
         #[arg(long)]
         from: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum NodeAction {
+    /// Catalog nodes (published alone or in a connector) whose id, keywords or contract hold
+    /// every word, best first.
+    Search {
+        words: Vec<String>,
+        /// A catalog folder or git URL (default: `BLOK_CATALOG`, else the official catalog).
+        #[arg(long)]
+        from: Option<String>,
+        /// One JSON array, for an agent: id, version, source, description, effects, errors, add.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Eject one catalog node, `<family>/<name>@<major>`, into `nodes/v<major>/<family>/<name>/`.
+    Add {
+        id: String,
+        /// The version the catalog must have (default: the one it has).
+        #[arg(long)]
+        version: Option<String>,
+        #[arg(long)]
+        from: Option<String>,
+        #[arg(long)]
+        force: bool,
+    },
+    /// Bring in the catalog's version of a node added with `node add`, keeping the app's edits.
+    Upgrade {
+        id: String,
+        #[arg(long)]
+        version: Option<String>,
+        #[arg(long)]
+        from: Option<String>,
+    },
+    /// Remove a node added with `node add` (files the app edited are kept without --force).
+    Remove {
+        id: String,
+        #[arg(long)]
+        force: bool,
+    },
+    /// Copy one of the app's nodes into a catalog folder as its own pack, after checking it is
+    /// closed, tested and self-contained; updates the catalog's `index.json` and `NODES.md`.
+    Publish {
+        id: String,
+        /// The catalog folder (a checkout of the catalog repository).
+        #[arg(long)]
+        to: PathBuf,
+        /// Default: the published version with its patch bumped, else `<major>.0.0`.
+        #[arg(long)]
+        version: Option<String>,
+        /// Search words, comma separated.
+        #[arg(long, value_delimiter = ',')]
+        keywords: Vec<String>,
+        /// The CHANGELOG line for this version.
+        #[arg(long)]
+        message: Option<String>,
     },
 }
 
@@ -484,6 +675,20 @@ pub enum ConnectionAction {
     },
 }
 
+/// `doctor`, or with `--reuse` only the reuse lint.
+fn dispatch_doctor(
+    dir: &Path,
+    reuse: bool,
+    json: bool,
+    probe: &dyn HostBinaryProbe,
+) -> Result<String, BlokError> {
+    if reuse {
+        commands::reuse::cmd_doctor_reuse(dir, json)
+    } else {
+        cmd_doctor(dir, probe)
+    }
+}
+
 /// Executes a parsed `Cli` command against `project_dir` and an injected `HostBinaryProbe`.
 pub async fn execute_cli(
     cli: Cli,
@@ -497,9 +702,9 @@ pub async fn execute_cli(
             runtimes,
             force,
         } => cmd_init(dir, &name, &runtimes, force, probe),
-        Command::New { target } => dispatch_new(dir, target),
+        Command::New { .. } | Command::Blueprints { .. } => scaffold(dir, cli.command, probe).await,
         Command::Runtime { action } => dispatch_runtime(dir, action, probe),
-        Command::Doctor => cmd_doctor(dir, probe),
+        Command::Doctor { reuse, json } => dispatch_doctor(dir, reuse, json, probe),
         Command::Check => cmd_check(dir).await,
         Command::Openapi { out } => cmd_openapi(dir, out.as_deref()),
         Command::Install { .. } | Command::Publish { .. } => {
@@ -508,14 +713,12 @@ pub async fn execute_cli(
         Command::Blocks {
             action: BlocksAction::List,
         } => Ok(cmd_blocks_list()),
-        Command::Catalog {
-            action: CatalogAction::Search { words, from },
-        } => cmd_catalog_search(&words, from.as_deref()),
+        Command::Catalog { .. } | Command::Node { .. } => dispatch_catalog(dir, cli.command),
         Command::Add { .. } | Command::Upgrade { .. } | Command::Remove { .. } => {
-            dispatch_block_cmd(dir, cli.command)
+            dispatch_ejectable(dir, cli.command).await
         }
         Command::Connection { action } => dispatch_connection(dir, action),
-        Command::Run { id, input, run_id } => cmd_run(dir, &id, &input, run_id, probe).await,
+        Command::Test { .. } | Command::Run { .. } => dispatch_run(dir, cli.command, probe).await,
         Command::Dev { .. } | Command::Serve { .. } => {
             dispatch_server(dir, cli.command, probe).await
         }
@@ -564,6 +767,7 @@ async fn dispatch_cloud(dir: &Path, action: CloudAction) -> Result<String, BlokE
             local_docker,
             connections,
             env,
+            direct,
         } => {
             let opts = CloudDeployOptions {
                 tier,
@@ -572,10 +776,20 @@ async fn dispatch_cloud(dir: &Path, action: CloudAction) -> Result<String, BlokE
                 local_docker,
                 connections,
                 env,
+                direct,
             };
             cmd_cloud_deploy(dir, &opts).await
         }
+        CloudAction::Login { url, no_browser } => {
+            crate::commands::cloud_api::cmd_cloud_login(url.as_deref(), no_browser).await
+        }
+        CloudAction::Logout => crate::commands::cloud_api::cmd_cloud_logout().await,
+        CloudAction::Whoami => crate::commands::cloud_api::cmd_cloud_whoami().await,
         CloudAction::Logs { follow, name } => cmd_cloud_logs(dir, name.as_deref(), follow),
+        CloudAction::Run { name, argv } => {
+            let app = crate::commands::cloud::app_name(dir, name.as_deref())?;
+            crate::commands::cloud_api::cmd_cloud_run(&app, &argv).await
+        }
     }
 }
 
@@ -601,6 +815,59 @@ fn dispatch_obs(dir: &Path, action: ObsAction) -> Result<String, BlokError> {
     }
 }
 
+/// `upgrade` alone is the whole project (async: it downloads); the rest is one block or connector.
+async fn dispatch_ejectable(dir: &Path, command: Command) -> Result<String, BlokError> {
+    match command {
+        Command::Upgrade { target: None, args } => cmd_upgrade(dir, &args.into()).await,
+        other => dispatch_block_cmd(dir, other),
+    }
+}
+
+fn dispatch_catalog(dir: &Path, command: Command) -> Result<String, BlokError> {
+    match command {
+        Command::Catalog {
+            action: CatalogAction::Search { words, from },
+        } => cmd_catalog_search(&words, from.as_deref()),
+        Command::Node { action } => dispatch_node(dir, action),
+        _ => Err(BlokError::unexpected(
+            "unexpected command in dispatch_catalog",
+            "cli",
+        )),
+    }
+}
+
+fn dispatch_node(dir: &Path, action: NodeAction) -> Result<String, BlokError> {
+    match action {
+        NodeAction::Search { words, from, json } => cmd_node_search(&words, from.as_deref(), json),
+        NodeAction::Add {
+            id,
+            version,
+            from,
+            force,
+        } => cmd_node_add(dir, &id, version.as_deref(), from.as_deref(), force),
+        NodeAction::Upgrade { id, version, from } => {
+            cmd_node_upgrade(dir, &id, version.as_deref(), from.as_deref())
+        }
+        NodeAction::Remove { id, force } => cmd_node_remove(dir, &id, force),
+        NodeAction::Publish {
+            id,
+            to,
+            version,
+            keywords,
+            message,
+        } => {
+            let to = if to.is_absolute() { to } else { dir.join(to) };
+            let options = PublishOptions {
+                to,
+                version,
+                keywords,
+                message,
+            };
+            cmd_node_publish(dir, &id, &options)
+        }
+    }
+}
+
 fn dispatch_block_cmd(dir: &Path, command: Command) -> Result<String, BlokError> {
     match command {
         Command::Add {
@@ -621,10 +888,12 @@ fn dispatch_block_cmd(dir: &Path, command: Command) -> Result<String, BlokError>
             target: BlockAddTarget::Spa { force },
         } => cmd_add_spa(dir, force),
         Command::Upgrade {
-            target: BlockTarget::Block { name },
+            target: Some(BlockTarget::Block { name }),
+            ..
         } => cmd_upgrade_block(dir, &name),
         Command::Upgrade {
-            target: BlockTarget::Connector { spec, from },
+            target: Some(BlockTarget::Connector { spec, from }),
+            ..
         } => cmd_upgrade_connector(dir, &spec, from.as_deref()),
         Command::Remove {
             target: BlockRemoveTarget::Block { name, force },
@@ -637,6 +906,24 @@ fn dispatch_block_cmd(dir: &Path, command: Command) -> Result<String, BlokError>
             "cli",
         )),
     }
+}
+
+/// `blokctl dev`: every service of a project of services (ADR 0038), else the app itself.
+async fn dev_project(
+    dir: &Path,
+    opts: &DevOptions,
+    probe: &dyn HostBinaryProbe,
+) -> Result<String, BlokError> {
+    let services = crate::commands::services::DevServicesOptions {
+        host: opts.host.clone(),
+        port: opts.port,
+        memory: opts.memory,
+        workers: opts.workers,
+    };
+    if let Some(out) = crate::commands::services::dev_services(dir, &services).await? {
+        return Ok(out);
+    }
+    cmd_dev(dir, opts, probe).await
 }
 
 async fn dispatch_server(
@@ -663,7 +950,7 @@ async fn dispatch_server(
                 vm,
                 workers,
             };
-            cmd_dev(dir, &opts, probe).await
+            dev_project(dir, &opts, probe).await
         }
         Command::Serve {
             host,
@@ -730,6 +1017,73 @@ async fn dispatch_registry(dir: &Path, command: Command) -> Result<String, BlokE
             "cli",
         )),
     }
+}
+
+/// `blokctl test` and `blokctl run`: call the project's nodes and workflows locally.
+async fn dispatch_run(
+    dir: &Path,
+    command: Command,
+    probe: &dyn HostBinaryProbe,
+) -> Result<String, BlokError> {
+    match command {
+        Command::Test { filters, json } => cmd_test(dir, &filters, json).await,
+        Command::Run { id, input, run_id } => cmd_run(dir, &id, &input, run_id, probe).await,
+        _ => Err(BlokError::unexpected("not a run command", "cli")),
+    }
+}
+
+async fn scaffold(
+    dir: &Path,
+    command: Command,
+    probe: &dyn HostBinaryProbe,
+) -> Result<String, BlokError> {
+    match command {
+        Command::New {
+            target: Some(target),
+            ..
+        } => dispatch_new(dir, target),
+        Command::New {
+            target: None,
+            app,
+            blueprint,
+            from,
+            force,
+        } => dispatch_new_app(dir, app, blueprint, from, force, probe).await,
+        Command::Blueprints {
+            action: BlueprintsAction::List { from },
+        } => cmd_blueprints_list(from.as_deref()),
+        Command::Blueprints {
+            action: BlueprintsAction::Show { name, from },
+        } => cmd_blueprints_show(&name, from.as_deref()),
+        _ => Err(BlokError::unexpected("not a scaffold command", "cli")),
+    }
+}
+
+async fn dispatch_new_app(
+    dir: &Path,
+    app: Option<String>,
+    blueprint: Option<String>,
+    from: Option<String>,
+    force: bool,
+    probe: &dyn HostBinaryProbe,
+) -> Result<String, BlokError> {
+    let Some(blueprint) = blueprint else {
+        return Err(BlokError::invalid_input(
+            "`blokctl new` makes a node, a workflow, or an app from a blueprint.",
+            "cli.new",
+        )
+        .with_remediation(
+            "`blokctl new node <id>`, `blokctl new workflow <name>`, or `blokctl new <app> --blueprint <name>` (`blokctl blueprints list`).",
+        ));
+    };
+    let name = app.unwrap_or_else(|| ".".to_owned());
+    let app = NewApp {
+        name: &name,
+        blueprint: &blueprint,
+        from: from.as_deref(),
+        force,
+    };
+    cmd_new_app(dir, &app, probe).await
 }
 
 fn dispatch_new(dir: &Path, target: NewTarget) -> Result<String, BlokError> {

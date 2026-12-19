@@ -941,7 +941,19 @@ fn server_config(project: &BlokProjectConfig, surface: &Surface) -> ServerConfig
         realtime_require_auth: std::env::var("BLOK_REALTIME_REQUIRE_AUTH")
             .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true")),
         enforce_runtime_readiness: false,
+        // Production (`serve`): the operator endpoints and security headers follow Studio's auth.
+        operator_endpoints_require_auth: surface.studio_require_auth,
+        public_openapi: env_flag("BLOK_PUBLIC_OPENAPI"),
+        metrics_token: std::env::var("BLOK_METRICS_TOKEN")
+            .ok()
+            .filter(|t| !t.is_empty())
+            .map(blok_server::operator::Secret),
+        security_headers: surface.studio_require_auth,
     }
+}
+
+fn env_flag(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
 /// A project whose routes render Inertia pages gets its shell (`templates/app.html`, else the

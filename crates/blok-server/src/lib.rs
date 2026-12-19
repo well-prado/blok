@@ -18,11 +18,13 @@ pub mod app;
 pub mod health;
 pub mod http_client;
 pub mod metrics;
+pub mod operator;
 pub mod otlp;
 pub mod realtime;
 pub mod studio_api;
 pub mod telemetry;
-pub mod trace_context;
+/// W3C Trace Context; lives in the engine, which hands it to nodes (ADR 0031).
+pub use blok_engine::trace_context;
 
 pub use app::{BlokServer, BlokServerBuilder, ServerConfig};
 pub use health::{Readiness, ReadyCheck, with_ready};

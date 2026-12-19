@@ -556,6 +556,8 @@ mod tests {
                 attempts: 1,
                 ok: true,
                 error: None,
+                path: None,
+                within: None,
             },
             recorded_at_ms: 1,
         }

@@ -1,4 +1,5 @@
-//! ADR 0030: every Studio route that reads runs hides secrets; the journal keeps them for replay.
+//! ADR 0030: every Studio route that reads runs hides secrets; the journal keeps them while the
+//! run can resume, and an ended run's stored input loses them (ADR 0030 addendum, CORE-39).
 //!
 //! A durable login run suspends on an event, gets a signal carrying a card number, and is resumed
 //! through the API. Then every run route is walked: none shows the password, a token or the card.
@@ -182,6 +183,9 @@ async fn every_studio_run_route_hides_the_login_secrets() {
         .await
         .unwrap_err();
     assert_eq!(suspended.code, blok_domain::CODE_WORKFLOW_SUSPENDED);
+    // Suspended, the run keeps the input its resume replays.
+    let open = store.get_run(RUN).await.unwrap().unwrap();
+    assert_eq!(open.input["body"]["password"], PASSWORD);
 
     let mut seen = Vec::new();
     let signal = json!({ "cardNumber": CARD, "otp": "991" });
@@ -234,9 +238,10 @@ async fn every_studio_run_route_hides_the_login_secrets() {
     let resumed: Value = serde_json::from_str(&seen[1].1.1).unwrap();
     assert_eq!(resumed["output"]["token"], "[REDACTED]");
 
-    // The journal keeps what a replay reads.
+    // Ended, the run's stored input loses the password; its steps and output are kept.
     let record = store.get_run(RUN).await.unwrap().unwrap();
-    assert_eq!(record.input["body"]["password"], PASSWORD);
+    assert_eq!(record.input["body"]["password"], "[REDACTED]");
+    assert_eq!(record.input["body"]["email"], "a@b.dev");
     assert_eq!(record.output.unwrap()["cardNumber"], CARD);
     let verified = store.get_step(RUN, "verify").await.unwrap().unwrap();
     assert_eq!(verified["token"], TOKEN);

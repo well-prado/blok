@@ -304,9 +304,14 @@ pub fn write_run(out: &mut String, run: &TraceRun, incoming: Option<TraceContext
     .write(out);
 }
 
-/// Writes one step of a run, a child of the run's execution span (`parent`).
-pub fn write_step(out: &mut String, saved: &TraceSpan, (trace_id, parent): (u128, Option<u64>)) {
+/// Writes one step of a run, a child of the run's execution span (`parent`); a step inside a
+/// sub-workflow is a child of that sub-workflow step's span instead (ADR 0035).
+pub fn write_step(out: &mut String, saved: &TraceSpan, (trace_id, segment): (u128, Option<u64>)) {
     let span = &saved.span;
+    let parent = match &span.within {
+        Some(call) => Some(call_span_id(&saved.run_id, segment, call)),
+        None => segment,
+    };
     let workflow = span.parent.as_deref().unwrap_or_default();
     let key = span.key.as_deref().unwrap_or(&span.id);
     let end_ns = saved.recorded_at_ms.saturating_mul(1_000_000);
@@ -320,7 +325,11 @@ pub fn write_step(out: &mut String, saved: &TraceSpan, (trace_id, parent): (u128
     ];
     SpanOut {
         trace_id,
-        span_id: step_span_id(&saved.run_id, workflow, key, &span.id, saved.recorded_at_ms),
+        span_id: match (&span.kind, &span.path) {
+            // Its steps end before it and name it by path, so its id comes from the path alone.
+            (UnitKind::Workflow, Some(path)) => call_span_id(&saved.run_id, segment, path),
+            _ => step_span_id(&saved.run_id, workflow, key, &span.id, saved.recorded_at_ms),
+        },
         parent,
         name: key,
         kind: 1,
@@ -332,6 +341,12 @@ pub fn write_step(out: &mut String, saved: &TraceSpan, (trace_id, parent): (u128
         code,
     }
     .write(out);
+}
+
+/// The span id of the sub-workflow step at `path` in one execution (`segment`) of a run.
+fn call_span_id(run_id: &str, segment: Option<u64>, path: &str) -> u64 {
+    let segment = format!("{:016x}", segment.unwrap_or_default());
+    step_span_id(run_id, "blok.call", path, &segment, 0)
 }
 
 /// One OTLP span, written straight into a batch's body: a span costs a few `write!`s into one
@@ -475,6 +490,8 @@ mod tests {
                 attempts: 1,
                 ok: true,
                 error: None,
+                path: None,
+                within: None,
             },
             recorded_at_ms: 1_000,
         }
@@ -563,6 +580,28 @@ mod tests {
             "every save still reaches the run history"
         );
         assert_eq!(store.stats().exported.load(Ordering::Relaxed), 2);
+    }
+
+    /// ADR 0035: a step inside a sub-workflow is a child of that call's span, and two calls of
+    /// the same workflow keep their steps apart.
+    #[test]
+    fn a_sub_workflow_step_nests_under_its_call() {
+        let at = |kind, id: &str, key: &str, path: &str, within: Option<&str>| {
+            let mut saved = step("run_n", kind, id, Some("w"), Some(key));
+            saved.span.path = Some(path.to_owned());
+            saved.span.within = within.map(str::to_owned);
+            let mut out = String::new();
+            write_step(&mut out, &saved, (7, Some(42)));
+            serde_json::from_str::<Value>(&out).unwrap()
+        };
+        let first = at(UnitKind::Workflow, "workflows/child@1", "a", "a", None);
+        let second = at(UnitKind::Workflow, "workflows/child@1", "b", "b", None);
+        let inner_a = at(UnitKind::Node, "n/x@1", "inner", "a:inner", Some("a"));
+        let inner_b = at(UnitKind::Node, "n/x@1", "inner", "b:inner", Some("b"));
+        assert_eq!(first["parentSpanId"], format!("{:016x}", 42));
+        assert_eq!(inner_a["parentSpanId"], first["spanId"]);
+        assert_eq!(inner_b["parentSpanId"], second["spanId"]);
+        assert_ne!(first["spanId"], second["spanId"]);
     }
 
     /// The cost fix of ADR 0031: rows saved within a window leave in one POST, not one per row.

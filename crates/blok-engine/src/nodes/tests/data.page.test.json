@@ -1,0 +1,117 @@
+{
+  "node": "data/page@1",
+  "cases": [
+    {
+      "name": "more rows than the limit",
+      "input": {
+        "rows": [
+          {
+            "id": "a"
+          },
+          {
+            "id": "b"
+          },
+          {
+            "id": "c"
+          }
+        ],
+        "limit": 2
+      },
+      "expect": {
+        "output": {
+          "items": [
+            {
+              "id": "a"
+            },
+            {
+              "id": "b"
+            }
+          ],
+          "hasMore": true,
+          "nextCursor": "ImIi"
+        }
+      }
+    },
+    {
+      "name": "the last page",
+      "input": {
+        "rows": [
+          {
+            "id": "a"
+          },
+          {
+            "id": "b"
+          },
+          {
+            "id": "c"
+          }
+        ],
+        "limit": 5
+      },
+      "expect": {
+        "output": {
+          "items": [
+            {
+              "id": "a"
+            },
+            {
+              "id": "b"
+            },
+            {
+              "id": "c"
+            }
+          ],
+          "hasMore": false,
+          "nextCursor": null
+        }
+      }
+    },
+    {
+      "name": "a composite key",
+      "input": {
+        "rows": [
+          {
+            "at": "2026-12-19",
+            "id": 7
+          },
+          {
+            "at": "2026-12-20",
+            "id": 8
+          }
+        ],
+        "limit": 1,
+        "cursorField": [
+          "at",
+          "id"
+        ]
+      },
+      "expect": {
+        "output": {
+          "hasMore": true,
+          "nextCursor": "WyIyMDI2LTEyLTE5Iiw3XQ"
+        }
+      }
+    },
+    {
+      "name": "a field the rows lack",
+      "input": {
+        "rows": [
+          {
+            "id": "a"
+          },
+          {
+            "id": "b"
+          },
+          {
+            "id": "c"
+          }
+        ],
+        "limit": 1,
+        "cursorField": "created_at"
+      },
+      "expect": {
+        "error": "cursor_field_missing"
+      }
+    }
+  ]
+}

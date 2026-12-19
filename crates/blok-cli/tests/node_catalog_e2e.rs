@@ -1,0 +1,319 @@
+//! `blokctl node publish|search|add|upgrade|remove`: one app publishes a node to a catalog folder
+//! as a pack of its own, another app finds it and adds only it; a connector's node can be added
+//! without the rest of the connector; a node that could not live alone is refused with every
+//! reason at once.
+#![allow(clippy::unwrap_used, clippy::too_many_lines)]
+
+use std::path::{Path, PathBuf};
+
+use blok_cli::{Cli, execute_cli};
+use blok_domain::{BlokError, HostOs};
+use blok_engine::FakeBinaryProbe;
+use clap::Parser;
+use serde_json::{Value, json};
+
+fn fresh_dir(label: &str) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("blok-node-catalog-e2e-{label}-{nanos}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+async fn run(dir: &Path, args: &[&str]) -> Result<String, BlokError> {
+    let probe = FakeBinaryProbe::new(HostOs::MacOs).with_binary("bun", "1.4.5");
+    let mut full = vec!["blokctl"];
+    full.extend_from_slice(args);
+    execute_cli(Cli::parse_from(full), dir, &probe).await
+}
+
+fn read_json(path: &Path) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+const SLUGIFY: &str = "import slug from \"slugify\";\n\nexport default async function execute(input) {\n  return { slug: slug(input.text, { lower: true }) };\n}\n";
+
+/// An app holding `text/slugify@1`: contract, handler and its test.
+fn write_slugify(app: &Path, handler: &str) {
+    let dir = app.join("nodes/v1/text/slugify");
+    std::fs::create_dir_all(&dir).unwrap();
+    let contract = json!({
+        "id": "text/slugify@1",
+        "description": "Turns a title into a URL slug. Lowercase, dashes, no accents.",
+        "input": { "type": "object", "required": ["text"], "additionalProperties": false,
+            "properties": { "text": { "type": "string" } } },
+        "output": { "type": "object", "additionalProperties": false, "required": ["slug"],
+            "properties": { "slug": { "type": "string" } } },
+        "errors": [],
+        "effects": []
+    });
+    std::fs::write(dir.join("slugify.contract.json"), contract.to_string()).unwrap();
+    std::fs::write(dir.join("slugify.ts"), handler).unwrap();
+    let test = json!([{ "name": "accents", "input": { "text": "Olá Mundo" }, "output": { "slug": "ola-mundo" } }]);
+    std::fs::write(dir.join("slugify.test.json"), test.to_string()).unwrap();
+    let package =
+        json!({ "private": true, "type": "module", "dependencies": { "slugify": "1.6.6" } });
+    std::fs::write(app.join("package.json"), package.to_string()).unwrap();
+}
+
+#[tokio::test]
+async fn a_published_node_is_found_and_added_alone_by_another_app() {
+    let catalog = fresh_dir("catalog");
+    let to = catalog.to_str().unwrap();
+    let author = fresh_dir("author");
+    write_slugify(&author, SLUGIFY);
+
+    let out = run(
+        &author,
+        &[
+            "node",
+            "publish",
+            "text/slugify@1",
+            "--to",
+            to,
+            "--keywords",
+            "url,seo",
+        ],
+    )
+    .await
+    .unwrap();
+    assert!(out.contains("Published text/slugify@1@1.0.0"), "{out}");
+    let pack = catalog.join("nodes/text/slugify");
+    assert_eq!(
+        std::fs::read_to_string(pack.join("nodes/v1/text/slugify/slugify.ts")).unwrap(),
+        SLUGIFY
+    );
+    assert!(
+        pack.join("nodes/v1/text/slugify/slugify.test.json")
+            .exists()
+    );
+    let manifest = read_json(&pack.join("node.json"));
+    assert_eq!(manifest["version"], "1.0.0");
+    assert_eq!(manifest["dependencies"]["slugify"], "1.6.6");
+    assert!(
+        std::fs::read_to_string(pack.join("CHANGELOG.md"))
+            .unwrap()
+            .contains("## 1.0.0")
+    );
+    assert!(
+        std::fs::read_to_string(pack.join("README.md"))
+            .unwrap()
+            .contains("blokctl node add text/slugify@1")
+    );
+    let index = read_json(&catalog.join("index.json"));
+    assert_eq!(index["nodes"][0]["id"], "text/slugify@1");
+    assert_eq!(index["nodes"][0]["path"], "nodes/text/slugify");
+    let doc = std::fs::read_to_string(catalog.join("NODES.md")).unwrap();
+    assert!(
+        doc.contains("## text/slugify@1") && doc.contains("`text` string (required)"),
+        "{doc}"
+    );
+
+    let same = run(&author, &["node", "publish", "text/slugify@1", "--to", to])
+        .await
+        .unwrap();
+    assert!(same.contains("nothing to publish"), "{same}");
+    let v2 = SLUGIFY.replace("lower: true", "lower: true, strict: true");
+    write_slugify(&author, &v2);
+    let out = run(
+        &author,
+        &[
+            "node",
+            "publish",
+            "text/slugify@1",
+            "--to",
+            to,
+            "--message",
+            "Strict.",
+        ],
+    )
+    .await
+    .unwrap();
+    assert!(out.contains("@1.0.1"), "{out}");
+    let err = run(
+        &author,
+        &[
+            "node",
+            "publish",
+            "text/slugify@1",
+            "--to",
+            to,
+            "--version",
+            "1.0.1",
+        ],
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "node_version_invalid");
+
+    let app = fresh_dir("app");
+    run(&app, &["init", "--runtimes", "runtime.bun"])
+        .await
+        .unwrap();
+    let found = run(&app, &["node", "search", "seo", "--from", to])
+        .await
+        .unwrap();
+    assert!(found.contains("text/slugify@1  node@1.0.1"), "{found}");
+    let listed: Value = serde_json::from_str(
+        &run(&app, &["node", "search", "slug", "--json", "--from", to])
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(listed[0]["add"], "blokctl node add text/slugify@1");
+
+    let out = run(&app, &["node", "add", "text/slugify@1", "--from", to])
+        .await
+        .unwrap();
+    assert!(out.contains("Added text/slugify@1@1.0.1"), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(app.join("nodes/v1/text/slugify/slugify.ts")).unwrap(),
+        v2
+    );
+    let lock = read_json(&app.join("blok.lock"));
+    assert_eq!(lock["nodes"]["text/slugify@1"]["version"], "1.0.1");
+    assert_eq!(
+        read_json(&app.join("package.json"))["dependencies"]["slugify"],
+        "1.6.6"
+    );
+    assert!(app.join("blocks/node-text-slugify.block.json").exists());
+    run(&app, &["check"]).await.unwrap();
+
+    let out = run(&app, &["node", "remove", "text/slugify@1"])
+        .await
+        .unwrap();
+    assert!(out.contains("Removed text/slugify@1"), "{out}");
+    assert!(!app.join("nodes/v1/text/slugify/slugify.ts").exists());
+    assert!(read_json(&app.join("blok.lock")).get("nodes").is_none());
+}
+
+#[tokio::test]
+async fn a_node_that_cannot_live_alone_is_refused_with_every_reason() {
+    let catalog = fresh_dir("refused");
+    let author = fresh_dir("refused-author");
+    let dir = author.join("nodes/v1/shop/price");
+    std::fs::create_dir_all(&dir).unwrap();
+    let contract = json!({ "id": "shop/price@1", "description": "Prices an order.",
+        "output": { "type": "object", "properties": { "total": { "type": "number" } } } });
+    std::fs::write(dir.join("price.contract.json"), contract.to_string()).unwrap();
+    std::fs::write(
+        dir.join("price.ts"),
+        "import { db } from \"../../lib/db\";\nexport default async function execute() { return { total: Number(process.env.TAX) }; }\n",
+    )
+    .unwrap();
+
+    let err = run(
+        &author,
+        &[
+            "node",
+            "publish",
+            "shop/price@1",
+            "--to",
+            catalog.to_str().unwrap(),
+        ],
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "node_not_publishable");
+    for reason in [
+        "\"errors\"",
+        "\"effects\"",
+        "open object",
+        "no test",
+        "process.env",
+        "outside its folder",
+    ] {
+        assert!(err.message.contains(reason), "{reason}: {}", err.message);
+    }
+    assert!(
+        !catalog.join("index.json").exists(),
+        "nothing is written when refused"
+    );
+    let err = run(&author, &["node", "publish", "shop/nope@1", "--to", "x"])
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "node_not_found");
+    let err = run(&author, &["node", "add", "nope"]).await.unwrap_err();
+    assert_eq!(err.code, "node_id_invalid");
+}
+
+#[tokio::test]
+async fn one_node_of_a_connector_comes_with_its_helpers_and_nothing_else() {
+    let catalog = fresh_dir("connector");
+    let root = catalog.join("connectors/dev/pinger/nodes/v1/pinger");
+    for (path, body) in [
+        (
+            "ping/ping.ts",
+            "import { call } from \"../lib/client\";\nexport default async function execute(i, ctx) { return { pong: await call(ctx) }; }\n",
+        ),
+        (
+            "status/status.ts",
+            "export default async function execute() { return {}; }\n",
+        ),
+        (
+            "lib/client.ts",
+            "export async function call() { return \"pong\"; }\n",
+        ),
+    ] {
+        let file = root.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, body).unwrap();
+    }
+    let contract = |id: &str| {
+        json!({ "id": id, "description": format!("{id}. Pings."), "input": { "type": "object" },
+        "output": { "type": "object", "additionalProperties": false, "properties": {} },
+        "errors": [], "effects": ["network"] })
+    };
+    let index = json!({ "connectors": [{ "name": "pinger", "version": "0.3.0", "category": "dev",
+        "description": "Ping.", "keywords": ["ping"], "path": "connectors/dev/pinger",
+        "nodes": [contract("pinger/ping@1"), contract("pinger/status@1")] }] });
+    std::fs::write(catalog.join("index.json"), index.to_string()).unwrap();
+    for name in ["ping", "status"] {
+        let id = format!("pinger/{name}@1");
+        std::fs::write(
+            root.join(format!("{name}/{name}.contract.json")),
+            contract(&id).to_string(),
+        )
+        .unwrap();
+    }
+    let from = catalog.to_str().unwrap();
+    let app = fresh_dir("connector-app");
+    run(&app, &["init", "--runtimes", "runtime.bun"])
+        .await
+        .unwrap();
+
+    let found = run(&app, &["node", "search", "status", "--from", from])
+        .await
+        .unwrap();
+    assert!(
+        found.contains("pinger/status@1  connector pinger@0.3.0"),
+        "{found}"
+    );
+    let out = run(&app, &["node", "add", "pinger/ping@1", "--from", from])
+        .await
+        .unwrap();
+    assert!(out.contains("(connector pinger)"), "{out}");
+    assert!(app.join("nodes/v1/pinger/ping/ping.ts").exists());
+    assert!(app.join("nodes/v1/pinger/lib/client.ts").exists());
+    assert!(
+        !app.join("nodes/v1/pinger/status").exists(),
+        "only the node asked for"
+    );
+    let err = run(
+        &app,
+        &[
+            "node",
+            "add",
+            "pinger/ping@1",
+            "--version",
+            "9.9.9",
+            "--from",
+            from,
+        ],
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "node_version_not_found");
+}

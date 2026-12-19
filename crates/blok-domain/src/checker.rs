@@ -969,6 +969,7 @@ impl<'a> WorkflowChecker<'a> {
             return;
         }
         let shown = format!("${{{}}}", target.join("."));
+        self.check_request_ip(target, expected, &shown, at);
         if target.get(1).map(String::as_str) == Some("params")
             && let Some(param) = target.get(2)
             && let Some(route) = self.route
@@ -1020,6 +1021,31 @@ impl<'a> WorkflowChecker<'a> {
         merge_schema_details(cursor, &from);
     }
 
+    /// `${request.ip}` is the caller's address as text (an http route's peer, or the entry a
+    /// private-network proxy added to `X-Forwarded-For`): it has no fields and is no number.
+    fn check_request_ip(
+        &mut self,
+        target: &[String],
+        expected: Option<&JsonSchema>,
+        shown: &str,
+        at: &str,
+    ) {
+        if target.get(1).map(String::as_str) != Some("ip") {
+            return;
+        }
+        if target.len() > 2 {
+            self.problems.push(format!(
+                "{at}: {shown} reads into ${{request.ip}}, which is the caller's address as text."
+            ));
+        } else if let Some(kind) = expected.and_then(JsonSchema::single_type)
+            && kind != "string"
+        {
+            self.problems.push(format!(
+                "{at}: ${{request.ip}} is the caller's address as text, and {kind} is needed."
+            ));
+        }
+    }
+
     fn check_if(&mut self, text: &str, visible: &Visible, at: &str) {
         match parse_condition(text) {
             Ok(parsed) => {
@@ -1061,7 +1087,14 @@ impl<'a> WorkflowChecker<'a> {
         let bad = if op.is_ordered() {
             !is_numeric_kind(a) || !is_numeric_kind(b)
         } else {
-            a.is_some() && b.is_some() && a != b && !(is_numeric_kind(a) && is_numeric_kind(b))
+            // `== null` / `!= null` asks whether a value is there (an anonymous `${auth}` on an
+            // `auth: optional` route is null), so it is fine whatever the value's kind.
+            let presence = a == Some("null") || b == Some("null");
+            a.is_some()
+                && b.is_some()
+                && a != b
+                && !presence
+                && !(is_numeric_kind(a) && is_numeric_kind(b))
         };
         if bad {
             self.problems.push(format!(
