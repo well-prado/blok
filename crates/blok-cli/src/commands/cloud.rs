@@ -883,7 +883,7 @@ impl Arm {
                 .ok_or_else(|| cloud_error(format!("az account get-access-token gave no {key}")))
         };
         let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(60))
+            .timeout(Duration::from_mins(1))
             .build()
             .map_err(|e| cloud_error(format!("http client: {e}")))?;
         Ok(Self {
@@ -914,7 +914,7 @@ impl Arm {
             self.group_url()
         );
         self.send(self.client.put(&url).json(body)).await?;
-        let deadline = Instant::now() + Duration::from_secs(600);
+        let deadline = Instant::now() + Duration::from_mins(10);
         // A new app can read Failed for a few seconds (its first image pull, with a pull password
         // minted moments before) and then go on to Succeeded: only a Failed that lasts counts.
         let mut failed_since: Option<Instant> = None;
@@ -968,7 +968,7 @@ impl Arm {
 async fn wait_ready(client: &reqwest::Client, url: &str) -> Option<Duration> {
     let started = Instant::now();
     let ready = format!("{url}/ready");
-    while started.elapsed() < Duration::from_secs(120) {
+    while started.elapsed() < Duration::from_mins(2) {
         if let Ok(response) = client.get(&ready).send().await
             && response.status().is_success()
         {

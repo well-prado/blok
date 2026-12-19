@@ -38,7 +38,7 @@ fn ensure_drivers() {
 }
 
 /// A pooled connection idle this long is pinged before use: the database or a proxy may have closed it.
-const PING_AFTER_IDLE: Duration = Duration::from_secs(60);
+const PING_AFTER_IDLE: Duration = Duration::from_mins(1);
 
 /// Pings only a connection that sat idle: pinging every one (sqlx's default) costs a round trip on
 /// every `ctx.sql` call. A failed ping drops the connection and the pool hands over another.

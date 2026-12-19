@@ -659,7 +659,7 @@ async fn sqlite_transaction_blocks_are_all_or_nothing() {
     std::fs::create_dir_all(&dir).unwrap();
     let url = format!("sqlite://{}?mode=rwc", dir.join("tx.sqlite").display());
     tokio::time::timeout(
-        Duration::from_secs(60),
+        Duration::from_mins(1),
         all_scenarios(
             || {
                 let url = url.clone();
@@ -678,7 +678,7 @@ async fn postgres_transaction_blocks_are_all_or_nothing_when_dsn_configured() {
         return;
     };
     tokio::time::timeout(
-        Duration::from_secs(60),
+        Duration::from_mins(1),
         all_scenarios(
             || {
                 let dsn = dsn.clone();

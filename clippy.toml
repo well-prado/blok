@@ -3,3 +3,5 @@ cognitive-complexity-threshold = 20
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
+# Product names, not code: older clippy (1.97) flags them without backticks, newer accepts them.
+doc-valid-idents = ["SQLite", "PostgreSQL", "MySQL", ".."]

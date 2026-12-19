@@ -136,7 +136,7 @@ pub(crate) async fn resolve(
 pub(crate) fn http_client() -> Result<reqwest::Client, BlokError> {
     reqwest::Client::builder()
         .user_agent(concat!("blokctl/", env!("CARGO_PKG_VERSION")))
-        .timeout(std::time::Duration::from_secs(120))
+        .timeout(std::time::Duration::from_mins(2))
         .build()
         .map_err(|e| BlokError::unexpected(e.to_string(), "cli.upgrade"))
 }
