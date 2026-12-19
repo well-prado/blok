@@ -20,15 +20,6 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `CLAUDE.md` and the `deploy init` files (3-way merged with your edits), the `@blokjs/*` packages,
   then `blokctl check`. `--check` shows it all and writes nothing; `--no-self` keeps this binary.
 - **`blokctl doctor` says when a project is on another BLOK release than the binary.**
-
-### Upgrade
-
-- **Run `blokctl upgrade --from <your version>` once** (e.g. `--from 3.0.0-beta.4`): blok.json gets
-  its `"blok"` version, so later upgrades show their notes without `--from`. `AGENTS.md`,
-  `CLAUDE.md` and deploy files written before this release have no generated copy to merge from:
-  where you edited them, the new version is left in `.blok/upgrade/` to merge by hand (or run
-  `blokctl deploy init` again), and from then on they merge by themselves. Commit
-  `.blok/managed-base/` and `.blok/deploy.json`.
 - **`blokctl doctor --reuse [--json]`, the reuse lint.** It reads every custom node (contract and
   handler) and says which ones a built-in node (`db/query@1`, `db/write@1`, `http/request@1`,
   `queue/enqueue@1`, `render/template@1`, `data/map@1`), an `@blok/*` block or a catalog connector
@@ -64,14 +55,6 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   every reason a node that is not closed, declared, tested and self-contained, and rewrites the
   catalog's `index.json` and `NODES.md`, the page agents and the Brain read. `catalog search` lists
   published nodes too.
-- A standard library of 18 built-in nodes, so a project composes them instead of writing the same
-  handler again (the ones Hybrid Pay and Blok Forge wrote by hand most): `id/uuid@1`,
-  `crypto/hash@1`, `crypto/hmac@1`, `crypto/hmac-verify@1`, `crypto/random@1`, `password/hash@1`,
-  `password/verify@1` (scrypt, the `@blok/auth` format), `time/now@1`, `time/add@1`,
-  `time/diff@1`, `time/format@1`, `encode/base64@1`, `url/build@1`, `text/slug@1`,
-  `validate/email@1`, `validate/br-document@1` (CPF and CNPJ, the alphanumeric CNPJ included),
-  `data/cursor@1` and `data/page@1`. None has an effect; each ships its cases in
-  `crates/blok-engine/src/nodes/tests/<domain>.<name>.test.json`, run by `cargo test`.
 - **Blueprints: a whole system in one command** (ADR 0034). `blokctl new <app> --blueprint <name>`
   creates the app and adds every part a blueprint names: `@blok` blocks, catalog connectors and
   recipes, CRUD `resources` (a migration, named queries, a row schema and five routes per entity on
@@ -92,6 +75,14 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   picks (the peer, or behind a proxy on a private network the last `X-Forwarded-For` entry), as
   text, an IPv6 address whole rather than its /64. `blokctl check` refuses it on a cron, queue or
   MCP workflow and where a number or object is needed; `Request` in `.blok/workflow.d.ts` has `ip`.
+- A standard library of 18 built-in nodes, so a project composes them instead of writing the same
+  handler again (the ones Hybrid Pay and Blok Forge wrote by hand most): `id/uuid@1`,
+  `crypto/hash@1`, `crypto/hmac@1`, `crypto/hmac-verify@1`, `crypto/random@1`, `password/hash@1`,
+  `password/verify@1` (scrypt, the `@blok/auth` format), `time/now@1`, `time/add@1`,
+  `time/diff@1`, `time/format@1`, `encode/base64@1`, `url/build@1`, `text/slug@1`,
+  `validate/email@1`, `validate/br-document@1` (CPF and CNPJ, the alphanumeric CNPJ included),
+  `data/cursor@1` and `data/page@1`. None has an effect; each ships its cases in
+  `crates/blok-engine/src/nodes/tests/<domain>.<name>.test.json`, run by `cargo test`.
 
 ### Fixed
 
@@ -123,6 +114,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Upgrade
 
+- **Run `blokctl upgrade --from <your version>` once** (e.g. `--from 3.0.0-beta.4`): blok.json gets
+  its `"blok"` version, so later upgrades show their notes without `--from`. `AGENTS.md`,
+  `CLAUDE.md` and deploy files written before this release have no generated copy to merge from:
+  where you edited them, the new version is left in `.blok/upgrade/` to merge by hand (or run
+  `blokctl deploy init` again), and from then on they merge by themselves. Commit
+  `.blok/managed-base/` and `.blok/deploy.json`.
 - Input a contract with `anyOf`, `oneOf` or `allOf` used to let through (a missing `required` field
   next to an `anyOf`, an extra key under `additionalProperties: false`, a body matching two `oneOf`
   members) is now refused with `invalid_input` (`invalid_output` for a node's output). Run your
