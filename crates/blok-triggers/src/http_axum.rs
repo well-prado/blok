@@ -15,7 +15,7 @@ use blok_domain::HttpMethod;
 use blok_engine::{Clock, Engine, Logger, NoopLogger, RunJournal, SystemClock};
 use blok_http::{
     AnswerOptions, Authenticator, HeaderValue, HttpBinding, HttpRequest, IdempotencyKeys, Inertia,
-    answer, client_ip, parse_multipart_form_data,
+    answer, client_ip, join_forwarded_for, parse_multipart_form_data,
 };
 use serde_json::{Map, Value};
 
@@ -147,10 +147,11 @@ async fn handle_request(
         idempotency: state.config.idempotency.clone(),
         runs: state.config.runs.clone(),
         // Only a limited route pays for working out who the caller is.
-        client_ip: state.binding.rate_limit.as_ref().and_then(|_| {
-            let forwarded = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok());
-            client_ip(peer.map(|ConnectInfo(addr)| addr.ip()), forwarded)
-        }),
+        client_ip: state
+            .binding
+            .rate_limit
+            .as_ref()
+            .and_then(|_| caller_ip(peer.as_ref(), &headers)),
         url: uri.path_and_query().map(|p| p.as_str().to_owned()),
         inertia: state.config.inertia.clone(),
     };
@@ -267,6 +268,24 @@ fn build_query_object(pairs: Vec<(String, String)>) -> Value {
         }
     }
     Value::Object(map)
+}
+
+/// The caller's address as the rate limiter counts it: the peer, or behind a proxy on a private
+/// network the entry it added to `X-Forwarded-For` (every line of the header read, a port dropped).
+pub(crate) fn caller_ip(
+    peer: Option<&ConnectInfo<SocketAddr>>,
+    headers: &HeaderMap,
+) -> Option<String> {
+    let forwarded = join_forwarded_for(
+        headers
+            .get_all("x-forwarded-for")
+            .iter()
+            .filter_map(|v| v.to_str().ok()),
+    );
+    client_ip(
+        peer.map(|ConnectInfo(addr)| addr.ip()),
+        forwarded.as_deref(),
+    )
 }
 
 pub(crate) fn build_headers_map(headers: &HeaderMap) -> BTreeMap<String, HeaderValue> {

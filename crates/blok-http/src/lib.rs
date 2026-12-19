@@ -22,5 +22,5 @@ pub use inertia::{Inertia, PageRenderer, Rendered};
 pub use jwt::{JwtHs256Authenticator, sign_jwt_hs256};
 pub use multipart::parse_multipart_form_data;
 pub use openapi::openapi_document;
-pub use rate_limit::{RateLimiter, client_ip};
+pub use rate_limit::{RateLimiter, client_ip, join_forwarded_for};
 pub use signature::{sign_hmac_hex, verify_signature};

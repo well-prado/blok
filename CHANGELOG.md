@@ -21,6 +21,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `${auth.subject}` there failed the run with `workflow_ref`. Now `${auth}` is null and each of its
   fields reads as null, so `"if": "${auth.subject} == null"` picks the anonymous branch, and
   `blokctl check` accepts comparing any value with `null`.
+- **`rateLimit` finds the caller behind a proxy that writes its own `X-Forwarded-For` line or a
+  port (CORE-38).** Only the first line of the header was read, and an entry such as
+  `198.51.100.7:51234` or `[2001:db8::1]:443` did not parse, so every caller counted as the proxy.
+  All lines are now read as one list and a port is dropped from the entry used; which entry is
+  trusted (the last one, only when the peer is a private-network proxy) is unchanged. MCP tools
+  count callers the same way.
 
 ### Upgrade
 
