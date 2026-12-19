@@ -79,7 +79,7 @@ async fn a_published_node_is_found_and_added_alone_by_another_app() {
     )
     .await
     .unwrap();
-    assert!(out.contains("Published text/slugify@1@1.0.0"), "{out}");
+    assert!(out.contains("Published text/slugify@1 v1.0.0"), "{out}");
     let pack = catalog.join("nodes/text/slugify");
     assert_eq!(
         std::fs::read_to_string(pack.join("nodes/v1/text/slugify/slugify.ts")).unwrap(),
@@ -131,7 +131,7 @@ async fn a_published_node_is_found_and_added_alone_by_another_app() {
     )
     .await
     .unwrap();
-    assert!(out.contains("@1.0.1"), "{out}");
+    assert!(out.contains("v1.0.1"), "{out}");
     let err = run(
         &author,
         &[
@@ -167,7 +167,7 @@ async fn a_published_node_is_found_and_added_alone_by_another_app() {
     let out = run(&app, &["node", "add", "text/slugify@1", "--from", to])
         .await
         .unwrap();
-    assert!(out.contains("Added text/slugify@1@1.0.1"), "{out}");
+    assert!(out.contains("Added text/slugify@1 v1.0.1"), "{out}");
     assert_eq!(
         std::fs::read_to_string(app.join("nodes/v1/text/slugify/slugify.ts")).unwrap(),
         v2

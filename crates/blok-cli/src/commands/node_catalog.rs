@@ -322,7 +322,7 @@ pub fn cmd_node_add(
     let template = node_template(&catalog, offer, &node)?;
     let report = add_block(project_dir, &template, ADAPTER, force)?;
     let mut out = format!(
-        "Added {}@{} from {} ({}): {} file(s) in {}, tracked in {}.\n",
+        "Added {} v{} from {} ({}): {} file(s) in {}, tracked in {}.\n",
         template.name,
         template.version,
         catalog.source,
