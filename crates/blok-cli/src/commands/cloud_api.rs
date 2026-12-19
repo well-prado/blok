@@ -627,7 +627,7 @@ async fn follow_deploy(api: &mut Api, deploy_id: &str) -> Result<Value, BlokErro
 // ---- run ----------------------------------------------------------------------------------
 
 /// How long `blokctl cloud run` follows a command (the panel stops it at 30 minutes).
-const RUN_TIMEOUT: Duration = Duration::from_secs(31 * 60);
+const RUN_TIMEOUT: Duration = Duration::from_mins(31);
 
 /// The panel's id of the project named `app` (its name or slug).
 async fn project_id(api: &mut Api, app: &str) -> Result<String, BlokError> {
