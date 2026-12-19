@@ -1,0 +1,17 @@
+{
+  "node": "validate/br-document@1",
+  "cases": [
+    { "name": "a CPF with punctuation", "input": { "document": "529.982.247-25" },
+      "expect": { "output": { "valid": true, "kind": "cpf", "digits": "52998224725", "formatted": "529.982.247-25" } } },
+    { "name": "a CPF with a wrong digit", "input": { "document": "52998224724" },
+      "expect": { "output": { "valid": false, "kind": "cpf", "digits": "" } } },
+    { "name": "a CPF of one repeated digit", "input": { "document": "111.111.111-11" },
+      "expect": { "output": { "valid": false } } },
+    { "name": "a numeric CNPJ", "input": { "document": "11222333000181" },
+      "expect": { "output": { "valid": true, "kind": "cnpj", "formatted": "11.222.333/0001-81" } } },
+    { "name": "an alphanumeric CNPJ", "input": { "document": "12.abc.345/01de-35" },
+      "expect": { "output": { "valid": true, "kind": "cnpj", "digits": "12ABC34501DE35", "formatted": "12.ABC.345/01DE-35" } } },
+    { "name": "neither", "input": { "document": "123" },
+      "expect": { "output": { "valid": false, "kind": "unknown" } } }
+  ]
+}

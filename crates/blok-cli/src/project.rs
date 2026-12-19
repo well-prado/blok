@@ -88,6 +88,10 @@ impl ProjectInertiaConfig {
 pub struct BlokProjectConfig {
     pub name: String,
     pub version: String,
+    /// The BLOK release the project was created or last upgraded with (`blokctl upgrade` reads
+    /// it to show the notes of every release since, and writes it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blok: Option<String>,
     #[serde(default)]
     pub runtimes: ProjectRuntimeConfig,
     #[serde(default, skip_serializing_if = "ProjectObservabilityConfig::is_empty")]
@@ -108,6 +112,10 @@ pub struct BlokProjectConfig {
     /// (ADR 0030). Matched at any depth, ignoring case, `_` and `-`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub redact: Vec<String>,
+    /// What `blokctl check` does with an import that leaves its node's folder without being
+    /// declared in `uses`: `warn` (unset), `strict` (fails the check) or `off`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolation: Option<IsolationMode>,
     /// The project's services (ADR 0038): at a project's root, each one a BLOK app in its own
     /// folder (`path`) that `blokctl check`, `dev` and `cloud deploy` take in turn; in any app, the
     /// services its `http/request@1` steps call by name (`url`, unless `BLOK_SERVICE_<NAME>_URL`).
@@ -141,6 +149,16 @@ pub fn service_url_var(name: &str) -> String {
         "BLOK_SERVICE_{}_URL",
         blok_engine::nodes::request::service_key(name)
     )
+}
+
+/// How `blokctl check` treats a node that reaches outside its folder (`blok.json` `isolation`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IsolationMode {
+    #[default]
+    Warn,
+    Strict,
+    Off,
 }
 
 /// Prefix that exposes a process environment variable to workflows without declaring it.
@@ -564,8 +582,13 @@ pub fn write_dynamic_workflow_schema(
     contracts: &BTreeMap<String, NodeContract>,
 ) -> Result<PathBuf, BlokError> {
     let contracts = &with_system_contracts(contracts);
+    // A step may also call a workflow of the project (ADR 0035).
+    let workflows = load_project_units(project_dir)
+        .map(|loaded| loaded.workflows)
+        .unwrap_or_default();
     let node_ids: Vec<Value> = contracts
         .keys()
+        .chain(workflows.iter().map(|(id, _)| id))
         .map(|id| Value::String(id.clone()))
         .collect();
     let schema = json!({
@@ -588,7 +611,11 @@ pub fn write_dynamic_workflow_schema(
                     "type": "object",
                     "properties": {
                         "name": { "type": "string" },
-                        "node": { "type": "string", "enum": node_ids },
+                        "node": {
+                            "type": "string",
+                            "enum": node_ids,
+                            "description": "A node, or a workflow of this project (workflows/<name>@1): its steps run in this run, keyed under this step, and its `result` is the step's output."
+                        },
                         "inputs": { "type": "object" },
                         "connect": { "type": "object" },
                         "output": {
@@ -1059,6 +1086,30 @@ export default workflow({ trigger: http.get("/quote") }, async ({ request, step 
             error.contains("orders.rs:6:22: `shop::create_ordr` is not a node of this project"),
             "{error}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_editor_schema_lets_a_step_call_a_workflow() {
+        let dir = std::env::temp_dir().join(format!("blok-wf-step-{}", std::process::id()));
+        let wf = dir.join("workflows/v1/charge");
+        std::fs::create_dir_all(&wf).unwrap();
+        std::fs::write(
+            wf.join("charge.json"),
+            r#"{"name":"charge","version":"1.0.0","steps":[]}"#,
+        )
+        .unwrap();
+        let path = write_dynamic_workflow_schema(&dir, &BTreeMap::new()).unwrap();
+        let schema: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let ids = &schema["properties"]["steps"]["items"]["properties"]["node"]["enum"];
+        let ids: Vec<&str> = ids
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(ids.contains(&"workflows/charge@1"), "{ids:?}");
+        assert!(ids.contains(&"db/query@1"), "{ids:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

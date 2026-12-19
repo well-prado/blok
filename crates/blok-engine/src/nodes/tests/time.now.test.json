@@ -1,0 +1,8 @@
+{
+  "node": "time/now@1",
+  "cases": [
+    { "name": "now in UTC", "input": {}, "expect": { "output": {} } },
+    { "name": "now in São Paulo", "input": { "timezone": "America/Sao_Paulo" }, "expect": { "output": {} } },
+    { "name": "a zone that does not exist", "input": { "timezone": "Mars/Olympus" }, "expect": { "error": "unknown_timezone" } }
+  ]
+}

@@ -551,6 +551,8 @@ mod tests {
             attempts: 1,
             ok: true,
             error: None,
+            path: None,
+            within: None,
         }
     }
 

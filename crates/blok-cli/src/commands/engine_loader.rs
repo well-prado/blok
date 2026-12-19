@@ -79,17 +79,8 @@ pub(crate) async fn build_project_engine(
     workers: &SharedWorkers,
     jwt_secret: Option<&str>,
 ) -> Result<AssembledProjectEngine, BlokError> {
-    let loaded = load_project_units(project_dir)?;
     let secret_store = load_secret_store(project_dir, jwt_secret)?;
-    let mut builder = EngineBuilder::new()
-        .redact_keys(&project.redact)
-        .env(project.workflow_env(std::env::vars()))
-        .secrets(Arc::new(secret_store) as Arc<dyn SecretStore>)
-        .queries(loaded.queries.clone())
-        .templates(loaded.templates.clone())
-        .http(Arc::new(blok_server::ReqwestHttpClient::new()))
-        .services(project.service_urls(std::env::vars()))
-        .external_sql(Arc::new(blok_store_sql::ExternalDatabases::default()));
+    let mut builder = EngineBuilder::new();
     if let Some(j) = journal {
         builder = builder.journal(j);
     }
@@ -105,7 +96,29 @@ pub(crate) async fn build_project_engine(
     if let Some(log) = logger {
         builder = builder.logger(log);
     }
+    assemble_engine(project_dir, project, builder, secret_store, workers).await
+}
 
+/// Registers the project's nodes and workflows on `builder`, with `secrets` as its connection
+/// store, and builds the engine. `build_project_engine` lends it the project's connections;
+/// `blokctl test` lends it only the ones a test file declares.
+pub(crate) async fn assemble_engine(
+    project_dir: &Path,
+    project: &BlokProjectConfig,
+    builder: EngineBuilder,
+    secrets: MemorySecretStore,
+    workers: &SharedWorkers,
+) -> Result<AssembledProjectEngine, BlokError> {
+    let loaded = load_project_units(project_dir)?;
+    let mut builder = builder
+        .redact_keys(&project.redact)
+        .env(project.workflow_env(std::env::vars()))
+        .secrets(Arc::new(secrets) as Arc<dyn SecretStore>)
+        .queries(loaded.queries.clone())
+        .templates(loaded.templates.clone())
+        .http(Arc::new(blok_server::ReqwestHttpClient::new()))
+        .services(project.service_urls(std::env::vars()))
+        .external_sql(Arc::new(blok_store_sql::ExternalDatabases::default()));
     let mut registered_ids = register_locked_wasi_nodes(project_dir, &mut builder)?;
     let grpc_contracts =
         register_grpc_sidecar_nodes(project, &mut builder, &mut registered_ids).await?;
