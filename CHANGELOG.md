@@ -11,6 +11,13 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A run's input holds the caller's address only when its workflow reads `${request.ip}`.** Since
+  beta.9 every http run carried `request.ip`, so the journal (`blok_runs.input_json`) kept the
+  visitor's IP on routes that never asked for it, against an app's own rule of keeping none
+  (Hybrid Pay's beacons). Now a route whose workflow names `request.ip` nowhere gets no `ip`.
+
 ## [3.0.0-beta.9] — 2026-12-19
 
 Node catalog release: BLOK 3 ships a standard library of 18 built-in nodes, a catalog of single
