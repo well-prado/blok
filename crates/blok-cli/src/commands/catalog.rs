@@ -433,6 +433,15 @@ pub fn cmd_upgrade_connector(
 ) -> Result<String, BlokError> {
     let (name, version) = split_spec(spec);
     let catalog = Catalog::open(from, version.map(|v| format!("{name}@{v}")).as_deref())?;
+    upgrade_from(project_dir, &catalog, name, version)
+}
+
+fn upgrade_from(
+    project_dir: &Path,
+    catalog: &Catalog,
+    name: &str,
+    version: Option<&str>,
+) -> Result<String, BlokError> {
     let entry = catalog.find(name)?;
     let template = catalog.template(entry, version)?;
     let report = upgrade_block(project_dir, name, &template)?;
@@ -448,7 +457,44 @@ pub fn cmd_upgrade_connector(
     for file in &report.conflicts {
         let _ = writeln!(out, "  conflict: {file} (resolve the <<<<<<< markers)");
     }
-    finish(project_dir, &template, &catalog, entry, &mut out)?;
+    finish(project_dir, &template, catalog, entry, &mut out)?;
+    Ok(out)
+}
+
+/// `blokctl upgrade`: every connector pinned in `blok.lock` to the catalog's version (only
+/// reported without `apply`). The catalog is fetched once; a connector it lacks is named.
+pub(crate) fn upgrade_connectors(
+    project_dir: &Path,
+    from: Option<&str>,
+    apply: bool,
+) -> Result<String, BlokError> {
+    let lock = BlokLockfile::load_or_default(&project_dir.join("blok.lock"))?;
+    if lock.connectors.is_empty() {
+        return Ok(String::new());
+    }
+    let catalog = Catalog::open(from, None)?;
+    let mut out = String::new();
+    for (name, locked) in &lock.connectors {
+        let Ok(entry) = catalog.find(name) else {
+            let _ = writeln!(
+                out,
+                "  {name}: not in {} any more; left as is",
+                catalog.source
+            );
+            continue;
+        };
+        let latest = text(entry, "version");
+        if latest == locked.version {
+            let _ = writeln!(out, "  {name} {latest}: up to date");
+        } else if apply {
+            let done = upgrade_from(project_dir, &catalog, name, None)?;
+            for line in done.lines() {
+                let _ = writeln!(out, "  {line}");
+            }
+        } else {
+            let _ = writeln!(out, "  {name}: {} -> {latest}", locked.version);
+        }
+    }
     Ok(out)
 }
 
