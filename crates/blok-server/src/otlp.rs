@@ -305,7 +305,7 @@ pub fn write_run(out: &mut String, run: &TraceRun, incoming: Option<TraceContext
 }
 
 /// Writes one step of a run, a child of the run's execution span (`parent`); a step inside a
-/// sub-workflow is a child of that sub-workflow step's span instead (ADR 0034).
+/// sub-workflow is a child of that sub-workflow step's span instead (ADR 0035).
 pub fn write_step(out: &mut String, saved: &TraceSpan, (trace_id, segment): (u128, Option<u64>)) {
     let span = &saved.span;
     let parent = match &span.within {
@@ -582,7 +582,7 @@ mod tests {
         assert_eq!(store.stats().exported.load(Ordering::Relaxed), 2);
     }
 
-    /// ADR 0034: a step inside a sub-workflow is a child of that call's span, and two calls of
+    /// ADR 0035: a step inside a sub-workflow is a child of that call's span, and two calls of
     /// the same workflow keep their steps apart.
     #[test]
     fn a_sub_workflow_step_nests_under_its_call() {

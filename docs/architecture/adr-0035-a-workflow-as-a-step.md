@@ -1,4 +1,4 @@
-# ADR 0034: A workflow as a step of another workflow
+# ADR 0035: A workflow as a step of another workflow
 
 - Status: Accepted
 - Date: 2026-12-19

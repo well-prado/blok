@@ -2377,7 +2377,7 @@ where
     assert_eq!(err.code, blok_engine::CODE_RUN_NOT_FOUND);
 }
 
-/// ADR 0034: a workflow called as a step runs in its caller's run. After a crash in the child,
+/// ADR 0035: a workflow called as a step runs in its caller's run. After a crash in the child,
 /// the resumed run takes the child's finished steps from the journal; the child never undoes them
 /// itself. When the run fails for good, its top workflow undoes the child's steps with its own.
 async fn assert_a_sub_workflow_step_resumes_and_undoes_with_its_run<F, Fut, S>(open_store: &F)

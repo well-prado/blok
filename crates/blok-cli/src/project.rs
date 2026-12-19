@@ -463,7 +463,7 @@ pub fn write_dynamic_workflow_schema(
     contracts: &BTreeMap<String, NodeContract>,
 ) -> Result<PathBuf, BlokError> {
     let contracts = &with_system_contracts(contracts);
-    // A step may also call a workflow of the project (ADR 0034).
+    // A step may also call a workflow of the project (ADR 0035).
     let workflows = load_project_units(project_dir)
         .map(|loaded| loaded.workflows)
         .unwrap_or_default();

@@ -398,7 +398,7 @@ pub(crate) struct UndoRecord {
 }
 
 /// The undos of a sub-workflow's finished steps, handed up to the step that called it
-/// (ADR 0034). Only the run's top workflow undoes them, with its own, and only when the run fails
+/// (ADR 0035). Only the run's top workflow undoes them, with its own, and only when the run fails
 /// for good: a child that undid its steps itself would undo work that a retry of the run then
 /// takes from the journal as done.
 #[derive(Clone, Default)]
@@ -779,7 +779,7 @@ impl Engine {
     ) -> Result<Value, BlokError> {
         let start = std::time::Instant::now();
         let (parent, key) = (options.parent.clone(), options.key.clone());
-        // A sub-workflow step's path is the prefix its steps' keys carry (ADR 0034).
+        // A sub-workflow step's path is the prefix its steps' keys carry (ADR 0035).
         let path = parent.as_ref().and(options.step_key_prefix.clone());
         let within = options.within.clone();
         if path.is_some() {
@@ -915,7 +915,7 @@ impl Engine {
         let ran = self
             .run_entries(&wf.id, &wf.workflow.steps, &mut scope, &mut undos, options)
             .await;
-        // A sub-workflow hands its undos to its caller, which decides (ADR 0034); a suspension
+        // A sub-workflow hands its undos to its caller, which decides (ADR 0035); a suspension
         // or a lost lease replays it, undos included.
         match (ran, &options.sub_undos) {
             (Err(err), Some(sink)) if !err.stops_run() => {
@@ -1442,7 +1442,7 @@ impl Engine {
             ));
         }
 
-        // A sub-workflow step takes on the undos of the steps its workflow finished (ADR 0034).
+        // A sub-workflow step takes on the undos of the steps its workflow finished (ADR 0035).
         let sink = SubUndos::default();
         let exec_res = if let Some(each_expr) = &step.each {
             self.run_step_each(wf_id, step, each_expr, scope, options, &sink)
@@ -1920,7 +1920,7 @@ fn resolve_wait_target(
     Ok((None, None))
 }
 
-/// The journal key of a step's undo record: the step's path in its run (ADR 0034).
+/// The journal key of a step's undo record: the step's path in its run (ADR 0035).
 fn undo_key(options: &CallOptions, step_name: &str) -> String {
     match &options.step_key_prefix {
         Some(prefix) => format!("{prefix}:{step_name}"),

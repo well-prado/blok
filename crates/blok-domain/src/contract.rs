@@ -184,7 +184,7 @@ pub struct Span {
     /// run id (`charge`, `charge:validate`, `fan[1]:begin`). None for the run's own workflow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    /// The `path` of the sub-workflow step this call runs inside (ADR 0034), so a trace nests it
+    /// The `path` of the sub-workflow step this call runs inside (ADR 0035), so a trace nests it
     /// under that call even when the same workflow is called twice. None at the run's top level.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub within: Option<String>,

@@ -1,4 +1,4 @@
-//! A workflow as a step of another (ADR 0034): its steps run in the caller's run, keyed under
+//! A workflow as a step of another (ADR 0035): its steps run in the caller's run, keyed under
 //! the calling step; its result is checked against the step's `output`; its spans say which call
 //! they belong to, so a trace nests them even when the same workflow is called twice.
 #![allow(clippy::unwrap_used)]
