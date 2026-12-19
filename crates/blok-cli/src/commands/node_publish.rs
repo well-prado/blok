@@ -626,7 +626,7 @@ mod tests {
             ),
             file("slugify.test.json", "[]"),
         ];
-        assert!(check(&closed(), &files).is_empty());
+        assert_eq!(check(&closed(), &files), Vec::<String>::new());
     }
 
     #[test]
