@@ -1,0 +1,8 @@
+{
+  "node": "crypto/random@1",
+  "cases": [
+    { "name": "a default token", "input": {}, "expect": { "output": {} } },
+    { "name": "a prefixed hex token", "input": { "bytes": 16, "encoding": "hex", "prefix": "rt_" }, "expect": { "output": {} } },
+    { "name": "too few bytes is refused", "input": { "bytes": 4 }, "expect": { "error": "invalid_input" } }
+  ]
+}

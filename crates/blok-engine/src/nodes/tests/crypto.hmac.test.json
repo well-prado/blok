@@ -1,0 +1,47 @@
+{
+  "node": "crypto/hmac@1",
+  "connections": {
+    "key": {
+      "secret": "key-key-key-key"
+    }
+  },
+  "cases": [
+    {
+      "name": "sha256 hex with a prefix",
+      "input": {
+        "value": "{\"id\":\"evt_1\"}",
+        "prefix": "sha256="
+      },
+      "expect": {
+        "output": {
+          "signature": "sha256=5105c03bed27c086d1a3e1f68bf46ebaa0224fb9ebb1f346daca9dd943a0de1f"
+        }
+      }
+    },
+    {
+      "name": "sha512 base64url",
+      "input": {
+        "value": "x",
+        "algorithm": "sha512",
+        "encoding": "base64url"
+      },
+      "expect": {
+        "output": {
+          "signature": "_joUA7pqPHf4d_rCuMmyAUdthcAKmqDq6FZleTJ0LOBxMRLTYSo2e7Rf3Zsijh9PKTS50y7rgLPK6OIUaq4MvQ"
+        }
+      }
+    },
+    {
+      "name": "no secret",
+      "input": {
+        "value": "x"
+      },
+      "connections": {
+        "key": {}
+      },
+      "expect": {
+        "error": "key_missing"
+      }
+    }
+  ]
+}

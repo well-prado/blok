@@ -10,6 +10,7 @@ use blok_domain::{
     NodeContract, Principal, Scope, Span, Step, UnitKind, WaitEntry, Workflow, WorkflowShape,
     check_workflows, coerce_request, dig_json, eval_condition, normalize_json_in_place,
     parse_duration_ms, parse_rfc3339_ms, render_json, render_string, required_paths,
+    validate_and_apply_defaults,
 };
 use futures::future::join_all;
 use serde_json::{Map, Value, json};
@@ -38,6 +39,7 @@ use crate::run_trace::{
     RunTraceSink, collect_spans, inside_traced_run, next_run_id, next_worker_id, persist_run,
 };
 use crate::templates::Template;
+use crate::trace_context::{TraceContext, current_segment, in_segment, incoming_trace};
 use crate::tx::{COMMITTED, TxBlock, TxSqlLayer, TxStepLayer};
 
 /// Builder enforcing explicit dependency injection (DIP — zero singletons, zero `std::env`).
@@ -58,6 +60,7 @@ pub struct EngineBuilder {
     templates: BTreeMap<String, String>,
     http: Option<Arc<dyn HttpClient>>,
     external_sql: Option<Arc<dyn crate::ports::ExternalSql>>,
+    services: BTreeMap<String, String>,
     extra_layers: Vec<Arc<dyn StepLayer>>,
     run_lease_ms: u64,
     redactor: Arc<Redactor>,
@@ -97,6 +100,7 @@ impl EngineBuilder {
             templates: BTreeMap::new(),
             http: None,
             external_sql: None,
+            services: BTreeMap::new(),
             extra_layers: Vec::new(),
             run_lease_ms: RUN_LEASE_MS,
             redactor: Arc::new(Redactor::default()),
@@ -213,6 +217,26 @@ impl EngineBuilder {
         self
     }
 
+    /// Base URLs of the project's other services (`blok.json` `services`, `BLOK_SERVICE_*_URL`),
+    /// by name, for `http/request@1` steps that name a `service`.
+    pub fn services<I, K, V>(mut self, services: I) -> Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: AsRef<str>,
+        V: Into<String>,
+    {
+        self.services = services
+            .into_iter()
+            .map(|(name, url)| {
+                (
+                    crate::nodes::request::service_key(name.as_ref()),
+                    url.into(),
+                )
+            })
+            .collect();
+        self
+    }
+
     /// Other databases for `db/query@1` and `db/write@1` steps that bind a `db` connection.
     pub fn external_sql(mut self, databases: Arc<dyn crate::ports::ExternalSql>) -> Self {
         self.external_sql = Some(databases);
@@ -239,6 +263,7 @@ impl EngineBuilder {
             templates: Arc::new(templates),
             http: self.http.clone(),
             external_sql: self.external_sql.clone(),
+            services: Arc::new(self.services.clone()),
         };
         for node in crate::nodes::handlers(&deps) {
             let id = node.contract().id.clone();
@@ -388,10 +413,49 @@ impl std::fmt::Debug for Engine {
 }
 
 #[derive(Clone)]
-struct UndoRecord {
+pub(crate) struct UndoRecord {
     step_name: String,
     steps: Vec<Entry>,
     scope: Scope,
+    /// The sub-workflow the step ran in, and its call options; None for the undoing workflow's
+    /// own steps.
+    call: Option<(String, CallOptions)>,
+}
+
+/// The undos of a sub-workflow's finished steps, handed up to the step that called it
+/// (ADR 0035). Only the run's top workflow undoes them, with its own, and only when the run fails
+/// for good: a child that undid its steps itself would undo work that a retry of the run then
+/// takes from the journal as done.
+#[derive(Clone, Default)]
+pub struct SubUndos(Arc<std::sync::Mutex<Vec<UndoRecord>>>);
+
+impl std::fmt::Debug for SubUndos {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SubUndos").finish_non_exhaustive()
+    }
+}
+
+impl SubUndos {
+    /// Hands up `undos` of workflow `wf_id`, run with `options`.
+    fn give(&self, wf_id: &str, undos: Vec<UndoRecord>, options: &CallOptions) {
+        // An undo runs after the run's steps, outside any block they ran in.
+        let call = CallOptions {
+            sub_undos: None,
+            transaction: None,
+            ..options.clone()
+        };
+        let mut held = lock_plans(&self.0);
+        held.extend(undos.into_iter().map(|mut record| {
+            record
+                .call
+                .get_or_insert_with(|| (wf_id.to_owned(), call.clone()));
+            record
+        }));
+    }
+
+    fn take(&self) -> Vec<UndoRecord> {
+        std::mem::take(&mut *lock_plans(&self.0))
+    }
 }
 
 impl Engine {
@@ -411,16 +475,20 @@ impl Engine {
         Box::pin(async move {
             match &self.trace_store {
                 Some(store) if !inside_traced_run() => {
-                    self.dispatch_traced(store.as_ref(), id, input, options)
-                        .await
+                    Box::pin(self.dispatch_traced(store.as_ref(), id, input, options)).await
                 }
                 _ => {
                     // A durable run is journaled under an id whether or not traces are kept.
+                    let now = self.clock.now_ms();
                     if self.journal.is_some() && options.parent.is_none() {
-                        let now = self.clock.now_ms();
                         options.run_id.get_or_insert_with(|| next_run_id(now));
                     }
-                    self.dispatch(id, input, options).await
+                    match untraced_segment(&options, now) {
+                        Some(seg) => {
+                            Box::pin(in_segment(seg, self.dispatch(id, input, options))).await
+                        }
+                        None => self.dispatch(id, input, options).await,
+                    }
                 }
             }
         })
@@ -440,7 +508,12 @@ impl Engine {
             .unwrap_or_else(|| next_run_id(started_at_ms));
         options.run_id.get_or_insert_with(|| run_id.clone());
         let start = std::time::Instant::now();
-        let (outcome, spans) = collect_spans(self.dispatch(id, input, options)).await;
+        let seg = TraceContext::for_segment(incoming_trace(), &run_id, started_at_ms);
+        let (outcome, spans) = Box::pin(in_segment(
+            seg,
+            collect_spans(self.dispatch(id, input, options)),
+        ))
+        .await;
         let run = TraceRun {
             run_id,
             workflow_id: id.to_owned(),
@@ -747,10 +820,16 @@ impl Engine {
         &self,
         wf: &LoadedWorkflow,
         given: Value,
-        options: CallOptions,
+        mut options: CallOptions,
     ) -> Result<Value, BlokError> {
         let start = std::time::Instant::now();
         let (parent, key) = (options.parent.clone(), options.key.clone());
+        // A sub-workflow step's path is the prefix its steps' keys carry (ADR 0035).
+        let path = parent.as_ref().and(options.step_key_prefix.clone());
+        let within = options.within.clone();
+        if path.is_some() {
+            options.within.clone_from(&path);
+        }
         let outcome = self.run_workflow_held(wf, &given, options).await;
         let ms = start.elapsed().as_secs_f64() * 1000.0;
         self.spans.record(Span {
@@ -762,6 +841,8 @@ impl Engine {
             attempts: 1,
             ok: outcome.is_ok(),
             error: outcome.as_ref().err().map(|e| e.code.clone()),
+            path,
+            within,
         });
         outcome
     }
@@ -901,11 +982,19 @@ impl Engine {
         let _deferring = self.track_run(options);
 
         let mut undos = Vec::new();
-        if let Err(err) = self
+        let ran = self
             .run_entries(&wf.id, &wf.workflow.steps, &mut scope, &mut undos, options)
-            .await
-        {
-            return Err(self.end_failed(&wf.id, undos, err, options).await);
+            .await;
+        // A sub-workflow hands its undos to its caller, which decides (ADR 0035); a suspension
+        // or a lost lease replays it, undos included.
+        match (ran, &options.sub_undos) {
+            (Err(err), Some(sink)) if !err.stops_run() => {
+                sink.give(&wf.id, undos, options);
+                return Err(err);
+            }
+            (Err(err), _) => return Err(self.end_failed(&wf.id, undos, err, options).await),
+            (Ok(()), Some(sink)) => sink.give(&wf.id, undos, options),
+            (Ok(()), None) => {}
         }
 
         // Headers, cookies, page and redirect for the http answer; a parent workflow gets the
@@ -1423,13 +1512,16 @@ impl Engine {
             ));
         }
 
+        // A sub-workflow step takes on the undos of the steps its workflow finished (ADR 0035).
+        let sink = SubUndos::default();
         let exec_res = if let Some(each_expr) = &step.each {
-            self.run_step_each(wf_id, step, each_expr, scope, options)
+            self.run_step_each(wf_id, step, each_expr, scope, options, &sink)
                 .await
         } else {
-            self.invoke_step_once(wf_id, step, None, scope, options)
+            self.invoke_step_once(wf_id, step, None, scope, options, &sink)
                 .await
         };
+        undos.extend(sink.take());
 
         let output = match exec_res {
             Ok(out) => out,
@@ -1450,8 +1542,12 @@ impl Engine {
             && let (Some(journal), Some(fence)) = (&self.journal, &options.fence)
         {
             match options.transaction.as_ref().and_then(TxBlock::running) {
-                Some(block) => block.hold_undo(&step.name, &output),
-                None => journal.record_undo(fence, &step.name, &output).await?,
+                Some(block) => block.hold_undo(&undo_key(options, &step.name), &output),
+                None => {
+                    journal
+                        .record_undo(fence, &undo_key(options, &step.name), &output)
+                        .await?;
+                }
             }
         }
         scope.set(&step.name, output);
@@ -1460,6 +1556,7 @@ impl Engine {
                 step_name: step.name.clone(),
                 steps: undo_steps.clone(),
                 scope: scope.child(),
+                call: None,
             });
         }
         scope.alias("prev", &step.name);
@@ -1473,6 +1570,7 @@ impl Engine {
         each_expr: &str,
         scope: &Scope,
         options: &CallOptions,
+        sink: &SubUndos,
     ) -> Result<Value, BlokError> {
         let Lookup::Present(Value::Array(list)) = render_string(each_expr, scope, wf_id)? else {
             return Err(BlokError::workflow_each(
@@ -1501,7 +1599,7 @@ impl Engine {
                     return Ok(None);
                 }
                 match self
-                    .invoke_step_once(wf_id, step, Some(idx), &inside, options)
+                    .invoke_step_once(wf_id, step, Some(idx), &inside, options, sink)
                     .await
                 {
                     Ok(val) => Ok(Some(val)),
@@ -1539,6 +1637,7 @@ impl Engine {
         each_idx: Option<usize>,
         scope: &Scope,
         parent_options: &CallOptions,
+        sink: &SubUndos,
     ) -> Result<Value, BlokError> {
         let mut rendered_map = Map::new();
         for (key, val) in step.inputs.iter() {
@@ -1591,12 +1690,20 @@ impl Engine {
             attempt: parent_options.attempt,
             // Each step counts its own starts, in the journal layer.
             step_starts: 0,
-            // shortcut: only a node's output is validated against it (ValidationLayer), not a
-            // sub-workflow's result; check it in `dispatch` if steps declare it on workflows.
             output: step.output.clone(),
+            within: parent_options.within.clone(),
+            sub_undos: is_subworkflow.then(|| sink.clone()),
         };
-        self.call_with_options(&step.node, payload, child_opts)
-            .await
+        let output = self
+            .call_with_options(&step.node, payload, child_opts)
+            .await?;
+        // A node's output is checked against the step's `output` in `ValidationLayer`; a
+        // sub-workflow's result is checked here.
+        match &step.output {
+            Some(schema) if is_subworkflow => validate_and_apply_defaults(schema, output)
+                .map_err(|msg| BlokError::invalid_output(msg, &step.node)),
+            _ => Ok(output),
+        }
     }
 
     /// Undoes finished steps, newest first, recording each undo's start and end. Only a lost
@@ -1610,6 +1717,10 @@ impl Engine {
     ) -> Result<(), BlokError> {
         let err_val = error_as_scope_value(cause);
         for record in undos.into_iter().rev() {
+            let (wf_id, options) = match &record.call {
+                Some((id, call)) => (id.as_str(), call),
+                None => (wf_id, options),
+            };
             let key = match &options.step_key_prefix {
                 Some(prefix) => format!("{prefix}:{}", record.step_name),
                 None => record.step_name.clone(),
@@ -1618,8 +1729,9 @@ impl Engine {
                 .await?;
             let mut inside = record.scope;
             inside.set("error", err_val.clone());
-            let mut undo_opts = options.clone();
-            undo_opts.step_key_prefix = Some(format!("undo:{}", record.step_name));
+            // Under the sub-workflow's own prefix, so a workflow called twice, or a parent and
+            // a child step of the same name, never share an undo's journal keys.
+            let undo_opts = child_prefix_options(options, &format!("undo:{}", record.step_name));
             let mut ignored = Vec::new();
             let undone = self
                 .run_entries(wf_id, &record.steps, &mut inside, &mut ignored, &undo_opts)
@@ -1878,6 +1990,14 @@ fn resolve_wait_target(
     Ok((None, None))
 }
 
+/// The journal key of a step's undo record: the step's path in its run (ADR 0035).
+fn undo_key(options: &CallOptions, step_name: &str) -> String {
+    match &options.step_key_prefix {
+        Some(prefix) => format!("{prefix}:{step_name}"),
+        None => step_name.to_owned(),
+    }
+}
+
 fn child_prefix_options(options: &CallOptions, segment: &str) -> CallOptions {
     let mut cloned = options.clone();
     cloned.step_key_prefix = Some(match &options.step_key_prefix {
@@ -1922,4 +2042,17 @@ fn load_workflows(
             (id, loaded)
         })
         .collect()
+}
+
+/// The execution an untraced top-level call runs as: the run's own when it has an id (a durable
+/// run), else the incoming request's context as it came; none inside a run, which keeps its own.
+fn untraced_segment(options: &CallOptions, now_ms: u64) -> Option<TraceContext> {
+    if options.parent.is_some() || current_segment().is_some() {
+        return None;
+    }
+    let incoming = incoming_trace();
+    match &options.run_id {
+        Some(run_id) => Some(TraceContext::for_segment(incoming, run_id, now_ms)),
+        None => incoming,
+    }
 }

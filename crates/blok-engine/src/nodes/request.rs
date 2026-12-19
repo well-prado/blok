@@ -8,6 +8,11 @@
 //! `idempotencyHeader` the step's key goes in that header, so the receiver drops a repeat.
 //! Secrets go in the optional connection `auth`, whose fields are sent as headers; never in
 //! `headers`, which the run's journal keeps.
+//!
+//! Another service of the project is named, not addressed: `"service": "payments", "path":
+//! "/charges"` goes to that service's base URL (`BLOK_SERVICE_PAYMENTS_URL`, set by `blokctl dev`
+//! and BLOK Cloud, else its `url` in `blok.json` `services`). Every request carries the run's
+//! `traceparent` (unless the flow set one), so the service called joins the caller's trace.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -34,6 +39,8 @@ pub fn contract() -> NodeContract {
     let input = BTreeMap::from([
         ("method".to_owned(), s("string").with_default(json!("GET"))),
         ("url".to_owned(), s("string")),
+        ("service".to_owned(), s("string")),
+        ("path".to_owned(), s("string")),
         ("headers".to_owned(), s("object")),
         ("query".to_owned(), s("object")),
         ("body".to_owned(), JsonSchema::any()),
@@ -48,7 +55,7 @@ pub fn contract() -> NodeContract {
     let required = output.keys().cloned().collect();
     let mut contract = NodeContract::new(
         ID,
-        JsonSchema::object(input, vec!["url".to_owned()]).closed(),
+        JsonSchema::object(input, Vec::new()).closed(),
         JsonSchema::object(output, required).closed(),
     );
     contract.effects = vec!["network".to_owned()];
@@ -68,12 +75,56 @@ pub(crate) fn handler(deps: &SystemDeps) -> Option<Arc<dyn NodeHandler>> {
     Some(Arc::new(RequestNode {
         contract: contract(),
         client: Arc::clone(deps.http.as_ref()?),
+        services: Arc::clone(&deps.services),
     }))
 }
 
 struct RequestNode {
     contract: NodeContract,
     client: Arc<dyn HttpClient>,
+    /// Base URL of each service by its key (`service_key`).
+    services: Arc<BTreeMap<String, String>>,
+}
+
+/// The key a service is known by: `payments-api` and `payments_api` are `PAYMENTS_API`, as in
+/// `BLOK_SERVICE_PAYMENTS_API_URL`.
+pub fn service_key(name: &str) -> String {
+    name.trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// The URL a step calls: `url`, or its `service`'s base URL joined with `path`. A step with
+/// neither, or naming a service nobody configured, fails with `http_unreachable`, not retryable:
+/// nothing left, and trying again changes nothing until the configuration does.
+fn target_url(input: &Value, services: &BTreeMap<String, String>) -> Result<String, BlokError> {
+    let text = |key: &str| input.get(key).and_then(Value::as_str);
+    let Some(service) = text("service") else {
+        return text("url").map(str::to_owned).ok_or_else(|| {
+            let why = "Give the request a url, or the service it calls.";
+            fail(CODE_UNREACHABLE, why, false)
+        });
+    };
+    let Some(base) = services.get(&service_key(service)) else {
+        let key = service_key(service);
+        let why = format!(
+            "No service \"{service}\" is known: set BLOK_SERVICE_{key}_URL, or its url in blok.json services."
+        );
+        return Err(fail(CODE_UNREACHABLE, &why, false));
+    };
+    let path = text("path").or_else(|| text("url")).unwrap_or_default();
+    Ok(match (base.ends_with('/'), path.starts_with('/')) {
+        (true, true) => format!("{base}{}", &path[1..]),
+        (false, false) if !path.is_empty() => format!("{base}/{path}"),
+        _ => format!("{base}{path}"),
+    })
 }
 
 #[async_trait]
@@ -83,7 +134,8 @@ impl NodeHandler for RequestNode {
     }
 
     async fn run(&self, input: Value, ctx: &NodeContext) -> Result<Value, BlokError> {
-        let call = build_call(&input, ctx);
+        let url = target_url(&input, &self.services)?;
+        let call = build_call(&input, url, ctx);
         let keyed = input.get("idempotencyHeader").is_some_and(Value::is_string);
         let repeatable =
             keyed || ["GET", "HEAD", "OPTIONS", "PUT", "DELETE"].contains(&&*call.method);
@@ -99,7 +151,7 @@ impl NodeHandler for RequestNode {
     }
 }
 
-fn build_call(input: &Value, ctx: &NodeContext) -> HttpCall {
+fn build_call(input: &Value, url: String, ctx: &NodeContext) -> HttpCall {
     let pairs = |key: &str| -> Vec<(String, String)> {
         input
             .get(key)
@@ -126,6 +178,13 @@ fn build_call(input: &Value, ctx: &NodeContext) -> HttpCall {
     ) {
         headers.push((name.to_owned(), key.clone()));
     }
+    if let Some(parent) = &ctx.traceparent
+        && !headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("traceparent"))
+    {
+        headers.push(("traceparent".to_owned(), parent.clone()));
+    }
     let body = match input.get("body") {
         None | Some(Value::Null) => None,
         Some(Value::String(text)) => Some((text.clone().into_bytes(), "text/plain; charset=utf-8")),
@@ -144,11 +203,7 @@ fn build_call(input: &Value, ctx: &NodeContext) -> HttpCall {
             .and_then(Value::as_str)
             .unwrap_or("GET")
             .to_ascii_uppercase(),
-        url: input
-            .get("url")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
+        url,
         query: pairs("query"),
         headers,
         body: body.map(|(bytes, _)| bytes),
@@ -202,6 +257,8 @@ mod tests {
     use super::*;
     use crate::ports::NoopLogger;
 
+    const PARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+
     struct Fake {
         calls: Mutex<Vec<HttpCall>>,
         reply: Result<HttpReply, HttpFault>,
@@ -240,9 +297,14 @@ mod tests {
         let node = RequestNode {
             contract: contract(),
             client: Arc::clone(&client) as Arc<dyn HttpClient>,
+            services: Arc::new(BTreeMap::from([(
+                "PAYMENTS_API".to_owned(),
+                "http://ca-shop-payments".to_owned(),
+            )])),
         };
         let mut ctx = NodeContext::new(contract(), Arc::new(NoopLogger));
         ctx.step_key = Some("run1:charge".to_owned());
+        ctx.traceparent = Some(PARENT.to_owned());
         ctx.step_starts = starts;
         ctx.connections.insert(
             AUTH.to_owned(),
@@ -273,6 +335,7 @@ mod tests {
             ("authorization", "Bearer s3cret"),
             ("Idempotency-Key", "run1:charge"),
             ("content-type", "application/json"),
+            ("traceparent", PARENT),
         ] {
             assert!(
                 call.headers
@@ -334,5 +397,39 @@ mod tests {
             (out.map(|o| o["body"].clone()), calls.len()),
             (Ok(json!("ok")), 1)
         );
+    }
+
+    #[tokio::test]
+    async fn a_service_is_called_by_name_and_joins_the_callers_trace() {
+        let input = json!({ "method": "POST", "service": "payments-api", "path": "/charges",
+            "idempotencyHeader": "Idempotency-Key" });
+        let (out, calls) = run(reply(200, "application/json", "{}"), input, 1).await;
+        assert!(out.is_ok(), "{out:?}");
+        assert_eq!(calls[0].url, "http://ca-shop-payments/charges");
+        assert!(
+            calls[0]
+                .headers
+                .contains(&("traceparent".to_owned(), PARENT.to_owned()))
+        );
+        let own = json!({ "url": "https://x.test", "headers": { "Traceparent": "00-1-2-01" } });
+        let (_, calls) = run(reply(200, "text/plain", ""), own, 1).await;
+        let sent: Vec<_> = calls[0]
+            .headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("traceparent"))
+            .collect();
+        assert_eq!(sent.len(), 1, "the flow's own traceparent wins");
+    }
+
+    #[tokio::test]
+    async fn an_unknown_service_fails_before_anything_is_sent() {
+        for input in [json!({ "service": "billing" }), json!({ "method": "GET" })] {
+            let (out, calls) = run(reply(200, "text/plain", ""), input, 1).await;
+            assert_eq!(
+                (out.map_err(|e| (e.code, e.retryable)), calls.len()),
+                (Err((CODE_UNREACHABLE.to_owned(), false)), 0)
+            );
+        }
+        assert_eq!(service_key("payments-api"), "PAYMENTS_API");
     }
 }

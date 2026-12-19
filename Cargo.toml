@@ -77,6 +77,7 @@ tracing = "0.1"
 
 # Ring 3 (Adapters)
 sha2 = "0.10"
+scrypt = { version = "0.11", default-features = false }
 libloading = "0.8"
 base64 = "0.22"
 ring = "0.17"

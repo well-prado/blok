@@ -15,16 +15,19 @@ pub mod redact;
 mod response;
 mod run_trace;
 pub mod runtime;
+mod stdlib;
 pub mod templates;
+pub mod trace_context;
 mod tx;
 
 pub use context::{CallOptions, NodeContext, ResolvedConnections};
-pub use engine::{Engine, EngineBuilder};
+pub use engine::{Engine, EngineBuilder, SubUndos};
 pub use layers::{
     ConnectionInjectionLayer, IdempotencyLayer, JournalLayer, Next, RetryTimeoutLayer, SpanLayer,
     SqlCapabilityLayer, StepCall, StepLayer, StepOutcome, ValidationLayer,
 };
 pub use nodes::contracts as system_contracts;
+pub use nodes::system_node_tests;
 pub use plan::RunPlan;
 pub use ports::{
     BlockJournal, CODE_RUN_KEY_BUSY, CODE_RUN_NOT_FOUND, CODE_RUN_RETRYING,
@@ -42,4 +45,5 @@ pub use redact::{
     redact_run_input,
 };
 pub use runtime::{FakeBinaryProbe, HostBinaryProbe, RuntimeManager, RuntimePlugin};
+pub use trace_context::TraceContext;
 pub use tx::TxBlock;
