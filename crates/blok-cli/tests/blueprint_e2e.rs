@@ -63,7 +63,6 @@ async fn every_official_blueprint_makes_an_app_that_checks() {
         "queries/projects/update.sql",
         "schemas/projects.json",
         "workflows/v1/projects/delete/delete.json",
-        "nodes/v1/ids/new/new.contract.json",
         "client/package.json",
         "observability/docker-compose.yml",
         "deploy/cloudrun/service.yaml",
@@ -101,7 +100,11 @@ async fn resource_routes_are_typed_and_owned_by_the_signed_in_user() {
     );
     let create = read_json(&dir.join("workflows/v1/notes/create/create.json"));
     assert_eq!(create["trigger"]["http"]["status"], 201);
-    assert_eq!(create["steps"][0]["node"], "ids/new@1");
+    assert_eq!(create["steps"][0]["node"], "id/uuid@1");
+    let list = read_json(&dir.join("workflows/v1/notes/list/list.json"));
+    assert_eq!(list["steps"][2]["node"], "data/page@1");
+    assert_eq!(list["trigger"]["http"]["errors"]["invalid_cursor"], 400);
+    assert!(!dir.join("nodes/v1/ids").exists());
     let insert = std::fs::read_to_string(dir.join("queries/notes/create.sql")).unwrap();
     assert!(insert.contains("CAST(:pinned AS INTEGER)"), "{insert}");
     let table = std::fs::read_to_string(dir.join("migrations/0001_create_notes.sql")).unwrap();

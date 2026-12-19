@@ -57,9 +57,11 @@ before anything is written: unknown keys, another format, a field without a know
   `PATCH` changes the fields sent (`COALESCE`), a broken constraint answers 400. Types are
   `string`, `integer`, `number`, `boolean`, `?` when optional; the SQL is the same on SQLite and
   Postgres.
-- **Ids come from `ids/new@1`**, a three-line Node.js node (UUID v4) the blueprint ejects, because
-  neither SQL dialect has a random id the other reads. A durable run journals it, so a retry keeps
-  the id. The stdlib's id node (BLOK-69) replaces it once it ships.
+- **Ids come from the stdlib's `id/uuid@1`, version 7** (BLOK-69): time-ordered, so a list pages
+  on `id` alone. A durable run journals it, so a retry keeps the id.
+- **Lists page by key**: `GET /<r>` reads 51 rows `WHERE id < :after ORDER BY id DESC` after
+  `data/cursor@1`, and `data/page@1` answers `{items, hasMore, nextCursor}` (50 a page; the next
+  with `?cursor=`, a forged one answers 400 `invalid_cursor`).
 - **Booleans are kept as 0 or 1** (`INTEGER`, written through `CAST(:x AS INTEGER)`): a `BOOLEAN`
   column on SQLite reaches sqlx's `Any` driver as a type it cannot read, and the step retries
   forever (BLOK-71). They go back to `BOOLEAN` when that is fixed.
@@ -71,7 +73,5 @@ before anything is written: unknown keys, another format, a field without a know
 - The format names `nodes` (catalog nodes) already; this blokctl prints them as pending until the
   node catalog (BLOK-70) can add them. Workflows composed of workflows (BLOK-65) will let
   blueprints carry whole features as steps.
-- A resource's list answers the newest 200 rows; pagination comes with the stdlib's pagination
-  nodes (BLOK-69).
 - Timestamps are text in the database's own format (`2026-12-19 14:33:24` on SQLite, with
   microseconds and offset on Postgres).
