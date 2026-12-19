@@ -452,6 +452,16 @@ pub enum CloudAction {
     Logout,
     /// Print who the CLI is signed in as, and to which panel.
     Whoami,
+    /// Run one command against the published app, with its image, secrets and variables
+    /// (`blokctl cloud run forge -- blokctl migrate status`); allowed: blokctl migrate, run,
+    /// check, doctor and openapi. Needs `blokctl cloud login` (or `BLOK_CLOUD_TOKEN`).
+    Run {
+        /// The project's name in the panel (defaults to the slug of `blok.json` `name`).
+        name: Option<String>,
+        /// The command, after `--`.
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
+    },
     /// Print the app's console logs.
     Logs {
         /// Keep streaming new lines.
@@ -776,6 +786,10 @@ async fn dispatch_cloud(dir: &Path, action: CloudAction) -> Result<String, BlokE
         CloudAction::Logout => crate::commands::cloud_api::cmd_cloud_logout().await,
         CloudAction::Whoami => crate::commands::cloud_api::cmd_cloud_whoami().await,
         CloudAction::Logs { follow, name } => cmd_cloud_logs(dir, name.as_deref(), follow),
+        CloudAction::Run { name, argv } => {
+            let app = crate::commands::cloud::app_name(dir, name.as_deref())?;
+            crate::commands::cloud_api::cmd_cloud_run(&app, &argv).await
+        }
     }
 }
 
