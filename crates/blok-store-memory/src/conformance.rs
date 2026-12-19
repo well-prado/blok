@@ -548,6 +548,8 @@ pub async fn assert_trace_conformance<S: TraceStore>(store: &S) {
                 attempts: 1,
                 ok: true,
                 error: None,
+                path: Some("charge".to_owned()),
+                within: None,
             },
             recorded_at_ms: 1_008,
         })
@@ -569,6 +571,7 @@ pub async fn assert_trace_conformance<S: TraceStore>(store: &S) {
     let spans = store.get_spans("tr_1").await.unwrap();
     assert_eq!(spans.len(), 1);
     assert_eq!(spans[0].span.id, "billing/charge@1");
+    assert_eq!(spans[0].span.path.as_deref(), Some("charge"));
     assert_spans_keep_their_order_across_runs(store).await;
     assert_a_burst_of_traces_is_kept(store).await;
 }
@@ -587,6 +590,8 @@ async fn assert_spans_keep_their_order_across_runs<S: TraceStore>(store: &S) {
             attempts: 1,
             ok: true,
             error: None,
+            path: None,
+            within: None,
         },
         recorded_at_ms: 1,
     };
@@ -652,6 +657,8 @@ async fn assert_a_burst_of_traces_is_kept<S: TraceStore>(store: &S) {
             attempts: 1,
             ok: true,
             error: None,
+            path: None,
+            within: None,
         };
         let span = TraceSpan {
             run_id,
@@ -794,6 +801,7 @@ where
     assert_waits_resume_at_their_own_time(&open_store).await;
     assert_signals_reach_waiting_runs(&open_store).await;
     assert_a_suspension_sees_a_signal_that_came_first(&open_store).await;
+    assert_a_sub_workflow_step_resumes_and_undoes_with_its_run(&open_store).await;
 }
 
 async fn assert_crash_replay_skips_completed_steps<F, Fut, S>(open_store: &F)
@@ -2367,4 +2375,128 @@ where
         .await
         .unwrap_err();
     assert_eq!(err.code, blok_engine::CODE_RUN_NOT_FOUND);
+}
+
+/// ADR 0034: a workflow called as a step runs in its caller's run. After a crash in the child,
+/// the resumed run takes the child's finished steps from the journal; the child never undoes them
+/// itself. When the run fails for good, its top workflow undoes the child's steps with its own.
+async fn assert_a_sub_workflow_step_resumes_and_undoes_with_its_run<F, Fut, S>(open_store: &F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+    S: RunJournal + 'static,
+{
+    let calls: [Arc<AtomicU32>; 4] = Default::default();
+    let crash = Arc::new(AtomicBool::new(true));
+    let child = workflow_of(&json!([
+        { "name": "reserve", "node": "sub/reserve@1",
+          "undo": [{ "name": "release", "node": "sub/release@1" }] },
+        { "name": "charge", "node": "sub/charge@1" }
+    ]));
+    let parent = |last: &str| {
+        workflow_of(&json!([
+            { "name": "pay", "node": "workflows/sub-child@1" },
+            { "name": "last", "node": last }
+        ]))
+    };
+    let engine = |store: Arc<S>| {
+        let charge = Arc::new(Flaky {
+            contract: {
+                let mut c = effect_contract("sub/charge@1", vec!["psp_down"]);
+                c.retryable = vec!["psp_down".to_owned()];
+                c
+            },
+            calls: Arc::clone(&calls[2]),
+            down: Arc::clone(&crash),
+        });
+        let declined = Arc::new(CountingNode {
+            contract: effect_contract("sub/declined@1", vec!["declined"]),
+            calls: Arc::clone(&calls[3]),
+            fail_once: None,
+            always_business_err: Some("declined"),
+            log_tag: None,
+        });
+        EngineBuilder::new()
+            .node(counting("sub/reserve@1", &calls[0]))
+            .node(counting("sub/release@1", &calls[1]))
+            .node(charge)
+            .node(declined)
+            .node(counting("sub/done@1", &calls[3]))
+            .workflow("workflows/sub-child@1", child.clone())
+            .workflow("workflows/sub-ok@1", parent("sub/done@1"))
+            .workflow("workflows/sub-declined@1", parent("sub/declined@1"))
+            .journal(store as Arc<dyn RunJournal>)
+            .build()
+            .unwrap()
+            .0
+    };
+    let count = |i: usize| calls[i].load(Ordering::SeqCst);
+
+    {
+        let store = Arc::new(open_store().await);
+        let engine = engine(Arc::clone(&store));
+        let call = engine.call_with_options("workflows/sub-ok@1", json!({}), run_opts("run_sub_1"));
+        assert_eq!(call.await.unwrap_err().code, CODE_RUN_RETRYING);
+        let run = store.get_run("run_sub_1").await.unwrap().unwrap();
+        assert_eq!(
+            run.status,
+            RunStatus::Running,
+            "released for a retry, not undone"
+        );
+        assert_eq!(count(1), 0, "the child left its undo to the run");
+    }
+    {
+        let store = Arc::new(open_store().await);
+        let engine = engine(Arc::clone(&store));
+        let out = engine.resume_run("run_sub_1").await.unwrap();
+        assert_eq!(out, json!({ "ok": true, "call": 1 }));
+        assert_eq!(
+            (count(0), count(1), count(2)),
+            (1, 0, 2),
+            "reserve ran once"
+        );
+        let run = store.get_run("run_sub_1").await.unwrap().unwrap();
+        assert_eq!(run.status, RunStatus::Completed);
+        let reserve = store.get_step("run_sub_1", "pay:reserve").await.unwrap();
+        assert!(
+            reserve.is_some(),
+            "the child's steps are keyed under the calling step"
+        );
+    }
+
+    let store = Arc::new(open_store().await);
+    let engine = engine(Arc::clone(&store));
+    let opts = run_opts("run_sub_2");
+    let err = engine.call_with_options("workflows/sub-declined@1", json!({}), opts);
+    assert_eq!(err.await.unwrap_err().code, "declined");
+    assert_eq!(count(1), 1, "the run undid the child's reserve");
+    let run = store.get_run("run_sub_2").await.unwrap().unwrap();
+    assert_eq!(run.status, RunStatus::Compensated);
+    let undos = store.list_undos("run_sub_2").await.unwrap();
+    assert!(
+        undos.iter().any(|u| u.step_key == "pay:reserve"),
+        "{undos:?}"
+    );
+}
+
+/// Fails with its retryable `psp_down` while `down` is set, which the first call clears.
+struct Flaky {
+    contract: NodeContract,
+    calls: Arc<AtomicU32>,
+    down: Arc<AtomicBool>,
+}
+
+#[async_trait]
+impl NodeHandler for Flaky {
+    fn contract(&self) -> &NodeContract {
+        &self.contract
+    }
+
+    async fn run(&self, _input: Value, ctx: &NodeContext) -> Result<Value, BlokError> {
+        let count = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        if self.down.swap(false, Ordering::SeqCst) {
+            return Err(ctx.fail("psp_down", "the PSP is down"));
+        }
+        Ok(json!({ "ok": true, "call": count }))
+    }
 }

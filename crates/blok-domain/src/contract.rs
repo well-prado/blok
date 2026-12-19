@@ -180,6 +180,14 @@ pub struct Span {
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The call's place in its run: the step path a handler's `ctx.stepKey` carries after the
+    /// run id (`charge`, `charge:validate`, `fan[1]:begin`). None for the run's own workflow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The `path` of the sub-workflow step this call runs inside (ADR 0034), so a trace nests it
+    /// under that call even when the same workflow is called twice. None at the run's top level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within: Option<String>,
 }
 
 #[cfg(test)]

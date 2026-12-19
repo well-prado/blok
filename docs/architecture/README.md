@@ -32,6 +32,7 @@ they must not silently contradict it.
 - [ADR 0020 — Official blocks keep their rows in the project database](adr-0020-block-sql-on-host-database.md)
 - ADR 0021 — BLOK Cloud: what to replace first, and when a replacement counts (proposed; moved with BLOK Cloud to its private repository, `docs/adr-0021-blok-cloud-order-and-bar.md`)
 - [ADR 0022 — Durable runs v2: runs schedule themselves, every write is fenced](adr-0022-durable-runs-v2.md) (proposed)
+- [ADR 0034 — A workflow as a step of another workflow](adr-0034-a-workflow-as-a-step.md)
 
 ## Decision governance
 

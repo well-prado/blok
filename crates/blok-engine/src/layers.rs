@@ -133,6 +133,11 @@ impl StepLayer for SpanLayer {
         let kind = req.handler.contract().kind;
         let parent = req.options.parent.clone();
         let key = req.options.key.clone();
+        let path = key.as_ref().map(|key| match &req.options.step_key_prefix {
+            Some(prefix) => format!("{prefix}:{key}"),
+            None => key.clone(),
+        });
+        let within = req.options.within.clone();
         let start = Instant::now();
 
         let result = next.run(req).await;
@@ -147,6 +152,8 @@ impl StepLayer for SpanLayer {
                 attempts: outcome.attempts,
                 ok: true,
                 error: None,
+                path,
+                within,
             }),
             Err(failure) => self.sink.record(Span {
                 id,
@@ -157,6 +164,8 @@ impl StepLayer for SpanLayer {
                 attempts: failure.attempts,
                 ok: false,
                 error: Some(failure.error.code.clone()),
+                path,
+                within,
             }),
         }
         result
