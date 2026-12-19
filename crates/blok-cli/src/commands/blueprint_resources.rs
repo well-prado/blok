@@ -29,7 +29,9 @@ struct Field {
 
 /// Columns every resource has, so a field cannot take their names.
 const RESERVED: [&str; 4] = ["id", "owner", "created_at", "updated_at"];
-const ID_NODE: &str = "ids/new@1";
+const ID_NODE: &str = "id/uuid@1";
+/// Rows a list answers per page; the next page comes with `?cursor=`.
+const PAGE: u32 = 50;
 const SCHEMA_REF: &str = "../../../../.blok/project-workflow.schema.json";
 
 fn invalid(message: String) -> BlokError {
@@ -117,11 +119,7 @@ pub fn write_resources(
     let next = crate::commands::migrate::load(project_dir)?
         .last()
         .map_or(1, |m| m.version + 1);
-    let mut files: Vec<(String, String)> = vec![(
-        "nodes/v1/ids/new/new.contract.json".to_owned(),
-        ID_CONTRACT.to_owned(),
-    )];
-    files.push(("nodes/v1/ids/new/new.mjs".to_owned(), ID_HANDLER.to_owned()));
+    let mut files: Vec<(String, String)> = Vec::new();
     for (resource, migration) in resources.iter().zip(next..) {
         let fields = parse_fields(resource)?;
         files.extend(resource_files(
@@ -131,7 +129,6 @@ pub fn write_resources(
             migration,
         ));
     }
-    files.retain(|(rel, _)| !(rel.starts_with("nodes/v1/ids/") && project_dir.join(rel).exists()));
     if let Some((taken, _)) = files.iter().find(|(rel, _)| project_dir.join(rel).exists()) {
         return Err(BlokError::invalid_input(
             format!("{taken} already exists: rename the resource, or remove the file."),
@@ -194,7 +191,8 @@ fn sql_type(kind: &str) -> &'static str {
     }
 }
 
-/// Portable between `SQLite` (dev) and Postgres (serve): no dialect types, ids made by the app.
+/// Portable between `SQLite` (dev) and Postgres (serve): no dialect types, ids made by
+/// `id/uuid@1` (version 7, so they sort by creation).
 fn migration_sql(r: &str, fields: &[Field], blueprint: &str) -> String {
     let mut sql = format!(
         "-- The {r} resource, from blueprint {blueprint}: rows each signed-in user owns.\nCREATE TABLE {r} (\n  id TEXT PRIMARY KEY,\n  owner TEXT NOT NULL,\n"
@@ -204,10 +202,7 @@ fn migration_sql(r: &str, fields: &[Field], blueprint: &str) -> String {
         let _ = writeln!(sql, "  {} {}{null},", f.name, sql_type(f.kind));
     }
     sql.push_str("  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,\n  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP\n);\n");
-    let _ = writeln!(
-        sql,
-        "CREATE INDEX {r}_owner_created ON {r} (owner, created_at);"
-    );
+    let _ = writeln!(sql, "CREATE INDEX {r}_owner_id ON {r} (owner, id);");
     sql
 }
 
@@ -234,7 +229,8 @@ fn queries(r: &str, fields: &[Field]) -> Vec<(&'static str, String)> {
         (
             "list",
             format!(
-                "SELECT {cols}\nFROM {r}\nWHERE owner = :owner\nORDER BY created_at DESC, id\nLIMIT 200\n"
+                "SELECT {cols}\nFROM {r}\nWHERE owner = :owner AND (:after IS NULL OR id < :after)\nORDER BY id DESC\nLIMIT {}\n",
+                PAGE + 1
             ),
         ),
         ("get", format!("SELECT {cols}\nFROM {r}\n{mine}\n")),
@@ -374,19 +370,39 @@ fn errors(missing: bool) -> Value {
     errors
 }
 
+/// A create also fails when the system's random source does (`id/uuid@1`): try again later.
+fn created_errors() -> Value {
+    let mut errors = errors(false);
+    errors["random_unavailable"] = json!(503);
+    errors
+}
+
 fn routes(r: &str, fields: &[Field]) -> Vec<Route> {
     let (all, each) = (format!("/{r}"), format!("/{r}/:id"));
     let one = json!({ "id": ID, "owner": OWNER });
-    let mine = json!({ "owner": OWNER });
+    let mine = json!({ "owner": OWNER, "after": "${cursor.after}" });
     let list = sql_step(r, "list", "db/query@1", "list", &mine, false);
+    let cursor = json!({ "name": "cursor", "node": "data/cursor@1",
+        "inputs": { "cursor": "${request.query.cursor}" } });
+    let page = json!({ "name": "page", "node": "data/page@1",
+        "inputs": { "rows": "${list.rows}", "limit": PAGE, "cursorField": "id" } });
+    let query = json!({ "type": "object", "additionalProperties": false,
+        "properties": { "cursor": { "type": "string" } } });
+    let mut list_trigger = http(
+        "GET",
+        &all,
+        None,
+        json!({ "invalid_cursor": 400, "cursor_field_missing": 500 }),
+    );
+    list_trigger["http"]["query"] = query;
     let get = sql_step(r, "row", "db/query@1", "get", &one, true);
     let mut out: Vec<Route> = vec![
         (
             "list",
-            "Lists the signed-in user's",
-            http("GET", &all, None, json!({})),
-            vec![list],
-            json!("${list.rows}"),
+            "Lists, newest first and a page at a time, the signed-in user's",
+            list_trigger,
+            vec![cursor, list, page],
+            json!("${page}"),
         ),
         (
             "get",
@@ -401,7 +417,8 @@ fn routes(r: &str, fields: &[Field]) -> Vec<Route> {
 }
 
 fn write_routes(r: &str, fields: &[Field], all: &str, each: &str) -> Vec<Route> {
-    let new_id = json!({ "name": "id", "node": ID_NODE, "inputs": {} });
+    // Version 7 ids sort by creation, so a list pages on `id` alone.
+    let new_id = json!({ "name": "id", "node": ID_NODE, "inputs": { "version": 7 } });
     let create = body_params(fields, [("id", "${id.id}"), ("owner", OWNER)]);
     let update = body_params(fields, [("id", ID), ("owner", OWNER)]);
     let one = json!({ "id": ID, "owner": OWNER });
@@ -409,7 +426,7 @@ fn write_routes(r: &str, fields: &[Field], all: &str, each: &str) -> Vec<Route> 
         (
             "create",
             "Creates one of the signed-in user's",
-            http("POST", all, Some(201), errors(false)),
+            http("POST", all, Some(201), created_errors()),
             vec![
                 new_id,
                 sql_step(r, "row", "db/write@1", "create", &create, false),
@@ -462,26 +479,3 @@ fn pascal(name: &str) -> String {
         })
         .collect()
 }
-
-const ID_CONTRACT: &str = r#"{
-  "id": "ids/new@1",
-  "description": "A new random id (UUID v4) for a row the app creates. A durable run journals it, so a retry or replay keeps the same id.",
-  "input": { "type": "object", "properties": {} },
-  "output": {
-    "type": "object",
-    "properties": { "id": { "type": "string" } },
-    "required": ["id"],
-    "additionalProperties": false
-  },
-  "errors": [],
-  "effects": []
-}
-"#;
-
-const ID_HANDLER: &str = r#"import { randomUUID } from "node:crypto";
-
-// ids/new@1: a new random id for a row the app creates.
-export default async function execute() {
-  return { id: randomUUID() };
-}
-"#;
