@@ -15,6 +15,7 @@ pub mod redact;
 mod response;
 mod run_trace;
 pub mod runtime;
+mod stdlib;
 pub mod templates;
 mod tx;
 
@@ -25,6 +26,7 @@ pub use layers::{
     SqlCapabilityLayer, StepCall, StepLayer, StepOutcome, ValidationLayer,
 };
 pub use nodes::contracts as system_contracts;
+pub use nodes::system_node_tests;
 pub use plan::RunPlan;
 pub use ports::{
     BlockJournal, CODE_RUN_KEY_BUSY, CODE_RUN_NOT_FOUND, CODE_RUN_RETRYING,

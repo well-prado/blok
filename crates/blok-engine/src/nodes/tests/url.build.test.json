@@ -1,0 +1,13 @@
+{
+  "node": "url/build@1",
+  "cases": [
+    { "name": "a path parameter and a query", "input": {
+        "base": "https://api.example.com/v1/customers/{id}/payments",
+        "params": { "id": "cus 1/2" },
+        "query": { "status": "PENDING", "limit": 10, "skip": null, "tag": ["a", "b&c"], "q": "ação" } },
+      "expect": { "output": { "url": "https://api.example.com/v1/customers/cus%201%2F2/payments?limit=10&q=a%C3%A7%C3%A3o&status=PENDING&tag=a&tag=b%26c" } } },
+    { "name": "a base that already has a query", "input": { "base": "https://x.dev/p?a=1", "query": { "b": true } },
+      "expect": { "output": { "url": "https://x.dev/p?a=1&b=true" } } },
+    { "name": "a missing parameter", "input": { "base": "https://x.dev/{id}" }, "expect": { "error": "missing_param" } }
+  ]
+}
