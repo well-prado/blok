@@ -624,6 +624,79 @@ async fn follow_deploy(api: &mut Api, deploy_id: &str) -> Result<Value, BlokErro
     Err(cloud_error("the deploy did not finish within 25 minutes"))
 }
 
+// ---- run ----------------------------------------------------------------------------------
+
+/// How long `blokctl cloud run` follows a command (the panel stops it at 30 minutes).
+const RUN_TIMEOUT: Duration = Duration::from_secs(31 * 60);
+
+/// The panel's id of the project named `app` (its name or slug).
+async fn project_id(api: &mut Api, app: &str) -> Result<String, BlokError> {
+    let list = api.get("/v1/projects", "list the projects").await?;
+    let found = list["projects"].as_array().and_then(|projects| {
+        projects
+            .iter()
+            .find(|p| p["name"].as_str() == Some(app) || p["slug"].as_str() == Some(app))
+    });
+    found
+        .and_then(|p| p["id"].as_str())
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            cloud_error(format!("no project named {app} in the panel")).with_remediation(
+                "deploy it first with `blokctl cloud deploy`, or pass its name as the first argument",
+            )
+        })
+}
+
+/// Runs `argv` (`blokctl migrate status`, `blokctl run <workflow>`, ...) once against the
+/// published app, with its image, secrets and variables, and prints its output as it comes.
+pub async fn cmd_cloud_run(app: &str, argv: &[String]) -> Result<String, BlokError> {
+    let mut api = Api::signed_in().await?;
+    let id = project_id(&mut api, app).await?;
+    let started = api
+        .post(
+            &format!("/v1/projects/{id}/commands"),
+            &json!({ "argv": argv }),
+            "start the command",
+        )
+        .await?;
+    let command = started["id"].as_str().unwrap_or_default().to_owned();
+    eprintln!("blok cloud: running `{}` on {app}", argv.join(" "));
+    let status = follow_command(&mut api, &id, &command).await?;
+    if status == "succeeded" {
+        return Ok(String::new());
+    }
+    Err(
+        cloud_error(format!("the command {status}")).with_remediation(format!(
+            "its output is above; the panel keeps it: {}/projects/{id}",
+            api.session.url
+        )),
+    )
+}
+
+/// Prints the command's new console lines every 2 s until it ends; answers its last status.
+async fn follow_command(api: &mut Api, id: &str, command: &str) -> Result<String, BlokError> {
+    let deadline = Instant::now() + RUN_TIMEOUT;
+    let mut after = String::new();
+    while Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let read = api
+            .get(
+                &format!("/v1/projects/{id}/commands/{command}?after={after}"),
+                "read the command",
+            )
+            .await?;
+        for line in read["lines"].as_array().into_iter().flatten() {
+            println!("{}", line["text"].as_str().unwrap_or_default());
+        }
+        after = read["next"].as_str().unwrap_or(&after).to_owned();
+        let status = read["status"].as_str().unwrap_or("running");
+        if status != "running" {
+            return Ok(status.to_owned());
+        }
+    }
+    Err(cloud_error("the command did not finish within 31 minutes"))
+}
+
 // ---- e2 envelopes -------------------------------------------------------------------------
 
 /// Seals one secret for the panel's P-256 key: `e2.<kid>.<epk>.<iv>.<ciphertext+tag>`.

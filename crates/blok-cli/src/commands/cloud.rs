@@ -304,7 +304,7 @@ fn deploy_summary(
 }
 
 /// The container app's name: 2-32 lowercase letters, digits and single dashes, starting with a letter.
-fn app_name(project_dir: &Path, explicit: Option<&str>) -> Result<String, BlokError> {
+pub(crate) fn app_name(project_dir: &Path, explicit: Option<&str>) -> Result<String, BlokError> {
     let name = match explicit {
         Some(name) => name.to_owned(),
         None => sanitize_slug(&BlokProjectConfig::load(project_dir)?.name),
