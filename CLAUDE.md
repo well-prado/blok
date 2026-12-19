@@ -17,6 +17,7 @@ cargo test --offline --workspace
 blokctl runtime list                                     # Probe host OS runtimes (16 pluggable runtimes)
 blokctl runtime add go --endpoint http://127.0.0.1:9001  # Optional: wire a REMOTE gRPC sidecar (local handlers need no sidecar)
 blokctl init <app> --runtimes runtime.wasi,runtime.nodejs,runtime.bun,runtime.python3  # Creates ./<app>; omit <app> to initialize the current directory
+blokctl blueprints list && blokctl new <app> --blueprint saas   # A whole system in one command (api, saas, internal-tool, event-pipeline; `--from <catalog>` for others): blocks, CRUD resources from db/query + db/write, page app, obs, deploy; app checks; pinned in blok.lock (ADR 0034)
 blokctl blocks list                                      # Inspect 8 official ejectable modular blocks
 blokctl add block @blok/auth --db sql                    # Eject modular block (also: billing, notifications, storage, queue, mail, webhooks, teams)
 blokctl add spa                                          # Inertia page app client: client/ (React + Vite + @blokjs/inertia-client), home page at /; dev runs its Vite; props typed in .blok/pages.d.ts; SSR with client/src/ssr.tsx (`bun run build` bundles it into .blok/build/ssr/, `serve` runs it with bun and restarts it)
@@ -40,6 +41,7 @@ blokctl monitor --host http://127.0.0.1:3000 [--once]     # Live terminal monito
 
 ### Blok 3 Authoring Rules (Must Follow)
 
+- **Start a new system from a blueprint:** `blokctl new <app> --blueprint <name>` (`blokctl blueprints show <name>` says what it makes) before assembling blocks by hand; an entity is a `resources` entry (`"fields": ["title:string", "notes:string?"]`), served by built-in nodes, never a custom CRUD node.
 - **Reuse built-in blocks first:** `@blok/auth`, `@blok/billing`, `@blok/notifications`, `@blok/storage`, `@blok/queue`, `@blok/mail`, `@blok/webhooks`, `@blok/teams` (Layer 2 ejectable source) and `@blok/stripe` (Layer 1 WASI 0.2); for an outside service, `blokctl catalog search` before writing a node, then `blokctl add connector <name>`.
 - **Canonical `v1/` folder layout (Nodes & JSON Workflows):**
   - **≤ 20 items:** `nodes/v1/<node>/<node>.{contract.json,ext}` and `workflows/v1/<wf>/<wf>.json` (`"$schema": "../../../.blok/project-workflow.schema.json"`).
