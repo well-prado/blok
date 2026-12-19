@@ -240,7 +240,7 @@ pub enum Command {
         #[command(subcommand)]
         action: DeployAction,
     },
-    /// BLOK Cloud: deploy this project to a live URL on Azure Container Apps (needs `az login`).
+    /// BLOK Cloud: deploy this project to a live URL. Signed in (`blokctl cloud login`), the panel builds and releases it under your account; else (or with `--direct`) it uses `az login` and the install profile `~/.blokcloud/<BLOK_CLOUD_PROFILE>.secret.json`.
     Cloud {
         #[command(subcommand)]
         action: CloudAction,
@@ -380,7 +380,29 @@ pub enum CloudAction {
         /// Build with the local Docker and push, instead of ACR Tasks.
         #[arg(long)]
         local_docker: bool,
+        /// The app's S10 connections in BLOK Cloud, shaped like `.blok/connections.secret.json` (default: `.blok/connections.cloud.secret.json` when present). Sent as one ACA secret.
+        #[arg(long)]
+        connections: Option<PathBuf>,
+        /// A plain environment variable, `NAME=VALUE` (repeatable; secrets go in `--connections`).
+        #[arg(long = "env", value_name = "NAME=VALUE")]
+        env: Vec<String>,
+        /// Deploy with your own `az login` and install profile, outside the panel (v0), even when signed in.
+        #[arg(long)]
+        direct: bool,
     },
+    /// Sign the CLI in to a BLOK Cloud panel (opens the browser to approve a code, like `vercel login`); deploys then go through your account.
+    Login {
+        /// The panel's address, e.g. `https://cloud.example.com` (else `BLOK_CLOUD_URL`, else the last one used).
+        #[arg(long)]
+        url: Option<String>,
+        /// Print the approval link instead of opening the browser.
+        #[arg(long)]
+        no_browser: bool,
+    },
+    /// Sign the CLI out of BLOK Cloud (ends the session in the panel too).
+    Logout,
+    /// Print who the CLI is signed in as, and to which panel.
+    Whoami,
     /// Print the app's console logs.
     Logs {
         /// Keep streaming new lines.
@@ -600,15 +622,26 @@ async fn dispatch_cloud(dir: &Path, action: CloudAction) -> Result<String, BlokE
             name,
             base_image,
             local_docker,
+            connections,
+            env,
+            direct,
         } => {
             let opts = CloudDeployOptions {
                 tier,
                 name,
                 base_image,
                 local_docker,
+                connections,
+                env,
+                direct,
             };
             cmd_cloud_deploy(dir, &opts).await
         }
+        CloudAction::Login { url, no_browser } => {
+            crate::commands::cloud_api::cmd_cloud_login(url.as_deref(), no_browser).await
+        }
+        CloudAction::Logout => crate::commands::cloud_api::cmd_cloud_logout().await,
+        CloudAction::Whoami => crate::commands::cloud_api::cmd_cloud_whoami().await,
         CloudAction::Logs { follow, name } => cmd_cloud_logs(dir, name.as_deref(), follow),
     }
 }
