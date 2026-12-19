@@ -33,7 +33,7 @@ use crate::ports::{
     TraceStore, run_backoff_ms,
 };
 use crate::queries::NamedQuery;
-use crate::redact::{RedactingLogger, Redactor, redact_run_input};
+use crate::redact::{RedactingLogger, Redactor, input_lost_secrets, redact_run_input};
 use crate::run_trace::{
     RunTraceSink, collect_spans, inside_traced_run, next_run_id, next_worker_id, persist_run,
 };
@@ -587,6 +587,16 @@ impl Engine {
                 blok_domain::ErrorCategory::Conflict,
             ));
         }
+        if record.status == RunStatus::Failed && input_lost_secrets(&record.input) {
+            return Err(BlokError::new(
+                "run_input_redacted",
+                format!(
+                    "Durable run \"{run_id}\" failed and its stored input no longer holds its secrets (ADR 0030), so it cannot be replayed. Send the request again."
+                ),
+                "engine",
+                blok_domain::ErrorCategory::Conflict,
+            ));
+        }
         let now = self.clock.now_ms();
         let lease = journal
             .start_run(&RunRecord {
@@ -767,7 +777,28 @@ impl Engine {
         let scope = self.workflow_scope(wf, given, &options)?;
         self.record_run_start(wf, given, &mut options).await?;
         let body = self.execute_workflow_body(wf, scope, &options);
-        self.keep_lease(&options, body).await
+        let outcome = self.keep_lease(&options, body).await;
+        self.forget_secrets(given, &options).await;
+        outcome
+    }
+
+    /// A run that has ended keeps its input without the values the redactor hides (`password`,
+    /// `token`, `cardNumber`, blok.json `"redact"`; ADR 0030 addendum). The store changes only an
+    /// ended run, which nothing resumes; an open one keeps what its retry or resume replays.
+    /// A failed write is logged, never the run's error.
+    async fn forget_secrets(&self, given: &Value, options: &CallOptions) {
+        let (Some(journal), Some(fence), None) = (&self.journal, &options.fence, &options.parent)
+        else {
+            return;
+        };
+        let Some(input) = self.redactor.finished_input(&redact_run_input(given)) else {
+            return;
+        };
+        if let Err(err) = journal.redact_finished_input(&fence.run_id, &input).await {
+            let run_id = &fence.run_id;
+            self.log
+                .error(&format!("run {run_id} keeps its input's secrets: {err}"));
+        }
     }
 
     /// Runs `work` while renewing the run's lease every third of it, so no worker claims a live

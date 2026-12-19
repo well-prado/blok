@@ -400,6 +400,12 @@ pub trait RunJournal: Send + Sync {
     ) -> Result<(), BlokError> {
         Ok(())
     }
+    /// Replaces the stored input of a run that has ended (completed, failed or compensated) with
+    /// `input`, its sensitive values hidden (ADR 0030, addendum); an open run keeps its input,
+    /// which a resume reads. Stores that keep nothing at rest may ignore it.
+    async fn redact_finished_input(&self, _run_id: &str, _input: &Value) -> Result<(), BlokError> {
+        Ok(())
+    }
     /// Extends the lease of a running run the fence still holds; `false` when it holds none.
     async fn renew_lease(&self, _fence: &Fence, _until_ms: u64) -> Result<bool, BlokError> {
         Ok(false)

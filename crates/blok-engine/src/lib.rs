@@ -37,6 +37,9 @@ pub use ports::{
     SqlTransaction, StudioMetadataStore, SystemClock, TraceQuery, TraceRun, TraceSpan, TraceStore,
     UndoEntry, jitter_permille, run_backoff_base_ms, run_backoff_ms, run_key_busy,
 };
-pub use redact::{DEFAULT_REDACT_KEYS, REDACTED, Redactor, is_sensitive_header, redact_run_input};
+pub use redact::{
+    DEFAULT_REDACT_KEYS, REDACTED, Redactor, input_lost_secrets, is_sensitive_header,
+    redact_run_input,
+};
 pub use runtime::{FakeBinaryProbe, HostBinaryProbe, RuntimeManager, RuntimePlugin};
 pub use tx::TxBlock;
