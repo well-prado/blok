@@ -111,12 +111,55 @@ pub(crate) fn limit(
 /// The caller's address for `rateLimit`: the peer, or, when the peer is a proxy on a private
 /// network (or unknown), the last `X-Forwarded-For` entry, the one that proxy added. An IPv6
 /// caller counts by its /64, the block one host usually holds.
+///
+/// `forwarded_for` is every `X-Forwarded-For` line joined with `,` ([`join_forwarded_for`]): a
+/// proxy may add its entry as a line of its own. A port on that entry (`203.0.113.7:51234`,
+/// `[2001:db8::1]:443`) is dropped.
 pub fn client_ip(peer: Option<IpAddr>, forwarded_for: Option<&str>) -> Option<String> {
+    client_addr(peer, forwarded_for).map(caller_of)
+}
+
+/// The caller's own address, picked as [`client_ip`] picks it but whole (an IPv6 caller is not
+/// cut to its /64; an IPv4-mapped one reads as IPv4): what a workflow reads as `${request.ip}`.
+pub fn client_addr(peer: Option<IpAddr>, forwarded_for: Option<&str>) -> Option<IpAddr> {
     let hop = forwarded_for
         .filter(|_| peer.is_none_or(is_proxy_hop))
         .and_then(|list| list.rsplit(',').next())
-        .and_then(|last| last.trim().parse::<IpAddr>().ok());
-    hop.or(peer).map(caller_of)
+        .and_then(parse_hop);
+    hop.or(peer).map(|ip| match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
+        IpAddr::V4(_) => ip,
+    })
+}
+
+/// The `rateLimit` key of an address [`client_addr`] picked: the address, or an IPv6 /64.
+pub fn rate_limit_key(addr: IpAddr) -> String {
+    caller_of(addr)
+}
+
+/// Joins the lines of a repeated `X-Forwarded-For` header in the order they came, as one list.
+pub fn join_forwarded_for<'a>(lines: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let joined: Vec<&str> = lines
+        .into_iter()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    (!joined.is_empty()).then(|| joined.join(", "))
+}
+
+/// One `X-Forwarded-For` entry: a bare address, or one with a port (`a.b.c.d:port`, `[v6]:port`).
+fn parse_hop(entry: &str) -> Option<IpAddr> {
+    let entry = entry.trim();
+    if let Ok(ip) = entry.parse::<IpAddr>() {
+        return Some(ip);
+    }
+    if let Ok(socket) = entry.parse::<std::net::SocketAddr>() {
+        return Some(socket.ip());
+    }
+    entry
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .and_then(|inner| inner.parse::<IpAddr>().ok())
 }
 
 fn is_proxy_hop(ip: IpAddr) -> bool {
@@ -203,5 +246,39 @@ mod tests {
         assert_eq!(client_ip(Some(lb), None).unwrap(), "10.0.0.2");
         let v6: IpAddr = "2001:db8:1:2:aaaa::1".parse().unwrap();
         assert_eq!(client_ip(Some(v6), None).unwrap(), "2001:db8:1:2::/64");
+    }
+
+    // CORE-38: a proxy that adds its entry as a line of its own, or with a port, still names
+    // the caller instead of the proxy.
+    #[test]
+    fn every_line_counts_and_a_port_is_dropped() {
+        let lb: IpAddr = "10.0.0.2".parse().unwrap();
+        let joined = join_forwarded_for(["6.6.6.6", " 198.51.100.7 "]).unwrap();
+        assert_eq!(joined, "6.6.6.6, 198.51.100.7");
+        assert_eq!(client_ip(Some(lb), Some(&joined)).unwrap(), "198.51.100.7");
+        assert_eq!(join_forwarded_for(["", " "]), None);
+        for (xff, caller) in [
+            ("6.6.6.6, 198.51.100.7:51234", "198.51.100.7"),
+            ("[2001:db8:1:2::9]:443", "2001:db8:1:2::/64"),
+            ("[2001:db8:1:2::9]", "2001:db8:1:2::/64"),
+            ("2001:db8:1:2::9", "2001:db8:1:2::/64"),
+            ("6.6.6.6, not-an-ip", "10.0.0.2"),
+        ] {
+            assert_eq!(client_ip(Some(lb), Some(xff)).unwrap(), caller, "{xff}");
+        }
+        let v6_hop = Some("[2001:db8:1:2::9]:443");
+        assert_eq!(
+            client_addr(Some(lb), v6_hop).unwrap().to_string(),
+            "2001:db8:1:2::9"
+        );
+        let mapped: IpAddr = "::ffff:198.51.100.7".parse().unwrap();
+        assert_eq!(
+            client_addr(Some(mapped), None).unwrap().to_string(),
+            "198.51.100.7"
+        );
+        // A direct public caller still cannot pick its address, port or not.
+        let public: IpAddr = "203.0.113.9".parse().unwrap();
+        let spoof = Some("1.1.1.1:80");
+        assert_eq!(client_ip(Some(public), spoof).unwrap(), "203.0.113.9");
     }
 }

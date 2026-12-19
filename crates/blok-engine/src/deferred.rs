@@ -316,6 +316,10 @@ impl RunJournal for DeferredJournal {
         self.inner.renew_lease(fence, until_ms).await
     }
 
+    async fn redact_finished_input(&self, run_id: &str, input: &Value) -> Result<(), BlokError> {
+        self.inner.redact_finished_input(run_id, input).await
+    }
+
     async fn release_run(
         &self,
         fence: &Fence,
