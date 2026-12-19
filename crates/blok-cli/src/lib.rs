@@ -41,11 +41,11 @@ use crate::commands::deploy::cmd_deploy_init;
 use crate::commands::dev::{DevOptions, ServeOptions, cmd_dev, cmd_serve};
 use crate::commands::migrate::{cmd_migrate_new, cmd_migrate_status, cmd_migrate_up};
 use crate::commands::monitor::{MonitorOptions, cmd_monitor};
-use crate::commands::node_test::cmd_test;
 use crate::commands::node_catalog::{
     cmd_node_add, cmd_node_remove, cmd_node_search, cmd_node_upgrade,
 };
 use crate::commands::node_publish::{PublishOptions, cmd_node_publish};
+use crate::commands::node_test::cmd_test;
 use crate::commands::obs::{cmd_obs_add, cmd_obs_list, cmd_obs_remove, cmd_obs_status};
 use crate::commands::runtime::{
     cmd_doctor, cmd_init, cmd_runtime_add, cmd_runtime_list, cmd_runtime_remove,

@@ -151,7 +151,6 @@ pub fn service_url_var(name: &str) -> String {
     )
 }
 
-
 /// How `blokctl check` treats a node that reaches outside its folder (`blok.json` `isolation`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
