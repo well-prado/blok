@@ -90,6 +90,8 @@ blokctl runtime add go --endpoint http://127.0.0.1:9001
 
 ## Step 3 — Author Custom Nodes (Best Practices)
 
+**Does it already exist? (reuse ladder, before any `blokctl new node`)** Stop at the first rung that fits: (1) a built-in node: `db/query@1` / `db/write@1` for SQL on the project database (`queries/<name>.sql`), `http/request@1` for an HTTP call, `queue/enqueue@1` for a job, `render/template@1` for HTML/text, `data/map@1` to reshape data, `run/signal@1` to wake a run (`blokctl doctor --reuse` prints the full list); (2) an official block (`blokctl blocks list`, `blokctl add block @blok/<name>`); (3) a tested catalog node or connector (`blokctl node search <words>`, `blokctl catalog search <words>`); (4) a node this project already has (look in `nodes/` before adding a twin). Only then write a node, one operation per node, and answer in its contract: `"reuse": { "checked": ["db/query@1", "node search: stripe"], "why": "why none fits" }` (`blokctl new node` writes it empty). `blokctl doctor --reuse` fails while a custom node looks like a built-in, a block or a catalog connector, duplicates another node, packs several operations behind an `op` input, or has no `why`; run it after every node you add (`--json` for tools).
+
 Always scaffold first so the contract, handler, and `.blok/project-workflow.schema.json` stay in sync:
 
 ```bash
@@ -172,6 +174,7 @@ Every node lives in its own dedicated folder under `nodes/v<major>/`, co-locatin
    Read them via `ctx.connections.payments.apiKey` (JS/TS) or `ctx["connections"]["payments"]["apiKey"]` (Python).
 5. **Single purpose & JSON-only I/O:** Keep each node focused on one responsibility; return plain JSON-serializable objects matching `output`.
 6. **Logging:** `console.log` / `print` / `puts` / `fmt.Println` / `println!` go to `stderr`: protocol frames start with `\x1e`, so user output can never corrupt the NDJSON channel.
+7. **Isolated node folder:** A node's code imports only files in its own folder and what its contract declares in `"uses": { "modules": ["orders/lib@1"], "packages": { "zod": "^3.23.0" } }`. Code shared by several nodes is a module: a folder under `nodes/` or `lib/` with a `module.json` (`{ "id": "orders/lib@1", "uses": {..} }`), listed by id in `uses.modules`. `blokctl check` warns about any other import that leaves the folder (`../../lib`, a path alias, `sys.path`); `"isolation": "strict"` in `blok.json` makes it an error. Copy a node into another project with exactly the modules and packages it lists.
 
 ### Handler Templates
 
@@ -296,6 +299,8 @@ Never finish a change without running these commands and confirming exit code `0
 ```bash
 blokctl check              # Static contract, reference, auth, connection, and transaction check
 blokctl doctor             # Verifies host runtimes, blok.lock SRI integrity, and all workflows
+blokctl upgrade --check    # Newer BLOK release? What it changes here; `blokctl upgrade` applies it (binary, blocks, connectors, AGENTS.md/CLAUDE.md, deploy files; edits kept)
+blokctl doctor --reuse     # Reuse lint: fails while a custom node duplicates a built-in, block or catalog node, or has no "reuse"."why"
 blokctl openapi            # Confirms OpenAPI 3.1 contract matches expected routes & errors
 blokctl run <id> --input '{}'   # Fast direct execution test of a node or workflow
 blokctl dev --port 3000    # Live server: HTTP + OpenAPI (/openapi.json) + MCP (/mcp) + Studio (/__blok) + SQLite (.blok/dev.sqlite)

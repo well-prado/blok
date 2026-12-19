@@ -5,7 +5,7 @@ use std::path::Path;
 
 use blok_domain::BlokError;
 
-use crate::project::cli_io;
+use crate::commands::managed::write_managed;
 
 pub const PROJECT_AGENTS_MD: &str = r#"# AGENTS.md — Blok 3 Project Guide
 
@@ -32,6 +32,8 @@ before creating or editing nodes, workflows, or runtimes.
 
 **Outside services (Slack, Stripe, MongoDB, OpenAI, Google Sheets, ...): search the connector catalog before writing a node.** `blokctl catalog search <words>` lists ready connectors with their nodes; `blokctl add connector <name>` ejects their tested nodes into `nodes/` as code you own (pinned in `blok.lock`, packages added to `package.json`: run `bun install`) and prints the connection to create and bind with `"connect"`. `blokctl upgrade connector <name>` keeps your edits (3-way merge). Write your own node only when the catalog has none. Whole features come as recipes: `blokctl add recipe <name>` (`crud-api`, `webhook-to-slack`, `signup-with-team`, `recurring-billing`) ejects their workflows, queries and migrations (numbered after the app's) once the connectors and `@blok` blocks they name are added, pins them in `blok.lock` and prints their setup steps; `blokctl catalog search` finds them too.
 
+**Does it already exist? Ask before every `blokctl new node`,** and stop at the first rung that fits: (1) a built-in node: `db/query@1` / `db/write@1` for SQL on the project database (`queries/<name>.sql`), `http/request@1` for an HTTP call, `queue/enqueue@1` for a job, `render/template@1` for HTML/text, `data/map@1` to reshape data, `run/signal@1` to wake a run; (2) an `@blok/*` block (table above); (3) a tested catalog node or connector (`blokctl node search <words>`, `blokctl catalog search <words>`); (4) a node this project already has. Only then write a node, one operation per node, and answer in its contract: `"reuse": { "checked": ["db/query@1", "node search: stripe"], "why": "why none fits" }` (`blokctl new node` writes it empty). `blokctl doctor --reuse` fails while a custom node looks like a built-in, a block or a catalog connector, duplicates another node, packs several operations behind an `op` input, or has no `why`; it also prints how many workflow steps run ready-made nodes.
+
 ## 2. Authoring Custom Nodes (Canonical Version-First Folder Layout)
 
 Scaffold a node with `blokctl new node <domain/name@1> --runtime <nodejs|bun|python3|go|rust|java|kotlin|csharp|php|ruby|elixir|swift|dart>`.
@@ -45,6 +47,7 @@ Each node folder holds its contract, its handler and its own tests (`<node-name>
 - **`<node-name>.contract.json`** — language-neutral contract:
   - Always set `"additionalProperties": false` on `output` (closed schema).
   - Declare every business error code in `"errors": [...]`, and list in `"retryable": [...]` those that mean nothing was done (an outage, a rate limit): a durable run retries the step on them.
+  - Keep the node folder isolated: its code imports only its own folder and what `"uses"` declares (`{ "modules": ["orders/lib@1"], "packages": { "zod": "^3.23.0" } }`). Code shared by several nodes is a module: a folder under `nodes/` or `lib/` with `module.json` (`{ "id": "orders/lib@1" }`). `blokctl check` warns about any other import that leaves the folder; `"isolation": "strict"` in `blok.json` makes it an error.
   - Declare external side effects in `"effects": ["db" | "network" | "email"]`; a node with `"effects": []` may run again when a crashed run is replayed, so it changes nothing outside its output. `"db"` gives the handler the project database, shared by every replica (`"db.read"` gives it read-only: writes fail, and a run whose nodes only read needs no journal); never open a database driver or a SQLite file in a handler. The call returns `{ rows, rowsAffected }` (`$1, $2, …` placeholders); a list of `{ sql, params }` runs as one transaction and returns one result each; an uncaught failure (code `sql_error`) is an unexpected 500 with the database's message in the server log, so catch it only to answer a declared business code:
     - JS/TS `await ctx.sql(text, params)` · Python `ctx["sql"](text, params)` · Ruby `ctx["sql"].call(text, params)` · PHP `$ctx['sql']($text, $params)` · Elixir `ctx["sql"].(text, params)` · Dart `await ctx['sql'](text, [p])`
     - Go `ctx["sql"].(func(any, ...any) (any, error))(text, p1, p2)` · Swift `(ctx["sql"] as! (Any, [Any]) throws -> Any)(text, [p])` · Java/Kotlin `((BiFunction<Object, Object, Object>) ctx.get("sql")).apply(text, List.of(p))` · Rust `sql(text, json!([p]))` (or `sql_rows::<Row>(text, json!([p]))` into a serde struct) · C# `Blok.Sql(text, p1, p2)`
@@ -92,6 +95,8 @@ Scaffold with `blokctl new workflow <name|group/name> --method POST --path /<rou
 ```bash
 blokctl check              # Static contract, path, auth, and transaction check + schema regen
 blokctl doctor             # Verify host runtimes, blok.lock SRI digests, and workflows
+blokctl upgrade            # Newest BLOK release: blokctl, blocks, connectors, these guides, deploy files (your edits kept); --check to preview
+blokctl doctor --reuse     # Reuse lint: fails while a custom node duplicates a built-in, block or catalog node, or has no "reuse"."why"
 blokctl openapi            # Preview OpenAPI 3.1 spec
 blokctl dev --port 3000    # Local dev: HTTP + OpenAPI + MCP + Studio (/__blok) + SQLite (.blok/dev.sqlite); hot-reloads nodes/ + workflows/
 blokctl dev --vm           # Same, with the Node.js/Bun workers in a microVM built like the production image (macOS on Apple Silicon or Linux; fetches libkrun once)
@@ -125,6 +130,8 @@ blokctl test [<node id or path>...] [--json]             # Run every node's own 
 blokctl new workflow <name|group/name> --method POST --path /<route> --node <domain/name@1>
 blokctl connection add <provider> --name <alias> --field key=val
 blokctl check && blokctl doctor
+blokctl upgrade --check   # A newer BLOK release, what it changes here and what to do
+blokctl doctor --reuse [--json]                          # Reuse lint: custom nodes a built-in, block or catalog node already covers
 blokctl dev --port 3000                                  # Local dev + Studio (/__blok) + SQLite
 blokctl serve --port 8080                                # Production/Serverless (BLOK_JWT_SECRET, DATABASE_URL, SIGTERM)
 blokctl migrate new <name> && blokctl migrate up|status  # App tables in migrations/NNNN_<name>.sql
@@ -138,25 +145,28 @@ blokctl monitor --host http://127.0.0.1:3000 [--once]     # Real-time terminal m
 
 - Follow the canonical `v1/` folder layout: `nodes/v1/<node>/` and `workflows/v1/<wf>/` for ≤ 20 items, or `nodes/v1/<group>/<node>/` and `workflows/v1/<group>/<wf>/` for > 20 items.
 - Reuse built-in `@blok/*` blocks before creating auth, billing, storage, queue, mail, notifications, webhooks, or teams from scratch.
+- Before every new node ask "does this already exist?": a built-in node (`db/query@1`, `db/write@1`, `http/request@1`, `queue/enqueue@1`, `render/template@1`, `data/map@1`), a block, `blokctl node search <words>`, or a node already in `nodes/`. A node you still write says why in its contract's `"reuse": { "checked": [..], "why": ".." }`, and `blokctl doctor --reuse` must pass.
 - Keep node `output` schemas closed (`"additionalProperties": false`) and declare every business error in `"errors"`.
 - Read external secrets from `ctx.connections` (configured via `blokctl connection add`), never `process.env` / `os.environ`.
 - Keep data in the project database through `ctx.sql` (declare `"effects": ["db"]`), never in a file inside the container: replicas and redeploys would lose it.
 - `${env.NAME}` in a workflow only sees `BLOK_PUBLIC_*` variables and names listed in `blok.json` `"env": [...]`.
 - Never use `${auth.*}` without `"auth": { "mode": "required" }` on the trigger.
-- Always run `blokctl check` and `blokctl doctor` after edits.
+- Always run `blokctl check`, `blokctl doctor` and `blokctl doctor --reuse` after edits.
 "#;
 
-/// Writes `AGENTS.md` and `CLAUDE.md` to a newly initialized project (preserving existing files).
+/// The agent guides `blokctl` writes into a project, by path (`blokctl upgrade` refreshes them).
+pub const PROJECT_AGENT_DOCS: [(&str, &str); 2] = [
+    ("AGENTS.md", PROJECT_AGENTS_MD),
+    ("CLAUDE.md", PROJECT_CLAUDE_MD),
+];
+
+/// Writes `AGENTS.md` and `CLAUDE.md` to a newly initialized project (preserving existing files),
+/// keeping a generated copy of each so `blokctl upgrade` can merge a newer release's guide in.
 pub fn write_project_agent_docs(project_dir: &Path) -> Result<(), BlokError> {
-    let agents_path = project_dir.join("AGENTS.md");
-    if !agents_path.exists() {
-        std::fs::write(&agents_path, PROJECT_AGENTS_MD)
-            .map_err(|e| cli_io("write AGENTS.md", &e))?;
-    }
-    let claude_path = project_dir.join("CLAUDE.md");
-    if !claude_path.exists() {
-        std::fs::write(&claude_path, PROJECT_CLAUDE_MD)
-            .map_err(|e| cli_io("write CLAUDE.md", &e))?;
+    for (rel, content) in PROJECT_AGENT_DOCS {
+        if !project_dir.join(rel).exists() {
+            write_managed(project_dir, rel, content)?;
+        }
     }
     Ok(())
 }
