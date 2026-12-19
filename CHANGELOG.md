@@ -8,6 +8,23 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A contract's `anyOf` no longer hides the keywords next to it, and `oneOf`/`allOf` are applied
+  (CORE-47).** The validator stopped at an `anyOf` and skipped the `required`, `properties`,
+  `additionalProperties` and bounds beside it, and it did not know `oneOf` or `allOf` at all, so input
+  outside the contract reached the handler. Now, at every level, `allOf` wants each member, `anyOf`
+  one, `oneOf` exactly one, and the keywords next to them are applied too (with the defaults of the
+  members that matched). A property a matched member declares counts as declared for an
+  `additionalProperties: false` beside it.
+
+### Upgrade
+
+- Input a contract with `anyOf`, `oneOf` or `allOf` used to let through (a missing `required` field
+  next to an `anyOf`, an extra key under `additionalProperties: false`, a body matching two `oneOf`
+  members) is now refused with `invalid_input` (`invalid_output` for a node's output). Run your
+  tests; fix the contract or the caller that relied on it.
+
 ## [3.0.0-beta.8] — 2026-12-18
 
 Two fixes: a worker no longer cuts input that holds a Unicode line separator, and wasmtime is patched.
