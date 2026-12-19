@@ -10,6 +10,11 @@
 //! through a short-lived upload URL, then asks the panel to deploy it. Connection values cross
 //! the API sealed (`e2.` envelopes: P-256 ECDH, HKDF-SHA256, AES-256-GCM), so the panel's run
 //! journal never holds them in plain text.
+//!
+//! In CI, `BLOK_CLOUD_TOKEN` (an API token, `bkc_...`, made on the panel's Tokens page) stands in
+//! for the saved session: it is exchanged at `POST /v1/tokens/exchange` for the same 15-minute
+//! access token, renewed the same way, and nothing is written to `~/.blokcloud/`. The panel's URL
+//! then comes from `BLOK_CLOUD_URL`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -43,6 +48,10 @@ pub struct Session {
     /// Unix seconds when `token` expires.
     pub expires_at: u64,
     pub refresh_token: String,
+    /// `BLOK_CLOUD_TOKEN`: the session is an exchange of this API token, renewed by exchanging it
+    /// again, and never saved.
+    #[serde(skip)]
+    pub api_token: Option<String>,
 }
 
 // Never prints the tokens.
@@ -191,6 +200,52 @@ fn session_from(url: &str, body: &Value) -> Result<Session, BlokError> {
         token: field("token")?,
         expires_at: now_secs() + body["expiresIn"].as_u64().unwrap_or(900),
         refresh_token: field("refreshToken")?,
+        api_token: None,
+    })
+}
+
+/// `BLOK_CLOUD_TOKEN`, when set and not empty.
+fn env_api_token() -> Option<String> {
+    std::env::var("BLOK_CLOUD_TOKEN")
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+}
+
+/// Trades an API token for a session at `POST /v1/tokens/exchange`.
+async fn exchange_token(
+    http: &reqwest::Client,
+    url: &str,
+    api_token: &str,
+) -> Result<Session, BlokError> {
+    let response = http
+        .post(format!("{url}/v1/tokens/exchange"))
+        .json(&json!({ "token": api_token }))
+        .send()
+        .await
+        .map_err(|e| cloud_error(format!("reach {url}: {e}")))?;
+    let body = read_json(response, "exchange BLOK_CLOUD_TOKEN")
+        .await
+        .map_err(|e| match e.code.as_str() {
+            "unauthorized" => e.with_remediation(
+                "BLOK_CLOUD_TOKEN is unknown, revoked or expired: make a new one on the panel's Tokens page",
+            ),
+            _ => e,
+        })?;
+    let token = body["token"]
+        .as_str()
+        .ok_or_else(|| cloud_error("the panel's exchange has no token"))?;
+    Ok(Session {
+        url: url.to_owned(),
+        email: body["email"]
+            .as_str()
+            .or_else(|| body["userId"].as_str())
+            .unwrap_or("api token")
+            .to_owned(),
+        token: token.to_owned(),
+        expires_at: now_secs() + body["expiresIn"].as_u64().unwrap_or(900),
+        refresh_token: String::new(),
+        api_token: Some(api_token.to_owned()),
     })
 }
 
@@ -308,17 +363,24 @@ pub struct Api {
 
 impl Api {
     pub async fn signed_in() -> Result<Self, BlokError> {
+        let http = http_client()?;
+        if let Some(api_token) = env_api_token() {
+            let url = panel_url(None)?;
+            let session = exchange_token(&http, &url, &api_token).await?;
+            return Ok(Self { http, session });
+        }
         let session = load_session()?.ok_or_else(not_signed_in)?;
-        let mut api = Self {
-            http: http_client()?,
-            session,
-        };
+        let mut api = Self { http, session };
         api.fresh().await?;
         Ok(api)
     }
 
     async fn fresh(&mut self) -> Result<(), BlokError> {
         if self.session.expires_at > now_secs() + REFRESH_MARGIN_SECS {
+            return Ok(());
+        }
+        if let Some(api_token) = self.session.api_token.clone() {
+            self.session = exchange_token(&self.http, &self.session.url, &api_token).await?;
             return Ok(());
         }
         let response = self
