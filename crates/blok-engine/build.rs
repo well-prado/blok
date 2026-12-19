@@ -8,6 +8,7 @@ use std::path::PathBuf;
 fn main() -> Result<(), Box<dyn Error>> {
     let dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR")?).join("src/nodes");
     println!("cargo:rerun-if-changed={}", dir.display());
+    println!("cargo:rerun-if-changed={}", dir.join("tests").display());
     let mut names = Vec::new();
     for entry in std::fs::read_dir(&dir)? {
         let path = entry?.path();
@@ -38,6 +39,29 @@ fn main() -> Result<(), Box<dyn Error>> {
          [{}].into_iter().flatten().collect() }}",
         each("contract()"),
         each("handler(deps)")
+    )?;
+    let mut tests = Vec::new();
+    for entry in std::fs::read_dir(dir.join("tests"))? {
+        let path = entry?.path();
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        if name.ends_with(".test.json") {
+            tests.push((name.to_owned(), path.display().to_string()));
+        }
+    }
+    tests.sort();
+    let pairs: Vec<String> = tests
+        .iter()
+        .map(|(name, path)| format!("({name:?}, include_str!({path:?}))"))
+        .collect();
+    writeln!(
+        out,
+        "/// Every system node's test file (`src/nodes/tests/<domain>.<name>.test.json`): its file\n\
+         /// name and its text, for `blokctl test`.\n\
+         pub fn system_node_tests() -> Vec<(&'static str, &'static str)> {{ vec![{}] }}",
+        pairs.join(", ")
     )?;
     std::fs::write(
         PathBuf::from(std::env::var("OUT_DIR")?).join("system_nodes.rs"),

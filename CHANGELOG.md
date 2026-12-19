@@ -8,6 +8,17 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- A standard library of 18 built-in nodes, so a project composes them instead of writing the same
+  handler again (the ones Hybrid Pay and Blok Forge wrote by hand most): `id/uuid@1`,
+  `crypto/hash@1`, `crypto/hmac@1`, `crypto/hmac-verify@1`, `crypto/random@1`, `password/hash@1`,
+  `password/verify@1` (scrypt, the `@blok/auth` format), `time/now@1`, `time/add@1`,
+  `time/diff@1`, `time/format@1`, `encode/base64@1`, `url/build@1`, `text/slug@1`,
+  `validate/email@1`, `validate/br-document@1` (CPF and CNPJ, the alphanumeric CNPJ included),
+  `data/cursor@1` and `data/page@1`. None has an effect; each ships its cases in
+  `crates/blok-engine/src/nodes/tests/<domain>.<name>.test.json`, run by `cargo test`.
+
 ## [3.0.0-beta.8] — 2026-12-18
 
 Two fixes: a worker no longer cuts input that holds a Unicode line separator, and wasmtime is patched.

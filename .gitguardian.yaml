@@ -4,3 +4,4 @@ secret:
   ignored_paths:
     - "crates/*/tests/**"
     - "**/fixtures/**"
+    - "crates/blok-engine/src/nodes/tests/**"

@@ -1,0 +1,10 @@
+{
+  "node": "encode/base64@1",
+  "cases": [
+    { "name": "encode", "input": { "value": "user:senha" }, "expect": { "output": { "value": "dXNlcjpzZW5oYQ==" } } },
+    { "name": "decode", "input": { "value": "dXNlcjpzZW5oYQ==", "mode": "decode" }, "expect": { "output": { "value": "user:senha" } } },
+    { "name": "url alphabet without padding", "input": { "value": "ação?", "alphabet": "url" }, "expect": { "output": { "value": "YcOnw6NvPw" } } },
+    { "name": "not base64", "input": { "value": "%%%", "mode": "decode" }, "expect": { "error": "invalid_base64" } },
+    { "name": "bytes that are not text", "input": { "value": "/w==", "mode": "decode" }, "expect": { "error": "not_text" } }
+  ]
+}
