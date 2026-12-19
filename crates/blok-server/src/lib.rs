@@ -18,6 +18,7 @@ pub mod app;
 pub mod health;
 pub mod http_client;
 pub mod metrics;
+pub mod operator;
 pub mod otlp;
 pub mod realtime;
 pub mod studio_api;

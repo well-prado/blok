@@ -28,6 +28,7 @@ use blok_triggers::{
 use serde_json::{Value, json};
 
 use crate::metrics::{PrometheusMetricsRegistry, metrics_router};
+use crate::operator::{self, OperatorGuard, Secret};
 use crate::realtime::{RealtimeHub, RealtimeRouterConfig, realtime_router};
 use crate::studio_api::static_ui::serve_public_spa;
 use crate::studio_api::{StudioState, studio_router};
@@ -44,6 +45,14 @@ pub struct ServerConfig {
     pub enable_realtime: bool,
     pub realtime_require_auth: bool,
     pub enforce_runtime_readiness: bool,
+    /// Production: `/metrics` and `/openapi.json` answer only an operator (see `operator.rs`).
+    pub operator_endpoints_require_auth: bool,
+    /// Keep `/openapi.json` public even when operator endpoints require auth (a public API's docs).
+    pub public_openapi: bool,
+    /// Bearer a Prometheus scraper sends for `/metrics` (`BLOK_METRICS_TOKEN`).
+    pub metrics_token: Option<Secret>,
+    /// Production: `nosniff`, `SAMEORIGIN`, referrer policy and HSTS on responses that set none.
+    pub security_headers: bool,
 }
 
 impl Default for ServerConfig {
@@ -57,6 +66,10 @@ impl Default for ServerConfig {
             enable_realtime: true,
             realtime_require_auth: false,
             enforce_runtime_readiness: true,
+            operator_endpoints_require_auth: false,
+            public_openapi: false,
+            metrics_token: None,
+            security_headers: false,
         }
     }
 }
@@ -291,6 +304,7 @@ impl BlokServerBuilder {
             &self.shapes,
         );
         let bindings_count = bindings.len();
+        let security_headers = self.config.security_headers;
         let wf_count = self.workflows.len();
 
         let mut router = Router::new()
@@ -303,7 +317,11 @@ impl BlokServerBuilder {
                 &self.engine,
                 &self.http_config(),
             ))
-            .merge(openapi_router(openapi.clone()));
+            .merge(self.guarded(
+                openapi_router(openapi.clone()),
+                !self.config.public_openapi,
+                false,
+            ));
 
         let mcp_tools_count = if self.config.enable_mcp {
             let (mcp_router, count) = self.build_mcp_router()?;
@@ -314,7 +332,7 @@ impl BlokServerBuilder {
         };
 
         if let Some(metrics_reg) = self.metrics_registry.clone() {
-            router = router.merge(metrics_router(metrics_reg));
+            router = router.merge(self.guarded(metrics_router(metrics_reg), true, true));
         }
 
         let public_dir = self.public_dir.clone();
@@ -340,12 +358,32 @@ impl BlokServerBuilder {
         router = attach_public_and_cors(router, public_dir, cors_origins);
 
         Ok(BlokServer {
-            router,
+            router: with_security_headers(router, security_headers),
             openapi,
             realtime_hub,
             bindings_count,
             mcp_tools_count,
         })
+    }
+
+    /// `router` behind the operator guard when production asks for it and `guard` is true;
+    /// `scrape` also lets the `BLOK_METRICS_TOKEN` bearer in (for `/metrics` only).
+    fn guarded(&self, router: Router, guard: bool, scrape: bool) -> Router {
+        if !(guard && self.config.operator_endpoints_require_auth) {
+            return router;
+        }
+        let state = Arc::new(OperatorGuard {
+            authenticator: self.authenticator.clone(),
+            scrape_token: if scrape {
+                self.config.metrics_token.clone()
+            } else {
+                None
+            },
+        });
+        router.layer(middleware::from_fn_with_state(
+            state,
+            operator::require_operator,
+        ))
     }
 
     fn resolve_http_bindings(&self) -> Result<Vec<HttpBinding>, BlokError> {
@@ -497,6 +535,15 @@ fn is_reserved_path(path: &str) -> bool {
     matches!(path, "/health" | "/openapi.json" | "/mcp" | "/metrics")
         || path == "/__blok"
         || path.starts_with("/__blok/")
+}
+
+/// Production: [`operator::security_headers`] on every response.
+fn with_security_headers(router: Router, on: bool) -> Router {
+    if on {
+        router.layer(middleware::from_fn(operator::security_headers))
+    } else {
+        router
+    }
 }
 
 fn attach_public_and_cors(

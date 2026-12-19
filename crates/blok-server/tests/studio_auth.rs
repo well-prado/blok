@@ -69,3 +69,69 @@ async fn only_a_token_with_the_studio_scope_reads_runs() {
         assert_eq!(res.status(), expected, "{token:?}");
     }
 }
+
+/// `serve`: `/metrics` and `/openapi.json` map the whole app, so they answer only an operator
+/// (`blok:studio`) or, for `/metrics`, the scraper's `BLOK_METRICS_TOKEN`; every response gets
+/// the default security headers.
+#[tokio::test]
+async fn operator_endpoints_need_an_operator_or_the_scrape_token() {
+    let store = Arc::new(MemoryStore::new());
+    let (engine, shapes) = EngineBuilder::new().build().unwrap();
+    let app = BlokServerBuilder::new(Arc::new(engine), vec![], shapes)
+        .journal(Arc::clone(&store) as Arc<dyn RunJournal>)
+        .trace_store(store as Arc<dyn TraceStore>)
+        .metrics_registry(Arc::new(
+            blok_server::metrics::PrometheusMetricsRegistry::new("test"),
+        ))
+        .config(ServerConfig {
+            studio_require_auth: true,
+            enforce_runtime_readiness: false,
+            operator_endpoints_require_auth: true,
+            metrics_token: Some(blok_server::operator::Secret("scrape-me".to_owned())),
+            security_headers: true,
+            ..ServerConfig::default()
+        })
+        .authenticator(Arc::new(Tokens))
+        .build()
+        .unwrap()
+        .into_router();
+    for (path, token, expected) in [
+        ("/openapi.json", None, StatusCode::UNAUTHORIZED),
+        (
+            "/openapi.json",
+            Some("Bearer customer"),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "/openapi.json",
+            Some("Bearer scrape-me"),
+            StatusCode::UNAUTHORIZED,
+        ),
+        ("/openapi.json", Some("Bearer operator"), StatusCode::OK),
+        ("/metrics", None, StatusCode::UNAUTHORIZED),
+        (
+            "/metrics",
+            Some("Bearer scrape-mf"),
+            StatusCode::UNAUTHORIZED,
+        ),
+        ("/metrics", Some("Bearer scrape-me"), StatusCode::OK),
+        ("/metrics", Some("Bearer operator"), StatusCode::OK),
+        ("/health", None, StatusCode::OK),
+    ] {
+        let mut req = Request::builder().uri(path);
+        if let Some(token) = token {
+            req = req.header("authorization", token);
+        }
+        let res = app
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), expected, "{path} {token:?}");
+        assert_eq!(res.headers()["x-content-type-options"], "nosniff", "{path}");
+        assert!(
+            res.headers().contains_key("strict-transport-security"),
+            "{path}"
+        );
+    }
+}
