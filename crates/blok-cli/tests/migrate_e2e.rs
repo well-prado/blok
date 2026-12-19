@@ -166,7 +166,7 @@ impl Server {
     }
 
     async fn healthy(&mut self) {
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + Duration::from_mins(1);
         while Instant::now() < deadline {
             assert!(
                 self.child.try_wait().unwrap().is_none(),
@@ -274,7 +274,7 @@ async fn serve_replicas_migrate_once_retain_from_one_and_refuse_a_changed_file()
     )
     .unwrap();
     let mut c = Server::spawn(&dir, &serve, 3142, &[]);
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + Duration::from_mins(1);
     let status = loop {
         if let Some(status) = c.child.try_wait().unwrap() {
             break status;

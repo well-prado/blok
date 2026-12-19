@@ -1465,10 +1465,34 @@ fn deferred_engine<S: RunJournal + 'static>(
         }))
         .workflow("workflows/deferred-steps@1", wf)
         .journal(store)
-        .run_lease_ms(200)
+        // Long enough that a slow database (CI Postgres) answers every renewal well within it.
+        .run_lease_ms(DEFERRED_LEASE_MS)
         .build()
         .unwrap();
     engine
+}
+
+const DEFERRED_LEASE_MS: u64 = 1_000;
+
+/// Waits until `run_id`'s stored lease is past by the wall clock (the engine's default clock).
+async fn wait_for_lease_to_lapse<S: RunJournal>(store: &S, run_id: &str) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let record = store.get_run(run_id).await.unwrap().unwrap();
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        match record.lease.lease_until_ms {
+            Some(until) if u128::from(until) >= now_ms => {}
+            _ => return,
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the lease of {run_id} never lapsed"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 /// Results of steps without effects wait for the run's next durable write: the one `e1` used is
@@ -1494,9 +1518,10 @@ where
         assert!(died.is_err(), "the stalled step should never return");
     }
 
-    // The dead process held the run: it is resumed once that lease runs out.
-    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    // The dead process held the run: it is resumed once that lease runs out, as the journal
+    // records it, so a renewal still in flight when the process died is waited out too.
     let store = Arc::new(open_store().await);
+    wait_for_lease_to_lapse(store.as_ref(), "run_deferred_1").await;
     let engine = deferred_engine(Arc::clone(&store), &calls, &stall);
     let out = engine.resume_run("run_deferred_1").await.unwrap();
     assert_eq!(out, json!({ "p1": 1, "e1": 1, "p2": 2, "last": 2 }));

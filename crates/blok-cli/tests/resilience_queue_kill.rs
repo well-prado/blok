@@ -51,7 +51,7 @@ async fn queue_jobs_are_delivered_exactly_once_while_replicas_are_killed() {
     let open = "SELECT COUNT(*) AS n FROM blok_dispatch WHERE payload_json LIKE $1 \
                 AND status <> 'completed'";
     let mine = vec![json!(format!("%{prefix}%"))];
-    let deadline = Instant::now() + Duration::from_secs(300);
+    let deadline = Instant::now() + Duration::from_mins(5);
     while db.count(open, mine.clone()).await > 0 && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_secs(1)).await;
     }

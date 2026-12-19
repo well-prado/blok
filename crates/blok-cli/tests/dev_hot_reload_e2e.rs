@@ -21,8 +21,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_blokctl");
-const FIRST_BUILD: Duration = Duration::from_secs(180);
-const RELOAD: Duration = Duration::from_secs(60);
+const FIRST_BUILD: Duration = Duration::from_mins(3);
+const RELOAD: Duration = Duration::from_mins(1);
 
 fn go_handler(echo: &str) -> String {
     format!(

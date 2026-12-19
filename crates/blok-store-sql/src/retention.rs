@@ -57,7 +57,7 @@ const EXPIRED_IDEMPOTENCY: &str = "DELETE FROM blok_idempotency
 pub const RETENTION_BATCH: u64 = 500;
 
 /// How often a replica tries to run a pass, and how long its lease on the pass lasts.
-const PERIOD: Duration = Duration::from_secs(600);
+const PERIOD: Duration = Duration::from_mins(10);
 const FIRST_PASS_AFTER: Duration = Duration::from_secs(5);
 const LEASE_MS: u64 = 60_000;
 const LEASE: (&str, &str) = ("blok.retention", "pass");
@@ -301,7 +301,7 @@ mod tests {
                 .await
                 .unwrap()
         );
-        let age = std::time::Duration::from_secs(3600);
+        let age = std::time::Duration::from_hours(1);
         store.leased_pass("me", age).await.unwrap();
         assert_eq!(sql(&store, count).await, [json!({ "n": 1 })]);
         store.release(scope, key, "other").await.unwrap();

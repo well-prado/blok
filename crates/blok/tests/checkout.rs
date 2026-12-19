@@ -1,5 +1,7 @@
 //! A checkout written as a Rust workflow: the graph it compiles to, and the engine running it
 //! with its nodes in process, through a wait for a signal, to its result or to its undo steps.
+// `unused_async_trait_impl` below is newer than some supported toolchains (1.97).
+#![allow(unknown_lints)]
 #![allow(
     clippy::unwrap_used,
     clippy::needless_pass_by_value,

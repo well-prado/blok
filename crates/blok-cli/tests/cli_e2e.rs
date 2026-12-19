@@ -1691,7 +1691,7 @@ impl Replica {
             log,
             base: format!("http://127.0.0.1:{port}"),
         };
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_mins(1);
         while std::time::Instant::now() < deadline {
             assert!(
                 replica.child.try_wait().unwrap().is_none(),

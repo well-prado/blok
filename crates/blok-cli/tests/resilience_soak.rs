@@ -62,7 +62,7 @@ async fn two_replicas_under_mixed_load_stay_flat() {
     let csv = csv_path();
     let mut samples = Vec::new();
     for minute in 1..=minutes {
-        tokio::time::sleep(Duration::from_secs(60)).await;
+        tokio::time::sleep(Duration::from_mins(1)).await;
         let sample = sample(minute, &db, &pg, [&a, &b], &sink).await;
         log_sample(&csv, &sample);
         samples.push(sample);

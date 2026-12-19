@@ -27,7 +27,7 @@ const CONCURRENT_CAPACITY: usize = 64;
 /// How long a worker may take to answer a request that was cancelled before it is killed as stuck.
 const ABANDON_GRACE: Duration = Duration::from_secs(2);
 /// How long a new worker may take to answer its probe (a JVM or a VM included).
-const BOOT_TIMEOUT: Duration = Duration::from_secs(60);
+const BOOT_TIMEOUT: Duration = Duration::from_mins(1);
 const EXITED: &str = "persistent worker exited before returning a response";
 
 pub use blok_domain::error::CODE_WORKER_LOST;

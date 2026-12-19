@@ -345,7 +345,7 @@ async fn supervise(
         let Some(status) = exited else {
             return stop_group(child).await;
         };
-        if up.elapsed() > Duration::from_secs(60) {
+        if up.elapsed() > Duration::from_mins(1) {
             delay = Duration::from_secs(1);
         }
         let status = status.map_or_else(|e| e.to_string(), |s| s.to_string());
