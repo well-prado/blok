@@ -5,7 +5,7 @@ use std::path::Path;
 
 use blok_domain::BlokError;
 
-use crate::project::cli_io;
+use crate::commands::managed::write_managed;
 
 pub const PROJECT_AGENTS_MD: &str = r#"# AGENTS.md — Blok 3 Project Guide
 
@@ -30,7 +30,9 @@ before creating or editing nodes, workflows, or runtimes.
 | Multi-tenant teams / workspaces | `@blok/teams` | `blokctl add block @blok/teams --db sql` | `teams/create@1` · `POST /teams` (`auth: required`) |
 | Sandboxed Stripe charge (WASI 0.2) | `@blok/stripe` | `blokctl install @blok/stripe --require-provenance` | `stripe/charge@1` (runs in Wasmtime, zero host deps) |
 
-**Outside services (Slack, Stripe, MongoDB, OpenAI, Google Sheets, ...): search the connector catalog before writing a node.** `blokctl catalog search <words>` lists ready connectors with their nodes; `blokctl add connector <name>` ejects their tested nodes into `nodes/` as code you own (pinned in `blok.lock`, packages added to `package.json`: run `bun install`) and prints the connection to create and bind with `"connect"`. `blokctl upgrade connector <name>` keeps your edits (3-way merge). Write your own node only when the catalog has none. Whole features come as recipes: `blokctl add recipe <name>` (`crud-api`, `webhook-to-slack`, `signup-with-team`, `recurring-billing`) ejects their workflows, queries and migrations (numbered after the app's) once the connectors and `@blok` blocks they name are added, pins them in `blok.lock` and prints their setup steps; `blokctl catalog search` finds them too.
+**Outside services (Slack, Stripe, MongoDB, OpenAI, Google Sheets, ...): search the connector catalog before writing a node.** `blokctl catalog search <words>` lists ready connectors with their nodes; `blokctl add connector <name>` ejects their tested nodes into `nodes/` as code you own (pinned in `blok.lock`, packages added to `package.json`: run `bun install`) and prints the connection to create and bind with `"connect"`. `blokctl upgrade connector <name>` keeps your edits (3-way merge). Write your own node only when the catalog has none. Whole features come as recipes: `blokctl add recipe <name>` (`crud-api`, `webhook-to-slack`, `signup-with-team`, `recurring-billing`) ejects their workflows, queries and migrations (numbered after the app's) once the connectors and `@blok` blocks they name are added, pins them in `blok.lock` and prints their setup steps; `blokctl catalog search` finds them too. **Before `blokctl new node`, run `blokctl node search <words>`:** it lists every tested catalog node, alone or one of a connector's, and `blokctl node add <family>/<name>@<major>` ejects only that node into `nodes/` (pinned in `blok.lock`). `blokctl node publish <id> --to <catalog checkout>` shares one of yours once it is closed, tested and self-contained.
+
+**Does it already exist? Ask before every `blokctl new node`,** and stop at the first rung that fits: (1) a built-in node: `db/query@1` / `db/write@1` for SQL on the project database (`queries/<name>.sql`), `http/request@1` for an HTTP call, `queue/enqueue@1` for a job, `render/template@1` for HTML/text, `data/map@1` to reshape data, `run/signal@1` to wake a run; (2) an `@blok/*` block (table above); (3) a tested catalog node or connector (`blokctl node search <words>`, `blokctl catalog search <words>`); (4) a node this project already has. Only then write a node, one operation per node, and answer in its contract: `"reuse": { "checked": ["db/query@1", "node search: stripe"], "why": "why none fits" }` (`blokctl new node` writes it empty). `blokctl doctor --reuse` fails while a custom node looks like a built-in, a block or a catalog connector, duplicates another node, packs several operations behind an `op` input, or has no `why`; it also prints how many workflow steps run ready-made nodes.
 
 ## 2. Authoring Custom Nodes (Canonical Version-First Folder Layout)
 
@@ -40,11 +42,12 @@ Every node lives in its own dedicated folder under `nodes/v<major>/`:
 - **≤ 20 nodes in the project:** `nodes/v1/<node-name>/<node-name>.contract.json` + `<node-name>.<ext>` (+ any helper files belonging to that node).
 - **> 20 nodes in the project (or official domain blocks):** `nodes/v1/<group>/<node-name>/<node-name>.contract.json` + `<node-name>.<ext>` (+ sibling files).
 
-Each node folder holds:
+Each node folder holds its contract, its handler and its own tests (`<node-name>.test.json`, run by `blokctl test`):
 
 - **`<node-name>.contract.json`** — language-neutral contract:
   - Always set `"additionalProperties": false` on `output` (closed schema).
   - Declare every business error code in `"errors": [...]`, and list in `"retryable": [...]` those that mean nothing was done (an outage, a rate limit): a durable run retries the step on them.
+  - Keep the node folder isolated: its code imports only its own folder and what `"uses"` declares (`{ "modules": ["orders/lib@1"], "packages": { "zod": "^3.23.0" } }`). Code shared by several nodes is a module: a folder under `nodes/` or `lib/` with `module.json` (`{ "id": "orders/lib@1" }`). `blokctl check` warns about any other import that leaves the folder; `"isolation": "strict"` in `blok.json` makes it an error.
   - Declare external side effects in `"effects": ["db" | "network" | "email"]`; a node with `"effects": []` may run again when a crashed run is replayed, so it changes nothing outside its output. `"db"` gives the handler the project database, shared by every replica (`"db.read"` gives it read-only: writes fail, and a run whose nodes only read needs no journal); never open a database driver or a SQLite file in a handler. The call returns `{ rows, rowsAffected }` (`$1, $2, …` placeholders); a list of `{ sql, params }` runs as one transaction and returns one result each; an uncaught failure (code `sql_error`) is an unexpected 500 with the database's message in the server log, so catch it only to answer a declared business code:
     - JS/TS `await ctx.sql(text, params)` · Python `ctx["sql"](text, params)` · Ruby `ctx["sql"].call(text, params)` · PHP `$ctx['sql']($text, $params)` · Elixir `ctx["sql"].(text, params)` · Dart `await ctx['sql'](text, [p])`
     - Go `ctx["sql"].(func(any, ...any) (any, error))(text, p1, p2)` · Swift `(ctx["sql"] as! (Any, [Any]) throws -> Any)(text, [p])` · Java/Kotlin `((BiFunction<Object, Object, Object>) ctx.get("sql")).apply(text, List.of(p))` · Rust `sql(text, json!([p]))` (or `sql_rows::<Row>(text, json!([p]))` into a serde struct) · C# `Blok.Sql(text, p1, p2)`
@@ -52,6 +55,10 @@ Each node folder holds:
   - A `null` parameter binds as text on Postgres: cast it where the column is not text (`CAST($2 AS BIGINT)`, `CAST($3 AS timestamptz)`), which SQLite reads too.
   - Declare external secrets in `"connections": { "<handle>": { "provider": "..." } }` — never read secrets from `process.env` or `os.environ`; read `ctx.connections.<handle>.<field>` instead (`blokctl connection add`).
   - A schema several contracts share lives in `schemas/<name>.json`: point at it with `{ "$ref": "../../../schemas/<name>.json" }` (relative to the contract; `#/$defs/<Name>` for one inside a file). A `$ref` that names nothing fails `blokctl check`.
+- **`<node-name>.test.json`** — the node's own tests, written as a starter by `blokctl new node`:
+  - `{ "node": "<domain>/<name>@1", "connections": { "<handle>": { "key": "fake" } }, "setup": [{ "sql": "INSERT ...", "params": [] }], "cases": [{ "name": "..", "input": {..}, "expect": { "output": {..} } }, { "name": "..", "input": {..}, "expect": { "error": "<declared code>" } }] }`; a case may add its own `"connections"` and `"setup"`, and `"expect": { "sql": [{ "sql": "SELECT ..", "params": [], "rows": [{..}] }] }` reads the rows a write left.
+  - `"output"` and each row match as a subset: an object may hold more keys, arrays and scalars must be equal.
+  - `blokctl test` calls the node directly in its own language's worker, on a fresh SQLite database with the migrations applied, then `setup`, with only the connections the file declares (never `.blok/connections.secret.json`). It fails when a case fails and lists nodes without a test. Give each declared error and each effect a case; run `blokctl test` after every node edit.
 - **Handler (`<node-name>.mjs`, `<node-name>.ts`, or `<node-name>.py`):**
   - JS/TS: `export default async function execute(input, ctx) { return { ... }; }`
   - TypeScript checks a handler against its contract with the types `blokctl check` writes to `.blok/node.d.ts`: `import type { Handler } from "../../../.blok/node"; const execute: Handler<"<domain>/<name>@1"> = async (input, ctx) => { … }; export default execute;` (input, output, declared error codes as `BlokError<ErrorCode<"…">>`, `ctx.connections`, `ctx.sql`).
@@ -77,7 +84,7 @@ Scaffold with `blokctl new workflow <name|group/name> --method POST --path /<rou
 - **Queue workflows:** `"trigger": { "queue": { "name": "payments", "concurrency": 4 } }` runs up to 4 jobs of that queue at once per replica (1 when unset); under `serve --workers` each queue and each cron run on their own, so a slow job or cron holds only itself.
 - **Workflow as a step:** A step whose `node` is a workflow id (`{ "name": "pay", "node": "workflows/billing/charge@1", "inputs": {..} }`) runs that workflow inside the run (ADR 0035): `inputs` become its `request.body`, its `result` is the step's output, its steps are keyed `pay:<step>` so a resume skips what it finished, its undos run with the caller's only when the run fails for good, and its spans nest under the call. Write a repeated flow once as a workflow (no trigger keeps it internal) instead of copying its steps.
 - **Enqueue a job:** the built-in step `{ "name": "remind", "node": "queue/enqueue@1", "inputs": { "queue": "reminders", "payload": { "user": "${signup.id}" }, "delay": "3d" } }` (or `"runAt": "<RFC 3339>"`) writes the job through the project database, so inside a `transaction` block it commits or rolls back with the block; its id defaults to the step (`"id"` to choose one), and an id already queued is not queued again (`enqueued: false`).
-- **Built-in nodes:** they come before a node of your own: `db/query@1` runs `queries/<name>.sql` read-only (`{ "query": "portal/sales", "params": { "merchant": "${auth.subject}" } }`, `:name` parameters, never `$1`; type its `rows` with the step's `output`, which may `$ref` a `schemas/*.json` file as a contract does) and `db/write@1` runs one that writes (`"expect": 1` rolls it back with `sql_expect_failed` when another number of rows changes; on `db/query@1` it reads one row or fails the same way, a route's 404; a statement that breaks a constraint, NOT NULL or UNIQUE, fails with `sql_constraint_failed`, never retried: map it to 400 or 409; a value it cannot take, a day the calendar has not, fails with `sql_invalid_value`: map it to 400), and `blokctl check` refuses a missing query or a wrong parameter; either runs on another Postgres database when its step binds `"connect": { "db": "<name>" }` to a connection holding `url` (`blokctl connection add sql --name warehouse --field url=postgres://...`), which never gets BLOK's tables and cannot sit in a `transaction` block (ADR 0032); `data/map@1` reshapes values with `${}`; `render/template@1` renders `templates/<name>` (`{{x}}`, `{{{raw}}}`, `{{#list}}..{{/list}}`, `{{^x}}..{{/x}}`, escaped in `.html`); `http/request@1` calls a URL (`method`, `headers`, `query`, `body`, `timeoutMs`) and fails with `http_refused` (4xx), `http_busy` (408, 429), `http_unreachable` (never left) or `http_lost` (may have acted), takes secrets only from its connection `auth` (`"connect": { "auth": "stripe" }`, each field sent as a header), and sends a POST or PATCH only on its step's first start unless `"idempotencyHeader": "Idempotency-Key"` (which carries `ctx.stepKey`). To claim due rows and queue a job for each, put both in one `transaction` block: a `db/write@1` claim with `RETURNING id`, then `queue/enqueue@1` with `"each": "${due.rows}"` and `"id": "charge:${item.id}"`. A list route checks its filters with a `"query"` JSON schema on its `http` trigger, or `{ "$ref": "../../../schemas/<name>.json" }` so a page and its JSON route share one: each value becomes the integer, number or boolean its property declares, and a query string it refuses (a value that does not parse included) answers 400 `invalid_request` before the run.
+- **Built-in nodes:** they come before a node of your own: `db/query@1` runs `queries/<name>.sql` read-only (`{ "query": "portal/sales", "params": { "merchant": "${auth.subject}" } }`, `:name` parameters, never `$1`; type its `rows` with the step's `output`, which may `$ref` a `schemas/*.json` file as a contract does) and `db/write@1` runs one that writes (`"expect": 1` rolls it back with `sql_expect_failed` when another number of rows changes; on `db/query@1` it reads one row or fails the same way, a route's 404; a statement that breaks a constraint, NOT NULL or UNIQUE, fails with `sql_constraint_failed`, never retried: map it to 400 or 409; a value it cannot take, a day the calendar has not, fails with `sql_invalid_value`: map it to 400), and `blokctl check` refuses a missing query or a wrong parameter; either runs on another Postgres database when its step binds `"connect": { "db": "<name>" }` to a connection holding `url` (`blokctl connection add sql --name warehouse --field url=postgres://...`), which never gets BLOK's tables and cannot sit in a `transaction` block (ADR 0032); `data/map@1` reshapes values with `${}`; the standard library is pure (no effects, one `src/nodes/tests/*.test.json` each): `id/uuid@1` (v4 or v7, `prefix`), `crypto/random@1` (a secret token), `crypto/hash@1` (SHA-256/384/512, never for passwords), `crypto/hmac@1` and `crypto/hmac-verify@1` (the secret comes from connection `key`, field `secret`; verify answers `{valid}` in constant time), `password/hash@1` and `password/verify@1` (scrypt, the `@blok/auth` format), `time/now@1`, `time/add@1`, `time/diff@1` and `time/format@1` (IANA `timezone`), `encode/base64@1`, `url/build@1` (`{placeholders}` and a query, percent-encoded), `text/slug@1`, `validate/email@1` and `validate/br-document@1` (CPF and CNPJ, alphanumeric CNPJ included; both answer `{valid}` rather than fail), and `data/cursor@1` with `data/page@1` (keyset pagination: read `limit + 1` rows after `${cursor.after}`, then `data/page@1` keeps `limit` and gives `nextCursor`); `render/template@1` renders `templates/<name>` (`{{x}}`, `{{{raw}}}`, `{{#list}}..{{/list}}`, `{{^x}}..{{/x}}`, escaped in `.html`); `http/request@1` calls a URL (`method`, `headers`, `query`, `body`, `timeoutMs`) and fails with `http_refused` (4xx), `http_busy` (408, 429), `http_unreachable` (never left) or `http_lost` (may have acted), takes secrets only from its connection `auth` (`"connect": { "auth": "stripe" }`, each field sent as a header), and sends a POST or PATCH only on its step's first start unless `"idempotencyHeader": "Idempotency-Key"` (which carries `ctx.stepKey`). To claim due rows and queue a job for each, put both in one `transaction` block: a `db/write@1` claim with `RETURNING id`, then `queue/enqueue@1` with `"each": "${due.rows}"` and `"id": "charge:${item.id}"`. A list route checks its filters with a `"query"` JSON schema on its `http` trigger, or `{ "$ref": "../../../schemas/<name>.json" }` so a page and its JSON route share one: each value becomes the integer, number or boolean its property declares, and a query string it refuses (a value that does not parse included) answers 400 `invalid_request` before the run.
 - **App tables:** create and change them with `migrations/NNNN_name.sql` (`blokctl migrate new <name>`), applied at `serve`/`dev` boot; never `CREATE TABLE` from a handler, never edit an applied migration.
 - **Map declared errors to HTTP status:** `"errors": { "invalid_credentials": 401 }`.
 - **Headers and cookies:** a route sets them in `"response"` next to `"result"` (the body), never in a node: `"response": { "headers": { "Location": "/orders/${order.id}" }, "cookies": { "sid": { "value": "${login.token}", "maxAge": 604800 } } }`. Cookies are `HttpOnly`, `Secure`, `SameSite=Lax` and `Path=/` unless set otherwise; `"maxAge": 0` deletes one; a value that renders to nothing is not sent. blok.json `"defaults": { "response": { "headers": { "x-content-type-options": "nosniff" } } }` gives every http route those headers (security headers written once, not in each workflow): a header the route sets, or its node's `$http` answer sets, wins whatever its case.
@@ -89,6 +96,8 @@ Scaffold with `blokctl new workflow <name|group/name> --method POST --path /<rou
 ```bash
 blokctl check              # Static contract, path, auth, and transaction check + schema regen
 blokctl doctor             # Verify host runtimes, blok.lock SRI digests, and workflows
+blokctl upgrade            # Newest BLOK release: blokctl, blocks, connectors, these guides, deploy files (your edits kept); --check to preview
+blokctl doctor --reuse     # Reuse lint: fails while a custom node duplicates a built-in, block or catalog node, or has no "reuse"."why"
 blokctl openapi            # Preview OpenAPI 3.1 spec
 blokctl dev --port 3000    # Local dev: HTTP + OpenAPI + MCP + Studio (/__blok) + SQLite (.blok/dev.sqlite); hot-reloads nodes/ + workflows/
 blokctl dev --vm           # Same, with the Node.js/Bun workers in a microVM built like the production image (macOS on Apple Silicon or Linux; fetches libkrun once)
@@ -114,13 +123,19 @@ blokctl blocks list                                      # See all 8 ready-made 
 blokctl add block @blok/<auth|billing|notifications|storage|queue|mail|webhooks|teams> --db <adapter>
 blokctl install @blok/stripe --require-provenance        # Install Layer 1 WASI 0.2 package
 blokctl catalog search <words>                           # Find a ready connector (Slack, Stripe, MongoDB, OpenAI, ...)
+blokctl node search <words> && blokctl node add <id>     # Find and add one tested catalog node before writing your own
+blokctl node publish <id> --to <catalog checkout>        # Share one of your nodes as a catalog pack
 blokctl add connector <name>[@version]                   # Eject its tested nodes into nodes/, pinned in blok.lock
 blokctl add recipe <name>                                # Eject a whole feature (workflows, queries, migrations) and what it needs
+blokctl blueprints list && blokctl new <app> --blueprint <name>  # A whole system (api, saas, internal-tool, event-pipeline): blocks, CRUD resources, page app, obs, deploy
 blokctl runtime add <lang> --endpoint http://127.0.0.1:<port>  # Optional: connect a remote Blok gRPC sidecar
 blokctl new node <domain/name@1> --runtime <nodejs|bun|python3|go|rust|java|kotlin|csharp|php|ruby|elixir|swift|dart>
+blokctl test [<node id or path>...] [--json]             # Run every node's own <name>.test.json
 blokctl new workflow <name|group/name> --method POST --path /<route> --node <domain/name@1>
 blokctl connection add <provider> --name <alias> --field key=val
 blokctl check && blokctl doctor
+blokctl upgrade --check   # A newer BLOK release, what it changes here and what to do
+blokctl doctor --reuse [--json]                          # Reuse lint: custom nodes a built-in, block or catalog node already covers
 blokctl dev --port 3000                                  # Local dev + Studio (/__blok) + SQLite
 blokctl serve --port 8080                                # Production/Serverless (BLOK_JWT_SECRET, DATABASE_URL, SIGTERM)
 blokctl migrate new <name> && blokctl migrate up|status  # App tables in migrations/NNNN_<name>.sql
@@ -134,25 +149,28 @@ blokctl monitor --host http://127.0.0.1:3000 [--once]     # Real-time terminal m
 
 - Follow the canonical `v1/` folder layout: `nodes/v1/<node>/` and `workflows/v1/<wf>/` for ≤ 20 items, or `nodes/v1/<group>/<node>/` and `workflows/v1/<group>/<wf>/` for > 20 items.
 - Reuse built-in `@blok/*` blocks before creating auth, billing, storage, queue, mail, notifications, webhooks, or teams from scratch.
+- Before every new node ask "does this already exist?": a built-in node (`db/query@1`, `db/write@1`, `http/request@1`, `queue/enqueue@1`, `render/template@1`, `data/map@1`), a block, `blokctl node search <words>`, or a node already in `nodes/`. A node you still write says why in its contract's `"reuse": { "checked": [..], "why": ".." }`, and `blokctl doctor --reuse` must pass.
 - Keep node `output` schemas closed (`"additionalProperties": false`) and declare every business error in `"errors"`.
 - Read external secrets from `ctx.connections` (configured via `blokctl connection add`), never `process.env` / `os.environ`.
 - Keep data in the project database through `ctx.sql` (declare `"effects": ["db"]`), never in a file inside the container: replicas and redeploys would lose it.
 - `${env.NAME}` in a workflow only sees `BLOK_PUBLIC_*` variables and names listed in `blok.json` `"env": [...]`.
 - Never use `${auth.*}` without `"auth": { "mode": "required" }` on the trigger.
-- Always run `blokctl check` and `blokctl doctor` after edits.
+- Always run `blokctl check`, `blokctl doctor` and `blokctl doctor --reuse` after edits.
 "#;
 
-/// Writes `AGENTS.md` and `CLAUDE.md` to a newly initialized project (preserving existing files).
+/// The agent guides `blokctl` writes into a project, by path (`blokctl upgrade` refreshes them).
+pub const PROJECT_AGENT_DOCS: [(&str, &str); 2] = [
+    ("AGENTS.md", PROJECT_AGENTS_MD),
+    ("CLAUDE.md", PROJECT_CLAUDE_MD),
+];
+
+/// Writes `AGENTS.md` and `CLAUDE.md` to a newly initialized project (preserving existing files),
+/// keeping a generated copy of each so `blokctl upgrade` can merge a newer release's guide in.
 pub fn write_project_agent_docs(project_dir: &Path) -> Result<(), BlokError> {
-    let agents_path = project_dir.join("AGENTS.md");
-    if !agents_path.exists() {
-        std::fs::write(&agents_path, PROJECT_AGENTS_MD)
-            .map_err(|e| cli_io("write AGENTS.md", &e))?;
-    }
-    let claude_path = project_dir.join("CLAUDE.md");
-    if !claude_path.exists() {
-        std::fs::write(&claude_path, PROJECT_CLAUDE_MD)
-            .map_err(|e| cli_io("write CLAUDE.md", &e))?;
+    for (rel, content) in PROJECT_AGENT_DOCS {
+        if !project_dir.join(rel).exists() {
+            write_managed(project_dir, rel, content)?;
+        }
     }
     Ok(())
 }

@@ -2,11 +2,83 @@
 
 All notable changes to BLOK 3 are recorded here. Versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html), and the git tag `vX.Y.Z` is the canonical version.
+What an app must do to take a release goes under its `### Upgrade` heading: `blokctl upgrade` prints
+those items (and the `Breaking`, `Security`, `Changed` and `Removed` headlines) for every release a
+project moves through.
 
 The TypeScript line (0.x to 2.x) has its own [frozen changelog](docs/history/CHANGELOG-ts.md). Its code
 stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
+
+### Added
+
+- **`blokctl upgrade`** (ADR 0033): one command moves a project to the newest release. It installs
+  the newest `blokctl` (SHA-256 checked, `--to <version>` for another), then upgrades the project
+  with it: the notes of every release since the one `blok.json` names (`"blok"`, now written by
+  `init` and `upgrade`), the ejected `@blok/*` blocks and catalog connectors, `AGENTS.md`,
+  `CLAUDE.md` and the `deploy init` files (3-way merged with your edits), the `@blokjs/*` packages,
+  then `blokctl check`. `--check` shows it all and writes nothing; `--no-self` keeps this binary.
+- **`blokctl doctor` says when a project is on another BLOK release than the binary.**
+
+### Upgrade
+
+- **Run `blokctl upgrade --from <your version>` once** (e.g. `--from 3.0.0-beta.4`): blok.json gets
+  its `"blok"` version, so later upgrades show their notes without `--from`. `AGENTS.md`,
+  `CLAUDE.md` and deploy files written before this release have no generated copy to merge from:
+  where you edited them, the new version is left in `.blok/upgrade/` to merge by hand (or run
+  `blokctl deploy init` again), and from then on they merge by themselves. Commit
+  `.blok/managed-base/` and `.blok/deploy.json`.
+- **`blokctl doctor --reuse [--json]`, the reuse lint.** It reads every custom node (contract and
+  handler) and says which ones a built-in node (`db/query@1`, `db/write@1`, `http/request@1`,
+  `queue/enqueue@1`, `render/template@1`, `data/map@1`), an `@blok/*` block or a catalog connector
+  already covers, which duplicate another node, and which pack several operations behind an `op`
+  input; it prints how many workflow steps run ready-made nodes. A node answers in its contract,
+  `"reuse": { "checked": [..], "why": ".." }`; the lint fails while a finding has no `why`.
+  `blokctl new node` writes that key empty, so a new node fails until its author says why nothing
+  that exists fits. The agent rules (AGENTS.md, CLAUDE.md, the `blok-builder` skill, the `blok-3`
+  plugin and the files `blokctl init` writes) now ask "does this already exist?" before every node.
+- **Node isolation: `uses` in the contract, checked by `blokctl check`.** A contract declares what
+  its code reaches outside its folder, `"uses": { "modules": ["orders/lib@1"], "packages": { "zod": "^3" } }`,
+  and code shared by several nodes becomes a module: a folder under `nodes/` or `lib/` with a
+  `module.json` (`{ "id": "orders/lib@1" }`). `blokctl check` reads the handlers of every language
+  and warns about each import that leaves the node folder undeclared (`../../lib`, a path alias,
+  `sys.path`, an undeclared package); `blok.json` `"isolation": "strict"` makes them errors and
+  `"off"` skips the scan. A node folder plus what it lists can be copied into another project
+  ([node isolation](docs/architecture/node-isolation.md)).
+- **Every node carries its own tests: `<name>.test.json` and `blokctl test`.** A node folder now holds
+  its contract, its handler and a test file of cases (`input`, then `expect.output` matched as a
+  subset, `expect.error` a declared code, or `expect.sql` rows read afterwards), with fake
+  `connections` and SQL `setup`. `blokctl test [<node id or path>...] [--json]` runs each file on a
+  fresh SQLite database with the app's migrations, calling the node directly in its own language's
+  worker, so one runner covers all 13 languages; it never reads `.blok/connections.secret.json`,
+  fails with `node_tests_failed` when a case fails, and lists the nodes without a test.
+  `blokctl new node` and `blokctl init` write a starter test.
+- **A catalog of single nodes.** `blokctl node search <words> [--json]` finds any node of the BLOK
+  catalog, published alone or as one of a connector's; `blokctl node add <family>/<name>@<major>`
+  ejects just that node into `nodes/v<major>/<family>/<name>/` (a connector's node brings its `lib/`
+  helpers), tracked in `blocks/node-<family>-<name>.block.json` and pinned in `blok.lock` under the
+  new `nodes` map; `node upgrade` merges a new version over the app's edits and `node remove` keeps
+  what it changed. `blokctl node publish <id> --to <catalog checkout>` shares one of the app's nodes
+  as a pack (`nodes/<family>/<name>/` with `node.json`, `README.md`, `CHANGELOG.md`), refusing with
+  every reason a node that is not closed, declared, tested and self-contained, and rewrites the
+  catalog's `index.json` and `NODES.md`, the page agents and the Brain read. `catalog search` lists
+  published nodes too.
+- A standard library of 18 built-in nodes, so a project composes them instead of writing the same
+  handler again (the ones Hybrid Pay and Blok Forge wrote by hand most): `id/uuid@1`,
+  `crypto/hash@1`, `crypto/hmac@1`, `crypto/hmac-verify@1`, `crypto/random@1`, `password/hash@1`,
+  `password/verify@1` (scrypt, the `@blok/auth` format), `time/now@1`, `time/add@1`,
+  `time/diff@1`, `time/format@1`, `encode/base64@1`, `url/build@1`, `text/slug@1`,
+  `validate/email@1`, `validate/br-document@1` (CPF and CNPJ, the alphanumeric CNPJ included),
+  `data/cursor@1` and `data/page@1`. None has an effect; each ships its cases in
+  `crates/blok-engine/src/nodes/tests/<domain>.<name>.test.json`, run by `cargo test`.
+- **Blueprints: a whole system in one command** (ADR 0034). `blokctl new <app> --blueprint <name>`
+  creates the app and adds every part a blueprint names: `@blok` blocks, catalog connectors and
+  recipes, CRUD `resources` (a migration, named queries, a row schema and five routes per entity on
+  the built-in `db/query@1` and `db/write@1`, each user seeing only their rows), files of its own, the
+  page app, observability and deploy files; then it runs `blokctl check` and pins the blueprint in
+  `blok.lock`. Four ship in the binary (`api`, `saas`, `internal-tool`, `event-pipeline`), a catalog
+  adds its own with `--from`, and `blokctl blueprints list|show` tell them apart.
 
 ## [3.0.0-beta.8] — 2026-12-18
 
@@ -74,6 +146,14 @@ calls an outside API and renders its screens from workflows, without a handler f
   JSON 404, not `index.html` with 200.
 - **Each stderr line is written whole**, so a container runtime logs it as one entry.
 
+### Upgrade
+
+- **`sql_constraint_failed` and `sql_invalid_value` are no longer retried.** A durable run that
+  counted on a retry after such an error now fails with it: answer it as a business error.
+- **An http trigger's `"query"` schema is enforced.** A query string it refuses gets 400
+  `invalid_request` before the run, and values arrive typed (integer, number, boolean): check that
+  the schema allows what clients send.
+
 ## [3.0.0-beta.6] — 2026-12-16
 
 The five triggers fixes a payment gateway cannot ship without: Studio only for operators, an MCP tool
@@ -108,6 +188,13 @@ after a restart, and a production image that runs its workers.
   Run and Fly; Cloud Run keeps CPU between requests for the workers; and the KEDA queue scaler counts
   `blok_dispatch` (it queried `blok_dispatch_queue`, which does not exist). Run `deploy init` again to
   regenerate the files.
+
+### Upgrade
+
+- **Mint Studio tokens with `"scope": "blok:studio"`**: `serve --studio` refuses any other token.
+- **Fix or eject again `@blok/queue`'s enqueue route** (`workflows/v1/queue/enqueue/enqueue.json`):
+  `"auth": { "mode": "required", "roles": ["admin"] }` and `"idempotency": { "required": true }`.
+- **Run `blokctl deploy init` again**: the image runs `serve --workers`, crons keep a replica up.
 
 ### Added
 

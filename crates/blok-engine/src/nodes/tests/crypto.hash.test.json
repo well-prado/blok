@@ -1,0 +1,11 @@
+{
+  "node": "crypto/hash@1",
+  "cases": [
+    { "name": "sha256 in hex", "input": { "value": "abc" },
+      "expect": { "output": { "hash": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" } } },
+    { "name": "sha512 of nothing in base64url", "input": { "value": "", "algorithm": "sha512", "encoding": "base64url" },
+      "expect": { "output": { "hash": "z4PhNX7vuL3xVChQ1m2AB9Yg5AULVxXcg_SpIdNs6c5H0NE8XYXysP-DGNKHfuwvY7kxvUdBeoGlODJ6-SfaPg" } } },
+    { "name": "an unknown algorithm is refused", "input": { "value": "abc", "algorithm": "md5" },
+      "expect": { "error": "invalid_input" } }
+  ]
+}
