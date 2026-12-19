@@ -8,6 +8,18 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **`blokctl doctor --reuse [--json]`, the reuse lint.** It reads every custom node (contract and
+  handler) and says which ones a built-in node (`db/query@1`, `db/write@1`, `http/request@1`,
+  `queue/enqueue@1`, `render/template@1`, `data/map@1`), an `@blok/*` block or a catalog connector
+  already covers, which duplicate another node, and which pack several operations behind an `op`
+  input; it prints how many workflow steps run ready-made nodes. A node answers in its contract,
+  `"reuse": { "checked": [..], "why": ".." }`; the lint fails while a finding has no `why`.
+  `blokctl new node` writes that key empty, so a new node fails until its author says why nothing
+  that exists fits. The agent rules (AGENTS.md, CLAUDE.md, the `blok-builder` skill, the `blok-3`
+  plugin and the files `blokctl init` writes) now ask "does this already exist?" before every node.
+
 ## [3.0.0-beta.8] — 2026-12-18
 
 Two fixes: a worker no longer cuts input that holds a Unicode line separator, and wasmtime is patched.

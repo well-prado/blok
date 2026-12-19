@@ -89,7 +89,16 @@ pub enum Command {
         target: NewTarget,
     },
     /// Check host runtimes, blok.lock SRI integrity, and static workflow contracts.
-    Doctor,
+    Doctor {
+        /// Run only the reuse lint: custom nodes that look like a built-in node, an `@blok/*`
+        /// block or a catalog connector, and how many steps run ready-made nodes. Fails while a
+        /// finding has no answer in its contract's `"reuse": { "checked", "why" }`.
+        #[arg(long)]
+        reuse: bool,
+        /// With `--reuse`: print the report as JSON (on failure, the error message is that JSON).
+        #[arg(long, requires = "reuse")]
+        json: bool,
+    },
     /// Statically check all workflows and emit `.blok/project-workflow.schema.json`.
     Check,
     /// Generate `OpenAPI` 3.1 JSON for all HTTP workflows.
@@ -500,6 +509,20 @@ pub enum ConnectionAction {
     },
 }
 
+/// `doctor`, or with `--reuse` only the reuse lint.
+fn dispatch_doctor(
+    dir: &Path,
+    reuse: bool,
+    json: bool,
+    probe: &dyn HostBinaryProbe,
+) -> Result<String, BlokError> {
+    if reuse {
+        commands::reuse::cmd_doctor_reuse(dir, json)
+    } else {
+        cmd_doctor(dir, probe)
+    }
+}
+
 /// Executes a parsed `Cli` command against `project_dir` and an injected `HostBinaryProbe`.
 pub async fn execute_cli(
     cli: Cli,
@@ -515,7 +538,7 @@ pub async fn execute_cli(
         } => cmd_init(dir, &name, &runtimes, force, probe),
         Command::New { target } => dispatch_new(dir, target),
         Command::Runtime { action } => dispatch_runtime(dir, action, probe),
-        Command::Doctor => cmd_doctor(dir, probe),
+        Command::Doctor { reuse, json } => dispatch_doctor(dir, reuse, json, probe),
         Command::Check => cmd_check(dir).await,
         Command::Openapi { out } => cmd_openapi(dir, out.as_deref()),
         Command::Install { .. } | Command::Publish { .. } => {

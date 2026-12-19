@@ -19,6 +19,7 @@ pub mod monitor;
 pub mod obs;
 pub mod obs_templates;
 pub(crate) mod retention;
+pub mod reuse;
 pub mod runtime;
 pub mod scaffold;
 pub mod scaffold_templates;
