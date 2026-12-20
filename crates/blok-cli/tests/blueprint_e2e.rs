@@ -59,7 +59,7 @@ async fn every_official_blueprint_makes_an_app_that_checks() {
     }
     let saas = base.join("saas-app");
     for file in [
-        "migrations/0001_create_projects.sql",
+        "migrations/0003_create_projects.sql",
         "queries/projects/update.sql",
         "schemas/projects.json",
         "workflows/v1/projects/delete/delete.json",
@@ -107,7 +107,7 @@ async fn resource_routes_are_typed_and_owned_by_the_signed_in_user() {
     assert!(!dir.join("nodes/v1/ids").exists());
     let insert = std::fs::read_to_string(dir.join("queries/notes/create.sql")).unwrap();
     assert!(insert.contains("CAST(:pinned AS INTEGER)"), "{insert}");
-    let table = std::fs::read_to_string(dir.join("migrations/0001_create_notes.sql")).unwrap();
+    let table = std::fs::read_to_string(dir.join("migrations/0003_create_notes.sql")).unwrap();
     assert!(table.contains("title TEXT NOT NULL"), "{table}");
     assert!(table.contains("body TEXT,"), "{table}");
     let openapi = run(&dir, &["openapi"]).await.unwrap();

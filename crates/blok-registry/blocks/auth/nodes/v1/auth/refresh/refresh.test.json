@@ -2,13 +2,7 @@
   "node": "auth/refresh@1",
   "setup": [
     {
-      "sql": "CREATE TABLE IF NOT EXISTS blok_auth_users (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, adapter TEXT NOT NULL, created_at TEXT NOT NULL)"
-    },
-    {
-      "sql": "CREATE TABLE IF NOT EXISTS blok_auth_refresh_tokens (token_hash TEXT PRIMARY KEY, family_id TEXT NOT NULL, user_id TEXT NOT NULL, expires_at BIGINT NOT NULL, used_at BIGINT, revoked_at BIGINT, created_at BIGINT NOT NULL)"
-    },
-    {
-      "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_1', 'ana@example.com', 'scrypt$x$y', 'sql', '2026-01-01T00:00:00Z')"
+      "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_1', 'ana@example.com', 'scrypt$x$y', '{{ADAPTER}}', '2026-01-01T00:00:00Z')"
     },
     {
       "sql": "INSERT INTO blok_auth_refresh_tokens (token_hash, family_id, user_id, expires_at, created_at) VALUES ('95a3c92cc66c460fb35f9d8e84577d1f536cff9e7b8e65613ed55692abce490f', 'fam_1', 'usr_1', 4102444800, 0)"

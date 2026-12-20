@@ -1,0 +1,31 @@
+{
+  "id": "auth/api-key-verify@1",
+  "description": "Checks an API key (auth/api-key-create@1; a leading \"Bearer \" is ignored) and answers its owner, id, name and scopes; a wrong, revoked or expired key answers invalid_api_key. Use it as the first step of a route or an MCP tool that takes a key, e.g. ${request.headers.x-api-key}, and map invalid_api_key to 401.",
+  "input": {
+    "type": "object",
+    "properties": { "apiKey": { "type": "string" } },
+    "required": ["apiKey"],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "userId": { "type": "string" },
+      "keyId": { "type": "string" },
+      "name": { "type": "string" },
+      "scopes": { "type": "array", "items": { "type": "string" } }
+    },
+    "required": ["userId", "keyId", "name", "scopes"],
+    "additionalProperties": false
+  },
+  "errors": ["invalid_api_key"],
+  "effects": ["db"],
+  "uses": { "modules": ["auth/lib@1"] },
+  "reuse": {
+    "checked": ["crypto/hash@1", "db/query@1"],
+    "why": "Owns blok_auth_api_keys: one lookup by hash that also refuses revoked and expired keys and records last use, the counterpart of api-key-create's key format."
+  },
+  "properties": [
+    { "name": "a key resolves to its owner", "holds": "len(output.userId) > 0 && contains(output.keyId, \"key_\")" }
+  ]
+}

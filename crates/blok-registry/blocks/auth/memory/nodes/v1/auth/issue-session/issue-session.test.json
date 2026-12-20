@@ -1,0 +1,60 @@
+{
+  "node": "auth/issue-session@1",
+  "cases": [
+    {
+      "name": "createIfMissing makes a passwordless user",
+      "input": {
+        "email": "sessions@example.com",
+        "createIfMissing": true
+      },
+      "expect": {
+        "output": {
+          "expiresIn": 900
+        }
+      }
+    },
+    {
+      "name": "opens a session for that user by e-mail, signed with the jwt connection",
+      "input": {
+        "email": "Sessions@Example.com"
+      },
+      "connections": {
+        "jwt": {
+          "secret": "test-signing-secret"
+        }
+      },
+      "expect": {
+        "output": {
+          "expiresIn": 900
+        }
+      }
+    },
+    {
+      "name": "an unknown e-mail without createIfMissing answers unknown_user",
+      "input": {
+        "email": "bob@example.com"
+      },
+      "expect": {
+        "error": "unknown_user"
+      }
+    },
+    {
+      "name": "an unknown id answers unknown_user",
+      "input": {
+        "userId": "usr_gone"
+      },
+      "expect": {
+        "error": "unknown_user"
+      }
+    },
+    {
+      "name": "neither userId nor email answers invalid_input",
+      "input": {
+        "createIfMissing": true
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    }
+  ]
+}

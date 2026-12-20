@@ -18,7 +18,7 @@ use blok_domain::{NodeContract, Workflow, check_workflows, workflow_id};
 use blok_registry::{
     BuiltinCatalogFetcher, HttpRegistryClient, HttpRegistryConfig, PackageFetcher, PackageRef,
     PublishPackageRequest, RemotePackageManifest, add_block, builtin_block_catalog, decode_hex,
-    verify_lockfile_integrity,
+    verify_lockfile_integrity, with_features,
 };
 
 fn fresh_temp_dir(label: &str) -> PathBuf {
@@ -36,6 +36,8 @@ fn all_eight_official_modular_blocks_eject_and_pass_static_checker() {
 
     for template in &catalog {
         let adapter = &template.supported_adapters[0];
+        // As `blokctl add block` does without `--with`: no optional feature.
+        let template = &with_features(template, adapter, &[]).unwrap();
         let report = add_block(&dir, template, adapter, false).unwrap();
         assert_ne!(report.written_files.len(), 0);
     }
@@ -68,8 +70,9 @@ fn all_eight_official_modular_blocks_eject_and_pass_static_checker() {
         workflows.push((workflow_id(&parts.join("/"), &wf), wf));
     }
 
-    // 8 blocks; @blok/auth brings 3 nodes (login, refresh, profile) and 3 workflows.
-    assert_eq!(contracts.len(), 10);
+    // 8 blocks; @blok/auth brings 4 nodes (login, refresh, profile, issue-session) and 3 workflows
+    // without `--with` features.
+    assert_eq!(contracts.len(), 11);
     assert_eq!(workflows.len(), 10);
     let (problems, shapes) = check_workflows(&workflows, &contracts);
     assert_eq!(problems.len(), 0, "checker problems: {problems:?}");

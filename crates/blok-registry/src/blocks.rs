@@ -22,7 +22,7 @@ use crate::layer2::{BlockFile, BlockTemplate};
 /// Built-in modular block catalog (8 official blocks).
 pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
     vec![
-        auth_block_template("2.4.0"),
+        auth_block_template("3.0.0"),
         billing_block_template("2.2.0"),
         notifications_block_template("2.3.0"),
         storage_block_template("1.1.0"),
@@ -44,9 +44,6 @@ pub fn find_builtin_block(query: &str) -> Option<BlockTemplate> {
 /// The tests each ejected node carries beside its contract (`<name>.test.json`, run by
 /// `blokctl test`): the project-database ones also check the rows a node writes.
 mod tests_of {
-    pub const SQL_VERIFY: &str = include_str!("block_tests/sql/verify-credentials.test.json");
-    pub const SQL_REFRESH: &str = include_str!("block_tests/sql/refresh.test.json");
-    pub const SQL_PROFILE: &str = include_str!("block_tests/sql/profile.test.json");
     pub const SQL_INVOICE: &str = include_str!("block_tests/sql/record-invoice.test.json");
     pub const SQL_DISPATCH: &str = include_str!("block_tests/sql/dispatch.test.json");
     pub const SQL_ENQUEUE: &str = include_str!("block_tests/sql/enqueue.test.json");
@@ -110,90 +107,145 @@ fn data_block(
     template
 }
 
-/// The tests of the three `@blok/auth` nodes: (path, project-database test, `memory` test).
-fn auth_tests(nodes: &str) -> [(String, &'static str, &'static str); 3] {
-    [
-        (
-            "verify-credentials",
-            tests_of::SQL_VERIFY,
-            tests_of::MEM_VERIFY,
-        ),
-        ("refresh", tests_of::SQL_REFRESH, tests_of::MEM_REFRESH),
-        ("profile", tests_of::SQL_PROFILE, tests_of::MEM_PROFILE),
-    ]
-    .map(|(n, sql, mem)| (format!("{nodes}/{n}/{n}.test.json"), sql, mem))
+/// The `@blok/auth` sources as an app gets them (`blocks/auth/`, ADR 0042): `(path, content)`.
+macro_rules! auth_files {
+    ($($path:literal),* $(,)?) => {
+        &[$(($path, include_str!(concat!("../blocks/auth/", $path)))),*]
+    };
 }
 
-/// Splits (path, project-database file, `memory` file) rows into the two file lists.
-type Variants<'a> = (Vec<(&'a str, &'a str)>, Vec<(&'a str, &'a str)>);
-fn split_variants<'a>(rows: impl Iterator<Item = &'a (String, &'a str, &'a str)>) -> Variants<'a> {
-    rows.map(|(p, sql, mem)| ((p.as_str(), *sql), (p.as_str(), *mem)))
-        .unzip()
-}
+/// What `@blok/auth` ejects with the `sql` and `drizzle` adapters: rows in the project database
+/// (`ctx.sql`), tables from its migrations. The optional modes' files are listed in
+/// `block_features` (`--with code,magic-link,api-keys,totp`).
+const AUTH_FILES: &[(&str, &str)] = auth_files![
+    "migrations/blok_auth.sql",
+    "migrations/blok_auth_3.sql",
+    "nodes/v1/auth/lib/module.json",
+    "nodes/v1/auth/lib/lib.mjs",
+    "nodes/v1/auth/verify-credentials/verify-credentials.contract.json",
+    "nodes/v1/auth/verify-credentials/verify-credentials.mjs",
+    "nodes/v1/auth/verify-credentials/verify-credentials.test.json",
+    "nodes/v1/auth/refresh/refresh.contract.json",
+    "nodes/v1/auth/refresh/refresh.mjs",
+    "nodes/v1/auth/refresh/refresh.test.json",
+    "nodes/v1/auth/profile/profile.contract.json",
+    "nodes/v1/auth/profile/profile.mjs",
+    "nodes/v1/auth/profile/profile.test.json",
+    "nodes/v1/auth/issue-session/issue-session.contract.json",
+    "nodes/v1/auth/issue-session/issue-session.mjs",
+    "nodes/v1/auth/issue-session/issue-session.test.json",
+    "workflows/v1/auth/login/login.json",
+    "workflows/v1/auth/refresh/refresh.json",
+    "workflows/v1/auth/me/me.json",
+    // --with code
+    "nodes/v1/auth/request-code/request-code.contract.json",
+    "nodes/v1/auth/request-code/request-code.mjs",
+    "nodes/v1/auth/request-code/request-code.test.json",
+    "nodes/v1/auth/verify-code/verify-code.contract.json",
+    "nodes/v1/auth/verify-code/verify-code.mjs",
+    "nodes/v1/auth/verify-code/verify-code.test.json",
+    "workflows/v1/auth/code-request/code-request.json",
+    "workflows/v1/auth/code-verify/code-verify.json",
+    "workflows/v1/auth/deliver-code/deliver-code.json",
+    "templates/auth/login-code.txt",
+    // --with magic-link
+    "nodes/v1/auth/magic-link/magic-link.contract.json",
+    "nodes/v1/auth/magic-link/magic-link.mjs",
+    "nodes/v1/auth/magic-link/magic-link.test.json",
+    "nodes/v1/auth/magic-link-verify/magic-link-verify.contract.json",
+    "nodes/v1/auth/magic-link-verify/magic-link-verify.mjs",
+    "nodes/v1/auth/magic-link-verify/magic-link-verify.test.json",
+    "workflows/v1/auth/magic-link/magic-link.json",
+    "workflows/v1/auth/magic-link-verify/magic-link-verify.json",
+    "workflows/v1/auth/deliver-link/deliver-link.json",
+    "templates/auth/magic-link.txt",
+    // --with api-keys
+    "nodes/v1/auth/api-key-create/api-key-create.contract.json",
+    "nodes/v1/auth/api-key-create/api-key-create.mjs",
+    "nodes/v1/auth/api-key-create/api-key-create.test.json",
+    "nodes/v1/auth/api-key-verify/api-key-verify.contract.json",
+    "nodes/v1/auth/api-key-verify/api-key-verify.mjs",
+    "nodes/v1/auth/api-key-verify/api-key-verify.test.json",
+    "nodes/v1/auth/api-key-revoke/api-key-revoke.contract.json",
+    "nodes/v1/auth/api-key-revoke/api-key-revoke.mjs",
+    "nodes/v1/auth/api-key-revoke/api-key-revoke.test.json",
+    "workflows/v1/auth/api-key-create/api-key-create.json",
+    "workflows/v1/auth/api-key-revoke/api-key-revoke.json",
+    // --with totp
+    "nodes/v1/auth/totp-enroll/totp-enroll.contract.json",
+    "nodes/v1/auth/totp-enroll/totp-enroll.mjs",
+    "nodes/v1/auth/totp-enroll/totp-enroll.test.json",
+    "nodes/v1/auth/totp-challenge/totp-challenge.contract.json",
+    "nodes/v1/auth/totp-challenge/totp-challenge.mjs",
+    "nodes/v1/auth/totp-challenge/totp-challenge.test.json",
+    "workflows/v1/auth/totp-enroll/totp-enroll.json",
+    "workflows/v1/auth/totp-confirm/totp-confirm.json",
+];
 
-fn auth_block_template(version: &str) -> BlockTemplate {
-    const NODES: &str = "nodes/v1/auth";
-    const FLOWS: &str = "workflows/v1/auth";
-    // (path, project-database file, `memory` file): the same paths with both.
-    let files = [
+/// The `memory` adapter's files: handlers that open their own SQLite file (`.blok/blocks.sqlite`).
+fn auth_memory_files() -> Vec<(&'static str, &'static str)> {
+    let mut files: Vec<(&str, &str)> = vec![
         (
-            format!("{NODES}/verify-credentials/verify-credentials.contract.json"),
-            sql::AUTH_VERIFY_CONTRACT,
+            "nodes/v1/auth/verify-credentials/verify-credentials.contract.json",
             AUTH_VERIFY_CONTRACT,
         ),
         (
-            format!("{NODES}/verify-credentials/verify-credentials.mjs"),
-            sql::AUTH_VERIFY_HANDLER,
+            "nodes/v1/auth/verify-credentials/verify-credentials.mjs",
             AUTH_VERIFY_HANDLER,
         ),
         (
-            format!("{NODES}/refresh/refresh.contract.json"),
-            sql::AUTH_REFRESH_CONTRACT,
+            "nodes/v1/auth/verify-credentials/verify-credentials.test.json",
+            tests_of::MEM_VERIFY,
+        ),
+        (
+            "nodes/v1/auth/refresh/refresh.contract.json",
             AUTH_REFRESH_CONTRACT,
         ),
+        ("nodes/v1/auth/refresh/refresh.mjs", AUTH_REFRESH_HANDLER),
         (
-            format!("{NODES}/refresh/refresh.mjs"),
-            sql::AUTH_REFRESH_HANDLER,
-            AUTH_REFRESH_HANDLER,
+            "nodes/v1/auth/refresh/refresh.test.json",
+            tests_of::MEM_REFRESH,
         ),
         (
-            format!("{NODES}/profile/profile.contract.json"),
-            sql::AUTH_PROFILE_CONTRACT,
+            "nodes/v1/auth/profile/profile.contract.json",
             AUTH_PROFILE_CONTRACT,
         ),
+        ("nodes/v1/auth/profile/profile.mjs", AUTH_PROFILE_HANDLER),
         (
-            format!("{NODES}/profile/profile.mjs"),
-            sql::AUTH_PROFILE_HANDLER,
-            AUTH_PROFILE_HANDLER,
+            "nodes/v1/auth/profile/profile.test.json",
+            tests_of::MEM_PROFILE,
         ),
+        ("workflows/v1/auth/login/login.json", AUTH_LOGIN_WORKFLOW),
         (
-            format!("{FLOWS}/login/login.json"),
-            sql::AUTH_LOGIN_WORKFLOW,
-            AUTH_LOGIN_WORKFLOW,
-        ),
-        (
-            format!("{FLOWS}/refresh/refresh.json"),
-            sql::AUTH_REFRESH_WORKFLOW,
+            "workflows/v1/auth/refresh/refresh.json",
             AUTH_REFRESH_WORKFLOW,
         ),
-        (
-            format!("{FLOWS}/me/me.json"),
-            sql::AUTH_ME_WORKFLOW,
-            AUTH_ME_WORKFLOW,
-        ),
+        ("workflows/v1/auth/me/me.json", AUTH_ME_WORKFLOW),
     ];
-    let tests = auth_tests(NODES);
-    let (shared, memory) = split_variants(files.iter().chain(&tests));
+    let memory: &[(&str, &str)] = auth_files![
+        "memory/nodes/v1/auth/issue-session/issue-session.contract.json",
+        "memory/nodes/v1/auth/issue-session/issue-session.mjs",
+        "memory/nodes/v1/auth/issue-session/issue-session.test.json",
+    ];
+    files.extend(
+        memory
+            .iter()
+            .map(|(p, c)| (p.trim_start_matches("memory/"), *c)),
+    );
+    files
+}
+
+fn auth_block_template(version: &str) -> BlockTemplate {
     data_block(
         (
             "@blok/auth",
             "auth",
             version,
-            "Authentication modular block: login, refresh & /auth/me with declarative AuthPolicy.",
+            "Authentication modular block: login, refresh, /auth/me and auth/issue-session@1; --with code,magic-link,api-keys,totp adds those sign-in modes.",
         ),
         &["memory", "sql", "drizzle"],
-        &shared,
-        &memory,
+        AUTH_FILES,
+        &auth_memory_files(),
     )
 }
 
@@ -953,13 +1005,21 @@ mod tests {
             .collect()
     }
 
-    /// Every block with every adapter it supports.
+    /// Every block with every adapter it supports, with every optional feature that adapter takes.
     fn variants() -> Vec<(BlockTemplate, String)> {
         builtin_block_catalog()
             .into_iter()
             .flat_map(|b| {
                 let adapters = b.supported_adapters.clone();
-                adapters.into_iter().map(move |a| (b.clone(), a))
+                adapters.into_iter().map(move |a| {
+                    let all: Vec<String> = crate::block_features::block_features(&b.slug)
+                        .iter()
+                        .filter(|_| a != "memory")
+                        .map(|f| f.name.to_owned())
+                        .collect();
+                    let selected = crate::block_features::with_features(&b, &a, &all).unwrap();
+                    (selected, a)
+                })
             })
             .collect()
     }
@@ -1047,7 +1107,9 @@ mod tests {
                     &contract_path.replace(".contract.json", ".mjs"),
                 );
                 let effects = contract["effects"].as_array().cloned().unwrap_or_default();
-                if handler.contains("ctx.sql(") {
+                // A handler reaches `ctx.sql` itself or through the auth module (`openSession`, ...).
+                let via_module = adapter != "memory" && handler.contains("../lib/lib.mjs");
+                if handler.contains("ctx.sql(") || via_module {
                     host_sql_variants += 1;
                     assert_ne!(adapter, "memory", "{contract_path}");
                     assert!(
@@ -1067,9 +1129,9 @@ mod tests {
                 }
             }
         }
-        // sql + drizzle: auth 3 nodes x2; sql: billing, notifications, webhooks; sql + nats: queue x2;
+        // sql + drizzle: auth 13 nodes x2; sql: billing, notifications, webhooks; sql + nats: queue x2;
         // sql + drizzle: teams x2.
-        assert_eq!(host_sql_variants, 6 + 3 + 2 + 2);
+        assert_eq!(host_sql_variants, 26 + 3 + 2 + 2);
     }
 
     #[test]
@@ -1105,6 +1167,7 @@ mod tests {
             {
                 if file.relative_path.ends_with(".contract.json")
                     || file.relative_path.ends_with(".test.json")
+                    || file.relative_path.ends_with("/module.json")
                 {
                     continue;
                 }
@@ -1139,7 +1202,13 @@ mod tests {
             assert_eq!(login_step["inputs"]["allowSignup"], Value::Bool(false));
             let handler = file(&auth, adapter, "verify-credentials.mjs");
             assert!(handler.contains("if (!row && input.allowSignup === true)"));
-            assert_eq!(handler.matches("INSERT INTO blok_auth_users").count(), 1);
+            let lib = file(&auth, adapter, "lib/lib.mjs");
+            let inserts = |code: &str| code.matches("INSERT INTO blok_auth_users").count();
+            // `memory` inserts itself; the project-database adapters through the module's createUser.
+            assert_eq!(
+                inserts(&handler) + inserts(&lib) * usize::from(adapter != "memory"),
+                1
+            );
         }
     }
 
@@ -1209,7 +1278,22 @@ mod tests {
         let current = find_builtin_block("@blok/auth").unwrap();
         let mut legacy = current.clone();
         legacy.version = "1.0.0".to_owned();
-        legacy.files = current.files_for("memory");
+        // The files 1.x had: three nodes and three workflows, no migrations.
+        legacy.files = current
+            .files_for("memory")
+            .into_iter()
+            .filter(|f| {
+                [
+                    "verify-credentials/",
+                    "/refresh/",
+                    "profile/",
+                    "login/",
+                    "/me/",
+                ]
+                .iter()
+                .any(|n| f.relative_path.contains(n))
+            })
+            .collect();
         legacy.adapter_files.clear();
         add_block(&dir, &legacy, "sql", false).unwrap();
 
@@ -1222,10 +1306,18 @@ mod tests {
         )
         .unwrap();
 
+        // As `blokctl upgrade block` does: the features the project has (none), never new ones.
+        let current = crate::block_features::with_features(&current, "sql", &[]).unwrap();
         let report = upgrade_block(&dir, "auth", &current).unwrap();
+        assert!(
+            report.added.iter().any(|p| p.ends_with("_blok_auth.sql")),
+            "{:?}",
+            report.added
+        );
+        assert!(!report.added.iter().any(|p| p.contains("request-code")));
         assert_eq!(
             (report.from_version.as_str(), report.to_version.as_str()),
-            ("1.0.0", "2.4.0")
+            ("1.0.0", "3.0.0")
         );
         assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
         let merged = std::fs::read_to_string(&login).unwrap();
@@ -1235,7 +1327,7 @@ mod tests {
             dir.join("nodes/v1/auth/verify-credentials/verify-credentials.mjs"),
         )
         .unwrap();
-        assert!(handler.contains("ctx.sql(") && !handler.contains("sqlite"));
+        assert!(handler.contains("../lib/lib.mjs") && !handler.contains("sqlite"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
