@@ -147,6 +147,7 @@ pub(crate) fn render_deploy_files(
     let r = Render {
         runtimes: &project.runtimes,
         client: super::client::has_client(project_dir),
+        deps_first: deps_layer_safe(project_dir),
         image: settings
             .image
             .clone()
@@ -165,7 +166,7 @@ pub(crate) fn render_deploy_files(
     let mut files = vec![
         file(
             "Dockerfile",
-            render_dockerfile(r.runtimes, r.base, r.client),
+            render_dockerfile_inner(r.runtimes, (r.base, r.client, r.deps_first), "", true),
         ),
         file(".dockerignore", DOCKERIGNORE_CONTENT.to_owned()),
     ];
@@ -181,6 +182,8 @@ fn file(rel: &str, content: String) -> (String, String) {
 struct Render<'a> {
     runtimes: &'a ProjectRuntimeConfig,
     client: bool,
+    /// The dependency layer may be built from the manifests alone (`deps_layer_safe`).
+    deps_first: bool,
     slug: String,
     image: String,
     base: &'a str,
@@ -215,7 +218,12 @@ impl Render<'_> {
             DeployTarget::AwsLambda => vec![
                 file(
                     "Dockerfile.lambda",
-                    render_lambda_dockerfile(self.runtimes, self.base, self.client),
+                    render_lambda_dockerfile(
+                        self.runtimes,
+                        self.base,
+                        self.client,
+                        self.deps_first,
+                    ),
                 ),
                 file("deploy/aws-lambda/template.yaml", render_sam_template(slug)),
             ],
@@ -260,22 +268,41 @@ fn deploy_summary(project: &BlokProjectConfig, target: DeployTarget, written: &[
 }
 
 /// `client`: the project has a page app client (`client/`) to build into `public/`.
+/// The packages install after `COPY . .`; `render_project_dockerfile` installs them first when it can.
+#[cfg(test)]
 pub(crate) fn render_dockerfile(
     runtimes: &ProjectRuntimeConfig,
     blokctl_base: &str,
     client: bool,
 ) -> String {
-    render_dockerfile_inner(runtimes, (blokctl_base, client), "", true)
+    render_dockerfile_inner(runtimes, (blokctl_base, client, false), "", true)
+}
+
+/// The Dockerfile of the project in `project_dir`: its client, and its packages installed in a
+/// layer of their own when `deps_layer_safe` allows it.
+pub(crate) fn render_project_dockerfile(
+    project_dir: &Path,
+    runtimes: &ProjectRuntimeConfig,
+    blokctl_base: &str,
+) -> String {
+    let client = super::client::has_client(project_dir);
+    render_dockerfile_inner(
+        runtimes,
+        (blokctl_base, client, deps_layer_safe(project_dir)),
+        "",
+        true,
+    )
 }
 
 fn render_lambda_dockerfile(
     runtimes: &ProjectRuntimeConfig,
     blokctl_base: &str,
     client: bool,
+    deps_first: bool,
 ) -> String {
     render_dockerfile_inner(
         runtimes,
-        (blokctl_base, client),
+        (blokctl_base, client, deps_first),
         "# AWS Lambda Web Adapter runs `blokctl serve` directly inside AWS Lambda (scale-to-zero)\n\
          COPY --from=public.ecr.aws/awsguru/aws-lambda-adapter:0.8.4 /lambda-adapter /opt/extensions/lambda-adapter\n\
          ENV AWS_LWA_PORT=8080 AWS_LWA_READINESS_CHECK_PATH=/health\n\n",
@@ -528,25 +555,128 @@ fn render_prebuilt_copies(plan: &ImagePlan) -> String {
     )
 }
 
+/// The project files the package installs read, copied before the project so that a change to
+/// the project alone reuses the installed packages (the build's layer cache). `blok.json` is always
+/// there, so every wildcard may match nothing.
+const DEPS_MANIFESTS: &str = "COPY blok.json package.json* package-lock.json* npm-shrinkwrap.json* bun.lock* bunfig.toml* .npmrc* requirements.txt* ./\n";
+
+/// Whether the packages install from their manifests alone: no npm workspaces, no install
+/// scripts, no local (`file:`, `link:`, `workspace:`) packages, and no `requirements.txt` line
+/// that includes another file or a local path. Anything unsure keeps the install after `COPY . .`.
+pub(crate) fn deps_layer_safe(project_dir: &Path) -> bool {
+    package_json_safe(project_dir) && requirements_safe(project_dir)
+}
+
+fn package_json_safe(project_dir: &Path) -> bool {
+    let Ok(raw) = std::fs::read_to_string(project_dir.join("package.json")) else {
+        return !project_dir.join("package.json").exists();
+    };
+    let Ok(pkg) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return false;
+    };
+    if pkg.get("workspaces").is_some() {
+        return false;
+    }
+    let scripts = pkg.get("scripts").and_then(serde_json::Value::as_object);
+    let hooks = ["preinstall", "install", "postinstall", "prepare"];
+    if scripts.is_some_and(|s| hooks.iter().any(|h| s.contains_key(*h))) {
+        return false;
+    }
+    let local = ["file:", "link:", "workspace:", "portal:"];
+    [
+        "dependencies",
+        "devDependencies",
+        "optionalDependencies",
+        "peerDependencies",
+    ]
+    .iter()
+    .filter_map(|k| pkg.get(*k).and_then(serde_json::Value::as_object))
+    .flat_map(|deps| deps.values())
+    .all(|spec| {
+        spec.as_str()
+            .is_some_and(|v| !local.iter().any(|l| v.starts_with(l)))
+    })
+}
+
+fn requirements_safe(project_dir: &Path) -> bool {
+    let Ok(raw) = std::fs::read_to_string(project_dir.join("requirements.txt")) else {
+        return !project_dir.join("requirements.txt").exists();
+    };
+    let options = ["--index-url", "--extra-index-url", "--trusted-host"];
+    raw.lines()
+        .map(|l| l.split('#').next().unwrap_or_default().trim())
+        .filter(|l| !l.is_empty())
+        .all(|l| {
+            let option = options.iter().any(|o| l.starts_with(o));
+            let local = l.starts_with(['-', '.', '/']) || l.contains("file:") || l.contains(" @ ");
+            option || !local
+        })
+}
+
+/// The steps between `WORKDIR /app` and `USER blok`. With `deps_first`, the packages install
+/// from the manifests in one layer (owned by `blok` there), then the project is copied as `blok`;
+/// otherwise they install after `COPY . .` and one `chown` owns it all.
+fn render_app_layers(
+    plan: &ImagePlan,
+    runtimes: &ProjectRuntimeConfig,
+    client: bool,
+    deps_first: bool,
+) -> String {
+    let (_, client_copy) = super::client::docker_stage(client);
+    let prebuilt = render_prebuilt_copies(plan);
+    let py = plan.python.then_some(
+        "if [ -f requirements.txt ]; then pip3 install --no-cache-dir --break-system-packages -r requirements.txt; fi",
+    );
+    let steps: Vec<&str> = js_deps_step(runtimes).into_iter().chain(py).collect();
+    if deps_first && !steps.is_empty() {
+        // What lands in /app belongs to `blok`; the SSR's bun in /usr/local/bin stays root's.
+        let chowned = |copies: &str| {
+            copies.lines().fold(String::new(), |mut out, line| {
+                let into_app = line.starts_with("COPY --from=")
+                    && line
+                        .rsplit(' ')
+                        .next()
+                        .is_some_and(|to| to.starts_with("/app/"));
+                let line = if into_app {
+                    line.replacen("COPY ", "COPY --chown=blok:blok ", 1)
+                } else {
+                    line.to_owned()
+                };
+                let _ = writeln!(out, "{line}");
+                out
+            })
+        };
+        return format!(
+            "{DEPS_MANIFESTS}\
+             RUN {} \\\n\t&& chown -R blok:blok /app\n\
+             COPY --chown=blok:blok . .\n\
+             {}\
+             {}",
+            steps.join(" \\\n\t&& "),
+            chowned(&prebuilt),
+            chowned(client_copy),
+        );
+    }
+    let deps = steps.iter().fold(String::new(), |mut out, step| {
+        let _ = writeln!(out, "RUN {step}");
+        out
+    });
+    format!("COPY . .\n{prebuilt}{client_copy}{deps}RUN chown -R blok:blok /app\n")
+}
+
 fn render_dockerfile_inner(
     runtimes: &ProjectRuntimeConfig,
-    (blokctl_base, client): (&str, bool),
+    (blokctl_base, client, deps_first): (&str, bool, bool),
     pre_user_extra: &str,
     workers: bool,
 ) -> String {
     let plan = ImagePlan::new(runtimes);
-    let (client_stage, client_copy) = super::client::docker_stage(client);
+    let (client_stage, _) = super::client::docker_stage(client);
     let toolchain_args = render_toolchain_args(&plan);
     let build_stages = render_build_stages(&plan);
     let apt = apt_install(&plan);
     let installs = render_runtime_installs(&plan);
-    let prebuilt = render_prebuilt_copies(&plan);
-    let py_deps = if plan.python {
-        "RUN if [ -f requirements.txt ]; then pip3 install --no-cache-dir --break-system-packages -r requirements.txt; fi\n"
-    } else {
-        ""
-    };
-    let js_deps = js_deps_step(runtimes).map_or_else(String::new, |step| format!("RUN {step}\n"));
+    let app = render_app_layers(&plan, runtimes, client, deps_first);
     // Without --workers no cron fires, no queued job runs and no crashed durable run resumes.
     let workers = if workers { ", \"--workers\"" } else { "" };
 
@@ -566,12 +696,7 @@ fn render_dockerfile_inner(
          {pre_user_extra}\
          RUN useradd --create-home --uid 10001 blok\n\
          WORKDIR /app\n\
-         COPY . .\n\
-         {prebuilt}\
-         {client_copy}\
-         {js_deps}\
-         {py_deps}\
-         RUN chown -R blok:blok /app\n\
+         {app}\
          USER blok\n\
          ENV PORT=8080\n\
          EXPOSE 8080\n\
@@ -835,7 +960,7 @@ mod tests {
     #[test]
     fn the_image_runs_the_workers_and_a_cron_keeps_a_replica_up() {
         assert!(dockerfile(&[]).contains(r#""serve", "--host", "0.0.0.0", "--workers"]"#));
-        let lambda = render_lambda_dockerfile(&runtimes(&[]), "blokctl:test", false);
+        let lambda = render_lambda_dockerfile(&runtimes(&[]), "blokctl:test", false, false);
         assert!(!lambda.contains("--workers"));
 
         let dir = std::env::temp_dir().join(format!("blok-deploy-min-{}", std::process::id()));
@@ -1109,10 +1234,127 @@ mod tests {
 
     #[test]
     fn the_lambda_image_keeps_the_adapter_and_the_build_stages() {
-        let df = render_lambda_dockerfile(&runtimes(&["runtime.go"]), "blokctl:test", false);
+        let df = render_lambda_dockerfile(&runtimes(&["runtime.go"]), "blokctl:test", false, false);
         assert!(df.contains("FROM ${GO_IMAGE} AS build-go"));
         let runtime = final_stage(&df);
         assert!(runtime.contains("/opt/extensions/lambda-adapter"));
         assert!(runtime.contains("COPY --from=build-go /blok-dist/ /app/"));
+    }
+
+    fn project_dir(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("blok-deps-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (rel, text) in files {
+            std::fs::write(dir.join(rel), text).unwrap();
+        }
+        dir
+    }
+
+    fn deps_first(ids: &[&str], client: bool) -> String {
+        render_dockerfile_inner(&runtimes(ids), ("blokctl:test", client, true), "", true)
+    }
+
+    #[test]
+    fn packages_install_from_their_manifests_before_the_project_is_copied() {
+        let df = deps_first(&[RUNTIME_NODEJS, RUNTIME_PYTHON3], true);
+        let runtime = final_stage(&df);
+        let manifests = runtime.find(DEPS_MANIFESTS).unwrap();
+        let npm = runtime.find("then npm ci --omit=dev;").unwrap();
+        let pip = runtime.find("pip3 install --no-cache-dir").unwrap();
+        let owned = runtime.find("\t&& chown -R blok:blok /app\n").unwrap();
+        let project = runtime.find("COPY --chown=blok:blok . .\n").unwrap();
+        assert!(
+            manifests < npm && npm < pip && pip < owned && owned < project,
+            "{df}"
+        );
+        // The project layer is copied as `blok`, so no chown of the whole /app follows it.
+        assert!(!runtime[project..].contains("RUN chown"), "{df}");
+        assert!(runtime.contains("COPY --chown=blok:blok --from=client /app/public/ /app/public/"));
+        assert!(
+            runtime.contains("\nCOPY --from=client /ssr-bin/ /usr/local/bin/\n"),
+            "{df}"
+        );
+        assert_eq!(runtime.matches("\nRUN ").count(), 4, "{df}"); // apt, Node.js, the packages, useradd
+    }
+
+    #[test]
+    fn a_project_without_packages_keeps_one_copy_and_one_chown() {
+        let df = deps_first(&["runtime.go"], false);
+        let runtime = final_stage(&df);
+        assert!(!runtime.contains(DEPS_MANIFESTS), "{df}");
+        let tail =
+            "COPY --from=build-go /blok-dist/ /app/\nRUN chown -R blok:blok /app\nUSER blok\n";
+        assert!(
+            runtime.contains("WORKDIR /app\nCOPY . .\n") && runtime.contains(tail),
+            "{df}"
+        );
+        assert_eq!(dockerfile(&["runtime.go"]), df);
+    }
+
+    #[test]
+    fn deps_go_first_only_when_the_manifests_alone_install_them() {
+        let safe = |name: &str, files: &[(&str, &str)]| deps_layer_safe(&project_dir(name, files));
+        assert!(safe("none", &[]));
+        assert!(safe(
+            "plain",
+            &[(
+                "package.json",
+                r#"{"dependencies":{"pg":"^8"},"scripts":{"start":"x"}}"#
+            )]
+        ));
+        assert!(!safe(
+            "hook",
+            &[("package.json", r#"{"scripts":{"postinstall":"node x.js"}}"#)]
+        ));
+        assert!(!safe(
+            "prepare",
+            &[("package.json", r#"{"scripts":{"prepare":"tsc"}}"#)]
+        ));
+        assert!(!safe(
+            "workspaces",
+            &[("package.json", r#"{"workspaces":["a"]}"#)]
+        ));
+        assert!(!safe(
+            "local",
+            &[("package.json", r#"{"dependencies":{"x":"file:../x"}}"#)]
+        ));
+        assert!(!safe("broken", &[("package.json", "{")]));
+        assert!(safe(
+            "pip",
+            &[(
+                "requirements.txt",
+                "# pinned\nrequests==2.32 # http\n--index-url https://pypi.org/simple\n"
+            )]
+        ));
+        assert!(!safe("include", &[("requirements.txt", "-r base.txt\n")]));
+        assert!(!safe("editable", &[("requirements.txt", "-e .\n")]));
+        assert!(!safe("path", &[("requirements.txt", "./wheels/x.whl\n")]));
+        assert!(!safe("url", &[("requirements.txt", "x @ file:///tmp/x\n")]));
+    }
+
+    #[test]
+    fn deploy_init_installs_first_only_for_a_safe_project() {
+        let dir = project_dir(
+            "render",
+            &[(
+                "blok.json",
+                r#"{"name":"shop","runtimes":{"enabled":["runtime.nodejs"]}}"#,
+            )],
+        );
+        let render = |dir: &Path| {
+            render_project_dockerfile(dir, &runtimes(&[RUNTIME_NODEJS]), "blokctl:test")
+        };
+        assert!(render(&dir).contains(DEPS_MANIFESTS));
+        std::fs::write(
+            dir.join("package.json"),
+            r#"{"scripts":{"postinstall":"x"}}"#,
+        )
+        .unwrap();
+        let df = render(&dir);
+        assert!(
+            !df.contains(DEPS_MANIFESTS) && df.contains("WORKDIR /app\nCOPY . .\n"),
+            "{df}"
+        );
     }
 }

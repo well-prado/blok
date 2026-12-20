@@ -20,6 +20,16 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   follows the domain until it is live, `ls` shows each domain's status and records, `rm` removes one.
   Custom domains need the Always-on plan and a public service.
 
+### Changed
+
+- **`deploy init` installs JavaScript and Python packages before it copies the project.** The image
+  copies `blok.json` and the package manifests (`package.json`, lockfiles, `.npmrc`, `requirements.txt`),
+  installs the packages, then copies the project as the user `blok` (`COPY --chown`), so a build with a
+  layer cache reinstalls them only when a manifest changes. A project whose install may need its other
+  files keeps the old order: npm workspaces, an install script (`preinstall`, `install`, `postinstall`,
+  `prepare`), a `file:`/`link:`/`workspace:` package, or a `requirements.txt` line that names another file
+  or a local path.
+
 ### Security
 
 - **Ejected blocks no longer act for anyone who calls them.** `POST /mail/send`,
@@ -44,6 +54,7 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **An MCP JSON-RPC batch holds at most 32 messages.**
 
 ### Upgrade
+- A Dockerfile written by an earlier `deploy init` keeps its order; `blokctl upgrade` renders the new one.
 
 - Run `blokctl upgrade` to take the guarded block routes (auth 2.4.0, billing 2.2.0,
   notifications 2.2.0, storage 1.1.0, mail 1.1.0, webhooks 2.2.0). A client that called
@@ -87,6 +98,12 @@ sign in once, deploy a folder, and every push to its GitHub repository deploys i
   `Referrer-Policy: strict-origin-when-cross-origin` and
   `Strict-Transport-Security: max-age=31536000; includeSubDomains`. A route's own header, or
   blok.json `defaults.response.headers`, wins.
+- **`BLOK_ORIGIN_SECRET`: an app behind an edge answers only through it.** With the variable set,
+  `blokctl serve` and `dev` answer 403 `forbidden_origin` to any request that does not carry the
+  header `x-blok-origin` with that value (a Cloudflare Transform Rule adds it), except `/health`,
+  `/ready`, `/metrics` (which guards itself) and requests from the same machine. The header is
+  removed before a workflow sees it. An IP allowlist alone does not do this: every Cloudflare
+  account leaves from the same addresses.
 
 ### Added
 

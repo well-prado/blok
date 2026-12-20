@@ -522,7 +522,7 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_and_openapi()
     }
     let dockerfile = std::fs::read_to_string(dir.join("Dockerfile")).unwrap();
     assert!(dockerfile.contains("python3"));
-    assert!(dockerfile.contains("COPY . ."));
+    assert!(dockerfile.contains("COPY . .") || dockerfile.contains("COPY --chown=blok:blok . ."));
     assert!(dockerfile.contains("blokctl\", \"serve\""));
     let dockerignore = std::fs::read_to_string(dir.join(".dockerignore")).unwrap();
     assert!(dockerignore.contains(".blok/*.secret.json"));

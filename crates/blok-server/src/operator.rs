@@ -4,11 +4,15 @@
 //! Under `blokctl serve` those endpoints describe the whole app (every route, every counter), which
 //! is a map for an attacker: they answer only a token with the scope `blok:studio`, or, for
 //! `/metrics`, the bearer `BLOK_METRICS_TOKEN` a scraper holds.
+//!
+//! Behind an edge (Cloudflare), `BLOK_ORIGIN_SECRET` makes the app answer only requests that carry
+//! the edge's secret header, so nobody reaches it around the edge's WAF.
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::extract::{Request, State};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderName, HeaderValue as AxumHeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -104,6 +108,44 @@ fn refuse(status: StatusCode, error: &str) -> Response {
         })),
     )
         .into_response()
+}
+
+/// The header the edge adds to every request it forwards (a Cloudflare Transform Rule).
+pub const ORIGIN_HEADER: &str = "x-blok-origin";
+
+/// Middleware (`BLOK_ORIGIN_SECRET`): a request passes only with the edge's secret header, from
+/// the same machine, or to `/health`, `/ready` and `/metrics` (probes and the in-network scraper,
+/// which `/metrics` guards itself). The header is removed before the app sees it, so no workflow
+/// can read or log it. Anything else gets 403.
+pub async fn require_origin(
+    State(secret): State<Arc<Secret>>,
+    mut req: Request,
+    next: Next,
+) -> Response {
+    let carried = req.headers_mut().remove(ORIGIN_HEADER).is_some_and(|v| {
+        !secret.0.is_empty() && bool::from(v.as_bytes().ct_eq(secret.0.as_bytes()))
+    });
+    if carried || origin_exempt(req.uri().path()) || from_loopback(&req) {
+        return next.run(req).await;
+    }
+    (
+        StatusCode::FORBIDDEN,
+        axum::Json(json!({
+            "error": "forbidden_origin",
+            "message": "This app answers only through its edge.",
+        })),
+    )
+        .into_response()
+}
+
+fn origin_exempt(path: &str) -> bool {
+    matches!(path, "/health" | "/ready" | "/metrics")
+}
+
+fn from_loopback(req: &Request) -> bool {
+    req.extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .is_some_and(|ConnectInfo(addr)| addr.ip().is_loopback())
 }
 
 /// The headers every production response carries unless the route set its own.

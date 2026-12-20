@@ -53,6 +53,8 @@ pub struct ServerConfig {
     pub metrics_token: Option<Secret>,
     /// Production: `nosniff`, `SAMEORIGIN`, referrer policy and HSTS on responses that set none.
     pub security_headers: bool,
+    /// Behind an edge (`BLOK_ORIGIN_SECRET`): only requests with the edge's secret header pass.
+    pub origin_secret: Option<Secret>,
 }
 
 impl Default for ServerConfig {
@@ -70,6 +72,7 @@ impl Default for ServerConfig {
             public_openapi: false,
             metrics_token: None,
             security_headers: false,
+            origin_secret: None,
         }
     }
 }
@@ -304,7 +307,7 @@ impl BlokServerBuilder {
             &self.shapes,
         );
         let bindings_count = bindings.len();
-        let security_headers = self.config.security_headers;
+        let edge = self.edge();
         let wf_count = self.workflows.len();
 
         let mut router = Router::new()
@@ -358,12 +361,20 @@ impl BlokServerBuilder {
         router = attach_public_and_cors(router, public_dir, cors_origins);
 
         Ok(BlokServer {
-            router: with_security_headers(router, security_headers),
+            router: with_edge(router, edge),
             openapi,
             realtime_hub,
             bindings_count,
             mcp_tools_count,
         })
+    }
+
+    /// What [`with_edge`] needs from the config, taken before `build` gives `self` to Studio.
+    fn edge(&self) -> (Option<Secret>, bool) {
+        (
+            self.config.origin_secret.clone(),
+            self.config.security_headers,
+        )
     }
 
     /// `router` behind the operator guard when production asks for it and `guard` is true;
@@ -535,6 +546,22 @@ fn is_reserved_path(path: &str) -> bool {
     matches!(path, "/health" | "/openapi.json" | "/mcp" | "/metrics")
         || path == "/__blok"
         || path.starts_with("/__blok/")
+}
+
+/// The origin lock (inside) and the security headers (outside, so a refusal carries them too).
+fn with_edge(router: Router, (secret, headers): (Option<Secret>, bool)) -> Router {
+    with_security_headers(with_origin_lock(router, secret), headers)
+}
+
+/// Behind an edge: [`operator::require_origin`] on every route the server built.
+fn with_origin_lock(router: Router, secret: Option<Secret>) -> Router {
+    match secret.filter(|s| !s.0.is_empty()) {
+        Some(secret) => router.layer(middleware::from_fn_with_state(
+            Arc::new(secret),
+            operator::require_origin,
+        )),
+        None => router,
+    }
 }
 
 /// Production: [`operator::security_headers`] on every response.
