@@ -949,6 +949,10 @@ fn server_config(project: &BlokProjectConfig, surface: &Surface) -> ServerConfig
             .filter(|t| !t.is_empty())
             .map(blok_server::operator::Secret),
         security_headers: surface.studio_require_auth,
+        origin_secret: std::env::var("BLOK_ORIGIN_SECRET")
+            .ok()
+            .filter(|t| !t.is_empty())
+            .map(blok_server::operator::Secret),
     }
 }
 
