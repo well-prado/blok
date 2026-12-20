@@ -995,7 +995,7 @@ mod tests {
     }
 
     #[test]
-    fn a_body_its_schema_refuses_answers_400_naming_the_field() {
+    fn a_body_its_schema_refuses_answers_422_with_each_field() {
         let request = |body: Value| HttpRequest {
             method: "POST".to_owned(),
             body,
@@ -1030,15 +1030,16 @@ mod tests {
             };
             assert_eq!(
                 (refused.status, &refused.body["error"]),
-                (400, &json!("invalid_request")),
+                (422, &json!("invalid_request")),
                 "{bad}"
             );
         }
         let Err(missing) = check_body(&route, &request(json!({}))) else {
             panic!("an empty body passed");
         };
-        assert!(
-            missing.body["message"].as_str().unwrap().contains("name"),
+        assert_eq!(
+            missing.body["fields"]["name"],
+            json!("The name field is required."),
             "{}",
             missing.body
         );

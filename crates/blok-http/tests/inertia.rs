@@ -1016,12 +1016,13 @@ async fn a_form_its_body_schema_refuses_goes_back_with_the_error_under_the_field
     let ans = call(&page_route(), &next, Some(setup)).await;
     let errors = &ans.body["props"]["errors"];
     assert!(errors["title"].as_str().is_some(), "{errors}");
-    // Without Inertia, the JSON 400 naming the field.
+    // Without Inertia, the JSON 422 with the field's error.
     let ans = call(&form, &req, None).await;
     assert_eq!(
         (ans.status, &ans.body["error"]),
-        (400, &json!("invalid_request"))
+        (422, &json!("invalid_request"))
     );
+    assert!(ans.body["fields"]["title"].is_string(), "{}", ans.body);
 }
 
 #[test]
