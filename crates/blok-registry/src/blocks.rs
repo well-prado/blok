@@ -26,10 +26,10 @@ pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
         billing_block_template("2.2.0"),
         notifications_block_template("2.2.0"),
         storage_block_template("1.1.0"),
-        queue_block_template("2.1.0"),
+        queue_block_template("2.2.0"),
         mail_block_template("1.1.0"),
         webhooks_block_template("2.2.0"),
-        teams_block_template("2.1.0"),
+        teams_block_template("2.2.0"),
     ]
 }
 

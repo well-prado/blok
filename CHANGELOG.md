@@ -117,7 +117,7 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - A handler that read `BLOK_CONNECTIONS_JSON` or `BLOK_JWT_SECRET` from its environment declares
   the connection in its contract and reads `ctx.connections` instead.
 - `blokctl upgrade` also brings each ejected block node its `<name>.test.json`; run
-  `blokctl test` after it.
+  `blokctl test` after it (queue 2.2.0, teams 2.2.0 and the versions above).
 
 ## [3.0.0-beta.10] — 2026-12-20
 
