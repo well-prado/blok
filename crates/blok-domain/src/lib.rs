@@ -19,6 +19,7 @@ pub mod property_gen;
 pub mod response;
 pub mod runtime;
 pub mod schema;
+pub mod verify;
 
 pub use capability::{
     CapabilityAssessment, CapabilityClassification, CapabilityDeterminism, CapabilityEffect,
@@ -67,4 +68,7 @@ pub use schema::{
     JsonSchema, coerce_request, coerce_text_fields, dig_json, format_json_value,
     normalize_json_in_place, normalize_json_value, required_paths, unchecked_keywords,
     validate_and_apply_defaults,
+};
+pub use verify::{
+    Finding, RULE_MONEY_GUARD, RULE_NO_UNDO, RULE_UNREACHABLE, RULE_WAIT_FOREVER, verify_workflows,
 };
