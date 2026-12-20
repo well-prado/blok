@@ -234,6 +234,20 @@ async fn prepare_lang(
     }
 }
 
+/// Names the languages whose polyglot tests must run: `all`, or a comma list of slugs
+/// (`go,java,ruby`). A test that would skip a named language (toolchain missing, compiled workers
+/// not enabled) fails instead, so a CI job cannot pass without running it.
+pub const POLYGLOT_REQUIRE_ENV: &str = "BLOK_POLYGLOT_REQUIRE";
+
+/// Whether [`POLYGLOT_REQUIRE_ENV`] names the language with this slug (or says `all`).
+pub fn polyglot_required(slug: &str) -> bool {
+    std::env::var(POLYGLOT_REQUIRE_ENV).is_ok_and(|list| {
+        list.split(',')
+            .map(str::trim)
+            .any(|entry| entry == "all" || entry == slug)
+    })
+}
+
 /// Toolchain program for `name`, overridable with `BLOK_<NAME>_BIN` (e.g. `BLOK_RUBY_BIN`) when the
 /// one on PATH is not the one to use (keg-only Homebrew Ruby, a specific JDK).
 pub(crate) fn tool(name: &str) -> String {
