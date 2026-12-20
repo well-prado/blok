@@ -1,0 +1,184 @@
+//! The outbound guard of `http/request@1` under `blokctl serve`: a step's URL often comes from a
+//! caller (a webhook endpoint, an avatar URL), so the server refuses to send to its own network
+//! (loopback, private ranges, link-local and the cloud metadata services on it) unless the host
+//! is one the project names as a service (`blok.json` `services`, `BLOK_SERVICE_*_URL`).
+//!
+//! Names are checked on the addresses DNS gives (so a name that resolves to `127.0.0.1` is
+//! refused too, and the connection goes to the address checked), IP literals before the request
+//! leaves, and every redirect hop again.
+
+use std::collections::BTreeSet;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::Arc;
+
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+
+/// Hosts a guarded client may reach whatever they resolve to: the project's own services.
+#[derive(Debug, Clone, Default)]
+pub struct OutboundGuard {
+    trusted: Arc<BTreeSet<String>>,
+}
+
+impl OutboundGuard {
+    /// A guard that lets through the host of each URL in `service_urls`.
+    pub fn trusting<I, S>(service_urls: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let trusted = service_urls
+            .into_iter()
+            .filter_map(|u| reqwest::Url::parse(u.as_ref()).ok())
+            .filter_map(|u| u.host_str().map(normal_host))
+            .collect();
+        Self {
+            trusted: Arc::new(trusted),
+        }
+    }
+
+    fn trusts(&self, host: &str) -> bool {
+        self.trusted.contains(&normal_host(host))
+    }
+
+    /// Why `url` may not be sent to, when its host is an internal IP literal nobody trusted.
+    pub fn refuse_url(&self, url: &reqwest::Url) -> Option<String> {
+        let host = url.host_str()?;
+        if self.trusts(host) {
+            return None;
+        }
+        let ip: IpAddr = host.trim_matches(['[', ']']).parse().ok()?;
+        is_internal(ip).then(|| refusal(host))
+    }
+}
+
+fn normal_host(host: &str) -> String {
+    host.trim_matches(['[', ']'])
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+}
+
+pub(crate) fn refusal(host: &str) -> String {
+    format!(
+        "{host} is inside the server's own network (loopback, a private range or cloud metadata), so http/request@1 does not call it; name it as a service in blok.json services, or set BLOK_HTTP_ALLOW_PRIVATE=1"
+    )
+}
+
+/// Loopback, unspecified, private (RFC 1918, ULA), shared (CGNAT, which also holds some cloud
+/// metadata), link-local (169.254.169.254), multicast and broadcast, in either IP version,
+/// including IPv4 written as IPv6.
+pub fn is_internal(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => internal_v4(v4),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped().or_else(|| compat_v4(v6)) {
+            Some(v4) => internal_v4(v4),
+            None => internal_v6(v6),
+        },
+    }
+}
+
+fn internal_v4(ip: Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || a == 0
+        || (a == 100 && (64..128).contains(&b))
+        || (a == 192 && b == 0 && ip.octets()[2] == 0)
+        || ip == Ipv4Addr::new(168, 63, 129, 16)
+}
+
+fn internal_v6(ip: Ipv6Addr) -> bool {
+    let first = ip.segments()[0];
+    ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || (first & 0xfe00) == 0xfc00
+        || (first & 0xffc0) == 0xfe80
+        || (first & 0xffc0) == 0xfec0
+}
+
+/// `::a.b.c.d` (deprecated IPv4-compatible), which some stacks still route to IPv4.
+fn compat_v4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
+    let o = ip.octets();
+    let low = Ipv4Addr::new(o[12], o[13], o[14], o[15]);
+    (o[..12] == [0; 12] && u32::from(low) > 1).then_some(low)
+}
+
+/// The DNS resolver of a guarded client: the system resolver, minus internal addresses for a
+/// host the project did not name.
+#[derive(Debug, Clone)]
+pub(crate) struct GuardedResolver {
+    pub(crate) guard: OutboundGuard,
+}
+
+impl Resolve for GuardedResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let guard = self.guard.clone();
+        Box::pin(async move {
+            let host = name.as_str().to_owned();
+            let found: Vec<SocketAddr> =
+                tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
+            let allowed: Vec<SocketAddr> = if guard.trusts(&host) {
+                found
+            } else {
+                found.into_iter().filter(|a| !is_internal(a.ip())).collect()
+            };
+            if allowed.is_empty() {
+                return Err(refusal(&host).into());
+            }
+            let addrs: Addrs = Box::new(allowed.into_iter());
+            Ok(addrs)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ip(s: &str) -> IpAddr {
+        s.parse().unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+    }
+
+    #[test]
+    fn the_servers_own_network_is_internal() {
+        for s in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.100.100.200",
+            "168.63.129.16",
+            "0.0.0.0",
+            "::1",
+            "::",
+            "fd00::1",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
+            "::127.0.0.1",
+        ] {
+            assert!(is_internal(ip(s)), "{s} should be internal");
+        }
+        for s in ["8.8.8.8", "1.1.1.1", "2606:4700:4700::1111", "172.32.0.1"] {
+            assert!(!is_internal(ip(s)), "{s} should be public");
+        }
+    }
+
+    #[test]
+    fn a_literal_is_refused_unless_a_service_names_it() {
+        let guard = OutboundGuard::trusting(["http://10.0.0.5:8080", "https://payments.internal"]);
+        let url = |s: &str| reqwest::Url::parse(s).ok();
+        let refused = |s: &str| url(s).and_then(|u| guard.refuse_url(&u)).is_some();
+        assert!(refused("http://169.254.169.254/metadata"));
+        assert!(refused("http://[::ffff:7f00:1]/"));
+        assert!(refused("http://127.0.0.1:3000/x"));
+        assert!(!refused("http://10.0.0.5:8080/charges"));
+        assert!(!refused("https://example.com/hook"));
+        assert!(!refused("https://8.8.8.8/"));
+    }
+}

@@ -147,6 +147,7 @@ impl NodeHandler for RequestNode {
             Ok(reply) => answer(&reply, repeatable),
             Err(HttpFault::NotSent(why)) => Err(fail(CODE_UNREACHABLE, &why, true)),
             Err(HttpFault::Lost(why)) => Err(fail(CODE_LOST, &why, repeatable)),
+            Err(HttpFault::Refused(why)) => Err(fail(CODE_UNREACHABLE, &why, false)),
         }
     }
 }

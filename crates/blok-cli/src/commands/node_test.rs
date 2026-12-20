@@ -338,7 +338,15 @@ impl TestBench {
         run_setup(database.as_ref(), &file.setup).await?;
         let builder = EngineBuilder::new().sql(Arc::clone(&database) as Arc<dyn SqlGateway>);
         let secrets = test_secrets(file);
-        let assembled = assemble_engine(project_dir, project, builder, secrets, workers).await?;
+        let assembled = assemble_engine(
+            project_dir,
+            project,
+            builder,
+            secrets,
+            workers,
+            crate::commands::engine_loader::Outbound::Open,
+        )
+        .await?;
         Ok(Self {
             engine: assembled.engine,
             database,

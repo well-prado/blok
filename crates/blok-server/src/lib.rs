@@ -20,6 +20,7 @@ pub mod http_client;
 pub mod metrics;
 pub mod operator;
 pub mod otlp;
+pub mod outbound;
 pub mod realtime;
 pub mod studio_api;
 pub mod telemetry;
@@ -33,6 +34,7 @@ pub use metrics::{
     CompositeSpanSink, MeteredSqlGateway, PrometheusMetricsRegistry, metrics_router,
 };
 pub use otlp::OtlpTraceStore;
+pub use outbound::OutboundGuard;
 pub use realtime::{
     ChannelSummary, PresenceGuard, PresenceMember, RealtimeEvent, RealtimeHub,
     RealtimeRouterConfig, realtime_router,

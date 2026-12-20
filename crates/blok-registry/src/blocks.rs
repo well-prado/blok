@@ -24,11 +24,11 @@ pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
     vec![
         auth_block_template("2.4.0"),
         billing_block_template("2.2.0"),
-        notifications_block_template("2.2.0"),
+        notifications_block_template("2.3.0"),
         storage_block_template("1.1.0"),
         queue_block_template("2.1.0"),
         mail_block_template("1.1.0"),
-        webhooks_block_template("2.2.0"),
+        webhooks_block_template("2.3.0"),
         teams_block_template("2.1.0"),
     ]
 }
@@ -577,6 +577,7 @@ const NOTIF_DISPATCH_CONTRACT: &str = r#"{
     "required": ["delivered"],
     "additionalProperties": false
   },
+  "errors": ["invalid_input"],
   "effects": ["network"],
   "connections": { "db": { "provider": "sqlite", "optional": true } }
 }
@@ -587,7 +588,7 @@ const NOTIF_SEND_WORKFLOW: &str = r#"{
   "name": "NotificationsSend",
   "description": "Sends a notification ({{ADAPTER}}).",
   "version": "1.0.0",
-  "trigger": { "http": { "method": "POST", "path": "/notifications/send", "status": 202, "auth": { "mode": "required", "roles": ["admin"] } } },
+  "trigger": { "http": { "method": "POST", "path": "/notifications/send", "status": 202, "errors": { "invalid_input": 400 }, "auth": { "mode": "required", "roles": ["admin"] } } },
   "steps": [
     {
       "name": "send",
@@ -735,6 +736,7 @@ const WEBHOOK_DELIVER_CONTRACT: &str = r#"{
   },
   "idempotent": true,
   "retries": 3,
+  "errors": ["invalid_input"],
   "effects": ["network"],
   "connections": {
     "webhooks": { "provider": "webhooks" },
@@ -748,7 +750,7 @@ const WEBHOOK_DELIVER_WORKFLOW: &str = r#"{
   "name": "WebhooksDeliver",
   "description": "Delivers a signed outbound webhook ({{ADAPTER}}).",
   "version": "1.0.0",
-  "trigger": { "http": { "method": "POST", "path": "/webhooks/deliver", "status": 200, "auth": { "mode": "required", "roles": ["admin"] } } },
+  "trigger": { "http": { "method": "POST", "path": "/webhooks/deliver", "status": 200, "errors": { "invalid_input": 400 }, "auth": { "mode": "required", "roles": ["admin"] } } },
   "steps": [
     {
       "name": "deliver",

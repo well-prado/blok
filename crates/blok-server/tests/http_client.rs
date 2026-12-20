@@ -11,7 +11,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use blok_domain::Workflow;
 use blok_engine::{EngineBuilder, HttpCall, HttpClient, HttpFault};
-use blok_server::ReqwestHttpClient;
+use blok_server::{OutboundGuard, ReqwestHttpClient};
 use serde_json::{Value, json};
 
 async fn serve() -> String {
@@ -36,6 +36,13 @@ async fn serve() -> String {
                     StatusCode::UNPROCESSABLE_ENTITY,
                     Json(json!({ "why": "bad" })),
                 )
+            }),
+        )
+        .route(
+            "/bounce",
+            get(|q: Query<Value>| async move {
+                let to = q.0["to"].as_str().unwrap_or_default().to_owned();
+                (StatusCode::FOUND, [(axum::http::header::LOCATION, to)], "")
             }),
         )
         .route(
@@ -123,4 +130,29 @@ async fn a_closed_port_never_left_and_a_slow_answer_is_lost() {
         .send(call(format!("{}/slow", serve().await), 200))
         .await;
     assert!(matches!(lost, Err(HttpFault::Lost(_))), "{lost:?}");
+}
+
+#[tokio::test]
+async fn a_guarded_client_only_reaches_the_projects_own_services_inside_its_network() {
+    let base = serve().await;
+    let client = ReqwestHttpClient::guarded(OutboundGuard::trusting([base.clone()]));
+    let port = base.rsplit(':').next().unwrap();
+    for url in [
+        format!("http://127.0.0.2:{port}/no"),
+        format!("http://localhost:{port}/no"),
+        "http://169.254.169.254/metadata/identity/oauth2/token".to_owned(),
+        format!("http://[::ffff:127.0.0.1]:{port}/no"),
+        format!("{base}/bounce?to=http://127.0.0.2:{port}/no"),
+    ] {
+        let sent = client.send(call(url.clone(), 2_000)).await;
+        assert!(
+            matches!(sent, Err(HttpFault::Refused(_))),
+            "{url}: {sent:?}"
+        );
+    }
+    let trusted = client
+        .send(call(format!("{base}/no"), 2_000))
+        .await
+        .unwrap();
+    assert_eq!(trusted.status, 422);
 }
