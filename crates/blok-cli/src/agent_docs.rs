@@ -101,7 +101,7 @@ blokctl upgrade            # Newest BLOK release: blokctl, blocks, connectors, t
 blokctl doctor --reuse     # Reuse lint: fails while a custom node duplicates a built-in, block or catalog node, or has no "reuse"."why"
 blokctl openapi            # Preview OpenAPI 3.1 spec
 blokctl dev --port 3000    # Local dev: HTTP + OpenAPI + MCP + Studio (/__blok) + SQLite (.blok/dev.sqlite); hot-reloads nodes/ + workflows/
-blokctl dev --vm           # Same, with the Node.js/Bun workers in a microVM built like the production image (macOS on Apple Silicon or Linux; fetches libkrun once)
+blokctl dev --vm           # Same, with the Node.js/Bun/Python workers in a microVM built like the production image (macOS on Apple Silicon or Linux; fetches libkrun once)
 blokctl dev --workers      # Same, and runs queued jobs, crons and durable retries (as serve --workers)
 blokctl serve --port 8080  # Production/Serverless: JWT with exp (BLOK_JWT_SECRET or BLOK_JWT_JWKS_URL), DATABASE_URL, SIGTERM drain, /ready
 blokctl migrate new <name> # Write migrations/NNNN_<name>.sql; `blokctl migrate up|status` applies or lists them
@@ -154,6 +154,7 @@ blokctl monitor --host http://127.0.0.1:3000 [--once]     # Real-time terminal m
 - Before every new node ask "does this already exist?": a built-in node (`db/query@1`, `db/write@1`, `http/request@1`, `queue/enqueue@1`, `render/template@1`, `data/map@1`), a block, `blokctl node search <words>`, or a node already in `nodes/`. A node you still write says why in its contract's `"reuse": { "checked": [..], "why": ".." }`, and `blokctl doctor --reuse` must pass.
 - Keep node `output` schemas closed (`"additionalProperties": false`) and declare every business error in `"errors"`.
 - A node that moves money or changes state declares at least one contract `"properties"` entry (ADR 0040), and `blokctl test --properties` must pass.
+- `blokctl check` warns (`Verify:`) on workflow paths that leave an outside effect behind (`no-undo`), money routes without idempotency and `rateLimit`, waits without `timeout` and code after a `fail` (ADR 0041): give the effect an `undo`, move it after the steps that can fail, declare read-only calls as `http.read`, or accept a rule in blok.json `"verifyAllow"`.
 - Read external secrets from `ctx.connections` (configured via `blokctl connection add`), never `process.env` / `os.environ`.
 - Keep data in the project database through `ctx.sql` (declare `"effects": ["db"]`), never in a file inside the container: replicas and redeploys would lose it.
 - `${env.NAME}` in a workflow only sees `BLOK_PUBLIC_*` variables and names listed in `blok.json` `"env": [...]`.

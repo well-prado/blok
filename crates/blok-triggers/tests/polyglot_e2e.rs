@@ -5,7 +5,8 @@
 //!
 //! Interpreted languages (Ruby, PHP, Elixir) run whenever their toolchain is installed. Compiled
 //! ones (Go, Rust, Swift, Java, Kotlin, C#, Dart) build a worker first and run only with
-//! `BLOK_POLYGLOT_E2E=1`.
+//! `BLOK_POLYGLOT_E2E=1`. A skipped language prints `skip <lang>`; with
+//! `BLOK_POLYGLOT_REQUIRE=all` (or a comma list such as `go,java`) it fails instead.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -25,8 +26,8 @@ use blok_engine::{
 };
 use blok_store_sql::SqlStore;
 use blok_triggers::{
-    LocalScriptNodeHandler, LocalWorkerPool, PersistentLocalWorker, PolyHandler, PolyLang,
-    discover_poly_handler, prepare_poly_workers,
+    LocalScriptNodeHandler, LocalWorkerPool, POLYGLOT_REQUIRE_ENV, PersistentLocalWorker,
+    PolyHandler, PolyLang, discover_poly_handler, polyglot_required, prepare_poly_workers,
 };
 use serde_json::json;
 
@@ -41,6 +42,32 @@ fn toolchain_ready(probes: &[(&str, &str)]) -> bool {
             .output()
             .is_ok_and(|out| out.status.success())
     })
+}
+
+/// Reports `lang` as skipped, or fails when `BLOK_POLYGLOT_REQUIRE` names it.
+fn skip(lang: &str, why: &str) {
+    assert!(
+        !polyglot_required(lang),
+        "{lang} is required by {POLYGLOT_REQUIRE_ENV} but {why}"
+    );
+    eprintln!("skip {lang}: {why}");
+}
+
+const COMPILED_OFF: &str = "compiled workers are off (set BLOK_POLYGLOT_E2E=1)";
+
+fn compiled_on() -> bool {
+    std::env::var("BLOK_POLYGLOT_E2E").as_deref() == Ok("1")
+}
+
+#[test]
+fn polyglot_require_names_only_known_languages() {
+    let list = std::env::var(POLYGLOT_REQUIRE_ENV).unwrap_or_default();
+    for entry in list.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+        assert!(
+            entry == "all" || PolyLang::parse(entry).is_some(),
+            "{POLYGLOT_REQUIRE_ENV}: unknown language `{entry}` (use `all` or slugs such as go,java)"
+        );
+    }
 }
 
 fn contract(id: &str) -> NodeContract {
@@ -77,15 +104,16 @@ async fn exercise(
     probes: &[(&str, &str)],
     compiled: bool,
 ) {
-    if compiled && std::env::var("BLOK_POLYGLOT_E2E").as_deref() != Ok("1") {
-        eprintln!(
-            "skip {}: set BLOK_POLYGLOT_E2E=1 to build compiled workers",
-            lang.slug()
-        );
+    if compiled && !compiled_on() {
+        skip(lang.slug(), COMPILED_OFF);
         return;
     }
     if !toolchain_ready(probes) {
-        eprintln!("skip {}: toolchain not installed", lang.slug());
+        let tools: Vec<&str> = probes.iter().map(|(name, _)| *name).collect();
+        skip(
+            lang.slug(),
+            &format!("its toolchain is not installed ({})", tools.join(", ")),
+        );
         return;
     }
     // Each call its own folder: a language's old-style and API handlers build side by side.
@@ -363,6 +391,19 @@ impl SqlGateway for AllAtOnce {
     }
 }
 
+/// Whether the Rust worker can be built here; when it cannot, a required `rust` fails.
+fn rust_ready() -> bool {
+    if !compiled_on() {
+        skip("rust", COMPILED_OFF);
+        return false;
+    }
+    if !toolchain_ready(&[("cargo", "--version")]) {
+        skip("rust", "its toolchain is not installed (cargo)");
+        return false;
+    }
+    true
+}
+
 /// A pool of `lang` workers for one handler (`demo/wait@1`), or `None` when its toolchain is
 /// missing or compiled workers are not built here (set `BLOK_POLYGLOT_E2E=1`).
 async fn lang_pool(
@@ -378,12 +419,16 @@ async fn lang_pool(
     std::path::PathBuf,
 )> {
     let slug = lang.slug();
-    if lang != PolyLang::Elixir && std::env::var("BLOK_POLYGLOT_E2E").as_deref() != Ok("1") {
-        eprintln!("skip {slug} {label}: set BLOK_POLYGLOT_E2E=1 to build compiled workers");
+    if lang != PolyLang::Elixir && !compiled_on() {
+        skip(slug, COMPILED_OFF);
         return None;
     }
     if !toolchain_ready(probes) {
-        eprintln!("skip {slug} {label}: toolchain not installed");
+        let tools: Vec<&str> = probes.iter().map(|(name, _)| *name).collect();
+        skip(
+            slug,
+            &format!("its toolchain is not installed ({})", tools.join(", ")),
+        );
         return None;
     }
     let dir = std::env::temp_dir().join(format!("blok-poly-{slug}-{label}-{}", std::process::id()));
@@ -593,10 +638,7 @@ pub fn execute(_input: Value, _ctx: Value) -> Result<Value, NodeError> {
 /// what it returns.
 #[tokio::test]
 async fn rust_typed_handlers_share_a_worker_with_value_handlers() {
-    if std::env::var("BLOK_POLYGLOT_E2E").as_deref() != Ok("1")
-        || !toolchain_ready(&[("cargo", "--version")])
-    {
-        eprintln!("skip rust typed handlers: set BLOK_POLYGLOT_E2E=1 to build compiled workers");
+    if !rust_ready() {
         return;
     }
     let typed = r#"#[derive(Deserialize)]
