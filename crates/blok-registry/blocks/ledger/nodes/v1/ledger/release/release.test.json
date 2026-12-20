@@ -1,0 +1,73 @@
+{
+  "node": "ledger/release@1",
+  "setup": [
+    { "sql": "INSERT INTO blok_ledger_transactions (id, idempotency_key, request_hash, created_at) VALUES ('t1', 'k1', 'x', '2026-01-01T00:00:00.000Z')" },
+    { "sql": "INSERT INTO blok_ledger_entries (transaction_id, line, account, currency, amount, created_at) VALUES ('t1', 0, 'world', 'BRL', -1000, '2026-01-01T00:00:00.000Z'), ('t1', 1, 'wallet:ana', 'BRL', 1000, '2026-01-01T00:00:00.000Z')" },
+    { "sql": "INSERT INTO blok_ledger_holds (id, idempotency_key, request_hash, account, currency, amount, status, created_at, expires_at) VALUES ('h-cap', 'hk1', 'x', 'wallet:ana', 'BRL', 600, 'open', '2026-01-02T00:00:00.000Z', NULL), ('h-rel', 'hk2', 'x', 'wallet:ana', 'BRL', 300, 'open', '2026-01-02T00:00:00.000Z', NULL), ('h-old', 'hk3', 'x', 'wallet:ana', 'BRL', 50, 'open', '2026-01-02T00:00:00.000Z', '2026-01-03T00:00:00.000Z'), ('h-part', 'hk4', 'x', 'wallet:ana', 'BRL', 100, 'open', '2026-01-02T00:00:00.000Z', NULL)" }
+  ],
+  "cases": [
+    { "name": "capture without a destination is refused",
+      "input": { "holdId": "h-cap", "action": "capture" },
+      "expect": { "error": "invalid_input" } },
+    { "name": "capture above the held amount is refused",
+      "input": { "holdId": "h-cap", "action": "capture", "destination": "shop", "amount": 601 },
+      "expect": { "error": "invalid_input" } },
+    { "name": "hold then capture posts the held amount to the destination",
+      "input": { "holdId": "h-cap", "action": "capture", "destination": "shop", "metadata": { "order": "o1" } },
+      "expect": { "output": { "status": "captured", "amount": 600, "capturedAmount": 600, "destination": "shop", "replayed": false },
+        "sql": [
+          { "sql": "SELECT status, captured_amount, capture_account FROM blok_ledger_holds WHERE id = 'h-cap'", "rows": [{ "status": "captured", "captured_amount": 600, "capture_account": "shop" }] },
+          { "sql": "SELECT t.idempotency_key, e.account, e.amount FROM blok_ledger_entries e JOIN blok_ledger_transactions t ON t.id = e.transaction_id WHERE t.idempotency_key = 'blok_ledger:hold:h-cap' ORDER BY e.line",
+            "rows": [{ "idempotency_key": "blok_ledger:hold:h-cap", "account": "wallet:ana", "amount": -600 }, { "account": "shop", "amount": 600 }] },
+          { "sql": "SELECT CAST(SUM(amount) AS BIGINT) AS s FROM blok_ledger_entries WHERE account = 'wallet:ana'", "rows": [{ "s": 400 }] }
+        ] } },
+    { "name": "the same capture again answers the first one and posts nothing more",
+      "input": { "holdId": "h-cap", "action": "capture", "destination": "shop" },
+      "expect": { "output": { "status": "captured", "capturedAmount": 600, "replayed": true },
+        "sql": [{ "sql": "SELECT COUNT(*) AS n FROM blok_ledger_entries WHERE account = 'shop'", "rows": [{ "n": 1 }] }] } },
+    { "name": "a captured hold cannot be released (it settles once)",
+      "input": { "holdId": "h-cap", "action": "release" },
+      "expect": { "error": "hold_settled" } },
+    { "name": "a captured hold cannot be captured to another account",
+      "input": { "holdId": "h-cap", "action": "capture", "destination": "other" },
+      "expect": { "error": "hold_settled" } },
+    { "name": "hold then release frees the amount and moves no money",
+      "input": { "holdId": "h-rel", "action": "release" },
+      "expect": { "output": { "status": "released", "capturedAmount": null, "transactionId": null, "replayed": false },
+        "sql": [
+          { "sql": "SELECT status FROM blok_ledger_holds WHERE id = 'h-rel'", "rows": [{ "status": "released" }] },
+          { "sql": "SELECT COUNT(*) AS n FROM blok_ledger_transactions", "rows": [{ "n": 2 }] }
+        ] } },
+    { "name": "releasing twice answers the first release",
+      "input": { "holdId": "h-rel", "action": "release" },
+      "expect": { "output": { "status": "released", "replayed": true } } },
+    { "name": "a released hold cannot be captured",
+      "input": { "holdId": "h-rel", "action": "capture", "destination": "shop" },
+      "expect": { "error": "hold_settled" } },
+    { "name": "an expired hold cannot be captured",
+      "input": { "holdId": "h-old", "action": "capture", "destination": "shop" },
+      "expect": { "error": "hold_expired",
+        "sql": [{ "sql": "SELECT status FROM blok_ledger_holds WHERE id = 'h-old'", "rows": [{ "status": "open" }] }] } },
+    { "name": "an expired hold can still be released",
+      "input": { "holdId": "h-old", "action": "release" },
+      "expect": { "output": { "status": "released" } } },
+    { "name": "a partial capture posts part and frees the rest",
+      "input": { "holdId": "h-part", "action": "capture", "destination": "shop", "amount": 30 },
+      "expect": { "output": { "status": "captured", "amount": 100, "capturedAmount": 30 },
+        "sql": [{ "sql": "SELECT CAST(SUM(amount) AS BIGINT) AS s FROM blok_ledger_entries WHERE account = 'wallet:ana'", "rows": [{ "s": 370 }] }] } },
+    { "name": "a capture key someone already posted is an idempotency conflict",
+      "setup": [
+        { "sql": "INSERT INTO blok_ledger_holds (id, idempotency_key, request_hash, account, currency, amount, status, created_at) VALUES ('h-key', 'hk5', 'x', 'wallet:ana', 'BRL', 10, 'open', '2026-01-02T00:00:00.000Z')" },
+        { "sql": "INSERT INTO blok_ledger_transactions (id, idempotency_key, request_hash, created_at) VALUES ('t-key', 'blok_ledger:hold:h-key', 'x', '2026-01-02T00:00:00.000Z')" }
+      ],
+      "input": { "holdId": "h-key", "action": "capture", "destination": "shop" },
+      "expect": { "error": "idempotency_conflict",
+        "sql": [{ "sql": "SELECT status FROM blok_ledger_holds WHERE id = 'h-key'", "rows": [{ "status": "open" }] }] } },
+    { "name": "an unknown hold is not found",
+      "input": { "holdId": "h-none", "action": "release" },
+      "expect": { "error": "hold_not_found" } },
+    { "name": "release takes no destination",
+      "input": { "holdId": "h-rel", "action": "release", "destination": "shop" },
+      "expect": { "error": "invalid_input" } }
+  ]
+}

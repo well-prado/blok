@@ -1,0 +1,52 @@
+{
+  "id": "ledger/entries@1",
+  "description": "Pages an account's statement from the project database, newest first: each entry with its transaction, signed amount (minor units), time and the transaction's metadata. currency narrows it to one currency; pass nextCursor back as cursor for the next page (null on the last).",
+  "input": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["account"],
+    "properties": {
+      "account": { "type": "string", "minLength": 1, "maxLength": 200 },
+      "currency": { "type": ["string", "null"], "minLength": 1, "maxLength": 32 },
+      "limit": { "type": ["integer", "null"], "minimum": 1, "maximum": 200 },
+      "cursor": { "type": ["string", "null"] }
+    }
+  },
+  "output": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["entries", "nextCursor"],
+    "properties": {
+      "entries": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["transactionId", "line", "account", "currency", "amount", "createdAt", "metadata"],
+          "properties": {
+            "transactionId": { "type": "string" },
+            "line": { "type": "integer" },
+            "account": { "type": "string" },
+            "currency": { "type": "string" },
+            "amount": { "type": "integer" },
+            "createdAt": { "type": "string" },
+            "metadata": { "type": ["object", "null"] }
+          }
+        }
+      },
+      "nextCursor": { "type": ["string", "null"] }
+    }
+  },
+  "errors": ["invalid_input"],
+  "effects": ["db.read"],
+  "properties": [
+    { "name": "every entry is the account's", "holds": "all(output.entries, it.account == input.account)" },
+    { "name": "a currency filter is honoured", "when": "input.currency != null", "holds": "all(output.entries, it.currency == input.currency)" },
+    { "name": "a page never exceeds its limit", "when": "input.limit != null", "holds": "len(output.entries) <= input.limit" },
+    { "name": "a page never exceeds 50 by default", "when": "input.limit == null", "holds": "len(output.entries) <= 50" }
+  ],
+  "reuse": {
+    "checked": ["db/query@1", "data/cursor@1", "data/page@1"],
+    "why": "@blok/ledger's own node: the statement's keyset order over (created_at, transaction_id, line) needs a three-column cursor; db/query@1 + data/cursor@1 could page it, but every app would copy the order and the join to the transaction's metadata."
+  }
+}

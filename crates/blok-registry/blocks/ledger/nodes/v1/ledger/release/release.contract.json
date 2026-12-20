@@ -1,0 +1,49 @@
+{
+  "id": "ledger/release@1",
+  "description": "Settles an open hold of ledger/hold@1, once, in the project database. action release frees the reserved amount; action capture posts it (or amount, part of it, the rest freed) from the hold's account to destination in the same transaction (idempotency key blok_ledger:hold:<holdId>). Asking again for the settlement the hold already got answers it (replayed: true); asking for a different one is hold_settled. An expired hold can be released but not captured (hold_expired).",
+  "input": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["holdId", "action"],
+    "properties": {
+      "holdId": { "type": "string", "minLength": 1, "maxLength": 64 },
+      "action": { "enum": ["release", "capture"] },
+      "destination": { "type": ["string", "null"], "minLength": 1, "maxLength": 200 },
+      "amount": { "type": ["integer", "null"], "minimum": 1, "maximum": 1000000000000000 },
+      "metadata": { "type": ["object", "null"] }
+    }
+  },
+  "output": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["holdId", "status", "account", "currency", "amount", "capturedAmount", "destination", "transactionId", "replayed"],
+    "properties": {
+      "holdId": { "type": "string" },
+      "status": { "enum": ["released", "captured"] },
+      "account": { "type": "string" },
+      "currency": { "type": "string" },
+      "amount": { "type": "integer", "description": "What the hold reserved." },
+      "capturedAmount": { "type": ["integer", "null"] },
+      "destination": { "type": ["string", "null"] },
+      "transactionId": { "type": ["string", "null"], "description": "The capture's posting." },
+      "replayed": { "type": "boolean" }
+    }
+  },
+  "errors": ["invalid_input", "hold_not_found", "hold_settled", "hold_expired", "idempotency_conflict"],
+  "errorMeanings": {
+    "hold_not_found": "No hold has this id.",
+    "hold_settled": "The hold was already settled another way; nothing changed.",
+    "hold_expired": "The hold expired; it can be released, not captured.",
+    "idempotency_conflict": "Another posting already uses this hold's capture key; nothing changed."
+  },
+  "effects": ["db"],
+  "properties": [
+    { "name": "the settlement is the one asked for", "holds": "(input.action == \"release\" && output.status == \"released\") || (input.action == \"capture\" && output.status == \"captured\")" },
+    { "name": "a capture posts between 1 and the held amount", "holds": "output.status == \"released\" || (output.capturedAmount >= 1 && output.capturedAmount <= output.amount && output.transactionId != null)" },
+    { "name": "a release moves no money", "holds": "output.status == \"captured\" || (output.capturedAmount == null && output.transactionId == null)" }
+  ],
+  "reuse": {
+    "checked": ["db/write@1", "once/claim@1"],
+    "why": "@blok/ledger's own node: settling a hold once and posting its capture are one transaction whose rollback reason decides between a replay, hold_settled, hold_expired and idempotency_conflict."
+  }
+}
