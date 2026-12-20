@@ -1,0 +1,43 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "FlagsSet",
+  "description": "Creates or replaces a feature flag; admins only ({{ADAPTER}}).",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "PUT",
+      "path": "/flags/:key",
+      "auth": { "mode": "required", "roles": ["admin"] },
+      "errors": { "invalid_flag": 400, "invalid_rules": 400 },
+      "body": {
+        "type": "object",
+        "required": ["enabled"],
+        "additionalProperties": false,
+        "properties": {
+          "description": { "type": "string", "maxLength": 500 },
+          "enabled": { "type": "boolean" },
+          "value": {},
+          "default": {},
+          "rollout": { "type": "number", "minimum": 0, "maximum": 100 },
+          "rules": { "type": "array", "maxItems": 100, "items": { "type": "object" } }
+        }
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "saved",
+      "node": "flags/set@1",
+      "inputs": {
+        "key": "${request.params.key}",
+        "description": "${request.body.description}",
+        "enabled": "${request.body.enabled}",
+        "value": "${request.body.value}",
+        "default": "${request.body.default}",
+        "rollout": "${request.body.rollout}",
+        "rules": "${request.body.rules}",
+        "by": "${auth.subject}"
+      }
+    }
+  ]
+}

@@ -30,6 +30,7 @@ pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
         mail_block_template("1.1.0"),
         webhooks_block_template("2.3.0"),
         teams_block_template("2.2.0"),
+        flags_block_template("1.0.0"),
     ]
 }
 
@@ -471,6 +472,38 @@ fn teams_block_template(version: &str) -> BlockTemplate {
                 "workflows/v1/teams/create/create.json",
                 TEAMS_CREATE_WORKFLOW,
             ),
+        ],
+    )
+}
+
+/// `@blok/flags` (ADR 0042): feature flags in the project database, per subject, team, attribute
+/// and stable percentage. Its sources are the files under `blocks/flags/`, the tree the app gets.
+fn flags_block_template(version: &str) -> BlockTemplate {
+    macro_rules! flags_file {
+        ($path:literal) => {
+            ($path, include_str!(concat!("../blocks/flags/", $path)))
+        };
+    }
+    block(
+        "@blok/flags",
+        "flags",
+        version,
+        "Feature flags in the project database: rules per user, team or attribute and a stable percentage rollout.",
+        &["sql", "drizzle"],
+        &[
+            flags_file!("migrations/blok_flags.sql"),
+            flags_file!("nodes/v1/flags/evaluate/evaluate.contract.json"),
+            flags_file!("nodes/v1/flags/evaluate/evaluate.mjs"),
+            flags_file!("nodes/v1/flags/evaluate/evaluate.test.json"),
+            flags_file!("nodes/v1/flags/set/set.contract.json"),
+            flags_file!("nodes/v1/flags/set/set.mjs"),
+            flags_file!("nodes/v1/flags/set/set.test.json"),
+            flags_file!("nodes/v1/flags/list/list.contract.json"),
+            flags_file!("nodes/v1/flags/list/list.mjs"),
+            flags_file!("nodes/v1/flags/list/list.test.json"),
+            flags_file!("workflows/v1/flags/evaluate/evaluate.json"),
+            flags_file!("workflows/v1/flags/set/set.json"),
+            flags_file!("workflows/v1/flags/list/list.json"),
         ],
     )
 }
@@ -1051,8 +1084,9 @@ mod tests {
                     host_sql_variants += 1;
                     assert_ne!(adapter, "memory", "{contract_path}");
                     assert!(
-                        effects.contains(&Value::from("db")),
-                        "{contract_path} ({adapter}) uses ctx.sql without effects: [\"db\"]"
+                        effects.contains(&Value::from("db"))
+                            || effects.contains(&Value::from("db.read")),
+                        "{contract_path} ({adapter}) uses ctx.sql without effects: [\"db\"] or [\"db.read\"]"
                     );
                     assert!(!declared_connections(&contract).contains_key("db"));
                 }
@@ -1068,8 +1102,8 @@ mod tests {
             }
         }
         // sql + drizzle: auth 3 nodes x2; sql: billing, notifications, webhooks; sql + nats: queue x2;
-        // sql + drizzle: teams x2.
-        assert_eq!(host_sql_variants, 6 + 3 + 2 + 2);
+        // sql + drizzle: teams x2; sql + drizzle: flags 3 nodes x2.
+        assert_eq!(host_sql_variants, 6 + 3 + 2 + 2 + 6);
     }
 
     #[test]
@@ -1197,6 +1231,57 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// `@blok/flags` ejects its table as a numbered migration after the app's own, and no handler
+    /// runs DDL (ADR 0042); every node carries its test file and its workflow guards its routes.
+    #[test]
+    fn flags_block_ejects_with_its_migration_and_no_ddl_in_handlers() {
+        let dir = std::env::temp_dir().join(format!("blok-flags-eject-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("migrations")).unwrap();
+        std::fs::write(
+            dir.join("migrations/0001_app.sql"),
+            "CREATE TABLE a (id TEXT);",
+        )
+        .unwrap();
+        let flags = find_builtin_block("@blok/flags").unwrap();
+        assert_eq!(flags.version, "1.0.0");
+        for adapter in &flags.supported_adapters {
+            for (path, content) in rendered(&flags, adapter, ".mjs") {
+                let upper = content.to_uppercase();
+                for ddl in ["CREATE TABLE", "ALTER TABLE", "DROP TABLE", "CREATE INDEX"] {
+                    assert!(!upper.contains(ddl), "{path} ({adapter}) runs {ddl}");
+                }
+                let test = path.replace(".mjs", ".test.json");
+                let raw = file(&flags, adapter, &test);
+                let parsed: Value = serde_json::from_str(&raw).unwrap();
+                assert!(
+                    parsed["cases"].as_array().is_some_and(|c| !c.is_empty()),
+                    "{test}"
+                );
+            }
+        }
+        let report = add_block(&dir, &flags, "sql", false).unwrap();
+        let migration = "migrations/0002_blok_flags.sql";
+        assert!(
+            report.written_files.contains(&migration.to_owned()),
+            "{:?}",
+            report.written_files
+        );
+        let sql = std::fs::read_to_string(dir.join(migration)).unwrap();
+        assert!(sql.contains("CREATE TABLE IF NOT EXISTS blok_flags"));
+        let set = std::fs::read_to_string(dir.join("workflows/v1/flags/set/set.json")).unwrap();
+        let set: Value = serde_json::from_str(&set).unwrap();
+        assert_eq!(
+            set["trigger"]["http"]["auth"]["roles"],
+            serde_json::json!(["admin"])
+        );
+        let contract =
+            std::fs::read_to_string(dir.join("nodes/v1/flags/evaluate/evaluate.contract.json"))
+                .unwrap();
+        assert!(contract.contains("(sql adapter)") && !contract.contains("{{ADAPTER}}"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A project that ejected a data block with `--db sql` before ADR 0020 got the handlers that
