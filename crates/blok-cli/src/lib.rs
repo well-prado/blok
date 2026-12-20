@@ -462,6 +462,16 @@ pub enum CloudAction {
         #[arg(last = true, required = true)]
         argv: Vec<String>,
     },
+    /// The project's own domains, like `vercel domains`: `add` prints the DNS records to create
+    /// (CNAME, or A for an apex such as example.com, and a TXT), the panel checks them every few
+    /// minutes and issues the HTTPS certificate by itself. Needs Always-on and `blokctl cloud login`.
+    Domains {
+        #[command(subcommand)]
+        action: Option<DomainsAction>,
+        /// The project's name in the panel (defaults to the slug of `blok.json` `name`).
+        #[arg(long, global = true)]
+        name: Option<String>,
+    },
     /// Print the app's console logs.
     Logs {
         /// Keep streaming new lines.
@@ -471,6 +481,24 @@ pub enum CloudAction {
         #[arg(long)]
         name: Option<String>,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DomainsAction {
+    /// List the project's domains, with the records of those not live yet (the default).
+    Ls,
+    /// Add a domain (`app.example.com`, or an apex such as `example.com`) and print its DNS records.
+    Add { host: String },
+    /// Check the domain's DNS records now (the panel also checks them every few minutes).
+    Verify {
+        host: String,
+        /// Follow it until it is live with HTTPS, or until its records need a fix.
+        #[arg(long)]
+        wait: bool,
+    },
+    /// Remove the domain from the app and delete its certificate.
+    #[command(alias = "remove")]
+    Rm { host: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -789,6 +817,18 @@ async fn dispatch_cloud(dir: &Path, action: CloudAction) -> Result<String, BlokE
         CloudAction::Run { name, argv } => {
             let app = crate::commands::cloud::app_name(dir, name.as_deref())?;
             crate::commands::cloud_api::cmd_cloud_run(&app, &argv).await
+        }
+        CloudAction::Domains { action, name } => {
+            use crate::commands::cloud_domains as domains;
+            let app = crate::commands::cloud::app_name(dir, name.as_deref())?;
+            match action.unwrap_or(DomainsAction::Ls) {
+                DomainsAction::Ls => domains::cmd_domains_list(&app).await,
+                DomainsAction::Add { host } => domains::cmd_domains_add(&app, &host).await,
+                DomainsAction::Verify { host, wait } => {
+                    domains::cmd_domains_verify(&app, &host, wait).await
+                }
+                DomainsAction::Rm { host } => domains::cmd_domains_remove(&app, &host).await,
+            }
         }
     }
 }
