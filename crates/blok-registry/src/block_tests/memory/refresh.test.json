@@ -1,0 +1,23 @@
+{
+  "node": "auth/refresh@1",
+  "cases": [
+    {
+      "name": "a token that is not a refresh token answers invalid_refresh_token",
+      "input": {
+        "refreshToken": "abc"
+      },
+      "expect": {
+        "error": "invalid_refresh_token"
+      }
+    },
+    {
+      "name": "an unknown refresh token answers invalid_refresh_token",
+      "input": {
+        "refreshToken": "rt_unknown"
+      },
+      "expect": {
+        "error": "invalid_refresh_token"
+      }
+    }
+  ]
+}

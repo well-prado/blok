@@ -11,6 +11,40 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **`"body"` on an `http` trigger: a JSON schema the request body must fit** (BLOK-103). A body it
+  refuses (a `required` field missing, a wrong type, a field it does not list under
+  `"additionalProperties": false`) answers 400 `invalid_request` naming the field before any step
+  runs, and its `default`s fill what the request left out; it may `$ref` `schemas/<name>.json`
+  and is the route's `requestBody` in `/openapi.json`. Blueprint resources write one for create
+  and update, so `POST /projects` without `name` answers `body name: is required` instead of the
+  database's `NOT NULL constraint failed: projects.name`.
+- **`blokctl test --builtin [<id>...]`** runs the 65 cases the standard library nodes carry, with
+  no project (BLOK-105).
+- **Every node an `@blok/*` block ejects carries its `<name>.test.json`** (BLOK-104): a case for
+  each declared error and for the rows it writes, one set for the project database and one for the
+  `memory` adapter. A new app's `blokctl test` passes with no untested node.
+
+### Fixed
+
+- **Block nodes declare the `invalid_input` they throw.** `billing/record-invoice@1`,
+  `storage/presign-upload@1`, `queue/enqueue-job@1`, `mail/send-template@1`,
+  `webhooks/deliver@1` and `teams/create@1` refused a bad input with a 500 `unexpected` (an
+  undeclared code); now it is a declared error their workflows answer with 400.
+
+### Security
+
+- **The ejected `/mail/send`, `/webhooks/deliver`, `/storage/presign` and `/billing/checkout`
+  routes need a signed-in caller.** They were open: anyone could send mail through the app's
+  provider, make it POST to any URL, or sign upload URLs.
+
+### Upgrade
+
+- An app with ejected blocks takes the new contracts, workflows and tests with `blokctl upgrade`
+  (3-way merged with your edits). If a client called one of the four routes above without a
+  token, send one, or set the route's `auth` back yourself.
+
 ## [3.0.0-beta.10] — 2026-12-20
 
 One fix: a route that never reads `${request.ip}` keeps no caller address in its runs.

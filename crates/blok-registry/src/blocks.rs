@@ -41,6 +41,29 @@ pub fn find_builtin_block(query: &str) -> Option<BlockTemplate> {
         .find(|b| b.name == q || b.slug == q)
 }
 
+/// The tests each ejected node carries beside its contract (`<name>.test.json`, run by
+/// `blokctl test`): the project-database ones also check the rows a node writes.
+mod tests_of {
+    pub const SQL_VERIFY: &str = include_str!("block_tests/sql/verify-credentials.test.json");
+    pub const SQL_REFRESH: &str = include_str!("block_tests/sql/refresh.test.json");
+    pub const SQL_PROFILE: &str = include_str!("block_tests/sql/profile.test.json");
+    pub const SQL_INVOICE: &str = include_str!("block_tests/sql/record-invoice.test.json");
+    pub const SQL_DISPATCH: &str = include_str!("block_tests/sql/dispatch.test.json");
+    pub const SQL_ENQUEUE: &str = include_str!("block_tests/sql/enqueue.test.json");
+    pub const SQL_DELIVER: &str = include_str!("block_tests/sql/deliver.test.json");
+    pub const SQL_TEAMS: &str = include_str!("block_tests/sql/create.test.json");
+    pub const MEM_VERIFY: &str = include_str!("block_tests/memory/verify-credentials.test.json");
+    pub const MEM_REFRESH: &str = include_str!("block_tests/memory/refresh.test.json");
+    pub const MEM_PROFILE: &str = include_str!("block_tests/memory/profile.test.json");
+    pub const MEM_INVOICE: &str = include_str!("block_tests/memory/record-invoice.test.json");
+    pub const MEM_DISPATCH: &str = include_str!("block_tests/memory/dispatch.test.json");
+    pub const MEM_ENQUEUE: &str = include_str!("block_tests/memory/enqueue.test.json");
+    pub const MEM_DELIVER: &str = include_str!("block_tests/memory/deliver.test.json");
+    pub const MEM_TEAMS: &str = include_str!("block_tests/memory/create.test.json");
+    pub const PRESIGN: &str = include_str!("block_tests/any/presign.test.json");
+    pub const MAIL: &str = include_str!("block_tests/any/send.test.json");
+}
+
 fn to_files(files: &[(&str, &str)]) -> Vec<BlockFile> {
     files
         .iter()
@@ -85,6 +108,27 @@ fn data_block(
         .adapter_files
         .insert("memory".to_owned(), to_files(memory));
     template
+}
+
+/// The tests of the three `@blok/auth` nodes: (path, project-database test, `memory` test).
+fn auth_tests(nodes: &str) -> [(String, &'static str, &'static str); 3] {
+    [
+        (
+            "verify-credentials",
+            tests_of::SQL_VERIFY,
+            tests_of::MEM_VERIFY,
+        ),
+        ("refresh", tests_of::SQL_REFRESH, tests_of::MEM_REFRESH),
+        ("profile", tests_of::SQL_PROFILE, tests_of::MEM_PROFILE),
+    ]
+    .map(|(n, sql, mem)| (format!("{nodes}/{n}/{n}.test.json"), sql, mem))
+}
+
+/// Splits (path, project-database file, `memory` file) rows into the two file lists.
+type Variants<'a> = (Vec<(&'a str, &'a str)>, Vec<(&'a str, &'a str)>);
+fn split_variants<'a>(rows: impl Iterator<Item = &'a (String, &'a str, &'a str)>) -> Variants<'a> {
+    rows.map(|(p, sql, mem)| ((p.as_str(), *sql), (p.as_str(), *mem)))
+        .unzip()
 }
 
 fn auth_block_template(version: &str) -> BlockTemplate {
@@ -138,8 +182,8 @@ fn auth_block_template(version: &str) -> BlockTemplate {
             AUTH_ME_WORKFLOW,
         ),
     ];
-    let shared: Vec<(&str, &str)> = files.iter().map(|(p, s, _)| (p.as_str(), *s)).collect();
-    let memory: Vec<(&str, &str)> = files.iter().map(|(p, _, m)| (p.as_str(), *m)).collect();
+    let tests = auth_tests(NODES);
+    let (shared, memory) = split_variants(files.iter().chain(&tests));
     data_block(
         (
             "@blok/auth",
@@ -172,6 +216,10 @@ fn billing_block_template(version: &str) -> BlockTemplate {
                 sql::BILLING_INVOICE_HANDLER,
             ),
             (
+                "nodes/v1/billing/record-invoice/record-invoice.test.json",
+                tests_of::SQL_INVOICE,
+            ),
+            (
                 "workflows/v1/billing/checkout/checkout.json",
                 sql::BILLING_CHECKOUT_WORKFLOW,
             ),
@@ -184,6 +232,10 @@ fn billing_block_template(version: &str) -> BlockTemplate {
             (
                 "nodes/v1/billing/record-invoice/record-invoice.mjs",
                 BILLING_INVOICE_HANDLER,
+            ),
+            (
+                "nodes/v1/billing/record-invoice/record-invoice.test.json",
+                tests_of::MEM_INVOICE,
             ),
             (
                 "workflows/v1/billing/checkout/checkout.json",
@@ -212,6 +264,10 @@ fn notifications_block_template(version: &str) -> BlockTemplate {
                 sql::NOTIF_DISPATCH_HANDLER,
             ),
             (
+                "nodes/v1/notifications/dispatch/dispatch.test.json",
+                tests_of::SQL_DISPATCH,
+            ),
+            (
                 "workflows/v1/notifications/send/send.json",
                 sql::NOTIF_SEND_WORKFLOW,
             ),
@@ -224,6 +280,10 @@ fn notifications_block_template(version: &str) -> BlockTemplate {
             (
                 "nodes/v1/notifications/dispatch/dispatch.mjs",
                 NOTIF_DISPATCH_HANDLER,
+            ),
+            (
+                "nodes/v1/notifications/dispatch/dispatch.test.json",
+                tests_of::MEM_DISPATCH,
             ),
             (
                 "workflows/v1/notifications/send/send.json",
@@ -248,6 +308,10 @@ fn storage_block_template(version: &str) -> BlockTemplate {
             (
                 "nodes/v1/storage/presign/presign.mjs",
                 STORAGE_PRESIGN_HANDLER,
+            ),
+            (
+                "nodes/v1/storage/presign/presign.test.json",
+                tests_of::PRESIGN,
             ),
             (
                 "workflows/v1/storage/upload/upload.json",
@@ -276,6 +340,10 @@ fn queue_block_template(version: &str) -> BlockTemplate {
                 sql::QUEUE_ENQUEUE_HANDLER,
             ),
             (
+                "nodes/v1/queue/enqueue/enqueue.test.json",
+                tests_of::SQL_ENQUEUE,
+            ),
+            (
                 "workflows/v1/queue/enqueue/enqueue.json",
                 sql::QUEUE_ENQUEUE_WORKFLOW,
             ),
@@ -286,6 +354,10 @@ fn queue_block_template(version: &str) -> BlockTemplate {
                 QUEUE_ENQUEUE_CONTRACT,
             ),
             ("nodes/v1/queue/enqueue/enqueue.mjs", QUEUE_ENQUEUE_HANDLER),
+            (
+                "nodes/v1/queue/enqueue/enqueue.test.json",
+                tests_of::MEM_ENQUEUE,
+            ),
             (
                 "workflows/v1/queue/enqueue/enqueue.json",
                 QUEUE_ENQUEUE_WORKFLOW,
@@ -304,6 +376,7 @@ fn mail_block_template(version: &str) -> BlockTemplate {
         &[
             ("nodes/v1/mail/send/send.contract.json", MAIL_SEND_CONTRACT),
             ("nodes/v1/mail/send/send.mjs", MAIL_SEND_HANDLER),
+            ("nodes/v1/mail/send/send.test.json", tests_of::MAIL),
             ("workflows/v1/mail/send/send.json", MAIL_SEND_WORKFLOW),
         ],
     )
@@ -328,6 +401,10 @@ fn webhooks_block_template(version: &str) -> BlockTemplate {
                 sql::WEBHOOK_DELIVER_HANDLER,
             ),
             (
+                "nodes/v1/webhooks/deliver/deliver.test.json",
+                tests_of::SQL_DELIVER,
+            ),
+            (
                 "workflows/v1/webhooks/deliver/deliver.json",
                 sql::WEBHOOK_DELIVER_WORKFLOW,
             ),
@@ -340,6 +417,10 @@ fn webhooks_block_template(version: &str) -> BlockTemplate {
             (
                 "nodes/v1/webhooks/deliver/deliver.mjs",
                 WEBHOOK_DELIVER_HANDLER,
+            ),
+            (
+                "nodes/v1/webhooks/deliver/deliver.test.json",
+                tests_of::MEM_DELIVER,
             ),
             (
                 "workflows/v1/webhooks/deliver/deliver.json",
@@ -368,6 +449,10 @@ fn teams_block_template(version: &str) -> BlockTemplate {
                 sql::TEAMS_CREATE_HANDLER,
             ),
             (
+                "nodes/v1/teams/create/create.test.json",
+                tests_of::SQL_TEAMS,
+            ),
+            (
                 "workflows/v1/teams/create/create.json",
                 sql::TEAMS_CREATE_WORKFLOW,
             ),
@@ -378,6 +463,10 @@ fn teams_block_template(version: &str) -> BlockTemplate {
                 TEAMS_CREATE_CONTRACT,
             ),
             ("nodes/v1/teams/create/create.mjs", TEAMS_CREATE_HANDLER),
+            (
+                "nodes/v1/teams/create/create.test.json",
+                tests_of::MEM_TEAMS,
+            ),
             (
                 "workflows/v1/teams/create/create.json",
                 TEAMS_CREATE_WORKFLOW,
@@ -541,6 +630,7 @@ const BILLING_INVOICE_CONTRACT: &str = r#"{
     "required": ["invoiceId"],
     "additionalProperties": false
   },
+  "errors": ["invalid_input"],
   "effects": ["db"],
   "connections": { "db": { "provider": "sqlite", "optional": true } }
 }
@@ -551,7 +641,15 @@ const BILLING_CHECKOUT_WORKFLOW: &str = r#"{
   "name": "BillingCheckout",
   "description": "Records an invoice using the {{ADAPTER}} billing block.",
   "version": "1.0.0",
-  "trigger": { "http": { "method": "POST", "path": "/billing/checkout", "status": 201 } },
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/billing/checkout",
+      "status": 201,
+      "auth": { "mode": "required" },
+      "errors": { "invalid_input": 400 }
+    }
+  },
   "steps": [
     {
       "name": "invoice",
@@ -613,6 +711,7 @@ const STORAGE_PRESIGN_CONTRACT: &str = r#"{
     "required": ["uploadUrl", "expiresInSec"],
     "additionalProperties": false
   },
+  "errors": ["invalid_input"],
   "effects": ["network"],
   "connections": { "storage": { "provider": "{{ADAPTER}}" } }
 }
@@ -623,7 +722,15 @@ const STORAGE_UPLOAD_WORKFLOW: &str = r#"{
   "name": "StoragePresignUpload",
   "description": "Issues a presigned object upload URL ({{ADAPTER}}).",
   "version": "1.0.0",
-  "trigger": { "http": { "method": "POST", "path": "/storage/presign", "status": 200 } },
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/storage/presign",
+      "status": 200,
+      "auth": { "mode": "required" },
+      "errors": { "invalid_input": 400 }
+    }
+  },
   "steps": [
     {
       "name": "presign",
@@ -649,6 +756,7 @@ const QUEUE_ENQUEUE_CONTRACT: &str = r#"{
     "required": ["jobId"],
     "additionalProperties": false
   },
+  "errors": ["invalid_input"],
   "effects": ["db"],
   "connections": { "db": { "provider": "sqlite", "optional": true } }
 }
@@ -665,7 +773,8 @@ const QUEUE_ENQUEUE_WORKFLOW: &str = r#"{
       "path": "/queues/:queue/jobs",
       "status": 202,
       "auth": { "mode": "required", "roles": ["admin"] },
-      "idempotency": { "required": true }
+      "idempotency": { "required": true },
+      "errors": { "invalid_input": 400 }
     }
   },
   "steps": [
@@ -693,6 +802,7 @@ const MAIL_SEND_CONTRACT: &str = r#"{
     "required": ["messageId"],
     "additionalProperties": false
   },
+  "errors": ["invalid_input"],
   "effects": ["network"],
   "connections": { "mail": { "provider": "{{ADAPTER}}", "optional": true } }
 }
@@ -703,7 +813,15 @@ const MAIL_SEND_WORKFLOW: &str = r#"{
   "name": "MailSend",
   "description": "Sends a transactional email ({{ADAPTER}}).",
   "version": "1.0.0",
-  "trigger": { "http": { "method": "POST", "path": "/mail/send", "status": 202 } },
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/mail/send",
+      "status": 202,
+      "auth": { "mode": "required" },
+      "errors": { "invalid_input": 400 }
+    }
+  },
   "steps": [
     {
       "name": "mail",
@@ -735,6 +853,7 @@ const WEBHOOK_DELIVER_CONTRACT: &str = r#"{
   },
   "idempotent": true,
   "retries": 3,
+  "errors": ["invalid_input"],
   "effects": ["network"],
   "connections": {
     "webhooks": { "provider": "webhooks" },
@@ -748,7 +867,15 @@ const WEBHOOK_DELIVER_WORKFLOW: &str = r#"{
   "name": "WebhooksDeliver",
   "description": "Delivers a signed outbound webhook ({{ADAPTER}}).",
   "version": "1.0.0",
-  "trigger": { "http": { "method": "POST", "path": "/webhooks/deliver", "status": 200 } },
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/webhooks/deliver",
+      "status": 200,
+      "auth": { "mode": "required" },
+      "errors": { "invalid_input": 400 }
+    }
+  },
   "steps": [
     {
       "name": "deliver",
@@ -778,6 +905,7 @@ const TEAMS_CREATE_CONTRACT: &str = r#"{
     "required": ["teamId", "name"],
     "additionalProperties": false
   },
+  "errors": ["invalid_input"],
   "effects": ["db"],
   "connections": { "db": { "provider": "sqlite", "optional": true } }
 }
@@ -789,7 +917,13 @@ const TEAMS_CREATE_WORKFLOW: &str = r#"{
   "description": "Creates a team for the authenticated user ({{ADAPTER}}).",
   "version": "1.0.0",
   "trigger": {
-    "http": { "method": "POST", "path": "/teams", "status": 201, "auth": { "mode": "required" } }
+    "http": {
+      "method": "POST",
+      "path": "/teams",
+      "status": 201,
+      "auth": { "mode": "required" },
+      "errors": { "invalid_input": 400 }
+    }
   },
   "steps": [
     {
@@ -976,7 +1110,9 @@ mod tests {
                 .iter()
                 .filter(|f| f.relative_path.starts_with("nodes/"))
             {
-                if file.relative_path.ends_with(".contract.json") {
+                if file.relative_path.ends_with(".contract.json")
+                    || file.relative_path.ends_with(".test.json")
+                {
                     continue;
                 }
                 let Some((_, ext)) = file.relative_path.rsplit_once('.') else {

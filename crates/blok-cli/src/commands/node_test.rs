@@ -171,6 +171,40 @@ pub async fn cmd_test(
     finish(&report, as_json)
 }
 
+/// `blokctl test --builtin [filter...] [--json]`: runs the cases the standard library nodes carry
+/// (`blok_engine::system_node_tests()`), each on a fresh engine and database in a scratch project,
+/// so it needs no project of its own.
+pub async fn cmd_test_builtin(filters: &[String], as_json: bool) -> Result<String, BlokError> {
+    let scratch = std::env::temp_dir().join(format!("blok-test-builtin-{}", std::process::id()));
+    std::fs::create_dir_all(&scratch).map_err(|e| cli_io("create scratch project", &e))?;
+    std::fs::write(
+        scratch.join("blok.json"),
+        r#"{ "name": "builtin-tests", "version": "0.0.0" }"#,
+    )
+    .map_err(|e| cli_io("write scratch blok.json", &e))?;
+    let outcome = run_builtin_files(&scratch, filters).await;
+    let _ = std::fs::remove_dir_all(&scratch);
+    finish(&outcome?, as_json)
+}
+
+async fn run_builtin_files(scratch: &Path, filters: &[String]) -> Result<TestReport, BlokError> {
+    let project = BlokProjectConfig::load(scratch)?;
+    let workers = SharedWorkers::default();
+    let mut report = TestReport::default();
+    for (name, raw) in blok_engine::system_node_tests() {
+        let shown = format!("builtin:{name}");
+        let file = parse_test_file(raw, &shown)?;
+        let Some(node) = file.node.clone() else {
+            continue;
+        };
+        if filters.is_empty() || filters.iter().any(|f| node.contains(f) || name.contains(f)) {
+            let file_report = run_test_file(scratch, &project, &workers, &node, &file, shown).await;
+            report.add(file_report);
+        }
+    }
+    Ok(report)
+}
+
 /// Reads and parses one test file.
 pub fn read_test_file(path: &Path) -> Result<NodeTestFile, BlokError> {
     let raw = std::fs::read_to_string(path).map_err(|e| cli_io("read test file", &e))?;

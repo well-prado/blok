@@ -1,0 +1,27 @@
+{
+  "node": "queue/enqueue-job@1",
+  "cases": [
+    {
+      "name": "queues a pending job with its payload",
+      "input": {
+        "queue": "emails",
+        "payload": {
+          "to": "ana@example.com"
+        }
+      },
+      "expect": {
+        "output": {}
+      }
+    },
+    {
+      "name": "a blank queue name is refused",
+      "input": {
+        "queue": "  ",
+        "payload": {}
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    }
+  ]
+}

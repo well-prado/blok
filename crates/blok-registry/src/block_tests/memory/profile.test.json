@@ -1,0 +1,14 @@
+{
+  "node": "auth/profile@1",
+  "cases": [
+    {
+      "name": "a token whose user is gone answers unknown_user",
+      "input": {
+        "subject": "usr_gone"
+      },
+      "expect": {
+        "error": "unknown_user"
+      }
+    }
+  ]
+}

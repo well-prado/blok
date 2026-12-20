@@ -76,9 +76,10 @@ fn build_operation(
         op.insert("parameters".to_owned(), Value::Array(params));
     }
 
-    if let Some(body_schema) = shape
+    let inferred = shape
         .and_then(|s| s.request.properties.as_ref())
-        .and_then(|p| p.get("body"))
+        .and_then(|p| p.get("body"));
+    if let Some(body_schema) = http.body.as_ref().or(inferred)
         && has_fields(body_schema)
     {
         op.insert(

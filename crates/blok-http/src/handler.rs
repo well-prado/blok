@@ -93,6 +93,8 @@ pub struct HttpBinding {
     pub rate_limit: Option<Arc<RateLimiter>>,
     /// The query string's schema (`"query"` on the trigger).
     pub query: Option<JsonSchema>,
+    /// The JSON body's schema (`"body"` on the trigger).
+    pub body: Option<JsonSchema>,
     /// The Inertia page this route renders and how its props load, for `request.wants`.
     pub page: Option<(String, PageProps)>,
     /// Whether the workflow reads `${request.ip}`: only then does the caller's address go into
@@ -207,6 +209,7 @@ pub fn http_binding(
         idempotency,
         rate_limit,
         query: http.query.clone(),
+        body: http.body.clone(),
         page: workflow
             .response
             .as_ref()
@@ -267,7 +270,7 @@ pub async fn answer(
     if let Some(limited) = limit(binding, principal.as_ref(), options) {
         return limited;
     }
-    let checked = match check_query(binding, request) {
+    let checked = match check_request(binding, request) {
         Ok(checked) => checked,
         Err(refused) => return refused,
     };
@@ -599,6 +602,43 @@ fn check_query(
     }
 }
 
+/// The request with its query string and body as the route's schemas accepted them, `None` when
+/// the route declares neither; the first refusal answers 400 `invalid_request`.
+fn check_request(
+    binding: &HttpBinding,
+    request: &HttpRequest,
+) -> Result<Option<HttpRequest>, HttpAnswer> {
+    let queried = check_query(binding, request)?;
+    let current = queried.as_ref().unwrap_or(request);
+    Ok(check_body(binding, current)?.or(queried))
+}
+
+/// The request with the body its route's schema accepted (defaults filled), `None` when the route
+/// has no schema; a body it refuses answers 400 `invalid_request` naming what is wrong. A request
+/// with no body is checked as `{}`, so a schema's `required` fields are reported.
+fn check_body(
+    binding: &HttpBinding,
+    request: &HttpRequest,
+) -> Result<Option<HttpRequest>, HttpAnswer> {
+    let Some(schema) = &binding.body else {
+        return Ok(None);
+    };
+    let body = match &request.body {
+        Value::Null => Value::Object(Map::new()),
+        other => other.clone(),
+    };
+    match blok_domain::validate_and_apply_defaults(schema, body) {
+        Ok(body) => Ok(Some(HttpRequest {
+            body,
+            ..request.clone()
+        })),
+        Err(why) => Err(HttpAnswer::json(
+            400,
+            json!({ "error": CODE_INVALID_REQUEST, "message": format!("The body {why}") }),
+        )),
+    }
+}
+
 /// The code a request its route refuses before the workflow runs answers with.
 pub const CODE_INVALID_REQUEST: &str = "invalid_request";
 
@@ -705,6 +745,7 @@ mod tests {
             idempotency: None,
             rate_limit: None,
             query: None,
+            body: None,
             page: None,
             reads_ip: false,
         }
@@ -776,6 +817,60 @@ mod tests {
             panic!("a valid query was refused");
         };
         assert_eq!(checked.query, json!({ "status": "paid", "page": "1" }));
+    }
+
+    #[test]
+    fn a_body_its_schema_refuses_answers_400_naming_the_field() {
+        let request = |body: Value| HttpRequest {
+            method: "POST".to_owned(),
+            body,
+            query: json!({}),
+            params: json!({}),
+            headers: BTreeMap::new(),
+        };
+        assert!(matches!(
+            check_body(&binding(), &request(json!({}))),
+            Ok(None)
+        ));
+        let mut route = binding();
+        route.body = Some(
+            serde_json::from_value(json!({ "type": "object",
+                "properties": {
+                    "name": { "type": "string", "minLength": 1 },
+                    "archived": { "type": "boolean", "default": false },
+                },
+                "required": ["name"],
+                "additionalProperties": false,
+            }))
+            .unwrap(),
+        );
+        for bad in [
+            Value::Null,
+            json!({}),
+            json!({ "name": 7 }),
+            json!({ "name": "a", "owner": "x" }),
+        ] {
+            let Err(refused) = check_body(&route, &request(bad.clone())) else {
+                panic!("{bad} passed");
+            };
+            assert_eq!(
+                (refused.status, &refused.body["error"]),
+                (400, &json!("invalid_request")),
+                "{bad}"
+            );
+        }
+        let Err(missing) = check_body(&route, &request(json!({}))) else {
+            panic!("an empty body passed");
+        };
+        assert!(
+            missing.body["message"].as_str().unwrap().contains("name"),
+            "{}",
+            missing.body
+        );
+        let Ok(Some(checked)) = check_body(&route, &request(json!({ "name": "a" }))) else {
+            panic!("a valid body was refused");
+        };
+        assert_eq!(checked.body, json!({ "name": "a", "archived": false }));
     }
 
     #[test]

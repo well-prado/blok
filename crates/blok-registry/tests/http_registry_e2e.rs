@@ -44,6 +44,9 @@ fn all_eight_official_modular_blocks_eject_and_pass_static_checker() {
     let mut contracts = BTreeMap::new();
     let mut workflows = Vec::new();
     for entry in walk_json_files(&dir.join("nodes")) {
+        if !entry.to_string_lossy().ends_with(".contract.json") {
+            continue;
+        }
         let c: NodeContract =
             serde_json::from_str(&std::fs::read_to_string(&entry).unwrap()).unwrap();
         contracts.insert(c.id.clone(), c);

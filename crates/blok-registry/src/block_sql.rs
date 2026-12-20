@@ -677,6 +677,7 @@ pub(crate) const BILLING_INVOICE_CONTRACT: &str = r#"{
     "required": ["invoiceId"],
     "additionalProperties": false
   },
+  "errors": ["invalid_input"],
   "effects": ["db"]
 }
 "#;
@@ -686,7 +687,15 @@ pub(crate) const BILLING_CHECKOUT_WORKFLOW: &str = r#"{
   "name": "BillingCheckout",
   "description": "Records an invoice using the {{ADAPTER}} billing block.",
   "version": "1.0.0",
-  "trigger": { "http": { "method": "POST", "path": "/billing/checkout", "status": 201 } },
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/billing/checkout",
+      "status": 201,
+      "auth": { "mode": "required" },
+      "errors": { "invalid_input": 400 }
+    }
+  },
   "steps": [
     {
       "name": "invoice",
@@ -745,6 +754,7 @@ pub(crate) const QUEUE_ENQUEUE_CONTRACT: &str = r#"{
     "required": ["jobId"],
     "additionalProperties": false
   },
+  "errors": ["invalid_input"],
   "effects": ["db"]
 }
 "#;
@@ -760,7 +770,8 @@ pub(crate) const QUEUE_ENQUEUE_WORKFLOW: &str = r#"{
       "path": "/queues/:queue/jobs",
       "status": 202,
       "auth": { "mode": "required", "roles": ["admin"] },
-      "idempotency": { "required": true }
+      "idempotency": { "required": true },
+      "errors": { "invalid_input": 400 }
     }
   },
   "steps": [
@@ -789,6 +800,7 @@ pub(crate) const WEBHOOK_DELIVER_CONTRACT: &str = r#"{
   },
   "idempotent": true,
   "retries": 3,
+  "errors": ["invalid_input"],
   "effects": ["network", "db"],
   "connections": {
     "webhooks": { "provider": "webhooks" }
@@ -801,7 +813,15 @@ pub(crate) const WEBHOOK_DELIVER_WORKFLOW: &str = r#"{
   "name": "WebhooksDeliver",
   "description": "Delivers a signed outbound webhook ({{ADAPTER}}).",
   "version": "1.0.0",
-  "trigger": { "http": { "method": "POST", "path": "/webhooks/deliver", "status": 200 } },
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/webhooks/deliver",
+      "status": 200,
+      "auth": { "mode": "required" },
+      "errors": { "invalid_input": 400 }
+    }
+  },
   "steps": [
     {
       "name": "deliver",
@@ -831,6 +851,7 @@ pub(crate) const TEAMS_CREATE_CONTRACT: &str = r#"{
     "required": ["teamId", "name"],
     "additionalProperties": false
   },
+  "errors": ["invalid_input"],
   "effects": ["db"]
 }
 "#;
@@ -841,7 +862,13 @@ pub(crate) const TEAMS_CREATE_WORKFLOW: &str = r#"{
   "description": "Creates a team for the authenticated user ({{ADAPTER}}).",
   "version": "1.0.0",
   "trigger": {
-    "http": { "method": "POST", "path": "/teams", "status": 201, "auth": { "mode": "required" } }
+    "http": {
+      "method": "POST",
+      "path": "/teams",
+      "status": 201,
+      "auth": { "mode": "required" },
+      "errors": { "invalid_input": 400 }
+    }
   },
   "steps": [
     {
