@@ -124,12 +124,14 @@ fn page_http(method: &str, path: &str, auth: bool, errors: Value) -> Value {
 
 /// `{ "http": trigger }`.
 fn http(trigger: Value) -> Value {
-    json!({ "http": trigger })
+    Value::Object(Map::from_iter([("http".to_owned(), trigger)]))
 }
 
 /// A page whose props are fixed: `data/map@1` hands them on (a workflow has at least one step).
 fn props_step(props: Value) -> Value {
-    json!({ "name": "props", "node": "data/map@1", "inputs": props })
+    let mut step = json!({ "name": "props", "node": "data/map@1" });
+    step["inputs"] = props;
+    step
 }
 
 fn title_of(page: &str) -> &'static str {
@@ -467,14 +469,11 @@ fn cell(f: &Field) -> String {
 
 fn index_tsx(r: &str, fields: &[Field]) -> String {
     let name = pascal(r);
-    let heads: String = fields
-        .iter()
-        .map(|f| format!("\n            <th>{}</th>", label(&f.name)))
-        .collect();
-    let cells: String = fields
-        .iter()
-        .map(|f| format!("\n              {}", cell(f)))
-        .collect();
+    let (mut heads, mut cells) = (String::new(), String::new());
+    for f in fields {
+        let _ = write!(heads, "\n            <th>{}</th>", label(&f.name));
+        let _ = write!(cells, "\n              {}", cell(f));
+    }
     format!(
         r#"import {{ Link, usePage }} from "@inertiajs/react";
 
@@ -553,17 +552,16 @@ fn control(f: &Field, edit: bool) -> String {
 
 fn form_tsx(r: &str, fields: &[Field], edit: bool) -> String {
     let name = pascal(r);
-    let controls: String = fields
-        .iter()
-        .map(|f| {
-            format!(
-                "\n            <label>\n              {}\n              {}\n            </label>\n            {{errors.{n} && <p className=\"error\">{{errors.{n}}}</p>}}",
-                label(&f.name),
-                control(f, edit),
-                n = f.name
-            )
-        })
-        .collect();
+    let mut controls = String::new();
+    for f in fields {
+        let _ = write!(
+            controls,
+            "\n            <label>\n              {}\n              {}\n            </label>\n            {{errors.{n} && <p className=\"error\">{{errors.{n}}}</p>}}",
+            label(&f.name),
+            control(f, edit),
+            n = f.name
+        );
+    }
     let (page, props, action, method, title, source) = if edit {
         (
             "Edit",

@@ -28,6 +28,28 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   plain HTML, like a failed one.
 - **`sharedProps` in the page object** (Inertia v3), listing the `inertia.share` props a page
   carries.
+- **A page app blueprint signs in and serves its resources as pages.** `blokctl new <app>
+  --blueprint saas|internal-tool` now also writes `/login`, `/signup` and `POST /logout` (the session
+  in the `blok_session` cookie, `inertia.login` in blok.json, the history cleared on sign-out) and,
+  for each resource, the pages `/app/<r>` (a page of rows at a time), `/app/<r>/new` and
+  `/app/<r>/:id/edit` with the routes their forms post to, all on the built-in nodes and the
+  resource's queries (`workflows/v1/<r>/page-*`, React pages in `client/src/pages/`).
+- **An http trigger's `"body"` schema** (inline or a `$ref` to `schemas/<name>.json`) checks the
+  request body before the run: an API caller gets 422 `invalid_request` with `fields`, a page form
+  goes back with an error under each field (`The title field is required.`). A form's text values
+  are typed as the schema says (`"3"` for an integer is 3, an empty number is left out). OpenAPI
+  documents the body from it.
+- **Precognition.** A request with `Precognition: true` (Inertia's `<Form validate>`, Laravel
+  Precognition clients) is checked against the route's `body` schema without running the workflow:
+  204 with `Precognition-Success: true`, or 422 with `errors` (only the fields named in
+  `Precognition-Validate-Only`, when sent).
+- **`encryptHistory` and `clearHistory`.** `"response": { "encryptHistory": true }` keeps a page
+  encrypted in the browser's history (blok.json `inertia.encryptHistory` for every page), and
+  `"clearHistory": true` (next to a `redirect`, as on a sign-out) clears it on the next page.
+- **`rescuedProps`.** A deferred prop whose step fails no longer replaces the page with the error
+  page: the page stays, the prop is named in `rescuedProps` (Inertia v3) and the error is logged.
+- **The error page renders a 404**, for a path no route or file serves, and gets the shared props
+  (`inertia.share`, rendered with the request, `auth` and `env`) like any page.
 
 ### Changed
 
@@ -55,6 +77,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **SSR pages hydrate.** `blokctl add spa` writes `createInertiaApp({})` with no `setup`, so
   Inertia hydrates a page the server rendered instead of rendering it again. Stopping `blokctl dev`
   also drops the SSR URL Vite wrote, so a later `serve` does not post pages to a Vite that is gone.
+- **A refused sign-in no longer breaks `@blok/auth` on a new database.** A durable step's writes
+  roll back when it fails, the handler's `CREATE TABLE` with them, but the handler remembered the
+  tables per worker, so after an unknown email on a fresh database every sign-in failed with
+  `no such table` until a restart. The `sql` blocks now make their tables on every call.
+- **`blokctl dev` and Safari.** Dev on plain `http://localhost` drops `Secure` from the cookies it
+  sets (Safari refuses a Secure cookie there, so a page app could not sign in); a
+  `SameSite=None` cookie keeps it, and `serve` is unchanged.
+- **`serve` after `dev` shows the built client.** `blokctl dev` set aside the client build's
+  `.blok-vite.json` and SSR URL when its Vite took over `public/`; stopping it now puts them back.
 
 ### Upgrade
 
@@ -63,6 +94,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   blok.json, and use `"response": { "location": .. }` for a redirect off the site.
 - An app made with `blokctl add spa` and SSR (`client/src/ssr.tsx`) hydrates once
   `client/src/main.tsx` is `void createInertiaApp({});` (no `setup`).
+- Ejected `sql` blocks (`@blok/auth`, billing, notifications, webhooks, teams) get the table fix
+  with `blokctl upgrade`; a page app can move a form's checks into its route's `"body"` schema.
 
 ## [3.0.0-beta.10] — 2026-12-20
 
