@@ -65,8 +65,9 @@ impl ProjectResponseDefaults {
     }
 }
 
-/// `"inertia"` in blok.json: props every page shares (`${}` templates, a page's own result wins)
-/// and the component that renders a failed page (`{ status, error, message }` as props).
+/// `"inertia"` in blok.json: props every page shares (`${}` templates, a page's own result wins),
+/// the component that renders a failed page (`{ status, error, message }` as props) and the
+/// login page a page route sends a visitor who is not signed in to.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectInertiaConfig {
@@ -74,6 +75,9 @@ pub struct ProjectInertiaConfig {
     pub share: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_page: Option<String>,
+    /// Where a page route sends a visitor who is not signed in (`/login`), instead of a 401.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<String>,
 }
 
 impl ProjectInertiaConfig {
@@ -539,6 +543,10 @@ fn response_schema() -> Value {
             "redirect": {
                 "type": "string",
                 "description": "A path on this site to send the browser to instead (\"/orders/${order.id}\"): 302, or 303 after PUT, PATCH or DELETE."
+            },
+            "location": {
+                "type": "string",
+                "description": "A URL to load as a full page, off this site too (a payment page, an OAuth provider): an Inertia visit gets 409 with X-Inertia-Location, anything else 302 (303 after PUT, PATCH or DELETE). Never fill it from the request."
             },
             "headers": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Header name to a ${} template. blok.json defaults.response.headers adds the names a route does not set (in any case)." },
             "cookies": {
