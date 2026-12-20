@@ -11,6 +11,14 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **`webhook/sign@1` signs with a secret per endpoint (BLOK-152).** Standard Webhooks gives every
+  endpoint its own secret: input `secret` signs with the one the app stored for the endpoint (the
+  `key` connection may then be unbound), and `derive: "<endpoint id>"` signs with
+  HMAC-SHA256(key, `webhook-endpoint:<endpoint id>`) and answers it as `secret` (`whsec_<base64>`)
+  to give that receiver. A step without either signs with the connection's key as before.
+
 ### Fixed
 
 - **A SQLite `BOOLEAN`, `DATE`, `TIME`, `DATETIME` or `TIMESTAMP` column reads back (BLOK-71).**
