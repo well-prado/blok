@@ -64,5 +64,6 @@ pub use runtime::{
 };
 pub use schema::{
     JsonSchema, coerce_request, coerce_text_fields, dig_json, format_json_value,
-    normalize_json_in_place, normalize_json_value, required_paths, validate_and_apply_defaults,
+    normalize_json_in_place, normalize_json_value, required_paths, unchecked_keywords,
+    validate_and_apply_defaults,
 };
