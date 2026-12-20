@@ -11,6 +11,16 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Changed
+
+- **`blokctl test --properties` counts outputs apart from declared errors, and a test file can narrow
+  the inputs.** A property held only on declared errors (every generated input refused by the node)
+  used to pass; it now fails as "never checked on an output", and the report reads "held on 79 outputs
+  (121 declared errors, 0 discarded)". A test file's `"generate"` JSON schema replaces the contract's
+  `input` schema for the generated inputs, and a test file may hold only `generate` (no `cases`).
+  A node whose effects never touch the project database gets no migrations on its test bench, so it
+  runs in apps whose migrations are written for Postgres only (ADR 0040, PAG-185).
+
 ## [3.0.0-beta.10] — 2026-12-20
 
 Security hardening for apps on the open internet (SSRF, CSRF on cookie writes, guarded block routes, realtime channel authorization, deployment protection, replayed webhooks refused), the caller's address kept out of runs that never read it, `onError` that waits for a durable step's last attempt, page apps that work end to end, `"body"` schemas on http triggers, 55 more standard library nodes with `blokctl test --builtin`, and `blokctl cloud domains` / `cloud verify` for BLOK Cloud.

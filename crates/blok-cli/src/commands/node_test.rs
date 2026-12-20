@@ -59,7 +59,12 @@ pub struct NodeTestFile {
     /// Statements run once on the file's fresh database, after the migrations.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub setup: Vec<SqlStatement>,
+    #[serde(default)]
     pub cases: Vec<NodeTestCase>,
+    /// The schema `blokctl test --properties` generates inputs from, narrower than the contract's
+    /// `input` (realistic amounts, a few payees), so most calls reach an output (ADR 0040).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generate: Option<blok_domain::JsonSchema>,
 }
 
 /// One case: the input, and what the node must answer.
@@ -196,7 +201,10 @@ pub async fn cmd_test(
             None => NodeTestFile::default(),
         };
         let mut file_report = if test_path.is_some() {
-            run_test_file(project_dir, &project, &workers, &id, &file, shown).await
+            let migrate = loaded.contracts.get(&id).is_none_or(touches_database)
+                || !file.setup.is_empty()
+                || file.cases.iter().any(|case| !case.setup.is_empty());
+            run_test_file(project_dir, &project, &workers, &id, &file, shown, migrate).await
         } else {
             FileReport {
                 path: shown,
@@ -217,6 +225,15 @@ pub async fn cmd_test(
 
 /// Checks a contract's properties on a bench of their own (the test file's connections and
 /// setup, a fresh database), so the cases above never leave rows behind for them.
+/// Whether a node reads or writes the project database, so its bench needs the migrations: one
+/// that never does runs even where the migrations are written for Postgres only.
+fn touches_database(contract: &NodeContract) -> bool {
+    contract
+        .effects
+        .iter()
+        .any(|effect| effect == "db" || effect == blok_domain::DB_READ)
+}
+
 async fn run_properties(
     project_dir: &Path,
     project: &BlokProjectConfig,
@@ -226,7 +243,15 @@ async fn run_properties(
     run: PropertyRun,
 ) -> Vec<CaseReport> {
     let started = Instant::now();
-    match TestBench::start(project_dir, project, workers, file).await {
+    match TestBench::start(
+        project_dir,
+        project,
+        workers,
+        file,
+        touches_database(contract),
+    )
+    .await
+    {
         Ok(bench) => {
             let reports = check_properties(&bench, contract, file, run).await;
             bench.close();
@@ -266,7 +291,8 @@ async fn run_builtin_files(scratch: &Path, filters: &[String]) -> Result<TestRep
             continue;
         };
         if filters.is_empty() || filters.iter().any(|f| node.contains(f) || name.contains(f)) {
-            let file_report = run_test_file(scratch, &project, &workers, &node, &file, shown).await;
+            let file_report =
+                run_test_file(scratch, &project, &workers, &node, &file, shown, true).await;
             report.add(file_report);
         }
     }
@@ -384,10 +410,11 @@ pub(crate) async fn run_test_file(
     contract_id: &str,
     file: &NodeTestFile,
     path: String,
+    migrate: bool,
 ) -> FileReport {
     let node = file.node.clone().unwrap_or_else(|| contract_id.to_owned());
     let started = Instant::now();
-    let cases = match TestBench::start(project_dir, project, workers, file).await {
+    let cases = match TestBench::start(project_dir, project, workers, file, migrate).await {
         Ok(bench) if node == contract_id => {
             let mut cases = Vec::new();
             for (index, case) in file.cases.iter().enumerate() {
@@ -437,6 +464,7 @@ impl TestBench {
         project: &BlokProjectConfig,
         workers: &SharedWorkers,
         file: &NodeTestFile,
+        migrate: bool,
     ) -> Result<Self, BlokError> {
         let db_path = std::env::temp_dir().join(format!(
             "blok-test-{}-{}.sqlite",
@@ -446,7 +474,9 @@ impl TestBench {
         let _ = std::fs::remove_file(&db_path);
         let dsn = format!("sqlite://{}?mode=rwc", db_path.display());
         let database = Arc::new(SqlStore::connect(&dsn).await?);
-        crate::commands::migrate::apply(&database, project_dir).await?;
+        if migrate {
+            crate::commands::migrate::apply(&database, project_dir).await?;
+        }
         run_setup(database.as_ref(), &file.setup).await?;
         let builder = EngineBuilder::new().sql(Arc::clone(&database) as Arc<dyn SqlGateway>);
         let secrets = test_secrets(file);
