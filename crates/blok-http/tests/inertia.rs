@@ -990,3 +990,46 @@ fn a_null_guard_on_a_form_field_does_not_type_it_as_null() {
         .build();
     assert!(built.is_ok(), "{:?}", built.err());
 }
+
+#[tokio::test]
+async fn the_error_page_gets_the_shared_props_too() {
+    let share = BTreeMap::from([
+        ("app".to_owned(), "${env.BLOK_PUBLIC_APP}".to_owned()),
+        ("path".to_owned(), "${request.headers.x-path}".to_owned()),
+        ("user".to_owned(), "${auth.subject}".to_owned()),
+    ]);
+    let env = serde_json::Map::from_iter([("BLOK_PUBLIC_APP".to_owned(), json!("Loja"))]);
+    let setup = Inertia::default()
+        .with_error_page(Some("Errors/Show".to_owned()))
+        .unwrap()
+        .with_share(share, env);
+    let page = failing("GET", &json!({ "page": "Orders/Show" }));
+    let sent = [("x-inertia", "true"), ("x-path", "/orders/7")];
+    let ans = call(&page, &request("GET", &sent, "gone"), Some(setup.clone())).await;
+    assert_eq!(ans.status, 404);
+    let props = &ans.body["props"];
+    assert_eq!(
+        (&props["app"], &props["path"]),
+        (&json!("Loja"), &json!("/orders/7"))
+    );
+    assert!(props.get("user").is_none(), "no one is signed in: {props}");
+    assert_eq!(ans.body["sharedProps"], json!(["app", "path"]));
+    // A path no route serves renders the same page with 404.
+    let req = request("GET", &[("x-inertia", "true")], "");
+    let ans = blok_http::inertia::not_found(&setup, &req, "/nope", &blok_engine::NoopLogger)
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            ans.status,
+            &ans.body["component"],
+            &ans.body["props"]["app"]
+        ),
+        (404, &json!("Errors/Show"), &json!("Loja"))
+    );
+    assert!(
+        blok_http::inertia::not_found(&Inertia::default(), &req, "/", &blok_engine::NoopLogger)
+            .await
+            .is_none()
+    );
+}

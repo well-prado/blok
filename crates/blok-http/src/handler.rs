@@ -286,6 +286,7 @@ pub async fn answer(
         return ans;
     }
 
+    let auth = principal.as_ref().map_or(Value::Null, Principal::to_json);
     let call_opts = CallOptions {
         auth: principal,
         ..CallOptions::default()
@@ -299,23 +300,37 @@ pub async fn answer(
         .await
     {
         Ok(out) => respond(binding.success, out, request, options),
-        Err(err) => {
-            let ans = error_to_answer(binding, &err, options);
-            match &options.inertia {
-                Some(setup) => {
-                    let page_route = binding.page.is_some();
-                    let at = (setup.as_ref(), options.url.as_deref().unwrap_or("/"));
-                    let log = options.log.as_ref();
-                    inertia::failed(ans, &err, page_route, request, at, log)
-                }
-                None => ans,
-            }
-        }
+        Err(err) => failed(binding, &err, request, options, &auth),
     };
     match &options.inertia {
         Some(setup) => inertia::server_render(ans, setup, options.log.as_ref()).await,
         None => ans,
     }
+}
+
+/// A failed run's answer; on a page app, a form goes back with its errors and a page renders
+/// the error page.
+fn failed(
+    binding: &HttpBinding,
+    err: &blok_domain::BlokError,
+    request: &HttpRequest,
+    options: &AnswerOptions,
+    auth: &Value,
+) -> HttpAnswer {
+    let ans = error_to_answer(binding, err, options);
+    let Some(setup) = &options.inertia else {
+        return ans;
+    };
+    let url = options.url.as_deref().unwrap_or("/");
+    let log = options.log.as_ref();
+    inertia::failed(
+        ans,
+        err,
+        binding.page.is_some(),
+        request,
+        (setup, url, auth),
+        log,
+    )
 }
 
 /// A request refused before its run: on a page app, a page route or Inertia visit goes to the
@@ -329,7 +344,11 @@ async fn refused(
     let Some(setup) = &options.inertia else {
         return ans;
     };
-    let at = (setup.as_ref(), options.url.as_deref().unwrap_or("/"));
+    let at = (
+        setup.as_ref(),
+        options.url.as_deref().unwrap_or("/"),
+        &Value::Null,
+    );
     let log = options.log.as_ref();
     let ans = inertia::refused(ans, binding.page.is_some(), request, at, log);
     inertia::server_render(ans, setup, log).await

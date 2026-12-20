@@ -343,7 +343,7 @@ impl BlokServerBuilder {
         }
 
         let public_dir = self.public_dir.clone();
-        let spa = self.inertia.is_none();
+        let pages = self.inertia.clone();
         let cors_origins = self.cors_origins.clone();
         let realtime_hub = Arc::clone(&self.realtime_hub);
 
@@ -363,7 +363,7 @@ impl BlokServerBuilder {
             router = router.merge(studio_router(self.into_studio_state()));
         }
 
-        router = attach_public_and_cors(router, public_dir, spa, cors_origins);
+        router = attach_public_and_cors(router, public_dir, pages, cors_origins);
 
         Ok(BlokServer {
             router: with_edge(router, edge),
@@ -587,12 +587,12 @@ fn with_security_headers(router: Router, on: bool) -> Router {
 fn attach_public_and_cors(
     mut router: Router,
     public_dir: Option<PathBuf>,
-    spa: bool,
+    pages: Option<Arc<blok_http::Inertia>>,
     cors_origins: Vec<String>,
 ) -> Router {
     if let Some(dir) = public_dir {
         router = router.fallback(move |method: Method, headers: HeaderMap, uri: Uri| {
-            serve_public_spa(dir.clone(), spa, method, headers, uri)
+            serve_public_spa(dir.clone(), pages.clone(), method, headers, uri)
         });
     }
     if !cors_origins.is_empty() {

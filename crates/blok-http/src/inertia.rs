@@ -93,6 +93,8 @@ pub struct Inertia {
     key: Option<hmac::Key>,
     ssr: Option<Arc<dyn PageRenderer>>,
     login: Option<String>,
+    share: std::collections::BTreeMap<String, String>,
+    env: Value,
 }
 
 impl Default for Inertia {
@@ -104,6 +106,8 @@ impl Default for Inertia {
             key: process_key(),
             ssr: None,
             login: None,
+            share: std::collections::BTreeMap::new(),
+            env: Value::Object(Map::new()),
         }
     }
 }
@@ -160,6 +164,38 @@ impl Inertia {
         }
         self.login = path;
         Ok(self)
+    }
+
+    /// blok.json `inertia.share` and the `${env.*}` a workflow sees, so the error page (a failed
+    /// or refused page, which no run of its own feeds) gets the shared props too.
+    #[must_use]
+    pub fn with_share(
+        mut self,
+        share: std::collections::BTreeMap<String, String>,
+        env: Map<String, Value>,
+    ) -> Self {
+        self.share = share;
+        self.env = Value::Object(env);
+        self
+    }
+
+    /// The shared props for a page no run fed: each template rendered from the request, the
+    /// signed-in user (`auth`, null when none) and the env; one that renders to nothing is left out.
+    fn shared_props(&self, request: &HttpRequest, auth: &Value) -> Map<String, Value> {
+        let mut scope = blok_domain::Scope::new();
+        scope.set("request", crate::handler::build_request_payload(request));
+        scope.set("auth", auth.clone());
+        scope.set("env", self.env.clone());
+        let mut out = Map::new();
+        for (name, template) in &self.share {
+            if let Ok(blok_domain::Lookup::Present(value)) =
+                blok_domain::render_string(template, &scope, "inertia.share")
+                && !value.is_null()
+            {
+                out.insert(name.clone(), value);
+            }
+        }
+        out
     }
 
     /// Renders first visits on the server with `renderer`.
@@ -714,7 +750,7 @@ pub(crate) fn failed(
     err: &BlokError,
     page_route: bool,
     request: &HttpRequest,
-    (setup, url): (&Inertia, &str),
+    (setup, url, auth): (&Inertia, &str, &Value),
     log: &dyn Logger,
 ) -> HttpAnswer {
     let inertia = is_inertia(request);
@@ -725,7 +761,7 @@ pub(crate) fn failed(
     if !(page_route || inertia) {
         return ans;
     }
-    error_page(ans, request, (setup, url), log)
+    error_page(ans, request, (setup, url, auth), log)
 }
 
 /// A page app's request refused before its run (not signed in, not allowed): a page route, or
@@ -735,7 +771,7 @@ pub(crate) fn refused(
     ans: HttpAnswer,
     page_route: bool,
     request: &HttpRequest,
-    (setup, url): (&Inertia, &str),
+    (setup, url, auth): (&Inertia, &str, &Value),
     log: &dyn Logger,
 ) -> HttpAnswer {
     if !(page_route || is_inertia(request)) {
@@ -747,7 +783,24 @@ pub(crate) fn refused(
     {
         return redirect(Vec::new(), login, request);
     }
-    error_page(ans, request, (setup, url), log)
+    error_page(ans, request, (setup, url, auth), log)
+}
+
+/// A browser's visit to a path no route or file serves, in a page app with an error page: that
+/// page with status 404 (rendered on the server when the app has SSR); `None` without one.
+pub async fn not_found(
+    setup: &Inertia,
+    request: &HttpRequest,
+    url: &str,
+    log: &dyn Logger,
+) -> Option<HttpAnswer> {
+    setup.error_page.as_ref()?;
+    let ans = HttpAnswer::json(
+        404,
+        json!({ "error": "not_found", "message": "This page does not exist." }),
+    );
+    let ans = error_page(ans, request, (setup, url, &Value::Null), log);
+    Some(server_render(ans, setup, log).await)
 }
 
 /// A failed or refused page: the app's error page with `{ status, error, message }`, else plain
@@ -755,18 +808,25 @@ pub(crate) fn refused(
 fn error_page(
     ans: HttpAnswer,
     request: &HttpRequest,
-    (setup, url): (&Inertia, &str),
+    (setup, url, auth): (&Inertia, &str, &Value),
     log: &dyn Logger,
 ) -> HttpAnswer {
     let inertia = is_inertia(request);
     match &setup.error_page {
         Some(component) => {
-            let props = json!({
+            let mut props = json!({
                 "status": ans.status,
                 "error": ans.body.get("error"),
                 "message": ans.body.get("message"),
             });
-            let at = Visit::of(request, component);
+            let shared = setup.shared_props(request, auth);
+            let keys: Vec<String> = shared.keys().cloned().collect();
+            if let Value::Object(map) = &mut props {
+                for (name, value) in shared {
+                    map.entry(name).or_insert(value);
+                }
+            }
+            let at = Visit::of(request, component).with_shared(keys);
             let ans = HttpAnswer {
                 body: props,
                 raw_body: None,
