@@ -11,6 +11,13 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A step's `onError` waits for the durable run's last attempt.** A retryable error with attempts
+  left (a worker lost when the host restarts, a declared retryable code) used to run `onError` first,
+  so a handler that records the failure ("mark the deploy failed") ran before the retry that then
+  succeeded. `onError` now runs only when the failure is final; a sub-workflow keeps its old behaviour.
+
 ### Added
 
 - **`blokctl cloud domains`: your own domain on BLOK Cloud, like `vercel domains`.** `add <host>`

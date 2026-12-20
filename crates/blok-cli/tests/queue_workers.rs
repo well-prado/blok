@@ -379,3 +379,67 @@ async fn a_job_that_retries_keeps_its_place_in_a_queue_of_one() {
             .unwrap();
     }
 }
+
+/// A node that counts its calls: the failure handler of the next test.
+struct Mark {
+    contract: NodeContract,
+    calls: AtomicUsize,
+}
+
+#[async_trait]
+impl NodeHandler for Mark {
+    fn contract(&self) -> &NodeContract {
+        &self.contract
+    }
+
+    async fn run(&self, _: Value, _: &NodeContext) -> Result<Value, BlokError> {
+        self.calls.fetch_add(1, SeqCst);
+        Ok(json!({}))
+    }
+}
+
+/// A worker lost to a restart (any retryable error with attempts left) runs the step again: its
+/// `onError` (here a "mark the deploy failed" step) waits for the last attempt, so it never
+/// records a failure the retry then succeeds past.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_step_that_will_retry_runs_no_on_error() {
+    let store = Arc::new(MemoryStore::new());
+    let clock = Arc::new(FixedClock::new(1_000));
+    let pay = Flaky::new("t/pay@1", &["http"]);
+    let open = || JsonSchema::object(BTreeMap::new(), vec![]);
+    let mut contract = NodeContract::new("t/mark@1", open(), open());
+    contract.effects = vec!["db".to_owned()];
+    let mark = Arc::new(Mark {
+        contract,
+        calls: AtomicUsize::new(0),
+    });
+    let wf = json!({
+        "name": "pay",
+        "trigger": { "queue": { "name": "deploys" } },
+        "steps": [{
+            "name": "run",
+            "node": "t/pay@1",
+            "onError": [{ "name": "failed", "node": "t/mark@1" }]
+        }]
+    });
+    let workflows = [(
+        "workflows/pay@1".to_owned(),
+        serde_json::from_value::<Workflow>(wf).unwrap(),
+    )];
+    let engine = engine(&[h(&pay), h(&mark)], &workflows, &store, &clock);
+    enqueue(&store, "deploys", "j1").await;
+    let (shutdown, handle) = start(engine, &store, &workflows);
+    pay.permits.add_permits(1);
+    assert!(
+        eventually(|| pay.runs().len() == 2).await,
+        "the step was not retried: {:?}",
+        pay.runs()
+    );
+    tokio::time::sleep(Duration::from_millis(5 * POLL_MS)).await;
+    assert_eq!(mark.calls.load(SeqCst), 0, "onError ran before the retry");
+    shutdown.send(true).unwrap();
+    tokio::time::timeout(BOUND, handle)
+        .await
+        .expect("the workers did not stop")
+        .unwrap();
+}
