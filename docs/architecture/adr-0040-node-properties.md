@@ -1,0 +1,88 @@
+# ADR 0040: Node properties, checked on generated inputs
+
+- Status: Accepted
+- Date: 2026-12-20
+- Scope: `blok-domain` (`contract.rs`, `property.rs`, `property_gen.rs`), `blok-cli`
+  (`commands/node_test.rs`, `commands/node_properties.rs`, `project.rs`, `lib.rs`)
+- Plane: BLOK-98 (step V2 of the verification ladder; report
+  <https://claude.ai/artifact/TtoqP9Sd2s8qCVGKUZXoYq>)
+
+## Context
+
+A node is tested only on the cases someone wrote in its `<name>.test.json` (V1). The bugs that cost
+most, a cent lost in a split, a fee above the amount, a share list one item short, show up on
+inputs nobody thought to write. Formal proofs (V4, BLOK-100) cover a model of a node, not the
+handler that runs, and they need a prover and a person. BLOK needs a step between the two that
+works for every node in all 13 handler languages, with no prover: claims about every call, checked
+against the real handler on many inputs.
+
+## Decision
+
+1. A contract may declare `"properties"`:
+
+   ```json
+   "properties": [
+     { "name": "postings add up to the gross", "holds": "sum(output.postings[*].amount) == input.grossCents" },
+     { "name": "no fee when the rate is zero", "when": "input.feePercent == 0", "holds": "output.postings[1].amount == 0", "errors": "forbidden" }
+   ]
+   ```
+
+   `holds` reads `input` and `output`; `when`, optional, reads `input` only and limits the inputs
+   the property is checked on; `errors` is `allowed` (default: a declared error is a valid answer)
+   or `forbidden` (any error breaks the property).
+
+2. **The expression language is small, closed and evaluated in Rust** (`blok_domain::property`), so
+   a property means the same whatever language the handler is in, and nothing in it can run code:
+   paths (`a.b`, `a[0]`, `a["key"]`, `a[*].b` for every item of a list), integer and decimal literals,
+   strings, `true`/`false`/`null`; `+ - * / %` (integer division on integers, overflow and division
+   by zero are errors); `== != < <= > >=` (`1 == 1.0`); `!`, `&&`, `||`, `=>` (implication); the
+   functions `sum`, `len`, `min`, `max`, `abs`, `contains`, and `all`, `any`, `count(list,
+   <predicate>)` whose predicate reads the item as `it`. A missing field reads as `null`, and
+   arithmetic or ordering on `null` is an evaluation error. **An evaluation error breaks the
+   property**: it never passes by accident. The workflow condition language (`expr.rs`) was not
+   reused: it has no arithmetic, no lists and no functions, and widening it would change what
+   workflows accept.
+
+3. **`blokctl test --properties [--seed N] [--cases N]`** runs, besides the test files, every
+   property of every contract selected by the filters, on a bench of its own (the test file's
+   connections and `setup` when there is one, a fresh `SQLite` database with the migrations). For each
+   node it generates `--cases` inputs (200) from the contract's `input` schema
+   (`blok_domain::property_gen`): `type`, `enum`, `anyOf`/`oneOf`, `required` (optional fields
+   present half the time), `minimum`/`maximum` and their exclusive forms, `minLength`/`maxLength`,
+   `minItems`/`maxItems`, `items`, and the formats `email`, `uuid`, `date`, `date-time`, `uri`.
+   Sizes grow from small to large, and bounds are picked on purpose now and then. The generator is
+   `SplitMix64` seeded with `--seed` (1) mixed with the node id, so a run repeats on every machine
+   and adding a node never changes another node's inputs.
+
+4. Each input calls the real handler in its own worker (`engine.call_with_options`), so the
+   contract's input and output validation runs as in production. Verdicts:
+   - `invalid_input` from the engine: the input is **discarded** (a `pattern` is not generated);
+     a property whose every input was discarded fails, naming the refusal.
+   - an undeclared error (`unexpected`), `invalid_output`, `timeout`, `worker_lost`: **breaks every
+     property**, since the node left its contract.
+   - a declared error: holds, unless the property says `"errors": "forbidden"`.
+   - an output: `holds` must evaluate to `true`.
+   A property whose `when` never held fails too ("never checked").
+
+5. **Shrinking.** The first input that breaks a property is shrunk: integers toward 0 (or the
+   nearest bound), strings and lists shorter, optional fields dropped, enum values toward the first,
+   up to 400 extra calls. The report prints the reason, the claim, the smallest input, the seed, and
+   what the node answered to it; `--json` adds `seed` and `counterexample` to the case.
+
+6. `blokctl check` (and every command that loads the project) refuses a property whose `holds` or
+   `when` does not parse, or two properties with one name. With `--properties`, the report also
+   lists the nodes in `nodes/` that change state (an effect other than `db.read`) and declare no
+   property. The rule for authors (`AGENTS.md`, `CLAUDE.md`, the `blok-builder` skill): **a node
+   that moves money or changes state declares at least one property.**
+
+## Consequences
+
+- A property is the bridge between a proof about a model (V4) and the code that runs: the theorems
+  proved for HybridPay's `split/compute@1` in AnTT become properties its handler is checked
+  against on every `blokctl test --properties` (PAG-185).
+- Generated inputs reach the node's effects: a node with `db` effects writes to the bench's
+  throwaway database, and a node that calls an outside service calls it with the test file's fake
+  connections. Properties belong on nodes whose effects a test can run.
+- Not covered yet: `pattern` (inputs are discarded), `allOf` (only its first schema),
+  `additionalProperties` objects without `properties` (generated empty), and stateful sequences of
+  calls. These can come later without changing the contract format.

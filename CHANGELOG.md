@@ -13,6 +13,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **Node properties, checked on generated inputs (ADR 0040, BLOK-98).** A contract may declare
+  `"properties": [{ "name", "holds": "sum(output.postings[*].amount) == input.grossCents", "when"?, "errors"? }]`
+  in a small closed expression language. `blokctl test --properties [--seed N] [--cases N]` calls the
+  real handler, in any of the 13 languages, on inputs generated from the `input` schema (200, seed 1),
+  shrinks a breaking input to the smallest one (`counterexample` in `--json`), and lists the nodes that
+  change state but declare no property. `blokctl check` refuses a property that does not parse.
 - **Claude Code plugin marketplace.** The repository is now a Claude Code marketplace (`.claude-plugin/marketplace.json`):
   `claude plugin marketplace add well-prado/blok && claude plugin install blok-3@blok` installs the
   `blok-builder` skill.

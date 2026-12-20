@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::capability::CapabilityManifestV1;
+use crate::property::NodeProperty;
 use crate::schema::JsonSchema;
 
 /// Distinguishes a leaf node from a workflow acting as a composable unit.
@@ -64,6 +65,10 @@ pub struct NodeContract {
     /// node folder can be copied into another project with exactly what it lists.
     #[serde(default, skip_serializing_if = "NodeUses::is_empty")]
     pub uses: NodeUses,
+    /// Claims about every call (ADR 0040), checked by `blokctl test --properties` against
+    /// generated inputs: `{ "name", "holds": "sum(output.parts[*]) == input.total" }`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub properties: Vec<NodeProperty>,
 }
 
 /// The dependencies a node (or a shared module) declares in `"uses"`.
@@ -118,6 +123,7 @@ impl NodeContract {
             connections: BTreeMap::new(),
             capability_manifest: None,
             uses: NodeUses::default(),
+            properties: Vec::new(),
         }
     }
 
