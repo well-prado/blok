@@ -13,6 +13,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **`blokctl cloud domains`: your own domain on BLOK Cloud, like `vercel domains`.** `add <host>`
+  prints the DNS records to create: a CNAME to the app (an A record to the environment's IP for an
+  apex such as `example.com`) and a TXT `asuid.<host>`. The panel checks them every few minutes by
+  itself, issues a free managed HTTPS certificate and binds it; `verify <host> --wait` checks now and
+  follows the domain until it is live, `ls` shows each domain's status and records, `rm` removes one.
+  Custom domains need the Always-on plan and a public service.
 - **`"response": { "location": "https://.." }` leaves the site.** A payment page or an OAuth
   provider: an Inertia visit gets 409 with `X-Inertia-Location` (its XHR cannot follow a redirect
   to another origin), anything else 302, or 303 after PUT, PATCH or DELETE. `redirect` stays a
@@ -22,6 +28,16 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   plain HTML, like a failed one.
 - **`sharedProps` in the page object** (Inertia v3), listing the `inertia.share` props a page
   carries.
+
+### Changed
+
+- **`deploy init` installs JavaScript and Python packages before it copies the project.** The image
+  copies `blok.json` and the package manifests (`package.json`, lockfiles, `.npmrc`, `requirements.txt`),
+  installs the packages, then copies the project as the user `blok` (`COPY --chown`), so a build with a
+  layer cache reinstalls them only when a manifest changes. A project whose install may need its other
+  files keeps the old order: npm workspaces, an install script (`preinstall`, `install`, `postinstall`,
+  `prepare`), a `file:`/`link:`/`workspace:` package, or a `requirements.txt` line that names another file
+  or a local path.
 
 ### Fixed
 
@@ -37,10 +53,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **`${request.body.x} == null` no longer types the field as null**, which made `blokctl check`
   refuse a guard followed by a step that needs the field.
 - **SSR pages hydrate.** `blokctl add spa` writes `createInertiaApp({})` with no `setup`, so
-  Inertia hydrates a page the server rendered instead of rendering it again.
+  Inertia hydrates a page the server rendered instead of rendering it again. Stopping `blokctl dev`
+  also drops the SSR URL Vite wrote, so a later `serve` does not post pages to a Vite that is gone.
 
 ### Upgrade
 
+- A Dockerfile written by an earlier `deploy init` keeps its order; `blokctl upgrade` renders the new one.
 - A page app whose login page sets a session cookie can add `"inertia": { "login": "/login" }` to
   blok.json, and use `"response": { "location": .. }` for a redirect off the site.
 - An app made with `blokctl add spa` and SSR (`client/src/ssr.tsx`) hydrates once
@@ -78,6 +96,12 @@ sign in once, deploy a folder, and every push to its GitHub repository deploys i
   `Referrer-Policy: strict-origin-when-cross-origin` and
   `Strict-Transport-Security: max-age=31536000; includeSubDomains`. A route's own header, or
   blok.json `defaults.response.headers`, wins.
+- **`BLOK_ORIGIN_SECRET`: an app behind an edge answers only through it.** With the variable set,
+  `blokctl serve` and `dev` answer 403 `forbidden_origin` to any request that does not carry the
+  header `x-blok-origin` with that value (a Cloudflare Transform Rule adds it), except `/health`,
+  `/ready`, `/metrics` (which guards itself) and requests from the same machine. The header is
+  removed before a workflow sees it. An IP allowlist alone does not do this: every Cloudflare
+  account leaves from the same addresses.
 
 ### Added
 

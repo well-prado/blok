@@ -135,3 +135,47 @@ async fn operator_endpoints_need_an_operator_or_the_scrape_token() {
         );
     }
 }
+
+#[tokio::test]
+async fn behind_an_edge_only_requests_with_its_secret_header_pass() {
+    let store = Arc::new(MemoryStore::new());
+    let (engine, shapes) = EngineBuilder::new().build().unwrap();
+    let app = BlokServerBuilder::new(Arc::new(engine), vec![], shapes)
+        .journal(Arc::clone(&store) as Arc<dyn RunJournal>)
+        .trace_store(store as Arc<dyn TraceStore>)
+        .metrics_registry(Arc::new(
+            blok_server::metrics::PrometheusMetricsRegistry::new("test"),
+        ))
+        .config(ServerConfig {
+            enforce_runtime_readiness: false,
+            public_openapi: true,
+            origin_secret: Some(blok_server::operator::Secret("edge-secret".to_owned())),
+            security_headers: true,
+            ..ServerConfig::default()
+        })
+        .build()
+        .unwrap()
+        .into_router();
+    for (path, header, expected) in [
+        ("/openapi.json", None, StatusCode::FORBIDDEN),
+        ("/openapi.json", Some("edge-secreT"), StatusCode::FORBIDDEN),
+        ("/openapi.json", Some(""), StatusCode::FORBIDDEN),
+        ("/openapi.json", Some("edge-secret"), StatusCode::OK),
+        // Probes and the in-network scraper come without it.
+        ("/health", None, StatusCode::OK),
+        ("/metrics", None, StatusCode::OK),
+    ] {
+        let mut req = Request::builder().uri(path);
+        if let Some(value) = header {
+            req = req.header(blok_server::operator::ORIGIN_HEADER, value);
+        }
+        let res = app
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), expected, "{path} {header:?}");
+        // A refusal carries the security headers too.
+        assert_eq!(res.headers()["x-content-type-options"], "nosniff", "{path}");
+    }
+}

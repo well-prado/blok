@@ -65,7 +65,7 @@ impl std::fmt::Debug for Session {
     }
 }
 
-fn cloud_error(message: impl Into<String>) -> BlokError {
+pub(crate) fn cloud_error(message: impl Into<String>) -> BlokError {
     BlokError::new("cloud_failed", message, NODE, ErrorCategory::Dependency)
 }
 
@@ -435,6 +435,10 @@ impl Api {
             .await
     }
 
+    pub async fn delete(&mut self, path: &str, what: &str) -> Result<Value, BlokError> {
+        self.send(reqwest::Method::DELETE, path, None, what).await
+    }
+
     /// PUTs the packed context to the upload URL (a SAS: never printed).
     async fn upload(&self, upload_url: &str, bytes: Vec<u8>) -> Result<(), BlokError> {
         let response = self
@@ -643,7 +647,7 @@ async fn follow_deploy(api: &mut Api, deploy_id: &str) -> Result<Value, BlokErro
 const RUN_TIMEOUT: Duration = Duration::from_mins(31);
 
 /// The panel's id of the project named `app` (its name or slug).
-async fn project_id(api: &mut Api, app: &str) -> Result<String, BlokError> {
+pub(crate) async fn project_id(api: &mut Api, app: &str) -> Result<String, BlokError> {
     let list = api.get("/v1/projects", "list the projects").await?;
     let found = list["projects"].as_array().and_then(|projects| {
         projects

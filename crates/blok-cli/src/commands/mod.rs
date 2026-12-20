@@ -8,6 +8,7 @@ pub mod catalog;
 pub mod client;
 pub mod cloud;
 pub mod cloud_api;
+pub mod cloud_domains;
 pub mod deploy;
 pub mod dev;
 pub(crate) mod dev_reload;
