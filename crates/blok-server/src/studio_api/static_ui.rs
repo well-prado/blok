@@ -21,8 +21,13 @@ pub fn router() -> Router<StudioState> {
 /// Never shadows API/system prefixes (`/api`, `/__blok`, `/mcp`, `/metrics`, `/openapi.json`, `/health`).
 /// Only a browser navigation (GET/HEAD accepting `text/html`) gets `index.html`: an API call to
 /// a route no workflow serves gets a JSON 404, so a client never parses the page as data.
+///
+/// A page app (`spa` false) has no `index.html` fallback: its pages are workflow routes, and the
+/// `index.html` its Vite build leaves in `public/` is the client's dev entry, not a page. A path
+/// with a hidden segment (`.blok-ssr-url`, `.vite/`) is never served, but `.well-known/`.
 pub(crate) async fn serve_public_spa(
     dir: PathBuf,
+    spa: bool,
     method: Method,
     headers: HeaderMap,
     uri: Uri,
@@ -37,6 +42,9 @@ pub(crate) async fn serve_public_spa(
         let Some(rel) = sanitize_rel_path(trimmed) else {
             return StatusCode::BAD_REQUEST.into_response();
         };
+        if is_hidden(&rel) {
+            return not_found(&method, raw_path);
+        }
         if let Some(resolved) = resolve_contained_file(dir.clone(), rel.clone()).await {
             return serve_file(&resolved).await;
         }
@@ -44,6 +52,9 @@ pub(crate) async fn serve_public_spa(
     }
     if !accepts_html(&headers) {
         return not_found(&method, raw_path);
+    }
+    if !spa {
+        return not_found_html();
     }
     match nearest_index(dir, safe_rel).await {
         Some(index) => serve_file(&index).await,
@@ -61,6 +72,28 @@ async fn nearest_index(dir: PathBuf, rel: PathBuf) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// A segment that starts with `.` (a build's own files), except `.well-known`.
+fn is_hidden(rel: &Path) -> bool {
+    rel.components().any(|c| {
+        let seg = c.as_os_str().to_string_lossy();
+        seg.starts_with('.') && seg != ".well-known"
+    })
+}
+
+/// A browser's visit to a page app path no route serves.
+fn not_found_html() -> Response {
+    let html = "<!DOCTYPE html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\" /><title>404</title></head>\n<body><h1>404</h1><p>This page does not exist.</p></body>\n</html>\n";
+    (
+        StatusCode::NOT_FOUND,
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/html; charset=utf-8"),
+        )],
+        html,
+    )
+        .into_response()
 }
 
 fn accepts_html(headers: &HeaderMap) -> bool {

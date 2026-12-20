@@ -2,7 +2,7 @@
 //! trigger answers with: its headers, one `set-cookie` line per cookie, the Inertia `page` and
 //! the `redirect`.
 
-use blok_domain::response::{header_value_ok, is_local_path};
+use blok_domain::response::{header_value_ok, is_local_path, is_location};
 use blok_domain::{BlokError, HttpResponse, Lookup, Scope, render_string};
 use serde_json::{Map, Value};
 
@@ -72,6 +72,17 @@ pub(crate) fn answer(
             return Err(BlokError::invalid_output(msg, wf_id));
         }
         http.insert("redirect".to_owned(), Value::String(to));
+    }
+    let location = match &response.location {
+        Some(template) => rendered(template, scope, wf_id, "location")?,
+        None => None,
+    };
+    if let Some(to) = location {
+        if !is_location(&to) {
+            let msg = "\"location\" rendered no URL a browser can load; it must be an https:// or http:// URL, or a path from the root.";
+            return Err(BlokError::invalid_output(msg, wf_id));
+        }
+        http.insert("location".to_owned(), Value::String(to));
     }
     Ok(http)
 }

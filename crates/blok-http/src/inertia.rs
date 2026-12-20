@@ -92,6 +92,7 @@ pub struct Inertia {
     error_page: Option<String>,
     key: Option<hmac::Key>,
     ssr: Option<Arc<dyn PageRenderer>>,
+    login: Option<String>,
 }
 
 impl Default for Inertia {
@@ -102,6 +103,7 @@ impl Default for Inertia {
             error_page: None,
             key: process_key(),
             ssr: None,
+            login: None,
         }
     }
 }
@@ -142,6 +144,21 @@ impl Inertia {
             ));
         }
         self.error_page = component;
+        Ok(self)
+    }
+
+    /// Where a page route sends a visitor who is not signed in (blok.json `inertia.login`, a
+    /// path on this site), instead of the 401 error page.
+    pub fn with_login(mut self, path: Option<String>) -> Result<Self, String> {
+        if let Some(bad) = path
+            .as_deref()
+            .filter(|p| !blok_domain::response::is_local_path(p))
+        {
+            return Err(format!(
+                "blok.json inertia.login \"{bad}\" is not a path on this site (`/login`)."
+            ));
+        }
+        self.login = path;
         Ok(self)
     }
 
@@ -363,6 +380,24 @@ pub(crate) fn redirect(
     empty(if see_other { 303 } else { 302 }, headers)
 }
 
+/// A route's `location`: a full page load of `to`, off this site too. An Inertia visit gets 409
+/// and `X-Inertia-Location` (its XHR cannot follow a redirect to another origin), anything else
+/// a 302, or 303 after PUT, PATCH or DELETE.
+pub(crate) fn location(
+    mut headers: Vec<(String, String)>,
+    to: &str,
+    request: &HttpRequest,
+) -> HttpAnswer {
+    if is_inertia(request) {
+        headers.push(("X-Inertia-Location".to_owned(), to.to_owned()));
+        return empty(409, headers);
+    }
+    headers.push(("Location".to_owned(), to.to_owned()));
+    let see_other =
+        ["PUT", "PATCH", "DELETE"].contains(&request.method.to_ascii_uppercase().as_str());
+    empty(if see_other { 303 } else { 302 }, headers)
+}
+
 /// What one request asks of a page: an Inertia visit or not and, on a partial reload of this
 /// component, the props it names (`Partial-Data`), drops (`Partial-Except`) and resets.
 pub(crate) struct Visit<'a> {
@@ -374,6 +409,7 @@ pub(crate) struct Visit<'a> {
     except: Vec<String>,
     except_once: Vec<String>,
     reset: Vec<String>,
+    shared: Vec<String>,
 }
 
 impl<'a> Visit<'a> {
@@ -396,7 +432,16 @@ impl<'a> Visit<'a> {
             except: list("x-inertia-partial-except"),
             except_once: header_list(request, "x-inertia-except-once-props"),
             reset: list("x-inertia-reset"),
+            shared: Vec::new(),
         }
+    }
+
+    /// The page's shared props (blok.json `inertia.share`), which the page object lists in
+    /// `sharedProps` so the client carries them over on an instant visit.
+    #[must_use]
+    pub(crate) fn with_shared(mut self, keys: Vec<String>) -> Self {
+        self.shared = keys;
+        self
     }
 
     /// A partial reload that names `prop` (or a path in it), or names nothing and keeps it.
@@ -553,6 +598,14 @@ pub(crate) fn page(
     }
     let flash = take_flash(at, setup, &mut props, &mut headers);
     let mut page = prop_fields(at, rules, &props);
+    let shared: Vec<&String> = at
+        .shared
+        .iter()
+        .filter(|k| props.contains_key(*k))
+        .collect();
+    if !shared.is_empty() {
+        page.insert("sharedProps".to_owned(), json!(shared));
+    }
     if let Some(flash) = flash {
         page.insert("flash".to_owned(), flash);
     }
@@ -678,6 +731,40 @@ pub(crate) fn failed(
     if !(page_route || inertia) {
         return ans;
     }
+    error_page(ans, request, (setup, url), log)
+}
+
+/// A page app's request refused before its run (not signed in, not allowed): a page route, or
+/// any Inertia visit, not signed in goes to blok.json `inertia.login` when the app has one (never
+/// from the login page itself); otherwise it renders the error page, or plain HTML.
+pub(crate) fn refused(
+    ans: HttpAnswer,
+    page_route: bool,
+    request: &HttpRequest,
+    (setup, url): (&Inertia, &str),
+    log: &dyn Logger,
+) -> HttpAnswer {
+    if !(page_route || is_inertia(request)) {
+        return ans;
+    }
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    if ans.status == 401
+        && let Some(login) = setup.login.as_deref().filter(|l| *l != path)
+    {
+        return redirect(Vec::new(), login, request);
+    }
+    error_page(ans, request, (setup, url), log)
+}
+
+/// A failed or refused page: the app's error page with `{ status, error, message }`, else plain
+/// HTML for a browser's first visit, else (an Inertia visit) the answer as it is.
+fn error_page(
+    ans: HttpAnswer,
+    request: &HttpRequest,
+    (setup, url): (&Inertia, &str),
+    log: &dyn Logger,
+) -> HttpAnswer {
+    let inertia = is_inertia(request);
     match &setup.error_page {
         Some(component) => {
             let props = json!({
@@ -704,15 +791,7 @@ fn back_with_errors(
     request: &HttpRequest,
     setup: &Inertia,
 ) -> HttpAnswer {
-    let field = err
-        .extra
-        .as_ref()
-        .and_then(|x| x.details.as_ref())
-        .and_then(|d| d.get("field"))
-        .and_then(Value::as_str)
-        .unwrap_or(&err.code);
-    let message = ans.body.get("message").cloned().unwrap_or(Value::Null);
-    let mut saved = json!({ "errors": Map::from_iter([(field.to_owned(), message)]) });
+    let mut saved = json!({ "errors": form_errors(&ans, err) });
     if let Some(bag) = header(request, "x-inertia-error-bag") {
         saved["bag"] = json!(bag);
     }
@@ -721,6 +800,40 @@ fn back_with_errors(
         headers.push(("Set-Cookie".to_owned(), line));
     }
     redirect(headers, &back(request), request)
+}
+
+/// A failed form's errors, field to message: each field the request was missing (a form
+/// sends `""` for an empty input, which counts as given), else the fail's `field`, else its code.
+fn form_errors(ans: &HttpAnswer, err: &BlokError) -> Map<String, Value> {
+    let details = err.extra.as_ref().and_then(|x| x.details.as_ref());
+    let message = ans.body.get("message").cloned().unwrap_or(Value::Null);
+    let missing: Vec<&str> = details
+        .and_then(|d| d.get("missing"))
+        .and_then(Value::as_array)
+        .map(|paths| {
+            paths
+                .iter()
+                .filter_map(Value::as_str)
+                .filter_map(|p| p.strip_prefix("body."))
+                .collect()
+        })
+        .unwrap_or_default();
+    if !missing.is_empty() {
+        return missing
+            .into_iter()
+            .map(|field| {
+                (
+                    field.to_owned(),
+                    json!(format!("The {field} field is required.")),
+                )
+            })
+            .collect();
+    }
+    let field = details
+        .and_then(|d| d.get("field"))
+        .and_then(Value::as_str)
+        .unwrap_or(&err.code);
+    Map::from_iter([(field.to_owned(), message)])
 }
 
 /// Where a failed form goes back to: the page that sent it (`Referer`, on this host), else `/`.

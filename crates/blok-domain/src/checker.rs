@@ -1079,7 +1079,9 @@ impl<'a> WorkflowChecker<'a> {
             }
             ConditionRhs::Value(val) => {
                 let lit = literal_shape(val);
-                self.note_request(&parsed.left, Some(&lit), false, at);
+                // `== null` asks whether the value is there, not what it is: it types nothing.
+                let typed = (!val.is_null()).then_some(&lit);
+                self.note_request(&parsed.left, typed, false, at);
                 Some(lit)
             }
         };
@@ -1123,14 +1125,17 @@ impl<'a> WorkflowChecker<'a> {
             );
         }
         self.check_page(response, visible);
-        if let Some(to) = &response.redirect {
-            self.check_value(
-                &Value::String(to.clone()),
-                None,
-                visible,
-                "response redirect",
-                LOOSE,
-            );
+        for (to, at) in [
+            (&response.redirect, "response redirect"),
+            (&response.location, "response location"),
+        ] {
+            if let Some(to) = to {
+                self.check_value(&Value::String(to.clone()), None, visible, at, LOOSE);
+            }
+        }
+        if response.redirect.is_some() && response.location.is_some() {
+            self.problems
+                .push("\"response\" has both \"redirect\" and \"location\"; keep one.".to_owned());
         }
         for (name, value) in &response.headers {
             let at = format!("response header \"{name}\"");

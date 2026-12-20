@@ -813,3 +813,180 @@ async fn a_first_visit_ships_the_page_rendered_on_the_server() {
         assert_eq!(boot_page(&text(&ans))["component"], "Orders/Show");
     }
 }
+
+#[tokio::test]
+async fn a_location_leaves_the_site_with_a_409_for_an_inertia_visit() {
+    let r = route(
+        "POST",
+        &json!({ "location": "https://pay.example/c/${request.params.id}" }),
+    );
+    let inertia = request("POST", &[("x-inertia", "true")], "");
+    let ans = call(&r, &inertia, None).await;
+    assert_eq!(
+        (ans.status, header(&ans, "x-inertia-location")),
+        (409, Some("https://pay.example/c/7"))
+    );
+    assert_eq!(
+        header(&ans, "x-inertia"),
+        None,
+        "a 409 with X-Inertia is a protocol error"
+    );
+    let ans = call(&r, &request("POST", &[], ""), None).await;
+    assert_eq!(
+        (ans.status, header(&ans, "location")),
+        (302, Some("https://pay.example/c/7"))
+    );
+    let put = route("PUT", &json!({ "location": "/orders/7" }));
+    let ans = call(&put, &request("PUT", &[], ""), None).await;
+    assert_eq!(
+        (ans.status, header(&ans, "location")),
+        (303, Some("/orders/7"))
+    );
+    for bad in [
+        "javascript:alert(1)",
+        "https://",
+        "//evil.example",
+        "https:///x",
+    ] {
+        let r = route("POST", &json!({ "location": bad }));
+        let ans = call(&r, &request("POST", &[], ""), None).await;
+        assert_eq!(ans.status, 500, "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn the_page_object_lists_the_shared_props_it_carries() {
+    let shared = route(
+        "GET",
+        &json!({ "page": "Orders/Show", "share": { "app": "Loja", "none": "${request.query.nada}" } }),
+    );
+    let ans = call(
+        &shared,
+        &request("GET", &[("x-inertia", "true")], "x"),
+        None,
+    )
+    .await;
+    assert_eq!(ans.body["sharedProps"], json!(["app"]));
+    let ans = call(
+        &page_route(),
+        &request("GET", &[("x-inertia", "true")], "x"),
+        None,
+    )
+    .await;
+    assert!(ans.body.get("sharedProps").is_none(), "{}", ans.body);
+}
+
+fn private_page() -> Route {
+    route_of(json!({
+        "name": "orders-show", "version": "1.0.0",
+        "trigger": { "http": { "method": "GET", "path": "/orders/:id",
+            "auth": { "mode": "required" } } },
+        "steps": [{ "name": "props", "node": "data/map@1", "inputs": { "ok": true } }],
+        "result": "${props}",
+        "response": { "page": "Orders/Show" }
+    }))
+}
+
+#[tokio::test]
+async fn a_page_route_sends_a_visitor_who_is_not_signed_in_to_the_login_page() {
+    let login = || {
+        Inertia::default()
+            .with_login(Some("/login".to_owned()))
+            .unwrap()
+    };
+    for headers in [vec![], vec![("x-inertia", "true")]] {
+        let ans = call(
+            &private_page(),
+            &request("GET", &headers, ""),
+            Some(login()),
+        )
+        .await;
+        assert_eq!(
+            (ans.status, header(&ans, "location")),
+            (302, Some("/login")),
+            "{headers:?}"
+        );
+    }
+    // No login page: the error page, else plain HTML for a browser, never raw JSON.
+    let ans = call(
+        &private_page(),
+        &request("GET", &[], ""),
+        Some(Inertia::default()),
+    )
+    .await;
+    assert_eq!(ans.status, 401);
+    assert!(text(&ans).contains("<h1>401</h1>"), "{}", text(&ans));
+    let errors = Inertia::default()
+        .with_error_page(Some("Errors/Show".to_owned()))
+        .unwrap();
+    let inertia = request("GET", &[("x-inertia", "true")], "");
+    let ans = call(&private_page(), &inertia, Some(errors)).await;
+    assert_eq!(
+        (
+            ans.status,
+            &ans.body["component"],
+            &ans.body["props"]["status"]
+        ),
+        (401, &json!("Errors/Show"), &json!(401))
+    );
+    // Without Inertia, the JSON 401 as before.
+    let ans = call(&private_page(), &request("GET", &[], ""), None).await;
+    assert_eq!(
+        (ans.status, &ans.body["error"]),
+        (401, &json!("unauthenticated"))
+    );
+    let bad = Inertia::default().with_login(Some("https://evil.example".to_owned()));
+    assert!(bad.is_err());
+}
+
+#[tokio::test]
+async fn a_form_missing_fields_goes_back_with_an_error_under_each() {
+    let setup = Inertia::default().with_secret(b"s3cret");
+    let form = route_of(json!({
+        "name": "orders-show", "version": "1.0.0",
+        "trigger": { "http": { "method": "POST", "path": "/orders/:id" } },
+        "steps": [{ "name": "props", "node": "validate/email@1",
+            "inputs": { "email": "${request.body.email}" } }],
+        "result": "${props}",
+        "response": { "redirect": "/orders/7" }
+    }));
+    let sent = [("x-inertia", "true"), ("referer", "/signup")];
+    let mut req = request("POST", &sent, "");
+    req.body = json!({ "name": "Ana" });
+    let ans = call(&form, &req, Some(setup.clone())).await;
+    assert_eq!(
+        (ans.status, header(&ans, "location")),
+        (302, Some("/signup"))
+    );
+    let next = request(
+        "GET",
+        &[("x-inertia", "true"), ("cookie", &set_cookie(&ans))],
+        "",
+    );
+    let ans = call(&page_route(), &next, Some(setup)).await;
+    assert_eq!(
+        ans.body["props"]["errors"],
+        json!({ "email": "The email field is required." })
+    );
+}
+
+#[test]
+fn a_null_guard_on_a_form_field_does_not_type_it_as_null() {
+    let wf: Workflow = serde_json::from_value(json!({
+        "name": "signup", "version": "1.0.0",
+        "trigger": { "http": { "method": "POST", "path": "/signup",
+            "errors": { "missing_email": 422 } } },
+        "steps": [
+            { "fail": "missing_email", "field": "email",
+              "if": "${request.body.email} == null" },
+            { "name": "check", "node": "validate/email@1",
+              "inputs": { "email": "${request.body.email}" } }
+        ],
+        "response": { "redirect": "/" }
+    }))
+    .unwrap();
+    let built = EngineBuilder::new()
+        .workflow("workflows/signup@1", wf)
+        .build();
+    assert!(built.is_ok(), "{:?}", built.err());
+}

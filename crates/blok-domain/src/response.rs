@@ -32,6 +32,13 @@ pub struct HttpResponse {
     /// nothing redirects nowhere): 302, or 303 after PUT, PATCH or DELETE.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redirect: Option<String>,
+    /// A URL to send the browser to with a full page load, on this site or off it (a payment
+    /// page, an OAuth provider; a `${}` template): an Inertia visit gets 409 with
+    /// `X-Inertia-Location`, which the client follows with `window.location`, anything else a
+    /// 302 (303 after PUT, PATCH or DELETE). Never fill it from the request: that is an open
+    /// redirect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
 }
 
 /// How an Inertia page's props load, named as the protocol's page object names them. `deferred`
@@ -98,6 +105,16 @@ pub fn is_local_path(url: &str) -> bool {
         && !url.starts_with("/\\")
         && !url.contains('\t')
         && header_value_ok(url)
+}
+
+/// A `location` a browser can load: an `https://` or `http://` URL with a host, or a path on
+/// this site, with no control character.
+pub fn is_location(url: &str) -> bool {
+    let off_site = ["https://", "http://"]
+        .iter()
+        .find_map(|scheme| url.strip_prefix(scheme))
+        .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'));
+    (off_site || is_local_path(url)) && header_value_ok(url)
 }
 
 /// One `Set-Cookie`, safe by default: `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`.
