@@ -248,6 +248,30 @@ pub fn validate_auth_bindings(
     Ok(())
 }
 
+/// A browser request that would sign in with a cookie, not a token: another site's page could
+/// send it (CSRF), so a write is refused when it comes from another origin, as in a page app.
+/// A request with `Authorization` is not a browser's ambient credential and is left alone.
+fn signs_in_by_cookie(request: &HttpRequest) -> bool {
+    request.headers.contains_key("cookie") && !request.headers.contains_key("authorization")
+}
+
+/// True when `request` is a write that another site's page sent and that would sign in with the
+/// browser's cookie (operator endpoints, the Studio API): refuse it with 403.
+pub fn cross_site_cookie_write(request: &HttpRequest) -> bool {
+    signs_in_by_cookie(request) && inertia::cross_origin(request).is_some()
+}
+
+/// As [`cross_site_cookie_write`], whatever the method: a WebSocket or stream that another site's
+/// page opens with the browser's cookie would read what the signed-in user reads.
+pub fn cross_site_cookie_use(request: &HttpRequest) -> bool {
+    let as_write = HttpRequest {
+        method: "POST".to_owned(),
+        headers: request.headers.clone(),
+        ..HttpRequest::default()
+    };
+    cross_site_cookie_write(&as_write)
+}
+
 /// Runs the workflow behind one HTTP route and translates the outcome into status + JSON body.
 pub async fn answer(
     binding: &HttpBinding,
@@ -255,7 +279,7 @@ pub async fn answer(
     request: &HttpRequest,
     options: &AnswerOptions,
 ) -> HttpAnswer {
-    if options.inertia.is_some()
+    if (options.inertia.is_some() || signs_in_by_cookie(request))
         && let Some(refused) = inertia::cross_origin(request)
     {
         return refused;

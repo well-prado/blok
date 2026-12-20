@@ -749,6 +749,9 @@ pub enum HttpFault {
     NotSent(String),
     /// It may have reached the receiver (a timeout, a reset, a body that could not be read).
     Lost(String),
+    /// The host refused to send it: the address is inside the server's own network (loopback,
+    /// a private range, cloud metadata) and the project did not name it as one of its services.
+    Refused(String),
 }
 
 /// Segregated Port: outbound HTTP, so the engine never links an HTTP client.

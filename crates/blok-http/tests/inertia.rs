@@ -752,8 +752,25 @@ async fn a_page_app_refuses_a_write_another_site_sent() {
     }
     let cross = [("sec-fetch-site", "cross-site")];
     assert_eq!(status(&page_route(), "GET", &cross, app).await, 200);
-    // An app without pages takes cross-origin writes (CORS is its call).
+    // An app without pages takes cross-origin writes that carry a token (CORS is its call)...
     assert_eq!(status(&form, "POST", &cross, None).await, 302);
+    let bearer = [
+        ("sec-fetch-site", "cross-site"),
+        ("authorization", "Bearer x"),
+        ("cookie", "a=b"),
+    ];
+    assert_eq!(status(&form, "POST", &bearer, None).await, 302);
+    // ...but not one that would sign in with the browser's cookie.
+    let cookie = [
+        ("sec-fetch-site", "same-site"),
+        ("cookie", "blok_session=t"),
+    ];
+    assert_eq!(status(&form, "POST", &cookie, None).await, 403);
+    let own = [
+        ("sec-fetch-site", "same-origin"),
+        ("cookie", "blok_session=t"),
+    ];
+    assert_eq!(status(&form, "POST", &own, None).await, 302);
 }
 
 // --- Part 5: a first visit rendered on the server (BLOK 2's ssr tests). ---

@@ -71,8 +71,14 @@ pub async fn require_operator(
     {
         return next.run(req).await;
     }
+    let http = as_http_request(&req);
+    if blok_http::cross_site_cookie_write(&http) {
+        let message = "A page on another site sent this request.";
+        let body = json!({ "error": "cross_origin_request", "message": message });
+        return (StatusCode::FORBIDDEN, axum::Json(body)).into_response();
+    }
     let principal = match &guard.authenticator {
-        Some(auth) => auth.authenticate(&as_http_request(&req)).await,
+        Some(auth) => auth.authenticate(&http).await,
         None => None,
     };
     match principal {
@@ -113,10 +119,17 @@ fn refuse(status: StatusCode, error: &str) -> Response {
 /// The header the edge adds to every request it forwards (a Cloudflare Transform Rule).
 pub const ORIGIN_HEADER: &str = "x-blok-origin";
 
+/// The caller's address as Cloudflare saw it, sent on every request it forwards.
+pub const EDGE_CLIENT_HEADER: &str = "cf-connecting-ip";
+
 /// Middleware (`BLOK_ORIGIN_SECRET`): a request passes only with the edge's secret header, from
 /// the same machine, or to `/health`, `/ready` and `/metrics` (probes and the in-network scraper,
 /// which `/metrics` guards itself). The header is removed before the app sees it, so no workflow
 /// can read or log it. Anything else gets 403.
+///
+/// A request that carried the secret came through the edge, so its `CF-Connecting-IP` is the
+/// caller: it replaces `X-Forwarded-For`, whose last entry would otherwise be the edge's own
+/// address, shared by every caller that edge serves (`rateLimit`, `${request.ip}`).
 pub async fn require_origin(
     State(secret): State<Arc<Secret>>,
     mut req: Request,
@@ -125,6 +138,9 @@ pub async fn require_origin(
     let carried = req.headers_mut().remove(ORIGIN_HEADER).is_some_and(|v| {
         !secret.0.is_empty() && bool::from(v.as_bytes().ct_eq(secret.0.as_bytes()))
     });
+    if carried {
+        trust_edge_client(req.headers_mut());
+    }
     if carried || origin_exempt(req.uri().path()) || from_loopback(&req) {
         return next.run(req).await;
     }
@@ -136,6 +152,20 @@ pub async fn require_origin(
         })),
     )
         .into_response()
+}
+
+/// Puts the edge's `CF-Connecting-IP` in `X-Forwarded-For` as its only entry, when it is an
+/// address; else leaves the headers as they came.
+fn trust_edge_client(headers: &mut axum::http::HeaderMap) {
+    let client = headers
+        .get(EDGE_CLIENT_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<std::net::IpAddr>().ok());
+    if let Some(ip) = client
+        && let Ok(value) = axum::http::HeaderValue::from_str(&ip.to_string())
+    {
+        headers.insert("x-forwarded-for", value);
+    }
 }
 
 fn origin_exempt(path: &str) -> bool {
@@ -212,7 +242,29 @@ fn without_secure(line: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::Secret;
+    use super::{Secret, trust_edge_client};
+    use axum::http::{HeaderMap, HeaderValue};
+
+    #[test]
+    fn the_edges_client_address_replaces_the_forwarded_chain() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("203.0.113.9, 172.70.1.1"),
+        );
+        headers.insert(
+            "cf-connecting-ip",
+            HeaderValue::from_static(" 198.51.100.7 "),
+        );
+        trust_edge_client(&mut headers);
+        assert_eq!(headers["x-forwarded-for"], "198.51.100.7");
+
+        let mut junk = HeaderMap::new();
+        junk.insert("x-forwarded-for", HeaderValue::from_static("172.70.1.1"));
+        junk.insert("cf-connecting-ip", HeaderValue::from_static("not-an-ip"));
+        trust_edge_client(&mut junk);
+        assert_eq!(junk["x-forwarded-for"], "172.70.1.1");
+    }
 
     #[test]
     fn dev_cookies_drop_secure_but_a_samesite_none_one() {

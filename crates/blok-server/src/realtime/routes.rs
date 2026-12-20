@@ -109,6 +109,13 @@ pub fn realtime_router(cfg: RealtimeRouterConfig) -> Router {
         .with_state(Arc::new(cfg))
 }
 
+/// A page on another site opened this with the browser's cookie (cross-site WebSocket hijacking).
+fn cross_site() -> Response {
+    let message = "A page on another site opened this channel.";
+    let body = serde_json::json!({ "error": "cross_origin_request", "message": message });
+    (StatusCode::FORBIDDEN, axum::Json(body)).into_response()
+}
+
 async fn resolve_subject(
     cfg: &RealtimeRouterConfig,
     headers: &HeaderMap,
@@ -138,6 +145,9 @@ async fn resolve_subject(
         headers: map,
         ..HttpRequest::default()
     };
+    if blok_http::cross_site_cookie_use(&http_req) {
+        return Err(cross_site());
+    }
 
     if let Some(auth) = &cfg.authenticator {
         match auth.authenticate(&http_req).await {
