@@ -87,8 +87,14 @@ fn data_class(def: &Def) -> String {
             let _ = writeln!(puts, "        if ({name} != null) {put}");
         }
     }
+    // Kotlin refuses a data class with no constructor parameter.
+    let kind = if params.is_empty() {
+        "class"
+    } else {
+        "data class"
+    };
     format!(
-        "data class {name}(\n{params}\n) : BlokShape {{\n    override fun toMap(): Map<String, Any?> = buildMap {{\n{puts}    }}\n\n    companion object {{\n        fun from(raw: Any?): {name} {{\n            val m = BlokTypes.map(raw) ?: emptyMap()\n            return {name}({args})\n        }}\n    }}\n}}\n\n",
+        "{kind} {name}(\n{params}\n) : BlokShape {{\n    override fun toMap(): Map<String, Any?> = buildMap {{\n{puts}    }}\n\n    companion object {{\n        fun from(raw: Any?): {name} {{\n            val m = BlokTypes.map(raw) ?: emptyMap()\n            return {name}({args})\n        }}\n    }}\n}}\n\n",
         name = def.name,
         params = params.join(",\n"),
         args = args.join(", ")
@@ -166,8 +172,13 @@ fn connections(model: &Model) -> String {
             format!("BlokTypes.strings(m[{}]){bang}", lit(&p.key))
         })
         .collect();
+    let kind = if params.is_empty() {
+        "class"
+    } else {
+        "data class"
+    };
     format!(
-        "/** Each declared connection's fields, by handle: `Connections.from(ctx[\"connections\"])`. */\ndata class Connections(\n{}\n) {{\n    companion object {{\n        fun from(raw: Any?): Connections {{\n            val m = BlokTypes.map(raw) ?: emptyMap()\n            return Connections({})\n        }}\n    }}\n}}\n\n",
+        "/** Each declared connection's fields, by handle: `Connections.from(ctx[\"connections\"])`. */\n{kind} Connections(\n{}\n) {{\n    companion object {{\n        fun from(raw: Any?): Connections {{\n            val m = BlokTypes.map(raw) ?: emptyMap()\n            return Connections({})\n        }}\n    }}\n}}\n\n",
         params.join(",\n"),
         args.join(", ")
     )
