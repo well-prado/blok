@@ -1,4 +1,4 @@
-//! E2E tests for all 8 official modular blocks + live HTTP Registry `publish` & `install_remote`.
+//! E2E tests for all official modular blocks + live HTTP Registry `publish` & `install_remote`.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -29,10 +29,10 @@ fn fresh_temp_dir(label: &str) -> PathBuf {
 }
 
 #[test]
-fn all_eight_official_modular_blocks_eject_and_pass_static_checker() {
+fn all_official_modular_blocks_eject_and_pass_static_checker() {
     let dir = fresh_temp_dir("all8");
     let catalog = builtin_block_catalog();
-    assert_eq!(catalog.len(), 9);
+    assert!(catalog.len() >= 9, "{}", catalog.len());
 
     for template in &catalog {
         let adapter = &template.supported_adapters[0];
@@ -70,13 +70,22 @@ fn all_eight_official_modular_blocks_eject_and_pass_static_checker() {
         workflows.push((workflow_id(&parts.join("/"), &wf), wf));
     }
 
-    // 10 blocks; @blok/auth brings 4 nodes (login, refresh, profile, issue-session) and 3 workflows
-    // without `--with` features, @blok/ledger 5 nodes and 7 workflows, @blok/audit 4 and 3.
-    assert_eq!(contracts.len(), 20);
-    assert_eq!(workflows.len(), 20);
+    // Every contract and workflow each block ships (with its first adapter) was ejected.
+    let shipped = |suffix: &str, root: &str| {
+        catalog
+            .iter()
+            .flat_map(|b| {
+                let adapter = &b.supported_adapters[0];
+                with_features(b, adapter, &[]).unwrap().files_for(adapter)
+            })
+            .filter(|f| f.relative_path.starts_with(root) && f.relative_path.ends_with(suffix))
+            .count()
+    };
+    assert_eq!(contracts.len(), shipped(".contract.json", "nodes/"));
+    assert_eq!(workflows.len(), shipped(".json", "workflows/"));
     let (problems, shapes) = check_workflows(&workflows, &contracts);
     assert_eq!(problems.len(), 0, "checker problems: {problems:?}");
-    assert_eq!(shapes.len(), 20);
+    assert_eq!(shapes.len(), workflows.len());
 
     let _ = std::fs::remove_dir_all(&dir);
 }

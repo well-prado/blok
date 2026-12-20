@@ -13,6 +13,18 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **`@blok/ledger` 1.0.0 (ADR 0042, BLOK-84).** A double-entry ledger in the project database:
+  `ledger/post@1` (lines summing to zero per currency, idempotent by key, optional per-line
+  `floor` checked atomically against the available balance), `ledger/balance@1` (balance, held,
+  available, `asOf`), `ledger/hold@1`, `ledger/release@1` (release or capture, settles once) and
+  `ledger/entries@1` (keyset-paged statement). Balances are always `SUM` of entries. Admin routes
+  that move money require an `Idempotency-Key` and are rate limited.
+- **`@blok/audit` 1.0.0 (ADR 0042, BLOK-82).** An append-only, hash-chained audit trail:
+  `audit/append@1` (gap-free sequence per stream, one write per step), `audit/seal@1` (cron),
+  `audit/verify@1` (names the first altered, missing or truncated event) and `audit/query@1`.
+- **`@blok/flags` 1.0.0 (ADR 0042, BLOK-83).** Feature flags in the project database:
+  `flags/evaluate@1` (rules per subject, team or attribute, then a stable percentage rollout by
+  `sha256(key:subject)`), `flags/set@1`, `flags/list@1`.
 - **`@blok/auth` 3.0.0 (ADR 0042, BLOK-81, BLOK-58).** `auth/issue-session@1` opens a session (the
   15-minute access token and single-use refresh token of `auth/verify-credentials@1`, same claims
   and `kid`) for a user the workflow already verified, by `userId` or `email`, with

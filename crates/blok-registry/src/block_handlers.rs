@@ -1,4 +1,4 @@
-//! Production-grade, zero-dependency Node.js/Bun portable handlers for the 8 official Layer 2 blocks.
+//! Production-grade, zero-dependency Node.js/Bun portable handlers for the official Layer 2 blocks.
 //!
 //! Each ejected `.mjs` handler uses only standard runtime built-ins (`node:crypto`, `node:fs`,
 //! `node:path`, `node:url`, `bun:sqlite` / `node:sqlite`, `fetch`) so it runs immediately in both

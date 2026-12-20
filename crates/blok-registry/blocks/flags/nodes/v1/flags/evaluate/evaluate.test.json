@@ -1,0 +1,39 @@
+{
+  "node": "flags/evaluate@1",
+  "setup": [
+    { "sql": "INSERT INTO blok_flags (key, enabled, value_json, default_json, rules_json, rollout_bp, created_at, updated_at) VALUES ('new-checkout', 1, 'true', 'false', '[{\"subjects\":[\"usr_5\"],\"value\":\"vip\"},{\"teams\":[\"team_beta\"],\"value\":\"beta\"},{\"attributes\":{\"plan\":[\"pro\",\"team\"]},\"value\":\"pro\"},{\"subjects\":[\"usr_5\"],\"value\":\"never\"}]', 5000, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')" },
+    { "sql": "INSERT INTO blok_flags (key, enabled, value_json, default_json, rules_json, rollout_bp, created_at, updated_at) VALUES ('off', 0, 'true', 'false', '[{\"subjects\":[\"usr_1\"],\"value\":true}]', 10000, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')" },
+    { "sql": "INSERT INTO blok_flags (key, enabled, value_json, default_json, rules_json, rollout_bp, created_at, updated_at) VALUES ('zero', 1, 'true', 'false', '[]', 0, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')" },
+    { "sql": "INSERT INTO blok_flags (key, enabled, value_json, default_json, rules_json, rollout_bp, created_at, updated_at) VALUES ('all', 1, '\"dark\"', '\"light\"', '[]', 10000, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')" }
+  ],
+  "cases": [
+    { "name": "the first matching rule wins, in order", "input": { "key": "new-checkout", "subject": "usr_5", "teams": ["team_beta"], "attributes": { "plan": "pro" } },
+      "expect": { "output": { "key": "new-checkout", "value": "vip", "reason": "rule", "rule": 0, "bucket": 9703 } } },
+    { "name": "a team rule matches any of the subject's teams", "input": { "key": "new-checkout", "subject": "usr_6", "teams": ["team_a", "team_beta"] },
+      "expect": { "output": { "value": "beta", "reason": "rule", "rule": 1 } } },
+    { "name": "an attribute rule matches one of its listed values", "input": { "key": "new-checkout", "subject": "usr_6", "attributes": { "plan": "team" } },
+      "expect": { "output": { "value": "pro", "reason": "rule", "rule": 2 } } },
+    { "name": "no rule and a bucket above the rollout answer the default", "input": { "key": "new-checkout", "subject": "usr_6", "attributes": { "plan": "free" } },
+      "expect": { "output": { "value": false, "reason": "default", "bucket": 9074 } } },
+    { "name": "a bucket below the rollout turns the subject on", "input": { "key": "new-checkout", "subject": "usr_2" },
+      "expect": { "output": { "value": true, "reason": "rollout", "bucket": 3227 } } },
+    { "name": "the bucket is the same on every call: sha256(key:subject) mod 10000", "input": { "key": "new-checkout", "subject": "usr_2", "teams": ["team_a"], "attributes": { "plan": "free" } },
+      "expect": { "output": { "value": true, "reason": "rollout", "bucket": 3227 } } },
+    { "name": "a preview with the same key buckets the subject the same way", "input": { "key": "new-checkout", "subject": "usr_2", "flag": { "enabled": true, "rollout": 32.27 } },
+      "expect": { "output": { "value": false, "reason": "default", "bucket": 3227 } } },
+    { "name": "a preview just above the bucket turns it on", "input": { "key": "new-checkout", "subject": "usr_2", "flag": { "enabled": true, "rollout": 32.28, "value": "beta" } },
+      "expect": { "output": { "value": "beta", "reason": "rollout", "bucket": 3227 } } },
+    { "name": "rollout 0 turns no one on", "input": { "key": "zero", "subject": "usr_2" },
+      "expect": { "output": { "value": false, "reason": "default" } } },
+    { "name": "rollout 100 turns everyone on, with any JSON value", "input": { "key": "all", "subject": "usr_6" },
+      "expect": { "output": { "value": "dark", "reason": "rollout" } } },
+    { "name": "a disabled flag answers its default, even to a matching rule", "input": { "key": "off", "subject": "usr_1" },
+      "expect": { "output": { "value": false, "reason": "disabled" } } },
+    { "name": "an unknown flag is not_found", "input": { "key": "missing", "subject": "usr_1" },
+      "expect": { "error": "not_found" } },
+    { "name": "an unknown flag answers the fallback the step passes", "input": { "key": "missing", "subject": "usr_1", "fallback": false },
+      "expect": { "output": { "value": false, "reason": "unknown" } } },
+    { "name": "a preview with a rule that matches nothing by design is refused", "input": { "key": "x", "subject": "usr_1", "flag": { "enabled": true, "rollout": 0, "rules": [{ "value": true }] } },
+      "expect": { "error": "invalid_rules" } }
+  ]
+}

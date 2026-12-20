@@ -1,4 +1,4 @@
-//! Official modular block catalog (8 ejectable source blocks).
+//! Official modular block catalog (11 ejectable source blocks).
 //!
 //! Each block ejects clean, 100% editable JSON workflows + node contracts passing `blokctl check`
 //! and `OpenAPI` 3.1 generation out of the box.
@@ -19,7 +19,7 @@ use crate::block_handlers::{
 use crate::block_sql as sql;
 use crate::layer2::{BlockFile, BlockTemplate};
 
-/// Built-in modular block catalog (8 official blocks).
+/// Built-in modular block catalog (11 official blocks).
 pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
     vec![
         auth_block_template("3.0.0"),
@@ -32,6 +32,7 @@ pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
         teams_block_template("3.0.0"),
         ledger_block_template("1.0.0"),
         audit_block_template("1.0.0"),
+        flags_block_template("1.0.0"),
     ]
 }
 
@@ -631,6 +632,38 @@ fn audit_block_template(version: &str) -> BlockTemplate {
     )
 }
 
+/// `@blok/flags` (ADR 0042): feature flags in the project database, per subject, team, attribute
+/// and stable percentage. Its sources are the files under `blocks/flags/`, the tree the app gets.
+fn flags_block_template(version: &str) -> BlockTemplate {
+    macro_rules! flags_file {
+        ($path:literal) => {
+            ($path, include_str!(concat!("../blocks/flags/", $path)))
+        };
+    }
+    block(
+        "@blok/flags",
+        "flags",
+        version,
+        "Feature flags in the project database: rules per user, team or attribute and a stable percentage rollout.",
+        &["sql", "drizzle"],
+        &[
+            flags_file!("migrations/blok_flags.sql"),
+            flags_file!("nodes/v1/flags/evaluate/evaluate.contract.json"),
+            flags_file!("nodes/v1/flags/evaluate/evaluate.mjs"),
+            flags_file!("nodes/v1/flags/evaluate/evaluate.test.json"),
+            flags_file!("nodes/v1/flags/set/set.contract.json"),
+            flags_file!("nodes/v1/flags/set/set.mjs"),
+            flags_file!("nodes/v1/flags/set/set.test.json"),
+            flags_file!("nodes/v1/flags/list/list.contract.json"),
+            flags_file!("nodes/v1/flags/list/list.mjs"),
+            flags_file!("nodes/v1/flags/list/list.test.json"),
+            flags_file!("workflows/v1/flags/evaluate/evaluate.json"),
+            flags_file!("workflows/v1/flags/set/set.json"),
+            flags_file!("workflows/v1/flags/list/list.json"),
+        ],
+    )
+}
+
 const AUTH_VERIFY_CONTRACT: &str = r#"{
   "id": "auth/verify-credentials@1",
   "description": "Verifies email/password credentials against the {{ADAPTER}} user store. Unknown emails are refused unless the step passes allowSignup: true. Returns a 15-minute access token and a single-use refresh token (auth/refresh@1) for a 30-day session. Signs HS256 tokens with the jwt connection: `blokctl serve` binds it to its BLOK_JWT_SECRET unless the project binds its own. Without it (`blokctl dev`) it returns a dev: token, which only `blokctl dev` accepts.",
@@ -1219,7 +1252,7 @@ mod tests {
                     assert!(
                         effects.contains(&Value::from("db"))
                             || effects.contains(&Value::from("db.read")),
-                        "{contract_path} ({adapter}) uses ctx.sql without effects: [\"db\"]"
+                        "{contract_path} ({adapter}) uses ctx.sql without effects: [\"db\"] or [\"db.read\"]"
                     );
                     assert!(!declared_connections(&contract).contains_key("db"));
                 }
@@ -1235,8 +1268,8 @@ mod tests {
             }
         }
         // sql + drizzle: auth 13 nodes x2; sql: billing, notifications, webhooks; sql + nats: queue x2;
-        // sql + drizzle: teams x2; ledger 5 nodes x2; audit 4 nodes x2.
-        assert_eq!(host_sql_variants, 26 + 3 + 2 + 2 + 10 + 8);
+        // sql + drizzle: teams x2; ledger 5 nodes x2; audit 4 nodes x2; flags 3 nodes x2.
+        assert_eq!(host_sql_variants, 26 + 3 + 2 + 2 + 10 + 8 + 6);
     }
 
     #[test]
@@ -1555,6 +1588,57 @@ mod tests {
             assert!(http["rateLimit"]["limit"].is_u64(), "{path}");
         }
         assert_eq!(writes, 4);
+    }
+
+    /// `@blok/flags` ejects its table as a numbered migration after the app's own, and no handler
+    /// runs DDL (ADR 0042); every node carries its test file and its workflow guards its routes.
+    #[test]
+    fn flags_block_ejects_with_its_migration_and_no_ddl_in_handlers() {
+        let dir = std::env::temp_dir().join(format!("blok-flags-eject-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("migrations")).unwrap();
+        std::fs::write(
+            dir.join("migrations/0001_app.sql"),
+            "CREATE TABLE a (id TEXT);",
+        )
+        .unwrap();
+        let flags = find_builtin_block("@blok/flags").unwrap();
+        assert_eq!(flags.version, "1.0.0");
+        for adapter in &flags.supported_adapters {
+            for (path, content) in rendered(&flags, adapter, ".mjs") {
+                let upper = content.to_uppercase();
+                for ddl in ["CREATE TABLE", "ALTER TABLE", "DROP TABLE", "CREATE INDEX"] {
+                    assert!(!upper.contains(ddl), "{path} ({adapter}) runs {ddl}");
+                }
+                let test = path.replace(".mjs", ".test.json");
+                let raw = file(&flags, adapter, &test);
+                let parsed: Value = serde_json::from_str(&raw).unwrap();
+                assert!(
+                    parsed["cases"].as_array().is_some_and(|c| !c.is_empty()),
+                    "{test}"
+                );
+            }
+        }
+        let report = add_block(&dir, &flags, "sql", false).unwrap();
+        let migration = "migrations/0002_blok_flags.sql";
+        assert!(
+            report.written_files.contains(&migration.to_owned()),
+            "{:?}",
+            report.written_files
+        );
+        let sql = std::fs::read_to_string(dir.join(migration)).unwrap();
+        assert!(sql.contains("CREATE TABLE IF NOT EXISTS blok_flags"));
+        let set = std::fs::read_to_string(dir.join("workflows/v1/flags/set/set.json")).unwrap();
+        let set: Value = serde_json::from_str(&set).unwrap();
+        assert_eq!(
+            set["trigger"]["http"]["auth"]["roles"],
+            serde_json::json!(["admin"])
+        );
+        let contract =
+            std::fs::read_to_string(dir.join("nodes/v1/flags/evaluate/evaluate.contract.json"))
+                .unwrap();
+        assert!(contract.contains("(sql adapter)") && !contract.contains("{{ADAPTER}}"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A project that ejected a data block with `--db sql` before ADR 0020 got the handlers that
