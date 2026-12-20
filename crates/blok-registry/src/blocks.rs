@@ -30,6 +30,7 @@ pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
         mail_block_template("1.1.0"),
         webhooks_block_template("2.3.0"),
         teams_block_template("2.2.0"),
+        audit_block_template("1.0.0"),
     ]
 }
 
@@ -472,6 +473,44 @@ fn teams_block_template(version: &str) -> BlockTemplate {
                 TEAMS_CREATE_WORKFLOW,
             ),
         ],
+    )
+}
+
+/// `@blok/audit` (ADR 0042): an append-only, hash-chained audit trail. Its sources are the files
+/// under `blocks/audit/`, the tree the app gets; its table is a migration, never DDL in a handler.
+fn audit_block_template(version: &str) -> BlockTemplate {
+    macro_rules! audit_files {
+        ($($path:literal),* $(,)?) => {
+            [$(($path, include_str!(concat!("../blocks/audit/", $path)))),*]
+        };
+    }
+    let files = audit_files![
+        "migrations/blok_audit.sql",
+        "lib/audit/module.json",
+        "lib/audit/chain.mjs",
+        "nodes/v1/audit/append/append.contract.json",
+        "nodes/v1/audit/append/append.mjs",
+        "nodes/v1/audit/append/append.test.json",
+        "nodes/v1/audit/seal/seal.contract.json",
+        "nodes/v1/audit/seal/seal.mjs",
+        "nodes/v1/audit/seal/seal.test.json",
+        "nodes/v1/audit/verify/verify.contract.json",
+        "nodes/v1/audit/verify/verify.mjs",
+        "nodes/v1/audit/verify/verify.test.json",
+        "nodes/v1/audit/query/query.contract.json",
+        "nodes/v1/audit/query/query.mjs",
+        "nodes/v1/audit/query/query.test.json",
+        "workflows/v1/audit/events/events.json",
+        "workflows/v1/audit/verify/verify.json",
+        "workflows/v1/audit/seal/seal.json",
+    ];
+    block(
+        "@blok/audit",
+        "audit",
+        version,
+        "Append-only, hash-chained audit trail: who changed what, sealed by cron, verified on demand.",
+        &["sql", "drizzle"],
+        &files,
     )
 }
 
@@ -1051,7 +1090,8 @@ mod tests {
                     host_sql_variants += 1;
                     assert_ne!(adapter, "memory", "{contract_path}");
                     assert!(
-                        effects.contains(&Value::from("db")),
+                        effects.contains(&Value::from("db"))
+                            || effects.contains(&Value::from("db.read")),
                         "{contract_path} ({adapter}) uses ctx.sql without effects: [\"db\"]"
                     );
                     assert!(!declared_connections(&contract).contains_key("db"));
@@ -1068,8 +1108,8 @@ mod tests {
             }
         }
         // sql + drizzle: auth 3 nodes x2; sql: billing, notifications, webhooks; sql + nats: queue x2;
-        // sql + drizzle: teams x2.
-        assert_eq!(host_sql_variants, 6 + 3 + 2 + 2);
+        // sql + drizzle: teams x2; sql + drizzle: audit 4 nodes x2.
+        assert_eq!(host_sql_variants, 6 + 3 + 2 + 2 + 8);
     }
 
     #[test]
@@ -1236,6 +1276,53 @@ mod tests {
         )
         .unwrap();
         assert!(handler.contains("ctx.sql(") && !handler.contains("sqlite"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `@blok/audit` ejects its table as a numbered migration after the app's own, its shared chain
+    /// module, a test beside every contract, and handlers that never run DDL (ADR 0042).
+    #[test]
+    fn audit_ejects_its_migration_module_and_tests() {
+        let dir = std::env::temp_dir().join(format!("blok-audit-eject-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("migrations")).unwrap();
+        std::fs::write(
+            dir.join("migrations/0001_orders.sql"),
+            "CREATE TABLE o (id TEXT);",
+        )
+        .unwrap();
+        let audit = find_builtin_block("@blok/audit").unwrap();
+        assert_eq!(audit.version, "1.0.0");
+        let report = add_block(&dir, &audit, "sql", false).unwrap();
+        let written = &report.written_files;
+        assert!(
+            written.contains(&"migrations/0002_blok_audit.sql".to_owned()),
+            "{written:?}"
+        );
+        let migration =
+            std::fs::read_to_string(dir.join("migrations/0002_blok_audit.sql")).unwrap();
+        for table in ["blok_audit_events", "blok_audit_seals"] {
+            assert!(migration.contains(&format!("CREATE TABLE IF NOT EXISTS {table}")));
+        }
+        assert!(migration.contains("ON blok_audit_events (stream, seq)"));
+        assert!(dir.join("lib/audit/chain.mjs").is_file());
+        for node in ["append", "seal", "verify", "query"] {
+            let folder = dir.join(format!("nodes/v1/audit/{node}"));
+            assert!(folder.join(format!("{node}.test.json")).is_file(), "{node}");
+            let handler = std::fs::read_to_string(folder.join(format!("{node}.mjs"))).unwrap();
+            assert!(
+                !handler.to_uppercase().contains("CREATE TABLE"),
+                "{node} runs DDL"
+            );
+            let contract: Value = serde_json::from_str(
+                &std::fs::read_to_string(folder.join(format!("{node}.contract.json"))).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                contract["output"]["additionalProperties"],
+                Value::Bool(false)
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

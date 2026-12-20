@@ -1,0 +1,26 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "AuditVerify",
+  "description": "Recomputes the audit hash chain (one stream with ?stream=, else all) and answers ok or the first broken event (admins only).",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/audit/verify",
+      "auth": { "mode": "required", "roles": ["admin"] },
+      "query": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": { "stream": { "type": "string" } }
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "chain",
+      "node": "audit/verify@1",
+      "inputs": { "stream": "${request.query.stream}" }
+    }
+  ],
+  "result": "${chain}"
+}
