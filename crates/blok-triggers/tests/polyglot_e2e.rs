@@ -100,6 +100,7 @@ async fn exercise(
         lang,
         node_id: NODE_ID.to_owned(),
         path: path.clone(),
+        types: None,
     }];
     let workers = prepare_poly_workers(&dir, &handlers).await;
     let launch = match workers.get(&lang) {
@@ -383,6 +384,7 @@ async fn rust_pool(
         lang,
         node_id: "demo/wait@1".to_owned(),
         path: path.clone(),
+        types: None,
     }];
     let workers = prepare_poly_workers(&dir, &handlers).await;
     let Some(Ok(launch)) = workers.get(&PolyLang::Rust) else {
@@ -536,6 +538,7 @@ pub fn execute(input: Ask, ctx: Value) -> Result<Answer, NodeError> {
             lang,
             node_id: id.to_owned(),
             path,
+            types: None,
         });
     }
     let workers = prepare_poly_workers(&dir, &handlers).await;

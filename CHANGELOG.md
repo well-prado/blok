@@ -11,6 +11,20 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **Every polyglot handler is typed by its contract (BLOK-91).** From the same schema walk as
+  `.blok/node.d.ts`, `blokctl check` writes each node's input, output, error codes and connections
+  to `.blok/types/<lang>/<domain>/<name>_v<major>/`, and a compiled worker (`blokctl build`, `dev`,
+  the `deploy init` image stages) builds them beside the handler, so a handler that reads a field
+  its contract does not have fails the build with the compiler's message on its own file. Go
+  (`func Execute(input Input, ctx map[string]any) (Output, error)`, `Fail(ErrX, msg)`) and Java
+  (`static Output execute(Input input, Map<String, Object> ctx)`, `ErrorCode.X.fail(msg)`) take the
+  typed signature or the map one; Kotlin, C# and Swift decode with `Input.from(input)` and Dart with
+  `Input.fromJson(input)` (importing `.blok/types/dart/<node>/types.dart`); PHP, Ruby and Elixir get
+  PHPStan array shapes, RBS and typespecs. A handler that already declares an `Input` of its own
+  builds as before.
+
 ## [3.0.0-beta.10] — 2026-12-20
 
 Security hardening for apps on the open internet (SSRF, CSRF on cookie writes, guarded block routes, realtime channel authorization, deployment protection, replayed webhooks refused), the caller's address kept out of runs that never read it, `onError` that waits for a durable step's last attempt, page apps that work end to end, `"body"` schemas on http triggers, 55 more standard library nodes with `blokctl test --builtin`, and `blokctl cloud domains` / `cloud verify` for BLOK Cloud.

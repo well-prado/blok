@@ -9,7 +9,7 @@ use std::path::Path;
 use blok_domain::BlokError;
 
 use super::build::{self, Job, Step, Tree, path_str, read_handler};
-use super::{PolyHandler, PolyLang, set_package, tool};
+use super::{PolyHandler, PolyLang, set_package, tool, types};
 use crate::local_worker::WorkerLaunch;
 
 const JVM_WORKER: &str = include_str!("shims/BlokWorker.java");
@@ -35,25 +35,12 @@ pub(super) async fn java(
     .to_vec();
     javac_args.push("BlokWorker.java".to_owned());
     for (i, handler) in handlers.iter().enumerate() {
-        let source = read_handler(handler)?;
-        let class = java_class_name(&source).ok_or_else(|| {
-            build::error(
-                lang,
-                "invalid_handler",
-                format!(
-                    "{} must declare a class with `static Object execute(Map<String, Object> input, Map<String, Object> ctx)`",
-                    handler.path.display()
-                ),
-            )
-        })?;
-        let rel = format!("src/h{i}/{class}.java");
-        tree.handler_copy(
-            rel.clone(),
-            set_package(&source, &format!("package h{i};")),
-            &handler.path,
+        let package = java_handler(&mut tree, &mut javac_args, i, handler)?;
+        let _ = writeln!(
+            registry,
+            "{}\t{package}.BlokEntry",
+            path_str(lang, &handler.path)?
         );
-        javac_args.push(rel);
-        let _ = writeln!(registry, "{}\th{i}.{class}", path_str(lang, &handler.path)?);
     }
     tree.file("BlokWorker.java", JVM_WORKER);
     tree.file("registry.tsv", registry);
@@ -70,6 +57,48 @@ pub(super) async fn java(
     jvm_launch(&job, &job.path("classes")?)
 }
 
+/// Adds handler `i` to the tree with its generated types and entry (`h<i>.BlokEntry`, which runs
+/// its `execute`, typed or on maps); answers its package.
+fn java_handler(
+    tree: &mut Tree,
+    javac_args: &mut Vec<String>,
+    i: usize,
+    handler: &PolyHandler,
+) -> Result<String, BlokError> {
+    let lang = PolyLang::Java;
+    let source = read_handler(handler)?;
+    let class = java_class_name(&source).ok_or_else(|| {
+        build::error(
+            lang,
+            "invalid_handler",
+            format!(
+                "{} must declare a class with `static Object execute(Map<String, Object> input, Map<String, Object> ctx)`",
+                handler.path.display()
+            ),
+        )
+    })?;
+    let package = format!("h{i}");
+    let typed = types::for_build(handler, &source);
+    let mut generated = typed.map_or_else(Vec::new, |t| types::type_files(lang, t, Some(&package)));
+    generated.push((
+        "BlokEntry.java".to_owned(),
+        types::java_entry(&package, &class, typed.is_some()),
+    ));
+    for (name, text) in generated {
+        let rel = format!("src/{package}/{name}");
+        tree.file(rel.clone(), text);
+        javac_args.push(rel);
+    }
+    let rel = format!("src/{package}/{class}.java");
+    tree.handler_copy(
+        rel.clone(),
+        set_package(&source, &format!("package {package};")),
+        &handler.path,
+    );
+    javac_args.push(rel);
+    Ok(package)
+}
+
 /// Kotlin handlers are top-level `fun execute(input, ctx)` files; `src/h<i>/handler.kt` compiles to
 /// the facade class `h<i>.HandlerKt`.
 pub(super) async fn kotlin(
@@ -80,7 +109,13 @@ pub(super) async fn kotlin(
     let mut tree = Tree::default();
     let mut registry = String::new();
     for (i, handler) in handlers.iter().enumerate() {
-        let source = set_package(&read_handler(handler)?, &format!("package h{i}"));
+        let source = read_handler(handler)?;
+        if let Some(types) = types::for_build(handler, &source) {
+            for (name, text) in types::type_files(lang, types, Some(&format!("h{i}"))) {
+                tree.file(format!("src/h{i}/{name}"), text);
+            }
+        }
+        let source = set_package(&source, &format!("package h{i}"));
         tree.handler_copy(format!("src/h{i}/handler.kt"), source, &handler.path);
         let _ = writeln!(
             registry,

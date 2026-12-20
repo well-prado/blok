@@ -68,6 +68,9 @@ end
 const GO: &str =
     "// Node implementation for {ID} (Go persistent worker, built into .blok/build/go/).
 // Standard library only; the package clause is rewritten at build time.
+// Typed from the contract (BLOK-91): `func Execute(input Input, ctx map[string]any) (Output, error)`
+// with Input, Output, ErrorCode constants and Fail(code, message) built beside this file
+// (see .blok/types/go/ after `blokctl check`).
 package handler
 
 // NodeError carries a code declared in the contract's \"errors\".
@@ -102,6 +105,7 @@ struct NodeError: Error {
     let message: String
 }
 
+// Typed from the contract (BLOK-91): `try Input.from(input)` and `try Output(..).toMap()` (see .blok/types/swift/).
 func execute(_ input: [String: Any], _ ctx: [String: Any]) throws -> Any {
     return [\"ok\": true, \"echo\": input]
 }
@@ -126,6 +130,8 @@ final class {CLS} {
         }
     }
 
+    // Typed from the contract (BLOK-91): `static Output execute(Input input, Map<String, Object> ctx)`,
+    // with the Input and Output records and ErrorCode.X.fail(message) (see .blok/types/java/).
     static Object execute(Map<String, Object> input, Map<String, Object> ctx) {
         return Map.of(\"ok\", true, \"echo\", input);
     }
@@ -138,6 +144,7 @@ const KOTLIN: &str =
 /** Thrown for business errors; `code` must be declared in the contract's \"errors\". */
 class NodeError(val code: String, message: String) : Exception(message)
 
+// Typed from the contract (BLOK-91): `Input.from(input)` and `Output(..).toMap()` (see .blok/types/kotlin/).
 fun execute(input: Map<String, Any?>, ctx: Map<String, Any?>): Any? =
     mapOf(\"ok\" to true, \"echo\" to input)
 ";
@@ -155,6 +162,7 @@ public sealed class NodeError(string code, string message) : Exception(message)
 
 public static class {CLS}
 {
+    // Typed from the contract (BLOK-91): `Input.From(input)`, and return an Output record (see .blok/types/csharp/).
     public static object Execute(JsonObject input, JsonObject ctx) =>
         new Dictionary<string, object?> { [\"ok\"] = true, [\"echo\"] = input };
 }
@@ -173,6 +181,8 @@ class NodeError implements Exception {
   String toString() => message;
 }
 
+// Typed from the contract (BLOK-91): import '<path to>/.blok/types/dart/<node>/types.dart', then
+// `Input.fromJson(input)` and `Output(..).toJson()`.
 Map<String, Object?> execute(Map<String, dynamic> input, Map<String, dynamic> ctx) {
   return {'ok': true, 'echo': input};
 }

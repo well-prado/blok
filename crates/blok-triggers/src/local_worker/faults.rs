@@ -175,6 +175,7 @@ async fn compiled(lang: PolyLang, holds: &'static [&'static str]) -> Option<Lang
         lang,
         node_id: HOLD.to_owned(),
         path: path.clone(),
+        types: None,
     };
     let workers = prepare_poly_workers(&project, &[handler]).await;
     let Some(Ok(launch)) = workers.get(&lang) else {

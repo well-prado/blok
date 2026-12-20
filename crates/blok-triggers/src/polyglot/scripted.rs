@@ -64,6 +64,13 @@ pub(super) async fn dart(
         );
     }
     let mut tree = Tree::default();
+    write_dart_types(build_dir, handlers, &mut tree)?;
+    for handler in handlers {
+        // `dart compile` names a handler by its path from the build dir: point it at the user's file.
+        if let Some(rel) = relative(build_dir, &handler.path) {
+            tree.origins.push((rel, handler.path.clone()));
+        }
+    }
     tree.file(
         "main.dart",
         DART_MAIN
@@ -86,4 +93,77 @@ pub(super) async fn dart(
         job.path("worker")?,
         Vec::<String>::new(),
     ))
+}
+
+/// Each handler's types go to `.blok/types/dart/<node>/types.dart`, which the handler imports by
+/// its relative path; the tree holds a copy so a contract change rebuilds the worker.
+fn write_dart_types(
+    build_dir: &Path,
+    handlers: &[&PolyHandler],
+    tree: &mut Tree,
+) -> Result<(), BlokError> {
+    let lang = PolyLang::Dart;
+    let Some(dot_blok) = build_dir.parent().and_then(Path::parent) else {
+        return Ok(());
+    };
+    for handler in handlers {
+        let Some(types) = handler.types.as_deref() else {
+            continue;
+        };
+        let dir = super::types_dir_name(&types.id);
+        for (name, text) in super::type_files(lang, types, None) {
+            let dest = dot_blok.join("types/dart").join(&dir).join(&name);
+            let written = dest
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(&dest, &text));
+            written.map_err(|e| {
+                build::error(
+                    lang,
+                    "node_build_failed",
+                    format!("write {}: {e}", dest.display()),
+                )
+            })?;
+            tree.file(format!("types/{dir}/{name}"), text);
+        }
+    }
+    Ok(())
+}
+
+/// `to` as a path relative to the directory `from` (`../../../nodes/v1/x/x.dart`).
+fn relative(from: &Path, to: &Path) -> Option<String> {
+    let from: Vec<_> = from.components().collect();
+    let to_parts: Vec<_> = to.components().collect();
+    let common = from
+        .iter()
+        .zip(&to_parts)
+        .take_while(|(a, b)| a == b)
+        .count();
+    if common == 0 {
+        return None;
+    }
+    let ups = std::iter::repeat_n("..".to_owned(), from.len() - common);
+    let downs = to_parts
+        .get(common..)?
+        .iter()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned());
+    Some(ups.chain(downs).collect::<Vec<_>>().join("/"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::relative;
+    use std::path::Path;
+
+    #[test]
+    fn a_handler_is_named_from_the_build_dir() {
+        assert_eq!(
+            relative(
+                Path::new("/p/.blok/build/dart"),
+                Path::new("/p/nodes/v1/x/x.dart")
+            )
+            .as_deref(),
+            Some("../../../nodes/v1/x/x.dart")
+        );
+    }
 }
