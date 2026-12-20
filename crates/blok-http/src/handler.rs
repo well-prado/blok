@@ -262,7 +262,7 @@ pub async fn answer(
     }
     let principal = match check_auth(binding, request, options).await {
         Ok(p) => p,
-        Err(auth_err) => return auth_err,
+        Err(auth_err) => return refused(auth_err, binding, request, options).await,
     };
     if let Some(limited) = limit(binding, principal.as_ref(), options) {
         return limited;
@@ -318,6 +318,23 @@ pub async fn answer(
     }
 }
 
+/// A request refused before its run: on a page app, a page route or Inertia visit goes to the
+/// login page or renders the error page rather than getting the JSON refusal.
+async fn refused(
+    ans: HttpAnswer,
+    binding: &HttpBinding,
+    request: &HttpRequest,
+    options: &AnswerOptions,
+) -> HttpAnswer {
+    let Some(setup) = &options.inertia else {
+        return ans;
+    };
+    let at = (setup.as_ref(), options.url.as_deref().unwrap_or("/"));
+    let log = options.log.as_ref();
+    let ans = inertia::refused(ans, binding.page.is_some(), request, at, log);
+    inertia::server_render(ans, setup, log).await
+}
+
 /// The run's `request`, with the caller's address as `ip` when it is known and the workflow reads
 /// it; a page route's also says which lazy props the visit asks for.
 pub(crate) fn payload(binding: &HttpBinding, request: &HttpRequest, ip: Option<&str>) -> Value {
@@ -342,6 +359,7 @@ pub(crate) fn respond(
     options: &AnswerOptions,
 ) -> HttpAnswer {
     let redirect = take_http_field(&mut out, "redirect");
+    let location = take_http_field(&mut out, "location");
     let page = take_http_field(&mut out, "page");
     let rules = take_http_object(&mut out, "props")
         .and_then(|v| serde_json::from_value::<PageProps>(Value::Object(v)).ok())
@@ -357,22 +375,27 @@ pub(crate) fn respond(
     if let Some(to) = redirect {
         return inertia::redirect(ans.headers, &to, request);
     }
+    if let Some(to) = location {
+        return inertia::location(ans.headers, &to, request);
+    }
     let Some(component) = page else {
         return ans;
     };
+    let mut shared_keys = Vec::new();
     if let Some(shared) = share {
         if ans.body.is_null() {
             ans.body = json!({});
         }
         if let Value::Object(props) = &mut ans.body {
             for (name, value) in shared {
+                shared_keys.push(name.clone());
                 props.entry(name).or_insert(value);
             }
         }
     }
     let setup = options.inertia.clone().unwrap_or_default();
     let url = options.url.as_deref().unwrap_or("/");
-    let at = inertia::Visit::of(request, &component);
+    let at = inertia::Visit::of(request, &component).with_shared(shared_keys);
     inertia::page(ans, &at, &rules, url, &setup, options.log.as_ref())
 }
 
