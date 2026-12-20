@@ -251,9 +251,18 @@ pub fn validate_auth_bindings(
 
 /// A browser request that would sign in with a cookie, not a token: another site's page could
 /// send it (CSRF), so a write is refused when it comes from another origin, as in a page app.
-/// A request with `Authorization` is not a browser's ambient credential and is left alone.
+/// A request with a `Bearer` token signs in by that token alone (the authenticator never falls
+/// back to the cookie), and no page on another site can make a browser send one. Any other
+/// `Authorization` (`Basic` a browser keeps for the site) is as ambient as the cookie.
 fn signs_in_by_cookie(request: &HttpRequest) -> bool {
-    request.headers.contains_key("cookie") && !request.headers.contains_key("authorization")
+    request.headers.contains_key("cookie") && bearer_token(request).is_none()
+}
+
+/// The token of an `Authorization: Bearer <token>` header.
+pub(crate) fn bearer_token(request: &HttpRequest) -> Option<&str> {
+    let header = crate::signature::header_first(&request.headers, "authorization")?;
+    let (scheme, token) = header.split_once(' ')?;
+    scheme.eq_ignore_ascii_case("bearer").then(|| token.trim())
 }
 
 /// True when `request` is a write that another site's page sent and that would sign in with the
@@ -848,6 +857,40 @@ mod tests {
             page: None,
             reads_ip: false,
         }
+    }
+
+    /// A browser keeps `Basic` credentials for a site (a staging site behind a password) and
+    /// sends them with another site's form post, next to the cookie: still a cookie write.
+    #[test]
+    fn only_a_bearer_token_lifts_the_cross_site_cookie_guard() {
+        let write = |auth: Option<&str>| {
+            let mut headers = BTreeMap::from([
+                (
+                    "cookie".to_owned(),
+                    HeaderValue::Single("blok_session=t".to_owned()),
+                ),
+                (
+                    "sec-fetch-site".to_owned(),
+                    HeaderValue::Single("cross-site".to_owned()),
+                ),
+            ]);
+            if let Some(auth) = auth {
+                headers.insert(
+                    "authorization".to_owned(),
+                    HeaderValue::Single(auth.to_owned()),
+                );
+            }
+            HttpRequest {
+                method: "POST".to_owned(),
+                headers,
+                ..HttpRequest::default()
+            }
+        };
+        assert!(cross_site_cookie_write(&write(None)));
+        assert!(cross_site_cookie_write(&write(Some("Basic dXNlcjpwYXNz"))));
+        assert!(cross_site_cookie_write(&write(Some("Bearer"))));
+        assert!(!cross_site_cookie_write(&write(Some("Bearer eyJ.x.y"))));
+        assert!(!cross_site_cookie_write(&write(Some("bearer eyJ.x.y"))));
     }
 
     #[test]

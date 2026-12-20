@@ -306,6 +306,45 @@ async fn a_rotated_secret_keeps_old_tokens_valid_until_it_is_dropped() {
     assert!(dropped.authenticate(&req).await.is_none());
 }
 
+/// A bearer token decides alone: when it fails, the browser's cookie does not sign the request
+/// in, or the cross-site write guard (which leaves a request with a bearer token alone) would
+/// be bypassed by any junk `Authorization: Bearer` next to the cookie.
+#[tokio::test]
+async fn a_failed_bearer_token_never_falls_back_to_the_cookie() {
+    let secret = b"cookie-secret-cookie-secret-cook".as_slice();
+    let auth = JwtAuthenticator::new(secret.to_vec()).with_clock(clock());
+    let good = hs256(secret, &json!({ "alg": "HS256" }), &claims(&json!({})));
+    let request = |pairs: &[(&str, String)]| HttpRequest {
+        headers: pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), HeaderValue::Single(v.clone())))
+            .collect(),
+        ..HttpRequest::default()
+    };
+    let cookie = ("cookie", format!("blok_session={good}"));
+    assert!(
+        auth.authenticate(&request(&[cookie.clone()]))
+            .await
+            .is_some()
+    );
+    let junk = ("authorization", "Bearer junk".to_owned());
+    assert!(
+        auth.authenticate(&request(&[junk, cookie.clone()]))
+            .await
+            .is_none()
+    );
+    let bearer = ("authorization", format!("Bearer {good}"));
+    assert!(auth.authenticate(&request(&[bearer])).await.is_some());
+    // `Basic` is not a token this authenticator reads: the cookie still signs in, and the
+    // cross-site guard treats the request as signed in by cookie.
+    let basic = ("authorization", "Basic dXNlcjpwYXNz".to_owned());
+    assert!(
+        auth.authenticate(&request(&[basic, cookie]))
+            .await
+            .is_some()
+    );
+}
+
 #[tokio::test]
 async fn jwks_keys_verify_rs256_and_es256_and_follow_rotation() {
     let (rsa, ec1, ec2) = (Rsa::load(), Ec::generate(), Ec::generate());
