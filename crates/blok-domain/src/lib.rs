@@ -10,6 +10,7 @@ pub mod contract;
 pub mod cron;
 pub mod error;
 pub mod expr;
+mod guard;
 pub mod http_guard;
 pub mod ids;
 pub mod ir;

@@ -46,7 +46,8 @@ pub async fn cmd_check(project_dir: &Path) -> Result<String, BlokError> {
             ErrorCategory::Validation,
         ));
     }
-    let note = stale_runs_note(project_dir, &loaded.workflows).await;
+    let note = stale_runs_note(project_dir, &loaded.workflows).await
+        + &crate::project::unchecked_keywords_note(&loaded);
     Ok(format!(
         "Check OK: {} workflow(s) validated against {} contract(s). Schema written to {}.\n{note}{isolation}",
         shapes.len(),

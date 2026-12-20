@@ -11,6 +11,34 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **JSON Schema `const` is checked (BLOK-141).** The validator read no `const`, so a `oneOf` of
+  `const` branches matched every branch ("matches more than one allowed schema") and a `const`
+  held nothing. `const` (null included), `uniqueItems`, `minProperties` and `maxProperties` are
+  now checked everywhere a schema is (contracts, `body`/`query` schemas, `validate/schema@1`), and
+  `blokctl check` warns, under "Schemas", about any other keyword in a contract (`not`, `if`,
+  `patternProperties`, ...), which the host does not check.
+- **`"default": null` is a default (BLOK-150).** It was read as no default; an absent field with
+  `"default": null` is now filled in with null.
+- **An `if` reads a missing path as null (BLOK-143).** `${x.list.0} != null` was true on an empty
+  list (a missing value did not equal null) and `${x.list.0.field}` failed the run with
+  `workflow_ref`. In a condition, a path that reads nothing (a missing key, an item past a list's
+  end, a field under a null) is now equal to `null` and unequal to anything else.
+- **`blokctl check` narrows by the `if` in force (BLOK-141, BLOK-145).** A step's `if`, a
+  `conditions` branch and the earlier parts of an `&&` prove a path is there (`!= null`, `==` a
+  value, an ordering, a bare `${flag}`), so a nullable `${x.id}` passes as a string under
+  `${x.id} != null`.
+- **A step reads a step its `if` may skip under the same `if` (BLOK-151).** `blokctl check`
+  refused every read of such a step but an object `result` key's; it now lets one through where
+  the `if` in force implies the skipped step's (the same condition, a stronger `&&`, or a
+  `!= null` test of its output), and in any `== null` / `!= null` test.
+- **`blokctl check` asks a status only for errors a step can raise (BLOK-144).** A contract can
+  name the inputs an error needs, `"errorInputs": { "unknown_timezone": ["timezone"] }`; `time/now`,
+  `time/add`, `time/diff` and `time/format` do, so a step that sets no `timezone` no longer needs a
+  status for `unknown_timezone` (`db/query` and `db/write` declare their `expect` the same way).
+  `blokctl check` refuses an `errorInputs` naming an error or input the contract lacks.
+
 ## [3.0.0-beta.10] — 2026-12-20
 
 Security hardening for apps on the open internet (SSRF, CSRF on cookie writes, guarded block routes, realtime channel authorization, deployment protection, replayed webhooks refused), the caller's address kept out of runs that never read it, `onError` that waits for a durable step's last attempt, page apps that work end to end, `"body"` schemas on http triggers, 55 more standard library nodes with `blokctl test --builtin`, and `blokctl cloud domains` / `cloud verify` for BLOK Cloud.

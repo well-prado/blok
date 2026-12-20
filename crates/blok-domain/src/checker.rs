@@ -10,8 +10,10 @@ use serde_json::Value;
 use crate::contract::{AuthMode, ConnectionRequirement, NodeContract};
 use crate::cron::{ScheduleError, next_run, parse_schedule, parse_time_zone};
 use crate::expr::{
-    Condition, ConditionRhs, TemplatePart, parse_condition, parse_template, whole_placeholder,
+    Condition, ConditionExpr, ConditionOp, ConditionRhs, TemplatePart, parse_condition,
+    parse_template, whole_placeholder,
 };
+use crate::guard::{implies, proven_present, strip_null};
 use crate::ids::{ErrorCode, StepName};
 use crate::ir::{
     Branch, Entry, HttpMethod, SignatureScheme, Step, Workflow, parse_duration_ms,
@@ -38,6 +40,8 @@ pub struct NodeShape {
     pub input: Option<JsonSchema>,
     pub output: Option<JsonSchema>,
     pub errors: Vec<String>,
+    /// Errors raised only when a step sets one of these inputs (the contract's `errorInputs`).
+    pub error_inputs: BTreeMap<String, Vec<String>>,
     pub effects: Vec<String>,
     pub connections: BTreeMap<String, ConnectionRequirement>,
 }
@@ -48,6 +52,7 @@ impl From<&NodeContract> for NodeShape {
             input: Some(contract.input.clone()),
             output: Some(contract.output.clone()),
             errors: contract.all_error_codes(),
+            error_inputs: contract.error_inputs.clone(),
             effects: contract.effects.clone(),
             connections: contract.connections.clone(),
         }
@@ -138,6 +143,7 @@ pub fn check_workflows(
                         input: Some(shape.input.clone()),
                         output: shape.output.clone(),
                         errors: shape.errors.clone(),
+                        error_inputs: BTreeMap::new(),
                         effects: Vec::new(),
                         connections: BTreeMap::new(),
                     });
@@ -258,9 +264,15 @@ struct WorkflowChecker<'a> {
     names: BTreeSet<String>,
     fails: BTreeMap<String, String>,
     returns: Option<JsonSchema>,
-    /// Steps an `if` may skip, by name: a key of an object `result` may still read one (a
-    /// page's deferred prop), since a key that reads nothing is left out.
-    skippable: Visible,
+    /// Steps an `if` may skip, by name, with that `if`: only what runs under the same or a
+    /// stronger condition reads one, or an `== null` / `!= null` test, or a key of an object
+    /// `result` (a page's deferred prop), since a key that reads nothing is left out.
+    guards: BTreeMap<String, (String, ConditionExpr)>,
+    /// The conditions known to hold where the checker is: the `if` of the step it checks, the
+    /// branch it is in, the earlier parts of an `&&` (BLOK-141, 145, 151).
+    context: Vec<ConditionExpr>,
+    /// Set while an object `result` is checked: its keys may read a skipped step.
+    skip_ok: bool,
 }
 
 impl<'a> WorkflowChecker<'a> {
@@ -287,7 +299,9 @@ impl<'a> WorkflowChecker<'a> {
             names: BTreeSet::new(),
             fails: BTreeMap::new(),
             returns: None,
-            skippable: Visible::new(),
+            guards: BTreeMap::new(),
+            context: Vec::new(),
+            skip_ok: false,
         }
     }
 
@@ -310,13 +324,9 @@ impl<'a> WorkflowChecker<'a> {
         let visible = self.walk(&self.workflow.steps, visible, true, true, false, lookup);
 
         if let Some(result) = &self.workflow.result {
-            let mut at_end = visible.clone();
-            if result.is_object() {
-                for (name, shape) in std::mem::take(&mut self.skippable) {
-                    at_end.entry(name).or_insert(shape);
-                }
-            }
-            self.returns = Some(self.check_value(result, None, &at_end, "result", LOOSE));
+            self.skip_ok = result.is_object();
+            self.returns = Some(self.check_value(result, None, &visible, "result", LOOSE));
+            self.skip_ok = false;
         } else if let Some(prev) = visible.get("prev") {
             self.returns.clone_from(prev);
         } else {
@@ -438,6 +448,8 @@ impl<'a> WorkflowChecker<'a> {
                     if let Some(cond) = &fail.condition {
                         self.check_if(cond, &visible, &at);
                     }
+                    let depth = self.context.len();
+                    self.assume(fail.condition.as_deref());
                     if let Some(msg) = &fail.message {
                         self.check_value(
                             &Value::String(msg.clone()),
@@ -447,6 +459,7 @@ impl<'a> WorkflowChecker<'a> {
                             LOOSE,
                         );
                     }
+                    self.context.truncate(depth);
                     if counts && !self.fails.contains_key(&fail.fail) {
                         self.fails
                             .insert(fail.fail.clone(), "a \"fail\" entry".to_owned());
@@ -524,14 +537,18 @@ impl<'a> WorkflowChecker<'a> {
             let steps = match branch {
                 Branch::If { condition, steps } => {
                     self.check_if(condition, visible, "conditions");
-                    steps
+                    (steps, Some(condition.as_str()))
                 }
                 Branch::Else { steps } => {
                     exhaustive = true;
-                    steps
+                    (steps, None)
                 }
             };
+            let (steps, guard) = steps;
+            let depth = self.context.len();
+            self.assume(guard);
             ends.push(self.walk(steps, visible.clone(), false, counts, in_tx, lookup));
+            self.context.truncate(depth);
         }
         let covered = exhaustive && ends.iter().all(|end| end.contains_key("prev"));
         let first_prev = ends.first().and_then(|e| e.get("prev")).cloned().flatten();
@@ -560,13 +577,7 @@ impl<'a> WorkflowChecker<'a> {
         let shape = lookup(&step.node);
         if let Some(found) = &shape {
             if counts {
-                for code in &found.errors {
-                    // Only a step that sets `expect` can fail with it (ADR 0027).
-                    if code == "sql_expect_failed" && !step.inputs.contains_key("expect") {
-                        continue;
-                    }
-                    self.fails.entry(code.clone()).or_insert_with(|| at.clone());
-                }
+                self.note_step_errors(&at, step, found);
             }
             if in_tx {
                 self.check_tx_step(&at, step, found);
@@ -579,6 +590,8 @@ impl<'a> WorkflowChecker<'a> {
             ));
         }
 
+        let depth = self.context.len();
+        self.assume(step.condition.as_deref());
         let inside = self.resolve_each_scope(step, visible, certain, &at);
         let given = self.check_step_inputs(step, shape.as_ref(), &inside, certain, &at);
 
@@ -609,16 +622,75 @@ impl<'a> WorkflowChecker<'a> {
             undo_scope.insert("error".to_owned(), Some(error_shape()));
             self.walk(undo, undo_scope, false, false, false, lookup);
         }
+        self.context.truncate(depth);
+        self.remember_step(step, visible, result_shape);
+    }
 
-        if step.condition.is_some() {
+    /// The errors a step can fail with: each its node declares, but one only some inputs raise
+    /// (`errorInputs`) when the step sets none of them; `sql_expect_failed` needs `expect` on any
+    /// node, as before `errorInputs` (ADR 0027).
+    fn note_step_errors(&mut self, at: &str, step: &Step, found: &NodeShape) {
+        for code in &found.errors {
+            let raised = match found.error_inputs.get(code) {
+                Some(inputs) => inputs.iter().any(|input| step.inputs.contains_key(input)),
+                None => code != "sql_expect_failed" || step.inputs.contains_key("expect"),
+            };
+            if raised {
+                self.fails
+                    .entry(code.clone())
+                    .or_insert_with(|| at.to_owned());
+            }
+        }
+    }
+
+    /// Makes a step's output readable after it; a step with an `if` keeps its guard, and is not
+    /// `prev`.
+    fn remember_step(&mut self, step: &Step, visible: &mut Visible, shape: Option<JsonSchema>) {
+        if let Some(cond) = &step.condition {
             if visible.contains_key("prev") {
                 visible.insert("prev".to_owned(), None);
             }
-            self.skippable.insert(step.name.clone(), result_shape);
+            if let Ok(parsed) = parse_condition(cond) {
+                self.guards
+                    .insert(step.name.clone(), (cond.clone(), parsed));
+            }
+            visible.insert(step.name.clone(), shape);
         } else {
-            visible.insert(step.name.clone(), result_shape.clone());
-            visible.insert("prev".to_owned(), result_shape);
+            visible.insert(step.name.clone(), shape.clone());
+            visible.insert("prev".to_owned(), shape);
         }
+    }
+
+    /// Takes `condition` as holding from here until the caller truncates `context` back.
+    fn assume(&mut self, condition: Option<&str>) {
+        if let Some(parsed) = condition.and_then(|c| parse_condition(c).ok()) {
+            self.context.push(parsed);
+        }
+    }
+
+    /// A read of a step its `if` may have skipped is refused unless the conditions in force
+    /// imply that `if` (BLOK-151).
+    fn check_ran(&mut self, root: &str, shown: &str, at: &str) {
+        if self.ran_here(root) {
+            return;
+        }
+        let guard = self.guards.get(root).map_or("", |(text, _)| text.as_str());
+        self.problems.push(format!(
+            "{at}: {shown} reads step \"{root}\", which may not have run at this point: its \"if\" ({guard}) may skip it. Give this an \"if\" that implies it, or test ${{{root}.<field>}} != null first."
+        ));
+    }
+
+    /// Whether `step`, which an `if` may skip, has surely run where the checker is.
+    fn ran_here(&self, step: &str) -> bool {
+        let Some((_, guard)) = self.guards.get(step) else {
+            return true;
+        };
+        implies(&self.context, guard)
+            || self
+                .context
+                .iter()
+                .flat_map(proven_present)
+                .any(|path| path.first().map(String::as_str) == Some(step))
     }
 
     fn check_tx_step(&mut self, at: &str, step: &Step, found: &NodeShape) {
@@ -896,35 +968,41 @@ impl<'a> WorkflowChecker<'a> {
     }
 
     fn shape_of(&mut self, target: &[String], visible: &Visible, at: &str) -> Option<JsonSchema> {
+        self.shape_of_in(target, visible, at, false)
+    }
+
+    /// The type of `target` here, narrowed by what the conditions in force prove is there;
+    /// `presence` is an `==`/`!=` test, which may read a step its `if` skipped.
+    fn shape_of_in(
+        &mut self,
+        target: &[String],
+        visible: &Visible,
+        at: &str,
+        presence: bool,
+    ) -> Option<JsonSchema> {
         let (root, rest) = target.split_first()?;
         let shown = format!("${{{}}}", target.join("."));
-        if !visible.contains_key(root) {
-            if root == "ctx" {
-                self.problems.push(format!(
-                    "{at}: {shown} uses \"ctx\", which is gone. Write ${{request.body.x}} or ${{step-name.field}}."
-                ));
-            } else if root == "auth" {
-                self.problems.push(format!(
-                    "{at}: {shown} reads \"auth\", but the trigger does not require authentication. Set auth.mode to \"required\"."
-                ));
-            } else if root == "prev" {
-                self.problems.push(format!(
-                    "{at}: {shown} has no single previous step here. Use the step's name."
-                ));
-            } else if self.names.contains(root) {
-                self.problems.push(format!(
-                    "{at}: {shown} reads step \"{root}\", which may not have run at this point."
-                ));
-            } else {
-                self.problems.push(format!(
-                    "{at}: {shown} reads \"{root}\", which does not exist."
-                ));
+        if visible.contains_key(root) && !presence && !self.skip_ok {
+            self.check_ran(root, &shown, at);
+        }
+        let proven: Vec<Vec<String>> = self.context.iter().flat_map(proven_present).collect();
+        let narrow = |depth: usize, shape: &mut Option<JsonSchema>| {
+            if let Some(shape) = shape
+                && proven
+                    .iter()
+                    .any(|p| p.len() > depth && p[..=depth] == target[..=depth])
+            {
+                strip_null(shape);
             }
+        };
+        if !visible.contains_key(root) {
+            self.unknown_root(root, &shown, at);
             return None;
         }
         let mut current = visible.get(root)?.clone();
+        narrow(0, &mut current);
         let mut walked = root.clone();
-        for field in rest {
+        for (depth, field) in rest.iter().enumerate() {
             let shape = current.as_ref()?;
             if shape.single_type() == Some("array") && field.bytes().all(|b| b.is_ascii_digit()) {
                 current = shape.items.as_deref().cloned();
@@ -952,10 +1030,36 @@ impl<'a> WorkflowChecker<'a> {
             } else {
                 return None;
             }
+            narrow(depth + 1, &mut current);
             walked.push('.');
             walked.push_str(field);
         }
         current
+    }
+
+    /// Why `${root...}` reads nothing here.
+    fn unknown_root(&mut self, root: &str, shown: &str, at: &str) {
+        if root == "ctx" {
+            self.problems.push(format!(
+                "{at}: {shown} uses \"ctx\", which is gone. Write ${{request.body.x}} or ${{step-name.field}}."
+            ));
+        } else if root == "auth" {
+            self.problems.push(format!(
+                "{at}: {shown} reads \"auth\", but the trigger does not require authentication. Set auth.mode to \"required\"."
+            ));
+        } else if root == "prev" {
+            self.problems.push(format!(
+                "{at}: {shown} has no single previous step here. Use the step's name."
+            ));
+        } else if self.names.contains(root) {
+            self.problems.push(format!(
+                "{at}: {shown} reads step \"{root}\", which may not have run at this point."
+            ));
+        } else {
+            self.problems.push(format!(
+                "{at}: {shown} reads \"{root}\", which does not exist."
+            ));
+        }
     }
 
     fn note_request(
@@ -1048,17 +1152,39 @@ impl<'a> WorkflowChecker<'a> {
 
     fn check_if(&mut self, text: &str, visible: &Visible, at: &str) {
         match parse_condition(text) {
-            Ok(parsed) => {
-                for (text, comparison) in parsed.comparisons() {
-                    self.check_comparison(text, comparison, visible, at);
-                }
-            }
+            Ok(parsed) => self.check_condition(&parsed, visible, at),
             Err(msg) => self.problems.push(format!("{at}: {msg}")),
         }
     }
 
+    /// Checks each comparison; a part of an `&&` is checked knowing the parts before it hold,
+    /// as they do when it is evaluated.
+    fn check_condition(&mut self, expr: &ConditionExpr, visible: &Visible, at: &str) {
+        match expr {
+            ConditionExpr::Compare(text, comparison) => {
+                self.check_comparison(text, comparison, visible, at);
+            }
+            ConditionExpr::Not(inner) => self.check_condition(inner, visible, at),
+            ConditionExpr::Any(items) => {
+                for item in items {
+                    self.check_condition(item, visible, at);
+                }
+            }
+            ConditionExpr::All(items) => {
+                let depth = self.context.len();
+                for item in items {
+                    self.check_condition(item, visible, at);
+                    self.context.push(item.clone());
+                }
+                self.context.truncate(depth);
+            }
+        }
+    }
+
     fn check_comparison(&mut self, text: &str, parsed: &Condition, visible: &Visible, at: &str) {
-        let a_shape = self.shape_of(&parsed.left, visible, at);
+        // `==` and `!=` read a step its `if` skipped as null (BLOK-143): no need to have run.
+        let presence = matches!(parsed.op, Some(ConditionOp::Eq | ConditionOp::Ne));
+        let a_shape = self.shape_of_in(&parsed.left, visible, at, presence);
         let a = a_shape.as_ref().and_then(JsonSchema::single_type);
         let (Some(op), Some(rhs)) = (parsed.op, parsed.right.as_ref()) else {
             self.note_request(&parsed.left, Some(&JsonSchema::kind("boolean")), false, at);
@@ -1075,7 +1201,7 @@ impl<'a> WorkflowChecker<'a> {
             ConditionRhs::Path(path) => {
                 self.note_request(&parsed.left, None, false, at);
                 self.note_request(path, None, false, at);
-                self.shape_of(path, visible, at)
+                self.shape_of_in(path, visible, at, presence)
             }
             ConditionRhs::Value(val) => {
                 let lit = literal_shape(val);
