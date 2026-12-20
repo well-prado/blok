@@ -125,13 +125,14 @@ impl WorkerLaunch {
 }
 
 /// The server's own secrets, kept out of every handler worker's environment.
-const SERVER_SECRETS: [&str; 7] = [
+const SERVER_SECRETS: [&str; 8] = [
     "DATABASE_URL",
     "BLOK_JWT_SECRET",
     "BLOK_JWT_PREVIOUS_SECRETS",
     "BLOK_CONNECTIONS_JSON",
     "BLOK_METRICS_TOKEN",
     "BLOK_ORIGIN_SECRET",
+    "BLOK_PROTECTION_SECRET",
     "BLOK_CLOUD_TOKEN",
 ];
 

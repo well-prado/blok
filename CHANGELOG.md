@@ -11,6 +11,17 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **Deployment protection under `serve`.** `BLOK_PROTECTED_HOSTS` (host patterns, `*` wildcard)
+  and `BLOK_PROTECTION_SECRET` make those hosts answer only a caller that sends the
+  `x-blok-protection-bypass` header (the secret or a signed token), opens a signed link (a
+  `?x-blok-protection-bypass=v1.<expiry>.<hmac>` that leaves a 12-hour cookie), or holds that
+  cookie. Everyone else gets 401 `deployment_protected`. `/health` and `/ready` stay open, and every
+  answer from a protected host carries `X-Robots-Tag: noindex`. Other hosts are untouched. BLOK Cloud
+  sets both on Always-on apps, so a deploy's own `---d<n>` URL is private while production stays
+  public (CLOUD-140).
+
 ### Fixed
 
 - **Block nodes declare the `invalid_input` they throw.** `billing/record-invoice@1`,

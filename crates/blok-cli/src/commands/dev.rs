@@ -997,6 +997,10 @@ fn server_config(project: &BlokProjectConfig, surface: &Surface) -> ServerConfig
             .ok()
             .filter(|t| !t.is_empty())
             .map(blok_server::operator::Secret),
+        protection: blok_server::protection::Protection::from_values(
+            std::env::var("BLOK_PROTECTED_HOSTS").ok(),
+            std::env::var("BLOK_PROTECTION_SECRET").ok(),
+        ),
     }
 }
 
