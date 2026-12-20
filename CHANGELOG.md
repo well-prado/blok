@@ -11,6 +11,27 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **A ready API in every compiled worker (BLOK-92).** Handlers no longer cast `ctx["sql"]` or declare
+  their own error type: Go `blok.Sql(ctx, text, p1, p2)`, `blok.SqlBatch`, `blok.NewError`,
+  `blok.CtxOf(ctx)` (`import "blokworker/blok"`); Java and Kotlin `Blok.sql(ctx, text, p1, p2)`,
+  `Blok.sqlBatch`, `Blok.ctx(ctx)`, `BlokError` (`import blok.Blok;`); Swift `try sql(ctx, text, [p])`,
+  `sqlBatch`, `Ctx(ctx)`, `BlokError` (`import Blok`); Dart the same from `package:blok/blok.dart`;
+  C# `BlokError` and `BlokCtx.Of(ctx)` beside `Blok.Sql`; Rust `BlokError` (the same type as
+  `NodeError`) and a handler may take `ctx: Ctx`; Elixir `Blok.sql(ctx, text, params)`. The ctx types
+  carry `stepKey`, `attempt`, `stepStarts`, `connections` and `traceparent`. The API is generated with
+  the worker, nothing to install; `blokctl new node` starters use it, and handlers written the older
+  way keep working.
+
+### Changed
+
+- **Go, Java, Kotlin, C# and Elixir workers take many requests at once (BLOK-93, ADR 0025).** Each
+  request runs on its own goroutine, thread (a virtual thread on Java 21+), or BEAM process, and its
+  frames carry its id, so a request waiting on `ctx.sql` no longer holds a worker process: one JVM or
+  .NET process serves what took a pool of them. Module-level state in those handlers must now be safe
+  to share between requests. Python, Ruby, PHP, Swift and Dart still take one at a time.
+
 ## [3.0.0-beta.10] — 2026-12-20
 
 Security hardening for apps on the open internet (SSRF, CSRF on cookie writes, guarded block routes, realtime channel authorization, deployment protection, replayed webhooks refused), the caller's address kept out of runs that never read it, `onError` that waits for a durable step's last attempt, page apps that work end to end, `"body"` schemas on http triggers, 55 more standard library nodes with `blokctl test --builtin`, and `blokctl cloud domains` / `cloud verify` for BLOK Cloud.

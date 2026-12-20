@@ -68,12 +68,18 @@ const GO: &str = r#"package faults
 import (
 	"os"
 	"time"
+
+	"blokworker/blok"
 )
 
 func Execute(input map[string]any, ctx map[string]any) (any, error) {
 	switch input["mode"] {
 	case "sleep":
 		time.Sleep(time.Minute)
+	case "sql":
+		if _, err := blok.Sql(ctx, "SELECT 1"); err != nil {
+			return nil, err
+		}
 	case "loop":
 		for {
 		}
@@ -406,7 +412,7 @@ async fn python_worker_faults() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn go_worker_faults() {
-    every_fault(compiled(PolyLang::Go, &[]).await).await;
+    every_fault(compiled(PolyLang::Go, &["sleep", "sql"]).await).await;
 }
 
 /// A Rust worker takes another request only while each of its own waits on a call (ADR 0025).

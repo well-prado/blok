@@ -14,13 +14,17 @@ const RUBY_WORKER: &str = include_str!("shims/ruby_worker.rb");
 const PHP_WORKER: &str = include_str!("shims/php_worker.php");
 const ELIXIR_WORKER: &str = include_str!("shims/elixir_worker.exs");
 const DART_MAIN: &str = include_str!("shims/dart_main.dart");
+/// `package:blok/blok.dart`, which handlers import: `sql`, `sqlBatch`, `Ctx`, `BlokError`.
+const DART_BLOK: &str = include_str!("shims/dart_blok.dart");
+/// Resolves `package:blok` for the worker and every handler it imports.
+const DART_PACKAGES: &str = r#"{"configVersion":2,"packages":[{"name":"blok","rootUri":"../blok","packageUri":"lib/","languageVersion":"3.0"}]}"#;
 
 /// Launch for a language whose worker needs no build step. Elixir also receives the handler
 /// paths so every worker compiles them before it answers its first request.
 pub(super) fn launch(lang: PolyLang, handlers: &[&PolyHandler]) -> Result<WorkerLaunch, BlokError> {
     if lang == PolyLang::Elixir {
-        // A worker serves one request at a time; BEAM's default spinning schedulers burn CPU the
-        // host and the other workers need (numbers in ADR 0019).
+        // BEAM's default spinning schedulers burn CPU the host and the other workers need (numbers
+        // in ADR 0019); a worker runs each request in its own process (ADR 0025).
         let mut args: Vec<String> = [
             "--erl",
             "+sbwt none +sbwtdcpu none +sbwtdio none",
@@ -64,6 +68,8 @@ pub(super) async fn dart(
         );
     }
     let mut tree = Tree::default();
+    tree.file("blok/lib/blok.dart", DART_BLOK);
+    tree.file(".dart_tool/package_config.json", DART_PACKAGES);
     tree.file(
         "main.dart",
         DART_MAIN
