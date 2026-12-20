@@ -120,6 +120,14 @@ pub struct BlokProjectConfig {
     /// declared in `uses`: `warn` (unset), `strict` (fails the check) or `off`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isolation: Option<IsolationMode>,
+    /// What `blokctl check` does with the workflow verifier's findings (ADR 0041): `warn`
+    /// (unset), `strict` (fails the check) or `off`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify: Option<IsolationMode>,
+    /// Verifier rules a workflow accepts on purpose, by workflow id:
+    /// `{ "workflows/notify@1": ["no-undo"] }`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub verify_allow: BTreeMap<String, Vec<String>>,
     /// The project's services (ADR 0038): at a project's root, each one a BLOK app in its own
     /// folder (`path`) that `blokctl check`, `dev` and `cloud deploy` take in turn; in any app, the
     /// services its `http/request@1` steps call by name (`url`, unless `BLOK_SERVICE_<NAME>_URL`).
@@ -155,7 +163,8 @@ pub fn service_url_var(name: &str) -> String {
     )
 }
 
-/// How `blokctl check` treats a node that reaches outside its folder (`blok.json` `isolation`).
+/// How `blokctl check` treats a node that reaches outside its folder (`blok.json` `isolation`),
+/// and the workflow verifier's findings (`verify`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum IsolationMode {

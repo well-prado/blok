@@ -146,6 +146,8 @@ fn init_project(
         retention: None,
         redact: Vec::new(),
         isolation: None,
+        verify: None,
+        verify_allow: BTreeMap::new(),
         services: BTreeMap::new(),
     }
     .save(project_dir)?;
