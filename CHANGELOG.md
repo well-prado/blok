@@ -66,6 +66,12 @@ sign in once, deploy a folder, and every push to its GitHub repository deploys i
   `Referrer-Policy: strict-origin-when-cross-origin` and
   `Strict-Transport-Security: max-age=31536000; includeSubDomains`. A route's own header, or
   blok.json `defaults.response.headers`, wins.
+- **`BLOK_ORIGIN_SECRET`: an app behind an edge answers only through it.** With the variable set,
+  `blokctl serve` and `dev` answer 403 `forbidden_origin` to any request that does not carry the
+  header `x-blok-origin` with that value (a Cloudflare Transform Rule adds it), except `/health`,
+  `/ready`, `/metrics` (which guards itself) and requests from the same machine. The header is
+  removed before a workflow sees it. An IP allowlist alone does not do this: every Cloudflare
+  account leaves from the same addresses.
 
 ### Added
 
