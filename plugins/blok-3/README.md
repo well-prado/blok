@@ -3,6 +3,18 @@
 Official Antigravity / Agent Skills bundle for building modular applications, custom nodes,
 and workflows on the **Blok 3 native Rust core** (`blokctl`).
 
+## Install in Claude Code
+
+```bash
+claude plugin marketplace add well-prado/blok
+claude plugin install blok-3@blok
+```
+
+Inside a Claude Code session the same two steps are `/plugin marketplace add well-prado/blok` and
+`/plugin install blok-3@blok`. `claude plugin marketplace update blok` fetches a newer version.
+The skill tells Claude how to build with `blokctl`; install `blokctl` itself as the
+[main README](../../README.md#installation) shows.
+
 ## Included
 
 - **Rule (`rules/AGENTS.md`):** Always-on guardrails for closed node contracts, S10 connections,
