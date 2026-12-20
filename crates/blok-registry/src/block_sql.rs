@@ -40,15 +40,11 @@ const SCHEMA = [
     )`,
   },
 ];
-let schemaReady;
-
-// Once per worker; replicas creating the table at once take turns on the host.
+// On every call, not once per worker: a durable step's writes roll back when the step fails, the
+// CREATE TABLE with them, so a worker that remembered it would find no table after a refusal.
+// IF NOT EXISTS makes it cheap; replicas creating the table at once take turns on the host.
 function ensureSchema(ctx) {
-  schemaReady ??= ctx.sql(SCHEMA).catch((err) => {
-    schemaReady = undefined;
-    throw err;
-  });
-  return schemaReady;
+  return ctx.sql(SCHEMA);
 }
 
 function hashPassword(password) {
@@ -161,15 +157,11 @@ const SCHEMA = [
     )`,
   },
 ];
-let schemaReady;
-
-// Once per worker; replicas creating the table at once take turns on the host.
+// On every call, not once per worker: a durable step's writes roll back when the step fails, the
+// CREATE TABLE with them, so a worker that remembered it would find no table after a refusal.
+// IF NOT EXISTS makes it cheap; replicas creating the table at once take turns on the host.
 function ensureSchema(ctx) {
-  schemaReady ??= ctx.sql(SCHEMA).catch((err) => {
-    schemaReady = undefined;
-    throw err;
-  });
-  return schemaReady;
+  return ctx.sql(SCHEMA);
 }
 
 // The `kid` names the secret, so `blokctl serve` keeps accepting this token after BLOK_JWT_SECRET
@@ -255,15 +247,11 @@ const SCHEMA = [
     )`,
   },
 ];
-let schemaReady;
-
-// Once per worker; replicas creating the table at once take turns on the host.
+// On every call, not once per worker: a durable step's writes roll back when the step fails, the
+// CREATE TABLE with them, so a worker that remembered it would find no table after a refusal.
+// IF NOT EXISTS makes it cheap; replicas creating the table at once take turns on the host.
 function ensureSchema(ctx) {
-  schemaReady ??= ctx.sql(SCHEMA).catch((err) => {
-    schemaReady = undefined;
-    throw err;
-  });
-  return schemaReady;
+  return ctx.sql(SCHEMA);
 }
 
 export default async function execute(input, ctx) {
@@ -297,15 +285,11 @@ const SCHEMA = [
     )`,
   },
 ];
-let schemaReady;
-
-// Once per worker; replicas creating the table at once take turns on the host.
+// On every call, not once per worker: a durable step's writes roll back when the step fails, the
+// CREATE TABLE with them, so a worker that remembered it would find no table after a refusal.
+// IF NOT EXISTS makes it cheap; replicas creating the table at once take turns on the host.
 function ensureSchema(ctx) {
-  schemaReady ??= ctx.sql(SCHEMA).catch((err) => {
-    schemaReady = undefined;
-    throw err;
-  });
-  return schemaReady;
+  return ctx.sql(SCHEMA);
 }
 
 export default async function execute(input, ctx) {
@@ -342,15 +326,11 @@ const SCHEMA = [
     )`,
   },
 ];
-let schemaReady;
-
-// Once per worker; replicas creating the table at once take turns on the host.
+// On every call, not once per worker: a durable step's writes roll back when the step fails, the
+// CREATE TABLE with them, so a worker that remembered it would find no table after a refusal.
+// IF NOT EXISTS makes it cheap; replicas creating the table at once take turns on the host.
 function ensureSchema(ctx) {
-  schemaReady ??= ctx.sql(SCHEMA).catch((err) => {
-    schemaReady = undefined;
-    throw err;
-  });
-  return schemaReady;
+  return ctx.sql(SCHEMA);
 }
 
 export default async function execute(input, ctx) {
@@ -415,15 +395,11 @@ const SCHEMA = [
     )`,
   },
 ];
-let schemaReady;
-
-// Once per worker; replicas creating the table at once take turns on the host.
+// On every call, not once per worker: a durable step's writes roll back when the step fails, the
+// CREATE TABLE with them, so a worker that remembered it would find no table after a refusal.
+// IF NOT EXISTS makes it cheap; replicas creating the table at once take turns on the host.
 function ensureSchema(ctx) {
-  schemaReady ??= ctx.sql(SCHEMA).catch((err) => {
-    schemaReady = undefined;
-    throw err;
-  });
-  return schemaReady;
+  return ctx.sql(SCHEMA);
 }
 
 export default async function execute(input, ctx) {
@@ -489,15 +465,11 @@ const SCHEMA = [
     )`,
   },
 ];
-let schemaReady;
-
-// Once per worker; replicas creating the tables at once take turns on the host.
+// On every call, not once per worker: a durable step's writes roll back when the step fails, the
+// CREATE TABLE with them, so a worker that remembered it would find no tables after a refusal.
+// IF NOT EXISTS makes it cheap; replicas creating the tables at once take turns on the host.
 function ensureSchema(ctx) {
-  schemaReady ??= ctx.sql(SCHEMA).catch((err) => {
-    schemaReady = undefined;
-    throw err;
-  });
-  return schemaReady;
+  return ctx.sql(SCHEMA);
 }
 
 export default async function execute(input, ctx) {

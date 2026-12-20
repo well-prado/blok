@@ -61,6 +61,38 @@ console.log(JSON.stringify({
 }));
 "#;
 
+/// Each call in its own transaction, as a durable step's `ctx.sql` runs: a call that fails rolls
+/// back everything it wrote, its CREATE TABLE too.
+const ROLLBACK_DRIVER: &str = r#"
+import { DatabaseSync } from "node:sqlite";
+const [, , , dir] = process.argv;
+const login = (await import(`${dir}/verify-credentials.mjs`)).default;
+const db = new DatabaseSync(`${dir}/rollback.sqlite`);
+const run = (text, params = []) => {
+  const stmt = db.prepare(text.replace(/\$(\d+)/g, "?$1"));
+  if (/^\s*select/i.test(text)) return { rows: stmt.all(...params), rowsAffected: 0 };
+  return { rows: [], rowsAffected: Number(stmt.run(...params).changes) };
+};
+const sql = async (text, params) =>
+  Array.isArray(text) ? text.map((s) => run(s.sql, s.params)) : run(text, params);
+const ctx = { connections: { jwt: { secret: "SECRET" } }, sql };
+const step = async (input) => {
+  db.exec("BEGIN");
+  try {
+    const out = await login(input, ctx);
+    db.exec("COMMIT");
+    return out.userId ? "ok" : "no user";
+  } catch (e) {
+    db.exec("ROLLBACK");
+    return e.code ?? String(e);
+  }
+};
+const creds = { email: "a@b.dev", password: "pw-pw-pw-pw" };
+const unknown = await step(creds);
+const signup = await step({ ...creds, allowSignup: true });
+console.log(JSON.stringify({ unknown, signup }));
+"#;
+
 fn node_major() -> Option<u32> {
     let out = Command::new("node").arg("--version").output().ok()?;
     let version = String::from_utf8_lossy(&out.stdout);
@@ -73,7 +105,7 @@ fn node_major() -> Option<u32> {
         .ok()
 }
 
-fn run_driver(adapter: &str, dir: &Path) -> Value {
+fn run_driver(adapter: &str, dir: &Path, script: &str) -> Value {
     let auth = find_builtin_block("@blok/auth").unwrap();
     std::fs::create_dir_all(dir).unwrap();
     for file in auth.files_for(adapter) {
@@ -86,7 +118,7 @@ fn run_driver(adapter: &str, dir: &Path) -> Value {
         }
     }
     let driver = dir.join("driver.mjs");
-    std::fs::write(&driver, DRIVER.replace("SECRET", SECRET)).unwrap();
+    std::fs::write(&driver, script.replace("SECRET", SECRET)).unwrap();
     let out = Command::new("node")
         .arg("--no-warnings")
         .arg(&driver)
@@ -115,7 +147,7 @@ fn auth_sessions_rotate_refresh_tokens_and_end_on_replay() {
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
-        let out = run_driver(adapter, &dir);
+        let out = run_driver(adapter, &dir, DRIVER);
         let _ = std::fs::remove_dir_all(&dir);
 
         let (s1, s3) = (&out["s1"], &out["s3"]);
@@ -148,4 +180,21 @@ fn auth_sessions_rotate_refresh_tokens_and_end_on_replay() {
             );
         }
     }
+}
+
+#[test]
+fn a_refused_sign_in_on_a_new_database_does_not_break_the_next_one() {
+    if node_major().is_none_or(|major| major < 22) {
+        eprintln!("skipped: Node.js 22+ (node:sqlite) is not on PATH");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("blok-auth-rollback-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let out = run_driver("sql", &dir, ROLLBACK_DRIVER);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(out["unknown"], "invalid_credentials");
+    assert_eq!(
+        out["signup"], "ok",
+        "the tables went with the rolled-back step: {out}"
+    );
 }
