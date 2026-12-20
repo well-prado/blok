@@ -1,0 +1,17 @@
+{
+  "node": "notifications/dispatch@1",
+  "cases": [
+    {
+      "name": "an in-app notification is stored as delivered",
+      "input": {
+        "recipient": "usr_1",
+        "message": "Bem-vindo"
+      },
+      "expect": {
+        "output": {
+          "delivered": true
+        }
+      }
+    }
+  ]
+}

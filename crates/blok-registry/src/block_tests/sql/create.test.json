@@ -1,0 +1,12 @@
+{
+  "node": "teams/create@1",
+  "cases": [
+    { "name": "creates a team with its owner as the first member", "input": { "ownerId": "usr_1", "name": "Time Ágil" },
+      "expect": { "output": { "name": "Time Ágil" },
+        "sql": [
+          { "sql": "SELECT name, owner_id FROM blok_teams", "rows": [{ "name": "Time Ágil", "owner_id": "usr_1" }] },
+          { "sql": "SELECT user_id, role FROM blok_team_members", "rows": [{ "user_id": "usr_1", "role": "owner" }] }
+        ] } },
+    { "name": "a blank name is refused by the contract", "input": { "ownerId": "usr_1", "name": "   " }, "expect": { "error": "invalid_input" } }
+  ]
+}

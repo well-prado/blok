@@ -45,7 +45,7 @@ use crate::commands::node_catalog::{
     cmd_node_add, cmd_node_remove, cmd_node_search, cmd_node_upgrade,
 };
 use crate::commands::node_publish::{PublishOptions, cmd_node_publish};
-use crate::commands::node_test::cmd_test;
+use crate::commands::node_test::{cmd_test, cmd_test_builtin};
 use crate::commands::obs::{cmd_obs_add, cmd_obs_list, cmd_obs_remove, cmd_obs_status};
 use crate::commands::runtime::{
     cmd_doctor, cmd_init, cmd_runtime_add, cmd_runtime_list, cmd_runtime_remove,
@@ -205,6 +205,10 @@ pub enum Command {
         /// Print the report as JSON (`passed`, `failed`, `untested`, `files`).
         #[arg(long)]
         json: bool,
+        /// Run the cases the built-in standard library nodes carry (`crypto/hash@1`, ...) instead
+        /// of the project's; needs no project.
+        #[arg(long)]
+        builtin: bool,
     },
     /// Execute a node or workflow locally after verifying host runtime readiness.
     Run {
@@ -1066,7 +1070,16 @@ async fn dispatch_run(
     probe: &dyn HostBinaryProbe,
 ) -> Result<String, BlokError> {
     match command {
-        Command::Test { filters, json } => cmd_test(dir, &filters, json).await,
+        Command::Test {
+            filters,
+            json,
+            builtin: true,
+        } => cmd_test_builtin(&filters, json).await,
+        Command::Test {
+            filters,
+            json,
+            builtin: false,
+        } => cmd_test(dir, &filters, json).await,
         Command::Run { id, input, run_id } => cmd_run(dir, &id, &input, run_id, probe).await,
         _ => Err(BlokError::unexpected("not a run command", "cli")),
     }

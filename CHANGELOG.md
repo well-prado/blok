@@ -13,6 +13,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **Block nodes declare the `invalid_input` they throw.** `billing/record-invoice@1`,
+  `storage/presign-upload@1`, `queue/enqueue-job@1`, `mail/send-template@1`,
+  `webhooks/deliver@1` and `teams/create@1` refused a bad input with a 500 `unexpected` (an
+  undeclared code); now it is a declared error their workflows answer with 400.
 - **A step's `onError` waits for the durable run's last attempt.** A retryable error with attempts
   left (a worker lost when the host restarts, a declared retryable code) used to run `onError` first,
   so a handler that records the failure ("mark the deploy failed") ran before the retry that then
@@ -34,6 +38,19 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **`"body"` on an `http` trigger: a JSON schema the request body must fit** (BLOK-103). A body it
+  refuses (a `required` field missing, a wrong type, a field it does not list under
+  `"additionalProperties": false`) answers 400 `invalid_request` naming the field before any step
+  runs, and its `default`s fill what the request left out; it may `$ref` `schemas/<name>.json`
+  and is the route's `requestBody` in `/openapi.json`. On a page app, an Inertia form it refuses goes
+  back with the message under `errors.<field>`, like a failed run's. Blueprint resources write one
+  for create and update, so `POST /projects` without `name` answers `body name: is required`
+  instead of the database's `NOT NULL constraint failed: projects.name`.
+- **`blokctl test --builtin [<id>...]`** runs the 65 cases the standard library nodes carry, with
+  no project (BLOK-105).
+- **Every node an `@blok/*` block ejects carries its `<name>.test.json`** (BLOK-104): a case for
+  each declared error and for the rows it writes, one set for the project database and one for the
+  `memory` adapter. A new app's `blokctl test` passes with no untested node.
 - **`blokctl cloud domains`: your own domain on BLOK Cloud, like `vercel domains`.** `add <host>`
   prints the DNS records to create: a CNAME to the app (an A record to the environment's IP for an
   apex such as `example.com`) and a TXT `asuid.<host>`. The panel checks them every few minutes by
@@ -124,6 +141,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `BLOK_REALTIME_REQUIRE_AUTH=0`, or passes the session token (`?token=` or `Authorization`).
 - A handler that read `BLOK_CONNECTIONS_JSON` or `BLOK_JWT_SECRET` from its environment declares
   the connection in its contract and reads `ctx.connections` instead.
+- `blokctl upgrade` also brings each ejected block node its `<name>.test.json`; run
+  `blokctl test` after it (queue 2.2.0, teams 2.2.0 and the versions above).
 
 ## [3.0.0-beta.10] — 2026-12-20
 
