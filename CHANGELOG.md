@@ -13,6 +13,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **Claude Code plugin marketplace.** The repository is now a Claude Code marketplace (`.claude-plugin/marketplace.json`):
+  `claude plugin marketplace add well-prado/blok && claude plugin install blok-3@blok` installs the
+  `blok-builder` skill.
 - **Deployment protection under `serve`.** `BLOK_PROTECTED_HOSTS` (host patterns, `*` wildcard)
   and `BLOK_PROTECTION_SECRET` make those hosts answer only a caller that sends the
   `x-blok-protection-bypass` header (the secret or a signed token), opens a signed link (a
@@ -21,6 +24,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   answer from a protected host carries `X-Robots-Tag: noindex`. Other hosts are untouched. BLOK Cloud
   sets both on Always-on apps, so a deploy's own `---d<n>` URL is private while production stays
   public (CLOUD-140).
+- **Cache headers on `public/` files.** A page app's hashed build files (`public/assets/<name>-<hash>.<ext>`,
+  as Vite writes them) answer `Cache-Control: public, max-age=31536000, immutable`, so a CDN and the
+  browser keep them and an app that scales to zero is not woken for them; every other `public/` file
+  answers `no-cache`. `.webp`, `.jpg`, `.gif`, `.woff`, `.txt`, `.map` and `.wasm` get their own
+  content types (CLOUD-73).
 
 ### Fixed
 
@@ -63,6 +71,19 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   least one workflow, and an own Dockerfile only on the BLOK base image starting `blokctl serve`.
   The command prints the verdict (`--json` too) and fails with every rule the folder breaks;
   `blokctl cloud deploy` runs it first and refuses anything else.
+
+- **55 more standard library nodes (batches 2 to 8, BLOK-74..80),** each with its
+  `src/nodes/tests/*.test.json` (`blokctl test --builtin`): data (`data/filter`, `pick`, `omit`,
+  `merge`, `sort`, `group`, `dedupe`, `diff`, `flatten`, `chunk`, `json/parse`, `json/stringify`,
+  `validate/schema`), text (`text/template`, `truncate`, `normalize`, `mask`, `chunk`,
+  `markdown/render`, `html/sanitize`, `html/to-text`, `phone/parse`), money in integer minor units
+  (`money/format`, `parse`, `allocate`, `apply-fee`, `convert`, `sum`), tokens and signatures with
+  keys only from connections (`jwt/sign|verify`, `otp/code`, `otp/totp-setup|totp-verify`,
+  `crypto/encrypt|decrypt`, `url/sign|verify`, `webhook/sign|verify` in the Standard Webhooks
+  format), files (`csv/parse|write`, `xlsx/read|write`, `qr/generate`, `zip/create`), Brazil
+  (`br/pix-payload`, `br/pix-key`, `br/boleto-parse`, `validate/cep`) and six nodes with effect
+  `db` on BLOK's own tables, for SQLite and Postgres (`db/claim` with `SKIP LOCKED`,
+  `lock/acquire|release`, `limit/check`, `once/claim`, `counter/incr`).
 
 - **`"body"` on an `http` trigger: a JSON schema the request body must fit** (BLOK-103). A body it
   refuses (a `required` field missing, a wrong type, a field it does not list under
@@ -173,6 +194,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   BLOK 3 release, run `blokctl upgrade` (it writes `"blok"`). An own Dockerfile must build on
   `ARG BLOKCTL_IMAGE` / `FROM ${BLOKCTL_IMAGE}` and end with `ENTRYPOINT ["blokctl", "serve", ...]`,
   or be deleted so the build generates one.
+
+- Host migration 8 creates `blok_locks`, `blok_limits`, `blok_once` and `blok_counters` at the
+  next `serve`/`dev` boot; nothing to do. Before writing a node, look in the standard library
+  list again (`blokctl doctor --reuse` points at it).
+
 - `http/request@1` steps that call another host of your own network by address under `serve`
   name it as a service (`blok.json` `services`, `BLOK_SERVICE_<NAME>_URL`) or set
   `BLOK_HTTP_ALLOW_PRIVATE=1`. A local webhook receiver in dev needs the `webhooks` connection

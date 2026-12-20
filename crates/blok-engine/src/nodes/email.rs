@@ -47,7 +47,7 @@ fn run(input: &Value, _call: &Call<'_>) -> Result<Value, BlokError> {
     })
 }
 
-fn check(email: &str) -> Result<&str, &'static str> {
+pub(crate) fn check(email: &str) -> Result<&str, &'static str> {
     if email.is_empty() {
         return Err("empty");
     }

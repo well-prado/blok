@@ -238,10 +238,52 @@ async fn serve_file(path: &Path) -> Response {
     let mime = mime_for_path(path);
     (
         StatusCode::OK,
-        [(header::CONTENT_TYPE, HeaderValue::from_static(mime))],
+        [
+            (header::CONTENT_TYPE, HeaderValue::from_static(mime)),
+            (header::CACHE_CONTROL, cache_control_for(path)),
+        ],
         bytes,
     )
         .into_response()
+}
+
+/// A file whose name carries its content hash (`index-B_4Xvezc.js`, as Vite writes it under
+/// `assets/`) never changes: a CDN and the browser keep it a year, so an app that sleeps
+/// (scale to zero) is not woken for it. Anything else is checked again on every use.
+fn cache_control_for(path: &Path) -> HeaderValue {
+    if is_hashed_asset(path) {
+        HeaderValue::from_static("public, max-age=31536000, immutable")
+    } else {
+        HeaderValue::from_static("no-cache")
+    }
+}
+
+/// A file directly under an `assets` folder named `<stem>-<hash>.<ext>`, the hash being the 8
+/// URL-safe base64 characters Vite writes (with at least one digit or uppercase letter).
+fn is_hashed_asset(path: &Path) -> bool {
+    let in_assets = path
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|d| d == "assets");
+    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    let Some((name, hash)) = stem
+        .len()
+        .checked_sub(8)
+        .and_then(|at| stem.split_at_checked(at))
+    else {
+        return false;
+    };
+    in_assets
+        && name.len() > 1
+        && name.ends_with('-')
+        && hash
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        && hash
+            .chars()
+            .any(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
 }
 
 fn mime_for_path(path: &Path) -> &'static str {
@@ -249,11 +291,47 @@ fn mime_for_path(path: &Path) -> &'static str {
         "html" => "text/html; charset=utf-8",
         "js" | "mjs" => "application/javascript; charset=utf-8",
         "css" => "text/css; charset=utf-8",
-        "json" => "application/json; charset=utf-8",
+        "json" | "map" => "application/json; charset=utf-8",
         "svg" => "image/svg+xml",
         "png" => "image/png",
         "ico" => "image/x-icon",
         "woff2" => "font/woff2",
+        "woff" => "font/woff",
+        "webp" => "image/webp",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "txt" => "text/plain; charset=utf-8",
+        "wasm" => "application/wasm",
         _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_vite_hashed_asset_is_cached_for_a_year() {
+        for hashed in [
+            "public/assets/index-B_4Xvezc.js",
+            "public/assets/Home-Bp90A-aQ.js",
+            "public/assets/app-3f9a1c22.css",
+        ] {
+            let value = cache_control_for(Path::new(hashed));
+            assert_eq!(value, "public, max-age=31536000, immutable", "{hashed}");
+        }
+    }
+
+    #[test]
+    fn other_public_files_are_revalidated() {
+        for plain in [
+            "public/index.html",
+            "public/assets/logo.svg",
+            "public/assets/my-logo.png",
+            "public/robots.txt",
+            "public/img/hero-B_4Xvezc.png",
+        ] {
+            assert_eq!(cache_control_for(Path::new(plain)), "no-cache", "{plain}");
+        }
     }
 }

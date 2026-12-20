@@ -1,0 +1,31 @@
+{
+  "node": "br/pix-key@1",
+  "cases": [
+    { "name": "a CPF with punctuation", "input": { "key": "529.982.247-25" },
+      "expect": { "output": { "valid": true, "type": "cpf", "key": "52998224725" } } },
+    { "name": "a CPF with a wrong digit", "input": { "key": "52998224724" },
+      "expect": { "output": { "valid": false, "type": "cpf", "key": "" } } },
+    { "name": "a CNPJ", "input": { "key": "11.222.333/0001-81" },
+      "expect": { "output": { "valid": true, "type": "cnpj", "key": "11222333000181" } } },
+    { "name": "an alphanumeric CNPJ", "input": { "key": "12.ABC.345/01DE-35" },
+      "expect": { "output": { "valid": true, "type": "cnpj", "key": "12ABC34501DE35" } } },
+    { "name": "an e-mail, lower cased", "input": { "key": " Fulano@Example.COM " },
+      "expect": { "output": { "valid": true, "type": "email", "key": "fulano@example.com" } } },
+    { "name": "an e-mail without a domain", "input": { "key": "fulano@" },
+      "expect": { "output": { "valid": false, "type": "email" } } },
+    { "name": "a mobile phone", "input": { "key": "+55 (11) 98765-4321" },
+      "expect": { "output": { "valid": true, "type": "phone", "key": "+5511987654321" } } },
+    { "name": "a landline phone", "input": { "key": "+556133334444" },
+      "expect": { "output": { "valid": true, "type": "phone", "key": "+556133334444" } } },
+    { "name": "a foreign phone", "input": { "key": "+14155550100" },
+      "expect": { "output": { "valid": false, "type": "phone" } } },
+    { "name": "a phone of nine digits not starting with 9", "input": { "key": "+5511887654321" },
+      "expect": { "output": { "valid": false, "type": "phone" } } },
+    { "name": "a random key (EVP)", "input": { "key": "123E4567-E12B-12D1-A456-426655440000" },
+      "expect": { "output": { "valid": true, "type": "evp", "key": "123e4567-e12b-12d1-a456-426655440000" } } },
+    { "name": "a random key with a letter outside hex", "input": { "key": "123e4567-e12b-12d1-a456-42665544000g" },
+      "expect": { "output": { "valid": false, "type": "evp" } } },
+    { "name": "none of them", "input": { "key": "hello" },
+      "expect": { "output": { "valid": false, "type": "unknown", "key": "" } } }
+  ]
+}

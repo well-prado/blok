@@ -1,0 +1,130 @@
+{
+  "node": "url/verify@1",
+  "connections": {
+    "key": {
+      "secret": "k1"
+    }
+  },
+  "cases": [
+    {
+      "name": "the whole link",
+      "input": {
+        "url": "https://files.example.com/files/a%20b.pdf?dl=1&expires=1700003600&signature=ZUmYtAIoECBkScTp2h0qaSfgL5b9mA0fwihZ4lF0ReE",
+        "now": 1700000010
+      },
+      "expect": {
+        "output": {
+          "valid": true,
+          "reason": null,
+          "expiresAt": 1700003600
+        }
+      }
+    },
+    {
+      "name": "a route's path and query",
+      "input": {
+        "path": "/files/a b.pdf",
+        "query": {
+          "dl": "1",
+          "expires": 1700003600,
+          "signature": "ZUmYtAIoECBkScTp2h0qaSfgL5b9mA0fwihZ4lF0ReE"
+        },
+        "now": 1700000000
+      },
+      "expect": {
+        "output": {
+          "valid": true
+        }
+      }
+    },
+    {
+      "name": "signed with the previous secret",
+      "input": {
+        "url": "https://files.example.com/files/a%20b.pdf?dl=1&expires=1700003600&signature=ZUmYtAIoECBkScTp2h0qaSfgL5b9mA0fwihZ4lF0ReE",
+        "now": 1700000000
+      },
+      "connections": {
+        "key": {
+          "secret": "k2",
+          "previous": "k1"
+        }
+      },
+      "expect": {
+        "output": {
+          "valid": true
+        }
+      }
+    },
+    {
+      "name": "a changed parameter",
+      "input": {
+        "url": "https://files.example.com/files/a%20b.pdf?dl=2&expires=1700003600&signature=ZUmYtAIoECBkScTp2h0qaSfgL5b9mA0fwihZ4lF0ReE",
+        "now": 1700000000
+      },
+      "expect": {
+        "output": {
+          "valid": false,
+          "reason": "invalid_signature"
+        }
+      }
+    },
+    {
+      "name": "a later expiry",
+      "input": {
+        "url": "https://files.example.com/files/a%20b.pdf?dl=1&expires=1800003600&signature=ZUmYtAIoECBkScTp2h0qaSfgL5b9mA0fwihZ4lF0ReE",
+        "now": 1700000000
+      },
+      "expect": {
+        "output": {
+          "valid": false,
+          "reason": "invalid_signature"
+        }
+      }
+    },
+    {
+      "name": "expired",
+      "input": {
+        "url": "https://files.example.com/files/a%20b.pdf?dl=1&expires=1700003600&signature=ZUmYtAIoECBkScTp2h0qaSfgL5b9mA0fwihZ4lF0ReE",
+        "now": 1700003600
+      },
+      "expect": {
+        "output": {
+          "valid": false,
+          "reason": "expired",
+          "expiresAt": 1700003600
+        }
+      }
+    },
+    {
+      "name": "no signature",
+      "input": {
+        "url": "/files/a.pdf?expires=1"
+      },
+      "expect": {
+        "output": {
+          "valid": false,
+          "reason": "malformed"
+        }
+      }
+    },
+    {
+      "name": "neither url nor path",
+      "input": {},
+      "expect": {
+        "error": "invalid_input"
+      }
+    },
+    {
+      "name": "no secret",
+      "input": {
+        "url": "https://files.example.com/files/a%20b.pdf?dl=1&expires=1700003600&signature=ZUmYtAIoECBkScTp2h0qaSfgL5b9mA0fwihZ4lF0ReE"
+      },
+      "connections": {
+        "key": {}
+      },
+      "expect": {
+        "error": "key_missing"
+      }
+    }
+  ]
+}

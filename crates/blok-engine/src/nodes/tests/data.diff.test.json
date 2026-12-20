@@ -1,0 +1,8 @@
+{
+  "node": "data/diff@1",
+  "cases": [
+    {"name": "an audit of a change", "input": {"before": {"name": "Ana", "email": "a@x.com", "address": {"city": "SP", "zip": "01000"}, "tags": ["a"]}, "after": {"name": "Ana", "phone": "11", "address": {"city": "RJ", "zip": "01000"}, "tags": ["a", "b"]}}, "expect": {"output": {"equal": false, "added": [{"path": "phone", "value": "11"}], "removed": [{"path": "email", "value": "a@x.com"}], "changed": [{"path": "address.city", "from": "SP", "to": "RJ"}, {"path": "tags", "from": ["a"], "to": ["a", "b"]}]}}},
+    {"name": "not deep", "input": {"before": {"a": {"x": 1}}, "after": {"a": {"x": 2}}, "deep": false}, "expect": {"output": {"changed": [{"path": "a", "from": {"x": 1}, "to": {"x": 2}}], "added": [], "removed": []}}},
+    {"name": "equal", "input": {"before": {"a": 1, "b": {"c": [1]}}, "after": {"b": {"c": [1]}, "a": 1}}, "expect": {"output": {"equal": true, "added": [], "removed": [], "changed": []}}}
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "node": "json/stringify@1",
+  "cases": [
+    {"name": "compact", "input": {"value": [1, "a", null]}, "expect": {"output": {"text": "[1,\"a\",null]"}}},
+    {"name": "canonical for signing (keys in UTF-16 order)", "input": {"value": {"b": {"z": 1, "a": [true, {"y": "é", "x": null}]}, "a": "1", "דּ": 0, "😀": 0, "€": 0}, "canonical": true}, "expect": {"output": {"text": "{\"a\":\"1\",\"b\":{\"a\":[true,{\"x\":null,\"y\":\"é\"}],\"z\":1},\"€\":0,\"😀\":0,\"דּ\":0}"}}},
+    {"name": "pretty", "input": {"value": {"a": 1}, "pretty": true}, "expect": {"output": {"text": "{\n  \"a\": 1\n}"}}}
+  ]
+}

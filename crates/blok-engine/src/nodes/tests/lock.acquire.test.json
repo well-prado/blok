@@ -1,0 +1,31 @@
+{
+  "node": "lock/acquire@1",
+  "setup": [
+    { "sql": "INSERT INTO blok_locks (lock_key, token, owner, acquired_at_ms, expires_at_ms) VALUES ('nightly', 'old-token', NULL, 0, 1)" }
+  ],
+  "cases": [
+    {
+      "name": "takes a free lock",
+      "input": { "key": "payout:m1", "ttlMs": 60000 },
+      "expect": {
+        "output": { "acquired": true },
+        "sql": [{ "sql": "SELECT lock_key, length(token) AS chars FROM blok_locks WHERE lock_key = 'payout:m1'", "rows": [{ "lock_key": "payout:m1", "chars": 32 }] }]
+      }
+    },
+    {
+      "name": "refuses a lock another holder's lease covers",
+      "input": { "key": "payout:m1" },
+      "expect": { "output": { "acquired": false, "token": null } }
+    },
+    {
+      "name": "takes over a lease that ran out, with a new token",
+      "input": { "key": "nightly" },
+      "expect": {
+        "output": { "acquired": true },
+        "sql": [{ "sql": "SELECT token = 'old-token' AS same FROM blok_locks WHERE lock_key = 'nightly'", "rows": [{ "same": 0 }] }]
+      }
+    },
+    { "name": "a blank key is refused", "input": { "key": "  " }, "expect": { "error": "invalid_input" } },
+    { "name": "a lease of 0 ms is refused", "input": { "key": "k", "ttlMs": 0 }, "expect": { "error": "invalid_input" } }
+  ]
+}

@@ -1,0 +1,61 @@
+{
+  "node": "url/sign@1",
+  "connections": {
+    "key": {
+      "secret": "k1"
+    }
+  },
+  "cases": [
+    {
+      "name": "a download link for an hour",
+      "input": {
+        "url": "https://files.example.com/files/a%20b.pdf?dl=1",
+        "expiresIn": 3600,
+        "now": 1700000000
+      },
+      "expect": {
+        "output": {
+          "url": "https://files.example.com/files/a%20b.pdf?dl=1&expires=1700003600&signature=ZUmYtAIoECBkScTp2h0qaSfgL5b9mA0fwihZ4lF0ReE",
+          "expiresAt": 1700003600,
+          "signature": "ZUmYtAIoECBkScTp2h0qaSfgL5b9mA0fwihZ4lF0ReE"
+        }
+      }
+    },
+    {
+      "name": "a path signs the same",
+      "input": {
+        "url": "/files/a%20b.pdf?dl=1",
+        "expiresIn": 3600,
+        "now": 1700000000
+      },
+      "expect": {
+        "output": {
+          "signature": "ZUmYtAIoECBkScTp2h0qaSfgL5b9mA0fwihZ4lF0ReE"
+        }
+      }
+    },
+    {
+      "name": "a link already signed",
+      "input": {
+        "url": "/x?signature=abc",
+        "expiresIn": 60
+      },
+      "expect": {
+        "error": "invalid_url"
+      }
+    },
+    {
+      "name": "no secret",
+      "input": {
+        "url": "/x",
+        "expiresIn": 60
+      },
+      "connections": {
+        "key": {}
+      },
+      "expect": {
+        "error": "key_missing"
+      }
+    }
+  ]
+}

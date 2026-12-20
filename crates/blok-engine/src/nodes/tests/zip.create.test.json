@@ -1,0 +1,11 @@
+{
+  "node": "zip/create@1",
+  "cases": [
+    {"name": "two files", "input": {"files": [{"name": "a.txt", "contentBase64": "b2zDoQ=="}, {"name": "docs/b.csv", "contentBase64": "YSxiCjEsMgo="}]}, "expect": {"output": {"fileCount": 2}}},
+    {"name": "stored instead of deflated", "input": {"files": [{"name": "a.txt", "contentBase64": "b2k="}], "compression": "store"}, "expect": {"output": {"fileCount": 1}}},
+    {"name": "a name that climbs out", "input": {"files": [{"name": "../etc/passwd", "contentBase64": "b2k="}]}, "expect": {"error": "invalid_name"}},
+    {"name": "an absolute name", "input": {"files": [{"name": "/tmp/x", "contentBase64": "b2k="}]}, "expect": {"error": "invalid_name"}},
+    {"name": "a name given twice", "input": {"files": [{"name": "a", "contentBase64": ""}, {"name": "a", "contentBase64": ""}]}, "expect": {"error": "invalid_name"}},
+    {"name": "not base64", "input": {"files": [{"name": "a", "contentBase64": "%%%"}]}, "expect": {"error": "invalid_base64"}}
+  ]
+}

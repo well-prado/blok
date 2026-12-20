@@ -45,6 +45,17 @@ On Windows, download `blokctl-x86_64-pc-windows-msvc.exe` from the [releases](ht
 
 `blokctl` itself needs nothing else. Each language you write nodes in needs its own toolchain on the machine (`node`, `bun`, `python3`, `cargo`, ...), except Node.js and Bun under `blokctl dev --vm` ([below](#first-run-after-clone)). `blokctl runtime list` shows which ones are ready.
 
+### With Claude Code
+
+The `blok-3` plugin teaches Claude how to build a BLOK app (blueprints, blocks, catalog nodes, closed contracts, `blokctl check`):
+
+```bash
+claude plugin marketplace add well-prado/blok
+claude plugin install blok-3@blok
+```
+
+Then ask Claude for the app, for example: *"Use the blok-3 plugin to create a BLOK app for a bakery's orders, with sign-in, run `blokctl check` and start it with `blokctl dev`."*
+
 ## Quickstart
 
 Create a project and start the development server. This starter uses Node.js:

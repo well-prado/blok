@@ -1,0 +1,15 @@
+{
+  "node": "text/mask@1",
+  "cases": [
+    { "name": "email", "input": { "value": "joao.silva@example.com" }, "expect": { "output": { "masked": "j***@example.com", "kind": "email" } } },
+    { "name": "cpf as gov.br shows it", "input": { "value": "529.982.247-25" }, "expect": { "output": { "masked": "***.982.247-**", "kind": "cpf" } } },
+    { "name": "cnpj", "input": { "value": "11222333000181" }, "expect": { "output": { "masked": "**.222.333/0001-**", "kind": "cnpj" } } },
+    { "name": "card keeps the last four", "input": { "value": "4111 1111 1111 1111" }, "expect": { "output": { "masked": "**** **** **** 1111", "kind": "card" } } },
+    { "name": "phone keeps its format", "input": { "value": "(11) 98765-4321" }, "expect": { "output": { "masked": "(**) *****-4321", "kind": "phone" } } },
+    { "name": "another mask character", "input": { "value": "52998224725", "kind": "cpf", "maskChar": "•" }, "expect": { "output": { "masked": "•••.982.247-••" } } },
+    { "name": "secret", "input": { "value": "sk_k1", "kind": "secret" }, "expect": { "output": { "masked": "[REDACTED]", "kind": "secret" } } },
+    { "name": "unknown value fully masked", "input": { "value": "abc-12" }, "expect": { "output": { "masked": "***-**", "kind": "unknown" } } },
+    { "name": "not a cpf", "input": { "value": "123.456", "kind": "cpf" }, "expect": { "error": "invalid_value" } },
+    { "name": "not an email", "input": { "value": "joao", "kind": "email" }, "expect": { "error": "invalid_value" } }
+  ]
+}

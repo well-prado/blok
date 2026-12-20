@@ -1,0 +1,9 @@
+{
+  "node": "json/parse@1",
+  "cases": [
+    {"name": "an object", "input": {"text": "{\"a\": [1, 2.5, true, null], \"b\": \"é\"}"}, "expect": {"output": {"value": {"a": [1, 2.5, true, null], "b": "é"}}}},
+    {"name": "a bare value", "input": {"text": " 42 "}, "expect": {"output": {"value": 42}}},
+    {"name": "not JSON", "input": {"text": "{a: 1}"}, "expect": {"error": "invalid_json"}},
+    {"name": "trailing text", "input": {"text": "{} x"}, "expect": {"error": "invalid_json"}}
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "node": "once/claim@1",
+  "setup": [
+    { "sql": "INSERT INTO blok_once (once_key, owner, claimed_at_ms, expires_at_ms) VALUES ('evt_old', NULL, 0, 1)" }
+  ],
+  "cases": [
+    {
+      "name": "the first delivery is first",
+      "input": { "key": "stripe:evt_1" },
+      "expect": {
+        "output": { "first": true, "expiresAt": null },
+        "sql": [{ "sql": "SELECT once_key, expires_at_ms FROM blok_once WHERE once_key = 'stripe:evt_1'", "rows": [{ "once_key": "stripe:evt_1", "expires_at_ms": null }] }]
+      }
+    },
+    { "name": "a second delivery is not", "input": { "key": "stripe:evt_1" }, "expect": { "output": { "first": false, "expiresAt": null } } },
+    { "name": "a key whose time ran out is first again", "input": { "key": "evt_old", "ttlMs": 86400000 }, "expect": { "output": { "first": true } } },
+    { "name": "within its time to live it is not", "input": { "key": "evt_old", "ttlMs": 86400000 }, "expect": { "output": { "first": false } } },
+    { "name": "a blank key is refused", "input": { "key": " " }, "expect": { "error": "invalid_input" } },
+    { "name": "a time to live of 0 is refused", "input": { "key": "k", "ttlMs": 0 }, "expect": { "error": "invalid_input" } }
+  ]
+}

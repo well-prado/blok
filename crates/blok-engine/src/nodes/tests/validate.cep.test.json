@@ -1,0 +1,12 @@
+{
+  "node": "validate/cep@1",
+  "cases": [
+    { "name": "with the hyphen", "input": { "cep": "01310-100" }, "expect": { "output": { "valid": true, "cep": "01310-100" } } },
+    { "name": "bare digits", "input": { "cep": " 70040010 " }, "expect": { "output": { "valid": true, "cep": "70040-010" } } },
+    { "name": "the old form with a dot", "input": { "cep": "01.310-100" }, "expect": { "output": { "valid": true, "cep": "01310-100" } } },
+    { "name": "seven digits", "input": { "cep": "1310-100" }, "expect": { "output": { "valid": false, "cep": "" } } },
+    { "name": "the hyphen in the wrong place", "input": { "cep": "0131-0100" }, "expect": { "output": { "valid": false } } },
+    { "name": "a letter", "input": { "cep": "01310-10A" }, "expect": { "output": { "valid": false } } },
+    { "name": "all zeros", "input": { "cep": "00000-000" }, "expect": { "output": { "valid": false } } }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "node": "csv/parse@1",
+  "cases": [
+    {"name": "header, quotes and CRLF", "input": {"text": "﻿nome,cidade\r\nAna,\"São Paulo, SP\"\r\n\"Bia \"\"B\"\"\",Rio\r\n"}, "expect": {"output": {"columns": ["nome", "cidade"], "rows": [{"nome": "Ana", "cidade": "São Paulo, SP"}, {"nome": "Bia \"B\"", "cidade": "Rio"}], "errors": []}}},
+    {"name": "bad lines are collected, the rest is read", "input": {"text": "a;b\n1;2\n3\n4;\"x\"y\n5;6\n7;\"never closed\n", "separator": ";"}, "expect": {"output": {"rows": [{"a": "1", "b": "2"}, {"a": "5", "b": "6"}], "errors": [{"line": 3, "message": "expected 2 fields, found 1"}, {"line": 4, "message": "text after a closing quote"}, {"line": 6, "message": "a quote is never closed"}]}}},
+    {"name": "a quoted value spans lines", "input": {"text": "id,obs\n1,\"linha 1\nlinha 2\"\n2,ok"}, "expect": {"output": {"rows": [{"id": "1", "obs": "linha 1\nlinha 2"}, {"id": "2", "obs": "ok"}], "errors": []}}},
+    {"name": "no header: column letters", "input": {"text": "x\ty\n\nz\tw\n", "separator": "\t", "header": false}, "expect": {"output": {"columns": ["A", "B"], "rows": [{"A": "x", "B": "y"}, {"A": "z", "B": "w"}], "errors": []}}},
+    {"name": "columns replace the header, values trimmed", "input": {"text": "Nome , Idade\n Ana , 31 \n", "columns": ["name", "age"], "trim": true}, "expect": {"output": {"columns": ["name", "age"], "rows": [{"name": "Ana", "age": "31"}]}}},
+    {"name": "separator of two characters", "input": {"text": "a", "separator": ";;"}, "expect": {"error": "invalid_input"}},
+    {"name": "a column named twice", "input": {"text": "a,a\n1,2"}, "expect": {"error": "invalid_input"}}
+  ]
+}

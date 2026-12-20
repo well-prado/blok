@@ -119,6 +119,50 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
             "ALTER TABLE blok_dispatch ADD COLUMN run_after_ms BIGINT",
         ],
     },
+    Migration {
+        version: 8,
+        name: "concurrency_nodes",
+        statements: CONCURRENCY,
+    },
+];
+
+/// Version 8: the rows of `lock/acquire@1`, `limit/check@1`, `once/claim@1` and `counter/incr@1`
+/// (times in ms since 1970). `owner` is the step that took a lock or a key (`<runId>:<stepKey>`),
+/// so that step running again gets it back. Retention deletes rows past `expires_at_ms`.
+const CONCURRENCY: &[&str] = &[
+    "CREATE TABLE blok_locks (
+        lock_key TEXT PRIMARY KEY,
+        token TEXT NOT NULL,
+        owner TEXT,
+        acquired_at_ms BIGINT NOT NULL,
+        expires_at_ms BIGINT NOT NULL
+    )",
+    "CREATE INDEX blok_locks_expiry ON blok_locks (expires_at_ms)",
+    "CREATE TABLE blok_limits (
+        limit_key TEXT NOT NULL,
+        window_start_ms BIGINT NOT NULL,
+        hits BIGINT NOT NULL,
+        expires_at_ms BIGINT NOT NULL,
+        PRIMARY KEY (limit_key, window_start_ms)
+    )",
+    "CREATE INDEX blok_limits_expiry ON blok_limits (expires_at_ms)",
+    "CREATE TABLE blok_once (
+        once_key TEXT PRIMARY KEY,
+        owner TEXT,
+        claimed_at_ms BIGINT NOT NULL,
+        expires_at_ms BIGINT
+    )",
+    "CREATE INDEX blok_once_expiry ON blok_once (expires_at_ms)
+        WHERE expires_at_ms IS NOT NULL",
+    "CREATE TABLE blok_counters (
+        counter_key TEXT NOT NULL,
+        window_start_ms BIGINT NOT NULL,
+        total BIGINT NOT NULL,
+        expires_at_ms BIGINT,
+        PRIMARY KEY (counter_key, window_start_ms)
+    )",
+    "CREATE INDEX blok_counters_expiry ON blok_counters (expires_at_ms)
+        WHERE expires_at_ms IS NOT NULL",
 ];
 
 /// Version 1: the DDL that existed before migrations, all `IF NOT EXISTS`, so a database created
