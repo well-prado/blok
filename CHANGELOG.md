@@ -11,6 +11,65 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.10] — 2026-12-20
+
+Security hardening for apps on the open internet (SSRF, CSRF on cookie writes, guarded block routes, realtime channel authorization, deployment protection, replayed webhooks refused), the caller's address kept out of runs that never read it, `onError` that waits for a durable step's last attempt, page apps that work end to end, `"body"` schemas on http triggers, 55 more standard library nodes with `blokctl test --builtin`, and `blokctl cloud domains` / `cloud verify` for BLOK Cloud.
+
+### Security
+
+- **`user:` and `tenant:` realtime channels belong to their owner.** Any signed-in caller could
+  join, publish to and list any channel. `user:<subject>[:...]` is now that user's alone and
+  `tenant:<id>[:...]` that tenant's members' alone (403 `forbidden_channel` for anyone else; an
+  operator with `blok:studio` reaches both), and `/__blok/realtime/channels` lists only the
+  channels the caller may use. Other channel names stay open to every caller let in.
+- **A signed webhook runs once per delivery.** A copy of a signed request an attacker captured
+  passed the check again (within 5 minutes for `standard` and `stripe`, at any time for `github`
+  and `hmac`, which sign no time). The delivery's id (`webhook-id`, `X-GitHub-Delivery`) or its
+  signature is now kept in the idempotency store once its run succeeds, for 7 days: a copy gets
+  `200 {"status": "duplicate"}` (`idempotent-replayed: true`) and runs nothing. A delivery that
+  failed is not kept, so the provider's retry runs again; one still running answers 409.
+- **A write another site sent with the browser's cookie is refused in every app** (403
+  `cross_origin_request`), not only in page apps: an API whose clients sign in with the
+  `blok_session` cookie could be driven by a page on a sibling subdomain (`SameSite=Lax` lets
+  same-site requests carry it). A request with `Authorization` is left alone. The Studio API and
+  the operator endpoints refuse the same, and `/__blok/realtime/*` refuses a channel another
+  site's page opens with the cookie (cross-site WebSocket hijacking).
+- **Behind Cloudflare, `rateLimit` and `${request.ip}` see the caller, not the edge.** The last
+  `X-Forwarded-For` entry was a Cloudflare edge address, so every caller that edge served shared
+  one bucket (one abuser could lock out a region; spreading over edges evaded the limit). With
+  `BLOK_ORIGIN_SECRET` set, a request that carries the edge's secret header is read by its
+  `CF-Connecting-IP`; without the secret that header is never trusted. Buckets are still per
+  replica.
+- **`http/request@1` and webhook deliveries no longer reach the server's own network.** A URL
+  that comes from a caller (a webhook endpoint, an avatar) could reach cloud metadata
+  (`169.254.169.254`, which hands out the app's managed identity token), loopback or a private
+  address. Under `blokctl serve`, `http/request@1` refuses loopback, private, shared (CGNAT),
+  link-local and metadata addresses (in the URL, in what DNS answers, and on every redirect)
+  with `http_unreachable`, not retried, unless the host is one of the project's services;
+  `BLOK_HTTP_ALLOW_PRIVATE=1` opens it again. `@blok/webhooks` (2.3.0) and `@blok/notifications`
+  (2.3.0) refuse the same addresses with `invalid_input` (400), metadata always, and no longer
+  follow redirects.
+- **Ejected blocks no longer act for anyone who calls them.** `POST /mail/send`,
+  `/notifications/send` and `/webhooks/deliver` (`@blok/mail`, `@blok/notifications`,
+  `@blok/webhooks`) answered an anonymous caller: an open mail relay, and signed webhooks to any
+  URL with the app's own secret. They now need a signed-in caller with the role `admin`;
+  `/storage/presign` and `/billing/checkout` need a signed-in caller. `/auth/login` and
+  `/auth/refresh` (`@blok/auth`) are rate limited to 10 a minute per address.
+- **`blokctl serve` closes realtime to anonymous callers.** `/__blok/realtime/*` let anyone read,
+  publish to and list every channel. In production it now needs a token (off when the app has no
+  `BLOK_JWT_SECRET`); `BLOK_REALTIME_REQUIRE_AUTH=0` opens it again. Channel names are 1 to 128 of
+  `A-Z a-z 0-9 - _ . :`, a WebSocket message is at most 64 KiB, and a closed WebSocket no longer
+  leaves its room in memory.
+- **A redirect with a tab no longer leaves the site.** `/\t/evil.test` passed the local-path
+  check, and the browser's URL parser reads it as `//evil.test`.
+- **Handler workers no longer inherit the server's secrets.** `BLOK_JWT_SECRET`,
+  `BLOK_JWT_PREVIOUS_SECRETS`, `BLOK_CONNECTIONS_JSON`, `BLOK_METRICS_TOKEN`, `BLOK_ORIGIN_SECRET`
+  and `BLOK_CLOUD_TOKEN` are removed from their environment, as `DATABASE_URL` already was: a
+  handler gets the connections its contract declares, and nothing else.
+- **The Inertia flash cookie is signed with a key derived from the JWT secret**, not with the
+  secret itself. Flash cookies set before the upgrade (5 minutes at most) are dropped once.
+- **An MCP JSON-RPC batch holds at most 32 messages.**
+
 ### Added
 
 - **Claude Code plugin marketplace.** The repository is now a Claude Code marketplace (`.claude-plugin/marketplace.json`):
@@ -29,34 +88,6 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   browser keep them and an app that scales to zero is not woken for them; every other `public/` file
   answers `no-cache`. `.webp`, `.jpg`, `.gif`, `.woff`, `.txt`, `.map` and `.wasm` get their own
   content types (CLOUD-73).
-
-### Fixed
-
-- **Block nodes declare the `invalid_input` they throw.** `billing/record-invoice@1`,
-  `storage/presign-upload@1`, `queue/enqueue-job@1`, `mail/send-template@1`,
-  `webhooks/deliver@1` and `teams/create@1` refused a bad input with a 500 `unexpected` (an
-  undeclared code); now it is a declared error their workflows answer with 400.
-- **A step's `onError` waits for the durable run's last attempt.** A retryable error with attempts
-  left (a worker lost when the host restarts, a declared retryable code) used to run `onError` first,
-  so a handler that records the failure ("mark the deploy failed") ran before the retry that then
-  succeeded. `onError` now runs only when the failure is final; a sub-workflow keeps its old behaviour.
-- **`blokctl dev` reads the session cookie.** A page app signs in with the `blok_session` cookie;
-  dev only read `Authorization: Bearer dev:<id>`, so no page app could log in under `dev`. It now
-  takes `dev:<id>` from the cookie too and, with `BLOK_JWT_SECRET` set, the real tokens `serve`
-  takes.
-- **A form missing fields gets an error under each.** A request missing body fields a step needs
-  went back with one `errors.invalid_input`; each missing field now gets `errors.<field>`.
-- **A page app's `public/`.** It no longer answers an unknown path with the `index.html` its Vite
-  build leaves (the client's dev entry, which renders a blank page): a browser gets a 404. No app
-  serves hidden files (`.blok-ssr-url`, `.vite/`) from `public/` any more, `.well-known/` aside.
-- **`${request.body.x} == null` no longer types the field as null**, which made `blokctl check`
-  refuse a guard followed by a step that needs the field.
-- **SSR pages hydrate.** `blokctl add spa` writes `createInertiaApp({})` with no `setup`, so
-  Inertia hydrates a page the server rendered instead of rendering it again. Stopping `blokctl dev`
-  also drops the SSR URL Vite wrote, so a later `serve` does not post pages to a Vite that is gone.
-
-### Added
-
 - **`blokctl cloud verify`: is this folder a BLOK app?** BLOK Cloud deploys only BLOK apps
   (ADR 0039): `blok.json` naming its BLOK 3 release (`"blok": "3.x.y"`), the app and a runtime, at
   least one workflow, and an own Dockerfile only on the BLOK base image starting `blokctl serve`.
@@ -115,60 +146,34 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `prepare`), a `file:`/`link:`/`workspace:` package, or a `requirements.txt` line that names another file
   or a local path.
 
-### Security
+### Fixed
 
-- **`user:` and `tenant:` realtime channels belong to their owner.** Any signed-in caller could
-  join, publish to and list any channel. `user:<subject>[:...]` is now that user's alone and
-  `tenant:<id>[:...]` that tenant's members' alone (403 `forbidden_channel` for anyone else; an
-  operator with `blok:studio` reaches both), and `/__blok/realtime/channels` lists only the
-  channels the caller may use. Other channel names stay open to every caller let in.
-- **A signed webhook runs once per delivery.** A copy of a signed request an attacker captured
-  passed the check again (within 5 minutes for `standard` and `stripe`, at any time for `github`
-  and `hmac`, which sign no time). The delivery's id (`webhook-id`, `X-GitHub-Delivery`) or its
-  signature is now kept in the idempotency store once its run succeeds, for 7 days: a copy gets
-  `200 {"status": "duplicate"}` (`idempotent-replayed: true`) and runs nothing. A delivery that
-  failed is not kept, so the provider's retry runs again; one still running answers 409.
-- **A write another site sent with the browser's cookie is refused in every app** (403
-  `cross_origin_request`), not only in page apps: an API whose clients sign in with the
-  `blok_session` cookie could be driven by a page on a sibling subdomain (`SameSite=Lax` lets
-  same-site requests carry it). A request with `Authorization` is left alone. The Studio API and
-  the operator endpoints refuse the same, and `/__blok/realtime/*` refuses a channel another
-  site's page opens with the cookie (cross-site WebSocket hijacking).
-- **Behind Cloudflare, `rateLimit` and `${request.ip}` see the caller, not the edge.** The last
-  `X-Forwarded-For` entry was a Cloudflare edge address, so every caller that edge served shared
-  one bucket (one abuser could lock out a region; spreading over edges evaded the limit). With
-  `BLOK_ORIGIN_SECRET` set, a request that carries the edge's secret header is read by its
-  `CF-Connecting-IP`; without the secret that header is never trusted. Buckets are still per
-  replica.
-- **`http/request@1` and webhook deliveries no longer reach the server's own network.** A URL
-  that comes from a caller (a webhook endpoint, an avatar) could reach cloud metadata
-  (`169.254.169.254`, which hands out the app's managed identity token), loopback or a private
-  address. Under `blokctl serve`, `http/request@1` refuses loopback, private, shared (CGNAT),
-  link-local and metadata addresses (in the URL, in what DNS answers, and on every redirect)
-  with `http_unreachable`, not retried, unless the host is one of the project's services;
-  `BLOK_HTTP_ALLOW_PRIVATE=1` opens it again. `@blok/webhooks` (2.3.0) and `@blok/notifications`
-  (2.3.0) refuse the same addresses with `invalid_input` (400), metadata always, and no longer
-  follow redirects.
-- **Ejected blocks no longer act for anyone who calls them.** `POST /mail/send`,
-  `/notifications/send` and `/webhooks/deliver` (`@blok/mail`, `@blok/notifications`,
-  `@blok/webhooks`) answered an anonymous caller: an open mail relay, and signed webhooks to any
-  URL with the app's own secret. They now need a signed-in caller with the role `admin`;
-  `/storage/presign` and `/billing/checkout` need a signed-in caller. `/auth/login` and
-  `/auth/refresh` (`@blok/auth`) are rate limited to 10 a minute per address.
-- **`blokctl serve` closes realtime to anonymous callers.** `/__blok/realtime/*` let anyone read,
-  publish to and list every channel. In production it now needs a token (off when the app has no
-  `BLOK_JWT_SECRET`); `BLOK_REALTIME_REQUIRE_AUTH=0` opens it again. Channel names are 1 to 128 of
-  `A-Z a-z 0-9 - _ . :`, a WebSocket message is at most 64 KiB, and a closed WebSocket no longer
-  leaves its room in memory.
-- **A redirect with a tab no longer leaves the site.** `/\t/evil.test` passed the local-path
-  check, and the browser's URL parser reads it as `//evil.test`.
-- **Handler workers no longer inherit the server's secrets.** `BLOK_JWT_SECRET`,
-  `BLOK_JWT_PREVIOUS_SECRETS`, `BLOK_CONNECTIONS_JSON`, `BLOK_METRICS_TOKEN`, `BLOK_ORIGIN_SECRET`
-  and `BLOK_CLOUD_TOKEN` are removed from their environment, as `DATABASE_URL` already was: a
-  handler gets the connections its contract declares, and nothing else.
-- **The Inertia flash cookie is signed with a key derived from the JWT secret**, not with the
-  secret itself. Flash cookies set before the upgrade (5 minutes at most) are dropped once.
-- **An MCP JSON-RPC batch holds at most 32 messages.**
+- **Block nodes declare the `invalid_input` they throw.** `billing/record-invoice@1`,
+  `storage/presign-upload@1`, `queue/enqueue-job@1`, `mail/send-template@1`,
+  `webhooks/deliver@1` and `teams/create@1` refused a bad input with a 500 `unexpected` (an
+  undeclared code); now it is a declared error their workflows answer with 400.
+- **A step's `onError` waits for the durable run's last attempt.** A retryable error with attempts
+  left (a worker lost when the host restarts, a declared retryable code) used to run `onError` first,
+  so a handler that records the failure ("mark the deploy failed") ran before the retry that then
+  succeeded. `onError` now runs only when the failure is final; a sub-workflow keeps its old behaviour.
+- **`blokctl dev` reads the session cookie.** A page app signs in with the `blok_session` cookie;
+  dev only read `Authorization: Bearer dev:<id>`, so no page app could log in under `dev`. It now
+  takes `dev:<id>` from the cookie too and, with `BLOK_JWT_SECRET` set, the real tokens `serve`
+  takes.
+- **A form missing fields gets an error under each.** A request missing body fields a step needs
+  went back with one `errors.invalid_input`; each missing field now gets `errors.<field>`.
+- **A page app's `public/`.** It no longer answers an unknown path with the `index.html` its Vite
+  build leaves (the client's dev entry, which renders a blank page): a browser gets a 404. No app
+  serves hidden files (`.blok-ssr-url`, `.vite/`) from `public/` any more, `.well-known/` aside.
+- **`${request.body.x} == null` no longer types the field as null**, which made `blokctl check`
+  refuse a guard followed by a step that needs the field.
+- **SSR pages hydrate.** `blokctl add spa` writes `createInertiaApp({})` with no `setup`, so
+  Inertia hydrates a page the server rendered instead of rendering it again. Stopping `blokctl dev`
+  also drops the SSR URL Vite wrote, so a later `serve` does not post pages to a Vite that is gone.
+- **A run's input holds the caller's address only when its workflow reads `${request.ip}`.** Since
+  beta.9 every http run carried `request.ip`, so the journal (`blok_runs.input_json`) kept the
+  visitor's IP on routes that never asked for it, against an app's own rule of keeping none
+  (Hybrid Pay's beacons). Now a route whose workflow names `request.ip` nowhere gets no `ip`.
 
 ### Upgrade
 
@@ -202,17 +207,6 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   the connection in its contract and reads `ctx.connections` instead.
 - `blokctl upgrade` also brings each ejected block node its `<name>.test.json`; run
   `blokctl test` after it (queue 2.2.0, teams 2.2.0 and the versions above).
-
-## [3.0.0-beta.10] — 2026-12-20
-
-One fix: a route that never reads `${request.ip}` keeps no caller address in its runs.
-
-### Fixed
-
-- **A run's input holds the caller's address only when its workflow reads `${request.ip}`.** Since
-  beta.9 every http run carried `request.ip`, so the journal (`blok_runs.input_json`) kept the
-  visitor's IP on routes that never asked for it, against an app's own rule of keeping none
-  (Hybrid Pay's beacons). Now a route whose workflow names `request.ip` nowhere gets no `ip`.
 
 ## [3.0.0-beta.9] — 2026-12-19
 
