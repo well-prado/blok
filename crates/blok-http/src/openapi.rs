@@ -68,7 +68,10 @@ fn request_body<'a>(
             .and_then(|s| s.request.properties.as_ref())
             .and_then(|p| p.get("body"))
     };
-    http.body.as_ref().or_else(inferred).filter(|b| has_fields(b))
+    http.body
+        .as_ref()
+        .or_else(inferred)
+        .filter(|b| has_fields(b))
 }
 
 fn build_operation(

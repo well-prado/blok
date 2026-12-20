@@ -1146,7 +1146,7 @@ async fn a_body_schema_refuses_a_form_with_an_error_under_each_field() {
         json!({
             "age": "The age field must be >= 18.",
             "email": "The email field must match pattern ^[^@ ]+@[^@ ]+$.",
-            "name": "The name field must have length >= 1."
+            "name": "The name field is required."
         })
     );
     // An Inertia form goes back with them.

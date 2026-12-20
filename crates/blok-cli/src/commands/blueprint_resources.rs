@@ -21,18 +21,18 @@ pub struct Resource {
 }
 
 /// A column: its name, its type and whether a create may leave it out.
-struct Field {
-    name: String,
-    kind: &'static str,
-    optional: bool,
+pub(crate) struct Field {
+    pub(crate) name: String,
+    pub(crate) kind: &'static str,
+    pub(crate) optional: bool,
 }
 
 /// Columns every resource has, so a field cannot take their names.
 const RESERVED: [&str; 4] = ["id", "owner", "created_at", "updated_at"];
-const ID_NODE: &str = "id/uuid@1";
+pub(crate) const ID_NODE: &str = "id/uuid@1";
 /// Rows a list answers per page; the next page comes with `?cursor=`.
-const PAGE: u32 = 50;
-const SCHEMA_REF: &str = "../../../../.blok/project-workflow.schema.json";
+pub(crate) const PAGE: u32 = 50;
+pub(crate) const SCHEMA_REF: &str = "../../../../.blok/project-workflow.schema.json";
 
 fn invalid(message: String) -> BlokError {
     BlokError::invalid_input(message, "cli.blueprint")
@@ -47,7 +47,7 @@ fn plain_name(name: &str) -> bool {
         && name.len() <= 48
 }
 
-fn parse_fields(resource: &Resource) -> Result<Vec<Field>, BlokError> {
+pub(crate) fn parse_fields(resource: &Resource) -> Result<Vec<Field>, BlokError> {
     if !plain_name(&resource.name) {
         return Err(invalid(format!(
             "Resource \"{}\" is not a plain name.",
@@ -284,7 +284,7 @@ fn nullable(kind: &Value) -> Value {
     json!([kind, "null"])
 }
 
-fn rows_output(r: &str) -> Value {
+pub(crate) fn rows_output(r: &str) -> Value {
     let row = format!("../../../../schemas/{r}.json");
     json!({
         "type": "object",
@@ -318,7 +318,14 @@ struct WorkflowFile {
 }
 
 /// A step on `queries/<r>/<query>.sql`; one that returns rows is typed by `schemas/<r>.json`.
-fn sql_step(r: &str, name: &str, node: &str, query: &str, params: &Value, expect: bool) -> Value {
+pub(crate) fn sql_step(
+    r: &str,
+    name: &str,
+    node: &str,
+    query: &str,
+    params: &Value,
+    expect: bool,
+) -> Value {
     let mut inputs = json!({ "query": format!("{r}/{query}"), "params": params });
     let mut step = json!({ "name": name, "node": node });
     if expect {
@@ -337,7 +344,7 @@ fn sql_step(r: &str, name: &str, node: &str, query: &str, params: &Value, expect
 }
 
 /// `{field: ${request.body.field}, ..}` plus `extra`.
-fn body_params(fields: &[Field], extra: [(&str, &str); 2]) -> Value {
+pub(crate) fn body_params(fields: &[Field], extra: [(&str, &str); 2]) -> Value {
     let mut params: Map<String, Value> = fields
         .iter()
         .map(|f| {
@@ -356,12 +363,12 @@ fn body_params(fields: &[Field], extra: [(&str, &str); 2]) -> Value {
 /// `(file name, what it does, trigger, steps, result)` of each route.
 type Route = (&'static str, &'static str, Value, Vec<Value>, Value);
 
-const OWNER: &str = "${auth.subject}";
-const ID: &str = "${request.params.id}";
-const ROW: &str = "${row.rows.0}";
+pub(crate) const OWNER: &str = "${auth.subject}";
+pub(crate) const ID: &str = "${request.params.id}";
+pub(crate) const ROW: &str = "${row.rows.0}";
 
 /// What a write can fail with; `missing` adds a row that is not there, or not the user's.
-fn errors(missing: bool) -> Value {
+pub(crate) fn errors(missing: bool) -> Value {
     let mut errors = json!({ "sql_constraint_failed": 400, "sql_invalid_value": 400 });
     if missing {
         errors["not_found"] = json!(404);
@@ -371,7 +378,7 @@ fn errors(missing: bool) -> Value {
 }
 
 /// A create also fails when the system's random source does (`id/uuid@1`): try again later.
-fn created_errors() -> Value {
+pub(crate) fn created_errors() -> Value {
     let mut errors = errors(false);
     errors["random_unavailable"] = json!(503);
     errors
@@ -469,7 +476,7 @@ fn workflows(r: &str, fields: &[Field], blueprint: &str) -> Vec<(&'static str, S
         .collect()
 }
 
-fn pascal(name: &str) -> String {
+pub(crate) fn pascal(name: &str) -> String {
     name.split('_')
         .map(|part| {
             let mut chars = part.chars();

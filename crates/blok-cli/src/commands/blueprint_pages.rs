@@ -1,0 +1,674 @@
+//! A blueprint's page app over its resources (`spa` with `@blok/auth`): sign-in, sign-up and
+//! sign-out pages that keep the session in the `blok_session` cookie, and for each resource the
+//! pages to list, create, edit and delete its rows (`/app/<r>`), all served by the built-in nodes
+//! and the resource's own queries. The workflows sit beside the resource's API ones
+//! (`workflows/v1/<r>/page-*`), the React pages in `client/src/pages/`, and `blok.json`
+//! `inertia.login` sends a visitor who is not signed in to `/login`.
+
+use std::fmt::Write as _;
+use std::path::Path;
+
+use blok_domain::BlokError;
+use serde::Serialize;
+use serde_json::{Map, Value, json};
+
+use crate::commands::blueprint_resources::{
+    Field, ID, ID_NODE, OWNER, PAGE, ROW, Resource, SCHEMA_REF, body_params, created_errors,
+    errors, parse_fields, pascal, rows_output, sql_step,
+};
+use crate::project::{BlokProjectConfig, cli_io};
+
+/// Where a page app keeps its session: the cookie `JwtAuthenticator` (and `blokctl dev`) reads.
+const SESSION_COOKIE: &str = "blok_session";
+/// The access token `auth/verify-credentials@1` signs lasts 15 minutes; the cookie as long.
+const SESSION_SECONDS: i64 = 900;
+
+/// A page workflow, its keys in the order people read them.
+#[derive(Serialize)]
+struct PageWorkflow {
+    #[serde(rename = "$schema")]
+    schema: &'static str,
+    name: String,
+    description: String,
+    version: &'static str,
+    trigger: Value,
+    steps: Vec<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    result: Option<Value>,
+    response: Value,
+}
+
+/// `(workflow name, what it does, trigger, steps, result, response)`.
+type Page = (String, String, Value, Vec<Value>, Option<Value>, Value);
+
+fn workflow_text(file: &str, page: Page) -> (String, String) {
+    let (name, description, trigger, steps, result, response) = page;
+    let doc = PageWorkflow {
+        schema: SCHEMA_REF,
+        name,
+        description,
+        version: "1.0.0",
+        trigger,
+        steps,
+        result,
+        response,
+    };
+    let text = serde_json::to_string_pretty(&doc).unwrap_or_default();
+    (format!("workflows/v1/{file}.json"), format!("{text}\n"))
+}
+
+/// Writes the page app's sign-in and resource pages; refuses before writing anything when one
+/// would land on a file the app already has.
+pub fn write_pages(
+    project_dir: &Path,
+    blueprint: &str,
+    resources: &[Resource],
+) -> Result<String, BlokError> {
+    let home = resources
+        .first()
+        .map_or_else(|| "/".to_owned(), |r| format!("/app/{}", r.name));
+    let mut files = auth_files(&home, blueprint);
+    for resource in resources {
+        let fields = parse_fields(resource)?;
+        files.extend(resource_pages(&resource.name, &fields, blueprint));
+    }
+    if let Some((taken, _)) = files.iter().find(|(rel, _)| project_dir.join(rel).exists()) {
+        return Err(BlokError::invalid_input(
+            format!(
+                "{taken} already exists: remove it, or start the app without the blueprint's pages."
+            ),
+            "cli.blueprint",
+        ));
+    }
+    for (rel, text) in &files {
+        let path = project_dir.join(rel);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| cli_io("create page folder", &e))?;
+        }
+        std::fs::write(&path, text).map_err(|e| cli_io("write page file", &e))?;
+    }
+    let mut project = BlokProjectConfig::load(project_dir)?;
+    if project.inertia.login.is_none() {
+        project.inertia.login = Some("/login".to_owned());
+        project.save(project_dir)?;
+    }
+    if let Ok(loaded) = crate::project::load_project_units(project_dir) {
+        let contracts = crate::project::with_system_contracts(&loaded.contracts);
+        let (_, shapes) = blok_domain::check_workflows(&loaded.workflows, &contracts);
+        crate::workflow_types::write_page_types(project_dir, &loaded.workflows, &shapes)?;
+    }
+    let mut out = String::from(
+        "Pages: /login, /signup and POST /logout (the session in the blok_session cookie; blok.json inertia.login).\n",
+    );
+    for resource in resources {
+        let r = &resource.name;
+        let _ = writeln!(
+            out,
+            "Pages for {r}: /app/{r}, /app/{r}/new, /app/{r}/:id/edit (workflows/v1/{r}/page-*, client/src/pages/{}/).",
+            pascal(r)
+        );
+    }
+    Ok(out)
+}
+
+fn page_http(method: &str, path: &str, auth: bool, errors: Value) -> Value {
+    let mut trigger = json!({ "method": method, "path": path });
+    if auth {
+        trigger["auth"] = json!({ "mode": "required" });
+    }
+    if errors.as_object().is_some_and(|e| !e.is_empty()) {
+        trigger["errors"] = errors;
+    }
+    trigger
+}
+
+/// `{ "http": trigger }`.
+fn http(trigger: Value) -> Value {
+    json!({ "http": trigger })
+}
+
+/// A page whose props are fixed: `data/map@1` hands them on (a workflow has at least one step).
+fn props_step(props: Value) -> Value {
+    json!({ "name": "props", "node": "data/map@1", "inputs": props })
+}
+
+fn title_of(page: &str) -> &'static str {
+    if page == "Signup" {
+        "Create an account"
+    } else {
+        "Sign in"
+    }
+}
+
+fn session_cookie(value: &str, max_age: i64) -> Value {
+    json!({ SESSION_COOKIE: { "value": value, "maxAge": max_age } })
+}
+
+/// Sign-in and sign-up (`auth/verify-credentials@1`), and sign-out.
+fn auth_files(home: &str, blueprint: &str) -> Vec<(String, String)> {
+    let mut files = Vec::new();
+    for (path, signup, page) in [("/login", false, "Login"), ("/signup", true, "Signup")] {
+        let slug = page.to_ascii_lowercase();
+        let show = (
+            format!("PageAuth{page}"),
+            format!("Shows the {slug} page (blueprint {blueprint})."),
+            http(page_http("GET", path, false, json!({}))),
+            vec![props_step(json!({ "title": title_of(page) }))],
+            Some(json!("${props}")),
+            json!({ "page": format!("Auth/{page}") }),
+        );
+        files.push(workflow_text(
+            &format!("auth/page-{slug}/page-{slug}"),
+            show,
+        ));
+        let submit = credentials_post(path, signup, home, page, blueprint);
+        let file = format!("auth/page-{slug}-post/page-{slug}-post");
+        files.push(workflow_text(&file, submit));
+        files.push((
+            format!("client/src/pages/Auth/{page}.tsx"),
+            credentials_tsx(path, signup),
+        ));
+    }
+    let logout = (
+        "PageAuthLogout".to_owned(),
+        format!("Signs out: drops the session cookie and the history (blueprint {blueprint})."),
+        http(page_http("POST", "/logout", false, json!({}))),
+        vec![props_step(json!({ "signedOut": true }))],
+        None,
+        json!({ "redirect": "/login", "clearHistory": true,
+            "cookies": session_cookie("signed-out", 0) }),
+    );
+    files.push(workflow_text("auth/page-logout/page-logout", logout));
+    files
+}
+
+fn credentials_post(path: &str, signup: bool, home: &str, page: &str, blueprint: &str) -> Page {
+    let min = if signup { 8 } else { 1 };
+    let mut trigger = page_http("POST", path, false, json!({ "invalid_credentials": 422 }));
+    trigger["body"] = json!({
+        "type": "object",
+        "required": ["email", "password"],
+        "properties": {
+            "email": { "type": "string", "format": "email" },
+            "password": { "type": "string", "minLength": min }
+        }
+    });
+    trigger["rateLimit"] = json!({ "limit": 10, "per": "1m", "by": "ip" });
+    let message = if signup {
+        "This email is taken, or the password does not match it."
+    } else {
+        "These credentials do not match an account."
+    };
+    let step = json!({
+        "name": "session",
+        "node": "auth/verify-credentials@1",
+        "inputs": {
+            "email": "${request.body.email}",
+            "password": "${request.body.password}",
+            "allowSignup": signup
+        },
+        "connect": { "jwt": "jwt" },
+        "onError": [{
+            "fail": "invalid_credentials",
+            "field": "email",
+            "message": message,
+            "if": "${error.code} == 'invalid_credentials'"
+        }]
+    });
+    let what = if signup {
+        "Creates an account from the sign-up form and signs it in"
+    } else {
+        "Signs in from the sign-in form"
+    };
+    (
+        format!("PageAuth{page}Post"),
+        format!("{what}: the session goes in the {SESSION_COOKIE} cookie (blueprint {blueprint})."),
+        http(trigger),
+        vec![step],
+        None,
+        json!({ "redirect": home, "cookies": session_cookie("${session.token}", SESSION_SECONDS) }),
+    )
+}
+
+/// What a form sends, field by field: a required text field cannot be left empty, and a number
+/// or a yes/no left empty is not sent (`null`).
+fn body_schema(fields: &[Field]) -> Value {
+    let mut props = Map::new();
+    let mut required = Vec::new();
+    for f in fields {
+        let mut prop = json!({ "type": f.kind });
+        if !f.optional {
+            required.push(json!(f.name));
+            if f.kind == "string" {
+                prop["minLength"] = json!(1);
+            }
+        }
+        props.insert(f.name.clone(), prop);
+    }
+    json!({ "type": "object", "required": required, "properties": props })
+}
+
+fn resource_pages(r: &str, fields: &[Field], blueprint: &str) -> Vec<(String, String)> {
+    let name = pascal(r);
+    let mut files: Vec<(String, String)> = resource_workflows(r, fields, blueprint)
+        .into_iter()
+        .map(|(file, page)| workflow_text(&format!("{r}/{file}/{file}"), page))
+        .collect();
+    files.push((
+        format!("client/src/pages/{name}/Index.tsx"),
+        index_tsx(r, fields),
+    ));
+    files.push((
+        format!("client/src/pages/{name}/Create.tsx"),
+        form_tsx(r, fields, false),
+    ));
+    files.push((
+        format!("client/src/pages/{name}/Edit.tsx"),
+        form_tsx(r, fields, true),
+    ));
+    files
+}
+
+fn resource_workflows(r: &str, fields: &[Field], blueprint: &str) -> Vec<(&'static str, Page)> {
+    let name = pascal(r);
+    let (all, each) = (format!("/app/{r}"), format!("/app/{r}/:id"));
+    let one = json!({ "id": ID, "owner": OWNER });
+    let page = |what: &str, wf: &str, trigger: Value, steps, result, response| -> Page {
+        (
+            format!("{name}Page{wf}"),
+            format!("{what} {r} (blueprint {blueprint})."),
+            http(trigger),
+            steps,
+            result,
+            response,
+        )
+    };
+    let edit = page(
+        "The page that changes one of the signed-in user's",
+        "Edit",
+        page_http("GET", &format!("{each}/edit"), true, errors(true)),
+        vec![sql_step(r, "row", "db/query@1", "get", &one, true)],
+        Some(json!({ "row": ROW })),
+        json!({ "page": format!("{name}/Edit") }),
+    );
+    let new = page(
+        "The page that creates one of the signed-in user's",
+        "New",
+        page_http("GET", &format!("{all}/new"), true, json!({})),
+        vec![props_step(json!({ "title": format!("New {}", label(r)) }))],
+        Some(json!("${props}")),
+        json!({ "page": format!("{name}/Create") }),
+    );
+    let mut out = vec![("page-list", list_page(r, blueprint)), ("page-new", new)];
+    out.push(("page-edit", edit));
+    out.extend(write_pages_of(r, fields, blueprint));
+    out
+}
+
+/// The list page: a page of the signed-in user's rows at a time, newest first.
+fn list_page(r: &str, blueprint: &str) -> Page {
+    let name = pascal(r);
+    let mine = json!({ "owner": OWNER, "after": "${cursor.after}" });
+    let mut trigger = page_http(
+        "GET",
+        &format!("/app/{r}"),
+        true,
+        json!({ "invalid_cursor": 400, "cursor_field_missing": 500 }),
+    );
+    trigger["query"] = json!({ "type": "object", "additionalProperties": false,
+        "properties": { "cursor": { "type": "string" } } });
+    let items = rows_output(r)["properties"]["rows"].clone();
+    let steps = vec![
+        json!({ "name": "cursor", "node": "data/cursor@1",
+            "inputs": { "cursor": "${request.query.cursor}" } }),
+        sql_step(r, "list", "db/query@1", "list", &mine, false),
+        json!({ "name": "page", "node": "data/page@1",
+            "inputs": { "rows": "${list.rows}", "limit": PAGE, "cursorField": "id" },
+            "output": { "type": "object", "required": ["items", "hasMore", "nextCursor"],
+                "properties": { "items": items, "hasMore": { "type": "boolean" },
+                    "nextCursor": { "type": ["string", "null"] } } } }),
+    ];
+    (
+        format!("{name}PageList"),
+        format!(
+            "The page that lists, newest first, the signed-in user's {r} (blueprint {blueprint})."
+        ),
+        http(trigger),
+        steps,
+        Some(json!({ r: "${page.items}", "nextCursor": "${page.nextCursor}" })),
+        json!({ "page": format!("{name}/Index") }),
+    )
+}
+
+/// The forms' targets: each goes back to the list with a flash message.
+fn write_pages_of(r: &str, fields: &[Field], blueprint: &str) -> Vec<(&'static str, Page)> {
+    let name = pascal(r);
+    let (all, each) = (format!("/app/{r}"), format!("/app/{r}/:id"));
+    let back = |flash: &str| json!({ "redirect": all, "flash": { "success": flash } });
+    let new_id = json!({ "name": "id", "node": ID_NODE, "inputs": { "version": 7 } });
+    let create = body_params(fields, [("id", "${id.id}"), ("owner", OWNER)]);
+    let update = body_params(fields, [("id", ID), ("owner", OWNER)]);
+    let one = json!({ "id": ID, "owner": OWNER });
+    let mut create_trigger = page_http("POST", &all, true, created_errors());
+    create_trigger["body"] = body_schema(fields);
+    let mut update_trigger = page_http("PUT", &each, true, errors(true));
+    update_trigger["body"] = body_schema(fields);
+    let page = |wf: &str, what: &str, trigger: Value, steps, flash: &str| -> Page {
+        (
+            format!("{name}Page{wf}"),
+            format!("{what} {r} from its form (blueprint {blueprint})."),
+            http(trigger),
+            steps,
+            None,
+            back(flash),
+        )
+    };
+    vec![
+        (
+            "page-create",
+            page(
+                "Create",
+                "Creates one of the signed-in user's",
+                create_trigger,
+                vec![
+                    new_id,
+                    sql_step(r, "row", "db/write@1", "create", &create, false),
+                ],
+                "Saved.",
+            ),
+        ),
+        (
+            "page-update",
+            page(
+                "Update",
+                "Changes one of the signed-in user's",
+                update_trigger,
+                vec![sql_step(r, "row", "db/write@1", "update", &update, true)],
+                "Saved.",
+            ),
+        ),
+        (
+            "page-delete",
+            page(
+                "Delete",
+                "Deletes one of the signed-in user's",
+                page_http("DELETE", &each, true, errors(true)),
+                vec![sql_step(r, "row", "db/write@1", "delete", &one, true)],
+                "Deleted.",
+            ),
+        ),
+    ]
+}
+
+fn label(name: &str) -> String {
+    let text = name.replace('_', " ");
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |c| {
+        c.to_ascii_uppercase().to_string() + chars.as_str()
+    })
+}
+
+fn credentials_tsx(path: &str, signup: bool) -> String {
+    let (button, other, other_label) = if signup {
+        ("Sign up", "/login", "I have an account")
+    } else {
+        ("Sign in", "/signup", "Create an account")
+    };
+    let page = if signup { "Signup" } else { "Login" };
+    let autocomplete = if signup {
+        "new-password"
+    } else {
+        "current-password"
+    };
+    format!(
+        r#"import {{ Form, Link }} from "@inertiajs/react";
+
+// Made by the blueprint: posts to {path} (workflows/v1/auth/page-{slug}-post), which sets the
+// blok_session cookie and goes on; a failed form comes back with `errors.<field>`.
+export default function {page}({{ title, errors }}: BlokPages["Auth/{page}"]) {{
+  return (
+    <main>
+      <h1>{{title}}</h1>
+      <Form action="{path}" method="post">
+        {{({{ processing }}) => (
+          <>
+            <label>
+              Email
+              <input id="email" name="email" type="email" autoComplete="email" required />
+            </label>
+            {{errors.email && <p className="error">{{errors.email}}</p>}}
+            <label>
+              Password
+              <input id="password" name="password" type="password" autoComplete="{autocomplete}" required />
+            </label>
+            {{errors.password && <p className="error">{{errors.password}}</p>}}
+            <button type="submit" disabled={{processing}}>{button}</button>
+          </>
+        )}}
+      </Form>
+      <Link href="{other}">{other_label}</Link>
+    </main>
+  );
+}}
+"#,
+        slug = page.to_ascii_lowercase()
+    )
+}
+
+/// A cell of the list: a yes/no reads back as 1 or 0.
+fn cell(f: &Field) -> String {
+    let n = &f.name;
+    if f.kind == "boolean" {
+        format!(r#"<td>{{row.{n} == null ? "" : row.{n} ? "Yes" : "No"}}</td>"#)
+    } else {
+        format!(r#"<td>{{String(row.{n} ?? "")}}</td>"#)
+    }
+}
+
+fn index_tsx(r: &str, fields: &[Field]) -> String {
+    let name = pascal(r);
+    let heads: String = fields
+        .iter()
+        .map(|f| format!("\n            <th>{}</th>", label(&f.name)))
+        .collect();
+    let cells: String = fields
+        .iter()
+        .map(|f| format!("\n              {}", cell(f)))
+        .collect();
+    format!(
+        r#"import {{ Link, usePage }} from "@inertiajs/react";
+
+// Made by the blueprint: the props are what workflows/v1/{r}/page-list returns
+// (`BlokPages["{name}/Index"]`, .blok/pages.d.ts).
+export default function Index({{ {r}, nextCursor }}: BlokPages["{name}/Index"]) {{
+  const {{ flash }} = usePage() as unknown as {{ flash?: {{ success?: string }} }};
+  return (
+    <main>
+      <header>
+        <h1>{label}</h1>
+        <Link href="/app/{r}/new">New</Link>
+        <Link href="/logout" method="post" as="button">Sign out</Link>
+      </header>
+      {{flash?.success && <p className="flash">{{flash.success}}</p>}}
+      <table>
+        <thead>
+          <tr>{heads}
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {{{r}.map((row) => (
+            <tr key={{row.id}}>{cells}
+              <td>
+                <Link href={{`/app/{r}/${{row.id}}/edit`}}>Edit</Link>
+                <Link href={{`/app/{r}/${{row.id}}`}} method="delete" as="button">Delete</Link>
+              </td>
+            </tr>
+          ))}}
+        </tbody>
+      </table>
+      {{nextCursor && <Link href={{`/app/{r}?cursor=${{encodeURIComponent(nextCursor)}}`}}>Next page</Link>}}
+    </main>
+  );
+}}
+"#,
+        label = label(r)
+    )
+}
+
+/// One form control, filled with the row's value on the edit page.
+fn control(f: &Field, edit: bool) -> String {
+    let n = &f.name;
+    let required = if f.optional { "" } else { " required" };
+    match f.kind {
+        "boolean" => {
+            let value = if edit {
+                format!(r#"{{row.{n} == null ? "" : row.{n} ? "true" : "false"}}"#)
+            } else {
+                r#""""#.to_owned()
+            };
+            format!(
+                r#"<select id="{n}" name="{n}" defaultValue={value}{required}>
+                <option value="">-</option>
+                <option value="true">Yes</option>
+                <option value="false">No</option>
+              </select>"#
+            )
+        }
+        kind => {
+            let value = if edit {
+                format!(r#" defaultValue={{row.{n} ?? ""}}"#)
+            } else {
+                String::new()
+            };
+            let kind = match kind {
+                "integer" => r#" type="number" step="1""#,
+                "number" => r#" type="number" step="any""#,
+                _ => "",
+            };
+            format!(r#"<input id="{n}" name="{n}"{kind}{value}{required} />"#)
+        }
+    }
+}
+
+fn form_tsx(r: &str, fields: &[Field], edit: bool) -> String {
+    let name = pascal(r);
+    let controls: String = fields
+        .iter()
+        .map(|f| {
+            format!(
+                "\n            <label>\n              {}\n              {}\n            </label>\n            {{errors.{n} && <p className=\"error\">{{errors.{n}}}</p>}}",
+                label(&f.name),
+                control(f, edit),
+                n = f.name
+            )
+        })
+        .collect();
+    let (page, props, action, method, title, source) = if edit {
+        (
+            "Edit",
+            "{ row, errors }",
+            format!("{{`/app/{r}/${{row.id}}`}}"),
+            "put",
+            "Edit",
+            "page-edit, and the form goes to page-update",
+        )
+    } else {
+        (
+            "Create",
+            "{ title, errors }",
+            format!("\"/app/{r}\""),
+            "post",
+            "{title}",
+            "page-new, and the form goes to page-create",
+        )
+    };
+    format!(
+        r#"import {{ Form, Link }} from "@inertiajs/react";
+
+// Made by the blueprint: workflows/v1/{r}/{source}; a field the server
+// refuses comes back in `errors.<field>`.
+export default function {page}({props}: BlokPages["{name}/{page}"]) {{
+  return (
+    <main>
+      <h1>{title}</h1>
+      <Form action={action} method="{method}">
+        {{({{ processing }}) => (
+          <>{controls}
+            <button type="submit" disabled={{processing}}>Save</button>
+          </>
+        )}}
+      </Form>
+      <Link href="/app/{r}">Back</Link>
+    </main>
+  );
+}}
+"#
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn records() -> Resource {
+        Resource {
+            name: "records".to_owned(),
+            fields: vec![
+                "title:string".to_owned(),
+                "amount:number?".to_owned(),
+                "done:boolean?".to_owned(),
+            ],
+        }
+    }
+
+    #[test]
+    fn a_resource_gets_its_pages_and_forms() {
+        let r = records();
+        let fields = parse_fields(&r).expect("fields");
+        let files = resource_pages("records", &fields, "t");
+        let names: Vec<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
+        assert!(names.contains(&"workflows/v1/records/page-list/page-list.json"));
+        assert!(names.contains(&"workflows/v1/records/page-update/page-update.json"));
+        assert!(names.contains(&"client/src/pages/Records/Edit.tsx"));
+        let create = &files
+            .iter()
+            .find(|(p, _)| p.ends_with("page-create.json"))
+            .expect("create")
+            .1;
+        let doc: Value = serde_json::from_str(create).expect("json");
+        let body = &doc["trigger"]["http"]["body"];
+        assert_eq!(body["required"], json!(["title"]));
+        assert_eq!(body["properties"]["title"]["minLength"], json!(1));
+        assert_eq!(doc["response"]["redirect"], json!("/app/records"));
+        let edit = &files
+            .iter()
+            .find(|(p, _)| p.ends_with("Edit.tsx"))
+            .expect("edit")
+            .1;
+        assert!(edit.contains(r#"method="put""#));
+        assert!(edit.contains("defaultValue={row.title ?? \"\"}"));
+    }
+
+    #[test]
+    fn sign_in_sets_the_session_cookie_and_sign_out_drops_it() {
+        let files = auth_files("/app/records", "t");
+        let find = |end: &str| -> Value {
+            let text = &files.iter().find(|(p, _)| p.ends_with(end)).expect(end).1;
+            serde_json::from_str(text).expect("json")
+        };
+        let login = find("page-login-post.json");
+        assert_eq!(login["response"]["redirect"], json!("/app/records"));
+        assert_eq!(
+            login["response"]["cookies"]["blok_session"]["value"],
+            json!("${session.token}")
+        );
+        assert_eq!(login["steps"][0]["inputs"]["allowSignup"], json!(false));
+        let logout = find("page-logout.json");
+        assert_eq!(logout["response"]["clearHistory"], json!(true));
+        assert_eq!(
+            logout["response"]["cookies"]["blok_session"]["maxAge"],
+            json!(0)
+        );
+    }
+}

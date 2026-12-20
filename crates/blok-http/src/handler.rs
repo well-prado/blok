@@ -753,11 +753,28 @@ fn precognition(binding: &HttpBinding, request: &HttpRequest) -> HttpAnswer {
 
 /// `The email field is required.`, from a schema problem at `email`.
 fn field_message(path: &str, msg: &str) -> String {
+    let msg = form_wording(msg);
     if path.is_empty() {
         format!("The body {msg}.")
     } else {
         format!("The {path} field {msg}.")
     }
+}
+
+/// A length rule as a form says it: an empty required field "is required".
+fn form_wording(msg: &str) -> String {
+    let count = |rest: &str| rest.parse::<usize>().ok();
+    if let Some(min) = msg.strip_prefix("must have length >= ").and_then(count) {
+        return if min <= 1 {
+            "is required".to_owned()
+        } else {
+            format!("must be at least {min} characters")
+        };
+    }
+    if let Some(max) = msg.strip_prefix("must have length <= ").and_then(count) {
+        return format!("must be at most {max} characters");
+    }
+    msg.to_owned()
 }
 
 /// A request refused before its run: an Inertia form goes back with each field's problem as
