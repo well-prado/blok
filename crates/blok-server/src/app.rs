@@ -55,6 +55,9 @@ pub struct ServerConfig {
     pub security_headers: bool,
     /// Behind an edge (`BLOK_ORIGIN_SECRET`): only requests with the edge's secret header pass.
     pub origin_secret: Option<Secret>,
+    /// `blokctl dev`: cookies drop `Secure`, which a browser that does not count
+    /// `http://localhost` as secure (Safari) would refuse, losing the session and flash.
+    pub plain_http_cookies: bool,
 }
 
 impl Default for ServerConfig {
@@ -73,6 +76,7 @@ impl Default for ServerConfig {
             metrics_token: None,
             security_headers: false,
             origin_secret: None,
+            plain_http_cookies: false,
         }
     }
 }
@@ -371,10 +375,11 @@ impl BlokServerBuilder {
     }
 
     /// What [`with_edge`] needs from the config, taken before `build` gives `self` to Studio.
-    fn edge(&self) -> (Option<Secret>, bool) {
+    fn edge(&self) -> (Option<Secret>, bool, bool) {
         (
             self.config.origin_secret.clone(),
             self.config.security_headers,
+            self.config.plain_http_cookies,
         )
     }
 
@@ -550,8 +555,13 @@ fn is_reserved_path(path: &str) -> bool {
 }
 
 /// The origin lock (inside) and the security headers (outside, so a refusal carries them too).
-fn with_edge(router: Router, (secret, headers): (Option<Secret>, bool)) -> Router {
-    with_security_headers(with_origin_lock(router, secret), headers)
+fn with_edge(router: Router, (secret, headers, plain): (Option<Secret>, bool, bool)) -> Router {
+    let router = with_security_headers(with_origin_lock(router, secret), headers);
+    if plain {
+        router.layer(middleware::from_fn(operator::plain_http_cookies))
+    } else {
+        router
+    }
 }
 
 /// Behind an edge: [`operator::require_origin`] on every route the server built.

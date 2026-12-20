@@ -988,6 +988,8 @@ fn server_config(project: &BlokProjectConfig, surface: &Surface) -> ServerConfig
             .ok()
             .filter(|t| !t.is_empty())
             .map(blok_server::operator::Secret),
+        // `blokctl dev` (no production Studio auth) runs on plain http.
+        plain_http_cookies: !surface.studio_require_auth,
     }
 }
 
