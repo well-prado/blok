@@ -20,6 +20,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   run's row: a claim waits for them, or they find the generation moved on and answer `lease_lost`.
   Found by the new TLA+ model of durable runs (`verify/tla`, `scripts/verify-tla.sh`).
 
+- OTLP traces: each run execution is now a SERVER span, so trace backends list it as a request (Application Insights `requests`), also when no `traceparent` came in; before, such runs showed only as dependencies.
+
 ### Added
 
 - **Formal checks of the core (BLOK-101).** `scripts/verify-tla.sh` model-checks durable runs
