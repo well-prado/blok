@@ -1,0 +1,20 @@
+{
+  "node": "limit/check@1",
+  "cases": [
+    { "name": "the first call passes", "input": { "key": "login:1.2.3.4", "limit": 2, "windowMs": 3600000, "mode": "fixed" }, "expect": { "output": { "allowed": true, "remaining": 1, "retryAfterMs": 0 } } },
+    { "name": "the last one passes", "input": { "key": "login:1.2.3.4", "limit": 2, "windowMs": 3600000, "mode": "fixed" }, "expect": { "output": { "allowed": true, "remaining": 0 } } },
+    {
+      "name": "one more is refused and not counted",
+      "input": { "key": "login:1.2.3.4", "limit": 2, "windowMs": 3600000, "mode": "fixed" },
+      "expect": {
+        "output": { "allowed": false, "remaining": 0 },
+        "sql": [{ "sql": "SELECT hits FROM blok_limits WHERE limit_key = 'login:1.2.3.4'", "rows": [{ "hits": 2 }] }]
+      }
+    },
+    { "name": "a sliding window counts cost", "input": { "key": "card:c1", "limit": 5, "windowMs": 86400000, "cost": 4 }, "expect": { "output": { "allowed": true } } },
+    { "name": "a cost above what is left is refused", "input": { "key": "card:c1", "limit": 5, "windowMs": 86400000, "cost": 2 }, "expect": { "output": { "allowed": false } } },
+    { "name": "a cost that fits passes", "input": { "key": "card:c1", "limit": 5, "windowMs": 86400000 }, "expect": { "output": { "allowed": true } } },
+    { "name": "a cost above the limit is refused", "input": { "key": "k", "limit": 2, "windowMs": 1000, "cost": 3 }, "expect": { "error": "invalid_input" } },
+    { "name": "a blank key is refused", "input": { "key": "", "limit": 2, "windowMs": 1000 }, "expect": { "error": "invalid_input" } }
+  ]
+}

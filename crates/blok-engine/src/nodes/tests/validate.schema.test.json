@@ -1,0 +1,13 @@
+{
+  "node": "validate/schema@1",
+  "cases": [
+    {"name": "valid, defaults filled", "input": {"value": {"email": "a@x.com", "items": [{"sku": "A", "qty": 2}]}, "schema": {"type": "object", "required": ["email", "items"], "additionalProperties": false, "properties": {"email": {"type": "string", "pattern": "^[^@]+@[^@]+$"}, "plan": {"type": "string", "enum": ["free", "pro"], "default": "free"}, "items": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["sku"], "properties": {"sku": {"type": "string"}, "qty": {"type": "integer", "minimum": 1}}}}}}}, "expect": {"output": {"valid": true, "errors": [], "value": {"email": "a@x.com", "plan": "free", "items": [{"sku": "A", "qty": 2}]}}}},
+    {"name": "errors per field", "input": {"value": {"email": "nope", "items": [{"qty": 0}], "extra": 1}, "schema": {"type": "object", "required": ["email", "items"], "additionalProperties": false, "properties": {"email": {"type": "string", "pattern": "^[^@]+@[^@]+$"}, "plan": {"type": "string", "enum": ["free", "pro"], "default": "free"}, "items": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["sku"], "properties": {"sku": {"type": "string"}, "qty": {"type": "integer", "minimum": 1}}}}}}}, "expect": {"output": {"valid": false, "errors": [{"path": "email", "message": "must match pattern ^[^@]+@[^@]+$"}, {"path": "items[0].qty", "message": "must be >= 1"}, {"path": "items[0].sku", "message": "is required"}, {"path": "extra", "message": "is not allowed"}]}}},
+    {"name": "the value itself", "input": {"value": "x", "schema": {"type": "integer"}}, "expect": {"output": {"valid": false, "errors": [{"path": "", "message": "expected integer, got string"}]}}},
+    {"name": "a pattern holding ': ' and '; '", "input": {"value": {"a": "z", "b": "q"}, "schema": {"type": "object", "properties": {"a": {"type": "string", "pattern": "^x: y; b: is$"}, "b": {"type": "integer"}}}}, "expect": {"output": {"valid": false, "errors": [{"path": "a", "message": "must match pattern ^x: y; b: is$"}, {"path": "b", "message": "expected integer, got string"}]}}},
+    {"name": "a $ref", "input": {"value": 1, "schema": {"$ref": "schemas/order.json"}}, "expect": {"error": "invalid_schema"}},
+    {"name": "an unknown keyword", "input": {"value": 1, "schema": {"type": "object", "properties": {"a": {"const": 1}}}}, "expect": {"error": "invalid_schema"}},
+    {"name": "a bad pattern", "input": {"value": "a", "schema": {"type": "string", "pattern": "(("}}, "expect": {"error": "invalid_schema"}},
+    {"name": "a bad type", "input": {"value": "a", "schema": {"type": 5}}, "expect": {"error": "invalid_schema"}}
+  ]
+}

@@ -93,8 +93,18 @@ async fn run_case(node: &str, file: &Value, case: &Value) -> Result<(), String> 
 async fn every_case_of_every_system_node_test_file_passes() {
     let mut failures = Vec::new();
     let mut count = 0;
+    // Nodes on the project database run their cases on SQLite in blok-store-sql's
+    // `tests/db_node_cases.rs` (and in `blokctl test --builtin`): this engine has no database.
+    let on_db: Vec<String> = system_contracts()
+        .into_iter()
+        .filter(|c| c.effects.iter().any(|e| e == "db"))
+        .map(|c| c.id)
+        .collect();
     for (name, file) in case_files() {
         let node = file["node"].as_str().expect(&name);
+        if on_db.iter().any(|id| id == node) {
+            continue;
+        }
         for case in file["cases"].as_array().expect(&name) {
             count += 1;
             if let Err(why) = run_case(node, &file, case).await {
@@ -114,21 +124,22 @@ fn every_stdlib_node_has_a_test_file_and_a_closed_contract() {
         .iter()
         .map(|(_, f)| f["node"].as_str().unwrap().to_owned())
         .collect();
-    let stdlib = [
-        "id/",
-        "crypto/",
-        "password/",
-        "time/",
-        "encode/",
-        "url/",
-        "text/",
-        "validate/",
-        "data/page",
-        "data/cursor",
+    // The core nodes that run project files or effects with their own tests; every other system
+    // node is the standard library and must carry a test file.
+    let core = [
+        "db/query@1",
+        "db/write@1",
+        "data/map@1",
+        "render/template@1",
+        "http/request@1",
+        "queue/enqueue@1",
+        "run/signal@1",
     ];
+    // Standard library nodes that keep state in BLOK's own tables (`blok_locks`, ...).
+    let db_nodes = ["db/claim@1", "lock/", "limit/", "once/", "counter/"];
     let mut checked = 0;
     for contract in system_contracts() {
-        if !stdlib.iter().any(|p| contract.id.starts_with(p)) {
+        if core.contains(&contract.id.as_str()) {
             continue;
         }
         checked += 1;
@@ -139,7 +150,11 @@ fn every_stdlib_node_has_a_test_file_and_a_closed_contract() {
             contract.output.properties.is_some() && contract.output.additional_properties.is_some(),
             "{id}'s output is not a closed object"
         );
-        assert!(contract.effects.is_empty(), "{id} declares effects");
+        if db_nodes.iter().any(|p| id.starts_with(p)) {
+            assert_eq!(contract.effects, vec!["db".to_owned()], "{id}'s effects");
+        } else {
+            assert!(contract.effects.is_empty(), "{id} declares effects");
+        }
         for code in &contract.errors {
             assert!(
                 contract.error_meanings.contains_key(code),
@@ -147,7 +162,9 @@ fn every_stdlib_node_has_a_test_file_and_a_closed_contract() {
             );
         }
     }
-    assert_eq!(checked, 18);
+    // Batch 1 (18) and batches 2 to 8 (13 data, 9 text, 6 money, 11 tokens, 6 concurrency,
+    // 6 files, 4 Brazil).
+    assert_eq!(checked, 18 + 13 + 9 + 6 + 11 + 6 + 6 + 4);
 }
 
 /// The nodes compose in a workflow: the checker types each step's output from its contract, so

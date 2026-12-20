@@ -1,0 +1,80 @@
+{
+  "node": "crypto/encrypt@1",
+  "connections": {
+    "key": {
+      "secret": "0000000000000000000000000000000000000000000000000000000000000000",
+      "kid": "k1"
+    }
+  },
+  "cases": [
+    {
+      "name": "a CPF under the current key",
+      "input": {
+        "plaintext": "123.456.789-09",
+        "aad": "user_1"
+      },
+      "expect": {
+        "output": {
+          "kid": "k1"
+        }
+      }
+    },
+    {
+      "name": "no kid means k1",
+      "input": {
+        "plaintext": "x"
+      },
+      "connections": {
+        "key": {
+          "secret": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      },
+      "expect": {
+        "output": {
+          "kid": "k1"
+        }
+      }
+    },
+    {
+      "name": "no secret",
+      "input": {
+        "plaintext": "x"
+      },
+      "connections": {
+        "key": {}
+      },
+      "expect": {
+        "error": "key_missing"
+      }
+    },
+    {
+      "name": "a key that is not 32 bytes",
+      "input": {
+        "plaintext": "x"
+      },
+      "connections": {
+        "key": {
+          "secret": "k1"
+        }
+      },
+      "expect": {
+        "error": "key_invalid"
+      }
+    },
+    {
+      "name": "a kid with a dot",
+      "input": {
+        "plaintext": "x"
+      },
+      "connections": {
+        "key": {
+          "secret": "0000000000000000000000000000000000000000000000000000000000000000",
+          "kid": "k.1"
+        }
+      },
+      "expect": {
+        "error": "key_invalid"
+      }
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "node": "otp/totp-setup@1",
+  "cases": [
+    {
+      "name": "a SHA1 secret for an app",
+      "input": {
+        "account": "ana@example.com",
+        "issuer": "Acme Co"
+      },
+      "expect": {
+        "output": {}
+      }
+    },
+    {
+      "name": "SHA256, 8 digits, 32 bytes",
+      "input": {
+        "account": "ana",
+        "issuer": "Acme",
+        "algorithm": "SHA256",
+        "digits": 8,
+        "bytes": 32
+      },
+      "expect": {
+        "output": {}
+      }
+    }
+  ]
+}

@@ -1,0 +1,89 @@
+{
+  "node": "otp/totp-verify@1",
+  "cases": [
+    {
+      "name": "the code of the current period",
+      "input": {
+        "secret": "AAAAAAAAAAAAAAAA",
+        "code": "812658",
+        "window": 0,
+        "now": 59
+      },
+      "expect": {
+        "output": {
+          "valid": true,
+          "step": 1,
+          "reason": null
+        }
+      }
+    },
+    {
+      "name": "a code from the period before, within the window",
+      "input": {
+        "secret": "AAAAAAAAAAAAAAAA",
+        "code": "812658",
+        "now": 89
+      },
+      "expect": {
+        "output": {
+          "valid": true,
+          "step": 1
+        }
+      }
+    },
+    {
+      "name": "outside the window",
+      "input": {
+        "secret": "AAAAAAAAAAAAAAAA",
+        "code": "812658",
+        "now": 120
+      },
+      "expect": {
+        "output": {
+          "valid": false,
+          "step": null,
+          "reason": "invalid_signature"
+        }
+      }
+    },
+    {
+      "name": "a code already used",
+      "input": {
+        "secret": "AAAAAAAAAAAAAAAA",
+        "code": "812658",
+        "now": 59,
+        "lastStep": 1
+      },
+      "expect": {
+        "output": {
+          "valid": false,
+          "reason": "replayed"
+        }
+      }
+    },
+    {
+      "name": "letters in the code",
+      "input": {
+        "secret": "AAAAAAAAAAAAAAAA",
+        "code": "81265x",
+        "now": 59
+      },
+      "expect": {
+        "output": {
+          "valid": false,
+          "reason": "malformed"
+        }
+      }
+    },
+    {
+      "name": "a secret that is not base32",
+      "input": {
+        "secret": "not base32!",
+        "code": "123456"
+      },
+      "expect": {
+        "error": "invalid_secret"
+      }
+    }
+  ]
+}

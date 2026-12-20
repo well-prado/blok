@@ -1,0 +1,58 @@
+{
+  "node": "jwt/sign@1",
+  "connections": {
+    "key": {
+      "secret": "k1"
+    }
+  },
+  "cases": [
+    {
+      "name": "HS256 with claims",
+      "input": {
+        "claims": {
+          "role": "admin"
+        },
+        "subject": "user_1",
+        "issuer": "blok",
+        "audience": [
+          "app"
+        ],
+        "expiresIn": 3600,
+        "now": 1700000000
+      },
+      "expect": {
+        "output": {
+          "algorithm": "HS256",
+          "issuedAt": 1700000000,
+          "expiresAt": 1700003600
+        }
+      }
+    },
+    {
+      "name": "no key",
+      "input": {
+        "expiresIn": 60
+      },
+      "connections": {
+        "key": {}
+      },
+      "expect": {
+        "error": "key_missing"
+      }
+    },
+    {
+      "name": "a private key that is not PEM",
+      "input": {
+        "expiresIn": 60
+      },
+      "connections": {
+        "key": {
+          "privateKey": "not a key"
+        }
+      },
+      "expect": {
+        "error": "key_invalid"
+      }
+    }
+  ]
+}

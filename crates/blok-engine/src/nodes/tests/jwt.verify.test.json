@@ -1,0 +1,103 @@
+{
+  "node": "jwt/verify@1",
+  "connections": {
+    "key": {
+      "secret": "k1"
+    }
+  },
+  "cases": [
+    {
+      "name": "not a token",
+      "input": {
+        "token": "abc.def"
+      },
+      "expect": {
+        "output": {
+          "valid": false,
+          "reason": "malformed",
+          "claims": null
+        }
+      }
+    },
+    {
+      "name": "parts that are not base64url JSON",
+      "input": {
+        "token": "a.b.c"
+      },
+      "expect": {
+        "output": {
+          "valid": false,
+          "reason": "malformed"
+        }
+      }
+    },
+    {
+      "name": "RS256 to a secret-only key",
+      "input": {
+        "token": "ICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICB7ImFsZyI6IlJTMjU2In0.e30."
+      },
+      "expect": {
+        "output": {
+          "valid": false,
+          "reason": "unsupported_algorithm"
+        }
+      }
+    },
+    {
+      "name": "HS256 to a public key",
+      "input": {
+        "token": "ICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICB7ImFsZyI6IkhTMjU2In0.e30."
+      },
+      "connections": {
+        "key": {
+          "publicKey": "nope"
+        }
+      },
+      "expect": {
+        "output": {
+          "valid": false,
+          "reason": "unsupported_algorithm"
+        }
+      }
+    },
+    {
+      "name": "HS256 without its signature",
+      "input": {
+        "token": "ICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICB7ImFsZyI6IkhTMjU2In0.e30."
+      },
+      "expect": {
+        "output": {
+          "valid": false,
+          "reason": "invalid_signature",
+          "subject": null
+        }
+      }
+    },
+    {
+      "name": "a public key that is not PEM",
+      "input": {
+        "token": "ICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICB7ImFsZyI6IlJTMjU2In0.e30."
+      },
+      "connections": {
+        "key": {
+          "publicKey": "nope"
+        }
+      },
+      "expect": {
+        "error": "key_invalid"
+      }
+    },
+    {
+      "name": "no key",
+      "input": {
+        "token": "a.b.c"
+      },
+      "connections": {
+        "key": {}
+      },
+      "expect": {
+        "error": "key_missing"
+      }
+    }
+  ]
+}

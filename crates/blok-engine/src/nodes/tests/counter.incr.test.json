@@ -1,0 +1,18 @@
+{
+  "node": "counter/incr@1",
+  "cases": [
+    { "name": "a new counter starts at by", "input": { "key": "orders:c1" }, "expect": { "output": { "value": 1, "resetAt": null } } },
+    { "name": "adds to it", "input": { "key": "orders:c1", "by": 5 }, "expect": { "output": { "value": 6 } } },
+    {
+      "name": "takes away with a negative by",
+      "input": { "key": "orders:c1", "by": -2 },
+      "expect": {
+        "output": { "value": 4 },
+        "sql": [{ "sql": "SELECT total FROM blok_counters WHERE counter_key = 'orders:c1'", "rows": [{ "total": 4 }] }]
+      }
+    },
+    { "name": "a windowed counter is separate and says when it resets", "input": { "key": "orders:c1", "windowMs": 86400000 }, "expect": { "output": { "value": 1 } } },
+    { "name": "a blank key is refused", "input": { "key": "" }, "expect": { "error": "invalid_input" } },
+    { "name": "a window of 0 is refused", "input": { "key": "k", "windowMs": 0 }, "expect": { "error": "invalid_input" } }
+  ]
+}

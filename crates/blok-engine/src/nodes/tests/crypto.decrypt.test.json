@@ -1,0 +1,90 @@
+{
+  "node": "crypto/decrypt@1",
+  "connections": {
+    "key": {
+      "secret": "0000000000000000000000000000000000000000000000000000000000000000",
+      "kid": "k1",
+      "previous": "k0:0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  },
+  "cases": [
+    {
+      "name": "a nonce and tag that do not authenticate",
+      "input": {
+        "ciphertext": "k1.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "aad": "user_1"
+      },
+      "expect": {
+        "error": "decrypt_failed"
+      }
+    },
+    {
+      "name": "too short to hold a nonce and a tag",
+      "input": {
+        "ciphertext": "k1.AAAA"
+      },
+      "expect": {
+        "error": "decrypt_failed"
+      }
+    },
+    {
+      "name": "not a ciphertext",
+      "input": {
+        "ciphertext": "plain text"
+      },
+      "expect": {
+        "error": "decrypt_failed"
+      }
+    },
+    {
+      "name": "a key id the connection lacks",
+      "input": {
+        "ciphertext": "k9.AAAA"
+      },
+      "expect": {
+        "error": "key_unknown"
+      }
+    },
+    {
+      "name": "previous not in kid:key pairs",
+      "input": {
+        "ciphertext": "k0.AAAA"
+      },
+      "connections": {
+        "key": {
+          "secret": "0000000000000000000000000000000000000000000000000000000000000000",
+          "previous": "nokid"
+        }
+      },
+      "expect": {
+        "error": "key_invalid"
+      }
+    },
+    {
+      "name": "a key that is not 32 bytes",
+      "input": {
+        "ciphertext": "k1.AAAA"
+      },
+      "connections": {
+        "key": {
+          "secret": "k1"
+        }
+      },
+      "expect": {
+        "error": "key_invalid"
+      }
+    },
+    {
+      "name": "no secret",
+      "input": {
+        "ciphertext": "k1.AAAA"
+      },
+      "connections": {
+        "key": {}
+      },
+      "expect": {
+        "error": "key_missing"
+      }
+    }
+  ]
+}

@@ -1,0 +1,152 @@
+{
+  "node": "webhook/verify@1",
+  "connections": {
+    "key": {
+      "secret": "k1"
+    }
+  },
+  "cases": [
+    {
+      "name": "a signature that does not match",
+      "input": {
+        "payload": "{\"test\": 1}",
+        "headers": {
+          "webhook-id": "msg_1",
+          "webhook-timestamp": "1614265330",
+          "webhook-signature": "v1,AAAA"
+        },
+        "now": 1614265330
+      },
+      "expect": {
+        "output": {
+          "valid": false,
+          "reason": "invalid_signature",
+          "id": "msg_1",
+          "timestamp": 1614265330
+        }
+      }
+    },
+    {
+      "name": "too old",
+      "input": {
+        "payload": "{\"test\": 1}",
+        "headers": {
+          "webhook-id": "msg_1",
+          "webhook-timestamp": "1614265330",
+          "webhook-signature": "v1,AAAA"
+        },
+        "now": 1614265631
+      },
+      "expect": {
+        "output": {
+          "valid": false,
+          "reason": "expired"
+        }
+      }
+    },
+    {
+      "name": "from the future",
+      "input": {
+        "payload": "{\"test\": 1}",
+        "headers": {
+          "Svix-Id": "msg_1",
+          "Svix-Timestamp": "1614265330",
+          "Svix-Signature": "v1,AAAA"
+        },
+        "now": 1614265029
+      },
+      "expect": {
+        "output": {
+          "valid": false,
+          "reason": "not_yet_valid"
+        }
+      }
+    },
+    {
+      "name": "no signature header",
+      "input": {
+        "payload": "{\"test\": 1}",
+        "headers": {
+          "webhook-id": "msg_1"
+        },
+        "now": 1614265330
+      },
+      "expect": {
+        "output": {
+          "valid": false,
+          "reason": "malformed"
+        }
+      }
+    },
+    {
+      "name": "a timestamp that is not a number",
+      "input": {
+        "payload": "{\"test\": 1}",
+        "id": "msg_1",
+        "timestamp": "soon",
+        "signature": "v1,AAAA",
+        "now": 1614265330
+      },
+      "expect": {
+        "output": {
+          "valid": false,
+          "reason": "malformed"
+        }
+      }
+    },
+    {
+      "name": "a PSP's HMAC, wrong",
+      "input": {
+        "payload": "{\"id\":\"evt_2\"}",
+        "scheme": "hmac",
+        "timestamp": "1700000000",
+        "signature": "v1=00",
+        "prefix": "v1=",
+        "now": 1700000000
+      },
+      "expect": {
+        "output": {
+          "valid": false,
+          "reason": "invalid_signature"
+        }
+      }
+    },
+    {
+      "name": "a whsec_ secret that is not base64",
+      "input": {
+        "payload": "{\"test\": 1}",
+        "headers": {
+          "webhook-id": "msg_1",
+          "webhook-timestamp": "1614265330",
+          "webhook-signature": "v1,AAAA"
+        },
+        "now": 1614265330
+      },
+      "connections": {
+        "key": {
+          "secret": "whsec_!!"
+        }
+      },
+      "expect": {
+        "error": "key_invalid"
+      }
+    },
+    {
+      "name": "no secret",
+      "input": {
+        "payload": "{\"test\": 1}",
+        "headers": {
+          "webhook-id": "msg_1",
+          "webhook-timestamp": "1614265330",
+          "webhook-signature": "v1,AAAA"
+        }
+      },
+      "connections": {
+        "key": {}
+      },
+      "expect": {
+        "error": "key_missing"
+      }
+    }
+  ]
+}

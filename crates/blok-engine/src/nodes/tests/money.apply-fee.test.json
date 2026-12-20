@@ -1,0 +1,15 @@
+{
+  "node": "money/apply-fee@1",
+  "cases": [
+    { "name": "3.99% plus 39 cents", "input": { "amount": 10000, "bps": 399, "fixed": 39 }, "expect": { "output": { "gross": 10000, "percentFee": 399, "fixedFee": 39, "fee": 438, "net": 9562 } } },
+    { "name": "a tie rounds to even", "input": { "amount": 250, "bps": 100 }, "expect": { "output": { "percentFee": 2, "fee": 2, "net": 248 } } },
+    { "name": "a tie rounds up", "input": { "amount": 250, "bps": 100, "rounding": "half-up" }, "expect": { "output": { "percentFee": 3, "net": 247 } } },
+    { "name": "down truncates", "input": { "amount": 299, "bps": 100, "rounding": "down" }, "expect": { "output": { "percentFee": 2 } } },
+    { "name": "no fee", "input": { "amount": 777 }, "expect": { "output": { "fee": 0, "net": 777 } } },
+    { "name": "all of it", "input": { "amount": 9223372036854775807, "bps": 10000 }, "expect": { "output": { "fee": 9223372036854775807, "net": 0 } } },
+    { "name": "a fee above the amount", "input": { "amount": 30, "bps": 399, "fixed": 39 }, "expect": { "error": "fee_exceeds_amount" } },
+    { "name": "a negative amount", "input": { "amount": -100, "bps": 100 }, "expect": { "error": "invalid_input" } },
+    { "name": "past 64 bits", "input": { "amount": 9223372036854775808 }, "expect": { "error": "invalid_amount" } },
+    { "name": "the fee past i64", "input": { "amount": 9223372036854775807, "bps": 10000, "fixed": 1 }, "expect": { "error": "overflow" } }
+  ]
+}

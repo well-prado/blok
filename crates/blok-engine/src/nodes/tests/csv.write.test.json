@@ -1,0 +1,10 @@
+{
+  "node": "csv/write@1",
+  "cases": [
+    {"name": "quotes what needs it", "input": {"rows": [{"nome": "Ana", "obs": "diz \"oi\", tchau", "n": 3}, {"nome": "Bia", "ok": true}], "columns": ["nome", "obs", "n", "ok"]}, "expect": {"output": {"text": "nome,obs,n,ok\r\nAna,\"diz \"\"oi\"\", tchau\",3,\r\nBia,,,true\r\n", "rowCount": 2}}},
+    {"name": "BOM, semicolon and LF for Excel", "input": {"rows": [{"b": "x;y", "a": 1.5}], "separator": ";", "bom": true, "lineEnding": "lf"}, "expect": {"output": {"text": "﻿a;b\n1.5;\"x;y\"\n", "rowCount": 1}}},
+    {"name": "no header, formulas escaped", "input": {"rows": [{"v": "=HYPERLINK(\"x\")"}, {"v": "-3"}], "header": false, "escapeFormulas": true}, "expect": {"output": {"text": "\"'=HYPERLINK(\"\"x\"\")\"\r\n'-3\r\n"}}},
+    {"name": "no rows", "input": {"rows": [], "columns": ["a"]}, "expect": {"output": {"text": "a\r\n", "rowCount": 0}}},
+    {"name": "a quote as separator", "input": {"rows": [], "separator": "\""}, "expect": {"error": "invalid_input"}}
+  ]
+}

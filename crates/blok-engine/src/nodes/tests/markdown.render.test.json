@@ -1,0 +1,12 @@
+{
+  "node": "markdown/render@1",
+  "cases": [
+    { "name": "headings, emphasis and links", "input": { "markdown": "# Título\n\nTexto **forte** e [site](https://example.com)." },
+      "expect": { "output": { "html": "<h1>Título</h1>\n<p>Texto <strong>forte</strong> e <a href=\"https://example.com\" rel=\"nofollow noopener noreferrer\">site</a>.</p>\n" } } },
+    { "name": "raw html and javascript links are cleaned", "input": { "markdown": "<script>alert(1)</script>\n\n[x](javascript:alert(1)) <img src=x onerror=alert(1)>" },
+      "expect": { "output": { "html": "\n<p><a>x</a> <img src=\"x\"></p>\n" } } },
+    { "name": "tables, task lists and code", "input": { "markdown": "| a | b |\n|:-:|---|\n| 1 | 2 |\n\n- [x] feito\n\n```rust\nlet x = 1 < 2;\n```" },
+      "expect": { "output": { "html": "<table><thead><tr><th style=\"text-align: center\">a</th><th>b</th></tr></thead><tbody>\n<tr><td style=\"text-align: center\">1</td><td>2</td></tr>\n</tbody></table>\n<ul>\n<li><input checked=\"\" type=\"checkbox\" disabled=\"\">\nfeito</li>\n</ul>\n<pre><code class=\"language-rust\">let x = 1 &lt; 2;\n</code></pre>\n" } } },
+    { "name": "images off", "input": { "markdown": "![logo](https://example.com/a.png)", "images": false }, "expect": { "output": { "html": "<p></p>\n" } } }
+  ]
+}

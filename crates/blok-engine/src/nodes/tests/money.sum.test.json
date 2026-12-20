@@ -1,0 +1,14 @@
+{
+  "node": "money/sum@1",
+  "cases": [
+    { "name": "per currency", "input": { "items": [ { "amount": 1000, "currency": "BRL" }, { "amount": 250, "currency": "USD" }, { "amount": -300, "currency": "BRL" } ] },
+      "expect": { "output": { "totals": [ { "currency": "BRL", "amount": 700, "count": 2 }, { "currency": "USD", "amount": 250, "count": 1 } ], "byCurrency": { "BRL": 700, "USD": 250 }, "amount": null, "count": 3 } } },
+    { "name": "in one currency", "input": { "currency": "BRL", "items": [ { "amount": 1, "currency": "BRL" }, { "amount": 2, "currency": "BRL" } ] }, "expect": { "output": { "amount": 3 } } },
+    { "name": "no items", "input": { "currency": "BRL", "items": [] }, "expect": { "output": { "amount": 0, "totals": [], "count": 0 } } },
+    { "name": "a total that comes back into range", "input": { "items": [ { "amount": 9223372036854775807, "currency": "USD" }, { "amount": 1, "currency": "USD" }, { "amount": -2, "currency": "USD" } ] }, "expect": { "output": { "byCurrency": { "USD": 9223372036854775806 } } } },
+    { "name": "past i64", "input": { "items": [ { "amount": 9223372036854775807, "currency": "USD" }, { "amount": 1, "currency": "USD" } ] }, "expect": { "error": "overflow" } },
+    { "name": "another currency", "input": { "currency": "BRL", "items": [ { "amount": 1, "currency": "USD" } ] }, "expect": { "error": "currency_mismatch" } },
+    { "name": "an unknown currency", "input": { "items": [ { "amount": 1, "currency": "BRR" } ] }, "expect": { "error": "unknown_currency" } },
+    { "name": "past 64 bits", "input": { "items": [ { "amount": 18446744073709551615, "currency": "BRL" } ] }, "expect": { "error": "invalid_amount" } }
+  ]
+}

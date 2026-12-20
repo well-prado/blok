@@ -1,0 +1,14 @@
+{
+  "node": "html/sanitize@1",
+  "cases": [
+    { "name": "safe formatting stays", "input": { "html": "<p class=\"x\">Olá <b>mundo</b><br>linha</p>" }, "expect": { "output": { "html": "<p>Olá <b>mundo</b><br>linha</p>" } } },
+    { "name": "scripts and handlers go", "input": { "html": "<div onclick=\"steal()\">a<script>alert(1)</script><img src=x onerror=alert(1)></div>" },
+      "expect": { "output": { "html": "<div>a<img src=\"x\"></div>" } } },
+    { "name": "dangerous urls go", "input": { "html": "<a href=\"jav&#x09;ascript:alert(1)\">a</a><a href=\"https://ok.com\">b</a>" },
+      "expect": { "output": { "html": "<a>a</a><a href=\"https://ok.com\" rel=\"nofollow noopener noreferrer\">b</a>" } } },
+    { "name": "frames, styles and svg go with what they hold", "input": { "html": "<style>p{}</style><iframe src=\"//x\"></iframe><svg><a href=\"javascript:1\">s</svg>ok" },
+      "expect": { "output": { "html": "ok" } } },
+    { "name": "unknown tags keep their text, tags are balanced", "input": { "html": "<custom>texto <em>aberto" }, "expect": { "output": { "html": "texto <em>aberto</em>" } } },
+    { "name": "images off", "input": { "html": "<img src=\"/a.png\">x", "images": false }, "expect": { "output": { "html": "x" } } }
+  ]
+}

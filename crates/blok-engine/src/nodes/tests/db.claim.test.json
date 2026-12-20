@@ -1,0 +1,31 @@
+{
+  "node": "db/claim@1",
+  "setup": [
+    { "sql": "CREATE TABLE charges (id TEXT PRIMARY KEY, queue TEXT NOT NULL, due_at BIGINT NOT NULL, lease_until BIGINT)" },
+    { "sql": "INSERT INTO charges (id, queue, due_at, lease_until) VALUES ('a', 'pix', 10, NULL), ('b', 'pix', 20, 1), ('c', 'card', 5, NULL), ('d', 'pix', 30, 9000000000000), ('e', 'pix', 9000000000000, NULL)" }
+  ],
+  "cases": [
+    {
+      "name": "claims due rows the filter keeps, oldest first",
+      "input": { "table": "charges", "dueColumn": "due_at", "leaseColumn": "lease_until", "where": { "queue": "pix" }, "limit": 10, "leaseMs": 60000 },
+      "expect": {
+        "output": { "count": 2, "rows": [{ "id": "a", "queue": "pix", "due_at": 10 }, { "id": "b", "queue": "pix", "due_at": 20 }] },
+        "sql": [{ "sql": "SELECT id FROM charges WHERE lease_until > 1000 ORDER BY id", "rows": [{ "id": "a" }, { "id": "b" }, { "id": "d" }] }]
+      }
+    },
+    {
+      "name": "leased rows are not claimed again",
+      "input": { "table": "charges", "dueColumn": "due_at", "leaseColumn": "lease_until", "where": { "queue": "pix" } },
+      "expect": { "output": { "count": 0, "rows": [] } }
+    },
+    {
+      "name": "takes at most limit",
+      "setup": [{ "sql": "INSERT INTO charges (id, queue, due_at) VALUES ('f', 'card', 6), ('g', 'card', 7)" }],
+      "input": { "table": "charges", "dueColumn": "due_at", "leaseColumn": "lease_until", "limit": 2 },
+      "expect": { "output": { "count": 2, "rows": [{ "id": "c" }, { "id": "f" }] } }
+    },
+    { "name": "a table name with SQL in it is refused", "input": { "table": "charges; DROP TABLE charges", "dueColumn": "due_at", "leaseColumn": "lease_until" }, "expect": { "error": "invalid_input" } },
+    { "name": "BLOK's own tables are refused", "input": { "table": "blok_dispatch", "dueColumn": "run_after_ms", "leaseColumn": "lease_until_ms" }, "expect": { "error": "invalid_input" } },
+    { "name": "a filter on a strange column is refused", "input": { "table": "charges", "dueColumn": "due_at", "leaseColumn": "lease_until", "where": { "queue = queue OR 1": "x" } }, "expect": { "error": "invalid_input" } }
+  ]
+}

@@ -1,0 +1,63 @@
+{
+  "node": "webhook/sign@1",
+  "connections": {
+    "key": {
+      "secret": "k1"
+    }
+  },
+  "cases": [
+    {
+      "name": "a given id and timestamp",
+      "input": {
+        "payload": "{\"test\": 1}",
+        "id": "msg_1",
+        "timestamp": 1614265330
+      },
+      "expect": {
+        "output": {
+          "id": "msg_1",
+          "timestamp": 1614265330,
+          "headers": {
+            "webhook-id": "msg_1",
+            "webhook-timestamp": "1614265330"
+          }
+        }
+      }
+    },
+    {
+      "name": "a fresh id and the current time",
+      "input": {
+        "payload": "{}"
+      },
+      "expect": {
+        "output": {}
+      }
+    },
+    {
+      "name": "a whsec_ secret that is not base64",
+      "input": {
+        "payload": "{}"
+      },
+      "connections": {
+        "key": {
+          "secret": "whsec_!!"
+        }
+      },
+      "expect": {
+        "error": "key_invalid"
+      }
+    },
+    {
+      "name": "no secret",
+      "input": {
+        "payload": "{}"
+      },
+      "connections": {
+        "key": {}
+      },
+      "expect": {
+        "error": "key_missing"
+      }
+    }
+  ]
+}

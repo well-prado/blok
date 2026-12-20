@@ -1,0 +1,37 @@
+{
+  "node": "otp/code@1",
+  "connections": {
+    "key": {
+      "secret": "k1"
+    }
+  },
+  "cases": [
+    {
+      "name": "a 6-digit code and its hash",
+      "input": {},
+      "expect": {
+        "output": {}
+      }
+    },
+    {
+      "name": "an 8-digit code bound to an e-mail",
+      "input": {
+        "digits": 8,
+        "context": "ana@example.com"
+      },
+      "expect": {
+        "output": {}
+      }
+    },
+    {
+      "name": "no secret",
+      "input": {},
+      "connections": {
+        "key": {}
+      },
+      "expect": {
+        "error": "key_missing"
+      }
+    }
+  ]
+}
