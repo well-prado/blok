@@ -95,6 +95,7 @@ pub struct Inertia {
     login: Option<String>,
     share: std::collections::BTreeMap<String, String>,
     env: Value,
+    encrypt_history: bool,
 }
 
 impl Default for Inertia {
@@ -108,6 +109,7 @@ impl Default for Inertia {
             login: None,
             share: std::collections::BTreeMap::new(),
             env: Value::Object(Map::new()),
+            encrypt_history: false,
         }
     }
 }
@@ -196,6 +198,13 @@ impl Inertia {
             }
         }
         out
+    }
+
+    /// Every page is encrypted in the browser's history (blok.json `inertia.encryptHistory`).
+    #[must_use]
+    pub fn with_encrypt_history(mut self, on: bool) -> Self {
+        self.encrypt_history = on;
+        self
     }
 
     /// Renders first visits on the server with `renderer`.
@@ -440,6 +449,8 @@ pub(crate) struct Visit<'a> {
     except_once: Vec<String>,
     reset: Vec<String>,
     shared: Vec<String>,
+    encrypt_history: Option<bool>,
+    clear_history: bool,
 }
 
 impl<'a> Visit<'a> {
@@ -463,7 +474,17 @@ impl<'a> Visit<'a> {
             except_once: header_list(request, "x-inertia-except-once-props"),
             reset: list("x-inertia-reset"),
             shared: Vec::new(),
+            encrypt_history: None,
+            clear_history: false,
         }
+    }
+
+    /// The route's `encryptHistory` (over the app's) and `clearHistory`.
+    #[must_use]
+    pub(crate) fn with_history(mut self, encrypt: Option<bool>, clear: bool) -> Self {
+        self.encrypt_history = encrypt;
+        self.clear_history = clear;
+        self
     }
 
     /// The page's shared props (blok.json `inertia.share`), which the page object lists in
@@ -596,6 +617,31 @@ fn merge_labels(at: &Visit, rules: &PageProps) -> Map<String, Value> {
     out
 }
 
+/// The page object's history flags and the shared props it carries, each only when it applies.
+fn page_flags(
+    at: &Visit,
+    setup: &Inertia,
+    props: &Map<String, Value>,
+    cleared: bool,
+) -> Map<String, Value> {
+    let mut out = Map::new();
+    if at.encrypt_history.unwrap_or(setup.encrypt_history) {
+        out.insert("encryptHistory".to_owned(), Value::Bool(true));
+    }
+    if at.clear_history || cleared {
+        out.insert("clearHistory".to_owned(), Value::Bool(true));
+    }
+    let shared: Vec<&String> = at
+        .shared
+        .iter()
+        .filter(|k| props.contains_key(*k))
+        .collect();
+    if !shared.is_empty() {
+        out.insert("sharedProps".to_owned(), json!(shared));
+    }
+    out
+}
+
 /// A page route's answer, from the run's answer (its status, headers and `result`, the props).
 pub(crate) fn page(
     ans: HttpAnswer,
@@ -626,16 +672,9 @@ pub(crate) fn page(
             props.remove(&prop);
         }
     }
-    let flash = take_flash(at, setup, &mut props, &mut headers);
+    let (flash, cleared) = take_flash(at, setup, &mut props, &mut headers);
     let mut page = prop_fields(at, rules, &props);
-    let shared: Vec<&String> = at
-        .shared
-        .iter()
-        .filter(|k| props.contains_key(*k))
-        .collect();
-    if !shared.is_empty() {
-        page.insert("sharedProps".to_owned(), json!(shared));
-    }
+    page.extend(page_flags(at, setup, &props, cleared));
     if let Some(flash) = flash {
         page.insert("flash".to_owned(), flash);
     }
@@ -714,19 +753,21 @@ pub(crate) async fn server_render(
     }
 }
 
-/// What the flash cookie saved for this page: its messages (the page object's `flash`), and a
-/// failed form's errors as `errors`, under the form's error bag if it named one. The cookie is
-/// spent, unless this is a prefetch.
+/// What the flash cookie saved for this page: its messages (the page object's `flash`), a
+/// failed form's errors as `errors`, under the form's error bag if it named one, and whether the
+/// last page asked to clear the history. The cookie is spent, unless this is a prefetch.
 fn take_flash(
     at: &Visit,
     setup: &Inertia,
     props: &mut Map<String, Value>,
     headers: &mut Vec<(String, String)>,
-) -> Option<Value> {
+) -> (Option<Value>, bool) {
     if header(at.request, "purpose") == Some("prefetch") {
-        return None;
+        return (None, false);
     }
-    let mut saved = setup.read_flash(at.request)?;
+    let Some(mut saved) = setup.read_flash(at.request) else {
+        return (None, false);
+    };
     let spent = format!("{FLASH_COOKIE}=; Max-Age=0; {FLASH_ATTRS}");
     headers.push(("Set-Cookie".to_owned(), spent));
     if let Some(errors) = saved.remove("errors") {
@@ -736,9 +777,11 @@ fn take_flash(
         };
         props.insert("errors".to_owned(), errors);
     }
-    saved
+    let cleared = saved.remove("clearHistory") == Some(Value::Bool(true));
+    let flash = saved
         .remove("flash")
-        .filter(|f| f.as_object().is_some_and(|m| !m.is_empty()))
+        .filter(|f| f.as_object().is_some_and(|m| !m.is_empty()));
+    (flash, cleared)
 }
 
 /// A page app's failed run. A form an Inertia visit sent (not a GET) that failed with 400, 409
@@ -748,7 +791,7 @@ fn take_flash(
 pub(crate) fn failed(
     ans: HttpAnswer,
     err: &BlokError,
-    page_route: bool,
+    route_page: Option<&(String, PageProps)>,
     request: &HttpRequest,
     (setup, url, auth): (&Inertia, &str, &Value),
     log: &dyn Logger,
@@ -758,6 +801,23 @@ pub(crate) fn failed(
     if inertia && !get && [400, 409, 422].contains(&ans.status) {
         return back_with_errors(ans, err, request, setup);
     }
+    if let Some((component, rules)) = route_page
+        && let Some(rescued) = rescued(request, component, rules)
+    {
+        log.error(&format!(
+            "Inertia: deferred props {} of page \"{component}\" failed ({}); the page keeps going without them",
+            rescued.join(", "),
+            err.code
+        ));
+        let at = Visit::of(request, component);
+        let ans = HttpAnswer::json(200, json!({}));
+        let mut ans = page(ans, &at, rules, url, setup, log);
+        if let Value::Object(page) = &mut ans.body {
+            page.insert("rescuedProps".to_owned(), json!(rescued));
+        }
+        return ans;
+    }
+    let page_route = route_page.is_some();
     if !(page_route || inertia) {
         return ans;
     }
@@ -784,6 +844,17 @@ pub(crate) fn refused(
         return redirect(Vec::new(), login, request);
     }
     error_page(ans, request, (setup, url, auth), log)
+}
+
+/// The deferred props a failed partial reload asked for, when it asked for nothing else: the
+/// run computed only them, so their failure leaves the page as it is (`rescuedProps`), as Inertia
+/// v3 rescues a deferred prop that throws.
+fn rescued(request: &HttpRequest, component: &str, rules: &PageProps) -> Option<Vec<String>> {
+    let at = Visit::of(request, component);
+    let deferred: Vec<&String> = rules.deferred.values().flatten().collect();
+    let only_deferred =
+        at.partial && !at.only.is_empty() && at.only.iter().all(|p| deferred.contains(&p));
+    only_deferred.then(|| at.only.clone())
 }
 
 /// A browser's visit to a path no route or file serves, in a page app with an error page: that

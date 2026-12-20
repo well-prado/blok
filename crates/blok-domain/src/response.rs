@@ -39,6 +39,21 @@ pub struct HttpResponse {
     /// redirect.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<String>,
+    /// Inertia's history encryption for this page, over blok.json `inertia.encryptHistory`.
+    #[serde(
+        default,
+        rename = "encryptHistory",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub encrypt_history: Option<bool>,
+    /// The client drops its encrypted history (a logout): on this page, or with a `redirect` or
+    /// `location`, on the next page.
+    #[serde(
+        default,
+        rename = "clearHistory",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub clear_history: bool,
 }
 
 /// How an Inertia page's props load, named as the protocol's page object names them. `deferred`

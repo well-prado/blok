@@ -1033,3 +1033,82 @@ async fn the_error_page_gets_the_shared_props_too() {
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn a_deferred_prop_that_fails_is_rescued_and_the_page_stays() {
+    let page = route_of(json!({
+        "name": "orders-show", "version": "1.0.0",
+        "trigger": { "http": { "method": "GET", "path": "/orders/:id",
+            "errors": { "stats_down": 503 } } },
+        "steps": [
+            { "fail": "stats_down", "if": "${request.wants.stats} == true" },
+            { "name": "props", "node": "data/map@1", "inputs": { "ok": true } }
+        ],
+        "result": "${props}",
+        "response": { "page": "Orders/Show", "props": { "deferred": { "default": ["stats"] } } }
+    }));
+    let setup = || Some(Inertia::default());
+    let full = call(
+        &page,
+        &request("GET", &[("x-inertia", "true")], ""),
+        setup(),
+    )
+    .await;
+    assert_eq!(full.status, 200, "{}", full.body);
+    let reload = [
+        ("x-inertia", "true"),
+        ("x-inertia-partial-component", "Orders/Show"),
+        ("x-inertia-partial-data", "stats"),
+    ];
+    let ans = call(&page, &request("GET", &reload, ""), setup()).await;
+    assert_eq!(ans.status, 200, "{}", ans.body);
+    assert_eq!(ans.body["rescuedProps"], json!(["stats"]));
+    assert_eq!(ans.body["props"], json!({ "errors": {} }));
+    // A reload that also asks for a prop the page always has still fails.
+    let mixed = [
+        ("x-inertia", "true"),
+        ("x-inertia-partial-component", "Orders/Show"),
+        ("x-inertia-partial-data", "stats,ok"),
+    ];
+    let ans = call(&page, &request("GET", &mixed, ""), setup()).await;
+    assert_eq!(ans.status, 503, "{}", ans.body);
+}
+
+#[tokio::test]
+async fn history_is_encrypted_by_the_app_and_cleared_after_a_logout() {
+    let encrypted = || {
+        Inertia::default()
+            .with_secret(b"s3cret")
+            .with_encrypt_history(true)
+    };
+    let inertia = request("GET", &[("x-inertia", "true")], "");
+    let ans = call(&page_route(), &inertia, Some(encrypted())).await;
+    assert_eq!(ans.body["encryptHistory"], true);
+    assert!(ans.body.get("clearHistory").is_none(), "{}", ans.body);
+    let public = route(
+        "GET",
+        &json!({ "page": "Orders/Show", "encryptHistory": false }),
+    );
+    let ans = call(&public, &inertia, Some(encrypted())).await;
+    assert!(
+        ans.body.get("encryptHistory").is_none(),
+        "the route wins: {}",
+        ans.body
+    );
+    // A logout clears the history on the page it sends the browser to.
+    let logout = route("POST", &json!({ "redirect": "/", "clearHistory": true }));
+    let ans = call(&logout, &request("POST", &[], ""), Some(encrypted())).await;
+    let next = request(
+        "GET",
+        &[("x-inertia", "true"), ("cookie", &set_cookie(&ans))],
+        "",
+    );
+    let ans = call(&page_route(), &next, Some(encrypted())).await;
+    assert_eq!(ans.body["clearHistory"], true);
+    let here = route(
+        "GET",
+        &json!({ "page": "Orders/Show", "clearHistory": true }),
+    );
+    let ans = call(&here, &inertia, None).await;
+    assert_eq!(ans.body["clearHistory"], true);
+}

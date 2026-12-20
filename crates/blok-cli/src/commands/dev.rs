@@ -1028,7 +1028,8 @@ fn with_inertia(
         .and_then(|s| s.with_error_page(config.error_page))
         .and_then(|s| s.with_login(config.login))
         .map_err(|msg| BlokError::invalid_input(msg, "cli.inertia"))?
-        .with_share(config.share, env);
+        .with_share(config.share, env)
+        .with_encrypt_history(config.encrypt_history);
     if let Some(secret) = secret {
         setup = setup.with_secret(secret.as_bytes());
     }

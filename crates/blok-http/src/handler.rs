@@ -326,7 +326,7 @@ fn failed(
     inertia::failed(
         ans,
         err,
-        binding.page.is_some(),
+        binding.page.as_ref(),
         request,
         (setup, url, auth),
         log,
@@ -385,9 +385,19 @@ pub(crate) fn respond(
         .unwrap_or_default();
     let share = take_http_object(&mut out, "share");
     let flash = take_http_object(&mut out, "flash");
+    let encrypt = take_http_bool(&mut out, "encryptHistory");
+    let clear = take_http_bool(&mut out, "clearHistory") == Some(true);
     let mut ans = unwrap_http_response(success, out);
-    if let (Some(flash), Some(setup)) = (flash, &options.inertia)
-        && let Some(line) = setup.flash_cookie(&json!({ "flash": flash }))
+    let leaves = redirect.is_some() || location.is_some();
+    let mut saved = Map::new();
+    if let Some(flash) = flash {
+        saved.insert("flash".to_owned(), Value::Object(flash));
+    }
+    if clear && leaves {
+        saved.insert("clearHistory".to_owned(), Value::Bool(true));
+    }
+    if let (false, Some(setup)) = (saved.is_empty(), &options.inertia)
+        && let Some(line) = setup.flash_cookie(&Value::Object(saved))
     {
         ans.headers.push(("Set-Cookie".to_owned(), line));
     }
@@ -414,7 +424,9 @@ pub(crate) fn respond(
     }
     let setup = options.inertia.clone().unwrap_or_default();
     let url = options.url.as_deref().unwrap_or("/");
-    let at = inertia::Visit::of(request, &component).with_shared(shared_keys);
+    let at = inertia::Visit::of(request, &component)
+        .with_shared(shared_keys)
+        .with_history(encrypt, clear);
     inertia::page(ans, &at, &rules, url, &setup, options.log.as_ref())
 }
 
@@ -428,6 +440,13 @@ fn take_http_object(out: &mut Value, key: &str) -> Option<Map<String, Value>> {
 /// The request's cookies by name.
 pub(crate) fn request_cookies(request: &HttpRequest) -> Map<String, Value> {
     parse_cookies_map(&request.headers)
+}
+
+fn take_http_bool(out: &mut Value, key: &str) -> Option<bool> {
+    out.get_mut("$http")?
+        .as_object_mut()?
+        .remove(key)?
+        .as_bool()
 }
 
 fn take_http_field(out: &mut Value, key: &str) -> Option<String> {
