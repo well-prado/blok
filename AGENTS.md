@@ -98,7 +98,7 @@ Before authoring custom nodes from scratch, check the built-in catalog (`blokctl
 
 | App Need / Use Case | Ready-to-Use Module | Command | Included Nodes & Routes | Adapters |
 |---|---|---|---|---|
-| Login, sessions, current user, auth guard | `@blok/auth` | `blokctl add block @blok/auth --db sql` | `auth/verify-credentials@1`, `auth/profile@1` · `POST /auth/login`, `GET /auth/me` | `memory`, `sql`, `drizzle` |
+| Login, sessions, current user, auth guard | `@blok/auth` | `blokctl add block @blok/auth --db sql` | `auth/verify-credentials@1`, `auth/issue-session@1` (a session for a user a code, link or provider verified), `auth/profile@1` · `POST /auth/login`, `GET /auth/me`; `--with code,magic-link,api-keys,totp` adds those modes | `memory`, `sql`, `drizzle` |
 | Checkout, invoices, billing records | `@blok/billing` | `blokctl add block @blok/billing --db sql` | `billing/record-invoice@1` · `POST /billing/checkout` | `memory`, `sql` |
 | Multi-channel user alerts (email/webhook/in-app) | `@blok/notifications` | `blokctl add block @blok/notifications --db sql` | `notifications/dispatch@1` · `POST /notifications/send` | `memory`, `sql` |
 | File uploads, presigned URLs (S3/R2/local) | `@blok/storage` | `blokctl add block @blok/storage --db s3` | `storage/presign-upload@1` · `POST /storage/presign` | `s3`, `r2`, `local` |

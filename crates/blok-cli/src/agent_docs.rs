@@ -20,7 +20,7 @@ before creating or editing nodes, workflows, or runtimes.
 
 | If the app needs… | Use this ready-made module | Command | Nodes & HTTP routes included |
 |---|---|---|---|
-| Login, sessions, `/auth/me`, RBAC guard | `@blok/auth` | `blokctl add block @blok/auth --db sql` | `auth/verify-credentials@1`, `auth/profile@1` · `POST /auth/login`, `GET /auth/me` |
+| Login, sessions, `/auth/me`, RBAC guard | `@blok/auth` | `blokctl add block @blok/auth --db sql` | `auth/verify-credentials@1`, `auth/issue-session@1` (a session for a user a code, link or provider verified), `auth/profile@1` · `POST /auth/login`, `GET /auth/me`; `--with code,magic-link,api-keys,totp` adds those modes |
 | Checkout & invoices | `@blok/billing` | `blokctl add block @blok/billing --db sql` | `billing/record-invoice@1` · `POST /billing/checkout` |
 | User alerts (email/webhook/in-app) | `@blok/notifications` | `blokctl add block @blok/notifications --db sql` | `notifications/dispatch@1` · `POST /notifications/send` |
 | File uploads / presigned URLs | `@blok/storage` | `blokctl add block @blok/storage --db s3` | `storage/presign-upload@1` · `POST /storage/presign` |

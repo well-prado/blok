@@ -1,0 +1,197 @@
+{
+  "node": "auth/issue-session@1",
+  "setup": [
+    {
+      "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_ana', 'ana@example.com', 'scrypt$x$y', '{{ADAPTER}}', '2026-01-01T00:00:00Z')"
+    },
+    {
+      "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_dani', 'dani@example.com', '!', '{{ADAPTER}}', '2026-01-01T00:00:00Z')"
+    },
+    {
+      "sql": "INSERT INTO blok_auth_totp (user_id, secret, confirmed_at, created_at) VALUES ('usr_dani', 'JBSWY3DPEHPK3PXP', 1, 1)"
+    }
+  ],
+  "cases": [
+    {
+      "name": "opens a session for a user by id, a dev token without a jwt connection",
+      "input": {
+        "userId": "usr_ana"
+      },
+      "expect": {
+        "output": {
+          "userId": "usr_ana",
+          "expiresIn": 900
+        },
+        "sql": [
+          {
+            "sql": "SELECT user_id, expires_at - created_at AS ttl FROM blok_auth_refresh_tokens",
+            "rows": [
+              {
+                "user_id": "usr_ana",
+                "ttl": 2592000
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "opens a session for a user by e-mail, any case, signed with the jwt connection",
+      "input": {
+        "email": "Ana@Example.com"
+      },
+      "connections": {
+        "jwt": {
+          "secret": "test-signing-secret"
+        }
+      },
+      "expect": {
+        "output": {
+          "userId": "usr_ana",
+          "expiresIn": 900
+        }
+      }
+    },
+    {
+      "name": "an unknown e-mail without createIfMissing answers unknown_user and makes nobody",
+      "input": {
+        "email": "bob@example.com"
+      },
+      "expect": {
+        "error": "unknown_user",
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_auth_users WHERE email = 'bob@example.com'",
+            "rows": [
+              {
+                "n": 0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "an unknown id answers unknown_user",
+      "input": {
+        "userId": "usr_gone",
+        "createIfMissing": true
+      },
+      "expect": {
+        "error": "unknown_user"
+      }
+    },
+    {
+      "name": "an id and an e-mail of different users answer unknown_user",
+      "input": {
+        "userId": "usr_ana",
+        "email": "dani@example.com"
+      },
+      "expect": {
+        "error": "unknown_user"
+      }
+    },
+    {
+      "name": "createIfMissing makes a passwordless user",
+      "input": {
+        "email": "bob@example.com",
+        "createIfMissing": true
+      },
+      "expect": {
+        "output": {
+          "expiresIn": 900
+        },
+        "sql": [
+          {
+            "sql": "SELECT password_hash, adapter FROM blok_auth_users WHERE email = 'bob@example.com'",
+            "rows": [
+              {
+                "password_hash": "!",
+                "adapter": "{{ADAPTER}}"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "the same e-mail again finds that user, never a second one",
+      "input": {
+        "email": "bob@example.com",
+        "createIfMissing": true
+      },
+      "expect": {
+        "output": {
+          "expiresIn": 900
+        },
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_auth_users WHERE email = 'bob@example.com'",
+            "rows": [
+              {
+                "n": 1
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "neither userId nor email answers invalid_input",
+      "input": {
+        "createIfMissing": true
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    },
+    {
+      "name": "an empty userId answers invalid_input, never another user's session",
+      "input": {
+        "userId": "",
+        "email": "ana@example.com"
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    },
+    {
+      "name": "an e-mail that is not one answers invalid_input",
+      "input": {
+        "email": "nobody"
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    },
+    {
+      "name": "a user with TOTP on and no code answers totp_required",
+      "input": {
+        "userId": "usr_dani"
+      },
+      "expect": {
+        "error": "totp_required"
+      }
+    },
+    {
+      "name": "a wrong authenticator code answers invalid_totp and opens nothing",
+      "input": {
+        "userId": "usr_dani",
+        "totpCode": "000000x"
+      },
+      "expect": {
+        "error": "invalid_totp",
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_auth_refresh_tokens WHERE user_id = 'usr_dani'",
+            "rows": [
+              {
+                "n": 0
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

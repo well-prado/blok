@@ -1,0 +1,120 @@
+{
+  "id": "auth/api-key-create@1",
+  "description": "Makes an API key for a user (bk_<prefix>_<secret>): the whole key is answered once, in apiKey; only its SHA-256 and its prefix (shown in lists to tell keys apart) are stored. Optional scopes (names your workflows check) and expiry. Check a key with auth/api-key-verify@1, revoke it with auth/api-key-revoke@1.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "userId": {
+        "type": "string",
+        "description": "The owner, usually ${auth.subject}."
+      },
+      "name": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100,
+        "description": "What the key is for (\"CI deploys\")."
+      },
+      "scopes": {
+        "type": [
+          "array",
+          "null"
+        ],
+        "maxItems": 50,
+        "items": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9:._-]{1,64}$"
+        }
+      },
+      "expiresInDays": {
+        "type": [
+          "integer",
+          "null"
+        ],
+        "minimum": 1,
+        "maximum": 3650
+      }
+    },
+    "required": [
+      "userId",
+      "name"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "keyId": {
+        "type": "string"
+      },
+      "apiKey": {
+        "type": "string",
+        "description": "The key: shown once, never stored."
+      },
+      "prefix": {
+        "type": "string"
+      },
+      "name": {
+        "type": "string"
+      },
+      "scopes": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "expiresAt": {
+        "type": [
+          "integer",
+          "null"
+        ],
+        "description": "Unix seconds, or null for never."
+      }
+    },
+    "required": [
+      "keyId",
+      "apiKey",
+      "prefix",
+      "name",
+      "scopes",
+      "expiresAt"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_input",
+    "unknown_user"
+  ],
+  "effects": [
+    "db"
+  ],
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "crypto/random@1",
+      "crypto/hash@1",
+      "id/uuid@1",
+      "db/write@1"
+    ],
+    "why": "Owns blok_auth_api_keys: makes the key with its public prefix and stores only the hash, so the key format and the table stay in one place with api-key-verify and api-key-revoke."
+  },
+  "properties": [
+    {
+      "name": "the key starts with its prefix",
+      "holds": "contains(output.apiKey, output.prefix) && contains(output.prefix, \"bk_\")"
+    },
+    {
+      "name": "the key keeps the scopes asked for",
+      "when": "input.scopes != null",
+      "holds": "len(output.scopes) == len(input.scopes)"
+    },
+    {
+      "name": "a key without expiresInDays never expires",
+      "when": "input.expiresInDays == null",
+      "holds": "output.expiresAt == null"
+    }
+  ]
+}

@@ -1,0 +1,75 @@
+{
+  "node": "auth/api-key-revoke@1",
+  "setup": [
+    {
+      "sql": "INSERT INTO blok_auth_api_keys (id, user_id, name, prefix, key_hash, scopes, created_at) VALUES ('key_live', 'usr_ana', 'key_live', 'bk_0123456789ab', '3b951a00b8ea5349a77dd1bfdedd12ccee093a72f2c4e62d8cfc337ab3b46dd7', '[\"deploy\"]', 1)"
+    }
+  ],
+  "cases": [
+    {
+      "name": "another user cannot revoke the key: not_found",
+      "input": {
+        "userId": "usr_bob",
+        "keyId": "key_live"
+      },
+      "expect": {
+        "error": "not_found",
+        "sql": [
+          {
+            "sql": "SELECT revoked_at FROM blok_auth_api_keys WHERE id = 'key_live'",
+            "rows": [
+              {
+                "revoked_at": null
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "the owner revokes the key",
+      "input": {
+        "userId": "usr_ana",
+        "keyId": "key_live"
+      },
+      "expect": {
+        "output": {
+          "keyId": "key_live",
+          "revoked": true
+        },
+        "sql": [
+          {
+            "sql": "SELECT revoked_at IS NOT NULL AS revoked FROM blok_auth_api_keys WHERE id = 'key_live'",
+            "rows": [
+              {
+                "revoked": 1
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "revoking it again answers the same",
+      "input": {
+        "userId": "usr_ana",
+        "keyId": "key_live"
+      },
+      "expect": {
+        "output": {
+          "revoked": true
+        }
+      }
+    },
+    {
+      "name": "an unknown key answers not_found",
+      "input": {
+        "userId": "usr_ana",
+        "keyId": "key_gone"
+      },
+      "expect": {
+        "error": "not_found"
+      }
+    }
+  ]
+}

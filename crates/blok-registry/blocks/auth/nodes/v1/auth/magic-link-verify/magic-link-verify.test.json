@@ -1,0 +1,80 @@
+{
+  "node": "auth/magic-link-verify@1",
+  "setup": [
+    {
+      "sql": "INSERT INTO blok_auth_magic_links (token_hash, email, expires_at, created_at) VALUES ('278c4f74a98986b67bf39db545b28173b3753bd4a9861baefa3c7cab729d2674', 'ana@example.com', 4102444800, 1)"
+    },
+    {
+      "sql": "INSERT INTO blok_auth_magic_links (token_hash, email, expires_at, created_at) VALUES ('599a222ff599ff0573b310aef11c3e5b9bf6219f2337f04f4b8398303f89edb7', 'bob@example.com', 1, 1)"
+    }
+  ],
+  "cases": [
+    {
+      "name": "a live link verifies its e-mail and is spent",
+      "input": {
+        "token": "ml_live"
+      },
+      "expect": {
+        "output": {
+          "email": "ana@example.com"
+        },
+        "sql": [
+          {
+            "sql": "SELECT used_at IS NOT NULL AS spent FROM blok_auth_magic_links WHERE email = 'ana@example.com'",
+            "rows": [
+              {
+                "spent": 1
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "the same link again answers invalid_link",
+      "input": {
+        "token": "ml_live"
+      },
+      "expect": {
+        "error": "invalid_link"
+      }
+    },
+    {
+      "name": "an expired link answers invalid_link",
+      "input": {
+        "token": "ml_expired"
+      },
+      "expect": {
+        "error": "invalid_link",
+        "sql": [
+          {
+            "sql": "SELECT used_at FROM blok_auth_magic_links WHERE email = 'bob@example.com'",
+            "rows": [
+              {
+                "used_at": null
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "an unknown token answers invalid_link",
+      "input": {
+        "token": "ml_unknown"
+      },
+      "expect": {
+        "error": "invalid_link"
+      }
+    },
+    {
+      "name": "something that is not a link token answers invalid_link",
+      "input": {
+        "token": "abc"
+      },
+      "expect": {
+        "error": "invalid_link"
+      }
+    }
+  ]
+}
