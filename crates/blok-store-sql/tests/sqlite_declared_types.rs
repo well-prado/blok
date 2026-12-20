@@ -2,16 +2,19 @@
 //! sqlx's `Any` driver refused, after the statement ran: a `RETURNING` insert then failed as a
 //! retryable `store_sql_error` and its durable run retried forever. They read as JSON now, a
 //! `BOOLEAN` as true/false (on Postgres too).
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use blok_engine::{SqlGateway, SqlStatement};
 use blok_store_sql::SqlStore;
 use serde_json::{Value, json};
 
 fn st(sql: &str, params: Value) -> SqlStatement {
+    let Value::Array(params) = params else {
+        panic!("params must be a list: {params}")
+    };
     SqlStatement {
         sql: sql.into(),
-        params: params.as_array().unwrap().clone(),
+        params,
         expect: None,
     }
 }

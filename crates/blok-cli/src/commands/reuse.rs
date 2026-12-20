@@ -435,7 +435,7 @@ fn without_comments(source: &str) -> String {
 
 /// `needle` in `hay` where it starts a word: `got(` is not `forgot(`, `fetch(` not `prefetch(`.
 fn contains_word(hay: &str, needle: &str) -> bool {
-    let starts_word = needle.chars().next().is_some_and(|c| c.is_alphanumeric());
+    let starts_word = needle.chars().next().is_some_and(char::is_alphanumeric);
     hay.match_indices(needle).any(|(at, _)| {
         !starts_word
             || hay[..at]
