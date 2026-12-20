@@ -17,6 +17,20 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   left (a worker lost when the host restarts, a declared retryable code) used to run `onError` first,
   so a handler that records the failure ("mark the deploy failed") ran before the retry that then
   succeeded. `onError` now runs only when the failure is final; a sub-workflow keeps its old behaviour.
+- **`blokctl dev` reads the session cookie.** A page app signs in with the `blok_session` cookie;
+  dev only read `Authorization: Bearer dev:<id>`, so no page app could log in under `dev`. It now
+  takes `dev:<id>` from the cookie too and, with `BLOK_JWT_SECRET` set, the real tokens `serve`
+  takes.
+- **A form missing fields gets an error under each.** A request missing body fields a step needs
+  went back with one `errors.invalid_input`; each missing field now gets `errors.<field>`.
+- **A page app's `public/`.** It no longer answers an unknown path with the `index.html` its Vite
+  build leaves (the client's dev entry, which renders a blank page): a browser gets a 404. No app
+  serves hidden files (`.blok-ssr-url`, `.vite/`) from `public/` any more, `.well-known/` aside.
+- **`${request.body.x} == null` no longer types the field as null**, which made `blokctl check`
+  refuse a guard followed by a step that needs the field.
+- **SSR pages hydrate.** `blokctl add spa` writes `createInertiaApp({})` with no `setup`, so
+  Inertia hydrates a page the server rendered instead of rendering it again. Stopping `blokctl dev`
+  also drops the SSR URL Vite wrote, so a later `serve` does not post pages to a Vite that is gone.
 
 ### Added
 
@@ -46,30 +60,45 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `prepare`), a `file:`/`link:`/`workspace:` package, or a `requirements.txt` line that names another file
   or a local path.
 
-### Fixed
+### Security
 
-- **`blokctl dev` reads the session cookie.** A page app signs in with the `blok_session` cookie;
-  dev only read `Authorization: Bearer dev:<id>`, so no page app could log in under `dev`. It now
-  takes `dev:<id>` from the cookie too and, with `BLOK_JWT_SECRET` set, the real tokens `serve`
-  takes.
-- **A form missing fields gets an error under each.** A request missing body fields a step needs
-  went back with one `errors.invalid_input`; each missing field now gets `errors.<field>`.
-- **A page app's `public/`.** It no longer answers an unknown path with the `index.html` its Vite
-  build leaves (the client's dev entry, which renders a blank page): a browser gets a 404. No app
-  serves hidden files (`.blok-ssr-url`, `.vite/`) from `public/` any more, `.well-known/` aside.
-- **`${request.body.x} == null` no longer types the field as null**, which made `blokctl check`
-  refuse a guard followed by a step that needs the field.
-- **SSR pages hydrate.** `blokctl add spa` writes `createInertiaApp({})` with no `setup`, so
-  Inertia hydrates a page the server rendered instead of rendering it again. Stopping `blokctl dev`
-  also drops the SSR URL Vite wrote, so a later `serve` does not post pages to a Vite that is gone.
+- **Ejected blocks no longer act for anyone who calls them.** `POST /mail/send`,
+  `/notifications/send` and `/webhooks/deliver` (`@blok/mail`, `@blok/notifications`,
+  `@blok/webhooks`) answered an anonymous caller: an open mail relay, and signed webhooks to any
+  URL with the app's own secret. They now need a signed-in caller with the role `admin`;
+  `/storage/presign` and `/billing/checkout` need a signed-in caller. `/auth/login` and
+  `/auth/refresh` (`@blok/auth`) are rate limited to 10 a minute per address.
+- **`blokctl serve` closes realtime to anonymous callers.** `/__blok/realtime/*` let anyone read,
+  publish to and list every channel. In production it now needs a token (off when the app has no
+  `BLOK_JWT_SECRET`); `BLOK_REALTIME_REQUIRE_AUTH=0` opens it again. Channel names are 1 to 128 of
+  `A-Z a-z 0-9 - _ . :`, a WebSocket message is at most 64 KiB, and a closed WebSocket no longer
+  leaves its room in memory.
+- **A redirect with a tab no longer leaves the site.** `/\t/evil.test` passed the local-path
+  check, and the browser's URL parser reads it as `//evil.test`.
+- **Handler workers no longer inherit the server's secrets.** `BLOK_JWT_SECRET`,
+  `BLOK_JWT_PREVIOUS_SECRETS`, `BLOK_CONNECTIONS_JSON`, `BLOK_METRICS_TOKEN`, `BLOK_ORIGIN_SECRET`
+  and `BLOK_CLOUD_TOKEN` are removed from their environment, as `DATABASE_URL` already was: a
+  handler gets the connections its contract declares, and nothing else.
+- **The Inertia flash cookie is signed with a key derived from the JWT secret**, not with the
+  secret itself. Flash cookies set before the upgrade (5 minutes at most) are dropped once.
+- **An MCP JSON-RPC batch holds at most 32 messages.**
 
 ### Upgrade
-
 - A Dockerfile written by an earlier `deploy init` keeps its order; `blokctl upgrade` renders the new one.
 - A page app whose login page sets a session cookie can add `"inertia": { "login": "/login" }` to
   blok.json, and use `"response": { "location": .. }` for a redirect off the site.
 - An app made with `blokctl add spa` and SSR (`client/src/ssr.tsx`) hydrates once
   `client/src/main.tsx` is `void createInertiaApp({});` (no `setup`).
+
+- Run `blokctl upgrade` to take the guarded block routes (auth 2.4.0, billing 2.2.0,
+  notifications 2.2.0, storage 1.1.0, mail 1.1.0, webhooks 2.2.0). A client that called
+  `/mail/send`, `/notifications/send` or `/webhooks/deliver` without a token now gets 401: call
+  the node from a workflow of your own (a queue job, a route with its own auth) instead, as
+  Hybrid Pay does for mail.
+- An app whose browser clients use `/__blok/realtime/*` without a token sets
+  `BLOK_REALTIME_REQUIRE_AUTH=0`, or passes the session token (`?token=` or `Authorization`).
+- A handler that read `BLOK_CONNECTIONS_JSON` or `BLOK_JWT_SECRET` from its environment declares
+  the connection in its contract and reads `ctx.connections` instead.
 
 ## [3.0.0-beta.10] — 2026-12-20
 

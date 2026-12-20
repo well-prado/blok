@@ -966,15 +966,20 @@ pub(crate) async fn assemble_server(
 }
 
 fn server_config(project: &BlokProjectConfig, surface: &Surface) -> ServerConfig {
+    let realtime_auth = realtime_requires_auth(
+        surface.studio_require_auth,
+        std::env::var("BLOK_REALTIME_REQUIRE_AUTH").ok().as_deref(),
+    );
     ServerConfig {
         title: project.name.clone(),
         version: project.version.clone(),
         enable_studio: surface.enable_studio,
         studio_require_auth: surface.studio_require_auth,
         enable_mcp: true,
-        enable_realtime: true,
-        realtime_require_auth: std::env::var("BLOK_REALTIME_REQUIRE_AUTH")
-            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true")),
+        // Production without a JWT secret has no way to check a token: realtime stays off
+        // rather than open to everyone (or failing the whole server).
+        enable_realtime: !realtime_auth || surface.authenticator.is_some(),
+        realtime_require_auth: realtime_auth,
         enforce_runtime_readiness: false,
         // Production (`serve`): the operator endpoints and security headers follow Studio's auth.
         operator_endpoints_require_auth: surface.studio_require_auth,
@@ -988,6 +993,17 @@ fn server_config(project: &BlokProjectConfig, surface: &Surface) -> ServerConfig
             .ok()
             .filter(|t| !t.is_empty())
             .map(blok_server::operator::Secret),
+    }
+}
+
+/// Whether `/__blok/realtime/*` needs a token: in production (`serve`) by default, since
+/// anyone could otherwise read and write every channel; `BLOK_REALTIME_REQUIRE_AUTH` decides
+/// either way (`1`/`true` or `0`/`false`).
+fn realtime_requires_auth(production: bool, flag: Option<&str>) -> bool {
+    match flag.map(str::trim) {
+        Some(v) if v == "1" || v.eq_ignore_ascii_case("true") => true,
+        Some(v) if v == "0" || v.eq_ignore_ascii_case("false") => false,
+        _ => production,
     }
 }
 
@@ -1063,7 +1079,17 @@ fn resolve_studio_dist_dir(project_dir: &Path, explicit: Option<&Path>) -> Optio
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{Workflow, idle_workers_line};
+    use super::{Workflow, idle_workers_line, realtime_requires_auth};
+
+    #[test]
+    fn production_realtime_needs_a_token_unless_turned_off() {
+        assert!(realtime_requires_auth(true, None));
+        assert!(!realtime_requires_auth(true, Some("false")));
+        assert!(!realtime_requires_auth(true, Some("0")));
+        assert!(!realtime_requires_auth(false, None));
+        assert!(realtime_requires_auth(false, Some("TRUE")));
+        assert!(realtime_requires_auth(true, Some("maybe")));
+    }
 
     fn workflow(trigger: &Value) -> Workflow {
         serde_json::from_value(json!({ "name": "w", "trigger": trigger, "steps": [] })).unwrap()
