@@ -1,0 +1,28 @@
+{
+  "node": "ledger/balance@1",
+  "setup": [
+    { "sql": "INSERT INTO blok_ledger_transactions (id, idempotency_key, request_hash, created_at) VALUES ('t1', 'k1', 'x', '2026-01-01T00:00:00.000Z'), ('t2', 'k2', 'x', '2026-02-01T00:00:00.000Z')" },
+    { "sql": "INSERT INTO blok_ledger_entries (transaction_id, line, account, currency, amount, created_at) VALUES ('t1', 0, 'world', 'BRL', -1000, '2026-01-01T00:00:00.000Z'), ('t1', 1, 'wallet:ana', 'BRL', 1000, '2026-01-01T00:00:00.000Z'), ('t2', 0, 'wallet:ana', 'BRL', -300, '2026-02-01T00:00:00.000Z'), ('t2', 1, 'shop', 'BRL', 300, '2026-02-01T00:00:00.000Z')" },
+    { "sql": "INSERT INTO blok_ledger_holds (id, idempotency_key, request_hash, account, currency, amount, status, created_at, settled_at, expires_at) VALUES ('h1', 'hk1', 'x', 'wallet:ana', 'BRL', 200, 'open', '2026-01-15T00:00:00.000Z', NULL, NULL), ('h2', 'hk2', 'x', 'wallet:ana', 'BRL', 50, 'released', '2026-01-10T00:00:00.000Z', '2026-01-20T00:00:00.000Z', NULL), ('h3', 'hk3', 'x', 'wallet:ana', 'BRL', 70, 'open', '2026-01-10T00:00:00.000Z', NULL, '2026-01-12T00:00:00.000Z')" }
+  ],
+  "cases": [
+    { "name": "balance is the sum of the entries, available leaves out open holds",
+      "input": { "account": "wallet:ana", "currency": "BRL" },
+      "expect": { "output": { "balance": 700, "held": 200, "available": 500 } } },
+    { "name": "asOf reads the past: entries then, holds open then",
+      "input": { "account": "wallet:ana", "currency": "BRL", "asOf": "2026-01-11T00:00:00.000Z" },
+      "expect": { "output": { "balance": 1000, "held": 120, "available": 880, "asOf": "2026-01-11T00:00:00.000Z" } } },
+    { "name": "a hold that expired no longer counts",
+      "input": { "account": "wallet:ana", "currency": "BRL", "asOf": "2026-01-13T00:00:00.000Z" },
+      "expect": { "output": { "balance": 1000, "held": 50, "available": 950 } } },
+    { "name": "another currency of the same account is apart",
+      "input": { "account": "wallet:ana", "currency": "USD" },
+      "expect": { "output": { "balance": 0, "held": 0, "available": 0 } } },
+    { "name": "a world account may be negative",
+      "input": { "account": "world", "currency": "BRL" },
+      "expect": { "output": { "balance": -1000, "available": -1000 } } },
+    { "name": "an asOf that is not a date-time is refused",
+      "input": { "account": "wallet:ana", "currency": "BRL", "asOf": "yesterday" },
+      "expect": { "error": "invalid_input" } }
+  ]
+}

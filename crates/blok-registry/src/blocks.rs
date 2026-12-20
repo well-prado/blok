@@ -30,6 +30,7 @@ pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
         mail_block_template("1.1.0"),
         webhooks_block_template("3.0.0"),
         teams_block_template("3.0.0"),
+        ledger_block_template("1.0.0"),
     ]
 }
 
@@ -544,6 +545,50 @@ fn teams_block_template(version: &str) -> BlockTemplate {
             // `memory` keeps its own SQLite file: no migration.
             ("migrations/blok_teams.sql", ""),
         ],
+    )
+}
+
+/// `@blok/ledger` (ADR 0042 §3): its ejected tree lives as real files under `blocks/ledger/`.
+macro_rules! ledger_files {
+    ($($path:literal),* $(,)?) => {
+        &[$(($path, include_str!(concat!("../blocks/ledger/", $path)))),*]
+    };
+}
+
+/// A double-entry ledger in the project database: balanced postings, derived balances, holds.
+fn ledger_block_template(version: &str) -> BlockTemplate {
+    const FILES: &[(&str, &str)] = ledger_files![
+        "migrations/blok_ledger.sql",
+        "nodes/v1/ledger/post/post.contract.json",
+        "nodes/v1/ledger/post/post.mjs",
+        "nodes/v1/ledger/post/post.test.json",
+        "nodes/v1/ledger/balance/balance.contract.json",
+        "nodes/v1/ledger/balance/balance.mjs",
+        "nodes/v1/ledger/balance/balance.test.json",
+        "nodes/v1/ledger/hold/hold.contract.json",
+        "nodes/v1/ledger/hold/hold.mjs",
+        "nodes/v1/ledger/hold/hold.test.json",
+        "nodes/v1/ledger/release/release.contract.json",
+        "nodes/v1/ledger/release/release.mjs",
+        "nodes/v1/ledger/release/release.test.json",
+        "nodes/v1/ledger/entries/entries.contract.json",
+        "nodes/v1/ledger/entries/entries.mjs",
+        "nodes/v1/ledger/entries/entries.test.json",
+        "workflows/v1/ledger/post-transaction/post-transaction.json",
+        "workflows/v1/ledger/balance/balance.json",
+        "workflows/v1/ledger/my-balance/my-balance.json",
+        "workflows/v1/ledger/entries/entries.json",
+        "workflows/v1/ledger/hold/hold.json",
+        "workflows/v1/ledger/release/release.json",
+        "workflows/v1/ledger/capture/capture.json",
+    ];
+    block(
+        "@blok/ledger",
+        "ledger",
+        version,
+        "Double-entry ledger modular block: balanced idempotent postings, derived balances, holds (wallets, credits, marketplaces).",
+        &["sql", "drizzle"],
+        FILES,
     )
 }
 
@@ -1133,7 +1178,8 @@ mod tests {
                     host_sql_variants += 1;
                     assert_ne!(adapter, "memory", "{contract_path}");
                     assert!(
-                        effects.contains(&Value::from("db")),
+                        effects.contains(&Value::from("db"))
+                            || effects.contains(&Value::from("db.read")),
                         "{contract_path} ({adapter}) uses ctx.sql without effects: [\"db\"]"
                     );
                     assert!(!declared_connections(&contract).contains_key("db"));
@@ -1150,8 +1196,8 @@ mod tests {
             }
         }
         // sql + drizzle: auth 13 nodes x2; sql: billing, notifications, webhooks; sql + nats: queue x2;
-        // sql + drizzle: teams x2.
-        assert_eq!(host_sql_variants, 26 + 3 + 2 + 2);
+        // sql + drizzle: teams x2; sql + drizzle: ledger 5 nodes x2.
+        assert_eq!(host_sql_variants, 26 + 3 + 2 + 2 + 10);
     }
 
     #[test]
@@ -1396,6 +1442,80 @@ mod tests {
             assert_eq!(migrations, 2, "{slug}");
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// `@blok/ledger` ejects its tables as a numbered migration, every node with its test file and
+    /// properties, and no handler runs DDL (ADR 0042 §1, §3).
+    #[test]
+    fn ledger_ejects_its_migration_nodes_tests_and_properties() {
+        let dir = std::env::temp_dir().join(format!("blok-ledger-eject-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("migrations")).unwrap();
+        std::fs::write(dir.join("migrations/0003_orders.sql"), "SELECT 1;").unwrap();
+        let ledger = find_builtin_block("@blok/ledger").unwrap();
+        assert_eq!(ledger.version, "1.0.0");
+        let report = add_block(&dir, &ledger, "sql", false).unwrap();
+        assert!(
+            report
+                .written_files
+                .contains(&"migrations/0004_blok_ledger.sql".to_owned()),
+            "{:?}",
+            report.written_files
+        );
+        let migration =
+            std::fs::read_to_string(dir.join("migrations/0004_blok_ledger.sql")).unwrap();
+        for table in ["transactions", "entries", "accounts", "holds"] {
+            assert!(migration.contains(&format!("CREATE TABLE IF NOT EXISTS blok_ledger_{table}")));
+        }
+        let contracts = rendered(&ledger, "sql", ".contract.json");
+        assert_eq!(contracts.len(), 5);
+        for (path, raw) in contracts {
+            let contract: Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(
+                contract["output"]["additionalProperties"],
+                Value::Bool(false),
+                "{path}"
+            );
+            assert!(
+                !contract["properties"].as_array().unwrap().is_empty(),
+                "{path}"
+            );
+            let test_path = path.replace(".contract.json", ".test.json");
+            let tests: Value = serde_json::from_str(&file(&ledger, "sql", &test_path)).unwrap();
+            assert_eq!(tests["node"], contract["id"], "{test_path}");
+            let handler = file(&ledger, "sql", &path.replace(".contract.json", ".mjs"));
+            for ddl in ["CREATE TABLE", "CREATE INDEX", "ALTER TABLE", "DROP "] {
+                assert!(!handler.contains(ddl), "{path} runs {ddl}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Every ledger route that moves money is admin-only, idempotent and rate limited (ADR 0028).
+    #[test]
+    fn ledger_money_routes_require_an_idempotency_key_and_a_rate_limit() {
+        let ledger = find_builtin_block("@blok/ledger").unwrap();
+        let mut writes = 0;
+        for (path, raw) in rendered(&ledger, "sql", ".json") {
+            if !path.starts_with("workflows/") {
+                continue;
+            }
+            let wf: Value = serde_json::from_str(&raw).unwrap();
+            let http = &wf["trigger"]["http"];
+            assert_eq!(http["auth"]["mode"], "required", "{path}");
+            if http["method"] == "GET" {
+                continue;
+            }
+            writes += 1;
+            assert_eq!(
+                http["auth"]["roles"],
+                serde_json::json!(["admin"]),
+                "{path}"
+            );
+            assert_eq!(http["idempotency"]["required"], Value::Bool(true), "{path}");
+            assert!(http["rateLimit"]["limit"].is_u64(), "{path}");
+        }
+        assert_eq!(writes, 4);
     }
 
     /// A project that ejected a data block with `--db sql` before ADR 0020 got the handlers that

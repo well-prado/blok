@@ -1,0 +1,101 @@
+{
+  "node": "ledger/post@1",
+  "cases": [
+    { "name": "posts a balanced transaction and records each line",
+      "input": { "idempotencyKey": "fund-ana", "entries": [
+        { "account": "world", "currency": "BRL", "amount": -1000 },
+        { "account": "wallet:ana", "currency": "BRL", "amount": 1000 } ], "metadata": { "reason": "top-up" } },
+      "expect": { "output": { "idempotencyKey": "fund-ana", "replayed": false, "totals": [{ "currency": "BRL", "total": 0 }], "floors": [],
+          "entries": [{ "account": "world", "amount": -1000 }, { "account": "wallet:ana", "amount": 1000 }] },
+        "sql": [
+          { "sql": "SELECT idempotency_key, metadata FROM blok_ledger_transactions", "rows": [{ "idempotency_key": "fund-ana", "metadata": "{\"reason\":\"top-up\"}" }] },
+          { "sql": "SELECT line, account, currency, amount FROM blok_ledger_entries ORDER BY line", "rows": [
+            { "line": 0, "account": "world", "currency": "BRL", "amount": -1000 },
+            { "line": 1, "account": "wallet:ana", "currency": "BRL", "amount": 1000 } ] }
+        ] } },
+    { "name": "the same key with the same body answers the first transaction and posts nothing more",
+      "input": { "idempotencyKey": "fund-ana", "entries": [
+        { "account": "world", "currency": "BRL", "amount": -1000 },
+        { "account": "wallet:ana", "currency": "BRL", "amount": 1000 } ], "metadata": { "reason": "top-up" } },
+      "expect": { "output": { "replayed": true, "totals": [{ "currency": "BRL", "total": 0 }] },
+        "sql": [
+          { "sql": "SELECT COUNT(*) AS n FROM blok_ledger_transactions", "rows": [{ "n": 1 }] },
+          { "sql": "SELECT COUNT(*) AS n FROM blok_ledger_entries", "rows": [{ "n": 2 }] }
+        ] } },
+    { "name": "the same key with another body is an idempotency conflict",
+      "input": { "idempotencyKey": "fund-ana", "entries": [
+        { "account": "world", "currency": "BRL", "amount": -9999 },
+        { "account": "wallet:ana", "currency": "BRL", "amount": 9999 } ] },
+      "expect": { "error": "idempotency_conflict",
+        "sql": [{ "sql": "SELECT CAST(SUM(amount) AS BIGINT) AS s FROM blok_ledger_entries WHERE account = 'wallet:ana'", "rows": [{ "s": 1000 }] }] } },
+    { "name": "lines that do not add up to zero are unbalanced",
+      "input": { "idempotencyKey": "bad-1", "entries": [
+        { "account": "world", "currency": "BRL", "amount": -100 },
+        { "account": "wallet:ana", "currency": "BRL", "amount": 101 } ] },
+      "expect": { "error": "unbalanced" } },
+    { "name": "each currency must add up to zero on its own",
+      "input": { "idempotencyKey": "bad-2", "entries": [
+        { "account": "wallet:ana", "currency": "BRL", "amount": 100 },
+        { "account": "world", "currency": "USD", "amount": -100 } ] },
+      "expect": { "error": "unbalanced",
+        "sql": [{ "sql": "SELECT COUNT(*) AS n FROM blok_ledger_transactions", "rows": [{ "n": 1 }] }] } },
+    { "name": "a zero line is refused",
+      "input": { "idempotencyKey": "bad-3", "entries": [
+        { "account": "world", "currency": "BRL", "amount": 0 },
+        { "account": "wallet:ana", "currency": "BRL", "amount": 0 } ] },
+      "expect": { "error": "invalid_input" } },
+    { "name": "a fractional amount is refused",
+      "input": { "idempotencyKey": "bad-4", "entries": [
+        { "account": "world", "currency": "BRL", "amount": -1.5 },
+        { "account": "wallet:ana", "currency": "BRL", "amount": 1.5 } ] },
+      "expect": { "error": "invalid_input" } },
+    { "name": "without a key outside a run it is refused",
+      "input": { "entries": [
+        { "account": "world", "currency": "BRL", "amount": -1 },
+        { "account": "wallet:ana", "currency": "BRL", "amount": 1 } ] },
+      "expect": { "error": "invalid_input" } },
+    { "name": "a floored payment within the balance posts and reads back the available balance",
+      "input": { "idempotencyKey": "pay-1", "entries": [
+        { "account": "wallet:ana", "currency": "BRL", "amount": -700, "floor": 0 },
+        { "account": "shop", "currency": "BRL", "amount": 700 } ] },
+      "expect": { "output": { "replayed": false, "floors": [{ "account": "wallet:ana", "currency": "BRL", "floor": 0, "available": 300 }] } } },
+    { "name": "a second payment racing for the same money is refused whole (insufficient_funds)",
+      "input": { "idempotencyKey": "pay-2", "entries": [
+        { "account": "wallet:ana", "currency": "BRL", "amount": -700, "floor": 0 },
+        { "account": "shop", "currency": "BRL", "amount": 700 } ] },
+      "expect": { "error": "insufficient_funds",
+        "sql": [
+          { "sql": "SELECT CAST(SUM(amount) AS BIGINT) AS s FROM blok_ledger_entries WHERE account = 'wallet:ana'", "rows": [{ "s": 300 }] },
+          { "sql": "SELECT COUNT(*) AS n FROM blok_ledger_transactions WHERE idempotency_key = 'pay-2'", "rows": [{ "n": 0 }] }
+        ] } },
+    { "name": "an open hold counts against the floor",
+      "setup": [{ "sql": "INSERT INTO blok_ledger_holds (id, idempotency_key, request_hash, account, currency, amount, status, created_at) VALUES ('hld_t1', 'h-t1', 'x', 'wallet:ana', 'BRL', 250, 'open', '2026-01-01T00:00:00.000Z')" }],
+      "input": { "idempotencyKey": "pay-3", "entries": [
+        { "account": "wallet:ana", "currency": "BRL", "amount": -100, "floor": 0 },
+        { "account": "shop", "currency": "BRL", "amount": 100 } ] },
+      "expect": { "error": "insufficient_funds" } },
+    { "name": "an expired hold no longer counts",
+      "setup": [{ "sql": "UPDATE blok_ledger_holds SET expires_at = '2026-01-02T00:00:00.000Z' WHERE id = 'hld_t1'" }],
+      "input": { "idempotencyKey": "pay-4", "entries": [
+        { "account": "wallet:ana", "currency": "BRL", "amount": -100, "floor": 0 },
+        { "account": "shop", "currency": "BRL", "amount": 100 } ] },
+      "expect": { "output": { "floors": [{ "account": "wallet:ana", "available": 200 }] } } },
+    { "name": "a negative floor is a credit line",
+      "input": { "idempotencyKey": "pay-5", "entries": [
+        { "account": "wallet:ana", "currency": "BRL", "amount": -250, "floor": -50 },
+        { "account": "shop", "currency": "BRL", "amount": 250 } ] },
+      "expect": { "output": { "floors": [{ "account": "wallet:ana", "floor": -50, "available": -50 }] } } },
+    { "name": "a posting that only credits a floored account is not refused by its floor",
+      "input": { "idempotencyKey": "refund-1", "entries": [
+        { "account": "shop", "currency": "BRL", "amount": -10 },
+        { "account": "wallet:ana", "currency": "BRL", "amount": 10, "floor": 0 } ] },
+      "expect": { "output": { "floors": [] } } },
+    { "name": "a multi-currency posting balances per currency",
+      "input": { "idempotencyKey": "fx-1", "entries": [
+        { "account": "fx:brl", "currency": "BRL", "amount": -500 },
+        { "account": "wallet:bob", "currency": "BRL", "amount": 500 },
+        { "account": "wallet:bob", "currency": "USD", "amount": -100 },
+        { "account": "fx:usd", "currency": "USD", "amount": 100 } ] },
+      "expect": { "output": { "totals": [{ "currency": "BRL", "total": 0 }, { "currency": "USD", "total": 0 }] } } }
+  ]
+}
