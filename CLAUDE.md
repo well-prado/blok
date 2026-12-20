@@ -29,6 +29,7 @@ blokctl node publish <family/name@1> --to <catalog checkout>  # Share an app's n
 blokctl add recipe <name>                                # Whole features: crud-api, webhook-to-slack, signup-with-team, recurring-billing (workflows, queries, numbered migrations)
 blokctl new node <domain/name@1> --runtime <lang>        # Scaffold closed contract + starter handler + <name>.test.json (13 languages, all on persistent local workers)
 blokctl test [<node id or path>...] [--json]             # Run each node's own <name>.test.json in its worker: fresh SQLite + migrations, only the test's connections
+blokctl test --builtin [<id>...]                         # Run the cases the standard library nodes carry (no project needed)
 blokctl new workflow <name|group/name> --node <domain/name@1>  # Scaffold versioned workflow (workflows/v1/...) wired to .blok/project-workflow.schema.json
 blokctl check && blokctl doctor                          # Static type/auth/effect check + SRI & host runtime check
 blokctl upgrade [--check] [--to <version>]               # Newest BLOK 3: blokctl itself (SHA-256 checked), then blocks, connectors, AGENTS.md/CLAUDE.md, deploy files, @blokjs/* (3-way merged) + the CHANGELOG `### Upgrade` notes since blok.json "blok" (ADR 0033)

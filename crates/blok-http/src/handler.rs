@@ -702,7 +702,11 @@ fn check_body(
     let Some(schema) = &binding.body else {
         return Ok(None);
     };
-    let mut body = request.body.clone();
+    // A request with no body is checked as `{}`, so the schema's `required` fields are reported.
+    let mut body = match &request.body {
+        Value::Null => Value::Object(Map::new()),
+        other => other.clone(),
+    };
     blok_domain::coerce_form_fields(&mut body, schema);
     match blok_domain::validate_fields(schema, body) {
         Ok(body) => Ok(Some(HttpRequest {
@@ -988,6 +992,60 @@ mod tests {
             panic!("a valid query was refused");
         };
         assert_eq!(checked.query, json!({ "status": "paid", "page": "1" }));
+    }
+
+    #[test]
+    fn a_body_its_schema_refuses_answers_400_naming_the_field() {
+        let request = |body: Value| HttpRequest {
+            method: "POST".to_owned(),
+            body,
+            query: json!({}),
+            params: json!({}),
+            headers: BTreeMap::new(),
+        };
+        assert!(matches!(
+            check_body(&binding(), &request(json!({}))),
+            Ok(None)
+        ));
+        let mut route = binding();
+        route.body = Some(
+            serde_json::from_value(json!({ "type": "object",
+                "properties": {
+                    "name": { "type": "string", "minLength": 1 },
+                    "archived": { "type": "boolean", "default": false },
+                },
+                "required": ["name"],
+                "additionalProperties": false,
+            }))
+            .unwrap(),
+        );
+        for bad in [
+            Value::Null,
+            json!({}),
+            json!({ "name": 7 }),
+            json!({ "name": "a", "owner": "x" }),
+        ] {
+            let Err(refused) = check_body(&route, &request(bad.clone())) else {
+                panic!("{bad} passed");
+            };
+            assert_eq!(
+                (refused.status, &refused.body["error"]),
+                (400, &json!("invalid_request")),
+                "{bad}"
+            );
+        }
+        let Err(missing) = check_body(&route, &request(json!({}))) else {
+            panic!("an empty body passed");
+        };
+        assert!(
+            missing.body["message"].as_str().unwrap().contains("name"),
+            "{}",
+            missing.body
+        );
+        let Ok(Some(checked)) = check_body(&route, &request(json!({ "name": "a" }))) else {
+            panic!("a valid body was refused");
+        };
+        assert_eq!(checked.body, json!({ "name": "a", "archived": false }));
     }
 
     #[test]

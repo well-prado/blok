@@ -1,0 +1,21 @@
+{
+  "node": "webhooks/deliver@1",
+  "connections": {
+    "webhooks": {
+      "secret": "test-signing-secret"
+    }
+  },
+  "cases": [
+    {
+      "name": "a url that is not http(s) is refused before anything is sent",
+      "input": {
+        "url": "ftp://example.com/hook",
+        "event": "order.paid",
+        "payload": {}
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    }
+  ]
+}

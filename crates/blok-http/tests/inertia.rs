@@ -987,6 +987,43 @@ async fn a_form_missing_fields_goes_back_with_an_error_under_each() {
     );
 }
 
+#[tokio::test]
+async fn a_form_its_body_schema_refuses_goes_back_with_the_error_under_the_field() {
+    let setup = Inertia::default().with_secret(b"s3cret");
+    let form = route_of(json!({
+        "name": "orders-create", "version": "1.0.0",
+        "trigger": { "http": { "method": "POST", "path": "/orders",
+            "body": { "type": "object", "properties": { "title": { "type": "string", "minLength": 1 } },
+                "required": ["title"] } } },
+        "steps": [{ "name": "props", "node": "validate/email@1",
+            "inputs": { "email": "${request.body.title}" } }],
+        "result": "${props}",
+        "response": { "redirect": "/orders" }
+    }));
+    let sent = [("x-inertia", "true"), ("referer", "/orders/new")];
+    let mut req = request("POST", &sent, "");
+    req.body = json!({ "note": "x" });
+    let ans = call(&form, &req, Some(setup.clone())).await;
+    assert_eq!(
+        (ans.status, header(&ans, "location")),
+        (302, Some("/orders/new"))
+    );
+    let next = request(
+        "GET",
+        &[("x-inertia", "true"), ("cookie", &set_cookie(&ans))],
+        "",
+    );
+    let ans = call(&page_route(), &next, Some(setup)).await;
+    let errors = &ans.body["props"]["errors"];
+    assert!(errors["title"].as_str().is_some(), "{errors}");
+    // Without Inertia, the JSON 400 naming the field.
+    let ans = call(&form, &req, None).await;
+    assert_eq!(
+        (ans.status, &ans.body["error"]),
+        (400, &json!("invalid_request"))
+    );
+}
+
 #[test]
 fn a_null_guard_on_a_form_field_does_not_type_it_as_null() {
     let wf: Workflow = serde_json::from_value(json!({

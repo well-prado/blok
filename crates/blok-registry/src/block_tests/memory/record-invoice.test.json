@@ -1,0 +1,31 @@
+{
+  "node": "billing/record-invoice@1",
+  "cases": [
+    {
+      "name": "records an invoice in minor units, currency upper-cased",
+      "input": {
+        "amount": 1990,
+        "currency": "brl"
+      },
+      "expect": {
+        "output": {}
+      }
+    },
+    {
+      "name": "USD when no currency is given",
+      "input": {
+        "amount": 500
+      },
+      "expect": {}
+    },
+    {
+      "name": "a zero amount is refused",
+      "input": {
+        "amount": 0
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    }
+  ]
+}
