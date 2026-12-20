@@ -23,13 +23,13 @@ use crate::layer2::{BlockFile, BlockTemplate};
 pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
     vec![
         auth_block_template("2.4.0"),
-        billing_block_template("2.2.0"),
-        notifications_block_template("2.3.0"),
+        billing_block_template("3.0.0"),
+        notifications_block_template("3.0.0"),
         storage_block_template("1.1.0"),
         queue_block_template("2.2.0"),
         mail_block_template("1.1.0"),
-        webhooks_block_template("2.3.0"),
-        teams_block_template("2.2.0"),
+        webhooks_block_template("3.0.0"),
+        teams_block_template("3.0.0"),
     ]
 }
 
@@ -47,11 +47,16 @@ mod tests_of {
     pub const SQL_VERIFY: &str = include_str!("block_tests/sql/verify-credentials.test.json");
     pub const SQL_REFRESH: &str = include_str!("block_tests/sql/refresh.test.json");
     pub const SQL_PROFILE: &str = include_str!("block_tests/sql/profile.test.json");
-    pub const SQL_INVOICE: &str = include_str!("block_tests/sql/record-invoice.test.json");
-    pub const SQL_DISPATCH: &str = include_str!("block_tests/sql/dispatch.test.json");
-    pub const SQL_ENQUEUE: &str = include_str!("block_tests/sql/enqueue.test.json");
-    pub const SQL_DELIVER: &str = include_str!("block_tests/sql/deliver.test.json");
-    pub const SQL_TEAMS: &str = include_str!("block_tests/sql/create.test.json");
+    pub const SQL_INVOICE: &str =
+        include_str!("../blocks/billing/nodes/v1/billing/record-invoice/record-invoice.test.json");
+    pub const SQL_DISPATCH: &str =
+        include_str!("../blocks/notifications/nodes/v1/notifications/dispatch/dispatch.test.json");
+    pub const SQL_ENQUEUE: &str =
+        include_str!("../blocks/queue/nodes/v1/queue/enqueue/enqueue.test.json");
+    pub const SQL_DELIVER: &str =
+        include_str!("../blocks/webhooks/nodes/v1/webhooks/deliver/deliver.test.json");
+    pub const SQL_TEAMS: &str =
+        include_str!("../blocks/teams/nodes/v1/teams/create/create.test.json");
     pub const MEM_VERIFY: &str = include_str!("block_tests/memory/verify-credentials.test.json");
     pub const MEM_REFRESH: &str = include_str!("block_tests/memory/refresh.test.json");
     pub const MEM_PROFILE: &str = include_str!("block_tests/memory/profile.test.json");
@@ -223,6 +228,7 @@ fn billing_block_template(version: &str) -> BlockTemplate {
                 "workflows/v1/billing/checkout/checkout.json",
                 sql::BILLING_CHECKOUT_WORKFLOW,
             ),
+            ("migrations/blok_billing.sql", sql::BILLING_MIGRATION),
         ],
         &[
             (
@@ -241,6 +247,8 @@ fn billing_block_template(version: &str) -> BlockTemplate {
                 "workflows/v1/billing/checkout/checkout.json",
                 BILLING_CHECKOUT_WORKFLOW,
             ),
+            // `memory` keeps its own SQLite file: no migration.
+            ("migrations/blok_billing.sql", ""),
         ],
     )
 }
@@ -271,6 +279,7 @@ fn notifications_block_template(version: &str) -> BlockTemplate {
                 "workflows/v1/notifications/send/send.json",
                 sql::NOTIF_SEND_WORKFLOW,
             ),
+            ("migrations/blok_notifications.sql", sql::NOTIF_MIGRATION),
         ],
         &[
             (
@@ -289,6 +298,8 @@ fn notifications_block_template(version: &str) -> BlockTemplate {
                 "workflows/v1/notifications/send/send.json",
                 NOTIF_SEND_WORKFLOW,
             ),
+            // `memory` keeps its own SQLite file: no migration.
+            ("migrations/blok_notifications.sql", ""),
         ],
     )
 }
@@ -408,6 +419,7 @@ fn webhooks_block_template(version: &str) -> BlockTemplate {
                 "workflows/v1/webhooks/deliver/deliver.json",
                 sql::WEBHOOK_DELIVER_WORKFLOW,
             ),
+            ("migrations/blok_webhooks.sql", sql::WEBHOOK_MIGRATION),
         ],
         &[
             (
@@ -426,6 +438,8 @@ fn webhooks_block_template(version: &str) -> BlockTemplate {
                 "workflows/v1/webhooks/deliver/deliver.json",
                 WEBHOOK_DELIVER_WORKFLOW,
             ),
+            // `memory` keeps its own SQLite file: no migration.
+            ("migrations/blok_webhooks.sql", ""),
         ],
     )
 }
@@ -456,6 +470,7 @@ fn teams_block_template(version: &str) -> BlockTemplate {
                 "workflows/v1/teams/create/create.json",
                 sql::TEAMS_CREATE_WORKFLOW,
             ),
+            ("migrations/blok_teams.sql", sql::TEAMS_MIGRATION),
         ],
         &[
             (
@@ -471,6 +486,8 @@ fn teams_block_template(version: &str) -> BlockTemplate {
                 "workflows/v1/teams/create/create.json",
                 TEAMS_CREATE_WORKFLOW,
             ),
+            // `memory` keeps its own SQLite file: no migration.
+            ("migrations/blok_teams.sql", ""),
         ],
     )
 }
@@ -1196,6 +1213,116 @@ mod tests {
                     assert!(guarded, "{} ({adapter}) {path}", block.name);
                 }
             }
+        }
+    }
+
+    /// The blocks whose `sql` handlers take their tables from an ejected migration (ADR 0042).
+    /// `@blok/auth` joins once its handlers stop creating their own.
+    const MIGRATED: [(&str, &str); 4] = [
+        ("billing", "blok_invoices"),
+        ("notifications", "blok_notifications"),
+        ("webhooks", "blok_webhook_deliveries"),
+        ("teams", "blok_teams"),
+    ];
+
+    /// Table names after `keyword` (`INSERT INTO`, `CREATE TABLE IF NOT EXISTS`) in `text`.
+    fn tables_after(text: &str, keyword: &str) -> BTreeSet<String> {
+        text.split(keyword)
+            .skip(1)
+            .filter_map(|rest| {
+                let name: String = rest
+                    .trim_start()
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                (!name.is_empty()).then_some(name)
+            })
+            .collect()
+    }
+
+    /// BLOK-58: no `sql` handler of a migrated block runs DDL; every table it writes comes from
+    /// the migration it ejects, which only creates (`IF NOT EXISTS`, so 2.x tables keep their
+    /// rows). `memory` ejects no migration: it keeps its own SQLite file.
+    #[test]
+    fn migrated_blocks_eject_their_tables_and_handlers_run_no_ddl() {
+        for (slug, table) in MIGRATED {
+            let block = find_builtin_block(slug).unwrap();
+            assert!(block.version.starts_with("3."), "{slug} {}", block.version);
+            let migration_path = format!("migrations/blok_{slug}.sql");
+            for adapter in &block.supported_adapters {
+                let files = block.files_for(adapter);
+                let migration = files.iter().find(|f| f.relative_path == migration_path);
+                if adapter == "memory" {
+                    assert!(migration.is_none(), "{slug} memory ejects {migration_path}");
+                    continue;
+                }
+                let migration = migration.unwrap().content.as_str();
+                let created = tables_after(migration, "CREATE TABLE IF NOT EXISTS");
+                assert!(created.contains(table), "{slug}: {created:?}");
+                assert_eq!(
+                    migration.matches("CREATE ").count(),
+                    migration.matches(" IF NOT EXISTS ").count(),
+                    "{slug}: every CREATE is IF NOT EXISTS"
+                );
+                for verb in ["DROP ", "ALTER ", "DELETE ", "UPDATE ", "INSERT "] {
+                    assert!(!migration.contains(verb), "{slug} migration runs {verb}");
+                }
+                for (path, handler) in rendered(&block, adapter, ".mjs") {
+                    for ddl in ["CREATE ", "ALTER ", "DROP ", "ensureSchema"] {
+                        assert!(!handler.contains(ddl), "{path} ({adapter}) runs {ddl}");
+                    }
+                    let written = tables_after(&handler, "INSERT INTO");
+                    assert!(
+                        written.is_subset(&created),
+                        "{path}: {written:?} {created:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// An app on a 2.x block (no migration) upgrades to 3: the migration is added with the next
+    /// free number after the app's own, every other file is unchanged, and a second upgrade
+    /// keeps the (maybe applied) migration as it is.
+    #[test]
+    fn upgrading_a_2x_block_adds_its_migration_after_the_apps_own() {
+        for (slug, _) in MIGRATED {
+            let dir = std::env::temp_dir()
+                .join(format!("blok-upgrade-mig-{slug}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("migrations")).unwrap();
+            std::fs::write(dir.join("migrations/0001_app.sql"), "SELECT 1;\n").unwrap();
+            let current = find_builtin_block(slug).unwrap();
+            let migration_path = format!("migrations/blok_{slug}.sql");
+            let mut legacy = current.clone();
+            legacy.version = "2.2.0".to_owned();
+            legacy.files.retain(|f| f.relative_path != migration_path);
+            for files in legacy.adapter_files.values_mut() {
+                files.retain(|f| f.relative_path != migration_path);
+            }
+            add_block(&dir, &legacy, "sql", false).unwrap();
+            assert!(
+                !dir.join(format!("migrations/0002_blok_{slug}.sql"))
+                    .exists()
+            );
+
+            let report = upgrade_block(&dir, slug, &current).unwrap();
+            assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
+            let placed = format!("migrations/0002_blok_{slug}.sql");
+            assert!(report.added.contains(&placed), "{:?}", report.added);
+            let ejected = std::fs::read_to_string(dir.join(&placed)).unwrap();
+            assert_eq!(ejected, file(&current, "sql", &migration_path));
+
+            std::fs::write(dir.join(&placed), "-- applied\n").unwrap();
+            upgrade_block(&dir, slug, &current).unwrap();
+            let kept = std::fs::read_to_string(dir.join(&placed)).unwrap();
+            assert_eq!(
+                kept, "-- applied\n",
+                "{slug}: an ejected migration is never rewritten"
+            );
+            let migrations = std::fs::read_dir(dir.join("migrations")).unwrap().count();
+            assert_eq!(migrations, 2, "{slug}");
+            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 

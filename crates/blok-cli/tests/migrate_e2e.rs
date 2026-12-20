@@ -125,6 +125,93 @@ async fn migrate_new_up_and_status() {
     assert_eq!(err.code, "migration_changed", "{}", err.message);
 }
 
+/// The tables the 2.x `sql` handlers of billing, notifications, webhooks and teams created on
+/// their first call (verbatim), with one row each.
+const BLOCKS_2X_TABLES: &str = "
+CREATE TABLE IF NOT EXISTS blok_invoices (id TEXT PRIMARY KEY, amount_cents BIGINT NOT NULL,
+  currency TEXT NOT NULL, status TEXT NOT NULL, adapter TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS blok_notifications (id TEXT PRIMARY KEY, recipient TEXT NOT NULL,
+  message TEXT NOT NULL, channel TEXT NOT NULL, delivered BIGINT NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS blok_webhook_deliveries (id TEXT PRIMARY KEY, url TEXT NOT NULL,
+  event TEXT NOT NULL, status BIGINT NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS blok_teams (id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL, owner_id TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS blok_team_members (team_id TEXT NOT NULL, user_id TEXT NOT NULL,
+  role TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (team_id, user_id));
+INSERT INTO blok_invoices VALUES ('inv_1', 1990, 'BRL', 'recorded', 'sql', 't');
+INSERT INTO blok_notifications VALUES ('n_1', 'usr_1', 'oi', 'sql', 1, 't');
+INSERT INTO blok_webhook_deliveries VALUES ('whd_1', 'https://x.test', 'e', 200, 't');
+INSERT INTO blok_teams VALUES ('team_1', 'a-1', 'A', 'usr_1', 't');
+INSERT INTO blok_team_members VALUES ('team_1', 'usr_1', 'owner', 't');
+";
+
+/// ADR 0042 / BLOK-58: an app whose 2.x block handlers created their tables (and has rows) runs
+/// `upgrade block`, which adds each block's migration after the app's own; `migrate up` applies
+/// them and every row is still there.
+#[tokio::test]
+async fn upgrading_2x_blocks_adds_their_migrations_and_keeps_every_row() {
+    let dir = project("blocks-2x");
+    let (db, drop_schema) = database(&dir, "blocks2x").await;
+    let migration = dir.join("migrations/0001_app.sql");
+    std::fs::write(
+        &migration,
+        "CREATE TABLE app_notes (id BIGINT PRIMARY KEY);\n",
+    )
+    .unwrap();
+    cli(&dir, &["migrate", "up", "--db", &db]).await.unwrap();
+    let blocks = ["billing", "notifications", "webhooks", "teams"];
+    for slug in blocks {
+        let current = blok_registry::find_builtin_block(slug).unwrap();
+        let mut legacy = current.clone();
+        legacy.version = "2.2.0".to_owned();
+        legacy
+            .files
+            .retain(|f| !f.relative_path.starts_with("migrations/"));
+        blok_registry::add_block(&dir, &legacy, "sql", false).unwrap();
+    }
+    let store = SqlStore::connect(&db).await.unwrap();
+    for sql in BLOCKS_2X_TABLES
+        .split(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let st = SqlStatement {
+            sql: sql.to_owned(),
+            params: Vec::new(),
+            expect: None,
+        };
+        store.run(&[st]).await.unwrap();
+    }
+    store.close().await;
+
+    for slug in blocks {
+        let out = cli(&dir, &["upgrade", "block", &format!("@blok/{slug}")])
+            .await
+            .unwrap();
+        assert!(out.contains(&format!("_blok_{slug}.sql")), "{out}");
+    }
+    let up = cli(&dir, &["migrate", "up", "--db", &db]).await.unwrap();
+    for (n, slug) in blocks.iter().enumerate() {
+        let file = format!("{:04}_blok_{slug}.sql", n + 2);
+        assert!(dir.join("migrations").join(&file).exists(), "{file}");
+        assert!(up.contains(&file), "{up}");
+    }
+    for (table, id) in [
+        ("blok_invoices", "inv_1"),
+        ("blok_notifications", "n_1"),
+        ("blok_webhook_deliveries", "whd_1"),
+        ("blok_teams", "team_1"),
+    ] {
+        let rows = query(&db, &format!("SELECT id FROM {table}")).await;
+        assert_eq!(rows, json!([{ "id": id }]), "{table}");
+    }
+    let members = query(&db, "SELECT user_id, role FROM blok_team_members").await;
+    assert_eq!(members, json!([{ "user_id": "usr_1", "role": "owner" }]));
+    if let Some((dsn, drop)) = drop_schema {
+        query(&dsn, &drop).await;
+    }
+}
+
 struct Server {
     child: Child,
     log: PathBuf,

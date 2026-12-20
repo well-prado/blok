@@ -11,6 +11,21 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Block tables come from migrations (BLOK-58, ADR 0042).** `@blok/billing`, `@blok/notifications`,
+  `@blok/webhooks` and `@blok/teams` 3.0.0 eject `migrations/NNNN_blok_<slug>.sql` (numbered after
+  the app's own) and their `sql` handlers no longer run `CREATE TABLE`: on Postgres a rolled-back
+  first call used to leave the worker believing the table existed. `blokctl run` now applies pending
+  migrations first, like `dev` and `serve`. Block sources live as files under
+  `crates/blok-registry/blocks/<slug>/`.
+
+### Upgrade
+
+- Run `blokctl upgrade block @blok/<billing|notifications|webhooks|teams>`: it adds the block's
+  migration; the next `dev`/`serve` boot (or `blokctl migrate up`) applies it. It creates the tables
+  `IF NOT EXISTS`, so tables a 2.x handler already made keep every row.
+
 ## [3.0.0-beta.10] — 2026-12-20
 
 Security hardening for apps on the open internet (SSRF, CSRF on cookie writes, guarded block routes, realtime channel authorization, deployment protection, replayed webhooks refused), the caller's address kept out of runs that never read it, `onError` that waits for a durable step's last attempt, page apps that work end to end, `"body"` schemas on http triggers, 55 more standard library nodes with `blokctl test --builtin`, and `blokctl cloud domains` / `cloud verify` for BLOK Cloud.

@@ -32,7 +32,8 @@ pub struct BlockTemplate {
     /// Runtimes able to execute the block's handlers; the project needs at least one of them.
     pub required_runtimes: Vec<String>,
     pub files: Vec<BlockFile>,
-    /// Per adapter, files that replace the entry of `files` with the same path.
+    /// Per adapter, files that replace the entry of `files` with the same path; an empty one
+    /// leaves that file out (the `memory` adapter ejects no migration: it keeps its own files).
     pub adapter_files: BTreeMap<String, Vec<BlockFile>>,
 }
 
@@ -50,8 +51,9 @@ impl BlockTemplate {
                     .iter()
                     .find(|o| o.relative_path == file.relative_path)
                     .unwrap_or(file)
-                    .clone()
             })
+            .filter(|file| !file.content.is_empty())
+            .cloned()
             .collect()
     }
 }

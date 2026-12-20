@@ -118,6 +118,7 @@ pub fn cmd_add_block(
         report.written_files.len(),
         report.manifest_path.display()
     );
+    out.push_str(&migrations_note(&report.written_files));
     if let Some(runtime) = enable_block_runtime(project_dir, &template.required_runtimes) {
         let _ = writeln!(
             out,
@@ -167,6 +168,7 @@ pub fn cmd_upgrade_block(project_dir: &Path, block_name: &str) -> Result<String,
         report.conflicts.len(),
         report.added.len()
     );
+    out.push_str(&migrations_note(&report.added));
     let manifest = BlockInstallManifest::load(
         &project_dir.join(format!("blocks/{}.block.json", template.slug)),
     )?;
@@ -189,6 +191,22 @@ pub fn cmd_upgrade_block(project_dir: &Path, block_name: &str) -> Result<String,
         );
     }
     Ok(out)
+}
+
+/// Names the migrations a block just ejected (its tables, ADR 0042) and when they apply.
+fn migrations_note(written: &[String]) -> String {
+    let migrations: Vec<&str> = written
+        .iter()
+        .map(String::as_str)
+        .filter(|f| f.starts_with("migrations/"))
+        .collect();
+    if migrations.is_empty() {
+        return String::new();
+    }
+    format!(
+        "Added {}: the block's tables, applied at the next `blokctl dev`/`serve` boot or by `blokctl migrate up`.\n",
+        migrations.join(", ")
+    )
 }
 
 /// `blokctl remove block <@blok/name> [--force]` — safe removal protecting edited files.
