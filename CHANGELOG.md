@@ -79,6 +79,27 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Security
 
+- **A write another site sent with the browser's cookie is refused in every app** (403
+  `cross_origin_request`), not only in page apps: an API whose clients sign in with the
+  `blok_session` cookie could be driven by a page on a sibling subdomain (`SameSite=Lax` lets
+  same-site requests carry it). A request with `Authorization` is left alone. The Studio API and
+  the operator endpoints refuse the same, and `/__blok/realtime/*` refuses a channel another
+  site's page opens with the cookie (cross-site WebSocket hijacking).
+- **Behind Cloudflare, `rateLimit` and `${request.ip}` see the caller, not the edge.** The last
+  `X-Forwarded-For` entry was a Cloudflare edge address, so every caller that edge served shared
+  one bucket (one abuser could lock out a region; spreading over edges evaded the limit). With
+  `BLOK_ORIGIN_SECRET` set, a request that carries the edge's secret header is read by its
+  `CF-Connecting-IP`; without the secret that header is never trusted. Buckets are still per
+  replica.
+- **`http/request@1` and webhook deliveries no longer reach the server's own network.** A URL
+  that comes from a caller (a webhook endpoint, an avatar) could reach cloud metadata
+  (`169.254.169.254`, which hands out the app's managed identity token), loopback or a private
+  address. Under `blokctl serve`, `http/request@1` refuses loopback, private, shared (CGNAT),
+  link-local and metadata addresses (in the URL, in what DNS answers, and on every redirect)
+  with `http_unreachable`, not retried, unless the host is one of the project's services;
+  `BLOK_HTTP_ALLOW_PRIVATE=1` opens it again. `@blok/webhooks` (2.3.0) and `@blok/notifications`
+  (2.3.0) refuse the same addresses with `invalid_input` (400), metadata always, and no longer
+  follow redirects.
 - **Ejected blocks no longer act for anyone who calls them.** `POST /mail/send`,
   `/notifications/send` and `/webhooks/deliver` (`@blok/mail`, `@blok/notifications`,
   `@blok/webhooks`) answered an anonymous caller: an open mail relay, and signed webhooks to any
@@ -101,6 +122,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **An MCP JSON-RPC batch holds at most 32 messages.**
 
 ### Upgrade
+- `http/request@1` steps that call another host of your own network by address under `serve`
+  name it as a service (`blok.json` `services`, `BLOK_SERVICE_<NAME>_URL`) or set
+  `BLOK_HTTP_ALLOW_PRIVATE=1`. A local webhook receiver in dev needs the `webhooks` connection
+  field `allowPrivate=true` (or `BLOK_HTTP_ALLOW_PRIVATE=1`).
 - A Dockerfile written by an earlier `deploy init` keeps its order; `blokctl upgrade` renders the new one.
 - A page app whose login page sets a session cookie can add `"inertia": { "login": "/login" }` to
   blok.json, and use `"response": { "location": .. }` for a redirect off the site.

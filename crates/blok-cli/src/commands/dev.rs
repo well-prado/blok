@@ -924,6 +924,10 @@ pub(crate) async fn assemble_server(
         Some(Arc::clone(&parts.obs.logger)),
         workers,
         parts.surface.jwt_secret.as_deref(),
+        crate::commands::engine_loader::Outbound::for_server(
+            parts.surface.studio_require_auth,
+            std::env::var("BLOK_HTTP_ALLOW_PRIVATE").ok().as_deref(),
+        ),
     )
     .await?;
     if let Some(polyglot) = &assembled.polyglot {

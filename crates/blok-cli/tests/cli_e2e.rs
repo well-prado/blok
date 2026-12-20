@@ -1300,25 +1300,31 @@ async fn verify_io_blocks(
     .await
     .unwrap_err();
     assert_eq!(unsigned.code, "missing_connection");
-    for (provider, name, secret) in [
-        ("s3", "storage", "secret=test-storage-signing-key"),
-        ("webhooks", "webhooks", "secret=whsec_test_signing_secret"),
+    // The test receiver listens on loopback, which a webhook reaches only with allowPrivate.
+    for fields in [
+        &[
+            "s3",
+            "--name",
+            "storage",
+            "--field",
+            "secret=test-storage-signing-key",
+        ][..],
+        &[
+            "webhooks",
+            "--name",
+            "webhooks",
+            "--field",
+            "secret=whsec_test_signing_secret",
+            "--field",
+            "allowPrivate=true",
+        ][..],
     ] {
-        run_args(
-            dir,
-            &[
-                "connection",
-                "add",
-                provider,
-                "--name",
-                name,
-                "--field",
-                secret,
-            ],
-            probe,
-        )
-        .await
-        .unwrap();
+        let args: Vec<&str> = ["connection", "add"]
+            .iter()
+            .chain(fields)
+            .copied()
+            .collect();
+        run_args(dir, &args, probe).await.unwrap();
     }
 
     let presign = run_wf_json(
@@ -1372,6 +1378,15 @@ async fn verify_io_blocks(
     );
     let wh = run_wf_json(dir, "workflows/webhooks/deliver@1", &wh_in, probe).await;
     assert_eq!(wh["status"], 200);
+    let metadata = r#"{"body":{"url":"http://169.254.169.254/latest/meta-data","event":"x"}}"#;
+    let refused = run_args(
+        dir,
+        &["run", "workflows/webhooks/deliver@1", "--input", metadata],
+        probe,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code, "invalid_input", "{refused:?}");
     assert!(got_sig.lock().unwrap().starts_with("t="));
 }
 
