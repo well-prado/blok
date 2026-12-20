@@ -169,15 +169,10 @@ impl Inertia {
         self
     }
 
-    /// Signs the flash cookie with a key derived from `secret`, which every replica shares (the
-    /// JWT secret: derived, so a flash cookie's tag is never a tag a token could carry).
+    /// Signs the flash cookie with `secret`, which every replica shares.
     #[must_use]
     pub fn with_secret(mut self, secret: &[u8]) -> Self {
-        let derived = hmac::sign(
-            &hmac::Key::new(hmac::HMAC_SHA256, secret),
-            b"blok-inertia-flash",
-        );
-        self.key = Some(hmac::Key::new(hmac::HMAC_SHA256, derived.as_ref()));
+        self.key = Some(hmac::Key::new(hmac::HMAC_SHA256, secret));
         self
     }
 

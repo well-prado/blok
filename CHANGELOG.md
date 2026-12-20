@@ -38,7 +38,6 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   refuse a guard followed by a step that needs the field.
 - **SSR pages hydrate.** `blokctl add spa` writes `createInertiaApp({})` with no `setup`, so
   Inertia hydrates a page the server rendered instead of rendering it again.
-- **The flash cookie is signed with a key derived from the JWT secret**, not the secret itself.
 
 ### Upgrade
 
@@ -46,7 +45,6 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   blok.json, and use `"response": { "location": .. }` for a redirect off the site.
 - An app made with `blokctl add spa` and SSR (`client/src/ssr.tsx`) hydrates once
   `client/src/main.tsx` is `void createInertiaApp({});` (no `setup`).
-- Flash cookies set before the upgrade are not read after it (they last 5 minutes).
 
 ## [3.0.0-beta.10] — 2026-12-20
 
