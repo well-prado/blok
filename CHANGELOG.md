@@ -17,6 +17,13 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Changed
 
+- **GitHub CI runs a handler in all 13 languages.** A new `Polyglot Workers E2E` job of Rust Core
+  CI installs every toolchain (Node.js, Bun, Python 3, Ruby, PHP, Elixir, Go, Rust, Swift, Java,
+  Kotlin, C#, Dart) and runs the persistent-worker tests on each. Before, a missing toolchain
+  printed `skip <lang>` and passed, so a regression in nine of them reached `main` green.
+  `BLOK_POLYGLOT_REQUIRE=all` (or a comma list such as `go,java,ruby`) turns that skip into a
+  failure naming the language, in `polyglot_e2e`, the worker fault tests and
+  `dev_hot_reload_e2e`.
 - **`blokctl test --properties` counts outputs apart from declared errors, and a test file can narrow
   the inputs.** A property held only on declared errors (every generated input refused by the node)
   used to pass; it now fails as "never checked on an output", and the report reads "held on 79 outputs
