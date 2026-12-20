@@ -101,7 +101,7 @@ blokctl upgrade            # Newest BLOK release: blokctl, blocks, connectors, t
 blokctl doctor --reuse     # Reuse lint: fails while a custom node duplicates a built-in, block or catalog node, or has no "reuse"."why"
 blokctl openapi            # Preview OpenAPI 3.1 spec
 blokctl dev --port 3000    # Local dev: HTTP + OpenAPI + MCP + Studio (/__blok) + SQLite (.blok/dev.sqlite); hot-reloads nodes/ + workflows/
-blokctl dev --vm           # Same, with the Node.js/Bun workers in a microVM built like the production image (macOS on Apple Silicon or Linux; fetches libkrun once)
+blokctl dev --vm           # Same, with the Node.js/Bun/Python workers in a microVM built like the production image (macOS on Apple Silicon or Linux; fetches libkrun once)
 blokctl dev --workers      # Same, and runs queued jobs, crons and durable retries (as serve --workers)
 blokctl serve --port 8080  # Production/Serverless: JWT with exp (BLOK_JWT_SECRET or BLOK_JWT_JWKS_URL), DATABASE_URL, SIGTERM drain, /ready
 blokctl migrate new <name> # Write migrations/NNNN_<name>.sql; `blokctl migrate up|status` applies or lists them

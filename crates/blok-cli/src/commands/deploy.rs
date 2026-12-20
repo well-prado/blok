@@ -462,6 +462,10 @@ pub(crate) fn runtime_steps(runtimes: &ProjectRuntimeConfig) -> Vec<String> {
     steps
 }
 
+/// Installs `requirements.txt` with the image's own pip; `blokctl dev --vm` adds `--target`.
+pub(crate) const PIP_INSTALL: &str =
+    "pip3 install --no-cache-dir --break-system-packages -r requirements.txt";
+
 /// The step that installs the project's JavaScript packages, run in the project's folder.
 /// `node_modules` never enters the image (.dockerignore): Linux builds of native addons come from here.
 pub(crate) fn js_deps_step(runtimes: &ProjectRuntimeConfig) -> Option<&'static str> {
@@ -620,10 +624,14 @@ fn render_app_layers(
 ) -> String {
     let (_, client_copy) = super::client::docker_stage(client);
     let prebuilt = render_prebuilt_copies(plan);
-    let py = plan.python.then_some(
-        "if [ -f requirements.txt ]; then pip3 install --no-cache-dir --break-system-packages -r requirements.txt; fi",
-    );
-    let steps: Vec<&str> = js_deps_step(runtimes).into_iter().chain(py).collect();
+    let py = plan
+        .python
+        .then(|| format!("if [ -f requirements.txt ]; then {PIP_INSTALL}; fi"));
+    let steps: Vec<String> = js_deps_step(runtimes)
+        .map(str::to_owned)
+        .into_iter()
+        .chain(py)
+        .collect();
     if deps_first && !steps.is_empty() {
         // What lands in /app belongs to `blok`; the SSR's bun in /usr/local/bin stays root's.
         let chowned = |copies: &str| {
@@ -1140,6 +1148,18 @@ mod tests {
         );
         assert!(!df.contains(" AS build-"), "{df}");
         assert!(!df.contains("/blok-dist"), "{df}");
+    }
+
+    #[test]
+    fn the_dev_vm_installs_python_as_the_image_does() {
+        let ids = ["runtime.python3", "runtime.nodejs"];
+        let df = dockerfile(&ids);
+        let steps = runtime_steps(&runtimes(&ids));
+        assert!(steps[0].contains("python3 python3-pip"), "{steps:?}");
+        for step in &steps {
+            assert!(df.contains(&format!("RUN {step}\n")), "{step}\n{df}");
+        }
+        assert!(df.contains(&format!("then {PIP_INSTALL}; fi")), "{df}");
     }
 
     #[test]
