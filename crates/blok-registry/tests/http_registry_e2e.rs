@@ -70,13 +70,13 @@ fn all_eight_official_modular_blocks_eject_and_pass_static_checker() {
         workflows.push((workflow_id(&parts.join("/"), &wf), wf));
     }
 
-    // 9 blocks; @blok/auth brings 4 nodes (login, refresh, profile, issue-session) and 3 workflows
-    // without `--with` features, @blok/ledger 5 nodes and 7 workflows.
-    assert_eq!(contracts.len(), 16);
-    assert_eq!(workflows.len(), 17);
+    // 10 blocks; @blok/auth brings 4 nodes (login, refresh, profile, issue-session) and 3 workflows
+    // without `--with` features, @blok/ledger 5 nodes and 7 workflows, @blok/audit 4 and 3.
+    assert_eq!(contracts.len(), 20);
+    assert_eq!(workflows.len(), 20);
     let (problems, shapes) = check_workflows(&workflows, &contracts);
     assert_eq!(problems.len(), 0, "checker problems: {problems:?}");
-    assert_eq!(shapes.len(), 17);
+    assert_eq!(shapes.len(), 20);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

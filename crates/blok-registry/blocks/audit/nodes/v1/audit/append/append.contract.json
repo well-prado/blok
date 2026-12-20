@@ -1,0 +1,130 @@
+{
+  "id": "audit/append@1",
+  "description": "Appends one event (who did what to which entity, with before/after) to a hash-chained audit stream (@blok/audit).",
+  "input": {
+    "type": "object",
+    "required": [
+      "actor",
+      "action"
+    ],
+    "properties": {
+      "stream": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200,
+        "description": "The chain the event joins (default \"default\"); one per tenant or domain, never one per entity."
+      },
+      "actor": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200,
+        "description": "Who acted: ${auth.subject}, a service name, \"system\"."
+      },
+      "action": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200,
+        "description": "What was done: \"order.refunded\"."
+      },
+      "entityType": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      },
+      "entityId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      },
+      "before": {
+        "description": "The entity before the change (any JSON), stored as canonical JSON."
+      },
+      "after": {
+        "description": "The entity after the change (any JSON); data/diff@1 gives only what changed."
+      },
+      "meta": {
+        "type": "object",
+        "description": "Request context: ip, request id, reason."
+      }
+    },
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "required": [
+      "id",
+      "stream",
+      "seq",
+      "at",
+      "prevHash",
+      "hash"
+    ],
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "stream": {
+        "type": "string"
+      },
+      "seq": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "at": {
+        "type": "string"
+      },
+      "prevHash": {
+        "type": "string"
+      },
+      "hash": {
+        "type": "string"
+      }
+    },
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_input",
+    "append_conflict"
+  ],
+  "errorMeanings": {
+    "invalid_input": "actor or action is blank.",
+    "append_conflict": "Another append took the same seq of the stream first; nothing was written. Retried by a durable run."
+  },
+  "retryable": [
+    "append_conflict"
+  ],
+  "retries": 9,
+  "effects": [
+    "db"
+  ],
+  "uses": {
+    "modules": [
+      "audit/chain@1"
+    ]
+  },
+  "properties": [
+    {
+      "name": "the event joins the stream asked for",
+      "when": "input.stream != null",
+      "holds": "output.stream == input.stream"
+    },
+    {
+      "name": "an event without a stream joins the default one",
+      "when": "input.stream == null",
+      "holds": "output.stream == \"default\""
+    },
+    {
+      "name": "every event links to a 64-hex hash",
+      "holds": "output.seq >= 1 && len(output.hash) == 64 && len(output.prevHash) == 64 && output.hash != output.prevHash"
+    }
+  ],
+  "reuse": {
+    "checked": [
+      "db/write@1",
+      "counter/incr@1",
+      "crypto/hash@1",
+      "once/claim@1"
+    ],
+    "why": "Links the event to its stream's head (SHA-256 over the previous hash and the canonical event) and inserts it only while that head is still the head; db/write@1 cannot compute the hash from the row it reads in the same call, and a hash step before it would race another append."
+  }
+}

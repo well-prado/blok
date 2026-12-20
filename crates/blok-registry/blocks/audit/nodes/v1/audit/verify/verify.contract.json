@@ -1,0 +1,164 @@
+{
+  "id": "audit/verify@1",
+  "description": "Recomputes the audit hash chain of a stream (or every stream) and checks it against its seals and the anchors given; answers ok or the first broken event (@blok/audit).",
+  "input": {
+    "type": "object",
+    "properties": {
+      "stream": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "minLength": 1,
+        "maxLength": 200,
+        "description": "Verify only this stream (default: every stream)."
+      },
+      "anchors": {
+        "type": "array",
+        "maxItems": 1000,
+        "description": "Heads kept outside the database (audit/seal@1 output sent elsewhere): each must still match its event.",
+        "items": {
+          "type": "object",
+          "required": [
+            "stream",
+            "seq",
+            "hash"
+          ],
+          "properties": {
+            "stream": {
+              "type": "string",
+              "minLength": 1
+            },
+            "seq": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "hash": {
+              "type": "string",
+              "minLength": 64,
+              "maxLength": 64
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "required": [
+      "ok",
+      "streams",
+      "checked",
+      "breaks",
+      "broken",
+      "heads"
+    ],
+    "properties": {
+      "ok": {
+        "type": "boolean"
+      },
+      "streams": {
+        "type": "integer"
+      },
+      "checked": {
+        "type": "integer"
+      },
+      "breaks": {
+        "type": "integer"
+      },
+      "broken": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "required": [
+          "stream",
+          "seq",
+          "eventId",
+          "reason",
+          "detail"
+        ],
+        "properties": {
+          "stream": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer"
+          },
+          "eventId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "missing",
+              "hash_mismatch",
+              "prev_mismatch",
+              "seal_mismatch",
+              "truncated"
+            ]
+          },
+          "detail": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "heads": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "stream",
+            "seq",
+            "hash"
+          ],
+          "properties": {
+            "stream": {
+              "type": "string"
+            },
+            "seq": {
+              "type": "integer"
+            },
+            "hash": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "additionalProperties": false
+  },
+  "errors": [],
+  "effects": [
+    "db.read"
+  ],
+  "uses": {
+    "modules": [
+      "audit/chain@1"
+    ]
+  },
+  "properties": [
+    {
+      "name": "ok means no break, and a break names the first one",
+      "holds": "output.ok == (output.breaks == 0) && (output.ok || output.broken != null)"
+    }
+  ],
+  "reuse": {
+    "checked": [
+      "db/query@1",
+      "crypto/hash@1",
+      "data/filter@1"
+    ],
+    "why": "Recomputes every link of a stream in order (SHA-256 of the previous hash and each event) and compares seals and anchors; that is a fold over all rows no query or stdlib node does."
+  }
+}

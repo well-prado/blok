@@ -1,0 +1,99 @@
+{
+  "id": "audit/seal@1",
+  "description": "Seals the head of every audit stream that grew since its last seal, after rechecking the events since then; a stream whose chain is broken is refused, not sealed (@blok/audit).",
+  "input": {
+    "type": "object",
+    "properties": {
+      "stream": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200,
+        "description": "Seal only this stream (default: every stream that grew, up to 100 a call)."
+      }
+    },
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "required": [
+      "sealed",
+      "refused"
+    ],
+    "properties": {
+      "sealed": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "stream",
+            "seq",
+            "hash"
+          ],
+          "properties": {
+            "stream": {
+              "type": "string"
+            },
+            "seq": {
+              "type": "integer"
+            },
+            "hash": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "refused": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "stream",
+            "seq",
+            "reason"
+          ],
+          "properties": {
+            "stream": {
+              "type": "string"
+            },
+            "seq": {
+              "type": "integer"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "additionalProperties": false
+  },
+  "errors": [],
+  "effects": [
+    "db"
+  ],
+  "uses": {
+    "modules": [
+      "audit/chain@1"
+    ]
+  },
+  "properties": [
+    {
+      "name": "a stream asked for is the only one sealed or refused",
+      "when": "input.stream != null",
+      "holds": "all(output.sealed, it.stream == input.stream) && all(output.refused, it.stream == input.stream)"
+    },
+    {
+      "name": "every seal names an event and a 64-hex hash",
+      "holds": "all(output.sealed, it.seq >= 1 && len(it.hash) == 64)"
+    }
+  ],
+  "reuse": {
+    "checked": [
+      "db/write@1",
+      "db/claim@1"
+    ],
+    "why": "Rechecks each grown stream's chain since its last seal before recording the new head; a write query cannot recompute hashes."
+  }
+}
