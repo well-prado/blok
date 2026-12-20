@@ -10,7 +10,8 @@ use blok_domain::error::{
     CODE_INVALID_INPUT, CODE_INVALID_SIGNATURE, CODE_NOT_IMPLEMENTED, CODE_WORKER_LOST,
 };
 use blok_domain::{
-    AuthMode, AuthPolicy, HttpMethod, JsonSchema, PageProps, Principal, SignatureConfig, Workflow,
+    AuthMode, AuthPolicy, BlokError, ErrorCategory, HttpMethod, JsonSchema, PageProps, Principal,
+    SignatureConfig, Workflow,
 };
 use blok_engine::{CallOptions, Clock, Engine, Logger, NoopLogger, RunJournal, SystemClock};
 use serde::{Deserialize, Serialize};
@@ -272,7 +273,7 @@ pub async fn answer(
     }
     let checked = match check_request(binding, request) {
         Ok(checked) => checked,
-        Err(refused) => return refused,
+        Err(ans) => return refused_input(ans, binding, request, options).await,
     };
     let request = checked.as_ref().unwrap_or(request);
     if let Some(policy) = binding.idempotency
@@ -335,6 +336,40 @@ async fn refused(
     let at = (setup.as_ref(), options.url.as_deref().unwrap_or("/"));
     let log = options.log.as_ref();
     let ans = inertia::refused(ans, binding.page.is_some(), request, at, log);
+    inertia::server_render(ans, setup, log).await
+}
+
+/// A query or body its route's schema refused: on a page app, an Inertia form goes back with the
+/// message under `errors.<field>` (the field the schema names), as a failed run's does.
+async fn refused_input(
+    ans: HttpAnswer,
+    binding: &HttpBinding,
+    request: &HttpRequest,
+    options: &AnswerOptions,
+) -> HttpAnswer {
+    let Some(setup) = &options.inertia else {
+        return ans;
+    };
+    let message = ans.body["message"].as_str().unwrap_or_default();
+    let why = message
+        .strip_prefix("The body ")
+        .or_else(|| message.strip_prefix("The query string "))
+        .unwrap_or(message);
+    let field = why
+        .split_once(':')
+        .map(|(path, _)| path.trim())
+        .filter(|path| !path.is_empty() && !path.contains(' '))
+        .unwrap_or(CODE_INVALID_REQUEST);
+    let err = BlokError::new(
+        CODE_INVALID_REQUEST,
+        message,
+        &binding.workflow_id,
+        ErrorCategory::Validation,
+    )
+    .with_details(json!({ "field": field }));
+    let at = (setup.as_ref(), options.url.as_deref().unwrap_or("/"));
+    let log = options.log.as_ref();
+    let ans = inertia::failed(ans, &err, binding.page.is_some(), request, at, log);
     inertia::server_render(ans, setup, log).await
 }
 

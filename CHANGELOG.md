@@ -24,7 +24,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   refuses (a `required` field missing, a wrong type, a field it does not list under
   `"additionalProperties": false`) answers 400 `invalid_request` naming the field before any step
   runs, and its `default`s fill what the request left out; it may `$ref` `schemas/<name>.json`
-  and is the route's `requestBody` in `/openapi.json`. Blueprint resources write one for create
+  and is the route's `requestBody` in `/openapi.json`. On a page app, an Inertia form it refuses goes
+  back with the message under `errors.<field>`, like a failed run's. Blueprint resources write one for create
   and update, so `POST /projects` without `name` answers `body name: is required` instead of the
   database's `NOT NULL constraint failed: projects.name`.
 - **`blokctl test --builtin [<id>...]`** runs the 65 cases the standard library nodes carry, with
