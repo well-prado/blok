@@ -11,6 +11,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A SQLite `BOOLEAN`, `DATE`, `TIME`, `DATETIME` or `TIMESTAMP` column reads back (BLOK-71).**
+  `db/query@1`, `db/write@1 ... RETURNING` and `ctx.sql` failed on such a column with "Any driver
+  does not support the SQLite type", after the statement ran, as a retryable `store_sql_error`: the
+  route answered `202 retrying` forever. sqlx-sqlite 0.9.1 is patched in `crates/vendor/` to read
+  them, a `BOOLEAN` answers `true`/`false` on SQLite as on Postgres, and a value the store cannot
+  read is no longer retried.
+
 ## [3.0.0-beta.10] — 2026-12-20
 
 Security hardening for apps on the open internet (SSRF, CSRF on cookie writes, guarded block routes, realtime channel authorization, deployment protection, replayed webhooks refused), the caller's address kept out of runs that never read it, `onError` that waits for a durable step's last attempt, page apps that work end to end, `"body"` schemas on http triggers, 55 more standard library nodes with `blokctl test --builtin`, and `blokctl cloud domains` / `cloud verify` for BLOK Cloud.
