@@ -285,7 +285,7 @@ fn auth_upgrade_from_2_4_adds_migrations_and_issue_session_but_no_new_route() {
     let manifest =
         blok_registry::BlockInstallManifest::load(&dir.join("blocks/auth.block.json")).unwrap();
     let features = installed_features("auth", manifest.files.keys());
-    assert!(features.is_empty());
+    assert_eq!(features, Vec::<String>::new());
     let report = upgrade_block(
         &dir,
         "auth",

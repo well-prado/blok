@@ -179,7 +179,7 @@ mod tests {
                 .any(|p| p.contains("api-key") || p.contains("magic-link"))
         );
         assert_eq!(installed_features("auth", &with), vec!["code", "totp"]);
-        assert!(installed_features("auth", &base).is_empty());
+        assert_eq!(installed_features("auth", &base), Vec::<String>::new());
     }
 
     #[test]
