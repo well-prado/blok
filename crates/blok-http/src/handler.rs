@@ -19,7 +19,7 @@ use serde_json::{Map, Value, json};
 use crate::idempotency::{IdempotencyKeys, IdempotencyPolicy, answer_once};
 use crate::inertia::{self, Inertia};
 use crate::rate_limit::{RateLimiter, limit};
-use crate::signature::verify_signature;
+use crate::signature::{header_first, verify_signature};
 
 /// HTTP header value supporting either single string or repeated header array.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +93,8 @@ pub struct HttpBinding {
     pub rate_limit: Option<Arc<RateLimiter>>,
     /// The query string's schema (`"query"` on the trigger).
     pub query: Option<JsonSchema>,
+    /// The request body's schema (`"body"` on the trigger).
+    pub body: Option<JsonSchema>,
     /// The Inertia page this route renders and how its props load, for `request.wants`.
     pub page: Option<(String, PageProps)>,
     /// Whether the workflow reads `${request.ip}`: only then does the caller's address go into
@@ -207,6 +209,7 @@ pub fn http_binding(
         idempotency,
         rate_limit,
         query: http.query.clone(),
+        body: http.body.clone(),
         page: workflow
             .response
             .as_ref()
@@ -267,9 +270,15 @@ pub async fn answer(
     if let Some(limited) = limit(binding, principal.as_ref(), options) {
         return limited;
     }
-    let checked = match check_query(binding, request) {
+    if header_first(&request.headers, "precognition") == Some("true") {
+        return precognition(binding, request);
+    }
+    let checked = match check_query(binding, request).and_then(|q| {
+        let body = check_body(binding, q.as_ref().unwrap_or(request))?;
+        Ok(body.or(q))
+    }) {
         Ok(checked) => checked,
-        Err(refused) => return refused,
+        Err(refused) => return invalid_form(refused, request, options),
     };
     let request = checked.as_ref().unwrap_or(request);
     if let Some(policy) = binding.idempotency
@@ -660,6 +669,106 @@ fn check_query(
     }
 }
 
+/// The request with its body checked against the route's `body` schema (form text typed, its
+/// defaults filled in); a body it refuses answers 422 with each field's problem in `fields`.
+fn check_body(
+    binding: &HttpBinding,
+    request: &HttpRequest,
+) -> Result<Option<HttpRequest>, HttpAnswer> {
+    let Some(schema) = &binding.body else {
+        return Ok(None);
+    };
+    let mut body = request.body.clone();
+    blok_domain::coerce_form_fields(&mut body, schema);
+    match blok_domain::validate_fields(schema, body) {
+        Ok(body) => Ok(Some(HttpRequest {
+            body,
+            ..request.clone()
+        })),
+        Err(problems) => {
+            let fields: Map<String, Value> = problems
+                .iter()
+                .map(|(path, msg)| (path.clone(), json!(field_message(path, msg))))
+                .collect();
+            let all: Vec<String> = problems
+                .iter()
+                .map(|(path, msg)| field_message(path, msg))
+                .collect();
+            Err(HttpAnswer::json(
+                422,
+                json!({ "error": CODE_INVALID_REQUEST, "message": all.join(" "), "fields": fields }),
+            ))
+        }
+    }
+}
+
+/// A Precognition request (`Precognition: true`, Inertia's live form validation): the body is
+/// checked against the route's `body` schema and the workflow never runs. 204 with
+/// `Precognition-Success` when it passes, else 422 with `errors`, each field's problem, narrowed
+/// to `Precognition-Validate-Only` when the client names the fields it has touched.
+fn precognition(binding: &HttpBinding, request: &HttpRequest) -> HttpAnswer {
+    let only: Vec<&str> = header_first(&request.headers, "precognition-validate-only")
+        .map(|list| {
+            list.split(',')
+                .map(str::trim)
+                .filter(|f| !f.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut errors = match check_body(binding, request) {
+        Err(refused) => match refused.body.get("fields") {
+            Some(Value::Object(fields)) => fields.clone(),
+            _ => Map::new(),
+        },
+        Ok(_) => Map::new(),
+    };
+    if !only.is_empty() {
+        errors.retain(|field, _| only.iter().any(|o| *o == field));
+    }
+    let mut headers = vec![
+        ("Precognition".to_owned(), "true".to_owned()),
+        ("Vary".to_owned(), "Precognition".to_owned()),
+    ];
+    if errors.is_empty() {
+        headers.push(("Precognition-Success".to_owned(), "true".to_owned()));
+        return HttpAnswer {
+            status: 204,
+            headers,
+            body: Value::Null,
+            raw_body: Some(Vec::new()),
+        };
+    }
+    let message = errors
+        .values()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join(" ");
+    HttpAnswer {
+        status: 422,
+        headers,
+        body: json!({ "message": message, "errors": errors }),
+        raw_body: None,
+    }
+}
+
+/// `The email field is required.`, from a schema problem at `email`.
+fn field_message(path: &str, msg: &str) -> String {
+    if path.is_empty() {
+        format!("The body {msg}.")
+    } else {
+        format!("The {path} field {msg}.")
+    }
+}
+
+/// A request refused before its run: an Inertia form goes back with each field's problem as
+/// `errors.<field>`, anything else gets the refusal.
+fn invalid_form(ans: HttpAnswer, request: &HttpRequest, options: &AnswerOptions) -> HttpAnswer {
+    match &options.inertia {
+        Some(setup) => inertia::refused_form(ans, request, setup),
+        None => ans,
+    }
+}
+
 /// The code a request its route refuses before the workflow runs answers with.
 pub const CODE_INVALID_REQUEST: &str = "invalid_request";
 
@@ -766,6 +875,7 @@ mod tests {
             idempotency: None,
             rate_limit: None,
             query: None,
+            body: None,
             page: None,
             reads_ip: false,
         }

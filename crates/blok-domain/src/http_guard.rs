@@ -85,6 +85,10 @@ pub fn http_trigger_schema() -> Value {
                 "type": "object",
                 "description": "The query string's JSON schema, or { \"$ref\": \"../../../schemas/<name>.json\" }: each value becomes the integer, number or boolean its property declares, and a query it refuses answers 400 invalid_request."
             },
+            "body": {
+                "type": "object",
+                "description": "The request body's JSON schema, or { \"$ref\": \"../../../schemas/<name>.json\" }: a form's text becomes the integer, number or boolean its property declares (an empty input for a field that is not text counts as left out), and a body it refuses answers 422 invalid_request with an error per field (a page app's form goes back with them as errors.<field>)."
+            },
             "accept": { "type": "string" },
             "status": { "type": "integer", "minimum": 100, "maximum": 599 },
             "errors": {

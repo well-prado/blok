@@ -1112,3 +1112,110 @@ async fn history_is_encrypted_by_the_app_and_cleared_after_a_logout() {
     let ans = call(&here, &inertia, None).await;
     assert_eq!(ans.body["clearHistory"], true);
 }
+
+fn signup_form() -> Route {
+    route_of(json!({
+        "name": "orders-show", "version": "1.0.0",
+        "trigger": { "http": { "method": "POST", "path": "/orders/:id", "body": {
+            "type": "object",
+            "required": ["email", "name"],
+            "properties": {
+                "email": { "type": "string", "pattern": "^[^@ ]+@[^@ ]+$" },
+                "name": { "type": "string", "minLength": 1 },
+                "age": { "type": "integer", "minimum": 18 }
+            }
+        } } },
+        "steps": [{ "name": "props", "node": "data/map@1",
+            "inputs": { "age": "${request.body.age}" } }],
+        "result": "${props}",
+        "response": { "redirect": "/orders/7" }
+    }))
+}
+
+#[tokio::test]
+async fn a_body_schema_refuses_a_form_with_an_error_under_each_field() {
+    let mut req = request("POST", &[], "");
+    req.body = json!({ "email": "nope", "name": "", "age": "16" });
+    let ans = call(&signup_form(), &req, None).await;
+    assert_eq!(
+        (ans.status, &ans.body["error"]),
+        (422, &json!("invalid_request"))
+    );
+    assert_eq!(
+        ans.body["fields"],
+        json!({
+            "age": "The age field must be >= 18.",
+            "email": "The email field must match pattern ^[^@ ]+@[^@ ]+$.",
+            "name": "The name field must have length >= 1."
+        })
+    );
+    // An Inertia form goes back with them.
+    let setup = Inertia::default().with_secret(b"s3cret");
+    let mut req = request("POST", &[("x-inertia", "true"), ("referer", "/signup")], "");
+    req.body = json!({ "email": "a@b.co" });
+    let ans = call(&signup_form(), &req, Some(setup.clone())).await;
+    assert_eq!(
+        (ans.status, header(&ans, "location")),
+        (302, Some("/signup"))
+    );
+    let next = request(
+        "GET",
+        &[("x-inertia", "true"), ("cookie", &set_cookie(&ans))],
+        "",
+    );
+    let ans = call(&page_route(), &next, Some(setup)).await;
+    assert_eq!(
+        ans.body["props"]["errors"],
+        json!({ "name": "The name field is required." })
+    );
+    // Form text is typed, and an empty input for a number is left out.
+    let mut req = request("POST", &[], "");
+    req.body = json!({ "email": "a@b.co", "name": "Ana", "age": "" });
+    let ans = call(&signup_form(), &req, None).await;
+    assert_eq!(ans.status, 302, "{}", ans.body);
+    let mut req = request("POST", &[], "");
+    req.body = json!({ "email": "a@b.co", "name": "Ana", "age": "20" });
+    let ans = call(&signup_form(), &req, None).await;
+    assert_eq!(ans.status, 302, "{}", ans.body);
+}
+
+#[tokio::test]
+async fn precognition_checks_the_body_without_running_the_workflow() {
+    let pre = |only: &str| {
+        let mut headers = vec![("precognition", "true")];
+        if !only.is_empty() {
+            headers.push(("precognition-validate-only", only));
+        }
+        let mut req = request("POST", &headers, "");
+        req.body = json!({ "email": "nope" });
+        req
+    };
+    let ans = call(&signup_form(), &pre(""), None).await;
+    assert_eq!(ans.status, 422);
+    assert_eq!(header(&ans, "precognition"), Some("true"));
+    assert_eq!(header(&ans, "vary"), Some("Precognition"));
+    assert_eq!(
+        ans.body["errors"],
+        json!({
+            "email": "The email field must match pattern ^[^@ ]+@[^@ ]+$.",
+            "name": "The name field is required."
+        })
+    );
+    let ans = call(&signup_form(), &pre("name"), None).await;
+    assert_eq!(
+        ans.body["errors"],
+        json!({ "name": "The name field is required." })
+    );
+    let mut ok = pre("");
+    ok.body = json!({ "email": "a@b.co", "name": "Ana" });
+    let ans = call(&signup_form(), &ok, None).await;
+    assert_eq!(
+        (
+            ans.status,
+            header(&ans, "precognition-success"),
+            header(&ans, "location")
+        ),
+        (204, Some("true"), None),
+        "the workflow (a redirect) never ran"
+    );
+}

@@ -910,17 +910,38 @@ fn error_page(
     }
 }
 
+/// A form an Inertia visit sent whose body the route's schema refused (422 with `fields`): back
+/// to the page that sent it, each field's problem as `errors.<field>`.
+pub(crate) fn refused_form(ans: HttpAnswer, request: &HttpRequest, setup: &Inertia) -> HttpAnswer {
+    let get = ["GET", "HEAD"].contains(&request.method.to_ascii_uppercase().as_str());
+    let fields = match ans.body.get("fields") {
+        Some(Value::Object(fields)) if is_inertia(request) && !get => fields.clone(),
+        _ => return ans,
+    };
+    back_with(ans.headers, fields, request, setup)
+}
+
 fn back_with_errors(
     ans: HttpAnswer,
     err: &BlokError,
     request: &HttpRequest,
     setup: &Inertia,
 ) -> HttpAnswer {
-    let mut saved = json!({ "errors": form_errors(&ans, err) });
+    let errors = form_errors(&ans, err);
+    back_with(ans.headers, errors, request, setup)
+}
+
+fn back_with(
+    headers: Vec<(String, String)>,
+    errors: Map<String, Value>,
+    request: &HttpRequest,
+    setup: &Inertia,
+) -> HttpAnswer {
+    let mut saved = json!({ "errors": Value::Object(errors) });
     if let Some(bag) = header(request, "x-inertia-error-bag") {
         saved["bag"] = json!(bag);
     }
-    let mut headers = ans.headers;
+    let mut headers = headers;
     if let Some(line) = setup.flash_cookie(&saved) {
         headers.push(("Set-Cookie".to_owned(), line));
     }

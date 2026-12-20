@@ -170,6 +170,11 @@ pub struct HttpTrigger {
     /// workflow runs, and its `default`s fill the parameters the request left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query: Option<JsonSchema>,
+    /// The request body's schema: a body it refuses answers 422 `invalid_request` with an error
+    /// per field before the workflow runs (a page app's form goes back with them as
+    /// `errors.<field>`), and its `default`s fill the fields the body left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<JsonSchema>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
