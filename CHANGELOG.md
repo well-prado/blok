@@ -21,6 +21,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   answer from a protected host carries `X-Robots-Tag: noindex`. Other hosts are untouched. BLOK Cloud
   sets both on Always-on apps, so a deploy's own `---d<n>` URL is private while production stays
   public (CLOUD-140).
+- **Cache headers on `public/` files.** A page app's hashed build files (`public/assets/<name>-<hash>.<ext>`,
+  as Vite writes them) answer `Cache-Control: public, max-age=31536000, immutable`, so a CDN and the
+  browser keep them and an app that scales to zero is not woken for them; every other `public/` file
+  answers `no-cache`. `.webp`, `.jpg`, `.gif`, `.woff`, `.txt`, `.map` and `.wasm` get their own
+  content types (CLOUD-73).
 
 ### Fixed
 
