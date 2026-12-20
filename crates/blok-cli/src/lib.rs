@@ -472,6 +472,14 @@ pub enum CloudAction {
         #[arg(long, global = true)]
         name: Option<String>,
     },
+    /// Check that this folder is a BLOK app, the only kind BLOK Cloud deploys: blok.json names its
+    /// BLOK 3 release (`"blok": "3.x.y"`), the app and a runtime; it serves a workflow; and its own
+    /// Dockerfile, if any, builds on the BLOK base image and starts `blokctl serve` (ADR 0039).
+    Verify {
+        /// Print the verdict as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Print the app's console logs.
     Logs {
         /// Keep streaming new lines.
@@ -814,6 +822,7 @@ async fn dispatch_cloud(dir: &Path, action: CloudAction) -> Result<String, BlokE
         CloudAction::Logout => crate::commands::cloud_api::cmd_cloud_logout().await,
         CloudAction::Whoami => crate::commands::cloud_api::cmd_cloud_whoami().await,
         CloudAction::Logs { follow, name } => cmd_cloud_logs(dir, name.as_deref(), follow),
+        CloudAction::Verify { json } => crate::commands::cloud_verify::cmd_cloud_verify(dir, json),
         CloudAction::Run { name, argv } => {
             let app = crate::commands::cloud::app_name(dir, name.as_deref())?;
             crate::commands::cloud_api::cmd_cloud_run(&app, &argv).await

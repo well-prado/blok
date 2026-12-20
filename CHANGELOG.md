@@ -34,6 +34,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **`blokctl cloud verify`: is this folder a BLOK app?** BLOK Cloud deploys only BLOK apps
+  (ADR 0039): `blok.json` naming its BLOK 3 release (`"blok": "3.x.y"`), the app and a runtime, at
+  least one workflow, and an own Dockerfile only on the BLOK base image starting `blokctl serve`.
+  The command prints the verdict (`--json` too) and fails with every rule the folder breaks;
+  `blokctl cloud deploy` runs it first and refuses anything else.
+
 - **`blokctl cloud domains`: your own domain on BLOK Cloud, like `vercel domains`.** `add <host>`
   prints the DNS records to create: a CNAME to the app (an A record to the environment's IP for an
   apex such as `example.com`) and a TXT `asuid.<host>`. The panel checks them every few minutes by
@@ -105,6 +111,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **An MCP JSON-RPC batch holds at most 32 messages.**
 
 ### Upgrade
+
+- **BLOK Cloud deploys only BLOK apps.** If `blokctl cloud verify` says `blok.json` does not name its
+  BLOK 3 release, run `blokctl upgrade` (it writes `"blok"`). An own Dockerfile must build on
+  `ARG BLOKCTL_IMAGE` / `FROM ${BLOKCTL_IMAGE}` and end with `ENTRYPOINT ["blokctl", "serve", ...]`,
+  or be deleted so the build generates one.
 - `http/request@1` steps that call another host of your own network by address under `serve`
   name it as a service (`blok.json` `services`, `BLOK_SERVICE_<NAME>_URL`) or set
   `BLOK_HTTP_ALLOW_PRIVATE=1`. A local webhook receiver in dev needs the `webhooks` connection
