@@ -386,7 +386,7 @@ mod tests {
         let s = schema(json!({ "type": "integer", "minimum": 3 }));
         let candidates = shrink(&s, &json!(1000));
         assert_eq!(candidates.first(), Some(&json!(3)));
-        assert!(shrink(&s, &json!(3)).is_empty());
+        assert_eq!(shrink(&s, &json!(3)), Vec::<Value>::new());
         let list =
             schema(json!({ "type": "array", "minItems": 1, "items": { "type": "integer" } }));
         assert_eq!(shrink(&list, &json!([5, 6, 7])).first(), Some(&json!([5])));
