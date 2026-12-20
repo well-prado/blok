@@ -25,6 +25,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   all-upper-case field reads in camelCase (`API_KEY` is `apiKey`), the variable joins the fields
   the connections file holds instead of replacing them, and `blokctl doctor` warns about a
   `BLOK_CONN_*` variable no workflow binds.
+- **`blokctl node publish` and `node add` print `text/slugify@1 version 1.0.0`, not
+  `text/slugify@1@1.0.0` (BLOK-146).** And `blokctl doctor --reuse` no longer says a handler
+  "calls an HTTP endpoint itself" for words in its comments ("safe across concurrent requests.")
+  or inside other names (`prefetch(`, `forgot(`): `image/transform@1` was flagged for its comment.
 
 ## [3.0.0-beta.10] — 2026-12-20
 
