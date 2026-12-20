@@ -175,3 +175,77 @@ fn layer2_upgrade_merges_user_inserted_lines_without_spurious_conflicts() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A block's unnumbered `migrations/<name>.sql` takes the next number after the app's own, keeps
+/// that number on upgrade, is never rewritten once there (it may be applied), and stays on remove.
+#[test]
+fn layer2_block_migrations_are_numbered_kept_and_never_rewritten() {
+    use blok_registry::BlockTemplate;
+    let dir = fresh_temp_dir("layer2-migrations");
+    std::fs::create_dir_all(dir.join("migrations")).unwrap();
+    std::fs::write(
+        dir.join("migrations/0004_orders.sql"),
+        "CREATE TABLE o (id TEXT);",
+    )
+    .unwrap();
+    let file = |path: &str, content: &str| BlockFile {
+        relative_path: path.to_owned(),
+        content: content.to_owned(),
+    };
+    let template = |version: &str, files: Vec<BlockFile>| BlockTemplate {
+        name: "@blok/demo".to_owned(),
+        slug: "demo".to_owned(),
+        version: version.to_owned(),
+        description: String::new(),
+        supported_adapters: vec!["sql".to_owned()],
+        required_runtimes: Vec::new(),
+        files,
+        adapter_files: std::collections::BTreeMap::new(),
+    };
+    let v1 = template(
+        "1.0.0",
+        vec![
+            file("migrations/blok_demo.sql", "CREATE TABLE d (id TEXT);"),
+            file("nodes/v1/demo/x.txt", "x"),
+        ],
+    );
+    let report = add_block(&dir, &v1, "sql", false).unwrap();
+    assert!(
+        report
+            .written_files
+            .contains(&"migrations/0005_blok_demo.sql".to_owned())
+    );
+    assert!(dir.join("migrations/0005_blok_demo.sql").is_file());
+
+    let v2 = template(
+        "2.0.0",
+        vec![
+            file(
+                "migrations/blok_demo.sql",
+                "CREATE TABLE d (id TEXT, edited TEXT);",
+            ),
+            file(
+                "migrations/blok_demo_2.sql",
+                "ALTER TABLE d ADD COLUMN n TEXT;",
+            ),
+            file("nodes/v1/demo/x.txt", "x"),
+        ],
+    );
+    let up = upgrade_block(&dir, "demo", &v2).unwrap();
+    assert_eq!(up.added, vec!["migrations/0006_blok_demo_2.sql".to_owned()]);
+    let first = std::fs::read_to_string(dir.join("migrations/0005_blok_demo.sql")).unwrap();
+    assert_eq!(
+        first, "CREATE TABLE d (id TEXT);",
+        "an applied migration is never rewritten"
+    );
+
+    let removed = remove_block(&dir, "demo", true).unwrap();
+    assert!(
+        removed
+            .removed_files
+            .contains(&"nodes/v1/demo/x.txt".to_owned())
+    );
+    assert!(dir.join("migrations/0005_blok_demo.sql").is_file());
+    assert!(dir.join("migrations/0006_blok_demo_2.sql").is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
