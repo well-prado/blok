@@ -250,3 +250,85 @@ async fn realtime_auth_fails_closed_without_valid_jwt_and_accepts_bearer_token()
     assert_eq!(sync["event"], "presence.sync");
     assert_eq!(sync["self"]["subject"], "usr_realtime_42");
 }
+
+#[tokio::test]
+async fn a_user_or_tenant_channel_is_its_owners_alone() {
+    let secret = "realtime-test-hs256-secret";
+    let addr = spawn_server(
+        ServerConfig {
+            enable_studio: false,
+            enable_mcp: false,
+            enable_realtime: true,
+            realtime_require_auth: true,
+            enforce_runtime_readiness: false,
+            ..ServerConfig::default()
+        },
+        Some(secret),
+    )
+    .await;
+    let token = |sub: &str, tenant: &str| {
+        blok_http::sign_jwt_hs256(
+            secret.as_bytes(),
+            &json!({ "sub": sub, "tenant_id": tenant, "exp": 4_102_444_800_i64 }),
+        )
+    };
+    let (ana, bob) = (token("usr_ana", "t_acme"), token("usr_bob", "t_other"));
+    let http = reqwest::Client::new();
+    let status = |path: String, tok: String| {
+        let http = http.clone();
+        let addr = addr.clone();
+        async move {
+            http.get(format!("http://{addr}/__blok/realtime/{path}"))
+                .bearer_auth(tok)
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16()
+        }
+    };
+    assert_eq!(
+        status("presence/user:usr_ana".into(), ana.clone()).await,
+        200
+    );
+    assert_eq!(
+        status("presence/user:usr_ana:inbox".into(), ana.clone()).await,
+        200
+    );
+    assert_eq!(
+        status("presence/user:usr_ana".into(), bob.clone()).await,
+        403
+    );
+    assert_eq!(
+        status("presence/tenant:t_acme".into(), ana.clone()).await,
+        200
+    );
+    assert_eq!(
+        status("presence/tenant:t_acme".into(), bob.clone()).await,
+        403
+    );
+    assert_eq!(status("presence/lobby".into(), bob.clone()).await, 200);
+
+    let ws = connect_async(format!(
+        "ws://{addr}/__blok/realtime/ws/user:usr_ana?token={bob}"
+    ))
+    .await;
+    assert!(ws.is_err(), "bob must not join ana's channel");
+
+    // ana's private channel is open; bob's channel list does not name it.
+    let (_ws, _) = connect_async(format!(
+        "ws://{addr}/__blok/realtime/ws/user:usr_ana?token={ana}"
+    ))
+    .await
+    .unwrap();
+    let listed: Value = http
+        .get(format!("http://{addr}/__blok/realtime/channels"))
+        .bearer_auth(&bob)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!listed.to_string().contains("usr_ana"), "{listed}");
+}

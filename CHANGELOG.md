@@ -13,10 +13,21 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [3.0.0-beta.10] — 2026-12-20
 
-Security hardening for apps on the open internet (SSRF, CSRF on cookie writes, guarded block routes, closed realtime, deployment protection), the caller's address kept out of runs that never read it, `onError` that waits for a durable step's last attempt, page apps that work end to end, `"body"` schemas on http triggers, 55 more standard library nodes with `blokctl test --builtin`, and `blokctl cloud domains` / `cloud verify` for BLOK Cloud.
+Security hardening for apps on the open internet (SSRF, CSRF on cookie writes, guarded block routes, realtime channel authorization, deployment protection, replayed webhooks refused), the caller's address kept out of runs that never read it, `onError` that waits for a durable step's last attempt, page apps that work end to end, `"body"` schemas on http triggers, 55 more standard library nodes with `blokctl test --builtin`, and `blokctl cloud domains` / `cloud verify` for BLOK Cloud.
 
 ### Security
 
+- **`user:` and `tenant:` realtime channels belong to their owner.** Any signed-in caller could
+  join, publish to and list any channel. `user:<subject>[:...]` is now that user's alone and
+  `tenant:<id>[:...]` that tenant's members' alone (403 `forbidden_channel` for anyone else; an
+  operator with `blok:studio` reaches both), and `/__blok/realtime/channels` lists only the
+  channels the caller may use. Other channel names stay open to every caller let in.
+- **A signed webhook runs once per delivery.** A copy of a signed request an attacker captured
+  passed the check again (within 5 minutes for `standard` and `stripe`, at any time for `github`
+  and `hmac`, which sign no time). The delivery's id (`webhook-id`, `X-GitHub-Delivery`) or its
+  signature is now kept in the idempotency store once its run succeeds, for 7 days: a copy gets
+  `200 {"status": "duplicate"}` (`idempotent-replayed: true`) and runs nothing. A delivery that
+  failed is not kept, so the provider's retry runs again; one still running answers 409.
 - **A write another site sent with the browser's cookie is refused in every app** (403
   `cross_origin_request`), not only in page apps: an API whose clients sign in with the
   `blok_session` cookie could be driven by a page on a sibling subdomain (`SameSite=Lax` lets
