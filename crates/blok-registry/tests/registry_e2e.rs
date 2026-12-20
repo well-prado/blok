@@ -68,9 +68,9 @@ fn layer2_modular_block_eject_three_way_merge_and_safe_remove() {
     let dir = fresh_temp_dir("layer2");
     let v1 = find_builtin_block("@blok/auth").unwrap();
 
-    // 1. Eject @blok/auth with --db sql (3 contracts + 3 starter handlers + 3 workflows)
+    // 1. Eject @blok/auth with --db sql (3 contracts + 3 handlers + 3 tests + 3 workflows)
     let add_report = add_block(&dir, &v1, "sql", false).unwrap();
-    assert_eq!(add_report.written_files.len(), 9);
+    assert_eq!(add_report.written_files.len(), 12);
     assert!(dir.join("blocks/auth.block.json").exists());
     assert!(dir.join("workflows/v1/auth/me/me.json").exists());
 

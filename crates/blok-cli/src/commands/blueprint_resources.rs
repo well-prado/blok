@@ -280,6 +280,31 @@ fn row_schema(fields: &[Field]) -> Value {
     json!({ "type": "object", "properties": props, "required": required, "additionalProperties": false })
 }
 
+/// The JSON body a create (every field it may not leave out required) or an update (any field,
+/// none required) accepts: a field it does not list, or of another type, answers 400
+/// `invalid_request` before the row is touched.
+fn body_schema(fields: &[Field], create: bool) -> Value {
+    let mut props = Map::new();
+    let mut required = Vec::new();
+    for f in fields {
+        let kind = json!(f.kind);
+        let kind = if f.optional || !create {
+            nullable(&kind)
+        } else {
+            kind
+        };
+        let mut prop = json!({ "type": kind });
+        if f.kind == "string" && create && !f.optional {
+            prop["minLength"] = json!(1);
+        }
+        props.insert(f.name.clone(), prop);
+        if create && !f.optional {
+            required.push(json!(f.name));
+        }
+    }
+    json!({ "type": "object", "properties": props, "required": required, "additionalProperties": false })
+}
+
 fn nullable(kind: &Value) -> Value {
     json!([kind, "null"])
 }
@@ -422,11 +447,15 @@ fn write_routes(r: &str, fields: &[Field], all: &str, each: &str) -> Vec<Route> 
     let create = body_params(fields, [("id", "${id.id}"), ("owner", OWNER)]);
     let update = body_params(fields, [("id", ID), ("owner", OWNER)]);
     let one = json!({ "id": ID, "owner": OWNER });
+    let mut create_trigger = http("POST", all, Some(201), created_errors());
+    create_trigger["http"]["body"] = body_schema(fields, true);
+    let mut update_trigger = http("PATCH", each, None, errors(true));
+    update_trigger["http"]["body"] = body_schema(fields, false);
     vec![
         (
             "create",
             "Creates one of the signed-in user's",
-            http("POST", all, Some(201), created_errors()),
+            create_trigger,
             vec![
                 new_id,
                 sql_step(r, "row", "db/write@1", "create", &create, false),
@@ -436,7 +465,7 @@ fn write_routes(r: &str, fields: &[Field], all: &str, each: &str) -> Vec<Route> 
         (
             "update",
             "Changes the fields sent of one of the signed-in user's",
-            http("PATCH", each, None, errors(true)),
+            update_trigger,
             vec![sql_step(r, "row", "db/write@1", "update", &update, true)],
             json!(ROW),
         ),

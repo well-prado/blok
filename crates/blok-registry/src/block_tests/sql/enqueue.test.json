@@ -1,0 +1,9 @@
+{
+  "node": "queue/enqueue-job@1",
+  "cases": [
+    { "name": "queues a pending job with its payload", "input": { "queue": "emails", "payload": { "to": "ana@example.com" } },
+      "expect": { "output": {},
+        "sql": [{ "sql": "SELECT queue, payload_json, status, attempts FROM blok_dispatch", "rows": [{ "queue": "emails", "payload_json": "{\"to\":\"ana@example.com\"}", "status": "pending", "attempts": 0 }] }] } },
+    { "name": "a blank queue name is refused", "input": { "queue": "  ", "payload": {} }, "expect": { "error": "invalid_input" } }
+  ]
+}

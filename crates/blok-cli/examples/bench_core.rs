@@ -88,6 +88,7 @@ async fn main() {
         trigger: Some(Trigger {
             http: Some(HttpTrigger {
                 query: None,
+                body: None,
                 idempotency: None,
                 rate_limit: None,
                 method: HttpMethod::Post,

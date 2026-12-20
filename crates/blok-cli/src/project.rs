@@ -475,8 +475,10 @@ fn read_workflow(
             };
             let mut doc: Value = serde_json::from_str(raw).map_err(bad)?;
             resolve_output_refs(&mut doc, path, project_dir)?;
-            if let Some(query) = doc.pointer_mut("/trigger/http/query") {
-                crate::contract_refs::resolve_refs(query, path, project_dir)?;
+            for part in ["/trigger/http/query", "/trigger/http/body"] {
+                if let Some(schema) = doc.pointer_mut(part) {
+                    crate::contract_refs::resolve_refs(schema, path, project_dir)?;
+                }
             }
             return Ok(Some((None, serde_json::from_value(doc).map_err(bad)?)));
         }

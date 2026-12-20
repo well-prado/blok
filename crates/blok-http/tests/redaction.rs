@@ -99,6 +99,7 @@ fn workflow(name: &str, path: &str, steps: Vec<Entry>) -> Workflow {
         trigger: Some(Trigger {
             http: Some(HttpTrigger {
                 query: None,
+                body: None,
                 idempotency: None,
                 rate_limit: None,
                 method: HttpMethod::Post,
