@@ -11,6 +11,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **`blokctl cloud domains`: your own domain on BLOK Cloud, like `vercel domains`.** `add <host>`
+  prints the DNS records to create: a CNAME to the app (an A record to the environment's IP for an
+  apex such as `example.com`) and a TXT `asuid.<host>`. The panel checks them every few minutes by
+  itself, issues a free managed HTTPS certificate and binds it; `verify <host> --wait` checks now and
+  follows the domain until it is live, `ls` shows each domain's status and records, `rm` removes one.
+  Custom domains need the Always-on plan and a public service.
+
 ### Security
 
 - **Ejected blocks no longer act for anyone who calls them.** `POST /mail/send`,
