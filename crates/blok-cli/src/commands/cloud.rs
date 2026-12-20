@@ -152,6 +152,11 @@ pub async fn cmd_cloud_deploy(
     project_dir: &Path,
     opts: &CloudDeployOptions,
 ) -> Result<String, BlokError> {
+    // BLOK Cloud deploys only BLOK apps (ADR 0039): refuse before building or uploading anything.
+    let verdict = crate::commands::cloud_verify::verify_app(project_dir);
+    if !verdict.ok {
+        return Err(crate::commands::cloud_verify::not_a_blok_app(&verdict));
+    }
     if !opts.direct && cloud_api::load_session()?.is_some() {
         return deploy_through_panel(project_dir, opts).await;
     }

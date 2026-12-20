@@ -21,6 +21,7 @@ pub mod metrics;
 pub mod operator;
 pub mod otlp;
 pub mod outbound;
+pub mod protection;
 pub mod realtime;
 pub mod studio_api;
 pub mod telemetry;

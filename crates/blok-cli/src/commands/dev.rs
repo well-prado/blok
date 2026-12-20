@@ -999,6 +999,10 @@ fn server_config(project: &BlokProjectConfig, surface: &Surface) -> ServerConfig
             .map(blok_server::operator::Secret),
         // `blokctl dev` (no production Studio auth) runs on plain http.
         plain_http_cookies: !surface.studio_require_auth,
+        protection: blok_server::protection::Protection::from_values(
+            std::env::var("BLOK_PROTECTED_HOSTS").ok(),
+            std::env::var("BLOK_PROTECTION_SECRET").ok(),
+        ),
     }
 }
 
