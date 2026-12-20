@@ -11,6 +11,25 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Changed
+
+- **The Swift build stage of `deploy init` is `swift:6.4-trixie`** (was `swift:6.2-bookworm`), the
+  Debian release of the final image (`debian:trixie-slim`), so the Swift run-time libraries the image
+  copies were built against the same system. Override with `--build-arg SWIFT_IMAGE=...`.
+
+### Upgrade
+
+- A Swift app with a Dockerfile from an older `deploy init`: run `blokctl upgrade` (or
+  `blokctl deploy init` again) to get the trixie Swift stage.
+
+### Internal
+
+- **The `deploy init` image is tested per language** (BLOK-89). `scripts/deploy-image-e2e/run.sh`
+  generates an app with one node per language (all 13), each reading Postgres through `ctx.sql`,
+  builds the image `deploy init` writes, serves it against a Postgres container and calls every
+  route. The `Deploy Image E2E` workflow runs it weekly and on pull requests that touch
+  `deploy.rs`, the worker shims or the script.
+
 ## [3.0.0-beta.10] — 2026-12-20
 
 Security hardening for apps on the open internet (SSRF, CSRF on cookie writes, guarded block routes, realtime channel authorization, deployment protection, replayed webhooks refused), the caller's address kept out of runs that never read it, `onError` that waits for a durable step's last attempt, page apps that work end to end, `"body"` schemas on http triggers, 55 more standard library nodes with `blokctl test --builtin`, and `blokctl cloud domains` / `cloud verify` for BLOK Cloud.
