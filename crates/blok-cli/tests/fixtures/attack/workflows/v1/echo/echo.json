@@ -1,0 +1,8 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "Echo",
+  "version": "1.0.0",
+  "trigger": { "http": { "method": "POST", "path": "/echo" } },
+  "steps": [{ "name": "m", "node": "data/map@1", "inputs": { "ok": true } }],
+  "result": { "body": "${request.body}" }
+}

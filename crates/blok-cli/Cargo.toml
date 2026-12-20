@@ -45,4 +45,5 @@ tower.workspace = true
 [dev-dependencies]
 blok-proto.workspace = true
 tokio-stream.workspace = true
+ring.workspace = true
 tonic.workspace = true

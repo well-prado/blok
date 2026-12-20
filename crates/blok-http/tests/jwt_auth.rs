@@ -323,7 +323,7 @@ async fn a_failed_bearer_token_never_falls_back_to_the_cookie() {
     };
     let cookie = ("cookie", format!("blok_session={good}"));
     assert!(
-        auth.authenticate(&request(&[cookie.clone()]))
+        auth.authenticate(&request(std::slice::from_ref(&cookie)))
             .await
             .is_some()
     );

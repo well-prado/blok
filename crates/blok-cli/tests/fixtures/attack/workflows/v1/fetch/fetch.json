@@ -1,0 +1,10 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "Fetch",
+  "version": "1.0.0",
+  "trigger": { "http": { "method": "POST", "path": "/fetch", "errors": { "http_unreachable": 502, "http_busy": 502, "http_lost": 502, "http_refused": 502 } } },
+  "steps": [
+    { "name": "call", "node": "http/request@1", "inputs": { "url": "${request.body.url}", "timeoutMs": 3000 } }
+  ],
+  "result": { "status": "${call.status}" }
+}
