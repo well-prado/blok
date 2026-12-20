@@ -818,7 +818,7 @@ const MAIL_SEND_WORKFLOW: &str = r#"{
       "method": "POST",
       "path": "/mail/send",
       "status": 202,
-      "auth": { "mode": "required" },
+      "auth": { "mode": "required", "roles": ["admin"] },
       "errors": { "invalid_input": 400 }
     }
   },
@@ -872,7 +872,7 @@ const WEBHOOK_DELIVER_WORKFLOW: &str = r#"{
       "method": "POST",
       "path": "/webhooks/deliver",
       "status": 200,
-      "auth": { "mode": "required" },
+      "auth": { "mode": "required", "roles": ["admin"] },
       "errors": { "invalid_input": 400 }
     }
   },

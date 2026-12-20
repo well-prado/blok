@@ -52,8 +52,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 ### Security
 
 - **The ejected `/mail/send`, `/webhooks/deliver`, `/storage/presign` and `/billing/checkout`
-  routes need a signed-in caller.** They were open: anyone could send mail through the app's
-  provider, make it POST to any URL, or sign upload URLs.
+  routes need a signed-in caller** (an `admin` for mail and webhooks). They were open: anyone could
+  send mail through the app's provider, make it POST to any URL, or sign upload URLs.
 
 ### Upgrade
 

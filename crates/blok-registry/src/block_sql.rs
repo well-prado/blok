@@ -818,7 +818,7 @@ pub(crate) const WEBHOOK_DELIVER_WORKFLOW: &str = r#"{
       "method": "POST",
       "path": "/webhooks/deliver",
       "status": 200,
-      "auth": { "mode": "required" },
+      "auth": { "mode": "required", "roles": ["admin"] },
       "errors": { "invalid_input": 400 }
     }
   },
