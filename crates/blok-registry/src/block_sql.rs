@@ -609,7 +609,7 @@ pub(crate) const AUTH_LOGIN_WORKFLOW: &str = r#"{
   "description": "Signs in a user using the {{ADAPTER}} auth block.",
   "version": "1.0.0",
   "trigger": {
-    "http": { "method": "POST", "path": "/auth/login", "status": 200, "errors": { "invalid_credentials": 401 } }
+    "http": { "method": "POST", "path": "/auth/login", "status": 200, "rateLimit": { "limit": 10, "per": "1m", "by": "ip" }, "errors": { "invalid_credentials": 401 } }
   },
   "steps": [
     {
@@ -632,7 +632,7 @@ pub(crate) const AUTH_REFRESH_WORKFLOW: &str = r#"{
   "description": "Renews a session: a new access token and a new refresh token ({{ADAPTER}}).",
   "version": "1.0.0",
   "trigger": {
-    "http": { "method": "POST", "path": "/auth/refresh", "status": 200, "errors": { "invalid_refresh_token": 401 } }
+    "http": { "method": "POST", "path": "/auth/refresh", "status": 200, "rateLimit": { "limit": 10, "per": "1m", "by": "ip" }, "errors": { "invalid_refresh_token": 401 } }
   },
   "steps": [
     {
@@ -686,7 +686,7 @@ pub(crate) const BILLING_CHECKOUT_WORKFLOW: &str = r#"{
   "name": "BillingCheckout",
   "description": "Records an invoice using the {{ADAPTER}} billing block.",
   "version": "1.0.0",
-  "trigger": { "http": { "method": "POST", "path": "/billing/checkout", "status": 201 } },
+  "trigger": { "http": { "method": "POST", "path": "/billing/checkout", "status": 201, "auth": { "mode": "required" } } },
   "steps": [
     {
       "name": "invoice",
@@ -720,7 +720,7 @@ pub(crate) const NOTIF_SEND_WORKFLOW: &str = r#"{
   "name": "NotificationsSend",
   "description": "Sends a notification ({{ADAPTER}}).",
   "version": "1.0.0",
-  "trigger": { "http": { "method": "POST", "path": "/notifications/send", "status": 202 } },
+  "trigger": { "http": { "method": "POST", "path": "/notifications/send", "status": 202, "auth": { "mode": "required", "roles": ["admin"] } } },
   "steps": [
     {
       "name": "send",
@@ -801,7 +801,7 @@ pub(crate) const WEBHOOK_DELIVER_WORKFLOW: &str = r#"{
   "name": "WebhooksDeliver",
   "description": "Delivers a signed outbound webhook ({{ADAPTER}}).",
   "version": "1.0.0",
-  "trigger": { "http": { "method": "POST", "path": "/webhooks/deliver", "status": 200 } },
+  "trigger": { "http": { "method": "POST", "path": "/webhooks/deliver", "status": 200, "auth": { "mode": "required", "roles": ["admin"] } } },
   "steps": [
     {
       "name": "deliver",

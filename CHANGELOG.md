@@ -11,6 +11,41 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Security
+
+- **Ejected blocks no longer act for anyone who calls them.** `POST /mail/send`,
+  `/notifications/send` and `/webhooks/deliver` (`@blok/mail`, `@blok/notifications`,
+  `@blok/webhooks`) answered an anonymous caller: an open mail relay, and signed webhooks to any
+  URL with the app's own secret. They now need a signed-in caller with the role `admin`;
+  `/storage/presign` and `/billing/checkout` need a signed-in caller. `/auth/login` and
+  `/auth/refresh` (`@blok/auth`) are rate limited to 10 a minute per address.
+- **`blokctl serve` closes realtime to anonymous callers.** `/__blok/realtime/*` let anyone read,
+  publish to and list every channel. In production it now needs a token (off when the app has no
+  `BLOK_JWT_SECRET`); `BLOK_REALTIME_REQUIRE_AUTH=0` opens it again. Channel names are 1 to 128 of
+  `A-Z a-z 0-9 - _ . :`, a WebSocket message is at most 64 KiB, and a closed WebSocket no longer
+  leaves its room in memory.
+- **A redirect with a tab no longer leaves the site.** `/\t/evil.test` passed the local-path
+  check, and the browser's URL parser reads it as `//evil.test`.
+- **Handler workers no longer inherit the server's secrets.** `BLOK_JWT_SECRET`,
+  `BLOK_JWT_PREVIOUS_SECRETS`, `BLOK_CONNECTIONS_JSON`, `BLOK_METRICS_TOKEN`, `BLOK_ORIGIN_SECRET`
+  and `BLOK_CLOUD_TOKEN` are removed from their environment, as `DATABASE_URL` already was: a
+  handler gets the connections its contract declares, and nothing else.
+- **The Inertia flash cookie is signed with a key derived from the JWT secret**, not with the
+  secret itself. Flash cookies set before the upgrade (5 minutes at most) are dropped once.
+- **An MCP JSON-RPC batch holds at most 32 messages.**
+
+### Upgrade
+
+- Run `blokctl upgrade` to take the guarded block routes (auth 2.4.0, billing 2.2.0,
+  notifications 2.2.0, storage 1.1.0, mail 1.1.0, webhooks 2.2.0). A client that called
+  `/mail/send`, `/notifications/send` or `/webhooks/deliver` without a token now gets 401: call
+  the node from a workflow of your own (a queue job, a route with its own auth) instead, as
+  Hybrid Pay does for mail.
+- An app whose browser clients use `/__blok/realtime/*` without a token sets
+  `BLOK_REALTIME_REQUIRE_AUTH=0`, or passes the session token (`?token=` or `Authorization`).
+- A handler that read `BLOK_CONNECTIONS_JSON` or `BLOK_JWT_SECRET` from its environment declares
+  the connection in its contract and reads `ctx.connections` instead.
+
 ## [3.0.0-beta.10] — 2026-12-20
 
 One fix: a route that never reads `${request.ip}` keeps no caller address in its runs.
