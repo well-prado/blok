@@ -19,6 +19,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   route answered `202 retrying` forever. sqlx-sqlite 0.9.1 is patched in `crates/vendor/` to read
   them, a `BOOLEAN` answers `true`/`false` on SQLite as on Postgres, and a value the store cannot
   read is no longer retried.
+- **`BLOK_CONN_ADMIN__EMAIL` fills connection `admin`, field `email` (BLOK-59).** The alias of a
+  `BLOK_CONN_<ALIAS>__<FIELD>` variable matched only in the exact case, so the upper-case names
+  deploy tools write filled nothing. The alias now matches in any case (`_` for `-`), an
+  all-upper-case field reads in camelCase (`API_KEY` is `apiKey`), the variable joins the fields
+  the connections file holds instead of replacing them, and `blokctl doctor` warns about a
+  `BLOK_CONN_*` variable no workflow binds.
 
 ## [3.0.0-beta.10] — 2026-12-20
 
