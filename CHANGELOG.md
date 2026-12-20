@@ -11,6 +11,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- OTLP traces: each run execution is now a SERVER span, so trace backends list it as a request (Application Insights `requests`), also when no `traceparent` came in; before, such runs showed only as dependencies.
+
 ### Changed
 
 - **GitHub CI runs a handler in all 13 languages.** A new `Polyglot Workers E2E` job of Rust Core
@@ -82,6 +86,13 @@ Security hardening for apps on the open internet (SSRF, CSRF on cookie writes, g
 
 ### Added
 
+- **Workflow verification over every path (ADR 0041, BLOK-99).** `blokctl check` walks every path of
+  every workflow and warns, naming the path, when a step with an outside effect is followed by a step
+  that can end the run with no `undo` (`no-undo`), when a workflow that moves money lacks idempotency
+  or a rate limit (`money-guard`), when a `wait` for an event has no timeout (`wait-forever`), and
+  when entries follow an unconditional `fail` (`unreachable`). blok.json `"verify": "strict"` makes
+  them errors; `"verifyAllow": { "<workflow id>": ["<rule>"] }` accepts one on purpose. Effects named
+  `<kind>.read` (`http.read`) count as reads.
 - **Node properties, checked on generated inputs (ADR 0040, BLOK-98).** A contract may declare
   `"properties": [{ "name", "holds": "sum(output.postings[*].amount) == input.grossCents", "when"?, "errors"? }]`
   in a small closed expression language. `blokctl test --properties [--seed N] [--cases N]` calls the
