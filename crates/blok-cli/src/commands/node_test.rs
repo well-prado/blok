@@ -29,13 +29,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use blok_domain::{BlokError, ErrorCategory};
+use blok_domain::{BlokError, ErrorCategory, NodeContract};
 use blok_engine::{CallOptions, EngineBuilder, MemorySecretStore, SqlGateway, SqlStatement};
 use blok_store_sql::SqlStore;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::commands::engine_loader::{SharedWorkers, assemble_engine};
+use crate::commands::node_properties::{PropertyRun, check_properties};
 use crate::project::{BlokProjectConfig, cli_io, load_project_units};
 
 const SCOPE: &str = "cli.test";
@@ -109,6 +110,12 @@ pub struct CaseReport {
     pub ms: u128,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// The seed a property check ran with (`--properties`), so it can be repeated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+    /// The smallest input that breaks a property, after shrinking.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub counterexample: Option<Value>,
 }
 
 /// The result of one test file.
@@ -126,6 +133,10 @@ pub struct TestReport {
     pub failed: usize,
     /// Nodes in `nodes/` without a test file.
     pub untested: Vec<String>,
+    /// With `--properties`: nodes in `nodes/` that change state (an effect other than
+    /// `db.read`) but declare no property.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub without_properties: Vec<String>,
     pub files: Vec<FileReport>,
 }
 
@@ -138,37 +149,94 @@ pub fn test_path_for(contract_path: &Path) -> Option<PathBuf> {
     Some(contract_path.with_file_name(format!("{stem}test.json")))
 }
 
-/// `blokctl test [filter...] [--json]`: runs every node test whose node id or path contains one
-/// of `filters` (all when none). Fails with `node_tests_failed`, carrying the report, when any
-/// case fails.
+/// `blokctl test [filter...] [--json] [--properties]`: runs every node test whose node id or
+/// path contains one of `filters` (all when none), and with `properties` also checks every
+/// contract property against generated inputs (ADR 0040). Fails with `node_tests_failed`,
+/// carrying the report, when any case fails.
 pub async fn cmd_test(
     project_dir: &Path,
     filters: &[String],
     as_json: bool,
+    properties: Option<PropertyRun>,
 ) -> Result<String, BlokError> {
     let project = BlokProjectConfig::load(project_dir)?;
     let loaded = load_project_units(project_dir)?;
     let mut report = TestReport::default();
     let mut targets = Vec::new();
     for (id, contract_path) in &loaded.contract_paths {
-        let Some(test_path) = test_path_for(contract_path).filter(|p| p.is_file()) else {
-            if contract_path.starts_with(project_dir.join("nodes")) {
-                report.untested.push(id.clone());
-            }
-            continue;
-        };
-        let shown = display_path(project_dir, &test_path);
-        if filters.is_empty() || filters.iter().any(|f| id.contains(f) || shown.contains(f)) {
+        let in_nodes = contract_path.starts_with(project_dir.join("nodes"));
+        let test_path = test_path_for(contract_path).filter(|p| p.is_file());
+        let contract = loaded.contracts.get(id);
+        let has_properties = contract.is_some_and(|c| !c.properties.is_empty());
+        if test_path.is_none() && in_nodes {
+            report.untested.push(id.clone());
+        }
+        if properties.is_some()
+            && in_nodes
+            && !has_properties
+            && contract.is_some_and(NodeContract::changes_state)
+        {
+            report.without_properties.push(id.clone());
+        }
+        let shown = test_path.as_ref().map_or_else(
+            || display_path(project_dir, contract_path),
+            |p| display_path(project_dir, p),
+        );
+        let wanted = test_path.is_some() || (properties.is_some() && has_properties);
+        if wanted
+            && (filters.is_empty() || filters.iter().any(|f| id.contains(f) || shown.contains(f)))
+        {
             targets.push((id.clone(), test_path, shown));
         }
     }
     let workers = SharedWorkers::default();
     for (id, test_path, shown) in targets {
-        let file = read_test_file(&test_path)?;
-        let file_report = run_test_file(project_dir, &project, &workers, &id, &file, shown).await;
+        let file = match &test_path {
+            Some(path) => read_test_file(path)?,
+            None => NodeTestFile::default(),
+        };
+        let mut file_report = if test_path.is_some() {
+            run_test_file(project_dir, &project, &workers, &id, &file, shown).await
+        } else {
+            FileReport {
+                path: shown,
+                node: id.clone(),
+                cases: Vec::new(),
+            }
+        };
+        if let (Some(run), Some(contract)) = (properties, loaded.contracts.get(&id))
+            && !contract.properties.is_empty()
+        {
+            let checked = run_properties(project_dir, &project, &workers, contract, &file, run);
+            file_report.cases.extend(checked.await);
+        }
         report.add(file_report);
     }
     finish(&report, as_json)
+}
+
+/// Checks a contract's properties on a bench of their own (the test file's connections and
+/// setup, a fresh database), so the cases above never leave rows behind for them.
+async fn run_properties(
+    project_dir: &Path,
+    project: &BlokProjectConfig,
+    workers: &SharedWorkers,
+    contract: &NodeContract,
+    file: &NodeTestFile,
+    run: PropertyRun,
+) -> Vec<CaseReport> {
+    let started = Instant::now();
+    match TestBench::start(project_dir, project, workers, file).await {
+        Ok(bench) => {
+            let reports = check_properties(&bench, contract, file, run).await;
+            bench.close();
+            reports
+        }
+        Err(err) => vec![failed_start(
+            started,
+            format!("[{}] {}", err.code, err.message),
+        )],
+    }
 }
 
 /// `blokctl test --builtin [filter...] [--json]`: runs the cases the standard library nodes carry
@@ -258,6 +326,14 @@ impl TestReport {
             self.failed,
             self.files.len()
         );
+        if !self.without_properties.is_empty() {
+            let _ = writeln!(
+                out,
+                "{} nodes change state but declare no property: {}",
+                self.without_properties.len(),
+                self.without_properties.join(", ")
+            );
+        }
         if !self.untested.is_empty() {
             let _ = writeln!(
                 out,
@@ -341,11 +417,13 @@ fn failed_start(started: Instant, message: String) -> CaseReport {
         ok: false,
         ms: started.elapsed().as_millis(),
         message: Some(message),
+        seed: None,
+        counterexample: None,
     }
 }
 
 /// One file's engine and its throwaway database.
-struct TestBench {
+pub(crate) struct TestBench {
     engine: blok_engine::Engine,
     database: Arc<SqlStore>,
     db_path: PathBuf,
@@ -354,7 +432,7 @@ struct TestBench {
 static NEXT_DB: AtomicU64 = AtomicU64::new(0);
 
 impl TestBench {
-    async fn start(
+    pub(crate) async fn start(
         project_dir: &Path,
         project: &BlokProjectConfig,
         workers: &SharedWorkers,
@@ -402,6 +480,8 @@ impl TestBench {
             ok: message.is_none(),
             ms: started.elapsed().as_millis(),
             message,
+            seed: None,
+            counterexample: None,
         }
     }
 
@@ -461,7 +541,17 @@ impl TestBench {
         })
     }
 
-    fn close(self) {
+    /// Calls a node on this bench's engine.
+    pub(crate) async fn call(
+        &self,
+        node: &str,
+        input: Value,
+        options: CallOptions,
+    ) -> Result<Value, BlokError> {
+        self.engine.call_with_options(node, input, options).await
+    }
+
+    pub(crate) fn close(self) {
         drop(self.engine);
         let path = self.db_path;
         drop(self.database);

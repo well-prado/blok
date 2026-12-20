@@ -59,6 +59,7 @@ Each node folder holds its contract, its handler and its own tests (`<node-name>
   - `{ "node": "<domain>/<name>@1", "connections": { "<handle>": { "key": "fake" } }, "setup": [{ "sql": "INSERT ...", "params": [] }], "cases": [{ "name": "..", "input": {..}, "expect": { "output": {..} } }, { "name": "..", "input": {..}, "expect": { "error": "<declared code>" } }] }`; a case may add its own `"connections"` and `"setup"`, and `"expect": { "sql": [{ "sql": "SELECT ..", "params": [], "rows": [{..}] }] }` reads the rows a write left.
   - `"output"` and each row match as a subset: an object may hold more keys, arrays and scalars must be equal.
   - `blokctl test` calls the node directly in its own language's worker, on a fresh SQLite database with the migrations applied, then `setup`, with only the connections the file declares (never `.blok/connections.secret.json`). It fails when a case fails and lists nodes without a test. Give each declared error and each effect a case; run `blokctl test` after every node edit.
+- **Contract `"properties"` (ADR 0040)** — what holds on every call, for a node that moves money or changes state: `"properties": [{ "name": "postings add up", "holds": "sum(output.postings[*].amount) == input.grossCents" }]` (optional `"when"` over `input`, `"errors": "forbidden"` when a declared error breaks it). The language is small and closed: paths over `input`/`output` (`a[*].b` for every item), integer arithmetic, `== != < <= > >=`, `! && || =>`, `sum len min max abs contains`, `all/any/count(list, <predicate over it>)`. `blokctl test --properties [--seed N] [--cases N]` calls the handler on inputs generated from the `input` schema and shrinks a breaking input to the smallest one.
 - **Handler (`<node-name>.mjs`, `<node-name>.ts`, or `<node-name>.py`):**
   - JS/TS: `export default async function execute(input, ctx) { return { ... }; }`
   - TypeScript checks a handler against its contract with the types `blokctl check` writes to `.blok/node.d.ts`: `import type { Handler } from "../../../.blok/node"; const execute: Handler<"<domain>/<name>@1"> = async (input, ctx) => { … }; export default execute;` (input, output, declared error codes as `BlokError<ErrorCode<"…">>`, `ctx.connections`, `ctx.sql`).
@@ -131,6 +132,7 @@ blokctl blueprints list && blokctl new <app> --blueprint <name>  # A whole syste
 blokctl runtime add <lang> --endpoint http://127.0.0.1:<port>  # Optional: connect a remote Blok gRPC sidecar
 blokctl new node <domain/name@1> --runtime <nodejs|bun|python3|go|rust|java|kotlin|csharp|php|ruby|elixir|swift|dart>
 blokctl test [<node id or path>...] [--json]             # Run every node's own <name>.test.json
+blokctl test --properties [--seed N] [--cases N]       # Check contract "properties" on generated inputs; a breaking input is shrunk (ADR 0040)
 blokctl new workflow <name|group/name> --method POST --path /<route> --node <domain/name@1>
 blokctl connection add <provider> --name <alias> --field key=val
 blokctl check && blokctl doctor
@@ -151,6 +153,7 @@ blokctl monitor --host http://127.0.0.1:3000 [--once]     # Real-time terminal m
 - Reuse built-in `@blok/*` blocks before creating auth, billing, storage, queue, mail, notifications, webhooks, or teams from scratch.
 - Before every new node ask "does this already exist?": a built-in node (`db/query@1`, `db/write@1`, `http/request@1`, `queue/enqueue@1`, `render/template@1`, `data/map@1`), a block, `blokctl node search <words>`, or a node already in `nodes/`. A node you still write says why in its contract's `"reuse": { "checked": [..], "why": ".." }`, and `blokctl doctor --reuse` must pass.
 - Keep node `output` schemas closed (`"additionalProperties": false`) and declare every business error in `"errors"`.
+- A node that moves money or changes state declares at least one contract `"properties"` entry (ADR 0040), and `blokctl test --properties` must pass.
 - Read external secrets from `ctx.connections` (configured via `blokctl connection add`), never `process.env` / `os.environ`.
 - Keep data in the project database through `ctx.sql` (declare `"effects": ["db"]`), never in a file inside the container: replicas and redeploys would lose it.
 - `${env.NAME}` in a workflow only sees `BLOK_PUBLIC_*` variables and names listed in `blok.json` `"env": [...]`.

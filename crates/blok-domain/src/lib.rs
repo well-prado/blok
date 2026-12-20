@@ -13,6 +13,8 @@ pub mod expr;
 pub mod http_guard;
 pub mod ids;
 pub mod ir;
+pub mod property;
+pub mod property_gen;
 pub mod response;
 pub mod runtime;
 pub mod schema;
@@ -46,6 +48,11 @@ pub use ir::{
     Trigger, WaitEntry, WaitSpec, Workflow, parse_duration_ms, parse_rfc3339_ms, tool_name,
     workflow_id,
 };
+pub use property::{
+    Answer, ErrorPolicy, NodeProperty, PropExpr, PropScope, Verdict, eval_bool, eval_property,
+    judge, parse_guard, parse_property, validate_properties,
+};
+pub use property_gen::{Rng, generate, shrink};
 pub use response::{Cookie, HttpResponse, PageProps, SameSite};
 pub use runtime::{
     BinaryCheckOutcome, EnabledRuntimeConfig, HostBinaryRequirement, HostOs, InstallHints,

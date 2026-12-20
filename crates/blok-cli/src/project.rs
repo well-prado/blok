@@ -333,6 +333,12 @@ pub fn load_project_units(project_dir: &Path) -> Result<LoadedProject, BlokError
                 "cli.project",
             ));
         }
+        blok_domain::validate_properties(&contract.properties).map_err(|e| {
+            BlokError::invalid_input(
+                format!("Invalid contract {}: {e}", path.display()),
+                "cli.project",
+            )
+        })?;
         loaded.contract_paths.insert(contract.id.clone(), path);
         loaded.contracts.insert(contract.id.clone(), contract);
     }
