@@ -117,6 +117,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Security
 
+- **`user:` and `tenant:` realtime channels belong to their owner.** Any signed-in caller could
+  join, publish to and list any channel. `user:<subject>[:...]` is now that user's alone and
+  `tenant:<id>[:...]` that tenant's members' alone (403 `forbidden_channel` for anyone else; an
+  operator with `blok:studio` reaches both), and `/__blok/realtime/channels` lists only the
+  channels the caller may use. Other channel names stay open to every caller let in.
 - **A signed webhook runs once per delivery.** A copy of a signed request an attacker captured
   passed the check again (within 5 minutes for `standard` and `stripe`, at any time for `github`
   and `hmac`, which sign no time). The delivery's id (`webhook-id`, `X-GitHub-Delivery`) or its
