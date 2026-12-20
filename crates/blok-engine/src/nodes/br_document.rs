@@ -76,7 +76,7 @@ fn check_digit(values: &[u32], weights: &[u32]) -> u32 {
     if sum % 11 < 2 { 0 } else { 11 - sum % 11 }
 }
 
-fn cpf_ok(bare: &str) -> bool {
+pub(crate) fn cpf_ok(bare: &str) -> bool {
     let Some(d) = bare
         .chars()
         .map(|c| c.to_digit(10))
@@ -95,7 +95,7 @@ fn cpf_ok(bare: &str) -> bool {
     d[9] == first && d[10] == second
 }
 
-fn cnpj_ok(bare: &str) -> bool {
+pub(crate) fn cnpj_ok(bare: &str) -> bool {
     let chars: Vec<char> = bare.chars().collect();
     if chars.len() != 14 {
         return false;

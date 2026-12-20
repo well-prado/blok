@@ -1,0 +1,35 @@
+{
+  "node": "lock/release@1",
+  "setup": [
+    { "sql": "INSERT INTO blok_locks (lock_key, token, owner, acquired_at_ms, expires_at_ms) VALUES ('payout:m1', 't1', NULL, 0, 9000000000000)" },
+    { "sql": "INSERT INTO blok_locks (lock_key, token, owner, acquired_at_ms, expires_at_ms) VALUES ('stale', 't2', NULL, 0, 1)" }
+  ],
+  "cases": [
+    {
+      "name": "a wrong token releases nothing",
+      "input": { "key": "payout:m1", "token": "t2" },
+      "expect": {
+        "output": { "released": false },
+        "sql": [{ "sql": "SELECT token FROM blok_locks WHERE lock_key = 'payout:m1'", "rows": [{ "token": "t1" }] }]
+      }
+    },
+    {
+      "name": "the holder's token releases it",
+      "input": { "key": "payout:m1", "token": "t1" },
+      "expect": {
+        "output": { "released": true },
+        "sql": [{ "sql": "SELECT token FROM blok_locks WHERE lock_key = 'payout:m1'", "rows": [] }]
+      }
+    },
+    { "name": "releasing twice answers false", "input": { "key": "payout:m1", "token": "t1" }, "expect": { "output": { "released": false } } },
+    {
+      "name": "a lease that ran out is cleared but was not held",
+      "input": { "key": "stale", "token": "t2" },
+      "expect": {
+        "output": { "released": false },
+        "sql": [{ "sql": "SELECT token FROM blok_locks WHERE lock_key = 'stale'", "rows": [] }]
+      }
+    },
+    { "name": "a blank key is refused", "input": { "key": "", "token": "t1" }, "expect": { "error": "invalid_input" } }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "node": "xlsx/write@1",
+  "cases": [
+    {"name": "a workbook", "input": {"rows": [{"nome": "Ana", "idade": 31}, {"nome": "Bia"}], "columns": ["nome", "idade"]}, "expect": {"output": {"rowCount": 2}}},
+    {"name": "no rows, a named sheet", "input": {"rows": [], "sheetName": "Vendas 2026"}, "expect": {"output": {"rowCount": 0}}},
+    {"name": "a sheet name Excel refuses", "input": {"rows": [], "sheetName": "a/b"}, "expect": {"error": "invalid_input"}}
+  ]
+}

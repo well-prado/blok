@@ -1,0 +1,12 @@
+{
+  "node": "text/truncate@1",
+  "cases": [
+    { "name": "short text stays", "input": { "text": "Olá mundo", "max": 20 }, "expect": { "output": { "text": "Olá mundo", "truncated": false } } },
+    { "name": "cut on a whole word", "input": { "text": "Promoção de Natal com descontos", "max": 20 }, "expect": { "output": { "text": "Promoção de Natal…", "truncated": true } } },
+    { "name": "cut inside a word", "input": { "text": "Promoção de Natal com descontos", "max": 13, "wholeWords": false, "ellipsis": "..." }, "expect": { "output": { "text": "Promoção d...", "truncated": true } } },
+    { "name": "punctuation before the ellipsis goes", "input": { "text": "Um, dois, três, quatro", "max": 10 }, "expect": { "output": { "text": "Um, dois…" } } },
+    { "name": "by words", "input": { "text": "  um  dois\ntrês quatro cinco", "max": 3, "unit": "words" }, "expect": { "output": { "text": "  um  dois\ntrês…", "truncated": true } } },
+    { "name": "few words stay", "input": { "text": "um dois", "max": 3, "unit": "words" }, "expect": { "output": { "text": "um dois", "truncated": false } } },
+    { "name": "ellipsis too long", "input": { "text": "abcdef", "max": 3, "ellipsis": "..." }, "expect": { "error": "invalid_input" } }
+  ]
+}

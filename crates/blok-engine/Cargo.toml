@@ -24,3 +24,15 @@ chrono.workspace = true
 chrono-tz.workspace = true
 scrypt.workspace = true
 subtle.workspace = true
+# `validate/schema@1` refuses a pattern the validator could not compile.
+regex.workspace = true
+# Text nodes: html/sanitize, html/to-text, markdown/render, text/normalize.
+html5ever.workspace = true
+pulldown-cmark.workspace = true
+unicode-normalization.workspace = true
+# File formats: zip archives, spreadsheets, QR codes (PNG written by hand on flate2 + crc32fast).
+zip.workspace = true
+calamine.workspace = true
+qrcode.workspace = true
+flate2.workspace = true
+crc32fast.workspace = true

@@ -1,0 +1,18 @@
+{
+  "node": "money/convert@1",
+  "cases": [
+    { "name": "dollars to reais", "input": { "amount": 10000, "from": "USD", "to": "BRL", "rate": "5.4321" }, "expect": { "output": { "amount": 54321, "currency": "BRL", "rate": "5.4321" } } },
+    { "name": "an integer rate with scale", "input": { "amount": 10000, "from": "USD", "to": "BRL", "rate": 54321, "rateScale": 4 }, "expect": { "output": { "amount": 54321, "rate": "5.4321" } } },
+    { "name": "reais to yen", "input": { "amount": 1000, "from": "BRL", "to": "JPY", "rate": "27.5" }, "expect": { "output": { "amount": 275, "currency": "JPY" } } },
+    { "name": "yen to dollars, a tie to even", "input": { "amount": 1, "from": "JPY", "to": "USD", "rate": "0.005" }, "expect": { "output": { "amount": 0 } } },
+    { "name": "yen to dollars, a tie up", "input": { "amount": 1, "from": "JPY", "to": "USD", "rate": "0.005", "rounding": "half-up" }, "expect": { "output": { "amount": 1 } } },
+    { "name": "a negative amount", "input": { "amount": -1, "from": "JPY", "to": "USD", "rate": "0.005", "rounding": "half-up" }, "expect": { "output": { "amount": -1 } } },
+    { "name": "to dinars", "input": { "amount": 100, "from": "USD", "to": "KWD", "rate": "0.30712" }, "expect": { "output": { "amount": 307 } } },
+    { "name": "a zero rate", "input": { "amount": 100, "from": "USD", "to": "BRL", "rate": "0" }, "expect": { "error": "invalid_rate" } },
+    { "name": "a scientific rate", "input": { "amount": 100, "from": "USD", "to": "BRL", "rate": "5e2" }, "expect": { "error": "invalid_rate" } },
+    { "name": "a decimal text with a scale", "input": { "amount": 100, "from": "USD", "to": "BRL", "rate": "5.4", "rateScale": 2 }, "expect": { "error": "invalid_rate" } },
+    { "name": "an unknown currency", "input": { "amount": 100, "from": "USD", "to": "XYZ", "rate": "1" }, "expect": { "error": "unknown_currency" } },
+    { "name": "past 64 bits", "input": { "amount": -9223372036854775809, "from": "USD", "to": "BRL", "rate": "1" }, "expect": { "error": "invalid_amount" } },
+    { "name": "past i64", "input": { "amount": 9223372036854775807, "from": "USD", "to": "BRL", "rate": "2" }, "expect": { "error": "overflow" } }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "node": "money/format@1",
+  "cases": [
+    { "name": "reais in pt-BR", "input": { "amount": 123456, "currency": "BRL" }, "expect": { "output": { "text": "R$ 1.234,56", "decimal": "1234.56" } } },
+    { "name": "a negative amount", "input": { "amount": -123456, "currency": "BRL", "locale": "pt-BR" }, "expect": { "output": { "text": "-R$ 1.234,56", "decimal": "-1234.56" } } },
+    { "name": "dollars in en-US", "input": { "amount": 123456, "currency": "USD", "locale": "en-US" }, "expect": { "output": { "text": "$1,234.56" } } },
+    { "name": "dollars in pt-BR", "input": { "amount": 5, "currency": "USD", "locale": "pt-BR" }, "expect": { "output": { "text": "US$ 0,05", "decimal": "0.05" } } },
+    { "name": "euros in de-DE", "input": { "amount": 123456789, "currency": "EUR", "locale": "de-DE" }, "expect": { "output": { "text": "1.234.567,89 €" } } },
+    { "name": "euros in fr-FR", "input": { "amount": 123456, "currency": "EUR", "locale": "fr-FR" }, "expect": { "output": { "text": "1 234,56 €" } } },
+    { "name": "euros in es-ES", "input": { "amount": -99, "currency": "EUR", "locale": "es-ES" }, "expect": { "output": { "text": "-0,99 €" } } },
+    { "name": "yen have no cents", "input": { "amount": 1235, "currency": "JPY", "locale": "ja-JP" }, "expect": { "output": { "text": "¥1,235", "decimal": "1235" } } },
+    { "name": "dinars have 3 digits", "input": { "amount": 1500, "currency": "KWD", "locale": "en-US", "display": "code" }, "expect": { "output": { "text": "KWD 1.500", "decimal": "1.500" } } },
+    { "name": "the number alone", "input": { "amount": 990, "currency": "BRL", "display": "none" }, "expect": { "output": { "text": "9,90" } } },
+    { "name": "the smallest i64", "input": { "amount": -9223372036854775808, "currency": "USD", "locale": "en-US" }, "expect": { "output": { "text": "-$92,233,720,368,547,758.08" } } },
+    { "name": "a fraction is not cents", "input": { "amount": 10.5, "currency": "BRL" }, "expect": { "error": "invalid_input" } },
+    { "name": "past 64 bits", "input": { "amount": 9223372036854775808, "currency": "BRL" }, "expect": { "error": "invalid_amount" } },
+    { "name": "an unknown currency", "input": { "amount": 100, "currency": "BRR" }, "expect": { "error": "unknown_currency" } }
+  ]
+}

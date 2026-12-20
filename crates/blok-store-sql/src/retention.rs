@@ -3,7 +3,8 @@
 //! - finished runs older than the retention age, with every row keyed by their id;
 //! - traces of runs with no journal (`"durable": false`) older than the age;
 //! - stored plans no run references, once a newer plan of their workflow exists;
-//! - idempotency rows past their expiry.
+//! - idempotency rows past their expiry, and the expired rows of the concurrency nodes' tables
+//!   (`blok_locks`, `blok_limits`, `blok_once`, `blok_counters`), counted with them.
 //!
 //! A run is finished only in a status of [`FINISHED`]; any other status, including one added
 //! later, is kept.
@@ -52,6 +53,21 @@ const EXPIRED_IDEMPOTENCY: &str = "DELETE FROM blok_idempotency
     WHERE (workflow, step_id, runtime_kind, idem_key) IN (
         SELECT workflow, step_id, runtime_kind, idem_key FROM blok_idempotency
         WHERE expires_at_ms IS NOT NULL AND expires_at_ms <= $1 LIMIT $2)";
+
+/// Rows of `lock/acquire@1`, `limit/check@1`, `once/claim@1` and `counter/incr@1` past their
+/// `expires_at_ms` (`$1` now), at most `$2` per table.
+const EXPIRED_KEYS: &[&str] = &[
+    "DELETE FROM blok_locks WHERE lock_key IN (
+        SELECT lock_key FROM blok_locks WHERE expires_at_ms <= $1 LIMIT $2)",
+    "DELETE FROM blok_limits WHERE (limit_key, window_start_ms) IN (
+        SELECT limit_key, window_start_ms FROM blok_limits WHERE expires_at_ms <= $1 LIMIT $2)",
+    "DELETE FROM blok_once WHERE once_key IN (
+        SELECT once_key FROM blok_once
+        WHERE expires_at_ms IS NOT NULL AND expires_at_ms <= $1 LIMIT $2)",
+    "DELETE FROM blok_counters WHERE (counter_key, window_start_ms) IN (
+        SELECT counter_key, window_start_ms FROM blok_counters
+        WHERE expires_at_ms IS NOT NULL AND expires_at_ms <= $1 LIMIT $2)",
+];
 
 /// Rows of each kind one batch deletes, each kind in its own short transaction.
 pub const RETENTION_BATCH: u64 = 500;
@@ -160,14 +176,21 @@ impl SqlStore {
             .map_err(|e| map_sql_err("retention.plans", &e))
     }
 
+    /// Expired idempotency rows, and expired rows of the concurrency nodes, each table in its own
+    /// statement.
     async fn delete_expired_idempotency(&self, now: i64) -> Result<u64, BlokError> {
-        sqlx::query(EXPIRED_IDEMPOTENCY)
-            .bind(now)
-            .bind(to_i64(RETENTION_BATCH))
-            .execute(&mut *self.conn().await?)
-            .await
-            .map(|done| done.rows_affected())
-            .map_err(|e| map_sql_err("retention.idempotency", &e))
+        let mut total = 0;
+        for delete in std::iter::once(EXPIRED_IDEMPOTENCY).chain(EXPIRED_KEYS.iter().copied()) {
+            let deleted = sqlx::query(delete)
+                .bind(now)
+                .bind(to_i64(RETENTION_BATCH))
+                .execute(&mut *self.conn().await?)
+                .await
+                .map(|done| done.rows_affected())
+                .map_err(|e| map_sql_err("retention.idempotency", &e))?;
+            total += deleted;
+        }
+        Ok(total)
     }
 
     /// Every `PERIOD`, the replica holding the retention lease deletes what is older than `age`,
@@ -269,7 +292,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        EXPIRED_IDEMPOTENCY, LEASE, LEASE_MS, UNJOURNALED_TRACES, UNUSED_PLANS, finished_runs,
+        EXPIRED_IDEMPOTENCY, EXPIRED_KEYS, LEASE, LEASE_MS, UNJOURNALED_TRACES, UNUSED_PLANS,
+        finished_runs,
     };
     use crate::store::{SqlStore, now_ms};
 
@@ -323,6 +347,10 @@ mod tests {
             (UNJOURNALED_TRACES, "idx_blok_trace_runs_started"),
             (UNUSED_PLANS, "blok_runs_plan"),
             (EXPIRED_IDEMPOTENCY, "idx_blok_idempotency_exp"),
+            (EXPIRED_KEYS[0], "blok_locks_expiry"),
+            (EXPIRED_KEYS[1], "blok_limits_expiry"),
+            (EXPIRED_KEYS[2], "blok_once_expiry"),
+            (EXPIRED_KEYS[3], "blok_counters_expiry"),
         ] {
             let text = text.replace("$1", "5").replace("$2", "500");
             let plan: Vec<String> = sql(&store, &format!("EXPLAIN QUERY PLAN {text}"))

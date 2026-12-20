@@ -1,0 +1,12 @@
+{
+  "node": "html/to-text@1",
+  "cases": [
+    { "name": "an e-mail body", "input": { "html": "<html><head><title>T</title><style>p{}</style></head><body><h1>Olá&nbsp;Ana</h1><p>Seu pedido   foi <b>enviado</b>.<br>Obrigado!</p><p><a href=\"https://loja.com/p/1\">Ver pedido</a></p></body></html>" },
+      "expect": { "output": { "text": "Olá\u00a0Ana\n\nSeu pedido foi enviado.\nObrigado!\n\nVer pedido (https://loja.com/p/1)" } } },
+    { "name": "lists and tables", "input": { "html": "<ul><li>um</li><li>dois</li></ul><ol start=\"3\"><li>três</li></ol><table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>" },
+      "expect": { "output": { "text": "- um\n- dois\n\n3. três\n\na | b\nc | d" } } },
+    { "name": "pre kept, script dropped, links off", "input": { "html": "<pre>  a\n    b</pre><script>x()</script><a href=\"https://x.com\">x</a> <img alt=\"logo\">", "links": false },
+      "expect": { "output": { "text": "  a\n    b\n\nx logo" } } },
+    { "name": "a link whose text is its url", "input": { "html": "<a href=\"mailto:a@b.com\">a@b.com</a> <a href=\"javascript:x\">y</a>" }, "expect": { "output": { "text": "a@b.com y" } } }
+  ]
+}

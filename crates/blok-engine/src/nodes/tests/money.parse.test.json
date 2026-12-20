@@ -1,0 +1,22 @@
+{
+  "node": "money/parse@1",
+  "cases": [
+    { "name": "reais with symbol", "input": { "text": "R$ 1.234,56", "currency": "BRL" }, "expect": { "output": { "amount": 123456, "currency": "BRL" } } },
+    { "name": "a plain decimal", "input": { "text": "1234.56", "currency": "USD" }, "expect": { "output": { "amount": 123456 } } },
+    { "name": "grouped in en-US", "input": { "text": "1,234.56", "currency": "USD", "locale": "en-US" }, "expect": { "output": { "amount": 123456 } } },
+    { "name": "a group mark in pt-BR", "input": { "text": "1.234", "currency": "BRL", "locale": "pt-BR" }, "expect": { "output": { "amount": 123400 } } },
+    { "name": "negative", "input": { "text": "-R$ 0,99", "currency": "BRL" }, "expect": { "output": { "amount": -99 } } },
+    { "name": "accounting parentheses", "input": { "text": "($10.00)", "currency": "USD" }, "expect": { "output": { "amount": -1000 } } },
+    { "name": "euros after the number", "input": { "text": "1.234,5 €", "currency": "EUR" }, "expect": { "output": { "amount": 123450 } } },
+    { "name": "trailing zeros past the cents", "input": { "text": "2.500", "currency": "USD", "locale": "en-US" }, "expect": { "output": { "amount": 250 } } },
+    { "name": "yen", "input": { "text": "¥1,235", "currency": "JPY", "locale": "ja-JP" }, "expect": { "output": { "amount": 1235 } } },
+    { "name": "the largest i64", "input": { "text": "92233720368547758.07", "currency": "USD" }, "expect": { "output": { "amount": 9223372036854775807 } } },
+    { "name": "ambiguous without a locale", "input": { "text": "1.234", "currency": "BRL" }, "expect": { "error": "invalid_amount" } },
+    { "name": "en-US marks in pt-BR", "input": { "text": "1,234.56", "currency": "BRL", "locale": "pt-BR" }, "expect": { "error": "invalid_amount" } },
+    { "name": "more decimals than cents", "input": { "text": "1.2345", "currency": "USD" }, "expect": { "error": "invalid_amount" } },
+    { "name": "another currency's symbol", "input": { "text": "US$ 10", "currency": "BRL" }, "expect": { "error": "invalid_amount" } },
+    { "name": "not a number", "input": { "text": "dez reais", "currency": "BRL" }, "expect": { "error": "invalid_amount" } },
+    { "name": "too large", "input": { "text": "92233720368547758.08", "currency": "USD" }, "expect": { "error": "overflow" } },
+    { "name": "an unknown currency", "input": { "text": "10", "currency": "ZZZ" }, "expect": { "error": "unknown_currency" } }
+  ]
+}

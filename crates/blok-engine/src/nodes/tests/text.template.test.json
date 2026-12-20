@@ -1,0 +1,15 @@
+{
+  "node": "text/template@1",
+  "cases": [
+    { "name": "fields and a dotted path", "input": { "template": "Olá {{ name }}, seu pedido #{{order.id}} saiu ({{order.items.0}})", "data": { "name": "Ana", "order": { "id": 42, "items": ["livro"] } } },
+      "expect": { "output": { "text": "Olá Ana, seu pedido #42 saiu (livro)" } } },
+    { "name": "no escaping, null as nothing", "input": { "template": "{{a}}|{{b}}|{{c}}", "data": { "a": "<b>&", "b": null, "c": true } },
+      "expect": { "output": { "text": "<b>&||true" } } },
+    { "name": "missing field empty", "input": { "template": "Oi {{name}}!", "data": {}, "missing": "empty" }, "expect": { "output": { "text": "Oi !" } } },
+    { "name": "missing field kept", "input": { "template": "Oi {{ name }}!", "missing": "keep" }, "expect": { "output": { "text": "Oi {{ name }}!" } } },
+    { "name": "missing field fails", "input": { "template": "Oi {{name}}", "data": {} }, "expect": { "error": "missing_field" } },
+    { "name": "unclosed placeholder", "input": { "template": "Oi {{name", "data": { "name": "Ana" } }, "expect": { "error": "invalid_template" } },
+    { "name": "empty placeholder", "input": { "template": "Oi {{ }}", "data": {} }, "expect": { "error": "invalid_template" } },
+    { "name": "an object has no text", "input": { "template": "{{user}}", "data": { "user": { "id": 1 } } }, "expect": { "error": "invalid_value" } }
+  ]
+}

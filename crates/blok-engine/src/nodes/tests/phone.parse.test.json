@@ -1,0 +1,22 @@
+{
+  "node": "phone/parse@1",
+  "cases": [
+    { "name": "a Brazilian mobile", "input": { "phone": "(11) 98765-4321" },
+      "expect": { "output": { "valid": true, "e164": "+5511987654321", "country": "BR", "countryCode": "55", "nationalNumber": "11987654321", "areaCode": "11", "type": "mobile", "formatted": "(11) 98765-4321" } } },
+    { "name": "a Brazilian landline with +55", "input": { "phone": "+55 21 3456-7890" },
+      "expect": { "output": { "valid": true, "e164": "+552134567890", "type": "landline", "formatted": "(21) 3456-7890" } } },
+    { "name": "trunk 0 and carrier code", "input": { "phone": "0 21 11 98765 4321" }, "expect": { "output": { "valid": true, "e164": "+5511987654321" } } },
+    { "name": "55 without plus", "input": { "phone": "5548999998888" }, "expect": { "output": { "valid": true, "e164": "+5548999998888", "areaCode": "48" } } },
+    { "name": "no area code", "input": { "phone": "98765-4321" }, "expect": { "output": { "valid": false, "e164": "" } } },
+    { "name": "area code not assigned", "input": { "phone": "(20) 98765-4321" }, "expect": { "output": { "valid": false } } },
+    { "name": "old 8 digit mobile", "input": { "phone": "(11) 8765-4321" }, "expect": { "output": { "valid": false } } },
+    { "name": "letters", "input": { "phone": "11 9abc" }, "expect": { "output": { "valid": false } } },
+    { "name": "Portugal by its calling code", "input": { "phone": "+351 912 345 678" },
+      "expect": { "output": { "valid": true, "e164": "+351912345678", "country": "PT", "countryCode": "351", "type": "unknown", "formatted": "+351 912345678" } } },
+    { "name": "a national number of another default country", "input": { "phone": "020 7946 0018", "defaultCountry": "gb" },
+      "expect": { "output": { "valid": true, "e164": "+442079460018", "country": "GB" } } },
+    { "name": "a shared calling code", "input": { "phone": "00 1 415 555 2671" }, "expect": { "output": { "valid": true, "e164": "+14155552671", "country": "" } } },
+    { "name": "too long for E.164", "input": { "phone": "+49 1234 5678 9012 345" }, "expect": { "output": { "valid": false } } },
+    { "name": "unknown default country", "input": { "phone": "123456", "defaultCountry": "ZZ" }, "expect": { "error": "unknown_country" } }
+  ]
+}

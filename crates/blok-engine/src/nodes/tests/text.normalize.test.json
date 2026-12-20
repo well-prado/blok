@@ -1,0 +1,9 @@
+{
+  "node": "text/normalize@1",
+  "cases": [
+    { "name": "lower case, accents, spaces", "input": { "text": "  São   Paulo\n\tÇÃO  Ñandú  " }, "expect": { "output": { "text": "sao paulo cao nandu" } } },
+    { "name": "other scripts keep their letters", "input": { "text": "Ǎ Йод Straße 中文" }, "expect": { "output": { "text": "a иод strasse 中文" } } },
+    { "name": "punctuation removed", "input": { "text": "Olá, mundo! (teste) R$ 10,00", "removePunctuation": true }, "expect": { "output": { "text": "ola mundo teste r 10 00" } } },
+    { "name": "steps turned off", "input": { "text": " Ação  Já ", "lowercase": false, "removeAccents": false, "collapseSpaces": false }, "expect": { "output": { "text": " Ação  Já " } } }
+  ]
+}
