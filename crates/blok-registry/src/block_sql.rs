@@ -609,7 +609,7 @@ pub(crate) const AUTH_LOGIN_WORKFLOW: &str = r#"{
   "description": "Signs in a user using the {{ADAPTER}} auth block.",
   "version": "1.0.0",
   "trigger": {
-    "http": { "method": "POST", "path": "/auth/login", "status": 200, "errors": { "invalid_credentials": 401 } }
+    "http": { "method": "POST", "path": "/auth/login", "status": 200, "rateLimit": { "limit": 10, "per": "1m", "by": "ip" }, "errors": { "invalid_credentials": 401 } }
   },
   "steps": [
     {
@@ -632,7 +632,7 @@ pub(crate) const AUTH_REFRESH_WORKFLOW: &str = r#"{
   "description": "Renews a session: a new access token and a new refresh token ({{ADAPTER}}).",
   "version": "1.0.0",
   "trigger": {
-    "http": { "method": "POST", "path": "/auth/refresh", "status": 200, "errors": { "invalid_refresh_token": 401 } }
+    "http": { "method": "POST", "path": "/auth/refresh", "status": 200, "rateLimit": { "limit": 10, "per": "1m", "by": "ip" }, "errors": { "invalid_refresh_token": 401 } }
   },
   "steps": [
     {
@@ -729,7 +729,7 @@ pub(crate) const NOTIF_SEND_WORKFLOW: &str = r#"{
   "name": "NotificationsSend",
   "description": "Sends a notification ({{ADAPTER}}).",
   "version": "1.0.0",
-  "trigger": { "http": { "method": "POST", "path": "/notifications/send", "status": 202 } },
+  "trigger": { "http": { "method": "POST", "path": "/notifications/send", "status": 202, "auth": { "mode": "required", "roles": ["admin"] } } },
   "steps": [
     {
       "name": "send",

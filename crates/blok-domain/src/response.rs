@@ -97,11 +97,13 @@ pub fn is_component(name: &str) -> bool {
 }
 
 /// A redirect stays on this site: a path from the root, never `//host` or `/\host`, which a
-/// browser reads as another site.
+/// browser reads as another site. A tab is refused too: the URL parser drops it, so `/\t/host`
+/// would reach the browser as `//host`.
 pub fn is_local_path(url: &str) -> bool {
     url.starts_with('/')
         && !url.starts_with("//")
         && !url.starts_with("/\\")
+        && !url.contains('\t')
         && header_value_ok(url)
 }
 
@@ -214,6 +216,21 @@ mod tests {
 
     fn cookie(json: &str) -> Cookie {
         serde_json::from_str(json).unwrap_or_else(|e| unreachable!("{e}"))
+    }
+
+    #[test]
+    fn a_local_path_never_leaves_the_site() {
+        assert!(is_local_path("/orders/1?x=a b"));
+        for other in [
+            "//evil.test",
+            "/\\evil.test",
+            "/\t/evil.test",
+            "/\t\\evil.test",
+            "https://evil.test",
+            "/a\nb",
+        ] {
+            assert!(!is_local_path(other), "{other:?}");
+        }
     }
 
     #[test]

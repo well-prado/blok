@@ -110,15 +110,30 @@ impl WorkerLaunch {
         if let Some(cwd) = &self.cwd {
             cmd.current_dir(cwd);
         }
-        // Handlers reach the database through `ctx.sql`, never with the server's credential.
-        cmd.env_remove("DATABASE_URL")
-            .stdin(Stdio::piped())
+        // Handlers reach the database through `ctx.sql` and their secrets through the
+        // connections their contract declares, never with the server's own credentials: a
+        // handler (or a package it imports) that reads the environment finds none of them.
+        for name in SERVER_SECRETS {
+            cmd.env_remove(name);
+        }
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .kill_on_drop(true);
         cmd
     }
 }
+
+/// The server's own secrets, kept out of every handler worker's environment.
+const SERVER_SECRETS: [&str; 7] = [
+    "DATABASE_URL",
+    "BLOK_JWT_SECRET",
+    "BLOK_JWT_PREVIOUS_SECRETS",
+    "BLOK_CONNECTIONS_JSON",
+    "BLOK_METRICS_TOKEN",
+    "BLOK_ORIGIN_SECRET",
+    "BLOK_CLOUD_TOKEN",
+];
 
 /// What a hot reload of one language's workers did (`blokctl dev`).
 #[derive(Debug)]

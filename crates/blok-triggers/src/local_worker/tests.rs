@@ -214,3 +214,18 @@ async fn a_string_holding_unicode_line_separators_reaches_a_node_handler_whole()
     let out = call(&worker, &path, json!({ "text": text }), &ctx_with(None)).await;
     assert_eq!(out.unwrap()["text"], text);
 }
+
+#[test]
+fn a_worker_never_inherits_the_servers_secrets() {
+    let launch = WorkerLaunch::new("runtime.nodejs", "node", ["worker.mjs"]);
+    let cmd = launch.command();
+    let removed: BTreeSet<String> = cmd
+        .as_std()
+        .get_envs()
+        .filter(|(_, value)| value.is_none())
+        .map(|(name, _)| name.to_string_lossy().into_owned())
+        .collect();
+    for name in SERVER_SECRETS {
+        assert!(removed.contains(name), "{name} reaches the worker");
+    }
+}

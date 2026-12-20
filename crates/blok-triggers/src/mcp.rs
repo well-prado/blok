@@ -164,6 +164,16 @@ impl McpServer {
                 "Invalid JSON-RPC 2.0 request: the batch is empty.",
             ));
         }
+        // One HTTP request must not start an unbounded number of runs.
+        if batch.len() > MAX_BATCH {
+            return Some(rpc_error(
+                &Value::Null,
+                -32600,
+                &format!(
+                    "Invalid JSON-RPC 2.0 request: a batch holds at most {MAX_BATCH} messages."
+                ),
+            ));
+        }
         let mut answers = Vec::new();
         for message in batch {
             answers.extend(self.handle_one(message, headers, client_ip).await);
@@ -305,6 +315,9 @@ impl McpServer {
         Ok(Some(p))
     }
 }
+
+/// Most messages one JSON-RPC batch may hold.
+const MAX_BATCH: usize = 32;
 
 /// Mounts `McpServer` onto an `axum::Router` at `POST /mcp`.
 pub fn mcp_axum_router(server: Arc<McpServer>) -> Router {

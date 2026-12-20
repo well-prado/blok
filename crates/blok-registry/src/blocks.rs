@@ -22,13 +22,13 @@ use crate::layer2::{BlockFile, BlockTemplate};
 /// Built-in modular block catalog (8 official blocks).
 pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
     vec![
-        auth_block_template("2.3.0"),
-        billing_block_template("2.1.0"),
-        notifications_block_template("2.1.0"),
-        storage_block_template("1.0.0"),
+        auth_block_template("2.4.0"),
+        billing_block_template("2.2.0"),
+        notifications_block_template("2.2.0"),
+        storage_block_template("1.1.0"),
         queue_block_template("2.1.0"),
-        mail_block_template("1.0.0"),
-        webhooks_block_template("2.1.0"),
+        mail_block_template("1.1.0"),
+        webhooks_block_template("2.2.0"),
         teams_block_template("2.1.0"),
     ]
 }
@@ -561,7 +561,7 @@ const AUTH_LOGIN_WORKFLOW: &str = r#"{
   "description": "Signs in a user using the {{ADAPTER}} auth block.",
   "version": "1.0.0",
   "trigger": {
-    "http": { "method": "POST", "path": "/auth/login", "status": 200, "errors": { "invalid_credentials": 401 } }
+    "http": { "method": "POST", "path": "/auth/login", "status": 200, "rateLimit": { "limit": 10, "per": "1m", "by": "ip" }, "errors": { "invalid_credentials": 401 } }
   },
   "steps": [
     {
@@ -584,7 +584,7 @@ const AUTH_REFRESH_WORKFLOW: &str = r#"{
   "description": "Renews a session: a new access token and a new refresh token ({{ADAPTER}}).",
   "version": "1.0.0",
   "trigger": {
-    "http": { "method": "POST", "path": "/auth/refresh", "status": 200, "errors": { "invalid_refresh_token": 401 } }
+    "http": { "method": "POST", "path": "/auth/refresh", "status": 200, "rateLimit": { "limit": 10, "per": "1m", "by": "ip" }, "errors": { "invalid_refresh_token": 401 } }
   },
   "steps": [
     {
@@ -685,7 +685,7 @@ const NOTIF_SEND_WORKFLOW: &str = r#"{
   "name": "NotificationsSend",
   "description": "Sends a notification ({{ADAPTER}}).",
   "version": "1.0.0",
-  "trigger": { "http": { "method": "POST", "path": "/notifications/send", "status": 202 } },
+  "trigger": { "http": { "method": "POST", "path": "/notifications/send", "status": 202, "auth": { "mode": "required", "roles": ["admin"] } } },
   "steps": [
     {
       "name": "send",
@@ -1174,6 +1174,38 @@ mod tests {
         }
     }
 
+    /// No block ejects a route that acts for anyone who calls it: sending mail, notifications or
+    /// signed webhooks, issuing upload URLs or invoices needs a signed-in caller (an admin for
+    /// the first three), and the sign-in routes are rate limited.
+    #[test]
+    fn every_ejected_write_route_is_guarded() {
+        for block in builtin_block_catalog() {
+            for adapter in
+                std::iter::once("memory").chain(block.adapter_files.keys().map(String::as_str))
+            {
+                for file in block.files_for(adapter) {
+                    if !file.relative_path.starts_with("workflows/") {
+                        continue;
+                    }
+                    let wf: serde_json::Value = serde_json::from_str(&file.content).unwrap();
+                    let Some(http) = wf.pointer("/trigger/http") else {
+                        continue;
+                    };
+                    if http["method"] == "GET" {
+                        continue;
+                    }
+                    let path = http["path"].as_str().unwrap_or_default();
+                    let guarded = if path.starts_with("/auth/") {
+                        http.get("rateLimit").is_some()
+                    } else {
+                        http.pointer("/auth/mode") == Some(&serde_json::json!("required"))
+                    };
+                    assert!(guarded, "{} ({adapter}) {path}", block.name);
+                }
+            }
+        }
+    }
+
     /// A project that ejected a data block with `--db sql` before ADR 0020 got the handlers that
     /// open a SQLite file (today's `memory` files). `upgrade_block` moves it to `ctx.sql` and keeps
     /// the project's own edit.
@@ -1200,7 +1232,7 @@ mod tests {
         let report = upgrade_block(&dir, "auth", &current).unwrap();
         assert_eq!(
             (report.from_version.as_str(), report.to_version.as_str()),
-            ("1.0.0", "2.3.0")
+            ("1.0.0", "2.4.0")
         );
         assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
         let merged = std::fs::read_to_string(&login).unwrap();
