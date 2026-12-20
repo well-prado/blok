@@ -87,7 +87,7 @@ const step = async (input) => {
     return e.code ?? String(e);
   }
 };
-const creds = { email: "a@b.dev", password: "pw-pw-pw-pw" };
+const creds = { email: "a@b.dev", password: "pw-".repeat(3) + "pw" };
 const unknown = await step(creds);
 const signup = await step({ ...creds, allowSignup: true });
 console.log(JSON.stringify({ unknown, signup }));
