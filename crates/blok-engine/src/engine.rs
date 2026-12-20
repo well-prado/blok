@@ -1103,8 +1103,24 @@ impl Engine {
 
     /// A retryable error with attempts left releases the run instead of failing it: the claim,
     /// or the caller for `caller_retries`, runs it again. The caller still gets the error.
-    /// Attempts: the failing node's contract `retries` + 1, else the ADR default.
     async fn retry_later(&self, options: &CallOptions, err: &BlokError) -> Result<bool, BlokError> {
+        let (Some(journal), Some(fence)) = (&self.journal, &options.fence) else {
+            return Ok(false);
+        };
+        if !self.will_retry(options, err).await? {
+            return Ok(false);
+        }
+        journal
+            .release_run(fence, &err.to_string(), self.clock.now_ms())
+            .await?;
+        Ok(true)
+    }
+
+    /// Whether this error will run the durable run again rather than end it: retryable, at the
+    /// top of the run, with attempts left (the failing node's contract `retries` + 1, else the
+    /// ADR default). A step's `onError` waits for that last attempt: a worker lost to a restart
+    /// must not record a failure the retry then cannot undo.
+    async fn will_retry(&self, options: &CallOptions, err: &BlokError) -> Result<bool, BlokError> {
         let (Some(journal), Some(fence), None) = (&self.journal, &options.fence, &options.parent)
         else {
             return Ok(false);
@@ -1122,13 +1138,7 @@ impl Engine {
                 .map_or(RUN_MAX_ATTEMPTS, |retries| u64::from(retries) + 1),
         };
         let run = journal.get_run(&fence.run_id).await?;
-        if run.is_none_or(|run| run.lease.attempt >= max) {
-            return Ok(false);
-        }
-        journal
-            .release_run(fence, &err.to_string(), self.clock.now_ms())
-            .await?;
-        Ok(true)
+        Ok(run.is_some_and(|run| run.lease.attempt < max))
     }
 
     /// Takes the run's fence and attempt from the lease `start_run` returns.
@@ -1484,6 +1494,29 @@ impl Engine {
         Ok(())
     }
 
+    /// A failed step's `onError` entries, once its failure is final: not when the run stops
+    /// (suspended, lease lost) or will retry it (`will_retry`).
+    async fn run_on_error(
+        &self,
+        wf_id: &str,
+        step: &Step,
+        err: &BlokError,
+        scope: &Scope,
+        undos: &mut Vec<UndoRecord>,
+        options: &CallOptions,
+    ) -> Result<(), BlokError> {
+        let Some(on_error) = &step.on_error else {
+            return Ok(());
+        };
+        if err.stops_run() || self.will_retry(options, err).await? {
+            return Ok(());
+        }
+        let mut err_scope = scope.child();
+        err_scope.set("error", error_as_scope_value(err));
+        self.run_entries(wf_id, on_error, &mut err_scope, undos, options)
+            .await
+    }
+
     async fn run_step(
         &self,
         wf_id: &str,
@@ -1525,14 +1558,8 @@ impl Engine {
         let output = match exec_res {
             Ok(out) => out,
             Err(err) => {
-                if !err.stops_run()
-                    && let Some(on_error) = &step.on_error
-                {
-                    let mut err_scope = scope.child();
-                    err_scope.set("error", error_as_scope_value(&err));
-                    self.run_entries(wf_id, on_error, &mut err_scope, undos, options)
-                        .await?;
-                }
+                self.run_on_error(wf_id, step, &err, scope, undos, options)
+                    .await?;
                 return Err(err);
             }
         };

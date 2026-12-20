@@ -71,6 +71,33 @@ fn default_event() -> String {
     "message".to_owned()
 }
 
+/// Longest channel name; a room per name lives in memory, so names stay short and plain.
+const MAX_CHANNEL_LEN: usize = 128;
+/// Largest WebSocket frame read; axum's default (64 MiB) lets one client fill the memory.
+const MAX_WS_MESSAGE_BYTES: usize = 64 * 1024;
+/// Longest `?name=` kept as an anonymous member's subject and presence name.
+const MAX_NAME_LEN: usize = 64;
+
+/// A channel name: 1 to 128 of ASCII letters, digits and `-_.:`.
+fn valid_channel(channel: &str) -> bool {
+    !channel.is_empty()
+        && channel.len() <= MAX_CHANNEL_LEN
+        && channel
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+}
+
+fn bad_channel() -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({
+            "error": "invalid_channel",
+            "message": "A channel name is 1 to 128 letters, digits, '-', '_', '.' or ':'.",
+        })),
+    )
+        .into_response()
+}
+
 /// Mounts native WebSocket, SSE, HTTP publish, and presence endpoints under `/__blok/realtime/*`.
 pub fn realtime_router(cfg: RealtimeRouterConfig) -> Router {
     Router::new()
@@ -121,11 +148,7 @@ async fn resolve_subject(
     } else if cfg.require_auth {
         return Err(unauthorized());
     }
-    Ok(query
-        .name
-        .clone()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "anonymous".to_owned()))
+    Ok(short_name(query).unwrap_or_else(|| "anonymous".to_owned()))
 }
 
 fn unauthorized() -> Response {
@@ -143,13 +166,18 @@ async fn ws_handler(
     headers: HeaderMap,
     State(cfg): State<Arc<RealtimeRouterConfig>>,
 ) -> Response {
+    if !valid_channel(&channel) {
+        return bad_channel();
+    }
     let subject = match resolve_subject(&cfg, &headers, &query).await {
         Ok(s) => s,
         Err(resp) => return resp,
     };
     let meta = initial_meta(&query);
     let hub = Arc::clone(&cfg.hub);
-    ws.on_upgrade(move |socket| drive_ws(socket, hub, channel, subject, meta))
+    ws.max_message_size(MAX_WS_MESSAGE_BYTES)
+        .max_frame_size(MAX_WS_MESSAGE_BYTES)
+        .on_upgrade(move |socket| drive_ws(socket, hub, channel, subject, meta))
 }
 
 async fn drive_ws(
@@ -191,6 +219,8 @@ async fn drive_ws(
             }
         }
     }
+    // The receiver goes first: a room is pruned on leave only when nobody listens to it any more.
+    drop(rx);
     drop(guard);
 }
 
@@ -270,6 +300,9 @@ async fn sse_handler(
     headers: HeaderMap,
     State(cfg): State<Arc<RealtimeRouterConfig>>,
 ) -> Response {
+    if !valid_channel(&channel) {
+        return bad_channel();
+    }
     let subject = match resolve_subject(&cfg, &headers, &query).await {
         Ok(s) => s,
         Err(resp) => return resp,
@@ -319,6 +352,9 @@ async fn publish_handler(
     State(cfg): State<Arc<RealtimeRouterConfig>>,
     Json(body): Json<PublishBody>,
 ) -> Response {
+    if !valid_channel(&channel) {
+        return bad_channel();
+    }
     let subject = match resolve_subject(&cfg, &headers, &query).await {
         Ok(s) => s,
         Err(resp) => return resp,
@@ -359,8 +395,14 @@ async fn channels_handler(
 }
 
 fn initial_meta(query: &JoinQuery) -> Value {
-    match query.name.as_deref().filter(|s| !s.trim().is_empty()) {
+    match short_name(query) {
         Some(name) => json!({ "name": name }),
         None => json!({}),
     }
+}
+
+/// The `?name=` a caller gave, cut to [`MAX_NAME_LEN`] characters; none when blank.
+fn short_name(query: &JoinQuery) -> Option<String> {
+    let name = query.name.as_deref()?.trim();
+    (!name.is_empty()).then(|| name.chars().take(MAX_NAME_LEN).collect())
 }
