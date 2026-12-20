@@ -20,6 +20,20 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   follows the domain until it is live, `ls` shows each domain's status and records, `rm` removes one.
   Custom domains need the Always-on plan and a public service.
 
+### Changed
+
+- **`deploy init` installs JavaScript and Python packages before it copies the project.** The image
+  copies `blok.json` and the package manifests (`package.json`, lockfiles, `.npmrc`, `requirements.txt`),
+  installs the packages, then copies the project as the user `blok` (`COPY --chown`), so a build with a
+  layer cache reinstalls them only when a manifest changes. A project whose install may need its other
+  files keeps the old order: npm workspaces, an install script (`preinstall`, `install`, `postinstall`,
+  `prepare`), a `file:`/`link:`/`workspace:` package, or a `requirements.txt` line that names another file
+  or a local path.
+
+### Upgrade
+
+- A Dockerfile written by an earlier `deploy init` keeps its order; `blokctl upgrade` renders the new one.
+
 ## [3.0.0-beta.10] — 2026-12-20
 
 One fix: a route that never reads `${request.ip}` keeps no caller address in its runs.
