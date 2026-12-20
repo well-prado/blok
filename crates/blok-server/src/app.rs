@@ -55,6 +55,8 @@ pub struct ServerConfig {
     pub security_headers: bool,
     /// Behind an edge (`BLOK_ORIGIN_SECRET`): only requests with the edge's secret header pass.
     pub origin_secret: Option<Secret>,
+    /// Deployment protection (`BLOK_PROTECTED_HOSTS` + `BLOK_PROTECTION_SECRET`, see `protection.rs`).
+    pub protection: Option<crate::protection::Protection>,
 }
 
 impl Default for ServerConfig {
@@ -73,6 +75,7 @@ impl Default for ServerConfig {
             metrics_token: None,
             security_headers: false,
             origin_secret: None,
+            protection: None,
         }
     }
 }
@@ -371,11 +374,12 @@ impl BlokServerBuilder {
     }
 
     /// What [`with_edge`] needs from the config, taken before `build` gives `self` to Studio.
-    fn edge(&self) -> (Option<Secret>, bool) {
-        (
-            self.config.origin_secret.clone(),
-            self.config.security_headers,
-        )
+    fn edge(&self) -> Edge {
+        Edge {
+            origin_secret: self.config.origin_secret.clone(),
+            security_headers: self.config.security_headers,
+            protection: self.config.protection.clone(),
+        }
     }
 
     /// `router` behind the operator guard when production asks for it and `guard` is true;
@@ -549,9 +553,27 @@ fn is_reserved_path(path: &str) -> bool {
         || path.starts_with("/__blok/")
 }
 
-/// The origin lock (inside) and the security headers (outside, so a refusal carries them too).
-fn with_edge(router: Router, (secret, headers): (Option<Secret>, bool)) -> Router {
-    with_security_headers(with_origin_lock(router, secret), headers)
+/// What [`with_edge`] puts around the routes.
+struct Edge {
+    origin_secret: Option<Secret>,
+    security_headers: bool,
+    protection: Option<crate::protection::Protection>,
+}
+
+/// The deployment protection (inside), the origin lock, and the security headers (outside, so a
+/// refusal carries them too).
+fn with_edge(router: Router, edge: Edge) -> Router {
+    let protected = match edge.protection {
+        Some(p) => router.layer(middleware::from_fn_with_state(
+            Arc::new(p),
+            crate::protection::protect,
+        )),
+        None => router,
+    };
+    with_security_headers(
+        with_origin_lock(protected, edge.origin_secret),
+        edge.security_headers,
+    )
 }
 
 /// Behind an edge: [`operator::require_origin`] on every route the server built.

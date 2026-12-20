@@ -206,3 +206,88 @@ async fn another_sites_page_cannot_write_to_studio_with_the_browsers_cookie() {
     let res = app.oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
 }
+
+fn protected_app(secret: &str) -> axum::Router {
+    let store = Arc::new(MemoryStore::new());
+    let (engine, shapes) = EngineBuilder::new().build().unwrap();
+    BlokServerBuilder::new(Arc::new(engine), vec![], shapes)
+        .journal(Arc::clone(&store) as Arc<dyn RunJournal>)
+        .trace_store(store as Arc<dyn TraceStore>)
+        .config(ServerConfig {
+            enforce_runtime_readiness: false,
+            public_openapi: true,
+            protection: blok_server::protection::Protection::from_values(
+                Some("ca-shop---*".to_owned()),
+                Some(secret.to_owned()),
+            ),
+            ..ServerConfig::default()
+        })
+        .build()
+        .unwrap()
+        .into_router()
+}
+
+#[tokio::test]
+async fn a_deploy_url_needs_the_bypass_while_production_stays_public() {
+    let secret = "0123456789abcdef-bypass";
+    let app = protected_app(secret);
+    let label = "ca-shop---d7.blue.example.io";
+    let get = |host: &str, path: &str, header: Option<(&str, String)>| {
+        let mut req = Request::builder().uri(path).header("host", host);
+        if let Some((name, value)) = header {
+            req = req.header(name, value);
+        }
+        req.body(Body::empty()).unwrap()
+    };
+    let call = |req| app.clone().oneshot(req);
+
+    let res = call(get("ca-shop.blue.example.io", "/openapi.json", None))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(!res.headers().contains_key("x-robots-tag"));
+
+    let res = call(get(label, "/openapi.json", None)).await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(res.headers()["x-robots-tag"], "noindex");
+    assert_eq!(
+        call(get(label, "/health", None)).await.unwrap().status(),
+        StatusCode::OK
+    );
+
+    let bypass = Some((blok_server::protection::BYPASS, secret.to_owned()));
+    let res = call(get(label, "/openapi.json", bypass)).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["x-robots-tag"], "noindex");
+
+    let token = blok_server::protection::sign(secret, 4_000_000_000);
+    let res = call(get(
+        label,
+        &format!("/openapi.json?x-blok-protection-bypass={token}&a=1"),
+        None,
+    ))
+    .await
+    .unwrap();
+    assert_eq!(res.status(), StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(res.headers()["location"], "/openapi.json?a=1");
+    let cookie = res.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let res = call(get(label, "/openapi.json", Some(("cookie", cookie))))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let wrong = Some((blok_server::protection::BYPASS, "nope".to_owned()));
+    assert_eq!(
+        call(get(label, "/openapi.json", wrong))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+}
