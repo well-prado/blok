@@ -11,6 +11,28 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **`${request.rawBody}` on http routes (BLOK-142).** A webhook route reads the body's exact bytes
+  as text, so a step can check the sender's signature over them (`webhook/verify@1`, the catalog's
+  `*/verify-webhook@1`); `${request.body}` still holds the parsed JSON or form fields (Twilio's
+  `application/x-www-form-urlencoded` included). It enters the run only when the workflow reads it,
+  like `${request.ip}`; a body that is not UTF-8 gets 400 `invalid_request` on such a route; `rawBody`
+  is a default redacted key, so Studio, the logs and an ended run's stored input hide it.
+  `blokctl check` refuses it where a number is needed or a field is read into it.
+- **A step's `"retries"` (BLOK-149).** `"retries": n` on a workflow step lets a durable run retry
+  that step's retryable error at most `n` times; `"retries": 0` fails the run at once, so an http
+  route answers the error now (an OIDC callback that sets cookies) instead of
+  `202 {"status": "retrying"}`. Typed in `.blok/project-workflow.schema.json` (ADR 0028 addendum).
+
+### Fixed
+
+- **A retried durable run reads the real cookies (BLOK-148).** The run header stored cookies and
+  credential headers already redacted, so a retry or resume of a workflow reading
+  `${request.cookies.*}` or `${request.headers.*}` saw `"[REDACTED]"`. The journal now keeps the
+  ones the workflow reads while the run is open and redacts them when it ends, as ADR 0030's
+  addendum says for the rest of the input; the Studio shows an open run's ones redacted.
+
 ## [3.0.0-beta.10] — 2026-12-20
 
 Security hardening for apps on the open internet (SSRF, CSRF on cookie writes, guarded block routes, realtime channel authorization, deployment protection, replayed webhooks refused), the caller's address kept out of runs that never read it, `onError` that waits for a durable step's last attempt, page apps that work end to end, `"body"` schemas on http triggers, 55 more standard library nodes with `blokctl test --builtin`, and `blokctl cloud domains` / `cloud verify` for BLOK Cloud.
