@@ -106,6 +106,11 @@ async fn require_studio_auth(
         headers,
         ..HttpRequest::default()
     };
+    if blok_http::cross_site_cookie_write(&http_req) {
+        let message = "A page on another site sent this request.";
+        let body = json!({ "error": "cross_origin_request", "message": message });
+        return (StatusCode::FORBIDDEN, axum::Json(body)).into_response();
+    }
     let Some(principal) = auth.authenticate(&http_req).await else {
         return (
             StatusCode::UNAUTHORIZED,

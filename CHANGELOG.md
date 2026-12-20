@@ -62,6 +62,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Security
 
+- **A write another site sent with the browser's cookie is refused in every app** (403
+  `cross_origin_request`), not only in page apps: an API whose clients sign in with the
+  `blok_session` cookie could be driven by a page on a sibling subdomain (`SameSite=Lax` lets
+  same-site requests carry it). A request with `Authorization` is left alone. The Studio API and
+  the operator endpoints refuse the same, and `/__blok/realtime/*` refuses a channel another
+  site's page opens with the cookie (cross-site WebSocket hijacking).
 - **Behind Cloudflare, `rateLimit` and `${request.ip}` see the caller, not the edge.** The last
   `X-Forwarded-For` entry was a Cloudflare edge address, so every caller that edge served shared
   one bucket (one abuser could lock out a region; spreading over edges evaded the limit). With

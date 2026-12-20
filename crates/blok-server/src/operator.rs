@@ -71,8 +71,14 @@ pub async fn require_operator(
     {
         return next.run(req).await;
     }
+    let http = as_http_request(&req);
+    if blok_http::cross_site_cookie_write(&http) {
+        let message = "A page on another site sent this request.";
+        let body = json!({ "error": "cross_origin_request", "message": message });
+        return (StatusCode::FORBIDDEN, axum::Json(body)).into_response();
+    }
     let principal = match &guard.authenticator {
-        Some(auth) => auth.authenticate(&as_http_request(&req)).await,
+        Some(auth) => auth.authenticate(&http).await,
         None => None,
     };
     match principal {
