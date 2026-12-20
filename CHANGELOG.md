@@ -13,6 +13,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **Claude Code plugin marketplace.** The repository is now a Claude Code marketplace (`.claude-plugin/marketplace.json`):
+  `claude plugin marketplace add well-prado/blok && claude plugin install blok-3@blok` installs the
+  `blok-builder` skill.
 - **Deployment protection under `serve`.** `BLOK_PROTECTED_HOSTS` (host patterns, `*` wildcard)
   and `BLOK_PROTECTION_SECRET` make those hosts answer only a caller that sends the
   `x-blok-protection-bypass` header (the secret or a signed token), opens a signed link (a
