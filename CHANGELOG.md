@@ -11,6 +11,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.10] — 2026-12-20
+
+One fix: a route that never reads `${request.ip}` keeps no caller address in its runs.
+
 ### Fixed
 
 - **A run's input holds the caller's address only when its workflow reads `${request.ip}`.** Since
@@ -546,7 +550,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.9...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.10...HEAD
+[3.0.0-beta.10]: https://github.com/well-prado/blok/compare/v3.0.0-beta.9...v3.0.0-beta.10
 [3.0.0-beta.9]: https://github.com/well-prado/blok/compare/v3.0.0-beta.8...v3.0.0-beta.9
 [3.0.0-beta.8]: https://github.com/well-prado/blok/compare/v3.0.0-beta.7...v3.0.0-beta.8
 [3.0.0-beta.7]: https://github.com/well-prado/blok/compare/v3.0.0-beta.6...v3.0.0-beta.7
