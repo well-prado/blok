@@ -336,6 +336,7 @@ impl BlokServerBuilder {
         }
 
         let public_dir = self.public_dir.clone();
+        let spa = self.inertia.is_none();
         let cors_origins = self.cors_origins.clone();
         let realtime_hub = Arc::clone(&self.realtime_hub);
 
@@ -355,7 +356,7 @@ impl BlokServerBuilder {
             router = router.merge(studio_router(self.into_studio_state()));
         }
 
-        router = attach_public_and_cors(router, public_dir, cors_origins);
+        router = attach_public_and_cors(router, public_dir, spa, cors_origins);
 
         Ok(BlokServer {
             router: with_security_headers(router, security_headers),
@@ -549,11 +550,12 @@ fn with_security_headers(router: Router, on: bool) -> Router {
 fn attach_public_and_cors(
     mut router: Router,
     public_dir: Option<PathBuf>,
+    spa: bool,
     cors_origins: Vec<String>,
 ) -> Router {
     if let Some(dir) = public_dir {
         router = router.fallback(move |method: Method, headers: HeaderMap, uri: Uri| {
-            serve_public_spa(dir.clone(), method, headers, uri)
+            serve_public_spa(dir.clone(), spa, method, headers, uri)
         });
     }
     if !cors_origins.is_empty() {
@@ -657,6 +659,53 @@ mod tests {
             assert_eq!(r.status(), StatusCode::OK, "{uri}");
             let body = axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap();
             assert_eq!(body, format!("<html>{page}</html>").as_bytes(), "{uri}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A page app's routes are its pages: no `index.html` fallback (the one its Vite build leaves
+    /// is the client's dev entry), and the build's hidden files are never served.
+    #[tokio::test]
+    async fn a_page_app_serves_its_assets_but_no_index_fallback_or_hidden_files() {
+        let dir = std::env::temp_dir().join(format!("blok-page-app-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        std::fs::create_dir_all(dir.join(".vite")).unwrap();
+        std::fs::create_dir_all(dir.join(".well-known")).unwrap();
+        for (file, text) in [
+            ("index.html", "<html>vite entry</html>"),
+            ("assets/app.js", "app"),
+            (".blok-ssr-url", "http://127.0.0.1:13714/render"),
+            (".vite/manifest.json", "{}"),
+            (".well-known/security.txt", "Contact: x"),
+        ] {
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        let (engine, _) = EngineBuilder::new().build().unwrap();
+        let app = BlokServerBuilder::new(Arc::new(engine), vec![], BTreeMap::new())
+            .config(ServerConfig {
+                enable_studio: false,
+                enforce_runtime_readiness: false,
+                ..ServerConfig::default()
+            })
+            .inertia(blok_http::Inertia::default())
+            .public_dir(dir.clone())
+            .build()
+            .unwrap()
+            .into_router();
+        for (uri, status) in [
+            ("/assets/app.js", StatusCode::OK),
+            ("/.well-known/security.txt", StatusCode::OK),
+            ("/nope", StatusCode::NOT_FOUND),
+            ("/.blok-ssr-url", StatusCode::NOT_FOUND),
+            ("/.vite/manifest.json", StatusCode::NOT_FOUND),
+        ] {
+            let req = Request::get(uri).header("accept", "text/html,*/*;q=0.8");
+            let r = app
+                .clone()
+                .oneshot(req.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(r.status(), status, "{uri}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

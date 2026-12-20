@@ -33,28 +33,63 @@ use crate::commands::workflow::{SharedWorkers, build_project_engine};
 use crate::commands::{migrate, retention};
 use crate::project::{BlokProjectConfig, cli_io};
 
-/// Fail-closed local dev authenticator (`Authorization: Bearer dev:<subject>`); never used in `serve`.
-struct DevBearerAuthenticator;
+/// Fail-closed local dev authenticator, never used in `serve`: `Authorization: Bearer dev:<subject>`,
+/// or `dev:<subject>` in the session cookie a page app's login sets (`blok_session` or
+/// `session-id`), and, when `BLOK_JWT_SECRET` is set, the real tokens `serve` takes.
+struct DevBearerAuthenticator {
+    jwt: Option<Arc<dyn Authenticator>>,
+}
+
+impl DevBearerAuthenticator {
+    fn new() -> Self {
+        let secret = std::env::var("BLOK_JWT_SECRET").ok();
+        let jwt = super::auth_config::production_authenticator(secret.as_deref(), &|name| {
+            std::env::var(name).ok()
+        })
+        .ok()
+        .flatten();
+        Self { jwt }
+    }
+}
+
+/// The dev principal for a `dev:<subject>` token.
+fn dev_principal(token: &str) -> Option<Principal> {
+    let subject = token.trim().strip_prefix("dev:")?.trim();
+    if subject.is_empty() {
+        return None;
+    }
+    Some(Principal {
+        subject: subject.to_owned(),
+        tenant_id: None,
+        roles: vec!["user".to_owned(), "admin".to_owned()],
+        scopes: Vec::new(),
+        claims: BTreeMap::new(),
+    })
+}
 
 #[async_trait]
 impl Authenticator for DevBearerAuthenticator {
     async fn authenticate(&self, req: &HttpRequest) -> Option<Principal> {
-        let header = req
-            .headers
-            .get("authorization")
-            .or_else(|| req.headers.get("Authorization"))?
-            .first()?;
-        let subject = header.strip_prefix("Bearer dev:")?.trim();
-        if subject.is_empty() {
-            return None;
+        let header = |name: &str| req.headers.get(name).and_then(|v| v.first());
+        let bearer = header("authorization")
+            .or_else(|| header("Authorization"))
+            .and_then(|h| h.strip_prefix("Bearer "));
+        if let Some(principal) = bearer.and_then(dev_principal) {
+            return Some(principal);
         }
-        Some(Principal {
-            subject: subject.to_owned(),
-            tenant_id: None,
-            roles: vec!["user".to_owned(), "admin".to_owned()],
-            scopes: Vec::new(),
-            claims: BTreeMap::new(),
-        })
+        let cookies = header("cookie").map(blok_http::parse_cookie_header);
+        let from_cookie = cookies.as_ref().and_then(|jar| {
+            ["blok_session", "session-id"]
+                .iter()
+                .find_map(|name| jar.get(*name).and_then(|t| dev_principal(t)))
+        });
+        if from_cookie.is_some() {
+            return from_cookie;
+        }
+        match &self.jwt {
+            Some(jwt) => jwt.authenticate(req).await,
+            None => None,
+        }
     }
 }
 
@@ -231,7 +266,7 @@ pub async fn build_project_dev_server(
     RuntimeManager::with_builtin_catalog()
         .assert_project_ready(&project.runtimes, probe.as_ref())?;
     let surface = Surface {
-        authenticator: Some(Arc::new(DevBearerAuthenticator)),
+        authenticator: Some(Arc::new(DevBearerAuthenticator::new())),
         enable_studio: true,
         studio_require_auth: false,
         is_memory: true,
@@ -315,7 +350,7 @@ pub async fn cmd_dev(
         migrate::watch(Arc::clone(&stores.sql), project_dir.to_path_buf());
     }
     let surface = Surface {
-        authenticator: Some(Arc::new(DevBearerAuthenticator)),
+        authenticator: Some(Arc::new(DevBearerAuthenticator::new())),
         enable_studio: true,
         studio_require_auth: false,
         is_memory: opts.memory,
@@ -974,11 +1009,13 @@ fn with_inertia(
     }
     let shell = std::fs::read_to_string(project_dir.join("templates/app.html")).ok();
     let public = project_dir.join("public");
-    let error_page = BlokProjectConfig::load(project_dir)
+    let config = BlokProjectConfig::load(project_dir)
         .ok()
-        .and_then(|p| p.inertia.error_page);
+        .map(|p| p.inertia)
+        .unwrap_or_default();
     let mut setup = blok_http::Inertia::new(shell, Some(public.clone()))
-        .and_then(|s| s.with_error_page(error_page))
+        .and_then(|s| s.with_error_page(config.error_page))
+        .and_then(|s| s.with_login(config.login))
         .map_err(|msg| BlokError::invalid_input(msg, "cli.inertia"))?;
     if let Some(secret) = secret {
         setup = setup.with_secret(secret.as_bytes());

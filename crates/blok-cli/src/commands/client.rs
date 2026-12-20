@@ -95,14 +95,11 @@ const TSCONFIG: &str = r#"{
 "#;
 
 const MAIN_TSX: &str = r#"import { createInertiaApp } from "@inertiajs/react";
-import { createRoot } from "react-dom/client";
 
-// No `resolve`: the BLOK Vite plugin (through @inertiajs/vite) finds src/pages/**/*.tsx.
-void createInertiaApp({
-  setup({ el, App, props }) {
-    if (el) createRoot(el).render(<App {...props} />);
-  },
-});
+// No `resolve`: the BLOK Vite plugin (through @inertiajs/vite) finds src/pages/**/*.tsx. No
+// `setup` either: Inertia mounts the app itself, and hydrates a page the server rendered (SSR)
+// rather than rendering it again.
+void createInertiaApp({});
 "#;
 
 const HOME_TSX: &str = r#"// The props are what workflows/v1/home/home.json returns (`BlokPages["Home"]`, .blok/pages.d.ts).
@@ -248,6 +245,11 @@ pub(crate) async fn stop_dev(child: Option<tokio::process::Child>, project_dir: 
     let dev = std::fs::read_to_string(&descriptor).is_ok_and(|t| t.contains("\"mode\": \"dev\""));
     if dev {
         let _ = std::fs::remove_file(descriptor);
+    }
+    // Likewise the SSR URL Vite wrote for itself: `serve` would post every page to a Vite that is gone.
+    let ssr_url = project_dir.join("public/.blok-ssr-url");
+    if std::fs::read_to_string(&ssr_url).is_ok_and(|t| t.contains("/__inertia_ssr")) {
+        let _ = std::fs::remove_file(ssr_url);
     }
 }
 
@@ -677,6 +679,8 @@ Bun.serve({
         std::fs::create_dir_all(dir.join("public")).unwrap();
         let descriptor = dir.join("public/.blok-vite.json");
         std::fs::write(&descriptor, "{\n  \"mode\": \"dev\"\n}").unwrap();
+        let ssr_url = dir.join("public/.blok-ssr-url");
+        std::fs::write(&ssr_url, "http://localhost:5173/__inertia_ssr").unwrap();
         stop_dev(None, &dir).await;
         assert!(descriptor.exists(), "no client was started");
         let pidfile = dir.join("vite.pid");
@@ -700,6 +704,7 @@ Bun.serve({
             "the child's own child outlived it"
         );
         assert!(!descriptor.exists());
+        assert!(!ssr_url.exists(), "the dev SSR URL went with Vite");
         std::fs::write(&descriptor, "{\n  \"mode\": \"build\"\n}").unwrap();
         let child = spawn_group(&mut tokio::process::Command::new("true")).unwrap();
         stop_dev(Some(child), &dir).await;

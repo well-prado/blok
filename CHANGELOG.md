@@ -11,6 +11,43 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **`"response": { "location": "https://.." }` leaves the site.** A payment page or an OAuth
+  provider: an Inertia visit gets 409 with `X-Inertia-Location` (its XHR cannot follow a redirect
+  to another origin), anything else 302, or 303 after PUT, PATCH or DELETE. `redirect` stays a
+  path on this site.
+- **blok.json `inertia.login`.** An `auth: required` page route sends a visitor who is not
+  signed in there, instead of a raw JSON 401. Without it a refused page renders `errorPage`, or
+  plain HTML, like a failed one.
+- **`sharedProps` in the page object** (Inertia v3), listing the `inertia.share` props a page
+  carries.
+
+### Fixed
+
+- **`blokctl dev` reads the session cookie.** A page app signs in with the `blok_session` cookie;
+  dev only read `Authorization: Bearer dev:<id>`, so no page app could log in under `dev`. It now
+  takes `dev:<id>` from the cookie too and, with `BLOK_JWT_SECRET` set, the real tokens `serve`
+  takes.
+- **A form missing fields gets an error under each.** A request missing body fields a step needs
+  went back with one `errors.invalid_input`; each missing field now gets `errors.<field>`.
+- **A page app's `public/`.** It no longer answers an unknown path with the `index.html` its Vite
+  build leaves (the client's dev entry, which renders a blank page): a browser gets a 404. No app
+  serves hidden files (`.blok-ssr-url`, `.vite/`) from `public/` any more, `.well-known/` aside.
+- **`${request.body.x} == null` no longer types the field as null**, which made `blokctl check`
+  refuse a guard followed by a step that needs the field.
+- **SSR pages hydrate.** `blokctl add spa` writes `createInertiaApp({})` with no `setup`, so
+  Inertia hydrates a page the server rendered instead of rendering it again.
+- **The flash cookie is signed with a key derived from the JWT secret**, not the secret itself.
+
+### Upgrade
+
+- A page app whose login page sets a session cookie can add `"inertia": { "login": "/login" }` to
+  blok.json, and use `"response": { "location": .. }` for a redirect off the site.
+- An app made with `blokctl add spa` and SSR (`client/src/ssr.tsx`) hydrates once
+  `client/src/main.tsx` is `void createInertiaApp({});` (no `setup`).
+- Flash cookies set before the upgrade are not read after it (they last 5 minutes).
+
 ## [3.0.0-beta.10] — 2026-12-20
 
 One fix: a route that never reads `${request.ip}` keeps no caller address in its runs.

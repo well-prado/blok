@@ -946,10 +946,9 @@ impl Engine {
                 .map(|path| path.join("."))
                 .collect();
             if !missing.is_empty() {
-                return Err(BlokError::invalid_input(
-                    format!("The request is missing: {}.", missing.join(", ")),
-                    &wf.id,
-                ));
+                let msg = format!("The request is missing: {}.", missing.join(", "));
+                return Err(BlokError::invalid_input(msg, &wf.id)
+                    .with_details(serde_json::json!({ "missing": missing })));
             }
         }
 
