@@ -1,0 +1,710 @@
+//! Workflow verification (ADR 0041): checks that follow every path of a workflow's IR, run by
+//! `blokctl check` as warnings (errors under blok.json `"verify": "strict"`).
+//!
+//! The IR is finite and data-only, so these checks are exact over it and cost a node's author
+//! nothing, whatever language the nodes are written in. Paths are followed by a forward walk:
+//! each `if`/`else` branch is walked on its own and the states are joined where the branches
+//! meet, so a finding names the branch it came from without enumerating every combination.
+//!
+//! Rules (each finding carries its rule id, which blok.json `"verifyAllow"` can accept per
+//! workflow):
+//! - `no-undo`: a step with an outside effect (anything but `db` or a `*.read` effect, and not an
+//!   `http/request@1` GET) runs, a later step on the same path can fail with a declared error
+//!   that is not retryable (or a `fail` entry fails, or a `wait` times out), neither handles it
+//!   with `onError`, and the effect step has no `undo`: a failed run leaves the effect behind.
+//!   A `fail` whose `if` reads the effect step's own output is its reaction to that step, and
+//!   is not counted.
+//! - `money-guard`: a workflow that moves money (a node with effect `payment` or `money`, here
+//!   or in a workflow it calls) is served by an `http` trigger without `idempotency.required`
+//!   and `rateLimit`, or by an `mcp` trigger that is not `idempotent` (ADR 0028).
+//! - `wait-forever`: a `wait` for an event without `timeout`: that path may never end.
+//! - `unreachable`: entries after a `fail` with no `if` never run.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+
+use crate::contract::NodeContract;
+use crate::ir::{Branch, Entry, Step, Workflow};
+
+pub const RULE_NO_UNDO: &str = "no-undo";
+pub const RULE_MONEY_GUARD: &str = "money-guard";
+pub const RULE_WAIT_FOREVER: &str = "wait-forever";
+pub const RULE_UNREACHABLE: &str = "unreachable";
+
+/// Effects a database transaction or a re-read leaves nothing behind for; any `<kind>.read`
+/// (`http.read`, `network.read`) is a read too.
+const LOCAL_EFFECTS: &[&str] = &["db", "db.read", "read"];
+
+fn is_outside(effect: &str) -> bool {
+    !LOCAL_EFFECTS.contains(&effect)
+        && effect
+            .rsplit_once('.')
+            .is_none_or(|(_, kind)| kind != "read")
+}
+
+/// The built-in HTTP node: a `GET` or `HEAD` it sends changes nothing.
+const HTTP_NODE: &str = "http/request@1";
+/// Effects that move money.
+const MONEY_EFFECTS: &[&str] = &["payment", "money"];
+
+/// One finding of the verifier.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Finding {
+    pub workflow: String,
+    pub rule: &'static str,
+    /// The path in the workflow's own words: the branches taken and the steps involved.
+    pub path: String,
+    pub message: String,
+}
+
+impl std::fmt::Display for Finding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} [{}] {}: {}",
+            self.workflow, self.rule, self.path, self.message
+        )
+    }
+}
+
+/// What a step's unit can do, as far as the verifier cares.
+#[derive(Debug, Clone, Default)]
+struct UnitInfo {
+    /// Effects that outlive a failed run.
+    outside: Vec<String>,
+    /// Declared error codes it can fail with.
+    errors: Vec<String>,
+    moves_money: bool,
+}
+
+/// Verifies every workflow; findings are sorted by workflow, then rule.
+pub fn verify_workflows(
+    workflows: &[(String, Workflow)],
+    contracts: &BTreeMap<String, NodeContract>,
+) -> Vec<Finding> {
+    let units = Units::new(workflows, contracts);
+    let mut findings = Vec::new();
+    for (id, workflow) in workflows {
+        let mut walker = Walker {
+            workflow: id,
+            units: &units,
+            findings: Vec::new(),
+            seen: BTreeSet::new(),
+            later: BTreeMap::new(),
+        };
+        walker.walk(&workflow.steps, &Trail::default(), Vec::new());
+        findings.extend(walker.finish());
+        findings.extend(money_guard(id, workflow, &units));
+    }
+    findings.sort();
+    findings.dedup();
+    findings
+}
+
+/// Unit info for nodes (from contracts) and workflows used as steps (from their own steps).
+struct Units<'a> {
+    contracts: &'a BTreeMap<String, NodeContract>,
+    workflows: BTreeMap<&'a str, &'a Workflow>,
+    memo: std::cell::RefCell<BTreeMap<String, UnitInfo>>,
+}
+
+impl<'a> Units<'a> {
+    fn new(
+        workflows: &'a [(String, Workflow)],
+        contracts: &'a BTreeMap<String, NodeContract>,
+    ) -> Self {
+        Self {
+            contracts,
+            workflows: workflows.iter().map(|(id, w)| (id.as_str(), w)).collect(),
+            memo: std::cell::RefCell::new(BTreeMap::new()),
+        }
+    }
+
+    fn info(&self, id: &str) -> UnitInfo {
+        if let Some(contract) = self.contracts.get(id) {
+            return contract_info(contract);
+        }
+        if let Some(known) = self.memo.borrow().get(id) {
+            return known.clone();
+        }
+        let Some(workflow) = self.workflows.get(id) else {
+            return UnitInfo::default();
+        };
+        // Seed the memo first, so a circle of workflows ends (`check` reports the circle).
+        self.memo
+            .borrow_mut()
+            .insert(id.to_owned(), UnitInfo::default());
+        let mut info = UnitInfo::default();
+        self.collect(&workflow.steps, &mut info);
+        info.outside.sort();
+        info.outside.dedup();
+        info.errors.sort();
+        info.errors.dedup();
+        self.memo.borrow_mut().insert(id.to_owned(), info.clone());
+        info
+    }
+
+    fn collect(&self, entries: &[Entry], into: &mut UnitInfo) {
+        for entry in entries {
+            match entry {
+                Entry::Step(step) => {
+                    let inner = self.info(&step.node);
+                    into.moves_money |= inner.moves_money;
+                    if step.on_error.is_none() {
+                        into.errors.extend(step_errors(step, &inner));
+                    }
+                    if step.undo.is_none() {
+                        into.outside.extend(inner.outside);
+                    }
+                }
+                Entry::Fail(fail) => into.errors.push(fail.fail.clone()),
+                Entry::Wait(wait) if wait.wait.event.is_some() && wait.wait.timeout.is_some() => {
+                    into.errors.push("wait_timeout".to_owned());
+                }
+                Entry::Wait(_) => {}
+                Entry::Transaction(tx) => self.collect(&tx.steps, into),
+                Entry::Parallel { parallel } => self.collect(parallel, into),
+                Entry::Conditions { conditions } => {
+                    for branch in conditions {
+                        let (Branch::If { steps, .. } | Branch::Else { steps }) = branch;
+                        self.collect(steps, into);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn contract_info(contract: &NodeContract) -> UnitInfo {
+    UnitInfo {
+        outside: contract
+            .effects
+            .iter()
+            .filter(|e| is_outside(e))
+            .cloned()
+            .collect(),
+        // A retryable code retries the durable run (ADR 0022), so the run does not end on it.
+        errors: contract
+            .all_error_codes()
+            .into_iter()
+            .filter(|code| !contract.retryable.contains(code))
+            .collect(),
+        moves_money: contract
+            .effects
+            .iter()
+            .any(|e| MONEY_EFFECTS.contains(&e.as_str())),
+    }
+}
+
+/// The errors a step can fail with: its unit's, less `sql_expect_failed` when the step sets no
+/// `expect` (ADR 0027), as the checker counts them.
+fn step_errors(step: &Step, info: &UnitInfo) -> Vec<String> {
+    info.errors
+        .iter()
+        .filter(|code| *code != "sql_expect_failed" || step.inputs.contains_key("expect"))
+        .cloned()
+        .collect()
+}
+
+/// The branches taken to reach a point, in the workflow's words.
+#[derive(Debug, Clone, Default)]
+struct Trail(Vec<String>);
+
+impl Trail {
+    fn with(&self, part: String) -> Self {
+        let mut parts = self.0.clone();
+        parts.push(part);
+        Self(parts)
+    }
+
+    /// The part of this trail after `prefix` (the branches shared with it dropped).
+    fn after(&self, prefix: &Self) -> Self {
+        let shared = self
+            .0
+            .iter()
+            .zip(&prefix.0)
+            .take_while(|(a, b)| a == b)
+            .count();
+        Self(self.0[shared..].to_vec())
+    }
+
+    fn show(&self, last: &str) -> String {
+        let mut parts = self.0.clone();
+        parts.push(last.to_owned());
+        parts.join(" -> ")
+    }
+}
+
+/// A step with an outside effect and no undo, still open on the current path.
+#[derive(Debug, Clone)]
+struct Pending {
+    step: String,
+    effects: Vec<String>,
+    trail: Trail,
+}
+
+struct Walker<'a> {
+    workflow: &'a str,
+    units: &'a Units<'a>,
+    findings: Vec<Finding>,
+    seen: BTreeSet<(String, String, String)>,
+    /// Failure points counted after the first, by effect step.
+    later: BTreeMap<String, usize>,
+}
+
+impl Walker<'_> {
+    /// Walks `entries` from `pending`; the pending effects where the list ends, or `None` when
+    /// every path through it ends in a `fail`.
+    fn walk(
+        &mut self,
+        entries: &[Entry],
+        trail: &Trail,
+        mut pending: Vec<Pending>,
+    ) -> Option<Vec<Pending>> {
+        for (index, entry) in entries.iter().enumerate() {
+            let Some(after) = self.entry(entry, trail, pending) else {
+                if let Some(next) = entries.get(index + 1) {
+                    self.unreachable(trail, next);
+                }
+                return None;
+            };
+            pending = after;
+        }
+        Some(pending)
+    }
+
+    fn entry(
+        &mut self,
+        entry: &Entry,
+        trail: &Trail,
+        pending: Vec<Pending>,
+    ) -> Option<Vec<Pending>> {
+        match entry {
+            Entry::Step(step) => Some(self.step(step, trail, pending)),
+            Entry::Fail(fail) => {
+                let at = format!("fail \"{}\"", fail.fail);
+                let codes = std::slice::from_ref(&fail.fail);
+                self.fails(&pending, trail, &at, codes, fail.condition.as_deref());
+                fail.condition.as_ref().map(|_| pending)
+            }
+            Entry::Wait(wait) => {
+                let name = wait.name.clone().unwrap_or_else(|| "wait".to_owned());
+                if let Some(event) = &wait.wait.event {
+                    if wait.wait.timeout.is_some() {
+                        let at = format!("wait \"{name}\"");
+                        self.fails(&pending, trail, &at, &["wait_timeout".to_owned()], None);
+                    } else {
+                        self.push(
+                            RULE_WAIT_FOREVER,
+                            trail.show(&format!("wait \"{name}\"")),
+                            format!(
+                                "waits for event \"{event}\" with no \"timeout\", so this path may never end; give the wait a timeout"
+                            ),
+                        );
+                    }
+                }
+                Some(pending)
+            }
+            Entry::Transaction(tx) => {
+                let inner = trail.with(format!("transaction \"{}\"", tx.transaction));
+                self.walk(&tx.steps, &inner, pending)
+            }
+            Entry::Parallel { parallel } => self.walk(parallel, trail, pending),
+            Entry::Conditions { conditions } => self.branches(conditions, trail, pending),
+        }
+    }
+
+    fn branches(
+        &mut self,
+        conditions: &[Branch],
+        trail: &Trail,
+        pending: Vec<Pending>,
+    ) -> Option<Vec<Pending>> {
+        let mut joined: Option<Vec<Pending>> = None;
+        let mut has_else = false;
+        for branch in conditions {
+            let (label, steps) = match branch {
+                Branch::If { condition, steps } => (format!("if {condition}"), steps),
+                Branch::Else { steps } => {
+                    has_else = true;
+                    ("else".to_owned(), steps)
+                }
+            };
+            if let Some(after) = self.walk(steps, &trail.with(label), pending.clone()) {
+                joined = Some(join(joined.unwrap_or_default(), after));
+            }
+        }
+        if !has_else {
+            joined = Some(join(joined.unwrap_or_default(), pending));
+        }
+        joined
+    }
+
+    fn step(&mut self, step: &Step, trail: &Trail, pending: Vec<Pending>) -> Vec<Pending> {
+        let mut info = self.units.info(&step.node);
+        if reads_only(step) {
+            info.outside.clear();
+        }
+        let at = format!("step \"{}\"", step.name);
+        let skipped = step.condition.as_ref().map(|_| pending.clone());
+        let mut after = pending;
+        match &step.on_error {
+            Some(handler) => {
+                let inner = trail.with(format!("{at} fails, onError"));
+                after = self.walk(handler, &inner, after.clone()).unwrap_or(after);
+            }
+            None => self.fails(&after, trail, &at, &step_errors(step, &info), None),
+        }
+        if step.undo.is_none() && !info.outside.is_empty() {
+            after.push(Pending {
+                step: step.name.clone(),
+                effects: info.outside,
+                trail: trail.clone(),
+            });
+        }
+        match skipped {
+            Some(not_run) => join(after, not_run),
+            None => after,
+        }
+    }
+
+    /// A failure point: every open effect on the path gets a `no-undo` finding, the first
+    /// failure point after it in full and the others counted. A `fail` whose `if` reads the
+    /// effect step's own output reacts to that step's outcome, so it is not counted against it.
+    fn fails(
+        &mut self,
+        pending: &[Pending],
+        trail: &Trail,
+        at: &str,
+        codes: &[String],
+        condition: Option<&str>,
+    ) {
+        let Some(code) = codes.first() else {
+            return;
+        };
+        let more = if codes.len() > 1 {
+            format!(" (or {} more)", codes.len() - 1)
+        } else {
+            String::new()
+        };
+        for open in pending {
+            let reacts = condition.is_some_and(|c| c.contains(&format!("${{{}.", open.step)));
+            if reacts
+                || !self
+                    .seen
+                    .insert((open.step.clone(), at.to_owned(), String::new()))
+            {
+                continue;
+            }
+            if let Some(count) = self.later.get_mut(&open.step) {
+                *count += 1;
+                continue;
+            }
+            self.later.insert(open.step.clone(), 0);
+            let path = format!(
+                "{} -> {}",
+                open.trail.show(&format!(
+                    "step \"{}\" ({})",
+                    open.step,
+                    open.effects.join(", ")
+                )),
+                trail.after(&open.trail).show(at)
+            );
+            self.push(
+                RULE_NO_UNDO,
+                path,
+                format!(
+                    "{at} can fail with \"{code}\"{more} after step \"{}\" did {}, and \"{}\" has no undo: give it an \"undo\", handle the error with \"onError\", or move the effect after the steps that can fail",
+                    open.step,
+                    open.effects.join(", "),
+                    open.step
+                ),
+            );
+        }
+    }
+
+    /// Adds "(and N more failure points)" to each `no-undo` finding that had more.
+    fn finish(mut self) -> Vec<Finding> {
+        for finding in &mut self.findings {
+            if finding.rule != RULE_NO_UNDO {
+                continue;
+            }
+            let step = finding
+                .message
+                .split("after step \"")
+                .nth(1)
+                .and_then(|rest| rest.split('"').next())
+                .unwrap_or_default()
+                .to_owned();
+            if let Some(count) = self.later.get(&step).filter(|n| **n > 0) {
+                let _ = write!(
+                    finding.message,
+                    " ({count} more failure point(s) follow it)"
+                );
+            }
+        }
+        self.findings
+    }
+
+    fn unreachable(&mut self, trail: &Trail, next: &Entry) {
+        self.push(
+            RULE_UNREACHABLE,
+            trail.show(&describe(next)),
+            "a fail with no \"if\" comes before it, so it never runs".to_owned(),
+        );
+    }
+
+    fn push(&mut self, rule: &'static str, path: String, message: String) {
+        self.findings.push(Finding {
+            workflow: self.workflow.to_owned(),
+            rule,
+            path,
+            message,
+        });
+    }
+}
+
+/// An `http/request@1` step whose `method` is a literal `GET` or `HEAD` (or unset: `GET`).
+fn reads_only(step: &Step) -> bool {
+    step.node == HTTP_NODE
+        && step
+            .inputs
+            .iter()
+            .find(|(key, _)| key.as_str() == "method")
+            .map(|(_, value)| value)
+            .is_none_or(|m| {
+                m.as_str().is_some_and(|m| {
+                    m.eq_ignore_ascii_case("get") || m.eq_ignore_ascii_case("head")
+                })
+            })
+}
+
+fn describe(entry: &Entry) -> String {
+    match entry {
+        Entry::Step(step) => format!("step \"{}\"", step.name),
+        Entry::Fail(fail) => format!("fail \"{}\"", fail.fail),
+        Entry::Wait(wait) => format!("wait \"{}\"", wait.name.as_deref().unwrap_or("wait")),
+        Entry::Transaction(tx) => format!("transaction \"{}\"", tx.transaction),
+        Entry::Parallel { .. } => "parallel".to_owned(),
+        Entry::Conditions { .. } => "conditions".to_owned(),
+    }
+}
+
+/// Joins the open effects of two paths that meet.
+fn join(mut a: Vec<Pending>, b: Vec<Pending>) -> Vec<Pending> {
+    for open in b {
+        if !a.iter().any(|known| known.step == open.step) {
+            a.push(open);
+        }
+    }
+    a
+}
+
+fn money_guard(id: &str, workflow: &Workflow, units: &Units<'_>) -> Vec<Finding> {
+    let mut info = UnitInfo::default();
+    units.collect(&workflow.steps, &mut info);
+    let Some(trigger) = workflow.trigger.as_ref().filter(|_| info.moves_money) else {
+        return Vec::new();
+    };
+    let mut missing = Vec::new();
+    if let Some(http) = &trigger.http {
+        if !http.idempotency.as_ref().is_some_and(|i| i.required) {
+            missing.push("\"idempotency\": { \"required\": true }");
+        }
+        if http.rate_limit.is_none() {
+            missing.push("\"rateLimit\"");
+        }
+    }
+    if let Some(mcp) = &trigger.mcp {
+        if !mcp.idempotent {
+            missing.push("mcp \"idempotent\": true");
+        }
+        if mcp.rate_limit.is_none() {
+            missing.push("mcp \"rateLimit\"");
+        }
+    }
+    if missing.is_empty() {
+        return Vec::new();
+    }
+    vec![Finding {
+        workflow: id.to_owned(),
+        rule: RULE_MONEY_GUARD,
+        path: "trigger".to_owned(),
+        message: format!(
+            "this workflow moves money (a node with effect payment or money) but its trigger lacks {} (ADR 0028)",
+            missing.join(" and ")
+        ),
+    }]
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::schema::JsonSchema;
+
+    fn contract(id: &str, effects: &[&str], errors: &[&str]) -> (String, NodeContract) {
+        let any = JsonSchema::object(BTreeMap::new(), vec![]);
+        let mut c = NodeContract::new(id, any.clone(), any);
+        c.effects = effects.iter().map(|e| (*e).to_owned()).collect();
+        c.errors = errors.iter().map(|e| (*e).to_owned()).collect();
+        (id.to_owned(), c)
+    }
+
+    fn contracts() -> BTreeMap<String, NodeContract> {
+        BTreeMap::from([
+            contract("psp/charge@1", &["network", "payment"], &["card_declined"]),
+            contract("shop/reserve@1", &["db"], &["out_of_stock"]),
+            contract("mail/send@1", &["email"], &[]),
+        ])
+    }
+
+    fn run(raw: Value) -> Vec<Finding> {
+        let workflow: Workflow = serde_json::from_value(raw).unwrap_or_else(|_| Workflow {
+            schema: None,
+            name: "broken".to_owned(),
+            description: None,
+            version: None,
+            trigger: None,
+            steps: Vec::new(),
+            result: None,
+            response: None,
+        });
+        verify_workflows(&[("workflows/pay@1".to_owned(), workflow)], &contracts())
+    }
+
+    const NONE: Vec<Finding> = Vec::new();
+
+    fn rules(findings: &[Finding]) -> Vec<&'static str> {
+        findings.iter().map(|f| f.rule).collect()
+    }
+
+    const GUARDED: &str = r#"{ "http": { "method": "POST", "path": "/pay",
+        "errors": { "card_declined": 402, "out_of_stock": 409 },
+        "idempotency": { "required": true }, "rateLimit": { "limit": 10, "per": "1m" } } }"#;
+
+    fn guarded() -> Value {
+        serde_json::from_str(GUARDED).unwrap_or(Value::Null)
+    }
+
+    #[test]
+    fn an_effect_before_a_failing_step_needs_an_undo() {
+        let steps = json!([
+            { "name": "charge", "node": "psp/charge@1" },
+            { "name": "reserve", "node": "shop/reserve@1" }
+        ]);
+        let found = run(json!({ "name": "pay", "trigger": guarded(), "steps": steps }));
+        assert_eq!(rules(&found), [RULE_NO_UNDO]);
+        assert!(
+            found[0]
+                .path
+                .contains("step \"charge\" (network, payment) -> step \"reserve\"")
+        );
+        assert!(found[0].message.contains("out_of_stock"));
+
+        let fixed = json!([
+            { "name": "charge", "node": "psp/charge@1", "undo": [{ "name": "refund", "node": "mail/send@1" }] },
+            { "name": "reserve", "node": "shop/reserve@1" }
+        ]);
+        assert_eq!(
+            run(json!({ "name": "pay", "trigger": guarded(), "steps": fixed })),
+            NONE
+        );
+        let reordered = json!([
+            { "name": "reserve", "node": "shop/reserve@1" },
+            { "name": "charge", "node": "psp/charge@1" }
+        ]);
+        assert_eq!(
+            run(json!({ "name": "pay", "trigger": guarded(), "steps": reordered })),
+            NONE
+        );
+    }
+
+    #[test]
+    fn a_branch_is_named_in_the_path_and_on_error_handles_the_failure() {
+        let steps = json!([
+            { "conditions": [ { "if": "${request.body.notify}", "steps": [ { "name": "mail", "node": "mail/send@1" } ] } ] },
+            { "fail": "too_late", "if": "${request.body.late}" }
+        ]);
+        let found = run(json!({ "name": "n", "steps": steps }));
+        assert_eq!(rules(&found), [RULE_NO_UNDO]);
+        assert!(
+            found[0]
+                .path
+                .starts_with("if ${request.body.notify} -> step \"mail\""),
+            "{}",
+            found[0].path
+        );
+
+        let handled = json!([
+            { "name": "mail", "node": "mail/send@1" },
+            { "name": "reserve", "node": "shop/reserve@1", "onError": [ { "name": "log", "node": "shop/reserve@1", "onError": [] } ] }
+        ]);
+        assert_eq!(run(json!({ "name": "n", "steps": handled })), NONE);
+    }
+
+    #[test]
+    fn money_routes_need_idempotency_and_a_rate_limit() {
+        let steps = json!([{ "name": "charge", "node": "psp/charge@1" }]);
+        let bare = json!({ "http": { "method": "POST", "path": "/pay", "errors": { "card_declined": 402 } } });
+        let found = run(json!({ "name": "pay", "trigger": bare, "steps": steps }));
+        assert_eq!(rules(&found), [RULE_MONEY_GUARD]);
+        assert!(found[0].message.contains("idempotency") && found[0].message.contains("rateLimit"));
+        assert_eq!(
+            run(json!({ "name": "pay", "trigger": guarded(), "steps": steps })),
+            NONE
+        );
+    }
+
+    #[test]
+    fn a_wait_without_timeout_and_code_after_a_fail_are_reported() {
+        let steps = json!([
+            { "name": "approval", "wait": { "event": "approved" } },
+            { "fail": "nope" },
+            { "name": "never", "node": "mail/send@1" }
+        ]);
+        let found = run(json!({ "name": "w", "steps": steps }));
+        assert_eq!(rules(&found), [RULE_UNREACHABLE, RULE_WAIT_FOREVER]);
+        assert!(found[0].path.ends_with("step \"never\""));
+        let timed =
+            json!([{ "name": "approval", "wait": { "event": "approved", "timeout": "1d" } }]);
+        assert_eq!(run(json!({ "name": "w", "steps": timed })), NONE);
+    }
+
+    #[test]
+    fn a_called_workflow_brings_its_effects_and_errors() {
+        let inner: Workflow = serde_json::from_value(json!({ "name": "charge",
+            "steps": [{ "name": "charge", "node": "psp/charge@1" }] }))
+        .unwrap_or_else(|_| unreachable_workflow());
+        let outer: Workflow =
+            serde_json::from_value(json!({ "name": "checkout", "trigger": guarded(),
+            "steps": [
+                { "name": "pay", "node": "workflows/charge@1" },
+                { "name": "reserve", "node": "shop/reserve@1" }
+            ] }))
+            .unwrap_or_else(|_| unreachable_workflow());
+        let found = verify_workflows(
+            &[
+                ("workflows/charge@1".to_owned(), inner),
+                ("workflows/checkout@1".to_owned(), outer),
+            ],
+            &contracts(),
+        );
+        assert_eq!(rules(&found), [RULE_NO_UNDO]);
+        assert_eq!(found[0].workflow, "workflows/checkout@1");
+    }
+
+    fn unreachable_workflow() -> Workflow {
+        Workflow {
+            schema: None,
+            name: "x".to_owned(),
+            description: None,
+            version: None,
+            trigger: None,
+            steps: Vec::new(),
+            result: None,
+            response: None,
+        }
+    }
+}
