@@ -179,3 +179,30 @@ async fn behind_an_edge_only_requests_with_its_secret_header_pass() {
         assert_eq!(res.headers()["x-content-type-options"], "nosniff", "{path}");
     }
 }
+
+#[tokio::test]
+async fn another_sites_page_cannot_write_to_studio_with_the_browsers_cookie() {
+    let store = Arc::new(MemoryStore::new());
+    let (engine, shapes) = EngineBuilder::new().build().unwrap();
+    let app = BlokServerBuilder::new(Arc::new(engine), vec![], shapes)
+        .journal(Arc::clone(&store) as Arc<dyn RunJournal>)
+        .trace_store(store as Arc<dyn TraceStore>)
+        .config(ServerConfig {
+            studio_require_auth: true,
+            enforce_runtime_readiness: false,
+            ..ServerConfig::default()
+        })
+        .authenticator(Arc::new(Tokens))
+        .build()
+        .unwrap()
+        .into_router();
+    let req = Request::builder()
+        .method("POST")
+        .uri("/__blok/api/runs/run_1/signals/go")
+        .header("cookie", "blok_session=t")
+        .header("sec-fetch-site", "same-site")
+        .body(Body::empty())
+        .unwrap();
+    let res = app.oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+}

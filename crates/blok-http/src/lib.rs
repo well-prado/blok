@@ -13,7 +13,8 @@ pub mod signature;
 
 pub use handler::{
     AnswerOptions, Authenticator, HeaderValue, HttpAnswer, HttpBinding, HttpRequest, answer,
-    build_request_payload, http_binding, parse_cookie_header, validate_auth_bindings,
+    build_request_payload, cross_site_cookie_use, cross_site_cookie_write, http_binding,
+    parse_cookie_header, validate_auth_bindings,
 };
 pub use idempotency::{
     IdempotencyKeys, IdempotencyPolicy, KeySlot, REPLAYED_HEADER, validate_idempotency_bindings,

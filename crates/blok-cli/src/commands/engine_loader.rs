@@ -78,6 +78,7 @@ pub(crate) async fn build_project_engine(
     logger: Option<Arc<dyn Logger>>,
     workers: &SharedWorkers,
     jwt_secret: Option<&str>,
+    outbound: Outbound,
 ) -> Result<AssembledProjectEngine, BlokError> {
     let secret_store = load_secret_store(project_dir, jwt_secret)?;
     let mut builder = EngineBuilder::new();
@@ -96,7 +97,45 @@ pub(crate) async fn build_project_engine(
     if let Some(log) = logger {
         builder = builder.logger(log);
     }
-    assemble_engine(project_dir, project, builder, secret_store, workers).await
+    assemble_engine(
+        project_dir,
+        project,
+        builder,
+        secret_store,
+        workers,
+        outbound,
+    )
+    .await
+}
+
+/// Where `http/request@1` may send: anywhere (`dev`, `run`, `test`), or, under `serve`, nowhere
+/// inside the server's own network but the project's services (`BLOK_HTTP_ALLOW_PRIVATE=1`
+/// opens it again).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Outbound {
+    Open,
+    Guarded,
+}
+
+impl Outbound {
+    /// `Guarded` in production unless `allow_private` (`BLOK_HTTP_ALLOW_PRIVATE`) is 1 or true.
+    pub(crate) fn for_server(production: bool, allow_private: Option<&str>) -> Self {
+        let opened = allow_private.is_some_and(|v| matches!(v.trim(), "1" | "true"));
+        if production && !opened {
+            Self::Guarded
+        } else {
+            Self::Open
+        }
+    }
+
+    fn client(self, services: &BTreeMap<String, String>) -> blok_server::ReqwestHttpClient {
+        match self {
+            Self::Open => blok_server::ReqwestHttpClient::new(),
+            Self::Guarded => blok_server::ReqwestHttpClient::guarded(
+                blok_server::OutboundGuard::trusting(services.values()),
+            ),
+        }
+    }
 }
 
 /// Registers the project's nodes and workflows on `builder`, with `secrets` as its connection
@@ -108,16 +147,18 @@ pub(crate) async fn assemble_engine(
     builder: EngineBuilder,
     secrets: MemorySecretStore,
     workers: &SharedWorkers,
+    outbound: Outbound,
 ) -> Result<AssembledProjectEngine, BlokError> {
     let loaded = load_project_units(project_dir)?;
+    let services = project.service_urls(std::env::vars());
     let mut builder = builder
         .redact_keys(&project.redact)
         .env(project.workflow_env(std::env::vars()))
         .secrets(Arc::new(secrets) as Arc<dyn SecretStore>)
         .queries(loaded.queries.clone())
         .templates(loaded.templates.clone())
-        .http(Arc::new(blok_server::ReqwestHttpClient::new()))
-        .services(project.service_urls(std::env::vars()))
+        .http(Arc::new(outbound.client(&services)))
+        .services(services)
         .external_sql(Arc::new(blok_store_sql::ExternalDatabases::default()));
     let mut registered_ids = register_locked_wasi_nodes(project_dir, &mut builder)?;
     let grpc_contracts =
@@ -405,6 +446,7 @@ pub async fn cmd_run(
         None,
         &SharedWorkers::default(),
         None,
+        Outbound::Open,
     )
     .await?;
     let input: Value = serde_json::from_str(input_json)
@@ -565,6 +607,15 @@ fn register_locked_wasi_nodes(
 mod tests {
     use super::*;
 
+    #[test]
+    fn serve_guards_outbound_requests_unless_told_otherwise() {
+        assert_eq!(Outbound::for_server(true, None), Outbound::Guarded);
+        assert_eq!(Outbound::for_server(true, Some("0")), Outbound::Guarded);
+        assert_eq!(Outbound::for_server(true, Some("1")), Outbound::Open);
+        assert_eq!(Outbound::for_server(true, Some(" true ")), Outbound::Open);
+        assert_eq!(Outbound::for_server(false, None), Outbound::Open);
+    }
+
     #[tokio::test]
     async fn project_engine_exposes_only_public_and_declared_env_to_workflows() {
         let dir = std::env::temp_dir().join(format!("blok-env-allowlist-{}", std::process::id()));
@@ -585,6 +636,7 @@ mod tests {
             None,
             &SharedWorkers::default(),
             None,
+            Outbound::Open,
         )
         .await
         .unwrap();
