@@ -62,6 +62,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Security
 
+- **Behind Cloudflare, `rateLimit` and `${request.ip}` see the caller, not the edge.** The last
+  `X-Forwarded-For` entry was a Cloudflare edge address, so every caller that edge served shared
+  one bucket (one abuser could lock out a region; spreading over edges evaded the limit). With
+  `BLOK_ORIGIN_SECRET` set, a request that carries the edge's secret header is read by its
+  `CF-Connecting-IP`; without the secret that header is never trusted. Buckets are still per
+  replica.
 - **`http/request@1` and webhook deliveries no longer reach the server's own network.** A URL
   that comes from a caller (a webhook endpoint, an avatar) could reach cloud metadata
   (`169.254.169.254`, which hands out the app's managed identity token), loopback or a private
