@@ -27,6 +27,7 @@ members = [
     "crates/blok",
     "crates/blok-cloud-core",
     "crates/blok-agent",
+    "crates/blok-objects",
 ]
 # Third-party crates patched in place (see crates/vendor/README.md); not ours to lint.
 exclude = ["crates/vendor/sqlx-sqlite"]
@@ -62,6 +63,7 @@ blok-router = { path = "crates/blok-router", version = "3.0.0-beta.11" }
 blok = { path = "crates/blok", version = "3.0.0-beta.11" }
 blok-cloud-core = { path = "crates/blok-cloud-core", version = "3.0.0-beta.11" }
 blok-agent = { path = "crates/blok-agent", version = "3.0.0-beta.11" }
+blok-objects = { path = "crates/blok-objects", version = "3.0.0-beta.11", default-features = false }
 clap = { version = "4", features = ["derive"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 napi = { version = "2", default-features = false, features = ["napi8", "async", "tokio_rt", "serde-json"] }

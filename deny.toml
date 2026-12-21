@@ -33,8 +33,8 @@ deny = [
     { crate = "wasmtime", wrappers = ["blok-runtime-wasm", "wasmtime-wasi", "wasmtime-wasi-io", "wiggle"] },
     { crate = "tonic", wrappers = ["blok-proto", "blok-runtime-grpc", "blok-cli"] },
     { crate = "sqlx", wrappers = ["blok-store-sql"] },
-    { crate = "axum", wrappers = ["blok-triggers", "blok-server", "blok-cli", "blok-registry", "blok-agent", "tonic"] },
-    { crate = "reqwest", wrappers = ["blok-registry", "blok-server", "blok-cli", "blok-agent"] },
+    { crate = "axum", wrappers = ["blok-triggers", "blok-server", "blok-cli", "blok-registry", "blok-agent", "blok-objects", "tonic"] },
+    { crate = "reqwest", wrappers = ["blok-registry", "blok-server", "blok-cli", "blok-agent", "blok-objects"] },
 ]
 
 [advisories]

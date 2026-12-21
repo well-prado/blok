@@ -20,6 +20,7 @@ workspace = true
 [dependencies]
 blok-alerting.workspace = true
 blok-agent.workspace = true
+blok-objects = { workspace = true, features = ["server"] }
 blok-domain.workspace = true
 blok-engine.workspace = true
 blok-http.workspace = true
@@ -50,6 +51,10 @@ tokio.workspace = true
 tower.workspace = true
 
 [dev-dependencies]
+# The S3 tests (CLOUD-18): ETags, checksum trailers, folders of replicas.
+crc32fast.workspace = true
+md-5 = "0.11"
+tempfile = "3"
 # The edge tests (P1-7) talk TLS and HTTP to it as a client would.
 bytes.workspace = true
 http-body-util = "0.1.5"
