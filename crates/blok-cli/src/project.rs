@@ -311,6 +311,10 @@ pub struct LoadedProject {
     pub contracts: BTreeMap<String, NodeContract>,
     pub contract_paths: BTreeMap<String, PathBuf>,
     pub workflows: Vec<(String, Workflow)>,
+    /// Each workflow file, with the id of the workflow it holds.
+    pub workflow_files: BTreeMap<PathBuf, String>,
+    /// What read them, to read one again after an edit (`blokctl dev`).
+    pub workflow_reader: WorkflowReader,
     /// `queries/**/*.sql` by name (`portal/sales` for `queries/portal/sales.sql`).
     pub queries: BTreeMap<String, String>,
     /// `templates/**/*` by path (`emails/welcome.html`).
@@ -499,40 +503,94 @@ fn load_named_files(root: &Path, suffix: &str) -> Result<BTreeMap<String, String
 /// compiling (ADR 0023): its node paths name the project's nodes, `shop::create_order` for
 /// `shop/create-order@1`.
 fn load_workflows(project_dir: &Path, loaded: &mut LoadedProject) -> Result<(), BlokError> {
-    let config = BlokProjectConfig::load(project_dir).ok();
-    let (defaults, shared, providers) = config
-        .map(|p| (p.defaults, p.inertia.share, p.providers))
-        .unwrap_or_default();
-    // A node's Rust path (`shop::create_order`) and TypeScript path (`shop.createOrder`) never
-    // collide. shortcut: two ids with the same path (`a/b-c@1`, `a/b_c@1`): the later one wins.
-    let node_paths: BTreeMap<String, String> = loaded
-        .contracts
-        .keys()
-        .cloned()
-        .chain(blok_engine::system_contracts().into_iter().map(|c| c.id))
-        .flat_map(|id| {
-            let paths = [blok_lower::rust_path(&id), blok_lower::ts_path(&id)];
-            paths.map(|path| (path, id.clone()))
-        })
-        .collect();
+    loaded.workflow_reader = WorkflowReader::new(project_dir, loaded.contracts.keys());
+    for path in workflow_files(project_dir)? {
+        let Some((id, wf)) = loaded.workflow_reader.read(&path)? else {
+            continue;
+        };
+        if loaded.workflows.iter().any(|(taken, _)| *taken == id) {
+            let message = format!("{}: another workflow file is {id}", path.display());
+            return Err(BlokError::invalid_input(message, "cli.project"));
+        }
+        loaded.workflow_files.insert(path, id.clone());
+        loaded.workflows.push((id, wf));
+    }
+    Ok(())
+}
+
+/// Every workflow file: `workflows/**/*.json`, then `*.rs`, then `*.ts`.
+fn workflow_files(project_dir: &Path) -> Result<Vec<PathBuf>, BlokError> {
     let wf_root = project_dir.join("workflows");
     let mut wf_files = Vec::new();
     for suffix in [".json", ".rs", ".ts"] {
         collect_files_with_suffix(&wf_root, suffix, &mut wf_files)?;
     }
-    for path in wf_files {
-        let raw = std::fs::read_to_string(&path).map_err(|e| cli_io("read workflow", &e))?;
-        let Some((given_id, mut wf)) = read_workflow(&path, &raw, &node_paths, project_dir)? else {
-            continue;
+    Ok(wf_files)
+}
+
+/// Reads one workflow file with what `blok.json` adds to it (providers, default headers and
+/// HTTP errors, shared page props), as [`load_project_units`] does for each.
+#[derive(Debug, Clone, Default)]
+pub struct WorkflowReader {
+    project_dir: PathBuf,
+    /// A node's Rust path (`shop::create_order`) and TypeScript path (`shop.createOrder`), to
+    /// its id.
+    node_paths: BTreeMap<String, String>,
+    defaults: ProjectDefaultsConfig,
+    shared: BTreeMap<String, String>,
+    providers: BTreeMap<String, String>,
+}
+
+impl WorkflowReader {
+    /// A reader for the project's workflows, whose nodes are `contract_ids` and the system's.
+    pub fn new<'a>(project_dir: &Path, contract_ids: impl Iterator<Item = &'a String>) -> Self {
+        let config = BlokProjectConfig::load(project_dir).ok();
+        let (defaults, shared, providers) = config
+            .map(|p| (p.defaults, p.inertia.share, p.providers))
+            .unwrap_or_default();
+        // A node's Rust path and TypeScript path never collide. shortcut: two ids with the same
+        // path (`a/b-c@1`, `a/b_c@1`): the later one wins.
+        let node_paths = contract_ids
+            .cloned()
+            .chain(blok_engine::system_contracts().into_iter().map(|c| c.id))
+            .flat_map(|id| {
+                let paths = [blok_lower::rust_path(&id), blok_lower::ts_path(&id)];
+                paths.map(|path| (path, id.clone()))
+            })
+            .collect();
+        Self {
+            project_dir: project_dir.to_path_buf(),
+            node_paths,
+            defaults,
+            shared,
+            providers,
+        }
+    }
+
+    /// The workflow in `path` and its id; `None` for a `.ts` or `.rs` file that holds none.
+    pub fn read(&self, path: &Path) -> Result<Option<(String, Workflow)>, BlokError> {
+        let raw = std::fs::read_to_string(path).map_err(|e| cli_io("read workflow", &e))?;
+        let Some((given_id, mut wf)) =
+            read_workflow(path, &raw, &self.node_paths, &self.project_dir)?
+        else {
+            return Ok(None);
         };
-        blok_domain::resolve_providers(&mut wf, &providers);
+        blok_domain::resolve_providers(&mut wf, &self.providers);
+        self.apply_defaults(&mut wf);
+        let wf_root = self.project_dir.join("workflows");
+        let id =
+            given_id.unwrap_or_else(|| workflow_id(&workflow_key_from_path(&wf_root, path), &wf));
+        Ok(Some((id, wf)))
+    }
+
+    fn apply_defaults(&self, wf: &mut Workflow) {
         if let Some(http) = wf.trigger.as_mut().and_then(|t| t.http.as_mut()) {
-            for (code, status) in &defaults.http_errors {
+            for (code, status) in &self.defaults.http_errors {
                 http.errors.entry(code.clone()).or_insert(*status);
             }
-            if !defaults.response.is_empty() {
+            if !self.defaults.response.is_empty() {
                 let own = &mut wf.response.get_or_insert_default().headers;
-                for (name, value) in &defaults.response.headers {
+                for (name, value) in &self.defaults.response.headers {
                     if !own.keys().any(|k| k.eq_ignore_ascii_case(name)) {
                         own.insert(name.clone(), value.clone());
                     }
@@ -540,22 +598,14 @@ fn load_workflows(project_dir: &Path, loaded: &mut LoadedProject) -> Result<(), 
             }
         }
         if let Some(response) = wf.response.as_mut().filter(|r| r.page.is_some()) {
-            for (name, template) in &shared {
+            for (name, template) in &self.shared {
                 response
                     .share
                     .entry(name.clone())
                     .or_insert_with(|| template.clone());
             }
         }
-        let id =
-            given_id.unwrap_or_else(|| workflow_id(&workflow_key_from_path(&wf_root, &path), &wf));
-        if loaded.workflows.iter().any(|(taken, _)| *taken == id) {
-            let message = format!("{}: another workflow file is {id}", path.display());
-            return Err(BlokError::invalid_input(message, "cli.project"));
-        }
-        loaded.workflows.push((id, wf));
     }
-    Ok(())
 }
 
 /// Resolves the `$ref`s in every step's `output` schema, as in a contract; nowhere else, since

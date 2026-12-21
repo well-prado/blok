@@ -16,6 +16,7 @@ pub mod cloud_verify;
 pub mod deploy;
 pub mod deps;
 pub mod dev;
+pub(crate) mod dev_generation;
 pub(crate) mod dev_reload;
 pub(crate) mod dev_vm;
 pub(crate) mod dev_vm_bundle;

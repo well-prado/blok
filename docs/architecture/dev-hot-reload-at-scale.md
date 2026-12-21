@@ -49,9 +49,46 @@ At 1000 + 1000 (one run each): idle CPU 7.4 % before, 1.7 % after.
 - `schemas/`, `queries/` and `templates/` are watched (every file in them), and an edit there
   rebuilds the engine like a workflow edit.
 
+## Reloading only the edited workflow (BLOK-181)
+
+At 3000 workflows the whole-engine rebuild took about 600 ms (`blok: reloaded 3000 workflow(s)`),
+measured stage by stage: reading and parsing every contract and workflow about 190 ms,
+registering the nodes 40 ms, checking and sealing every workflow 145 ms, the HTTP surface 140 ms
+(75 ms of it writing the OpenAPI document) and dropping the previous router 30 ms.
+
+A batch of edits that touches only `workflows/` files now reloads only them
+(`dev_generation.rs`, `Engine::with_workflows`, `recheck_workflows`):
+
+- the edited files are read again; every other workflow is kept as it was parsed;
+- the edited workflows and every workflow that calls one (ADR 0035, transitively) are checked
+  again; the others keep their checked shape, and route, queue and tool conflicts are still
+  checked across all workflows;
+- those workflows get a new plan, every other plan is kept, and nodes, layers and the journal
+  are shared with the engine being replaced. A run that started before keeps its plan (ADR 0022);
+- the HTTP surface is rebuilt around the new engine, and the OpenAPI document is written when
+  `/openapi.json` is first asked for, not on every build. The old router is dropped off the
+  async workers.
+
+A contract or handler file added or removed, `schemas/`, `queries/`, `templates/`, a change to
+`blok.json`, `blok.lock` or `.blok/connections.secret.json`, and the first reload after a failed
+one still rebuild the whole engine.
+
+Same method (`bench.sh`, release build, same shared 4-core VM, 3 runs each; the reload is the
+`blok: reloaded ...` line, two per run):
+
+| N nodes + N workflows | | reload (median of 6) | workflow edit served | same workflow again |
+|---|---|---|---|---|
+| 300  | before | 55 ms | 613 ms | 271 ms |
+| 300  | after  | 6 ms | 322 ms | 215 ms |
+| 3000 | before | 603 ms | 1264 ms | 1190 ms |
+| 3000 | after  | 61 ms | 942 ms | 437 ms |
+
+What is left at 3000 grows with the project but is cheap per workflow: the axum router is built
+again for every route (about 15 ms for 3000 routes measured alone), conflicts are checked across
+every trigger, and the workflow list is copied (3 ms). The edit-to-served times are mostly the
+watcher: a 250 ms poll, a 150 ms settle, and up to 2 s for the first edit of a file at 3000 + 3000.
+
 ## Left for later
 
 - Native file notifications (inotify, FSEvents) would make idle CPU zero and the first edit as
   fast as the others; the `notify` crate is CC0-1.0, which `deny.toml` does not allow yet.
-- Rebuilding only the edited workflow instead of the whole engine would matter past a few
-  thousand workflows.

@@ -23,9 +23,8 @@ use blok_http::{
 };
 use blok_triggers::{
     AxumHttpConfig, McpConfig, McpServer, SystemBinaryProbe, build_http_router, mcp_axum_router,
-    openapi_router,
 };
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::metrics::{PrometheusMetricsRegistry, metrics_router};
 use crate::operator::{self, OperatorGuard, Secret};
@@ -84,10 +83,9 @@ impl Default for ServerConfig {
     }
 }
 
-/// Assembled server holding the Axum `Router`, `OpenAPI` document, and realtime hub.
+/// Assembled server holding the Axum `Router` and realtime hub.
 pub struct BlokServer {
     router: Router,
-    openapi: Value,
     realtime_hub: Arc<RealtimeHub>,
     bindings_count: usize,
     mcp_tools_count: usize,
@@ -111,10 +109,6 @@ impl BlokServer {
         self.router
     }
 
-    pub fn openapi(&self) -> &Value {
-        &self.openapi
-    }
-
     /// Returns the server's live WebSocket/SSE presence and pub/sub hub.
     pub fn realtime_hub(&self) -> &Arc<RealtimeHub> {
         &self.realtime_hub
@@ -125,9 +119,9 @@ impl BlokServer {
 pub struct BlokServerBuilder {
     config: ServerConfig,
     engine: Arc<Engine>,
-    workflows: Vec<(String, Workflow)>,
-    contracts: Vec<NodeContract>,
-    shapes: BTreeMap<String, WorkflowShape>,
+    workflows: Arc<Vec<(String, Workflow)>>,
+    contracts: Arc<Vec<NodeContract>>,
+    shapes: Arc<BTreeMap<String, WorkflowShape>>,
     studio_dist_dir: Option<PathBuf>,
     public_dir: Option<PathBuf>,
     cors_origins: Vec<String>,
@@ -157,17 +151,19 @@ impl std::fmt::Debug for BlokServerBuilder {
 }
 
 impl BlokServerBuilder {
+    /// `workflows` and `shapes` as owned values or shared (`blokctl dev` shares them across
+    /// reloads).
     pub fn new(
         engine: Arc<Engine>,
-        workflows: Vec<(String, Workflow)>,
-        shapes: BTreeMap<String, WorkflowShape>,
+        workflows: impl Into<Arc<Vec<(String, Workflow)>>>,
+        shapes: impl Into<Arc<BTreeMap<String, WorkflowShape>>>,
     ) -> Self {
         Self {
             config: ServerConfig::default(),
             engine,
-            workflows,
-            contracts: Vec::new(),
-            shapes,
+            workflows: workflows.into(),
+            contracts: Arc::default(),
+            shapes: shapes.into(),
             studio_dist_dir: None,
             public_dir: None,
             cors_origins: Vec::new(),
@@ -193,8 +189,8 @@ impl BlokServerBuilder {
         self
     }
 
-    pub fn contracts(mut self, contracts: Vec<NodeContract>) -> Self {
-        self.contracts = contracts;
+    pub fn contracts(mut self, contracts: impl Into<Arc<Vec<NodeContract>>>) -> Self {
+        self.contracts = contracts.into();
         self
     }
 
@@ -307,12 +303,6 @@ impl BlokServerBuilder {
                 .assert_project_ready(&self.project_runtimes, self.binary_probe.as_ref())?;
         }
         let bindings = self.resolve_http_bindings()?;
-        let openapi = openapi_document(
-            &self.config.title,
-            &self.config.version,
-            &self.workflows,
-            &self.shapes,
-        );
         let bindings_count = bindings.len();
         let edge = self.edge();
         let wf_count = self.workflows.len();
@@ -327,11 +317,7 @@ impl BlokServerBuilder {
                 &self.engine,
                 &self.http_config(),
             ))
-            .merge(self.guarded(
-                openapi_router(openapi.clone()),
-                !self.config.public_openapi,
-                false,
-            ));
+            .merge(self.guarded(self.openapi_router(), !self.config.public_openapi, false));
 
         let mcp_tools_count = if self.config.enable_mcp {
             let (mcp_router, count) = self.build_mcp_router()?;
@@ -370,11 +356,32 @@ impl BlokServerBuilder {
 
         Ok(BlokServer {
             router: with_edge(router, edge),
-            openapi,
             realtime_hub,
             bindings_count,
             mcp_tools_count,
         })
+    }
+
+    /// `GET /openapi.json`, its document written on the first request: on a big project that
+    /// takes a while, which `blokctl dev` would otherwise pay on every reload.
+    fn openapi_router(&self) -> Router {
+        let (title, version) = (self.config.title.clone(), self.config.version.clone());
+        let (workflows, shapes) = (Arc::clone(&self.workflows), Arc::clone(&self.shapes));
+        let doc = Arc::new(OnceLock::new());
+        Router::new().route(
+            "/openapi.json",
+            get(move || {
+                let doc = Arc::clone(&doc);
+                let (title, version) = (title.clone(), version.clone());
+                let (workflows, shapes) = (Arc::clone(&workflows), Arc::clone(&shapes));
+                async move {
+                    Json(
+                        doc.get_or_init(|| openapi_document(&title, &version, &workflows, &shapes))
+                            .clone(),
+                    )
+                }
+            }),
+        )
     }
 
     /// What [`with_edge`] needs from the config, taken before `build` gives `self` to Studio.
@@ -410,7 +417,7 @@ impl BlokServerBuilder {
     fn resolve_http_bindings(&self) -> Result<Vec<HttpBinding>, BlokError> {
         let mut bindings = Vec::new();
         let mut seen = BTreeSet::new();
-        for (wf_id, wf) in &self.workflows {
+        for (wf_id, wf) in self.workflows.iter() {
             if let Some(binding) = http_binding(wf_id, wf, &self.env).map_err(|msg| {
                 BlokError::new(
                     "invalid_http_binding",
@@ -490,7 +497,7 @@ impl BlokServerBuilder {
 
     fn build_mcp_router(&self) -> Result<(Router, usize), BlokError> {
         if self.authenticator.is_none() {
-            for (wf_id, wf) in &self.workflows {
+            for (wf_id, wf) in self.workflows.iter() {
                 let requires = wf
                     .trigger
                     .as_ref()
@@ -535,8 +542,8 @@ impl BlokServerBuilder {
     fn into_studio_state(self) -> StudioState {
         StudioState {
             engine: self.engine,
-            workflows: Arc::new(self.workflows),
-            contracts: Arc::new(self.contracts),
+            workflows: self.workflows,
+            contracts: self.contracts,
             studio_dist_dir: self.studio_dist_dir,
             clock: self.clock,
             trace_store: self.trace_store,
@@ -816,7 +823,7 @@ mod tests {
                 .unwrap();
             assert_eq!(r.status(), StatusCode::NOT_FOUND, "{method} {uri}");
             let body = axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap();
-            let json: Value = serde_json::from_slice(&body).unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(json["error"], "not_found", "{method} {uri}");
         }
         let _ = std::fs::remove_dir_all(&dir);
