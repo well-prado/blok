@@ -87,6 +87,7 @@ impl Edge {
                     "upstreams": ups,
                     "static": route.options.static_dir.as_ref().map(|d| d.display().to_string()),
                     "maxRequestBody": route.options.max_request_body,
+                    "compress": route.options.compress,
                 })
             })
             .collect();

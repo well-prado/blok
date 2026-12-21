@@ -43,10 +43,19 @@ HTTPS port), valid 90 s (`PARITY_CERT_VALIDITY`), so the target must renew durin
 | `sse_unbuffered` | the first event arrives within 1 s and at least 2 s before the stream ends, uncompressed |
 | `acme_renewal` | the certificate's serial changes before 90 s + 60 s after issuance |
 
+On the edge alone, three more follow [`docs/runbooks/edge.md`](../../docs/runbooks/edge.md) on the real
+process (`lib/ops.sh`, CLOUD-49):
+
+| Check | Passes when |
+|---|---|
+| `upgrade_no_downtime` | 16 clients lose no request while a second edge starts on the same ports and the first gets SIGTERM |
+| `kill9_keeps_certs` | after `kill -9`, with Pebble paused, every host serves the certificate it had |
+| `backup_restore` | with the configuration and the store gone and Pebble paused, the backup brings back the same certificates, keys `0600` |
+
 Caddy's standard build has no dynamic brotli encoder, so the scenario writes `.br` and `.gz`
 sidecars next to `big.txt` (Caddy's `precompressed`). The `.br` file is made by
 `lib/brotli_stored.py` (stored meta-blocks: valid brotli, no compression) because the standard
-library has no brotli encoder. The edge may ignore the sidecars and compress on the fly: the check
+library has no brotli encoder. The edge ignores the sidecars and compresses on the fly: the check
 only asks for `Content-Encoding: br` and a body that decodes to the file.
 
 ## Target adapters
@@ -71,24 +80,10 @@ The adapter reads the scenario from the environment:
 | `TLS_CERT`, `TLS_KEY` | with `files`: one chain (leaf + CA) and key covering the four hosts |
 
 The edge's config is in one place: [`targets/edge.json.tmpl`](targets/edge.json.tmpl), rendered by
-`lib/render.py` (`${VAR}` from the environment; an unset variable is an error), with its `tls`
-value built in [`targets/edge.sh`](targets/edge.sh) for each `TLS_MODE`. The format there is a
-guess written before `blokctl edge` existed:
-
-```json
-{
-  "listen": { "http": "127.0.0.1:18080", "https": "127.0.0.1:18443" },
-  "tls": { "acme": { "directory": "...", "caRoots": ["..."], "email": "...", "storage": "...", "renewCheckInterval": "5s" } },
-  "sites": [
-    { "host": "app.parity.test", "upstreams": ["127.0.0.1:19101"], "compress": ["br", "gzip"] },
-    { "host": "static.parity.test", "static": { "root": "..." }, "compress": ["br", "gzip"] }
-  ]
-}
-```
-
-with `"tls": { "certs": [{ "hosts": [..], "cert": "chain.pem", "key": "key.pem" }] }` for files,
-started as `$BLOKCTL edge --config $WORK/edge.json`. When the real format differs, change only
-`edge.json.tmpl` and the two `EDGE_TLS` lines in `edge.sh`.
+`lib/render.py` (`${VAR}` from the environment; an unset variable is an error), with its `certs` or
+`acme` section built in [`targets/edge.sh`](targets/edge.sh) for each `TLS_MODE`. The format is
+[`docs/guides/edge.md`](../../docs/guides/edge.md); it is started as
+`$BLOKCTL edge --config $WORK/edge.json`.
 
 The renewal check expects what Caddy does by default: renew once about a third of the lifetime is
 left (or as ACME Renewal Information says; Pebble serves it), checked every `RENEW_CHECK_INTERVAL`.
