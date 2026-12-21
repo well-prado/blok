@@ -1,18 +1,42 @@
 //! Durable Queue / Outbox worker consuming `DispatchStore` with lease release on retryable failure.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use blok_domain::{BlokError, CODE_LEASE_LOST};
-use blok_engine::{CODE_RUN_RETRYING, CallOptions, Clock, DispatchItem, DispatchStore, Engine};
+use blok_engine::{
+    CODE_RUN_RETRYING, CallOptions, Clock, DeadReason, DispatchItem, DispatchStore, Engine,
+    jitter_permille,
+};
 use serde_json::{Value, json};
 
 /// Result of processing a single claimed queue job.
 #[derive(Debug)]
 pub enum QueueJobOutcome {
-    Completed { job_id: String, output: Value },
-    Retried { job_id: String, error: BlokError },
-    FailedPermanent { job_id: String, error: BlokError },
+    Completed {
+        job_id: String,
+        output: Value,
+    },
+    Retried {
+        job_id: String,
+        error: BlokError,
+    },
+    FailedPermanent {
+        job_id: String,
+        error: BlokError,
+    },
+    /// Queue model 2: the message went to the dead letters.
+    DeadLettered {
+        job_id: String,
+        reason: DeadReason,
+        error: BlokError,
+    },
 }
+
+/// How often a queue with dead letters moves its expired messages there.
+const EXPIRE_EVERY_MS: u64 = 5_000;
+/// The longest a retry waits (ADR 0051: `min(2^attempt × 1 s, 5 min)`, with jitter).
+const BACKOFF_CAP_MS: u64 = 300_000;
 
 /// Pull-based durable worker bridging `DispatchStore` into `blok_engine::Engine`.
 pub struct QueueWorker {
@@ -24,6 +48,9 @@ pub struct QueueWorker {
     worker_id: String,
     lease_ms: u64,
     max_attempts: u32,
+    /// Queue model 2 (ADR 0051): priority, TTL, backoff and dead letters.
+    dead_letter: bool,
+    last_expire_ms: AtomicU64,
 }
 
 impl std::fmt::Debug for QueueWorker {
@@ -54,7 +81,16 @@ impl QueueWorker {
             worker_id: worker_id.into(),
             lease_ms: 30_000,
             max_attempts: 3,
+            dead_letter: false,
+            last_expire_ms: AtomicU64::new(0),
         }
+    }
+
+    /// Turns on queue model 2 for this queue: claims by priority and skips expired messages, a
+    /// retryable failure waits for its backoff, and a failure that ends moves to the dead letters.
+    pub fn with_dead_letter(mut self, on: bool) -> Self {
+        self.dead_letter = on;
+        self
     }
 
     pub fn with_lease_ms(mut self, lease_ms: u64) -> Self {
@@ -94,8 +130,19 @@ impl QueueWorker {
     /// Claims the oldest pending job of `queue` for this worker, if there is one.
     pub async fn claim(&self) -> Result<Option<DispatchItem>, BlokError> {
         let now = self.clock.now_ms();
+        if !self.dead_letter {
+            return self
+                .dispatch
+                .claim_next(&self.queue, &self.worker_id, self.lease_ms, now)
+                .await;
+        }
+        let last = self.last_expire_ms.load(Ordering::Relaxed);
+        if now.saturating_sub(last) >= EXPIRE_EVERY_MS || last > now {
+            self.last_expire_ms.store(now, Ordering::Relaxed);
+            self.dispatch.expire(&self.queue, now).await?;
+        }
         self.dispatch
-            .claim_next(&self.queue, &self.worker_id, self.lease_ms, now)
+            .claim_ranked(&self.queue, &self.worker_id, self.lease_ms, now)
             .await
     }
 
@@ -151,6 +198,9 @@ impl QueueWorker {
                 error,
             });
         }
+        if self.dead_letter && error.code != CODE_RUN_RETRYING {
+            return self.settle_model_2(item, error).await;
+        }
         // `run_retrying`: the engine released the run for another try, which it counts by the
         // run's own attempts (ADR 0022), so a claim that only waited above never uses one up.
         if error.code == CODE_RUN_RETRYING || (error.retryable && item.attempts < self.max_attempts)
@@ -169,6 +219,49 @@ impl QueueWorker {
             error,
         })
     }
+
+    /// Queue model 2: a retryable error with attempts left waits for its backoff; any other
+    /// failure moves the message to the dead letters with the error.
+    async fn settle_model_2(
+        &self,
+        item: DispatchItem,
+        error: BlokError,
+    ) -> Result<QueueJobOutcome, BlokError> {
+        let now = self.clock.now_ms();
+        let detail = serde_json::json!({ "code": error.code, "message": error.message });
+        let max = item.max_attempts.unwrap_or(self.max_attempts).max(1);
+        if error.retryable && item.attempts < max {
+            let at = now.saturating_add(backoff_ms(item.attempts));
+            self.dispatch
+                .retry_later(&item.id, &self.worker_id, at, &detail)
+                .await?;
+            return Ok(QueueJobOutcome::Retried {
+                job_id: item.id,
+                error,
+            });
+        }
+        let reason = if error.retryable {
+            DeadReason::AttemptsExhausted
+        } else {
+            DeadReason::Failed
+        };
+        self.dispatch
+            .dead_letter(&item.id, &self.worker_id, reason, &detail, now)
+            .await?;
+        Ok(QueueJobOutcome::DeadLettered {
+            job_id: item.id,
+            reason,
+            error,
+        })
+    }
+}
+
+/// `min(2^attempt × 1 s, 5 min)`, times a random half to whole so retries of one outage spread.
+fn backoff_ms(attempt: u32) -> u64 {
+    let base = 1_000_u64
+        .saturating_mul(1_u64 << attempt.min(20))
+        .min(BACKOFF_CAP_MS);
+    base.saturating_mul(jitter_permille()) / 1_000
 }
 
 /// The job's run is held by another replica: refused at its start (`lease_lost`), or stopped
@@ -208,6 +301,7 @@ mod tests {
             lease_until_ms: None,
             attempts: 0,
             created_at_ms: 1_000,
+            ..DispatchItem::default()
         }
     }
 
@@ -409,5 +503,113 @@ mod tests {
 
     fn open() -> JsonSchema {
         JsonSchema::object(std::collections::BTreeMap::new(), vec![])
+    }
+
+    /// A worker of a `deadLetter` queue allowing `max` attempts, and a message it claimed.
+    async fn claimed_model_2(store: &Arc<MemoryStore>, max: u32) -> (QueueWorker, DispatchItem) {
+        let (engine, _) = EngineBuilder::new().build().unwrap();
+        let clock = Arc::new(FixedClock::new(1_000));
+        let dispatch = Arc::clone(store) as Arc<dyn DispatchStore>;
+        let worker = QueueWorker::new(Arc::new(engine), dispatch, clock, "q", "wf", "w1")
+            .with_lease_ms(LEASE_MS)
+            .with_max_attempts(max)
+            .with_dead_letter(true);
+        store.enqueue(&job()).await.unwrap();
+        let item = worker.claim().await.unwrap().unwrap();
+        (worker, item)
+    }
+
+    fn psp_timeout() -> BlokError {
+        BlokError::new("psp_timeout", "no answer", "t/pay", ErrorCategory::Timeout)
+            .with_retryable(true)
+    }
+
+    /// CLOUD-4: a retryable failure with attempts left waits for its backoff (1 s to 2 s after
+    /// the first attempt) instead of coming back at once.
+    #[tokio::test]
+    async fn a_retry_on_a_dead_letter_queue_waits_for_its_backoff() {
+        let store = Arc::new(MemoryStore::new());
+        let (worker, item) = claimed_model_2(&store, 3).await;
+        let outcome = worker.settle(item, Err(psp_timeout())).await.unwrap();
+        assert!(
+            matches!(outcome, QueueJobOutcome::Retried { .. }),
+            "{outcome:?}"
+        );
+        let early = store
+            .claim_ranked("q", "w2", LEASE_MS, 1_400)
+            .await
+            .unwrap();
+        assert!(early.is_none(), "not before half the first backoff");
+        let back = store
+            .claim_ranked("q", "w2", LEASE_MS, 3_000)
+            .await
+            .unwrap();
+        assert_eq!(back.map(|j| j.attempts), Some(2));
+    }
+
+    /// CLOUD-4: the last attempt's retryable failure, and any failure that is not retryable,
+    /// move the message to the dead letters with the error, instead of marking it completed.
+    #[tokio::test]
+    async fn a_failure_that_ends_moves_to_the_dead_letters() {
+        for (max, error, reason) in [
+            (1, psp_timeout(), DeadReason::AttemptsExhausted),
+            (
+                3,
+                BlokError::invalid_input("bad card", "t/pay"),
+                DeadReason::Failed,
+            ),
+        ] {
+            let store = Arc::new(MemoryStore::new());
+            let (worker, item) = claimed_model_2(&store, max).await;
+            let code = error.code.clone();
+            let outcome = worker.settle(item, Err(error)).await.unwrap();
+            assert!(
+                matches!(outcome, QueueJobOutcome::DeadLettered { reason: r, .. } if r == reason),
+                "{outcome:?}"
+            );
+            let dead = store.dead_letters(Some("q"), 10).await.unwrap();
+            assert_eq!(dead.len(), 1);
+            assert_eq!(
+                (
+                    dead[0].reason,
+                    dead[0].error.as_ref().unwrap()["code"].as_str()
+                ),
+                (reason, Some(code.as_str()))
+            );
+            assert!(
+                store
+                    .claim_ranked("q", "w2", LEASE_MS, 99_000)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+
+    /// A message's own `maxAttempts` wins over the queue's.
+    #[tokio::test]
+    async fn a_message_s_max_attempts_wins_over_the_queue_s() {
+        let store = Arc::new(MemoryStore::new());
+        let (worker, mut item) = claimed_model_2(&store, 5).await;
+        item.max_attempts = Some(1);
+        let outcome = worker.settle(item, Err(psp_timeout())).await.unwrap();
+        assert!(
+            matches!(outcome, QueueJobOutcome::DeadLettered { .. }),
+            "{outcome:?}"
+        );
+    }
+
+    #[test]
+    fn backoff_doubles_from_one_second_up_to_five_minutes() {
+        for (attempt, base) in [
+            (0, 1_000),
+            (1, 2_000),
+            (3, 8_000),
+            (12, 300_000),
+            (40, 300_000),
+        ] {
+            let ms = backoff_ms(attempt);
+            assert!((base / 2..=base).contains(&ms), "attempt {attempt}: {ms}");
+        }
     }
 }
