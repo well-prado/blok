@@ -1,3 +1,4 @@
+#![allow(unknown_lints, clippy::assert_is_empty)]
 //! Silences: matching (=, !=, =~, !~), their window, validation, and a silenced alert stays
 //! visible but is not notified, until the silence expires.
 #![allow(clippy::unwrap_used, clippy::panic)]

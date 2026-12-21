@@ -1,3 +1,4 @@
+#![allow(unknown_lints, clippy::assert_is_empty)]
 //! One pass with its I/O: silences read from the store, notifications delivered by starting the
 //! app's notify workflow, alerts written back and restored after a restart.
 #![allow(clippy::unwrap_used, clippy::panic)]

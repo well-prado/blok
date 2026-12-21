@@ -1,3 +1,4 @@
+#![allow(unknown_lints, clippy::assert_is_empty)]
 //! Annotation templates: labels, values and the humanize functions; unknown actions refused.
 #![allow(clippy::unwrap_used)]
 

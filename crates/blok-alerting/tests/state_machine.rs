@@ -1,3 +1,4 @@
+#![allow(unknown_lints, clippy::assert_is_empty)]
 //! Prometheus' alert state machine: pending until `for`, firing, resolved; flapping;
 //! `keepFiringFor`; per label set alerts; repeat and resolved notifications; failed deliveries.
 #![allow(

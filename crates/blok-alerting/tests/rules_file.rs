@@ -1,3 +1,4 @@
+#![allow(unknown_lints, clippy::assert_is_empty)]
 //! `alerts/rules.json`: what it accepts, every problem it reports at once, and its schema.
 #![allow(
     clippy::unwrap_used,
