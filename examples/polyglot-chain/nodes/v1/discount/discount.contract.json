@@ -1,0 +1,40 @@
+{
+  "id": "order/discount@1",
+  "description": "Takes 10 % off an order of 100.00 or more.",
+  "input": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "subtotalCents"
+    ],
+    "properties": {
+      "subtotalCents": {
+        "type": "integer"
+      }
+    }
+  },
+  "output": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "cents",
+      "netCents"
+    ],
+    "properties": {
+      "cents": {
+        "type": "integer"
+      },
+      "netCents": {
+        "type": "integer"
+      }
+    }
+  },
+  "reuse": {
+    "checked": [
+      "data/map@1",
+      "money/format@1",
+      "text/template@1"
+    ],
+    "why": "This example shows a step written in Rust; the standard library would do much of the arithmetic and text."
+  }
+}

@@ -1,0 +1,441 @@
+{
+  "panels": [
+    {
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "targets": [
+        {
+          "expr": "sum(rate(blok_workflow_runs_total{status=~\"ok|error\"}[1m]))",
+          "legendFormat": "",
+          "refId": "A"
+        }
+      ],
+      "title": "Runs / s",
+      "type": "stat"
+    },
+    {
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 4,
+        "y": 0
+      },
+      "id": 2,
+      "targets": [
+        {
+          "expr": "sum(rate(blok_workflow_runs_total{status=\"error\"}[5m])) / sum(rate(blok_workflow_runs_total{status=~\"ok|error\"}[5m]))",
+          "legendFormat": "",
+          "refId": "A"
+        }
+      ],
+      "title": "Error rate",
+      "type": "stat"
+    },
+    {
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 8,
+        "y": 0
+      },
+      "id": 3,
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(blok_workflow_duration_ms_bucket[5m])))",
+          "legendFormat": "",
+          "refId": "A"
+        }
+      ],
+      "title": "p99 (ms)",
+      "type": "stat"
+    },
+    {
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 12,
+        "y": 0
+      },
+      "id": 4,
+      "targets": [
+        {
+          "expr": "sum(blok_durable_runs{status=\"waiting\"})",
+          "legendFormat": "",
+          "refId": "A"
+        }
+      ],
+      "title": "Durable runs waiting",
+      "type": "stat"
+    },
+    {
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 16,
+        "y": 0
+      },
+      "id": 5,
+      "targets": [
+        {
+          "expr": "max(blok_durable_run_due_lag_seconds) or vector(0)",
+          "legendFormat": "",
+          "refId": "A"
+        }
+      ],
+      "title": "Journal lag (s)",
+      "type": "stat"
+    },
+    {
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 20,
+        "y": 0
+      },
+      "id": 6,
+      "targets": [
+        {
+          "expr": "sum(blok_durable_runs_orphaned) or vector(0)",
+          "legendFormat": "",
+          "refId": "A"
+        }
+      ],
+      "title": "Orphaned runs",
+      "type": "stat"
+    },
+    {
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 4
+      },
+      "id": 7,
+      "targets": [
+        {
+          "expr": "sum by (workflow, status) (rate(blok_workflow_runs_total[1m]))",
+          "legendFormat": "{{workflow}} {{status}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Runs by outcome",
+      "type": "timeseries"
+    },
+    {
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 4
+      },
+      "id": 8,
+      "targets": [
+        {
+          "expr": "sum by (workflow, code) (rate(blok_workflow_runs_total{status=\"error\"}[5m]))",
+          "legendFormat": "{{workflow}} {{code}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Errors by code",
+      "type": "timeseries"
+    },
+    {
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 12
+      },
+      "id": 9,
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.5, sum by (le, workflow) (rate(blok_workflow_duration_ms_bucket[5m])))",
+          "legendFormat": "p50 {{workflow}}",
+          "refId": "A"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, workflow) (rate(blok_workflow_duration_ms_bucket[5m])))",
+          "legendFormat": "p95 {{workflow}}",
+          "refId": "B"
+        },
+        {
+          "expr": "histogram_quantile(0.99, sum by (le, workflow) (rate(blok_workflow_duration_ms_bucket[5m])))",
+          "legendFormat": "p99 {{workflow}}",
+          "refId": "C"
+        }
+      ],
+      "title": "Workflow latency (ms)",
+      "type": "timeseries"
+    },
+    {
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 12
+      },
+      "id": 10,
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.99, sum by (le, workflow, step) (rate(blok_step_duration_ms_bucket[5m])))",
+          "legendFormat": "{{workflow}}/{{step}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Step p99 (ms)",
+      "type": "timeseries"
+    },
+    {
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 20
+      },
+      "id": 11,
+      "targets": [
+        {
+          "expr": "sum by (workflow, step) (rate(blok_step_retries_total[5m]))",
+          "legendFormat": "{{workflow}}/{{step}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Step retries / s",
+      "type": "timeseries"
+    },
+    {
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 20
+      },
+      "id": 12,
+      "targets": [
+        {
+          "expr": "sum by (node, code) (rate(blok_node_errors_total[5m]))",
+          "legendFormat": "{{node}} {{code}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Node errors by code",
+      "type": "timeseries"
+    },
+    {
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 20
+      },
+      "id": 13,
+      "targets": [
+        {
+          "expr": "sum by (status) (blok_durable_runs)",
+          "legendFormat": "{{status}}",
+          "refId": "A"
+        },
+        {
+          "expr": "sum(blok_durable_runs_due)",
+          "legendFormat": "due",
+          "refId": "B"
+        },
+        {
+          "expr": "sum(blok_durable_runs_retrying)",
+          "legendFormat": "retrying",
+          "refId": "C"
+        }
+      ],
+      "title": "Durable runs",
+      "type": "timeseries"
+    },
+    {
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 28
+      },
+      "id": 14,
+      "targets": [
+        {
+          "expr": "max by (workflow, status) (blok_durable_run_oldest_age_seconds)",
+          "legendFormat": "{{workflow}} {{status}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Oldest unfinished run (s)",
+      "type": "timeseries"
+    },
+    {
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 28
+      },
+      "id": 15,
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.99, sum by (le, op) (rate(blok_sql_duration_ms_bucket[5m])))",
+          "legendFormat": "p99 {{op}} ms",
+          "refId": "A"
+        },
+        {
+          "expr": "sum(blok_db_pool_connections{state=\"busy\"})",
+          "legendFormat": "pool busy",
+          "refId": "B"
+        },
+        {
+          "expr": "sum(blok_db_pool_max_connections)",
+          "legendFormat": "pool max",
+          "refId": "C"
+        }
+      ],
+      "title": "ctx.sql p99 (ms) and pool",
+      "type": "timeseries"
+    },
+    {
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 28
+      },
+      "id": 16,
+      "targets": [
+        {
+          "expr": "sum(blok_trace_writer_queued)",
+          "legendFormat": "run-history queued",
+          "refId": "A"
+        },
+        {
+          "expr": "sum(rate(blok_trace_writer_rows_dropped_total[5m]) + rate(blok_trace_writer_rows_failed_total[5m]))",
+          "legendFormat": "run-history lost/s",
+          "refId": "B"
+        },
+        {
+          "expr": "sum(rate(blok_otlp_spans_dropped_total[5m]) + rate(blok_otlp_spans_failed_total[5m]))",
+          "legendFormat": "spans lost/s",
+          "refId": "C"
+        },
+        {
+          "expr": "sum(blok_http_requests_in_flight)",
+          "legendFormat": "HTTP in flight",
+          "refId": "D"
+        }
+      ],
+      "title": "Telemetry pipeline",
+      "type": "timeseries"
+    }
+  ],
+  "refresh": "10s",
+  "schemaVersion": 39,
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "title": "Blok 3 — saas-pilot",
+  "uid": "blok-overview"
+}

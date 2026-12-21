@@ -1,0 +1,25 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "PageAuthLogin",
+  "description": "Shows the login page (blueprint saas).",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/login"
+    }
+  },
+  "steps": [
+    {
+      "inputs": {
+        "title": "Sign in"
+      },
+      "name": "props",
+      "node": "data/map@1"
+    }
+  ],
+  "result": "${props}",
+  "response": {
+    "page": "Auth/Login"
+  }
+}

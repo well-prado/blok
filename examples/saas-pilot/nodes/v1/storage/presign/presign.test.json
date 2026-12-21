@@ -1,0 +1,12 @@
+{
+  "node": "storage/presign-upload@1",
+  "now": "2026-01-01T00:00:00Z",
+  "connections": { "storage": { "secret": "pw", "accessKeyId": "AKTEST", "secretAccessKey": "pw", "bucket": "files", "endpoint": "https://files.example.com/" } },
+  "cases": [
+    { "name": "signs a PUT url for the key", "input": { "key": "avatars/ana 1.png", "contentType": "image/png" },
+      "expect": { "output": { "expiresInSec": 900 } } },
+    { "name": "a missing key is refused", "input": { "key": "" }, "expect": { "error": "invalid_input" } },
+    { "name": "a key that climbs out of its folder is refused", "input": { "key": "../etc/passwd" }, "expect": { "error": "invalid_input" } },
+    { "name": "an absolute key is refused", "input": { "key": "/root" }, "expect": { "error": "invalid_input" } }
+  ]
+}

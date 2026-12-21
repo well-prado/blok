@@ -1,0 +1,327 @@
+{
+  "id": "notifications/send@1",
+  "description": "Sends one notification of a type to one user through the channels that user accepted for that type (sql adapter). Preferences resolve per channel: the user's choice for the type, then for every type, then the app's default (notifications/preferences@1 with userId null), then the block's (in_app and email on; sms, push and chat off). Records the notification and one delivery row per channel in one transaction and answers each channel's outcome: in_app `delivered` (it is in the user's inbox), an accepted channel with an address in `to` `pending` (the workflow hands it to workflows/notifications/deliver-<channel>@1, where the app sends it), else `opted_out`, `no_address` or `not_requested` (left out of `channels`). The same idempotencyKey (default: the step's ctx.stepKey) answers the first notification with replayed: true and writes nothing.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "userId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      },
+      "type": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100
+      },
+      "title": {
+        "type": "string",
+        "maxLength": 500
+      },
+      "body": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 10000
+      },
+      "data": {
+        "type": [
+          "object",
+          "null"
+        ]
+      },
+      "to": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 320
+          },
+          "phone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 64
+          },
+          "push": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 4096
+          },
+          "chat": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 1024
+          }
+        },
+        "additionalProperties": false
+      },
+      "channels": {
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "type": "string",
+          "enum": [
+            "in_app",
+            "email",
+            "sms",
+            "push",
+            "chat"
+          ]
+        },
+        "maxItems": 5
+      },
+      "idempotencyKey": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "minLength": 1,
+        "maxLength": 255
+      }
+    },
+    "required": [
+      "userId",
+      "type",
+      "title"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "notificationId": {
+        "type": "string"
+      },
+      "replayed": {
+        "type": "boolean"
+      },
+      "channels": {
+        "type": "object",
+        "properties": {
+          "in_app": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "delivered",
+                  "pending",
+                  "opted_out",
+                  "no_address",
+                  "not_requested"
+                ]
+              },
+              "deliveryId": {
+                "type": "string"
+              },
+              "address": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "status",
+              "deliveryId",
+              "address"
+            ],
+            "additionalProperties": false
+          },
+          "email": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "delivered",
+                  "pending",
+                  "opted_out",
+                  "no_address",
+                  "not_requested"
+                ]
+              },
+              "deliveryId": {
+                "type": "string"
+              },
+              "address": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "status",
+              "deliveryId",
+              "address"
+            ],
+            "additionalProperties": false
+          },
+          "sms": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "delivered",
+                  "pending",
+                  "opted_out",
+                  "no_address",
+                  "not_requested"
+                ]
+              },
+              "deliveryId": {
+                "type": "string"
+              },
+              "address": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "status",
+              "deliveryId",
+              "address"
+            ],
+            "additionalProperties": false
+          },
+          "push": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "delivered",
+                  "pending",
+                  "opted_out",
+                  "no_address",
+                  "not_requested"
+                ]
+              },
+              "deliveryId": {
+                "type": "string"
+              },
+              "address": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "status",
+              "deliveryId",
+              "address"
+            ],
+            "additionalProperties": false
+          },
+          "chat": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "delivered",
+                  "pending",
+                  "opted_out",
+                  "no_address",
+                  "not_requested"
+                ]
+              },
+              "deliveryId": {
+                "type": "string"
+              },
+              "address": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "status",
+              "deliveryId",
+              "address"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "in_app",
+          "email",
+          "sms",
+          "push",
+          "chat"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "required": [
+      "notificationId",
+      "replayed",
+      "channels"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_input"
+  ],
+  "errorMeanings": {
+    "invalid_input": "userId or type is blank or \"*\", or a channel is unknown."
+  },
+  "effects": [
+    "db"
+  ],
+  "uses": {
+    "modules": [
+      "notifications/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "db/write@1",
+      "db/query@1",
+      "queue/enqueue@1",
+      "@blok/mail",
+      "http/request@1"
+    ],
+    "why": "Resolves each channel from four levels of preferences, records the notification with one delivery row per channel in one transaction and answers a retried step from the first record; the provider-specific sending stays in the app's deliver-<channel> workflows (http/request@1, @blok/mail or a connector)."
+  },
+  "properties": [
+    {
+      "name": "a channel not asked for is never used",
+      "when": "input.channels != null",
+      "holds": "output.replayed || ((contains(input.channels, \"in_app\") || output.channels.in_app.status == \"not_requested\") && (contains(input.channels, \"email\") || output.channels.email.status == \"not_requested\") && (contains(input.channels, \"sms\") || output.channels.sms.status == \"not_requested\") && (contains(input.channels, \"push\") || output.channels.push.status == \"not_requested\") && (contains(input.channels, \"chat\") || output.channels.chat.status == \"not_requested\"))"
+    },
+    {
+      "name": "nothing is sent elsewhere without an address",
+      "holds": "(output.channels.email.status != \"pending\" || output.channels.email.address != null) && (output.channels.sms.status != \"pending\" || output.channels.sms.address != null) && (output.channels.push.status != \"pending\" || output.channels.push.address != null) && (output.channels.chat.status != \"pending\" || output.channels.chat.address != null)"
+    },
+    {
+      "name": "in-app is never handed to a provider",
+      "holds": "output.channels.in_app.status != \"pending\" && output.channels.in_app.status != \"no_address\""
+    },
+    {
+      "name": "with no choices made, sms, push and chat stay off",
+      "holds": "output.channels.sms.status != \"pending\" && output.channels.push.status != \"pending\" && output.channels.chat.status != \"pending\""
+    }
+  ]
+}

@@ -1,0 +1,83 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "NotificationsPreferencesSet",
+  "description": "Saves the signed-in caller's notification choices (sql): each is a type (\"*\": every type), a channel and enabled true (opt in), false (opt out) or null (back to the app's default). Answers the preferences as GET /notifications/preferences does.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "PUT",
+      "path": "/notifications/preferences",
+      "auth": {
+        "mode": "required"
+      },
+      "errors": {
+        "invalid_input": 400
+      },
+      "body": {
+        "type": "object",
+        "required": [
+          "set"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "set": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "type": "object",
+              "required": [
+                "type",
+                "channel",
+                "enabled"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "channel": {
+                  "type": "string",
+                  "enum": [
+                    "in_app",
+                    "email",
+                    "sms",
+                    "push",
+                    "chat"
+                  ]
+                },
+                "enabled": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "types": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          }
+        }
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "preferences",
+      "node": "notifications/preferences@1",
+      "inputs": {
+        "userId": "${auth.subject}",
+        "set": "${request.body.set}",
+        "types": "${request.body.types}"
+      }
+    }
+  ]
+}
