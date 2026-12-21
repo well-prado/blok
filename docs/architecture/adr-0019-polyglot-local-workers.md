@@ -213,14 +213,23 @@ notification crate is vendored) and acts once a burst of saves settles.
   concurrent clients (Elixir 1.0-1.6k before the change below), and a workflow
   chaining ten languages in about 7 ms.
 - Elixir workers start the BEAM with busy-waiting schedulers off (`--erl "+sbwt
-  none +sbwtdcpu none +sbwtdio none"`): a worker serves one request at a time,
-  and the default spinning cost CPU the host and the other workers need.
+  none +sbwtdcpu none +sbwtdio none"`): the default spinning cost CPU the host
+  and the other workers need.
   `serve --memory`, echo node, 4 workers, 16 clients on the same laptop: 18.6k
   -> 22.3k requests/s, and the BEAM processes used 2.4 s -> 0.8 s of CPU for
   6,000 requests. In a 2-CPU Linux container the same load used 18% less CPU
   (p99 2.4 -> 1.9 ms, throughput unchanged); with Node.js loaded at the same
   time, Elixir went 16.5-19.1k -> 19.6-22.5k and Node.js 21.8-24.1k ->
   25.1-26.0k requests/s. A handler's own processes still get every scheduler.
+  In the 13-language deploy image (BLOK-41) the flags cut BEAM CPU per request
+  by 30% and p99 from 21 to 13 ms, with no CPU at idle.
+- An Elixir pool runs one BEAM (`max_processes` 1, BLOK-41). It runs each
+  request in its own Erlang process on every CPU (ADR 0025), so the pool's
+  second process, one per CPU, added only its memory (about 58 MiB each). In
+  the 13-language image at 2 and 4 CPUs, one BEAM served the same or more
+  requests than two or four, with p99 14 -> 9 ms and 12 -> 8 ms, and the
+  Elixir pool's memory went from 118 and 235 MiB to 60 MiB
+  ([docs/performance/elixir-full-image.md](../performance/elixir-full-image.md)).
 - First build of a language, toolchain caches cold: Go 0.4-0.6 s, Java 0.4 s,
   Rust 0.7-2.3 s, Dart 1.2 s, C# 1.9 s, Swift 2.7 s, Kotlin 2.7 s. With an
   unchanged project every language is ready about 0.4 s after boot (Elixir's

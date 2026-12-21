@@ -21,31 +21,10 @@ pub(crate) const DART_BLOK: &str = include_str!("shims/dart_blok.dart");
 /// Resolves `package:blok` for the worker and every handler it imports.
 const DART_PACKAGES: &str = r#"{"configVersion":2,"packages":[{"name":"blok","rootUri":"../blok","packageUri":"lib/","languageVersion":"3.0"}]}"#;
 
-/// Launch for a language whose worker needs no build step. Elixir also receives the handler
-/// paths so every worker compiles them before it answers its first request.
-/// `packages` is the file the worker loads before any handler (Ruby's standalone bundler setup,
-/// PHP's Composer autoloader), when the handlers declare packages (ADR 0042).
-pub(super) fn launch(
-    lang: PolyLang,
-    handlers: &[&PolyHandler],
-    packages: Option<String>,
-) -> Result<WorkerLaunch, BlokError> {
-    if lang == PolyLang::Elixir {
-        // BEAM's default spinning schedulers burn CPU the host and the other workers need (numbers
-        // in ADR 0019); a worker runs each request in its own process (ADR 0025).
-        let mut args: Vec<String> = [
-            "--erl",
-            "+sbwt none +sbwtdcpu none +sbwtdio none",
-            "-e",
-            ELIXIR_WORKER,
-        ]
-        .map(str::to_owned)
-        .into();
-        for handler in handlers {
-            args.push(build::path_str(lang, &handler.path)?);
-        }
-        return Ok(WorkerLaunch::new(lang.runtime_id(), tool("elixir"), args));
-    }
+/// Launch for Ruby or PHP, whose workers need no build step. `packages` is the file the worker
+/// loads before any handler (Ruby's standalone bundler setup, PHP's Composer autoloader), when the
+/// handlers declare packages (ADR 0042).
+pub(super) fn launch(lang: PolyLang, packages: Option<String>) -> WorkerLaunch {
     let mut args: Vec<String> = match lang {
         PolyLang::Php => ["-d", "display_errors=stderr", "-r", PHP_WORKER, "--"]
             .map(str::to_owned)
@@ -54,7 +33,7 @@ pub(super) fn launch(
     };
     args.extend(packages);
     let program = tool(if lang == PolyLang::Php { "php" } else { "ruby" });
-    Ok(WorkerLaunch::new(lang.runtime_id(), program, args))
+    WorkerLaunch::new(lang.runtime_id(), program, args)
 }
 
 /// Ruby and PHP: installs the packages the handlers declare from `locks/<slug>/` into
@@ -67,7 +46,7 @@ pub(super) async fn with_packages(
     handlers: &[&PolyHandler],
 ) -> Result<WorkerLaunch, BlokError> {
     let Some(plan) = deps::Plan::for_build(lang, build_dir, handlers).await? else {
-        return launch(lang, handlers, None);
+        return Ok(launch(lang, None));
     };
     let loader = build_dir.join(if lang == PolyLang::Php {
         deps::php::AUTOLOAD
@@ -81,19 +60,22 @@ pub(super) async fn with_packages(
         plan.apply(build_dir).await?;
         build::mark_fresh(lang, build_dir, &plan.digest)?;
     }
-    launch(lang, handlers, Some(build::path_str(lang, &loader)?))
+    Ok(launch(lang, Some(build::path_str(lang, &loader)?)))
 }
 
 /// The Elixir worker receives the handler paths so it compiles them before it answers its first
 /// request. With Hex packages declared (ADR 0042) they are installed under `build_dir` first and
 /// the worker gets `--blok-deps <build_dir>`, so it loads them with `Mix.install` offline.
+///
+/// One BEAM serves the whole pool: it runs each request in its own Erlang process on every CPU
+/// (ADR 0025), so a second BEAM only adds its memory (about 58 MiB) and its schedulers. Their
+/// busy-waiting is off: it burned CPU the host and the other workers need (numbers in ADR 0019
+/// and docs/performance/elixir-full-image.md).
 pub(super) async fn elixir(
     build_dir: &Path,
     handlers: &[&PolyHandler],
 ) -> Result<WorkerLaunch, BlokError> {
     let lang = PolyLang::Elixir;
-    // BEAM's default spinning schedulers burn CPU the host and the other workers need (numbers
-    // in ADR 0019); a worker runs each request in its own process (ADR 0025).
     let mut args: Vec<String> = [
         "--erl",
         "+sbwt none +sbwtdcpu none +sbwtdio none",
@@ -109,7 +91,9 @@ pub(super) async fn elixir(
     for handler in handlers {
         args.push(build::path_str(lang, &handler.path)?);
     }
-    Ok(WorkerLaunch::new(lang.runtime_id(), tool("elixir"), args))
+    let mut launch = WorkerLaunch::new(lang.runtime_id(), tool("elixir"), args);
+    launch.max_processes = Some(1);
+    Ok(launch)
 }
 
 /// Dart has no runtime `import` of a file path, so the worker is generated with one prefixed
@@ -240,8 +224,20 @@ fn relative(from: &Path, to: &Path) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::relative;
+    use super::{elixir, relative};
     use std::path::Path;
+
+    #[tokio::test]
+    async fn one_beam_without_busy_waiting_serves_the_elixir_pool() {
+        let launch = elixir(Path::new("/no-project/build/elixir"), &[])
+            .await
+            .unwrap();
+        assert_eq!(launch.max_processes, Some(1));
+        assert_eq!(
+            launch.args[..2],
+            ["--erl", "+sbwt none +sbwtdcpu none +sbwtdio none"]
+        );
+    }
 
     #[test]
     fn a_handler_is_named_from_the_build_dir() {
