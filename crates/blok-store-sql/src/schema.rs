@@ -12,6 +12,8 @@ pub struct Migration {
     pub version: i64,
     pub name: &'static str,
     pub statements: &'static [&'static str],
+    /// Run after `statements` on Postgres only (triggers and functions SQLite has no form of).
+    pub postgres: &'static [&'static str],
 }
 
 /// The control table's scope for the tables this crate owns; apps use their own name (BETA-15).
@@ -30,6 +32,7 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
         version: 1,
         name: "initial",
         statements: INITIAL,
+        postgres: &[],
     },
     Migration {
         version: 2,
@@ -43,6 +46,7 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
             )",
             "ALTER TABLE blok_runs ADD COLUMN plan_hash TEXT",
         ],
+        postgres: &[],
     },
     Migration {
         version: 3,
@@ -58,6 +62,7 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
             "CREATE INDEX blok_runs_claimable ON blok_runs (next_at_ms)
              WHERE status IN ('running', 'waiting')",
         ],
+        postgres: &[],
     },
     Migration {
         version: 4,
@@ -76,6 +81,7 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
             "ALTER TABLE blok_run_steps ADD COLUMN generation BIGINT",
             "ALTER TABLE blok_run_steps ADD COLUMN at_ms BIGINT",
         ],
+        postgres: &[],
     },
     Migration {
         version: 5,
@@ -95,6 +101,7 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
                 PRIMARY KEY (run_id, dedupe_key)
             )",
         ],
+        postgres: &[],
     },
     Migration {
         version: 6,
@@ -110,6 +117,7 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
             "CREATE INDEX blok_workflow_plans_age
                 ON blok_workflow_plans (workflow_id, created_at_ms)",
         ],
+        postgres: &[],
     },
     Migration {
         version: 7,
@@ -118,12 +126,41 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
             // A job `queue/enqueue@1` put off (`delay`, `runAt`) is not claimed before then.
             "ALTER TABLE blok_dispatch ADD COLUMN run_after_ms BIGINT",
         ],
+        postgres: &[],
     },
     Migration {
         version: 8,
         name: "concurrency_nodes",
         statements: CONCURRENCY,
+        postgres: &[],
     },
+    Migration {
+        version: 9,
+        name: "wake_notify",
+        statements: &[],
+        postgres: WAKE_NOTIFY,
+    },
+];
+
+/// Version 9 (CLOUD-36): on Postgres, `NOTIFY blok_wake` when a run falls due within a second
+/// with no holder (a signal, a suspension whose time is already past) and when jobs are queued,
+/// so every replica's workers wake at once instead of at their next poll. `NOTIFY` in a
+/// transaction is sent at commit, and Postgres folds identical ones of a transaction into one.
+const WAKE_NOTIFY: &[&str] = &[
+    "CREATE OR REPLACE FUNCTION blok_wake_runs() RETURNS trigger LANGUAGE plpgsql AS $$
+     BEGIN PERFORM pg_notify('blok_wake', 'runs'); RETURN NULL; END $$",
+    "CREATE OR REPLACE FUNCTION blok_wake_queue() RETURNS trigger LANGUAGE plpgsql AS $$
+     BEGIN PERFORM pg_notify('blok_wake', 'queue'); RETURN NULL; END $$",
+    // A database that went back to an older schema (the dispatch table kept) may hold them.
+    "DROP TRIGGER IF EXISTS blok_runs_wake ON blok_runs",
+    "CREATE TRIGGER blok_runs_wake AFTER INSERT OR UPDATE OF next_at_ms ON blok_runs
+     FOR EACH ROW WHEN (NEW.owner IS NULL AND NEW.next_at_ms IS NOT NULL
+         AND NEW.status IN ('running', 'waiting')
+         AND NEW.next_at_ms <= (EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT + 1000)
+     EXECUTE FUNCTION blok_wake_runs()",
+    "DROP TRIGGER IF EXISTS blok_dispatch_wake ON blok_dispatch",
+    "CREATE TRIGGER blok_dispatch_wake AFTER INSERT ON blok_dispatch
+     FOR EACH STATEMENT EXECUTE FUNCTION blok_wake_queue()",
 ];
 
 /// Version 8: the rows of `lock/acquire@1`, `limit/check@1`, `once/claim@1` and `counter/incr@1`

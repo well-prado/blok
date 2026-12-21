@@ -110,6 +110,12 @@ impl NodeHandler for EnqueueNode {
         };
         let done = db.run(std::slice::from_ref(&statement)).await?;
         let enqueued = done.first().is_some_and(|r| r.rows_affected > 0);
+        // A job due now wakes this process's queue workers (CLOUD-36); inside a `transaction`
+        // block it is not committed yet, so the claim may miss it and the poll (or, on Postgres,
+        // the trigger's NOTIFY at commit) finds it.
+        if enqueued && run_after.is_none_or(|ms| ms <= now) {
+            crate::wake::wakeups().wake_queues();
+        }
         Ok(json!({ "jobId": id, "enqueued": enqueued }))
     }
 }
