@@ -4,8 +4,6 @@ name: Comparison benchmark
 # Started by hand.
 on:
   workflow_dispatch:
-  push:
-    branches: [claude/blok-51]
 
 permissions:
   contents: read
