@@ -1,6 +1,6 @@
 //! The heartbeat against a mock control plane over HTTP: config applied through the ledger, a
 //! lower generation refused and reported, log requests answered, the bearer token sent.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 mod common;
 

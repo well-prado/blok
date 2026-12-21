@@ -7,7 +7,9 @@ use async_trait::async_trait;
 use blok_cloud_core::types::{FirewallConfig, WireguardConfig};
 
 use crate::fsutil::write_atomic;
-use crate::render::{nftables, wireguard_conf};
+use blok_cloud_core::render::{nftables, wireguard_conf};
+
+use crate::render::render_err;
 use crate::runtime::podman_run as run;
 use crate::{AgentError, Result};
 
@@ -43,10 +45,17 @@ pub struct WgMesh {
 
 impl WgMesh {
     async fn apply_wireguard(&self, wg: &WireguardConfig) -> Result<()> {
-        let key = std::fs::read_to_string(&self.private_key)
-            .map_err(|e| AgentError::Mesh(format!("{}: {e}", self.private_key.display())))?;
+        if !self.private_key.exists() {
+            return Err(AgentError::Mesh(format!(
+                "{} is missing",
+                self.private_key.display()
+            )));
+        }
+        // The key stays in its own file: the config's `PostUp` loads it.
+        let key_path = self.private_key.to_string_lossy();
+        let text = wireguard_conf(wg, &key_path).map_err(render_err)?;
         let conf = self.wg_dir.join(format!("{}.conf", self.iface));
-        write_atomic(&conf, wireguard_conf(wg, &key).as_bytes(), 0o600)?;
+        write_atomic(&conf, text.as_bytes(), 0o600)?;
         let conf_s = conf.to_string_lossy();
         if run(&["ip", "link", "show", "dev", &self.iface])
             .await
@@ -76,7 +85,8 @@ impl Mesh for WgMesh {
             self.apply_wireguard(wg).await?;
         }
         if let Some(fw) = firewall {
-            write_atomic(&self.nft_file, nftables(fw, &self.iface).as_bytes(), 0o600)?;
+            let rules = nftables(fw).map_err(render_err)?;
+            write_atomic(&self.nft_file, rules.as_bytes(), 0o600)?;
             let file = self.nft_file.to_string_lossy();
             run(&["nft", "-f", &file]).await?;
         }

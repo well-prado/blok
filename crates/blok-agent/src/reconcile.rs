@@ -32,16 +32,21 @@ pub struct ReconcilerOptions {
     pub drain: Duration,
     /// Where instance env files go (`0600`, on tmpfs on a host).
     pub env_dir: PathBuf,
+    /// Where certificate chains and keys go (`0600`, on tmpfs on a host).
+    pub cert_dir: PathBuf,
     /// How long a started instance may fail its health probe before it counts as unhealthy.
     pub start_grace: Duration,
 }
 
 impl ReconcilerOptions {
-    pub fn new(bind: &str, env_dir: impl Into<PathBuf>) -> Self {
+    /// Options with env files in `run_dir/env` and certificates in `run_dir/certs`.
+    pub fn new(bind: &str, run_dir: impl Into<PathBuf>) -> Self {
+        let run_dir: PathBuf = run_dir.into();
         Self {
             bind: bind.to_owned(),
             drain: Duration::from_secs(30),
-            env_dir: env_dir.into(),
+            env_dir: run_dir.join("env"),
+            cert_dir: run_dir.join("certs"),
             start_grace: Duration::from_mins(2),
         }
     }
@@ -319,19 +324,30 @@ impl Reconciler {
             {
                 continue;
             }
-            match self.control.cert(&cert.id).await {
-                Ok(b) => {
-                    let ec = EdgeCert {
-                        id: cert.id.clone(),
-                        hostnames: cert.hostnames.clone(),
-                        chain_pem: b.chain_pem,
-                        key_pem: b.key_pem,
-                    };
+            match self.fetch_cert(&cert.id, &cert.hostnames).await {
+                Ok(ec) => {
                     st.certs.insert(cert.id.clone(), (cert.version, ec));
                 }
                 Err(e) => errors.push(format!("cert {}: {e}", cert.id)),
             }
         }
+    }
+
+    /// Fetches a certificate and writes its chain and key `0600` (never into the ledger).
+    async fn fetch_cert(&self, id: &str, hostnames: &[String]) -> Result<EdgeCert> {
+        crate::check_id("cert", id)?;
+        let bundle = self.control.cert(id).await?;
+        crate::fsutil::private_dir(&self.opts.cert_dir)?;
+        let chain_file = self.opts.cert_dir.join(format!("{id}.crt.pem"));
+        let key_file = self.opts.cert_dir.join(format!("{id}.key.pem"));
+        crate::fsutil::write_secret(&chain_file, bundle.chain_pem.as_bytes())?;
+        crate::fsutil::write_secret(&key_file, bundle.key_pem.as_bytes())?;
+        Ok(EdgeCert {
+            id: id.to_owned(),
+            hostnames: hostnames.to_vec(),
+            chain_file,
+            key_file,
+        })
     }
 
     async fn apply_edge(&self, st: &mut State, cfg: &HostConfig, errors: &mut Vec<String>) {

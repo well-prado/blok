@@ -3,7 +3,7 @@
 //! in-test reverse proxy reads it on every request while a load loop sends requests without pause.
 //! The config goes generation 1 (v1) → 2 (v1 + v2) → 3 (v2, v1 draining) → 4 (v1 removed).
 //! Asserts no request failed and v1 got SIGTERM only after the edge stopped sending it traffic.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 mod common;
 

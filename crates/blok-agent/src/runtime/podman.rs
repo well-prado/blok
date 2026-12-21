@@ -12,7 +12,9 @@ use tokio::process::Command;
 
 use super::{ImageStream, Runtime, Stats};
 use crate::control::LogLine;
-use crate::render::{quadlet, shell_line, unit_name};
+use blok_cloud_core::render::quadlet;
+
+use crate::render::{render_err, shell_line, unit_name};
 use crate::{AgentError, Result, check_id};
 
 /// Podman through Quadlet and systemd.
@@ -121,16 +123,20 @@ fn split_timestamp(line: &str) -> (String, String) {
 
 #[async_trait]
 impl Runtime for PodmanRuntime {
-    async fn start(&self, spec: &InstanceSpec, bind: &str, env_file: Option<&Path>) -> Result<()> {
+    /// The unit runs with `Network=host` (`blok_cloud_core::render::quadlet`): the instance listens
+    /// on its port on every address and nftables lets only the mesh reach it, so `bind` is unused.
+    async fn start(&self, spec: &InstanceSpec, _bind: &str, env_file: Option<&Path>) -> Result<()> {
         check_id("instance", &spec.id)?;
+        let env = env_file
+            .map(|p| p.to_string_lossy().into_owned())
+            .ok_or_else(|| AgentError::Invalid("a Podman instance needs its env file".into()))?;
+        let unit = quadlet(spec, &env).map_err(render_err)?;
         if run(&["podman", "image", "exists", &spec.image])
             .await
             .is_err()
         {
             run(&["podman", "pull", "--quiet", &spec.image]).await?;
         }
-        let env = env_file.map(|p| p.to_string_lossy().into_owned());
-        let unit = quadlet(spec, bind, env.as_deref());
         let path = self.unit_file(&spec.id);
         // The same unit, active: nothing to do (an agent restart must not restart instances).
         if std::fs::read_to_string(&path).is_ok_and(|old| old == unit)

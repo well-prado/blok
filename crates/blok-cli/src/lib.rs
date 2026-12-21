@@ -293,6 +293,11 @@ pub enum Command {
         #[command(subcommand)]
         action: DeployAction,
     },
+    /// BLOK Cloud host agent (`agent enroll` with the token on stdin, `agent run`): keeps this machine's config and runs its instances, edge and mesh.
+    Agent {
+        #[command(subcommand)]
+        action: blok_agent::cli::AgentAction,
+    },
     /// BLOK Cloud: deploy this project to a live URL. Signed in (`blokctl cloud login`), the panel builds and releases it under your account; else (or with `--direct`) it uses `az login` and the install profile `~/.blokcloud/<BLOK_CLOUD_PROFILE>.secret.json`.
     Cloud {
         #[command(subcommand)]
@@ -831,6 +836,12 @@ fn dispatch_doctor(
     }
 }
 
+async fn dispatch_agent(action: blok_agent::cli::AgentAction) -> Result<String, BlokError> {
+    blok_agent::cli::execute(action)
+        .await
+        .map_err(|e| BlokError::unexpected(e.to_string(), "blokctl agent"))
+}
+
 /// Executes a parsed `Cli` command against `project_dir` and an injected `HostBinaryProbe`.
 pub async fn execute_cli(
     cli: Cli,
@@ -882,6 +893,7 @@ pub async fn execute_cli(
             domain.as_deref(),
         ),
         Command::Cloud { action } => dispatch_cloud(dir, action).await,
+        Command::Agent { action } => dispatch_agent(action).await,
         Command::Obs { action } => dispatch_obs(dir, action),
         Command::Monitor {
             host,

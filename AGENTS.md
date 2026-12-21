@@ -34,6 +34,7 @@ crates/
     ├── blok-server/         # Axum Composition Root (HTTP + OpenAPI + MCP + Studio /__blok/* + static UI)
     ├── blok-cli/            # Native `blokctl` binary (init, new, runtime, blocks, add/upgrade/remove, install, publish, obs, monitor, check, doctor, dev, serve, build, deploy, run, openapi, migrate, cloud: deploy/login/domains plus `cloud hosts add|ls|drain|rm`, `cloud scale`, `cloud bootstrap` for apps on machines you own)
     ├── blok-cloud-core/     # Pure types of the BLOK Cloud hosts provider (HostConfig, Inventory), frozen SSH command templates, wg/nftables/Quadlet/Caddy renderers, generation fence
+    ├── blok-agent/          # `blokctl agent enroll|run`: the hosts provider's agent (two-copy HostConfig ledger, heartbeat, reconciler over Podman Quadlet or local processes, Caddy/file edge, WireGuard + nftables, mTLS peer API on the mesh :7443)
     ├── blok-napi/           # Thin N-API binding (`@blokjs/kernel` for Node.js & Bun)
     └── blok-pyo3/           # Thin PyO3 binding (`blok-kernel` for Python 3 & FastAPI)
 ```

@@ -11,7 +11,9 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::fsutil::write_atomic;
-use crate::render::{EdgeCert, caddy_json};
+use blok_cloud_core::render::caddy_json;
+
+use crate::render::{EdgeCert, render_err};
 use crate::{AgentError, Result};
 
 /// Load on one upstream (`host:port`), as the edge sees it.
@@ -49,13 +51,6 @@ impl CaddyEdge {
             http,
         })
     }
-
-    fn admin_listen(&self) -> String {
-        self.admin
-            .trim_start_matches("http://")
-            .trim_start_matches("https://")
-            .to_owned()
-    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -68,7 +63,15 @@ struct CaddyUpstream {
 #[async_trait]
 impl Edge for CaddyEdge {
     async fn apply(&self, edge: &EdgeConfig, certs: &[EdgeCert]) -> Result<()> {
-        let body = caddy_json(edge, certs, &self.admin_listen());
+        let files = certs
+            .iter()
+            .map(|c| {
+                let chain = c.chain_file.to_string_lossy().into_owned();
+                let key = c.key_file.to_string_lossy().into_owned();
+                (c.id.clone(), (chain, key))
+            })
+            .collect();
+        let body = caddy_json(edge, &files).map_err(render_err)?;
         let resp = self
             .http
             .post(format!("{}/load", self.admin))
@@ -109,8 +112,8 @@ impl Edge for CaddyEdge {
     }
 }
 
-/// Writes the edge config to a file (atomically) for `blokctl edge`. Certificates go to `0600`
-/// files beside it and the config names them. It counts no load (reports 0).
+/// Writes the edge config to a file (atomically) for `blokctl edge`, naming the `0600` certificate
+/// files the reconciler wrote. It counts no load (reports 0).
 #[derive(Debug, Clone)]
 pub struct FileEdge {
     path: PathBuf,
@@ -125,22 +128,13 @@ impl FileEdge {
 #[async_trait]
 impl Edge for FileEdge {
     async fn apply(&self, edge: &EdgeConfig, certs: &[EdgeCert]) -> Result<()> {
-        let dir = self
-            .path
-            .parent()
-            .map_or_else(|| PathBuf::from("."), PathBuf::from)
-            .join("edge-certs");
-        let mut listed = Vec::new();
-        for cert in certs {
-            crate::check_id("cert", &cert.id)?;
-            let chain = dir.join(format!("{}.crt.pem", cert.id));
-            let key = dir.join(format!("{}.key.pem", cert.id));
-            crate::fsutil::private_dir(&dir)?;
-            write_atomic(&chain, cert.chain_pem.as_bytes(), 0o600)?;
-            write_atomic(&key, cert.key_pem.as_bytes(), 0o600)?;
-            listed.push(json!({ "id": cert.id, "hostnames": cert.hostnames,
-                                "chainFile": chain, "keyFile": key }));
-        }
+        let listed: Vec<_> = certs
+            .iter()
+            .map(|c| {
+                json!({ "id": c.id, "hostnames": c.hostnames,
+                             "chainFile": c.chain_file, "keyFile": c.key_file })
+            })
+            .collect();
         let doc = json!({ "routes": edge.routes, "challenges": edge.challenges, "certs": listed });
         write_atomic(&self.path, &serde_json::to_vec_pretty(&doc)?, 0o644)
     }
@@ -153,24 +147,26 @@ impl Edge for FileEdge {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt as _;
 
     #[tokio::test]
-    async fn file_edge_writes_config_and_private_certs() -> Result<()> {
+    async fn file_edge_writes_config_naming_cert_files() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("blok-agent-edge-{}", std::process::id()));
         let edge = FileEdge::new(dir.join("edge.json"));
         let cert = EdgeCert {
             id: "crt_1".into(),
             hostnames: vec!["a.test".into()],
-            chain_pem: "C".into(),
-            key_pem: "K".into(),
+            chain_file: dir.join("crt_1.crt.pem"),
+            key_file: dir.join("crt_1.key.pem"),
         };
         edge.apply(&EdgeConfig::default(), &[cert]).await?;
         let doc: serde_json::Value =
             serde_json::from_slice(&std::fs::read(dir.join("edge.json"))?)?;
         assert_eq!(doc["certs"][0]["id"], "crt_1");
-        let key = dir.join("edge-certs/crt_1.key.pem");
-        assert_eq!(std::fs::metadata(&key)?.permissions().mode() & 0o777, 0o600);
+        assert!(
+            doc["certs"][0]["keyFile"]
+                .as_str()
+                .is_some_and(|k| k.ends_with("crt_1.key.pem"))
+        );
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }

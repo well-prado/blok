@@ -69,12 +69,12 @@ impl Ledger {
     pub fn store(&self, config: &HostConfig) -> Result<Stored> {
         let mut current = self.lock();
         if let Some(held) = current.as_ref() {
-            if config.generation < held.generation {
-                return Err(AgentError::Stale {
-                    offered: config.generation,
-                    current: held.generation,
-                });
-            }
+            blok_cloud_core::generation::accept(held.generation, config.generation).map_err(
+                |e| AgentError::Stale {
+                    offered: e.incoming,
+                    current: e.ledger,
+                },
+            )?;
             if config.generation == held.generation {
                 if config == held {
                     return Ok(Stored::Same);

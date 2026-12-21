@@ -151,7 +151,7 @@ fn build_mesh(args: &RunArgs, dir: &DataDir) -> Arc<dyn Mesh> {
         return Arc::new(NoopMesh);
     }
     Arc::new(WgMesh {
-        iface: "blok0".into(),
+        iface: blok_cloud_core::render::WG_INTERFACE.into(),
         wg_dir: PathBuf::from("/etc/wireguard"),
         private_key: dir.wg_private(),
         nft_file: dir.root().join("blok.nft"),
@@ -171,7 +171,7 @@ async fn run(args: RunArgs) -> Result<String> {
         .bind
         .clone()
         .unwrap_or_else(|| bare_address(&identity.mesh_address));
-    let mut opts = ReconcilerOptions::new(&bind, args.run_dir.join("env"));
+    let mut opts = ReconcilerOptions::new(&bind, &args.run_dir);
     opts.drain = Duration::from_secs(args.drain_seconds);
     let reconciler = Arc::new(Reconciler::new(
         Arc::clone(&runtime),

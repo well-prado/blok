@@ -359,6 +359,7 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
+ "blok-agent",
  "blok-domain",
  "blok-engine",
  "blok-http",

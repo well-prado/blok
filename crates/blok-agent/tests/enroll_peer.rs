@@ -1,7 +1,7 @@
 //! Enrollment against a mock control plane that signs the CSR with a test CA, then the peer API
 //! over mTLS with the enrolled identity: a client certificate from the CA is accepted, none or one
 //! from another CA is refused.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
 mod common;
 

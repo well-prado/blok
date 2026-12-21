@@ -54,7 +54,7 @@ async fn starts_with_its_env_and_routes_once_healthy() {
     });
     r.reconcile(&cfg).await;
     assert_eq!(f.0.events(), vec!["start ins_a rel_1"]);
-    let file = dir.path().join("ins_a.env");
+    let file = dir.path().join("env/ins_a.env");
     assert_eq!(
         std::fs::read_to_string(&file).unwrap(),
         "DATABASE_URL=postgres://x\n"
@@ -66,7 +66,18 @@ async fn starts_with_its_env_and_routes_once_healthy() {
     assert_eq!(state_of(&r, "ins_a").await, Some(InstanceState::Healthy));
     assert_eq!(f.1.last_upstreams(), vec![format!("127.0.0.1:{port}")]);
     let certs = f.1.applied.lock().unwrap().last().unwrap().2.clone();
-    assert_eq!(certs[0].key_pem, "key-crt_1");
+    assert_eq!(
+        std::fs::read_to_string(&certs[0].key_file).unwrap(),
+        "key-crt_1"
+    );
+    assert_eq!(
+        std::fs::metadata(&certs[0].key_file)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
     // A second pass changes nothing.
     r.reconcile(&cfg).await;
     assert_eq!(f.0.events().len(), 1);
@@ -160,7 +171,7 @@ async fn draining_stops_after_the_drain_and_absent_stops_at_once() {
     let edge_without_a = f.1.applied.lock().unwrap().last().unwrap().0;
     let stopped = f.0.event_time("stop ins_a").unwrap();
     assert!(stopped.duration_since(edge_without_a) >= Duration::from_millis(300));
-    assert!(!dir.path().join("ins_a.env").exists());
+    assert!(!dir.path().join("env/ins_a.env").exists());
     // ins_b leaves the config: stopped at once, gone from the inventory.
     r.reconcile(&config(3, vec![], &[])).await;
     assert!(f.0.events().contains(&"stop ins_b".to_owned()));
