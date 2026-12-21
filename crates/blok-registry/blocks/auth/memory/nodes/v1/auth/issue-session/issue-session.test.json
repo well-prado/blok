@@ -1,5 +1,34 @@
 {
   "node": "auth/issue-session@1",
+  "now": "2026-01-01T00:00:00Z",
+  "generate": {
+    "description": "Property inputs: e-mails signed up on the first call (createIfMissing) and found on the next, an unknown id, a malformed e-mail.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "email"
+    ],
+    "properties": {
+      "email": {
+        "enum": [
+          "sessions@example.com",
+          "Sessions@Example.com",
+          "other@example.com",
+          "not-an-email"
+        ]
+      },
+      "userId": {
+        "enum": [
+          "usr_gone"
+        ]
+      },
+      "createIfMissing": {
+        "enum": [
+          true
+        ]
+      }
+    }
+  },
   "cases": [
     {
       "name": "createIfMissing makes a passwordless user",

@@ -17,7 +17,8 @@
     {
       "name": "enrolled",
       "node": "auth/totp-enroll@1",
-      "inputs": { "userId": "${auth.subject}", "issuer": "BLOK" }
+      "inputs": { "userId": "${auth.subject}", "issuer": "BLOK" },
+      "connect": { "totp-key": "totp-key" }
     }
   ],
   "result": "${enrolled}"

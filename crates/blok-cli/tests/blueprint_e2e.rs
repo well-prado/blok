@@ -123,7 +123,14 @@ async fn resource_routes_are_typed_and_owned_by_the_signed_in_user() {
     assert!(!dir.join("nodes/v1/ids").exists());
     let insert = std::fs::read_to_string(dir.join("queries/notes/create.sql")).unwrap();
     assert!(insert.contains("CAST(:pinned AS INTEGER)"), "{insert}");
-    let table = std::fs::read_to_string(dir.join("migrations/0003_create_notes.sql")).unwrap();
+    // The block migrations come first, so the table's number follows how many the blocks have.
+    let table = std::fs::read_dir(dir.join("migrations"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .find(|p| p.to_string_lossy().ends_with("_create_notes.sql"))
+        .expect("a create_notes migration");
+    let table = std::fs::read_to_string(table).unwrap();
     assert!(table.contains("title TEXT NOT NULL"), "{table}");
     assert!(table.contains("body TEXT,"), "{table}");
     let openapi = run(&dir, &["openapi"]).await.unwrap();

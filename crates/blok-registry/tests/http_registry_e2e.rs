@@ -83,6 +83,10 @@ fn all_official_modular_blocks_eject_and_pass_static_checker() {
     };
     assert_eq!(contracts.len(), shipped(".contract.json", "nodes/"));
     assert_eq!(workflows.len(), shipped(".json", "workflows/"));
+    // A block's workflow may use the built-in nodes (`db/write@1` in the ledger's hold sweep).
+    for contract in blok_engine::system_contracts() {
+        contracts.entry(contract.id.clone()).or_insert(contract);
+    }
     let (problems, shapes) = check_workflows(&workflows, &contracts);
     assert_eq!(problems.len(), 0, "checker problems: {problems:?}");
     assert_eq!(shapes.len(), workflows.len());

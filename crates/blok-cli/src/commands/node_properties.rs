@@ -5,8 +5,8 @@
 use std::time::Instant;
 
 use blok_domain::{
-    Answer, BlokError, JsonSchema, NodeContract, NodeProperty, Rng, Verdict, generate, judge,
-    shrink,
+    Answer, Balance, BlokError, JsonSchema, NodeContract, NodeProperty, Rng, Verdict, balance,
+    generate, judge, shrink,
 };
 use blok_engine::CallOptions;
 use serde_json::Value;
@@ -54,6 +54,7 @@ pub(crate) async fn check_properties(
         bench,
         contract,
         schema: file.generate.as_ref().unwrap_or(&contract.input),
+        balance: file.balance.as_ref(),
         options: file_options(file),
     };
     let mut rng = Rng::for_node(run.seed, &contract.id);
@@ -66,7 +67,10 @@ pub(crate) async fn check_properties(
     let mut refusal = None;
     for index in 0..run.cases {
         let size = index.saturating_mul(100) / run.cases.max(1);
-        let input = generate(caller.schema, &mut rng, size);
+        let mut input = generate(caller.schema, &mut rng, size);
+        if let Some(spec) = caller.balance {
+            balance(&mut input, spec, &mut rng);
+        }
         let answer = caller.call(&input).await;
         if let Err(err) = &answer
             && err.code == "invalid_input"
@@ -113,6 +117,7 @@ fn file_options(file: &NodeTestFile) -> CallOptions {
             .keys()
             .map(|handle| (handle.clone(), handle.clone()))
             .collect(),
+        now_ms: crate::commands::node_test::fixed_now(file, None),
         ..CallOptions::default()
     }
 }
@@ -122,6 +127,8 @@ struct Caller<'a> {
     contract: &'a NodeContract,
     /// Where inputs come from: the test file's `generate`, else the contract's `input`.
     schema: &'a JsonSchema,
+    /// The test file's `balance`: kept on the shrunk inputs too.
+    balance: Option<&'a Balance>,
     options: CallOptions,
 }
 
@@ -170,6 +177,9 @@ impl Caller<'_> {
         let mut budget = SHRINK_BUDGET;
         'outer: while budget > 0 {
             for candidate in shrink(self.schema, &current) {
+                if self.balance.is_some() && !self.keeps_balance(&current, &candidate) {
+                    continue;
+                }
                 if budget == 0 {
                     break 'outer;
                 }
@@ -183,6 +193,13 @@ impl Caller<'_> {
             break;
         }
         (current, reason, steps)
+    }
+
+    /// A shrunk input of a balanced one must stay balanced (or the property would break on a
+    /// refusal of its own making): every group adds up to what it did before.
+    fn keeps_balance(&self, current: &Value, candidate: &Value) -> bool {
+        self.balance
+            .is_none_or(|spec| group_sums(current, spec) == group_sums(candidate, spec))
     }
 
     async fn report(
@@ -234,4 +251,20 @@ impl Caller<'_> {
         report.ms = ctx.started.elapsed().as_millis();
         report
     }
+}
+
+/// The sum of the balanced field per group, in group order.
+fn group_sums(input: &Value, spec: &Balance) -> std::collections::BTreeMap<String, i128> {
+    let mut sums = std::collections::BTreeMap::new();
+    let lines = input.get(&spec.list).and_then(Value::as_array);
+    for line in lines.into_iter().flatten() {
+        let key = spec
+            .by
+            .as_ref()
+            .and_then(|by| line.get(by))
+            .map_or_else(String::new, Value::to_string);
+        let amount = line.get(&spec.amount).and_then(Value::as_i64).unwrap_or(0);
+        *sums.entry(key).or_insert(0) += i128::from(amount);
+    }
+    sums
 }
