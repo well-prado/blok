@@ -112,7 +112,7 @@ blokctl dev --workers      # Same, and runs queued jobs, crons and durable retri
 blokctl serve --port 8080  # Production/Serverless: JWT with exp (BLOK_JWT_SECRET or BLOK_JWT_JWKS_URL), DATABASE_URL, SIGTERM drain, /ready
 blokctl migrate new <name> # Write migrations/NNNN_<name>.sql; `blokctl migrate up|status` applies or lists them
 blokctl build              # Compile polyglot workers into .blok/build/<lang>/ without serving
-blokctl deploy init --target keda|cloudrun|fly|aws-lambda  # Multi-stage Dockerfile (workers prebuilt per language) + scale-to-zero manifests
+blokctl deploy init --target keda|cloudrun|fly|aws-lambda|azure  # Multi-stage Dockerfile (workers prebuilt per language) + scale-to-zero manifests
 blokctl obs list && blokctl obs add metrics|logging|tracing|alerting|dashboards|stack [--tier lite|full]
 blokctl monitor --host http://127.0.0.1:3000 [--once]      # Live terminal monitor (runs, latency, Prometheus /metrics)
 ```
@@ -151,7 +151,7 @@ blokctl serve --port 8080                                # Production/Serverless
 blokctl migrate new <name> && blokctl migrate up|status  # App tables in migrations/NNNN_<name>.sql
 blokctl deps add <node id> <package>[@version] && blokctl deps lock|ls  # Go/Rust/Ruby/PHP/Java/Kotlin/Elixir packages: uses.packages in the contract, locks in locks/<lang>/ (ADR 0042)
 blokctl build                                            # Compile polyglot workers ahead of time
-blokctl deploy init --target keda|cloudrun|fly|aws-lambda # Generate Dockerfile (workers prebuilt) + scale-to-zero manifests
+blokctl deploy init --target keda|cloudrun|fly|aws-lambda|azure # Generate Dockerfile (workers prebuilt) + scale-to-zero manifests
 blokctl obs add metrics|logging|tracing|alerting|dashboards|stack [--tier lite|full]
 blokctl monitor --host http://127.0.0.1:3000 [--once]     # Real-time terminal monitor
 ```

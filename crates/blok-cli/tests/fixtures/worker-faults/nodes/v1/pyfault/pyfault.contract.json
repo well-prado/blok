@@ -1,0 +1,20 @@
+{
+  "id": "fault/py@1",
+  "description": "Answers its worker's pid, or breaks the worker the way mode says: die kills it, loop spins past the step timeout, crash throws outside the handler.",
+  "effects": [],
+  "errors": [],
+  "timeoutMs": 1500,
+  "reuse": { "checked": ["data/map@1"], "why": "A test fixture that breaks its own worker." },
+  "input": {
+    "type": "object",
+    "properties": { "mode": { "type": "string" } },
+    "required": ["mode"],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": { "pid": { "type": "integer" }, "attempt": { "type": "integer" } },
+    "required": ["pid"],
+    "additionalProperties": false
+  }
+}

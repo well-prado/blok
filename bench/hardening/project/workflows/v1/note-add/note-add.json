@@ -1,0 +1,11 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "Note add",
+  "version": "1.0.0",
+  "description": "One INSERT through db/write@1: a durable run, so the journal writes too.",
+  "trigger": { "http": { "method": "POST", "path": "/notes", "errors": { "sql_expect_failed": 409 } } },
+  "steps": [
+    { "name": "add", "node": "db/write@1", "inputs": { "query": "note_add", "params": { "id": "${request.body.id}", "body": "${request.body.body}", "at": "${request.body.at}" }, "expect": 1 } }
+  ],
+  "result": { "ok": true }
+}

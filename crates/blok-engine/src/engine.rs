@@ -822,6 +822,12 @@ impl Engine {
         given: Value,
         mut options: CallOptions,
     ) -> Result<Value, BlokError> {
+        if options.parent.is_some() {
+            options.depth = options.depth.saturating_add(1);
+            if options.depth > MAX_WORKFLOW_DEPTH {
+                return Err(too_deep(&wf.id));
+            }
+        }
         let start = std::time::Instant::now();
         let (parent, key) = (options.parent.clone(), options.key.clone());
         // A sub-workflow step's path is the prefix its steps' keys carry (ADR 0035).
@@ -1720,6 +1726,7 @@ impl Engine {
             output: step.output.clone(),
             within: parent_options.within.clone(),
             sub_undos: is_subworkflow.then(|| sink.clone()),
+            depth: parent_options.depth,
             now_ms: parent_options.now_ms,
         };
         let output = self
@@ -2019,6 +2026,24 @@ fn resolve_wait_target(
 }
 
 /// The journal key of a step's undo record: the step's path in its run (ADR 0035).
+/// Most sub-workflow calls nested in one another. Each level keeps its caller's futures on the
+/// thread's stack: about 40 levels overflowed a 2 MiB tokio worker and aborted the whole process
+/// (BLOK-53), so a deeper call fails its run instead.
+pub const MAX_WORKFLOW_DEPTH: u32 = 16;
+
+fn too_deep(id: &str) -> BlokError {
+    BlokError::new(
+        "workflow_too_deep",
+        format!(
+            "{id} would run {} sub-workflow calls deep; at most {MAX_WORKFLOW_DEPTH} nest.",
+            MAX_WORKFLOW_DEPTH + 1
+        ),
+        id,
+        ErrorCategory::Configuration,
+    )
+    .with_remediation("Flatten the chain: call the deepest workflows from a shallower one.")
+}
+
 fn undo_key(options: &CallOptions, step_name: &str) -> String {
     match &options.step_key_prefix {
         Some(prefix) => format!("{prefix}:{step_name}"),

@@ -75,7 +75,7 @@ pub struct Blueprint {
     pub spa: bool,
     #[serde(default)]
     pub observability: Option<Observability>,
-    /// A `blokctl deploy init` target: `keda`, `cloudrun`, `fly` or `aws-lambda`.
+    /// A `blokctl deploy init` target: `keda`, `cloudrun`, `fly`, `aws-lambda` or `azure`.
     #[serde(default)]
     pub deploy: Option<String>,
     /// Files the blueprint adds itself, by path: a string is written as it is, anything else as

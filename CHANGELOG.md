@@ -13,6 +13,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- `serve` on SQLite now says on its `Store:` line what SQLite holds (one connection: about 850 durable runs/s and 2,500 reads/s here, and a durable step that writes holds the connection until it ends, so slow ones run one at a time) and when to move to Postgres (BLOK-54). The trace writer's 10 ms window stays: 0 and 50 ms measured the same; writing run history costs 10-20% on SQLite (BLOK-55). Numbers and the rerunnable `bench/hardening/run.sh` in [docs/performance/hardening-2026-12.md](docs/performance/hardening-2026-12.md).
+- **A chain of about 40 nested sub-workflow calls no longer aborts the whole server** with a stack overflow (BLOK-53): the engine stops a chain past 16 nested calls with `workflow_too_deep`, failing that run only, and `blokctl` runs its tokio threads on 8 MiB stacks. `each` over 10,000 items, 5 MB step outputs and 16-deep chains run without errors; the times, memory and journal sizes are in [docs/performance/hardening-2026-12.md](docs/performance/hardening-2026-12.md).
+- **`serve` on Postgres no longer starves its own journal behind slow steps** (BLOK-56). A durable step that writes the database holds its transaction's connection while its node runs, and the journal, lease renewals and queues took connections from the same pool: 4 replicas with `BLOK_DB_POOL_MAX=2` and 128 clients on a two-step workflow whose node held 1 s finished **0** runs, every one losing its lease after 25 s. BLOK's own statements now have a pool of their own of a quarter of `BLOK_DB_POOL_MAX` (at least one connection), beside the nodes' read-write and read-only pools of `BLOK_DB_POOL_MAX` each (so a replica opens up to 2.25 × `BLOK_DB_POOL_MAX`, 9 for BLOK Cloud's 4), and `blok_db_pool_*` reports the two read-write pools together. Numbers and limits in [docs/performance/hardening-2026-12.md](docs/performance/hardening-2026-12.md).
+- A step that runs past its contract's `timeoutMs` now answers **504 `timeout`** naming the node, like `worker_lost` answers 503, instead of a bare 500 "The server could not complete the request." (BLOK-49). `crates/blok-cli/tests/worker_faults_e2e.rs` kills, loops and crashes Node.js, Bun and Python workers behind a real `blokctl serve` and checks every answer is declared and the next request is served by a fresh worker; the numbers are in [docs/performance/hardening-2026-12.md](docs/performance/hardening-2026-12.md).
 - **`blokctl upgrade` never loses an edit to an ejected block** (BLOK-38). A file the app deleted
   or moved is no longer brought back: when the release changed it, its new version goes to
   `.blok/upgrade/<path>` and it is reported as a conflict. An edited file whose eject copy
@@ -449,6 +453,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **`serve` after `dev` shows the built client.** `blokctl dev` set aside the client build's
   `.blok-vite.json` and SSR URL when its Vite took over `public/`; stopping it now puts them back.
 
+
+- **`blokctl deploy init --target azure` (CLOUD-71).** For a deploy to Azure Container Apps by
+  hand, without BLOK Cloud: the Dockerfile as for the other targets, plus
+  `deploy/azure/containerapp.json`, the ARM body of `Microsoft.App/containerApps` (api-version
+  2026-07-01) that `blokctl cloud deploy` sends (external ingress on 8080, readiness on `/ready`,
+  liveness on `/health`, min/max replicas with an http rule, min 1 when the app has a cron), with
+  placeholders for the location, environment, registry and every secret, never a real value; and
+  `deploy/azure/README.md` with the `az rest --method put --body @...` command. It is JSON because
+  `az containerapp create --yaml` fails with the current API versions.
 
 - **A fixed clock for node tests and properties (BLOK-162, ADR 0040).** A test file's (or a
   case's) `"now": "2026-01-01T00:00:00Z"` fixes the time every handler reads as `ctx.now`
