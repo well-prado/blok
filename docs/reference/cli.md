@@ -67,7 +67,7 @@ Options every command takes:
   - [`blokctl deps add`](#blokctl-deps-add): Add `<package>[@version]` to a node's `uses.packages` (newest version when none is given) and lock its language
   - [`blokctl deps lock`](#blokctl-deps-lock): Resolve every language's packages with its own tool and write `locks/<lang>/`
   - [`blokctl deps ls`](#blokctl-deps-ls): List the packages per language, the nodes that use them and whether the lock is current
-- [`blokctl deploy`](#blokctl-deploy): Generate serverless scale-to-zero deployment files (`keda`, `cloudrun`, `fly`, `aws-lambda`)
+- [`blokctl deploy`](#blokctl-deploy): Generate serverless scale-to-zero deployment files (`keda`, `cloudrun`, `fly`, `aws-lambda`, `azure`)
   - [`blokctl deploy init`](#blokctl-deploy-init): Generate a minimal runtime-aware `Dockerfile` and scale-to-zero serverless manifests
 - [`blokctl cloud`](#blokctl-cloud): BLOK Cloud: deploy this project to a live URL. Signed in (`blokctl cloud login`), the panel builds and releases it under your account; else (or with `--direct`) it uses `az login` and the install profile `~/.blokcloud/<BLOK_CLOUD_PROFILE>.secret.json`
   - [`blokctl cloud deploy`](#blokctl-cloud-deploy): Build the image in ACR, give the app its database, and create or update its container app
@@ -785,7 +785,7 @@ blokctl deps ls [OPTIONS]
 
 ## blokctl deploy
 
-Generate serverless scale-to-zero deployment files (`keda`, `cloudrun`, `fly`, `aws-lambda`)
+Generate serverless scale-to-zero deployment files (`keda`, `cloudrun`, `fly`, `aws-lambda`, `azure`)
 
 ```text
 blokctl deploy [OPTIONS] <COMMAND>
@@ -801,7 +801,7 @@ blokctl deploy init [OPTIONS]
 
 | Argument | Description |
 | --- | --- |
-| `--target <TARGET>` | Deployment target: `keda`, `cloudrun`, `fly`, or `aws-lambda`. Default: `keda`. |
+| `--target <TARGET>` | Deployment target: `keda`, `cloudrun`, `fly`, `aws-lambda`, or `azure` (Azure Container Apps ARM body for `az rest`) Default: `keda`. |
 | `--image <IMAGE>` | Container image reference (e.g. `ghcr.io/org/app:latest`) |
 | `--base-image <BASE_IMAGE>` | Base `blokctl` binary image (defaults to `ghcr.io/well-prado/blokctl:<this blokctl's version>`) |
 | `--domain <DOMAIN>` | Public host domain for KEDA `HTTPScaledObject` routing. |

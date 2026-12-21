@@ -1,4 +1,4 @@
-//! `blokctl deploy init --target <keda|cloudrun|fly|aws-lambda>` — generates runtime-aware
+//! `blokctl deploy init --target <keda|cloudrun|fly|aws-lambda|azure>` — generates runtime-aware
 //! minimal `Dockerfile` + serverless scale-to-zero deployment manifests for any Blok 3 project.
 //!
 //! The `Dockerfile` is multi-stage: every compiled polyglot language enabled in `blok.json` gets a
@@ -30,6 +30,8 @@ pub enum DeployTarget {
     CloudRun,
     Fly,
     AwsLambda,
+    /// Azure Container Apps: the ARM body BLOK Cloud sends, for `az rest --method put`.
+    Azure,
 }
 
 impl DeployTarget {
@@ -39,9 +41,10 @@ impl DeployTarget {
             "cloudrun" | "cloud-run" | "gcp" => Ok(Self::CloudRun),
             "fly" | "flyio" | "fly-io" => Ok(Self::Fly),
             "aws-lambda" | "lambda" | "sam" => Ok(Self::AwsLambda),
+            "azure" | "aca" | "containerapps" | "container-apps" => Ok(Self::Azure),
             other => Err(BlokError::invalid_input(
                 format!(
-                    "Unknown deploy target \"{other}\". Supported targets: keda, cloudrun, fly, aws-lambda."
+                    "Unknown deploy target \"{other}\". Supported targets: keda, cloudrun, fly, aws-lambda, azure."
                 ),
                 "cli.deploy",
             )),
@@ -54,6 +57,7 @@ impl DeployTarget {
             Self::CloudRun => "cloudrun",
             Self::Fly => "fly",
             Self::AwsLambda => "aws-lambda",
+            Self::Azure => "azure",
         }
     }
 }
@@ -90,6 +94,7 @@ impl DeploySettings {
             ("deploy/cloudrun", "cloudrun"),
             ("fly.toml", "fly"),
             ("Dockerfile.lambda", "aws-lambda"),
+            ("deploy/azure", "azure"),
         ]
         .into_iter()
         .find(|(file, _)| project_dir.join(file).exists())?
@@ -227,6 +232,13 @@ impl Render<'_> {
                     ),
                 ),
                 file("deploy/aws-lambda/template.yaml", render_sam_template(slug)),
+            ],
+            DeployTarget::Azure => vec![
+                file(
+                    "deploy/azure/containerapp.json",
+                    render_azure_body(slug, &self.image, min),
+                ),
+                file("deploy/azure/README.md", render_azure_readme(slug)),
             ],
         }
     }
@@ -1056,6 +1068,50 @@ fn render_sam_template(slug: &str) -> String {
     )
 }
 
+/// The container app's ARM body, as `blokctl cloud deploy` sends it, with placeholders.
+fn render_azure_body(slug: &str, image: &str, min: u8) -> String {
+    let body = super::cloud::manual_container_app_body(slug, image, min > 0);
+    let text = serde_json::to_string_pretty(&body).unwrap_or_default();
+    format!("{text}\n")
+}
+
+fn render_azure_readme(slug: &str) -> String {
+    let api = super::cloud::API_VERSION;
+    format!(
+        "# Azure Container Apps, by hand\n\n\
+         `containerapp.json` is the ARM body of `Microsoft.App/containerApps` (api-version {api}) that BLOK\n\
+         Cloud sends for this app: external ingress on port 8080, readiness on `/ready`, liveness on\n\
+         `/health`, min/max replicas with an http scale rule (min 1 when the app has a cron, which fires\n\
+         only on a running replica), and its secrets referenced by name. It must stay JSON:\n\
+         `az containerapp create --yaml` fails with the current API versions, `az rest` with the JSON works.\n\n\
+         ## 1. Build and push the image\n\n\
+         ```sh\n\
+         az acr build --registry <registry> --image {slug}:1 .\n\
+         ```\n\n\
+         ## 2. Fill in the placeholders, out of the repository\n\n\
+         The secrets get real values, so fill a copy that is never committed:\n\n\
+         ```sh\n\
+         cp deploy/azure/containerapp.json ~/{slug}.containerapp.json\n\
+         ```\n\n\
+         - `<location>`, and in `environmentId` `<subscription-id>`, `<resource-group>`, `<environment>` (a\n\
+         \x20 Container Apps environment that exists).\n\
+         - `image`, and the registry: `<registry>.azurecr.io`, `<registry-username>` and, in the\n\
+         \x20 `acr-pull` secret, `<registry-password>` (an ACR token; drop `registries` and the `acr-pull`\n\
+         \x20 secret for a public image).\n\
+         - Secrets: `db-url` (`DATABASE_URL`, Postgres), `jwt` (`BLOK_JWT_SECRET`) and `connections`\n\
+         \x20 (`BLOK_CONNECTIONS_JSON`: the compact JSON of the app's connections, `{{}}` for none).\n\
+         - `BLOK_DB_POOL_MAX` is 4 per pool and replica (`serve` keeps two pools); raise it with\n\
+         \x20 `maxReplicas` only if the database takes the connections.\n\n\
+         ## 3. Create or update the app\n\n\
+         ```sh\n\
+         az rest --method put \\\n\
+         \x20 --url \"https://management.azure.com/subscriptions/<subscription-id>/resourceGroups/<resource-group>/providers/Microsoft.App/containerApps/{slug}?api-version={api}\" \\\n\
+         \x20 --body @$HOME/{slug}.containerapp.json\n\
+         ```\n\n\
+         The same PUT updates the app; its URL is `properties.configuration.ingress.fqdn` in the answer.\n"
+    )
+}
+
 fn next_steps_hint(target: DeployTarget) -> &'static str {
     match target {
         DeployTarget::Keda => {
@@ -1076,6 +1132,12 @@ fn next_steps_hint(target: DeployTarget) -> &'static str {
         DeployTarget::AwsLambda => {
             "\nNext steps (AWS Lambda + Web Adapter):\n\
              \x20 sam build -t deploy/aws-lambda/template.yaml && sam deploy --guided\n"
+        }
+        DeployTarget::Azure => {
+            "\nNext steps (Azure Container Apps, by hand):\n\
+             \x20 1. Build & push your image: az acr build --registry <registry> --image <app>:1 .\n\
+             \x20 2. Fill a copy of deploy/azure/containerapp.json out of the repository (secrets), then\n\
+             \x20    az rest --method put --url <containerApps URL>?api-version=... --body @<copy> (deploy/azure/README.md)\n"
         }
     }
 }
@@ -1125,6 +1187,55 @@ mod tests {
         );
         assert!(render_fly_toml("app", 1).contains("min_machines_running = 1"));
         assert!(render_keda_queue_scaler("app", 1).contains("FROM blok_dispatch WHERE"));
+    }
+
+    #[test]
+    fn azure_is_the_cloud_body_with_placeholders_for_every_secret() {
+        assert_eq!(DeployTarget::parse("azure").unwrap(), DeployTarget::Azure);
+        assert_eq!(DeployTarget::parse("aca").unwrap().as_str(), "azure");
+        let body: serde_json::Value =
+            serde_json::from_str(&render_azure_body("shop", "img:1", 0)).unwrap();
+        let config = &body["properties"]["configuration"];
+        assert_eq!(config["ingress"]["external"], true);
+        assert_eq!(config["ingress"]["targetPort"], 8080);
+        let container = &body["properties"]["template"]["containers"][0];
+        assert_eq!(container["image"], "img:1");
+        let probe = |kind: &str| {
+            container["probes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["type"] == kind)
+                .unwrap()["httpGet"]["path"]
+                .clone()
+        };
+        assert_eq!(probe("Readiness"), "/ready");
+        assert_eq!(probe("Liveness"), "/health");
+        let scale = &body["properties"]["template"]["scale"];
+        assert_eq!(scale["minReplicas"], 0);
+        assert!(scale["maxReplicas"].as_u64().unwrap() >= 1);
+        assert!(scale["rules"][0]["http"].is_object());
+        for secret in config["secrets"].as_array().unwrap() {
+            let value = secret["value"].as_str().unwrap();
+            assert!(value.starts_with('<') || value == "{}", "{secret}");
+        }
+        for var in container["env"].as_array().unwrap() {
+            let secret = var["secretRef"].as_str();
+            assert!(secret.is_some() || !var["name"].as_str().unwrap().contains("SECRET"));
+        }
+        assert!(
+            body["tags"].get("project").is_none(),
+            "not a BLOK Cloud app"
+        );
+
+        let cron: serde_json::Value =
+            serde_json::from_str(&render_azure_body("shop", "img:1", 1)).unwrap();
+        assert_eq!(cron["properties"]["template"]["scale"]["minReplicas"], 1);
+        let readme = render_azure_readme("shop");
+        let api = super::super::cloud::API_VERSION;
+        assert!(readme.contains(&format!("/containerApps/shop?api-version={api}")));
+        assert!(readme.contains("az rest --method put"));
+        assert!(readme.contains("--body @"));
     }
 
     /// The final stage's package install line.

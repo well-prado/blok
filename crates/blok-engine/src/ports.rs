@@ -52,12 +52,43 @@ impl MemorySecretStore {
     pub fn insert(&mut self, name: impl Into<String>, fields: BTreeMap<String, String>) {
         self.entries.insert(name.into(), fields);
     }
+
+    /// Adds `fields` to connection `name` (the one it already holds under any case, `-` or `_`),
+    /// replacing only the fields named.
+    pub fn merge(&mut self, name: &str, fields: BTreeMap<String, String>) {
+        let key = connection_key(name);
+        let name = self
+            .entries
+            .keys()
+            .find(|k| connection_key(k) == key)
+            .cloned()
+            .unwrap_or_else(|| name.to_owned());
+        self.entries.entry(name).or_default().extend(fields);
+    }
+
+    /// The connection names it holds.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.entries.keys().map(String::as_str)
+    }
 }
 
 impl SecretStore for MemorySecretStore {
     fn resolve_connection(&self, name: &str) -> Option<BTreeMap<String, String>> {
-        self.entries.get(name).cloned()
+        if let Some(found) = self.entries.get(name) {
+            return Some(found.clone());
+        }
+        // `BLOK_CONN_MY_DB__URL` fills `my-db`: an environment variable cannot spell either.
+        let key = connection_key(name);
+        self.entries
+            .iter()
+            .find(|(k, _)| connection_key(k) == key)
+            .map(|(_, fields)| fields.clone())
     }
+}
+
+/// A connection name as an environment variable can spell it: lower case, `-` as `_` (BLOK-59).
+pub fn connection_key(name: &str) -> String {
+    name.to_ascii_lowercase().replace('-', "_")
 }
 
 /// Lifecycle state of a durable workflow run.
@@ -104,7 +135,8 @@ pub struct RunRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_hash: Option<String>,
     pub status: RunStatus,
-    /// Trigger input with credential headers and cookies redacted (`redact_run_input`).
+    /// Trigger input: credential headers and cookies only while the run is open and only when its
+    /// workflow reads them (`open_run_input`); an ended run's input loses them and every hidden key.
     pub input: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<Principal>,

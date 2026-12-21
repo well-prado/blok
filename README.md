@@ -261,7 +261,7 @@ A route that takes money sets `"idempotency": { "required": true }` and `"rateLi
 To ship it, generate a Dockerfile and the manifests for your platform:
 
 ```bash
-blokctl deploy init --target cloudrun   # or fly, aws-lambda, keda
+blokctl deploy init --target cloudrun   # or fly, aws-lambda, keda, azure
 ```
 
 The Dockerfile builds each compiled language in its own stage and ships only the workers. Observability is opt-in: `blokctl obs add metrics|tracing|logging|alerting|dashboards`. It adds Prometheus `/metrics` per workflow, step and node, including durable runs (waiting, due, orphaned, retrying), `ctx.sql` time and the trace writer. It also adds one OTLP trace per run that keeps the caller's `traceparent`, JSON logs with `trace_id`, `/ready` for load balancers, and Prometheus alerts with a Grafana dashboard ([ADR 0031](docs/architecture/adr-0031-observability-off-the-request-path.md)).

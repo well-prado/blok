@@ -1,0 +1,12 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "AuditShip",
+  "description": "Every 5 minutes, sends the seals audit/seal@1 made out of the database to the seal-store connection (an HTTP endpoint or an S3 bucket under Object Lock), so a rewrite of both audit tables is still caught: give audit/verify@1 the copies as anchors. A seal the store refused is sent again on the next run; the run fails seals_unsent naming them (runs under serve --workers / dev --workers).",
+  "version": "1.0.0",
+  "trigger": { "cron": { "schedule": "2-59/5 * * * *" } },
+  "steps": [
+    { "name": "ship", "node": "audit/ship@1", "inputs": {}, "connect": { "seal-store": "seal-store" } },
+    { "fail": "seals_unsent", "message": "Audit seals the store did not take: ${ship.failed}", "if": "${ship.failedCount} > 0" }
+  ],
+  "result": { "sent": "${ship.sent}", "failed": "${ship.failed}" }
+}

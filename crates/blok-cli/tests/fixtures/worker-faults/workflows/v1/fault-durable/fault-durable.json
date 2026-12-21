@@ -1,0 +1,12 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "fault-durable",
+  "version": "1.0.0",
+  "description": "Writes a row first, so the run is durable, then calls the JavaScript fault node.",
+  "trigger": { "http": { "method": "POST", "path": "/fault-durable" } },
+  "steps": [
+    { "name": "mark", "node": "db/write@1", "inputs": { "query": "mark", "params": { "id": "${request.body.id}" } } },
+    { "name": "call", "node": "fault/js@1", "inputs": { "mode": "${request.body.mode}" } }
+  ],
+  "result": { "pid": "${call.pid}", "attempt": "${call.attempt}" }
+}

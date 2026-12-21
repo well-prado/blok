@@ -33,6 +33,7 @@ pub fn contract() -> NodeContract {
                     "date": { "type": "string", "description": "YYYY-MM-DD in the time zone." }
                 } },
             "errors": ["unknown_timezone"],
+            "errorInputs": { "unknown_timezone": ["timezone"] },
             "errorMeanings": { "unknown_timezone": "`timezone` is not an IANA time zone name." }
         }),
     )

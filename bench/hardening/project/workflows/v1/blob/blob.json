@@ -1,0 +1,13 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "Blob",
+  "version": "1.0.0",
+  "description": "Makes a kb-kilobyte string, passes it through two more steps and writes a row: a durable run with MB step outputs.",
+  "trigger": { "http": { "method": "POST", "path": "/blob" } },
+  "steps": [
+    { "name": "make", "node": "perf/blob@1", "inputs": { "kb": "${request.body.kb}" } },
+    { "name": "copy", "node": "perf/blob@1", "inputs": { "text": "${make.text}" } },
+    { "name": "mark", "node": "db/write@1", "inputs": { "query": "note_add", "params": { "id": "${request.body.id}", "body": "blob", "at": 0 } } }
+  ],
+  "result": { "bytes": "${copy.bytes}" }
+}

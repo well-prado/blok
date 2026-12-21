@@ -1,0 +1,90 @@
+{
+  "id": "auth/oidc-link@1",
+  "description": "Maps the claims of an id_token jwt/verify@1 accepted to a user: the one its identity (issuer, sub) was linked to, else the user of its e-mail when email_verified is true (linked from then on), else a new passwordless user unless allowSignup is false. The nonce must be the one auth/oidc-start@1 sent. Answers userId for auth/issue-session@1.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "issuer": {
+        "type": "string"
+      },
+      "claims": {
+        "type": ["object", "null"],
+        "description": "jwt/verify@1's claims (null when it refused the token: answers invalid_id_token)."
+      },
+      "nonce": {
+        "type": "string"
+      },
+      "allowSignup": {
+        "type": "boolean",
+        "description": "false: only users that exist sign in (default true)."
+      }
+    },
+    "required": [
+      "issuer",
+      "claims",
+      "nonce"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "userId": {
+        "type": "string"
+      },
+      "email": {
+        "type": "string"
+      },
+      "created": {
+        "type": "boolean"
+      },
+      "linked": {
+        "type": "boolean",
+        "description": "true when this sign-in linked the identity to the user."
+      }
+    },
+    "required": [
+      "userId",
+      "email",
+      "created",
+      "linked"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_id_token",
+    "email_unverified",
+    "unknown_user"
+  ],
+  "errorMeanings": {
+    "invalid_id_token": "The claims name another issuer or nonce, or no sub.",
+    "email_unverified": "A new identity without an e-mail the provider verified: it is neither linked nor signed up.",
+    "unknown_user": "No user has the e-mail and allowSignup is false."
+  },
+  "effects": [
+    "db"
+  ],
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "db/query@1",
+      "db/write@1",
+      "auth/issue-session@1"
+    ],
+    "why": "Owns blok_auth_identities: finds or links an identity and signs a user up in the auth block's format (the passwordless user issue-session makes), refusing an unverified e-mail; queries alone would split the race-safe link from the nonce check."
+  },
+  "properties": [
+    {
+      "name": "a linked identity is the user of its verified e-mail",
+      "holds": "!output.linked || output.email == input.claims.email"
+    },
+    {
+      "name": "a new user is always a link",
+      "holds": "!output.created || output.linked"
+    }
+  ]
+}

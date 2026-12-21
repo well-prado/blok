@@ -44,6 +44,9 @@ pub(super) struct WorkerCtx<'a> {
     /// The run's W3C `traceparent` (`NodeContext::traceparent`): a handler that calls another
     /// service sends it, so that service joins the run's trace (ADR 0031).
     pub traceparent: Option<&'a str>,
+    /// Now in unix ms: the bench's fixed instant (`NodeContext::now_ms`), else the host clock.
+    /// A handler reads `ctx.now` instead of its language's clock so a test can fix the time.
+    pub now: u64,
 }
 
 impl<'a> WorkerCtx<'a> {
@@ -60,8 +63,15 @@ impl<'a> WorkerCtx<'a> {
             attempt: ctx.attempt,
             step_starts: ctx.step_starts,
             traceparent: ctx.traceparent.as_deref(),
+            now: ctx.now_ms.unwrap_or_else(host_now_ms),
         }
     }
+}
+
+fn host_now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// The host's answer to a worker's call, carrying the id of the request that made it.

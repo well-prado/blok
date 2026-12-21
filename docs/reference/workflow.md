@@ -126,6 +126,7 @@ A step: one call of a node, or of a workflow of the project.
 | `node` | string | yes | The node to call (domain/name@1), or a workflow of this project (workflows/&lt;name&gt;@1): its steps run in this run, keyed under this step, and its result is the step's output. |
 | `onError` | [entries](#entries) |  | Entries that run when the step fails, instead of failing the run. |
 | `output` | object |  | What the node returns at this step, narrower than its contract (a query's rows): later steps are checked against it, and the output is validated against it. A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder. |
+| `retries` | integer |  | How many times a durable run retries this step's retryable error, at most (its node's contract allows retries + 1 attempts, else 5). 0 fails the run on the first error: an http route answers it at once instead of 202 retrying. |
 | `undo` | [entries](#entries) |  | Entries that undo the step's effect when a later step fails the run for good, last done first undone. |
 
 ## `transaction`

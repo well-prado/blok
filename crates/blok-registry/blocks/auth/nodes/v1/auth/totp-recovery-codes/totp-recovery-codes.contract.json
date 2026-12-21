@@ -1,0 +1,33 @@
+{
+  "id": "auth/totp-recovery-codes@1",
+  "description": "Answers ten new single-use recovery codes (xxxxx-xxxxx) for a user with two-factor sign-in on, replacing the old ones, after a right authenticator code or an unused recovery code. Each code signs in once in place of totpCode (auth/verify-credentials@1, auth/issue-session@1) or turns TOTP off (auth/totp-disable@1); only SHA-256(userId:code) is kept. auth/totp-challenge@1 answers the first ten when it confirms an enrollment.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "userId": { "type": "string", "description": "Usually ${auth.subject}." },
+      "code": { "type": "string", "description": "The 6 digits the app shows, or an unused recovery code." }
+    },
+    "required": ["userId", "code"],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "userId": { "type": "string" },
+      "recoveryCodes": { "type": "array", "items": { "type": "string" }, "description": "Shown once: the user keeps them somewhere safe." }
+    },
+    "required": ["userId", "recoveryCodes"],
+    "additionalProperties": false
+  },
+  "errors": ["totp_not_enrolled", "invalid_totp"],
+  "effects": ["db"],
+  "connections": { "totp-key": { "provider": "secret", "optional": true } },
+  "uses": { "modules": ["auth/lib@1"] },
+  "reuse": {
+    "checked": ["otp/code@1", "crypto/random@1", "db/write@1"],
+    "why": "Owns blok_auth_recovery_codes: checks the second factor, then replaces the hashed codes in one transaction, in the format sign-in spends them."
+  },
+  "properties": [
+    { "name": "ten distinct-looking codes for the user given", "holds": "output.userId == input.userId && len(output.recoveryCodes) == 10 && all(output.recoveryCodes, len(it) == 11 && contains(it, \"-\"))" }
+  ]
+}
