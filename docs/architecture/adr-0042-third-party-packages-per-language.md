@@ -252,3 +252,27 @@ without relocking fails `blokctl check`.
   alone (a manifest made from `packages.json`); `blokctl build --out` then installs offline and
   the final stage copies only `.blok/build/<lang>/` (`.blok-hash`, manifest, lock, `vendor`). With
   no packages the stage copies nothing.
+## Implementation notes: Java and Kotlin (BLOK-159)
+
+- One backend (`polyglot/deps/jvm.rs`) serves both languages and one lock, `locks/jvm/`.
+  `deps::wanted` checks versions per lock folder, so a Java and a Kotlin node asking for different
+  versions of one artifact fail; `blokctl deps lock` resolves both languages' packages together.
+  A relock from one language's build under `blokctl dev` keeps the other language's locked packages
+  (it cannot see that language's contracts); `blokctl deps lock` drops the ones no contract declares.
+- Locking runs `maven-dependency-plugin:3.8.1:list` (pinned) on the generated `pom.xml` with
+  `MAVEN_OPTS=-Dmaven.repo.local=~/.cache/blok/deps/jvm`, keeps the compile and runtime jars, and
+  writes `jars.lock`, one `group:artifact:version[:classifier] <sha256>` line per jar, beside the
+  core's `packages.json`.
+- Installing reads only the lock: each jar comes from the cache (Maven layout) or from
+  `<BLOK_MAVEN_REPOSITORY or https://repo.maven.apache.org/maven2>/<group path>/<artifact>/<version>/`
+  with `curl`, is checked against its SHA-256 (a mismatch fails the build),
+  and is copied into the build generation's `deps/` as `<group>_<artifact>-<version>.jar`
+  (`install_frozen`, run by `Job::ensure`). `generation_dir` does not see the lock digest, so the
+  JVM build puts `jars.lock` in its tree: a relock gives a new generation and an unchanged one is
+  offline.
+- `javac` and `kotlinc` get `-cp deps/...`; the worker's classpath is its classes (and the Kotlin
+  `handlers.jar`) then the jars. `deps/` is one of the run-time files, so `blokctl build --out` and
+  the image copy it.
+- `docker_install()` is empty and `deploy init` then writes no packages layer: the build stage's
+  `blokctl build` fetches the locked jars itself.
+- `latest` reads `<release>` from the artifact's `maven-metadata.xml` in the same repository.
