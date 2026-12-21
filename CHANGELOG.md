@@ -11,6 +11,13 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.11] — 2026-12-21
+
+A large beta: workflow tests and JUnit, `blokctl db seed|reset`, queue model 2 behind `"deadLetter"`
+(priority, TTL, backoff, dead letters, `blokctl queue`), Postgres `NOTIFY` wake-ups, `ctx.now` in
+every language, `@blok/auth` passkeys, a CI attack suite and many hardening fixes. Read `### Upgrade`
+before taking it: it adds host migrations 9 and 10, which run at boot.
+
 ### Fixed
 
 - **`blokctl dev` reloads an edited workflow without rebuilding the engine** (BLOK-181). At 3000 workflows a workflow edit rebuilt everything (about 600 ms here); now only the edited files are read again, and only those workflows and the ones that call them (ADR 0035) are checked and get a new plan, so the reload takes about 60 ms at 3000 workflows and 6 ms at 300. Route, queue and tool conflicts are still checked across every workflow, a deleted or renamed file loses its route, and a run already going keeps the plan it started with (ADR 0022). Contract, handler, `schemas/`, `queries/`, `templates/`, `blok.json`, `blok.lock` and connection changes still rebuild the whole engine. `/openapi.json` is written on its first request instead of on every server build. Numbers in [docs/architecture/dev-hot-reload-at-scale.md](docs/architecture/dev-hot-reload-at-scale.md).
@@ -1541,7 +1548,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.10...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.11...HEAD
+[3.0.0-beta.11]: https://github.com/well-prado/blok/compare/v3.0.0-beta.10...v3.0.0-beta.11
 [3.0.0-beta.10]: https://github.com/well-prado/blok/compare/v3.0.0-beta.9...v3.0.0-beta.10
 [3.0.0-beta.9]: https://github.com/well-prado/blok/compare/v3.0.0-beta.8...v3.0.0-beta.9
 [3.0.0-beta.8]: https://github.com/well-prado/blok/compare/v3.0.0-beta.7...v3.0.0-beta.8
