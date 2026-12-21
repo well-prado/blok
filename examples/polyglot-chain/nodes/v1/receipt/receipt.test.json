@@ -1,0 +1,31 @@
+{
+  "node": "order/receipt@1",
+  "cases": [
+    {
+      "name": "four totals",
+      "input": {
+        "reference": "AS-7299",
+        "lines": [
+          {
+            "name": "Coffee",
+            "quantity": 2,
+            "unitCents": 1990
+          }
+        ],
+        "texts": [
+          "1",
+          "2",
+          "3",
+          "4",
+          "5"
+        ],
+        "greeting": "Bye."
+      },
+      "expect": {
+        "output": {
+          "text": "Order AS-7299\n2 x Coffee\nSubtotal 1\nDiscount 2\nTax 3\nShipping 4\nTotal 5\nBye."
+        }
+      }
+    }
+  ]
+}
