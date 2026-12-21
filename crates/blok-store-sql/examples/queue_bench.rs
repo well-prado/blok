@@ -8,7 +8,8 @@
 //!   cargo run --release -p blok-store-sql --example queue_bench
 //! ```
 //! Knobs: `BENCH_MESSAGES` (20000), `BENCH_PRODUCERS` (8), `BENCH_CONSUMERS` (8),
-//! `BENCH_PAYLOAD` bytes (256). Prints one JSON line.
+//! `BENCH_PAYLOAD` bytes (256), `BENCH_RATE` messages per second in total (0, as fast as they go).
+//! Prints one JSON line.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -45,6 +46,9 @@ async fn main() {
         knob("BENCH_PRODUCERS", 8),
         knob("BENCH_CONSUMERS", 8),
     );
+    // 0 floods (closed loop: the latency is mostly the backlog's wait); N paces the producers to
+    // N messages per second in total (open loop, below capacity: the system's own latency).
+    let rate = knob("BENCH_RATE", 0);
     let body = "x".repeat(knob("BENCH_PAYLOAD", 256));
     let store = Arc::new(SqlStore::connect(&dsn).await.unwrap());
     let queue = format!("bench-{}", now_us());
@@ -54,7 +58,7 @@ async fn main() {
     for _ in 0..producers {
         let (store, next, queue, body) = (store.clone(), next.clone(), queue.clone(), body.clone());
         tasks.push(tokio::spawn(async move {
-            produce(&store, &next, (&queue, &body), messages).await;
+            produce(&store, &next, (&queue, &body), (messages, rate, started)).await;
             Vec::new()
         }));
     }
@@ -79,6 +83,7 @@ async fn main() {
             "messages": messages,
             "producers": producers,
             "consumers": consumers,
+            "rate_per_s": rate,
             "seconds": elapsed,
             "throughput_per_s": messages as f64 / elapsed,
             "latency_ms": { "p50": pct(0.50), "p99": pct(0.99), "max": pct(1.0) },
@@ -94,12 +99,16 @@ async fn produce(
     store: &SqlStore,
     next: &AtomicUsize,
     (queue, body): (&str, &str),
-    messages: usize,
+    (messages, rate, started): (usize, usize, Instant),
 ) {
     loop {
         let i = next.fetch_add(1, Ordering::Relaxed);
         if i >= messages {
             return;
+        }
+        if rate > 0 {
+            let due = started + Duration::from_secs_f64(i as f64 / rate as f64);
+            tokio::time::sleep_until(due.into()).await;
         }
         let item = DispatchItem {
             id: format!("{queue}-{i}"),
