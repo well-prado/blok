@@ -13,6 +13,24 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **`scripts/acr-build.sh` builds the repository's images in ACR from a `git archive` (CLOUD-78).**
+  `az acr build` at the repository root walks every folder before it applies `.dockerignore`, so it
+  opened `target/` (24 GB) and failed with `[Errno 2] No such file or directory: ./target/release/deps/...`
+  while cargo was writing there. The script sends only the files git tracks at a ref:
+  `scripts/acr-build.sh <registry> blokctl:<tag> [dockerfile] [ref]`.
+- **A blueprint's sign-in page asks for the TOTP code (BLOK-168).** A user with @blok/auth's
+  two-factor sign-in on could not sign in through `/login`: the form had no code field and the
+  error came back as `errors.totp_required`, which the page never showed. The sign-in and sign-up
+  workflows now pass `totpCode` and send `totp_required`/`invalid_totp` back as `errors.totpCode`,
+  and the page then shows the authenticator code field (email and password kept).
+- **An edit page clears an optional field left empty (BLOK-169).** A blueprint's edit form saved
+  through the API's `update` query (`COALESCE(:field, field)`), and an empty number or yes/no input
+  was dropped from the body, so the old value stayed. The page form's optional fields now admit
+  `null`, a form's empty input for a field that is not plain text becomes `null` when its schema
+  admits null (`coerce_form_fields`, also for a text field with a `format`, such as a date, and a
+  `[type, "null"]` field's text is typed as `type`), and the form saves every field through
+  `queries/<r>/save.sql`. The API's `PATCH` still keeps the fields it is not sent.
+
 - **`blokctl cloud deploy` uploads a context ACR can extract from a Mac (CLOUD-105).** The
   upload archive was packed with the system `tar`, so on macOS it could still carry
   `AppleDouble` `._*` files, `.DS_Store` and `LIBARCHIVE.xattr.*` pax records for
@@ -109,6 +127,16 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   Go handler that imports a module no contract declares fails `deps lock`. The `deploy init`
   Dockerfile downloads the locked packages in each build stage before copying the project, so a
   code change reuses that layer. Other languages follow in their own slices.
+
+- **Elixir handlers use Hex packages (ADR 0042, BLOK-160).** A node declares them in its contract,
+  `"uses": { "packages": { "jason": "~> 1.4" } }` (Hex name, Mix requirement), and
+  `blokctl deps lock` resolves them with `Mix.install` into `locks/elixir/mix.lock`. The Elixir
+  build installs from that lock alone into `.blok/build/elixir/mix` (Hex in `archives/`, downloads
+  in `~/.cache/blok/deps/elixir`), and each worker calls `Mix.install(deps, lockfile: ...)` before
+  loading handlers, offline. `blokctl build --out` ships the install; the `deploy init` image gets
+  a `build-elixir` stage on `debian:trixie-slim` with Debian's Elixir, the same as the final image,
+  so the compiled packages load there. With no package declared the worker starts exactly as
+  before and the stage builds nothing.
 
 - **Formal checks of the core (BLOK-101).** `scripts/verify-tla.sh` model-checks durable runs
   (leases, `started` events, `ctx.stepStarts`, first-write-wins steps) with mutations that must

@@ -211,14 +211,34 @@ fn columns(fields: &[Field]) -> String {
     format!("id, {}, created_at, updated_at", names.join(", "))
 }
 
+/// A field's parameter: a boolean sent as true or false goes in as 1 or 0 (Postgres binds it as a
+/// boolean).
+fn param(f: &Field) -> String {
+    match f.kind {
+        "boolean" => format!("CAST(:{} AS INTEGER)", f.name),
+        _ => format!(":{}", f.name),
+    }
+}
+
+/// `queries/<r>/save.sql`: what an edit form saves. The form sends every field, so each one is
+/// set as sent, a `null` (an input left empty) included; the API's `update` keeps a field it is
+/// not sent instead.
+pub(crate) fn save_query(r: &str, fields: &[Field]) -> (String, String) {
+    let sets: Vec<String> = fields
+        .iter()
+        .map(|f| format!("{} = {}", f.name, param(f)))
+        .collect();
+    let sql = format!(
+        "UPDATE {r}\nSET {}, updated_at = CURRENT_TIMESTAMP\nWHERE id = :id AND owner = :owner\nRETURNING {}\n",
+        sets.join(", "),
+        columns(fields)
+    );
+    (format!("queries/{r}/save.sql"), sql)
+}
+
 fn queries(r: &str, fields: &[Field]) -> Vec<(&'static str, String)> {
     let cols = columns(fields);
     let names: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
-    // A boolean sent as true or false goes in as 1 or 0 (Postgres binds it as a boolean).
-    let param = |f: &Field| match f.kind {
-        "boolean" => format!("CAST(:{} AS INTEGER)", f.name),
-        _ => format!(":{}", f.name),
-    };
     let params: Vec<String> = fields.iter().map(param).collect();
     let sets: Vec<String> = fields
         .iter()
