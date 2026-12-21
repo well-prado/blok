@@ -99,7 +99,7 @@ async fn a_job_too_long_or_dropped_is_stopped() {
     jobs.sync(&[job("job_2", "sleep 60", 60)]);
     until(&jobs, "job_2", |s| s.state == BuildState::Running).await;
     jobs.sync(&[]);
-    assert!(jobs.statuses().is_empty());
+    assert_eq!(jobs.statuses(), []);
     let deadline = Instant::now() + Duration::from_secs(10);
     while !rt.list_jobs().await.unwrap().is_empty() {
         assert!(Instant::now() < deadline, "the dropped job still runs");

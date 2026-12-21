@@ -132,6 +132,9 @@ pub struct GitSource {
     #[serde(rename = "ref")]
     pub git_ref: String,
     pub path: String,
+    /// The repository is private: the agent asks the control plane for a header to fetch it with.
+    #[serde(default)]
+    pub auth: bool,
 }
 
 /// A one-off command of an app (`blokctl cloud run`), with the app's image and environment. It stays

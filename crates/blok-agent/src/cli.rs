@@ -188,6 +188,7 @@ async fn run(args: RunArgs) -> Result<String> {
     let blokctl = std::env::current_exe()?;
     let builder = Arc::new(Builder::new(
         Arc::clone(&runtime),
+        control.clone(),
         dir.root().join("builds"),
         blokctl,
     ));

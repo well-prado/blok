@@ -285,3 +285,44 @@ fn an_empty_edge_still_answers_on_both_ports() -> Result<(), RenderError> {
     assert_eq!(v["apps"]["tls"]["certificates"]["load_pem"], json!([]));
     Ok(())
 }
+
+#[test]
+fn job_args_golden() {
+    let job = JobSpec {
+        id: "job_1".into(),
+        app: "ca-shop".into(),
+        image: "apps/shop@sha256:4f".into(),
+        argv: ["blokctl", "run", "--input", "{\"a b\": 1}"]
+            .map(str::to_owned)
+            .to_vec(),
+        cpu: 0.5,
+        mem_mb: 512,
+        timeout_secs: 1800,
+    };
+    let env = "/run/blok-agent/jobs/job_1.env";
+    let args = job_args(&job, "sha256:4f", env).expect("valid");
+    assert_eq!(
+        args.join(" "),
+        "run --detach --quiet --name=blok-job_1 --network=blok-job_1 --label=blok.job=job_1 \
+         --label=blok.app=ca-shop --env-file=/run/blok-agent/jobs/job_1.env --timeout=1800 \
+         --cpus=0.5 --memory=512m --log-driver=k8s-file --log-opt=max-size=10mb --userns=auto:size=65536 --read-only --tmpfs=/tmp --cap-drop=ALL \
+         --security-opt=no-new-privileges --entrypoint=[\"blokctl\"] sha256:4f run --input {\"a b\": 1}"
+    );
+    assert!(job_args(&job, "--privileged", env).is_err());
+    let no_command = JobSpec {
+        argv: Vec::new(),
+        ..job.clone()
+    };
+    assert!(job_args(&no_command, "sha256:4f", env).is_err());
+    let no_limit = JobSpec { mem_mb: 0, ..job };
+    assert!(job_args(&no_limit, "sha256:4f", env).is_err());
+}
+
+/// A job's subnet is none of the ones the instances' ports (20,000 to 29,999) take.
+#[test]
+fn job_subnets_are_apart_from_the_instances() {
+    let of_ports: std::collections::BTreeSet<String> = (20_000..30_000).map(app_subnet).collect();
+    let of_jobs: std::collections::BTreeSet<String> = (0..JOB_SLOTS).map(job_subnet).collect();
+    assert_eq!(of_jobs.len(), usize::from(JOB_SLOTS));
+    assert!(of_jobs.is_disjoint(&of_ports));
+}

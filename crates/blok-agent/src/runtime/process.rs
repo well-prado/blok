@@ -28,6 +28,7 @@ type LogBuf = Arc<StdMutex<VecDeque<LogLine>>>;
 struct Proc {
     child: Child,
     logs: LogBuf,
+    readers: Vec<tokio::task::JoinHandle<()>>,
 }
 
 /// Runs each instance as a local process.
@@ -118,13 +119,18 @@ fn launch(mut cmd: Command, name: &str, env_file: Option<&Path>) -> Result<Proc>
         .spawn()
         .map_err(|e| AgentError::Runtime(format!("{name}: {e}")))?;
     let logs: LogBuf = Arc::new(StdMutex::new(VecDeque::new()));
+    let mut readers = Vec::new();
     if let Some(out) = child.stdout.take() {
-        tokio::spawn(collect(out, "stdout", Arc::clone(&logs)));
+        readers.push(tokio::spawn(collect(out, "stdout", Arc::clone(&logs))));
     }
     if let Some(err) = child.stderr.take() {
-        tokio::spawn(collect(err, "stderr", Arc::clone(&logs)));
+        readers.push(tokio::spawn(collect(err, "stderr", Arc::clone(&logs))));
     }
-    Ok(Proc { child, logs })
+    Ok(Proc {
+        child,
+        logs,
+        readers,
+    })
 }
 
 async fn collect(stream: impl tokio::io::AsyncRead + Unpin, name: &'static str, logs: LogBuf) {
@@ -242,12 +248,19 @@ impl Runtime for ProcessRuntime {
         let Some((proc, until)) = jobs.get_mut(id) else {
             return Ok(None);
         };
-        if tokio::time::Instant::now() >= *until {
+        let late = tokio::time::Instant::now() >= *until;
+        if late {
             let _ = proc.child.start_kill();
         }
+        // It ended once its output was read to the end too.
+        let read = late
+            || proc
+                .readers
+                .iter()
+                .all(tokio::task::JoinHandle::is_finished);
         Ok(Some(match proc.child.try_wait()? {
-            None => JobRun::Running,
-            Some(status) => JobRun::Exited(status.code().unwrap_or(137)),
+            Some(status) if read => JobRun::Exited(status.code().unwrap_or(137)),
+            _ => JobRun::Running,
         }))
     }
 

@@ -206,6 +206,8 @@ pub fn job_args(
         format!("--timeout={}", job.timeout_secs),
         format!("--cpus={}", job.cpu),
         format!("--memory={}m", job.mem_mb),
+        "--log-driver=k8s-file".into(),
+        "--log-opt=max-size=10mb".into(),
         "--userns=auto:size=65536".into(),
         "--read-only".into(),
         "--tmpfs=/tmp".into(),

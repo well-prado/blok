@@ -23,6 +23,11 @@ pub struct CertBundle {
     pub version: u64,
 }
 
+#[derive(Deserialize)]
+struct GitAuthReply {
+    header: String,
+}
+
 #[derive(Debug, Deserialize)]
 struct EnvReply {
     env: BTreeMap<String, String>,
@@ -39,6 +44,8 @@ pub trait Control: Send + Sync {
     async fn cert(&self, cert: &str) -> Result<CertBundle>;
     /// `POST /agent/v1/logs/:id`.
     async fn post_logs(&self, request: &str, lines: &[LogLine]) -> Result<()>;
+    /// `GET /agent/v1/builds/:id/git-auth`: the HTTP header a private repository is fetched with.
+    async fn git_auth(&self, build: &str) -> Result<String>;
 }
 
 /// [`Control`] over HTTPS.
@@ -127,6 +134,13 @@ impl Control for HttpControl {
         let body = serde_json::json!({ "lines": lines });
         let _: serde_json::Value = self.send(self.http.post(url).json(&body)).await?;
         Ok(())
+    }
+
+    async fn git_auth(&self, build: &str) -> Result<String> {
+        check_id("build", build)?;
+        let url = format!("{}/agent/v1/builds/{build}/git-auth", self.base);
+        let reply: GitAuthReply = self.send(self.http.get(url)).await?;
+        Ok(reply.header)
     }
 }
 

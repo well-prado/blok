@@ -7,9 +7,10 @@ use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 
-use blok_cloud_core::types::{BuildSpec, BuildState, BuildStatus};
+use blok_cloud_core::types::{BuildSpec, BuildState, BuildStatus, GitSource};
 use tokio::sync::Semaphore;
 
+use crate::control::Control;
 use crate::runtime::{Runtime, podman_run as run};
 use crate::{AgentError, Result, check_id};
 
@@ -18,6 +19,7 @@ const LOG_TAIL: usize = 2000;
 /// Runs the builds of the config and keeps their status for the inventory.
 pub struct Builder {
     runtime: Arc<dyn Runtime>,
+    control: Arc<dyn Control>,
     work_dir: PathBuf,
     blokctl: PathBuf,
     statuses: Arc<StdMutex<BTreeMap<String, BuildStatus>>>,
@@ -34,9 +36,15 @@ impl std::fmt::Debug for Builder {
 
 impl Builder {
     /// `blokctl` is the binary that runs `deploy init` (the agent's own executable on a host).
-    pub fn new(runtime: Arc<dyn Runtime>, work_dir: impl Into<PathBuf>, blokctl: PathBuf) -> Self {
+    pub fn new(
+        runtime: Arc<dyn Runtime>,
+        control: Arc<dyn Control>,
+        work_dir: impl Into<PathBuf>,
+        blokctl: PathBuf,
+    ) -> Self {
         Self {
             runtime,
+            control,
             work_dir: work_dir.into(),
             blokctl,
             statuses: Arc::new(StdMutex::new(BTreeMap::new())),
@@ -106,19 +114,12 @@ impl Builder {
             ));
         }
         run(&["git", "init", "--quiet", &dir]).await?;
-        run(&[
-            "git",
-            "-C",
-            &dir,
-            "fetch",
-            "--quiet",
-            "--depth",
-            "1",
-            "--",
-            &spec.git.url,
-            &spec.git.git_ref,
-        ])
-        .await?;
+        let header = if spec.git.auth {
+            Some(self.control.git_auth(&spec.id).await?)
+        } else {
+            None
+        };
+        fetch(&dir, &spec.git, header.as_deref()).await?;
         run(&["git", "-C", &dir, "checkout", "--quiet", "FETCH_HEAD"]).await?;
         let _ = writeln!(log, "checked out {} at {}", spec.git.url, spec.git.git_ref);
         if !context.join("Dockerfile").exists() {
@@ -135,6 +136,28 @@ impl Builder {
         let _ = writeln!(log, "built {} as {digest}", spec.image);
         Ok((digest, log))
     }
+}
+
+/// `git fetch` of the ref. The header goes in git's environment, which other users of the host
+/// cannot read, and never in its arguments, the log or the checkout's config.
+async fn fetch(dir: &str, git: &GitSource, header: Option<&str>) -> Result<()> {
+    let mut cmd = tokio::process::Command::new("git");
+    cmd.args(["-C", dir, "fetch", "--quiet", "--depth", "1", "--"])
+        .args([&git.url, &git.git_ref])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(std::process::Stdio::null());
+    if let Some(header) = header {
+        cmd.env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", format!("http.{}.extraHeader", git.url))
+            .env("GIT_CONFIG_VALUE_0", header);
+    }
+    let failed = |why: String| AgentError::Runtime(format!("git fetch {}: {why}", git.url));
+    let out = cmd.output().await.map_err(|e| failed(e.to_string()))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let err = String::from_utf8_lossy(&out.stderr);
+    Err(failed(tail(err.trim())))
 }
 
 fn status(id: &str, state: BuildState) -> BuildStatus {
