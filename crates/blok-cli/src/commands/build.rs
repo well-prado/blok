@@ -38,7 +38,7 @@ pub async fn cmd_build(
         let started = Instant::now();
         eprintln!("blok: building the {} worker", lang.runtime_id());
         match workers.launch(*lang).await {
-            Ok(_) if lang.runtime_files().is_empty() => {
+            Ok(_) if !builds(project_dir, *lang) => {
                 let _ = writeln!(
                     report,
                     "  ✓ {} (interpreted, no build step)",
@@ -79,6 +79,17 @@ pub async fn cmd_build(
     Ok(format!("{header}{report}"))
 }
 
+/// Whether `lang` built something: a compiled worker, or Ruby/PHP packages (ADR 0042).
+fn builds(project_dir: &Path, lang: PolyLang) -> bool {
+    match lang {
+        PolyLang::Ruby | PolyLang::Php => lang
+            .runtime_files()
+            .first()
+            .is_some_and(|stamp| poly_build_dir(project_dir, lang).join(stamp).is_file()),
+        _ => !lang.runtime_files().is_empty(),
+    }
+}
+
 fn parse_langs(raw: &[String]) -> Result<BTreeSet<PolyLang>, BlokError> {
     raw.iter()
         .filter(|name| !name.trim().is_empty())
@@ -116,8 +127,11 @@ fn export_prebuilt(project_dir: &Path, langs: &[PolyLang], out: &Path) -> Result
         let from = poly_build_dir(project_dir, *lang);
         let to = poly_build_dir(out, *lang);
         for (src, dst) in worker_roots(*lang, &from, &to)? {
+            // Ruby and PHP have run-time files only when their handlers declare packages.
             for rel in lang.runtime_files() {
-                copy_tree(&src.join(rel), &dst.join(rel))?;
+                if src.join(rel).exists() || !matches!(lang, PolyLang::Ruby | PolyLang::Php) {
+                    copy_tree(&src.join(rel), &dst.join(rel))?;
+                }
             }
         }
     }
