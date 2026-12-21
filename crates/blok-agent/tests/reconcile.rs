@@ -177,3 +177,28 @@ async fn draining_stops_after_the_drain_and_absent_stops_at_once() {
     assert!(f.0.events().contains(&"stop ins_b".to_owned()));
     assert!(r.statuses().await.iter().all(|s| s.id != "ins_b"));
 }
+
+#[tokio::test]
+async fn an_edge_that_restarted_gets_its_config_again() {
+    let f = fakes();
+    let dir = tempfile::tempdir().unwrap();
+    let r = reconciler(&f, dir.path(), Duration::ZERO);
+    let port = free_port();
+    let cfg = config(
+        1,
+        vec![spec("ins_a", "rel_1", port, InstanceTarget::Running)],
+        &[port],
+    );
+    r.reconcile(&cfg).await;
+    let applied = f.1.applied.lock().unwrap().len();
+    r.reconcile(&cfg).await;
+    assert_eq!(
+        f.1.applied.lock().unwrap().len(),
+        applied,
+        "nothing changed"
+    );
+    f.1.restarted
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    r.reconcile(&cfg).await;
+    assert_eq!(f.1.applied.lock().unwrap().len(), applied + 1);
+}

@@ -67,11 +67,27 @@ impl WgMesh {
         // `wg syncconf` changes peers without dropping the interface's live sessions.
         let stripped = run(&["wg-quick", "strip", &conf_s]).await?;
         let plain = self.wg_dir.join(format!(".{}.stripped", self.iface));
-        write_atomic(&plain, stripped.as_bytes(), 0o600)?;
+        let key = std::fs::read_to_string(&self.private_key)?;
+        write_atomic(&plain, with_key(&stripped, &key).as_bytes(), 0o600)?;
         let plain_s = plain.to_string_lossy();
-        run(&["wg", "syncconf", &self.iface, &plain_s]).await?;
+        let synced = run(&["wg", "syncconf", &self.iface, &plain_s]).await;
+        std::fs::remove_file(&plain)?;
+        synced?;
+        // `wg-quick up` adds a route per peer, `wg syncconf` does not: a peer that joined later
+        // would have a session and no way to reach it.
+        for ip in wg.peers.iter().flat_map(|p| &p.allowed_ips) {
+            run(&["ip", "route", "replace", ip, "dev", &self.iface]).await?;
+        }
         Ok(())
     }
+}
+
+/// The config for `wg syncconf`, with the key in it: `wg-quick strip` leaves out the `PostUp` that
+/// loads the key, and `syncconf` erases the interface's private key when its file names none, so a
+/// host would lose the mesh the first time a peer joins.
+fn with_key(stripped: &str, key: &str) -> String {
+    let line = format!("[Interface]\nPrivateKey = {}\n", key.trim());
+    stripped.replacen("[Interface]\n", &line, 1)
 }
 
 #[async_trait]
@@ -91,5 +107,19 @@ impl Mesh for WgMesh {
             run(&["nft", "-f", &file]).await?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::with_key;
+
+    #[test]
+    fn syncconf_gets_the_private_key() {
+        let stripped = "[Interface]\nListenPort = 51820\n\n[Peer]\nPublicKey = abc=\n";
+        assert_eq!(
+            with_key(stripped, "secret=\n"),
+            "[Interface]\nPrivateKey = secret=\nListenPort = 51820\n\n[Peer]\nPublicKey = abc=\n"
+        );
     }
 }

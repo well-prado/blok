@@ -1039,7 +1039,7 @@ blokctl agent run [OPTIONS]
 | `--runtime <RUNTIME>` | Where instances run. One of: `podman`, `process`. Default: `podman`. |
 | `--exec <EXEC>` | The command of `--runtime process`, split on spaces; `{port}`, `{id}`, `{app}`, `{release}`, `{image}`, `{bind}` are replaced. Default: `blokctl serve --port {port}`. |
 | `--edge <EDGE>` | The edge to drive. One of: `caddy`, `file`. Default: `caddy`. |
-| `--caddy-admin <CADDY_ADMIN>` | Caddy's admin API. Default: `http://127.0.0.1:2019`. |
+| `--caddy-admin <CADDY_ADMIN>` | Caddy's admin API: a Unix socket (`unix//path`) or a URL. Default: `unix//var/lib/caddy/admin.sock`. |
 | `--edge-file <EDGE_FILE>` | The file `--edge file` writes (default `<run-dir>/edge.json`) |
 | `--no-mesh` | Leave `WireGuard` and `nftables` alone (a single host, or tests) |
 | `--drain-seconds <DRAIN_SECONDS>` | Seconds a draining instance keeps running before SIGTERM. Default: `30`. |

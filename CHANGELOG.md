@@ -11,11 +11,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
-### Added
+### Fixed
 
-- **Revoke a JWT before it expires (BLOK-222).** `jwt/revoke@1` takes a token's `jti`, or the token itself,
-  and every route with `auth` refuses it from then on, on every replica. Apps that do not use the node
-  look nothing up.
+- **`blokctl agent` on real servers (CLOUD-198), tested on Ubuntu 24.04 and Debian 13.** A host keeps its
+  `WireGuard` key and gets a route when another joins the mesh; Caddy's admin API is on a Unix socket no app
+  reaches; an image built on one host is copied to the others from the mesh; an app or an image build no
+  longer reaches the cloud's metadata service, which would hand out the host's identity.
 
 ## [3.0.0-beta.12] — 2026-12-21
 

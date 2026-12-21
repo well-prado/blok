@@ -15,8 +15,19 @@ use crate::types::{Challenge, EdgeConfig, FirewallConfig, InstanceSpec, Route, W
 pub const WG_INTERFACE: &str = "blok0";
 /// The nftables table the agent owns; [`nftables`] replaces it whole.
 pub const NFT_TABLE: &str = "blok";
-/// Caddy's admin API, bound to loopback only.
-pub const CADDY_ADMIN: &str = "127.0.0.1:2019";
+/// Caddy's admin API: a socket in Caddy's home (`0750`), never a TCP port. Instances share the host's
+/// network, so a port on loopback would let any app read the certificates' keys and reroute the edge.
+pub const CADDY_ADMIN: &str = "unix//var/lib/caddy/admin.sock";
+/// The `Host` a request to [`CADDY_ADMIN`] carries (Caddy refuses any other).
+pub const CADDY_ADMIN_ORIGIN: &str = "localhost";
+/// The `@id` of the config the agent loads: `GET /id/blok` answers 200 while Caddy still holds it.
+pub const CADDY_CONFIG_ID: &str = "blok";
+/// The user every instance runs as (`User=` of its unit), the one `blokctl deploy init` creates in the
+/// image. No service of the host uses it, so the firewall knows an app's packets by it.
+pub const APP_UID: u32 = 10001;
+/// Where clouds answer a machine's metadata: link-local on all of them, plus Azure's own host address.
+const METADATA_V4: &str = "169.254.0.0/16, 168.63.129.16";
+const METADATA_V6: &str = "fd00:ec2::254";
 /// Grace an instance's container gets between `SIGTERM` and `SIGKILL`.
 pub const STOP_TIMEOUT_SECS: u32 = 40;
 
@@ -99,6 +110,10 @@ fn peer_section(peer: &crate::types::WireguardPeer) -> Result<String, RenderErro
 /// The host's nftables ruleset, for `nft -f`: it replaces table `inet blok` in one transaction.
 /// Loopback, established flows and ICMP (IPv6 needs it for neighbour discovery) pass; the public
 /// ports of the config pass from anywhere; everything else only from the mesh CIDR.
+///
+/// What an app sends ([`APP_UID`]) and what an image build sends (forwarded from its bridge) never
+/// reaches the cloud's metadata service, which would hand out the host's own identity. DNS passes,
+/// since some clouds serve it on the same address, and the host's own services are not touched.
 pub fn nftables(fw: &FirewallConfig) -> Result<String, RenderError> {
     let mesh = check("firewall meshCidr", &fw.mesh_cidr, address)?;
     let family = if mesh.contains(':') { "ip6" } else { "ip" };
@@ -120,7 +135,13 @@ pub fn nftables(fw: &FirewallConfig) -> Result<String, RenderError> {
          table inet {NFT_TABLE} {{\n  chain input {{\n    type filter hook input priority 0; policy drop;\n\
          \x20   iif \"lo\" accept\n    ct state established,related accept\n    ct state invalid drop\n\
          \x20   meta l4proto {{ icmp, ipv6-icmp }} accept\n{rules}\
-         \x20   {family} saddr {mesh} accept\n  }}\n}}\n"
+         \x20   {family} saddr {mesh} accept\n  }}\n\
+         \x20 chain output {{\n    type filter hook output priority 0; policy accept;\n\
+         \x20   meta skuid {APP_UID} jump metadata\n  }}\n\
+         \x20 chain forward {{\n    type filter hook forward priority 0; policy accept;\n\
+         \x20   jump metadata\n  }}\n\
+         \x20 chain metadata {{\n    meta l4proto {{ tcp, udp }} th dport 53 accept\n\
+         \x20   ip daddr {{ {METADATA_V4} }} reject\n    ip6 daddr {METADATA_V6} reject\n  }}\n}}\n"
     ))
 }
 
@@ -129,8 +150,9 @@ pub fn nftables(fw: &FirewallConfig) -> Result<String, RenderError> {
 /// Networking is `Network=host` with `PORT=<port>` (which `blokctl serve` reads): the instance
 /// listens on the host's own port, the firewall lets only the mesh reach it, and an edge on any host
 /// dials `<mesh address>:<port>` as the route's upstreams say. No NAT and no port mapping to keep in
-/// step with the mesh address. The root filesystem is read-only with a tmpfs `/tmp`, every
-/// capability dropped and no privilege gain; CPU and memory are capped by the config.
+/// step with the mesh address. It runs as [`APP_UID`] whatever user the image names, so the firewall
+/// can tell an app's traffic from the host's own. The root filesystem is read-only with a tmpfs
+/// `/tmp`, every capability dropped and no privilege gain; CPU and memory are capped by the config.
 pub fn quadlet(spec: &InstanceSpec, env_file_path: &str) -> Result<String, RenderError> {
     let id = check("instance id", &spec.id, ident)?;
     if !(spec.cpu.is_finite() && spec.cpu > 0.0) || spec.mem_mb == 0 {
@@ -142,7 +164,7 @@ pub fn quadlet(spec: &InstanceSpec, env_file_path: &str) -> Result<String, Rende
     Ok(format!(
         "# Written by blokctl agent from the control plane's HostConfig. Do not edit.\n\
          [Unit]\nDescription=BLOK app {app} instance {id} ({release})\n\n\
-         [Container]\nContainerName=blok-{id}\nImage={image}\nNetwork=host\n\
+         [Container]\nContainerName=blok-{id}\nImage={image}\nNetwork=host\nUser={APP_UID}\n\
          Environment=PORT={port}\nEnvironmentFile={env}\n\
          Label=blok.instance={id}\nLabel=blok.app={app}\nLabel=blok.release={release}\n\
          PodmanArgs=--cpus={cpu} --memory={mem}m\n\
@@ -159,17 +181,21 @@ pub fn quadlet(spec: &InstanceSpec, env_file_path: &str) -> Result<String, Rende
     ))
 }
 
-/// The JSON for Caddy's `POST /load`, from the edge config and the files of the certificates the
-/// agent fetched (`cert id -> (chain path, key path)`).
+/// The JSON for Caddy's `POST /load`, from the edge config and the certificates the agent fetched
+/// (`cert id -> (chain PEM, key PEM)`), with the admin API kept at `admin` (Caddy's own address syntax).
 ///
-/// Two servers: `:443` proxies every route by `Host` (TLS from the loaded files; automatic HTTPS
-/// off, since certificates come from the control plane), and `:80` answers the ACME HTTP-01
+/// The PEM text goes in the config, not the agent's `0600` files: Caddy runs as its own user and
+/// cannot read them. `persist: false` keeps Caddy from saving the config, and so the keys, to disk.
+///
+/// Two servers: `:443` proxies every route by `Host` (automatic HTTPS off, since certificates come
+/// from the control plane), and `:80` answers the ACME HTTP-01
 /// challenges first, then redirects to HTTPS a route with `redirectHttp` whose certificate is
 /// loaded, and proxies the others. A route's upstreams are tried round robin for up to 5 s, and an
 /// upstream that failed is skipped for 30 s.
 pub fn caddy_json(
     edge: &EdgeConfig,
-    cert_files: &BTreeMap<String, (String, String)>,
+    certs: &BTreeMap<String, (String, String)>,
+    admin: &str,
 ) -> Result<Value, RenderError> {
     let mut https = Vec::new();
     let mut http = edge
@@ -182,7 +208,7 @@ pub fn caddy_json(
         let has_cert = route
             .cert_id
             .as_ref()
-            .is_some_and(|id| cert_files.contains_key(id));
+            .is_some_and(|id| certs.contains_key(id));
         if route.redirect_http && has_cert {
             http.push(redirect_route(&route.host));
         } else {
@@ -190,21 +216,26 @@ pub fn caddy_json(
         }
         https.push(proxy);
     }
-    let load_files = cert_files
+    let load_pem = certs
         .iter()
         .map(|(id, (chain, key))| {
             Ok(json!({
-                "certificate": check("certificate path", chain, path_or_ref)?,
-                "key": check("key path", key, path_or_ref)?,
+                "certificate": check_pem("certificate", chain)?,
+                "key": check_pem("certificate key", key)?,
                 "tags": [check("cert id", id, ident)?],
             }))
         })
         .collect::<Result<Vec<_>, RenderError>>()?;
     Ok(json!({
-        "admin": { "listen": CADDY_ADMIN },
+        "admin": {
+            "listen": check("caddy admin address", admin, path_or_ref)?,
+            "origins": [if admin.starts_with("unix/") { CADDY_ADMIN_ORIGIN } else { admin }],
+            "config": { "persist": false }
+        },
         "apps": {
             "http": { "servers": {
                 "blok_https": {
+                    "@id": CADDY_CONFIG_ID,
                     "listen": [":443"],
                     "routes": https,
                     "tls_connection_policies": [{}],
@@ -216,9 +247,21 @@ pub fn caddy_json(
                     "automatic_https": { "disable": true }
                 }
             }},
-            "tls": { "certificates": { "load_files": load_files } }
+            "tls": { "certificates": { "load_pem": load_pem } }
         }
     }))
+}
+
+/// PEM text with nothing Caddy would expand (`{`); the value itself never enters the error.
+fn check_pem<'a>(what: &'static str, pem: &'a str) -> Result<&'a str, RenderError> {
+    let allowed = |c: char| c.is_ascii_alphanumeric() || "+/=- \r\n".contains(c);
+    if pem.starts_with("-----BEGIN ") && pem.chars().all(allowed) {
+        return Ok(pem);
+    }
+    Err(RenderError {
+        what,
+        value: "not PEM text".to_owned(),
+    })
 }
 
 fn challenge_route(c: &Challenge) -> Result<Value, RenderError> {
