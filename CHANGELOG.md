@@ -38,6 +38,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **TypeScript and Rust workflows call a workflow as a step (BLOK-96, ADR 0035).**
+  `step(workflows.billing.charge, { cents })` in a `.ts` workflow and `workflows::billing::charge`
+  in a `.rs` one lower to `workflows/billing/charge@1`, checked against the child's body and result
+  like a JSON step. `.blok/workflow.d.ts` gets a typed handle per workflow, and workflow files load
+  in rounds, so one may name another whatever their order.
+
 - **Studio draws a run's spans as a tree (BLOK-97).** A Spans tab on the run page nests each
   span under the sub-workflow call it ran inside (`within` = its parent's `path`), so a child
   called twice shows two subtrees that open and close; older spans without them stay at the top.
