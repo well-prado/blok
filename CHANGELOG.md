@@ -47,6 +47,13 @@ tested on real servers. It adds no host migration to the project database.
   for each of them that a handler of the project uses, so a replica whose Bun is dead gets no traffic.
 - **Retention deletes finished queue jobs and dead leases (CORE-4).** A pass now removes completed
   `blok_dispatch` rows enqueued before the age and `blok_leases` rows past their end.
+- **An edge on the same machine no longer opens the origin lock (CLOUD-50).** With `BLOK_ORIGIN_SECRET`
+  and an `"edge"` section, every request reached the app from loopback and passed without the secret.
+- **`serve` answers its edge until the edge has drained (CLOUD-50)**, so a request that arrives with
+  SIGTERM is not refused.
+- **`@blok/mail --db smtp` sends over SMTP (BLOK-220).** `@blok/mail` 1.4 ejects a client for it (STARTTLS or
+  TLS, login, no package); before, the adapter had no code of its own and never reached a server. SMTP
+  takes no idempotency key, so a step that started before in its run fails rather than mail twice.
 
 ### Added
 
@@ -121,6 +128,14 @@ tested on real servers. It adds no host migration to the project database.
   s3` works with it through the connection's `endpoint`. `scripts/s3-parity.sh` runs the same cases,
   boto3, `@blok/storage` and Bun's client on a MinIO fork and on BLOK
   ([guide](docs/guides/objects.md), [benchmark](docs/benchmarks/objects.md)).
+- **The edge counts requests per upstream (CLOUD-209).** `blokctl edge`'s `GET /load` lists each
+  upstream's requests so far and in flight, and `blokctl agent run --edge file` sends the control plane
+  the requests per second of each instance. The `edge.json` that agent writes is now one `blokctl edge`
+  accepts. New in `edge.json`: `listen.admin` on a Unix socket (`unix:<path>`), `challenges` (HTTP-01
+  answers for certificates issued elsewhere), a route's `redirectHttp`, and an empty `routes` list.
+- **The edge in front of `serve` behind a proxy with TLS (CLOUD-50).** `blok.json`
+  `"edge": { "behindProxy": true }` puts it on `serve`'s own port, for every host, for an app on BLOK
+  Cloud or behind a load balancer.
 
 ### Upgrade
 
