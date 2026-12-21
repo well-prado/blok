@@ -27,11 +27,11 @@ use crate::nodes::parse_named_files;
 use crate::nodes::signal::fresh_dedupe_key;
 use crate::plan::{LoadedWorkflow, RunPlan, reached, seal_plans};
 use crate::ports::{
-    BlockJournal, CODE_RUN_RETRYING, CODE_WAIT_TIMEOUT, Clock, Fence, HttpClient, IdempotencyStore,
-    Logger, MemorySecretStore, NodeHandler, NoopLogger, NoopSpanSink, RUN_LEASE_MS,
-    RUN_MAX_ATTEMPTS, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus,
-    SecretStore, SignalTarget, SpanSink, SqlGateway, SqlTransaction, SystemClock, TraceRun,
-    TraceStore, run_backoff_ms,
+    BlockJournal, CODE_RUN_NOT_FOUND, CODE_RUN_RETRYING, CODE_WAIT_TIMEOUT, Clock, Fence,
+    HttpClient, IdempotencyStore, Logger, MemorySecretStore, NodeHandler, NoopLogger, NoopSpanSink,
+    RUN_LEASE_MS, RUN_MAX_ATTEMPTS, RunAbandon, RunEvent, RunEventKind, RunJournal, RunLease,
+    RunRecord, RunStatus, SecretStore, SignalTarget, SpanSink, SqlGateway, SqlTransaction,
+    SystemClock, TraceRun, TraceStore, run_backoff_ms,
 };
 use crate::queries::{NamedQuery, check_queries};
 use crate::redact::{RedactingLogger, Redactor, input_lost_secrets, open_run_input};
@@ -62,6 +62,7 @@ pub struct EngineBuilder {
     external_sql: Option<Arc<dyn crate::ports::ExternalSql>>,
     services: BTreeMap<String, String>,
     extra_layers: Vec<Arc<dyn StepLayer>>,
+    outer_layers: Vec<Arc<dyn StepLayer>>,
     run_lease_ms: u64,
     redactor: Arc<Redactor>,
 }
@@ -102,6 +103,7 @@ impl EngineBuilder {
             external_sql: None,
             services: BTreeMap::new(),
             extra_layers: Vec::new(),
+            outer_layers: Vec::new(),
             run_lease_ms: RUN_LEASE_MS,
             redactor: Arc::new(Redactor::default()),
         }
@@ -248,6 +250,13 @@ impl EngineBuilder {
         self
     }
 
+    /// A layer around the whole step pipeline, the journal included: it sees cached steps too
+    /// (the fault kit, `testkit`, injects crashes there).
+    pub fn outer_layer(mut self, layer: Arc<dyn StepLayer>) -> Self {
+        self.outer_layers.push(layer);
+        self
+    }
+
     /// Validates all workflows statically against node contracts before constructing `Engine`.
     /// An engine with a journal signals runs through `run/signal@1`, unless the project has one.
     fn register_system_nodes(
@@ -278,10 +287,9 @@ impl EngineBuilder {
         journal: Option<&Arc<DeferredJournal>>,
         journal_in_tx: bool,
     ) -> Vec<Arc<dyn StepLayer>> {
-        let mut layers: Vec<Arc<dyn StepLayer>> = vec![
-            Arc::new(SpanLayer::new(Arc::clone(spans))),
-            Arc::new(ValidationLayer),
-        ];
+        let mut layers: Vec<Arc<dyn StepLayer>> = std::mem::take(&mut self.outer_layers);
+        layers.push(Arc::new(SpanLayer::new(Arc::clone(spans))));
+        layers.push(Arc::new(ValidationLayer));
         if self.sql.is_some() {
             layers.push(Arc::new(TxStepLayer {
                 journal: journal.cloned(),
@@ -719,6 +727,45 @@ impl Engine {
         Ok(run_id)
     }
 
+    /// Gives up on a `stuck` or `failed` run (CLOUD-35), recording why, who and when.
+    pub async fn abandon_run(
+        &self,
+        run_id: &str,
+        reason: &str,
+        by: Option<String>,
+    ) -> Result<(), BlokError> {
+        let Some(journal) = &self.journal else {
+            return Err(SignalTarget::Run(run_id.to_owned()).not_found());
+        };
+        let abandon = RunAbandon {
+            reason: reason.to_owned(),
+            by,
+            at_ms: self.clock.now_ms(),
+        };
+        if journal.abandon_run(run_id, &abandon).await? {
+            return Ok(());
+        }
+        let Some(run) = journal.get_run(run_id).await? else {
+            return Err(BlokError::new(
+                CODE_RUN_NOT_FOUND,
+                format!("Durable run \"{run_id}\" was not found in the journal."),
+                "engine",
+                ErrorCategory::NotFound,
+            )
+            .with_http_status(404));
+        };
+        Err(BlokError::new(
+            "run_not_abandonable",
+            format!(
+                "Run \"{run_id}\" is {}: only a stuck or failed run can be abandoned.",
+                run.status.as_str()
+            ),
+            "engine",
+            ErrorCategory::Conflict,
+        )
+        .with_http_status(409))
+    }
+
     pub async fn resume_run(&self, run_id: &str) -> Result<Value, BlokError> {
         let Some(journal) = &self.journal else {
             return Err(BlokError::new(
@@ -818,6 +865,10 @@ impl Engine {
             auth: record.auth,
             plan,
             fence: Some(fence),
+            parent_run: record.parent_run_id,
+            // A claimed `unwinding` run fails at its first step not done, with its first error.
+            unwinding: (record.status == RunStatus::Unwinding)
+                .then(|| record.error.unwrap_or_default()),
             attempt: u32::try_from(record.lease.attempt).unwrap_or(u32::MAX),
             ..CallOptions::default()
         };
@@ -891,6 +942,39 @@ impl Engine {
     }
 
     /// Claims up to `limit` runs and runs them concurrently.
+    /// Alerts once for each step of an open run past its `deadline` (CLOUD-34): an error log
+    /// line `run.deadline_missed` and a run event; returns how many. Workers call it as they poll.
+    pub async fn alert_deadlines(&self, limit: u32) -> Result<usize, BlokError> {
+        let Some(journal) = &self.journal else {
+            return Ok(0);
+        };
+        let now = self.clock.now_ms();
+        let overdue = journal.take_overdue_deadlines(now, limit).await?;
+        for late in &overdue {
+            self.log.error(&format!(
+                "run.deadline_missed: step \"{}\" of run \"{}\" was due at {} and has not finished.",
+                late.step_key, late.run_id, late.due_at_ms
+            ));
+            let Some(run) = journal.get_run(&late.run_id).await? else {
+                continue;
+            };
+            let event = RunEvent {
+                run_id: late.run_id.clone(),
+                generation: run.lease.generation,
+                step_key: late.step_key.clone(),
+                kind: RunEventKind::DeadlineMissed,
+                at_ms: now,
+                detail: Some(late.due_at_ms.to_string()),
+            };
+            match journal.append_event(&event).await {
+                // A claim moved the run on meanwhile: the log line stands.
+                Err(err) if err.code != CODE_LEASE_LOST => return Err(err),
+                _ => {}
+            }
+        }
+        Ok(overdue.len())
+    }
+
     pub async fn process_claimed(
         &self,
         limit: u32,
@@ -1140,21 +1224,37 @@ impl Engine {
             Err(stored) => return self.still_running(options, stored),
         }
         let had_undos = !undos.is_empty();
-        if let Err(undo) = self.run_undos(wf_id, undos, &err, options).await {
-            return self.still_running(options, undo);
+        if had_undos && let Err(stored) = self.begin_unwind(options, &err).await {
+            return self.still_running(options, stored);
         }
-        let status = if had_undos {
-            RunStatus::Compensated
-        } else {
-            RunStatus::Failed
+        let failed_undo = match self.run_undos(wf_id, undos, &err, options).await {
+            Ok(failed) => failed,
+            Err(undo) => return self.still_running(options, undo),
+        };
+        let (status, end) = match failed_undo {
+            Some(undo) => (RunStatus::Stuck, stuck_error(&err, &undo)),
+            None if had_undos => (RunStatus::Compensated, err.clone()),
+            None => (RunStatus::Failed, err.clone()),
         };
         match self
-            .record_run_finish(options, status, None, Some(&err))
+            .record_run_finish(options, status, None, Some(&end))
             .await
         {
             Ok(()) => err,
             Err(stored) => self.still_running(options, stored),
         }
+    }
+
+    /// Marks the run `unwinding` before its undos run (CLOUD-35), so a crash among them is
+    /// resumed by a claim instead of running the failed step again.
+    async fn begin_unwind(&self, options: &CallOptions, err: &BlokError) -> Result<(), BlokError> {
+        let (Some(journal), Some(fence), None) = (&self.journal, &options.fence, &options.parent)
+        else {
+            return Ok(());
+        };
+        journal
+            .begin_unwind(fence, &err.to_string(), self.clock.now_ms())
+            .await
     }
 
     /// The error of a durable run that stopped without ending, `run_retrying`: a claim of the run
@@ -1275,6 +1375,8 @@ impl Engine {
                 wakeup_step_key: None,
                 wakeup_at_ms: None,
                 run_key: options.run_key.clone(),
+                parent_run_id: None,
+                abandoned: None,
                 created_at_ms: now,
                 updated_at_ms: now,
                 // The caller holds the run: if it dies, a worker claims the run once this expires.
@@ -1367,7 +1469,37 @@ impl Engine {
                 err_msg.as_deref(),
                 self.clock.now_ms(),
             )
-            .await
+            .await?;
+        if let Some(parent) = &options.parent_run {
+            self.tell_parent(journal, parent, &fence.run_id, status)
+                .await;
+        }
+        Ok(())
+    }
+
+    /// Wakes the parent of a child run that ended (CLOUD-33). A parent that ended or a lost
+    /// signal is no error: the parent's safety wake-up reads the child again.
+    async fn tell_parent(
+        &self,
+        journal: &DeferredJournal,
+        parent: &str,
+        child: &str,
+        status: RunStatus,
+    ) {
+        let target = SignalTarget::Run(parent.to_owned());
+        let name = crate::nodes::start::ended_event(child);
+        let payload = json!({ "runId": child, "status": status.as_str() });
+        let dedupe = format!("ended:{child}");
+        let sent = journal
+            .signal(&target, &name, &payload, &dedupe, self.clock.now_ms())
+            .await;
+        match sent {
+            Ok(_) => crate::wake::wakeups().wake_runs(),
+            Err(err) if err.code == CODE_RUN_NOT_FOUND => {}
+            Err(err) => self.log.error(&format!(
+                "Run \"{child}\" ended but could not wake its parent \"{parent}\": {err}"
+            )),
+        }
     }
 
     fn run_entries<'a>(
@@ -1637,6 +1769,7 @@ impl Engine {
             ));
         }
 
+        let deadline = self.open_step_deadline(wf_id, step, options).await?;
         // A sub-workflow step takes on the undos of the steps its workflow finished (ADR 0035).
         let sink = SubUndos::default();
         let exec_res = if let Some(each_expr) = &step.each {
@@ -1657,6 +1790,9 @@ impl Engine {
                 return Err(err);
             }
         };
+        if let Some(key) = deadline {
+            self.close_step_deadline(options, key).await?;
+        }
 
         if step.undo.is_some()
             && let (Some(journal), Some(fence)) = (&self.journal, &options.fence)
@@ -1680,6 +1816,41 @@ impl Engine {
             });
         }
         scope.alias("prev", &step.name);
+        Ok(())
+    }
+
+    /// Records when a step with a `deadline` is due (CLOUD-34); its journal key, if any.
+    async fn open_step_deadline(
+        &self,
+        wf_id: &str,
+        step: &Step,
+        options: &CallOptions,
+    ) -> Result<Option<String>, BlokError> {
+        let (Some(raw), Some(journal), Some(fence)) =
+            (&step.deadline, &self.journal, &options.fence)
+        else {
+            return Ok(None);
+        };
+        let ms = parse_duration_ms(raw).map_err(|msg| BlokError::invalid_input(msg, wf_id))?;
+        let key = undo_key(options, &step.name);
+        let due = self.clock.now_ms().saturating_add(ms);
+        journal.open_deadline(fence, &key, due).await?;
+        Ok(Some(key))
+    }
+
+    /// Clears a finished step's deadline; one that already alerted records `deadline_resolved`.
+    async fn close_step_deadline(
+        &self,
+        options: &CallOptions,
+        key: String,
+    ) -> Result<(), BlokError> {
+        let (Some(journal), Some(fence)) = (&self.journal, &options.fence) else {
+            return Ok(());
+        };
+        if journal.close_deadline(fence, &key).await? {
+            self.run_event(options, key, RunEventKind::DeadlineResolved, None)
+                .await?;
+        }
         Ok(())
     }
 
@@ -1815,6 +1986,8 @@ impl Engine {
             sub_undos: is_subworkflow.then(|| sink.clone()),
             depth: parent_options.depth,
             now_ms: parent_options.now_ms,
+            parent_run: None,
+            unwinding: parent_options.unwinding.clone(),
         };
         let output = self
             .call_with_options(&step.node, payload, child_opts)
@@ -1829,15 +2002,17 @@ impl Engine {
     }
 
     /// Undoes finished steps, newest first, recording each undo's start and end. Only a lost
-    /// lease ends it early: the run's new holder unwinds it.
+    /// lease ends it early: the run's new holder unwinds it. An undo that fails is recorded and
+    /// the rest still run; the first one is returned, which leaves the run `stuck` (CLOUD-35).
     async fn run_undos(
         &self,
         wf_id: &str,
         undos: Vec<UndoRecord>,
         cause: &BlokError,
         options: &CallOptions,
-    ) -> Result<(), BlokError> {
+    ) -> Result<Option<String>, BlokError> {
         let err_val = error_as_scope_value(cause);
+        let mut first_failed = None;
         for record in undos.into_iter().rev() {
             let (wf_id, options) = match &record.call {
                 Some((id, call)) => (id.as_str(), call),
@@ -1853,7 +2028,10 @@ impl Engine {
             inside.set("error", err_val.clone());
             // Under the sub-workflow's own prefix, so a workflow called twice, or a parent and
             // a child step of the same name, never share an undo's journal keys.
-            let undo_opts = child_prefix_options(options, &format!("undo:{}", record.step_name));
+            let mut undo_opts =
+                child_prefix_options(options, &format!("undo:{}", record.step_name));
+            // Undo steps run for real, also when a claim resumes an unwinding.
+            undo_opts.unwinding = None;
             let mut ignored = Vec::new();
             let undone = self
                 .run_entries(wf_id, &record.steps, &mut inside, &mut ignored, &undo_opts)
@@ -1866,12 +2044,13 @@ impl Engine {
                         "{wf_id}: a step could not be undone after \"{}\".",
                         cause.code
                     ));
+                    first_failed.get_or_insert_with(|| format!("undo of \"{key}\" failed: {err}"));
                     (RunEventKind::UndoFailed, Some(err.code))
                 }
             };
             self.run_event(options, key, kind, detail).await?;
         }
-        Ok(())
+        Ok(first_failed)
     }
 
     /// A `transaction` block as one database transaction (ADR 0027): its steps' SQL and journal
@@ -2012,7 +2191,7 @@ fn wait_key(options: &CallOptions, wait: &WaitEntry, idx: usize) -> String {
 
 /// The suspension of wait `key` until `at`, or until signal `event`; the run's top level
 /// schedules its wake-up.
-fn suspension(
+pub(crate) fn suspension(
     run_id: &str,
     key: &str,
     at: Option<u64>,
@@ -2215,4 +2394,27 @@ fn untraced_segment(options: &CallOptions, now_ms: u64) -> Option<TraceContext> 
         Some(run_id) => Some(TraceContext::for_segment(incoming, run_id, now_ms)),
         None => incoming,
     }
+}
+
+/// The end of a run whose undo failed (CLOUD-35): its first error, naming the undo that failed.
+fn stuck_error(cause: &BlokError, undo: &str) -> BlokError {
+    BlokError::new(
+        cause.code.clone(),
+        format!("{} ({undo})", cause.message),
+        cause.node.clone(),
+        cause.category,
+    )
+    .with_retryable(false)
+}
+
+/// The error an `unwinding` run stopped with, back from its stored text
+/// (`[code] (node): message`), which its replay fails with again (CLOUD-35).
+pub(crate) fn unwound_error(text: &str) -> BlokError {
+    let parsed = text.strip_prefix('[').and_then(|rest| {
+        let (code, rest) = rest.split_once("] (")?;
+        let (node, message) = rest.split_once("): ")?;
+        Some((code, node, message))
+    });
+    let (code, node, message) = parsed.unwrap_or(("run_unwinding", "engine", text));
+    BlokError::new(code, message, node, ErrorCategory::Internal).with_retryable(false)
 }

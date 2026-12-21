@@ -100,6 +100,15 @@ pub enum RunStatus {
     Completed,
     Failed,
     Compensated,
+    /// Waits its turn on a key an unfinished run holds (`run/start@1` with `onBusy: queue`); the
+    /// claim makes it `running` once no open run holds the key (CLOUD-33).
+    Queued,
+    /// Its undo steps run (CLOUD-35): a claim resumes the unwinding, never the failed step.
+    Unwinding,
+    /// An undo step failed: the run needs a person, who may abandon it (CLOUD-35).
+    Stuck,
+    /// A `stuck` or `failed` run a person gave up on, with their reason (CLOUD-35).
+    Abandoned,
 }
 
 impl RunStatus {
@@ -110,6 +119,10 @@ impl RunStatus {
             Self::Completed => "completed",
             Self::Failed => "failed",
             Self::Compensated => "compensated",
+            Self::Queued => "queued",
+            Self::Unwinding => "unwinding",
+            Self::Stuck => "stuck",
+            Self::Abandoned => "abandoned",
         }
     }
 
@@ -120,6 +133,10 @@ impl RunStatus {
             "completed" => Some(Self::Completed),
             "failed" => Some(Self::Failed),
             "compensated" => Some(Self::Compensated),
+            "queued" => Some(Self::Queued),
+            "unwinding" => Some(Self::Unwinding),
+            "stuck" => Some(Self::Stuck),
+            "abandoned" => Some(Self::Abandoned),
             _ => None,
         }
     }
@@ -147,10 +164,27 @@ pub struct RunRecord {
     /// At most one unfinished run holds a key (ADR 0022); signals can name the run by it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_key: Option<String>,
+    /// The run whose `run/start@1` step started this one (CLOUD-33): its end signals that run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_run_id: Option<String>,
+    /// Who gave the run up and why, once it is `abandoned` (CLOUD-35).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abandoned: Option<RunAbandon>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
     #[serde(flatten)]
     pub lease: RunLease,
+}
+
+/// A person's giving up on a run (CLOUD-35).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunAbandon {
+    pub reason: String,
+    /// The principal's subject, when one was signed in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    pub at_ms: u64,
 }
 
 /// Who runs a run and until when (ADR 0022): a run is its own queue entry. A worker claims it
@@ -284,6 +318,10 @@ pub enum RunEventKind {
     UndoStarted,
     UndoFinished,
     UndoFailed,
+    /// A step was still unfinished past its `deadline` (CLOUD-34); detail: the due time (ms).
+    DeadlineMissed,
+    /// A step that missed its deadline finished after all.
+    DeadlineResolved,
 }
 
 impl RunEventKind {
@@ -295,6 +333,8 @@ impl RunEventKind {
             Self::UndoStarted => "undo_started",
             Self::UndoFinished => "undo_finished",
             Self::UndoFailed => "undo_failed",
+            Self::DeadlineMissed => "deadline_missed",
+            Self::DeadlineResolved => "deadline_resolved",
         }
     }
 
@@ -306,6 +346,8 @@ impl RunEventKind {
             "undo_started" => Self::UndoStarted,
             "undo_finished" => Self::UndoFinished,
             "undo_failed" => Self::UndoFailed,
+            "deadline_missed" => Self::DeadlineMissed,
+            "deadline_resolved" => Self::DeadlineResolved,
             _ => return None,
         })
     }
@@ -324,6 +366,15 @@ pub struct RunEvent {
     pub detail: Option<String>,
 }
 
+/// A step of an open run past its `deadline`, as `take_overdue_deadlines` hands it out once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverdueDeadline {
+    pub run_id: String,
+    pub step_key: String,
+    pub due_at_ms: u64,
+}
+
 /// Segregated Port 1/6: DBOS-style durable workflow run & step memoization journal.
 ///
 /// Every write takes the writer's `Fence` and fails with `lease_lost` when the run has moved to
@@ -334,6 +385,16 @@ pub trait RunJournal: Send + Sync {
     /// Returns the lease as stored: the caller holds the run when it is the owner.
     async fn start_run(&self, record: &RunRecord) -> Result<RunLease, BlokError>;
     async fn get_run(&self, run_id: &str) -> Result<Option<RunRecord>, BlokError>;
+    /// Creates a child run (CLOUD-33) unless one with its id exists, which it leaves as it is:
+    /// a parent's replay starts no second child. `false` when it existed. A key an open run holds
+    /// fails with `run_key_busy`, unless the record is `queued`.
+    async fn start_child(&self, record: &RunRecord) -> Result<bool, BlokError> {
+        if self.get_run(&record.run_id).await?.is_some() {
+            return Ok(false);
+        }
+        self.start_run(record).await?;
+        Ok(true)
+    }
     async fn complete_run(
         &self,
         fence: &Fence,
@@ -474,6 +535,44 @@ pub trait RunJournal: Send + Sync {
     }
     async fn get_plan(&self, _plan_hash: &str) -> Result<Option<String>, BlokError> {
         Ok(None)
+    }
+    /// Moves the run to `unwinding` with the error that started it (CLOUD-35): a claim of it
+    /// then resumes its undos instead of running the failed step again. A store without it
+    /// keeps the run `running`.
+    async fn begin_unwind(
+        &self,
+        _fence: &Fence,
+        _error: &str,
+        _updated_at_ms: u64,
+    ) -> Result<(), BlokError> {
+        Ok(())
+    }
+    /// Gives up on a `stuck` or `failed` run (CLOUD-35); `false` when the run is not one.
+    async fn abandon_run(&self, _run_id: &str, _abandon: &RunAbandon) -> Result<bool, BlokError> {
+        Ok(false)
+    }
+    /// Records that step `step_key` is due by `due_at_ms` (CLOUD-34), unless it already is: a
+    /// replay keeps the time the run first reached the step. A store without it never alerts.
+    async fn open_deadline(
+        &self,
+        _fence: &Fence,
+        _step_key: &str,
+        _due_at_ms: u64,
+    ) -> Result<(), BlokError> {
+        Ok(())
+    }
+    /// Clears the deadline of a step that finished; `true` when it had alerted already.
+    async fn close_deadline(&self, _fence: &Fence, _step_key: &str) -> Result<bool, BlokError> {
+        Ok(false)
+    }
+    /// Marks up to `limit` deadlines of open runs that passed `now_ms` and never alerted as
+    /// alerted, and returns them: each alerts once, whichever worker takes it.
+    async fn take_overdue_deadlines(
+        &self,
+        _now_ms: u64,
+        _limit: u32,
+    ) -> Result<Vec<OverdueDeadline>, BlokError> {
+        Ok(Vec::new())
     }
 }
 

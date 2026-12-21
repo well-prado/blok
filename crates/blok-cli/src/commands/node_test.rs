@@ -43,7 +43,7 @@ const SCOPE: &str = "cli.test";
 
 /// Workers that know they run tests (`BLOK_MODE=test`): a block's dev fallback, such as the mail
 /// outbox, writes nothing to the project (BLOK-199).
-fn test_workers() -> SharedWorkers {
+pub(crate) fn test_workers() -> SharedWorkers {
     SharedWorkers {
         mode: Some("test"),
         ..SharedWorkers::default()
@@ -593,6 +593,16 @@ impl TestBench {
         file: &NodeTestFile,
         migrate: bool,
     ) -> Result<Self, BlokError> {
+        Self::start_with(site, file, migrate, &|builder| builder).await
+    }
+
+    /// [`Self::start`] with more on the engine (a journal, the fault kit's layers).
+    pub(crate) async fn start_with(
+        site: &BenchSite<'_>,
+        file: &NodeTestFile,
+        migrate: bool,
+        configure: &(dyn Fn(EngineBuilder) -> EngineBuilder + Sync),
+    ) -> Result<Self, BlokError> {
         let (db, dsn) = Self::fresh_database(site.database).await?;
         let database = match SqlStore::connect(&dsn).await {
             Ok(store) => Arc::new(store),
@@ -601,7 +611,7 @@ impl TestBench {
                 return Err(err);
             }
         };
-        let bench = Self::assemble(site, file, migrate, &database).await;
+        let bench = Self::assemble(site, file, migrate, &database, configure).await;
         match bench {
             Ok(assembled) => Ok(Self {
                 engine: Arc::new(assembled.engine),
@@ -640,12 +650,14 @@ impl TestBench {
         file: &NodeTestFile,
         migrate: bool,
         database: &Arc<SqlStore>,
+        configure: &(dyn Fn(EngineBuilder) -> EngineBuilder + Sync),
     ) -> Result<crate::commands::engine_loader::AssembledProjectEngine, BlokError> {
         if migrate {
             crate::commands::migrate::apply(database, site.dir).await?;
         }
         run_setup(database.as_ref(), &file.setup).await?;
-        let builder = EngineBuilder::new().sql(Arc::clone(database) as Arc<dyn SqlGateway>);
+        let builder =
+            configure(EngineBuilder::new().sql(Arc::clone(database) as Arc<dyn SqlGateway>));
         assemble_engine(
             site.dir,
             site.project,

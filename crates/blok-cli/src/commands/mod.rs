@@ -24,6 +24,7 @@ pub(crate) mod dev_vm_bundle;
 pub(crate) mod dev_vm_image;
 pub mod engine_loader;
 pub mod family;
+pub mod fault_test;
 pub(crate) mod junit;
 pub(crate) mod managed;
 pub mod marketplace;
