@@ -600,7 +600,8 @@ impl Engine {
             .unwrap_or_else(|| next_run_id(started_at_ms));
         options.run_id.get_or_insert_with(|| run_id.clone());
         let start = std::time::Instant::now();
-        let seg = TraceContext::for_segment(incoming_trace(), &run_id, started_at_ms);
+        let incoming = incoming_trace();
+        let seg = TraceContext::for_segment(incoming, &run_id, started_at_ms);
         let (outcome, spans) = Box::pin(in_segment(
             seg,
             collect_spans(self.dispatch(id, input, options)),
@@ -613,6 +614,8 @@ impl Engine {
             error_code: outcome.as_ref().err().map(|e| e.code.clone()),
             duration_ms: start.elapsed().as_secs_f64() * 1000.0,
             started_at_ms,
+            trace_id: Some(seg.trace_id_hex()),
+            parent_span_id: incoming.map(|c| format!("{:016x}", c.span_id)),
         };
         persist_run(store, self.log.as_ref(), run, spans).await;
         outcome

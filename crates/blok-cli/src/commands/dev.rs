@@ -1127,6 +1127,10 @@ fn server_config(project: &BlokProjectConfig, surface: &Surface) -> ServerConfig
             .ok()
             .filter(|t| !t.is_empty())
             .map(blok_server::operator::Secret),
+        otlp_ingest_token: std::env::var("BLOK_OTLP_INGEST_TOKEN")
+            .ok()
+            .filter(|t| !t.is_empty())
+            .map(blok_server::operator::Secret),
         security_headers: surface.studio_require_auth,
         origin_secret: std::env::var("BLOK_ORIGIN_SECRET")
             .ok()
