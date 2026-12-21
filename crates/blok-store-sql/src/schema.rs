@@ -189,6 +189,23 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
         ],
         postgres: &[],
     },
+    Migration {
+        version: 14,
+        name: "kv",
+        // CLOUD-17: `ctx.kv` (ADR 0050). A value is its JSON text; `version` grows on each write.
+        statements: &[
+            "CREATE TABLE IF NOT EXISTS blok_kv (
+                kv_key TEXT PRIMARY KEY,
+                value_json TEXT NOT NULL,
+                version BIGINT NOT NULL,
+                expires_at_ms BIGINT,
+                updated_at_ms BIGINT NOT NULL
+            )",
+            "CREATE INDEX IF NOT EXISTS blok_kv_expiry ON blok_kv (expires_at_ms)
+                WHERE expires_at_ms IS NOT NULL",
+        ],
+        postgres: &[],
+    },
 ];
 
 /// Version 9 (CLOUD-36): on Postgres, `NOTIFY blok_wake` when a run falls due within a second

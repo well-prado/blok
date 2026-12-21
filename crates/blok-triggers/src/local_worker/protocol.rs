@@ -1,8 +1,9 @@
 //! The lines the host writes to a worker and the frames it reads back (ADR 0019, ADR 0025).
 
-use blok_domain::{BlokError, DB_READ, ErrorCategory};
+use blok_domain::{BlokError, DB_READ, ErrorCategory, KV_READ};
 use blok_engine::{
-    CODE_SQL_BUSY, CODE_SQL_EXPECT_FAILED, NodeContext, ResolvedConnections, SqlResult,
+    CODE_KV_INVALID, CODE_KV_NOT_A_NUMBER, CODE_KV_UNAVAILABLE, CODE_SQL_BUSY,
+    CODE_SQL_EXPECT_FAILED, KV_EFFECT, KvOp, NodeContext, ResolvedConnections, SqlResult,
     SqlStatement,
 };
 use serde::{Deserialize, Serialize};
@@ -96,6 +97,8 @@ pub(super) enum CallReply {
         ok: bool,
         results: Vec<SqlResult>,
     },
+    /// The answer of a `kv` call (ADR 0050).
+    Kv { id: u64, ok: bool, value: Value },
     Refused {
         code: &'static str,
         id: u64,
@@ -128,8 +131,49 @@ pub(super) struct WorkerResponse {
     pub call: Option<String>,
     #[serde(default)]
     pub statements: Vec<SqlStatement>,
+    /// A `kv` call's fields (ADR 0050): `op` and what it names. Plain fields, not a flattened
+    /// struct: `flatten` would buffer every response's whole output before reading it.
+    pub op: Option<String>,
+    pub key: Option<String>,
+    pub value: Option<Value>,
+    #[serde(rename = "ttlMs")]
+    pub ttl_ms: Option<u64>,
+    pub by: Option<i64>,
+    #[serde(default)]
+    pub fresh: bool,
+    pub channel: Option<String>,
+    pub payload: Option<Value>,
     /// In the probe's answer: `"calls"` when the worker takes more requests only at their calls.
     pub yields: Option<String>,
+}
+
+impl WorkerResponse {
+    /// The `kv` call a frame asks for, or why none.
+    fn kv_op(&self) -> Result<KvOp, String> {
+        let key = || self.key.clone().unwrap_or_default();
+        Ok(match self.op.as_deref() {
+            Some("get") => KvOp::Get {
+                key: key(),
+                fresh: self.fresh,
+            },
+            Some("set") => KvOp::Set {
+                key: key(),
+                value: self.value.clone().unwrap_or(Value::Null),
+                ttl_ms: self.ttl_ms,
+            },
+            Some("del") => KvOp::Del { key: key() },
+            Some("incr") => KvOp::Incr {
+                key: key(),
+                by: self.by.unwrap_or(1),
+                ttl_ms: self.ttl_ms,
+            },
+            Some("publish") => KvOp::Publish {
+                channel: self.channel.clone().unwrap_or_default(),
+                payload: self.payload.clone().unwrap_or(Value::Null),
+            },
+            other => return Err(format!("ctx.kv has no \"{}\" call", other.unwrap_or(""))),
+        })
+    }
 }
 
 /// How many requests a worker takes at once, from its answer to the probe (ADR 0025).
@@ -338,6 +382,9 @@ pub(super) fn outcome(frame: WorkerResponse, ctx: &NodeContext) -> Result<Value,
 /// Answers request `id`'s call frame. `ctx.sql` reaches the database only when the engine lent it,
 /// that is when the node's contract declares `effects: ["db"]` (ADR 0020).
 pub(super) async fn answer_call(frame: &WorkerResponse, ctx: &NodeContext, id: u64) -> CallReply {
+    if frame.call.as_deref() == Some("kv") {
+        return answer_kv(frame, ctx, id).await;
+    }
     if frame.call.as_deref() != Some("sql") {
         let call = frame.call.as_deref().unwrap_or_default();
         let message = format!("The Blok host has no \"{call}\" call.");
@@ -374,5 +421,48 @@ pub(super) async fn answer_call(frame: &WorkerResponse, ctx: &NodeContext, id: u
         // durable run retries; any other is the statement's own, `sql_error`.
         Err(err) if err.retryable => CallReply::refused(id, CODE_SQL_BUSY, err.message),
         Err(err) => CallReply::refused(id, "sql_error", err.message),
+    }
+}
+
+/// Answers a `kv` call: `ctx.kv` reaches the store only when the engine lent it, that is when the
+/// node's contract declares `effects: ["kv"]` (`["kv.read"]` for `get`; ADR 0050).
+async fn answer_kv(frame: &WorkerResponse, ctx: &NodeContext, id: u64) -> CallReply {
+    let op = match frame.kv_op() {
+        Ok(op) => op,
+        Err(message) => return CallReply::refused(id, CODE_KV_INVALID, message),
+    };
+    let Some(store) = &ctx.kv else {
+        if ctx
+            .contract
+            .effects
+            .iter()
+            .any(|e| e == KV_EFFECT || e == KV_READ)
+        {
+            let message = "This Blok host has no key-value store for ctx.kv.".to_owned();
+            return CallReply::refused(id, CODE_KV_UNAVAILABLE, message);
+        }
+        let message = format!(
+            "{} must declare effects: [\"kv\"] in its contract to use ctx.kv ([\"kv.read\"] to only read).",
+            ctx.contract.id
+        );
+        return CallReply::refused(id, "capability_denied", message);
+    };
+    match store.call(op).await {
+        Ok(value) => CallReply::Kv {
+            id,
+            ok: true,
+            value,
+        },
+        Err(err) => CallReply::refused(id, kv_code(&err.code), err.message),
+    }
+}
+
+/// The reply's code: the store's own codes pass as they are.
+fn kv_code(code: &str) -> &'static str {
+    match code {
+        CODE_KV_INVALID => CODE_KV_INVALID,
+        CODE_KV_NOT_A_NUMBER => CODE_KV_NOT_A_NUMBER,
+        "capability_denied" => "capability_denied",
+        _ => CODE_KV_UNAVAILABLE,
     }
 }

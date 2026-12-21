@@ -27,6 +27,18 @@ export interface Sql {
   <Row = Record<string, any>>(sql: string, params?: unknown[]): Promise<SqlResult<Row>>;
   (statements: SqlStatement[]): Promise<SqlResult[]>;
 }
+/** The host's key-value store (ADR 0050), for `effects: ["kv"]` (or `["kv.read"]`, `get` only). Values are JSON; a write is answered after it commits. */
+export interface Kv {
+  /** The value, or null when absent or expired; `fresh` reads the table instead of this process's cache. */
+  get<T = unknown>(key: string, opts?: { fresh?: boolean }): Promise<T | null>;
+  set(key: string, value: unknown, opts?: { ttlMs?: number }): Promise<null>;
+  del(key: string): Promise<null>;
+  delete(key: string): Promise<null>;
+  /** Adds `by` (default 1) atomically and answers the new value; `ttlMs` applies when the counter starts. */
+  incr(key: string, by?: number, opts?: { ttlMs?: number }): Promise<number>;
+  /** Sends to the realtime subscribers of `channel` (`/ws/<channel>`, `/sse/<channel>`) on every replica; answers how many on this one. */
+  publish(channel: string, payload?: unknown): Promise<number>;
+}
 export interface Ctx<Connections = Record<string, Record<string, string>>> {
   /** `<runId>:<step path>`, the same on every retry and replay of this step: the idempotency key of an outside effect. Null outside a run. */
   stepKey: string | null;
@@ -41,6 +53,7 @@ export interface Ctx<Connections = Record<string, Record<string, string>>> {
   /** The secrets of each connection the contract declares, by handle. */
   connections: Connections;
   sql: Sql;
+  kv: Kv;
 }
 /** A business answer: an Error whose `code` the contract declares. */
 export type BlokError<Code extends string = string> = Error & { code: Code };

@@ -22,32 +22,45 @@ console.info = console.log;
 console.debug = console.log;
 const cache = new Map();
 // Requests run concurrently (ADR 0025): every frame carries its request's id, and the host's
-// reply to a ctx.sql call comes back with the id of the request that made it.
+// reply to a ctx.sql or ctx.kv call comes back with the id of the request that made it.
 const replies = new Map();
 
-// ctx.sql (ADR 0020): a call frame out, its reply in; one call at a time per request.
-function sqlFor(id) {
+// ctx.sql (ADR 0020) and ctx.kv (ADR 0050): a call frame out, its reply in; one call at a time
+// per request.
+function callsFor(id) {
   let pending = Promise.resolve();
-  const sql = (query, params) => {
-    const batch = Array.isArray(query);
-    const statements = batch ? query : [{ sql: query, params: params ?? [] }];
-    const call = pending
+  const call = (body, pick) => {
+    const answer = pending
       .then(() => new Promise((resolve) => {
         replies.set(id, resolve);
-        frame({ id, call: "sql", statements });
+        frame({ id, ...body });
       }))
       .then((reply) => {
         if (!reply.ok) throw Object.assign(new Error(reply.message), { code: reply.code });
-        return batch ? reply.results : reply.results[0];
+        return pick(reply);
       });
-    pending = call.catch(() => {});
-    return call;
+    pending = answer.catch(() => {});
+    return answer;
   };
-  return { sql, settled: () => pending };
+  const sql = (query, params) => {
+    const batch = Array.isArray(query);
+    const statements = batch ? query : [{ sql: query, params: params ?? [] }];
+    return call({ call: "sql", statements }, (reply) => (batch ? reply.results : reply.results[0]));
+  };
+  const kvCall = (body) => call({ call: "kv", ...body }, (reply) => reply.value ?? null);
+  const kv = {
+    get: (key, opts) => kvCall({ op: "get", key, fresh: opts?.fresh === true }),
+    set: (key, value, opts) => kvCall({ op: "set", key, value: value ?? null, ttlMs: opts?.ttlMs }),
+    del: (key) => kvCall({ op: "del", key }),
+    incr: (key, by, opts) => kvCall({ op: "incr", key, by: by ?? 1, ttlMs: opts?.ttlMs }),
+    publish: (channel, payload) => kvCall({ op: "publish", channel, payload: payload ?? null }),
+  };
+  kv.delete = kv.del;
+  return { sql, kv, settled: () => pending };
 }
 
 async function handle(req) {
-  const { sql, settled } = sqlFor(req.id);
+  const { sql, kv, settled } = callsFor(req.id);
   try {
     let mod = cache.get(req.module);
     if (!mod) {
@@ -59,7 +72,7 @@ async function handle(req) {
       frame({ id: req.id, ok: false, code: "invalid_handler", message: `Module ${req.module} must export a default or execute(input, ctx) function.` });
       return;
     }
-    const output = await fn(req.input, { ...req.ctx, sql });
+    const output = await fn(req.input, { ...req.ctx, sql, kv });
     await settled();
     frame({ id: req.id, ok: true, output: output ?? {} });
   } catch (err) {
@@ -117,18 +130,42 @@ class SqlError(Exception):
         super().__init__(message)
         self.code = code
 
+def call(body, what):
+    frame(body)
+    reply_line = sys.stdin.readline()
+    if not reply_line:
+        raise RuntimeError(f"the Blok host closed the worker during ctx['{what}']")
+    reply = json.loads(reply_line)
+    if not reply.get("ok"):
+        raise SqlError(reply.get("code") or f"{what}_error", reply.get("message") or "")
+    return reply
+
 # ctx["sql"] (ADR 0020): a call frame out, one reply line in, while this request holds the worker.
 def sql(query, params=None):
     batch = isinstance(query, list)
     statements = query if batch else [{"sql": query, "params": list(params or [])}]
-    frame({"call": "sql", "statements": statements})
-    reply_line = sys.stdin.readline()
-    if not reply_line:
-        raise RuntimeError("the Blok host closed the worker during ctx['sql']")
-    reply = json.loads(reply_line)
-    if not reply.get("ok"):
-        raise SqlError(reply.get("code") or "sql_error", reply.get("message") or "")
+    reply = call({"call": "sql", "statements": statements}, "sql")
     return reply["results"] if batch else reply["results"][0]
+
+# ctx["kv"] (ADR 0050): the host's key-value store, for effects ["kv"] (["kv.read"]: get only).
+class Kv:
+    def _op(self, body):
+        return call({"call": "kv", **body}, "kv").get("value")
+    def get(self, key, fresh=False):
+        return self._op({"op": "get", "key": key, "fresh": bool(fresh)})
+    def set(self, key, value, ttl_ms=None):
+        return self._op({"op": "set", "key": key, "value": value, "ttlMs": ttl_ms})
+    def delete(self, key):
+        return self._op({"op": "del", "key": key})
+    def incr(self, key, by=1, ttl_ms=None):
+        return self._op({"op": "incr", "key": key, "by": by, "ttlMs": ttl_ms})
+    def publish(self, channel, payload=None):
+        return self._op({"op": "publish", "channel": channel, "payload": payload})
+    # A string key, so ctx["kv"]["get"] reads like ctx["sql"] does.
+    def __getitem__(self, name):
+        return getattr(self, name)
+
+kv = Kv()
 
 while True:
     line = sys.stdin.readline()
@@ -144,7 +181,7 @@ while True:
         if not callable(fn):
             frame({"ok": False, "code": "invalid_handler", "message": f"Module {req['module']} must define execute(input, ctx)."})
             continue
-        out = fn(req["input"], {**req["ctx"], "sql": sql})
+        out = fn(req["input"], {**req["ctx"], "sql": sql, "kv": kv})
         frame({"ok": True, "output": out if out is not None else {}})
     except Exception as exc:
         code = getattr(exc, "code", None)

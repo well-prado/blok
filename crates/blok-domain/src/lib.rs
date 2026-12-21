@@ -36,8 +36,8 @@ pub use checker::{
     check_workflow, check_workflows, recheck_workflows,
 };
 pub use contract::{
-    AuthMode, AuthPolicy, ConnectionRequirement, DB_READ, NodeContract, NodeProof, NodeUses,
-    PROVERS, Principal, Span, UnitKind,
+    AuthMode, AuthPolicy, ConnectionRequirement, DB_READ, KV_READ, NodeContract, NodeProof,
+    NodeUses, PROVERS, Principal, Span, UnitKind,
 };
 pub use cron::{Schedule, ScheduleError, next_run, parse_schedule, parse_time_zone};
 pub use error::{

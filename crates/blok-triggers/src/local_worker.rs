@@ -330,6 +330,8 @@ pub fn discover_local_handler(
 #[cfg(test)]
 mod faults;
 #[cfg(test)]
+mod kv_tests;
+#[cfg(test)]
 mod oversized;
 #[cfg(test)]
 mod tests;

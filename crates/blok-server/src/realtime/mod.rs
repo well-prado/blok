@@ -316,6 +316,25 @@ impl RealtimeHub {
         )
     }
 
+    /// Delivers `payload` as a `message` event to this replica's subscribers of `channel` only,
+    /// never through the backplane: `ctx.kv.publish` (ADR 0050) reaches the other replicas
+    /// itself. Answers how many got it.
+    pub fn deliver_local(&self, channel: &str, payload: Value) -> usize {
+        let tx = {
+            let rooms = self.read_rooms();
+            rooms.get(channel).map(|r| r.tx.clone())
+        };
+        let event = RealtimeEvent {
+            channel: channel.to_owned(),
+            event: "message".to_owned(),
+            sender: "kv".to_owned(),
+            client_id: None,
+            ts_ms: now_ms(),
+            payload,
+        };
+        tx.map_or(0, |tx| tx.send(event).unwrap_or(0))
+    }
+
     /// Returns the live presence roster for `channel`.
     pub fn presence(&self, channel: &str) -> Vec<PresenceMember> {
         let rooms = self.read_rooms();
@@ -354,6 +373,12 @@ impl RealtimeHub {
         self.rooms
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl blok_engine::KvDeliver for RealtimeHub {
+    fn deliver(&self, channel: &str, payload: Value) -> usize {
+        self.deliver_local(channel, payload)
     }
 }
 
@@ -433,5 +458,21 @@ mod backplane_tests {
         assert_eq!(only_b.recv().await.unwrap().event, "ping");
         assert!(!a.set_backplane(Arc::new(Pipe(Arc::clone(&bus)))));
         assert_eq!(a.receive("not json"), 0);
+    }
+
+    #[tokio::test]
+    async fn a_kv_publish_reaches_this_replica_only() {
+        let bus = Arc::new(Bus::default());
+        let (a, b) = (replica(&bus), replica(&bus));
+        let (_, _, mut on_a, _guard_a) = a.join("room", "ana", json!({}));
+        let (_, _, mut on_b, _guard_b) = b.join("room", "bia", json!({}));
+        let _ = on_a.recv().await.unwrap();
+        assert_eq!(a.deliver_local("room", json!({ "n": 2 })), 1);
+        let got = on_a.recv().await.unwrap();
+        assert_eq!((got.event.as_str(), got.sender.as_str()), ("message", "kv"));
+        assert!(
+            on_b.try_recv().is_err(),
+            "the store crosses replicas itself"
+        );
     }
 }

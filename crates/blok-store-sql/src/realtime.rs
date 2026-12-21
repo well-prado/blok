@@ -68,7 +68,7 @@ async fn listen_on(
     Ok(rx)
 }
 
-async fn listen(
+pub(crate) async fn listen(
     database_url: &str,
     channel: &str,
 ) -> Result<sqlx::postgres::PgListener, BlokError> {

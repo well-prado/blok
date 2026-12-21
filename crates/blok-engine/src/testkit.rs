@@ -302,6 +302,7 @@ fn copy_call(call: &StepCall) -> StepCall {
         log: Arc::clone(&call.log),
         connections: call.connections.clone(),
         sql: call.sql.clone(),
+        kv: call.kv.clone(),
     }
 }
 

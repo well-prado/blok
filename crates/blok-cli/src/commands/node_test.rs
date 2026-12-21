@@ -656,8 +656,12 @@ impl TestBench {
             crate::commands::migrate::apply(database, site.dir).await?;
         }
         run_setup(database.as_ref(), &file.setup).await?;
-        let builder =
-            configure(EngineBuilder::new().sql(Arc::clone(database) as Arc<dyn SqlGateway>));
+        let kv = blok_store_sql::SqlKv::new(Arc::clone(database), None, 0);
+        let builder = configure(
+            EngineBuilder::new()
+                .sql(Arc::clone(database) as Arc<dyn SqlGateway>)
+                .kv(Arc::new(kv)),
+        );
         assemble_engine(
             site.dir,
             site.project,

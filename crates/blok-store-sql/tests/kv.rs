@@ -1,0 +1,236 @@
+//! `ctx.kv` on the project database (ADR 0050): values with TTL, exact counters, publish, and a
+//! cache that never serves a value another write replaced. On SQLite, and on Postgres (two
+//! stores on one database, as two replicas) when `BLOK_TEST_POSTGRES_URL` is set.
+#![allow(clippy::unwrap_used)]
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use blok_engine::{KvDeliver, KvOp, KvStore};
+use blok_store_sql::{SqlKv, SqlStore};
+use serde_json::{Value, json};
+
+#[derive(Default)]
+struct Hub(Mutex<Vec<(String, Value)>>);
+
+impl KvDeliver for Hub {
+    fn deliver(&self, channel: &str, payload: Value) -> usize {
+        self.0.lock().unwrap().push((channel.to_owned(), payload));
+        1
+    }
+}
+
+fn get(key: &str) -> KvOp {
+    KvOp::Get {
+        key: key.into(),
+        fresh: false,
+    }
+}
+
+fn set(key: &str, value: Value, ttl_ms: Option<u64>) -> KvOp {
+    KvOp::Set {
+        key: key.into(),
+        value,
+        ttl_ms,
+    }
+}
+
+fn incr(key: &str, by: i64, ttl_ms: Option<u64>) -> KvOp {
+    KvOp::Incr {
+        key: key.into(),
+        by,
+        ttl_ms,
+    }
+}
+
+fn unique(prefix: &str) -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    format!("{prefix}-{nanos}")
+}
+
+/// What every store must do, whatever the database.
+async fn behaves(kv: &SqlKv, p: &str) {
+    values(kv, p).await;
+    ttls(kv, p).await;
+    counters(kv, p).await;
+    not_numbers(kv, p).await;
+}
+
+async fn values(kv: &SqlKv, p: &str) {
+    let k = |name: &str| format!("{p}:{name}");
+    assert_eq!(kv.call(get(&k("none"))).await.unwrap(), Value::Null);
+    kv.call(set(&k("a"), json!({"n": 1}), None)).await.unwrap();
+    assert_eq!(kv.call(get(&k("a"))).await.unwrap(), json!({"n": 1}));
+    // A cached value is replaced by the next write.
+    kv.call(set(&k("a"), json!([2]), None)).await.unwrap();
+    assert_eq!(kv.call(get(&k("a"))).await.unwrap(), json!([2]));
+    kv.call(KvOp::Del { key: k("a") }).await.unwrap();
+    assert_eq!(kv.call(get(&k("a"))).await.unwrap(), Value::Null);
+}
+
+async fn ttls(kv: &SqlKv, p: &str) {
+    let k = |name: &str| format!("{p}:{name}");
+    kv.call(set(&k("short"), json!("x"), Some(30)))
+        .await
+        .unwrap();
+    assert_eq!(kv.call(get(&k("short"))).await.unwrap(), json!("x"));
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert_eq!(kv.call(get(&k("short"))).await.unwrap(), Value::Null);
+    let fresh = KvOp::Get {
+        key: k("short"),
+        fresh: true,
+    };
+    assert_eq!(kv.call(fresh).await.unwrap(), Value::Null);
+    let err = kv.call(get("")).await.unwrap_err();
+    assert_eq!(err.code, "kv_invalid");
+}
+
+async fn counters(kv: &SqlKv, p: &str) {
+    let k = |name: &str| format!("{p}:{name}");
+    assert_eq!(kv.call(incr(&k("c"), 1, None)).await.unwrap(), json!(1));
+    assert_eq!(kv.call(incr(&k("c"), 5, None)).await.unwrap(), json!(6));
+    assert_eq!(kv.call(incr(&k("c"), -10, None)).await.unwrap(), json!(-4));
+    assert_eq!(kv.call(get(&k("c"))).await.unwrap(), json!(-4));
+    // A window: the TTL is set when the counter starts and kept by later increments.
+    assert_eq!(kv.call(incr(&k("w"), 1, Some(40))).await.unwrap(), json!(1));
+    assert_eq!(kv.call(incr(&k("w"), 1, Some(40))).await.unwrap(), json!(2));
+    tokio::time::sleep(Duration::from_millis(70)).await;
+    assert_eq!(kv.call(incr(&k("w"), 1, Some(40))).await.unwrap(), json!(1));
+}
+
+async fn not_numbers(kv: &SqlKv, p: &str) {
+    let k = |name: &str| format!("{p}:{name}");
+    kv.call(set(&k("s"), json!("text"), None)).await.unwrap();
+    let err = kv.call(incr(&k("s"), 1, None)).await.unwrap_err();
+    assert_eq!(err.code, "kv_not_a_number");
+    kv.call(set(&k("f"), json!(2.5), None)).await.unwrap();
+    let err = kv.call(incr(&k("f"), 1, None)).await.unwrap_err();
+    assert_eq!(err.code, "kv_not_a_number");
+    assert_eq!(kv.call(get(&k("f"))).await.unwrap(), json!(2.5));
+}
+
+#[tokio::test]
+async fn sqlite_store_keeps_values_counters_and_ttls() {
+    let store = Arc::new(SqlStore::in_memory_sqlite().await.unwrap());
+    let hub = Arc::new(Hub::default());
+    let kv = SqlKv::new(store, Some(hub.clone()), 100);
+    behaves(&kv, "sqlite").await;
+    let sent = KvOp::Publish {
+        channel: "room".into(),
+        payload: json!({"hi": 1}),
+    };
+    assert_eq!(kv.call(sent).await.unwrap(), json!(1));
+    assert_eq!(
+        hub.0.lock().unwrap().as_slice(),
+        &[("room".to_owned(), json!({"hi": 1}))]
+    );
+}
+
+#[tokio::test]
+async fn sweep_deletes_expired_rows_only() {
+    let store = Arc::new(SqlStore::in_memory_sqlite().await.unwrap());
+    let kv = SqlKv::new(Arc::clone(&store), None, 100);
+    kv.call(set("gone", json!(1), Some(1))).await.unwrap();
+    kv.call(set("kept", json!(1), Some(60_000))).await.unwrap();
+    kv.call(set("forever", json!(1), None)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    assert_eq!(kv.sweep_expired().await.unwrap(), 1);
+    assert_eq!(kv.call(get("kept")).await.unwrap(), json!(1));
+    assert_eq!(kv.call(get("forever")).await.unwrap(), json!(1));
+}
+
+#[tokio::test]
+async fn a_full_cache_evicts_and_still_answers() {
+    let store = Arc::new(SqlStore::in_memory_sqlite().await.unwrap());
+    let kv = SqlKv::new(store, None, 4);
+    for i in 0..20 {
+        kv.call(set(&format!("k{i}"), json!(i), None))
+            .await
+            .unwrap();
+        assert_eq!(kv.call(get(&format!("k{i}"))).await.unwrap(), json!(i));
+    }
+    for i in 0..20 {
+        assert_eq!(kv.call(get(&format!("k{i}"))).await.unwrap(), json!(i));
+    }
+}
+
+/// Polls `kv` until `key` reads `want` (a `NOTIFY` takes a moment to arrive).
+async fn eventually(kv: &SqlKv, key: &str, want: Value) {
+    let mut last = Value::Null;
+    for _ in 0..200 {
+        last = kv.call(get(key)).await.unwrap();
+        if last == want {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(last, want, "{key} never read {want}");
+}
+
+#[tokio::test]
+async fn postgres_replicas_share_values_counters_and_publishes_when_dsn_configured() {
+    let Ok(dsn) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let store_a = Arc::new(SqlStore::connect(&dsn).await.unwrap());
+    let store_b = Arc::new(SqlStore::connect(&dsn).await.unwrap());
+    let hub_b = Arc::new(Hub::default());
+    let a = Arc::new(SqlKv::new(store_a, None, 100));
+    let b = Arc::new(SqlKv::new(store_b, Some(hub_b.clone()), 100));
+    a.start(Some(&dsn));
+    b.start(Some(&dsn));
+    let p = unique("pg");
+    behaves(&a, &p).await;
+
+    // B caches a value; A replaces it; B's cache drops it on A's NOTIFY.
+    let key = format!("{p}:shared");
+    a.call(set(&key, json!(1), None)).await.unwrap();
+    eventually(&b, &key, json!(1)).await;
+    a.call(set(&key, json!(2), None)).await.unwrap();
+    eventually(&b, &key, json!(2)).await;
+    a.call(KvOp::Del { key: key.clone() }).await.unwrap();
+    eventually(&b, &key, Value::Null).await;
+
+    // Counters are exact under concurrent increments from both replicas.
+    let counter = format!("{p}:hits");
+    let mut tasks = Vec::new();
+    for i in 0..200 {
+        let kv = if i % 2 == 0 {
+            Arc::clone(&a)
+        } else {
+            Arc::clone(&b)
+        };
+        let counter = counter.clone();
+        tasks.push(tokio::spawn(async move {
+            kv.call(incr(&counter, 1, None)).await.unwrap()
+        }));
+    }
+    for task in tasks {
+        task.await.unwrap();
+    }
+    let fresh = KvOp::Get {
+        key: counter,
+        fresh: true,
+    };
+    assert_eq!(a.call(fresh).await.unwrap(), json!(200));
+
+    // A publish on A reaches B's subscribers.
+    let channel = format!("{p}:room");
+    let sent = KvOp::Publish {
+        channel: channel.clone(),
+        payload: json!({"n": 7}),
+    };
+    assert_eq!(a.call(sent).await.unwrap(), json!(0));
+    let mut heard = false;
+    for _ in 0..200 {
+        heard = hub_b.0.lock().unwrap().iter().any(|(c, _)| *c == channel);
+        if heard {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(heard, "B never heard the publish");
+}
