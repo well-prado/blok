@@ -179,6 +179,15 @@ pub fn poly_build_dir(project_dir: &Path, lang: PolyLang) -> PathBuf {
     project_dir.join(".blok").join("build").join(lang.slug())
 }
 
+/// Where a project's polyglot workers are built and how they start, when not natively in
+/// `.blok/build/<slug>/`: `blokctl dev --vm` builds them for Linux and runs them in its VM (ADR 0026).
+pub trait PolyglotHost: std::fmt::Debug + Send + Sync {
+    /// The folder `lang`'s worker is built in, instead of [`poly_build_dir`].
+    fn build_dir(&self, project_dir: &Path, lang: PolyLang) -> PathBuf;
+    /// `launch`, as this host starts it.
+    fn launch(&self, lang: PolyLang, launch: WorkerLaunch) -> WorkerLaunch;
+}
+
 /// One discovered handler file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PolyHandler {

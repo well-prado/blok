@@ -28,7 +28,7 @@ use blok_triggers::{
 use crate::commands::dev_reload::{self, DevReloader};
 use crate::commands::dev_vm;
 use crate::commands::engine_loader::{
-    require_polyglot_workers, runtimes_probed_at_boot, warm_polyglot_workers,
+    is_local_polyglot, require_polyglot_workers, runtimes_probed_at_boot, warm_polyglot_workers,
 };
 use crate::commands::obs::wire::Observability;
 use crate::commands::workflow::{SharedWorkers, build_project_engine};
@@ -337,10 +337,11 @@ pub async fn cmd_dev(
     blok_triggers::polyglot::deps::set_auto_lock(true);
     let mut probed = project.runtimes.clone();
     let vm = if opts.vm {
-        // Node.js, Bun and Python come with the VM's image, not from the host.
-        probed
-            .enabled
-            .retain(|id, _| ![RUNTIME_NODEJS, RUNTIME_BUN, RUNTIME_PYTHON3].contains(&id.as_str()));
+        // Every local runtime and compiler comes with the VM's images, not from the host.
+        probed.enabled.retain(|id, cfg| {
+            ![RUNTIME_NODEJS, RUNTIME_BUN, RUNTIME_PYTHON3].contains(&id.as_str())
+                && !is_local_polyglot(id, cfg)
+        });
         Some(Arc::new(
             dev_vm::prepare(project_dir, &project.runtimes).await?,
         ))

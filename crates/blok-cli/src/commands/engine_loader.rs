@@ -20,8 +20,8 @@ use blok_registry::{BlokLockfile, PackageKind, safe_rel_path, verify_sri};
 use blok_runtime_grpc::GrpcSidecarPlugin;
 use blok_runtime_wasm::{WasiNodeHandler, WasmHost, WasmHostConfig};
 use blok_triggers::{
-    LocalScriptNodeHandler, LocalWorkerPool, PolyHandler, PolyLang, PolyglotNodeHandler,
-    PolyglotWorkers, discover_local_handler, discover_poly_handler,
+    LocalScriptNodeHandler, LocalWorkerPool, PolyHandler, PolyLang, PolyglotHost,
+    PolyglotNodeHandler, PolyglotWorkers, discover_local_handler, discover_poly_handler,
 };
 use serde_json::{Value, json};
 
@@ -49,7 +49,7 @@ pub(crate) struct SharedWorkers {
     pub pool: Arc<LocalWorkerPool>,
     /// The polyglot workers of the engine being replaced, if any.
     pub polyglot: Option<Arc<PolyglotWorkers>>,
-    /// `dev --vm`: the VM the JavaScript workers run in (ADR 0026).
+    /// `dev --vm`: the VMs the workers run in (ADR 0026).
     pub vm: Option<Arc<DevVm>>,
 }
 
@@ -246,24 +246,27 @@ fn register_local_nodes(
             builder = builder.node(Arc::new(ContractStubNode(contract)));
         }
     }
-    register_polyglot_nodes(project_dir, builder, polyglot, workers.polyglot.as_ref())
+    register_polyglot_nodes(project_dir, builder, polyglot, workers)
 }
 
 /// Registers every polyglot handler on its language's lazily built persistent worker. With the
-/// previous engine's workers, unchanged languages keep their build (see `next_generation`).
+/// previous engine's workers, unchanged languages keep their build (see `next_generation`); under
+/// `dev --vm` they are built and run in its VM.
 fn register_polyglot_nodes(
     project_dir: &Path,
     mut builder: EngineBuilder,
     pending: Vec<(NodeContract, PolyHandler)>,
-    previous: Option<&Arc<PolyglotWorkers>>,
+    shared: &SharedWorkers,
 ) -> (EngineBuilder, Option<Arc<PolyglotWorkers>>) {
     if pending.is_empty() {
         return (builder, None);
     }
     let handlers = pending.iter().map(|(_, h)| h.clone()).collect();
-    let workers = Arc::new(match previous {
-        Some(prev) => prev.next_generation(handlers),
-        None => PolyglotWorkers::new(project_dir, handlers),
+    let workers = Arc::new(match (&shared.polyglot, &shared.vm) {
+        (Some(prev), _) => prev.next_generation(handlers),
+        (None, Some(vm)) => PolyglotWorkers::new(project_dir, handlers)
+            .hosted_by(Arc::clone(vm) as Arc<dyn PolyglotHost>),
+        (None, None) => PolyglotWorkers::new(project_dir, handlers),
     });
     for (contract, handler) in pending {
         builder = builder.node(Arc::new(PolyglotNodeHandler::new(

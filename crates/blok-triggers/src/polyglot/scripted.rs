@@ -187,7 +187,11 @@ fn write_dart_types(
     tree: &mut Tree,
 ) -> Result<(), BlokError> {
     let lang = PolyLang::Dart;
-    let Some(dot_blok) = build_dir.parent().and_then(Path::parent) else {
+    // `.blok/build/dart`, or `.blok/vm/build/dart` under `dev --vm`: the types sit in `.blok/types`.
+    let Some(dot_blok) = build_dir
+        .ancestors()
+        .find(|dir| dir.file_name().is_some_and(|name| name == ".blok"))
+    else {
         return Ok(());
     };
     for handler in handlers {
