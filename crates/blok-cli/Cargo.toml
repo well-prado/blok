@@ -29,6 +29,7 @@ blok-server.workspace = true
 blok-store-memory.workspace = true
 blok-store-sql.workspace = true
 blok-triggers.workspace = true
+chrono.workspace = true
 async-trait.workspace = true
 axum.workspace = true
 clap.workspace = true
