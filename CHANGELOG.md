@@ -38,6 +38,18 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **`blok-promql`: PromQL with Prometheus' numbers (CLOUD-11, ADR 0047).** A new crate,
+  `crates/blok-promql`, the query side of BLOK's own metrics. It parses and evaluates a subset of
+  PromQL (selectors with `= != =~ !~`, range selectors, `offset`, `rate`, `irate`, `increase`,
+  `delta`, `idelta`, `histogram_quantile`, `sum`/`avg`/`max`/`min`/`count` with `by`/`without`,
+  arithmetic and comparisons between scalars and vectors, one-to-one `on`/`ignoring`) with
+  Prometheus 3's semantics: 5 m lookback, staleness markers, `extrapolatedRate` with counter resets
+  and the zero floor, `BucketQuantile`, Kahan sums. Anything else is `unsupported_query` (422), never
+  a different number. It reads series through a `SeriesSource` trait, answers instant and range
+  queries in the Prometheus HTTP API JSON byte for byte, and parses the text exposition of other
+  services' `/metrics` with Prometheus' target labels (`job`, `instance`, `exported_*`, `up`,
+  staleness markers). 1,702 evaluations equal Prometheus 3.5.0's (`promtool`) within 1e-9 on a
+  fixture shaped like BLOK's `/metrics`; `blokctl serve` wires it in a later change.
 - **`blok-router`: the edge's proxy by host (CLOUD-41, plan P1-2).** A new crate,
   `crates/blok-router`, the first piece of BLOK's own edge (ADR 0021 piece 1). It routes each
   request by `Host` (HTTP/2 `:authority`; case, port and a trailing dot ignored) to one of the
