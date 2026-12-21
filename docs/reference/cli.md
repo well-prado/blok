@@ -1300,9 +1300,8 @@ blokctl obs add [OPTIONS] <MODULE>
 | `--tier <TIER>` | Tier for `stack` (`lite`: Prometheus+Grafana, `full`: +Loki+Tempo+Alerts) Default: `lite`. |
 | `--otlp-endpoint <OTLP_ENDPOINT>` | Optional OTLP/HTTP collector endpoint (for `tracing`) |
 | `--port <PORT>` | App port scraped by Prometheus (for `stack`) Default: `3000`. |
-| `--backend <BACKEND>` | Where `alerting` rules run: `prometheus` (observability/alerts/*.yml for a Prometheus server) or `blok` (alerts/rules.json, evaluated by `blokctl serve` and delivered by workflows/alerts/notify@1 through the mail, notifications and webhooks blocks) Default: `prometheus`. |
-| `--notify <NOTIFY>` | With `--backend blok`: where alerts go, `mail:<address>`, `notifications:<user id>` or `webhooks:<https url>` (repeatable); the blocks they need are ejected. |
-| `--backend <BACKEND>` | For `dashboards`: `grafana` (the default: Grafana JSON under `observability/grafana/`) or `blok` (`dashboards/blok-overview.json`, drawn by Studio without Grafana) |
+| `--backend <BACKEND>` | Which backend the module writes for. `alerting`: `prometheus` (the default: observability/alerts/*.yml for a Prometheus server) or `blok` (alerts/rules.json, evaluated by `blokctl serve` and delivered by workflows/alerts/notify@1 through the mail, notifications and webhooks blocks). `dashboards`: `grafana` (the default: Grafana JSON under `observability/grafana/`) or `blok` (`dashboards/blok-overview.json`, drawn by Studio without Grafana) |
+| `--notify <NOTIFY>` | With `--backend blok` on `alerting`: where alerts go, `mail:<address>`, `notifications:<user id>` or `webhooks:<https url>` (repeatable); the blocks they need are ejected. |
 
 ## blokctl obs import-grafana
 

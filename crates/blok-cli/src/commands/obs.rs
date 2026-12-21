@@ -105,14 +105,14 @@ pub fn cmd_obs_add(
         backend: "prometheus",
         notify: &[],
     };
-    cmd_obs_add_with(
-    cmd_obs_add_with_backend(
+    obs_add(
         project_dir,
         module_id,
         tier,
         otlp_endpoint,
         scrape_port,
         &alerts,
+        None,
     )
 }
 
@@ -127,6 +127,20 @@ pub struct AlertsOptions<'a> {
 
 /// `blokctl obs add ... [--backend prometheus|blok] [--notify <via>:<target>]...`.
 pub fn cmd_obs_add_with(
+    project_dir: &Path,
+    module_id: &str,
+    tier: &str,
+    otlp_endpoint: Option<&str>,
+    scrape_port: u16,
+    alerts: &AlertsOptions<'_>,
+) -> Result<String, BlokError> {
+    obs_add(
+        project_dir,
+        module_id,
+        tier,
+        otlp_endpoint,
+        scrape_port,
+        alerts,
         None,
     )
 }
@@ -139,29 +153,42 @@ pub fn cmd_obs_add_with_backend(
     tier: &str,
     otlp_endpoint: Option<&str>,
     scrape_port: u16,
-    alerts: &AlertsOptions<'_>,
     backend: Option<&str>,
+) -> Result<String, BlokError> {
+    let alerts = AlertsOptions {
+        backend: "prometheus",
+        notify: &[],
+    };
+    obs_add(
+        project_dir,
+        module_id,
+        tier,
+        otlp_endpoint,
+        scrape_port,
+        &alerts,
+        backend,
+    )
+}
+
+fn obs_add(
+    project_dir: &Path,
+    module_id: &str,
+    tier: &str,
+    otlp_endpoint: Option<&str>,
+    scrape_port: u16,
+    alerts: &AlertsOptions<'_>,
+    dashboards_backend: Option<&str>,
 ) -> Result<String, BlokError> {
     let spec = find_module(module_id)?;
     let full_tier = parse_tier(tier)?;
     let blok_alerts = parse_backend(spec.id, alerts)?;
     let mut written = Vec::new();
-    let mut notes = String::new();
-    if let Some(targets) = &blok_alerts {
-        let name = BlokProjectConfig::load(project_dir)?.name;
-        notes = alerting::scaffold_blok_alerting(project_dir, &name, targets, &mut written)?;
-    }
+    let notes = scaffold_alerts(project_dir, blok_alerts.as_deref(), &mut written)?;
     let mut project = BlokProjectConfig::load(project_dir)?;
     if blok_alerts.is_some() && vias_exclusive(project_dir) {
-        // Its steps each run for one `via` only: none follows another's effect.
-        let allow = project
-            .verify_allow
-            .entry(blok_alerting::DEFAULT_NOTIFY_WORKFLOW.to_owned())
-            .or_default();
-        if !allow.iter().any(|r| r == "no-undo") {
-            allow.push("no-undo".to_owned());
-        }
-    if let Some(raw) = backend {
+        allow_notify_no_undo(&mut project);
+    }
+    if let Some(raw) = dashboards_backend {
         project.observability.dashboards_backend = parse_dashboards_backend(spec.id, raw)?;
     }
 
@@ -203,6 +230,8 @@ pub fn cmd_obs_add_with_backend(
     if blok_alerts.is_some() {
         out.push_str(
             "\nBLOK evaluates alerts/rules.json under `blokctl serve` and starts workflows/alerts/notify@1 for each notification.\n",
+        );
+    }
     if spec.id == "dashboards"
         && project.observability.dashboards_backend.as_deref() == Some("blok")
     {
@@ -323,6 +352,30 @@ fn scaffold_enabled_obs_files(
     Ok(())
 }
 
+/// With `--backend blok`, writes `alerts/rules.json` and the notify workflow; returns notes.
+fn scaffold_alerts(
+    project_dir: &Path,
+    targets: Option<&[blok_alerting::NotifyTarget]>,
+    written: &mut Vec<String>,
+) -> Result<String, BlokError> {
+    let Some(targets) = targets else {
+        return Ok(String::new());
+    };
+    let name = BlokProjectConfig::load(project_dir)?.name;
+    alerting::scaffold_blok_alerting(project_dir, &name, targets, written)
+}
+
+/// Its steps each run for one `via` only: none follows another's effect.
+fn allow_notify_no_undo(project: &mut BlokProjectConfig) {
+    let allow = project
+        .verify_allow
+        .entry(blok_alerting::DEFAULT_NOTIFY_WORKFLOW.to_owned())
+        .or_default();
+    if !allow.iter().any(|r| r == "no-undo") {
+        allow.push("no-undo".to_owned());
+    }
+}
+
 /// Whether the notify workflow has more than one step (its steps exclude each other by `via`).
 fn vias_exclusive(project_dir: &Path) -> bool {
     std::fs::read_to_string(project_dir.join(alerting::NOTIFY_WORKFLOW_FILE))
@@ -352,6 +405,8 @@ fn parse_backend(
             "Invalid --backend \"{other}\": expected `prometheus` or `blok`."
         )),
     }
+}
+
 /// The BLOK overview: `dashboards/blok-overview.json` for Studio (`--backend blok`), and the
 /// Grafana files when Grafana shows it (the default backend, or the stack's Grafana).
 fn scaffold_dashboards(

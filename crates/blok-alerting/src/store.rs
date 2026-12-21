@@ -1,5 +1,5 @@
 //! Where alerts and silences live between evaluations and restarts. `blokctl serve` keeps them
-//! in the project database (`blok_tsdb_alerts`, `blok_tsdb_silences`, host migration 14 of
+//! in the project database (`blok_tsdb_alerts`, `blok_tsdb_silences`, host migration 17 of
 //! `blok-store-sql`); [`MemoryAlertStore`] is the one for tests and for `blokctl dev`.
 
 use std::collections::BTreeMap;

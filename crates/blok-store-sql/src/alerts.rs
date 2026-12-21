@@ -1,5 +1,5 @@
 //! `blok_alerting::AlertStore` over `SqlStore` (CLOUD-16): alerts in `blok_tsdb_alerts`, silences
-//! in `blok_tsdb_silences` (host migration 14), in the project database next to the journal.
+//! in `blok_tsdb_silences` (host migration 17), in the project database next to the journal.
 
 use async_trait::async_trait;
 use blok_alerting::{Alert, AlertStore, Silence};

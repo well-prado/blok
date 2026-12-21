@@ -84,7 +84,7 @@ does not match `""`. `AlertStore::expire_silence` ends one now; expired silences
 | Trait | What it does | In `blokctl serve` |
 |---|---|---|
 | `QueryEngine::instant(expr, at_ms)` | the rule's instant vector | `blok-promql` over `blok-tsdb` |
-| `AlertStore` | alerts and silences | `blok_store_sql::SqlStore`: `blok_tsdb_alerts`, `blok_tsdb_silences` (host migration 14) |
+| `AlertStore` | alerts and silences | `blok_store_sql::SqlStore`: `blok_tsdb_alerts`, `blok_tsdb_silences` (host migration 17) |
 | `Notifier::notify(&Notification)` | one delivery | `WorkflowNotifier` over a `RunStarter` |
 
 `AlertManager::start(rules, store)` restores stored alerts (so `for` survives a restart);

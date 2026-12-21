@@ -11,21 +11,6 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
-### Added
-
-- **Dashboards in Studio, without Grafana (CLOUD-12).** `blokctl obs add dashboards --backend blok`
-  writes the BLOK overview as `dashboards/blok-overview.json` (the same 16 panels as the Grafana
-  one, which stays the default), and Studio draws every `dashboards/*.json` of the app: time
-  series, stat, gauge, bar, table, logs, runs and text panels on a 24-column grid, a time range
-  picker, auto refresh and variables, querying the metrics backend's Prometheus API
-  (`/__blok/api/metrics/query[_range]`) and the logs search. `blok-server` serves the files at
-  `GET /__blok/api/dashboards[/:name]`; the format is `schemas/v1/dashboard.schema.json`, copied to
-  `.blok/dashboard.schema.json` by `blokctl check` ([guide](docs/guides/studio-dashboards.md)).
-- **`blokctl obs import-grafana <file.json>` (CLOUD-13)** converts a Grafana dashboard into that
-  format (panels, PromQL targets and legends, grid, rows, units, thresholds, variables); a panel
-  type Studio does not draw becomes a text placeholder listed in the warnings. Studio's
-  Dashboards page has the same converter under **Import Grafana JSON**.
-
 ### Fixed
 
 - **A refused SQL statement is not retried (BLOK-173).** A syntax error, an unknown column or
@@ -52,6 +37,19 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   workflow where the chain goes past the limit, instead of the run failing later.
 
 ### Added
+
+- **Dashboards in Studio, without Grafana (CLOUD-12).** `blokctl obs add dashboards --backend blok`
+  writes the BLOK overview as `dashboards/blok-overview.json` (the same 16 panels as the Grafana
+  one, which stays the default), and Studio draws every `dashboards/*.json` of the app: time
+  series, stat, gauge, bar, table, logs, runs and text panels on a 24-column grid, a time range
+  picker, auto refresh and variables, querying the metrics backend's Prometheus API
+  (`/__blok/api/metrics/query[_range]`) and the logs search. `blok-server` serves the files at
+  `GET /__blok/api/dashboards[/:name]`; the format is `schemas/v1/dashboard.schema.json`, copied to
+  `.blok/dashboard.schema.json` by `blokctl check` ([guide](docs/guides/studio-dashboards.md)).
+- **`blokctl obs import-grafana <file.json>` (CLOUD-13)** converts a Grafana dashboard into that
+  format (panels, PromQL targets and legends, grid, rows, units, thresholds, variables); a panel
+  type Studio does not draw becomes a text placeholder listed in the warnings. Studio's
+  Dashboards page has the same converter under **Import Grafana JSON**.
 
 - **`blok-promql`: PromQL with Prometheus' numbers (CLOUD-11, ADR 0047).** A new crate,
   `crates/blok-promql`, the query side of BLOK's own metrics. It parses and evaluates a subset of

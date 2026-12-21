@@ -189,11 +189,6 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
         ],
         postgres: &[],
     },
-    Migration {
-        version: 14,
-        name: "alerting",
-        // CLOUD-16 (ADR 0047): the alerts `blok-alerting` evaluates and the silences over them.
-        statements: ALERTING,
     // 14 and 15 are taken by branches in flight (CLOUD-17 `kv`, CLOUD-8 `streams`); a version
     // missing between two applied ones is fine, since each is applied by version, not by order.
     Migration {
@@ -202,9 +197,16 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
         statements: OUTSIDE_SPANS,
         postgres: &[],
     },
+    Migration {
+        version: 17,
+        name: "alerting",
+        // CLOUD-16 (ADR 0047): the alerts `blok-alerting` evaluates and the silences over them.
+        statements: ALERTING,
+        postgres: &[],
+    },
 ];
 
-/// Version 14 (CLOUD-16): alert state and silences, metadata of the metrics store (ADR 0047). An
+/// Version 17 (CLOUD-16): alert state and silences, metadata of the metrics store (ADR 0047). An
 /// alert is its rule (`<group>/<alert>`) and label fingerprint, kept as JSON; a silence's window
 /// is in columns so expired ones are deleted by index.
 const ALERTING: &[&str] = &[
@@ -226,6 +228,8 @@ const ALERTING: &[&str] = &[
         updated_at_ms BIGINT NOT NULL
     )",
     "CREATE INDEX IF NOT EXISTS blok_tsdb_silences_ends ON blok_tsdb_silences (ends_at_ms)",
+];
+
 /// Version 16 (CLOUD-15): the W3C trace of each run and the spans outside services send over
 /// OTLP, so Studio draws one tree across a trace that leaves BLOK and comes back.
 const OUTSIDE_SPANS: &[&str] = &[

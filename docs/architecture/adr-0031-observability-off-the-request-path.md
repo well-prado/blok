@@ -137,7 +137,7 @@ notification starts a run of `workflows/alerts/notify@1`, which the command writ
 per target kind: `mail/send-template@1` (`@blok/mail`), `workflows/notifications/notify@1`
 (`@blok/notifications`) and `webhooks/deliver@1` (`@blok/webhooks`), ejecting the blocks the app
 lacks. Alert state and silences live in the project database (`blok_tsdb_alerts`,
-`blok_tsdb_silences`, host migration 14). `--backend prometheus` stays the default.
+`blok_tsdb_silences`, host migration 17). `--backend prometheus` stays the default.
 
 ### 6. Wiring
 

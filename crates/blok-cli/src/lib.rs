@@ -50,8 +50,8 @@ use crate::commands::node_properties::PropertyRun;
 use crate::commands::node_publish::{PublishOptions, cmd_node_publish};
 use crate::commands::node_test::cmd_test_builtin;
 use crate::commands::obs::{
-    AlertsOptions, cmd_obs_add_with, cmd_obs_list, cmd_obs_remove, cmd_obs_status,
-    cmd_obs_add_with_backend, cmd_obs_import_grafana, cmd_obs_list, cmd_obs_remove, cmd_obs_status,
+    AlertsOptions, cmd_obs_add_with, cmd_obs_add_with_backend, cmd_obs_import_grafana,
+    cmd_obs_list, cmd_obs_remove, cmd_obs_status,
 };
 use crate::commands::runtime::{
     cmd_doctor, cmd_init, cmd_runtime_add, cmd_runtime_list, cmd_runtime_remove,
@@ -549,19 +549,19 @@ pub enum ObsAction {
         /// App port scraped by Prometheus (for `stack`).
         #[arg(long, default_value_t = 3000)]
         port: u16,
-        /// Where `alerting` rules run: `prometheus` (observability/alerts/*.yml for a Prometheus
-        /// server) or `blok` (alerts/rules.json, evaluated by `blokctl serve` and delivered by
-        /// workflows/alerts/notify@1 through the mail, notifications and webhooks blocks).
-        #[arg(long, default_value = "prometheus")]
-        backend: String,
-        /// With `--backend blok`: where alerts go, `mail:<address>`, `notifications:<user id>`
-        /// or `webhooks:<https url>` (repeatable); the blocks they need are ejected.
-        #[arg(long)]
-        notify: Vec<String>,
-        /// For `dashboards`: `grafana` (the default: Grafana JSON under `observability/grafana/`)
-        /// or `blok` (`dashboards/blok-overview.json`, drawn by Studio without Grafana).
+        /// Which backend the module writes for. `alerting`: `prometheus` (the default:
+        /// observability/alerts/*.yml for a Prometheus server) or `blok` (alerts/rules.json,
+        /// evaluated by `blokctl serve` and delivered by workflows/alerts/notify@1 through the
+        /// mail, notifications and webhooks blocks). `dashboards`: `grafana` (the default: Grafana
+        /// JSON under `observability/grafana/`) or `blok` (`dashboards/blok-overview.json`, drawn
+        /// by Studio without Grafana).
         #[arg(long)]
         backend: Option<String>,
+        /// With `--backend blok` on `alerting`: where alerts go, `mail:<address>`,
+        /// `notifications:<user id>` or `webhooks:<https url>` (repeatable); the blocks they need
+        /// are ejected.
+        #[arg(long)]
+        notify: Vec<String>,
     },
     /// Convert a Grafana dashboard JSON into a BLOK dashboard Studio draws (`dashboards/<name>.json`).
     ///
@@ -1166,20 +1166,36 @@ fn dispatch_obs(dir: &Path, action: ObsAction) -> Result<String, BlokError> {
             port,
             backend,
             notify,
-        } => cmd_obs_add_with(
-        } => cmd_obs_add_with_backend(
+        } if module == "alerting" => cmd_obs_add_with(
             dir,
             &module,
             &tier,
             otlp_endpoint.as_deref(),
             port,
             &AlertsOptions {
-                backend: &backend,
+                backend: backend.as_deref().unwrap_or("prometheus"),
                 notify: &notify,
             },
         ),
+        ObsAction::Add {
+            module,
+            tier,
+            otlp_endpoint,
+            port,
+            backend,
+            notify,
+        } if notify.is_empty() => cmd_obs_add_with_backend(
+            dir,
+            &module,
+            &tier,
+            otlp_endpoint.as_deref(),
+            port,
             backend.as_deref(),
         ),
+        ObsAction::Add { .. } => Err(BlokError::invalid_input(
+            "--notify is for `blokctl obs add alerting --backend blok`",
+            "cli.obs",
+        )),
         ObsAction::ImportGrafana { file, out, force } => {
             cmd_obs_import_grafana(dir, &file, out.as_deref(), force)
         }
