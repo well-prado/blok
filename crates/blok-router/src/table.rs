@@ -33,7 +33,7 @@ impl Upstream {
 }
 
 /// Per-route options.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RouteOptions {
     /// Largest request body accepted, in bytes: a larger `Content-Length` gets 413, and a
     /// streamed body that goes past it is cut. `None` accepts any size.
@@ -42,6 +42,19 @@ pub struct RouteOptions {
     /// for a path that names no file in it goes upstream). A route with a folder may have no
     /// upstream: then a path that names no file gets 404.
     pub static_dir: Option<PathBuf>,
+    /// gzip or brotli by `Accept-Encoding` for text-like responses, from the folder and from the
+    /// upstreams. On by default; a response its upstream already encoded is passed as it is.
+    pub compress: bool,
+}
+
+impl Default for RouteOptions {
+    fn default() -> Self {
+        Self {
+            max_request_body: None,
+            static_dir: None,
+            compress: true,
+        }
+    }
 }
 
 /// The upstreams of one app and how to reach them.

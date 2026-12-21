@@ -56,6 +56,18 @@ async fn a_blokctl_init_app_is_a_blok_app() {
     );
 }
 
+#[test]
+fn a_workflow_test_file_is_not_a_workflow() {
+    let dir = app(&good());
+    write(
+        &dir,
+        "workflows/v1/hello/hello.test.json",
+        r#"{ "cases": [] }"#,
+    );
+    let v = verify_app(&dir);
+    assert!(v.ok && v.workflows == 1, "{v:?}");
+}
+
 #[tokio::test]
 async fn no_blok_json_or_no_blok_3_release_is_refused() {
     let empty = tmp();
