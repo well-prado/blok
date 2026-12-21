@@ -65,6 +65,10 @@ pub struct NodeTestFile {
     /// `input` (realistic amounts, a few payees), so most calls reach an output (ADR 0040).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generate: Option<blok_domain::JsonSchema>,
+    /// Makes the generated lines of a list add up to zero per group (a posting's entries per
+    /// currency), so a double-entry node's properties are checked on postings (ADR 0040).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balance: Option<blok_domain::Balance>,
     /// The instant every call takes as now (`ctx.now`, the standard library's clock), an RFC 3339
     /// time: a node that reads the time (a TOTP code, an expiry) gets the same answer every run,
     /// and `--properties` checks it at that instant.

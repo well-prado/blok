@@ -106,3 +106,12 @@ host clock when unset) and the standard library reads it instead of the engine c
 current step (or one either side) passes, on generated codes that are right at that instant.
 Node.js, Bun and Python handlers read `ctx.now`; the compiled languages' typed `ctx` gains it
 with their SDKs.
+
+## Addendum: balanced lines (BLOK-164)
+
+A double-entry node refuses lines that do not add up to zero, so inputs generated field by field
+almost never reached a posting. A test file's `"balance": { "list": "entries", "amount": "amount",
+"by": "currency" }` rewrites four generated inputs in five so each group's lines add up to zero
+(the last line of a group takes minus the sum of the others, never zero); a line alone in its
+group stays as generated, and so does the fifth input, so refusals are still checked. The shrinker
+keeps each group's sum, so a shrunk counterexample is still balanced.

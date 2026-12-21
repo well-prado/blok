@@ -30,7 +30,7 @@ pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
         mail_block_template("1.1.0"),
         webhooks_block_template("3.0.0"),
         teams_block_template("3.0.0"),
-        ledger_block_template("1.0.0"),
+        ledger_block_template("1.1.0"),
         audit_block_template("1.0.0"),
         flags_block_template("1.0.0"),
         privacy_block_template("1.0.0"),
@@ -621,6 +621,8 @@ fn ledger_block_template(version: &str) -> BlockTemplate {
         "workflows/v1/ledger/hold/hold.json",
         "workflows/v1/ledger/release/release.json",
         "workflows/v1/ledger/capture/capture.json",
+        "workflows/v1/ledger/expire-holds/expire-holds.json",
+        "queries/ledger/expire-holds.sql",
     ];
     block(
         "@blok/ledger",
@@ -1689,7 +1691,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("migrations")).unwrap();
         std::fs::write(dir.join("migrations/0003_orders.sql"), "SELECT 1;").unwrap();
         let ledger = find_builtin_block("@blok/ledger").unwrap();
-        assert_eq!(ledger.version, "1.0.0");
+        assert_eq!(ledger.version, "1.1.0");
         let report = add_block(&dir, &ledger, "sql", false).unwrap();
         assert!(
             report
@@ -1737,6 +1739,9 @@ mod tests {
                 continue;
             }
             let wf: Value = serde_json::from_str(&raw).unwrap();
+            if wf["trigger"]["cron"].is_object() {
+                continue;
+            }
             let http = &wf["trigger"]["http"];
             assert_eq!(http["auth"]["mode"], "required", "{path}");
             if http["method"] == "GET" {
@@ -1752,6 +1757,24 @@ mod tests {
             assert!(http["rateLimit"]["limit"].is_u64(), "{path}");
         }
         assert_eq!(writes, 4);
+    }
+
+    /// Expired holds are released by a cron sweep: the built-in db/write@1 on a guarded query,
+    /// never a node or a route of its own (BLOK-164).
+    #[test]
+    fn ledger_sweeps_expired_holds_on_a_cron() {
+        let ledger = find_builtin_block("@blok/ledger").unwrap();
+        let wf: Value = serde_json::from_str(&file(
+            &ledger,
+            "sql",
+            "workflows/v1/ledger/expire-holds/expire-holds.json",
+        ))
+        .unwrap();
+        assert!(wf["trigger"]["cron"]["schedule"].is_string());
+        assert_eq!(wf["steps"][1]["node"], "db/write@1");
+        let query = file(&ledger, "sql", "queries/ledger/expire-holds.sql");
+        assert!(query.contains("WHERE status = 'open'"));
+        assert!(query.contains("expires_at <= :now"));
     }
 
     /// `@blok/flags` ejects its table as a numbered migration after the app's own, and no handler

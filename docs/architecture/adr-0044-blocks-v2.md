@@ -93,10 +93,13 @@ once real apps used them:
 - `ledger/hold@1` reserves an amount against the available balance (balance minus open holds),
   `ledger/release@1` releases or captures it (capture posts a transaction), `ledger/balance@1` reads
   balance and available at an instant, `ledger/entries@1` pages a statement.
-- Contracts declare ADR 0040 properties, tested with `blokctl test --properties`. The generator
-  cannot yet build balanced lines in one currency, so on `ledger/post@1` they mostly prove refusals;
-  the balanced cases are in its test file.
-- Expired holds stay `open` in the table and are ignored when reading; there is no sweep.
+- Contracts declare ADR 0040 properties, tested with `blokctl test --properties`. `ledger/post@1`'s
+  test file sets `"balance": { "list": "entries", "amount": "amount", "by": "currency" }`, so four
+  generated postings in five add up to zero per currency and its properties hold on postings, not
+  only on refusals (ledger 1.1.0, BLOK-164).
+- Expired holds are ignored when reading; the cron workflow `workflows/ledger/expire-holds@1`
+  (every 5 minutes, `db/write@1` on `queries/ledger/expire-holds.sql`) releases them, guarded by
+  `status = 'open'` so a release or capture racing with it wins cleanly (ledger 1.1.0).
 
 ### 4. `@blok/audit` and `@blok/flags`
 
