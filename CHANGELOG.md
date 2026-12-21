@@ -13,6 +13,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **`blokctl cloud deploy --direct` reads older and hand-written install profiles (CLOUD-79,
+  CLOUD-80).** A profile written before blokctl read the install from it (only `postgres` and
+  `apps`) now fails with "the profile has no azure object" and says how to write it: in a
+  well-prado/blok-cloud checkout, `bun scripts/configure.ts azure <profile>`, which keeps the
+  stored logins. `azure.environments` takes `alwaysOn` as well as `always_on` (the form Terraform
+  writes, as the panel names plans), and the other keys of `azure` their `snake_case` spelling too.
 - **`ctx.stepStarts` is 1 for one execution only, on Postgres too (BLOK-101).** A worker that lost
   its lease could append its `started` event after the new holder counted the step's starts (the
   fenced insert read a snapshot under READ COMMITTED and locked nothing), so both sent the step's
