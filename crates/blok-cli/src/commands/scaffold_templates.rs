@@ -59,6 +59,7 @@ return function (array $input, array $ctx): array {
 
 const ELIXIR: &str = "# Node implementation for {ID} (Elixir persistent worker).
 # Business errors: raise Blok.Error, code: \"declared_code\", message: \"...\"
+# Database (effects [\"db\"]): Blok.sql(ctx, \"SELECT ... $1\", [v])[\"rows\"]
 # The module name must be unique across the project's Elixir handlers.
 defmodule Nodes.{MOD} do
   def execute(input, _ctx), do: %{\"ok\" => true, \"echo\" => input}
@@ -67,72 +68,60 @@ end
 
 const GO: &str =
     "// Node implementation for {ID} (Go persistent worker, built into .blok/build/go/).
-// Standard library only; the package clause is rewritten at build time.
+// Standard library plus the worker's own `blok` package; the package clause is rewritten at build time.
+// Database (effects [\"db\"]): res, err := blok.Sql(ctx, \"SELECT ... $1\", v); res.Rows
+// Business errors: return nil, blok.NewError(\"declared_code\", \"message\")
 // Typed from the contract (BLOK-91): `func Execute(input Input, ctx map[string]any) (Output, error)`
 // with Input, Output, ErrorCode constants and Fail(code, message) built beside this file
 // (see .blok/types/go/ after `blokctl check`).
 package handler
 
-// NodeError carries a code declared in the contract's \"errors\".
-type NodeError struct{ code, message string }
-
-func (e NodeError) Error() string { return e.message }
-func (e NodeError) Code() string  { return e.code }
+import \"blokworker/blok\"
 
 func Execute(input map[string]any, ctx map[string]any) (any, error) {
-\t_ = ctx // runId, nodeId, connections
+\t_ = blok.CtxOf(ctx) // StepKey, Attempt, StepStarts, Connections, Traceparent
 \treturn map[string]any{\"ok\": true, \"echo\": input}, nil
 }
 ";
 
 const RUST: &str =
     "// Node implementation for {ID} (Rust persistent worker, built into .blok/build/rust/).
-// In scope without imports: `NodeError::new(code, message)` for declared business errors.
+// In scope without imports: `BlokError::new(code, message)` for declared business errors,
+// `sql(text, json!([v]))` for the database (effects [\"db\"]), and `Ctx` (step_key, attempt, ...).
 use serde_json::{Value, json};
 
-pub fn execute(input: Value, _ctx: Value) -> Result<Value, NodeError> {
+pub fn execute(input: Value, _ctx: Ctx) -> Result<Value, BlokError> {
     Ok(json!({ \"ok\": true, \"echo\": input }))
 }
 ";
 
 const SWIFT: &str =
     "// Node implementation for {ID} (Swift persistent worker, built into .blok/build/swift/).
+// Database (effects [\"db\"]): try sql(ctx, \"SELECT ... $1\", [v]).rows
+// Business errors: throw BlokError(\"declared_code\", \"message\")
+import Blok
 import Foundation
-
-/// Thrown for business errors; `code` must be declared in the contract's \"errors\".
-struct NodeError: Error {
-    let code: String
-    let message: String
-}
 
 // Typed from the contract (BLOK-91): `try Input.from(input)` and `try Output(..).toMap()` (see .blok/types/swift/).
 func execute(_ input: [String: Any], _ ctx: [String: Any]) throws -> Any {
+    _ = Ctx(ctx) // stepKey, attempt, stepStarts, connections, traceparent
     return [\"ok\": true, \"echo\": input]
 }
 ";
 
 const JAVA: &str =
     "// Node implementation for {ID} (Java persistent worker, built into .blok/build/java/).
+// Database (effects [\"db\"]): Blok.sql(ctx, \"SELECT ... $1\", v).rows()
+// Business errors: throw new BlokError(\"declared_code\", \"message\");
+import blok.Blok;
+import blok.BlokError;
 import java.util.Map;
 
 final class {CLS} {
-    /** Thrown for business errors; the code must be declared in the contract's \"errors\". */
-    static final class NodeError extends RuntimeException {
-        private final String code;
-
-        NodeError(String code, String message) {
-            super(message);
-            this.code = code;
-        }
-
-        public String getCode() {
-            return code;
-        }
-    }
-
     // Typed from the contract (BLOK-91): `static Output execute(Input input, Map<String, Object> ctx)`,
     // with the Input and Output records and ErrorCode.X.fail(message) (see .blok/types/java/).
     static Object execute(Map<String, Object> input, Map<String, Object> ctx) {
+        Blok.ctx(ctx); // stepKey(), attempt(), stepStarts(), connections(), traceparent()
         return Map.of(\"ok\", true, \"echo\", input);
     }
 }
@@ -140,50 +129,46 @@ final class {CLS} {
 
 const KOTLIN: &str =
     "// Node implementation for {ID} (Kotlin persistent worker, built into .blok/build/kotlin/).
-
-/** Thrown for business errors; `code` must be declared in the contract's \"errors\". */
-class NodeError(val code: String, message: String) : Exception(message)
+// Database (effects [\"db\"]): Blok.sql(ctx, \"SELECT ... \\$1\", v).rows()
+// Business errors: throw BlokError(\"declared_code\", \"message\")
+import blok.Blok
+import blok.BlokError
 
 // Typed from the contract (BLOK-91): `Input.from(input)` and `Output(..).toMap()` (see .blok/types/kotlin/).
-fun execute(input: Map<String, Any?>, ctx: Map<String, Any?>): Any? =
-    mapOf(\"ok\" to true, \"echo\" to input)
+fun execute(input: Map<String, Any?>, ctx: Map<String, Any?>): Any? {
+    Blok.ctx(ctx) // stepKey(), attempt(), stepStarts(), connections(), traceparent()
+    return mapOf(\"ok\" to true, \"echo\" to input)
+}
 ";
 
 const CSHARP: &str =
     "// Node implementation for {ID} (C# persistent worker, built into .blok/build/csharp/).
 // Do not declare a namespace: one is added per handler at build time.
+// Database (effects [\"db\"]): Blok.Sql(\"SELECT ... $1\", v)[\"rows\"]
+// Business errors: throw new BlokError(\"declared_code\", \"message\");
 using System.Text.Json.Nodes;
-
-/// Thrown for business errors; Code must be declared in the contract's \"errors\".
-public sealed class NodeError(string code, string message) : Exception(message)
-{
-    public string Code { get; } = code;
-}
 
 public static class {CLS}
 {
     // Typed from the contract (BLOK-91): `Input.From(input)`, and return an Output record (see .blok/types/csharp/).
-    public static object Execute(JsonObject input, JsonObject ctx) =>
-        new Dictionary<string, object?> { [\"ok\"] = true, [\"echo\"] = input };
+    public static object Execute(JsonObject input, JsonObject ctx)
+    {
+        _ = BlokCtx.Of(ctx); // StepKey, Attempt, StepStarts, Connections, Traceparent
+        return new Dictionary<string, object?> { [\"ok\"] = true, [\"echo\"] = input };
+    }
 }
 ";
 
 const DART: &str =
     "// Node implementation for {ID} (Dart persistent worker, built into .blok/build/dart/).
-
-/// Thrown for business errors; `code` must be declared in the contract's \"errors\".
-class NodeError implements Exception {
-  final String code;
-  final String message;
-  NodeError(this.code, this.message);
-
-  @override
-  String toString() => message;
-}
+// Database (effects [\"db\"]): (await sql(ctx, r'SELECT ... $1', [v])).rows
+// Business errors: throw BlokError('declared_code', 'message');
+import 'package:blok/blok.dart';
 
 // Typed from the contract (BLOK-91): import '<path to>/.blok/types/dart/<node>/types.dart', then
 // `Input.fromJson(input)` and `Output(..).toJson()`.
 Map<String, Object?> execute(Map<String, dynamic> input, Map<String, dynamic> ctx) {
+  Ctx(ctx); // stepKey, attempt, stepStarts, connections, traceparent
   return {'ok': true, 'echo': input};
 }
 ";
@@ -434,6 +419,23 @@ mod tests {
             let t = render_node_template(spec.0, "x/y@1", "y");
             assert!(!t.source.contains("{ID}") && !t.source.contains("{CLS}"));
             assert!(t.source.contains("x/y@1"), "{} names its node", spec.0);
+        }
+    }
+
+    /// Every starter reaches the database through its worker's API, never by casting `ctx["sql"]`.
+    #[test]
+    fn no_starter_casts_ctx_sql() {
+        for spec in SPECS {
+            let t = render_node_template(spec.0, "x/y@1", "y");
+            for cast in [
+                "ctx[\"sql\"]",
+                "ctx['sql']",
+                "ctx.get(\"sql\")",
+                "BiFunction",
+                "NodeError",
+            ] {
+                assert!(!t.source.contains(cast), "{} starter uses {cast}", spec.0);
+            }
         }
     }
 }

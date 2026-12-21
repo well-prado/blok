@@ -11,7 +11,29 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- OTLP traces: each run execution is now a SERVER span, so trace backends list it as a request (Application Insights `requests`), also when no `traceparent` came in; before, such runs showed only as dependencies.
+
 ### Added
+
+- **`blokctl dev --vm` runs the Python worker in the VM too** (BLOK-94), like Node.js and Bun: the
+  VM's image already had the production image's `python3`, from the same steps, and
+  `requirements.txt` now installs there with the image's own pip command into
+  `.blok/vm/python/site-packages`, put on the guest's `PYTHONPATH` (installed again only when the
+  file changes). Python no longer has to be on the host for `dev --vm`. Ruby, PHP, Elixir and the
+  compiled languages still run on the host's toolchains (ADR 0026 addendum).
+
+- **A ready API in every compiled worker (BLOK-92).** Handlers no longer cast `ctx["sql"]` or declare
+  their own error type: Go `blok.Sql(ctx, text, p1, p2)`, `blok.SqlBatch`, `blok.NewError`,
+  `blok.CtxOf(ctx)` (`import "blokworker/blok"`); Java and Kotlin `Blok.sql(ctx, text, p1, p2)`,
+  `Blok.sqlBatch`, `Blok.ctx(ctx)`, `BlokError` (`import blok.Blok;`); Swift `try sql(ctx, text, [p])`,
+  `sqlBatch`, `Ctx(ctx)`, `BlokError` (`import Blok`); Dart the same from `package:blok/blok.dart`;
+  C# `BlokError` and `BlokCtx.Of(ctx)` beside `Blok.Sql`; Rust `BlokError` (the same type as
+  `NodeError`) and a handler may take `ctx: Ctx`; Elixir `Blok.sql(ctx, text, params)`. The ctx types
+  carry `stepKey`, `attempt`, `stepStarts`, `connections` and `traceparent`. The API is generated with
+  the worker, nothing to install; `blokctl new node` starters use it, and handlers written the older
+  way keep working.
 
 - **Every polyglot handler is typed by its contract (BLOK-91).** From the same schema walk as
   `.blok/node.d.ts`, `blokctl check` writes each node's input, output, error codes and connections
@@ -24,6 +46,39 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `Input.fromJson(input)` (importing `.blok/types/dart/<node>/types.dart`); PHP, Ruby and Elixir get
   PHPStan array shapes, RBS and typespecs. A handler that already declares an `Input` of its own
   builds as before.
+
+### Changed
+
+- **GitHub CI runs a handler in all 13 languages.** A new `Polyglot Workers E2E` job of Rust Core
+  CI installs every toolchain (Node.js, Bun, Python 3, Ruby, PHP, Elixir, Go, Rust, Swift, Java,
+  Kotlin, C#, Dart) and runs the persistent-worker tests on each. Before, a missing toolchain
+  printed `skip <lang>` and passed, so a regression in nine of them reached `main` green.
+  `BLOK_POLYGLOT_REQUIRE=all` (or a comma list such as `go,java,ruby`) turns that skip into a
+  failure naming the language, in `polyglot_e2e`, the worker fault tests and
+  `dev_hot_reload_e2e`.
+
+- **The Swift build stage of `deploy init` is `swift:6.4-trixie`** (was `swift:6.2-bookworm`), the
+  Debian release of the final image (`debian:trixie-slim`), so the Swift run-time libraries the image
+  copies were built against the same system. Override with `--build-arg SWIFT_IMAGE=...`.
+
+- **Go, Java, Kotlin, C# and Elixir workers take many requests at once (BLOK-93, ADR 0025).** Each
+  request runs on its own goroutine, thread (a virtual thread on Java 21+), or BEAM process, and its
+  frames carry its id, so a request waiting on `ctx.sql` no longer holds a worker process: one JVM or
+  .NET process serves what took a pool of them. Module-level state in those handlers must now be safe
+  to share between requests. Python, Ruby, PHP, Swift and Dart still take one at a time.
+
+### Upgrade
+
+- A Swift app with a Dockerfile from an older `deploy init`: run `blokctl upgrade` (or
+  `blokctl deploy init` again) to get the trixie Swift stage.
+
+### Internal
+
+- **The `deploy init` image is tested per language** (BLOK-89). `scripts/deploy-image-e2e/run.sh`
+  generates an app with one node per language (all 13), each reading Postgres through `ctx.sql`,
+  builds the image `deploy init` writes, serves it against a Postgres container and calls every
+  route. The `Deploy Image E2E` workflow runs it weekly and on pull requests that touch
+  `deploy.rs`, the worker shims or the script.
 
 ## [3.0.0-beta.10] — 2026-12-20
 
@@ -86,6 +141,13 @@ Security hardening for apps on the open internet (SSRF, CSRF on cookie writes, g
 
 ### Added
 
+- **Workflow verification over every path (ADR 0041, BLOK-99).** `blokctl check` walks every path of
+  every workflow and warns, naming the path, when a step with an outside effect is followed by a step
+  that can end the run with no `undo` (`no-undo`), when a workflow that moves money lacks idempotency
+  or a rate limit (`money-guard`), when a `wait` for an event has no timeout (`wait-forever`), and
+  when entries follow an unconditional `fail` (`unreachable`). blok.json `"verify": "strict"` makes
+  them errors; `"verifyAllow": { "<workflow id>": ["<rule>"] }` accepts one on purpose. Effects named
+  `<kind>.read` (`http.read`) count as reads.
 - **Node properties, checked on generated inputs (ADR 0040, BLOK-98).** A contract may declare
   `"properties": [{ "name", "holds": "sum(output.postings[*].amount) == input.grossCents", "when"?, "errors"? }]`
   in a small closed expression language. `blokctl test --properties [--seed N] [--cases N]` calls the

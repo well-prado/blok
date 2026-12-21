@@ -22,8 +22,9 @@ pub use local_worker::{
 };
 pub use mcp::{McpConfig, McpServer, McpToolDef, mcp_axum_router};
 pub use polyglot::{
-    PolyHandler, PolyLang, PolyWorkers, PolyglotNodeHandler, PolyglotWorkers,
-    discover_poly_handler, poly_build_dir, prepare_poly_workers, type_files, types_dir_name,
+    POLYGLOT_REQUIRE_ENV, PolyHandler, PolyLang, PolyWorkers, PolyglotNodeHandler, PolyglotWorkers,
+    discover_poly_handler, poly_build_dir, polyglot_required, prepare_poly_workers, type_files,
+    types_dir_name,
 };
 pub use probe::{SystemBinaryProbe, tool_binary};
 pub use queue::{QueueJobOutcome, QueueWorker};

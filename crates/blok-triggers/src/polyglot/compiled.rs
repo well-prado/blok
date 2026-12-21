@@ -11,8 +11,12 @@ use super::{PolyHandler, PolyLang, set_package, tool, types};
 use crate::local_worker::WorkerLaunch;
 
 const GO_MAIN: &str = include_str!("shims/go_main.go");
+/// The `blokworker/blok` package handlers import: `blok.Sql`, `blok.SqlBatch`, `blok.CtxOf`, `blok.NewError`.
+const GO_BLOK: &str = include_str!("shims/go_blok.go");
 const RUST_MAIN: &str = include_str!("shims/rust_main.rs");
 const SWIFT_MAIN: &str = include_str!("shims/swift_main.swift");
+/// The `Blok` module handlers import: `sql`, `sqlBatch`, `Ctx`, `BlokError`.
+const SWIFT_BLOK: &str = include_str!("shims/swift_blok.swift");
 const CSHARP_MAIN: &str = include_str!("shims/Program.cs");
 
 const GO_MOD: &str = "module blokworker\n\ngo 1.21\n";
@@ -70,6 +74,7 @@ pub(super) async fn go(
         );
     }
     tree.file("go.mod", GO_MOD);
+    tree.file("blok/blok.go", GO_BLOK);
     tree.file(
         "main.go",
         GO_MAIN
@@ -135,7 +140,8 @@ pub(super) async fn rust(
     ))
 }
 
-/// One `SwiftPM` target per handler (each file defines its own `execute`), plus the executable.
+/// One `SwiftPM` target per handler (each file defines its own `execute`), each depending on the
+/// `Blok` module (`import Blok`), plus the executable.
 pub(super) async fn swift(
     build_dir: &Path,
     handlers: &[&PolyHandler],
@@ -165,7 +171,7 @@ pub(super) async fn swift(
         );
         let _ = writeln!(
             targets,
-            "        .target(name: \"H{i}\", path: \"Handlers/H{i}\"),"
+            "        .target(name: \"H{i}\", dependencies: [\"Blok\"], path: \"Handlers/H{i}\"),"
         );
         deps.push(format!("\"H{i}\""));
         let _ = writeln!(imports, "import H{i}");
@@ -175,7 +181,9 @@ pub(super) async fn swift(
             quoted(&path_str(lang, &handler.path)?)
         );
     }
+    deps.push("\"Blok\"".to_owned());
     tree.file("Package.swift", swift_manifest(&targets, &deps.join(", ")));
+    tree.file("Blok/Blok.swift", SWIFT_BLOK);
     tree.file(
         "Sources/BlokWorker/main.swift",
         SWIFT_MAIN
@@ -202,7 +210,7 @@ pub(super) async fn swift(
 
 fn swift_manifest(targets: &str, deps: &str) -> String {
     format!(
-        "// swift-tools-version:5.9\nimport PackageDescription\n\nlet package = Package(\n    name: \"BlokWorker\",\n    platforms: [.macOS(.v13)],\n    targets: [\n{targets}        .executableTarget(name: \"BlokWorker\", dependencies: [{deps}], path: \"Sources/BlokWorker\"),\n    ]\n)\n"
+        "// swift-tools-version:5.9\nimport PackageDescription\n\nlet package = Package(\n    name: \"BlokWorker\",\n    platforms: [.macOS(.v13)],\n    targets: [\n        .target(name: \"Blok\", path: \"Blok\"),\n{targets}        .executableTarget(name: \"BlokWorker\", dependencies: [{deps}], path: \"Sources/BlokWorker\"),\n    ]\n)\n"
     )
 }
 

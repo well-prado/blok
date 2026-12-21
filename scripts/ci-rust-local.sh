@@ -50,7 +50,8 @@ BLOK_TEST_HTTP_REGISTRY=1 cargo test $OFFLINE_FLAG -p blok-registry --test http_
 
 echo "==> [6/8] Building and running persistent polyglot workers (Ruby, PHP, Elixir, Go, Rust, Swift, Java, Kotlin, C#, Dart)"
 # Each language whose toolchain is installed builds its worker and proves output, ctx, declared
-# errors and worker reuse; missing toolchains are reported as skipped.
+# errors and worker reuse; missing toolchains are reported as skipped (set
+# BLOK_POLYGLOT_REQUIRE=all, or e.g. go,java, to make them fail instead).
 # pipefail keeps a failing test fatal while the filter only trims handler debug output.
 # The Rust worker build is itself a cargo build: keep it offline when this run is offline.
 CARGO_NET_OFFLINE="$([[ -n "$OFFLINE_FLAG" ]] && echo true || echo false)" \

@@ -64,16 +64,19 @@ found by extension.
 | Ruby | `.rb` | `def execute(input, ctx)` | `raise BlokError.new("code", "msg")` |
 | PHP | `.php` | `return function (array $input, array $ctx) { ... };` | `throw new BlokError('code', 'msg')` |
 | Elixir | `.ex` / `.exs` | module with `def execute(input, ctx)` | `raise Blok.Error, code: "code", message: "msg"` |
-| Go | `.go` | `func Execute(input, ctx map[string]any) (any, error)` | an error with `Code() string` |
-| Rust | `.rs` | `pub fn execute(input: Value, ctx: Value) -> Result<Value, NodeError>`, or any serde types for input and output (ADR 0024) | `NodeError::new("code", "msg")` |
-| Swift | `.swift` | `func execute(_ input: [String: Any], _ ctx: [String: Any]) throws -> Any` | an `Error` with `code: String` |
-| Java | `.java` | a class with `static Object execute(Map<String, Object>, Map<String, Object>)` | an exception with `getCode()` |
-| Kotlin | `.kt` | top-level `fun execute(input: Map<String, Any?>, ctx: Map<String, Any?>): Any?` | an exception with `val code` |
-| C# | `.cs` | a class with `static object Execute(JsonObject input, JsonObject ctx)` | an exception with a `Code` property |
-| Dart | `.dart` | top-level `execute(Map<String, dynamic>, Map<String, dynamic>)` | an exception with a `code` field |
+| Go | `.go` | `func Execute(input, ctx map[string]any) (any, error)` | `blok.NewError("code", "msg")` (`import "blokworker/blok"`), or any error with `Code() string` |
+| Rust | `.rs` | `pub fn execute(input: Value, ctx: Value) -> Result<Value, NodeError>`, or any serde types for input and output (ADR 0024) and `ctx: Ctx` | `BlokError::new("code", "msg")` (`NodeError` is the same type) |
+| Swift | `.swift` | `func execute(_ input: [String: Any], _ ctx: [String: Any]) throws -> Any` | `BlokError("code", "msg")` (`import Blok`), or an `Error` with `code: String` |
+| Java | `.java` | a class with `static Object execute(Map<String, Object>, Map<String, Object>)` | `new BlokError("code", "msg")` (`import blok.BlokError;`), or an exception with `getCode()` |
+| Kotlin | `.kt` | top-level `fun execute(input: Map<String, Any?>, ctx: Map<String, Any?>): Any?` | `BlokError("code", "msg")` (`import blok.BlokError`), or an exception with `val code` |
+| C# | `.cs` | a class with `static object Execute(JsonObject input, JsonObject ctx)` | `new BlokError("code", "msg")`, or an exception with a `Code` property |
+| Dart | `.dart` | top-level `execute(Map<String, dynamic>, Map<String, dynamic>)` | `BlokError('code', 'msg')` (`import 'package:blok/blok.dart';`), or an exception with a `code` field |
 
 `blokctl new node <id> --runtime <lang>` writes these starters and records the
-runtime in `blok.json`.
+runtime in `blok.json`. Each compiled worker carries its own small API, generated with it (no package
+to install): `Sql` on the project database (ADR 0020), the shared `BlokError`, and the request's ctx
+typed (`stepKey`, `attempt`, `stepStarts`, `connections`, `traceparent`): Go `blok.CtxOf(ctx)`,
+Java/Kotlin `Blok.ctx(ctx)`, C# `BlokCtx.Of(ctx)`, Swift and Dart `Ctx(ctx)`, Rust `ctx: Ctx`.
 
 ### Types from the contract (BLOK-91)
 
@@ -227,6 +230,9 @@ notification crate is vendored) and acts once a burst of saves settles.
 - The polyglot e2e suite (`BLOK_POLYGLOT_E2E=1 cargo test -p blok-triggers
   --test polyglot_e2e`, stage 6 of `scripts/ci-rust-local.sh`) builds and runs
   all ten languages wherever the toolchain exists, and reports the others as
-  skipped. On macOS every toolchain comes from homebrew/core without sudo
+  skipped. `BLOK_POLYGLOT_REQUIRE=all` (or a comma list of slugs such as
+  `go,java`) fails each named language that would be skipped instead; the
+  `Polyglot Workers E2E` job of `.github/workflows/rust-core.yml` installs every
+  toolchain and runs with it, so no language can regress green. On macOS every toolchain comes from homebrew/core without sudo
   (`brew install ruby php elixir go openjdk@21 kotlin dotnet dart-sdk`; Swift
   ships with the Xcode command line tools).
