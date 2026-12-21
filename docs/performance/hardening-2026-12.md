@@ -62,10 +62,11 @@ report), so the rule stays "set `timeoutMs` on any node that calls something slo
 
 1. A Node.js or Bun worker looping in one request keeps receiving new requests until the grace
    kills it: in the test, the request after the loop got 504 too, then the one after that 503.
-   The pool could stop routing to a worker that holds an abandoned request.
+   The pool could stop routing to a worker that holds an abandoned request. Fixed in BLOK-183.
 2. Workers outlive a `serve` killed with SIGKILL: a worker spinning in a loop never reads EOF on
    stdin, so it keeps a CPU busy as an orphan (seen after a failed test run). Linux
-   `PR_SET_PDEATHSIG` or a process group would end them with the host.
+   `PR_SET_PDEATHSIG` or a process group would end them with the host. Fixed in BLOK-182
+   (`PR_SET_PDEATHSIG`).
 3. A step output over the worker protocol's line limit (seen with 20 MB) fails as `worker_lost`,
    which is retryable, so a durable run retries a deterministic failure 5 times. It should be a
    non-retryable "output too large".

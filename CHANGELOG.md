@@ -33,7 +33,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 - **An off-site `redirect` answers 400 `invalid_input`, not 500 (BLOK-176).** The target usually
   comes from the request (`?next=//evil.example`), so it is the caller's fault; it is still refused.
+
 - **A step whose output is over the worker protocol's 16 MiB line fails once with `output_too_large`** (BLOK-184), instead of `worker_lost`, which killed the worker and made a durable run retry the step 5 times. The error is not retryable, names the size and the limit in `details` (`bytes`, `limitBytes`) and says to return a reference to stored data instead; the host skips the oversized frame, so the worker and the requests beside it keep running, in every language (Node.js, Bun, Python, Ruby, PHP, Elixir, Go, Rust, Java, Kotlin, C#, Swift, Dart). An input over 16 MiB fails with `input_too_large` before it is sent. The Java and C# workers now write a frame's `id` first, so the host finds it in a frame cut short.
+
+- **Handler workers die with `blokctl serve`/`dev`, even one killed with SIGKILL** (BLOK-182). A worker stuck in an endless loop never read the closed stdin, so it kept a CPU busy as an orphan. On Linux every worker of the 13 languages now starts with `PR_SET_PDEATHSIG = SIGKILL`; elsewhere a worker still exits when its stdin closes. A Go, Java, Kotlin, C# or Elixir worker with a request looping past its timeout (it still answers others) is now killed once its other requests are done, instead of spinning on.
+- **A worker hung on a request that timed out takes no new request** (BLOK-183). A Node.js or Bun worker looping in a handler kept receiving requests for 2 s, each failing with `worker_lost` when it was killed. The moment a request on a worker is abandoned (step timeout, client gone), that worker gets no new request until it answers, and the next request goes to another worker, started at once if needed (about 100 ms for Node.js). A worker that takes many requests at once is pinged rather than judged by its silence, so a healthy one whose requests are all slow is no longer killed. `crates/blok-cli/tests/worker_faults_e2e.rs` SIGKILLs a real `serve` under a looping request and checks every worker is gone.
 - `serve` on SQLite now says on its `Store:` line what SQLite holds (one connection: about 850 durable runs/s and 2,500 reads/s here, and a durable step that writes holds the connection until it ends, so slow ones run one at a time) and when to move to Postgres (BLOK-54). The trace writer's 10 ms window stays: 0 and 50 ms measured the same; writing run history costs 10-20% on SQLite (BLOK-55). Numbers and the rerunnable `bench/hardening/run.sh` in [docs/performance/hardening-2026-12.md](docs/performance/hardening-2026-12.md).
 - **A chain of about 40 nested sub-workflow calls no longer aborts the whole server** with a stack overflow (BLOK-53): the engine stops a chain past 16 nested calls with `workflow_too_deep`, failing that run only, and `blokctl` runs its tokio threads on 8 MiB stacks. `each` over 10,000 items, 5 MB step outputs and 16-deep chains run without errors; the times, memory and journal sizes are in [docs/performance/hardening-2026-12.md](docs/performance/hardening-2026-12.md).
 - **`serve` on Postgres no longer starves its own journal behind slow steps** (BLOK-56). A durable step that writes the database holds its transaction's connection while its node runs, and the journal, lease renewals and queues took connections from the same pool: 4 replicas with `BLOK_DB_POOL_MAX=2` and 128 clients on a two-step workflow whose node held 1 s finished **0** runs, every one losing its lease after 25 s. BLOK's own statements now have a pool of their own of a quarter of `BLOK_DB_POOL_MAX` (at least one connection), beside the nodes' read-write and read-only pools of `BLOK_DB_POOL_MAX` each (so a replica opens up to 2.25 × `BLOK_DB_POOL_MAX`, 9 for BLOK Cloud's 4), and `blok_db_pool_*` reports the two read-write pools together. Numbers and limits in [docs/performance/hardening-2026-12.md](docs/performance/hardening-2026-12.md).
@@ -497,15 +501,6 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `wakeup_claims` races four store replicas for 400 due wake-ups (each taken once, none lost, the
   dead replica's runs taken again once), and every `blok-store-sql` Postgres test now runs in CI,
   not only `sql_conformance`. `scripts/resilience/run.sh replica` runs the new scenario locally.
-- **Durable runs and queued jobs wake their workers at once** (CLOUD-36, ADR 0022 as built). The
-  run claimer and the queue workers of `serve --workers` / `dev --workers` still poll every
-  `--poll-ms`, but now also wake when a signal arrives or a job is queued: in process through
-  `Engine::signal`, `queue/enqueue@1` and the dispatch store, and across replicas on Postgres
-  through host migration 9, whose triggers `NOTIFY blok_wake` when a run with no holder falls due
-  or a row enters `blok_dispatch` (so jobs inserted in plain SQL count too); `serve --workers`
-  listens on it. Signal to resume over two replicas: p50 118 ms to 8 ms, p99 920 ms to 14 ms
-  (docs/benchmarks/engine-durable.md). `BLOK_PUSH_WAKE=0` goes back to polling only.
-
 - **Catalog node standard in `blokctl check` (ADR 0045, BLOK-72).** A node with a connection
   declares the common error codes (`invalid_input`, `unauthorized`, `forbidden`, `not_found`,
   `conflict`, `provider_rejected`, `quota_exceeded`, `rate_limited`, `upstream_unavailable`,
@@ -557,6 +552,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   request. A passkey sign-in opens the session like the others; a user with TOTP on gets
   `totpRequired: true` and a `pendingToken` for `POST /auth/mfa/verify`, as after an OpenID
   Connect sign-in (ADR 0044 says why).
+
+- **Durable runs and queued jobs wake their workers at once** (CLOUD-36, ADR 0022 as built). The
+  run claimer and the queue workers of `serve --workers` / `dev --workers` still poll every
+  `--poll-ms`, but now also wake when a signal arrives or a job is queued: in process through
+  `Engine::signal`, `queue/enqueue@1` and the dispatch store, and across replicas on Postgres
+  through host migration 9, whose triggers `NOTIFY blok_wake` when a run with no holder falls due
+  or a row enters `blok_dispatch` (so jobs inserted in plain SQL count too); `serve --workers`
+  listens on it. Signal to resume over two replicas: p50 118 ms to 8 ms, p99 920 ms to 14 ms
+  (docs/benchmarks/engine-durable.md). `BLOK_PUSH_WAKE=0` goes back to polling only.
 
 - **`blokctl test` serves a fake HTTP service for a test file (`"http"`).** A test file lists
   answers, `"http": [{ "method": "POST", "path": "/token", "status": 200, "body": {..} }]`, the
