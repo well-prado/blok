@@ -147,6 +147,9 @@ pub struct BlokProjectConfig {
     /// services its `http/request@1` steps call by name (`url`, unless `BLOK_SERVICE_<NAME>_URL`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub services: BTreeMap<String, ProjectService>,
+    /// `"realtime": { "backplane": "postgres" }`: rooms that reach every replica (BLOK-137).
+    #[serde(default, skip_serializing_if = "ProjectRealtimeConfig::is_empty")]
+    pub realtime: ProjectRealtimeConfig,
 }
 
 /// One entry of `blok.json` `services`.
@@ -186,6 +189,28 @@ pub enum IsolationMode {
     Warn,
     Strict,
     Off,
+}
+
+/// `"realtime"` in blok.json.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectRealtimeConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backplane: Option<RealtimeBackplaneKind>,
+}
+
+impl ProjectRealtimeConfig {
+    pub fn is_empty(&self) -> bool {
+        self.backplane.is_none()
+    }
+}
+
+/// How realtime rooms reach other replicas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RealtimeBackplaneKind {
+    Local,
+    Postgres,
 }
 
 /// Prefix that exposes a process environment variable to workflows without declaring it.

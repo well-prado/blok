@@ -8,10 +8,13 @@
 //!   swaps the whole HTTP surface at once.
 //! - A failed build, check or `blokctl check` is printed and the previous version keeps serving.
 //!
-//! The watcher polls modification times (no OS file-notification crate is vendored) and waits for
-//! a burst of saves to settle before it acts. A full scan costs a stat per file, so it runs at
-//! most every 50 times its own duration (2% of a core: every 250 ms up to a few thousand files,
-//! then less often, at least every 2 s), while the files edited last are checked every 250 ms.
+//! The operating system's file events (inotify, `FSEvents`, kqueue, `ReadDirectoryChangesW`, through
+//! `notify`) wake the watcher, which then scans modification times and waits for a burst of saves
+//! to settle before it acts; with nothing edited it scans once every 5 s, for events a file system
+//! never sends (some network and container mounts). Where events cannot be had, or with
+//! `BLOK_DEV_WATCH=poll`, it polls: a full scan costs a stat per file, so it runs at most every 50
+//! times its own duration (2% of a core: every 250 ms up to a few thousand files, then less often,
+//! at least every 2 s), while the files edited last are checked every 250 ms.
 //! `BLOK_DEV_WATCH=0` turns it off.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -42,10 +45,52 @@ const WATCHED_ROOTS: [&str; 2] = ["nodes", "workflows"];
 /// What contracts `$ref` (`schemas/`) and system nodes read (`queries/`, `templates/`): every file.
 const DATA_ROOTS: [&str; 3] = ["schemas", "queries", "templates"];
 const SKIPPED_DIRS: [&str; 4] = ["node_modules", "__pycache__", "target", "build"];
+/// With file events, how long the watcher waits for one before it scans anyway.
+const SAFETY_SCAN: Duration = Duration::from_secs(5);
 
 /// Whether `blokctl dev` watches the project (`BLOK_DEV_WATCH=0` turns it off).
 pub(crate) fn enabled() -> bool {
     !std::env::var("BLOK_DEV_WATCH").is_ok_and(|v| v.trim() == "0")
+}
+
+/// Whether `BLOK_DEV_WATCH=poll` asks for polling instead of the operating system's file events.
+fn polling_asked() -> bool {
+    std::env::var("BLOK_DEV_WATCH").is_ok_and(|v| v.trim().eq_ignore_ascii_case("poll"))
+}
+
+/// The operating system's file events for the watched folders: each one wakes `wake`. Dropping
+/// it stops them.
+struct FileEvents {
+    _watcher: notify::RecommendedWatcher,
+    wake: Arc<tokio::sync::Notify>,
+}
+
+/// Starts file events on every watched folder that exists and on the project folder itself (so
+/// a `schemas/` made later is seen), or `None` where the platform gives none.
+fn file_events(project_dir: &Path) -> Option<FileEvents> {
+    use notify::{EventKind, RecursiveMode, Watcher};
+    let wake = Arc::new(tokio::sync::Notify::new());
+    let signal = Arc::clone(&wake);
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        // A read changes nothing; an error may mean events were lost, so scan.
+        if !event.is_ok_and(|event| matches!(event.kind, EventKind::Access(_))) {
+            signal.notify_one();
+        }
+    })
+    .ok()?;
+    for root in WATCHED_ROOTS.iter().chain(DATA_ROOTS.iter()) {
+        let dir = project_dir.join(root);
+        if dir.is_dir() {
+            watcher.watch(&dir, RecursiveMode::Recursive).ok()?;
+        }
+    }
+    watcher
+        .watch(project_dir, RecursiveMode::NonRecursive)
+        .ok()?;
+    Some(FileEvents {
+        _watcher: watcher,
+        wake,
+    })
 }
 
 /// The router `dev` serves, replaced as a whole on every engine reload. A request runs on the
@@ -285,7 +330,32 @@ impl DevReloader {
         app
     }
 
-    async fn watch(mut self) {
+    async fn watch(self) {
+        let events = if polling_asked() {
+            None
+        } else {
+            file_events(&self.parts.project_dir)
+        };
+        match events {
+            Some(events) => self.watch_events(events).await,
+            None => self.poll().await,
+        }
+    }
+
+    /// Scans when the file system says something changed (events that come while a batch is
+    /// applied wake the next scan at once), and every `SAFETY_SCAN` regardless.
+    async fn watch_events(mut self, events: FileEvents) {
+        loop {
+            let _woken = tokio::time::timeout(SAFETY_SCAN, events.wake.notified()).await;
+            let latest = scan_off_thread(&self.parts.project_dir).await;
+            if let Some(changes) = self.settled_changes(latest).await {
+                let plan = plan(&self.parts.project_dir, &changes);
+                self.apply(plan).await;
+            }
+        }
+    }
+
+    async fn poll(mut self) {
         let mut next_full_scan = Instant::now();
         loop {
             tokio::time::sleep(POLL).await;
@@ -534,6 +604,23 @@ mod tests {
             let edit = plan(&dir, &[(path.clone(), Change::Modified)]);
             assert!(edit.engine && edit.langs.is_empty(), "{path:?}: {edit:?}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn file_events_wake_the_watcher_on_an_edit() {
+        let dir = std::env::temp_dir().join(format!("blok-dev-events-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("nodes/v1/greet")).unwrap();
+        let Some(events) = file_events(&dir) else {
+            return; // a platform without file events polls instead
+        };
+        touch(
+            &dir.join("nodes/v1/greet/greet.mjs"),
+            "export default () => ({});",
+        );
+        let woken = tokio::time::timeout(Duration::from_secs(5), events.wake.notified()).await;
+        assert!(woken.is_ok(), "no file event within 5 s");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
