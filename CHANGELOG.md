@@ -63,6 +63,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   sealed and `dev`, `run`, `test` and `connection list` open it with that key. A sealed file
   without its key fails to load and says where the key goes. `blokctl connection unseal` writes
   it back as plain JSON.
+- **The public folder is served like a CDN edge (CLOUD-44, CLOUD-45).** `blokctl serve` and `dev` compress
+  responses with gzip or Brotli when the client accepts them (not small bodies, already encoded ones,
+  SSE, `Cache-Control: no-transform`, 204/206/304), and every file under `public/` carries a strong
+  `ETag` (answers `If-None-Match` with 304) and `Accept-Ranges: bytes` (one `Range` gets 206, past
+  the end 416, an `If-Range` of another version the whole file).
 
 ### Upgrade
 

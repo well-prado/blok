@@ -47,7 +47,7 @@ pub(crate) async fn serve_public_spa(
             return not_found(&method, raw_path);
         }
         if let Some(resolved) = resolve_contained_file(dir.clone(), rel.clone()).await {
-            return serve_file(&resolved).await;
+            return serve_file_for(&resolved, &headers).await;
         }
         safe_rel = rel;
     }
@@ -58,7 +58,7 @@ pub(crate) async fn serve_public_spa(
         return missing_page(&setup, &method, &headers, &uri).await;
     }
     match nearest_index(dir, safe_rel).await {
-        Some(index) => serve_file(&index).await,
+        Some(index) => serve_file_for(&index, &headers).await,
         None => not_found(&method, raw_path),
     }
 }
@@ -231,20 +231,125 @@ fn sanitize_rel_path(raw: &str) -> Option<PathBuf> {
 }
 
 async fn serve_file(path: &Path) -> Response {
+    serve_file_for(path, &HeaderMap::new()).await
+}
+
+/// A file with its `ETag` (CLOUD-45): `If-None-Match` that names it gets `304`, and a single
+/// `Range: bytes=..` gets `206` with that part (`416` when it lies past the end; ignored when an
+/// `If-Range` names another version or several ranges are asked). Every answer says
+/// `Accept-Ranges: bytes`.
+async fn serve_file_for(path: &Path, headers: &HeaderMap) -> Response {
     let owned = path.to_path_buf();
     let Ok(Ok(bytes)) = tokio::task::spawn_blocking(move || std::fs::read(owned)).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let mime = mime_for_path(path);
-    (
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, HeaderValue::from_static(mime)),
-            (header::CACHE_CONTROL, cache_control_for(path)),
-        ],
-        bytes,
-    )
-        .into_response()
+    let etag = etag_of(&bytes);
+    let mut base = HeaderMap::new();
+    base.insert(header::CACHE_CONTROL, cache_control_for(path));
+    base.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    if let Ok(value) = HeaderValue::from_str(&etag) {
+        base.insert(header::ETAG, value);
+    }
+    if if_none_match(headers, &etag) {
+        return (StatusCode::NOT_MODIFIED, base).into_response();
+    }
+    base.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(mime_for_path(path)),
+    );
+    let len = bytes.len();
+    match asked_range(headers, &etag, len) {
+        Asked::Whole => (StatusCode::OK, base, bytes).into_response(),
+        Asked::Part(start, end) => {
+            if let Ok(value) = HeaderValue::from_str(&format!("bytes {start}-{end}/{len}")) {
+                base.insert(header::CONTENT_RANGE, value);
+            }
+            let part = bytes
+                .get(start..=end)
+                .map(<[u8]>::to_vec)
+                .unwrap_or_default();
+            (StatusCode::PARTIAL_CONTENT, base, part).into_response()
+        }
+        Asked::Unsatisfiable => {
+            if let Ok(value) = HeaderValue::from_str(&format!("bytes */{len}")) {
+                base.insert(header::CONTENT_RANGE, value);
+            }
+            (StatusCode::RANGE_NOT_SATISFIABLE, base).into_response()
+        }
+    }
+}
+
+/// A strong validator from the content: the first 16 hex digits of its SHA-256, quoted.
+fn etag_of(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(bytes);
+    let hex = digest.iter().take(8).fold(String::new(), |mut out, b| {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{b:02x}");
+        out
+    });
+    format!("\"{hex}\"")
+}
+
+/// `If-None-Match` names this version (`*`, or the tag, weak or strong: a weak comparison).
+fn if_none_match(headers: &HeaderMap, etag: &str) -> bool {
+    headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(|tag| tag.trim().trim_start_matches("W/"))
+        .any(|tag| tag == "*" || tag == etag)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Asked {
+    Whole,
+    /// First and last byte, both included.
+    Part(usize, usize),
+    Unsatisfiable,
+}
+
+/// What a `Range` header asks of a file of `len` bytes. Only one `bytes` range is served;
+/// anything else (several ranges, another unit, an `If-Range` that is not this version) gets the
+/// whole file, as RFC 9110 allows.
+fn asked_range(headers: &HeaderMap, etag: &str, len: usize) -> Asked {
+    let Some(range) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) else {
+        return Asked::Whole;
+    };
+    let other_version = headers
+        .get(header::IF_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim() != etag);
+    let Some(spec) = range.trim().strip_prefix("bytes=") else {
+        return Asked::Whole;
+    };
+    if other_version || spec.contains(',') {
+        return Asked::Whole;
+    }
+    let Some((first, last)) = spec.trim().split_once('-') else {
+        return Asked::Whole;
+    };
+    let (first, last) = (first.trim(), last.trim());
+    let parsed = if first.is_empty() {
+        // The last `last` bytes.
+        last.parse::<usize>()
+            .ok()
+            .filter(|n| *n > 0)
+            .map(|n| (len.saturating_sub(n), len.saturating_sub(1)))
+    } else {
+        first.parse::<usize>().ok().map(|start| {
+            let end = last
+                .parse::<usize>()
+                .map_or(len.saturating_sub(1), |e| e.min(len.saturating_sub(1)));
+            (start, end)
+        })
+    };
+    match parsed {
+        None => Asked::Whole,
+        Some((start, end)) if len == 0 || start >= len || start > end => Asked::Unsatisfiable,
+        Some((start, end)) => Asked::Part(start, end),
+    }
 }
 
 /// A file whose name carries its content hash (`index-B_4Xvezc.js`, as Vite writes it under

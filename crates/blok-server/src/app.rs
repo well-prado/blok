@@ -588,11 +588,42 @@ fn with_edge(router: Router, edge: Edge) -> Router {
         with_origin_lock(protected, edge.origin_secret),
         edge.security_headers,
     );
-    if edge.plain_http_cookies {
+    let router = if edge.plain_http_cookies {
         router.layer(middleware::from_fn(operator::plain_http_cookies))
     } else {
         router
-    }
+    };
+    router.layer(compression())
+}
+
+/// gzip or brotli by `Accept-Encoding` (CLOUD-44), as the edge router does (ADR 0053): never a
+/// body already encoded, under 32 bytes, an image, gRPC or SSE (`text/event-stream`), a part of
+/// a file (`206`), a `101` upgrade, a `204`/`304`, or one marked `Cache-Control: no-transform`.
+/// A streamed body stays streamed, compressed chunk by chunk.
+fn compression()
+-> tower_http::compression::CompressionLayer<impl tower_http::compression::Predicate> {
+    use tower_http::compression::predicate::{DefaultPredicate, Predicate as _};
+    let worth_it = |status: StatusCode,
+                    _: axum::http::Version,
+                    headers: &HeaderMap,
+                    _: &axum::http::Extensions| {
+        let no_transform = headers
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.to_ascii_lowercase().contains("no-transform"));
+        !no_transform
+            && !matches!(
+                status,
+                StatusCode::SWITCHING_PROTOCOLS
+                    | StatusCode::NO_CONTENT
+                    | StatusCode::NOT_MODIFIED
+                    | StatusCode::PARTIAL_CONTENT
+            )
+    };
+    tower_http::compression::CompressionLayer::new()
+        .gzip(true)
+        .br(true)
+        .compress_when(DefaultPredicate::new().and(worth_it))
 }
 
 /// Behind an edge: [`operator::require_origin`] on every route the server built.
@@ -728,6 +759,70 @@ mod tests {
             let body = axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap();
             assert_eq!(body, format!("<html>{page}</html>").as_bytes(), "{uri}");
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// CLOUD-44/45: a public file is compressed when the client takes it, carries an `ETag` that
+    /// answers 304, and serves byte ranges (206, 416 past its end); a small body stays plain.
+    #[tokio::test]
+    async fn public_files_are_compressed_revalidated_and_ranged() {
+        let dir = std::env::temp_dir().join(format!("blok-edge-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let big = "<html>".to_string() + &"hello blok ".repeat(400) + "</html>";
+        std::fs::write(dir.join("index.html"), &big).unwrap();
+        std::fs::write(dir.join("tiny.txt"), "hi").unwrap();
+        let (engine, _) = EngineBuilder::new().build().unwrap();
+        let app = BlokServerBuilder::new(Arc::new(engine), vec![], BTreeMap::new())
+            .config(ServerConfig {
+                enable_studio: false,
+                enforce_runtime_readiness: false,
+                ..ServerConfig::default()
+            })
+            .public_dir(dir.clone())
+            .build()
+            .unwrap()
+            .into_router();
+        let send = |req: axum::http::request::Builder| {
+            let app = app.clone();
+            async move { app.oneshot(req.body(Body::empty()).unwrap()).await.unwrap() }
+        };
+        for enc in ["gzip", "br"] {
+            let r = send(Request::get("/index.html").header("accept-encoding", enc)).await;
+            assert_eq!(r.status(), StatusCode::OK);
+            assert_eq!(r.headers()["content-encoding"], enc);
+        }
+        let r = send(Request::get("/tiny.txt").header("accept-encoding", "gzip")).await;
+        assert!(r.headers().get("content-encoding").is_none());
+        let r = send(Request::get("/index.html")).await;
+        assert!(r.headers().get("content-encoding").is_none());
+        assert_eq!(r.headers()["accept-ranges"], "bytes");
+        let etag = r.headers()["etag"].clone();
+        let r = send(Request::get("/index.html").header("if-none-match", etag.clone())).await;
+        assert_eq!(r.status(), StatusCode::NOT_MODIFIED);
+        let r = send(Request::get("/index.html").header("range", "bytes=0-5")).await;
+        assert_eq!(r.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            r.headers()["content-range"],
+            format!("bytes 0-5/{}", big.len()).as_str()
+        );
+        let body = axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap();
+        assert_eq!(body, "<html>".as_bytes());
+        let r = send(Request::get("/index.html").header("range", "bytes=-6")).await;
+        let body = axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap();
+        assert_eq!(body, "/html>".as_bytes());
+        let r = send(Request::get("/index.html").header("range", "bytes=99999-")).await;
+        assert_eq!(r.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        let stale = Request::get("/index.html")
+            .header("range", "bytes=0-5")
+            .header("if-range", "\"stale\"");
+        assert_eq!(send(stale).await.status(), StatusCode::OK);
+        let r = send(
+            Request::get("/missing/page")
+                .header("accept", "application/json")
+                .header("accept-encoding", "gzip"),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
