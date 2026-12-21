@@ -27,6 +27,7 @@ pub mod node_publish;
 pub mod node_test;
 pub mod obs;
 pub mod obs_templates;
+pub mod prove;
 pub(crate) mod release_notes;
 pub(crate) mod retention;
 pub mod reuse;

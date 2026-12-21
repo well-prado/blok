@@ -88,6 +88,16 @@ jobs:
           BLOK_TEST_POSTGRES_URL: postgres://blok:blok_ci_password@127.0.0.1:5432/blok_test
         run: cargo test -p blok-store-sql --test sql_conformance -- --nocapture
 
+      - name: Proved nodes with Lean 4 (ADR 0042)
+        env:
+          BLOK_PROVE_REQUIRE: "1"
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain leanprover/lean4:v4.37.1
+          export PATH="$HOME/.elan/bin:$PATH"
+          lean --version
+          cargo test -p blok-cli --test node_prove_e2e -- --nocapture
+
   polyglot-e2e:
     # Builds and runs a handler in each of the 13 languages on its persistent worker. With
     # BLOK_POLYGLOT_REQUIRE=all a missing toolchain fails the job instead of printing `skip`.

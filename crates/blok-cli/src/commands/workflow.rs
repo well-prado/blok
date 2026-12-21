@@ -41,6 +41,7 @@ pub async fn cmd_check(project_dir: &Path) -> Result<String, BlokError> {
     crate::node_types::write_polyglot_types(project_dir, &loaded)?;
     let mut isolation = isolation_report(project_dir, &loaded, &mut problems)?;
     isolation.push_str(&verify_report(project_dir, &loaded, &mut problems));
+    isolation.push_str(&prove_report(project_dir, &loaded));
     if !problems.is_empty() {
         return Err(BlokError::new(
             "workflow_check_failed",
@@ -124,6 +125,22 @@ fn verify_report(
     let mut out = format!(
         "\nVerify: {} warning(s) on the workflows' paths (ADR 0041). Accept one on purpose in \
          blok.json \"verifyAllow\": {{ \"<workflow id>\": [\"<rule>\"] }}; \"verify\": \"strict\" makes them errors.\n",
+        found.len()
+    );
+    for line in found {
+        let _ = writeln!(out, "  warning: {line}");
+    }
+    out
+}
+
+/// Proved nodes (ADR 0042) whose receipt in blok.lock is missing or stale, as warnings.
+fn prove_report(project_dir: &Path, loaded: &crate::project::LoadedProject) -> String {
+    let found = crate::commands::prove::proof_warnings(project_dir, loaded);
+    if found.is_empty() {
+        return String::new();
+    }
+    let mut out = format!(
+        "\nProve: {} warning(s) (ADR 0042); run `blokctl prove`.\n",
         found.len()
     );
     for line in found {
