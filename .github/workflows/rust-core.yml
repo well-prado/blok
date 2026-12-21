@@ -47,7 +47,7 @@ jobs:
       # The debug binaries of every test come close to the runner's whole disk.
       - name: Free the disk of SDKs this job does not use
         run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          sudo rm -rf /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h /
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
