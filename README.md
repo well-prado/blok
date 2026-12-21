@@ -88,7 +88,7 @@ Open Studio at http://127.0.0.1:3000/__blok to see that run, step by step. Leave
 
 ## First run after clone
 
-A project you clone should run as its author ran it, without installing its runtimes and packages first. `blokctl dev --vm` runs the Node.js and Bun workers in a small Linux microVM built from the same steps as the production image, so a package with a native addon (a password hasher, an image library) gets the Linux build it will have in production, whatever your machine is:
+A project you clone should run as its author ran it, without installing its runtimes and packages first. `blokctl dev --vm` runs the Node.js, Bun and Python workers in a small Linux microVM built from the same steps as the production image, so a package with a native addon (a password hasher, an image library) gets the Linux build it will have in production, whatever your machine is:
 
 ```bash
 git clone https://github.com/you/your-app.git
