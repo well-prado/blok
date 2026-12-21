@@ -188,7 +188,7 @@ mod tests {
             "INSERT INTO notes (body) VALUES ('drop table orders; rename');",
             "-- DROP TABLE orders;\nSELECT 1; /* ALTER TABLE t RENAME TO u */",
         ] {
-            assert!(findings(safe).is_empty(), "{safe}");
+            assert_eq!(findings(safe), Vec::<String>::new(), "{safe}");
         }
     }
 
@@ -196,7 +196,10 @@ mod tests {
     fn the_marker_accepts_a_file_and_each_statement_is_reported() {
         let sql = "DROP TABLE a;\nALTER TABLE b DROP COLUMN c;";
         assert_eq!(findings(sql), ["DROP TABLE", "DROP COLUMN"]);
-        assert!(findings(&format!("-- blok:allow-destructive\n{sql}")).is_empty());
+        assert_eq!(
+            findings(&format!("-- blok:allow-destructive\n{sql}")),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
@@ -213,6 +216,6 @@ mod tests {
         };
         assert_eq!(versions(pending(&files, Some(&[1]))), [2, 3]);
         assert_eq!(versions(pending(&files, None)), [3]);
-        assert!(versions(pending(&[], None)).is_empty());
+        assert_eq!(versions(pending(&[], None)), Vec::<i64>::new());
     }
 }
