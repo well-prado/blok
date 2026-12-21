@@ -38,6 +38,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **The edge compresses and serves files like Caddy does (CLOUD-47).** `blokctl edge` and the
+  `"edge"` section of `blok.json` send text-like responses of 512 bytes or more as brotli or gzip by
+  `Accept-Encoding` (`"compress": false` on a route turns it off), and files of a `static` folder
+  carry `ETag` and `Last-Modified`, answer `304` and one `Range` per request (`206`, `416`), and are
+  streamed instead of read whole into memory.
+
 - **`ctx.kv`: a key-value store with TTL, atomic counters and publish (CLOUD-17, ADR 0050 in the
   BLOK Cloud repository).** A node that declares `"effects": ["kv"]` (`["kv.read"]`: `get` only,
   and its runs need no journal) gets `ctx.kv` in Node.js, Bun and Python handlers: `get(key,
