@@ -1041,6 +1041,33 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `secretAccessKey`, `bucket` and `region` (or `endpoint`; `accountId` for R2), for example
   `blokctl connection add s3 --name storage --field accessKeyId=.. --field secretAccessKey=.. --field bucket=.. --field region=..`.
 
+### Added
+
+- **`@blok/auth` 3.2.0: OpenID Connect sign-in stops at the second factor (BLOK-190).** The
+  callback of a user with TOTP on opens no session: it answers `totpRequired: true` and a
+  `pendingToken` from the new `auth/mfa-pending@1` (five minutes, five tries, single use, bound to
+  the user; only its SHA-256 is kept, in `blok_auth_mfa_pending`). `POST /auth/mfa/verify` takes it
+  with the authenticator code or a recovery code and opens the session with the new
+  `auth/mfa-verify@1` (the session `auth/issue-session@1` opens; `invalid_pending` once the token
+  expired, was used or ran out of tries; a wrong code keeps it). Before, the callback spent the state and then failed `totp_required`, so such a user
+  could not sign in with the provider at all.
+- **Several OpenID Connect providers in one app (BLOK-191).** `GET /auth/oidc/start?provider=google`
+  signs in with the `oidc` connection's `google.issuer`, `google.clientId`, `google.redirectUri`
+  (and the other fields under that name); the state keeps the provider, so the callback trades the
+  code with the same one, and answers `provider`. A name the connection does not hold answers 400
+  `unknown_provider`. The plain fields stay the default provider; identities stay keyed by
+  `(issuer, subject)`.
+
+### Upgrade
+
+- Apps with `@blok/auth --with oidc`: `blokctl upgrade` takes it to 3.2.0, which adds the migration
+  `blok_auth_3_2.sql` (table `blok_auth_mfa_pending`, column `blok_auth_oidc_states.provider`),
+  `auth/mfa-pending@1`, `auth/mfa-verify@1` and `POST /auth/mfa/verify`. A page that reads the callback's answer shows
+  the TOTP prompt when `totpRequired` is true and posts `pendingToken` with the code there; the
+  callback no longer reads `totpCode`. A second provider: `blokctl connection add oidc --name oidc
+  --field google.issuer=https://accounts.google.com --field google.clientId=.. --field
+  google.clientSecret=.. --field google.redirectUri=..`, then `/auth/oidc/start?provider=google`.
+
 ## [3.0.0-beta.10] — 2026-12-20
 
 Security hardening for apps on the open internet (SSRF, CSRF on cookie writes, guarded block routes, realtime channel authorization, deployment protection, replayed webhooks refused), the caller's address kept out of runs that never read it, `onError` that waits for a durable step's last attempt, page apps that work end to end, `"body"` schemas on http triggers, 55 more standard library nodes with `blokctl test --builtin`, and `blokctl cloud domains` / `cloud verify` for BLOK Cloud.

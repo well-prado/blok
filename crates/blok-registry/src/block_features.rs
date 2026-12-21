@@ -71,13 +71,16 @@ const AUTH_FEATURES: &[BlockFeature] = &[
     },
     BlockFeature {
         name: "oidc",
-        description: "sign-in with an OpenID Connect provider (Google, Microsoft, Auth0, Keycloak): GET /auth/oidc/start, GET /auth/oidc/callback (connection oidc)",
+        description: "sign-in with OpenID Connect providers (Google, Microsoft, Auth0, Keycloak): GET /auth/oidc/start[?provider=], GET /auth/oidc/callback, POST /auth/mfa/verify for a user with TOTP on (connection oidc)",
         paths: &[
             "nodes/v1/auth/oidc-start/",
             "nodes/v1/auth/oidc-exchange/",
             "nodes/v1/auth/oidc-link/",
             "workflows/v1/auth/oidc-start/",
             "workflows/v1/auth/oidc-callback/",
+            "nodes/v1/auth/mfa-pending/",
+            "nodes/v1/auth/mfa-verify/",
+            "workflows/v1/auth/mfa-verify/",
         ],
     },
 ];
@@ -225,7 +228,7 @@ mod tests {
             .map(|f| f.name.to_owned())
             .collect();
         assert_eq!(
-            paths(&[]).len() + 10 + 10 + 13 + 16 + 11,
+            paths(&[]).len() + 10 + 10 + 13 + 16 + 18,
             paths(&all.iter().map(String::as_str).collect::<Vec<_>>()).len()
         );
     }

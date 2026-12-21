@@ -17,6 +17,12 @@
       "params": [
         "c0b1d0a6e3d1a0a2bd9a0f5bb6dcb8c6c8e4d2ef5d11e9a0b2f62b0e7e8b9a51"
       ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_oidc_states (state_hash, issuer, provider, code_verifier, nonce, expires_at, created_at) VALUES ($1, 'https://gone.example', 'gone', 'v', 'n', 1767226000, 1767225000)",
+      "params": [
+        "cf2cddc40789821bb18e79f5c16c8d9a72c50baaca9fa03a6bf34100e0e43ac1"
+      ]
     }
   ],
   "cases": [
@@ -91,6 +97,26 @@
       },
       "expect": {
         "error": "oidc_not_configured"
+      }
+    },
+    {
+      "name": "a state whose provider the connection no longer names answers unknown_provider and stays live",
+      "input": {
+        "code": "c",
+        "state": "gone-provider"
+      },
+      "expect": {
+        "error": "unknown_provider",
+        "sql": [
+          {
+            "sql": "SELECT used_at FROM blok_auth_oidc_states WHERE provider = 'gone'",
+            "rows": [
+              {
+                "used_at": null
+              }
+            ]
+          }
+        ]
       }
     }
   ]

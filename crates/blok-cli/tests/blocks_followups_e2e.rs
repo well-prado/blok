@@ -656,3 +656,138 @@ async fn mail_tests_write_nothing_and_run_takes_the_body() {
     let id = sent["messageId"].as_str().expect(&out);
     assert!(dir.join(format!(".blok/mail-outbox/{id}.eml")).is_file());
 }
+
+/// Adds the `oidc` connection with `fields` and serves the app as `blokctl dev` does.
+async fn oidc_dev_app(dir: &Path, fields: &[String]) -> axum::Router {
+    let mut args = vec!["connection", "add", "oidc", "--name", "oidc"];
+    for field in fields {
+        args.extend(["--field", field.as_str()]);
+    }
+    cli(dir, &args).await.unwrap();
+    cli(dir, &["check"]).await.unwrap();
+    let probe =
+        std::sync::Arc::new(FakeBinaryProbe::new(HostOs::Linux).with_binary("node", "22.12.0"))
+            as std::sync::Arc<dyn blok_engine::HostBinaryProbe>;
+    blok_cli::commands::dev::build_project_dev_server(dir, None, probe)
+        .await
+        .unwrap()
+        .into_router()
+}
+
+/// Starts a sign-in at `start`, lets `provider` answer it, and follows the callback: the
+/// provider's authorization URL and the callback's status and answer.
+async fn oidc_sign_in(app: &axum::Router, provider: &Shared, start: &str) -> (String, u16, Value) {
+    let (status, location, _) = get_route(app, start).await;
+    let url = location.unwrap_or_else(|| panic!("no redirect ({status})"));
+    {
+        let mut p = provider.lock().unwrap();
+        p.challenge = query_param(&url, "code_challenge");
+        p.nonce = query_param(&url, "nonce");
+    }
+    let state = query_param(&url, "state");
+    let callback = format!("/auth/oidc/callback?code=code-1&state={state}");
+    let (status, _, answer) = get_route(app, &callback).await;
+    (url, status, answer)
+}
+
+fn oidc_fields(prefix: &str, issuer: &str) -> [String; 3] {
+    [
+        format!("{prefix}issuer={issuer}"),
+        format!("{prefix}clientId=client-1"),
+        format!("{prefix}redirectUri=https://app.example/auth/oidc/callback"),
+    ]
+}
+
+/// BLOK-190: an `OpenID` Connect sign-in of a user with TOTP on opens no session at the callback;
+/// it answers a pending token that `POST /auth/mfa/verify` trades, with a recovery code, for the
+/// session: a wrong code keeps it, and it opens one session only.
+#[tokio::test]
+async fn auth_oidc_holds_a_totp_user_for_the_second_factor() {
+    let (issuer, provider, _task) = fake_provider().await;
+    let dir = app_with(
+        "oidc-mfa",
+        &["@blok/auth", "--db", "sql", "--with", "code,totp,oidc"],
+    )
+    .await;
+    let recovery = ring::digest::digest(&ring::digest::SHA256, b"usr_ana:abcdefghij");
+    let recovery = recovery.as_ref().iter().fold(String::new(), |mut hex, b| {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{b:02x}");
+        hex
+    });
+    // The dev server keeps its database in memory: the rows come as a migration of the app.
+    std::fs::write(
+        dir.join("migrations/0099_seed.sql"),
+        format!(
+            "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_ana', 'ana@example.com', '!', 'sql', 'x');
+             INSERT INTO blok_auth_totp (user_id, secret, confirmed_at, created_at) VALUES ('usr_ana', 'JBSWY3DPEHPK3PXP', 1, 1);
+             INSERT INTO blok_auth_recovery_codes (user_id, code_hash, created_at) VALUES ('usr_ana', '{recovery}', 1);"
+        ),
+    )
+    .unwrap();
+    let app = oidc_dev_app(&dir, &oidc_fields("", &issuer)).await;
+
+    let (_, status, held) = oidc_sign_in(&app, &provider, "/auth/oidc/start?returnTo=/app").await;
+    assert_eq!(status, 200, "{held}");
+    assert_eq!(held["totpRequired"], true, "{held}");
+    assert_eq!(held["returnTo"], "/app");
+    assert!(
+        held.get("token").is_none() && held.get("refreshToken").is_none(),
+        "{held}"
+    );
+    let pending = held["pendingToken"].as_str().expect("a pending token");
+    assert!(pending.starts_with("mfa_"), "{pending}");
+
+    let verify = |code: &str| serde_json::json!({ "pendingToken": pending, "totpCode": code });
+    let (status, wrong) = call(&app, "POST", "/auth/mfa/verify", "x", verify("000000")).await;
+    assert_eq!(status, 401, "{wrong}");
+    let (status, session) =
+        call(&app, "POST", "/auth/mfa/verify", "x", verify("abcde-fghij")).await;
+    assert_eq!(status, 200, "{session}");
+    assert_eq!(session["userId"], "usr_ana");
+    assert_eq!(session["token"], "dev:usr_ana");
+    let (status, again) = call(&app, "POST", "/auth/mfa/verify", "x", verify("abcde-fghij")).await;
+    assert_eq!(status, 401, "spent: {again}");
+}
+
+/// BLOK-191: two `OpenID` Connect providers in one app. `?provider=google` signs in with the
+/// connection's `google.*` fields and the callback trades the code with that provider; the plain
+/// fields stay the default provider, and an unknown provider is refused.
+#[tokio::test]
+async fn auth_oidc_signs_in_with_a_second_provider() {
+    let (default_issuer, default_provider, _a) = fake_provider().await;
+    let (google_issuer, google, _b) = fake_provider().await;
+    let dir = app_with("oidc-two", &["@blok/auth", "--db", "sql", "--with", "oidc"]).await;
+    let mut fields = oidc_fields("", &default_issuer).to_vec();
+    fields.extend(oidc_fields("google.", &google_issuer));
+    let app = oidc_dev_app(&dir, &fields).await;
+
+    let (url, status, session) =
+        oidc_sign_in(&app, &google, "/auth/oidc/start?provider=google").await;
+    assert!(
+        url.starts_with(&format!("{google_issuer}/authorize?")),
+        "{url}"
+    );
+    assert_eq!(status, 200, "{session}");
+    assert_eq!(session["provider"], "google");
+    assert_eq!(session["created"], true);
+    assert_eq!(session["totpRequired"], false);
+    assert_eq!(google.lock().unwrap().tokens, 1);
+    assert_eq!(default_provider.lock().unwrap().tokens, 0);
+
+    let (url, status, session) = oidc_sign_in(&app, &default_provider, "/auth/oidc/start").await;
+    assert!(
+        url.starts_with(&format!("{default_issuer}/authorize?")),
+        "{url}"
+    );
+    assert_eq!(status, 200, "{session}");
+    assert_eq!(session["provider"], "oidc");
+    assert_eq!(
+        session["created"], false,
+        "the same verified e-mail: {session}"
+    );
+    assert_eq!(default_provider.lock().unwrap().tokens, 1);
+
+    let (status, location, refused) = get_route(&app, "/auth/oidc/start?provider=nope").await;
+    assert_eq!((status, location), (400, None), "{refused}");
+}

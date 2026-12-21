@@ -81,8 +81,18 @@ once real apps used them:
   the id_token with the built-in `jwt/verify@1` (its new `jwks` input: the provider's public keys,
   issuer and audience = `clientId`), maps it to a user (`auth/oidc-link@1`: the identity linked in
   `blok_auth_identities`, else the user of an e-mail the provider marks verified, else a new
-  passwordless user) and ends in `auth/issue-session@1`, so TOTP still applies (`totpCode` in the
-  query). One provider per pair of workflows: copy both with another connection alias for a second.
+  passwordless user) and ends in `auth/issue-session@1`. A redirect cannot carry a TOTP code, so
+  (auth 3.2) a user with TOTP on gets no session there: `auth/mfa-pending@1` answers a pending
+  token (five minutes, five tries, single use, bound to the user, SHA-256 kept in
+  `blok_auth_mfa_pending`), and `POST /auth/mfa/verify` (`auth/mfa-verify@1`: the token with the
+  authenticator or a recovery code; each try spends one, the token is spent before the session
+  opens) opens the session `auth/issue-session@1` opens. issue-session keeps its inputs and errors,
+  so the workflows that already call it need no new error status. Several
+  providers (auth 3.2) sit in the one `oidc` connection under a name (`google.issuer`,
+  `google.clientId`, ...; the plain fields are the default): `?provider=google` picks one, the
+  state row keeps it so the callback trades with the same one, and an unknown name answers
+  `unknown_provider`. One connection rather than one per provider, because a step binds its
+  connections statically: a request never chooses which secret a node gets.
   Passkeys (WebAuthn) are not in 3.1.
 - Codes, link tokens and API keys are generated and hashed inside the block nodes (codes salted with
   their row id), not by `otp/code@1` / `url/sign@1`, so the modes need no extra key connection and
