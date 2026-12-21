@@ -58,6 +58,106 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   Node.js handler, p99 `get` 0.15 to 0.19 ms from the cache and 0.6 to 0.9 ms from the Postgres
   table, `set` 1.2 to 1.3 ms on Postgres with `synchronous_commit` on (the 1 ms bar is missed
   there) and 0.31 ms on SQLite; Redis 0.07 to 0.08 ms.
+- **Dashboards in Studio, without Grafana (CLOUD-12).** `blokctl obs add dashboards --backend blok`
+  writes the BLOK overview as `dashboards/blok-overview.json` (the same 16 panels as the Grafana
+  one, which stays the default), and Studio draws every `dashboards/*.json` of the app: time
+  series, stat, gauge, bar, table, logs, runs and text panels on a 24-column grid, a time range
+  picker, auto refresh and variables, querying the metrics backend's Prometheus API
+  (`/__blok/api/metrics/query[_range]`) and the logs search. `blok-server` serves the files at
+  `GET /__blok/api/dashboards[/:name]`; the format is `schemas/v1/dashboard.schema.json`, copied to
+  `.blok/dashboard.schema.json` by `blokctl check` ([guide](docs/guides/studio-dashboards.md)).
+- **`blokctl obs import-grafana <file.json>` (CLOUD-13)** converts a Grafana dashboard into that
+  format (panels, PromQL targets and legends, grid, rows, units, thresholds, variables); a panel
+  type Studio does not draw becomes a text placeholder listed in the warnings. Studio's
+  Dashboards page has the same converter under **Import Grafana JSON**.
+
+- **`blok-promql`: PromQL with Prometheus' numbers (CLOUD-11, ADR 0047).** A new crate,
+  `crates/blok-promql`, the query side of BLOK's own metrics. It parses and evaluates a subset of
+  PromQL (selectors with `= != =~ !~`, range selectors, `offset`, `rate`, `irate`, `increase`,
+  `delta`, `idelta`, `histogram_quantile`, `sum`/`avg`/`max`/`min`/`count` with `by`/`without`,
+  arithmetic and comparisons between scalars and vectors, one-to-one `on`/`ignoring`) with
+  Prometheus 3's semantics: 5 m lookback, staleness markers, `extrapolatedRate` with counter resets
+  and the zero floor, `BucketQuantile`, Kahan sums. Anything else is `unsupported_query` (422), never
+  a different number. It reads series through a `SeriesSource` trait, answers instant and range
+  queries in the Prometheus HTTP API JSON byte for byte, and parses the text exposition of other
+  services' `/metrics` with Prometheus' target labels (`job`, `instance`, `exported_*`, `up`,
+  staleness markers). 1,702 evaluations equal Prometheus 3.5.0's (`promtool`) within 1e-9 on a
+  fixture shaped like BLOK's `/metrics`; `blokctl serve` wires it in a later change.
+- **`blok-logs`: log ingest and search (CLOUD-14, BLOK Cloud ADR 0048).** A new crate,
+  `crates/blok-logs`, the storage and search library of BLOK's own log store. It ingests NDJSON
+  (the lines `blokctl serve` writes on stderr and the BLOK Cloud `http` log drain sends) and
+  OTLP/HTTP logs in JSON or protobuf; appends each batch to the team's raw log and `fsync`s it
+  before acknowledging; indexes it into one tantivy index per day and team (time, level, app,
+  environment, replica, source, trace and run ids, `key=value` labels, the message as full text,
+  the whole line stored), skipping on re-index the ingest sequence numbers a day already committed,
+  so a crash loses no acknowledged line and indexes none twice; and searches one team by filters,
+  time range and text (terms, phrases, `AND`/`OR`/`NOT`, `field:value` on the allowed fields only),
+  newest first. Retention in days and a disk cap per team delete the oldest closed day first and
+  record each deletion in the team's own logs. HTTP routes and Studio's views come next.
+- **Outside services in a run's trace (CLOUD-15).** `blokctl dev` and `serve` take OTLP/HTTP JSON
+  spans on `POST /v1/traces` (and `/__blok/otlp/v1/traces`; gzip allowed, protobuf answered 415,
+  4 MiB and 1,000 spans per request) and keep them by trace id in `blok_trace_external_spans`
+  (host migration 16, aged out with the traces); Studio's run view draws the run's whole trace as
+  one tree: BLOK runs, their steps and the outside spans between them. Under `serve` the routes
+  answer a `BLOK_OTLP_INGEST_TOKEN` bearer or a `blok:studio` token (ADR 0038 addendum).
+
+- **`blok-router` issues and renews certificates with ACME (CLOUD-43, plan P1-4).**
+  `blok_router::acme::AcmeManager` keeps one certificate per configured hostname set from any
+  RFC 8555 CA (`AcmeConfig`: directory URL, contact, store directory, domains, challenge kind,
+  extra CA roots, backoff). HTTP-01 is answered by the proxy on the plain listener
+  (`/.well-known/acme-challenge/<token>`, before routing; other tokens still reach the app) and
+  TLS-ALPN-01 by the TLS resolver (ALPN `acme-tls/1` gets a self-signed certificate with the
+  `acmeIdentifier` extension and the connection is closed after the handshake), both through a
+  `ChallengeStore` trait (`MemoryChallenges` for one process). Certificates are renewed two thirds
+  into their lifetime (or now, with `force_renewal`), a failed order is retried with exponential
+  backoff and reported in `status()` (names, validity, renewal time, last error), and a new
+  certificate is checked, written to the `CertStore` and fsynced before `TlsCerts::replace` swaps it
+  in without a restart; open connections keep theirs. The store (`account.key.pem`, one
+  `certs/<name>.json` per certificate, `0600` files in `0700` directories) is written with a
+  temporary file, fsync, rename and a directory fsync, so `kill -9` loses nothing and a restart
+  serves from disk at once. Tested against Pebble with `scripts/edge-pebble-test.sh` (Docker, or Go
+  without it; `BLOK_CI_PEBBLE=1` runs it in `scripts/ci-rust-local.sh`). New crates:
+  `instant-acme` (Apache-2.0) and `rcgen` (MIT OR Apache-2.0) with their dependencies `pem`,
+  `yasna`, `time`, `async-trait` and `httpdate` (MIT, or MIT OR Apache-2.0), all on the `ring` provider;
+  `hyper-rustls` and `webpki-roots` were already in the lock file.
+- **BLOK's edge in front of apps: `blok.json` `"edge"` and `blokctl edge` (CLOUD-46, plan P1-7).**
+  An `"edge": { "domains", "certs", "acme"?, "static"?, "httpsPort"?, "httpPort"?, "listen"?,
+  "maxRequestBody"?, "drainTimeout"? }` section makes `blokctl serve` listen on :443 (TLS by SNI)
+  and :80 (308 to https, except `/.well-known/acme-challenge/`) in front of its own listener,
+  proxied on loopback with `X-Forwarded-Proto: https`. `blokctl edge --config edge.json [--check]`
+  serves several apps from one process (`listen` `{ https, http, admin }`, `routes` `[{ hosts,
+  upstreams, static?, maxRequestBody? }]`, `certs`, `acme`, `drainTimeout`, `trustedProxies`;
+  schema `schemas/v1/edge.schema.json`); it polls the file and its certificate files and swaps
+  routes and certificates together, refusing an invalid edit with the reason logged and the old
+  table kept. A certificate's hosts default to its own DNS names. `listen.admin` serves `GET
+  /status` on loopback (`BLOK_EDGE_ADMIN_TOKEN` guards it with a bearer token elsewhere). Studio
+  gets an Edge page (`/__blok/api/edge`: routes, upstream health, certificates and their expiry,
+  the last refused file; "the edge is off" without one), and `blokctl check` refuses a bad `edge`
+  section (a domain that is not a hostname, an ACME email that is not one, a certificate file
+  that is missing or does not parse) and notes a domain no certificate covers. The `acme` section
+  is parsed and checked; issuance waits for `blok-router`'s ACME manager (P1-4), and until then
+  the edge logs that it is unavailable and serves the files. Guide: `docs/guides/edge.md`.
+- **Edge upgrades without downtime (CLOUD-49, lifecycle).** `blok_router::bind_reuseport` binds
+  with `SO_REUSEPORT`, so a new edge starts on the ports the old one holds; the new
+  `serve_draining`, `serve_tls_draining` and `serve_redirect_draining` stop accepting on
+  shutdown, take the connections already queued, close the listener, let every request in flight
+  finish (`Connection: close` / `GOAWAY`; an idle connection gets `IDLE_GRACE` for a request on
+  its way) and cut what is left after the drain timeout. A test keeps 16 clients sending through
+  the edge while a second one starts and the first drains, with zero failed requests.
+- **`blok-router` serves a route's static folder** (`RouteOptions::static_dir`): a `GET` or `HEAD`
+  for a file in it is answered by the edge before the upstreams (no hidden files, no `..`, no
+  link out of the folder); a route with only a folder answers 404 for anything else.
+  `Proxy::upstream_resting` tells whether passive health is skipping an upstream.
+- **`@blok/auth` as an OpenID Connect provider: one sign-in for all your apps (CLOUD-20, ADR 0054).**
+  `blokctl add block @blok/auth --db sql --with provider` serves discovery, JWKS, `/oauth/authorize`
+  (code flow, PKCE `S256` required), `/oauth/token` (code, rotating single-use refresh tokens, device
+  code), the device grant, userinfo, RP-initiated logout and revocation, with ES256 keys a daily
+  cron rotates without signing anyone out. Other BLOK apps sign in through it with `--with oidc`,
+  each keeping its own `BLOK_JWT_SECRET`; the provider never makes an account. Clients are added
+  with `blokctl run workflows/auth/oauth-client-add@1`; the `oauth` connection holds the issuer and
+  the key that seals the private keys. Guide: `docs/guides/oidc-provider.md`; end to end:
+  `scripts/oidc-sso/run.sh`.
+
 - **Queues in Studio (CLOUD-6).** Studio's Queues page lists every queue the app holds or consumes,
   with its ready, delayed, in-flight and dead jobs, the age of the oldest ready one and its rate
   (runs of the consuming workflows per minute over the last 5 minutes, from the traces). Selecting
@@ -143,6 +243,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   the end 416, an `If-Range` of another version the whole file).
 
 ### Upgrade
+
+- Apps with `@blok/auth` get migration `blok_auth_3_4.sql` (the provider's tables) on
+  `blokctl upgrade`; it only adds tables. `--with provider` is opt-in.
 
 - A node contract with `"retries": 0` used to get 5 attempts; it now gets one. Remove the key to
   keep the old behaviour. A handler that matched `sql_error` to catch a busy database matches

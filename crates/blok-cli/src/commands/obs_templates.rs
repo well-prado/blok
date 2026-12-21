@@ -397,6 +397,18 @@ pub fn render_grafana_overview_dashboard(project_name: &str) -> String {
     serde_json::to_string_pretty(&dashboard).unwrap_or_default() + "\n"
 }
 
+/// The same overview in the BLOK dashboard format (`dashboards/blok-overview.json`), drawn by
+/// Studio without Grafana (CLOUD-12): the Grafana dashboard through the importer, so the two
+/// keep the same panels.
+pub fn render_blok_overview_dashboard(project_name: &str) -> String {
+    let grafana: serde_json::Value =
+        serde_json::from_str(&render_grafana_overview_dashboard(project_name)).unwrap_or_default();
+    let dashboard = crate::commands::obs::grafana_import::import_grafana(&grafana)
+        .map(|imported| imported.dashboard)
+        .unwrap_or_default();
+    serde_json::to_string_pretty(&dashboard).unwrap_or_default() + "\n"
+}
+
 pub const TEMPO_YML: &str = "server:\n\
 \x20 http_listen_port: 3200\n\
 distributor:\n\
@@ -455,6 +467,7 @@ pub fn render_docker_compose(full: bool) -> String {
     doc
 }
 
+#[allow(unknown_lints, clippy::assert_is_empty)]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -521,5 +534,40 @@ mod tests {
             parsed["panels"].as_array().unwrap().len(),
             DASHBOARD_PANELS.len()
         );
+    }
+
+    /// Studio's importer tests read the committed copy of the Grafana overview: it must stay
+    /// what `obs add dashboards` writes (`BLOK_BLESS_FIXTURES=1` rewrites it).
+    #[test]
+    fn the_blok_overview_is_the_grafana_overview_imported_with_no_warning() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/grafana-import/blok-overview.grafana.json");
+        let grafana = render_grafana_overview_dashboard("gw");
+        if std::env::var_os("BLOK_BLESS_FIXTURES").is_some() {
+            std::fs::write(&fixture, &grafana).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&fixture).unwrap(), grafana);
+        let value: serde_json::Value = serde_json::from_str(&grafana).unwrap();
+        let imported = crate::commands::obs::grafana_import::import_grafana(&value).unwrap();
+        assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+        let blok: serde_json::Value =
+            serde_json::from_str(&render_blok_overview_dashboard("gw")).unwrap();
+        assert_eq!(blok, imported.dashboard);
+        let panels = blok["panels"].as_array().unwrap();
+        assert_eq!(panels.len(), DASHBOARD_PANELS.len());
+        assert!(
+            panels
+                .iter()
+                .all(|p| p["queries"].as_array().is_some_and(|q| !q.is_empty()))
+        );
+        let journal_lag = panels
+            .iter()
+            .find(|p| p["title"] == "Journal lag (s)")
+            .unwrap();
+        assert_eq!(
+            journal_lag["queries"][0]["expr"],
+            "max(blok_durable_run_due_lag_seconds)"
+        );
+        assert_eq!(journal_lag["noValue"], "0");
     }
 }

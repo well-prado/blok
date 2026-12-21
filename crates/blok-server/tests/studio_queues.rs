@@ -54,6 +54,7 @@ fn consumer() -> Workflow {
             }),
             stream: None,
             mcp: None,
+            stream: None,
         }),
         steps: vec![Entry::Step(Step {
             name: "send".to_owned(),

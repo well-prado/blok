@@ -1,0 +1,189 @@
+//! The agent: the heartbeat (one request in flight, every `nextHeartbeatMs`, 10 s by default) that
+//! sends the inventory, stores a newer config in the ledger, hands it to the reconciler and answers
+//! log requests.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex as StdMutex, PoisonError};
+use std::time::Duration;
+
+use blok_cloud_core::types::{
+    HeartbeatReply, HostConfig, Inventory, LogRequest, Resources, WIRE_VERSION,
+};
+use tokio::sync::watch;
+
+use crate::builds::Builder;
+use crate::control::Control;
+use crate::ledger::{Ledger, Stored};
+use crate::reconcile::Reconciler;
+use crate::runtime::now_rfc3339;
+use crate::{AgentError, Result, note};
+
+/// The default heartbeat interval.
+pub const HEARTBEAT: Duration = Duration::from_secs(10);
+
+/// One agent on one host.
+pub struct Agent {
+    host_id: String,
+    data_dir: PathBuf,
+    ledger: Arc<Ledger>,
+    reconciler: Arc<Reconciler>,
+    builder: Option<Arc<Builder>>,
+    control: Arc<dyn Control>,
+    config: watch::Sender<Option<HostConfig>>,
+    last_error: StdMutex<Option<String>>,
+}
+
+impl std::fmt::Debug for Agent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Agent")
+            .field("host_id", &self.host_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Agent {
+    /// An agent serving the ledger's config from the start.
+    pub fn new(
+        host_id: &str,
+        data_dir: PathBuf,
+        ledger: Arc<Ledger>,
+        reconciler: Arc<Reconciler>,
+        builder: Option<Arc<Builder>>,
+        control: Arc<dyn Control>,
+    ) -> Self {
+        let (config, _) = watch::channel(ledger.current());
+        Self {
+            host_id: host_id.to_owned(),
+            data_dir,
+            ledger,
+            reconciler,
+            builder,
+            control,
+            config,
+            last_error: StdMutex::new(None),
+        }
+    }
+
+    /// The config stream the reconciler follows.
+    pub fn subscribe(&self) -> watch::Receiver<Option<HostConfig>> {
+        self.config.subscribe()
+    }
+
+    pub fn ledger(&self) -> &Arc<Ledger> {
+        &self.ledger
+    }
+
+    pub fn reconciler(&self) -> &Arc<Reconciler> {
+        &self.reconciler
+    }
+
+    /// What the next heartbeat sends.
+    pub async fn inventory(&self) -> Inventory {
+        let (used_cpu, used_mem_mb) = self.reconciler.reserved().await;
+        let own = self
+            .last_error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let error = match (own, self.reconciler.last_error().await) {
+            (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+            (a, b) => a.or(b),
+        };
+        Inventory {
+            version: WIRE_VERSION,
+            host_id: self.host_id.clone(),
+            agent_version: crate::AGENT_VERSION.to_owned(),
+            generation_applied: self.reconciler.applied_generation().await,
+            collected_at: now_rfc3339(),
+            resources: Resources {
+                cpu: crate::sysinfo::cpus(),
+                mem_mb: crate::sysinfo::mem_mb(),
+                disk_gb: crate::sysinfo::disk_gb(&self.data_dir),
+                used_cpu,
+                used_mem_mb,
+            },
+            instances: self.reconciler.statuses().await,
+            builds: self
+                .builder
+                .as_ref()
+                .map(|b| b.statuses())
+                .unwrap_or_default(),
+            error,
+        }
+    }
+
+    /// One heartbeat: send the inventory, apply the answer. Answers when to send the next one.
+    pub async fn heartbeat_once(&self) -> Result<Duration> {
+        let inventory = self.inventory().await;
+        let reply = self.control.heartbeat(&inventory).await?;
+        let next = next_interval(&reply);
+        if let Some(cfg) = reply.config {
+            let outcome = self.accept(cfg);
+            *self
+                .last_error
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = outcome.err().map(|e| e.to_string());
+        }
+        for request in reply.log_requests {
+            if let Err(e) = self.answer_logs(&request).await {
+                note(&format!("log request {}: {e}", request.id));
+            }
+        }
+        Ok(next)
+    }
+
+    /// Stores a config in the ledger and hands it on when it is newer. A lower generation is
+    /// refused; the config being served does not change.
+    pub fn accept(&self, cfg: HostConfig) -> Result<Stored> {
+        if cfg.host_id != self.host_id {
+            return Err(AgentError::Invalid(format!(
+                "config for host {} refused: this is {}",
+                cfg.host_id, self.host_id
+            )));
+        }
+        let stored = self.ledger.store(&cfg)?;
+        if stored == Stored::Newer {
+            if let Some(b) = &self.builder {
+                b.sync(&cfg.builds);
+            }
+            self.config.send_replace(Some(cfg));
+        }
+        Ok(stored)
+    }
+
+    async fn answer_logs(&self, request: &LogRequest) -> Result<()> {
+        crate::check_id("instance", &request.instance)?;
+        let tail = request.tail.min(10_000);
+        let lines = self
+            .reconciler
+            .runtime()
+            .logs(&request.instance, tail)
+            .await?;
+        self.control.post_logs(&request.id, &lines).await
+    }
+
+    /// Heartbeats forever, one at a time. A failed one is retried after the same interval.
+    pub async fn heartbeat_loop(self: Arc<Self>) {
+        if let (Some(b), Some(cfg)) = (&self.builder, self.ledger.current()) {
+            b.sync(&cfg.builds);
+        }
+        let mut wait = Duration::ZERO;
+        loop {
+            tokio::time::sleep(wait).await;
+            wait = match self.heartbeat_once().await {
+                Ok(next) => next,
+                Err(e) => {
+                    note(&format!("heartbeat: {e}"));
+                    HEARTBEAT
+                }
+            };
+        }
+    }
+}
+
+/// `nextHeartbeatMs`, kept between 1 s and 5 min (10 s when absent).
+fn next_interval(reply: &HeartbeatReply) -> Duration {
+    reply.next_heartbeat_ms.map_or(HEARTBEAT, |ms| {
+        Duration::from_millis(ms.clamp(1_000, 300_000))
+    })
+}

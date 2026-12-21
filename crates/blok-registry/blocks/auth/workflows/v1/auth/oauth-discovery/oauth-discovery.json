@@ -1,0 +1,31 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "AuthOauthDiscovery",
+  "description": "OpenID Connect discovery of this app as a provider (@blok/auth --with provider): every endpoint under the oauth connection's issuer.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/.well-known/openid-configuration",
+      "errors": {
+        "oauth_not_configured": 500
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "doc",
+      "node": "auth/oauth-discovery@1",
+      "inputs": {},
+      "connect": {
+        "oauth": "oauth"
+      }
+    }
+  ],
+  "result": "${doc}",
+  "response": {
+    "headers": {
+      "Cache-Control": "public, max-age=300"
+    }
+  }
+}

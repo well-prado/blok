@@ -212,6 +212,68 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
         ],
         postgres: &[],
     },
+    Migration {
+        version: 16,
+        name: "outside_spans",
+        statements: OUTSIDE_SPANS,
+        postgres: &[],
+    },
+    Migration {
+        version: 17,
+        name: "alerting",
+        // CLOUD-16 (ADR 0047): the alerts `blok-alerting` evaluates and the silences over them.
+        statements: ALERTING,
+        postgres: &[],
+    },
+];
+
+/// Version 17 (CLOUD-16): alert state and silences, metadata of the metrics store (ADR 0047). An
+/// alert is its rule (`<group>/<alert>`) and label fingerprint, kept as JSON; a silence's window
+/// is in columns so expired ones are deleted by index.
+const ALERTING: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS blok_tsdb_alerts (
+        rule TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        state TEXT NOT NULL,
+        alert_json TEXT NOT NULL,
+        updated_at_ms BIGINT NOT NULL,
+        PRIMARY KEY (rule, fingerprint)
+    )",
+    "CREATE TABLE IF NOT EXISTS blok_tsdb_silences (
+        id TEXT PRIMARY KEY,
+        matchers_json TEXT NOT NULL,
+        starts_at_ms BIGINT NOT NULL,
+        ends_at_ms BIGINT NOT NULL,
+        created_by TEXT NOT NULL,
+        comment TEXT NOT NULL,
+        updated_at_ms BIGINT NOT NULL
+    )",
+    "CREATE INDEX IF NOT EXISTS blok_tsdb_silences_ends ON blok_tsdb_silences (ends_at_ms)",
+];
+
+/// Version 16 (CLOUD-15): the W3C trace of each run and the spans outside services send over
+/// OTLP, so Studio draws one tree across a trace that leaves BLOK and comes back.
+const OUTSIDE_SPANS: &[&str] = &[
+    "ALTER TABLE blok_trace_runs ADD COLUMN trace_id TEXT",
+    "ALTER TABLE blok_trace_runs ADD COLUMN parent_span_id TEXT",
+    "CREATE INDEX blok_trace_runs_trace ON blok_trace_runs (trace_id)",
+    "CREATE TABLE blok_trace_external_spans (
+        trace_id TEXT NOT NULL,
+        span_id TEXT NOT NULL,
+        parent_span_id TEXT,
+        service TEXT NOT NULL,
+        name TEXT NOT NULL,
+        kind BIGINT NOT NULL,
+        start_unix_nano BIGINT NOT NULL,
+        end_unix_nano BIGINT NOT NULL,
+        status_code BIGINT NOT NULL,
+        status_message TEXT,
+        attributes_json TEXT NOT NULL,
+        received_at_ms BIGINT NOT NULL,
+        PRIMARY KEY (trace_id, span_id)
+    )",
+    // Retention ages them by arrival.
+    "CREATE INDEX blok_trace_external_spans_age ON blok_trace_external_spans (received_at_ms)",
 ];
 
 /// Version 14 (CLOUD-8): append-only streams in partitions, and each consumer group's offset per

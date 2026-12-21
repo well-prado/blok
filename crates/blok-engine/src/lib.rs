@@ -46,16 +46,17 @@ pub use nodes::contracts as system_contracts;
 pub use nodes::system_node_tests;
 pub use plan::RunPlan;
 pub use ports::{
-    BlockJournal, CODE_RUN_KEY_BUSY, CODE_RUN_NOT_FOUND, CODE_RUN_RETRYING, CODE_SQL_BUSY,
-    CODE_SQL_CONSTRAINT_FAILED, CODE_SQL_EXPECT_FAILED, CODE_SQL_INVALID_VALUE, CODE_WAIT_TIMEOUT,
-    Clock, ConcurrencyLeaseStore, DeadLetter, DeadReason, DispatchItem, DispatchStatus,
-    DispatchStore, ExternalSql, Fence, FixedClock, HttpCall, HttpClient, HttpFault, HttpReply,
-    IdempotencyStore, Logger, MemorySecretStore, MetadataRecord, NodeHandler, NoopLogger,
-    NoopSpanSink, OverdueDeadline, QueueStats, RUN_LEASE_MS, RUN_MAX_ATTEMPTS, RunAbandon,
-    RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus, SecretStore, Signal,
-    SignalTarget, SpanSink, SqlExpect, SqlGateway, SqlResult, SqlStatement, SqlTransaction,
-    StudioMetadataStore, SystemClock, TraceQuery, TraceRun, TraceSpan, TraceStore, UndoEntry,
-    connection_key, jitter_permille, run_backoff_base_ms, run_backoff_ms, run_key_busy,
+    BlockJournal, CODE_EXTERNAL_SPANS_UNSUPPORTED, CODE_RUN_KEY_BUSY, CODE_RUN_NOT_FOUND,
+    CODE_RUN_RETRYING, CODE_SQL_BUSY, CODE_SQL_CONSTRAINT_FAILED, CODE_SQL_EXPECT_FAILED,
+    CODE_SQL_INVALID_VALUE, CODE_WAIT_TIMEOUT, Clock, ConcurrencyLeaseStore, DeadLetter,
+    DeadReason, DispatchItem, DispatchStatus, DispatchStore, ExternalSpan, ExternalSql, Fence,
+    FixedClock, HttpCall, HttpClient, HttpFault, HttpReply, IdempotencyStore, Logger,
+    MemorySecretStore, MetadataRecord, NodeHandler, NoopLogger, NoopSpanSink, OverdueDeadline,
+    QueueStats, RUN_LEASE_MS, RUN_MAX_ATTEMPTS, RunAbandon, RunEvent, RunEventKind, RunJournal,
+    RunLease, RunRecord, RunStatus, SecretStore, Signal, SignalTarget, SpanSink, SqlExpect,
+    SqlGateway, SqlResult, SqlStatement, SqlTransaction, StudioMetadataStore, SystemClock,
+    TraceQuery, TraceRun, TraceSpan, TraceStore, UndoEntry, connection_key, jitter_permille,
+    run_backoff_base_ms, run_backoff_ms, run_key_busy,
 };
 pub use redact::{
     DEFAULT_REDACT_KEYS, REDACTED, Redactor, input_lost_secrets, is_sensitive_header,

@@ -1,0 +1,90 @@
+{
+  "id": "auth/oauth-rotate-keys@1",
+  "description": "Rotates the provider's ES256 signing key without signing anyone out (run daily by workflows/auth/oauth-rotate-keys@1): publishes a next key a day before the current one is periodDays (90) old, makes it current once it has been published a day, keeps the old one in the JWKS as retired for the token lifetime plus a day, then deletes it. force starts a rotation now (the new key still waits its day).",
+  "input": {
+    "type": "object",
+    "properties": {
+      "force": {
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "periodDays": {
+        "type": [
+          "integer",
+          "null"
+        ],
+        "minimum": 2,
+        "maximum": 3650
+      }
+    },
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "current": {
+        "type": "string"
+      },
+      "next": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "retired": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "changes": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "current",
+      "next",
+      "retired",
+      "changes"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "oauth_not_configured"
+  ],
+  "errorMeanings": {
+    "oauth_not_configured": "The oauth connection lacks issuer or a 32-byte secret, or a key was sealed with another secret; nothing was done."
+  },
+  "effects": [
+    "db"
+  ],
+  "connections": {
+    "oauth": {
+      "provider": "oauth"
+    }
+  },
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "db/write@1",
+      "crypto/random@1",
+      "lock/acquire@1"
+    ],
+    "why": "Key states move together (current to retired and next to current in one transaction) and a new P-256 key is sealed before it is stored; db/write@1 cannot make the key."
+  },
+  "properties": [
+    {
+      "name": "there is always a current key",
+      "holds": "len(output.current) > 0"
+    }
+  ]
+}

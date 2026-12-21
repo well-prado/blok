@@ -1,0 +1,25 @@
+[package]
+name = "blok-logs"
+description = "BLOK log store: NDJSON and OTLP/HTTP log ingest, a raw log fsync'd before acknowledging, a tantivy index per day and team, search by label, time and text, retention and a disk cap (Ring 3, CLOUD-14, BLOK Cloud ADR 0048)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace = true
+# OTLP/HTTP protobuf logs: the few messages of opentelemetry-proto's logs.proto, derived by hand.
+prost.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tantivy = { version = "0.27.0", default-features = false, features = ["mmap", "lz4-compression"] }
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+prost.workspace = true
+serde_json.workspace = true
+tempfile = "3"

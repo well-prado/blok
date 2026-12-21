@@ -1,0 +1,20 @@
+[package]
+name = "blok-tsdb"
+description = "BLOK's embedded time-series store: Prometheus text ingest, a WAL-backed head, Gorilla-compressed 2 h blocks, compaction, retention and 5-minute downsampling (CLOUD-10, BLOK Cloud ADR 0047)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+crc32fast.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

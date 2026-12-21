@@ -441,6 +441,7 @@ async fn request_body_limit_answers_413() -> TestResult {
     let (app, _) = spawn_app("small").await?;
     let options = RouteOptions {
         max_request_body: Some(10),
+        ..RouteOptions::default()
     };
     let (proxy_addr, _proxy) =
         start_proxy(RouteTable::new().with_route("small.test", route(&[app], options)?)?).await?;
@@ -468,5 +469,68 @@ async fn swapping_the_table_reroutes_new_requests() -> TestResult {
         h.get_text("app3.test", "/").await?.0,
         StatusCode::MISDIRECTED_REQUEST
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_static_folder_answers_before_the_upstreams() -> TestResult {
+    let (app, _) = spawn_app("dynamic").await?;
+    let dir = std::env::temp_dir().join(format!("blok-router-static-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("docs"))?;
+    std::fs::write(dir.join("app.css"), "body{}")?;
+    std::fs::write(dir.join("docs/index.html"), "<h1>docs</h1>")?;
+    std::fs::write(dir.join(".env"), "SECRET=1")?;
+    let options = RouteOptions {
+        static_dir: Some(dir.clone()),
+        ..RouteOptions::default()
+    };
+    let only_files = RouteOptions {
+        static_dir: Some(dir.clone()),
+        ..RouteOptions::default()
+    };
+    let table = RouteTable::new()
+        .with_route("mixed.test", route(&[app], options)?)?
+        .with_route("files.test", Route::new(vec![], only_files)?)?;
+    let (proxy_addr, _proxy) = start_proxy(table).await?;
+    let client = Client::builder(TokioExecutor::new()).build_http();
+    let get = |host: &'static str, path: &'static str| {
+        let client = client.clone();
+        async move {
+            let req = Request::get(format!("http://{proxy_addr}{path}"))
+                .header("host", host)
+                .body(Empty::<Bytes>::new())?;
+            let res = client.request(req).await?;
+            let status = res.status();
+            let ctype = res
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_owned();
+            let body = res.into_body().collect().await?.to_bytes();
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>((status, ctype, body))
+        }
+    };
+    let (status, ctype, body) = get("mixed.test", "/app.css").await?;
+    assert_eq!(
+        (status, ctype.as_str(), body.as_ref()),
+        (StatusCode::OK, "text/css; charset=utf-8", &b"body{}"[..])
+    );
+    let (_, _, body) = get("mixed.test", "/docs/").await?;
+    assert_eq!(body.as_ref(), b"<h1>docs</h1>");
+    let (status, _, body) = get("mixed.test", "/api/x").await?;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        String::from_utf8_lossy(&body).contains("dynamic"),
+        "a path with no file goes upstream"
+    );
+    let (_, _, body) = get("mixed.test", "/.env").await?;
+    assert!(
+        !String::from_utf8_lossy(&body).contains("SECRET"),
+        "hidden files are never served"
+    );
+    let (status, _, _) = get("files.test", "/missing").await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }

@@ -101,3 +101,40 @@ the same `traceparent` as `ctx.traceparent`.
   context of the first execution is not kept in the journal yet (ADR 0031, still open).
 - A service's own `blok.json` does not need to list its siblings; `blokctl check` at the root knows
   them, and a service checked alone knows only its own `services`.
+
+## Addendum (2026-12-21): outside services in the trace (CLOUD-15)
+
+A trace that leaves BLOK through a service that is not BLOK (an OpenTelemetry-instrumented HTTP
+server between two BLOK services) now shows whole in Studio.
+
+- **Ingest.** `blokctl dev` and `serve` take `POST /v1/traces` and `POST /__blok/otlp/v1/traces`
+  (so `OTEL_EXPORTER_OTLP_ENDPOINT=https://<app>/__blok/otlp` works even when the app binds a route
+  on `/v1/traces`, which then keeps it) in OTLP/HTTP **JSON**, gzip allowed. Protobuf gets
+  `415` with a message to set `OTEL_EXPORTER_OTLP_PROTOCOL=http/json`: no crate of the workspace
+  carries the OTLP protobuf types, and a collector in front converts. The routes are mounted with
+  Studio and a trace store. In `dev` they are open, like Studio; under `serve` they sit behind the
+  operator guard of `/metrics`: a bearer `BLOK_OTLP_INGEST_TOKEN` (kept out of handler workers'
+  environment like `BLOK_METRICS_TOKEN`) or a token with the scope `blok:studio`, else 401/403.
+  `BLOK_ORIGIN_SECRET` still applies: an exporter outside the edge goes through it.
+- **Limits.** A body is at most 4 MiB after gzip (413 past it); a request keeps at most 1,000
+  spans and reports the rest in OTLP's `partialSuccess.rejectedSpans`, as it does spans without a
+  valid `traceId`/`spanId`; a span keeps at most 32 attributes, and names and values are cut to
+  1 KiB. A store error answers 503, which exporters retry.
+- **Storage.** Host migration 16 `outside_spans` (14 and 15 are taken by branches in flight)
+  adds `blok_trace_runs.trace_id` and `parent_span_id` (the incoming `traceparent`'s span), with an
+  index on `trace_id`, and the table `blok_trace_external_spans` keyed by `(trace_id, span_id)`: a
+  span sent again is kept once. A resumed run keeps its first execution's trace. Retention deletes
+  outside spans received before the retention age (30 days by default, ADR 0029), counted with
+  traces. The `TraceStore` port gains `save_external_spans` / `external_spans(trace_id, limit)`
+  and `TraceQuery::trace_id`; the memory store implements them too.
+- **Studio.** `GET /__blok/api/runs/:id/spans` keeps `spans` and adds `trace`: `{ traceId, spans }`,
+  every BLOK run of the trace (at most 50; `kind: "run"`, span id = its execution span) with its
+  steps (`kind: "step"`) and the trace's outside spans (`kind: "external"`, `external: true`,
+  `service` from `service.name`, at most 1,000), all named by the span ids the OTLP exporter writes
+  (`otlp::step_ids`). The run view draws one tree by `parentSpanId` when the trace reaches past the
+  run: an outside span under the BLOK step's execution that called it, a BLOK run it called under it.
+- **Test.** `crates/blok-server/tests/outside_traces.rs`: route `/a` calls an outside server with
+  `http/request@1`; it posts its own span to `/v1/traces` and calls `/b` with that span as parent;
+  the spans endpoint of either run returns one connected tree of five spans.
+- **Open.** The outside spans live in the app's own database; BLOK Cloud's `blok-logs` (its
+  ADR 0048) may later keep them instead behind the same `TraceStore` port.

@@ -1,0 +1,112 @@
+{
+  "id": "auth/oauth-client-add@1",
+  "description": "Registers an app that may sign this app's users in (run by the operator: blokctl run workflows/auth/oauth-client-add@1 --input '{..}'): name, exact redirectUris (https, http only on localhost), postLogoutRedirectUris, grantTypes (default authorization_code and refresh_token), public (no secret: a CLI or single-page app). Answers clientId and clientSecret, shown once (null for a public client).",
+  "input": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string",
+        "maxLength": 128
+      },
+      "clientId": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 64
+      },
+      "redirectUris": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "maxItems": 20
+      },
+      "postLogoutRedirectUris": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "maxItems": 20
+      },
+      "grantTypes": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 3
+      },
+      "public": {
+        "type": "boolean"
+      },
+      "firstParty": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "name"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "clientId": {
+        "type": "string"
+      },
+      "clientSecret": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "redirectUris": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "grantTypes": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "clientId",
+      "clientSecret",
+      "redirectUris",
+      "grantTypes"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_input",
+    "client_exists"
+  ],
+  "effects": [
+    "db"
+  ],
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "db/write@1",
+      "crypto/random@1",
+      "auth/api-key-create@1"
+    ],
+    "why": "A client row needs its URIs checked (https, no fragment), a secret drawn and only its hash kept, in one insert that refuses an existing id."
+  },
+  "properties": [
+    {
+      "name": "a public client has no secret",
+      "holds": "!input.public || output.clientSecret == null"
+    }
+  ]
+}

@@ -20,6 +20,7 @@ pub mod http_client;
 pub mod metrics;
 pub mod operator;
 pub mod otlp;
+pub mod otlp_ingest;
 pub mod outbound;
 pub mod protection;
 pub mod realtime;

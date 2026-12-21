@@ -110,6 +110,15 @@ const AUTH_FEATURES: &[BlockFeature] = &[
             "queries/auth/passkey-delete.sql",
         ],
     },
+    BlockFeature {
+        name: "provider",
+        description: "an OpenID Connect provider for your other apps (single sign-on, ADR 0054): GET /.well-known/openid-configuration, /oauth/jwks.json, /oauth/authorize, POST /oauth/token (code with PKCE S256, refresh, device code), POST /oauth/device_authorization, GET|POST /oauth/device, GET /oauth/userinfo, /oauth/logout, POST /oauth/revoke, a daily key rotation; clients added with workflows/auth/oauth-client-add@1 (connection oauth)",
+        paths: &[
+            "nodes/v1/auth/lib/oauth.mjs",
+            "nodes/v1/auth/oauth-",
+            "workflows/v1/auth/oauth-",
+        ],
+    },
 ];
 
 const AUDIT_FEATURES: &[BlockFeature] = &[BlockFeature {
@@ -286,6 +295,26 @@ mod tests {
     }
 
     #[test]
+    fn the_provider_routes_eject_only_with_the_provider_feature() {
+        let base = paths(&["oidc"]);
+        assert!(!base.iter().any(|p| p.contains("oauth")));
+        assert!(base.iter().any(|p| p == "migrations/blok_auth_3_4.sql"));
+        let provider = paths(&["provider"]);
+        for needed in [
+            "nodes/v1/auth/lib/oauth.mjs",
+            "workflows/v1/auth/oauth-authorize/oauth-authorize.json",
+            "workflows/v1/auth/oauth-token/oauth-token.json",
+            "workflows/v1/auth/oauth-discovery/oauth-discovery.json",
+            "workflows/v1/auth/oauth-rotate-keys/oauth-rotate-keys.json",
+            "nodes/v1/auth/oauth-token/oauth-token.test.json",
+        ] {
+            assert!(provider.iter().any(|p| p == needed), "{needed} missing");
+        }
+        assert!(!provider.iter().any(|p| p.contains("oidc-start")));
+        assert_eq!(installed_features("auth", &provider), vec!["provider"]);
+    }
+
+    #[test]
     fn every_auth_file_belongs_to_the_base_or_one_feature_and_every_feature_has_files() {
         let auth = find_builtin_block("auth").unwrap();
         for feature in block_features("auth") {
@@ -304,7 +333,7 @@ mod tests {
             .map(|f| f.name.to_owned())
             .collect();
         assert_eq!(
-            paths(&[]).len() + 10 + 10 + 13 + 16 + 18 + 21,
+            paths(&[]).len() + 10 + 10 + 13 + 16 + 18 + 21 + 46,
             paths(&all.iter().map(String::as_str).collect::<Vec<_>>()).len()
         );
     }

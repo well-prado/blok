@@ -1,0 +1,224 @@
+{
+  "node": "auth/oauth-authorize@1",
+  "now": "2026-01-01T00:00:00Z",
+  "connections": {
+    "oauth": {
+      "issuer": "https://id.example",
+      "secret": "0000000000000000000000000000000000000000000000000000000000000000",
+      "devicePage": "/device"
+    }
+  },
+  "setup": [
+    {
+      "sql": "INSERT INTO blok_oauth_clients (client_id, name, secret_hash, auth_method, redirect_uris, post_logout_redirect_uris, grant_types, first_party, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8)",
+      "params": [
+        "web",
+        "App web",
+        null,
+        "none",
+        "[\"https://app.example/cb\"]",
+        "[\"https://app.example/bye\"]",
+        "[\"authorization_code\", \"refresh_token\"]",
+        1767225600
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_ana', 'ana@example.com', '!', 'sql', '2026-01-01T00:00:00Z')",
+      "params": []
+    }
+  ],
+  "cases": [
+    {
+      "name": "an unknown client is refused here, never redirected",
+      "input": {
+        "responseType": "code",
+        "clientId": "nope",
+        "redirectUri": "https://app.example/cb",
+        "scope": "openid email",
+        "state": "s1",
+        "nonce": "n1",
+        "codeChallenge": "7w_YNF9DSfIdPf_pRjSq646_kPr-2-o9NAl16JGghdM",
+        "codeChallengeMethod": "S256"
+      },
+      "expect": {
+        "error": "invalid_client"
+      }
+    },
+    {
+      "name": "a redirect URI the client did not register is refused here",
+      "input": {
+        "responseType": "code",
+        "clientId": "web",
+        "redirectUri": "https://app.example/cb/../evil",
+        "scope": "openid email",
+        "state": "s1",
+        "nonce": "n1",
+        "codeChallenge": "7w_YNF9DSfIdPf_pRjSq646_kPr-2-o9NAl16JGghdM",
+        "codeChallengeMethod": "S256"
+      },
+      "expect": {
+        "error": "invalid_redirect_uri"
+      }
+    },
+    {
+      "name": "a prefix of a registered URI is not that URI",
+      "input": {
+        "responseType": "code",
+        "clientId": "web",
+        "redirectUri": "https://app.example/cbx",
+        "scope": "openid email",
+        "state": "s1",
+        "nonce": "n1",
+        "codeChallenge": "7w_YNF9DSfIdPf_pRjSq646_kPr-2-o9NAl16JGghdM",
+        "codeChallengeMethod": "S256"
+      },
+      "expect": {
+        "error": "invalid_redirect_uri"
+      }
+    },
+    {
+      "name": "nobody signed in goes to the sign-in page and comes back",
+      "input": {
+        "responseType": "code",
+        "clientId": "web",
+        "redirectUri": "https://app.example/cb",
+        "scope": "openid email",
+        "state": "s1",
+        "nonce": "n1",
+        "codeChallenge": "7w_YNF9DSfIdPf_pRjSq646_kPr-2-o9NAl16JGghdM",
+        "codeChallengeMethod": "S256",
+        "subject": null
+      },
+      "expect": {
+        "output": {
+          "outcome": "login",
+          "location": "/login?returnTo=%2Foauth%2Fauthorize%3Fresponse_type%3Dcode%26client_id%3Dweb%26redirect_uri%3Dhttps%253A%252F%252Fapp.example%252Fcb%26scope%3Dopenid%2Bemail%26state%3Ds1%26nonce%3Dn1%26code_challenge%3D7w_YNF9DSfIdPf_pRjSq646_kPr-2-o9NAl16JGghdM%26code_challenge_method%3DS256"
+        }
+      }
+    },
+    {
+      "name": "prompt=none with nobody signed in answers login_required to the client",
+      "input": {
+        "responseType": "code",
+        "clientId": "web",
+        "redirectUri": "https://app.example/cb",
+        "scope": "openid email",
+        "state": "s1",
+        "nonce": "n1",
+        "codeChallenge": "7w_YNF9DSfIdPf_pRjSq646_kPr-2-o9NAl16JGghdM",
+        "codeChallengeMethod": "S256",
+        "prompt": "none"
+      },
+      "expect": {
+        "output": {
+          "outcome": "login_required"
+        }
+      }
+    },
+    {
+      "name": "PKCE is required",
+      "input": {
+        "responseType": "code",
+        "clientId": "web",
+        "redirectUri": "https://app.example/cb",
+        "scope": "openid email",
+        "state": "s1",
+        "nonce": "n1",
+        "codeChallenge": null,
+        "codeChallengeMethod": null,
+        "subject": "usr_ana"
+      },
+      "expect": {
+        "output": {
+          "outcome": "invalid_request"
+        }
+      }
+    },
+    {
+      "name": "plain PKCE is refused",
+      "input": {
+        "responseType": "code",
+        "clientId": "web",
+        "redirectUri": "https://app.example/cb",
+        "scope": "openid email",
+        "state": "s1",
+        "nonce": "n1",
+        "codeChallenge": "7w_YNF9DSfIdPf_pRjSq646_kPr-2-o9NAl16JGghdM",
+        "codeChallengeMethod": "plain",
+        "subject": "usr_ana"
+      },
+      "expect": {
+        "output": {
+          "outcome": "invalid_request"
+        }
+      }
+    },
+    {
+      "name": "only the code flow",
+      "input": {
+        "responseType": "token",
+        "clientId": "web",
+        "redirectUri": "https://app.example/cb",
+        "scope": "openid email",
+        "state": "s1",
+        "nonce": "n1",
+        "codeChallenge": "7w_YNF9DSfIdPf_pRjSq646_kPr-2-o9NAl16JGghdM",
+        "codeChallengeMethod": "S256",
+        "subject": "usr_ana"
+      },
+      "expect": {
+        "output": {
+          "outcome": "unsupported_response_type"
+        }
+      }
+    },
+    {
+      "name": "a signed-in person goes back with a single-use code, state and iss",
+      "input": {
+        "responseType": "code",
+        "clientId": "web",
+        "redirectUri": "https://app.example/cb",
+        "scope": "openid email",
+        "state": "s1",
+        "nonce": "n1",
+        "codeChallenge": "7w_YNF9DSfIdPf_pRjSq646_kPr-2-o9NAl16JGghdM",
+        "codeChallengeMethod": "S256",
+        "subject": "usr_ana"
+      },
+      "expect": {
+        "output": {
+          "outcome": "code"
+        },
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_oauth_codes WHERE client_id = 'web' AND user_id = 'usr_ana' AND nonce = 'n1' AND scope = 'openid email' AND expires_at = 1767225660",
+            "rows": [
+              {
+                "n": 1
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a stale session (its user is gone) signs in again",
+      "input": {
+        "responseType": "code",
+        "clientId": "web",
+        "redirectUri": "https://app.example/cb",
+        "scope": "openid email",
+        "state": "s1",
+        "nonce": "n1",
+        "codeChallenge": "7w_YNF9DSfIdPf_pRjSq646_kPr-2-o9NAl16JGghdM",
+        "codeChallengeMethod": "S256",
+        "subject": "usr_gone"
+      },
+      "expect": {
+        "output": {
+          "outcome": "login"
+        }
+      }
+    }
+  ]
+}

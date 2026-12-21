@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use blok_domain::{BlokError, CODE_WORKFLOW_SUSPENDED, UnitKind};
-use blok_engine::{TraceQuery, TraceRun, TraceSpan, TraceStore};
+use blok_engine::{ExternalSpan, TraceQuery, TraceRun, TraceSpan, TraceStore};
 
 use crate::telemetry::incoming_trace;
 use crate::trace_context::{TraceContext, run_trace_id, step_span_id};
@@ -134,6 +134,18 @@ impl TraceStore for OtlpTraceStore {
 
     async fn get_spans(&self, run_id: &str) -> Result<Vec<TraceSpan>, BlokError> {
         self.inner.get_spans(run_id).await
+    }
+
+    async fn save_external_spans(&self, spans: &[ExternalSpan]) -> Result<(), BlokError> {
+        self.inner.save_external_spans(spans).await
+    }
+
+    async fn external_spans(
+        &self,
+        trace_id: &str,
+        limit: u32,
+    ) -> Result<Vec<ExternalSpan>, BlokError> {
+        self.inner.external_spans(trace_id, limit).await
     }
 
     /// Sends what is queued (waiting up to 5 s), then flushes the wrapped store.
@@ -311,10 +323,7 @@ pub fn write_run(out: &mut String, run: &TraceRun, incoming: Option<TraceContext
 /// sub-workflow is a child of that sub-workflow step's span instead (ADR 0035).
 pub fn write_step(out: &mut String, saved: &TraceSpan, (trace_id, segment): (u128, Option<u64>)) {
     let span = &saved.span;
-    let parent = match &span.within {
-        Some(call) => Some(call_span_id(&saved.run_id, segment, call)),
-        None => segment,
-    };
+    let (span_id, parent) = step_ids(saved, segment);
     let workflow = span.parent.as_deref().unwrap_or_default();
     let key = span.key.as_deref().unwrap_or(&span.id);
     let end_ns = saved.recorded_at_ms.saturating_mul(1_000_000);
@@ -328,11 +337,7 @@ pub fn write_step(out: &mut String, saved: &TraceSpan, (trace_id, segment): (u12
     ];
     SpanOut {
         trace_id,
-        span_id: match (&span.kind, &span.path) {
-            // Its steps end before it and name it by path, so its id comes from the path alone.
-            (UnitKind::Workflow, Some(path)) => call_span_id(&saved.run_id, segment, path),
-            _ => step_span_id(&saved.run_id, workflow, key, &span.id, saved.recorded_at_ms),
-        },
+        span_id,
         parent,
         name: key,
         kind: 1,
@@ -344,6 +349,25 @@ pub fn write_step(out: &mut String, saved: &TraceSpan, (trace_id, segment): (u12
         code,
     }
     .write(out);
+}
+
+/// The span id of a step of one execution (`segment`) of its run, and its parent's: the
+/// execution's span, or the sub-workflow step it ran inside (ADR 0035). Studio's trace view
+/// (CLOUD-15) uses the same ids the exporter writes, so outside spans find their parents.
+pub fn step_ids(saved: &TraceSpan, segment: Option<u64>) -> (u64, Option<u64>) {
+    let span = &saved.span;
+    let parent = match &span.within {
+        Some(call) => Some(call_span_id(&saved.run_id, segment, call)),
+        None => segment,
+    };
+    let workflow = span.parent.as_deref().unwrap_or_default();
+    let key = span.key.as_deref().unwrap_or(&span.id);
+    let span_id = match (&span.kind, &span.path) {
+        // Its steps end before it and name it by path, so its id comes from the path alone.
+        (UnitKind::Workflow, Some(path)) => call_span_id(&saved.run_id, segment, path),
+        _ => step_span_id(&saved.run_id, workflow, key, &span.id, saved.recorded_at_ms),
+    };
+    (span_id, parent)
 }
 
 /// The span id of the sub-workflow step at `path` in one execution (`segment`) of a run.
@@ -518,6 +542,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn a_run_is_one_trace_with_a_span_per_step_under_its_execution() {
         let (endpoint, got) = collector().await;
         let inner = Arc::new(Memory::default());
@@ -533,6 +558,8 @@ mod tests {
             error_code: None,
             duration_ms: 9.0,
             started_at_ms: 991,
+            trace_id: None,
+            parent_span_id: None,
         };
         let save = async {
             store.save_run(&run).await.unwrap();
@@ -639,6 +666,8 @@ mod tests {
             error_code: Some("card_declined".to_owned()),
             duration_ms: 1.0,
             started_at_ms: 5,
+            trace_id: None,
+            parent_span_id: None,
         };
         let span = run_json(&run);
         assert_eq!(span["traceId"], format!("{:032x}", run_trace_id("run_b")));

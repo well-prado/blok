@@ -11,6 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::studio_api::StudioState;
+use crate::studio_api::trace_view::trace_view;
 
 #[derive(Debug, Deserialize)]
 struct ListRunsQuery {
@@ -147,6 +148,7 @@ async fn list_runs(
         ok: q.ok,
         run_id: None,
         limit: q.limit.unwrap_or(50).clamp(1, 500),
+        trace_id: None,
     };
     match store.query_runs(&query).await {
         Ok(runs) => shown(&state, json!({ "runs": runs })),
@@ -176,6 +178,7 @@ async fn get_metrics(State(state): State<StudioState>) -> (StatusCode, Json<Valu
         ok: None,
         run_id: None,
         limit: 1_000,
+        trace_id: None,
     };
     match store.query_runs(&query).await {
         Ok(runs) => {
@@ -272,6 +275,8 @@ fn server_error(err: &blok_domain::BlokError) -> (StatusCode, Json<Value>) {
     )
 }
 
+/// A run's spans, and (CLOUD-15) the whole trace it belongs to: the other BLOK runs of it and the
+/// spans outside services sent, under `trace` (`null` when the run is not in the history).
 async fn get_spans(
     State(state): State<StudioState>,
     Path(run_id): Path<String>,
@@ -282,13 +287,26 @@ async fn get_spans(
             Json(json!({ "error": "trace_store_not_configured" })),
         );
     };
-    match store.get_spans(&run_id).await {
-        Ok(spans) => shown(&state, json!({ "spans": spans })),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": err.code, "message": err.message })),
-        ),
-    }
+    let spans = match store.get_spans(&run_id).await {
+        Ok(spans) => spans,
+        Err(err) => return server_error(&err),
+    };
+    let query = TraceQuery {
+        run_id: Some(run_id),
+        limit: 1,
+        ..TraceQuery::default()
+    };
+    let trace = match store.query_runs(&query).await {
+        Ok(runs) => match runs.first() {
+            Some(run) => match trace_view(store.as_ref(), run).await {
+                Ok(view) => Some(view),
+                Err(err) => return server_error(&err),
+            },
+            None => None,
+        },
+        Err(err) => return server_error(&err),
+    };
+    shown(&state, json!({ "spans": spans, "trace": trace }))
 }
 
 async fn resume_run(

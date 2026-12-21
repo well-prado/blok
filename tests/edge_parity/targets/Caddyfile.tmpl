@@ -1,0 +1,41 @@
+# Caddy side of the edge parity scenario (CLOUD-47) and benchmark (CLOUD-48).
+# Rendered by caddy.sh (lib/render.py) from the scenario's environment; the CADDY_GLOBAL_TLS and
+# CADDY_SITE_TLS placeholders switch between ACME (Pebble) and certificate files.
+{
+	admin off
+	http_port ${HTTP_PORT}
+	https_port ${HTTPS_PORT}
+	storage file_system ${WORK}/caddy-data
+	skip_install_trust
+	ocsp_stapling off
+	servers {
+		protocols h1 h2
+	}
+	${CADDY_GLOBAL_TLS}
+}
+
+${HOST_APP} {
+	${CADDY_SITE_TLS}
+	encode gzip
+	reverse_proxy ${UP_APP}
+}
+
+${HOST_WS} {
+	${CADDY_SITE_TLS}
+	reverse_proxy ${UP_WS}
+}
+
+${HOST_SSE} {
+	${CADDY_SITE_TLS}
+	reverse_proxy ${UP_SSE}
+}
+
+# Caddy's standard build has no dynamic brotli encoder: it serves the .br/.gz sidecar files the
+# scenario writes next to each static file (the edge may compress on the fly instead).
+${HOST_STATIC} {
+	${CADDY_SITE_TLS}
+	root * ${STATIC_DIR}
+	file_server {
+		precompressed br gzip
+	}
+}

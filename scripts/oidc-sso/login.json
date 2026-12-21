@@ -1,0 +1,20 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "Login",
+  "description": "Test sign-in form: e-mail and password, sets blok_session and goes back to returnTo.",
+  "version": "1.0.0",
+  "trigger": { "http": { "method": "POST", "path": "/login", "errors": { "invalid_credentials": 401, "invalid_totp": 401, "totp_required": 401 } } },
+  "steps": [
+    {
+      "name": "session",
+      "node": "auth/verify-credentials@2",
+      "inputs": { "email": "${request.body.email}", "password": "${request.body.password}", "allowSignup": true },
+      "connect": { "jwt": "jwt", "totp-key": "totp-key" }
+    }
+  ],
+  "result": { "ok": true },
+  "response": {
+    "redirect": "${request.body.returnTo}",
+    "cookies": { "blok_session": { "value": "${session.token}", "maxAge": 3600 } }
+  }
+}

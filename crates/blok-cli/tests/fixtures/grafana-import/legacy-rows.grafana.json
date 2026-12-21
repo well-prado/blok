@@ -1,0 +1,58 @@
+{
+  "dashboard": {
+    "title": "Legacy app (schema 14)",
+    "schemaVersion": 14,
+    "refresh": false,
+    "rows": [
+      {
+        "title": "Requests",
+        "height": "250px",
+        "panels": [
+          {
+            "id": 1,
+            "type": "singlestat",
+            "title": "Error ratio",
+            "span": 4,
+            "format": "percent",
+            "decimals": 2,
+            "thresholds": "1,5",
+            "colors": ["#299c46", "rgba(237, 129, 40, 0.89)", "#d44a3a"],
+            "targets": [{ "refId": "A", "expr": "100 * sum(rate(http_requests_total{code=~\"5..\"}[5m])) / sum(rate(http_requests_total[5m]))" }]
+          },
+          {
+            "id": 2,
+            "type": "graph",
+            "title": "Requests / s",
+            "span": 8,
+            "yaxes": [{ "format": "reqps" }],
+            "targets": [{ "refId": "A", "expr": "sum by (handler) (rate(http_requests_total[5m]))", "legendFormat": "{{handler}}" }]
+          },
+          {
+            "id": 3,
+            "type": "graph",
+            "title": "Latency p95",
+            "span": 6,
+            "yaxes": [{ "format": "s" }],
+            "targets": [
+              { "refId": "A", "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket[5m])))", "legendFormat": "p95" }
+            ]
+          }
+        ]
+      },
+      {
+        "title": "Logs",
+        "height": 300,
+        "panels": [
+          {
+            "id": 4,
+            "type": "logs",
+            "title": "Errors",
+            "span": 12,
+            "targets": [{ "refId": "A", "expr": "{app=\"shop\", level=\"error\"} |= \"timeout\" | json" }]
+          }
+        ]
+      }
+    ]
+  },
+  "meta": { "slug": "legacy-app" }
+}

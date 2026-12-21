@@ -1,0 +1,61 @@
+{
+  "node": "auth/oauth-jwks@1",
+  "now": "2026-01-01T00:00:00Z",
+  "connections": {
+    "oauth": {
+      "issuer": "https://id.example",
+      "secret": "0000000000000000000000000000000000000000000000000000000000000000",
+      "devicePage": "/device"
+    }
+  },
+  "cases": [
+    {
+      "name": "a fresh app makes and publishes its first key",
+      "input": {},
+      "expect": {
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_oauth_keys WHERE state = 'current' AND alg = 'ES256'",
+            "rows": [
+              {
+                "n": 1
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a second call keeps the same key",
+      "input": {},
+      "expect": {
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_oauth_keys",
+            "rows": [
+              {
+                "n": 1
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a private key never leaves the table unsealed",
+      "input": {},
+      "expect": {
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_oauth_keys WHERE private_sealed LIKE 'v1.%' AND public_jwk NOT LIKE '%\"d\"%'",
+            "rows": [
+              {
+                "n": 1
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

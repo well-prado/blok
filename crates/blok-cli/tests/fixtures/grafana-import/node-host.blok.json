@@ -1,0 +1,244 @@
+{
+  "dashboard": {
+    "$schema": "../.blok/dashboard.schema.json",
+    "title": "Host overview",
+    "description": "CPU, memory, disk and network of the hosts node_exporter scrapes.",
+    "refresh": "30s",
+    "time": {
+      "from": "now-6h",
+      "to": "now"
+    },
+    "variables": [
+      {
+        "name": "instance",
+        "type": "query",
+        "label": "Host",
+        "query": "label_values(node_uname_info, instance)",
+        "multi": true,
+        "includeAll": true
+      },
+      {
+        "name": "mode",
+        "type": "custom",
+        "options": [
+          "user",
+          "system",
+          "iowait"
+        ],
+        "default": "user"
+      },
+      {
+        "name": "window",
+        "type": "interval",
+        "options": [
+          "1m",
+          "5m",
+          "15m"
+        ],
+        "default": "5m"
+      }
+    ],
+    "panels": [
+      {
+        "id": 1,
+        "title": "Uptime",
+        "type": "stat",
+        "queries": [
+          {
+            "expr": "time() - node_boot_time_seconds{instance=~\"$instance\"}",
+            "legend": "{{instance}}"
+          }
+        ],
+        "unit": "s",
+        "decimals": 0,
+        "grid": {
+          "x": 0,
+          "y": 0,
+          "w": 6,
+          "h": 4
+        }
+      },
+      {
+        "id": 2,
+        "title": "CPU busy",
+        "type": "gauge",
+        "queries": [
+          {
+            "expr": "100 * (1 - avg(rate(node_cpu_seconds_total{mode=\"idle\", instance=~\"$instance\"}[5m])))"
+          }
+        ],
+        "unit": "percent",
+        "min": 0,
+        "max": 100,
+        "thresholds": [
+          {
+            "value": null,
+            "color": "green"
+          },
+          {
+            "value": 70,
+            "color": "#EAB839"
+          },
+          {
+            "value": 90,
+            "color": "dark-red"
+          }
+        ],
+        "grid": {
+          "x": 6,
+          "y": 0,
+          "w": 6,
+          "h": 4
+        }
+      },
+      {
+        "id": 3,
+        "title": "Disk used",
+        "type": "bar",
+        "queries": [
+          {
+            "expr": "1 - node_filesystem_avail_bytes{fstype!=\"tmpfs\"} / node_filesystem_size_bytes{fstype!=\"tmpfs\"}",
+            "legend": "{{mountpoint}}"
+          }
+        ],
+        "unit": "percentunit",
+        "decimals": 1,
+        "grid": {
+          "x": 12,
+          "y": 0,
+          "w": 12,
+          "h": 4
+        }
+      },
+      {
+        "id": 5,
+        "title": "CPU by mode",
+        "type": "timeseries",
+        "queries": [
+          {
+            "expr": "sum by (mode) (rate(node_cpu_seconds_total{instance=~\"$instance\", mode=~\"$mode\"}[5m]))",
+            "legend": "{{mode}}"
+          }
+        ],
+        "unit": "percentunit",
+        "grid": {
+          "x": 0,
+          "y": 5,
+          "w": 12,
+          "h": 8
+        }
+      },
+      {
+        "id": 6,
+        "title": "Memory",
+        "type": "timeseries",
+        "queries": [
+          {
+            "expr": "node_memory_MemTotal_bytes{instance=~\"$instance\"}",
+            "legend": "total"
+          },
+          {
+            "expr": "node_memory_MemAvailable_bytes{instance=~\"$instance\"}",
+            "legend": "available"
+          }
+        ],
+        "unit": "bytes",
+        "grid": {
+          "x": 12,
+          "y": 5,
+          "w": 12,
+          "h": 8
+        }
+      },
+      {
+        "id": 8,
+        "title": "Network received",
+        "type": "timeseries",
+        "queries": [
+          {
+            "expr": "sum by (device) (rate(node_network_receive_bytes_total[5m]))",
+            "legend": "{{device}}"
+          }
+        ],
+        "unit": "Bps",
+        "grid": {
+          "x": 0,
+          "y": 14,
+          "w": 12,
+          "h": 7
+        }
+      },
+      {
+        "id": 9,
+        "title": "Traffic share",
+        "type": "text",
+        "content": "Grafana panel type \"piechart\" is not supported in Studio yet; its queries are kept.",
+        "queries": [
+          {
+            "expr": "sum by (device) (node_network_receive_bytes_total)",
+            "legend": "{{device}}"
+          }
+        ],
+        "grid": {
+          "x": 12,
+          "y": 14,
+          "w": 12,
+          "h": 7
+        }
+      },
+      {
+        "id": 10,
+        "title": "Filesystems",
+        "type": "table",
+        "queries": [
+          {
+            "expr": "node_filesystem_size_bytes"
+          }
+        ],
+        "unit": "bytes",
+        "noValue": "-",
+        "grid": {
+          "x": 0,
+          "y": 21,
+          "w": 16,
+          "h": 8
+        }
+      },
+      {
+        "id": 11,
+        "title": "Hosts down",
+        "type": "stat",
+        "queries": [
+          {
+            "expr": "count(up{job=\"node\"} == 0)"
+          }
+        ],
+        "noValue": "0",
+        "grid": {
+          "x": 16,
+          "y": 21,
+          "w": 8,
+          "h": 8
+        }
+      },
+      {
+        "id": 12,
+        "title": "Notes",
+        "type": "text",
+        "content": "Ask **#infra** before rebooting a host.",
+        "grid": {
+          "x": 0,
+          "y": 29,
+          "w": 24,
+          "h": 3
+        }
+      }
+    ]
+  },
+  "warnings": [
+    "Variable \"filters\" of type \"adhoc\" is not supported; dropped.",
+    "Panel \"Traffic share\": Grafana type \"piechart\" has no Studio equivalent; imported as a text placeholder.",
+    "Panel \"Filesystems\": target B has no PromQL expression; dropped.",
+    "$__rate_interval and $__interval were replaced by a fixed 5m; adjust the range in the queries if the step needs another."
+  ]
+}

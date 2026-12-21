@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use blok_domain::{BlokError, Span};
-use blok_engine::{TraceQuery, TraceRun, TraceSpan, TraceStore};
+use blok_engine::{ExternalSpan, TraceQuery, TraceRun, TraceSpan, TraceStore};
 use sqlx::AssertSqlSafe;
 use sqlx::{AnyConnection, Connection, Row};
 
@@ -147,15 +147,22 @@ impl SqlStore {
 type SpanRow<'a> = (&'a str, &'a str, u64);
 
 /// A batch's runs and spans. A run saved twice keeps its last save, since one statement cannot
-/// update a row twice; spans keep the order they were saved in.
-fn split(rows: &[TraceRow]) -> (Vec<&TraceRun>, Vec<SpanRow<'_>>) {
-    let mut runs: Vec<&TraceRun> = Vec::new();
+/// update a row twice, but the trace of its first (CLOUD-15); spans keep the order they were
+/// saved in.
+fn split(rows: &[TraceRow]) -> (Vec<TraceRun>, Vec<SpanRow<'_>>) {
+    let mut runs: Vec<TraceRun> = Vec::new();
     let mut spans = Vec::new();
     for row in rows {
         match row {
             TraceRow::Run(run) => match runs.iter_mut().find(|saved| saved.run_id == run.run_id) {
-                Some(saved) => *saved = run,
-                None => runs.push(run),
+                Some(saved) => {
+                    let trace_id = saved.trace_id.take().or_else(|| run.trace_id.clone());
+                    let parent = saved.parent_span_id.take();
+                    *saved = run.clone();
+                    saved.trace_id = trace_id;
+                    saved.parent_span_id = parent.or_else(|| run.parent_span_id.clone());
+                }
+                None => runs.push(run.clone()),
             },
             TraceRow::Span {
                 run_id,
@@ -168,7 +175,7 @@ fn split(rows: &[TraceRow]) -> (Vec<&TraceRun>, Vec<SpanRow<'_>>) {
 }
 
 /// `($1, $2), ($3, $4)`: `rows` tuples of `width` parameters each.
-fn placeholders(rows: usize, width: usize) -> String {
+pub(crate) fn placeholders(rows: usize, width: usize) -> String {
     let tuple = |row: usize| {
         let params: Vec<String> = (1..=width)
             .map(|col| format!("${}", row * width + col))
@@ -203,20 +210,24 @@ async fn lock_runs(conn: &mut AnyConnection, spans: &[SpanRow<'_>]) -> Result<()
     Ok(())
 }
 
-async fn insert_runs(conn: &mut AnyConnection, runs: &[&TraceRun]) -> Result<(), BlokError> {
+async fn insert_runs(conn: &mut AnyConnection, runs: &[TraceRun]) -> Result<(), BlokError> {
     if runs.is_empty() {
         return Ok(());
     }
+    // A resumed run keeps the trace of its first execution (CLOUD-15).
     let sql = format!(
         "INSERT INTO blok_trace_runs
-            (run_id, workflow_id, ok, error_code, duration_ms, started_at_ms)
+            (run_id, workflow_id, ok, error_code, duration_ms, started_at_ms, trace_id,
+             parent_span_id)
          VALUES {}
          ON CONFLICT (run_id) DO UPDATE SET
             workflow_id = EXCLUDED.workflow_id,
             ok = EXCLUDED.ok,
             error_code = EXCLUDED.error_code,
-            duration_ms = EXCLUDED.duration_ms",
-        placeholders(runs.len(), 6)
+            duration_ms = EXCLUDED.duration_ms,
+            trace_id = COALESCE(blok_trace_runs.trace_id, EXCLUDED.trace_id),
+            parent_span_id = COALESCE(blok_trace_runs.parent_span_id, EXCLUDED.parent_span_id)",
+        placeholders(runs.len(), 8)
     );
     let mut query = sqlx::query(AssertSqlSafe(sql)).persistent(false);
     for run in runs {
@@ -226,7 +237,9 @@ async fn insert_runs(conn: &mut AnyConnection, runs: &[&TraceRun]) -> Result<(),
             .bind(i64::from(run.ok))
             .bind(run.error_code.as_deref())
             .bind(run.duration_ms)
-            .bind(to_i64(run.started_at_ms));
+            .bind(to_i64(run.started_at_ms))
+            .bind(run.trace_id.as_deref())
+            .bind(run.parent_span_id.as_deref());
     }
     query
         .execute(&mut *conn)
@@ -243,7 +256,7 @@ async fn insert_runs(conn: &mut AnyConnection, runs: &[&TraceRun]) -> Result<(),
 /// empty workflow id.
 async fn ensure_runs(
     conn: &mut AnyConnection,
-    runs: &[&TraceRun],
+    runs: &[TraceRun],
     spans: &[SpanRow<'_>],
 ) -> Result<(), BlokError> {
     let mut seen: std::collections::HashSet<&str> =
@@ -335,6 +348,8 @@ impl TraceStore for SqlStore {
         let ok_val = i64::from(query.ok.unwrap_or(false));
         let has_id = i64::from(query.run_id.is_some());
         let id_val = query.run_id.as_deref().unwrap_or("");
+        let has_trace = i64::from(query.trace_id.is_some());
+        let trace_val = query.trace_id.as_deref().unwrap_or("");
         let limit = if query.limit > 0 {
             i64::from(query.limit)
         } else {
@@ -342,13 +357,15 @@ impl TraceStore for SqlStore {
         };
 
         let rows = sqlx::query(
-            "SELECT run_id, workflow_id, ok, error_code, duration_ms, started_at_ms
+            "SELECT run_id, workflow_id, ok, error_code, duration_ms, started_at_ms, trace_id,
+                    parent_span_id
              FROM blok_trace_runs
              WHERE ($1 = 0 OR workflow_id = $2)
                AND ($3 = 0 OR ok = $4)
                AND ($5 = 0 OR run_id = $6)
+               AND ($7 = 0 OR trace_id = $8)
              ORDER BY started_at_ms DESC, run_id ASC
-             LIMIT $7",
+             LIMIT $9",
         )
         .bind(has_wf)
         .bind(wf_val)
@@ -356,37 +373,13 @@ impl TraceStore for SqlStore {
         .bind(ok_val)
         .bind(has_id)
         .bind(id_val)
+        .bind(has_trace)
+        .bind(trace_val)
         .bind(limit)
         .fetch_all(&mut *self.conn().await?)
         .await
         .map_err(|e| map_sql_err("trace.query_runs", &e))?;
-
-        rows.iter()
-            .map(|r| {
-                let ok_int: i64 = r
-                    .try_get("ok")
-                    .map_err(|e| map_sql_err("trace.query_runs.ok", &e))?;
-                Ok(TraceRun {
-                    run_id: r
-                        .try_get("run_id")
-                        .map_err(|e| map_sql_err("trace.query_runs.id", &e))?,
-                    workflow_id: r
-                        .try_get("workflow_id")
-                        .map_err(|e| map_sql_err("trace.query_runs.wf", &e))?,
-                    ok: ok_int != 0,
-                    error_code: r
-                        .try_get("error_code")
-                        .map_err(|e| map_sql_err("trace.query_runs.err", &e))?,
-                    duration_ms: r
-                        .try_get("duration_ms")
-                        .map_err(|e| map_sql_err("trace.query_runs.dur", &e))?,
-                    started_at_ms: from_i64(
-                        r.try_get("started_at_ms")
-                            .map_err(|e| map_sql_err("trace.query_runs.start", &e))?,
-                    ),
-                })
-            })
-            .collect()
+        rows.iter().map(trace_run).collect()
     }
 
     async fn get_spans(&self, run_id: &str) -> Result<Vec<TraceSpan>, BlokError> {
@@ -420,6 +413,33 @@ impl TraceStore for SqlStore {
             })
             .collect()
     }
+
+    async fn save_external_spans(&self, spans: &[ExternalSpan]) -> Result<(), BlokError> {
+        crate::outside_spans::insert(self, spans).await
+    }
+
+    async fn external_spans(
+        &self,
+        trace_id: &str,
+        limit: u32,
+    ) -> Result<Vec<ExternalSpan>, BlokError> {
+        crate::outside_spans::list(self, trace_id, limit).await
+    }
+}
+
+fn trace_run(r: &sqlx::any::AnyRow) -> Result<TraceRun, BlokError> {
+    let col = |e: sqlx::Error| map_sql_err("trace.query_runs.row", &e);
+    let ok_int: i64 = r.try_get("ok").map_err(col)?;
+    Ok(TraceRun {
+        run_id: r.try_get("run_id").map_err(col)?,
+        workflow_id: r.try_get("workflow_id").map_err(col)?,
+        ok: ok_int != 0,
+        error_code: r.try_get("error_code").map_err(col)?,
+        duration_ms: r.try_get("duration_ms").map_err(col)?,
+        started_at_ms: from_i64(r.try_get("started_at_ms").map_err(col)?),
+        trace_id: r.try_get("trace_id").map_err(col)?,
+        parent_span_id: r.try_get("parent_span_id").map_err(col)?,
+    })
 }
 
 /// The trace writer since boot, for `/metrics` (ADR 0031).
@@ -738,6 +758,8 @@ mod tests {
             error_code: None,
             duration_ms: 4.0,
             started_at_ms: 1,
+            trace_id: None,
+            parent_span_id: None,
         };
         store.save_run(&run).await.unwrap();
         store.save_span(&span("run_lost", "b")).await.unwrap();

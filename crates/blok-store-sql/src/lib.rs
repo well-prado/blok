@@ -16,6 +16,7 @@ macro_rules! eprintln {
 }
 
 mod admin;
+mod alerts;
 mod app_migrations;
 mod describe;
 mod dispatch;
@@ -27,6 +28,7 @@ mod journal;
 mod kv;
 mod leases;
 mod metadata;
+mod outside_spans;
 mod realtime;
 mod retention;
 mod schema;

@@ -50,6 +50,9 @@ pub struct ServerConfig {
     pub public_openapi: bool,
     /// Bearer a Prometheus scraper sends for `/metrics` (`BLOK_METRICS_TOKEN`).
     pub metrics_token: Option<Secret>,
+    /// Bearer an outside service (or its collector) sends to post OTLP spans to `/v1/traces`
+    /// (`BLOK_OTLP_INGEST_TOKEN`, CLOUD-15); a `blok:studio` token is taken too.
+    pub otlp_ingest_token: Option<Secret>,
     /// Production: `nosniff`, `SAMEORIGIN`, referrer policy and HSTS on responses that set none.
     pub security_headers: bool,
     /// Behind an edge (`BLOK_ORIGIN_SECRET`): only requests with the edge's secret header pass.
@@ -75,6 +78,7 @@ impl Default for ServerConfig {
             operator_endpoints_require_auth: false,
             public_openapi: false,
             metrics_token: None,
+            otlp_ingest_token: None,
             security_headers: false,
             origin_secret: None,
             plain_http_cookies: false,
@@ -123,6 +127,7 @@ pub struct BlokServerBuilder {
     contracts: Arc<Vec<NodeContract>>,
     shapes: Arc<BTreeMap<String, WorkflowShape>>,
     studio_dist_dir: Option<PathBuf>,
+    dashboards_dir: Option<PathBuf>,
     public_dir: Option<PathBuf>,
     cors_origins: Vec<String>,
     env: BTreeMap<String, String>,
@@ -140,6 +145,7 @@ pub struct BlokServerBuilder {
     runtime_manager: Arc<RuntimeManager>,
     project_runtimes: ProjectRuntimeConfig,
     binary_probe: Arc<dyn HostBinaryProbe>,
+    edge: Option<Arc<dyn crate::studio_api::edge::EdgeStatus>>,
 }
 
 impl std::fmt::Debug for BlokServerBuilder {
@@ -166,6 +172,7 @@ impl BlokServerBuilder {
             contracts: Arc::default(),
             shapes: shapes.into(),
             studio_dist_dir: None,
+            dashboards_dir: None,
             public_dir: None,
             cors_origins: Vec::new(),
             env: BTreeMap::new(),
@@ -183,6 +190,7 @@ impl BlokServerBuilder {
             runtime_manager: Arc::new(RuntimeManager::with_builtin_catalog()),
             project_runtimes: ProjectRuntimeConfig::default(),
             binary_probe: Arc::new(SystemBinaryProbe::new()),
+            edge: None,
         }
     }
 
@@ -196,8 +204,20 @@ impl BlokServerBuilder {
         self
     }
 
+    /// The edge in front of the app, shown by Studio's edge panel (`/__blok/api/edge`).
+    pub fn edge_status(mut self, edge: Arc<dyn crate::studio_api::edge::EdgeStatus>) -> Self {
+        self.edge = Some(edge);
+        self
+    }
+
     pub fn studio_dist_dir(mut self, dir: PathBuf) -> Self {
         self.studio_dist_dir = Some(dir);
+        self
+    }
+
+    /// The app's `dashboards/` folder, which Studio reads at `/__blok/api/dashboards` (CLOUD-12).
+    pub fn dashboards_dir(mut self, dir: PathBuf) -> Self {
+        self.dashboards_dir = Some(dir);
         self
     }
 
@@ -311,6 +331,10 @@ impl BlokServerBuilder {
                 .assert_project_ready(&self.project_runtimes, self.binary_probe.as_ref())?;
         }
         let bindings = self.resolve_http_bindings()?;
+        // An app route on `/v1/traces` keeps it; ingest stays on `/__blok/otlp/v1/traces`.
+        let standard_ingest = !bindings
+            .iter()
+            .any(|b| b.path == crate::otlp_ingest::INGEST_PATH);
         let bindings_count = bindings.len();
         let edge = self.edge();
         let wf_count = self.workflows.len();
@@ -356,6 +380,9 @@ impl BlokServerBuilder {
                     "server",
                     ErrorCategory::Configuration,
                 ));
+            }
+            if let Some(ingest) = self.ingest_router(standard_ingest) {
+                router = router.merge(ingest);
             }
             router = router.merge(studio_router(self.into_studio_state()));
         }
@@ -420,6 +447,25 @@ impl BlokServerBuilder {
             state,
             operator::require_operator,
         ))
+    }
+
+    /// OTLP trace ingest (CLOUD-15), with Studio and a trace store: open in dev like Studio, and
+    /// under the operator guard in production, where `BLOK_OTLP_INGEST_TOKEN` or a `blok:studio`
+    /// token is needed.
+    fn ingest_router(&self, standard: bool) -> Option<Router> {
+        let store = Arc::clone(self.trace_store.as_ref()?);
+        let router = crate::otlp_ingest::ingest_router(store, standard);
+        if !self.config.operator_endpoints_require_auth {
+            return Some(router);
+        }
+        let state = Arc::new(OperatorGuard {
+            authenticator: self.authenticator.clone(),
+            scrape_token: self.config.otlp_ingest_token.clone(),
+        });
+        Some(router.layer(middleware::from_fn_with_state(
+            state,
+            operator::require_operator,
+        )))
     }
 
     fn resolve_http_bindings(&self) -> Result<Vec<HttpBinding>, BlokError> {
@@ -553,6 +599,7 @@ impl BlokServerBuilder {
             workflows: self.workflows,
             contracts: self.contracts,
             studio_dist_dir: self.studio_dist_dir,
+            dashboards_dir: self.dashboards_dir,
             clock: self.clock,
             trace_store: self.trace_store,
             metadata_store: self.metadata_store,
@@ -564,6 +611,7 @@ impl BlokServerBuilder {
             cached_runtimes: Arc::new(OnceLock::new()),
             authenticator: self.authenticator,
             require_auth: self.config.studio_require_auth,
+            edge: self.edge,
         }
     }
 }

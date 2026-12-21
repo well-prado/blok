@@ -1,7 +1,8 @@
 //! Retention (ADR 0029): deletes what a project no longer needs, in small batches, so no lock is
 //! held long:
 //! - finished runs older than the retention age, with every row keyed by their id;
-//! - traces of runs with no journal (`"durable": false`) older than the age;
+//! - traces of runs with no journal (`"durable": false`) older than the age, and spans outside
+//!   services sent (CLOUD-15) received before it, counted with them;
 //! - stored plans no run references, once a newer plan of their workflow exists;
 //! - idempotency rows past their expiry, and the expired rows of the concurrency nodes' tables
 //!   (`blok_locks`, `blok_limits`, `blok_once`, `blok_counters`), counted with them.
@@ -41,6 +42,12 @@ const UNJOURNALED_TRACES: &str = "DELETE FROM blok_trace_runs WHERE run_id IN (
     WHERE t.started_at_ms < $1
       AND NOT EXISTS (SELECT 1 FROM blok_runs r WHERE r.run_id = t.run_id)
     LIMIT $2) RETURNING run_id";
+
+/// Spans outside services sent (CLOUD-15) received before `$1`.
+const OLD_OUTSIDE_SPANS: &str = "DELETE FROM blok_trace_external_spans
+    WHERE (trace_id, span_id) IN (
+        SELECT trace_id, span_id FROM blok_trace_external_spans
+        WHERE received_at_ms < $1 LIMIT $2)";
 
 const UNUSED_PLANS: &str = "DELETE FROM blok_workflow_plans WHERE plan_hash IN (
     SELECT p.plan_hash FROM blok_workflow_plans p
@@ -138,9 +145,10 @@ impl SqlStore {
             .await?;
         // A durable run's trace went with its run; these are runs with no journal row.
         let traces = self.delete_batch(UNJOURNALED_TRACES, cutoff).await?;
+        let outside = self.delete_rows(OLD_OUTSIDE_SPANS, cutoff).await?;
         Ok(RetentionReport {
             runs,
-            traces,
+            traces: traces + outside,
             plans: self.delete_unused_plans(cutoff).await?,
             idempotency: self.delete_expired_idempotency(to_i64(now_ms)).await?,
         })
@@ -163,6 +171,17 @@ impl SqlStore {
         }
         tx.commit().await.map_err(err)?;
         Ok(u64::try_from(ids.len()).unwrap_or(u64::MAX))
+    }
+
+    /// One batch of `delete` (`$1` the cutoff, `$2` the batch size); returns the rows it deleted.
+    async fn delete_rows(&self, delete: &str, cutoff: i64) -> Result<u64, BlokError> {
+        sqlx::query(AssertSqlSafe(delete))
+            .bind(cutoff)
+            .bind(to_i64(RETENTION_BATCH))
+            .execute(&mut *self.conn().await?)
+            .await
+            .map(|done| done.rows_affected())
+            .map_err(|e| map_sql_err("retention.rows", &e))
     }
 
     /// Plans no run references. The newest plan of each workflow stays, and an engine renews a plan
@@ -293,8 +312,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        EXPIRED_IDEMPOTENCY, EXPIRED_KEYS, LEASE, LEASE_MS, UNJOURNALED_TRACES, UNUSED_PLANS,
-        finished_runs,
+        EXPIRED_IDEMPOTENCY, EXPIRED_KEYS, LEASE, LEASE_MS, OLD_OUTSIDE_SPANS, UNJOURNALED_TRACES,
+        UNUSED_PLANS, finished_runs,
     };
     use crate::store::{SqlStore, now_ms};
 
@@ -339,6 +358,36 @@ mod tests {
         );
     }
 
+    /// CLOUD-15: outside spans go once they were received before the cutoff.
+    #[tokio::test]
+    async fn retention_deletes_outside_spans_received_before_the_age() {
+        use blok_engine::{ExternalSpan, TraceStore};
+        let store = SqlStore::in_memory_sqlite().await.unwrap();
+        let span = |id: &str, received_at_ms: u64| ExternalSpan {
+            trace_id: "4bf92f3577b34da6a3ce929d0e0e4736".to_owned(),
+            span_id: id.to_owned(),
+            parent_span_id: None,
+            service: "inventory".to_owned(),
+            name: "GET /stock".to_owned(),
+            kind: 2,
+            start_unix_nano: 1,
+            end_unix_nano: 2,
+            status_code: 0,
+            status_message: None,
+            attributes: serde_json::Map::new(),
+            received_at_ms,
+        };
+        let spans = [span("aaaaaaaaaaaaaaaa", 10), span("bbbbbbbbbbbbbbbb", 100)];
+        store.save_external_spans(&spans).await.unwrap();
+        let report = store.retention_pass(50, 50).await.unwrap();
+        assert_eq!(report.traces, 1);
+        let left = store
+            .external_spans("4bf92f3577b34da6a3ce929d0e0e4736", 10)
+            .await
+            .unwrap();
+        assert_eq!(left, [spans[1].clone()]);
+    }
+
     /// Every batch searches an index; none scans a table that grows with traffic.
     #[tokio::test]
     async fn sqlite_retention_reads_through_indexes() {
@@ -346,6 +395,7 @@ mod tests {
         for (text, index) in [
             (finished_runs(false).as_str(), "blok_runs_finished"),
             (UNJOURNALED_TRACES, "idx_blok_trace_runs_started"),
+            (OLD_OUTSIDE_SPANS, "blok_trace_external_spans_age"),
             (UNUSED_PLANS, "blok_runs_plan"),
             (EXPIRED_IDEMPOTENCY, "idx_blok_idempotency_exp"),
             (EXPIRED_KEYS[0], "blok_locks_expiry"),

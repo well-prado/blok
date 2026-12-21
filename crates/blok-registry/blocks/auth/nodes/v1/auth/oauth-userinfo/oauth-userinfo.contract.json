@@ -1,0 +1,63 @@
+{
+  "id": "auth/oauth-userinfo@1",
+  "description": "The provider's userinfo endpoint (GET /oauth/userinfo, OIDC Core \u00a75.3): reads Authorization: Bearer with an access token this provider signed (typ at+jwt, not expired, scope openid) and answers sub, and email and email_verified with the email scope.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "authorization": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 4096
+      }
+    },
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "sub": {
+        "type": "string"
+      },
+      "email": {
+        "type": "string"
+      },
+      "email_verified": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "sub"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_token",
+    "insufficient_scope",
+    "oauth_not_configured"
+  ],
+  "errorMeanings": {
+    "oauth_not_configured": "The oauth connection lacks issuer or a 32-byte secret, or a key was sealed with another secret; nothing was done."
+  },
+  "effects": [
+    "db.read"
+  ],
+  "connections": {
+    "oauth": {
+      "provider": "oauth"
+    }
+  },
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "jwt/verify@1",
+      "auth/profile@1"
+    ],
+    "why": "jwt/verify@1 takes the keys as input, and the published key set lives in sealed rows only this module reads; the claims depend on the token's scope."
+  }
+}

@@ -20,7 +20,7 @@ before creating or editing nodes, workflows, or runtimes.
 
 | If the app needs… | Use this ready-made module | Command | Nodes & HTTP routes included |
 |---|---|---|---|
-| Login, sessions, `/auth/me`, RBAC guard | `@blok/auth` | `blokctl add block @blok/auth --db sql` | `auth/verify-credentials@2` (email + password, and the TOTP code once a user turns it on; `@1` stays for older workflows and refuses such a user), `auth/issue-session@1` (a session for a user a code, link or provider verified), `auth/profile@1` · `POST /auth/login`, `GET /auth/me`; `--with code,magic-link,api-keys,totp,oidc,passkeys` adds those modes (passkeys: WebAuthn, rpId and origins from `BLOK_PUBLIC_WEBAUTHN_RP_ID`, `BLOK_PUBLIC_WEBAUTHN_ORIGINS`) |
+| Login, sessions, `/auth/me`, RBAC guard | `@blok/auth` | `blokctl add block @blok/auth --db sql` | `auth/verify-credentials@2` (email + password, and the TOTP code once a user turns it on; `@1` stays for older workflows and refuses such a user), `auth/issue-session@1` (a session for a user a code, link or provider verified), `auth/profile@1` · `POST /auth/login`, `GET /auth/me`; `--with code,magic-link,api-keys,totp,oidc,passkeys` adds those modes (passkeys: WebAuthn, rpId and origins from `BLOK_PUBLIC_WEBAUTHN_RP_ID`, `BLOK_PUBLIC_WEBAUTHN_ORIGINS`); `--with provider` makes the app an OpenID Connect provider for your other apps (single sign-on: `/.well-known/openid-configuration`, `/oauth/authorize` with PKCE S256, `/oauth/token` with code, refresh and device grants, ES256 keys rotated daily by cron without signing anyone out; connection `oauth` with `issuer` and a 32-byte `secret`; clients added with `blokctl run workflows/auth/oauth-client-add@1`; its sign-in page must honour `?returnTo=`) |
 | Checkout & invoices | `@blok/billing` | `blokctl add block @blok/billing --db sql` | `billing/record-invoice@1` · `POST /billing/checkout` |
 | User notifications by preference (in-app inbox, e-mail, SMS, push, chat) | `@blok/notifications` | `blokctl add block @blok/notifications --db sql` | `notifications/send@1` (channels each user accepted per type), `notifications/preferences@1`, `notifications/inbox@1`, `notifications/record-delivery@1` · `POST /notifications` (`workflows/notifications/notify@1`, also a step), `GET /notifications`, `POST /notifications/read`, `GET`/`PUT /notifications/preferences`, `PUT /notifications/defaults`; the app sends each channel in `workflows/notifications/deliver-<channel>@1`; 3.x `notifications/dispatch@1` · `POST /notifications/send` kept |
 | File uploads / presigned URLs | `@blok/storage` | `blokctl add block @blok/storage --db s3` | `storage/presign-upload@1` · `POST /storage/presign` |
@@ -112,10 +112,11 @@ blokctl dev --port 3000    # Local dev: HTTP + OpenAPI + MCP + Studio (/__blok) 
 blokctl dev --vm           # Same, with every language's workers in a microVM built like the production image (macOS on Apple Silicon or Linux; fetches libkrun once)
 blokctl dev --workers      # Same, and runs queued jobs, crons and durable retries (as serve --workers)
 blokctl serve --port 8080  # Production/Serverless: JWT with exp (BLOK_JWT_SECRET or BLOK_JWT_JWKS_URL), DATABASE_URL, SIGTERM drain, /ready
+blokctl edge --config edge.json  # BLOK's edge for several apps (TLS by SNI, routes by host, :80 -> https, watched file swapped atomically, SO_REUSEPORT + SIGTERM drain); blok.json "edge": { "domains", "certs" } puts it in front of `serve` (:443/:80), Studio shows it, `check` validates it
 blokctl migrate new <name> # Write migrations/NNNN_<name>.sql; `blokctl migrate up|status` applies or lists them
 blokctl build              # Compile polyglot workers into .blok/build/<lang>/ without serving
 blokctl deploy init --target keda|cloudrun|fly|aws-lambda|azure  # Multi-stage Dockerfile (workers prebuilt per language) + scale-to-zero manifests
-blokctl obs list && blokctl obs add metrics|logging|tracing|alerting|dashboards|stack [--tier lite|full]
+blokctl obs list && blokctl obs add metrics|logging|tracing|alerting|dashboards|stack [--tier lite|full]  # dashboards --backend blok: dashboards/blok-overview.json drawn by Studio; `blokctl obs import-grafana <file.json>` converts a Grafana dashboard
 blokctl monitor --host http://127.0.0.1:3000 [--once]      # Live terminal monitor (runs, latency, Prometheus /metrics)
 ```
 "#;
@@ -156,7 +157,7 @@ blokctl migrate new <name> && blokctl migrate up|status  # App tables in migrati
 blokctl deps add <node id> <package>[@version] && blokctl deps lock|ls  # Go/Rust/Ruby/PHP/Java/Kotlin/Elixir/C#/Dart/Swift packages: uses.packages in the contract, locks in locks/<lang>/ (ADR 0042)
 blokctl build                                            # Compile polyglot workers ahead of time
 blokctl deploy init --target keda|cloudrun|fly|aws-lambda|azure # Generate Dockerfile (workers prebuilt) + scale-to-zero manifests
-blokctl obs add metrics|logging|tracing|alerting|dashboards|stack [--tier lite|full]
+blokctl obs add metrics|logging|tracing|alerting|dashboards|stack [--tier lite|full]  # `obs import-grafana <file.json>`: Grafana dashboard → dashboards/<name>.json for Studio
 blokctl monitor --host http://127.0.0.1:3000 [--once]     # Real-time terminal monitor
 ```
 

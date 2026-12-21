@@ -129,13 +129,14 @@ macro_rules! auth_files {
 
 /// What `@blok/auth` ejects with the `sql` and `drizzle` adapters: rows in the project database
 /// (`ctx.sql`), tables from its migrations. The optional modes' files are listed in
-/// `block_features` (`--with code,magic-link,api-keys,totp,oidc,passkeys`).
+/// `block_features` (`--with code,magic-link,api-keys,totp,oidc,passkeys,provider`).
 const AUTH_FILES: &[(&str, &str)] = auth_files![
     "migrations/blok_auth.sql",
     "migrations/blok_auth_3.sql",
     "migrations/blok_auth_3_1.sql",
     "migrations/blok_auth_3_2.sql",
     "migrations/blok_auth_3_3.sql",
+    "migrations/blok_auth_3_4.sql",
     "nodes/v1/auth/lib/module.json",
     "nodes/v1/auth/lib/lib.mjs",
     "nodes/v1/auth/verify-credentials/verify-credentials.contract.json",
@@ -249,6 +250,53 @@ const AUTH_FILES: &[(&str, &str)] = auth_files![
     "workflows/v1/auth/passkey-delete/passkey-delete.json",
     "queries/auth/passkeys.sql",
     "queries/auth/passkey-delete.sql",
+    // --with provider (an OpenID Connect provider for other apps, ADR 0054 of BLOK Cloud)
+    "nodes/v1/auth/lib/oauth.mjs",
+    "nodes/v1/auth/oauth-discovery/oauth-discovery.contract.json",
+    "nodes/v1/auth/oauth-discovery/oauth-discovery.mjs",
+    "nodes/v1/auth/oauth-discovery/oauth-discovery.test.json",
+    "nodes/v1/auth/oauth-jwks/oauth-jwks.contract.json",
+    "nodes/v1/auth/oauth-jwks/oauth-jwks.mjs",
+    "nodes/v1/auth/oauth-jwks/oauth-jwks.test.json",
+    "nodes/v1/auth/oauth-authorize/oauth-authorize.contract.json",
+    "nodes/v1/auth/oauth-authorize/oauth-authorize.mjs",
+    "nodes/v1/auth/oauth-authorize/oauth-authorize.test.json",
+    "nodes/v1/auth/oauth-token/oauth-token.contract.json",
+    "nodes/v1/auth/oauth-token/oauth-token.mjs",
+    "nodes/v1/auth/oauth-token/oauth-token.test.json",
+    "nodes/v1/auth/oauth-userinfo/oauth-userinfo.contract.json",
+    "nodes/v1/auth/oauth-userinfo/oauth-userinfo.mjs",
+    "nodes/v1/auth/oauth-userinfo/oauth-userinfo.test.json",
+    "nodes/v1/auth/oauth-device-start/oauth-device-start.contract.json",
+    "nodes/v1/auth/oauth-device-start/oauth-device-start.mjs",
+    "nodes/v1/auth/oauth-device-start/oauth-device-start.test.json",
+    "nodes/v1/auth/oauth-device-approve/oauth-device-approve.contract.json",
+    "nodes/v1/auth/oauth-device-approve/oauth-device-approve.mjs",
+    "nodes/v1/auth/oauth-device-approve/oauth-device-approve.test.json",
+    "nodes/v1/auth/oauth-logout/oauth-logout.contract.json",
+    "nodes/v1/auth/oauth-logout/oauth-logout.mjs",
+    "nodes/v1/auth/oauth-logout/oauth-logout.test.json",
+    "nodes/v1/auth/oauth-revoke/oauth-revoke.contract.json",
+    "nodes/v1/auth/oauth-revoke/oauth-revoke.mjs",
+    "nodes/v1/auth/oauth-revoke/oauth-revoke.test.json",
+    "nodes/v1/auth/oauth-client-add/oauth-client-add.contract.json",
+    "nodes/v1/auth/oauth-client-add/oauth-client-add.mjs",
+    "nodes/v1/auth/oauth-client-add/oauth-client-add.test.json",
+    "nodes/v1/auth/oauth-rotate-keys/oauth-rotate-keys.contract.json",
+    "nodes/v1/auth/oauth-rotate-keys/oauth-rotate-keys.mjs",
+    "nodes/v1/auth/oauth-rotate-keys/oauth-rotate-keys.test.json",
+    "workflows/v1/auth/oauth-discovery/oauth-discovery.json",
+    "workflows/v1/auth/oauth-jwks/oauth-jwks.json",
+    "workflows/v1/auth/oauth-authorize/oauth-authorize.json",
+    "workflows/v1/auth/oauth-token/oauth-token.json",
+    "workflows/v1/auth/oauth-userinfo/oauth-userinfo.json",
+    "workflows/v1/auth/oauth-device-authorization/oauth-device-authorization.json",
+    "workflows/v1/auth/oauth-device/oauth-device.json",
+    "workflows/v1/auth/oauth-device-approve/oauth-device-approve.json",
+    "workflows/v1/auth/oauth-logout/oauth-logout.json",
+    "workflows/v1/auth/oauth-revoke/oauth-revoke.json",
+    "workflows/v1/auth/oauth-client-add/oauth-client-add.json",
+    "workflows/v1/auth/oauth-rotate-keys/oauth-rotate-keys.json",
 ];
 
 /// The `memory` adapter's files: handlers that open their own SQLite file (`.blok/blocks.sqlite`).
@@ -316,6 +364,7 @@ const AUTH_MEMORY_EMPTY: &[&str] = &[
     "migrations/blok_auth_3_1.sql",
     "migrations/blok_auth_3_2.sql",
     "migrations/blok_auth_3_3.sql",
+    "migrations/blok_auth_3_4.sql",
 ];
 
 fn auth_block_template(version: &str) -> BlockTemplate {
@@ -324,7 +373,7 @@ fn auth_block_template(version: &str) -> BlockTemplate {
             "@blok/auth",
             "auth",
             version,
-            "Authentication modular block: login, refresh, /auth/me and auth/issue-session@1; --with code,magic-link,api-keys,totp,oidc,passkeys adds those sign-in modes.",
+            "Authentication modular block: login, refresh, /auth/me and auth/issue-session@1; --with code,magic-link,api-keys,totp,oidc,passkeys adds those sign-in modes; --with provider makes the app an OpenID Connect provider for other apps (SSO).",
         ),
         &["memory", "sql", "drizzle"],
         AUTH_FILES,
@@ -1381,10 +1430,10 @@ mod tests {
                 }
             }
         }
-        // sql + drizzle: auth 24 nodes x2; sql: billing, webhooks; notifications 5 nodes;
+        // sql + drizzle: auth 34 nodes x2 (10 of them the OpenID Connect provider's); sql: billing, webhooks; notifications 5 nodes;
         // sql + nats: queue x2; sql + drizzle: teams x2; ledger 5 nodes x2; audit 5 nodes x2;
         // flags 3 nodes x2; privacy 3 nodes x2.
-        assert_eq!(host_sql_variants, 48 + 2 + 5 + 2 + 2 + 10 + 10 + 6 + 6);
+        assert_eq!(host_sql_variants, 68 + 2 + 5 + 2 + 2 + 10 + 10 + 6 + 6);
     }
 
     #[test]
@@ -1521,7 +1570,9 @@ mod tests {
                         continue;
                     }
                     let path = http["path"].as_str().unwrap_or_default();
-                    let guarded = if path.starts_with("/auth/") {
+                    // Sign-in and OAuth endpoints (a client authenticates in the request) are
+                    // rate limited; every other write needs a signed-in caller.
+                    let guarded = if path.starts_with("/auth/") || path.starts_with("/oauth/") {
                         http.get("rateLimit").is_some()
                     } else {
                         http.pointer("/auth/mode") == Some(&serde_json::json!("required"))

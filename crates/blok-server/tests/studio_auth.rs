@@ -291,3 +291,91 @@ async fn a_deploy_url_needs_the_bypass_while_production_stays_public() {
         StatusCode::UNAUTHORIZED
     );
 }
+
+/// CLOUD-15: `serve` takes outside spans on `/v1/traces` only with `BLOK_OTLP_INGEST_TOKEN` or a
+/// `blok:studio` token; JSON (gzip too) only, and a body past 4 MiB is refused.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn otlp_ingest_needs_its_token_or_an_operator_and_takes_json_only() {
+    let store = Arc::new(MemoryStore::new());
+    let (engine, shapes) = EngineBuilder::new().build().unwrap();
+    let app = BlokServerBuilder::new(Arc::new(engine), vec![], shapes)
+        .trace_store(Arc::clone(&store) as Arc<dyn TraceStore>)
+        .config(ServerConfig {
+            studio_require_auth: true,
+            enforce_runtime_readiness: false,
+            operator_endpoints_require_auth: true,
+            otlp_ingest_token: Some(blok_server::operator::Secret("ingest-me".to_owned())),
+            ..ServerConfig::default()
+        })
+        .authenticator(Arc::new(Tokens))
+        .build()
+        .unwrap()
+        .into_router();
+    let trace = "4bf92f3577b34da6a3ce929d0e0e4736";
+    let body = serde_json::json!({ "resourceSpans": [{ "scopeSpans": [{ "spans": [
+        { "traceId": trace, "spanId": "00f067aa0ba902b7", "name": "hop", "kind": 2,
+          "startTimeUnixNano": "1", "endTimeUnixNano": "2" }
+    ] }] }] })
+    .to_string();
+    let post =
+        |path: &str, token: Option<&str>, kind: &str, encoding: Option<&str>, body: Vec<u8>| {
+            let mut req = Request::post(path).header("content-type", kind);
+            if let Some(token) = token {
+                req = req.header("authorization", token);
+            }
+            if let Some(encoding) = encoding {
+                req = req.header("content-encoding", encoding);
+            }
+            let app = app.clone();
+            let req = req.body(Body::from(body)).unwrap();
+            async move { app.oneshot(req).await.unwrap().status() }
+        };
+    let json = "application/json";
+    let plain = body.clone().into_bytes();
+    for (path, token, expected) in [
+        ("/v1/traces", None, StatusCode::UNAUTHORIZED),
+        ("/v1/traces", Some("Bearer customer"), StatusCode::FORBIDDEN),
+        (
+            "/v1/traces",
+            Some("Bearer ingest-mf"),
+            StatusCode::UNAUTHORIZED,
+        ),
+        ("/v1/traces", Some("Bearer ingest-me"), StatusCode::OK),
+        (
+            "/__blok/otlp/v1/traces",
+            Some("Bearer operator"),
+            StatusCode::OK,
+        ),
+    ] {
+        let status = post(path, token, json, None, plain.clone()).await;
+        assert_eq!(status, expected, "{path} {token:?}");
+    }
+    let token = Some("Bearer ingest-me");
+    let protobuf = post(
+        "/v1/traces",
+        token,
+        "application/x-protobuf",
+        None,
+        plain.clone(),
+    )
+    .await;
+    assert_eq!(protobuf, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    let gzip = {
+        use std::io::Write as _;
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        enc.write_all(body.as_bytes()).unwrap();
+        enc.finish().unwrap()
+    };
+    assert_eq!(
+        post("/v1/traces", token, json, Some("gzip"), gzip).await,
+        StatusCode::OK
+    );
+    let huge = vec![b' '; 5 * 1024 * 1024];
+    assert_eq!(
+        post("/v1/traces", token, json, None, huge).await,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    let kept = store.external_spans(trace, 10).await.unwrap();
+    assert_eq!(kept.len(), 1, "the same span sent again is kept once");
+}

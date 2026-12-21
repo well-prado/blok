@@ -30,6 +30,16 @@ pub fn generated() -> Vec<(String, String)> {
             schema_page(name, &schema),
         ));
     }
+    // `alerts/rules.json` (CLOUD-16): its schema is the alerting crate's.
+    let alerts =
+        serde_json::to_string_pretty(&blok_alerting::rules_schema_v1()).unwrap_or_default();
+    out.push((
+        format!(
+            "schemas/v1/{}.schema.json",
+            blok_alerting::RULES_SCHEMA_NAME
+        ),
+        format!("{alerts}\n"),
+    ));
     out.push((
         "docs/reference/cli.md".to_owned(),
         cli_page(crate::Cli::command()),

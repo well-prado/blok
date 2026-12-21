@@ -13,6 +13,7 @@ import { Route as IndexRouteImport } from "./routes/index"
 import { Route as CatalogRouteRouteImport } from "./routes/catalog/route"
 import { Route as DashboardsRouteImport } from "./routes/dashboards"
 import { Route as DeploymentsRouteImport } from "./routes/deployments"
+import { Route as EdgeRouteImport } from "./routes/edge"
 import { Route as LogsRouteImport } from "./routes/logs"
 import { Route as MetricsRouteImport } from "./routes/metrics"
 import { Route as QueuesRouteImport } from "./routes/queues"
@@ -22,6 +23,7 @@ import { Route as StorybookRouteImport } from "./routes/storybook"
 import { Route as WebhooksRouteImport } from "./routes/webhooks"
 import { Route as CatalogIndexRouteImport } from "./routes/catalog/index"
 import { Route as CatalogPageRouteImport } from "./routes/catalog/$page"
+import { Route as DashboardsNameRouteImport } from "./routes/dashboards_.$name"
 import { Route as RunsIndexRouteImport } from "./routes/runs/index"
 import { Route as RunsRunIdRouteImport } from "./routes/runs/$runId"
 import { Route as RunsDiffRouteImport } from "./routes/runs/diff"
@@ -45,6 +47,11 @@ const DashboardsRoute = DashboardsRouteImport.update({
 const DeploymentsRoute = DeploymentsRouteImport.update({
   id: "/deployments",
   path: "/deployments",
+  getParentRoute: () => rootRouteImport,
+} as any)
+const EdgeRoute = EdgeRouteImport.update({
+  id: "/edge",
+  path: "/edge",
   getParentRoute: () => rootRouteImport,
 } as any)
 const LogsRoute = LogsRouteImport.update({
@@ -92,6 +99,11 @@ const CatalogPageRoute = CatalogPageRouteImport.update({
   path: "/$page",
   getParentRoute: () => CatalogRouteRoute,
 } as any)
+const DashboardsNameRoute = DashboardsNameRouteImport.update({
+  id: "/dashboards_/$name",
+  path: "/dashboards/$name",
+  getParentRoute: () => rootRouteImport,
+} as any)
 const RunsIndexRoute = RunsIndexRouteImport.update({
   id: "/runs/",
   path: "/runs/",
@@ -118,6 +130,7 @@ export interface FileRoutesByFullPath {
   "/catalog": typeof CatalogRouteRouteWithChildren
   "/dashboards": typeof DashboardsRoute
   "/deployments": typeof DeploymentsRoute
+  "/edge": typeof EdgeRoute
   "/logs": typeof LogsRoute
   "/metrics": typeof MetricsRoute
   "/queues": typeof QueuesRoute
@@ -126,6 +139,7 @@ export interface FileRoutesByFullPath {
   "/storybook": typeof StorybookRoute
   "/webhooks": typeof WebhooksRoute
   "/catalog/$page": typeof CatalogPageRoute
+  "/dashboards/$name": typeof DashboardsNameRoute
   "/runs/$runId": typeof RunsRunIdRoute
   "/runs/diff": typeof RunsDiffRoute
   "/workflows/$name": typeof WorkflowsNameRoute
@@ -136,6 +150,7 @@ export interface FileRoutesByTo {
   "/": typeof IndexRoute
   "/dashboards": typeof DashboardsRoute
   "/deployments": typeof DeploymentsRoute
+  "/edge": typeof EdgeRoute
   "/logs": typeof LogsRoute
   "/metrics": typeof MetricsRoute
   "/queues": typeof QueuesRoute
@@ -144,6 +159,7 @@ export interface FileRoutesByTo {
   "/storybook": typeof StorybookRoute
   "/webhooks": typeof WebhooksRoute
   "/catalog/$page": typeof CatalogPageRoute
+  "/dashboards/$name": typeof DashboardsNameRoute
   "/runs/$runId": typeof RunsRunIdRoute
   "/runs/diff": typeof RunsDiffRoute
   "/workflows/$name": typeof WorkflowsNameRoute
@@ -156,6 +172,7 @@ export interface FileRoutesById {
   "/catalog": typeof CatalogRouteRouteWithChildren
   "/dashboards": typeof DashboardsRoute
   "/deployments": typeof DeploymentsRoute
+  "/edge": typeof EdgeRoute
   "/logs": typeof LogsRoute
   "/metrics": typeof MetricsRoute
   "/queues": typeof QueuesRoute
@@ -164,6 +181,7 @@ export interface FileRoutesById {
   "/storybook": typeof StorybookRoute
   "/webhooks": typeof WebhooksRoute
   "/catalog/$page": typeof CatalogPageRoute
+  "/dashboards_/$name": typeof DashboardsNameRoute
   "/runs/$runId": typeof RunsRunIdRoute
   "/runs/diff": typeof RunsDiffRoute
   "/workflows/$name": typeof WorkflowsNameRoute
@@ -177,6 +195,7 @@ export interface FileRouteTypes {
     | "/catalog"
     | "/dashboards"
     | "/deployments"
+    | "/edge"
     | "/logs"
     | "/metrics"
     | "/queues"
@@ -185,6 +204,7 @@ export interface FileRouteTypes {
     | "/storybook"
     | "/webhooks"
     | "/catalog/$page"
+    | "/dashboards/$name"
     | "/runs/$runId"
     | "/runs/diff"
     | "/workflows/$name"
@@ -195,6 +215,7 @@ export interface FileRouteTypes {
     | "/"
     | "/dashboards"
     | "/deployments"
+    | "/edge"
     | "/logs"
     | "/metrics"
     | "/queues"
@@ -203,6 +224,7 @@ export interface FileRouteTypes {
     | "/storybook"
     | "/webhooks"
     | "/catalog/$page"
+    | "/dashboards/$name"
     | "/runs/$runId"
     | "/runs/diff"
     | "/workflows/$name"
@@ -214,6 +236,7 @@ export interface FileRouteTypes {
     | "/catalog"
     | "/dashboards"
     | "/deployments"
+    | "/edge"
     | "/logs"
     | "/metrics"
     | "/queues"
@@ -222,6 +245,7 @@ export interface FileRouteTypes {
     | "/storybook"
     | "/webhooks"
     | "/catalog/$page"
+    | "/dashboards_/$name"
     | "/runs/$runId"
     | "/runs/diff"
     | "/workflows/$name"
@@ -234,6 +258,7 @@ export interface RootRouteChildren {
   CatalogRouteRoute: typeof CatalogRouteRouteWithChildren
   DashboardsRoute: typeof DashboardsRoute
   DeploymentsRoute: typeof DeploymentsRoute
+  EdgeRoute: typeof EdgeRoute
   LogsRoute: typeof LogsRoute
   MetricsRoute: typeof MetricsRoute
   QueuesRoute: typeof QueuesRoute
@@ -241,6 +266,7 @@ export interface RootRouteChildren {
   SettingsRoute: typeof SettingsRoute
   StorybookRoute: typeof StorybookRoute
   WebhooksRoute: typeof WebhooksRoute
+  DashboardsNameRoute: typeof DashboardsNameRoute
   RunsRunIdRoute: typeof RunsRunIdRoute
   RunsDiffRoute: typeof RunsDiffRoute
   WorkflowsNameRoute: typeof WorkflowsNameRoute
@@ -275,6 +301,13 @@ declare module "@tanstack/react-router" {
       path: "/deployments"
       fullPath: "/deployments"
       preLoaderRoute: typeof DeploymentsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    "/edge": {
+      id: "/edge"
+      path: "/edge"
+      fullPath: "/edge"
+      preLoaderRoute: typeof EdgeRouteImport
       parentRoute: typeof rootRouteImport
     }
     "/logs": {
@@ -340,6 +373,13 @@ declare module "@tanstack/react-router" {
       preLoaderRoute: typeof CatalogPageRouteImport
       parentRoute: typeof CatalogRouteRoute
     }
+    "/dashboards_/$name": {
+      id: "/dashboards_/$name"
+      path: "/dashboards/$name"
+      fullPath: "/dashboards/$name"
+      preLoaderRoute: typeof DashboardsNameRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     "/runs/": {
       id: "/runs/"
       path: "/runs"
@@ -390,6 +430,7 @@ const rootRouteChildren: RootRouteChildren = {
   CatalogRouteRoute: CatalogRouteRouteWithChildren,
   DashboardsRoute: DashboardsRoute,
   DeploymentsRoute: DeploymentsRoute,
+  EdgeRoute: EdgeRoute,
   LogsRoute: LogsRoute,
   MetricsRoute: MetricsRoute,
   QueuesRoute: QueuesRoute,
@@ -397,6 +438,7 @@ const rootRouteChildren: RootRouteChildren = {
   SettingsRoute: SettingsRoute,
   StorybookRoute: StorybookRoute,
   WebhooksRoute: WebhooksRoute,
+  DashboardsNameRoute: DashboardsNameRoute,
   RunsRunIdRoute: RunsRunIdRoute,
   RunsDiffRoute: RunsDiffRoute,
   WorkflowsNameRoute: WorkflowsNameRoute,

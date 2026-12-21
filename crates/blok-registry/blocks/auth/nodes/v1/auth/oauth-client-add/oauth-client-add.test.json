@@ -1,0 +1,130 @@
+{
+  "node": "auth/oauth-client-add@1",
+  "now": "2026-01-01T00:00:00Z",
+  "cases": [
+    {
+      "name": "a confidential client gets a secret shown once, only its hash kept",
+      "input": {
+        "name": "Forge",
+        "clientId": "forge",
+        "redirectUris": [
+          "https://forge.example/auth/oidc/callback"
+        ]
+      },
+      "expect": {
+        "output": {
+          "clientId": "forge",
+          "grantTypes": [
+            "authorization_code",
+            "refresh_token"
+          ]
+        },
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_oauth_clients WHERE client_id = 'forge' AND auth_method = 'client_secret_basic' AND length(secret_hash) = 64",
+            "rows": [
+              {
+                "n": 1
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a public CLI with the device grant has no secret",
+      "input": {
+        "name": "blokctl",
+        "clientId": "blokctl",
+        "public": true,
+        "grantTypes": [
+          "urn:ietf:params:oauth:grant-type:device_code",
+          "refresh_token"
+        ]
+      },
+      "expect": {
+        "output": {
+          "clientId": "blokctl",
+          "clientSecret": null
+        }
+      }
+    },
+    {
+      "name": "the same id twice is refused",
+      "input": {
+        "name": "Forge",
+        "clientId": "forge",
+        "redirectUris": [
+          "https://forge.example/cb"
+        ]
+      },
+      "expect": {
+        "error": "client_exists"
+      }
+    },
+    {
+      "name": "http is only for localhost",
+      "input": {
+        "name": "x",
+        "redirectUris": [
+          "http://app.example/cb"
+        ]
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    },
+    {
+      "name": "a loopback http redirect is allowed",
+      "input": {
+        "name": "local",
+        "redirectUris": [
+          "http://127.0.0.1:3001/auth/oidc/callback"
+        ]
+      },
+      "expect": {
+        "output": {
+          "redirectUris": [
+            "http://127.0.0.1:3001/auth/oidc/callback"
+          ]
+        }
+      }
+    },
+    {
+      "name": "a fragment is refused",
+      "input": {
+        "name": "x",
+        "redirectUris": [
+          "https://app.example/cb#x"
+        ]
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    },
+    {
+      "name": "the code grant needs a redirect URI",
+      "input": {
+        "name": "x"
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    },
+    {
+      "name": "an unknown grant",
+      "input": {
+        "name": "x",
+        "grantTypes": [
+          "password"
+        ],
+        "redirectUris": [
+          "https://a.example/cb"
+        ]
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    }
+  ]
+}
