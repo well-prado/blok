@@ -39,6 +39,10 @@ const GUIDES: &[&str] = &[
     "studio-dashboards",
 ];
 
+/// Guides that set up a machine (packages, users, `systemd` services), so they run only where that
+/// machine is thrown away: `.github/workflows/vps.yml`, with `--ignored`.
+const HOST_GUIDES: &[&str] = &["vps"];
+
 fn guides_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/guides")
 }
@@ -250,10 +254,11 @@ fn guides_are_all_tested_and_indexed() {
         })
         .collect();
     found.sort();
-    let mut listed: Vec<String> = GUIDES.iter().map(|g| (*g).to_string()).collect();
+    let all = || GUIDES.iter().chain(HOST_GUIDES);
+    let mut listed: Vec<String> = all().map(|g| (*g).to_string()).collect();
     listed.sort();
     assert_eq!(found, listed, "docs/guides/*.md and GUIDES differ");
-    for guide in GUIDES {
+    for guide in all() {
         assert!(
             index.contains(&format!("({guide}.md)")),
             "docs/guides/README.md does not link {guide}.md"
@@ -303,4 +308,10 @@ guide_tests! {
     guide_oidc_provider => "oidc-provider",
     guide_query_builders => "query-builders",
     guide_studio_dashboards => "studio-dashboards",
+}
+
+#[test]
+#[ignore = "installs packages and systemd services on this machine"]
+fn guide_vps() {
+    run_guide("vps");
 }
