@@ -114,8 +114,9 @@ impl Builder {
             ));
         }
         run(&["git", "init", "--quiet", &dir]).await?;
+        // An empty header: the GitHub App does not reach the repository, so it has to be public.
         let header = if spec.git.auth {
-            Some(self.control.git_auth(&spec.id).await?)
+            Some(self.control.git_auth(&spec.id).await?).filter(|h| !h.is_empty())
         } else {
             None
         };

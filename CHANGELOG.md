@@ -17,6 +17,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   (`BLOK_CLOUD_OWNER_PASSWORD`, or a random password shown once), a one-day API token, and the install's
   `root-key` and `jwt` when the control-plane folder has none. Run again after a failure or Ctrl+C, it goes on
   from the host and the app it made.
+- **`blokctl agent` runs one-off commands and builds private repositories (CLOUD-208).** `blokctl cloud run` of
+  a project on your own hosts runs in a container of its own there, with the app's image and environment; a
+  build fetches with a short token that only reads the project's repository.
+
+### Security
+
+- **An app on your own hosts reaches the internet and nothing else (CLOUD-207).** `blokctl agent` gives each
+  instance its own network and its own range of users: no other app, no port of the host, no mesh, no cloud
+  metadata address.
 
 ### Fixed
 
