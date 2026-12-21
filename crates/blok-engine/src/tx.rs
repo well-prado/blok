@@ -243,18 +243,12 @@ impl TxStepLayer {
         let (Some(fence), Some(key)) = (req.options.fence.take(), step_key(&req.options)) else {
             return next.run(req).await;
         };
-        if let Some(output) = journal
-            .get_step(&fence.run_id, &key)
-            .await
-            .map_err(failure)?
-        {
+        if let Some(output) = journal.done_step(&fence, &key).await.map_err(failure)? {
             return Ok(StepOutcome {
                 output,
                 attempts: 0,
             });
         }
-        // Earlier effect-free results land first: the step never commits before its inputs.
-        journal.save_steps(&fence, &[]).await.map_err(failure)?;
         let event = |kind, detail| RunEvent {
             run_id: fence.run_id.clone(),
             generation: fence.generation,
@@ -263,8 +257,11 @@ impl TxStepLayer {
             at_ms: self.clock.now_ms(),
             detail,
         };
+        // Earlier effect-free results land with it: the step never commits before its inputs.
+        let effects = &req.handler.contract().effects;
+        let only_db = effects.iter().all(|e| e == "db" || e == DB_READ);
         journal
-            .append_event(&event(RunEventKind::Started, None))
+            .start_step(&event(RunEventKind::Started, None), !only_db)
             .await
             .map_err(failure)?;
         let tx = db.begin().await.map_err(failure)?;
