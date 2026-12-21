@@ -63,3 +63,35 @@ writes nothing. `blokctl doctor` notes a project whose `"blok"` differs from the
   gets an error naming `install.sh` instead.
 - Migrations of the app's own tables stay the app's (`blokctl migrate`); BLOK's own tables are
   migrated by `serve` and `dev` at boot as before.
+
+## Old projects in CI (BLOK-19)
+
+Every CI run opens projects that older releases made with the `blokctl` built from the tree.
+`crates/blok-cli/tests/fixtures/old-projects/<tag>/` holds one per release: `project/` (the
+files git tracks in a project that release's own `blokctl` made, `.blok/blocks-base/` and
+`.blok/managed-base/` included) and `fixture.json` (the commands that made it, and the routes
+to call). `crates/blok-cli/tests/old_projects_e2e.rs`, part of `cargo test --workspace`, copies
+each project and requires, with the new `blokctl`:
+
+1. `check`, `test` and `upgrade --check` succeed on the project as it is, `upgrade --check`
+   leaves `blok.json` alone, and `serve` boots and answers every probe;
+2. `upgrade` lists no `CONFLICT`, writes this release in `blok.json`, and `check`, `test` and
+   `serve` with its probes succeed again on the upgraded project.
+
+The first fixtures are `v3.0.0-beta.1` (`init`, a Python node and workflow, `@blok/auth` on
+`sql`, before `blokctl test` and blueprints existed) and `v3.0.0-beta.9` (`new --blueprint api`).
+
+**Each release adds one**, after its tag is published:
+
+```sh
+scripts/old-project-fixture.sh v3.0.0-beta.N api      # or: <tag> init "<blokctl args>" ...
+```
+
+The script installs that release's `blokctl` with `install.sh` (SHA-256 checked), makes the
+app, runs any extra `blokctl` command lines inside it, and copies its tracked files. Add the
+routes to call to `"probes"` in its `fixture.json` (`{ "method", "path", "body"?, "status",
+"contains"? }`, no secrets: `serve` gets a throwaway `BLOK_JWT_SECRET` and a fresh SQLite) and
+run `cargo test -p blok-cli --test old_projects_e2e`. A fixture is never regenerated or edited:
+when the new `blokctl` breaks one, the release fixes `blokctl`, the block or the upgrade, or
+writes what the app must do under `### Upgrade` and teaches `upgrade` to do it; the test never
+gets weaker.

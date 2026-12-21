@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "result": {},
+    "steps": {
+      "items": {
+        "properties": {
+          "connect": {
+            "type": "object"
+          },
+          "inputs": {
+            "type": "object"
+          },
+          "name": {
+            "type": "string"
+          },
+          "node": {
+            "enum": [
+              "auth/profile@1",
+              "auth/verify-credentials@1",
+              "demo/greet@1",
+              "demo/shout@1"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "trigger": {
+      "type": "object"
+    },
+    "version": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "steps"
+  ],
+  "title": "Blok Project Workflow Schema",
+  "type": "object"
+}

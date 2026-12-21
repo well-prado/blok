@@ -1,0 +1,5 @@
+.blok/connections.secret.json
+.blok/packages/
+.blok/build/
+.blok/*.sqlite*
+target/

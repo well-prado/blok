@@ -1,0 +1,20 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "description": "Workflow shout.",
+  "name": "shout",
+  "steps": [
+    {
+      "inputs": {},
+      "name": "main",
+      "node": "demo/shout@1"
+    }
+  ],
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/shout",
+      "status": 200
+    }
+  },
+  "version": "1.0.0"
+}

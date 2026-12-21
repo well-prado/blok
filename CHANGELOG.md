@@ -978,6 +978,13 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Internal
 
+- **Projects made by older releases run in every CI build** (BLOK-19).
+  `crates/blok-cli/tests/old_projects_e2e.rs` opens the projects in
+  `crates/blok-cli/tests/fixtures/old-projects/` (made by the real `blokctl` 3.0.0-beta.1 and
+  3.0.0-beta.9) with the `blokctl` being built: `check`, `test`, `upgrade --check` and a `serve`
+  that answers their routes, then `upgrade` with no conflict and the same checks on the result.
+  `scripts/old-project-fixture.sh <tag> <blueprint|init>` adds the fixture of each new release
+  (ADR 0033, "Old projects in CI").
 - **The `deploy init` image is tested per language** (BLOK-89). `scripts/deploy-image-e2e/run.sh`
   generates an app with one node per language (all 13), each reading Postgres through `ctx.sql`,
   builds the image `deploy init` writes, serves it against a Postgres container and calls every
