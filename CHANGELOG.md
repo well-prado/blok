@@ -18,7 +18,7 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `auth/verify-credentials@1` had gained `totp_required` and `invalid_totp`; the app's
   `workflows/v1/auth/signup/signup.json` (the app's, so the upgrade leaves it) mapped neither, and
   `blokctl check` and `blokctl test` failed. A released contract never gains an error under its
-  id now: `@blok/auth` 3.2.0 gives `auth/verify-credentials@1` back its one error
+  id now: `@blok/auth` 3.4.0 gives `auth/verify-credentials@1` back its one error
   `invalid_credentials` (a user with two-factor sign-in on is refused there, never let in
   without the code) and adds `auth/verify-credentials@2` (`nodes/v2/auth/verify-credentials/`)
   with `totpCode`, `totp_required` and `invalid_totp`, which the block's `POST /auth/login` and
@@ -406,6 +406,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **`ctx.now` in every language (BLOK-189).** The fixed clock of BLOK-162 reaches every handler,
+  not only Node.js, Bun and Python: Ruby, PHP and Elixir read `ctx["now"]`, and the typed ctx of
+  the compiled languages carries it (Go `blok.CtxOf(ctx).Now`, Rust `ctx.now`, Java/Kotlin
+  `Blok.ctx(ctx).now()`, C# `BlokCtx.Of(ctx).Now`, Swift and Dart `Ctx(ctx).now`), so a test
+  file's `"now"` fixes the time of a node and its properties in any language.
 - **An attack suite runs against a real `blokctl serve` in CI** (`crates/blok-cli/tests/attack_e2e.rs`,
   BLOK-37): forged, expired, unsigned, `crit`, `kid`-confused and HS/ES-confused JWTs; SQL
   injection through `db/query@1`, `db/write@1` and `ctx.sql`; path traversal on `public/`, the
@@ -928,6 +933,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Changed
 
+- **An Elixir pool runs one BEAM instead of one per CPU** (BLOK-41). A BEAM already runs each request in its own Erlang process on every CPU, so the extra processes cost about 58 MiB each and served nothing more. In the 13-language deploy image the Elixir pool used 118 → 60 MiB at 2 CPUs and 235 → 62 MiB at 4, with the same or higher throughput, p99 14 → 9 ms and 12 → 8 ms, and Node.js loaded beside it served 20-27% more requests. A crash or a stuck handler that gets the BEAM killed now fails every in-flight Elixir request with the retryable `worker_lost`. The busy-wait flags Elixir workers already pass (`+sbwt none`, …) hold in that image too: BEAM CPU per request −30%, p99 21 → 13 ms, no CPU at idle. Method, tables and `bench/elixir-image/` in [docs/performance/elixir-full-image.md](docs/performance/elixir-full-image.md).
+
 - **GitHub CI runs a handler in all 13 languages.** A new `Polyglot Workers E2E` job of Rust Core
   CI installs every toolchain (Node.js, Bun, Python 3, Ruby, PHP, Elixir, Go, Rust, Swift, Java,
   Kotlin, C#, Dart) and runs the persistent-worker tests on each. Before, a missing toolchain
@@ -1141,6 +1148,57 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 ### Added
 
 - ADR 0046 (proposed, BLOK-15): raw SQL stays the only way to the database, with no query builder or ORM in core; types for `queries/*.sql` rows are to come from describing them against the migrated database, sqlc-style.
+
+### Added
+
+- **`@blok/auth` 3.2.0: OpenID Connect sign-in stops at the second factor (BLOK-190).** The
+  callback of a user with TOTP on opens no session: it answers `totpRequired: true` and a
+  `pendingToken` from the new `auth/mfa-pending@1` (five minutes, five tries, single use, bound to
+  the user; only its SHA-256 is kept, in `blok_auth_mfa_pending`). `POST /auth/mfa/verify` takes it
+  with the authenticator code or a recovery code and opens the session with the new
+  `auth/mfa-verify@1` (the session `auth/issue-session@1` opens; `invalid_pending` once the token
+  expired, was used or ran out of tries; a wrong code keeps it). Before, the callback spent the state and then failed `totp_required`, so such a user
+  could not sign in with the provider at all.
+- **Several OpenID Connect providers in one app (BLOK-191).** `GET /auth/oidc/start?provider=google`
+  signs in with the `oidc` connection's `google.issuer`, `google.clientId`, `google.redirectUri`
+  (and the other fields under that name); the state keeps the provider, so the callback trades the
+  code with the same one, and answers `provider`. A name the connection does not hold answers 400
+  `unknown_provider`. The plain fields stay the default provider; identities stay keyed by
+  `(issuer, subject)`.
+
+### Upgrade
+
+- Apps with `@blok/auth --with oidc`: `blokctl upgrade` takes it to 3.2.0, which adds the migration
+  `blok_auth_3_2.sql` (table `blok_auth_mfa_pending`, column `blok_auth_oidc_states.provider`),
+  `auth/mfa-pending@1`, `auth/mfa-verify@1` and `POST /auth/mfa/verify`. A page that reads the callback's answer shows
+  the TOTP prompt when `totpRequired` is true and posts `pendingToken` with the code there; the
+  callback no longer reads `totpCode`. A second provider: `blokctl connection add oidc --name oidc
+  --field google.issuer=https://accounts.google.com --field google.clientId=.. --field
+  google.clientSecret=.. --field google.redirectUri=..`, then `/auth/oidc/start?provider=google`.
+
+### Added
+
+- **`@blok/auth` 3.3.0: passkeys (WebAuthn, BLOK-188).** `blokctl add block @blok/auth --db sql
+  --with passkeys` adds `POST /auth/passkeys/register/options` and `POST /auth/passkeys/register`
+  for the signed-in user, `POST /auth/passkeys/login/options` and `POST /auth/passkeys/login`, `GET
+  /auth/passkeys` and `DELETE /auth/passkeys/:credentialId`, with the nodes
+  `auth/passkey-register-options@1`, `auth/passkey-register@1`, `auth/passkey-login-options@1` and
+  `auth/passkey-verify@1` (CBOR, authenticator data and COSE parsed on `node:crypto`, no package;
+  ES256, EdDSA, RS256 of 2048 bits or more; attestation `none`; single-use five-minute challenges,
+  only their SHA-256 kept; a sign count that does not grow is refused as `possible_clone`). The
+  site comes from `BLOK_PUBLIC_WEBAUTHN_RP_ID` and `BLOK_PUBLIC_WEBAUTHN_ORIGINS`, never from the
+  request. A passkey sign-in opens the session like the others; a user with TOTP on gets
+  `totpRequired: true` and a `pendingToken` for `POST /auth/mfa/verify`, as after an OpenID
+  Connect sign-in (ADR 0044 says why).
+
+### Upgrade
+
+- `@blok/auth` 3.3.0 adds the migration `blok_auth_3_3.sql` (tables `blok_auth_webauthn_challenges`,
+  `blok_auth_passkeys`); `blokctl upgrade` adds it to every app with the block and adds no route.
+  To turn passkeys on: `blokctl add block @blok/auth --with passkeys`, then set
+  `BLOK_PUBLIC_WEBAUTHN_RP_ID` (the site's domain, e.g. `app.example.com`) and
+  `BLOK_PUBLIC_WEBAUTHN_ORIGINS` (comma separated, e.g. `https://app.example.com`; optionally
+  `BLOK_PUBLIC_WEBAUTHN_RP_NAME`). Without them the passkey routes answer 500 `not_configured`.
 
 ## [3.0.0-beta.10] — 2026-12-20
 

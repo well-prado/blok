@@ -1,0 +1,22 @@
+{
+  "node": "auth/passkey-login-options@1",
+  "now": "2026-01-01T00:00:00Z",
+  "generate": {
+    "description": "Property inputs: configured sites and an unset one.",
+    "type": "object", "additionalProperties": false, "required": ["rpId"],
+    "properties": { "rpId": { "enum": ["app.example.com", "localhost", ""] } }
+  },
+  "cases": [
+    {
+      "name": "answers request options with a hashed single-use challenge and no credential listed",
+      "input": { "rpId": "app.example.com" },
+      "expect": {
+        "output": { "options": { "rpId": "app.example.com", "timeout": 300000, "userVerification": "preferred", "allowCredentials": [] } },
+        "sql": [
+          { "sql": "SELECT purpose, user_id, used_at, expires_at - created_at AS ttl FROM blok_auth_webauthn_challenges", "rows": [{ "purpose": "login", "user_id": null, "used_at": null, "ttl": 300 }] }
+        ]
+      }
+    },
+    { "name": "no rpId answers not_configured", "input": { "rpId": " " }, "expect": { "error": "not_configured" } }
+  ]
+}

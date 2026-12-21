@@ -1,0 +1,33 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "AuthMfaVerify",
+  "description": "Finishes a sign-in held for the second factor (the OpenID Connect callback of a user with two-factor on answers totpRequired and a pendingToken): the pendingToken and the authenticator code, or a recovery code, open the session (auth/mfa-verify@1, the session auth/issue-session@1 opens). Each try spends one of the token's five; it lives five minutes and opens one session (401 invalid_pending after: sign in again). Answers {userId, token, expiresIn, refreshToken}, the shape POST /auth/login answers.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/auth/mfa/verify",
+      "status": 200,
+      "rateLimit": { "limit": 10, "per": "1m", "by": "ip" },
+      "body": {
+        "type": "object",
+        "properties": {
+          "pendingToken": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "totpCode": { "type": "string", "minLength": 6, "maxLength": 11 }
+        },
+        "required": ["pendingToken", "totpCode"],
+        "additionalProperties": false
+      },
+      "errors": { "invalid_pending": 401, "totp_required": 401, "invalid_totp": 401, "unknown_user": 401 }
+    }
+  },
+  "steps": [
+    {
+      "name": "session",
+      "node": "auth/mfa-verify@1",
+      "inputs": { "pendingToken": "${request.body.pendingToken}", "totpCode": "${request.body.totpCode}" },
+      "connect": { "jwt": "jwt", "totp-key": "totp-key" }
+    }
+  ],
+  "result": "${session}"
+}

@@ -325,6 +325,8 @@ async fn call(
         .uri(uri)
         .header("authorization", format!("Bearer dev:{user}"))
         .header("content-type", "application/json")
+        // No socket under `oneshot`: the caller's address, as a proxy would pass it.
+        .header("x-forwarded-for", "198.51.100.7")
         .body(axum::body::Body::from(body.to_string()))
         .unwrap();
     let res = app.clone().oneshot(request).await.unwrap();
@@ -655,4 +657,377 @@ async fn mail_tests_write_nothing_and_run_takes_the_body() {
     let sent: Value = serde_json::from_str(&out).unwrap();
     let id = sent["messageId"].as_str().expect(&out);
     assert!(dir.join(format!(".blok/mail-outbox/{id}.eml")).is_file());
+}
+
+/// Adds the `oidc` connection with `fields` and serves the app as `blokctl dev` does.
+async fn oidc_dev_app(dir: &Path, fields: &[String]) -> axum::Router {
+    let mut args = vec!["connection", "add", "oidc", "--name", "oidc"];
+    for field in fields {
+        args.extend(["--field", field.as_str()]);
+    }
+    cli(dir, &args).await.unwrap();
+    cli(dir, &["check"]).await.unwrap();
+    let probe =
+        std::sync::Arc::new(FakeBinaryProbe::new(HostOs::Linux).with_binary("node", "22.12.0"))
+            as std::sync::Arc<dyn blok_engine::HostBinaryProbe>;
+    blok_cli::commands::dev::build_project_dev_server(dir, None, probe)
+        .await
+        .unwrap()
+        .into_router()
+}
+
+/// Starts a sign-in at `start`, lets `provider` answer it, and follows the callback: the
+/// provider's authorization URL and the callback's status and answer.
+async fn oidc_sign_in(app: &axum::Router, provider: &Shared, start: &str) -> (String, u16, Value) {
+    let (status, location, _) = get_route(app, start).await;
+    let url = location.unwrap_or_else(|| panic!("no redirect ({status})"));
+    {
+        let mut p = provider.lock().unwrap();
+        p.challenge = query_param(&url, "code_challenge");
+        p.nonce = query_param(&url, "nonce");
+    }
+    let state = query_param(&url, "state");
+    let callback = format!("/auth/oidc/callback?code=code-1&state={state}");
+    let (status, _, answer) = get_route(app, &callback).await;
+    (url, status, answer)
+}
+
+fn oidc_fields(prefix: &str, issuer: &str) -> [String; 3] {
+    [
+        format!("{prefix}issuer={issuer}"),
+        format!("{prefix}clientId=client-1"),
+        format!("{prefix}redirectUri=https://app.example/auth/oidc/callback"),
+    ]
+}
+
+/// BLOK-190: an `OpenID` Connect sign-in of a user with TOTP on opens no session at the callback;
+/// it answers a pending token that `POST /auth/mfa/verify` trades, with a recovery code, for the
+/// session: a wrong code keeps it, and it opens one session only.
+#[tokio::test]
+async fn auth_oidc_holds_a_totp_user_for_the_second_factor() {
+    let (issuer, provider, _task) = fake_provider().await;
+    let dir = app_with(
+        "oidc-mfa",
+        &["@blok/auth", "--db", "sql", "--with", "code,totp,oidc"],
+    )
+    .await;
+    let recovery = ring::digest::digest(&ring::digest::SHA256, b"usr_ana:abcdefghij");
+    let recovery = recovery.as_ref().iter().fold(String::new(), |mut hex, b| {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{b:02x}");
+        hex
+    });
+    // The dev server keeps its database in memory: the rows come as a migration of the app.
+    std::fs::write(
+        dir.join("migrations/0099_seed.sql"),
+        format!(
+            "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_ana', 'ana@example.com', '!', 'sql', 'x');
+             INSERT INTO blok_auth_totp (user_id, secret, confirmed_at, created_at) VALUES ('usr_ana', 'JBSWY3DPEHPK3PXP', 1, 1);
+             INSERT INTO blok_auth_recovery_codes (user_id, code_hash, created_at) VALUES ('usr_ana', '{recovery}', 1);"
+        ),
+    )
+    .unwrap();
+    let app = oidc_dev_app(&dir, &oidc_fields("", &issuer)).await;
+
+    let (_, status, held) = oidc_sign_in(&app, &provider, "/auth/oidc/start?returnTo=/app").await;
+    assert_eq!(status, 200, "{held}");
+    assert_eq!(held["totpRequired"], true, "{held}");
+    assert_eq!(held["returnTo"], "/app");
+    assert!(
+        held.get("token").is_none() && held.get("refreshToken").is_none(),
+        "{held}"
+    );
+    let pending = held["pendingToken"].as_str().expect("a pending token");
+    assert!(pending.starts_with("mfa_"), "{pending}");
+
+    let verify = |code: &str| serde_json::json!({ "pendingToken": pending, "totpCode": code });
+    let (status, wrong) = call(&app, "POST", "/auth/mfa/verify", "x", verify("000000")).await;
+    assert_eq!(status, 401, "{wrong}");
+    let (status, session) =
+        call(&app, "POST", "/auth/mfa/verify", "x", verify("abcde-fghij")).await;
+    assert_eq!(status, 200, "{session}");
+    assert_eq!(session["userId"], "usr_ana");
+    assert_eq!(session["token"], "dev:usr_ana");
+    let (status, again) = call(&app, "POST", "/auth/mfa/verify", "x", verify("abcde-fghij")).await;
+    assert_eq!(status, 401, "spent: {again}");
+}
+
+/// BLOK-191: two `OpenID` Connect providers in one app. `?provider=google` signs in with the
+/// connection's `google.*` fields and the callback trades the code with that provider; the plain
+/// fields stay the default provider, and an unknown provider is refused.
+#[tokio::test]
+async fn auth_oidc_signs_in_with_a_second_provider() {
+    let (default_issuer, default_provider, _a) = fake_provider().await;
+    let (google_issuer, google, _b) = fake_provider().await;
+    let dir = app_with("oidc-two", &["@blok/auth", "--db", "sql", "--with", "oidc"]).await;
+    let mut fields = oidc_fields("", &default_issuer).to_vec();
+    fields.extend(oidc_fields("google.", &google_issuer));
+    let app = oidc_dev_app(&dir, &fields).await;
+
+    let (url, status, session) =
+        oidc_sign_in(&app, &google, "/auth/oidc/start?provider=google").await;
+    assert!(
+        url.starts_with(&format!("{google_issuer}/authorize?")),
+        "{url}"
+    );
+    assert_eq!(status, 200, "{session}");
+    assert_eq!(session["provider"], "google");
+    assert_eq!(session["created"], true);
+    assert_eq!(session["totpRequired"], false);
+    assert_eq!(google.lock().unwrap().tokens, 1);
+    assert_eq!(default_provider.lock().unwrap().tokens, 0);
+
+    let (url, status, session) = oidc_sign_in(&app, &default_provider, "/auth/oidc/start").await;
+    assert!(
+        url.starts_with(&format!("{default_issuer}/authorize?")),
+        "{url}"
+    );
+    assert_eq!(status, 200, "{session}");
+    assert_eq!(session["provider"], "oidc");
+    assert_eq!(
+        session["created"], false,
+        "the same verified e-mail: {session}"
+    );
+    assert_eq!(default_provider.lock().unwrap().tokens, 1);
+
+    let (status, location, refused) = get_route(&app, "/auth/oidc/start?provider=nope").await;
+    assert_eq!((status, location), (400, None), "{refused}");
+}
+
+/// A passkey (`WebAuthn`) authenticator for the e2e: a P-256 key and the bytes a browser would send.
+struct Authenticator {
+    key: ring::signature::EcdsaKeyPair,
+    credential_id: Vec<u8>,
+}
+
+const RP_ID: &str = "app.example";
+const ORIGIN: &str = "https://app.example";
+
+fn sha256(data: &[u8]) -> Vec<u8> {
+    ring::digest::digest(&ring::digest::SHA256, data)
+        .as_ref()
+        .to_vec()
+}
+
+/// CBOR head of a byte string of `len` bytes (lengths under 65536).
+fn cbor_bytes(len: usize) -> Vec<u8> {
+    match len {
+        0..=23 => vec![0x40 | u8::try_from(len).unwrap()],
+        24..=255 => vec![0x58, u8::try_from(len).unwrap()],
+        _ => {
+            let mut head = vec![0x59];
+            head.extend(u16::try_from(len).unwrap().to_be_bytes());
+            head
+        }
+    }
+}
+
+impl Authenticator {
+    fn new(credential_id: &[u8]) -> Self {
+        use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair};
+        let rng = ring::rand::SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+        let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng)
+            .unwrap();
+        Self {
+            key,
+            credential_id: credential_id.to_vec(),
+        }
+    }
+
+    /// Authenticator data: rpIdHash, flags, sign count and, with `attested`, the credential and
+    /// its COSE key (ES256: kty EC2, alg -7, crv P-256, x, y).
+    fn auth_data(&self, flags: u8, count: u32, attested: bool) -> Vec<u8> {
+        use ring::signature::KeyPair as _;
+        let mut data = sha256(RP_ID.as_bytes());
+        data.push(flags);
+        data.extend(count.to_be_bytes());
+        if attested {
+            let point = self.key.public_key().as_ref();
+            data.extend([0u8; 16]);
+            data.extend(
+                u16::try_from(self.credential_id.len())
+                    .unwrap()
+                    .to_be_bytes(),
+            );
+            data.extend(&self.credential_id);
+            data.extend([0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20]);
+            data.extend(&point[1..33]);
+            data.extend([0x22, 0x58, 0x20]);
+            data.extend(&point[33..65]);
+        }
+        data
+    }
+
+    fn client_data(kind: &str, challenge: &Value) -> Vec<u8> {
+        serde_json::json!({ "type": kind, "challenge": challenge, "origin": ORIGIN })
+            .to_string()
+            .into_bytes()
+    }
+
+    /// What `navigator.credentials.create()` answers for `options` (attestation none).
+    fn create(&self, options: &Value) -> Value {
+        let auth_data = self.auth_data(0x45, 0, true);
+        let mut attestation = vec![0xa3, 0x63];
+        attestation.extend(b"fmt");
+        attestation.push(0x64);
+        attestation.extend(b"none");
+        attestation.push(0x67);
+        attestation.extend(b"attStmt");
+        attestation.extend([0xa0, 0x68]);
+        attestation.extend(b"authData");
+        attestation.extend(cbor_bytes(auth_data.len()));
+        attestation.extend(&auth_data);
+        let id = b64(&self.credential_id);
+        serde_json::json!({
+            "id": id, "rawId": id, "type": "public-key",
+            "response": {
+                "clientDataJSON": b64(&Self::client_data("webauthn.create", &options["challenge"])),
+                "attestationObject": b64(&attestation),
+                "transports": ["internal"]
+            }
+        })
+    }
+
+    /// What `navigator.credentials.get()` answers for `options`, with sign count `count`.
+    fn get(&self, options: &Value, count: u32) -> Value {
+        let auth_data = self.auth_data(0x05, count, false);
+        let client_data = Self::client_data("webauthn.get", &options["challenge"]);
+        let mut signed = auth_data.clone();
+        signed.extend(sha256(&client_data));
+        let rng = ring::rand::SystemRandom::new();
+        let signature = self.key.sign(&rng, &signed).unwrap();
+        let id = b64(&self.credential_id);
+        serde_json::json!({
+            "id": id, "rawId": id, "type": "public-key",
+            "response": {
+                "clientDataJSON": b64(&client_data),
+                "authenticatorData": b64(&auth_data),
+                "signature": b64(signature.as_ref()),
+                "userHandle": null
+            }
+        })
+    }
+}
+
+/// Registers `authenticator` for `user` over HTTP (both steps) and signs in with it.
+async fn passkey_register_and_sign_in(
+    app: &axum::Router,
+    user: &str,
+    authenticator: &Authenticator,
+) -> (u16, Value) {
+    let (status, options) = call(
+        app,
+        "POST",
+        "/auth/passkeys/register/options",
+        user,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, 200, "{options}");
+    assert_eq!(options["rp"]["id"], RP_ID, "{options}");
+    let body =
+        serde_json::json!({ "credential": authenticator.create(&options), "name": "Laptop" });
+    let (status, stored) = call(app, "POST", "/auth/passkeys/register", user, body).await;
+    assert_eq!(status, 201, "{stored}");
+    assert_eq!(stored["algorithm"], -7, "{stored}");
+    let (status, options) = call(
+        app,
+        "POST",
+        "/auth/passkeys/login/options",
+        "x",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, 200, "{options}");
+    let body = serde_json::json!({ "credential": authenticator.get(&options, 1) });
+    let (status, answer) = call(app, "POST", "/auth/passkeys/login", "x", body.clone()).await;
+    let (again, _) = call(app, "POST", "/auth/passkeys/login", "x", body).await;
+    assert_eq!(again, 401, "the challenge is spent");
+    (status, answer)
+}
+
+/// BLOK-188: a passkey is registered by the signed-in user and signs them in with a session like
+/// the other sign-ins; a user with TOTP on is held at a pending token for `POST /auth/mfa/verify`,
+/// as after an `OpenID` Connect sign-in. The passkeys list and delete are the user's own.
+#[tokio::test]
+async fn auth_registers_a_passkey_and_signs_in_with_it() {
+    let dir = app_with(
+        "passkeys",
+        &["@blok/auth", "--db", "sql", "--with", "totp,passkeys"],
+    )
+    .await;
+    // The site's id and origin: an app sets BLOK_PUBLIC_WEBAUTHN_RP_ID and _ORIGINS; this test
+    // writes them into its ejected workflows (a test cannot set the process environment).
+    for flow in [
+        "passkey-register-options",
+        "passkey-register",
+        "passkey-login-options",
+        "passkey-login",
+    ] {
+        let path = dir.join(format!("workflows/v1/auth/{flow}/{flow}.json"));
+        let text = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("${env.BLOK_PUBLIC_WEBAUTHN_RP_ID}", RP_ID)
+            .replace("${env.BLOK_PUBLIC_WEBAUTHN_ORIGINS}", ORIGIN)
+            .replace("${env.BLOK_PUBLIC_WEBAUTHN_RP_NAME}", "Example");
+        std::fs::write(&path, text).unwrap();
+    }
+    let recovery = sha256(b"usr_bob:abcdefghij")
+        .iter()
+        .fold(String::new(), |mut hex, b| {
+            use std::fmt::Write as _;
+            let _ = write!(hex, "{b:02x}");
+            hex
+        });
+    // The dev server keeps its database in memory: the rows come as a migration of the app.
+    std::fs::write(
+        dir.join("migrations/0099_seed.sql"),
+        format!(
+            "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_ana', 'ana@example.com', '!', 'sql', 'x');
+             INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_bob', 'bob@example.com', '!', 'sql', 'x');
+             INSERT INTO blok_auth_totp (user_id, secret, confirmed_at, created_at) VALUES ('usr_bob', 'JBSWY3DPEHPK3PXP', 1, 1);
+             INSERT INTO blok_auth_recovery_codes (user_id, code_hash, created_at) VALUES ('usr_bob', '{recovery}', 1);"
+        ),
+    )
+    .unwrap();
+    cli(&dir, &["check"]).await.unwrap();
+    let probe =
+        std::sync::Arc::new(FakeBinaryProbe::new(HostOs::Linux).with_binary("node", "22.12.0"))
+            as std::sync::Arc<dyn blok_engine::HostBinaryProbe>;
+    let app = blok_cli::commands::dev::build_project_dev_server(&dir, None, probe)
+        .await
+        .unwrap()
+        .into_router();
+
+    let ana = Authenticator::new(b"cred-ana");
+    let (status, session) = passkey_register_and_sign_in(&app, "usr_ana", &ana).await;
+    assert_eq!(status, 200, "{session}");
+    assert_eq!(session["totpRequired"], false, "{session}");
+    assert_eq!(session["userId"], "usr_ana");
+    assert_eq!(session["token"], "dev:usr_ana");
+
+    let bob = Authenticator::new(b"cred-bob");
+    let (status, held) = passkey_register_and_sign_in(&app, "usr_bob", &bob).await;
+    assert_eq!(status, 200, "{held}");
+    assert_eq!(held["totpRequired"], true, "{held}");
+    assert!(held.get("token").is_none(), "{held}");
+    let pending = held["pendingToken"].as_str().expect("a pending token");
+    let verify = serde_json::json!({ "pendingToken": pending, "totpCode": "abcde-fghij" });
+    let (status, session) = call(&app, "POST", "/auth/mfa/verify", "x", verify).await;
+    assert_eq!(status, 200, "{session}");
+    assert_eq!(session["token"], "dev:usr_bob");
+
+    let (status, list) = call(&app, "GET", "/auth/passkeys", "usr_ana", Value::Null).await;
+    assert_eq!(status, 200, "{list}");
+    let list = list["passkeys"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert_eq!(list[0]["credentialId"], b64(b"cred-ana"));
+    assert!(!list[0].to_string().contains("public"), "{list:?}");
+    let bobs = format!("/auth/passkeys/{}", b64(b"cred-bob"));
+    let (status, _) = call(&app, "DELETE", &bobs, "usr_ana", Value::Null).await;
+    assert_eq!(status, 404, "another user's passkey");
+    let anas = format!("/auth/passkeys/{}", b64(b"cred-ana"));
+    let (status, _) = call(&app, "DELETE", &anas, "usr_ana", Value::Null).await;
+    assert_eq!(status, 200);
 }
