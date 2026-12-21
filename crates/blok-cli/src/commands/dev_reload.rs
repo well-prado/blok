@@ -4,8 +4,11 @@
 //! - A handler edit restarts only that language's workers, after rebuilding it (compiled
 //!   languages) or checking the edited files (interpreted ones). Requests already running finish
 //!   on the old processes.
-//! - A contract or workflow edit, or a handler file added or removed, rebuilds the engine and
-//!   swaps the whole HTTP surface at once.
+//! - A workflow edit reloads only the edited workflows and the ones that call them: the rest of
+//!   the engine (nodes, checked shapes, plans) is kept, and the HTTP surface is swapped at once.
+//! - A contract edit, a handler file added or removed, or an edit in `schemas/`, `queries/` or
+//!   `templates/` rebuilds the engine (so does a workflow edit after `blok.json`, `blok.lock`
+//!   or the connections changed, or after a failed reload).
 //! - A failed build, check or `blokctl check` is printed and the previous version keeps serving.
 //!
 //! The operating system's file events (inotify, `FSEvents`, kqueue, `ReadDirectoryChangesW`, through
@@ -30,8 +33,12 @@ use blok_triggers::{LocalWorkerKind, PolyLang, PolyglotWorkers, Reload};
 use tokio::task::JoinSet;
 use tower::ServiceExt;
 
-use crate::commands::dev::{BuiltServerBundle, ServeApp, ServerParts, assemble_server};
+use crate::commands::dev::{
+    BuiltServerBundle, ServeApp, ServerParts, assemble_server, serve_generation,
+};
+use crate::commands::dev_generation::{Generation, Settings, WorkflowEdit};
 use crate::commands::workflow::SharedWorkers;
+use crate::project::BlokProjectConfig;
 
 const POLL: Duration = Duration::from_millis(250);
 const SETTLE: Duration = Duration::from_millis(150);
@@ -106,8 +113,14 @@ impl HotRouter {
             .clone()
     }
 
+    /// Serves `router` from now on and drops the previous one off the async workers: with
+    /// thousands of routes that takes a while.
     fn replace(&self, router: Router) {
-        *self.0.write().unwrap_or_else(PoisonError::into_inner) = router;
+        let old = std::mem::replace(
+            &mut *self.0.write().unwrap_or_else(PoisonError::into_inner),
+            router,
+        );
+        tokio::task::spawn_blocking(move || drop(old));
     }
 
     /// The service the listener runs: hands every request to the current router.
@@ -234,8 +247,11 @@ fn langs_for_extension(ext: &str) -> Vec<WorkerLang> {
 /// What one settled batch of edits needs.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct ReloadPlan {
-    /// A contract or workflow changed, or a handler file appeared or went away.
+    /// A contract or data file changed, or a handler file appeared or went away: the whole
+    /// engine is rebuilt.
     engine: bool,
+    /// Workflow files edited, added or removed.
+    workflows: Vec<WorkflowEdit>,
     /// Languages whose sources changed, with the edited (not deleted) files to check.
     langs: BTreeMap<WorkerLang, Vec<PathBuf>>,
 }
@@ -252,8 +268,18 @@ fn plan(project_dir: &Path, changes: &[(PathBuf, Change)]) -> ReloadPlan {
             .file_name()
             .map(|n| n.to_string_lossy())
             .unwrap_or_default();
-        if rel.starts_with("workflows") || name.ends_with(".contract.json") {
-            plan.engine |= [".json", ".rs", ".ts"].iter().any(|s| name.ends_with(s));
+        if name.ends_with(".contract.json") {
+            plan.engine = true;
+            continue;
+        }
+        if rel.starts_with("workflows") {
+            let test_file = crate::project::is_workflow_test_file(path);
+            if !test_file && [".json", ".rs", ".ts"].iter().any(|s| name.ends_with(s)) {
+                plan.workflows.push(match change {
+                    Change::Removed => WorkflowEdit::Removed(path.clone()),
+                    Change::Added | Change::Modified => WorkflowEdit::Written(path.clone()),
+                });
+            }
             continue;
         }
         let langs = langs_for_extension(extension(path));
@@ -301,6 +327,9 @@ pub(crate) struct DevReloader {
     router: HotRouter,
     snapshot: Snapshot,
     hot: HotFiles,
+    /// What is served now, when the last reload succeeded: a workflow edit reloads only itself
+    /// on it. `None` after a failed reload, so the next one reads everything again.
+    generation: Option<Generation>,
 }
 
 impl DevReloader {
@@ -312,6 +341,7 @@ impl DevReloader {
         bundle: BuiltServerBundle,
     ) -> ServeApp {
         workers.polyglot.clone_from(&bundle.polyglot);
+        let generation = Some(bundle.generation.clone());
         let mut app = ServeApp::from(bundle);
         let router = HotRouter(Arc::new(RwLock::new(std::mem::take(&mut app.router))));
         app.router = router.service();
@@ -325,6 +355,7 @@ impl DevReloader {
             router,
             snapshot,
             hot: HotFiles::default(),
+            generation,
         };
         tokio::spawn(reloader.watch());
         app
@@ -398,14 +429,23 @@ impl DevReloader {
 
     async fn apply(&mut self, plan: ReloadPlan) {
         let mut langs = plan.langs;
-        if plan.engine {
-            match self.swap_engine().await {
-                Ok(fresh) => langs.retain(|lang, _| !fresh.contains(lang)),
-                Err(err) => eprintln!(
+        let outcome = if plan.engine {
+            Some(self.swap_engine().await)
+        } else if plan.workflows.is_empty() {
+            None
+        } else {
+            Some(self.swap_workflows(&plan.workflows).await)
+        };
+        match outcome {
+            Some(Ok(fresh)) => langs.retain(|lang, _| !fresh.contains(lang)),
+            Some(Err(err)) => {
+                self.generation = None;
+                eprintln!(
                     "blok: reload failed, still serving the previous version\nerror [{}]: {}",
                     err.code, err.message
-                ),
+                );
             }
+            None => {}
         }
         for (lang, changed) in langs {
             let started = Instant::now();
@@ -429,14 +469,43 @@ impl DevReloader {
             Some(next) => warm_fresh(next, self.workers.polyglot.as_deref()).await,
             None => BTreeSet::new(),
         };
-        let workflows = bundle.workflows.len();
+        let workflows = bundle.generation.workflows.len();
         self.workers.polyglot.clone_from(&bundle.polyglot);
+        self.generation = Some(bundle.generation);
         self.router.replace(bundle.server.into_router());
         eprintln!(
             "blok: reloaded {workflows} workflow(s) ({} ms)",
             started.elapsed().as_millis()
         );
         Ok(fresh.into_iter().map(WorkerLang::Poly).collect())
+    }
+
+    /// Reloads only the edited workflow files on the current generation and swaps the HTTP
+    /// surface; the whole engine when there is none or the settings changed since it was built.
+    async fn swap_workflows(
+        &mut self,
+        edits: &[WorkflowEdit],
+    ) -> Result<BTreeSet<WorkerLang>, BlokError> {
+        let settings = Settings::read(&self.parts.project_dir);
+        let Some(current) = self
+            .generation
+            .take()
+            .filter(|g| g.same_settings(&settings))
+        else {
+            return self.swap_engine().await;
+        };
+        let started = Instant::now();
+        let project = BlokProjectConfig::load(&self.parts.project_dir)?;
+        let next = current.edited(edits)?;
+        let bundle = serve_generation(&self.parts, &project, next, None)?;
+        self.generation = Some(bundle.generation);
+        self.router.replace(bundle.server.into_router());
+        eprintln!(
+            "blok: reloaded {} edited workflow file(s) ({} ms)",
+            edits.len(),
+            started.elapsed().as_millis()
+        );
+        Ok(BTreeSet::new())
     }
 }
 
@@ -540,12 +609,30 @@ mod tests {
             &[(dir.join("nodes/v1/a/a.contract.json"), Change::Modified)],
         );
         assert!(contract.engine && contract.langs.is_empty());
-        let workflow = plan(dir, &[(dir.join("workflows/v1/w/w.json"), Change::Added)]);
-        assert!(workflow.engine);
-        let rust = plan(dir, &[(dir.join("workflows/v1/w/w.rs"), Change::Modified)]);
-        assert!(rust.engine && rust.langs.is_empty(), "{rust:?}");
-        let ts = plan(dir, &[(dir.join("workflows/v1/w/w.ts"), Change::Modified)]);
-        assert!(ts.engine && ts.langs.is_empty(), "{ts:?}");
+        // A workflow file reloads only itself (BLOK-181), whatever language it is written in.
+        let json_wf = dir.join("workflows/v1/w/w.json");
+        let workflow = plan(dir, &[(json_wf.clone(), Change::Added)]);
+        assert!(
+            !workflow.engine && workflow.langs.is_empty(),
+            "{workflow:?}"
+        );
+        assert_eq!(workflow.workflows, [WorkflowEdit::Written(json_wf.clone())]);
+        let gone = plan(dir, &[(json_wf.clone(), Change::Removed)]);
+        assert_eq!(gone.workflows, [WorkflowEdit::Removed(json_wf)]);
+        for file in ["workflows/v1/w/w.rs", "workflows/v1/w/w.ts"] {
+            let edit = plan(dir, &[(dir.join(file), Change::Modified)]);
+            assert!(!edit.engine && edit.langs.is_empty(), "{edit:?}");
+            assert_eq!(edit.workflows.len(), 1, "{edit:?}");
+        }
+        // With a contract in the batch, the whole engine is rebuilt.
+        let both = plan(
+            dir,
+            &[
+                (dir.join("workflows/v1/w/w.json"), Change::Modified),
+                (dir.join("nodes/v1/a/a.contract.json"), Change::Modified),
+            ],
+        );
+        assert!(both.engine, "{both:?}");
         let removed = plan(dir, &[(go, Change::Removed)]);
         assert!(removed.engine);
         assert_eq!(

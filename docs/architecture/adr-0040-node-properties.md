@@ -117,3 +117,16 @@ almost never reached a posting. A test file's `"balance": { "list": "entries", "
 (the last line of a group takes minus the sum of the others, never zero); a line alone in its
 group stays as generated, and so does the fifth input, so refusals are still checked. The shrinker
 keeps each group's sum, so a shrunk counterexample is still balanced.
+
+## Addendum: a fake HTTP service (BLOK-209)
+
+A node that calls an outside service (an identity provider's token endpoint, a PSP) only reached
+an output in its tests when that service answered, so its properties could only hold on
+refusals. A test file's `"http": [{ "method": "POST", "path": "/token", "status": 200, "body":
+{..} }]` lists answers that the bench serves on a loopback port of its own, for the file's cases
+and its property calls (one service per file, stopped when the file is done). Every `{{http}}` in
+the file, in its connections, setup, inputs, expectations and the answers themselves, becomes the
+service's base URL, so a connection points the node at it the way a real one points it at the
+provider. The node makes real HTTP calls through its own code; a request no entry matches gets 404
+`{"error": "not_found"}`. The answers are fixed: a property that needs the service to change its
+answer between calls stays a case. `auth/oidc-exchange@1` (`@blok/auth` 3.4) is the first user.

@@ -106,5 +106,19 @@
       "db/write@1"
     ],
     "why": "Spends the state only once the provider took the code (a retry after an outage still finds it), with the PKCE verifier it kept; jwt/verify@1 then checks the token it answers."
-  }
+  },
+  "properties": [
+    {
+      "name": "only a live sign-in's state gives an output (a spent, expired or unknown one never does)",
+      "holds": "contains(input.state, \"live-\") && input.code != null && input.error == null"
+    },
+    {
+      "name": "the answer is the state's own sign-in: its nonce and returnTo",
+      "holds": "output.nonce == input.state && contains(output.returnTo, input.state)"
+    },
+    {
+      "name": "the code goes to the provider the sign-in started with, as its client",
+      "holds": "(contains(input.state, \"live-g\") => (output.provider == \"google\" && output.clientId == \"client-g\" && output.idToken == \"google-id-token\" && contains(output.issuer, \"/google\"))) && (contains(input.state, \"live-o\") => (output.provider == \"oidc\" && output.clientId == \"client-1\" && output.idToken == \"oidc-id-token\"))"
+    }
+  ]
 }

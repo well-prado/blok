@@ -1,6 +1,6 @@
 {
   "id": "auth/mfa-verify@1",
-  "description": "Finishes a sign-in auth/mfa-pending@1 held for the second factor (an OpenID Connect callback of a user with TOTP on): the pendingToken and the user's authenticator code or one of their recovery codes open the session auth/issue-session@1 opens (a 15-minute access token, a single-use refresh token, the same format and claims). Each try spends one of the token's five; it lives five minutes and opens one session. Reads the time as ctx.now. Bind the jwt connection as for auth/issue-session@1.",
+  "description": "Finishes a sign-in auth/mfa-pending@1 held for the second factor (an OpenID Connect callback, passkey, sign-in code or magic link of a user with TOTP on): the pendingToken and the user's authenticator code or one of their recovery codes open the session auth/issue-session@1 opens (a 15-minute access token, a single-use refresh token, the same format and claims). Each try spends one of the token's five; it lives five minutes and opens one session. Reads the time as ctx.now. Bind the jwt connection as for auth/issue-session@1.",
   "input": {
     "type": "object",
     "properties": {
