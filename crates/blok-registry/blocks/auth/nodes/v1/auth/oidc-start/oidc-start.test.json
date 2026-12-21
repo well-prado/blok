@@ -1,0 +1,113 @@
+{
+  "node": "auth/oidc-start@1",
+  "now": "2026-01-01T00:00:00Z",
+  "connections": {
+    "oidc": {
+      "issuer": "https://id.example",
+      "clientId": "client-1",
+      "redirectUri": "https://app.example/auth/oidc/callback",
+      "authorizationEndpoint": "https://id.example/authorize",
+      "tokenEndpoint": "https://id.example/token",
+      "jwksUri": "https://id.example/jwks"
+    }
+  },
+  "generate": {
+    "properties": {
+      "returnTo": {
+        "enum": [
+          null,
+          "/",
+          "/app?tab=1",
+          "//evil.example/x",
+          "https://evil.example/"
+        ]
+      }
+    }
+  },
+  "cases": [
+    {
+      "name": "a provider that does not answer discovery answers oidc_unreachable and keeps nothing",
+      "input": {},
+      "connections": {
+        "oidc": {
+          "issuer": "http://127.0.0.1:9",
+          "clientId": "client-1",
+          "redirectUri": "https://app.example/auth/oidc/callback"
+        }
+      },
+      "expect": {
+        "error": "oidc_unreachable",
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_auth_oidc_states",
+            "rows": [
+              {
+                "n": 0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "the browser goes to the provider's endpoint with PKCE, and the state is kept ten minutes",
+      "input": {
+        "returnTo": "/app"
+      },
+      "expect": {
+        "output": {
+          "expiresIn": 600
+        },
+        "sql": [
+          {
+            "sql": "SELECT issuer, return_to, expires_at FROM blok_auth_oidc_states",
+            "rows": [
+              {
+                "issuer": "https://id.example",
+                "return_to": "/app",
+                "expires_at": 1767226200
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a connection without redirectUri answers oidc_not_configured",
+      "input": {},
+      "connections": {
+        "oidc": {
+          "issuer": "https://id.example",
+          "clientId": "c"
+        }
+      },
+      "expect": {
+        "error": "oidc_not_configured"
+      }
+    },
+    {
+      "name": "endpoints given only in part answer oidc_not_configured",
+      "input": {},
+      "connections": {
+        "oidc": {
+          "issuer": "https://id.example",
+          "clientId": "c",
+          "redirectUri": "https://app.example/cb",
+          "tokenEndpoint": "https://id.example/token"
+        }
+      },
+      "expect": {
+        "error": "oidc_not_configured"
+      }
+    },
+    {
+      "name": "returnTo on another origin answers invalid_input",
+      "input": {
+        "returnTo": "//evil.example/x"
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    }
+  ]
+}

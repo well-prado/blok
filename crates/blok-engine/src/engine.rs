@@ -1727,6 +1727,7 @@ impl Engine {
             within: parent_options.within.clone(),
             sub_undos: is_subworkflow.then(|| sink.clone()),
             depth: parent_options.depth,
+            now_ms: parent_options.now_ms,
         };
         let output = self
             .call_with_options(&step.node, payload, child_opts)

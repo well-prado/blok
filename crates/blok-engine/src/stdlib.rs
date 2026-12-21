@@ -84,7 +84,7 @@ impl NodeHandler for FnNode {
     }
 
     async fn run(&self, input: Value, ctx: &NodeContext) -> Result<Value, BlokError> {
-        let now_ms = self.clock.now_ms();
+        let now_ms = ctx.now_ms.unwrap_or_else(|| self.clock.now_ms());
         if !self.slow {
             let call = Call {
                 contract: &self.contract,

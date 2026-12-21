@@ -60,8 +60,9 @@ const HTTP_SIGNS: [&str; 21] = [
     "req.get(",
 ];
 
-/// Text in a handler that means it queues a job by hand.
-const QUEUE_SIGNS: [&str; 2] = ["blok_dispatch", "insert into blok_"];
+/// Text in a handler that means it queues a job by hand: the queue table `queue/enqueue@1` writes.
+/// Other `blok_*` tables are blocks' own (`blok_ledger_holds`), not a queue.
+const QUEUE_SIGNS: [&str; 1] = ["blok_dispatch"];
 
 /// Text in a handler that means it renders a template.
 const TEMPLATE_SIGNS: [&str; 8] = [
@@ -863,6 +864,20 @@ mod tests {
             .unwrap();
         assert!(save.suggestion.contains("db/write@1"));
         assert_eq!(codes(&report, "shop/later@1"), vec!["builtin_queue"]);
+    }
+
+    #[test]
+    fn a_block_table_named_blok_is_not_a_queue() {
+        let dir = project("ledger");
+        node(
+            &dir,
+            "ledger/hold@1",
+            r#","effects":["db"]"#,
+            "export default async function execute(i, ctx) { await ctx.sql('INSERT INTO blok_ledger_holds (id) VALUES ($1)', [i.id]); return { ok: true }; }",
+        );
+        workflow(&dir, &["ledger/hold@1"]);
+        let report = reuse_report(&dir).unwrap();
+        assert!(!codes(&report, "ledger/hold@1").contains(&"builtin_queue"));
     }
 
     #[test]
