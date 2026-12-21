@@ -643,6 +643,51 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   a host with IPv6. Mapped, compatible and NAT64 addresses are now read by the IPv4 inside.
 - A Swift app with a Dockerfile from an older `deploy init`: run `blokctl upgrade` (or
   `blokctl deploy init` again) to get the trixie Swift stage.
+- **Every polyglot handler is typed by its contract (BLOK-91).** From the same schema walk as
+  `.blok/node.d.ts`, `blokctl check` writes each node's input, output, error codes and connections
+  to `.blok/types/<lang>/<domain>/<name>_v<major>/`, and a compiled worker (`blokctl build`, `dev`,
+  the `deploy init` image stages) builds them beside the handler, so a handler that reads a field
+  its contract does not have fails the build with the compiler's message on its own file. Go
+  (`func Execute(input Input, ctx map[string]any) (Output, error)`, `Fail(ErrX, msg)`) and Java
+  (`static Output execute(Input input, Map<String, Object> ctx)`, `ErrorCode.X.fail(msg)`) take the
+  typed signature or the map one; Kotlin, C# and Swift decode with `Input.from(input)` and Dart with
+  `Input.fromJson(input)` (importing `.blok/types/dart/<node>/types.dart`); PHP, Ruby and Elixir get
+  PHPStan array shapes, RBS and typespecs. A handler that already declares an `Input` of its own
+  builds as before.
+- **A page app blueprint signs in and serves its resources as pages.** `blokctl new <app>
+  --blueprint saas|internal-tool` now also writes `/login`, `/signup` and `POST /logout` (the session
+  in the `blok_session` cookie, `inertia.login` in blok.json, the history cleared on sign-out) and,
+  for each resource, the pages `/app/<r>` (a page of rows at a time), `/app/<r>/new` and
+  `/app/<r>/:id/edit` with the routes their forms post to, all on the built-in nodes and the
+  resource's queries (`workflows/v1/<r>/page-*`, React pages in `client/src/pages/`).
+- **A form's text is typed by the `"body"` schema.** `"3"` for an integer is 3, `true`/`false`
+  are booleans, and an empty input for a field that is not text counts as left out; a refused page
+  form goes back with `The title field is required.` under each field.
+- **Precognition.** A request with `Precognition: true` (Inertia's `<Form validate>`, Laravel
+  Precognition clients) is checked against the route's `body` schema without running the workflow:
+  204 with `Precognition-Success: true`, or 422 with `errors` (only the fields named in
+  `Precognition-Validate-Only`, when sent).
+- **`encryptHistory` and `clearHistory`.** `"response": { "encryptHistory": true }` keeps a page
+  encrypted in the browser's history (blok.json `inertia.encryptHistory` for every page), and
+  `"clearHistory": true` (next to a `redirect`, as on a sign-out) clears it on the next page.
+- **`rescuedProps`.** A deferred prop whose step fails no longer replaces the page with the error
+  page: the page stays, the prop is named in `rescuedProps` (Inertia v3) and the error is logged.
+- **The error page renders a 404**, for a path no route or file serves, and gets the shared props
+  (`inertia.share`, rendered with the request, `auth` and `env`) like any page.
+- **Frozen v1 schemas for the files an app is written in (BLOK-21).** `schemas/v1/` publishes the
+  JSON Schemas of `blok.json`, a workflow, a node contract and a `<name>.test.json`, each with a
+  versioned `$id` (`https://raw.githubusercontent.com/well-prado/blok/main/schemas/v1/<name>.schema.json`)
+  and a description on every field. `docs/reference/schemas.md` says what may change in them: a
+  minor only adds optional fields, enum values and descriptions, a patch only fixes, anything else
+  is v2. `.blok/project-workflow.schema.json` is now the v1 workflow schema with the project's node
+  ids, so an editor checks every entry kind (conditions, parallel, fail, wait, transaction) and
+  flags a misspelled key. `blokctl init` writes `"$schema"` in `blok.json` (kept when blokctl
+  saves it again) and `blokctl new node` in the contract and the starter test.
+- **Generated reference pages (BLOK-23).** `docs/reference/cli.md` (every command, from the CLI's
+  own definitions) and one page per schema (`blok-json.md`, `workflow.md`, `contract.md`,
+  `node-test.md`) are written by `cargo run -p blok-cli --bin blokctl -- reference`; a test fails
+  when a committed page or schema is stale, and checks that the schemas accept every file the
+  blocks, the standard library and a blueprint app ship.
 
 - **`@blok/notifications` 4.0.0 (ADR 0044, BLOK-86).** Notifications that reach each user on the
   channels they accepted per type: `notifications/send@1` resolves in-app, e-mail, SMS, push and
