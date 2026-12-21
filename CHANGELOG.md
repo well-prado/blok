@@ -56,6 +56,16 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `"proofs"`; a spec or theorem list that changed since the receipt needs `--update`. `blokctl
   check` warns when a proved node has no receipt or changed after it.
 
+- **Ruby gems and PHP Composer packages in handlers (ADR 0042, BLOK-157).** A Ruby or PHP node
+  lists what it imports in `uses.packages` (`"mustermann": "~> 3.0"`, `"nesbot/carbon": "^3.8"`,
+  ranges in the ecosystem's own syntax); `blokctl deps lock` writes `locks/ruby/Gemfile.lock` or
+  `locks/php/composer.lock`, and every build installs from it into `.blok/build/<lang>/`
+  (`bundle install --standalone` frozen, `composer install --no-dev`), once per lock. The worker
+  loads Bundler's standalone setup or `vendor/autoload.php`, so the image needs neither Bundler nor
+  Composer at run time. `deploy init` installs them in a `debian:trixie-slim` stage with the final
+  image's Ruby (`ruby-dev`, `build-essential` for native extensions) or PHP (Composer from
+  `composer:2`); a lock requiring an `ext-*` the PHP lacks fails naming the extension and package.
+
 - **Third-party packages in Go and Rust handlers (ADR 0042, BLOK-156).** A node lists what it
   imports in its contract's `uses.packages` with the ecosystem's own name and version
   (`"github.com/google/uuid": "1.6.0"`, an exact version for Go; `"uuid": "1.11 features=v4"`, a
