@@ -1,0 +1,30 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "Receipt",
+  "version": "1.0.0",
+  "description": "One job of the receipts queue, through a Node.js and a Python worker.",
+  "trigger": {
+    "queue": {
+      "name": "receipts",
+      "concurrency": 4
+    }
+  },
+  "steps": [
+    {
+      "name": "text",
+      "node": "shop/receipt-text@1",
+      "inputs": {
+        "id": "${request.body.id}",
+        "amount": "${request.body.amount}"
+      }
+    },
+    {
+      "name": "saved",
+      "node": "shop/save-receipt@1",
+      "inputs": {
+        "id": "${request.body.id}",
+        "text": "${text.text}"
+      }
+    }
+  ]
+}
