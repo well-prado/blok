@@ -13,6 +13,7 @@ use sqlx::AssertSqlSafe;
 use sqlx::any::AnyRow;
 use sqlx::{AnyConnection, Connection, Row};
 
+use crate::seal::{JournalSeal, Place, opened, sealed};
 use crate::store::{SqlStore, from_i64, map_json_err, map_sql_err, to_i64};
 
 #[async_trait]
@@ -98,7 +99,9 @@ impl RunJournal for SqlStore {
         .fetch_optional(&mut *self.conn().await?)
         .await
         .map_err(|e| map_sql_err("get_run", &e))?;
-        row.as_ref().map(decode_run_row).transpose()
+        row.as_ref()
+            .map(|row| decode_run_row(row, self.seal()))
+            .transpose()
     }
 
     async fn complete_run(
@@ -111,7 +114,9 @@ impl RunJournal for SqlStore {
     ) -> Result<(), BlokError> {
         let end = RunEnd {
             status,
-            output,
+            output: output
+                .map(|v| sealed_json(self.seal(), &Place::of_run(&fence.run_id, OUTPUT), v))
+                .transpose()?,
             error,
             updated_at_ms,
         };
@@ -129,11 +134,13 @@ impl RunJournal for SqlStore {
     ) -> Result<(), BlokError> {
         let end = RunEnd {
             status,
-            output,
+            output: output
+                .map(|v| sealed_json(self.seal(), &Place::of_run(&fence.run_id, OUTPUT), v))
+                .transpose()?,
             error,
             updated_at_ms,
         };
-        let rows = step_rows(steps)?;
+        let rows = step_rows(self.seal(), &fence.run_id, steps)?;
         let mut conn = self.conn().await?;
         // Postgres: the last steps and the run's end in one statement, one round trip.
         if self.is_postgres && !rows.is_empty() && rows.len() <= STEP_ROWS {
@@ -160,6 +167,7 @@ impl RunJournal for SqlStore {
                 let raw: String = r
                     .try_get("output_json")
                     .map_err(|e| map_sql_err("get_step.row", &e))?;
+                let raw = opened(self.seal(), &Place::of_step(run_id, step_key), raw)?;
                 let val = serde_json::from_str(&raw).map_err(|e| map_json_err("get_step", &e))?;
                 Ok(Some(val))
             }
@@ -172,8 +180,8 @@ impl RunJournal for SqlStore {
         step_key: &str,
         output: &Value,
     ) -> Result<(), BlokError> {
-        let output_json =
-            serde_json::to_string(output).map_err(|e| map_json_err("save_step", &e))?;
+        let place = Place::of_step(&fence.run_id, step_key);
+        let output_json = sealed_json(self.seal(), &place, output)?;
         let rows = [(step_key, output_json)];
         insert_steps(
             &mut *self.conn().await?,
@@ -186,7 +194,7 @@ impl RunJournal for SqlStore {
     }
 
     async fn save_steps(&self, fence: &Fence, steps: &[(String, Value)]) -> Result<(), BlokError> {
-        let rows = step_rows(steps)?;
+        let rows = step_rows(self.seal(), &fence.run_id, steps)?;
         let mut conn = self.conn().await?;
         // No transaction: rows go oldest first, so a step with effects is never stored before
         // the inputs it used, and a crash between statements only leaves results to reuse.
@@ -203,7 +211,11 @@ impl RunJournal for SqlStore {
         payload: &Value,
     ) -> Result<(), BlokError> {
         let mut conn = self.conn().await?;
-        insert_undo(&mut conn, self.is_postgres, fence, step_key, payload).await
+        let undo = (
+            step_key,
+            undo_json(self.seal(), &fence.run_id, step_key, payload)?,
+        );
+        insert_undo(&mut conn, self.is_postgres, fence, undo).await
     }
 
     async fn list_undos(&self, run_id: &str) -> Result<Vec<UndoEntry>, BlokError> {
@@ -226,6 +238,7 @@ impl RunJournal for SqlStore {
                 let raw: String = r
                     .try_get("payload_json")
                     .map_err(|e| map_sql_err("list_undos.payload", &e))?;
+                let raw = opened(self.seal(), &undo_place(run_id, &step_key), raw)?;
                 let payload =
                     serde_json::from_str(&raw).map_err(|e| map_json_err("list_undos", &e))?;
                 Ok(UndoEntry {
@@ -296,8 +309,6 @@ impl RunJournal for SqlStore {
         dedupe_key: &str,
         at_ms: u64,
     ) -> Result<String, BlokError> {
-        let payload_json =
-            serde_json::to_string(payload).map_err(|e| map_json_err("signal", &e))?;
         let (column, id) = match target {
             SignalTarget::Run(id) => ("run_id", id),
             SignalTarget::Key(key) => ("run_key", key),
@@ -324,6 +335,7 @@ impl RunJournal for SqlStore {
             held.try_get(col).map_err(|e| map_sql_err("signal.run", &e))
         };
         let (run_id, status) = (text("run_id")?, text("status")?);
+        let payload_json = sealed_json(self.seal(), &signal_place(&run_id, name), payload)?;
         let landed = sqlx::query(
             "INSERT INTO blok_run_signals (run_id, dedupe_key, name, payload_json, at_ms)
              VALUES ($1, $2, $3, $4, $5)
@@ -394,6 +406,7 @@ impl RunJournal for SqlStore {
         let payload: String = row
             .try_get("payload_json")
             .map_err(|e| map_sql_err("take_signal.payload", &e))?;
+        let payload = opened(self.seal(), &signal_place(&fence.run_id, name), payload)?;
         let at_ms: i64 = row
             .try_get("at_ms")
             .map_err(|e| map_sql_err("take_signal.at", &e))?;
@@ -442,7 +455,9 @@ impl RunJournal for SqlStore {
             .fetch_all(&mut *self.conn().await?)
             .await
             .map_err(|e| map_sql_err("claim_runs", &e))?;
-        rows.iter().map(decode_run_row).collect()
+        rows.iter()
+            .map(|row| decode_run_row(row, self.seal()))
+            .collect()
     }
 
     async fn renew_lease(&self, fence: &Fence, until_ms: u64) -> Result<bool, BlokError> {
@@ -481,8 +496,7 @@ impl RunJournal for SqlStore {
     }
 
     async fn redact_finished_input(&self, run_id: &str, input: &Value) -> Result<(), BlokError> {
-        let input_json =
-            serde_json::to_string(input).map_err(|e| map_json_err("redact_finished_input", &e))?;
+        let input_json = sealed_json(self.seal(), &Place::of_run(run_id, INPUT), input)?;
         sqlx::query(
             "UPDATE blok_runs SET input_json = $1
              WHERE run_id = $2 AND status IN ('completed', 'failed', 'compensated')",
@@ -505,7 +519,7 @@ impl RunJournal for SqlStore {
         event: &RunEvent,
         flush: bool,
     ) -> Result<(), BlokError> {
-        let rows = step_rows(steps)?;
+        let rows = step_rows(self.seal(), &event.run_id, steps)?;
         let mut conn = self.conn().await?;
         if self.is_postgres && rows.len() <= STEP_ROWS {
             let flush = if flush { "NULL" } else { self.no_flush() };
@@ -664,19 +678,23 @@ impl SqlStore {
         record: &RunRecord,
         suffix: &str,
     ) -> Result<Option<AnyRow>, BlokError> {
-        let json = |v: Option<&Value>, what: &str| {
-            v.map(serde_json::to_string)
-                .transpose()
-                .map_err(|e| map_json_err(what, &e))
-        };
-        let input_json = json(Some(&record.input), "start_run")?;
+        let place = |column| Place::of_run(&record.run_id, column);
+        let json = |column, v: &Value| sealed_json(self.seal(), &place(column), v);
+        let input_json = json(INPUT, &record.input)?;
+        let output_json = record
+            .output
+            .as_ref()
+            .map(|v| json(OUTPUT, v))
+            .transpose()?;
         let auth_json = record
             .auth
             .as_ref()
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(|e| map_json_err("start_run.auth", &e))?;
-        let output_json = json(record.output.as_ref(), "start_run.output")?;
+            .map(|auth| {
+                let text =
+                    serde_json::to_string(auth).map_err(|e| map_json_err("start_run.auth", &e))?;
+                sealed(self.seal(), &place(AUTH), text)
+            })
+            .transpose()?;
         let sql = format!(
             "INSERT INTO blok_runs
                 (run_id, workflow_id, status, input_json, auth_json, output_json, error_text,
@@ -789,7 +807,55 @@ async fn check_fence(conn: &mut AnyConnection, fence: &Fence) -> Result<(), Blok
     )
 }
 
-fn decode_run_row(row: &AnyRow) -> Result<RunRecord, BlokError> {
+/// A column's JSON text as its value.
+fn decoded<T: serde::de::DeserializeOwned>(text: Option<&str>) -> Result<Option<T>, BlokError> {
+    text.map(serde_json::from_str)
+        .transpose()
+        .map_err(|e| map_json_err("decode_run", &e))
+}
+
+/// The columns of a run that hold data, as their seal names them.
+const INPUT: &str = "input";
+const AUTH: &str = "auth";
+const OUTPUT: &str = "output";
+
+const fn undo_place<'a>(run_id: &'a str, step_key: &'a str) -> Place<'a> {
+    Place {
+        run_id,
+        column: "undo",
+        key: step_key,
+    }
+}
+
+const fn signal_place<'a>(run_id: &'a str, name: &'a str) -> Place<'a> {
+    Place {
+        run_id,
+        column: "signal",
+        key: name,
+    }
+}
+
+/// `value` as its column stores it.
+fn sealed_json(
+    seal: Option<&JournalSeal>,
+    place: &Place<'_>,
+    value: &Value,
+) -> Result<String, BlokError> {
+    let text = serde_json::to_string(value).map_err(|e| map_json_err("journal", &e))?;
+    sealed(seal, place, text)
+}
+
+/// An undo's payload as `blok_run_undos` stores it.
+pub(crate) fn undo_json(
+    seal: Option<&JournalSeal>,
+    run_id: &str,
+    step_key: &str,
+    payload: &Value,
+) -> Result<String, BlokError> {
+    sealed_json(seal, &undo_place(run_id, step_key), payload)
+}
+
+fn decode_run_row(row: &AnyRow, seal: Option<&JournalSeal>) -> Result<RunRecord, BlokError> {
     let opt_text = |col: &str| -> Result<Option<String>, BlokError> {
         row.try_get(col)
             .map_err(|e| map_sql_err(&format!("decode_run.{col}"), &e))
@@ -800,31 +866,17 @@ fn decode_run_row(row: &AnyRow) -> Result<RunRecord, BlokError> {
     let status = RunStatus::parse_str(&status_raw).ok_or_else(|| {
         BlokError::unexpected(format!("Unknown run status \"{status_raw}\"."), "store.sql")
     })?;
-    let input_raw: String = row
-        .try_get("input_json")
-        .map_err(|e| map_sql_err("decode_run.input", &e))?;
-    let input =
-        serde_json::from_str(&input_raw).map_err(|e| map_json_err("decode_run.input", &e))?;
-    let auth_raw: Option<String> = row
-        .try_get("auth_json")
-        .map_err(|e| map_sql_err("decode_run.auth", &e))?;
-    let auth = auth_raw
-        .as_deref()
-        .map(serde_json::from_str)
-        .transpose()
-        .map_err(|e| map_json_err("decode_run.auth", &e))?;
-    let output_raw: Option<String> = row
-        .try_get("output_json")
-        .map_err(|e| map_sql_err("decode_run.output", &e))?;
-    let output = output_raw
-        .as_deref()
-        .map(serde_json::from_str)
-        .transpose()
-        .map_err(|e| map_json_err("decode_run.output", &e))?;
+    let run_id = opt_text("run_id")?.unwrap_or_default();
+    let text = |col: &str, column| -> Result<Option<String>, BlokError> {
+        opt_text(col)?
+            .map(|raw| opened(seal, &Place::of_run(&run_id, column), raw))
+            .transpose()
+    };
+    let input = decoded(text("input_json", INPUT)?.as_deref())?.unwrap_or_default();
+    let auth = decoded(text("auth_json", AUTH)?.as_deref())?;
+    let output = decoded(text("output_json", OUTPUT)?.as_deref())?;
     Ok(RunRecord {
-        run_id: row
-            .try_get("run_id")
-            .map_err(|e| map_sql_err("decode_run.id", &e))?,
+        run_id,
         workflow_id: row
             .try_get("workflow_id")
             .map_err(|e| map_sql_err("decode_run.wf", &e))?,
@@ -894,7 +946,8 @@ const RUN_COLUMNS: &str = "run_id, workflow_id, status, input_json, auth_json, o
 /// How a run ended, as `complete_run` records it.
 pub(crate) struct RunEnd<'a> {
     status: RunStatus,
-    output: Option<&'a Value>,
+    /// As its column stores it.
+    output: Option<String>,
     error: Option<&'a str>,
     updated_at_ms: u64,
 }
@@ -904,17 +957,12 @@ async fn finish_run(
     fence: &Fence,
     end: &RunEnd<'_>,
 ) -> Result<(), BlokError> {
-    let output_json = end
-        .output
-        .map(serde_json::to_string)
-        .transpose()
-        .map_err(|e| map_json_err("complete_run", &e))?;
     let done = sqlx::query(AssertSqlSafe(format!(
         "UPDATE blok_runs SET {} WHERE run_id = $5 AND generation = $6",
         end_columns(1)
     )))
     .bind(end.status.as_str())
-    .bind(output_json)
+    .bind(end.output.as_deref())
     .bind(end.error)
     .bind(to_i64(end.updated_at_ms))
     .bind(&fence.run_id)
@@ -941,13 +989,17 @@ const STEP_ROWS: usize = 1000;
 
 /// Each key's first output as JSON, oldest first: first write wins inside a batch too, since
 /// two executions of a run may hand in the same step.
-pub(crate) fn step_rows(steps: &[(String, Value)]) -> Result<Vec<(&str, String)>, BlokError> {
+pub(crate) fn step_rows<'a>(
+    seal: Option<&JournalSeal>,
+    run_id: &str,
+    steps: &'a [(String, Value)],
+) -> Result<Vec<(&'a str, String)>, BlokError> {
     let mut seen = HashSet::new();
     steps
         .iter()
         .filter(|(key, _)| seen.insert(key.as_str()))
         .map(|(key, output)| {
-            let json = serde_json::to_string(output).map_err(|e| map_json_err("save_step", &e))?;
+            let json = sealed_json(seal, &Place::of_step(run_id, key), output)?;
             Ok((key.as_str(), json))
         })
         .collect()
@@ -994,14 +1046,9 @@ pub(crate) async fn insert_steps(
         query = query.bind(*key).bind(output_json.as_str());
     }
     if let Some(end) = end {
-        let output_json = end
-            .output
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(|e| map_json_err("complete_run", &e))?;
         query = query
             .bind(end.status.as_str())
-            .bind(output_json)
+            .bind(end.output.as_deref())
             .bind(end.error)
             .bind(to_i64(end.updated_at_ms));
     }
@@ -1018,18 +1065,15 @@ pub(crate) async fn insert_steps(
     }
 }
 
-/// Records an undo once per step key, fenced; inside a transaction block's transaction (ADR 0027)
+/// Records an undo (its payload as [`undo_json`] gives it) once per step key, fenced; inside a transaction block's transaction (ADR 0027)
 /// its own transaction is a savepoint.
 pub(crate) async fn insert_undo(
     conn: &mut AnyConnection,
     is_postgres: bool,
     fence: &Fence,
-    step_key: &str,
-    payload: &Value,
+    (step_key, payload_json): (&str, String),
 ) -> Result<(), BlokError> {
     let run_id = fence.run_id.as_str();
-    let payload_json =
-        serde_json::to_string(payload).map_err(|e| map_json_err("record_undo", &e))?;
     let mut tx = conn
         .begin()
         .await
@@ -1187,13 +1231,14 @@ fn fence_lock(lock_run: bool) -> &'static str {
 /// wrote under this key, answers `lease_lost`: the caller rolls back and the run replays.
 pub(crate) async fn insert_block_marker(
     conn: &mut AnyConnection,
+    seal: Option<&JournalSeal>,
     fence: &Fence,
     (marker, value): &(String, Value),
 ) -> Result<(), BlokError> {
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
-    let value = serde_json::to_string(value).map_err(|e| map_json_err("commit_block", &e))?;
+    let value = sealed_json(seal, &Place::of_step(&fence.run_id, marker), value)?;
     let done = sqlx::query(
         "INSERT INTO blok_run_steps (run_id, step_key, output_json, generation, at_ms)
          SELECT $1, $3, $5, $2, $4

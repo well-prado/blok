@@ -593,14 +593,22 @@ export default async function execute(input, ctx) {
   const subject = String(input.subject || "");
   const template = String(input.template || "default");
   const from = ctx?.connections?.mail?.from || "no-reply@blok.local";
-  const html = `<html><body><h1>${escapeHtml(subject)}</h1><p>Template: ${escapeHtml(template)}</p></body></html>`;
+  // The caller's own body (render/template@1 writes one); the template's name only when it gives none.
+  const text = input.text || undefined;
+  const html = input.html || (text ? undefined : `<html><body><h1>${escapeHtml(subject)}</h1><p>Template: ${escapeHtml(template)}</p></body></html>`);
+  const replyTo = input.replyTo || undefined;
 
   const apiKey = ctx?.connections?.mail?.apiKey;
   if (apiKey && "{{ADAPTER}}" === "resend") {
-    const res = await fetch("https://api.resend.com/emails", {
+    const headers = { authorization: `Bearer ${apiKey}`, "content-type": "application/json" };
+    // Resend sends one key once in 24 h, so a step that runs again after a crash mails nobody twice.
+    const key = input.idempotencyKey || ctx?.stepKey;
+    if (key) headers["idempotency-key"] = String(key).slice(0, 256);
+    const base = String(ctx.connections.mail.baseUrl || "https://api.resend.com").replace(/\/+$/, "");
+    const res = await fetch(`${base}/emails`, {
       method: "POST",
-      headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
-      body: JSON.stringify({ from, to: [to], subject, html }),
+      headers,
+      body: JSON.stringify({ from, to: [to], subject, html, text, reply_to: replyTo }),
       signal: AbortSignal.timeout(8000),
     });
     if (!res.ok) {
@@ -620,7 +628,10 @@ export default async function execute(input, ctx) {
   if (mode === "test") return { messageId };
   const outboxDir = resolve(PROJECT_ROOT, ".blok/mail-outbox");
   mkdirSync(outboxDir, { recursive: true });
-  const eml = `Message-ID: <${messageId}@blok.local>\r\nFrom: ${from}\r\nTo: ${to}\r\nSubject: ${subject}\r\nContent-Type: text/html; charset=utf-8\r\n\r\n${html}\r\n`;
+  const line = (value) => String(value).replace(/[\r\n]+/g, " ");
+  const reply = replyTo ? `Reply-To: ${line(replyTo)}\r\n` : "";
+  const [type, content] = html ? ["html", html] : ["plain", text];
+  const eml = `Message-ID: <${messageId}@blok.local>\r\nFrom: ${line(from)}\r\nTo: ${line(to)}\r\n${reply}Subject: ${line(subject)}\r\nContent-Type: text/${type}; charset=utf-8\r\n\r\n${content}\r\n`;
   writeFileSync(resolve(outboxDir, `${messageId}.eml`), eml, "utf8");
   return { messageId };
 }

@@ -13,6 +13,31 @@
       "pattern": "^3\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.]+)?$",
       "type": "string"
     },
+    "budgets": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "description": "One connection's budget, counted in a sliding window in the project database.",
+        "properties": {
+          "limit": {
+            "description": "Calls allowed per window.",
+            "maximum": 1000000000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "per": {
+            "description": "The window: 1m, 12h, at most 31d.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "limit",
+          "per"
+        ],
+        "type": "object"
+      },
+      "description": "Calls all replicas together may make with a connection, by the name steps bind it with: { \"asaas\": { \"limit\": 25000, \"per\": \"12h\" } }. A call over it is not made: the step fails with the retryable rate_limited (503 over http).",
+      "type": "object"
+    },
     "defaults": {
       "additionalProperties": false,
       "description": "Project-wide defaults for every http workflow.",
@@ -209,6 +234,28 @@
       "additionalProperties": false,
       "description": "Opt-in observability modules (blokctl obs add).",
       "properties": {
+        "alerts": {
+          "additionalProperties": false,
+          "description": "How this app's alert rules differ from BLOK's (blokctl obs add alerting).",
+          "properties": {
+            "ignoreCodes": {
+              "description": "Error codes that are answers of the business (card_declined), left out of the error rate.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "severity": {
+              "additionalProperties": {
+                "description": "The severity it alerts with.",
+                "type": "string"
+              },
+              "description": "Another severity for a rule, by its name (BlokStepRetries).",
+              "type": "object"
+            }
+          },
+          "type": "object"
+        },
         "dashboardsBackend": {
           "description": "Where the dashboards module writes the BLOK overview: grafana (observability/grafana/, the default) or blok (dashboards/blok-overview.json, drawn by Studio).",
           "enum": [
@@ -216,19 +263,33 @@
             "blok"
           ]
         },
-        "loggingBackend": {
-          "description": "Where the logging module's lines go: stderr (the default) or blok (also kept and indexed in .blok/observability/logs, searched in Studio).",
-          "enum": [
-            "stderr",
-            "blok"
-          ]
-        },
-        "metricsBackend": {
-          "description": "Who keeps the metrics module's series: prometheus (a scraper of /metrics, the default) or blok (the app scrapes itself into .blok/observability/metrics, for Studio's dashboards and BLOK's alert rules).",
-          "enum": [
-            "prometheus",
-            "blok"
-          ]
+        "metrics": {
+          "description": "The app's own gauges on GET /metrics (with the metrics module), read at each scrape.",
+          "items": {
+            "additionalProperties": false,
+            "description": "One gauge: the query runs read-only, its column value is the gauge, every other column a label (at most 100 rows, 1.5 s).",
+            "properties": {
+              "help": {
+                "description": "What the metric counts.",
+                "type": "string"
+              },
+              "name": {
+                "description": "The metric's name (payments_unknown), never starting with blok_.",
+                "pattern": "^[a-z_][a-z0-9_]*$",
+                "type": "string"
+              },
+              "query": {
+                "description": "The file in queries/ without .sql (ops/unknown-payments); it takes no :parameter.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "query"
+            ],
+            "type": "object"
+          },
+          "type": "array"
         },
         "modules": {
           "description": "The modules added: metrics, logging, tracing, alerting, dashboards.",

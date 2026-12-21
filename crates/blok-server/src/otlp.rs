@@ -26,6 +26,83 @@ const QUEUE: usize = 16_384;
 /// Runs whose execution the exporter remembers, to parent the steps saved right after them.
 const RECENT_RUNS: usize = 4_096;
 
+/// Unsampled runs whose steps may still show a retry or a failure, which exports them after all.
+const HELD_RUNS: usize = 256;
+
+/// Which runs leave as traces: `OTEL_TRACES_SAMPLER` / `OTEL_TRACES_SAMPLER_ARG`, applied when a
+/// run is over, so one that failed, or needed a retry, is always exported (CORE-2).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TraceSampling(f64);
+
+impl TraceSampling {
+    pub const ALL: Self = Self(1.0);
+
+    /// The ratio of successful runs to export, by the standard names: `always_on` (the default),
+    /// `always_off` (only failed and retried runs) and `traceidratio` with its argument, each also
+    /// as `parentbased_*`. A run whose caller sampled its trace is always exported.
+    pub fn from_names(sampler: Option<&str>, arg: Option<&str>) -> Result<Self, String> {
+        let sampler = sampler.map(str::trim).filter(|s| !s.is_empty());
+        let name = sampler.unwrap_or("always_on");
+        match name.strip_prefix("parentbased_").unwrap_or(name) {
+            "always_on" => Ok(Self::ALL),
+            "always_off" => Ok(Self(0.0)),
+            "traceidratio" => arg
+                .map_or(Ok(1.0), |arg| arg.trim().parse::<f64>())
+                .ok()
+                .filter(|ratio| (0.0..=1.0).contains(ratio))
+                .map(Self)
+                .ok_or_else(|| "OTEL_TRACES_SAMPLER_ARG must be from 0 to 1".to_owned()),
+            _ => Err(format!("OTEL_TRACES_SAMPLER \"{name}\" is not known")),
+        }
+    }
+
+    /// Whether to export a run that succeeded (a waiting one so far): every execution of one run
+    /// gets the same answer, since all share its trace id.
+    fn keeps(self, run: &TraceRun, incoming: Option<TraceContext>) -> bool {
+        if self.0 >= 1.0 || incoming.is_some_and(|caller| caller.sampled) {
+            return true;
+        }
+        let trace_id = incoming.map_or_else(|| run_trace_id(&run.run_id), |c| c.trace_id);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+        let place = spread(trace_id as u64) as f64 / u64::MAX as f64;
+        place < self.0
+    }
+}
+
+/// A run's trace id is an FNV hash, whose high bits follow the id's first characters: mixed
+/// (`MurmurHash3`'s finalizer), so that a ratio keeps that share of runs with ids alike.
+const fn spread(mut bits: u64) -> u64 {
+    bits = (bits ^ (bits >> 33)).wrapping_mul(0xff51_afd7_ed55_8ccd);
+    bits = (bits ^ (bits >> 33)).wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    bits ^ (bits >> 33)
+}
+
+/// Runs the sampler left out, with their steps, until a step changes its mind or newer runs push
+/// them out.
+#[derive(Default)]
+struct HeldRuns {
+    by_id: HashMap<String, Vec<Item>>,
+    order: VecDeque<String>,
+}
+
+impl HeldRuns {
+    fn hold(&mut self, run_id: &str, run: Item) {
+        if self.order.len() >= HELD_RUNS
+            && let Some(old) = self.order.pop_front()
+        {
+            self.by_id.remove(&old);
+        }
+        if self.by_id.insert(run_id.to_owned(), vec![run]).is_none() {
+            self.order.push_back(run_id.to_owned());
+        }
+    }
+
+    fn release(&mut self, run_id: &str) -> Vec<Item> {
+        self.order.retain(|held| held != run_id);
+        self.by_id.remove(run_id).unwrap_or_default()
+    }
+}
+
 /// What the exporter sent, dropped because its queue was full, and failed to deliver.
 #[derive(Debug, Default)]
 pub struct OtlpStats {
@@ -59,6 +136,7 @@ impl OtlpTraceStore {
         inner: Arc<dyn TraceStore>,
         service: impl Into<String>,
         endpoint: &str,
+        sampling: TraceSampling,
     ) -> Result<Self, BlokError> {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(5))
@@ -71,6 +149,8 @@ impl OtlpTraceStore {
             client,
             stats: Arc::clone(&stats),
             recent: RecentRuns::default(),
+            sampling,
+            held: HeldRuns::default(),
             spans: String::new(),
             count: 0,
         };
@@ -173,9 +253,11 @@ impl Queue {
         let mut exporter = self.exporter.lock().await;
         let items = std::mem::take(&mut *lock(&self.items));
         for item in items {
-            exporter.take(item);
-            if exporter.count == BATCH {
-                exporter.send().await;
+            for item in exporter.sampled(item) {
+                exporter.take(item);
+                if exporter.count == BATCH {
+                    exporter.send().await;
+                }
             }
         }
         exporter.send().await;
@@ -224,12 +306,44 @@ struct Exporter {
     client: reqwest::Client,
     stats: Arc<OtlpStats>,
     recent: RecentRuns,
+    sampling: TraceSampling,
+    held: HeldRuns,
     /// The batch being built: `count` span objects separated by commas.
     spans: String,
     count: usize,
 }
 
 impl Exporter {
+    /// What `item` lets out: itself, nothing when its run is not sampled, or the whole run held
+    /// so far once a step of it failed or ran again.
+    fn sampled(&mut self, item: Item) -> Vec<Item> {
+        match item {
+            Item::Run(run, incoming) => {
+                let waiting = run.error_code.as_deref() == Some(CODE_WORKFLOW_SUSPENDED);
+                if (!run.ok && !waiting) || self.sampling.keeps(&run, incoming) {
+                    return vec![Item::Run(run, incoming)];
+                }
+                let run_id = run.run_id.clone();
+                self.held.hold(&run_id, Item::Run(run, incoming));
+                Vec::new()
+            }
+            Item::Span(span) => {
+                let Some(held) = self.held.by_id.get_mut(&span.run_id) else {
+                    return vec![Item::Span(span)];
+                };
+                let run_id = span.run_id.clone();
+                let waiting = span.span.error.as_deref() == Some(CODE_WORKFLOW_SUSPENDED);
+                let telling = span.span.attempts > 1 || (!span.span.ok && !waiting);
+                held.push(Item::Span(span));
+                if telling {
+                    self.held.release(&run_id)
+                } else {
+                    Vec::new()
+                }
+            }
+        }
+    }
+
     fn take(&mut self, item: Item) {
         if self.count > 0 {
             self.spans.push(',');
@@ -546,9 +660,13 @@ mod tests {
     async fn a_run_is_one_trace_with_a_span_per_step_under_its_execution() {
         let (endpoint, got) = collector().await;
         let inner = Arc::new(Memory::default());
-        let store =
-            OtlpTraceStore::spawn(Arc::clone(&inner) as Arc<dyn TraceStore>, "gw", &endpoint)
-                .unwrap();
+        let store = OtlpTraceStore::spawn(
+            Arc::clone(&inner) as Arc<dyn TraceStore>,
+            "gw",
+            &endpoint,
+            TraceSampling::ALL,
+        )
+        .unwrap();
         let incoming =
             TraceContext::parse("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
         let run = TraceRun {
@@ -614,6 +732,80 @@ mod tests {
         assert_eq!(store.stats().exported.load(Ordering::Relaxed), 2);
     }
 
+    /// CORE-2: at a ratio of 0 a run that went well is not exported, and one that failed, or
+    /// needed a second attempt at a step, leaves whole.
+    #[tokio::test]
+    async fn sampling_always_keeps_failed_and_retried_runs() {
+        let (endpoint, got) = collector().await;
+        let inner = Arc::new(Memory::default()) as Arc<dyn TraceStore>;
+        let none = TraceSampling::from_names(Some("traceidratio"), Some("0")).unwrap();
+        let store = OtlpTraceStore::spawn(inner, "gw", &endpoint, none).unwrap();
+        for (run_id, ok, attempts) in [("good", true, 1), ("bad", false, 1), ("again", true, 2)] {
+            let run = TraceRun {
+                run_id: run_id.to_owned(),
+                workflow_id: run_id.to_owned(),
+                ok,
+                error_code: (!ok).then(|| "card_declined".to_owned()),
+                duration_ms: 1.0,
+                started_at_ms: 5,
+                trace_id: None,
+                parent_span_id: None,
+            };
+            store.save_run(&run).await.unwrap();
+            for name in ["first", "second"] {
+                let mut span = step(run_id, UnitKind::Node, "n/x@1", Some("w"), Some(name));
+                span.span.attempts = if name == "second" { attempts } else { 1 };
+                store.save_span(&span).await.unwrap();
+            }
+        }
+        store.flush().await.unwrap();
+        let bodies = got.lock().unwrap().clone();
+        let names: Vec<&str> = bodies
+            .iter()
+            .flat_map(|b| {
+                b["resourceSpans"][0]["scopeSpans"][0]["spans"]
+                    .as_array()
+                    .unwrap()
+            })
+            .map(|span| span["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            ["bad", "first", "second", "again", "first", "second"]
+        );
+    }
+
+    #[test]
+    fn the_ratio_is_kept_and_a_sampled_caller_wins() {
+        let ratio = |arg| TraceSampling::from_names(Some("parentbased_traceidratio"), Some(arg));
+        let run = |id: String| TraceRun {
+            run_id: id,
+            workflow_id: "w".to_owned(),
+            ok: true,
+            error_code: None,
+            duration_ms: 1.0,
+            started_at_ms: 5,
+            trace_id: None,
+            parent_span_id: None,
+        };
+        let tenth = ratio("0.1").unwrap();
+        let kept = (0..10_000)
+            .filter(|i| tenth.keeps(&run(format!("run_{i}")), None))
+            .count();
+        assert!((850..1_150).contains(&kept), "{kept} of 10000");
+        let caller = TraceContext::parse("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
+        let off = TraceSampling::from_names(Some("always_off"), None).unwrap();
+        assert!(off.keeps(&run("r".to_owned()), caller));
+        assert_eq!(
+            TraceSampling::from_names(None, None),
+            Ok(TraceSampling::ALL)
+        );
+        for bad in ["1.5", "-1", "NaN", "ten"] {
+            assert!(ratio(bad).is_err(), "{bad}");
+        }
+        assert!(TraceSampling::from_names(Some("jaeger_remote"), None).is_err());
+    }
+
     /// ADR 0035: a step inside a sub-workflow is a child of that call's span, and two calls of
     /// the same workflow keep their steps apart.
     #[test]
@@ -641,7 +833,7 @@ mod tests {
     async fn rows_saved_within_a_window_leave_in_one_post() {
         let (endpoint, got) = collector().await;
         let inner = Arc::new(Memory::default()) as Arc<dyn TraceStore>;
-        let store = OtlpTraceStore::spawn(inner, "gw", &endpoint).unwrap();
+        let store = OtlpTraceStore::spawn(inner, "gw", &endpoint, TraceSampling::ALL).unwrap();
         for i in 0..3 {
             let span = step("run_c", UnitKind::Node, "psp/charge@1", Some("pay"), None);
             store.save_span(&span).await.unwrap();

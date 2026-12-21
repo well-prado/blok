@@ -1,6 +1,6 @@
 //! The lines the host writes to a worker and the frames it reads back (ADR 0019, ADR 0025).
 
-use blok_domain::{BlokError, DB_READ, ErrorCategory, KV_READ};
+use blok_domain::{BlokError, ErrorCategory, KV_READ};
 use blok_engine::{
     CODE_KV_INVALID, CODE_KV_NOT_A_NUMBER, CODE_KV_UNAVAILABLE, CODE_SQL_BUSY,
     CODE_SQL_EXPECT_FAILED, KV_EFFECT, KvOp, NodeContext, ResolvedConnections, SqlResult,
@@ -380,12 +380,7 @@ pub(super) async fn answer_call(frame: &WorkerResponse, ctx: &NodeContext, id: u
         return CallReply::refused(id, "unknown_call", message);
     }
     let Some(gateway) = &ctx.sql else {
-        if ctx
-            .contract
-            .effects
-            .iter()
-            .any(|e| e == "db" || e == DB_READ)
-        {
+        if ctx.contract.uses_db() {
             let message = "This Blok host has no database for ctx.sql.".to_owned();
             return CallReply::refused(id, "sql_unavailable", message);
         }

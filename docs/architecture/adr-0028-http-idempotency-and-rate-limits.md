@@ -188,5 +188,33 @@ SQLite file (WAL) and Postgres on localhost.
   { required: true }, rateLimit: { limit: 10, per: "1m" } })` and `mcp({ rateLimit: { .. } })`, or
   `#[workflow(http = "POST /pay", idempotency(required = true), rate_limit(limit = 10, per = "1m"))]`
   and `mcp(rate_limit(..), idempotent = true)` (TypeScript: `mcp({ rateLimit: { .. }, idempotent: true })`).
-- Not done: a cluster-wide rate limit, `RateLimit-*` headers, metrics for replays, 409s and 429s (they are
-  not logged either, so an attack does not flood the log).
+- What a guard answers without a new run is counted in `blok_http_guards_total{route, outcome}`
+  (`replayed`, `key_in_use`, `key_reused`, `key_missing`, `rate_limited`, `invalid_signature`, `credential_refused`); it is not
+  logged, so an attack does not flood the log.
+- The 202 of an open run holds its key until the run ends, however long that takes: `ttl` counts from the
+  end. Before, a run open for longer than `ttl` lost its key and a retry started a second one.
+- `idempotency.cookie: "sid"` scopes an anonymous caller's keys by a hash of that cookie, for an app that
+  opens its own session: without it every anonymous caller shares one scope, and a stored answer goes to
+  whoever sends the same key and body.
+- `idempotency.retryOn: ["refund_unavailable"]` frees the key when the run fails with one of those codes, so
+  "try again later" does not need a new key. Only for errors that mean nothing was done.
+- `rateLimit.shared: true` counts over every replica (CORE-10): one `limit/check@1` call per request on
+  `blok_limits`, in a sliding window instead of an evenly refilled burst, under a hash of the caller, so no
+  address or subject is stored. While the database does not answer, each replica counts alone and logs it
+  once: a limit never takes its route down. It costs a database round trip, so it stays opt-in.
+- `auth.verify: "<node>"` (http and mcp) makes the app's own credential a principal before the guards
+  (CORE-48, CORE-49). A Bearer token the host's sign-in does not know goes to the node as
+  `{ "credential": ".." }`; the `subject` it returns is `${auth.subject}`, and `rateLimit` and
+  `idempotency` count by it, so sellers behind one address no longer share an allowance. An error the node
+  declares answers 401 (JSON-RPC `-32001`), in `optional` mode too, and a check that could not run answers
+  503 (`auth_unavailable`, `-32004`); neither starts a run nor leaves a trace. `blokctl check` refuses a
+  verifier that writes (`db.read`, `db.touch`, `kv.read`, `http.read` and `network.read` are allowed),
+  returns no `subject` or needs a connection.
+- blok.json `"budgets": { "asaas": { "limit": 25000, "per": "12h" } }` limits the other direction (CORE-14):
+  the calls all replicas together make with a connection, in a sliding window on `blok_limits`, counted by
+  the innermost step layer, so each try of a step counts and a refused one is never sent. The step fails
+  with the retryable `rate_limited` (503 over http: the app is out of calls, not the caller), whatever its
+  contract declares, and a durable run backs off. A node that sends several requests in one call counts one.
+  While the database does not answer, calls pass uncounted and it is logged once. `sql` connections are not
+  counted. `blokctl check` refuses a budget of a connection no step binds.
+- Not done: `RateLimit-*` headers; `verify` in the TypeScript and Rust workflow syntax.

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use blok_domain::{
-    BlokError, DB_READ, Span, UnitKind, normalize_json_in_place, validate_and_apply_defaults,
+    BlokError, Span, UnitKind, normalize_json_in_place, validate_and_apply_defaults,
 };
 use serde_json::Value;
 
@@ -321,10 +321,10 @@ impl SqlCapabilityLayer {
 #[async_trait]
 impl StepLayer for SqlCapabilityLayer {
     async fn call(&self, mut req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure> {
-        let effects = &req.handler.contract().effects;
-        if effects.iter().any(|e| e == "db") {
+        let contract = req.handler.contract();
+        if contract.writes_db() {
             req.sql = Some(Arc::clone(&self.gateway));
-        } else if effects.iter().any(|e| e == DB_READ) {
+        } else if contract.uses_db() {
             req.sql = Some(Arc::clone(&self.read_only));
         }
         next.run(req).await

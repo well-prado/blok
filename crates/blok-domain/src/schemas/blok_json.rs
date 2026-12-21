@@ -42,7 +42,20 @@ fn manifest_basics() -> Value {
                 "otlpEndpoint": string("Where traces go (OTEL_EXPORTER_OTLP_ENDPOINT wins)."),
                 "dashboardsBackend": { "enum": ["grafana", "blok"], "description": "Where the dashboards module writes the BLOK overview: grafana (observability/grafana/, the default) or blok (dashboards/blok-overview.json, drawn by Studio)." },
                 "metricsBackend": { "enum": ["prometheus", "blok"], "description": "Who keeps the metrics module's series: prometheus (a scraper of /metrics, the default) or blok (the app scrapes itself into .blok/observability/metrics, for Studio's dashboards and BLOK's alert rules)." },
-                "loggingBackend": { "enum": ["stderr", "blok"], "description": "Where the logging module's lines go: stderr (the default) or blok (also kept and indexed in .blok/observability/logs, searched in Studio)." }
+                "loggingBackend": { "enum": ["stderr", "blok"], "description": "Where the logging module's lines go: stderr (the default) or blok (also kept and indexed in .blok/observability/logs, searched in Studio)." },
+                "alerts": closed("How this app's alert rules differ from BLOK's (blokctl obs add alerting).", json!({
+                    "ignoreCodes": strings("Error codes that are answers of the business (card_declined), left out of the error rate."),
+                    "severity": map_of(string("The severity it alerts with."), "Another severity for a rule, by its name (BlokStepRetries).")
+                }), &[]),
+                "metrics": { "type": "array", "description": "The app's own gauges on GET /metrics (with the metrics module), read at each scrape.", "items": closed(
+                    "One gauge: the query runs read-only, its column value is the gauge, every other column a label (at most 100 rows, 1.5 s).",
+                    json!({
+                        "name": { "type": "string", "pattern": "^[a-z_][a-z0-9_]*$", "description": "The metric's name (payments_unknown), never starting with blok_." },
+                        "query": string("The file in queries/ without .sql (ops/unknown-payments); it takes no :parameter."),
+                        "help": string("What the metric counts.")
+                    }),
+                    &["name", "query"],
+                ) }
             }),
             &[],
         ),
@@ -86,6 +99,14 @@ fn manifest_checks() -> Value {
             "Verifier rules a workflow accepts on purpose, by workflow id: { \"workflows/notify@1\": [\"no-undo\"] }.",
         ),
         "services": map_of(service(), "The project's services (ADR 0038): at a project's root, each one a BLOK app in its own folder that blokctl check, dev and cloud deploy take in turn; in any app, the services its http/request@1 steps call by name."),
+        "budgets": map_of(closed(
+            "One connection's budget, counted in a sliding window in the project database.",
+            json!({
+                "limit": { "type": "integer", "minimum": 1, "maximum": 1_000_000_000, "description": "Calls allowed per window." },
+                "per": string("The window: 1m, 12h, at most 31d.")
+            }),
+            &["limit", "per"],
+        ), "Calls all replicas together may make with a connection, by the name steps bind it with: { \"asaas\": { \"limit\": 25000, \"per\": \"12h\" } }. A call over it is not made: the step fails with the retryable rate_limited (503 over http)."),
         "realtime": realtime(),
         "edge": super::edge::project_edge()
     })

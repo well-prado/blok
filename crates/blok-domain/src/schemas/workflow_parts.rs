@@ -22,7 +22,9 @@ pub(crate) fn http_trigger_props() -> Value {
             "Replays the first answer to a retry with the same Idempotency-Key header (ADR 0028). A route that moves money sets required.",
             json!({
                 "required": boolean("A request without the Idempotency-Key header is refused with 400."),
-                "ttl": duration("How long the answer is kept after the request ends (24h when absent).")
+                "ttl": duration("How long the answer is kept after the request ends (24h when absent)."),
+                "cookie": string("The cookie of a session the app opens itself (sid): an anonymous caller's keys are scoped by its value, so a stored answer goes only to that session. A caller BLOK signed in is scoped by its subject anyway."),
+                "retryOn": strings("Error codes, each one in this trigger's errors, whose answer frees the key: a retry with the same key runs again instead of getting the stored error (a 503 the caller should try again). Only for errors that mean nothing was done.")
             }),
             &[],
         ),
@@ -34,11 +36,11 @@ fn signature() -> Value {
     closed(
         "Checks a webhook's signature before the run; a request that fails it answers 401.",
         json!({
-            "scheme": { "enum": ["standard", "stripe", "github", "hmac", "blok"], "description": "How the sender signs: Standard Webhooks, Stripe, GitHub, a plain HMAC of the body, or another BLOK app's @blok/webhooks delivery (x-blok-signature)." },
-            "secret": string("The name of the environment variable holding the signing secret (never the secret itself)."),
-            "header": string("With the hmac scheme: the header carrying the signature."),
+            "scheme": { "enum": ["standard", "stripe", "github", "hmac", "token", "blok"], "description": "How the sender signs: Standard Webhooks, Stripe, GitHub, a plain HMAC of the body, the shared secret itself in a header (token: Asaas and most Brazilian PSPs; it signs nothing, so read the event again at its source), or another BLOK app's @blok/webhooks delivery (x-blok-signature)." },
+            "secret": string("The name of the environment variable holding the signing secret (never the secret itself). While <NAME>_PREVIOUS is set too, its value is accepted beside it, for a rotation."),
+            "header": string("With the hmac scheme: the header carrying the signature; with token: the header carrying the secret."),
             "encoding": { "enum": ["hex", "base64"], "description": "With the hmac scheme: how the signature is encoded (hex when absent)." },
-            "prefix": string("With the hmac scheme: a prefix before the signature in its header (sha256=).")
+            "prefix": string("With the hmac or token scheme: what comes before the signature or the secret in its header (sha256=, Bearer ).")
         }),
         &["scheme", "secret"],
     )
@@ -51,7 +53,8 @@ pub(crate) fn auth() -> Value {
         json!({
             "mode": { "enum": ["required", "optional", "public"], "description": "public when absent." },
             "roles": strings("The caller needs one of these roles, else 403."),
-            "scopes": strings("The caller needs all of these scopes, else 403.")
+            "scopes": strings("The caller needs all of these scopes, else 403."),
+            "verify": string("A node that checks the app's own credentials (API keys): called with { credential }, the request's Bearer token, when the host's sign-in does not know it. Its output { subject, tenantId?, roles?, scopes?, claims? } is ${auth}, and rateLimit and idempotency count by that subject; an error it declares answers 401 before any run. Its effects may only read (db.read, db.touch, kv.read, http.read, network.read).")
         }),
         &[],
     )
@@ -60,11 +63,12 @@ pub(crate) fn auth() -> Value {
 /// At most so many calls per caller.
 pub(crate) fn rate_limit() -> Value {
     closed(
-        "At most limit calls per caller in each per window, on each replica (a burst of limit, refilled evenly); the next call gets 429 (ADR 0028).",
+        "At most limit calls per caller in each per window, on each replica unless shared (a burst of limit, refilled evenly); the next call gets 429 (ADR 0028).",
         json!({
             "limit": { "type": "integer", "minimum": 1, "description": "Calls per window." },
             "per": duration("The window (1m, 1h)."),
-            "by": { "enum": ["subject", "ip"], "description": "Whose calls count: the signed-in subject, or the caller's IP when anonymous (subject, the default), or always the IP." }
+            "by": { "enum": ["subject", "ip"], "description": "Whose calls count: the signed-in subject, or the caller's IP when anonymous (subject, the default), or always the IP." },
+            "shared": boolean("Count in the project database, so every replica shares one limit (a sliding window; one round trip per call). While the database does not answer, each replica counts alone.")
         }),
         &["limit", "per"],
     )

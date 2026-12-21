@@ -237,6 +237,14 @@ impl JsonSchema {
         self
     }
 
+    /// Whether an object of this type may hold no other field than its `properties`.
+    pub const fn is_closed(&self) -> bool {
+        matches!(
+            self.additional_properties,
+            Some(AdditionalProperties::Bool(false))
+        )
+    }
+
     pub fn single_type(&self) -> Option<&str> {
         self.schema_type.as_ref().and_then(SchemaType::as_single)
     }

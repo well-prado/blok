@@ -36,8 +36,8 @@ pub use checker::{
     check_workflow, check_workflows, recheck_workflows,
 };
 pub use contract::{
-    AuthMode, AuthPolicy, ConnectionRequirement, DB_READ, KV_READ, NodeContract, NodeProof,
-    NodeUses, PROVERS, Principal, Span, UnitKind,
+    AuthMode, AuthPolicy, ConnectionRequirement, DB_READ, DB_TOUCH, KV_READ, NodeContract,
+    NodeProof, NodeUses, PROVERS, Principal, Span, UnitKind,
 };
 pub use cron::{Schedule, ScheduleError, next_run, parse_schedule, parse_time_zone};
 pub use error::{
@@ -52,7 +52,9 @@ pub use family::{
     COMMON_ERRORS, Interface, builtin_interfaces, implements_problems, resolve_providers,
     standard_findings,
 };
-pub use http_guard::{HttpIdempotency, HttpRateLimit, IDEMPOTENCY_TTL_MS, RateLimitBy};
+pub use http_guard::{
+    ConnectionBudget, HttpIdempotency, HttpRateLimit, IDEMPOTENCY_TTL_MS, RateLimitBy,
+};
 pub use ids::{ErrorCode, Sha256Digest, StepName, UnitId};
 pub use ir::{
     Branch, CronTrigger, Entry, FailEntry, HttpMethod, HttpTrigger, McpTrigger, OrderedInputs,

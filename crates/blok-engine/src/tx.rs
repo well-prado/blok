@@ -9,7 +9,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
-use blok_domain::{BlokError, CODE_LEASE_LOST, DB_READ, ErrorCategory, UnitKind};
+use blok_domain::{BlokError, CODE_LEASE_LOST, DB_READ, DB_TOUCH, ErrorCategory, UnitKind};
 use serde_json::Value;
 
 use crate::context::CallOptions;
@@ -132,7 +132,7 @@ impl StepLayer for TxStepLayer {
         if let Some(effect) = contract
             .effects
             .iter()
-            .find(|e| *e != "db" && *e != DB_READ)
+            .find(|e| !["db", DB_READ, DB_TOUCH].contains(&e.as_str()))
         {
             return Err(failure(BlokError::new(
                 "transaction_effect",
@@ -337,7 +337,7 @@ impl StepLayer for TxSqlLayer {
     async fn call(&self, mut req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure> {
         let open = req.options.transaction.as_ref().and_then(TxBlock::running);
         if let (Some(_), Some(open)) = (&req.sql, open) {
-            let read_only = !req.handler.contract().effects.iter().any(|e| e == "db");
+            let read_only = !req.handler.contract().writes_db();
             req.sql = Some(Arc::new(BlockSql {
                 tx: Arc::clone(&open.tx),
                 read_only,

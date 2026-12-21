@@ -694,6 +694,7 @@ blokctl run [OPTIONS] <ID>
 | `<ID>` |  |
 | `--input <INPUT>` | The node's input; for a workflow, its request body (`${request.body.*}`), or the whole request when every key is one of `body`, `query`, `params`, `headers`, `cookies`. Default: `{}`. |
 | `--run-id <RUN_ID>` |  |
+| `--db <DB>` | Run it on this database (defaults to `DATABASE_URL`), journaled as a run of `blokctl serve` there: an operator's one-off sweep against the served app. Without one, on `.blok/dev.sqlite` and not journaled. |
 
 ## blokctl dev
 

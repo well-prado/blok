@@ -85,6 +85,26 @@ async fn idem(store: &SqlStore, key: &str, expires: Option<u64>) {
     .await;
 }
 
+async fn job(store: &SqlStore, id: &str, status: &str, at: u64) {
+    exec(
+        store,
+        "INSERT INTO blok_dispatch (id, queue, payload_json, status, attempts, created_at_ms)
+         VALUES ($1, 'q', '{}', $2, 1, $3)",
+        &[json!(id), json!(status), json!(at)],
+    )
+    .await;
+}
+
+async fn lease(store: &SqlStore, owner: &str, expires: u64) {
+    exec(
+        store,
+        "INSERT INTO blok_leases (scope, lease_key, owner_id, expires_at_ms)
+         VALUES ('queue', 'k', $1, $2)",
+        &[json!(owner), json!(expires)],
+    )
+    .await;
+}
+
 async fn ids(store: &SqlStore, sql: &str) -> Vec<String> {
     exec(store, sql, &[])
         .await
@@ -138,8 +158,25 @@ async fn seed(store: &SqlStore) {
     idem(store, "forever", None).await;
 }
 
+async fn seed_jobs_and_leases(store: &SqlStore) {
+    job(store, "ran-old", "completed", OLD).await;
+    job(store, "ran-new", "completed", RECENT).await;
+    job(store, "pending-old", "pending", OLD).await;
+    // Two owners of one key: only the dead one's row goes.
+    lease(store, "dead", NOW - 1).await;
+    lease(store, "live", NOW + 1).await;
+}
+
+async fn keeps_live_jobs_and_leases(store: &SqlStore) {
+    let jobs = "SELECT id FROM blok_dispatch ORDER BY id";
+    assert_eq!(ids(store, jobs).await, ["pending-old", "ran-new"]);
+    let leases = "SELECT owner_id AS id FROM blok_leases";
+    assert_eq!(ids(store, leases).await, ["live"]);
+}
+
 async fn deletes_only_what_it_should(store: &SqlStore) {
     seed(store).await;
+    seed_jobs_and_leases(store).await;
     let report = store.retention_pass(CUTOFF, NOW).await.unwrap();
     assert_eq!(
         report,
@@ -147,7 +184,8 @@ async fn deletes_only_what_it_should(store: &SqlStore) {
             runs: 4,
             traces: 1,
             plans: 1,
-            idempotency: 1
+            idempotency: 1,
+            jobs: 2,
         }
     );
     let kept = |table: &str| format!("SELECT DISTINCT run_id AS id FROM {table} ORDER BY id");
@@ -160,6 +198,7 @@ async fn deletes_only_what_it_should(store: &SqlStore) {
     ] {
         assert_eq!(ids(store, &kept(table)).await, KEPT_RUNS, "{table}");
     }
+    keeps_live_jobs_and_leases(store).await;
     let mut traced: Vec<&str> = KEPT_RUNS.to_vec();
     traced.push("trace-new");
     traced.sort_unstable();

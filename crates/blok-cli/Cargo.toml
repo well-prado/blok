@@ -38,6 +38,7 @@ async-trait.workspace = true
 axum.workspace = true
 clap.workspace = true
 flate2.workspace = true
+futures.workspace = true
 notify.workspace = true
 reqwest.workspace = true
 ring.workspace = true

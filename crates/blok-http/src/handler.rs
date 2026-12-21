@@ -18,6 +18,7 @@ use blok_engine::{CallOptions, Clock, Engine, Logger, NoopLogger, RunJournal, Sy
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::credential::{CredentialError, verify_credential};
 use crate::idempotency::{IdempotencyKeys, IdempotencyPolicy, answer_once};
 use crate::inertia::{self, Inertia};
 use crate::rate_limit::{RateLimiter, limit};
@@ -88,6 +89,8 @@ pub struct HttpBinding {
     pub success: u16,
     pub status: BTreeMap<String, u16>,
     pub signature: Option<SignatureConfig>,
+    /// `signature` with the secret a rotation replaced (`<NAME>_PREVIOUS`), accepted too.
+    pub previous_signature: Option<SignatureConfig>,
     pub auth: Option<AuthPolicy>,
     /// Replays answers by `Idempotency-Key` (ADR 0028).
     pub idempotency: Option<IdempotencyPolicy>,
@@ -190,6 +193,14 @@ pub fn http_binding(
         None
     };
 
+    let previous_signature = http.signature.as_ref().and_then(|sig| {
+        let secret = env.get(&format!("{}_PREVIOUS", sig.secret))?;
+        (!secret.is_empty()).then(|| SignatureConfig {
+            secret: secret.clone(),
+            ..sig.clone()
+        })
+    });
+
     let idempotency = http
         .idempotency
         .as_ref()
@@ -197,6 +208,8 @@ pub fn http_binding(
             i.ttl_ms().map(|ttl_ms| IdempotencyPolicy {
                 required: i.required,
                 ttl_ms,
+                cookie: i.cookie.clone(),
+                retry_on: i.retry_on.clone(),
             })
         })
         .transpose()
@@ -216,6 +229,7 @@ pub fn http_binding(
         success: http.status.unwrap_or(200),
         status: http.errors.clone(),
         signature,
+        previous_signature,
         auth: http.auth.clone(),
         idempotency,
         rate_limit,
@@ -247,7 +261,7 @@ pub fn validate_auth_bindings(
         if binding
             .auth
             .as_ref()
-            .is_some_and(|policy| policy.mode == AuthMode::Required)
+            .is_some_and(|policy| policy.mode == AuthMode::Required && policy.verify.is_none())
         {
             return Err(format!(
                 "{} ({} {}) requires authentication, but no Authenticator was configured on the HTTP adapter.",
@@ -325,11 +339,12 @@ async fn answer_verified(
     request: &HttpRequest,
     options: &AnswerOptions,
 ) -> HttpAnswer {
-    let principal = match check_auth(binding, request, options).await {
+    let principal = match check_auth(binding, engine, request, options).await {
         Ok(p) => p,
         Err(auth_err) => return refused(auth_err, binding, request, options).await,
     };
-    if let Some(limited) = limit(binding, principal.as_ref(), options) {
+    if let Some(limited) = limit(binding, engine, principal.as_ref(), options).await {
+        crate::guard_metrics::count(binding, "rate_limited");
         return limited;
     }
     if header_first(&request.headers, "precognition") == Some("true") {
@@ -344,7 +359,7 @@ async fn answer_verified(
         Err(refused) => return invalid_form(refused, request, options),
     };
     let request = checked.as_ref().unwrap_or(request);
-    if let Some(policy) = binding.idempotency
+    if let Some(policy) = &binding.idempotency
         && let Some(ans) = answer_once(
             binding,
             policy,
@@ -355,6 +370,7 @@ async fn answer_verified(
         )
         .await
     {
+        crate::guard_metrics::count_keyed(binding, &ans);
         return ans;
     }
 
@@ -906,7 +922,10 @@ fn check_signature(
             }),
         ));
     };
-    if !verify_signature(sig, raw, &request.headers, options.clock.now_ms()) {
+    let now = options.clock.now_ms();
+    let signed = |sig: &SignatureConfig| verify_signature(sig, raw, &request.headers, now);
+    if !signed(sig) && !binding.previous_signature.as_ref().is_some_and(signed) {
+        crate::guard_metrics::count(binding, "invalid_signature");
         return Some(HttpAnswer::json(
             401,
             json!({
@@ -918,18 +937,28 @@ fn check_signature(
     None
 }
 
-fn auth_unavailable() -> HttpAnswer {
+/// The answer to a credential the route's `auth.verify` did not accept; no run starts.
+fn unverified(binding: &HttpBinding, why: CredentialError) -> HttpAnswer {
+    let (status, code, message) = match why {
+        CredentialError::Refused => {
+            crate::guard_metrics::count(binding, "credential_refused");
+            (401, "unauthenticated", "The credential was refused.")
+        }
+        CredentialError::Unavailable => (
+            503,
+            "auth_unavailable",
+            "The credential could not be checked. Try again.",
+        ),
+    };
     HttpAnswer::json(
-        503,
-        json!({
-            "error": "auth_unavailable",
-            "message": "The credential cannot be checked right now; try again.",
-        }),
+        status,
+        json!({ "error": code, "message": message, "node": binding.workflow_id }),
     )
 }
 
 async fn check_auth(
     binding: &HttpBinding,
+    engine: &Engine,
     request: &HttpRequest,
     options: &AnswerOptions,
 ) -> Result<Option<Principal>, HttpAnswer> {
@@ -939,14 +968,18 @@ async fn check_auth(
     if policy.mode == AuthMode::Public {
         return Ok(None);
     }
-    let principal = if let Some(authenticator) = &options.authenticate {
-        authenticator
+    let mut principal = match &options.authenticate {
+        Some(authenticator) => authenticator
             .try_authenticate(request)
             .await
-            .map_err(|_| auth_unavailable())?
-    } else {
-        None
+            .map_err(|_| unverified(binding, CredentialError::Unavailable))?,
+        None => None,
     };
+    if principal.is_none() {
+        principal = verify_credential(policy, engine, request)
+            .await
+            .map_err(|why| unverified(binding, why))?;
+    }
 
     let Some(principal) = principal else {
         if policy.mode == AuthMode::Required {
@@ -1001,6 +1034,7 @@ mod tests {
             success: 200,
             status: BTreeMap::new(),
             signature: None,
+            previous_signature: None,
             auth: None,
             idempotency: None,
             rate_limit: None,

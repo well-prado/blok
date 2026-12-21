@@ -27,7 +27,7 @@ pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
         notifications_block_template("4.0.0"),
         storage_block_template("1.2.0"),
         queue_block_template("2.2.0"),
-        mail_block_template("1.2.0"),
+        mail_block_template("1.3.0"),
         webhooks_block_template("3.1.0"),
         teams_block_template("3.0.0"),
         ledger_block_template("1.1.0"),
@@ -1140,7 +1140,15 @@ const MAIL_SEND_CONTRACT: &str = r#"{
   "description": "Renders and sends a transactional email via {{ADAPTER}}.",
   "input": {
     "type": "object",
-    "properties": { "to": { "type": "string" }, "template": { "type": "string" }, "subject": { "type": "string" } },
+    "properties": {
+      "to": { "type": "string" },
+      "template": { "type": "string", "description": "The mail's kind; its body too when html and text are absent." },
+      "subject": { "type": "string" },
+      "html": { "type": "string", "description": "The body as HTML (render/template@1 writes one)." },
+      "text": { "type": "string", "description": "The body as plain text, alone or beside html." },
+      "replyTo": { "type": "string" },
+      "idempotencyKey": { "type": "string", "description": "The provider sends one key once; the step's own key when absent." }
+    },
     "required": ["to", "template", "subject"]
   },
   "output": {
@@ -1177,7 +1185,10 @@ const MAIL_SEND_WORKFLOW: &str = r#"{
       "inputs": {
         "to": "${request.body.to}",
         "template": "${request.body.template}",
-        "subject": "${request.body.subject}"
+        "subject": "${request.body.subject}",
+        "html": "${request.body.html}",
+        "text": "${request.body.text}",
+        "replyTo": "${request.body.replyTo}"
       },
       "connect": { "mail": "mail" }
     }

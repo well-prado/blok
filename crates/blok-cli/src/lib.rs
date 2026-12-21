@@ -20,6 +20,7 @@ pub mod commands;
 mod contract_refs;
 pub mod isolation;
 mod isolation_imports;
+mod journal_key;
 mod node_types;
 pub mod project;
 pub mod sealed;
@@ -277,6 +278,11 @@ pub enum Command {
         input: String,
         #[arg(long)]
         run_id: Option<String>,
+        /// Run it on this database (defaults to `DATABASE_URL`), journaled as a run of `blokctl
+        /// serve` there: an operator's one-off sweep against the served app. Without one, on
+        /// `.blok/dev.sqlite` and not journaled.
+        #[arg(long)]
+        db: Option<String>,
     },
     /// Start the local Blok 3 development server (HTTP triggers, `OpenAPI`, MCP, Studio UI, SQLite persistence).
     Dev {
@@ -1692,13 +1698,13 @@ async fn dispatch_registry(dir: &Path, command: Command) -> Result<String, BlokE
     }
 }
 
-/// `blokctl test` and `blokctl run`: call the project's nodes and workflows locally.
 /// `--db`, else `BLOK_TEST_DATABASE_URL`: the Postgres server test benches run on.
 fn test_database(flag: Option<String>) -> Option<String> {
     flag.or_else(|| std::env::var("BLOK_TEST_DATABASE_URL").ok())
         .filter(|url| !url.trim().is_empty())
 }
 
+/// `blokctl test` and `blokctl run`: call the project's nodes and workflows locally.
 async fn dispatch_run(
     dir: &Path,
     command: Command,
@@ -1719,14 +1725,13 @@ async fn dispatch_run(
             db,
             ..
         } => {
-            let database = test_database(db);
             commands::fault_test::cmd_test_faults(
                 dir,
                 &workflow,
                 input.as_deref(),
                 auth.as_deref(),
                 json,
-                database.as_deref(),
+                test_database(db).as_deref(),
             )
             .await
         }
@@ -1741,23 +1746,22 @@ async fn dispatch_run(
             junit,
             ..
         } => {
-            let run = properties.then_some(PropertyRun { seed, cases });
-            let extras = commands::node_test::TestExtras {
-                workflows: true,
-                junit,
-            };
-            let database = test_database(db);
             commands::node_test::cmd_test_with(
                 dir,
                 &filters,
                 json,
-                run,
-                database.as_deref(),
-                &extras,
+                properties.then_some(PropertyRun { seed, cases }),
+                test_database(db).as_deref(),
+                &commands::node_test::TestExtras::workflows(junit),
             )
             .await
         }
-        Command::Run { id, input, run_id } => cmd_run(dir, &id, &input, run_id, probe).await,
+        Command::Run {
+            id,
+            input,
+            run_id,
+            db,
+        } => cmd_run(dir, &id, &input, run_id, db.as_deref(), probe).await,
         Command::Prove {
             filters,
             update,
