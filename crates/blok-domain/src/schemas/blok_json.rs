@@ -84,7 +84,8 @@ fn manifest_checks() -> Value {
             "Verifier rules a workflow accepts on purpose, by workflow id: { \"workflows/notify@1\": [\"no-undo\"] }.",
         ),
         "services": map_of(service(), "The project's services (ADR 0038): at a project's root, each one a BLOK app in its own folder that blokctl check, dev and cloud deploy take in turn; in any app, the services its http/request@1 steps call by name."),
-        "realtime": realtime()
+        "realtime": realtime(),
+        "edge": super::edge::project_edge()
     })
 }
 

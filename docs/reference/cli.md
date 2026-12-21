@@ -60,6 +60,7 @@ Options every command takes:
 - [`blokctl run`](#blokctl-run): Execute a node or workflow locally after verifying host runtime readiness
 - [`blokctl dev`](#blokctl-dev): Start the local Blok 3 development server (HTTP triggers, `OpenAPI`, MCP, Studio UI, SQLite persistence)
 - [`blokctl serve`](#blokctl-serve): Start the production / serverless Blok 3 HTTP server (HS256 JWT auth, `PORT` env, `SIGTERM` graceful drain)
+- [`blokctl edge`](#blokctl-edge): BLOK's own edge for several apps on one machine: TLS by SNI, routes by host to each app's upstreams (and static folders), :80 redirected to https. The file is watched and swapped without a restart (an invalid one is refused and the current one kept); a second `blokctl edge` can start on the same ports while this one drains (SIGTERM)
 - [`blokctl migrate`](#blokctl-migrate): Apply and inspect the project's SQL migrations (`migrations/NNNN_name.sql`)
   - [`blokctl migrate status`](#blokctl-migrate-status): List each migration: applied, pending, or changed since it was applied
   - [`blokctl migrate up`](#blokctl-migrate-up): Apply the pending migrations in name order, each in its own transaction
@@ -732,6 +733,19 @@ blokctl serve [OPTIONS]
 | `--workers` | Enable background durable wakeup (`wait`) and `DispatchStore` queue worker polling. |
 | `--poll-ms <POLL_MS>` | Polling interval in milliseconds for background wakeups/queue workers. Default: `1000`. |
 | `--max-runs <MAX_RUNS>` | With `--workers`: durable runs this process executes at once (ADR 0022) Default: `32`. |
+
+## blokctl edge
+
+BLOK's own edge for several apps on one machine: TLS by SNI, routes by host to each app's upstreams (and static folders), :80 redirected to https. The file is watched and swapped without a restart (an invalid one is refused and the current one kept); a second `blokctl edge` can start on the same ports while this one drains (SIGTERM)
+
+```text
+blokctl edge [OPTIONS]
+```
+
+| Argument | Description |
+| --- | --- |
+| `--config <CONFIG>` | The edge's configuration (`schemas/v1/edge.schema.json`) Default: `edge.json`. |
+| `--check` | Only read and check the file, print what it serves, and exit. |
 
 ## blokctl migrate
 

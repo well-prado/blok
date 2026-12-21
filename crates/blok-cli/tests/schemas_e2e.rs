@@ -391,3 +391,35 @@ fn a_misspelled_key_is_refused_everywhere() {
     ] });
     assert_eq!(check(&workflow_v1(), &good), Vec::<String>::new());
 }
+
+#[test]
+fn the_edge_schemas_accept_the_documented_files_and_refuse_a_misspelled_key() {
+    let edge = blok_domain::schemas::edge_v1();
+    let file = json!({
+        "$schema": "https://raw.githubusercontent.com/well-prado/blok/main/schemas/v1/edge.schema.json",
+        "listen": { "https": "0.0.0.0:443", "http": "0.0.0.0:80", "admin": "127.0.0.1:9180" },
+        "routes": [
+            { "hosts": ["shop.example.com"], "upstreams": ["127.0.0.1:8081", "127.0.0.1:8082"], "maxRequestBody": 10_485_760 },
+            { "hosts": ["docs.example.com"], "static": { "dir": "sites/docs" } }
+        ],
+        "certs": [{ "cert": "certs/shop.pem", "key": "certs/shop.key" }],
+        "acme": { "email": "ops@example.com" },
+        "drainTimeout": "30s",
+        "trustedProxies": ["10.0.0.1"]
+    });
+    assert_eq!(check(&edge, &file), Vec::<String>::new());
+    let mut bad = file.clone();
+    bad["routes"][0]["upstream"] = json!(["x:1"]);
+    assert_ne!(check(&edge, &bad).len(), 0);
+    let manifest = json!({
+        "name": "shop", "version": "0.1.0",
+        "edge": { "domains": ["shop.example.com"], "httpsPort": 8443, "httpPort": 8080,
+                  "certs": [{ "cert": "certs/shop.pem", "key": "certs/shop.key" }],
+                  "acme": { "email": "ops@example.com", "directory": "https://acme-staging-v02.api.letsencrypt.org/directory" },
+                  "static": { "dir": "public" }, "drainTimeout": "10s" }
+    });
+    assert_eq!(check(&blok_json_v1(), &manifest), Vec::<String>::new());
+    let mut bad = manifest.clone();
+    bad["edge"]["domain"] = json!(["x"]);
+    assert_ne!(check(&blok_json_v1(), &bad).len(), 0);
+}

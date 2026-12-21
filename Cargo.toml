@@ -58,6 +58,7 @@ blok-tsdb = { path = "crates/blok-tsdb", version = "3.0.0-beta.11" }
 blok-promql = { path = "crates/blok-promql", version = "3.0.0-beta.11" }
 blok-logs = { path = "crates/blok-logs", version = "3.0.0-beta.11" }
 blok-alerting = { path = "crates/blok-alerting", version = "3.0.0-beta.11" }
+blok-router = { path = "crates/blok-router", version = "3.0.0-beta.11" }
 blok = { path = "crates/blok", version = "3.0.0-beta.11" }
 blok-cloud-core = { path = "crates/blok-cloud-core", version = "3.0.0-beta.11" }
 blok-agent = { path = "crates/blok-agent", version = "3.0.0-beta.11" }

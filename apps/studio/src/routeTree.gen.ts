@@ -13,6 +13,7 @@ import { Route as IndexRouteImport } from "./routes/index"
 import { Route as CatalogRouteRouteImport } from "./routes/catalog/route"
 import { Route as DashboardsRouteImport } from "./routes/dashboards"
 import { Route as DeploymentsRouteImport } from "./routes/deployments"
+import { Route as EdgeRouteImport } from "./routes/edge"
 import { Route as LogsRouteImport } from "./routes/logs"
 import { Route as MetricsRouteImport } from "./routes/metrics"
 import { Route as QueuesRouteImport } from "./routes/queues"
@@ -46,6 +47,11 @@ const DashboardsRoute = DashboardsRouteImport.update({
 const DeploymentsRoute = DeploymentsRouteImport.update({
   id: "/deployments",
   path: "/deployments",
+  getParentRoute: () => rootRouteImport,
+} as any)
+const EdgeRoute = EdgeRouteImport.update({
+  id: "/edge",
+  path: "/edge",
   getParentRoute: () => rootRouteImport,
 } as any)
 const LogsRoute = LogsRouteImport.update({
@@ -124,6 +130,7 @@ export interface FileRoutesByFullPath {
   "/catalog": typeof CatalogRouteRouteWithChildren
   "/dashboards": typeof DashboardsRoute
   "/deployments": typeof DeploymentsRoute
+  "/edge": typeof EdgeRoute
   "/logs": typeof LogsRoute
   "/metrics": typeof MetricsRoute
   "/queues": typeof QueuesRoute
@@ -143,6 +150,7 @@ export interface FileRoutesByTo {
   "/": typeof IndexRoute
   "/dashboards": typeof DashboardsRoute
   "/deployments": typeof DeploymentsRoute
+  "/edge": typeof EdgeRoute
   "/logs": typeof LogsRoute
   "/metrics": typeof MetricsRoute
   "/queues": typeof QueuesRoute
@@ -164,6 +172,7 @@ export interface FileRoutesById {
   "/catalog": typeof CatalogRouteRouteWithChildren
   "/dashboards": typeof DashboardsRoute
   "/deployments": typeof DeploymentsRoute
+  "/edge": typeof EdgeRoute
   "/logs": typeof LogsRoute
   "/metrics": typeof MetricsRoute
   "/queues": typeof QueuesRoute
@@ -186,6 +195,7 @@ export interface FileRouteTypes {
     | "/catalog"
     | "/dashboards"
     | "/deployments"
+    | "/edge"
     | "/logs"
     | "/metrics"
     | "/queues"
@@ -205,6 +215,7 @@ export interface FileRouteTypes {
     | "/"
     | "/dashboards"
     | "/deployments"
+    | "/edge"
     | "/logs"
     | "/metrics"
     | "/queues"
@@ -225,6 +236,7 @@ export interface FileRouteTypes {
     | "/catalog"
     | "/dashboards"
     | "/deployments"
+    | "/edge"
     | "/logs"
     | "/metrics"
     | "/queues"
@@ -246,6 +258,7 @@ export interface RootRouteChildren {
   CatalogRouteRoute: typeof CatalogRouteRouteWithChildren
   DashboardsRoute: typeof DashboardsRoute
   DeploymentsRoute: typeof DeploymentsRoute
+  EdgeRoute: typeof EdgeRoute
   LogsRoute: typeof LogsRoute
   MetricsRoute: typeof MetricsRoute
   QueuesRoute: typeof QueuesRoute
@@ -288,6 +301,13 @@ declare module "@tanstack/react-router" {
       path: "/deployments"
       fullPath: "/deployments"
       preLoaderRoute: typeof DeploymentsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    "/edge": {
+      id: "/edge"
+      path: "/edge"
+      fullPath: "/edge"
+      preLoaderRoute: typeof EdgeRouteImport
       parentRoute: typeof rootRouteImport
     }
     "/logs": {
@@ -410,6 +430,7 @@ const rootRouteChildren: RootRouteChildren = {
   CatalogRouteRoute: CatalogRouteRouteWithChildren,
   DashboardsRoute: DashboardsRoute,
   DeploymentsRoute: DeploymentsRoute,
+  EdgeRoute: EdgeRoute,
   LogsRoute: LogsRoute,
   MetricsRoute: MetricsRoute,
   QueuesRoute: QueuesRoute,

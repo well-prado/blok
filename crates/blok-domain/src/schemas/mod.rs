@@ -12,6 +12,7 @@ use serde_json::{Map, Value, json};
 mod blok_json;
 mod contract;
 mod dashboard;
+mod edge;
 mod node_test;
 mod workflow;
 mod workflow_parts;
@@ -19,6 +20,7 @@ mod workflow_parts;
 pub use blok_json::blok_json_v1;
 pub use contract::contract_v1;
 pub use dashboard::{DASHBOARD_PANEL_TYPES, dashboard_v1};
+pub use edge::edge_v1;
 pub use node_test::node_test_v1;
 pub use workflow::{http_response_schema, http_trigger_schema, workflow_v1};
 
@@ -42,6 +44,7 @@ pub fn all_v1() -> Vec<(&'static str, Value)> {
         ("contract", contract_v1()),
         ("node-test", node_test_v1()),
         ("dashboard", dashboard_v1()),
+        ("edge", edge_v1()),
     ]
 }
 

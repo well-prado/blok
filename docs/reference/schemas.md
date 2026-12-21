@@ -11,6 +11,7 @@ says what a release may change in them. For how BLOK versions its releases as a 
 | `nodes/v1/**/<name>.contract.json` | [`schemas/v1/contract.schema.json`](../../schemas/v1/contract.schema.json) | [contract.md](contract.md) |
 | `nodes/v1/**/<name>.test.json` | [`schemas/v1/node-test.schema.json`](../../schemas/v1/node-test.schema.json) | [node-test.md](node-test.md) |
 | `dashboards/<name>.json` | [`schemas/v1/dashboard.schema.json`](../../schemas/v1/dashboard.schema.json) | [dashboard.md](dashboard.md) |
+| `edge.json` (`blokctl edge --config`) | [`schemas/v1/edge.schema.json`](../../schemas/v1/edge.schema.json) | [edge.md](edge.md) |
 
 Every schema's `$id` is
 `https://raw.githubusercontent.com/well-prado/blok/main/schemas/v1/<name>.schema.json`, so an

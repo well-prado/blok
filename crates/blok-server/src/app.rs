@@ -145,6 +145,7 @@ pub struct BlokServerBuilder {
     runtime_manager: Arc<RuntimeManager>,
     project_runtimes: ProjectRuntimeConfig,
     binary_probe: Arc<dyn HostBinaryProbe>,
+    edge: Option<Arc<dyn crate::studio_api::edge::EdgeStatus>>,
 }
 
 impl std::fmt::Debug for BlokServerBuilder {
@@ -189,6 +190,7 @@ impl BlokServerBuilder {
             runtime_manager: Arc::new(RuntimeManager::with_builtin_catalog()),
             project_runtimes: ProjectRuntimeConfig::default(),
             binary_probe: Arc::new(SystemBinaryProbe::new()),
+            edge: None,
         }
     }
 
@@ -199,6 +201,12 @@ impl BlokServerBuilder {
 
     pub fn contracts(mut self, contracts: impl Into<Arc<Vec<NodeContract>>>) -> Self {
         self.contracts = contracts.into();
+        self
+    }
+
+    /// The edge in front of the app, shown by Studio's edge panel (`/__blok/api/edge`).
+    pub fn edge_status(mut self, edge: Arc<dyn crate::studio_api::edge::EdgeStatus>) -> Self {
+        self.edge = Some(edge);
         self
     }
 
@@ -603,6 +611,7 @@ impl BlokServerBuilder {
             cached_runtimes: Arc::new(OnceLock::new()),
             authenticator: self.authenticator,
             require_auth: self.config.studio_require_auth,
+            edge: self.edge,
         }
     }
 }

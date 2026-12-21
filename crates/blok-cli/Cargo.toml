@@ -25,6 +25,7 @@ blok-engine.workspace = true
 blok-http.workspace = true
 blok-lower = { workspace = true, features = ["ts"] }
 blok-registry.workspace = true
+blok-router.workspace = true
 blok-runtime-grpc.workspace = true
 blok-runtime-wasm.workspace = true
 blok-server.workspace = true
@@ -43,11 +44,19 @@ serde.workspace = true
 serde_json.workspace = true
 regex.workspace = true
 sha2.workspace = true
+subtle.workspace = true
 chrono.workspace = true
 tokio.workspace = true
 tower.workspace = true
 
 [dev-dependencies]
+# The edge tests (P1-7) talk TLS and HTTP to it as a client would.
+bytes.workspace = true
+http-body-util = "0.1.5"
+hyper = { version = "1.13", features = ["client", "http1"] }
+hyper-util = { version = "0.1.22", features = ["tokio"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 blok-proto.workspace = true
 tokio-stream.workspace = true
 ring.workspace = true

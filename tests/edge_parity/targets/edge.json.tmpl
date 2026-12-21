@@ -1,0 +1,13 @@
+{
+  "listen": {
+    "http": "127.0.0.1:${HTTP_PORT}",
+    "https": "127.0.0.1:${HTTPS_PORT}"
+  },
+  ${EDGE_TLS},
+  "routes": [
+    { "hosts": ["${HOST_APP}"], "upstreams": ["${UP_APP}"] },
+    { "hosts": ["${HOST_WS}"], "upstreams": ["${UP_WS}"] },
+    { "hosts": ["${HOST_SSE}"], "upstreams": ["${UP_SSE}"] },
+    { "hosts": ["${HOST_STATIC}"], "static": { "dir": "${STATIC_DIR}" } }
+  ]
+}
