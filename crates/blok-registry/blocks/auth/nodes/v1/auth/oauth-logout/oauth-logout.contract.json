@@ -1,0 +1,89 @@
+{
+  "id": "auth/oauth-logout@1",
+  "description": "RP-initiated logout 1.0 (GET /oauth/logout): checks id_token_hint (signed here, possibly expired) and that post_logout_redirect_uri is one its client registered, revokes that client's refresh tokens for the user and answers location (that URI with state, else /). The workflow clears the session cookie.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "idTokenHint": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 4096
+      },
+      "postLogoutRedirectUri": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 2048
+      },
+      "state": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 512
+      },
+      "clientId": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 128
+      },
+      "subject": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 128,
+        "description": "${auth.subject}"
+      }
+    },
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "location": {
+        "type": "string"
+      },
+      "revoked": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "location",
+      "revoked"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_request",
+    "oauth_not_configured"
+  ],
+  "errorMeanings": {
+    "oauth_not_configured": "The oauth connection lacks issuer or a 32-byte secret, or a key was sealed with another secret; nothing was done."
+  },
+  "effects": [
+    "db"
+  ],
+  "connections": {
+    "oauth": {
+      "provider": "oauth"
+    }
+  },
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "jwt/verify@1",
+      "db/write@1"
+    ],
+    "why": "The hint is verified against the provider's own rotating keys, and the redirect is allowed only for the client the hint names; split, a workflow could redirect before the check."
+  }
+}

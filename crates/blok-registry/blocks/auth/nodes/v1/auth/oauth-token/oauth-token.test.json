@@ -1,0 +1,494 @@
+{
+  "node": "auth/oauth-token@1",
+  "now": "2026-01-01T00:00:00Z",
+  "connections": {
+    "oauth": {
+      "issuer": "https://id.example",
+      "secret": "0000000000000000000000000000000000000000000000000000000000000000",
+      "devicePage": "/device"
+    }
+  },
+  "setup": [
+    {
+      "sql": "INSERT INTO blok_oauth_clients (client_id, name, secret_hash, auth_method, redirect_uris, post_logout_redirect_uris, grant_types, first_party, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8)",
+      "params": [
+        "web",
+        "App web",
+        null,
+        "none",
+        "[\"https://app.example/cb\"]",
+        "[\"https://app.example/bye\"]",
+        "[\"authorization_code\", \"refresh_token\"]",
+        1767225600
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_oauth_clients (client_id, name, secret_hash, auth_method, redirect_uris, post_logout_redirect_uris, grant_types, first_party, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8)",
+      "params": [
+        "conf",
+        "App conf",
+        "b4f852e460b4115e3bdcdf527ddedb212ef50ddaffa73780e7e7cad478fe2ebd",
+        "client_secret_basic",
+        "[\"https://app.example/cb\"]",
+        "[\"https://app.example/bye\"]",
+        "[\"authorization_code\", \"refresh_token\"]",
+        1767225600
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_oauth_clients (client_id, name, secret_hash, auth_method, redirect_uris, post_logout_redirect_uris, grant_types, first_party, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8)",
+      "params": [
+        "cli",
+        "App cli",
+        null,
+        "none",
+        "[]",
+        "[\"https://app.example/bye\"]",
+        "[\"urn:ietf:params:oauth:grant-type:device_code\"]",
+        1767225600
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_ana', 'ana@example.com', '!', 'sql', '2026-01-01T00:00:00Z')",
+      "params": []
+    },
+    {
+      "sql": "INSERT INTO blok_oauth_codes (code_hash, client_id, user_id, redirect_uri, code_challenge, nonce, scope, auth_time, expires_at, used_at, created_at) VALUES ($1, $2, 'usr_ana', 'https://app.example/cb', $3, 'n1', 'openid email', $4, $5, CAST($6 AS BIGINT), $4)",
+      "params": [
+        "2111b8859cf3f3141e6b98f077f31b12b2ee462d9b11b849ba0c872f7e71e75e",
+        "web",
+        "7w_YNF9DSfIdPf_pRjSq646_kPr-2-o9NAl16JGghdM",
+        1767225600,
+        1767225660,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_oauth_codes (code_hash, client_id, user_id, redirect_uri, code_challenge, nonce, scope, auth_time, expires_at, used_at, created_at) VALUES ($1, $2, 'usr_ana', 'https://app.example/cb', $3, 'n1', 'openid email', $4, $5, CAST($6 AS BIGINT), $4)",
+      "params": [
+        "eabfe1934b77482778aaf59a46f7e7be931a6197968ea01d122baed7f36e5453",
+        "web",
+        "7w_YNF9DSfIdPf_pRjSq646_kPr-2-o9NAl16JGghdM",
+        1767225600,
+        1767225660,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_oauth_codes (code_hash, client_id, user_id, redirect_uri, code_challenge, nonce, scope, auth_time, expires_at, used_at, created_at) VALUES ($1, $2, 'usr_ana', 'https://app.example/cb', $3, 'n1', 'openid email', $4, $5, CAST($6 AS BIGINT), $4)",
+      "params": [
+        "d14b07039fee694e8301d6fbb1b7cc78618917c772954040dc9e76af2f18d971",
+        "conf",
+        "7w_YNF9DSfIdPf_pRjSq646_kPr-2-o9NAl16JGghdM",
+        1767225600,
+        1767225660,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_oauth_codes (code_hash, client_id, user_id, redirect_uri, code_challenge, nonce, scope, auth_time, expires_at, used_at, created_at) VALUES ($1, $2, 'usr_ana', 'https://app.example/cb', $3, 'n1', 'openid email', $4, $5, CAST($6 AS BIGINT), $4)",
+      "params": [
+        "6b3cdd20b27bf3d82cf40ebe116b722209f657fcbabbe503c5d0b2b6b93907fd",
+        "web",
+        "7w_YNF9DSfIdPf_pRjSq646_kPr-2-o9NAl16JGghdM",
+        1767225600,
+        1767225599,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_oauth_refresh_tokens (token_hash, family_id, client_id, user_id, scope, auth_time, expires_at, used_at, created_at) VALUES ($1, $2, $3, 'usr_ana', 'openid email', $4, $5, CAST($6 AS BIGINT), $4)",
+      "params": [
+        "6e4715f29aaf37cd13c7b4b6e7e11c2a9cf9bbf05b3de4fced57195087f1528e",
+        "fam1",
+        "web",
+        1767225600,
+        1767312000,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_oauth_refresh_tokens (token_hash, family_id, client_id, user_id, scope, auth_time, expires_at, used_at, created_at) VALUES ($1, $2, $3, 'usr_ana', 'openid email', $4, $5, CAST($6 AS BIGINT), $4)",
+      "params": [
+        "b0c2c74b4a5ea3e740252798ebb19efb90634b8f86bf3f5dc706bb2a67a49311",
+        "fam2",
+        "web",
+        1767225600,
+        1767312000,
+        1767225540
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_oauth_refresh_tokens (token_hash, family_id, client_id, user_id, scope, auth_time, expires_at, used_at, created_at) VALUES ($1, $2, $3, 'usr_ana', 'openid email', $4, $5, CAST($6 AS BIGINT), $4)",
+      "params": [
+        "cf50e20901d6a0a5710c682fc2ba3a7b644c726bc7fb3db37b1fec8ebc245c9e",
+        "fam2",
+        "web",
+        1767225600,
+        1767312000,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_oauth_devices (device_code_hash, user_code, client_id, scope, requester_ip, status, user_id, auth_time, last_polled_at, expires_at, created_at) VALUES ($1, $2, 'cli', 'openid', '10.0.0.1', $3, $4, $5, CAST($6 AS BIGINT), $7, $5)",
+      "params": [
+        "0a23306442e42ba450f709b1831e6410d8c39f70ae6c87b88bc45611475dab8d",
+        "BBBB-BBBB",
+        "pending",
+        null,
+        1767225600,
+        null,
+        1767226200
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_oauth_devices (device_code_hash, user_code, client_id, scope, requester_ip, status, user_id, auth_time, last_polled_at, expires_at, created_at) VALUES ($1, $2, 'cli', 'openid', '10.0.0.1', $3, $4, $5, CAST($6 AS BIGINT), $7, $5)",
+      "params": [
+        "133edf0b280a629efd3112e9b475a7f6407cf74216dd98e26b7444f232fd153b",
+        "CCCC-CCCC",
+        "pending",
+        null,
+        1767225600,
+        1767225600,
+        1767226200
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_oauth_devices (device_code_hash, user_code, client_id, scope, requester_ip, status, user_id, auth_time, last_polled_at, expires_at, created_at) VALUES ($1, $2, 'cli', 'openid', '10.0.0.1', $3, $4, $5, CAST($6 AS BIGINT), $7, $5)",
+      "params": [
+        "5f2272b1b80639de672d3d2e67e6e56f80503863f9cbc5a48f457656ff189135",
+        "DDDD-DDDD",
+        "approved",
+        "usr_ana",
+        1767225600,
+        null,
+        1767226200
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_oauth_devices (device_code_hash, user_code, client_id, scope, requester_ip, status, user_id, auth_time, last_polled_at, expires_at, created_at) VALUES ($1, $2, 'cli', 'openid', '10.0.0.1', $3, $4, $5, CAST($6 AS BIGINT), $7, $5)",
+      "params": [
+        "ed41ab79535dd7b03d80aabfb0275d30f45e804221a33bb976ac282aaac0e4a6",
+        "FFFF-FFFF",
+        "denied",
+        null,
+        1767225600,
+        null,
+        1767226200
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_oauth_devices (device_code_hash, user_code, client_id, scope, requester_ip, status, user_id, auth_time, last_polled_at, expires_at, created_at) VALUES ($1, $2, 'cli', 'openid', '10.0.0.1', $3, $4, $5, CAST($6 AS BIGINT), $7, $5)",
+      "params": [
+        "ce628eb70b6a8a13e0eabfda09590f9e691489980d842ba7f0240e3bd24bdca8",
+        "GGGG-GGGG",
+        "pending",
+        null,
+        1767225600,
+        null,
+        1767225599
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "name": "the code, its redirect URI and PKCE verifier give an access token, an id_token and a refresh token",
+      "input": {
+        "grantType": "authorization_code",
+        "code": "ac_good",
+        "redirectUri": "https://app.example/cb",
+        "codeVerifier": "vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv",
+        "clientId": "web"
+      },
+      "expect": {
+        "output": {
+          "token_type": "Bearer",
+          "expires_in": 900,
+          "scope": "openid email"
+        },
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_oauth_refresh_tokens WHERE client_id = 'web' AND code_hash = '2111b8859cf3f3141e6b98f077f31b12b2ee462d9b11b849ba0c872f7e71e75e'",
+            "rows": [
+              {
+                "n": 1
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a code used twice is refused and revokes what its first use gave",
+      "input": {
+        "grantType": "authorization_code",
+        "code": "ac_good",
+        "redirectUri": "https://app.example/cb",
+        "codeVerifier": "vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv",
+        "clientId": "web"
+      },
+      "expect": {
+        "error": "invalid_grant",
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_oauth_refresh_tokens WHERE code_hash = '2111b8859cf3f3141e6b98f077f31b12b2ee462d9b11b849ba0c872f7e71e75e' AND revoked_at IS NOT NULL",
+            "rows": [
+              {
+                "n": 1
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a wrong PKCE verifier is refused",
+      "input": {
+        "grantType": "authorization_code",
+        "code": "ac_bad_verifier",
+        "redirectUri": "https://app.example/cb",
+        "codeVerifier": "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
+        "clientId": "web"
+      },
+      "expect": {
+        "error": "invalid_grant"
+      }
+    },
+    {
+      "name": "another client's code is refused",
+      "input": {
+        "grantType": "authorization_code",
+        "code": "ac_other",
+        "redirectUri": "https://app.example/cb",
+        "codeVerifier": "vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv",
+        "clientId": "web"
+      },
+      "expect": {
+        "error": "invalid_grant"
+      }
+    },
+    {
+      "name": "an expired code is refused",
+      "input": {
+        "grantType": "authorization_code",
+        "code": "ac_old",
+        "redirectUri": "https://app.example/cb",
+        "codeVerifier": "vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv",
+        "clientId": "web"
+      },
+      "expect": {
+        "error": "invalid_grant"
+      }
+    },
+    {
+      "name": "a confidential client without its secret is refused",
+      "input": {
+        "grantType": "authorization_code",
+        "code": "ac_other",
+        "redirectUri": "https://app.example/cb",
+        "codeVerifier": "vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv",
+        "clientId": "conf"
+      },
+      "expect": {
+        "error": "invalid_client"
+      }
+    },
+    {
+      "name": "a confidential client with a wrong Basic secret is refused",
+      "input": {
+        "grantType": "authorization_code",
+        "code": "ac_other",
+        "redirectUri": "https://app.example/cb",
+        "codeVerifier": "vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv",
+        "clientId": null,
+        "authorization": "Basic Y29uZjpvY3Nfd3Jvbmc="
+      },
+      "expect": {
+        "error": "invalid_client"
+      }
+    },
+    {
+      "name": "an unknown grant type",
+      "input": {
+        "grantType": "password",
+        "clientId": "web"
+      },
+      "expect": {
+        "error": "unsupported_grant_type"
+      }
+    },
+    {
+      "name": "a grant the client was not given",
+      "input": {
+        "grantType": "urn:ietf:params:oauth:grant-type:device_code",
+        "deviceCode": "dc_pending",
+        "clientId": "web"
+      },
+      "expect": {
+        "error": "unauthorized_client"
+      }
+    },
+    {
+      "name": "a refresh token works once and rotates in its family",
+      "input": {
+        "grantType": "refresh_token",
+        "refreshToken": "ort_live",
+        "clientId": "web"
+      },
+      "expect": {
+        "output": {
+          "token_type": "Bearer",
+          "scope": "openid email"
+        },
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_oauth_refresh_tokens WHERE family_id = 'fam1'",
+            "rows": [
+              {
+                "n": 2
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a refresh cannot widen the scope",
+      "input": {
+        "grantType": "refresh_token",
+        "refreshToken": "ort_sibling",
+        "clientId": "web",
+        "scope": "openid email offline_access"
+      },
+      "expect": {
+        "error": "invalid_scope"
+      }
+    },
+    {
+      "name": "a spent refresh token replayed revokes its whole family",
+      "input": {
+        "grantType": "refresh_token",
+        "refreshToken": "ort_spent",
+        "clientId": "web"
+      },
+      "expect": {
+        "error": "invalid_grant",
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_oauth_refresh_tokens WHERE family_id = 'fam2' AND revoked_at IS NULL",
+            "rows": [
+              {
+                "n": 0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a device not approved yet is pending",
+      "input": {
+        "grantType": "urn:ietf:params:oauth:grant-type:device_code",
+        "deviceCode": "dc_pending",
+        "clientId": "cli"
+      },
+      "expect": {
+        "error": "authorization_pending"
+      }
+    },
+    {
+      "name": "a device polling faster than the interval is told to slow down",
+      "input": {
+        "grantType": "urn:ietf:params:oauth:grant-type:device_code",
+        "deviceCode": "dc_slow",
+        "clientId": "cli"
+      },
+      "expect": {
+        "error": "slow_down"
+      }
+    },
+    {
+      "name": "a denied device gets access_denied",
+      "input": {
+        "grantType": "urn:ietf:params:oauth:grant-type:device_code",
+        "deviceCode": "dc_no",
+        "clientId": "cli"
+      },
+      "expect": {
+        "error": "access_denied"
+      }
+    },
+    {
+      "name": "an expired device code gets expired_token",
+      "input": {
+        "grantType": "urn:ietf:params:oauth:grant-type:device_code",
+        "deviceCode": "dc_old",
+        "clientId": "cli"
+      },
+      "expect": {
+        "error": "expired_token"
+      }
+    },
+    {
+      "name": "an approved device gets its tokens once",
+      "input": {
+        "grantType": "urn:ietf:params:oauth:grant-type:device_code",
+        "deviceCode": "dc_ok",
+        "clientId": "cli"
+      },
+      "expect": {
+        "output": {
+          "token_type": "Bearer",
+          "scope": "openid"
+        },
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_oauth_devices WHERE status = 'spent'",
+            "rows": [
+              {
+                "n": 1
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "the same approved device code a second time is refused",
+      "input": {
+        "grantType": "urn:ietf:params:oauth:grant-type:device_code",
+        "deviceCode": "dc_ok",
+        "clientId": "cli"
+      },
+      "expect": {
+        "error": "invalid_grant"
+      }
+    },
+    {
+      "name": "a request without its code is invalid",
+      "input": {
+        "grantType": "authorization_code",
+        "clientId": "web"
+      },
+      "expect": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "name": "without the oauth connection nothing is issued",
+      "input": {
+        "grantType": "authorization_code",
+        "code": "ac_good",
+        "redirectUri": "https://app.example/cb",
+        "codeVerifier": "vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv",
+        "clientId": "web"
+      },
+      "connections": {
+        "oauth": {}
+      },
+      "expect": {
+        "error": "oauth_not_configured"
+      }
+    }
+  ]
+}

@@ -1,0 +1,192 @@
+{
+  "node": "auth/oauth-device-approve@1",
+  "now": "2026-01-01T00:00:00Z",
+  "connections": {
+    "oauth": {
+      "issuer": "https://id.example",
+      "secret": "0000000000000000000000000000000000000000000000000000000000000000",
+      "devicePage": "/device"
+    }
+  },
+  "setup": [
+    {
+      "sql": "INSERT INTO blok_oauth_clients (client_id, name, secret_hash, auth_method, redirect_uris, post_logout_redirect_uris, grant_types, first_party, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8)",
+      "params": [
+        "cli",
+        "App cli",
+        null,
+        "none",
+        "[]",
+        "[\"https://app.example/bye\"]",
+        "[\"urn:ietf:params:oauth:grant-type:device_code\"]",
+        1767225600
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_ana', 'ana@example.com', '!', 'sql', '2026-01-01T00:00:00Z')",
+      "params": []
+    },
+    {
+      "sql": "INSERT INTO blok_oauth_devices (device_code_hash, user_code, client_id, scope, requester_ip, status, user_id, auth_time, last_polled_at, expires_at, created_at) VALUES ($1, $2, 'cli', 'openid', '10.0.0.1', $3, $4, $5, CAST($6 AS BIGINT), $7, $5)",
+      "params": [
+        "1a8525293e8b13c92ba94a4bb8e8f4c2668b43f1aa14cf0ff4b6234417f5fc5d",
+        "BBBB-BBBB",
+        "pending",
+        null,
+        1767225600,
+        null,
+        1767226200
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_oauth_devices (device_code_hash, user_code, client_id, scope, requester_ip, status, user_id, auth_time, last_polled_at, expires_at, created_at) VALUES ($1, $2, 'cli', 'openid', '10.0.0.1', $3, $4, $5, CAST($6 AS BIGINT), $7, $5)",
+      "params": [
+        "b03fe6cef1bedcf8eef0a43ca9412c9b3f9bdf2d73cd1be3617250e4e5177688",
+        "CCCC-CCCC",
+        "pending",
+        null,
+        1767225600,
+        null,
+        1767226200
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_oauth_devices (device_code_hash, user_code, client_id, scope, requester_ip, status, user_id, auth_time, last_polled_at, expires_at, created_at) VALUES ($1, $2, 'cli', 'openid', '10.0.0.1', $3, $4, $5, CAST($6 AS BIGINT), $7, $5)",
+      "params": [
+        "1d6aa7a634e87e368b67dd1d34b7d6ad8dd20b95790a72e6b25349e632114603",
+        "DDDD-DDDD",
+        "pending",
+        null,
+        1767225600,
+        null,
+        1767226200
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_oauth_devices (device_code_hash, user_code, client_id, scope, requester_ip, status, user_id, auth_time, last_polled_at, expires_at, created_at) VALUES ($1, $2, 'cli', 'openid', '10.0.0.1', $3, $4, $5, CAST($6 AS BIGINT), $7, $5)",
+      "params": [
+        "8cfb1de06e3ee5a371cd413f73161acb877048ed37c33aa5cbb96b4353321bf1",
+        "FFFF-FFFF",
+        "pending",
+        null,
+        1767225600,
+        null,
+        1767225599
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "name": "looking a code up changes nothing",
+      "input": {
+        "userCode": "bbbb bbbb",
+        "subject": "usr_ana",
+        "ip": "10.0.0.1"
+      },
+      "expect": {
+        "output": {
+          "status": "pending",
+          "clientName": "App cli",
+          "otherNetwork": false
+        }
+      }
+    },
+    {
+      "name": "the person approves from the device's network",
+      "input": {
+        "userCode": "BBBB-BBBB",
+        "subject": "usr_ana",
+        "ip": "10.0.0.1",
+        "decision": "approve"
+      },
+      "expect": {
+        "output": {
+          "status": "approved"
+        },
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_oauth_devices WHERE user_code = 'BBBB-BBBB' AND status = 'approved' AND user_id = 'usr_ana'",
+            "rows": [
+              {
+                "n": 1
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a code is approved once",
+      "input": {
+        "userCode": "BBBB-BBBB",
+        "subject": "usr_ana",
+        "decision": "approve"
+      },
+      "expect": {
+        "error": "invalid_user_code"
+      }
+    },
+    {
+      "name": "approving from another network must be confirmed",
+      "input": {
+        "userCode": "CCCC-CCCC",
+        "subject": "usr_ana",
+        "ip": "203.0.113.9",
+        "decision": "approve"
+      },
+      "expect": {
+        "error": "other_network"
+      }
+    },
+    {
+      "name": "confirmed, it is approved",
+      "input": {
+        "userCode": "CCCC-CCCC",
+        "subject": "usr_ana",
+        "ip": "203.0.113.9",
+        "decision": "approve",
+        "confirmOtherNetwork": true
+      },
+      "expect": {
+        "output": {
+          "status": "approved",
+          "otherNetwork": true
+        }
+      }
+    },
+    {
+      "name": "a denial is recorded",
+      "input": {
+        "userCode": "DDDD-DDDD",
+        "subject": "usr_ana",
+        "decision": "deny"
+      },
+      "expect": {
+        "output": {
+          "status": "denied"
+        }
+      }
+    },
+    {
+      "name": "an expired code",
+      "input": {
+        "userCode": "FFFF-FFFF",
+        "subject": "usr_ana",
+        "decision": "approve"
+      },
+      "expect": {
+        "error": "invalid_user_code"
+      }
+    },
+    {
+      "name": "nobody signed in",
+      "input": {
+        "userCode": "FFFF-FFFF",
+        "subject": null
+      },
+      "expect": {
+        "error": "unauthenticated"
+      }
+    }
+  ]
+}

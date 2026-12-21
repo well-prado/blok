@@ -1,0 +1,45 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "AuthOauthDeviceApprove",
+  "description": "The signed-in person's answer to a device code (POST /oauth/device { userCode, decision: approve | deny, confirmOtherNetwork }). 409 other_network: the code was asked for from another network; approve again with confirmOtherNetwork true only for a device in front of you.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/oauth/device",
+      "auth": {
+        "mode": "required"
+      },
+      "rateLimit": {
+        "limit": 20,
+        "per": "1m",
+        "by": "ip"
+      },
+      "errors": {
+        "invalid_user_code": 404,
+        "invalid_input": 400,
+        "unauthenticated": 401,
+        "other_network": 409,
+        "oauth_not_configured": 500
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "device",
+      "node": "auth/oauth-device-approve@1",
+      "retries": 0,
+      "inputs": {
+        "userCode": "${request.body.userCode}",
+        "decision": "${request.body.decision}",
+        "confirmOtherNetwork": "${request.body.confirmOtherNetwork}",
+        "subject": "${auth.subject}",
+        "ip": "${request.ip}"
+      },
+      "connect": {
+        "oauth": "oauth"
+      }
+    }
+  ],
+  "result": "${device}"
+}

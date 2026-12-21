@@ -72,8 +72,9 @@ pub fn provider_prefix(id: &str) -> String {
 }
 
 /// Connection providers that hold a local key rather than reach a service (a JWT or HMAC secret,
-/// another database): a node with only these is not a provider of a service.
-const LOCAL_CONNECTIONS: &[&str] = &["jwt", "secret", "sql"];
+/// another database, the OIDC provider's own issuer and sealing key in `oauth`): a node
+/// with only these is not a provider of a service.
+const LOCAL_CONNECTIONS: &[&str] = &["jwt", "secret", "sql", "oauth"];
 
 /// Whether the node talks to an outside service: it has a connection other than a local key.
 pub fn is_provider(contract: &NodeContract) -> bool {

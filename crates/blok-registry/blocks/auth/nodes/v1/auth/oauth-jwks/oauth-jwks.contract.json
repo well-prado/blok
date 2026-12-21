@@ -1,0 +1,57 @@
+{
+  "id": "auth/oauth-jwks@1",
+  "description": "The provider's public signing keys (RFC 7517) for GET /oauth/jwks.json: the next key (published a day before it signs), the current one, and retired ones still inside their margin. A fresh app makes its first ES256 key here.",
+  "input": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "keys": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      }
+    },
+    "required": [
+      "keys"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "oauth_not_configured"
+  ],
+  "errorMeanings": {
+    "oauth_not_configured": "The oauth connection lacks issuer or a 32-byte secret, or a key was sealed with another secret; nothing was done."
+  },
+  "effects": [
+    "db"
+  ],
+  "connections": {
+    "oauth": {
+      "provider": "oauth"
+    }
+  },
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "db/query@1",
+      "crypto/random@1",
+      "jwt/sign@1"
+    ],
+    "why": "Reads the key rows the provider seals and makes the first key race-safe; db/query@1 cannot make a P-256 key nor keep only the public half."
+  },
+  "properties": [
+    {
+      "name": "at least the current key is published",
+      "holds": "len(output.keys) >= 1"
+    }
+  ]
+}

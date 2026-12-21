@@ -455,7 +455,7 @@ blokctl add block [OPTIONS] <NAME>
 | --- | --- |
 | `<NAME>` | The block's name (`@blok/auth`) |
 | `--db <ADAPTER>` | The storage adapter its nodes use: `memory`, `sql` (the project database) or, where the block has it, `drizzle`. Default: `memory`. |
-| `--with <WITH>` | Optional parts of the block, e.g. `--with code,magic-link,api-keys,totp,oidc,passkeys` for @blok/auth. |
+| `--with <WITH>` | Optional parts of the block, e.g. `--with code,magic-link,api-keys,totp,oidc,passkeys,provider` for @blok/auth. |
 | `--force` | Overwrite files that already exist. |
 
 ## blokctl add connector

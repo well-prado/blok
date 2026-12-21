@@ -1,0 +1,47 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "AuthOauthDeviceAuthorization",
+  "description": "Device authorization (RFC 8628) for a CLI or TV: answers device_code, user_code and the page where a signed-in person approves it (the oauth connection's devicePage, default /device). The device then polls /oauth/token.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/oauth/device_authorization",
+      "rateLimit": {
+        "limit": 20,
+        "per": "1m",
+        "by": "ip"
+      },
+      "errors": {
+        "invalid_client": 401,
+        "unauthorized_client": 400,
+        "temporarily_unavailable": 503,
+        "oauth_not_configured": 500
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "device",
+      "node": "auth/oauth-device-start@1",
+      "retries": 0,
+      "inputs": {
+        "scope": "${request.body.scope}",
+        "ip": "${request.ip}",
+        "clientId": "${request.body.client_id}",
+        "clientSecret": "${request.body.client_secret}",
+        "authorization": "${request.headers.authorization}"
+      },
+      "connect": {
+        "oauth": "oauth"
+      }
+    }
+  ],
+  "result": "${device}",
+  "response": {
+    "headers": {
+      "Cache-Control": "no-store",
+      "Pragma": "no-cache"
+    }
+  }
+}
