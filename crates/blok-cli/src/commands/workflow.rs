@@ -37,6 +37,7 @@ pub async fn cmd_check(project_dir: &Path) -> Result<String, BlokError> {
     ));
     let schema_path = write_dynamic_workflow_schema(project_dir, &loaded.contracts)?;
     crate::workflow_types::write_page_types(project_dir, &loaded.workflows, &shapes)?;
+    crate::node_types::write_polyglot_types(project_dir, &loaded)?;
     let mut isolation = isolation_report(project_dir, &loaded, &mut problems)?;
     isolation.push_str(&verify_report(project_dir, &loaded, &mut problems));
     if !problems.is_empty() {

@@ -64,16 +64,49 @@ found by extension.
 | Ruby | `.rb` | `def execute(input, ctx)` | `raise BlokError.new("code", "msg")` |
 | PHP | `.php` | `return function (array $input, array $ctx) { ... };` | `throw new BlokError('code', 'msg')` |
 | Elixir | `.ex` / `.exs` | module with `def execute(input, ctx)` | `raise Blok.Error, code: "code", message: "msg"` |
-| Go | `.go` | `func Execute(input, ctx map[string]any) (any, error)` | an error with `Code() string` |
-| Rust | `.rs` | `pub fn execute(input: Value, ctx: Value) -> Result<Value, NodeError>`, or any serde types for input and output (ADR 0024) | `NodeError::new("code", "msg")` |
-| Swift | `.swift` | `func execute(_ input: [String: Any], _ ctx: [String: Any]) throws -> Any` | an `Error` with `code: String` |
-| Java | `.java` | a class with `static Object execute(Map<String, Object>, Map<String, Object>)` | an exception with `getCode()` |
-| Kotlin | `.kt` | top-level `fun execute(input: Map<String, Any?>, ctx: Map<String, Any?>): Any?` | an exception with `val code` |
-| C# | `.cs` | a class with `static object Execute(JsonObject input, JsonObject ctx)` | an exception with a `Code` property |
-| Dart | `.dart` | top-level `execute(Map<String, dynamic>, Map<String, dynamic>)` | an exception with a `code` field |
+| Go | `.go` | `func Execute(input, ctx map[string]any) (any, error)` | `blok.NewError("code", "msg")` (`import "blokworker/blok"`), or any error with `Code() string` |
+| Rust | `.rs` | `pub fn execute(input: Value, ctx: Value) -> Result<Value, NodeError>`, or any serde types for input and output (ADR 0024) and `ctx: Ctx` | `BlokError::new("code", "msg")` (`NodeError` is the same type) |
+| Swift | `.swift` | `func execute(_ input: [String: Any], _ ctx: [String: Any]) throws -> Any` | `BlokError("code", "msg")` (`import Blok`), or an `Error` with `code: String` |
+| Java | `.java` | a class with `static Object execute(Map<String, Object>, Map<String, Object>)` | `new BlokError("code", "msg")` (`import blok.BlokError;`), or an exception with `getCode()` |
+| Kotlin | `.kt` | top-level `fun execute(input: Map<String, Any?>, ctx: Map<String, Any?>): Any?` | `BlokError("code", "msg")` (`import blok.BlokError`), or an exception with `val code` |
+| C# | `.cs` | a class with `static object Execute(JsonObject input, JsonObject ctx)` | `new BlokError("code", "msg")`, or an exception with a `Code` property |
+| Dart | `.dart` | top-level `execute(Map<String, dynamic>, Map<String, dynamic>)` | `BlokError('code', 'msg')` (`import 'package:blok/blok.dart';`), or an exception with a `code` field |
 
 `blokctl new node <id> --runtime <lang>` writes these starters and records the
-runtime in `blok.json`.
+runtime in `blok.json`. Each compiled worker carries its own small API, generated with it (no package
+to install): `Sql` on the project database (ADR 0020), the shared `BlokError`, and the request's ctx
+typed (`stepKey`, `attempt`, `stepStarts`, `connections`, `traceparent`): Go `blok.CtxOf(ctx)`,
+Java/Kotlin `Blok.ctx(ctx)`, C# `BlokCtx.Of(ctx)`, Swift and Dart `Ctx(ctx)`, Rust `ctx: Ctx`.
+
+### Types from the contract (BLOK-91)
+
+Every handler can be typed by its contract, from the same schema walk as
+`.blok/node.d.ts` (`blok_domain::Shape`), with one small emitter per language
+(`crates/blok-triggers/src/polyglot/types/`). A compiled worker's build writes
+them beside each handler, in its package, so a handler that reads a field its
+contract does not have fails the build (`blokctl build`, `dev` and the
+`deploy init` image stages alike) with the compiler's message on the user's
+file. `blokctl check` and `new node` also write them to
+`.blok/types/<lang>/<domain>/<name>_v<major>/` for the editor.
+
+| Language | Generated | Handler |
+|---|---|---|
+| Go | a struct per object (`json` tags), `ErrorCode` constants, `Fail(code, msg)`, `DecodeInput`, `DecodeConnections` | `func Execute(input Input, ctx map[string]any) (Output, error)`, or the map signature |
+| Java | a record per object with `from(map)`/`toMap()`, `Connections.from(ctx.get("connections"))`, `ErrorCode.X.fail(msg)` | `static Output execute(Input input, Map<String, Object> ctx)`, or the map signature |
+| Kotlin | a data class per object with `from(map)`/`toMap()` | map signature; `Input.from(input)`, `Output(..).toMap()` |
+| C# | a record per object (System.Text.Json names), `From(node)`, `ErrorCode` constants, `NodeFailure` | `JsonObject` signature; `Input.From(input)`, return a record |
+| Swift | a `Codable` struct per object with `from(_:)`/`toMap()` | map signature; `try Input.from(input)` |
+| Dart | a class per object with `fromJson`/`toJson`, in `.blok/types/dart/<node>/types.dart` | imports that file by its relative path; `Input.fromJson(input)` |
+| PHP / Ruby / Elixir | PHPStan array shapes, RBS, typespecs with a field list | for the checker only; the worker does not read them |
+
+Go and Java pick the signature at build time: Go's entry is one generic
+adapter over `func(I, C) (O, error)` (a map input passes through, anything
+else is decoded from JSON); Java's is two overloads over the handler's
+`execute` method reference, so exactly one applies. Kotlin, C#, Swift and Dart
+keep the map signature in this slice and decode with the generated helper.
+A handler whose own source declares one of the generated names (an older
+handler with its own `Input`) builds without them. Rust handlers use their own
+serde types (ADR 0024).
 
 ### Interpreted versus compiled
 
@@ -197,6 +230,9 @@ notification crate is vendored) and acts once a burst of saves settles.
 - The polyglot e2e suite (`BLOK_POLYGLOT_E2E=1 cargo test -p blok-triggers
   --test polyglot_e2e`, stage 6 of `scripts/ci-rust-local.sh`) builds and runs
   all ten languages wherever the toolchain exists, and reports the others as
-  skipped. On macOS every toolchain comes from homebrew/core without sudo
+  skipped. `BLOK_POLYGLOT_REQUIRE=all` (or a comma list of slugs such as
+  `go,java`) fails each named language that would be skipped instead; the
+  `Polyglot Workers E2E` job of `.github/workflows/rust-core.yml` installs every
+  toolchain and runs with it, so no language can regress green. On macOS every toolchain comes from homebrew/core without sudo
   (`brew install ruby php elixir go openjdk@21 kotlin dotnet dart-sdk`; Swift
   ships with the Xcode command line tools).

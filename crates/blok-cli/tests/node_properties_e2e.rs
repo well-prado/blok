@@ -217,3 +217,56 @@ async fn a_property_that_does_not_parse_is_refused_when_the_project_loads() {
         "{err}"
     );
 }
+
+/// A test file's `generate` schema narrows the generated inputs, a node that never touches the
+/// database runs although the migrations are written for Postgres only, and the report counts
+/// outputs apart from declared errors.
+#[tokio::test]
+async fn a_test_file_narrows_the_inputs_and_a_db_free_node_skips_the_migrations() {
+    let root = fresh_dir("generate");
+    cli(&root, &["init", "gen", "--runtimes", "runtime.nodejs"])
+        .await
+        .unwrap();
+    let dir = root.join("gen");
+    std::fs::create_dir_all(dir.join("migrations")).unwrap();
+    std::fs::write(
+        dir.join("migrations/0001_pg_only.sql"),
+        "CREATE TABLE t (id bigserial PRIMARY KEY, x jsonb);\nALTER TABLE t ALTER COLUMN x SET NOT NULL;\n",
+    )
+    .unwrap();
+    let generate = json!({
+        "node": "pay/split@1",
+        "generate": {
+            "type": "object",
+            "required": ["grossCents", "feePercent"],
+            "properties": {
+                "grossCents": { "type": "integer", "minimum": 1, "maximum": 10 },
+                "feePercent": { "type": "integer", "enum": [0] }
+            }
+        },
+        "cases": [{ "name": "no fee", "input": { "grossCents": 5, "feePercent": 0 },
+                    "expect": { "output": { "postings": [{ "account": "merchant", "amount": 5 }, { "account": "platform", "amount": 0 }] } } }]
+    });
+    write_node(
+        &dir,
+        "split",
+        &[
+            ("split.contract.json", SPLIT_CONTRACT),
+            ("split.ts", SPLIT_TS),
+            ("split.test.json", &generate.to_string()),
+        ],
+    );
+    let passed = cli(
+        &dir,
+        &["test", "--properties", "--cases", "40", "pay/split"],
+    )
+    .await
+    .unwrap();
+    assert!(passed.contains("ok   no fee"), "{passed}");
+    // Every generated input has no fee, so the `when` of the third property holds on all 40.
+    assert!(
+        passed.contains("held on 40 outputs (0 declared errors, 0 discarded, seed 1)"),
+        "{passed}"
+    );
+    assert!(passed.contains("4 passed, 0 failed"), "{passed}");
+}
