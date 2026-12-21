@@ -1,0 +1,108 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "Checkout",
+  "version": "1.0.0",
+  "description": "A durable run: reserve, charge, settle and queue the receipt; a declined card releases the order.",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/checkout",
+      "status": 202,
+      "body": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "amount"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "amount": {
+            "type": "integer"
+          }
+        }
+      },
+      "errors": {
+        "sql_constraint_failed": 409,
+        "sql_expect_failed": 409,
+        "http_refused": 402,
+        "http_busy": 503,
+        "http_unreachable": 503,
+        "http_lost": 503
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "reserved",
+      "node": "db/write@1",
+      "inputs": {
+        "query": "reserve",
+        "params": {
+          "id": "${request.body.id}",
+          "amount": "${request.body.amount}"
+        }
+      },
+      "undo": [
+        {
+          "name": "released",
+          "node": "db/write@1",
+          "inputs": {
+            "query": "settle",
+            "params": {
+              "id": "${request.body.id}",
+              "status": "released",
+              "chargeId": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "charge",
+      "node": "http/request@1",
+      "inputs": {
+        "method": "POST",
+        "url": "http://127.0.0.1:9000/charge",
+        "idempotencyHeader": "Idempotency-Key",
+        "body": {
+          "amount": "${request.body.amount}"
+        }
+      }
+    },
+    {
+      "transaction": "settle",
+      "steps": [
+        {
+          "name": "settled",
+          "node": "db/write@1",
+          "inputs": {
+            "query": "settle",
+            "params": {
+              "id": "${request.body.id}",
+              "status": "paid",
+              "chargeId": "${charge.body.chargeId}"
+            }
+          }
+        },
+        {
+          "name": "queued",
+          "node": "queue/enqueue@1",
+          "inputs": {
+            "queue": "receipts",
+            "id": "receipt:${request.body.id}",
+            "payload": {
+              "id": "${request.body.id}",
+              "amount": "${request.body.amount}"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "result": {
+    "id": "${request.body.id}"
+  }
+}
