@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg(unix)]
+use blok_cli::commands::edge::admin::spawn_admin;
 use blok_cli::commands::edge::{
     Edge, EdgeMode, check_report, load_edge_file, plan_project_edge, spawn_watch, start_for_serve,
 };
@@ -183,7 +185,7 @@ fn a_good_edge_file_parses_and_bad_ones_say_why() {
         json!({ "routes": [{ "hosts": ["a.test"] }]}),
         "an upstream or a static folder",
     );
-    refused(json!({ "routes": [] }), "at least one route");
+    refused(json!({ "routes": null }), "list the apps");
     refused(
         json!({ "certs": [{ "cert": "missing.pem", "key": "key.pem" }]}),
         "cannot read",
@@ -378,4 +380,100 @@ fn check_catches_a_bad_edge_section() {
     );
     assert!(plan_project_edge(&json!({ "domains": ["a.test"] }), &dir, "127.0.0.1:1").is_ok());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What the control plane sends a host: one app with no certificate yet, one with, one stopped.
+#[cfg(unix)]
+fn host_edge(plain: SocketAddr, secure: SocketAddr) -> Value {
+    let route = |host: &str, upstreams: Vec<String>, cert: Option<&str>| json!({ "host": host, "app": "app_1", "upstreams": upstreams, "certId": cert, "redirectHttp": true });
+    json!({
+        "routes": [
+            route("plain.test", vec![plain.to_string()], Some("crt_pending")),
+            route("secure.test", vec![secure.to_string()], Some("crt_1")),
+            route("stopped.test", vec![], None),
+        ],
+        "challenges": [{ "token": "tok", "keyAuthorization": "tok.thumb" }],
+    })
+}
+
+/// The host agent's edge (CLOUD-209): the file it writes is one `blokctl edge` serves, and what it
+/// reads back over the admin socket is each instance's requests in flight and per second.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_agent_drives_the_edge_and_reads_requests_per_second() -> BoxResult<()> {
+    use blok_agent::edge::{Edge as _, FileEdge};
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = temp_dir("agent");
+    write_cert(&dir, &["secure.test"]);
+    let (one, two) = (spawn_app("one").await?, spawn_app("two").await?);
+    let path = dir.join("edge.json");
+    let agent = FileEdge::new(&path)?;
+    let cert = blok_agent::render::EdgeCert {
+        id: "crt_1".to_owned(),
+        hostnames: vec!["secure.test".to_owned()],
+        chain_file: dir.join("cert.pem"),
+        key_file: dir.join("key.pem"),
+    };
+    // A host with nothing to serve yet is a valid file too.
+    agent
+        .apply(&serde_json::from_value(json!({}))?, &[])
+        .await?;
+    assert!(load_edge_file(&path)?.routes.is_empty());
+
+    let config = serde_json::from_value(host_edge(one, two))?;
+    agent.apply(&config, &[cert]).await?;
+    let mut plan = load_edge_file(&path)?;
+    let addr = SocketAddr::from(([127, 0, 0, 1], free_port()));
+    plan.http = Some(addr);
+    plan.https = Some(SocketAddr::from(([127, 0, 0, 1], free_port())));
+    let admin = plan.admin.clone().ok_or("an admin socket")?;
+    let edge = Edge::new(plan, EdgeMode::Standalone, Some(path))?;
+    let (stop_tx, stop) = watch::channel(false);
+    let mut tasks = edge.listen(&stop)?;
+    tasks.push(spawn_admin(edge.clone(), &admin, None, stop)?);
+    let socket = std::fs::metadata(dir.join("edge.sock"))?.permissions();
+    assert_eq!(socket.mode() & 0o777, 0o600, "only its owner opens it");
+
+    let challenge = "/.well-known/acme-challenge/tok";
+    assert_eq!(get(addr, "secure.test", challenge).await?.2, "tok.thumb");
+    // No certificate yet: served on :80 instead of redirected to a handshake that fails.
+    assert!(get(addr, "plain.test", "/").await?.2.starts_with("one"));
+    assert_eq!(get(addr, "secure.test", "/").await?.0, 308);
+
+    let before = agent.upstream_load().await;
+    let started = std::time::Instant::now();
+    assert!(before[&one.to_string()].rps < 0.001, "no reading before it");
+    for _ in 0..60 {
+        get(addr, "plain.test", "/").await?;
+    }
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let load = agent.upstream_load().await;
+    let expected = 60.0 / started.elapsed().as_secs_f64();
+    let rps = load[&one.to_string()].rps;
+    assert!((rps / expected - 1.0).abs() < 0.1, "{rps}, not {expected}");
+    assert_eq!(load.get(&two.to_string()), None, "it got no request");
+
+    let _ = stop_tx.send(true);
+    for task in tasks {
+        task.await?;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn an_edge_answers_its_challenges_or_the_files_not_both() -> BoxResult<()> {
+    let dir = temp_dir("challenges");
+    let path = dir.join("edge.json");
+    let mut file =
+        json!({ "routes": [], "challenges": [{ "token": "t", "keyAuthorization": "t.k" }] });
+    write_json(&path, &file);
+    assert_eq!(load_edge_file(&path)?.challenges.len(), 1);
+    file["acme"] = json!({ "email": "ops@example.com" });
+    write_json(&path, &file);
+    let err = load_edge_file(&path).err().unwrap_or_default();
+    assert!(err.contains("acme answers its own"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
 }

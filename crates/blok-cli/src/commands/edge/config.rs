@@ -23,12 +23,16 @@ pub struct EdgeFile {
     pub schema: Option<String>,
     #[serde(default)]
     pub listen: Option<Listen>,
+    /// Required, but may be empty: a host that serves no app yet answers 421 to every host.
     #[serde(default)]
-    pub routes: Vec<RouteSpec>,
+    pub routes: Option<Vec<RouteSpec>>,
     #[serde(default)]
     pub certs: Vec<CertSpec>,
     #[serde(default)]
     pub acme: Option<AcmeSpec>,
+    /// HTTP-01 answers for certificates something else is issuing (BLOK Cloud's control plane).
+    #[serde(default)]
+    pub challenges: Vec<ChallengeSpec>,
     #[serde(default)]
     pub drain_timeout: Option<String>,
     #[serde(default)]
@@ -45,7 +49,8 @@ pub struct Listen {
     /// Plain listener: redirects to `https` when there is one, else proxies.
     #[serde(default)]
     pub http: Option<String>,
-    /// Operator status endpoint (`GET /status`); loopback unless `BLOK_EDGE_ADMIN_TOKEN` is set.
+    /// Operator endpoint (`GET /status`, `GET /load`): `unix:<socket>`, or `host:port`, loopback
+    /// unless `BLOK_EDGE_ADMIN_TOKEN` is set.
     #[serde(default)]
     pub admin: Option<String>,
 }
@@ -63,6 +68,16 @@ pub struct RouteSpec {
     pub max_request_body: Option<u64>,
     #[serde(default)]
     pub compress: Option<bool>,
+    #[serde(default)]
+    pub redirect_http: Option<bool>,
+}
+
+/// One pending HTTP-01 challenge and its answer.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChallengeSpec {
+    pub token: String,
+    pub key_authorization: String,
 }
 
 /// Files served from a folder before the upstreams.
@@ -139,15 +154,47 @@ pub struct RoutePlan {
     pub options: RouteOptions,
 }
 
+/// Where the operator endpoint listens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdminAddr {
+    Tcp(SocketAddr),
+    /// A socket only its owner can open (`0600`), for a machine where others can dial loopback.
+    Unix(PathBuf),
+}
+
+impl std::fmt::Display for AdminAddr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Tcp(addr) => addr.fmt(f),
+            Self::Unix(path) => write!(f, "unix:{}", path.display()),
+        }
+    }
+}
+
+fn admin_addr(raw: &str, base: &Path) -> Result<AdminAddr, String> {
+    match raw.strip_prefix("unix:") {
+        Some("") => Err("listen.admin: unix: needs the socket's path".to_owned()),
+        Some(_) if cfg!(not(unix)) => {
+            Err("listen.admin: unix: sockets need Linux or macOS; use 127.0.0.1:<port>".to_owned())
+        }
+        Some(path) => Ok(AdminAddr::Unix(base.join(path))),
+        None => raw
+            .parse()
+            .map(AdminAddr::Tcp)
+            .map_err(|_| format!("listen.admin: {raw:?} is not host:port or unix:<socket>")),
+    }
+}
+
 /// Everything an edge serves, checked: listeners, routes, certificates and ACME.
 #[derive(Debug, Clone)]
 pub struct EdgePlan {
     pub https: Option<SocketAddr>,
     pub http: Option<SocketAddr>,
-    pub admin: Option<SocketAddr>,
+    pub admin: Option<AdminAddr>,
     pub routes: Vec<RoutePlan>,
     pub certs: Vec<CertPlan>,
     pub acme: Option<AcmeSpec>,
+    pub challenges: Vec<ChallengeSpec>,
     pub drain: Duration,
     pub trusted_proxies: Vec<IpAddr>,
 }
@@ -226,19 +273,19 @@ pub fn plan_edge_file(file: &EdgeFile, base: &Path) -> Result<EdgePlan, String> 
             })
             .transpose()
     };
-    let (https, http, admin) = (
-        addr("https", &listen.https)?,
-        addr("http", &listen.http)?,
-        addr("admin", &listen.admin)?,
-    );
+    let (https, http) = (addr("https", &listen.https)?, addr("http", &listen.http)?);
+    let admin = listen
+        .admin
+        .as_deref()
+        .map(|raw| admin_addr(raw, base))
+        .transpose()?;
     if https.is_none() && http.is_none() {
         return Err("listen: set https, http or both".to_owned());
     }
-    if file.routes.is_empty() {
-        return Err("routes: the edge needs at least one route".to_owned());
-    }
-    let routes = file
-        .routes
+    let Some(routes) = &file.routes else {
+        return Err("routes: list the apps the edge serves".to_owned());
+    };
+    let routes = routes
         .iter()
         .enumerate()
         .map(|(i, r)| plan_route(r, base).map_err(|e| format!("routes[{i}]: {e}")))
@@ -250,6 +297,7 @@ pub fn plan_edge_file(file: &EdgeFile, base: &Path) -> Result<EdgePlan, String> 
         routes,
         certs: plan_certs(&file.certs, base)?,
         acme: check_acme(file.acme.as_ref())?,
+        challenges: file.challenges.clone(),
         drain: drain(file.drain_timeout.as_deref())?,
         trusted_proxies: trusted(&file.trusted_proxies)?,
     };
@@ -280,6 +328,7 @@ pub fn plan_project_edge(
         static_files: edge.static_files.clone(),
         max_request_body: edge.max_request_body,
         compress: edge.compress,
+        redirect_http: None,
     };
     let plan = EdgePlan {
         https: Some(at(edge.https_port.unwrap_or(443))?),
@@ -288,6 +337,7 @@ pub fn plan_project_edge(
         routes: vec![plan_route(&route, project_dir).map_err(|e| format!("edge: {e}"))?],
         certs: plan_certs(&edge.certs, project_dir).map_err(|e| format!("edge.{e}"))?,
         acme: check_acme(edge.acme.as_ref()).map_err(|e| format!("edge.{e}"))?,
+        challenges: Vec::new(),
         drain: drain(edge.drain_timeout.as_deref()).map_err(|e| format!("edge.{e}"))?,
         trusted_proxies: Vec::new(),
     };
@@ -327,6 +377,7 @@ fn plan_route(spec: &RouteSpec, base: &Path) -> Result<RoutePlan, String> {
             max_request_body: spec.max_request_body,
             static_dir,
             compress: spec.compress.unwrap_or(true),
+            redirect_http: spec.redirect_http.unwrap_or(true),
         },
     })
 }
@@ -432,6 +483,9 @@ fn check_tls_parts(plan: &EdgePlan) -> Result<(), String> {
     }
     if plan.acme.is_some() && plan.http.is_none() {
         return Err("acme answers its HTTP-01 challenges on the http listener: set one".to_owned());
+    }
+    if plan.acme.is_some() && !plan.challenges.is_empty() {
+        return Err("challenges: acme answers its own; set one of the two".to_owned());
     }
     Ok(())
 }

@@ -45,6 +45,9 @@ pub struct RouteOptions {
     /// gzip or brotli by `Accept-Encoding` for text-like responses, from the folder and from the
     /// upstreams. On by default; a response its upstream already encoded is passed as it is.
     pub compress: bool,
+    /// Whether [`crate::serve_redirect`]'s plain port sends this route to `https` (the default) or
+    /// proxies it, for a host that has no certificate yet.
+    pub redirect_http: bool,
 }
 
 impl Default for RouteOptions {
@@ -53,6 +56,7 @@ impl Default for RouteOptions {
             max_request_body: None,
             static_dir: None,
             compress: true,
+            redirect_http: true,
         }
     }
 }
@@ -134,6 +138,11 @@ impl RouteTable {
         normalize_host(host)
             .and_then(|key| self.hosts.get(&key).cloned())
             .or_else(|| self.fallback.clone())
+    }
+
+    /// Every route, the fallback included.
+    pub(crate) fn routes(&self) -> impl Iterator<Item = &Route> {
+        self.hosts.values().chain(&self.fallback).map(Arc::as_ref)
     }
 
     /// The hostnames the table routes, normalized.

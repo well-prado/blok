@@ -57,6 +57,9 @@ tower.workspace = true
 [target."cfg(unix)".dependencies]
 blok-agent.workspace = true
 blok-objects = { workspace = true, features = ["server"] }
+# The edge's admin endpoint on a Unix socket, which axum 0.7 does not serve.
+hyper.workspace = true
+hyper-util.workspace = true
 
 [dev-dependencies]
 # The S3 tests (CLOUD-18): ETags, checksum trailers, folders of replicas.
