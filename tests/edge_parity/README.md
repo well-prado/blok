@@ -43,6 +43,15 @@ HTTPS port), valid 90 s (`PARITY_CERT_VALIDITY`), so the target must renew durin
 | `sse_unbuffered` | the first event arrives within 1 s and at least 2 s before the stream ends, uncompressed |
 | `acme_renewal` | the certificate's serial changes before 90 s + 60 s after issuance |
 
+On the edge alone, three more follow [`docs/runbooks/edge.md`](../../docs/runbooks/edge.md) on the real
+process (`lib/ops.sh`, CLOUD-49):
+
+| Check | Passes when |
+|---|---|
+| `upgrade_no_downtime` | 16 clients lose no request while a second edge starts on the same ports and the first gets SIGTERM |
+| `kill9_keeps_certs` | after `kill -9`, with Pebble paused, every host serves the certificate it had |
+| `backup_restore` | with the configuration and the store gone and Pebble paused, the backup brings back the same certificates, keys `0600` |
+
 Caddy's standard build has no dynamic brotli encoder, so the scenario writes `.br` and `.gz`
 sidecars next to `big.txt` (Caddy's `precompressed`). The `.br` file is made by
 `lib/brotli_stored.py` (stored meta-blocks: valid brotli, no compression) because the standard
