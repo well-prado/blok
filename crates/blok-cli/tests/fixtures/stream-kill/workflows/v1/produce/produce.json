@@ -1,0 +1,12 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "produce",
+  "version": "1.0.0",
+  "description": "Appends one record per item to the stream events.",
+  "trigger": { "http": { "method": "POST", "path": "/produce", "errors": { "invalid_input": 400 } } },
+  "steps": [
+    { "name": "add", "node": "stream/append@1", "each": "${request.body.items}",
+      "inputs": { "stream": "events", "id": "ev-${item}", "value": { "n": "${item}" } } }
+  ],
+  "result": { "ok": true }
+}

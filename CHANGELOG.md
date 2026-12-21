@@ -38,6 +38,22 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **Streams on the host database (CLOUD-8, preview).** `stream/append@1` appends a record to a
+  stream at the next offset of its partition (`key` keeps one key in one partition and in order,
+  `partition` picks one, `id` defaults to the step so a replay appends nothing; inside a
+  `transaction` block it commits with the block). A workflow with `"trigger": { "stream": { "name",
+  "group", "partitions"?, "from"?: "earliest" | "latest", "retention"?: { "maxAge", "maxBytes" },
+  "compact"? } }` runs once per record under `serve --workers` / `dev --workers`, in offset order
+  per partition, one worker per partition across replicas (a lease on the group's offset row);
+  the group's offset moves past a record only once its run succeeded, so a failing record runs
+  again (backoff up to 10 s) before any later one, and after `kill -9` the record in flight runs
+  again as the same run and nothing is lost (`tests/stream_kill_e2e.rs`, SQLite and Postgres).
+  Retention by age and by bytes per partition, and compaction by key, are swept every minute.
+  `blokctl stream ls` (offset, head, lag, holder and failing record per group and partition),
+  `stream tail <stream>` and `stream reset <stream> <group> --earliest | --latest | --to-offset N
+  | --to-time T` (replay or skip). Host migration 14 adds `blok_streams`, `blok_stream_heads`,
+  `blok_stream_records` and `blok_stream_offsets`, and on Postgres a `NOTIFY blok_wake 'streams'`
+  at each append. `.blok/runtime-profile.json` lists the streams.
 - **`blok-router` terminates TLS, choosing the certificate by SNI (CLOUD-42, plan P1-3).**
   `serve_tls` serves the proxy over `rustls` (TLS 1.3 and 1.2, ring provider) with ALPN `h2` then
   `http/1.1`, and requests go upstream with `X-Forwarded-Proto: https`. Many hostnames share one

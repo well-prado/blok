@@ -56,9 +56,9 @@ pub use http_guard::{HttpIdempotency, HttpRateLimit, IDEMPOTENCY_TTL_MS, RateLim
 pub use ids::{ErrorCode, Sha256Digest, StepName, UnitId};
 pub use ir::{
     Branch, CronTrigger, Entry, FailEntry, HttpMethod, HttpTrigger, McpTrigger, OrderedInputs,
-    QueueTrigger, SignatureConfig, SignatureEncoding, SignatureScheme, Step, TransactionEntry,
-    Trigger, WaitEntry, WaitSpec, Workflow, parse_duration_ms, parse_rfc3339_ms, tool_name,
-    workflow_id,
+    QueueTrigger, SignatureConfig, SignatureEncoding, SignatureScheme, Step, StreamRetention,
+    StreamStart, StreamTrigger, TransactionEntry, Trigger, WaitEntry, WaitSpec, Workflow,
+    parse_duration_ms, parse_rfc3339_ms, tool_name, workflow_id,
 };
 pub use property::{
     Answer, ErrorPolicy, NodeProperty, PropExpr, PropScope, Verdict, eval_bool, eval_property,
