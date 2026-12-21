@@ -22,7 +22,7 @@ use crate::layer2::{BlockFile, BlockTemplate};
 /// Built-in modular block catalog (12 official blocks).
 pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
     vec![
-        auth_block_template("3.1.1"),
+        auth_block_template("3.2.0"),
         billing_block_template("3.0.0"),
         notifications_block_template("4.0.0"),
         storage_block_template("1.2.0"),
@@ -139,6 +139,9 @@ const AUTH_FILES: &[(&str, &str)] = auth_files![
     "nodes/v1/auth/verify-credentials/verify-credentials.contract.json",
     "nodes/v1/auth/verify-credentials/verify-credentials.mjs",
     "nodes/v1/auth/verify-credentials/verify-credentials.test.json",
+    "nodes/v2/auth/verify-credentials/verify-credentials.contract.json",
+    "nodes/v2/auth/verify-credentials/verify-credentials.mjs",
+    "nodes/v2/auth/verify-credentials/verify-credentials.test.json",
     "nodes/v1/auth/refresh/refresh.contract.json",
     "nodes/v1/auth/refresh/refresh.mjs",
     "nodes/v1/auth/refresh/refresh.test.json",
@@ -256,6 +259,19 @@ fn auth_memory_files() -> Vec<(&'static str, &'static str)> {
             AUTH_REFRESH_WORKFLOW,
         ),
         ("workflows/v1/auth/me/me.json", AUTH_ME_WORKFLOW),
+        // `memory` has no two-factor sign-in: its login calls auth/verify-credentials@1.
+        (
+            "nodes/v2/auth/verify-credentials/verify-credentials.contract.json",
+            "",
+        ),
+        (
+            "nodes/v2/auth/verify-credentials/verify-credentials.mjs",
+            "",
+        ),
+        (
+            "nodes/v2/auth/verify-credentials/verify-credentials.test.json",
+            "",
+        ),
         // `memory` keeps its own SQLite file: no migration.
         ("migrations/blok_auth.sql", ""),
         ("migrations/blok_auth_3.sql", ""),
@@ -1404,14 +1420,25 @@ mod tests {
     fn auth_login_refuses_unknown_users_unless_signup_is_enabled() {
         let auth = find_builtin_block("@blok/auth").unwrap();
         for adapter in &auth.supported_adapters {
+            // Sign-in asks for the second factor (@2) where there is one; `memory` has none.
+            let login_node = if adapter == "memory" {
+                "auth/verify-credentials@1"
+            } else {
+                "auth/verify-credentials@2"
+            };
             let login_step = workflow_steps(&auth, adapter)
                 .into_iter()
-                .find(|s| s["node"] == "auth/verify-credentials@1")
+                .find(|s| s["node"] == login_node)
                 .unwrap();
             assert_eq!(login_step["inputs"]["allowSignup"], Value::Bool(false));
-            let handler = file(&auth, adapter, "verify-credentials.mjs");
-            assert!(handler.contains("if (!row && input.allowSignup === true)"));
+            let handler = file(
+                &auth,
+                adapter,
+                "v1/auth/verify-credentials/verify-credentials.mjs",
+            );
             let lib = file(&auth, adapter, "lib/lib.mjs");
+            let signs_up = "if (!row && input.allowSignup === true)";
+            assert!(handler.contains(signs_up) || lib.contains(signs_up));
             let inserts = |code: &str| code.matches("INSERT INTO blok_auth_users").count();
             // `memory` inserts itself; the project-database adapters through the module's createUser.
             assert_eq!(
@@ -1869,7 +1896,7 @@ mod tests {
         assert!(!report.added.iter().any(|p| p.contains("request-code")));
         assert_eq!(
             (report.from_version.as_str(), report.to_version.as_str()),
-            ("1.0.0", "3.1.1")
+            ("1.0.0", "3.2.0")
         );
         assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
         let merged = std::fs::read_to_string(&login).unwrap();

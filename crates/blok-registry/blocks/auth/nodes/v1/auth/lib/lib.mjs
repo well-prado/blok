@@ -1,7 +1,7 @@
 // @blok/auth shared code (module auth/lib@1): the one session format every sign-in path uses
 // (password, code, magic link, API-key owners, and later OAuth and passkeys), plus TOTP.
 // Rows live in the project database (`ctx.sql`); the tables come from migrations/blok_auth*.sql.
-import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 
 // The access token expires soon; the refresh token renews it until the session ends (ADR 0030).
 export const ACCESS_TTL_SECONDS = 15 * 60;
@@ -92,6 +92,47 @@ export async function createUser(ctx, email, passwordHash, adapter) {
     [newId("usr_"), email, passwordHash, adapter, new Date().toISOString()],
   );
   return { user: await userByEmail(ctx, email), created: rowsAffected === 1 };
+}
+
+// ---- Passwords (auth/verify-credentials@1 and @2): salted scrypt, compared in constant time ----
+
+function hashPassword(password) {
+  const salt = randomBytes(16).toString("hex");
+  return `scrypt$${salt}$${scryptSync(password, salt, 32).toString("hex")}`;
+}
+
+// An unknown e-mail or a passwordless user (password_hash "!") has no scrypt hash: nothing
+// verifies against it, and the refusal costs the same scrypt work as a wrong password.
+function verifyPassword(password, stored) {
+  const parts = String(stored ?? "").split("$");
+  if (parts.length !== 3 || parts[0] !== "scrypt") {
+    scryptSync(password, "blok-no-password", 32);
+    return false;
+  }
+  const expected = Buffer.from(parts[2], "hex");
+  const actual = scryptSync(password, parts[1], 32);
+  return expected.length === actual.length && timingSafeEqual(expected, actual);
+}
+
+/**
+ * The user `input.email` and `input.password` name, or `invalid_credentials`. An unknown e-mail
+ * becomes a new user only when `input.allowSignup` is true.
+ */
+export async function checkCredentials(ctx, input, adapter) {
+  const email = normalizeEmail(input.email);
+  const password = String(input.password || "");
+  if (!email || password.length < 8) {
+    fail("invalid_credentials", "Valid email and password (min 8 chars) required.");
+  }
+  let row = await userByEmail(ctx, email);
+  let created = false;
+  if (!row && input.allowSignup === true) {
+    ({ user: row, created } = await createUser(ctx, email, hashPassword(password), adapter));
+  }
+  if (!created && !verifyPassword(password, row?.password_hash)) {
+    fail("invalid_credentials", "Invalid email or password.");
+  }
+  return row;
 }
 
 // ---- TOTP (RFC 6238: SHA-1, 6 digits, 30-second steps, as authenticator apps expect) ----
