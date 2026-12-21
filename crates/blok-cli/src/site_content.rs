@@ -44,7 +44,11 @@ const PAGES: &[(&str, &str, &str)] = &[
     ("reference-node-test", "reference/node-test.md", "Reference"),
     ("reference-schemas", "reference/schemas.md", "Reference"),
     ("versioning", "releases/versioning.md", "Releases"),
-    ("upgrade-guide-template", "releases/upgrade-guide-template.md", "Releases"),
+    (
+        "upgrade-guide-template",
+        "releases/upgrade-guide-template.md",
+        "Releases",
+    ),
 ];
 
 /// The site's content files, by path from the repository root. `generated` holds the files
@@ -181,10 +185,10 @@ mod tests {
 
     #[test]
     fn a_link_to_a_served_page_becomes_its_route_and_the_rest_go_to_github() {
-        let text = "See [auth](../auth/README.md#rules), [CLI](../../reference/cli.md), \
-                    [ADR](../../architecture/adr-0019-polyglot-local-workers.md), \
-                    [the example](example/), [semver](https://semver.org) and [up](#top).";
-        let out = rewrite_links(text, "guides/queues/README.md");
+        let text = "See [auth](auth.md#rules), [CLI](../reference/cli.md), \
+                    [ADR](../architecture/adr-0019-polyglot-local-workers.md), \
+                    [the schemas](../../schemas/v1/), [semver](https://semver.org) and [up](#top).";
+        let out = rewrite_links(text, "guides/queues.md");
         assert!(out.contains("[auth](/docs/guides-auth#rules)"), "{out}");
         assert!(out.contains("[CLI](/docs/reference-cli)"), "{out}");
         assert!(
@@ -194,9 +198,7 @@ mod tests {
             "{out}"
         );
         assert!(
-            out.contains(&format!(
-                "[the example]({REPO_URL}/docs/guides/queues/example)"
-            )),
+            out.contains(&format!("[the schemas]({REPO_URL}/schemas/v1)")),
             "{out}"
         );
         assert!(out.contains("[semver](https://semver.org)"), "{out}");
