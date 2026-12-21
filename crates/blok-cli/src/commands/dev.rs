@@ -25,6 +25,7 @@ use blok_triggers::{
     CronJob, CronScheduler, CronTickOutcome, PolyglotWorkers, QueueWorker, SystemBinaryProbe,
 };
 
+use crate::commands::dev_generation::{Generation, Settings};
 use crate::commands::dev_reload::{self, DevReloader};
 use crate::commands::dev_vm;
 use crate::commands::engine_loader::{
@@ -113,8 +114,7 @@ struct ServerStores {
 /// One assembled server generation: the HTTP surface, its engine and its polyglot workers.
 pub(crate) struct BuiltServerBundle {
     pub server: BlokServer,
-    pub engine: Arc<Engine>,
-    pub workflows: Vec<(String, Workflow)>,
+    pub generation: Generation,
     pub dispatch: Arc<dyn DispatchStore>,
     pub leases: Arc<dyn ConcurrencyLeaseStore>,
     pub marks: Arc<dyn StudioMetadataStore>,
@@ -136,8 +136,8 @@ impl From<BuiltServerBundle> for ServeApp {
     fn from(bundle: BuiltServerBundle) -> Self {
         Self {
             router: bundle.server.into_router(),
-            engine: bundle.engine,
-            workflows: bundle.workflows,
+            engine: bundle.generation.engine,
+            workflows: bundle.generation.workflows,
             dispatch: bundle.dispatch,
             leases: bundle.leases,
             marks: bundle.marks,
@@ -1012,6 +1012,7 @@ pub(crate) async fn assemble_server(
     parts: &ServerParts,
     workers: &SharedWorkers,
 ) -> Result<BuiltServerBundle, BlokError> {
+    let settings = Settings::read(&parts.project_dir);
     let project = BlokProjectConfig::load(&parts.project_dir)?;
     // Avoid unbounded in-memory run/step/trace accumulation in stateless production `--memory` mode.
     let attach_stateful = !parts.surface.is_memory || parts.surface.enable_studio;
@@ -1038,39 +1039,59 @@ pub(crate) async fn assemble_server(
     if let Some(polyglot) = &assembled.polyglot {
         parts.obs.watch_workers(polyglot);
     }
+    let generation = Generation {
+        engine: Arc::new(assembled.engine),
+        workflows: assembled.workflows,
+        shapes: assembled.shapes,
+        contracts: Arc::new(assembled.contracts),
+        files: assembled.workflow_files,
+        reader: assembled.workflow_reader,
+        settings,
+    };
+    serve_generation(parts, &project, generation, assembled.polyglot)
+}
+
+/// The HTTP surface around `generation`'s engine. `blokctl dev` also builds it around a
+/// generation whose edited workflows alone were reloaded.
+pub(crate) fn serve_generation(
+    parts: &ServerParts,
+    project: &BlokProjectConfig,
+    generation: Generation,
+    polyglot: Option<Arc<PolyglotWorkers>>,
+) -> Result<BuiltServerBundle, BlokError> {
     if parts.surface.enable_studio {
         // dev: the page components' props follow each edit of a workflow.
-        let shapes = &assembled.shapes;
         let _ = crate::workflow_types::write_page_types(
             &parts.project_dir,
-            &assembled.workflows,
-            shapes,
+            &generation.workflows,
+            &generation.shapes,
         );
     }
-    let engine = Arc::new(assembled.engine);
-    let workflows = assembled.workflows;
-    let builder = BlokServerBuilder::new(Arc::clone(&engine), workflows.clone(), assembled.shapes)
-        .config(server_config(&project, &parts.surface))
-        .env(std::env::vars().collect())
-        .contracts(assembled.contracts)
-        .project_runtimes(project.runtimes)
-        .binary_probe(Arc::clone(&parts.probe));
+    let builder = BlokServerBuilder::new(
+        Arc::clone(&generation.engine),
+        generation.workflows.clone(),
+        generation.shapes.clone(),
+    )
+    .config(server_config(project, &parts.surface))
+    .env(std::env::vars().collect())
+    .contracts(Arc::clone(&generation.contracts))
+    .project_runtimes(project.runtimes.clone())
+    .binary_probe(Arc::clone(&parts.probe));
     let secret = parts.surface.jwt_secret.clone();
     let builder = with_inertia(
         parts.finish(builder),
         &parts.project_dir,
-        &workflows,
+        &generation.workflows,
         secret,
     )?;
     let server = builder.build()?;
     Ok(BuiltServerBundle {
         server,
-        engine,
-        workflows,
+        generation,
         dispatch: Arc::clone(&parts.stores.dispatch),
         leases: Arc::clone(&parts.stores.leases),
         marks: Arc::clone(&parts.stores.metadata),
-        polyglot: assembled.polyglot,
+        polyglot,
     })
 }
 

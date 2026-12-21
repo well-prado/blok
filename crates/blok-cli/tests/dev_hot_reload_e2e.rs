@@ -333,3 +333,121 @@ async fn dev_server_reloads_an_edited_template() {
     drop(dev);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn write_workflow(dir: &Path, name: &str, route: &str, steps: &Value, result: &Value) {
+    let doc = json!({
+        "$schema": "../../../.blok/project-workflow.schema.json",
+        "name": name,
+        "version": "1.0.0",
+        "trigger": { "http": { "method": "POST", "path": route } },
+        "steps": steps,
+        "result": result
+    });
+    let file = dir.join(format!("workflows/v1/{name}/{name}.json"));
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+}
+
+/// `inner` answers `echo` through a `data/map@1` step.
+fn write_inner(dir: &Path, echo: &str) {
+    write_workflow(
+        dir,
+        "inner",
+        "/inner",
+        &json!([{ "name": "say", "node": "data/map@1", "inputs": { "echo": echo } }]),
+        &json!({ "echo": "${say.echo}" }),
+    );
+}
+
+impl DevServer {
+    async fn status(&self, route: &str) -> u16 {
+        self.http
+            .post(format!("{}{route}", self.base))
+            .json(&json!({}))
+            .send()
+            .await
+            .map_or(0, |res| res.status().as_u16())
+    }
+
+    async fn wait_for_status(&self, route: &str, status: u16, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if self.status(route).await == status {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        panic!(
+            "{route} never answered {status}. Server log:\n{}",
+            self.log()
+        );
+    }
+}
+
+/// A workflow edit reloads only the edited workflows and their callers (BLOK-181): the caller
+/// of an edited sub-workflow answers the new version, a route moves, a deleted file's route is
+/// gone, and a contract edit still rebuilds the whole engine.
+#[tokio::test]
+async fn dev_server_reloads_only_the_edited_workflows() {
+    let dir = std::env::temp_dir().join(format!("blok-dev-workflow-edit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    blokctl(&dir, &["init", "."]);
+    write_inner(&dir, "v1");
+    let calls_inner = json!([{ "name": "in", "node": "workflows/inner@1", "inputs": {} }]);
+    write_workflow(
+        &dir,
+        "outer",
+        "/outer",
+        &calls_inner,
+        &json!({ "echo": "${in.echo}" }),
+    );
+    let say =
+        |echo: &str| json!([{ "name": "say", "node": "data/map@1", "inputs": { "echo": echo } }]);
+    write_workflow(
+        &dir,
+        "other",
+        "/other",
+        &say("other"),
+        &json!({ "echo": "${say.echo}" }),
+    );
+    blokctl(&dir, &["check"]);
+
+    let path = std::env::var("PATH").unwrap_or_default();
+    let mut dev = DevServer::start(&dir, &path);
+    dev.wait_for_echo("/outer", "v1", FIRST_BUILD).await;
+
+    write_inner(&dir, "v2");
+    dev.wait_for_echo("/outer", "v2", RELOAD).await;
+    dev.wait_for_echo("/inner", "v2", RELOAD).await;
+
+    write_workflow(
+        &dir,
+        "other",
+        "/moved",
+        &say("moved"),
+        &json!({ "echo": "${say.echo}" }),
+    );
+    dev.wait_for_echo("/moved", "moved", RELOAD).await;
+    assert_eq!(dev.status("/other").await, 404);
+
+    std::fs::remove_dir_all(dir.join("workflows/v1/other")).unwrap();
+    dev.wait_for_status("/moved", 404, RELOAD).await;
+    dev.wait_for_echo("/outer", "v2", RELOAD).await;
+    let log = dev.log();
+    assert!(log.contains("edited workflow file(s)"), "{log}");
+    assert!(
+        !log.contains(" workflow(s) ("),
+        "a full rebuild ran:\n{log}"
+    );
+
+    // A contract edit rebuilds the engine.
+    let contract = dir.join("nodes/v1/greet/greet.contract.json");
+    let text = std::fs::read_to_string(&contract).unwrap();
+    std::fs::write(&contract, format!("{text}\n")).unwrap();
+    dev.wait_for_log(" workflow(s) (", RELOAD).await;
+    dev.wait_for_echo("/outer", "v2", RELOAD).await;
+    dev.assert_still_running();
+    drop(dev);
+    let _ = std::fs::remove_dir_all(&dir);
+}

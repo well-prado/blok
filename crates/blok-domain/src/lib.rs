@@ -31,7 +31,10 @@ pub use capability::{
     CapabilityIdempotency, CapabilityManifestV1, CapabilityMaturity, CapabilityResourceBounds,
     WasiComponentArtifact, WasiComponentLimits, WasiComponentManifestV1, WasiComponentWorld,
 };
-pub use checker::{CheckResult, NodeShape, WorkflowShape, check_workflow, check_workflows};
+pub use checker::{
+    CheckResult, NodeShape, Recheck, ShapeParts, WorkflowShape, check_workflow, check_workflows,
+    recheck_workflows,
+};
 pub use contract::{
     AuthMode, AuthPolicy, ConnectionRequirement, DB_READ, NodeContract, NodeProof, NodeUses,
     PROVERS, Principal, Span, UnitKind,
