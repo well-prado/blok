@@ -7,8 +7,15 @@
 //! Every build then installs from that lock alone ([`Plan`]), and the lock's bytes enter the
 //! build's fingerprint, so an unchanged lock never rebuilds and `serve` never resolves.
 
+pub mod csharp;
+pub mod dart;
+pub mod elixir;
 pub mod go;
+pub mod jvm;
+pub mod php;
+pub mod ruby;
 pub mod rust;
+pub mod swift;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -53,12 +60,18 @@ pub trait DepsBackend: Sync {
     }
 }
 
-/// The backend of `lang`, or `None` while its slice is not built.
+/// The backend of `lang`: every polyglot language has one (ADR 0042).
 pub fn backend(lang: PolyLang) -> Option<&'static dyn DepsBackend> {
     match lang {
+        PolyLang::Elixir => Some(&elixir::ELIXIR),
         PolyLang::Go => Some(&go::GO),
+        PolyLang::Java | PolyLang::Kotlin => Some(&jvm::JVM),
         PolyLang::Rust => Some(&rust::RUST),
-        _ => None,
+        PolyLang::CSharp => Some(&csharp::CSHARP),
+        PolyLang::Dart => Some(&dart::DART),
+        PolyLang::Swift => Some(&swift::SWIFT),
+        PolyLang::Ruby => Some(&ruby::RUBY),
+        PolyLang::Php => Some(&php::PHP),
     }
 }
 
@@ -145,43 +158,46 @@ pub fn uses_of(
     Ok(uses)
 }
 
-/// Packages wanted per language, from the handlers' contracts; conflicts (same name, different version) are an Err naming both nodes.
+/// Packages wanted per language, from the handlers' contracts; conflicts (same name, different
+/// version) are an Err naming both nodes, also across languages sharing one lock (Java and Kotlin).
 pub fn wanted(
     handlers: &[PolyHandler],
     uses: &BTreeMap<String, BTreeMap<String, String>>,
 ) -> Result<BTreeMap<PolyLang, Vec<Wanted>>, String> {
     let mut by_lang: BTreeMap<PolyLang, BTreeMap<String, Wanted>> = BTreeMap::new();
+    let mut by_lock: BTreeMap<(&str, &str), &Wanted> = BTreeMap::new();
     let mut ordered: Vec<&PolyHandler> = handlers.iter().collect();
     ordered.sort_by(|a, b| a.node_id.cmp(&b.node_id));
+    let mut all = Vec::new();
     for handler in ordered {
-        let Some(packages) = uses.get(&handler.node_id) else {
-            continue;
-        };
-        let merged = by_lang.entry(handler.lang).or_default();
-        for (name, version) in packages {
-            match merged.get(name) {
-                Some(seen) if seen.version != *version => {
-                    return Err(format!(
-                        "{} wants {name} \"{}\" and {} wants \"{version}\": one {} app uses one version of a package; give both nodes the same one",
-                        seen.node_id,
-                        seen.version,
-                        handler.node_id,
-                        handler.lang.slug()
-                    ));
-                }
-                Some(_) => {}
-                None => {
-                    merged.insert(
-                        name.clone(),
-                        Wanted {
-                            name: name.clone(),
-                            version: version.clone(),
-                            node_id: handler.node_id.clone(),
-                        },
-                    );
-                }
+        for (name, version) in uses.get(&handler.node_id).into_iter().flatten() {
+            let want = Wanted {
+                name: name.clone(),
+                version: version.clone(),
+                node_id: handler.node_id.clone(),
+            };
+            all.push((handler.lang, want));
+        }
+    }
+    for (lang, want) in &all {
+        let slug = locks_slug(*lang);
+        match by_lock.get(&(slug, want.name.as_str())) {
+            Some(seen) if seen.version != want.version => {
+                return Err(format!(
+                    "{} wants {} \"{}\" and {} wants \"{}\": one {slug} app uses one version of a package; give both nodes the same one",
+                    seen.node_id, want.name, seen.version, want.node_id, want.version
+                ));
+            }
+            Some(_) => {}
+            None => {
+                by_lock.insert((slug, want.name.as_str()), want);
             }
         }
+        by_lang
+            .entry(*lang)
+            .or_default()
+            .entry(want.name.clone())
+            .or_insert_with(|| want.clone());
     }
     Ok(by_lang
         .into_iter()
@@ -420,7 +436,8 @@ impl Plan {
             LockState::Fresh => {}
             _ if auto_lock() => {
                 eprintln!("blok: locking the {} packages", lang.slug());
-                lock(project_dir, lang, handlers, &wanted).await?;
+                let all = with_shared(project_dir, lang, &wanted);
+                lock(project_dir, lang, handlers, &all).await?;
             }
             state => return Err(not_locked(lang, state)),
         }
@@ -462,10 +479,42 @@ impl Plan {
             })
     }
 
+    /// `locks/<slug>/` of the project being built.
+    pub(crate) fn locks(&self) -> &Path {
+        &self.locks
+    }
+
     /// The cache env every build step of this language runs with.
     pub(crate) fn env(&self) -> Vec<(String, String)> {
         self.backend.cache_env(&cache_root(self.lang))
     }
+}
+
+/// `wanted` plus, when `lang` shares its lock (Java and Kotlin), the locked packages it does not
+/// name: a relock from one language's build keeps the other's. `blokctl deps lock`, which sees
+/// both, drops the ones no contract declares any more.
+fn with_shared(project_dir: &Path, lang: PolyLang, wanted: &[Wanted]) -> Vec<Wanted> {
+    let mut all = wanted.to_vec();
+    if locks_slug(lang) == lang.slug() {
+        return all;
+    }
+    let dir = locks_dir(project_dir, lang);
+    let locked: BTreeMap<String, String> = std::fs::read_to_string(dir.join(STAMP_FILE))
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    for (name, version) in locked {
+        if !all.iter().any(|w| w.name == name) {
+            let node_id = format!("locks/{}", locks_slug(lang));
+            all.push(Wanted {
+                name,
+                version,
+                node_id,
+            });
+        }
+    }
+    all.sort_by(|a, b| a.name.cmp(&b.name));
+    all
 }
 
 fn not_locked(lang: PolyLang, state: LockState) -> BlokError {
@@ -601,3 +650,6 @@ mod tests {
         assert!(root.ends_with("jvm"), "{}", root.display());
     }
 }
+
+#[cfg(test)]
+mod ruby_php_tests;

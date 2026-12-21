@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using Humanizer;
 
 public static class __CLASS__
 {
@@ -10,6 +11,8 @@ public static class __CLASS__
         {
             ["lang"] = row["lang"]?.GetValue<string>(),
             ["db"] = row["db"]?.GetValue<string>(),
+            // A NuGet package from locks/csharp (ADR 0042).
+            ["package"] = "ThirdPartyPackage".Humanize(),
         };
     }
 }

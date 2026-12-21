@@ -18,7 +18,7 @@ use blok_engine::{
     RuntimeManager, SqlGateway, StudioMetadataStore, TraceStore,
 };
 use blok_http::{Authenticator, HttpRequest};
-use blok_server::{BlokServer, BlokServerBuilder, RealtimeHub, ServerConfig};
+use blok_server::{BlokServer, BlokServerBuilder, Readiness, RealtimeHub, ServerConfig};
 use blok_store_memory::MemoryStore;
 use blok_store_sql::SqlStore;
 use blok_triggers::{
@@ -436,11 +436,8 @@ pub async fn cmd_serve(
     let mut app = ServeApp::from(bundle);
     let readiness = parts.obs.readiness();
     app.router = Observability::mount(app.router, readiness.clone());
-    // `/ready` answers 503 from the first SIGTERM while in-flight requests finish.
-    tokio::spawn(async move {
-        shutdown_signal().await;
-        readiness.drain();
-    });
+    let draining = drain_on_signal(readiness);
+    let wake = spawn_wake_hints(&parts.stores.sql, opts.memory, draining)?;
     let retention = (opts.enable_workers && !opts.memory).then(|| {
         eprintln!("blok: {}", retention::describe(retention_age));
         retention_age.map(|age| parts.stores.sql.spawn_retention(age))
@@ -466,7 +463,50 @@ pub async fn cmd_serve(
         ssr.stop().await;
     }
     flush_traces(trace.as_ref()).await;
+    if let Some((task, store)) = wake
+        && let Ok(mut reporter) = task.await
+    {
+        reporter.report_idle(&store).await;
+    }
     out
+}
+
+/// `/ready` answers 503 from the first SIGTERM while in-flight requests finish; the receiver
+/// turns true then too.
+fn drain_on_signal(readiness: Readiness) -> tokio::sync::watch::Receiver<bool> {
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        readiness.drain();
+        let _ = tx.send(true);
+    });
+    rx
+}
+
+type WakeTask = (
+    tokio::task::JoinHandle<super::wake::WakeReporter>,
+    Arc<SqlStore>,
+);
+
+/// Wake hints (BLOK-136) when the platform set `BLOK_WAKE_URL` and `BLOK_WAKE_TOKEN`: checked
+/// until `draining`, then sent once more after the drain. `--memory` keeps no work to wake for.
+fn spawn_wake_hints(
+    sql: &Arc<SqlStore>,
+    memory: bool,
+    draining: tokio::sync::watch::Receiver<bool>,
+) -> Result<Option<WakeTask>, BlokError> {
+    let Some(target) = super::wake::WakeTarget::from_env().filter(|_| !memory) else {
+        return Ok(None);
+    };
+    eprintln!("blok: wake hints go to {}", target.url);
+    let reporter = super::wake::WakeReporter::new(target)?;
+    let task = super::wake::spawn_wake_reporter(
+        reporter,
+        Arc::clone(sql),
+        super::wake::WAKE_CHECK_EVERY,
+        draining,
+    );
+    Ok(Some((task, Arc::clone(sql))))
 }
 
 /// Writes the traces a store still queues in memory before the process exits.
