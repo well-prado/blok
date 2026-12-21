@@ -2205,9 +2205,10 @@ where
     let run = holder.call_with_options("workflows/lease-live@1", json!({}), run_opts("run_live_1"));
     let check = async {
         wait_until(|| calls.load(Ordering::SeqCst) == 1).await;
-        // By the clock the 300 ms lease is long gone; the holder renews it every 100 ms.
+        // By the clock the 300 ms lease is long gone; the holder renews it every 100 ms. The clock
+        // stands still from here, so one renewal is enough: leave a slow database time for it.
         clock.advance_ms(5_000);
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
         let stolen = other.claim_runs(10).await.unwrap();
         open.store(true, Ordering::SeqCst);
         stolen
