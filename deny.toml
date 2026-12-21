@@ -15,6 +15,8 @@ allow = [
     "CDLA-Permissive-2.0",
     # notify (`blokctl dev` file events): a public-domain dedication, no conditions at all.
     "CC0-1.0",
+    # xxhash-rust (under notify): the Boost license, MIT-like with no notice needed in binaries.
+    "BSL-1.0",
     "ISC",
     "Unicode-3.0",
     "Zlib",
