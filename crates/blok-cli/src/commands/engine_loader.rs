@@ -442,6 +442,8 @@ pub async fn cmd_run(
 
     let (dsn, _) = crate::commands::dev::resolve_db_dsn(project_dir, None)?;
     let database = Arc::new(blok_store_sql::SqlStore::connect(&dsn).await?);
+    // Like `dev`/`serve`: the app's tables, and the ones its blocks eject, exist before a step runs.
+    crate::commands::migrate::apply_at_boot(&database, project_dir).await?;
     let assembled = build_project_engine(
         project_dir,
         &project,

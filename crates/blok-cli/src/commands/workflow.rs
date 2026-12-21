@@ -15,7 +15,8 @@ pub use crate::commands::engine_loader::{
     cmd_run, merge_connections_from_env, merge_connections_from_json,
 };
 pub use crate::commands::marketplace::{
-    cmd_add_block, cmd_blocks_list, cmd_install, cmd_publish, cmd_remove_block, cmd_upgrade_block,
+    cmd_add_block, cmd_add_block_with, cmd_blocks_list, cmd_install, cmd_publish, cmd_remove_block,
+    cmd_upgrade_block,
 };
 use crate::project::{
     BlokProjectConfig, ConnectionSecretsFile, IsolationMode, StoredConnection, cli_io,

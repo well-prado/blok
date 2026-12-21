@@ -1,0 +1,33 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "LedgerBalance",
+  "description": "Reads any account's balance, held and available amounts in one currency, now or asOf an instant (admin).",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/ledger/accounts/:account/balance",
+      "auth": { "mode": "required", "roles": ["admin"] },
+      "query": {
+        "type": "object",
+        "required": ["currency"],
+        "properties": {
+          "currency": { "type": "string", "minLength": 1 },
+          "asOf": { "type": "string", "format": "date-time" }
+        }
+      },
+      "errors": { "invalid_input": 400 }
+    }
+  },
+  "steps": [
+    {
+      "name": "balance",
+      "node": "ledger/balance@1",
+      "inputs": {
+        "account": "${request.params.account}",
+        "currency": "${request.query.currency}",
+        "asOf": "${request.query.asOf}"
+      }
+    }
+  ]
+}

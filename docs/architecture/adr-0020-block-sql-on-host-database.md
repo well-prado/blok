@@ -160,7 +160,8 @@ its tables with no retry.
   `webhooks` and `teams` ejects handlers that use `ctx.sql`, contracts with
   `effects` including `db` and no `db` connection, and workflows that bind
   none. Each handler creates its tables (`CREATE TABLE IF NOT EXISTS`, portable
-  `TEXT`/`BIGINT`) once per worker. `@blok/queue` writes
+  `TEXT`/`BIGINT`) once per worker (superseded by ADR 0042: blocks eject their tables as
+  migrations and handlers run no DDL). `@blok/queue` writes
   to the host's own `blok_dispatch` table, so `serve --workers` claims the jobs.
   Signup uses `INSERT … ON CONFLICT (email) DO NOTHING` and reads the row back,
   so two replicas signing up one email agree on one user.

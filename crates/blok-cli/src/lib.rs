@@ -54,7 +54,7 @@ use crate::commands::runtime::{
 use crate::commands::scaffold::{cmd_new_node, cmd_new_workflow};
 use crate::commands::upgrade::{UpgradeOptions, cmd_upgrade};
 use crate::commands::workflow::{
-    cmd_add_block, cmd_blocks_list, cmd_check, cmd_connection_add, cmd_connection_list,
+    cmd_add_block_with, cmd_blocks_list, cmd_check, cmd_connection_add, cmd_connection_list,
     cmd_connection_remove, cmd_install, cmd_openapi, cmd_publish, cmd_remove_block, cmd_run,
     cmd_upgrade_block,
 };
@@ -678,6 +678,9 @@ pub enum BlockAddTarget {
         name: String,
         #[arg(long = "db", default_value = "memory")]
         adapter: String,
+        /// Optional parts of the block, e.g. `--with code,magic-link,api-keys,totp` for @blok/auth.
+        #[arg(long = "with", value_delimiter = ',')]
+        with: Vec<String>,
         #[arg(long)]
         force: bool,
     },
@@ -962,9 +965,10 @@ fn dispatch_block_cmd(dir: &Path, command: Command) -> Result<String, BlokError>
                 BlockAddTarget::Block {
                     name,
                     adapter,
+                    with,
                     force,
                 },
-        } => cmd_add_block(dir, &name, &adapter, force),
+        } => cmd_add_block_with(dir, &name, &adapter, &with, force),
         Command::Add {
             target: BlockAddTarget::Connector { spec, from, force },
         } => cmd_add_connector(dir, &spec, from.as_deref(), force),

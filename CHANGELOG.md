@@ -109,6 +109,55 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   route. The `Deploy Image E2E` workflow runs it weekly and on pull requests that touch
   `deploy.rs`, the worker shims or the script.
 
+### Added
+
+- **`@blok/ledger` 1.0.0 (ADR 0042, BLOK-84).** A double-entry ledger in the project database:
+  `ledger/post@1` (lines summing to zero per currency, idempotent by key, optional per-line
+  `floor` checked atomically against the available balance), `ledger/balance@1` (balance, held,
+  available, `asOf`), `ledger/hold@1`, `ledger/release@1` (release or capture, settles once) and
+  `ledger/entries@1` (keyset-paged statement). Balances are always `SUM` of entries. Admin routes
+  that move money require an `Idempotency-Key` and are rate limited.
+- **`@blok/audit` 1.0.0 (ADR 0042, BLOK-82).** An append-only, hash-chained audit trail:
+  `audit/append@1` (gap-free sequence per stream, one write per step), `audit/seal@1` (cron),
+  `audit/verify@1` (names the first altered, missing or truncated event) and `audit/query@1`.
+- **`@blok/flags` 1.0.0 (ADR 0042, BLOK-83).** Feature flags in the project database:
+  `flags/evaluate@1` (rules per subject, team or attribute, then a stable percentage rollout by
+  `sha256(key:subject)`), `flags/set@1`, `flags/list@1`.
+- **`@blok/auth` 3.0.0 (ADR 0042, BLOK-81, BLOK-58).** `auth/issue-session@1` opens a session (the
+  15-minute access token and single-use refresh token of `auth/verify-credentials@1`, same claims
+  and `kid`) for a user the workflow already verified, by `userId` or `email`, with
+  `createIfMissing` making a passwordless user (`password_hash` `!`). `blokctl add block @blok/auth
+  --db sql --with code,magic-link,api-keys,totp` adds sign-in modes as workflows over small nodes
+  that own their tables: login by code (`POST /auth/code`, `/auth/code/verify`), magic links
+  (`POST /auth/magic-link`, `/auth/magic-link/verify`), API keys (`POST /auth/api-keys`, `DELETE
+  /auth/api-keys/:keyId`, `auth/api-key-verify@1`) and TOTP two-factor sign-in (`POST
+  /auth/totp/enroll`, `/auth/totp/confirm`), enforced by every sign-in path once confirmed. Codes,
+  link tokens and keys are stored only as SHA-256. Delivery of a code or link is the ejected
+  `workflows/auth/deliver-code@1` / `deliver-link@1`, which renders the message: add the step
+  that sends it.
+
+### Changed
+
+- **Block tables come from migrations (BLOK-58, ADR 0042).** `@blok/billing`, `@blok/notifications`,
+  `@blok/webhooks` and `@blok/teams` 3.0.0 eject `migrations/NNNN_blok_<slug>.sql` (numbered after
+  the app's own) and their `sql` handlers no longer run `CREATE TABLE`: on Postgres a rolled-back
+  first call used to leave the worker believing the table existed. `blokctl run` now applies pending
+  migrations first, like `dev` and `serve`. Block sources live as files under
+  `crates/blok-registry/blocks/<slug>/`.
+- **`@blok/auth`'s tables are migrations** (`migrations/NNNN_blok_auth.sql`,
+  `NNNN_blok_auth_3.sql`); its handlers run no DDL any more, so a refused first sign-in inside a
+  Postgres transaction no longer leaves the worker without tables (BLOK-58).
+
+### Upgrade
+
+- Run `blokctl upgrade block @blok/<billing|notifications|webhooks|teams>`: it adds the block's
+  migration; the next `dev`/`serve` boot (or `blokctl migrate up`) applies it. It creates the tables
+  `IF NOT EXISTS`, so tables a 2.x handler already made keep every row.
+- `blokctl upgrade block @blok/auth` adds the two migrations (`CREATE TABLE IF NOT EXISTS`: users
+  and sessions stay), `auth/issue-session@1` and the `auth/lib@1` module, and no new route. A
+  workflow of your own that calls `auth/verify-credentials@1` maps its new errors
+  `totp_required` and `invalid_totp` (401) on its trigger, or `blokctl check` refuses it.
+
 ## [3.0.0-beta.10] — 2026-12-20
 
 Security hardening for apps on the open internet (SSRF, CSRF on cookie writes, guarded block routes, realtime channel authorization, deployment protection, replayed webhooks refused), the caller's address kept out of runs that never read it, `onError` that waits for a durable step's last attempt, page apps that work end to end, `"body"` schemas on http triggers, 55 more standard library nodes with `blokctl test --builtin`, and `blokctl cloud domains` / `cloud verify` for BLOK Cloud.

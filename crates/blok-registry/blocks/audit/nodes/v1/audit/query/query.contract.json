@@ -1,0 +1,186 @@
+{
+  "id": "audit/query@1",
+  "description": "Pages the audit trail newest first by stream, entity, actor, action and period, with a cursor (@blok/audit).",
+  "input": {
+    "type": "object",
+    "properties": {
+      "stream": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "minLength": 1,
+        "maxLength": 200
+      },
+      "entityType": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "minLength": 1,
+        "maxLength": 200
+      },
+      "entityId": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "minLength": 1,
+        "maxLength": 200
+      },
+      "actor": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "minLength": 1,
+        "maxLength": 200
+      },
+      "action": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "minLength": 1,
+        "maxLength": 200
+      },
+      "since": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "format": "date-time",
+        "description": "Events at or after this instant."
+      },
+      "until": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "format": "date-time",
+        "description": "Events before this instant."
+      },
+      "cursor": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "minLength": 1,
+        "maxLength": 500,
+        "description": "nextCursor of the page before."
+      },
+      "limit": {
+        "type": [
+          "integer",
+          "null"
+        ],
+        "minimum": 1,
+        "maximum": 200,
+        "default": 50
+      }
+    },
+    "additionalProperties": false,
+    "description": "Unset filters may be null (a route passes ${request.query.*} as they come)."
+  },
+  "output": {
+    "type": "object",
+    "required": [
+      "items",
+      "hasMore",
+      "nextCursor"
+    ],
+    "properties": {
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "id",
+            "stream",
+            "seq",
+            "actor",
+            "action",
+            "entityType",
+            "entityId",
+            "before",
+            "after",
+            "meta",
+            "at",
+            "hash"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "stream": {
+              "type": "string"
+            },
+            "seq": {
+              "type": "integer"
+            },
+            "actor": {
+              "type": "string"
+            },
+            "action": {
+              "type": "string"
+            },
+            "entityType": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "entityId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "before": {},
+            "after": {},
+            "meta": {
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "at": {
+              "type": "string"
+            },
+            "hash": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "hasMore": {
+        "type": "boolean"
+      },
+      "nextCursor": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_input"
+  ],
+  "errorMeanings": {
+    "invalid_input": "since/until is not a date-time, or the cursor is not one this node gave."
+  },
+  "effects": [
+    "db.read"
+  ],
+  "reuse": {
+    "checked": [
+      "db/query@1",
+      "data/cursor@1",
+      "data/page@1"
+    ],
+    "why": "Reads the block's own blok_audit_events with optional filters (any subset of six) and decodes the stored JSON columns; db/query@1 runs one fixed statement per query file, so every filter combination would need its own file."
+  }
+}

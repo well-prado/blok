@@ -6,8 +6,9 @@ use std::path::Path;
 use blok_domain::{BlokError, ErrorCategory};
 use blok_registry::{
     BlockInstallManifest, BuiltinCatalogFetcher, HttpRegistryClient, HttpRegistryConfig,
-    LocalDirFetcher, PackageFetcher, PackageRef, add_block, builtin_block_catalog,
-    find_builtin_block, install_package, load_publishable_dir, remove_block, upgrade_block,
+    LocalDirFetcher, PackageFetcher, PackageRef, add_block, block_features, builtin_block_catalog,
+    find_builtin_block, install_package, installed_features, load_publishable_dir, remove_block,
+    upgrade_block, with_features,
 };
 
 use crate::commands::scaffold::enable_runtime;
@@ -82,6 +83,13 @@ pub fn cmd_blocks_list() -> String {
             block.supported_adapters.join(", "),
             block.description
         );
+        for feature in block_features(&block.slug) {
+            let _ = writeln!(
+                &mut out,
+                "      --with {}: {}",
+                feature.name, feature.description
+            );
+        }
     }
     out
 }
@@ -91,6 +99,18 @@ pub fn cmd_add_block(
     project_dir: &Path,
     block_name: &str,
     adapter: &str,
+    force: bool,
+) -> Result<String, BlokError> {
+    cmd_add_block_with(project_dir, block_name, adapter, &[], force)
+}
+
+/// `blokctl add block <@blok/name> [--db ..] [--with code,totp] [--force]`: the block with the
+/// optional features named in `with` (ADR 0042).
+pub fn cmd_add_block_with(
+    project_dir: &Path,
+    block_name: &str,
+    adapter: &str,
+    with: &[String],
     force: bool,
 ) -> Result<String, BlokError> {
     let template = find_builtin_block(block_name).ok_or_else(|| {
@@ -108,6 +128,8 @@ pub fn cmd_add_block(
             ErrorCategory::NotFound,
         )
     })?;
+    let all = template.clone();
+    let template = with_features(&all, adapter, with)?;
     let report = add_block(project_dir, &template, adapter, force)?;
     let loaded = load_project_units(project_dir)?;
     let _ = write_dynamic_workflow_schema(project_dir, &loaded.contracts);
@@ -118,6 +140,19 @@ pub fn cmd_add_block(
         report.written_files.len(),
         report.manifest_path.display()
     );
+    out.push_str(&migrations_note(&report.written_files));
+    let left: Vec<&str> = block_features(&all.slug)
+        .iter()
+        .filter(|f| !with.iter().any(|w| w == f.name))
+        .map(|f| f.name)
+        .collect();
+    if !left.is_empty() && adapter != "memory" {
+        let _ = writeln!(
+            out,
+            "Optional: --with {} (`blokctl blocks list` describes them).",
+            left.join(",")
+        );
+    }
     if let Some(runtime) = enable_block_runtime(project_dir, &template.required_runtimes) {
         let _ = writeln!(
             out,
@@ -154,6 +189,12 @@ pub fn cmd_upgrade_block(project_dir: &Path, block_name: &str) -> Result<String,
             ErrorCategory::NotFound,
         )
     })?;
+    // Only the optional features the project already has (ADR 0042): an upgrade adds no route.
+    let installed = BlockInstallManifest::load(
+        &project_dir.join(format!("blocks/{}.block.json", template.slug)),
+    )?;
+    let features = installed_features(&template.slug, installed.files.keys());
+    let template = with_features(&template, &installed.adapter, &features)?;
     let report = upgrade_block(project_dir, &template.slug, &template)?;
     let loaded = load_project_units(project_dir)?;
     let _ = write_dynamic_workflow_schema(project_dir, &loaded.contracts);
@@ -167,6 +208,7 @@ pub fn cmd_upgrade_block(project_dir: &Path, block_name: &str) -> Result<String,
         report.conflicts.len(),
         report.added.len()
     );
+    out.push_str(&migrations_note(&report.added));
     let manifest = BlockInstallManifest::load(
         &project_dir.join(format!("blocks/{}.block.json", template.slug)),
     )?;
@@ -189,6 +231,22 @@ pub fn cmd_upgrade_block(project_dir: &Path, block_name: &str) -> Result<String,
         );
     }
     Ok(out)
+}
+
+/// Names the migrations a block just ejected (its tables, ADR 0042) and when they apply.
+fn migrations_note(written: &[String]) -> String {
+    let migrations: Vec<&str> = written
+        .iter()
+        .map(String::as_str)
+        .filter(|f| f.starts_with("migrations/"))
+        .collect();
+    if migrations.is_empty() {
+        return String::new();
+    }
+    format!(
+        "Added {}: the block's tables, applied at the next `blokctl dev`/`serve` boot or by `blokctl migrate up`.\n",
+        migrations.join(", ")
+    )
 }
 
 /// `blokctl remove block <@blok/name> [--force]` — safe removal protecting edited files.

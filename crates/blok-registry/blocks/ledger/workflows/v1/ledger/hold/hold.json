@@ -1,0 +1,46 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "LedgerHold",
+  "description": "Reserves an amount on an account against its available balance (admin).",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/ledger/holds",
+      "status": 201,
+      "auth": { "mode": "required", "roles": ["admin"] },
+      "idempotency": { "required": true },
+      "rateLimit": { "limit": 10, "per": "1m" },
+      "body": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["account", "currency", "amount"],
+        "properties": {
+          "idempotencyKey": { "type": "string", "minLength": 1, "maxLength": 255 },
+          "account": { "type": "string", "minLength": 1 },
+          "currency": { "type": "string", "minLength": 1 },
+          "amount": { "type": "integer", "minimum": 1 },
+          "floor": { "type": "integer" },
+          "ttlSeconds": { "type": "integer", "minimum": 1 },
+          "metadata": { "type": "object" }
+        }
+      },
+      "errors": { "invalid_input": 400, "insufficient_funds": 422, "idempotency_conflict": 409 }
+    }
+  },
+  "steps": [
+    {
+      "name": "hold",
+      "node": "ledger/hold@1",
+      "inputs": {
+        "idempotencyKey": "${request.body.idempotencyKey}",
+        "account": "${request.body.account}",
+        "currency": "${request.body.currency}",
+        "amount": "${request.body.amount}",
+        "floor": "${request.body.floor}",
+        "ttlSeconds": "${request.body.ttlSeconds}",
+        "metadata": "${request.body.metadata}"
+      }
+    }
+  ]
+}
