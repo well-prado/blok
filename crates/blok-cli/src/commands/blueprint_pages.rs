@@ -369,7 +369,8 @@ fn list_page(r: &str, blueprint: &str) -> Page {
         sql_step(r, "list", "db/query@1", "list", &mine, false),
         json!({ "name": "page", "node": "data/page@1",
             "inputs": { "rows": "${list.rows}", "limit": PAGE, "cursorField": "id" },
-            "output": { "type": "object", "required": ["items", "hasMore", "nextCursor"],
+            "output": { "type": "object", "additionalProperties": false,
+                "required": ["items", "hasMore", "nextCursor"],
                 "properties": { "items": items, "hasMore": { "type": "boolean" },
                     "nextCursor": { "type": ["string", "null"] } } } }),
     ];
