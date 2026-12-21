@@ -1,0 +1,47 @@
+{
+  "id": "order/tax@1",
+  "description": "Adds a state's tax to an amount.",
+  "input": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "state",
+      "amountCents"
+    ],
+    "properties": {
+      "state": {
+        "type": "string"
+      },
+      "amountCents": {
+        "type": "integer"
+      }
+    }
+  },
+  "output": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "cents",
+      "totalCents"
+    ],
+    "properties": {
+      "cents": {
+        "type": "integer"
+      },
+      "totalCents": {
+        "type": "integer"
+      }
+    }
+  },
+  "errors": [
+    "unknown_state"
+  ],
+  "reuse": {
+    "checked": [
+      "data/map@1",
+      "money/format@1",
+      "text/template@1"
+    ],
+    "why": "This example shows a step written in Java; the standard library would do much of the arithmetic and text."
+  }
+}

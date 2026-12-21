@@ -1,0 +1,27 @@
+{
+  "node": "order/subtotal@1",
+  "cases": [
+    {
+      "name": "two lines",
+      "input": {
+        "lines": [
+          {
+            "name": "Coffee",
+            "quantity": 2,
+            "unitCents": 1990
+          },
+          {
+            "name": "Filter",
+            "quantity": 1,
+            "unitCents": 850
+          }
+        ]
+      },
+      "expect": {
+        "output": {
+          "cents": 4830
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "node": "order/points@1",
+  "cases": [
+    {
+      "name": "rounds down",
+      "input": {
+        "totalCents": 7299
+      },
+      "expect": {
+        "output": {
+          "points": 7
+        }
+      }
+    }
+  ]
+}

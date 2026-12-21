@@ -93,25 +93,27 @@ impl DispatchStore for SqlStore {
             let mut item = decode_dispatch_row(&row)?;
             let lease_until = now_ms.saturating_add(lease_ms);
             let next_attempts = item.attempts + 1;
-            let updated = sqlx::query(
+            let updated = sqlx::query(AssertSqlSafe(format!(
                 "UPDATE blok_dispatch
                  SET status = 'claimed', claimed_by = $1, lease_until_ms = $2, attempts = $3
                  WHERE id = $4
-                   AND (status = 'pending' OR (status = 'claimed' AND lease_until_ms <= $5))",
-            )
+                   AND (status = 'pending' OR (status = 'claimed' AND lease_until_ms <= $5))
+                 RETURNING {}",
+                self.no_flush()
+            )))
             .bind(worker_id)
             .bind(to_i64(lease_until))
             .bind(i64::from(next_attempts))
             .bind(&item.id)
             .bind(to_i64(now_ms))
-            .execute(&mut *tx)
+            .fetch_optional(&mut *tx)
             .await
             .map_err(|e| map_sql_err("dispatch.claim.update", &e))?;
             tx.commit()
                 .await
                 .map_err(|e| map_sql_err("dispatch.claim.commit", &e))?;
 
-            if updated.rows_affected() > 0 {
+            if updated.is_some() {
                 item.status = DispatchStatus::Claimed;
                 item.claimed_by = Some(worker_id.to_owned());
                 item.lease_until_ms = Some(lease_until);
@@ -158,17 +160,19 @@ impl DispatchStore for SqlStore {
     }
 
     async fn complete(&self, id: &str, worker_id: &str) -> Result<bool, BlokError> {
-        let res = sqlx::query(
+        let done = sqlx::query(AssertSqlSafe(format!(
             "UPDATE blok_dispatch
              SET status = 'completed', lease_until_ms = NULL
-             WHERE id = $1 AND status = 'claimed' AND claimed_by = $2",
-        )
+             WHERE id = $1 AND status = 'claimed' AND claimed_by = $2
+             RETURNING {}",
+            self.no_flush()
+        )))
         .bind(id)
         .bind(worker_id)
-        .execute(&mut *self.conn().await?)
+        .fetch_optional(&mut *self.conn().await?)
         .await
         .map_err(|e| map_sql_err("dispatch.complete", &e))?;
-        Ok(res.rows_affected() > 0)
+        Ok(done.is_some())
     }
 
     async fn claim_ranked(

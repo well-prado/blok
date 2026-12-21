@@ -1,0 +1,46 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "TasksDelete",
+  "description": "Deletes one of the signed-in user's tasks.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "auth": {
+        "mode": "required"
+      },
+      "errors": {
+        "not_found": 404,
+        "sql_constraint_failed": 400,
+        "sql_expect_failed": 404,
+        "sql_invalid_value": 400
+      },
+      "method": "DELETE",
+      "path": "/tasks/:id"
+    }
+  },
+  "steps": [
+    {
+      "inputs": {
+        "expect": 1,
+        "params": {
+          "id": "${request.params.id}",
+          "owner": "${auth.subject}"
+        },
+        "query": "tasks/delete"
+      },
+      "name": "row",
+      "node": "db/write@1",
+      "onError": [
+        {
+          "fail": "not_found",
+          "if": "${error.code} == 'sql_expect_failed'",
+          "message": "None of your tasks has this id."
+        }
+      ]
+    }
+  ],
+  "result": {
+    "deleted": true,
+    "id": "${request.params.id}"
+  }
+}

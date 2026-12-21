@@ -1,0 +1,17 @@
+{
+  "id": "queue/enqueue-job@1",
+  "description": "Enqueues a durable background job in the server's dispatch table (sql adapter).",
+  "input": {
+    "type": "object",
+    "properties": { "queue": { "type": "string" }, "payload": {} },
+    "required": ["queue", "payload"]
+  },
+  "output": {
+    "type": "object",
+    "properties": { "jobId": { "type": "string" } },
+    "required": ["jobId"],
+    "additionalProperties": false
+  },
+  "errors": ["invalid_input"],
+  "effects": ["db"]
+}

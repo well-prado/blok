@@ -1,0 +1,17 @@
+{
+  "id": "billing/record-invoice@1",
+  "description": "Persists an invoice in the project database (sql adapter).",
+  "input": {
+    "type": "object",
+    "properties": { "amount": { "type": "integer" }, "currency": { "type": "string" } },
+    "required": ["amount"]
+  },
+  "output": {
+    "type": "object",
+    "properties": { "invoiceId": { "type": "string" } },
+    "required": ["invoiceId"],
+    "additionalProperties": false
+  },
+  "errors": ["invalid_input"],
+  "effects": ["db"]
+}

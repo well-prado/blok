@@ -1,0 +1,56 @@
+{
+  "cases": [
+    {
+      "name": "ten languages price one order",
+      "request": {
+        "body": {
+          "customer": " ana silva",
+          "state": "SP",
+          "lines": [
+            {
+              "name": "Coffee",
+              "quantity": 2,
+              "unitCents": 1990
+            },
+            {
+              "name": "Filter",
+              "quantity": 1,
+              "unitCents": 850
+            }
+          ]
+        }
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "reference": "AS-7199",
+          "totalCents": 7199
+        }
+      }
+    },
+    {
+      "name": "a state without a rate",
+      "request": {
+        "body": {
+          "customer": "Ana",
+          "state": "XX",
+          "lines": [
+            {
+              "name": "Coffee",
+              "quantity": 2,
+              "unitCents": 1990
+            },
+            {
+              "name": "Filter",
+              "quantity": 1,
+              "unitCents": 850
+            }
+          ]
+        }
+      },
+      "expect": {
+        "status": 422
+      }
+    }
+  ]
+}

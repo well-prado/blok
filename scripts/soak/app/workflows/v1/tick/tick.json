@@ -1,0 +1,28 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "Tick",
+  "version": "1.0.0",
+  "description": "Every minute, on one replica.",
+  "trigger": {
+    "cron": {
+      "schedule": "* * * * *"
+    }
+  },
+  "steps": [
+    {
+      "name": "id",
+      "node": "id/uuid@1",
+      "inputs": {}
+    },
+    {
+      "name": "tick",
+      "node": "db/write@1",
+      "inputs": {
+        "query": "tick",
+        "params": {
+          "id": "${id.id}"
+        }
+      }
+    }
+  ]
+}

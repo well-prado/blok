@@ -1,0 +1,89 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "PageAuthLoginPost",
+  "description": "Signs in from the sign-in form: the session goes in the blok_session cookie (blueprint saas).",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "body": {
+        "properties": {
+          "email": {
+            "format": "email",
+            "type": "string"
+          },
+          "password": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "totpCode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "email",
+          "password"
+        ],
+        "type": "object"
+      },
+      "errors": {
+        "invalid_credentials": 422,
+        "invalid_totp": 422,
+        "totp_required": 422
+      },
+      "method": "POST",
+      "path": "/login",
+      "rateLimit": {
+        "by": "ip",
+        "limit": 10,
+        "per": "1m"
+      }
+    }
+  },
+  "steps": [
+    {
+      "connect": {
+        "jwt": "jwt"
+      },
+      "inputs": {
+        "allowSignup": false,
+        "email": "${request.body.email}",
+        "password": "${request.body.password}",
+        "totpCode": "${request.body.totpCode}"
+      },
+      "name": "session",
+      "node": "auth/verify-credentials@2",
+      "onError": [
+        {
+          "fail": "invalid_credentials",
+          "field": "email",
+          "if": "${error.code} == 'invalid_credentials'",
+          "message": "These credentials do not match an account."
+        },
+        {
+          "fail": "totp_required",
+          "field": "totpCode",
+          "if": "${error.code} == 'totp_required'",
+          "message": "Two-factor sign-in is on: enter the code from your authenticator app."
+        },
+        {
+          "fail": "invalid_totp",
+          "field": "totpCode",
+          "if": "${error.code} == 'invalid_totp'",
+          "message": "This code is wrong or was already used: enter the newest one."
+        }
+      ]
+    }
+  ],
+  "response": {
+    "cookies": {
+      "blok_session": {
+        "maxAge": 900,
+        "value": "${session.token}"
+      }
+    },
+    "redirect": "/app/projects"
+  }
+}
