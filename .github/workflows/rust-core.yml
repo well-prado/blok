@@ -134,6 +134,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: polyglot-e2e
+      # Packages the deps tests download (ADR 0042): Maven Central answers bursts from shared
+      # runners with HTTP 429, so keep them between runs.
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/blok/deps
+          key: blok-deps-${{ runner.os }}-${{ hashFiles('crates/blok-triggers/tests/polyglot_deps_*.rs', 'crates/blok-triggers/tests/support/deps.rs') }}
+          restore-keys: blok-deps-${{ runner.os }}-
       - uses: actions/setup-node@v7
         with:
           node-version: "24"

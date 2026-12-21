@@ -276,3 +276,25 @@ without relocking fails `blokctl check`.
 - `docker_install()` is empty and `deploy init` then writes no packages layer: the build stage's
   `blokctl build` fetches the locked jars itself.
 - `latest` reads `<release>` from the artifact's `maven-metadata.xml` in the same repository.
+## Implementation notes: Elixir (BLOK-160)
+
+- Names are Hex names (`jason`, `phoenix_html`), versions Mix requirements (`~> 1.4`, `1.4.5`,
+  `>= 1.0.0 and < 2.0.0`, `or`). The lock is `mix.lock`.
+- `deps lock` writes `deps.json` (the merged packages, sorted) in `.blok/deps/elixir/` and runs the
+  worker shim with `--blok-resolve`, which calls `Mix.install` there and copies the `mix.lock` it
+  wrote. `MIX_HOME` and `HEX_HOME` point at `~/.cache/blok/deps/elixir/{mix,hex}`.
+- Elixir has no build step, so the worker launch calls `Plan::for_build`/`apply` itself:
+  `.blok/build/elixir/` gets `deps.json`, the locked `mix.lock`, `archives/` (`MIX_ARCHIVES`: Hex
+  itself, which `Mix.install` needs to load a locked Hex dependency even offline) and `mix/`
+  (`MIX_INSTALL_DIR`), installed by the shim's `--blok-install`. The fingerprint covers the lock
+  digest and the shim; handler edits never reinstall. `Mix.install` keys an install by the package
+  list, not the lock, so a new lock wipes `mix/` first.
+- One shim does every Mix step, so the build and the worker (`--blok-deps <dir>` before the
+  handler paths) compute the same `Mix.install` id and the worker finds the build's install.
+- `Mix.install` also keys an install by Elixir and ERTS version, so the image's `build-elixir`
+  stage runs on the final image's own base (`debian:trixie-slim` + Debian's `elixir`); its
+  `docker_install` is empty (`true`) and the stage's `blokctl build` installs. Packages with C
+  NIFs would also need `build-essential` in that stage; not added yet.
+- With no package declared nothing is written under `.blok/build/elixir/` and the worker's
+  command line is unchanged; `blokctl build --out` exports Elixir only when it has a build
+  (`PolyLang::builds_without_packages`).
