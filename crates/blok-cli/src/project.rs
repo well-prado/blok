@@ -1153,7 +1153,7 @@ export default workflow({ trigger: http.get("/quote") }, async ({ request, step 
             .collect();
         assert!(ids.contains(&"workflows/charge@1"), "{ids:?}");
         assert!(ids.contains(&"db/query@1"), "{ids:?}");
-        let retries = &schema["properties"]["steps"]["items"]["properties"]["retries"];
+        let retries = &schema["$defs"]["step"]["properties"]["retries"];
         assert_eq!(
             (&retries["type"], &retries["minimum"]),
             (&json!("integer"), &json!(0))
