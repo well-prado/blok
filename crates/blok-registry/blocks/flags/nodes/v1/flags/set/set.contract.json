@@ -1,0 +1,70 @@
+{
+  "id": "flags/set@1",
+  "description": "Creates or replaces a feature flag in the project database ({{ADAPTER}} adapter), as a PUT: a field left out (or null) takes its default (value true, default false, no rules, rollout 0). Rules are matched in order, first match wins; each needs a value and matches on subjects, teams and/or attributes (a name to a value or a list of values; every condition of one rule must hold). rollout is a percentage, kept to the hundredth (25.5 turns 2550 of 10000 buckets on). Rules that could never evaluate are refused with invalid_rules before anything is written.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "key": { "type": "string", "minLength": 1, "maxLength": 100 },
+      "description": { "type": ["string", "null"], "maxLength": 500 },
+      "enabled": { "type": "boolean" },
+      "value": {},
+      "default": {},
+      "rollout": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
+      "rules": {
+        "type": ["array", "null"],
+        "maxItems": 100,
+        "items": {
+          "type": "object",
+          "properties": {
+            "subjects": { "type": "array", "items": { "type": "string" } },
+            "teams": { "type": "array", "items": { "type": "string" } },
+            "attributes": { "type": "object" },
+            "value": {}
+          },
+          "required": ["value"],
+          "additionalProperties": false
+        }
+      },
+      "by": { "type": ["string", "null"] }
+    },
+    "required": ["key", "enabled"],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "created": { "type": "boolean" },
+      "flag": {
+        "type": "object",
+        "properties": {
+          "key": { "type": "string" },
+          "description": { "type": "string" },
+          "enabled": { "type": "boolean" },
+          "value": {},
+          "default": {},
+          "rules": { "type": "array" },
+          "rollout": { "type": "number", "minimum": 0, "maximum": 100 },
+          "createdAt": { "type": "string" },
+          "updatedAt": { "type": "string" },
+          "updatedBy": { "type": ["string", "null"] }
+        },
+        "required": ["key", "description", "enabled", "value", "default", "rules", "rollout", "createdAt", "updatedAt", "updatedBy"],
+        "additionalProperties": false
+      }
+    },
+    "required": ["created", "flag"],
+    "additionalProperties": false
+  },
+  "errors": ["invalid_flag", "invalid_rules"],
+  "reuse": {
+    "checked": ["db/write@1", "validate/schema@1"],
+    "why": "Every rule is checked to be able to match (a non-empty list of subjects or teams, or attributes to scalar values) before anything is written, the rollout is stored in basis points, and the answer says whether the flag was created or replaced, in one transaction."
+  },
+  "effects": ["db"],
+  "properties": [
+    { "name": "stores the key and switch it was given", "holds": "output.flag.key == input.key && output.flag.enabled == input.enabled" },
+    { "name": "keeps every rule, in order", "when": "input.rules != null", "holds": "len(output.flag.rules) == len(input.rules)" },
+    { "name": "keeps the rollout to the hundredth of a percent", "when": "input.rollout != null", "holds": "abs(output.flag.rollout - input.rollout) <= 0.0051" },
+    { "name": "no rollout turns no one on by percentage", "when": "input.rollout == null", "holds": "output.flag.rollout == 0" }
+  ]
+}

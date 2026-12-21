@@ -1,0 +1,48 @@
+{
+  "id": "ledger/hold@1",
+  "description": "Reserves amount (integer minor units) on an account in the project database without moving it: an open hold lowers the account's available balance until ledger/release@1 releases or captures it, or ttlSeconds pass (no ttlSeconds: until settled). Refused with insufficient_funds, nothing reserved, when available would end below floor (default 0), checked after every earlier posting or hold on the account committed. Idempotent by idempotencyKey (the step's ctx.stepKey when omitted): the same request answers the first hold (replayed: true), another one idempotency_conflict.",
+  "input": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["account", "currency", "amount"],
+    "properties": {
+      "idempotencyKey": { "type": ["string", "null"], "minLength": 1, "maxLength": 255 },
+      "account": { "type": "string", "minLength": 1, "maxLength": 200 },
+      "currency": { "type": "string", "minLength": 1, "maxLength": 32 },
+      "amount": { "type": "integer", "minimum": 1, "maximum": 1000000000000000 },
+      "floor": { "type": ["integer", "null"], "minimum": -1000000000000000, "maximum": 1000000000000000 },
+      "ttlSeconds": { "type": ["integer", "null"], "minimum": 1, "maximum": 31536000 },
+      "metadata": { "type": ["object", "null"] }
+    }
+  },
+  "output": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["holdId", "account", "currency", "amount", "status", "expiresAt", "available", "replayed"],
+    "properties": {
+      "holdId": { "type": "string" },
+      "account": { "type": "string" },
+      "currency": { "type": "string" },
+      "amount": { "type": "integer" },
+      "status": { "enum": ["open", "released", "captured"] },
+      "expiresAt": { "type": ["string", "null"] },
+      "available": { "type": "integer", "description": "The account's available balance after the hold (now, on a replay)." },
+      "replayed": { "type": "boolean" }
+    }
+  },
+  "errors": ["invalid_input", "idempotency_conflict", "insufficient_funds"],
+  "errorMeanings": {
+    "idempotency_conflict": "The idempotency key already placed a different hold; nothing was reserved.",
+    "insufficient_funds": "Available would end below the floor; nothing was reserved."
+  },
+  "effects": ["db"],
+  "properties": [
+    { "name": "a new hold never leaves available below the default floor of zero", "when": "input.floor == null", "holds": "output.replayed || output.available >= 0" },
+    { "name": "a new hold never leaves available below its floor", "when": "input.floor != null", "holds": "output.replayed || output.available >= input.floor" },
+    { "name": "a new hold reserves what was asked, open", "holds": "output.replayed || (output.amount == input.amount && output.status == \"open\" && output.account == input.account)" }
+  ],
+  "reuse": {
+    "checked": ["db/write@1", "lock/acquire@1", "limit/check@1"],
+    "why": "@blok/ledger's own node: a reservation must be checked against the derived available balance inside the same transaction as the account's turn, and its rollback reason decides between a replay, idempotency_conflict and insufficient_funds."
+  }
+}

@@ -1,0 +1,60 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "AuthMagicLink",
+  "description": "Magic link, step one: caps requests (3 per e-mail and 20 per IP in 10 minutes; 429 after), makes a single-use link token that works 15 minutes and hands it to workflows/auth/deliver-link@1, which the app edits to send it. Any valid e-mail gets 202: the answer never says whether an account exists, and never carries the link.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/auth/magic-link",
+      "status": 202,
+      "rateLimit": { "limit": 10, "per": "1m", "by": "ip" },
+      "body": {
+        "type": "object",
+        "properties": { "email": { "type": "string", "minLength": 3, "maxLength": 254 } },
+        "required": ["email"],
+        "additionalProperties": false
+      },
+      "errors": { "invalid_input": 400, "too_many_requests": 429, "missing_param": 500 }
+    }
+  },
+  "steps": [
+    {
+      "name": "email",
+      "node": "validate/email@1",
+      "inputs": { "email": "${request.body.email}" }
+    },
+    {
+      "fail": "invalid_input",
+      "message": "This is not a valid e-mail address.",
+      "field": "email",
+      "if": "${email.valid} == false"
+    },
+    {
+      "name": "perEmail",
+      "node": "limit/check@1",
+      "inputs": { "key": "auth-link:send:${email.email}", "limit": 3, "windowMs": 600000 }
+    },
+    {
+      "name": "perIp",
+      "node": "limit/check@1",
+      "inputs": { "key": "auth-link:send-ip:${request.ip}", "limit": 20, "windowMs": 600000 }
+    },
+    {
+      "fail": "too_many_requests",
+      "message": "Too many links asked for; wait a few minutes.",
+      "if": "${perEmail.allowed} == false || ${perIp.allowed} == false"
+    },
+    {
+      "name": "link",
+      "node": "auth/magic-link@1",
+      "inputs": { "email": "${email.email}", "ttlSeconds": 900 }
+    },
+    {
+      "name": "deliver",
+      "node": "workflows/auth/deliver-link@1",
+      "inputs": { "email": "${link.email}", "token": "${link.token}", "expiresIn": "${link.expiresIn}" }
+    }
+  ],
+  "result": { "status": "sent", "expiresAt": "${link.expiresAt}" }
+}

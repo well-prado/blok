@@ -1,0 +1,45 @@
+{
+  "node": "ledger/hold@1",
+  "generate": {
+    "description": "Property inputs: holds on the account the setup funds (1000), small amounts and a few floors, so holds both fit and run into the floor.",
+    "type": "object", "additionalProperties": false, "required": ["idempotencyKey", "account", "currency", "amount"],
+    "properties": {
+      "idempotencyKey": { "type": "string", "format": "uuid" },
+      "account": { "enum": ["wallet:ana"] },
+      "currency": { "enum": ["BRL"] },
+      "amount": { "enum": [1, 20, 75, 300] },
+      "floor": { "enum": [null, 0, -500] },
+      "ttlSeconds": { "enum": [null, 60] }
+    }
+  },
+  "setup": [
+    { "sql": "INSERT INTO blok_ledger_transactions (id, idempotency_key, request_hash, created_at) VALUES ('t1', 'k1', 'x', '2026-01-01T00:00:00.000Z')" },
+    { "sql": "INSERT INTO blok_ledger_entries (transaction_id, line, account, currency, amount, created_at) VALUES ('t1', 0, 'world', 'BRL', -1000, '2026-01-01T00:00:00.000Z'), ('t1', 1, 'wallet:ana', 'BRL', 1000, '2026-01-01T00:00:00.000Z')" }
+  ],
+  "cases": [
+    { "name": "reserves part of the available balance",
+      "input": { "idempotencyKey": "order-1", "account": "wallet:ana", "currency": "BRL", "amount": 600, "metadata": { "order": "o1" } },
+      "expect": { "output": { "amount": 600, "status": "open", "expiresAt": null, "available": 400, "replayed": false },
+        "sql": [{ "sql": "SELECT idempotency_key, amount, status, metadata FROM blok_ledger_holds", "rows": [{ "idempotency_key": "order-1", "amount": 600, "status": "open", "metadata": "{\"order\":\"o1\"}" }] }] } },
+    { "name": "the same request again answers the first hold and reserves nothing more",
+      "input": { "idempotencyKey": "order-1", "account": "wallet:ana", "currency": "BRL", "amount": 600, "metadata": { "order": "o1" } },
+      "expect": { "output": { "amount": 600, "available": 400, "replayed": true },
+        "sql": [{ "sql": "SELECT COUNT(*) AS n FROM blok_ledger_holds", "rows": [{ "n": 1 }] }] } },
+    { "name": "the same key for another amount is an idempotency conflict",
+      "input": { "idempotencyKey": "order-1", "account": "wallet:ana", "currency": "BRL", "amount": 10 },
+      "expect": { "error": "idempotency_conflict" } },
+    { "name": "a hold above what is still available is refused (the first hold counts)",
+      "input": { "idempotencyKey": "order-2", "account": "wallet:ana", "currency": "BRL", "amount": 401 },
+      "expect": { "error": "insufficient_funds",
+        "sql": [{ "sql": "SELECT COUNT(*) AS n FROM blok_ledger_holds", "rows": [{ "n": 1 }] }] } },
+    { "name": "exactly what is available can be held, with an expiry",
+      "input": { "idempotencyKey": "order-3", "account": "wallet:ana", "currency": "BRL", "amount": 400, "ttlSeconds": 3600 },
+      "expect": { "output": { "available": 0, "status": "open" } } },
+    { "name": "a negative floor lets a hold go into credit",
+      "input": { "idempotencyKey": "order-4", "account": "wallet:ana", "currency": "BRL", "amount": 100, "floor": -100 },
+      "expect": { "output": { "available": -100 } } },
+    { "name": "a zero amount is refused",
+      "input": { "idempotencyKey": "order-5", "account": "wallet:ana", "currency": "BRL", "amount": 0 },
+      "expect": { "error": "invalid_input" } }
+  ]
+}

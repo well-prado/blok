@@ -1,0 +1,39 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "LedgerCapture",
+  "description": "Captures an open hold: posts the held amount (or part of it) to destination (admin).",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/ledger/holds/:holdId/capture",
+      "auth": { "mode": "required", "roles": ["admin"] },
+      "idempotency": { "required": true },
+      "rateLimit": { "limit": 10, "per": "1m" },
+      "body": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["destination"],
+        "properties": {
+          "destination": { "type": "string", "minLength": 1 },
+          "amount": { "type": "integer", "minimum": 1 },
+          "metadata": { "type": "object" }
+        }
+      },
+      "errors": { "invalid_input": 400, "hold_not_found": 404, "hold_settled": 409, "hold_expired": 409, "idempotency_conflict": 409 }
+    }
+  },
+  "steps": [
+    {
+      "name": "capture",
+      "node": "ledger/release@1",
+      "inputs": {
+        "holdId": "${request.params.holdId}",
+        "action": "capture",
+        "destination": "${request.body.destination}",
+        "amount": "${request.body.amount}",
+        "metadata": "${request.body.metadata}"
+      }
+    }
+  ]
+}

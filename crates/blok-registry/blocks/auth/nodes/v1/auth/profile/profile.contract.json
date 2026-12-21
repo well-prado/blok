@@ -1,0 +1,43 @@
+{
+  "id": "auth/profile@1",
+  "description": "Loads the authenticated user profile from the project database ({{ADAPTER}} adapter).",
+  "input": {
+    "type": "object",
+    "properties": {
+      "subject": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "subject"
+    ]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "subject": {
+        "type": "string"
+      },
+      "adapter": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "subject",
+      "adapter"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "unknown_user"
+  ],
+  "effects": [
+    "db"
+  ],
+  "properties": [
+    {
+      "name": "it loads the user it was asked for",
+      "holds": "output.subject == input.subject"
+    }
+  ]
+}

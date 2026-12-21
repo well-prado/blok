@@ -1,0 +1,225 @@
+{
+  "node": "audit/seal@1",
+  "setup": [
+    {
+      "sql": "INSERT INTO blok_audit_events (id, stream, seq, actor, action, entity_type, entity_id, before_json, after_json, meta_json, at, prev_hash, hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+      "params": [
+        "a-1",
+        "a",
+        1,
+        "usr_1",
+        "order.updated",
+        "order",
+        "ord_1",
+        null,
+        "{\"n\":1}",
+        null,
+        "2026-12-01T00:00:01.000Z",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "9152c01bb22dffd3dd84c126c133b0a82eb3120dea99e63521c337b8fdfaf49e"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_audit_events (id, stream, seq, actor, action, entity_type, entity_id, before_json, after_json, meta_json, at, prev_hash, hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+      "params": [
+        "a-2",
+        "a",
+        2,
+        "usr_1",
+        "order.updated",
+        "order",
+        "ord_1",
+        null,
+        "{\"n\":2}",
+        null,
+        "2026-12-01T00:00:02.000Z",
+        "9152c01bb22dffd3dd84c126c133b0a82eb3120dea99e63521c337b8fdfaf49e",
+        "cdce7d71e9f6630c860b9941b7c0817b68da8b4a553794ee7a75213679b422ef"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "name": "seals the head of a stream that grew",
+      "input": {},
+      "expect": {
+        "output": {
+          "sealed": [
+            {
+              "stream": "a",
+              "seq": 2,
+              "hash": "cdce7d71e9f6630c860b9941b7c0817b68da8b4a553794ee7a75213679b422ef"
+            }
+          ],
+          "refused": []
+        },
+        "sql": [
+          {
+            "sql": "SELECT stream, seq, hash FROM blok_audit_seals",
+            "rows": [
+              {
+                "stream": "a",
+                "seq": 2,
+                "hash": "cdce7d71e9f6630c860b9941b7c0817b68da8b4a553794ee7a75213679b422ef"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a stream that did not grow is not sealed again",
+      "input": {},
+      "expect": {
+        "output": {
+          "sealed": [],
+          "refused": []
+        }
+      }
+    },
+    {
+      "name": "seals the new head after rechecking the events since the last seal",
+      "setup": [
+        {
+          "sql": "INSERT INTO blok_audit_events (id, stream, seq, actor, action, entity_type, entity_id, before_json, after_json, meta_json, at, prev_hash, hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+          "params": [
+            "a-3",
+            "a",
+            3,
+            "usr_1",
+            "order.updated",
+            "order",
+            "ord_1",
+            null,
+            "{\"n\":3}",
+            null,
+            "2026-12-01T00:00:03.000Z",
+            "cdce7d71e9f6630c860b9941b7c0817b68da8b4a553794ee7a75213679b422ef",
+            "3f61bbc422141404ec47af4e849a7fd802bf98c61a1e3b52ca95dd7cbd1af9ca"
+          ]
+        }
+      ],
+      "input": {
+        "stream": "a"
+      },
+      "expect": {
+        "output": {
+          "sealed": [
+            {
+              "stream": "a",
+              "seq": 3,
+              "hash": "3f61bbc422141404ec47af4e849a7fd802bf98c61a1e3b52ca95dd7cbd1af9ca"
+            }
+          ],
+          "refused": []
+        }
+      }
+    },
+    {
+      "name": "tamper: a stream edited since its last seal is refused, not sealed",
+      "setup": [
+        {
+          "sql": "INSERT INTO blok_audit_events (id, stream, seq, actor, action, entity_type, entity_id, before_json, after_json, meta_json, at, prev_hash, hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+          "params": [
+            "a-4",
+            "a",
+            4,
+            "usr_1",
+            "order.updated",
+            "order",
+            "ord_1",
+            null,
+            "{\"n\":4}",
+            null,
+            "2026-12-01T00:00:04.000Z",
+            "3f61bbc422141404ec47af4e849a7fd802bf98c61a1e3b52ca95dd7cbd1af9ca",
+            "7e8d7a99ace3d88c8b2d5ba61594b96a12a8dbc74e2f5e3fc382cf7af1430be2"
+          ]
+        },
+        {
+          "sql": "UPDATE blok_audit_events SET actor = 'mallory' WHERE stream = 'a' AND seq = 3",
+          "params": []
+        }
+      ],
+      "input": {},
+      "expect": {
+        "output": {
+          "sealed": [],
+          "refused": [
+            {
+              "stream": "a",
+              "seq": 3,
+              "reason": "hash_mismatch"
+            }
+          ]
+        },
+        "sql": [
+          {
+            "sql": "SELECT MAX(seq) AS seq FROM blok_audit_seals WHERE stream = 'a'",
+            "rows": [
+              {
+                "seq": 3
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "only the stream asked for is sealed",
+      "setup": [
+        {
+          "sql": "INSERT INTO blok_audit_events (id, stream, seq, actor, action, entity_type, entity_id, before_json, after_json, meta_json, at, prev_hash, hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+          "params": [
+            "b-1",
+            "b",
+            1,
+            "usr_1",
+            "order.updated",
+            "order",
+            "ord_1",
+            null,
+            "{\"n\":1}",
+            null,
+            "2026-12-01T00:00:01.000Z",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "74450866e76f62e46b597d9b081d3b4be04a58e4b75ba082b63145fcff737d85"
+          ]
+        },
+        {
+          "sql": "INSERT INTO blok_audit_events (id, stream, seq, actor, action, entity_type, entity_id, before_json, after_json, meta_json, at, prev_hash, hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+          "params": [
+            "b-2",
+            "b",
+            2,
+            "usr_1",
+            "order.updated",
+            "order",
+            "ord_1",
+            null,
+            "{\"n\":2}",
+            null,
+            "2026-12-01T00:00:02.000Z",
+            "74450866e76f62e46b597d9b081d3b4be04a58e4b75ba082b63145fcff737d85",
+            "c8e69b6597392d0ff2f9a63473561e944ecd0379531d0d5a970bcd3c8d09fc34"
+          ]
+        }
+      ],
+      "input": {
+        "stream": "b"
+      },
+      "expect": {
+        "output": {
+          "sealed": [
+            {
+              "stream": "b",
+              "seq": 2,
+              "hash": "c8e69b6597392d0ff2f9a63473561e944ecd0379531d0d5a970bcd3c8d09fc34"
+            }
+          ],
+          "refused": []
+        }
+      }
+    }
+  ]
+}

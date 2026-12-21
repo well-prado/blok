@@ -18,7 +18,7 @@ BLOK is a backend framework for teams that want to see what their application do
 
 You write the workflows in JSON, TypeScript or Rust, and the nodes in the language that suits the job:
 
-- **Nodes in [13 languages](docs/architecture/adr-0019-polyglot-local-workers.md)**: Node.js, Bun, Python, Ruby, PHP, Elixir, Go, Rust, Swift, Java, Kotlin, C# and Dart. Each language runs on a few persistent workers, never a process per step, and [Node.js, Bun and Rust workers take many requests at once](docs/architecture/adr-0025-one-worker-many-requests.md).
+- **Nodes in [13 languages](docs/architecture/adr-0019-polyglot-local-workers.md)**: Node.js, Bun, Python, Ruby, PHP, Elixir, Go, Rust, Swift, Java, Kotlin, C# and Dart. Each language runs on a few persistent workers, never a process per step, and [Node.js, Bun, Rust, Go, Java, Kotlin, C# and Elixir workers take many requests at once](docs/architecture/adr-0025-one-worker-many-requests.md).
 - **[Workflows as code](docs/architecture/adr-0023-workflows-as-code.md)**: write a workflow as a TypeScript or Rust function and it compiles to the same graph as the JSON file, so the checker, Studio and durable runs see no difference.
 - **[The database, from any node](docs/architecture/adr-0020-block-sql-on-host-database.md)**: a node calls `ctx.sql(text, params)` and the server runs it on the project's database, SQLite in development and Postgres in production. No driver, no credentials in your code.
 - **[Durable runs](docs/architecture/adr-0022-durable-runs-v2.md)**: a run that changes the world is journaled step by step. It survives a crash, waits for days or for a signal, retries with backoff, and a replay never repeats a step whose effects already happened.

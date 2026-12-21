@@ -1,0 +1,32 @@
+{
+  "id": "auth/totp-enroll@1",
+  "description": "Starts TOTP two-factor sign-in for a user: makes a secret (base32) and its otpauth:// URI to show as a QR code, kept pending until auth/totp-challenge@1 sees a first right code. Once confirmed, every sign-in of the user (auth/verify-credentials@1, auth/issue-session@1) needs totpCode. Enrolling again while pending replaces the secret; a confirmed one answers totp_already_enabled.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "userId": { "type": "string", "description": "Usually ${auth.subject}." },
+      "issuer": { "type": "string", "maxLength": 64, "description": "The app's name, shown in the authenticator (BLOK)." }
+    },
+    "required": ["userId"],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "secret": { "type": "string", "description": "Base32, for typing into the app by hand." },
+      "uri": { "type": "string", "description": "otpauth://totp/... for the QR code (qr/generate@1)." }
+    },
+    "required": ["secret", "uri"],
+    "additionalProperties": false
+  },
+  "errors": ["unknown_user", "totp_already_enabled"],
+  "effects": ["db"],
+  "uses": { "modules": ["auth/lib@1"] },
+  "reuse": {
+    "checked": ["otp/totp-setup@1", "crypto/encrypt@1", "db/write@1"],
+    "why": "Owns blok_auth_totp: the pending secret, its confirmation and the last step used live with the sign-in check that enforces them; otp/totp-setup@1 makes a secret but keeps nothing."
+  },
+  "properties": [
+    { "name": "the QR code carries the secret", "holds": "contains(output.uri, output.secret) && contains(output.uri, \"otpauth://totp/\")" }
+  ]
+}

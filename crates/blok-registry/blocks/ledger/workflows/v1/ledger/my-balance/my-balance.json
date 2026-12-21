@@ -1,0 +1,26 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "LedgerMyBalance",
+  "description": "The signed-in user's wallet (account wallet:<subject>) in one currency: balance, held and available.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/ledger/me/balance",
+      "auth": { "mode": "required" },
+      "query": {
+        "type": "object",
+        "required": ["currency"],
+        "properties": { "currency": { "type": "string", "minLength": 1 } }
+      },
+      "errors": { "invalid_input": 400 }
+    }
+  },
+  "steps": [
+    {
+      "name": "balance",
+      "node": "ledger/balance@1",
+      "inputs": { "account": "wallet:${auth.subject}", "currency": "${request.query.currency}" }
+    }
+  ]
+}
