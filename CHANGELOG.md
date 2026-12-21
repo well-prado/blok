@@ -40,11 +40,20 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Changed
 
+- **GitHub CI runs a handler in all 13 languages.** A new `Polyglot Workers E2E` job of Rust Core
+  CI installs every toolchain (Node.js, Bun, Python 3, Ruby, PHP, Elixir, Go, Rust, Swift, Java,
+  Kotlin, C#, Dart) and runs the persistent-worker tests on each. Before, a missing toolchain
+  printed `skip <lang>` and passed, so a regression in nine of them reached `main` green.
+  `BLOK_POLYGLOT_REQUIRE=all` (or a comma list such as `go,java,ruby`) turns that skip into a
+  failure naming the language, in `polyglot_e2e`, the worker fault tests and
+  `dev_hot_reload_e2e`.
 - **`@blok/auth`'s tables are migrations** (`migrations/NNNN_blok_auth.sql`,
   `NNNN_blok_auth_3.sql`); its handlers run no DDL any more, so a refused first sign-in inside a
   Postgres transaction no longer leaves the worker without tables (BLOK-58).
 
 ### Fixed
+
+- OTLP traces: each run execution is now a SERVER span, so trace backends list it as a request (Application Insights `requests`), also when no `traceparent` came in; before, such runs showed only as dependencies.
 
 - **Block tables come from migrations (BLOK-58, ADR 0042).** `@blok/billing`, `@blok/notifications`,
   `@blok/webhooks` and `@blok/teams` 3.0.0 eject `migrations/NNNN_blok_<slug>.sql` (numbered after
@@ -124,6 +133,13 @@ Security hardening for apps on the open internet (SSRF, CSRF on cookie writes, g
 
 ### Added
 
+- **Workflow verification over every path (ADR 0041, BLOK-99).** `blokctl check` walks every path of
+  every workflow and warns, naming the path, when a step with an outside effect is followed by a step
+  that can end the run with no `undo` (`no-undo`), when a workflow that moves money lacks idempotency
+  or a rate limit (`money-guard`), when a `wait` for an event has no timeout (`wait-forever`), and
+  when entries follow an unconditional `fail` (`unreachable`). blok.json `"verify": "strict"` makes
+  them errors; `"verifyAllow": { "<workflow id>": ["<rule>"] }` accepts one on purpose. Effects named
+  `<kind>.read` (`http.read`) count as reads.
 - **Node properties, checked on generated inputs (ADR 0040, BLOK-98).** A contract may declare
   `"properties": [{ "name", "holds": "sum(output.postings[*].amount) == input.grossCents", "when"?, "errors"? }]`
   in a small closed expression language. `blokctl test --properties [--seed N] [--cases N]` calls the

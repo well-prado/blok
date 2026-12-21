@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use blok_domain::{BlokError, ErrorCategory, Workflow, check_workflows};
+use blok_domain::{BlokError, ErrorCategory, Workflow, check_workflows, verify_workflows};
 use blok_engine::{SqlGateway, SqlStatement};
 use blok_http::openapi_document;
 use blok_store_sql::SqlStore;
@@ -38,7 +38,8 @@ pub async fn cmd_check(project_dir: &Path) -> Result<String, BlokError> {
     ));
     let schema_path = write_dynamic_workflow_schema(project_dir, &loaded.contracts)?;
     crate::workflow_types::write_page_types(project_dir, &loaded.workflows, &shapes)?;
-    let isolation = isolation_report(project_dir, &loaded, &mut problems)?;
+    let mut isolation = isolation_report(project_dir, &loaded, &mut problems)?;
+    isolation.push_str(&verify_report(project_dir, &loaded, &mut problems));
     if !problems.is_empty() {
         return Err(BlokError::new(
             "workflow_check_failed",
@@ -87,6 +88,47 @@ fn isolation_report(
         let _ = writeln!(out, "  warning: {line}");
     }
     Ok(out)
+}
+
+/// Workflow verification (ADR 0041, blok.json `verify`): findings a workflow does not accept in
+/// `verifyAllow` join `problems` under `strict`, and come back as warnings under `warn`.
+fn verify_report(
+    project_dir: &Path,
+    loaded: &crate::project::LoadedProject,
+    problems: &mut Vec<String>,
+) -> String {
+    let project = BlokProjectConfig::load(project_dir).ok();
+    let mode = project.as_ref().and_then(|p| p.verify).unwrap_or_default();
+    if mode == IsolationMode::Off {
+        return String::new();
+    }
+    let allow = project.map(|p| p.verify_allow).unwrap_or_default();
+    let contracts = with_system_contracts(&loaded.contracts);
+    let found: Vec<String> = verify_workflows(&loaded.workflows, &contracts)
+        .into_iter()
+        .filter(|f| {
+            !allow
+                .get(&f.workflow)
+                .is_some_and(|rules| rules.iter().any(|r| r == f.rule))
+        })
+        .map(|f| f.to_string())
+        .collect();
+    if found.is_empty() {
+        return String::new();
+    }
+    if mode == IsolationMode::Strict {
+        problems.extend(found);
+        return String::new();
+    }
+    let mut out = format!(
+        "\nVerify: {} warning(s) on the workflows' paths (ADR 0041). Accept one on purpose in \
+         blok.json \"verifyAllow\": {{ \"<workflow id>\": [\"<rule>\"] }}; \"verify\": \"strict\" makes them errors.\n",
+        found.len()
+    );
+    for line in found {
+        let _ = writeln!(out, "  warning: {line}");
+    }
+    out
 }
 
 /// Unfinished runs in `.blok/dev.sqlite` whose stored plan differs from the workflows on disk:
