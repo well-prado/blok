@@ -13,6 +13,26 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **`blokctl upgrade` never loses an edit to an ejected block** (BLOK-38). A file the app deleted
+  or moved is no longer brought back: when the release changed it, its new version goes to
+  `.blok/upgrade/<path>` and it is reported as a conflict. An edited file whose eject copy
+  (`.blok/blocks-base/`) is missing now conflicts as a whole instead of being replaced by the new
+  version. A conflict that leaves a JSON file unparsable no longer stops the upgrade of the
+  blocks after it. Every conflict is listed as `CONFLICT <path>`, and `blokctl upgrade` and
+  `blokctl upgrade block` exit non-zero (`upgrade_conflicts`) while one is left, with everything
+  else already written. An e2e test ejects all 8 blocks at an older release, edits handlers,
+  contracts and workflows, deletes, moves and adds files, upgrades, and checks each edit.
+- **`blokctl init --force` in another language leaves one starter handler** (BLOK-40): the
+  `greet` handler an earlier `init` wrote in another language is removed (one the developer
+  edited stays, with a warning). `init --runtimes runtime.go` (or any compiled language) already
+  wrote only that language's starter; e2e tests now hold both.
+- **`blokctl dev` reloads edits in `schemas/`, `queries/` and `templates/`** (BLOK-39): the engine
+  reads them when it is built, but the watcher only looked at `nodes/` and `workflows/`.
+- **`blokctl dev` idles at a few % of a core on big projects** (BLOK-39): the watcher's full scan
+  now runs at most every 50 times its own duration (250 ms to 2 s), while the 32 files edited
+  last are still checked every 250 ms. At 3000 nodes + 3000 workflows idle CPU went from 17 % to
+  3 %; at 300 + 300 nothing else changes. Numbers and the benchmark script in
+  `docs/architecture/dev-hot-reload-at-scale.md`.
 - OTLP traces: each run execution is now a SERVER span, so trace backends list it as a request (Application Insights `requests`), also when no `traceparent` came in; before, such runs showed only as dependencies.
 
 ### Added
