@@ -87,6 +87,9 @@ refuses mistakes it used to miss.
 
 ### Added
 
+- **Revoke a JWT before it expires (BLOK-222).** `jwt/revoke@1` takes a token's `jti`, or the token itself,
+  and every route with `auth` refuses it from then on, on every replica. Apps that do not use the node
+  look nothing up.
 - **Guide: one Linux server (BLOK-43).** `docs/guides/vps.md` takes an app from a clean Ubuntu or
   Debian to HTTPS with Postgres, a `systemd` service that restarts it, and a nightly backup that is
   restored; CI runs every step on a fresh Ubuntu. The docs site now also serves the edge, OpenID

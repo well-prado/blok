@@ -181,3 +181,21 @@ enters the run only when the workflow reads it, like `${request.ip}`, and `rawBo
 default hidden keys: it carries every field of the body as text (a `password` included), so
 observers see `"[REDACTED]"` and an ended run's stored input drops it. A failed run that read it
 cannot be replayed by hand (`run_input_redacted`): its signature could not be checked again.
+
+## Addendum (2026-12, BLOK-222): revoking a token
+
+Decision: `jwt/revoke@1` marks a token as revoked in `ctx.kv` (ADR 0050) until its `exp` plus the
+longest leeway, and `blok_http::RevocationCheck`, around the app's authenticator, refuses a marked one.
+One central check, so no workflow or node checks for itself and none can forget to.
+
+- The mark's key is a hash of the `jti`, or of all the claims when the token has none, so tokens
+  issued before an app gave them an id can be revoked too.
+- `ctx.kv`'s per-process cache answers a token seen before without a query, and `NOTIFY` drops it on
+  every replica when the token is revoked. A replica that lost its `LISTEN` reads the table.
+- Only an app with a workflow that uses the node pays for the lookup. The price: removing the last such
+  workflow makes revoked tokens valid again until they expire.
+- It fails closed. A route answers 503 `auth_unavailable`, not 401, so a client does not take a
+  database outage for a sign-out.
+
+Rejected: a check in each node (hundreds of workflows, and one that forgets is a hole) and only
+shorter tokens (a personal API token lives for months by design).

@@ -11,7 +11,8 @@ use blok_domain::error::{
     CODE_WORKER_LOST,
 };
 use blok_domain::{
-    AuthMode, AuthPolicy, HttpMethod, JsonSchema, PageProps, Principal, SignatureConfig, Workflow,
+    AuthMode, AuthPolicy, BlokError, HttpMethod, JsonSchema, PageProps, Principal, SignatureConfig,
+    Workflow,
 };
 use blok_engine::{CallOptions, Clock, Engine, Logger, NoopLogger, RunJournal, SystemClock};
 use serde::{Deserialize, Serialize};
@@ -110,6 +111,12 @@ pub struct HttpBinding {
 #[async_trait]
 pub trait Authenticator: Send + Sync {
     async fn authenticate(&self, req: &HttpRequest) -> Option<Principal>;
+
+    /// [`Self::authenticate`], failing when the credential cannot be checked right now (a store it
+    /// needs is down): a route answers that with 503, not with 401, so no client signs out.
+    async fn try_authenticate(&self, req: &HttpRequest) -> Result<Option<Principal>, BlokError> {
+        Ok(self.authenticate(req).await)
+    }
 }
 
 /// Options supplied per request or per adapter mount.
@@ -377,7 +384,7 @@ async fn answer_verified(
 /// the error page.
 fn failed(
     binding: &HttpBinding,
-    err: &blok_domain::BlokError,
+    err: &BlokError,
     request: &HttpRequest,
     options: &AnswerOptions,
     auth: &Value,
@@ -654,7 +661,7 @@ pub(crate) use blok_engine::CODE_RUN_RETRYING;
 
 pub(crate) fn error_to_answer(
     binding: &HttpBinding,
-    err: &blok_domain::BlokError,
+    err: &BlokError,
     options: &AnswerOptions,
 ) -> HttpAnswer {
     let details = || {
@@ -911,6 +918,16 @@ fn check_signature(
     None
 }
 
+fn auth_unavailable() -> HttpAnswer {
+    HttpAnswer::json(
+        503,
+        json!({
+            "error": "auth_unavailable",
+            "message": "The credential cannot be checked right now; try again.",
+        }),
+    )
+}
+
 async fn check_auth(
     binding: &HttpBinding,
     request: &HttpRequest,
@@ -923,7 +940,10 @@ async fn check_auth(
         return Ok(None);
     }
     let principal = if let Some(authenticator) = &options.authenticate {
-        authenticator.authenticate(request).await
+        authenticator
+            .try_authenticate(request)
+            .await
+            .map_err(|_| auth_unavailable())?
     } else {
         None
     };
