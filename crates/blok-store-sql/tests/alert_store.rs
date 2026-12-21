@@ -71,7 +71,7 @@ async fn alerts_and_silences_round_trip_on_postgres() {
 async fn round_trip(store: &SqlStore) {
     let out = store
         .run(&[SqlStatement {
-            sql: "SELECT name FROM blok_schema_migrations WHERE version = 14".to_owned(),
+            sql: "SELECT name FROM blok_schema_migrations WHERE version = 17".to_owned(),
             params: Vec::new(),
             expect: None,
         }])
