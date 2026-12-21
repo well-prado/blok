@@ -181,7 +181,8 @@ mod tests {
         let text = std::fs::read_to_string(dir.join("go.mod")).unwrap();
         assert!(text.contains("\tgithub.com/google/uuid v1.6.0\n"), "{text}");
         assert_eq!(direct_requires(&text), ["github.com/google/uuid"]);
-        assert!(direct_requires("require golang.org/x/text v0.1.0 // indirect\n").is_empty());
+        let indirect = direct_requires("require golang.org/x/text v0.1.0 // indirect\n");
+        assert_eq!(indirect, Vec::<String>::new());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
