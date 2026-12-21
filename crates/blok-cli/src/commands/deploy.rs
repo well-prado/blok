@@ -11,6 +11,7 @@ use std::path::Path;
 
 use blok_domain::{BlokError, ProjectRuntimeConfig, RUNTIME_BUN, RUNTIME_NODEJS, RUNTIME_PYTHON3};
 use blok_triggers::PolyLang;
+use blok_triggers::polyglot::deps;
 
 use crate::commands::engine_loader::is_local_polyglot;
 use serde::{Deserialize, Serialize};
@@ -419,10 +420,12 @@ fn render_build_stages(plan: &ImagePlan) -> String {
              COPY --from=blok-bin /usr/local/bin/blokctl /usr/local/bin/blokctl\n\
              {setup}\
              WORKDIR /app\n\
+             {packages}\
              COPY . .\n\
              RUN blokctl build --lang {slug} --out /blok-dist\n\n",
             image = tc.image,
             setup = tc.setup,
+            packages = packages_layer(lang),
         );
     }
     if plan.has(PolyLang::CSharp) {
@@ -438,6 +441,23 @@ fn render_build_stages(plan: &ImagePlan) -> String {
          # toolchain; the final image gets only the result. Keep WORKDIR /app in every stage: a\n\
          # worker build records the absolute paths of its handlers.\n\
          {out}"
+    )
+}
+
+/// The packages of a language with locks (ADR 0042), downloaded from `locks/<lang>/` alone
+/// before the project is copied, so a change to the code reuses this layer. `blok.json` is always
+/// there, so the `COPY` never fails on a project without `locks/`; the stage's `blokctl build`
+/// then installs from the same cache.
+fn packages_layer(lang: PolyLang) -> String {
+    let Some(backend) = deps::backend(lang) else {
+        return String::new();
+    };
+    let slug = deps::locks_slug(lang);
+    format!(
+        "ENV BLOK_DEPS_CACHE=/root/.cache/blok/deps\n\
+         COPY blok.json locks* /app/locks/\n\
+         RUN rm -f /app/locks/blok.json && if [ -d /app/locks/{slug} ]; then {}; fi\n",
+        backend.docker_install()
     )
 }
 
@@ -1097,9 +1117,16 @@ mod tests {
                 build
                     .contains("COPY --from=blok-bin /usr/local/bin/blokctl /usr/local/bin/blokctl")
             );
+            let layer = packages_layer(PolyLang::parse(lang).unwrap());
             assert!(build.contains(&format!(
-                "WORKDIR /app\nCOPY . .\nRUN blokctl build --lang {lang} --out /blok-dist\n"
+                "WORKDIR /app\n{layer}COPY . .\nRUN blokctl build --lang {lang} --out /blok-dist\n"
             )));
+            // Go downloads its locked modules (ADR 0042) before the project is copied.
+            assert_eq!(
+                build.contains("COPY blok.json locks* /app/locks/\n"),
+                lang == "go",
+                "{build}"
+            );
         }
         assert!(
             !df.contains("build-ruby"),
@@ -1234,10 +1261,8 @@ mod tests {
             let name = format!("build-{}", lang.slug());
             assert_eq!(df.contains(&format!(" AS {name}\n")), compiled, "{name}");
             if compiled {
-                assert!(
-                    stage(&df, &name).contains("WORKDIR /app\nCOPY . .\n"),
-                    "{name}"
-                );
+                let expected = format!("WORKDIR /app\n{}COPY . .\n", packages_layer(lang));
+                assert!(stage(&df, &name).contains(&expected), "{name}");
             }
         }
         assert_eq!(df.matches(" AS build-").count(), 7);

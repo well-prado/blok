@@ -38,6 +38,7 @@ use crate::commands::catalog::{
 use crate::commands::client::cmd_add_spa;
 use crate::commands::cloud::{CloudDeployOptions, Tier, cmd_cloud_deploy, cmd_cloud_logs};
 use crate::commands::deploy::cmd_deploy_init;
+use crate::commands::deps::{cmd_deps_add, cmd_deps_lock, cmd_deps_ls};
 use crate::commands::dev::{DevOptions, ServeOptions, cmd_dev, cmd_serve};
 use crate::commands::migrate::{cmd_migrate_new, cmd_migrate_status, cmd_migrate_up};
 use crate::commands::monitor::{MonitorOptions, cmd_monitor};
@@ -320,6 +321,12 @@ pub enum Command {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Third-party packages of Go and Rust handlers (more languages as they land; ADR 0042): a
+    /// node lists them in its contract's `uses.packages`, the locks live in `locks/<lang>/`.
+    Deps {
+        #[command(subcommand)]
+        action: DepsAction,
+    },
     /// Generate serverless scale-to-zero deployment files (`keda`, `cloudrun`, `fly`, `aws-lambda`).
     Deploy {
         #[command(subcommand)]
@@ -388,6 +395,27 @@ impl From<UpgradeArgs> for UpgradeOptions {
             catalog: a.catalog,
         }
     }
+}
+
+/// `blokctl deps` actions.
+#[derive(Debug, Subcommand)]
+pub enum DepsAction {
+    /// Add `<package>[@version]` to a node's `uses.packages` (newest version when none is given)
+    /// and lock its language.
+    Add {
+        /// The node's id (`orders/charge@1`).
+        node: String,
+        /// The package with the ecosystem's own name: `github.com/google/uuid@1.6.0`, `uuid@1.11`.
+        package: String,
+    },
+    /// Resolve every language's packages with its own tool and write `locks/<lang>/`.
+    Lock {
+        /// Only these languages (`go`, `rust`, ...; comma-separated).
+        #[arg(long = "lang", value_delimiter = ',')]
+        langs: Vec<String>,
+    },
+    /// List the packages per language, the nodes that use them and whether the lock is current.
+    Ls,
 }
 
 #[derive(Debug, Subcommand)]
@@ -764,6 +792,23 @@ fn dispatch_doctor(
     }
 }
 
+/// `build` and `deps`: the polyglot workers and their packages (ADR 0042).
+async fn dispatch_build(dir: &Path, command: Command) -> Result<String, BlokError> {
+    match command {
+        Command::Build { langs, out } => cmd_build(dir, &langs, out.as_deref()).await,
+        Command::Deps {
+            action: DepsAction::Add { node, package },
+        } => cmd_deps_add(dir, &node, &package).await,
+        Command::Deps {
+            action: DepsAction::Lock { langs },
+        } => cmd_deps_lock(dir, &langs).await,
+        Command::Deps {
+            action: DepsAction::Ls,
+        } => cmd_deps_ls(dir),
+        _ => Err(BlokError::unexpected("not a build command", "cli")),
+    }
+}
+
 /// Executes a parsed `Cli` command against `project_dir` and an injected `HostBinaryProbe`.
 pub async fn execute_cli(
     cli: Cli,
@@ -800,7 +845,7 @@ pub async fn execute_cli(
             dispatch_server(dir, cli.command, probe).await
         }
         Command::Migrate { action } => dispatch_migrate(dir, action).await,
-        Command::Build { langs, out } => cmd_build(dir, &langs, out.as_deref()).await,
+        Command::Build { .. } | Command::Deps { .. } => dispatch_build(dir, cli.command).await,
         Command::Deploy {
             action:
                 DeployAction::Init {
