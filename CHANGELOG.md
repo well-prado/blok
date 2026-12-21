@@ -38,6 +38,16 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   properties. `@blok/auth` reads the time from `ctx.now`; `auth/totp-challenge@1` gets its property
   back ("a right code leaves two-factor sign-in on for that user"), and the memory adapter's
   `auth/issue-session@1` checks a property its generated inputs reach.
+- **@blok/auth 3.1: sign-in with a provider and with passkeys (BLOK-161, ADR 0044).**
+  `blokctl add block @blok/auth --db sql --with oauth,passkeys`. `oauth`: any OpenID Connect or
+  OAuth 2 provider named by the `oidc` connection (`issuer` or `preset` google/github, `clientId`,
+  `clientSecret`, `redirectUri`), `GET /auth/oauth/start` and `POST /auth/oauth/callback`: PKCE S256,
+  state, nonce and a per-browser flow token kept hashed and spent once, the id_token checked against
+  the provider's JWKS, accounts linked by provider subject, or by e-mail only when the provider
+  verified it. `passkeys`: WebAuthn registration and sign-in (`/auth/passkeys/...`; ES256, EdDSA,
+  RS256; attestation none) with the relying party from `BLOK_PUBLIC_WEBAUTHN_RP_ID` and
+  `BLOK_PUBLIC_WEBAUTHN_ORIGINS`. Both end in `auth/issue-session@1`, so TOTP still applies.
+  `api-keys` adds `GET /auth/api-keys`. The new tables come in `migrations/blok_auth_4.sql`.
 
 - **Test benches on Postgres (BLOK-155).** `blokctl test --db postgres://..` and `blokctl prove --db` (or `BLOK_TEST_DATABASE_URL`): each test file and property check gets a fresh Postgres database on that server, with the migrations applied, dropped afterwards even when a case fails, so a node of an app whose migrations are written for Postgres only (a ledger) can carry tests, properties and a proof. The login needs CREATEDB.
 

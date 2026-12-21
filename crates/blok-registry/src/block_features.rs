@@ -44,13 +44,15 @@ const AUTH_FEATURES: &[BlockFeature] = &[
     },
     BlockFeature {
         name: "api-keys",
-        description: "API keys: POST /auth/api-keys, DELETE /auth/api-keys/:keyId, auth/api-key-verify@1",
+        description: "API keys: POST /auth/api-keys, GET /auth/api-keys, DELETE /auth/api-keys/:keyId, auth/api-key-verify@1",
         paths: &[
             "nodes/v1/auth/api-key-create/",
             "nodes/v1/auth/api-key-verify/",
             "nodes/v1/auth/api-key-revoke/",
             "workflows/v1/auth/api-key-create/",
             "workflows/v1/auth/api-key-revoke/",
+            "workflows/v1/auth/api-keys/",
+            "queries/auth/api-keys.sql",
         ],
     },
     BlockFeature {
@@ -61,6 +63,30 @@ const AUTH_FEATURES: &[BlockFeature] = &[
             "nodes/v1/auth/totp-challenge/",
             "workflows/v1/auth/totp-enroll/",
             "workflows/v1/auth/totp-confirm/",
+        ],
+    },
+    BlockFeature {
+        name: "oauth",
+        description: "sign-in with an OAuth 2 / OpenID Connect provider (the oidc connection): GET /auth/oauth/start, POST /auth/oauth/callback",
+        paths: &[
+            "nodes/v1/auth/lib/oauth.mjs",
+            "nodes/v1/auth/oauth-start/",
+            "nodes/v1/auth/oauth-exchange/",
+            "nodes/v1/auth/oauth-link/",
+            "workflows/v1/auth/oauth-start/",
+            "workflows/v1/auth/oauth-callback/",
+        ],
+    },
+    BlockFeature {
+        name: "passkeys",
+        description: "passkeys (WebAuthn): POST /auth/passkeys/register/options, POST /auth/passkeys/register, POST /auth/passkeys/login/options, POST /auth/passkeys/login, GET /auth/passkeys, DELETE /auth/passkeys/:credentialId",
+        paths: &[
+            "nodes/v1/auth/lib/webauthn.mjs",
+            "nodes/v1/auth/passkey-",
+            "workflows/v1/auth/passkey-",
+            "workflows/v1/auth/passkeys/",
+            "queries/auth/passkeys.sql",
+            "queries/auth/passkey-delete.sql",
         ],
     },
 ];
@@ -183,6 +209,34 @@ mod tests {
     }
 
     #[test]
+    fn oauth_and_passkeys_bring_their_module_files_and_routes_only_when_asked() {
+        let base = paths(&["code"]);
+        for absent in ["lib/oauth.mjs", "lib/webauthn.mjs", "oauth-", "passkey"] {
+            assert!(
+                !base.iter().any(|p| p.contains(absent)),
+                "{absent} is ejected without its feature"
+            );
+        }
+        assert!(base.iter().any(|p| p == "migrations/blok_auth_4.sql"));
+        let oauth = paths(&["oauth"]);
+        assert!(oauth.iter().any(|p| p == "nodes/v1/auth/lib/oauth.mjs"));
+        assert!(oauth.iter().any(|p| p.contains("oauth-callback/")));
+        assert!(!oauth.iter().any(|p| p.contains("passkey")));
+        let passkeys = paths(&["passkeys"]);
+        assert!(
+            passkeys
+                .iter()
+                .any(|p| p == "nodes/v1/auth/lib/webauthn.mjs")
+        );
+        assert!(passkeys.iter().any(|p| p == "queries/auth/passkeys.sql"));
+        assert!(!passkeys.iter().any(|p| p.contains("oauth")));
+        assert_eq!(
+            installed_features("auth", &paths(&["passkeys", "oauth"])),
+            vec!["oauth", "passkeys"]
+        );
+    }
+
+    #[test]
     fn every_auth_file_belongs_to_the_base_or_one_feature_and_every_feature_has_files() {
         let auth = find_builtin_block("auth").unwrap();
         for feature in block_features("auth") {
@@ -201,7 +255,7 @@ mod tests {
             .map(|f| f.name.to_owned())
             .collect();
         assert_eq!(
-            paths(&[]).len() + 10 + 10 + 11 + 8,
+            paths(&[]).len() + 10 + 10 + 13 + 8 + 12 + 21,
             paths(&all.iter().map(String::as_str).collect::<Vec<_>>()).len()
         );
     }
@@ -209,7 +263,7 @@ mod tests {
     #[test]
     fn unknown_features_and_features_on_memory_are_refused() {
         let auth = find_builtin_block("auth").unwrap();
-        let err = with_features(&auth, "sql", &["oauth".to_owned()]).unwrap_err();
+        let err = with_features(&auth, "sql", &["sso".to_owned()]).unwrap_err();
         assert_eq!(err.code, "unknown_block_feature");
         assert!(with_features(&auth, "memory", &["code".to_owned()]).is_err());
         let billing = find_builtin_block("billing").unwrap();

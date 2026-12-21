@@ -1,0 +1,98 @@
+{
+  "id": "auth/oauth-link@1",
+  "description": "Finds the user of a provider account: the one (provider, subject) was linked to (blok_auth_identities), even after its e-mail changed; else, only when emailVerified, the user with that e-mail, made passwordless when none has it and createIfMissing, and links the account. An account with no link and no verified e-mail answers email_not_verified: an unverified address could be someone else's. Follow with auth/issue-session@1.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "provider": {
+        "type": "string",
+        "description": "The provider's key."
+      },
+      "subject": {
+        "type": "string",
+        "description": "The provider's id of the account."
+      },
+      "email": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "emailVerified": {
+        "type": "boolean",
+        "description": "Whether the provider verified email; only then is it linked by e-mail."
+      },
+      "createIfMissing": {
+        "type": [
+          "boolean",
+          "null"
+        ],
+        "description": "Make a passwordless user for a verified e-mail no user has."
+      }
+    },
+    "required": [
+      "provider",
+      "subject",
+      "emailVerified"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "userId": {
+        "type": "string"
+      },
+      "created": {
+        "type": "boolean",
+        "description": "A new user was made."
+      },
+      "linked": {
+        "type": "boolean",
+        "description": "The account was linked now (first sign-in with it)."
+      }
+    },
+    "required": [
+      "userId",
+      "created",
+      "linked"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_input",
+    "email_not_verified",
+    "unknown_user"
+  ],
+  "errorMeanings": {
+    "invalid_input": "provider or subject is empty or too long.",
+    "email_not_verified": "The account is not linked yet and the provider did not verify its e-mail.",
+    "unknown_user": "No user has the verified e-mail and createIfMissing was not set."
+  },
+  "effects": [
+    "db"
+  ],
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "db/query@1",
+      "db/write@1",
+      "auth/issue-session@1"
+    ],
+    "why": "Owns blok_auth_identities: the rule that an account links by (provider, subject) first and by e-mail only when the provider verified it, with the race of two first sign-ins settled by the stored link, kept in one place next to the block's user table."
+  },
+  "properties": [
+    {
+      "name": "an unverified e-mail never links nor makes a user",
+      "holds": "!input.emailVerified => !output.linked && !output.created"
+    },
+    {
+      "name": "a new user only when asked",
+      "holds": "output.created => input.createIfMissing == true && output.linked"
+    }
+  ]
+}

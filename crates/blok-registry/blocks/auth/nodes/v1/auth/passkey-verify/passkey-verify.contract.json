@@ -1,0 +1,151 @@
+{
+  "id": "auth/passkey-verify@1",
+  "description": "Passkey sign-in, step two: checks what navigator.credentials.get() answered (clientDataJSON type, origin and an unspent sign-in challenge, spent here; a registered credential; rpIdHash and the user-present flag; the signature over authenticatorData || SHA-256(clientDataJSON) with its stored ES256, EdDSA or RS256 key; userHandle, when sent, naming the credential's user) and that the sign count grew (both 0 is a counter-less authenticator). Answers the user: follow it with auth/issue-session@1.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "rpId": {
+        "type": "string",
+        "description": "The relying party id: the site's domain (BLOK_PUBLIC_WEBAUTHN_RP_ID), never taken from the request."
+      },
+      "origins": {
+        "type": "string",
+        "description": "The origins allowed in clientDataJSON, comma separated (BLOK_PUBLIC_WEBAUTHN_ORIGINS), e.g. https://app.example.com."
+      },
+      "credential": {
+        "type": "object",
+        "description": "The PublicKeyCredential as JSON (toJSON(), or base64url fields).",
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 1400
+          },
+          "rawId": {
+            "type": "string",
+            "maxLength": 1400
+          },
+          "type": {
+            "type": "string"
+          },
+          "authenticatorAttachment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "clientExtensionResults": {
+            "type": "object"
+          },
+          "response": {
+            "type": "object",
+            "properties": {
+              "clientDataJSON": {
+                "type": "string",
+                "maxLength": 65536
+              },
+              "authenticatorData": {
+                "type": "string",
+                "maxLength": 65536
+              },
+              "signature": {
+                "type": "string",
+                "maxLength": 65536
+              },
+              "userHandle": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 1400
+              }
+            },
+            "required": [
+              "clientDataJSON",
+              "authenticatorData",
+              "signature"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "response"
+        ]
+      },
+      "requireUserVerification": {
+        "type": [
+          "boolean",
+          "null"
+        ],
+        "description": "Refuse a passkey whose authenticator did not verify the user (PIN, biometrics). Default false: user presence is always required."
+      }
+    },
+    "required": [
+      "rpId",
+      "origins",
+      "credential"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "userId": {
+        "type": "string"
+      },
+      "credentialId": {
+        "type": "string"
+      },
+      "signCount": {
+        "type": "integer"
+      },
+      "userVerified": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "userId",
+      "credentialId",
+      "signCount",
+      "userVerified"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "not_configured",
+    "invalid_credential",
+    "invalid_challenge",
+    "unknown_credential",
+    "possible_clone"
+  ],
+  "errorMeanings": {
+    "not_configured": "rpId or origins are not set (BLOK_PUBLIC_WEBAUTHN_RP_ID, BLOK_PUBLIC_WEBAUTHN_ORIGINS).",
+    "invalid_credential": "The answer is malformed, of another type, from another origin or site, without user presence (or verification when required), its signature does not verify or its userHandle names another user.",
+    "invalid_challenge": "The challenge is not a sign-in challenge this app made, expired or was already used.",
+    "unknown_credential": "No passkey with this id is registered (removed, or registered elsewhere).",
+    "possible_clone": "The sign count did not grow past the stored one: the authenticator may have been cloned."
+  },
+  "effects": [
+    "db"
+  ],
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "jwt/verify@1",
+      "crypto/hmac-verify@1",
+      "db/query@1",
+      "once/claim@1"
+    ],
+    "why": "WebAuthn assertions sign authenticatorData || SHA-256(clientDataJSON) with a COSE key, which jwt/verify@1 (JWS only) cannot check; it owns the sign count of blok_auth_passkeys and spends the challenges of auth/passkey-login-options@1."
+  },
+  "properties": [
+    {
+      "name": "it signs in the user of the credential sent",
+      "holds": "output.credentialId == input.credential.id && len(output.userId) > 0"
+    }
+  ]
+}

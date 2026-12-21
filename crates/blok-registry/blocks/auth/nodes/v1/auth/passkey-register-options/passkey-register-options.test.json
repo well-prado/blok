@@ -1,0 +1,39 @@
+{
+  "node": "auth/passkey-register-options@1",
+  "generate": {
+    "description": "Property inputs: the seeded user (one passkey already), an unknown one, a configured and an unset site.",
+    "type": "object", "additionalProperties": false, "required": ["userId", "rpId"],
+    "properties": {
+      "userId": { "enum": ["usr_ana", "usr_ghost"] },
+      "rpId": { "enum": ["app.example.com", "localhost", ""] },
+      "rpName": { "enum": [null, "Example"] }
+    }
+  },
+  "setup": [
+    { "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_ana', 'ana@example.com', '!', '{{ADAPTER}}', '2026-01-01T00:00:00Z')" },
+    { "sql": "INSERT INTO blok_auth_passkeys (credential_id, user_id, public_key, algorithm, sign_count, transports, name, backed_up, created_at) VALUES ('Y3JlZC0x', 'usr_ana', 'pQ', -7, 0, 'internal,hybrid', 'Phone', 0, 1)" }
+  ],
+  "cases": [
+    {
+      "name": "answers creation options with a hashed single-use challenge bound to the user",
+      "input": { "userId": "usr_ana", "rpId": "App.Example.com", "rpName": "Example" },
+      "expect": {
+        "output": {
+          "options": {
+            "rp": { "id": "app.example.com", "name": "Example" },
+            "user": { "id": "dXNyX2FuYQ", "name": "ana@example.com" },
+            "pubKeyCredParams": [{ "type": "public-key", "alg": -7 }, { "type": "public-key", "alg": -8 }, { "type": "public-key", "alg": -257 }],
+            "attestation": "none",
+            "timeout": 300000,
+            "excludeCredentials": [{ "type": "public-key", "id": "Y3JlZC0x", "transports": ["internal", "hybrid"] }]
+          }
+        },
+        "sql": [
+          { "sql": "SELECT purpose, user_id, used_at, expires_at - created_at AS ttl, LENGTH(challenge_hash) AS len FROM blok_auth_webauthn_challenges", "rows": [{ "purpose": "register", "user_id": "usr_ana", "used_at": null, "ttl": 300, "len": 64 }] }
+        ]
+      }
+    },
+    { "name": "an unknown user answers unknown_user", "input": { "userId": "usr_ghost", "rpId": "app.example.com" }, "expect": { "error": "unknown_user" } },
+    { "name": "no rpId answers not_configured", "input": { "userId": "usr_ana", "rpId": "" }, "expect": { "error": "not_configured" } }
+  ]
+}

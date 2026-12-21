@@ -1,0 +1,545 @@
+{
+  "node": "auth/oauth-exchange@1",
+  "connections": {
+    "oidc": {
+      "issuer": "https://idp.example.com",
+      "name": "example",
+      "clientId": "app-client",
+      "clientSecret": "test-secret",
+      "redirectUri": "https://app.example.com/login/callback",
+      "authorizationEndpoint": "https://idp.example.com/authorize",
+      "tokenEndpoint": "data:application/json,%7B%22access_token%22%3A%22at%22%2C%22token_type%22%3A%22Bearer%22%2C%22id_token%22%3A%22eyJhbGciOiJFUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2lkcC5leGFtcGxlLmNvbSIsImF1ZCI6ImFwcC1jbGllbnQiLCJzdWIiOiJzdWItcDEiLCJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MTcwMDAwMDAwMCwibm9uY2UiOiJVZjlOcWxmVmw5WVFWUTY2VmNRQWUwT3JzM3ZmbzdQU3NKUE9NWmZoa2lnIiwiZW1haWwiOiJwMUBleGFtcGxlLmNvbSIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJuYW1lIjoiQW5hIn0.SPvps4S-rLw5GCUZGfdW4TenicRAAfzGgErL2OcYoKSd90xtFDASgmfQyx7XtOc5bnjXSVg6GeWtbaTgh-hsMg%22%7D",
+      "jwks": "{\"keys\":[{\"kty\":\"EC\",\"x\":\"HpejALP4I0oGVDqj7Os665_hTNvvJUBwlhu6QcZ0oiI\",\"y\":\"lXacQo8zVoGcbua-SLvrOaUnmsrPNIkZBkS0CJ9mMBg\",\"crv\":\"P-256\",\"kid\":\"k1\",\"use\":\"sig\",\"alg\":\"ES256\"}]}"
+    }
+  },
+  "generate": {
+    "description": "Property inputs: seeded sign-ins (one whose id_token the fixed token endpoint answers), their states with the wrong browser, and junk.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "code",
+      "state"
+    ],
+    "properties": {
+      "code": {
+        "enum": [
+          "the-code"
+        ]
+      },
+      "state": {
+        "enum": [
+          "RQPfUtfgks-HZsjBQnBu-scNmIF8dfSF-cDtVFEzf0Y",
+          "KYNkTEssFFalMzb3MO7jH-Q5DBe7yknuZ3kn5Vn9Iqw",
+          "junk"
+        ]
+      },
+      "flowToken": {
+        "enum": [
+          "eaWBA-A2S5f7xncT_EcdelVp1ZdrPKryS72Kk8HQl3Q",
+          "VH-7OaR4nuAOBnrL_57C_ZAW53Sr2EW05_E1aVS3mB4",
+          null
+        ]
+      }
+    }
+  },
+  "setup": [
+    {
+      "sql": "INSERT INTO blok_auth_oauth_flows (state_hash, flow_hash, nonce_hash, provider, expires_at, created_at) VALUES ('b282dc0555a75b0f70153d8d4137ea29e4929f92312f41e809750b05882b413b', '7ba67d93a0ef3a84f002b6f8158dc40988ac0030ede0441def62c2cbf44e2443', '1b0000fe5118a6dc551b49eb853b8cba98fc404142f1b63804b95e5a78bdf1f4', 'example', 4102444800, 1), ('0c6e694fdb14ffde25325115691b233385035a81536a6a4b482894360e6f4868', '295c412babda03f33fb7b0070b70d2e711d1ce9b36fcae22c9a4a1315b3ab580', '5b93333e2091ed4770bba528d0f72e6fec241413491fbf403e740181f594db9b', 'example', 4102444800, 1), ('ae9729efd2e8e285b025b08c61fcfd3aa1ac7e3675d869c894b826e108863786', 'ad6a2811e5764c54bb31af2e3df64845e90a4a9fa72bdba7a9dddf9e03e81a38', 'a4fe9c7e92b8abf031cab9d2508cea7ddd81684899d150effb3386a57579742d', 'example', 4102444800, 1), ('9d5992f3360cbad1dadc26e4245eb5dad1027acef3c7e9e0129b350f6a1b1053', '8eb22ae909a2ae8e8c42762bb21afe222a4cd09d120534ffc75c813502dc8e61', 'e093e2ae3548a1878c9f04c9ce809d9de6a7d888caeb410bc0c389ad2262fb59', 'example', 1, 1), ('d28e089035bfe681e0b7f6afee135d56e91fc04b8fefeffe169253606d9fc4cf', 'eabce23fb93fd2c13e31d285b7f2e2e00fcffdd009cd86434e4a207d9d77a320', '7038572bb1e91f2c1358e28c03fa0a0bf37767ae949e528d5476325c9cdc4101', 'example', 4102444800, 1), ('560f93e30e82c80ca97f42660008db5771dd00fffe1d2fe7d77110314da45467', '9f274b014a84ab693225b33bcaa4929be1b094eb11055d56f4bf5306ba140f89', '6268d56667aeeadb068a773400f408c458960d8897be81a810afd9fc4320d843', 'example', 4102444800, 1), ('64da99fa8342e43b92f267654b34ba224cf0e64f538356c6507827411fab47f5', 'a7da721521008bdeae6150984a0ef15330cf5179d9daac5fb8fe153055ace18a', 'c5b9431fcebaaa409bb7196489dc41e6f150cb95e0f7031b5ac09050a0803787', 'example', 4102444800, 1), ('84bb5d06388a63ed11e20e5ee77529f86fcbb27b5ccd7155f63a41a036f56679', 'bff87f8066de5168b10f8eb2d92179e8e68b68d818553e9076714a2a858de4ff', '889d3b87fca4af59f1f150118c44140a311ec26b46b5694c0e117efc9553ec5a', 'example', 4102444800, 1), ('b6052fa4b6cf80b1cea9e090134936b2c69665a86386a80fd2586b361e8bc3e5', 'e7eddd1ca8a56aa4406b5276fae34050add6cb6510583fcea1f97605c06cf9e6', 'aad1a5cfa0f67c3741f75413d7fe7e8b80efc1752ab6c390cd58a3633fd7259a', 'example', 4102444800, 1), ('652702d2495ff12782ec2d7cc6919d9ad158dcf61da3edbeec60357ec3b7e419', '2bc2e53dce9662b59c0c91977e9f261ab9ad79298dcd6b3230e4289584ab63cd', 'a57cbc1047fb83b26047daee341f8072bb6a13ecd454fc96695495ec0e46c048', 'example', 4102444800, 1), ('b20bf0b01a3b96703a885c978be149d91b1f7a0c3be7ba575d05ade2c5290e86', 'b5ff52b85aaba08a459577efe5a52dd2e403bcb253a99a68dd6b3075c0677a70', '94ee2c1d4977803c7b8fcb1ced3dc4370312d4983da9304c0df391447c31193b', 'example', 4102444800, 1), ('0426559113a15369f368606131bf24c991510aa86d567024918a08de5542a6fb', 'ba55aaed589ec87b1d73149ca9f4b41088e6fb333eed3f30223d965679ea5ae6', '0999543cada119f9a67e13de190797c80e060b2c0b0d6e0ab51d3f1610293019', 'example', 4102444800, 1), ('99610fc23a727ce219c1ac719e7daf699bde29a59472a8e0d9125d94fe67d642', 'f4abec82f78822345a127b1a9f798aebfc063f6e195035492586e52a04a1f407', 'aae7373c46d27610e1d2d42fdb6388a9b528381333c837ab61b9b6a68103c53f', 'example', 4102444800, 1), ('1505506b40212293fe7b25c21b941ca30892f6f6a9f2f78cf2db3399a2b4cf03', '138a2dbcbb59ffa1dda24797dbb4ad702b324e5e4dfa77525b638b36ff5fa388', '11d02e720042ae5433598550ac205bab398a3966fc495a89e66af744281c535e', 'example', 4102444800, 1), ('75e1720fc0d5758a0929790e9ae77d656d42d02c5cf45c6a6e26dcfc7445841d', '76e0127798d04ef62903b62ec5521104c8bd2657edf114acac85fcb411d1c31f', '3945f6b4d4135afe34498413bc5b71b95d9de6e2ea3cfde1336ef25316aee4a6', 'example', 4102444800, 1), ('0c19c87f45e1012b6a8136f26bf27c5d14d609c1406d6960bf9e220c51065074', 'd7dbb0d0944ee2a75cc5df8da954ca92e383af925e4e1cd675255ab29d3d7334', 'e536ba4f2d35c0c7a6f9576eb78c63aaad6b4a585f46cdd94eedb7466cd17cc0', 'example', 4102444800, 1), ('4b96246b7e59727ea1809997ce4b69827db3f97e5b24463feeb57f7910d90015', '5bb9d648fe8438e224914defeb6713f9f063052ae770db863edcc2a431fae59e', 'd67ec5b8e413e1457c5cca11885a4d64ff122e3076deb32c1fa354b16f0d23db', 'example', 4102444800, 1), ('f12f88b23446015c4e5f6614e3f64f95b6bb8d803407003dcdc46adaea635ec5', '4c744b2f59fbc9b3e3c0a9186c2b292e99a481d44f7530446fd04b4a688e7d4e', '8d0238785d04d7b65fca4acabc2da0bd687771a6d0f3f80b2b455391e017a633', 'example', 4102444800, 1), ('46cb9643a006defbc20efe8d5413e1ca2bef9be8cfc4149c68e17de7c0ced119', 'bf58d3db968b892c1a84ecdc40029ad487710413e65a239a9b69fad3afe844ed', 'ece3e893b0b51e9ea773f8265f177de427b0512890260a697a6f28f67c23227b', 'example', 4102444800, 1), ('ef04d7f0ccf586dafe2e12e7d9caeb5c5d8a560df2ecc0705e4a03c2d60cfca8', '22b376ca8cc81f360f03db6ba45721d6cdc539ed64c8dadb8fae44343a73342d', 'cd32d9ebeccfe450cd6bb0a42024ffea4006dd1ea26f0631152167b9af97d651', 'example', 4102444800, 1)"
+    }
+  ],
+  "cases": [
+    {
+      "name": "ok: a verified OpenID Connect sign-in answers the account and spends the flow",
+      "input": {
+        "code": "the-code",
+        "state": "GSyfkMKd_N0Te0GKsbhfbk2QkVGI6hiwholVHclkB1Y",
+        "flowToken": "vbYPoqrnoyGkYhmRI47yphKoXcCcl_c8KJNUN2ixj68"
+      },
+      "connections": {
+        "oidc": {
+          "issuer": "https://idp.example.com",
+          "name": "example",
+          "clientId": "app-client",
+          "clientSecret": "test-secret",
+          "redirectUri": "https://app.example.com/login/callback",
+          "authorizationEndpoint": "https://idp.example.com/authorize",
+          "tokenEndpoint": "data:application/json,%7B%22access_token%22%3A%22at%22%2C%22token_type%22%3A%22Bearer%22%2C%22id_token%22%3A%22eyJhbGciOiJFUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2lkcC5leGFtcGxlLmNvbSIsImF1ZCI6ImFwcC1jbGllbnQiLCJzdWIiOiJzdWItb2siLCJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MTcwMDAwMDAwMCwibm9uY2UiOiJwam9MbkVrVzhEdDRFalhzSW14WFhtTEtqSHgxUEJuV2dCZUhSQjkwaUZVIiwiZW1haWwiOiJva0BleGFtcGxlLmNvbSIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJuYW1lIjoiQW5hIn0.Wv5FWfBwg0LEmGKQQ77RJgkxFEGQM1XatdclDD3p9hfVyHTK0ztbthnWZR_EHhJq60CdYssI8HYZS-yW9iSjCQ%22%7D",
+          "jwks": "{\"keys\":[{\"kty\":\"EC\",\"x\":\"HpejALP4I0oGVDqj7Os665_hTNvvJUBwlhu6QcZ0oiI\",\"y\":\"lXacQo8zVoGcbua-SLvrOaUnmsrPNIkZBkS0CJ9mMBg\",\"crv\":\"P-256\",\"kid\":\"k1\",\"use\":\"sig\",\"alg\":\"ES256\"}]}"
+        }
+      },
+      "expect": {
+        "output": {
+          "provider": "example",
+          "subject": "sub-ok",
+          "email": "ok@example.com",
+          "emailVerified": true,
+          "name": "Ana"
+        },
+        "sql": [
+          {
+            "sql": "SELECT used_at IS NOT NULL AS spent FROM blok_auth_oauth_flows WHERE state_hash = $1",
+            "params": [
+              "b282dc0555a75b0f70153d8d4137ea29e4929f92312f41e809750b05882b413b"
+            ],
+            "rows": [
+              {
+                "spent": 1
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "the same callback again answers invalid_state",
+      "input": {
+        "code": "the-code",
+        "state": "GSyfkMKd_N0Te0GKsbhfbk2QkVGI6hiwholVHclkB1Y",
+        "flowToken": "vbYPoqrnoyGkYhmRI47yphKoXcCcl_c8KJNUN2ixj68"
+      },
+      "connections": {
+        "oidc": {
+          "issuer": "https://idp.example.com",
+          "name": "example",
+          "clientId": "app-client",
+          "clientSecret": "test-secret",
+          "redirectUri": "https://app.example.com/login/callback",
+          "authorizationEndpoint": "https://idp.example.com/authorize",
+          "tokenEndpoint": "data:application/json,%7B%22access_token%22%3A%22at%22%2C%22token_type%22%3A%22Bearer%22%2C%22id_token%22%3A%22eyJhbGciOiJFUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2lkcC5leGFtcGxlLmNvbSIsImF1ZCI6ImFwcC1jbGllbnQiLCJzdWIiOiJzdWItb2siLCJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MTcwMDAwMDAwMCwibm9uY2UiOiJwam9MbkVrVzhEdDRFalhzSW14WFhtTEtqSHgxUEJuV2dCZUhSQjkwaUZVIiwiZW1haWwiOiJva0BleGFtcGxlLmNvbSIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJuYW1lIjoiQW5hIn0.Wv5FWfBwg0LEmGKQQ77RJgkxFEGQM1XatdclDD3p9hfVyHTK0ztbthnWZR_EHhJq60CdYssI8HYZS-yW9iSjCQ%22%7D",
+          "jwks": "{\"keys\":[{\"kty\":\"EC\",\"x\":\"HpejALP4I0oGVDqj7Os665_hTNvvJUBwlhu6QcZ0oiI\",\"y\":\"lXacQo8zVoGcbua-SLvrOaUnmsrPNIkZBkS0CJ9mMBg\",\"crv\":\"P-256\",\"kid\":\"k1\",\"use\":\"sig\",\"alg\":\"ES256\"}]}"
+        }
+      },
+      "expect": {
+        "error": "invalid_state"
+      }
+    },
+    {
+      "name": "a callback from another browser (its flow token) answers invalid_state and spends nothing",
+      "input": {
+        "code": "the-code",
+        "state": "TiJAPBsf3vbMsGZ9knh5BIf40OVhZq5yzC-dqYe68_s",
+        "flowToken": "PvQVQ2gNK4c45nIsgegZqlKviF_Yd4_I5vWb0WTBSyU"
+      },
+      "connections": {
+        "oidc": {
+          "issuer": "https://idp.example.com",
+          "name": "example",
+          "clientId": "app-client",
+          "clientSecret": "test-secret",
+          "redirectUri": "https://app.example.com/login/callback",
+          "authorizationEndpoint": "https://idp.example.com/authorize",
+          "tokenEndpoint": "data:application/json,%7B%22access_token%22%3A%22at%22%2C%22token_type%22%3A%22Bearer%22%2C%22id_token%22%3A%22eyJhbGciOiJFUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2lkcC5leGFtcGxlLmNvbSIsImF1ZCI6ImFwcC1jbGllbnQiLCJzdWIiOiJzdWItYnJvd3NlciIsImV4cCI6NDEwMjQ0NDgwMCwiaWF0IjoxNzAwMDAwMDAwLCJub25jZSI6ImVkOGZmMGYtZGdDVUFpZ0VxMmpNUTJiaFF2eXhTU0RYRFJ2NkNDSkFXMkUiLCJlbWFpbCI6ImJyb3dzZXJAZXhhbXBsZS5jb20iLCJlbWFpbF92ZXJpZmllZCI6dHJ1ZSwibmFtZSI6IkFuYSJ9.nahPlyFAfw7NroFeQ79E5MUu7WSUNPb7I8J3HERigIINieB06w2oGx8hSSLvR3Bk2gbWJNfx-3HVYrhn1Y9QJA%22%7D",
+          "jwks": "{\"keys\":[{\"kty\":\"EC\",\"x\":\"HpejALP4I0oGVDqj7Os665_hTNvvJUBwlhu6QcZ0oiI\",\"y\":\"lXacQo8zVoGcbua-SLvrOaUnmsrPNIkZBkS0CJ9mMBg\",\"crv\":\"P-256\",\"kid\":\"k1\",\"use\":\"sig\",\"alg\":\"ES256\"}]}"
+        }
+      },
+      "expect": {
+        "error": "invalid_state",
+        "sql": [
+          {
+            "sql": "SELECT used_at FROM blok_auth_oauth_flows WHERE state_hash = $1",
+            "params": [
+              "ae9729efd2e8e285b025b08c61fcfd3aa1ac7e3675d869c894b826e108863786"
+            ],
+            "rows": [
+              {
+                "used_at": null
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a callback without the flow token answers invalid_state",
+      "input": {
+        "code": "the-code",
+        "state": "TiJAPBsf3vbMsGZ9knh5BIf40OVhZq5yzC-dqYe68_s",
+        "flowToken": null
+      },
+      "connections": {
+        "oidc": {
+          "issuer": "https://idp.example.com",
+          "name": "example",
+          "clientId": "app-client",
+          "clientSecret": "test-secret",
+          "redirectUri": "https://app.example.com/login/callback",
+          "authorizationEndpoint": "https://idp.example.com/authorize",
+          "tokenEndpoint": "data:application/json,%7B%22access_token%22%3A%22at%22%2C%22token_type%22%3A%22Bearer%22%2C%22id_token%22%3A%22eyJhbGciOiJFUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2lkcC5leGFtcGxlLmNvbSIsImF1ZCI6ImFwcC1jbGllbnQiLCJzdWIiOiJzdWItYnJvd3NlciIsImV4cCI6NDEwMjQ0NDgwMCwiaWF0IjoxNzAwMDAwMDAwLCJub25jZSI6ImVkOGZmMGYtZGdDVUFpZ0VxMmpNUTJiaFF2eXhTU0RYRFJ2NkNDSkFXMkUiLCJlbWFpbCI6ImJyb3dzZXJAZXhhbXBsZS5jb20iLCJlbWFpbF92ZXJpZmllZCI6dHJ1ZSwibmFtZSI6IkFuYSJ9.RVa_NyRL3Iwt-8KVZfoaqfr9cZJzrJ81JflWgVufQnqlZL8o45tbu8f1TkL2XOGIjGu_Ju9RGxC73yhnWhRKgA%22%7D",
+          "jwks": "{\"keys\":[{\"kty\":\"EC\",\"x\":\"HpejALP4I0oGVDqj7Os665_hTNvvJUBwlhu6QcZ0oiI\",\"y\":\"lXacQo8zVoGcbua-SLvrOaUnmsrPNIkZBkS0CJ9mMBg\",\"crv\":\"P-256\",\"kid\":\"k1\",\"use\":\"sig\",\"alg\":\"ES256\"}]}"
+        }
+      },
+      "expect": {
+        "error": "invalid_state"
+      }
+    },
+    {
+      "name": "an expired sign-in answers invalid_state",
+      "input": {
+        "code": "the-code",
+        "state": "00iYcRjGaBoFP5YE9wQNSTymb6Oc4qgNf9OdIAQWW28",
+        "flowToken": "YamQ8YenNjnZ30DC6N0XTkZMciYRg7hAbJ3GjTwiPZM"
+      },
+      "connections": {
+        "oidc": {
+          "issuer": "https://idp.example.com",
+          "name": "example",
+          "clientId": "app-client",
+          "clientSecret": "test-secret",
+          "redirectUri": "https://app.example.com/login/callback",
+          "authorizationEndpoint": "https://idp.example.com/authorize",
+          "tokenEndpoint": "data:application/json,%7B%22access_token%22%3A%22at%22%2C%22token_type%22%3A%22Bearer%22%2C%22id_token%22%3A%22eyJhbGciOiJFUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2lkcC5leGFtcGxlLmNvbSIsImF1ZCI6ImFwcC1jbGllbnQiLCJzdWIiOiJzdWItZXhwaXJlZCIsImV4cCI6NDEwMjQ0NDgwMCwiaWF0IjoxNzAwMDAwMDAwLCJub25jZSI6IktobEJ5QVlvdjE1UjNtLVB1MzlrRHh1bHZrLTQtMUJsdDRfNDNYZ1hfRUUiLCJlbWFpbCI6ImV4cGlyZWRAZXhhbXBsZS5jb20iLCJlbWFpbF92ZXJpZmllZCI6dHJ1ZSwibmFtZSI6IkFuYSJ9.YogEmJo6xTXJaH-RRncog7BsP_aLsiMS0gvH-NRWi2Aui4s2hZQecifmTQfckSsxxBXAr3Byqp3TBPYfwctuEw%22%7D",
+          "jwks": "{\"keys\":[{\"kty\":\"EC\",\"x\":\"HpejALP4I0oGVDqj7Os665_hTNvvJUBwlhu6QcZ0oiI\",\"y\":\"lXacQo8zVoGcbua-SLvrOaUnmsrPNIkZBkS0CJ9mMBg\",\"crv\":\"P-256\",\"kid\":\"k1\",\"use\":\"sig\",\"alg\":\"ES256\"}]}"
+        }
+      },
+      "expect": {
+        "error": "invalid_state"
+      }
+    },
+    {
+      "name": "a provider that refuses the code answers provider_refused",
+      "input": {
+        "code": "the-code",
+        "state": "YFk4WRr0OK2sWn8PxJVCTEJnNEtLH4rTJ0ef7D_R23Q",
+        "flowToken": "_X_vJS2UN5Y7_MPyAgJ5P_GMODOpsfYWAdI6zPDEBMs"
+      },
+      "connections": {
+        "oidc": {
+          "issuer": "https://idp.example.com",
+          "name": "example",
+          "clientId": "app-client",
+          "clientSecret": "test-secret",
+          "redirectUri": "https://app.example.com/login/callback",
+          "authorizationEndpoint": "https://idp.example.com/authorize",
+          "tokenEndpoint": "data:application/json,%7B%22error%22%3A%22invalid_grant%22%7D",
+          "jwks": "{\"keys\":[{\"kty\":\"EC\",\"x\":\"HpejALP4I0oGVDqj7Os665_hTNvvJUBwlhu6QcZ0oiI\",\"y\":\"lXacQo8zVoGcbua-SLvrOaUnmsrPNIkZBkS0CJ9mMBg\",\"crv\":\"P-256\",\"kid\":\"k1\",\"use\":\"sig\",\"alg\":\"ES256\"}]}"
+        }
+      },
+      "expect": {
+        "error": "provider_refused"
+      }
+    },
+    {
+      "name": "a provider that cannot be reached answers provider_unavailable",
+      "input": {
+        "code": "the-code",
+        "state": "n2HnIRLF_EfxEY7hAhcN8MiZ3_SWPjOe4XspU4y9-oU",
+        "flowToken": "IjwuqMXQNO96HKGBcNS5mDJsifUQXTDK-bcDKI-sCUk"
+      },
+      "connections": {
+        "oidc": {
+          "issuer": "https://idp.example.com",
+          "name": "example",
+          "clientId": "app-client",
+          "clientSecret": "test-secret",
+          "redirectUri": "https://app.example.com/login/callback",
+          "authorizationEndpoint": "https://idp.example.com/authorize",
+          "tokenEndpoint": "http://127.0.0.1:9/token",
+          "jwks": "{\"keys\":[{\"kty\":\"EC\",\"x\":\"HpejALP4I0oGVDqj7Os665_hTNvvJUBwlhu6QcZ0oiI\",\"y\":\"lXacQo8zVoGcbua-SLvrOaUnmsrPNIkZBkS0CJ9mMBg\",\"crv\":\"P-256\",\"kid\":\"k1\",\"use\":\"sig\",\"alg\":\"ES256\"}]}"
+        }
+      },
+      "expect": {
+        "error": "provider_unavailable"
+      }
+    },
+    {
+      "name": "an id_token signed by another key answers invalid_id_token",
+      "input": {
+        "code": "the-code",
+        "state": "k2w1isEKxp3Fy5PtpMBk7IWH5NT47ws3QOAzvsD3rg0",
+        "flowToken": "vvXu-Fg-uXOJi5K02Ur-wJsOb4YOFbsZLTlQnPmffiI"
+      },
+      "connections": {
+        "oidc": {
+          "issuer": "https://idp.example.com",
+          "name": "example",
+          "clientId": "app-client",
+          "clientSecret": "test-secret",
+          "redirectUri": "https://app.example.com/login/callback",
+          "authorizationEndpoint": "https://idp.example.com/authorize",
+          "tokenEndpoint": "data:application/json,%7B%22access_token%22%3A%22at%22%2C%22token_type%22%3A%22Bearer%22%2C%22id_token%22%3A%22eyJhbGciOiJFUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2lkcC5leGFtcGxlLmNvbSIsImF1ZCI6ImFwcC1jbGllbnQiLCJzdWIiOiJzdWItYmFkc2lnIiwiZXhwIjo0MTAyNDQ0ODAwLCJpYXQiOjE3MDAwMDAwMDAsIm5vbmNlIjoiVFRjNGVjQWRtZzZGakRSbm5oOWhXMnY4c3AxYXVqRFFucU43djZUWUQtdyIsImVtYWlsIjoiYmFkc2lnQGV4YW1wbGUuY29tIiwiZW1haWxfdmVyaWZpZWQiOnRydWUsIm5hbWUiOiJBbmEifQ.zCSijw-3mfpHoU_ixwVgEevigHpUfd-hy-NYdyUOJ11iVhn2rKsJHUyLnzo619wZNbIonwr8P-CCHGLUv9RrZQ%22%7D",
+          "jwks": "{\"keys\":[{\"kty\":\"EC\",\"x\":\"HpejALP4I0oGVDqj7Os665_hTNvvJUBwlhu6QcZ0oiI\",\"y\":\"lXacQo8zVoGcbua-SLvrOaUnmsrPNIkZBkS0CJ9mMBg\",\"crv\":\"P-256\",\"kid\":\"k1\",\"use\":\"sig\",\"alg\":\"ES256\"}]}"
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token"
+      }
+    },
+    {
+      "name": "an id_token for another client answers invalid_id_token",
+      "input": {
+        "code": "the-code",
+        "state": "ZK9EPbRGXE_LeAX6Nkl2a6SkpWflDb1Q-kPn7oQvJWQ",
+        "flowToken": "1bd0kpNKQMN1bUqGJBK6VRtg5FNVWL0CwLNV_pXbSbw"
+      },
+      "connections": {
+        "oidc": {
+          "issuer": "https://idp.example.com",
+          "name": "example",
+          "clientId": "app-client",
+          "clientSecret": "test-secret",
+          "redirectUri": "https://app.example.com/login/callback",
+          "authorizationEndpoint": "https://idp.example.com/authorize",
+          "tokenEndpoint": "data:application/json,%7B%22access_token%22%3A%22at%22%2C%22token_type%22%3A%22Bearer%22%2C%22id_token%22%3A%22eyJhbGciOiJFUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2lkcC5leGFtcGxlLmNvbSIsImF1ZCI6InNvbWVvbmUtZWxzZSIsInN1YiI6InN1Yi1hdWQiLCJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MTcwMDAwMDAwMCwibm9uY2UiOiJjMVBtdGhrWnNxOTkxdE00UUw0NmpwbjVZaUZQVTZrelNTWEs0c2tpZ2dZIiwiZW1haWwiOiJhdWRAZXhhbXBsZS5jb20iLCJlbWFpbF92ZXJpZmllZCI6dHJ1ZSwibmFtZSI6IkFuYSJ9.xCvSLl9kLxnIlys5RbuBfeYSdYiPjPO5qz3piB7PGpuKaMq55nr_9DEjacxWXQMSSBcDnYnhaW6j8FSTsIkH5A%22%7D",
+          "jwks": "{\"keys\":[{\"kty\":\"EC\",\"x\":\"HpejALP4I0oGVDqj7Os665_hTNvvJUBwlhu6QcZ0oiI\",\"y\":\"lXacQo8zVoGcbua-SLvrOaUnmsrPNIkZBkS0CJ9mMBg\",\"crv\":\"P-256\",\"kid\":\"k1\",\"use\":\"sig\",\"alg\":\"ES256\"}]}"
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token"
+      }
+    },
+    {
+      "name": "an id_token of another sign-in (nonce) answers invalid_id_token",
+      "input": {
+        "code": "the-code",
+        "state": "SW36t0IioLqrOK8ZDU-2j_nEnYRQFPTRn52jYH1KgU4",
+        "flowToken": "1qr9B8TEWzEFK3JZOKBGVcqp7WNzTDW5dOj7TH3uxas"
+      },
+      "connections": {
+        "oidc": {
+          "issuer": "https://idp.example.com",
+          "name": "example",
+          "clientId": "app-client",
+          "clientSecret": "test-secret",
+          "redirectUri": "https://app.example.com/login/callback",
+          "authorizationEndpoint": "https://idp.example.com/authorize",
+          "tokenEndpoint": "data:application/json,%7B%22access_token%22%3A%22at%22%2C%22token_type%22%3A%22Bearer%22%2C%22id_token%22%3A%22eyJhbGciOiJFUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2lkcC5leGFtcGxlLmNvbSIsImF1ZCI6ImFwcC1jbGllbnQiLCJzdWIiOiJzdWItb2siLCJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MTcwMDAwMDAwMCwibm9uY2UiOiJwam9MbkVrVzhEdDRFalhzSW14WFhtTEtqSHgxUEJuV2dCZUhSQjkwaUZVIiwiZW1haWwiOiJva0BleGFtcGxlLmNvbSIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJuYW1lIjoiQW5hIn0.HbNmNFz8Nr4e2ocAy_AYltN5jwkf4DWIQwOXqETfEtBbVw2vZX4fm85eghblPotHAOHAoTYY5NKetPqtDa0DJw%22%7D",
+          "jwks": "{\"keys\":[{\"kty\":\"EC\",\"x\":\"HpejALP4I0oGVDqj7Os665_hTNvvJUBwlhu6QcZ0oiI\",\"y\":\"lXacQo8zVoGcbua-SLvrOaUnmsrPNIkZBkS0CJ9mMBg\",\"crv\":\"P-256\",\"kid\":\"k1\",\"use\":\"sig\",\"alg\":\"ES256\"}]}"
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token"
+      }
+    },
+    {
+      "name": "an expired id_token answers invalid_id_token",
+      "input": {
+        "code": "the-code",
+        "state": "Hol9lz8OMpeH84cxGHR_01Ew5oxpBl8ZicVQxqZsI8A",
+        "flowToken": "OGd2KavK1L8Pea8mb77KvH_deupGKnlggsARLqdKncw"
+      },
+      "connections": {
+        "oidc": {
+          "issuer": "https://idp.example.com",
+          "name": "example",
+          "clientId": "app-client",
+          "clientSecret": "test-secret",
+          "redirectUri": "https://app.example.com/login/callback",
+          "authorizationEndpoint": "https://idp.example.com/authorize",
+          "tokenEndpoint": "data:application/json,%7B%22access_token%22%3A%22at%22%2C%22token_type%22%3A%22Bearer%22%2C%22id_token%22%3A%22eyJhbGciOiJFUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2lkcC5leGFtcGxlLmNvbSIsImF1ZCI6ImFwcC1jbGllbnQiLCJzdWIiOiJzdWItZXhwIiwiZXhwIjoxNzAwMDAwMDAwLCJpYXQiOjE3MDAwMDAwMDAsIm5vbmNlIjoiOC1ESnh0Mzk0N2JaRXpDUjBLeG9ydGlIUnFsUlhQdWJiNktCSERMcEttOCIsImVtYWlsIjoiZXhwQGV4YW1wbGUuY29tIiwiZW1haWxfdmVyaWZpZWQiOnRydWUsIm5hbWUiOiJBbmEifQ.4ibTL6seXhpollA81n0RJ0u2KgxhYkvlw50qByINM7suOYT8vELEE8NMK9wmEPXQ0fPo83OBex2lspDL5DPRkg%22%7D",
+          "jwks": "{\"keys\":[{\"kty\":\"EC\",\"x\":\"HpejALP4I0oGVDqj7Os665_hTNvvJUBwlhu6QcZ0oiI\",\"y\":\"lXacQo8zVoGcbua-SLvrOaUnmsrPNIkZBkS0CJ9mMBg\",\"crv\":\"P-256\",\"kid\":\"k1\",\"use\":\"sig\",\"alg\":\"ES256\"}]}"
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token"
+      }
+    },
+    {
+      "name": "an id_token of another issuer answers invalid_id_token",
+      "input": {
+        "code": "the-code",
+        "state": "9u9TdbOj6k-PR4c3q7H0039EFG867shiOxQ3It6YZDI",
+        "flowToken": "cuFTlfxyYIa64SqCT5FjeG8g8zaHu8fSpHs_y6F-FfA"
+      },
+      "connections": {
+        "oidc": {
+          "issuer": "https://idp.example.com",
+          "name": "example",
+          "clientId": "app-client",
+          "clientSecret": "test-secret",
+          "redirectUri": "https://app.example.com/login/callback",
+          "authorizationEndpoint": "https://idp.example.com/authorize",
+          "tokenEndpoint": "data:application/json,%7B%22access_token%22%3A%22at%22%2C%22token_type%22%3A%22Bearer%22%2C%22id_token%22%3A%22eyJhbGciOiJFUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2V2aWwuZXhhbXBsZSIsImF1ZCI6ImFwcC1jbGllbnQiLCJzdWIiOiJzdWItaXNzIiwiZXhwIjo0MTAyNDQ0ODAwLCJpYXQiOjE3MDAwMDAwMDAsIm5vbmNlIjoiYkVPWWlaVDlJbUdfT2thWVpOeW90N191WXp5VWdBaTdWS2tUYkN3Yml5RSIsImVtYWlsIjoiaXNzQGV4YW1wbGUuY29tIiwiZW1haWxfdmVyaWZpZWQiOnRydWUsIm5hbWUiOiJBbmEifQ.7CDkCV2ad7QM7eqd4iW4JNN_YXQt3mR6okcHmNsYPeRc1N2j7chudQ9y_Yb08JkRGvMn7Q3vxmXXD7j02kcTLg%22%7D",
+          "jwks": "{\"keys\":[{\"kty\":\"EC\",\"x\":\"HpejALP4I0oGVDqj7Os665_hTNvvJUBwlhu6QcZ0oiI\",\"y\":\"lXacQo8zVoGcbua-SLvrOaUnmsrPNIkZBkS0CJ9mMBg\",\"crv\":\"P-256\",\"kid\":\"k1\",\"use\":\"sig\",\"alg\":\"ES256\"}]}"
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token"
+      }
+    },
+    {
+      "name": "an HS256 id_token answers invalid_id_token (no alg confusion)",
+      "input": {
+        "code": "the-code",
+        "state": "AZDnPcut2krmLS_3zEsnwQYK3iIguGex1d-5KINhNnA",
+        "flowToken": "Kkgf1zm6T_P5hZnlzlB9KgDG-ugcYMK2WCrhzuFedwo"
+      },
+      "connections": {
+        "oidc": {
+          "issuer": "https://idp.example.com",
+          "name": "example",
+          "clientId": "app-client",
+          "clientSecret": "test-secret",
+          "redirectUri": "https://app.example.com/login/callback",
+          "authorizationEndpoint": "https://idp.example.com/authorize",
+          "tokenEndpoint": "data:application/json,%7B%22access_token%22%3A%22at%22%2C%22token_type%22%3A%22Bearer%22%2C%22id_token%22%3A%22eyJhbGciOiJIUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2lkcC5leGFtcGxlLmNvbSIsImF1ZCI6ImFwcC1jbGllbnQiLCJzdWIiOiJzdWItaHMyNTYiLCJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MTcwMDAwMDAwMCwibm9uY2UiOiI0ODRvbWNoNzg2UUZtUGRlV2Z5Rk00SG1WSUxFNWpFVWViN1JETDJZcFhRIiwiZW1haWwiOiJoczI1NkBleGFtcGxlLmNvbSIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJuYW1lIjoiQW5hIn0.dyCEYmyYrj9pz_3142mVg4K1KaScSU3iGc5Wy7NMaoE%22%7D",
+          "jwks": "{\"keys\":[{\"kty\":\"EC\",\"x\":\"HpejALP4I0oGVDqj7Os665_hTNvvJUBwlhu6QcZ0oiI\",\"y\":\"lXacQo8zVoGcbua-SLvrOaUnmsrPNIkZBkS0CJ9mMBg\",\"crv\":\"P-256\",\"kid\":\"k1\",\"use\":\"sig\",\"alg\":\"ES256\"}]}"
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token"
+      }
+    },
+    {
+      "name": "a token answer without id_token answers invalid_id_token",
+      "input": {
+        "code": "the-code",
+        "state": "yAM3mZ2Q8-K6PWxs_gUJl58iW2lKAJhnL7VTJDtXPts",
+        "flowToken": "5Fy8-b8k_Q80c9mqLLiX71W3iIFBNiDo_nwpb_k4DGc"
+      },
+      "connections": {
+        "oidc": {
+          "issuer": "https://idp.example.com",
+          "name": "example",
+          "clientId": "app-client",
+          "clientSecret": "test-secret",
+          "redirectUri": "https://app.example.com/login/callback",
+          "authorizationEndpoint": "https://idp.example.com/authorize",
+          "tokenEndpoint": "data:application/json,%7B%22access_token%22%3A%22at%22%7D",
+          "jwks": "{\"keys\":[{\"kty\":\"EC\",\"x\":\"HpejALP4I0oGVDqj7Os665_hTNvvJUBwlhu6QcZ0oiI\",\"y\":\"lXacQo8zVoGcbua-SLvrOaUnmsrPNIkZBkS0CJ9mMBg\",\"crv\":\"P-256\",\"kid\":\"k1\",\"use\":\"sig\",\"alg\":\"ES256\"}]}"
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token"
+      }
+    },
+    {
+      "name": "an id_token for several audiences with another azp answers invalid_id_token",
+      "input": {
+        "code": "the-code",
+        "state": "L2e__TIbBZ0hvmnnrsY5IsEf40HYNX02zg1xUx0AzPU",
+        "flowToken": "GJ2jStWImyIhAiWzkJmPTpKmT0qQNV4dCOaDENtgZQw"
+      },
+      "connections": {
+        "oidc": {
+          "issuer": "https://idp.example.com",
+          "name": "example",
+          "clientId": "app-client",
+          "clientSecret": "test-secret",
+          "redirectUri": "https://app.example.com/login/callback",
+          "authorizationEndpoint": "https://idp.example.com/authorize",
+          "tokenEndpoint": "data:application/json,%7B%22access_token%22%3A%22at%22%2C%22token_type%22%3A%22Bearer%22%2C%22id_token%22%3A%22eyJhbGciOiJFUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2lkcC5leGFtcGxlLmNvbSIsImF1ZCI6WyJhcHAtY2xpZW50Iiwib3RoZXIiXSwic3ViIjoic3ViLWF6cCIsImV4cCI6NDEwMjQ0NDgwMCwiaWF0IjoxNzAwMDAwMDAwLCJub25jZSI6IkNmNUdGYTdBUURJeG1jNmFDYXl4bjdVRFU5SEp1RExhR3VzRWN4b1pXUjAiLCJlbWFpbCI6ImF6cEBleGFtcGxlLmNvbSIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJuYW1lIjoiQW5hIiwiYXpwIjoib3RoZXIifQ.3RN4BHv8acImGXrMn3bXXIM_i2d-YHfJ6XQ8GdQ2kvbqGwSW3qwln5-aoLrZAJELZXel9CA38HYmJGkc-ylEOQ%22%7D",
+          "jwks": "{\"keys\":[{\"kty\":\"EC\",\"x\":\"HpejALP4I0oGVDqj7Os665_hTNvvJUBwlhu6QcZ0oiI\",\"y\":\"lXacQo8zVoGcbua-SLvrOaUnmsrPNIkZBkS0CJ9mMBg\",\"crv\":\"P-256\",\"kid\":\"k1\",\"use\":\"sig\",\"alg\":\"ES256\"}]}"
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token"
+      }
+    },
+    {
+      "name": "an unverified e-mail answers emailVerified false",
+      "input": {
+        "code": "the-code",
+        "state": "4mPtmR-_KKtsaO_MMjcKNHvcPtW5xzQFf-C2WfVYANo",
+        "flowToken": "WqgEQoBLlXkLKKhPYPcY3mO4Mx8sNQ5e-TvnlKwq_P8"
+      },
+      "connections": {
+        "oidc": {
+          "issuer": "https://idp.example.com",
+          "name": "example",
+          "clientId": "app-client",
+          "clientSecret": "test-secret",
+          "redirectUri": "https://app.example.com/login/callback",
+          "authorizationEndpoint": "https://idp.example.com/authorize",
+          "tokenEndpoint": "data:application/json,%7B%22access_token%22%3A%22at%22%2C%22token_type%22%3A%22Bearer%22%2C%22id_token%22%3A%22eyJhbGciOiJFUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2lkcC5leGFtcGxlLmNvbSIsImF1ZCI6ImFwcC1jbGllbnQiLCJzdWIiOiJzdWItdW52ZXJpZmllZCIsImV4cCI6NDEwMjQ0NDgwMCwiaWF0IjoxNzAwMDAwMDAwLCJub25jZSI6Ikw3bWhCVkJhVmdHUFppaGRwU0t1VjJwSlpIWVJuYkc5R2o2VENJcFVoSjgiLCJlbWFpbCI6InVudmVyaWZpZWRAZXhhbXBsZS5jb20iLCJlbWFpbF92ZXJpZmllZCI6ZmFsc2UsIm5hbWUiOiJBbmEifQ.IbXVV-ABZQPckDUcUxBGTh7ebWlcNzVAgX8VYjjFsK1XuXOBQU9muY0mEjCnG7tI4JbzF5tqTuOtIqHw6ITQdw%22%7D",
+          "jwks": "{\"keys\":[{\"kty\":\"EC\",\"x\":\"HpejALP4I0oGVDqj7Os665_hTNvvJUBwlhu6QcZ0oiI\",\"y\":\"lXacQo8zVoGcbua-SLvrOaUnmsrPNIkZBkS0CJ9mMBg\",\"crv\":\"P-256\",\"kid\":\"k1\",\"use\":\"sig\",\"alg\":\"ES256\"}]}"
+        }
+      },
+      "expect": {
+        "output": {
+          "subject": "sub-unverified",
+          "email": "unverified@example.com",
+          "emailVerified": false
+        }
+      }
+    },
+    {
+      "name": "a plain OAuth 2 provider (GitHub-style) answers the account from userinfo and its verified primary e-mail",
+      "input": {
+        "code": "the-code",
+        "state": "8rwyuCeicDJ5SVWNDh8cSK9Vk7Wr7VbTWL_7Qfc4NW0",
+        "flowToken": "6c7gY-MxZBkS0g3IZvmFQRPzrPKe3t42YJCTsevmHDw"
+      },
+      "connections": {
+        "oidc": {
+          "name": "example",
+          "clientId": "app-client",
+          "clientSecret": "s",
+          "redirectUri": "https://app.example.com/login/callback",
+          "scopes": "read:user user:email",
+          "subjectClaim": "id",
+          "authorizationEndpoint": "https://github.example/login/oauth/authorize",
+          "tokenEndpoint": "data:application/json,%7B%22access_token%22%3A%22gho_x%22%2C%22token_type%22%3A%22bearer%22%7D",
+          "userinfoEndpoint": "data:application/json,%7B%22id%22%3A12345%2C%22login%22%3A%22ana%22%2C%22email%22%3Anull%7D",
+          "emailsEndpoint": "data:application/json,%5B%7B%22email%22%3A%22old%40example.com%22%2C%22primary%22%3Afalse%2C%22verified%22%3Atrue%7D%2C%7B%22email%22%3A%22Ana%40Example.com%22%2C%22primary%22%3Atrue%2C%22verified%22%3Atrue%7D%5D"
+        }
+      },
+      "expect": {
+        "output": {
+          "provider": "example",
+          "subject": "12345",
+          "email": "ana@example.com",
+          "emailVerified": true,
+          "name": "ana"
+        }
+      }
+    },
+    {
+      "name": "a connection without clientId answers not_configured",
+      "input": {
+        "code": "the-code",
+        "state": "Q4cy_AHVOHj3rCVWd9am9pR8DoW-wykR3YAGHEiXVs8",
+        "flowToken": "K1PIkC2DMx3nHLOT7QLgHKWlnGzfmIp6TrHKAuTiwyE"
+      },
+      "connections": {
+        "oidc": {
+          "issuer": "https://idp.example.com",
+          "redirectUri": "https://app.example.com/cb"
+        }
+      },
+      "expect": {
+        "error": "not_configured"
+      }
+    },
+    {
+      "name": "an http endpoint off this machine answers not_configured",
+      "input": {
+        "code": "the-code",
+        "state": "Q4cy_AHVOHj3rCVWd9am9pR8DoW-wykR3YAGHEiXVs8",
+        "flowToken": "K1PIkC2DMx3nHLOT7QLgHKWlnGzfmIp6TrHKAuTiwyE"
+      },
+      "connections": {
+        "oidc": {
+          "issuer": "http://idp.example.com",
+          "clientId": "c",
+          "redirectUri": "https://app.example.com/cb"
+        }
+      },
+      "expect": {
+        "error": "not_configured"
+      }
+    },
+    {
+      "name": "no code answers invalid_input",
+      "input": {
+        "code": "",
+        "state": "Q4cy_AHVOHj3rCVWd9am9pR8DoW-wykR3YAGHEiXVs8",
+        "flowToken": "K1PIkC2DMx3nHLOT7QLgHKWlnGzfmIp6TrHKAuTiwyE"
+      },
+      "connections": {
+        "oidc": {
+          "issuer": "https://idp.example.com",
+          "name": "example",
+          "clientId": "app-client",
+          "clientSecret": "test-secret",
+          "redirectUri": "https://app.example.com/login/callback",
+          "authorizationEndpoint": "https://idp.example.com/authorize",
+          "tokenEndpoint": "data:application/json,%7B%22access_token%22%3A%22at%22%2C%22token_type%22%3A%22Bearer%22%2C%22id_token%22%3A%22eyJhbGciOiJFUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2lkcC5leGFtcGxlLmNvbSIsImF1ZCI6ImFwcC1jbGllbnQiLCJzdWIiOiJzdWItb2siLCJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MTcwMDAwMDAwMCwibm9uY2UiOiJwam9MbkVrVzhEdDRFalhzSW14WFhtTEtqSHgxUEJuV2dCZUhSQjkwaUZVIiwiZW1haWwiOiJva0BleGFtcGxlLmNvbSIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJuYW1lIjoiQW5hIn0.Wv5FWfBwg0LEmGKQQ77RJgkxFEGQM1XatdclDD3p9hfVyHTK0ztbthnWZR_EHhJq60CdYssI8HYZS-yW9iSjCQ%22%7D",
+          "jwks": "{\"keys\":[{\"kty\":\"EC\",\"x\":\"HpejALP4I0oGVDqj7Os665_hTNvvJUBwlhu6QcZ0oiI\",\"y\":\"lXacQo8zVoGcbua-SLvrOaUnmsrPNIkZBkS0CJ9mMBg\",\"crv\":\"P-256\",\"kid\":\"k1\",\"use\":\"sig\",\"alg\":\"ES256\"}]}"
+        }
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    }
+  ]
+}

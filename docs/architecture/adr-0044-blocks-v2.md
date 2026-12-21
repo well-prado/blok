@@ -53,7 +53,7 @@ once real apps used them:
   (`password_hash` = `!`, which no password verifies). It never decides *whether* the caller may sign
   in: the step before it does (a code, a link, a provider, a passkey). It is not a route by itself, and
   `blokctl check` users should see it only behind such a step.
-- Sign-in modes are opt-in at eject: `blokctl add block @blok/auth --with code,magic-link,api-keys,totp`
+- Sign-in modes are opt-in at eject: `blokctl add block @blok/auth --with code,magic-link,api-keys,totp,oauth,passkeys`
   (`upgrade block` keeps the features the app already has, so an upgrade adds no route; `memory`
   refuses features). Each mode is workflows plus small block nodes that own its tables:
   **login by code** (`auth/request-code@1`, `auth/verify-code@1`), **magic link**
@@ -70,8 +70,38 @@ once real apps used them:
 - Delivery: the block ejects internal workflows `workflows/auth/deliver-code@1` and `deliver-link@1`
   that render `templates/auth/*.txt`; the app adds the step that sends the message (e-mail, SMS) with
   the provider it uses. In dev the code shows in the step journal.
-- OAuth/OIDC (needs the `identity/*` interfaces of BLOK-73) and passkeys (WebAuthn attestation
-  parsing) are follow-ups; both end in `auth/issue-session@1`, so they add workflows, not token code.
+- **Sign-in with a provider** (`--with oauth`, @blok/auth 3.1): `auth/oauth-start@1`,
+  `auth/oauth-exchange@1`, `auth/oauth-link@1` behind `GET /auth/oauth/start` and
+  `POST /auth/oauth/callback`, for any OpenID Connect provider (issuer discovery) or plain OAuth 2
+  provider (userinfo, GitHub's verified e-mail list) named by the `oidc` connection (the catalog oidc
+  connector's fields plus `redirectUri`; presets `google`, `github`). Authorization code with PKCE
+  S256; the state, a per-browser flow token (HttpOnly `blok_oauth` cookie, 10 minutes, path
+  `/auth/oauth`) and the nonce are kept only as SHA-256 in `blok_auth_oauth_flows`, spent once; the
+  PKCE verifier and nonce are derived from flow token and state, never stored, so neither a database
+  read nor a leaked callback URL finishes a sign-in, and a callback from another browser (login
+  CSRF) is `invalid_state`. With `openid` the id_token is required and checked (RS256/ES256 by the
+  provider's JWKS, refetched once for an unknown `kid`; iss, aud, azp, exp, iat, nonce). An account
+  links by `(provider, subject)` in `blok_auth_identities`, else by e-mail only when the provider
+  verified it (`trustEmail: "false"` turns that off); otherwise `email_not_verified`. The callback is a
+  POST from the app's page at `redirectUri` (as a magic link's page posts its token), so the app
+  decides how to keep the session. The exchange node is the swap point for BLOK-73's
+  `identity/exchange-code`: anything answering `{provider, subject, email, emailVerified}` feeds
+  `oauth-link`. Its token request is declared `network.read`: it changes nothing the app could undo.
+- **Passkeys** (`--with passkeys`, WebAuthn Level 2): `auth/passkey-register-options@1`,
+  `auth/passkey-register@1`, `auth/passkey-login-options@1`, `auth/passkey-verify@1`, routes under
+  `/auth/passkeys` (register for the signed-in user, sign in, list, delete with `db/query@1` /
+  `db/write@1`). A CBOR decoder (definite lengths only), the authenticator-data parser and COSE keys
+  (ES256, EdDSA, RS256 of 2048 bits or more) live in `auth/lib@1` (`webauthn.mjs`) on `node:crypto`
+  alone. Attestation is conveyance `none`: any format is accepted and its statement never trusted.
+  Challenges are single use, 5 minutes, stored hashed (a registration's bound to its user). Checks:
+  clientData type, challenge, origin (one of `BLOK_PUBLIC_WEBAUTHN_ORIGINS`), no `crossOrigin`,
+  rpIdHash of `BLOK_PUBLIC_WEBAUTHN_RP_ID` (both from configuration, never the request), user
+  present (verified when a step asks), the signature over `authenticatorData || SHA-256(clientDataJSON)`,
+  `userHandle` and a growing sign count (both 0 is a counter-less authenticator; else
+  `possible_clone`). Sign-in asks for no e-mail (discoverable credentials), so it never says whether an
+  account exists. Node tests use the WebAuthn vectors of SimpleWebAuthn plus generated RS256/EdDSA ones.
+- `--with api-keys` also lists the user's keys (`GET /auth/api-keys`, `db/query@1`).
+- Tables of 3.1 come in a new migration, `blok_auth_4.sql`.
 - Upgrade from 2.x keeps every user and refresh token: the new migration only adds tables and the
   2.x tables are created `IF NOT EXISTS`.
 

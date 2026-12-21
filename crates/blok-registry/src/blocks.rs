@@ -22,7 +22,7 @@ use crate::layer2::{BlockFile, BlockTemplate};
 /// Built-in modular block catalog (12 official blocks).
 pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
     vec![
-        auth_block_template("3.0.0"),
+        auth_block_template("3.1.0"),
         billing_block_template("3.0.0"),
         notifications_block_template("4.0.0"),
         storage_block_template("1.1.0"),
@@ -123,10 +123,11 @@ macro_rules! auth_files {
 
 /// What `@blok/auth` ejects with the `sql` and `drizzle` adapters: rows in the project database
 /// (`ctx.sql`), tables from its migrations. The optional modes' files are listed in
-/// `block_features` (`--with code,magic-link,api-keys,totp`).
+/// `block_features` (`--with code,magic-link,api-keys,totp,oauth,passkeys`).
 const AUTH_FILES: &[(&str, &str)] = auth_files![
     "migrations/blok_auth.sql",
     "migrations/blok_auth_3.sql",
+    "migrations/blok_auth_4.sql",
     "nodes/v1/auth/lib/module.json",
     "nodes/v1/auth/lib/lib.mjs",
     "nodes/v1/auth/verify-credentials/verify-credentials.contract.json",
@@ -178,6 +179,8 @@ const AUTH_FILES: &[(&str, &str)] = auth_files![
     "nodes/v1/auth/api-key-revoke/api-key-revoke.test.json",
     "workflows/v1/auth/api-key-create/api-key-create.json",
     "workflows/v1/auth/api-key-revoke/api-key-revoke.json",
+    "workflows/v1/auth/api-keys/api-keys.json",
+    "queries/auth/api-keys.sql",
     // --with totp
     "nodes/v1/auth/totp-enroll/totp-enroll.contract.json",
     "nodes/v1/auth/totp-enroll/totp-enroll.mjs",
@@ -187,6 +190,41 @@ const AUTH_FILES: &[(&str, &str)] = auth_files![
     "nodes/v1/auth/totp-challenge/totp-challenge.test.json",
     "workflows/v1/auth/totp-enroll/totp-enroll.json",
     "workflows/v1/auth/totp-confirm/totp-confirm.json",
+    // --with oauth
+    "nodes/v1/auth/lib/oauth.mjs",
+    "nodes/v1/auth/oauth-start/oauth-start.contract.json",
+    "nodes/v1/auth/oauth-start/oauth-start.mjs",
+    "nodes/v1/auth/oauth-start/oauth-start.test.json",
+    "nodes/v1/auth/oauth-exchange/oauth-exchange.contract.json",
+    "nodes/v1/auth/oauth-exchange/oauth-exchange.mjs",
+    "nodes/v1/auth/oauth-exchange/oauth-exchange.test.json",
+    "nodes/v1/auth/oauth-link/oauth-link.contract.json",
+    "nodes/v1/auth/oauth-link/oauth-link.mjs",
+    "nodes/v1/auth/oauth-link/oauth-link.test.json",
+    "workflows/v1/auth/oauth-start/oauth-start.json",
+    "workflows/v1/auth/oauth-callback/oauth-callback.json",
+    // --with passkeys
+    "nodes/v1/auth/lib/webauthn.mjs",
+    "nodes/v1/auth/passkey-register-options/passkey-register-options.contract.json",
+    "nodes/v1/auth/passkey-register-options/passkey-register-options.mjs",
+    "nodes/v1/auth/passkey-register-options/passkey-register-options.test.json",
+    "nodes/v1/auth/passkey-register/passkey-register.contract.json",
+    "nodes/v1/auth/passkey-register/passkey-register.mjs",
+    "nodes/v1/auth/passkey-register/passkey-register.test.json",
+    "nodes/v1/auth/passkey-login-options/passkey-login-options.contract.json",
+    "nodes/v1/auth/passkey-login-options/passkey-login-options.mjs",
+    "nodes/v1/auth/passkey-login-options/passkey-login-options.test.json",
+    "nodes/v1/auth/passkey-verify/passkey-verify.contract.json",
+    "nodes/v1/auth/passkey-verify/passkey-verify.mjs",
+    "nodes/v1/auth/passkey-verify/passkey-verify.test.json",
+    "workflows/v1/auth/passkey-register-options/passkey-register-options.json",
+    "workflows/v1/auth/passkey-register/passkey-register.json",
+    "workflows/v1/auth/passkey-login-options/passkey-login-options.json",
+    "workflows/v1/auth/passkey-login/passkey-login.json",
+    "workflows/v1/auth/passkeys/passkeys.json",
+    "workflows/v1/auth/passkey-delete/passkey-delete.json",
+    "queries/auth/passkeys.sql",
+    "queries/auth/passkey-delete.sql",
 ];
 
 /// The `memory` adapter's files: handlers that open their own SQLite file (`.blok/blocks.sqlite`).
@@ -231,6 +269,7 @@ fn auth_memory_files() -> Vec<(&'static str, &'static str)> {
         // `memory` keeps its own SQLite file: no migration.
         ("migrations/blok_auth.sql", ""),
         ("migrations/blok_auth_3.sql", ""),
+        ("migrations/blok_auth_4.sql", ""),
     ];
     let memory: &[(&str, &str)] = auth_files![
         "memory/nodes/v1/auth/issue-session/issue-session.contract.json",
@@ -251,7 +290,7 @@ fn auth_block_template(version: &str) -> BlockTemplate {
             "@blok/auth",
             "auth",
             version,
-            "Authentication modular block: login, refresh, /auth/me and auth/issue-session@1; --with code,magic-link,api-keys,totp adds those sign-in modes.",
+            "Authentication modular block: login, refresh, /auth/me and auth/issue-session@1; --with code,magic-link,api-keys,totp,oauth,passkeys adds those sign-in modes.",
         ),
         &["memory", "sql", "drizzle"],
         AUTH_FILES,
@@ -1358,10 +1397,10 @@ mod tests {
                 }
             }
         }
-        // sql + drizzle: auth 13 nodes x2; sql: billing, webhooks; notifications 5 nodes;
+        // sql + drizzle: auth 20 nodes x2; sql: billing, webhooks; notifications 5 nodes;
         // sql + nats: queue x2; sql + drizzle: teams x2; ledger 6 nodes x2; audit 5 nodes x2;
         // flags 3 nodes x2; privacy 3 nodes x2.
-        assert_eq!(host_sql_variants, 26 + 2 + 5 + 2 + 2 + 12 + 10 + 6 + 6);
+        assert_eq!(host_sql_variants, 40 + 2 + 5 + 2 + 2 + 12 + 10 + 6 + 6);
     }
 
     #[test]
@@ -1886,7 +1925,7 @@ mod tests {
                     "verify-credentials/",
                     "/refresh/",
                     "profile/",
-                    "login/",
+                    "auth/login/",
                     "/me/",
                 ]
                 .iter()
@@ -1916,7 +1955,7 @@ mod tests {
         assert!(!report.added.iter().any(|p| p.contains("request-code")));
         assert_eq!(
             (report.from_version.as_str(), report.to_version.as_str()),
-            ("1.0.0", "3.0.0")
+            ("1.0.0", "3.1.0")
         );
         assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
         let merged = std::fs::read_to_string(&login).unwrap();

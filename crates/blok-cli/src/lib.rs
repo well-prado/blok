@@ -678,7 +678,7 @@ pub enum BlockAddTarget {
         name: String,
         #[arg(long = "db", default_value = "memory")]
         adapter: String,
-        /// Optional parts of the block, e.g. `--with code,magic-link,api-keys,totp` for @blok/auth.
+        /// Optional parts of the block, e.g. `--with code,magic-link,api-keys,totp,oauth,passkeys` for @blok/auth.
         #[arg(long = "with", value_delimiter = ',')]
         with: Vec<String>,
         #[arg(long)]

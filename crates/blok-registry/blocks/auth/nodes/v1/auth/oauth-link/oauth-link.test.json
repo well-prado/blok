@@ -1,0 +1,62 @@
+{
+  "node": "auth/oauth-link@1",
+  "generate": {
+    "description": "Property inputs: a linked account, accounts with the seeded user's e-mail or a new one, verified or not, with and without createIfMissing.",
+    "type": "object", "additionalProperties": false, "required": ["provider", "subject", "emailVerified"],
+    "properties": {
+      "provider": { "enum": ["google", "github"] },
+      "subject": { "enum": ["sub-ana", "sub-new", "sub-x"] },
+      "email": { "enum": [null, "ana@example.com", "new@example.com", "ANA@example.com"] },
+      "emailVerified": { "type": "boolean" },
+      "createIfMissing": { "enum": [null, true, false] }
+    }
+  },
+  "setup": [
+    { "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_ana', 'ana@example.com', 'scrypt$x$y', '{{ADAPTER}}', '2026-01-01T00:00:00Z'), ('usr_bob', 'bob@example.com', '!', '{{ADAPTER}}', '2026-01-01T00:00:00Z')" },
+    { "sql": "INSERT INTO blok_auth_identities (provider, subject, user_id, email, created_at) VALUES ('google', 'sub-bob', 'usr_bob', 'bob@example.com', 1)" }
+  ],
+  "cases": [
+    {
+      "name": "a linked account finds its user even with another, unverified e-mail",
+      "input": { "provider": "google", "subject": "sub-bob", "email": "bob@new.example", "emailVerified": false },
+      "expect": {
+        "output": { "userId": "usr_bob", "created": false, "linked": false },
+        "sql": [{ "sql": "SELECT last_used_at IS NOT NULL AS used FROM blok_auth_identities WHERE subject = 'sub-bob'", "rows": [{ "used": 1 }] }]
+      }
+    },
+    {
+      "name": "a verified e-mail links the account to the user who has it",
+      "input": { "provider": "google", "subject": "sub-ana", "email": "Ana@Example.com", "emailVerified": true },
+      "expect": {
+        "output": { "userId": "usr_ana", "created": false, "linked": true },
+        "sql": [{ "sql": "SELECT user_id, email FROM blok_auth_identities WHERE provider = 'google' AND subject = 'sub-ana'", "rows": [{ "user_id": "usr_ana", "email": "ana@example.com" }] }]
+      }
+    },
+    {
+      "name": "the same subject at another provider is another account",
+      "input": { "provider": "github", "subject": "sub-ana", "email": "carol@example.com", "emailVerified": true, "createIfMissing": true },
+      "expect": {
+        "output": { "created": true, "linked": true },
+        "sql": [{ "sql": "SELECT password_hash FROM blok_auth_users WHERE email = 'carol@example.com'", "rows": [{ "password_hash": "!" }] }]
+      }
+    },
+    {
+      "name": "an unverified e-mail of an existing user answers email_not_verified and links nothing",
+      "input": { "provider": "github", "subject": "sub-evil", "email": "ana@example.com", "emailVerified": false, "createIfMissing": true },
+      "expect": {
+        "error": "email_not_verified",
+        "sql": [{ "sql": "SELECT COUNT(*) AS n FROM blok_auth_identities WHERE subject = 'sub-evil'", "rows": [{ "n": 0 }] }]
+      }
+    },
+    {
+      "name": "a verified e-mail nobody has, without createIfMissing, answers unknown_user",
+      "input": { "provider": "google", "subject": "sub-dan", "email": "dan@example.com", "emailVerified": true },
+      "expect": { "error": "unknown_user" }
+    },
+    {
+      "name": "an empty subject answers invalid_input",
+      "input": { "provider": "google", "subject": " ", "email": "ana@example.com", "emailVerified": true },
+      "expect": { "error": "invalid_input" }
+    }
+  ]
+}

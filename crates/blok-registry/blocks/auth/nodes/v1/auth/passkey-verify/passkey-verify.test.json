@@ -1,0 +1,476 @@
+{
+  "node": "auth/passkey-verify@1",
+  "generate": {
+    "description": "Property inputs: the real WebAuthn assertion (simplewebauthn, ES256, counter 143 to 144), generated ES256 and RS256 ones, and a replayed one, each under its own seeded challenge.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "rpId",
+      "origins",
+      "credential"
+    ],
+    "properties": {
+      "rpId": {
+        "enum": [
+          "dev.dontneeda.pw"
+        ]
+      },
+      "origins": {
+        "enum": [
+          "https://dev.dontneeda.pw"
+        ]
+      },
+      "credential": {
+        "enum": [
+          {
+            "id": "KEbWNCc7NgaYnUyrNeFGX9_3Y-8oJ3KwzjnaiD1d1LVTxR7v3CaKfCz2Vy_g_MHSh7yJ8yL0Pxg6jo_o0hYiew",
+            "rawId": "KEbWNCc7NgaYnUyrNeFGX9_3Y-8oJ3KwzjnaiD1d1LVTxR7v3CaKfCz2Vy_g_MHSh7yJ8yL0Pxg6jo_o0hYiew",
+            "type": "public-key",
+            "clientExtensionResults": {},
+            "response": {
+              "authenticatorData": "PdxHEOnAiLIp26idVjIguzn3Ipr_RlsKZWsa-5qK-KABAAAAkA==",
+              "clientDataJSON": "eyJjaGFsbGVuZ2UiOiJkRzkwWVd4c2VWVnVhWEYxWlZaaGJIVmxSWFpsY25sVWFXMWwiLCJjbGllbnRFeHRlbnNpb25zIjp7fSwiaGFzaEFsZ29yaXRobSI6IlNIQS0yNTYiLCJvcmlnaW4iOiJodHRwczovL2Rldi5kb250bmVlZGEucHciLCJ0eXBlIjoid2ViYXV0aG4uZ2V0In0=",
+              "signature": "MEUCIQDYXBOpCWSWq2Ll4558GJKD2RoWg958lvJSB_GdeokxogIgWuEVQ7ee6AswQY0OsuQ6y8Ks6jhd45bDx92wjXKs900="
+            }
+          },
+          {
+            "id": "cHJvcDEtY3JlZC0tLS0tLQ",
+            "rawId": "cHJvcDEtY3JlZC0tLS0tLQ",
+            "type": "public-key",
+            "clientExtensionResults": {},
+            "response": {
+              "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoia2F1UUthNzUwT1drRXlFWng0ODFaU1ZiTUVNQjhqTEJBZ0EtbkhJR1poOCIsIm9yaWdpbiI6Imh0dHBzOi8vZGV2LmRvbnRuZWVkYS5wdyIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+              "authenticatorData": "PdxHEOnAiLIp26idVjIguzn3Ipr_RlsKZWsa-5qK-KAFAAAAAA",
+              "signature": "MEYCIQDbJbeQnen29Z--_qghnBLuiyDZ0J-xjiXq7k3VUh7i7gIhAOzeqygXH2PuHV2AiMhGivnolvzzKV96dbj0cnLPQIWD",
+              "userHandle": null
+            }
+          },
+          {
+            "id": "cHJvcDItY3JlZC0tLS0tLQ",
+            "rawId": "cHJvcDItY3JlZC0tLS0tLQ",
+            "type": "public-key",
+            "clientExtensionResults": {},
+            "response": {
+              "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiN0NtMm14cURQdFd4dE9nd0s3cDFWYk5PWkxveXdmdmp1eDVkeEVTaFg5NCIsIm9yaWdpbiI6Imh0dHBzOi8vZGV2LmRvbnRuZWVkYS5wdyIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+              "authenticatorData": "PdxHEOnAiLIp26idVjIguzn3Ipr_RlsKZWsa-5qK-KAFAAAAAw",
+              "signature": "N8kdh3SmcTHvKKz4T8r0kiqYDbotSbAtewKbt2zh0a-AYq02SnvVvLYuRsrORHGleqS3KEIp2h32Nfqmhh-UVK5oVGr90SdPo2V6tszofBhmJF-vRbybpu9rPBlwGKHuTDgWkkpwwk4TA_e6X5KXljogA4t99ywwHSddGaYYs0IygzgE3_I0A2c_H_s4qKaG7U0-HTohYHsrPxcz-ncBcYMtCNBMUk61aF42sDc6-GkE0pZLYrSZQuKhy0pHvMstaqJhlg_kAbF6_SphiKZO5-6qbvvfF66Bdee3ptHSJI7GSEpBojnvqonEB36Kkb4xtE71AInebsx2_U-SSu0tQQ",
+              "userHandle": null
+            }
+          },
+          {
+            "id": "Y2xvbmUtY3JlZC0tLS0tLQ",
+            "rawId": "Y2xvbmUtY3JlZC0tLS0tLQ",
+            "type": "public-key",
+            "clientExtensionResults": {},
+            "response": {
+              "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoibHRJU2tGeDh1ZW9hb0ZGU29DdGc0ZlRfOExrM2k0czRFNHp1TzFJMThJWSIsIm9yaWdpbiI6Imh0dHBzOi8vZGV2LmRvbnRuZWVkYS5wdyIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+              "authenticatorData": "PdxHEOnAiLIp26idVjIguzn3Ipr_RlsKZWsa-5qK-KAFAAAACg",
+              "signature": "MEUCIQDrb9vO_rXhXrVHUK6_JeofXYBnnHNRYAI0DFQbVH_ivwIgIa_FqNQuj_n4-kNgASG45s3kFHqDV2JPJ3DGr19_CZ8",
+              "userHandle": null
+            }
+          }
+        ]
+      }
+    }
+  },
+  "setup": [
+    {
+      "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_ana', 'ana@example.com', '!', '{{ADAPTER}}', '2026-01-01T00:00:00Z'), ('usr_bob', 'bob@example.com', '!', '{{ADAPTER}}', '2026-01-01T00:00:00Z')"
+    },
+    {
+      "sql": "INSERT INTO blok_auth_passkeys (credential_id, user_id, public_key, algorithm, sign_count, transports, name, backed_up, created_at) VALUES ('KEbWNCc7NgaYnUyrNeFGX9_3Y-8oJ3KwzjnaiD1d1LVTxR7v3CaKfCz2Vy_g_MHSh7yJ8yL0Pxg6jo_o0hYiew', 'usr_ana', 'pQECAyYgASFYIIheFp-u6GvFT2LNGovf3ZrT0iFVBsA_76rRysxRG9A1Ilgg8WGeA6hPmnab0HAViUYVRkwTNcN77QBf_RR0dv3lIvQ', -7, 143, '', 'Real', 0, 1), ('cnMtY3JlZC0tLS0tLS0tLQ', 'usr_ana', 'pAEDAzkBACBZAQDOTjHFusVpp1qN0c1RB72YOh5jHWlvu_x0J45X_PO3VqR3iDYKNMNYhcYpFBUVuttGY76uub92S4e_lLSG--EbFCQQtvL83wjHQ0Mktz9aJGixRraleXu43kZWlwIYuXaN1_UwzVcPuGwADMkQHUiPccO2oakR6Y1w1etSW6l107m6SdptETBZgZTEyTVtJMQr1HgakAZHbWUzw-f8Bh80I893buiosNi-P7Yd-9vwJ2TfZPB7jwiGcvnOIxGmFz24E16hILmmiFHNHWFt1FaDpcVfn1aBNXaFOpczUvKtcg4FL-QVGSzijC_-gUYhjACK7Pfs-KGMwgqYkzttRtOxIUMBAAE', -257, 0, '', 'Key', 0, 1), ('ZWQtY3JlZC0tLS0tLS0tLQ', 'usr_ana', 'pAEBAycgBiFYIOTg6IaRGa1i1eTC2CnqiHJvBNn3vdMWnYxF5S2GAb-3', -8, 5, '', 'Key', 0, 1), ('Y2xvbmUtY3JlZC0tLS0tLQ', 'usr_ana', 'pQECAyYgASFYIA-44B0eqeR3ZnPWmSlLaZAK3C0gnygwAcuhqhx4STnZIlgg7HXUDQPbauQw4aVi7iqdb7ljq07M52nwXFSoR7Kl260', -7, 10, '', 'Key', 0, 1), ('ZXMtY3JlZC0tLS0tLS0tLQ', 'usr_ana', 'pQECAyYgASFYIOEmwRbQ5Xo6sccxSYvO4Fh8FpHdMqbwwefwat12SpjwIlggcjK4LyEKCKTqe7Sm5vBNknP2YkFQjATJ9qNg8b6AqP8', -7, 1, '', 'Key', 0, 1), ('cHJvcDEtY3JlZC0tLS0tLQ', 'usr_ana', 'pQECAyYgASFYIBYfvh-3AWj_yVHNQSf276PfVLcqp_fDkHGvLFF30sS1Ilgg1X3e1Mrc4BnYZ6bVE_Ea3Bl6e9nbsVpOGP7-LhDR_nk', -7, 0, '', 'Key', 0, 1), ('cHJvcDItY3JlZC0tLS0tLQ', 'usr_ana', 'pAEDAzkBACBZAQC2rttdlFGlF_HX2wmeTdkBGysuFh4kXIBy8cFwq3U71D5Z8gDCuP6U3acucqe9o5tFVFyuibo47GihyxDqbMxBYHyewfdoZK4HP-Tg2H9Tcj0Z-zwwwZ4VseYA231gJyw9i80dXT185SG5GjRCuLO9kmfpOcSvM0xaUX-pmfZXFvIkhjVlpghyxKaTBrnY6f9iTgMgCDHMdmx6Xq5sf9vC18Np-rbdc7YOK5vDQ1efH4PsC-Pb66L4nD8_09YN0KI69Cp3n37B7z67PnkOTfROmWg-yyXe1YQ4Uq78kQKirb_PX3HI4ZouPSqTm7huPvz3d3h-mcX6NbYY06Ar0FIPIUMBAAE', -257, 0, '', 'Key', 0, 1)"
+    },
+    {
+      "sql": "INSERT INTO blok_auth_webauthn_challenges (challenge_hash, purpose, user_id, expires_at, created_at) VALUES ('2169d03c20adb1347383f1e33843421017ea4d96198b9842730101c749b5d6f3', 'login', NULL, 4102444800, 1), ('89d2e4e5bfa06797bec27f9f4662b872b16bb0916e3fecd1c008ecd4c3546671', 'login', NULL, 4102444800, 1), ('afa147fe6325ca2b3f124f06ffd7ae568a2361c5e90df7495211002106dc74ee', 'login', NULL, 4102444800, 1), ('3cb6cafbd2e3781dc705cdf38eaa7401fb2dc69da2c943bcf890f984cbc12971', 'login', NULL, 4102444800, 1), ('0d136c8d804e667f5ad507bf7bd5647df0ee5bf61eeef0327a55c6e610c73354', 'login', NULL, 4102444800, 1), ('5a98841cb8c28a6e28d36e1c8b494fdc61a550126976656e36c231b1f684e6f8', 'login', NULL, 4102444800, 1), ('31d4a0688ffae41e16ad67b39be32ac4492d3d1f8a244ecb44395ab09150cb7f', 'login', NULL, 4102444800, 1), ('9802ab5571137d2e95db43fd21b078148fb1fb3735d970fd1696fca2ba111997', 'login', NULL, 4102444800, 1), ('1788e8b9152aa11833fc02806b51a81ffafaccf64edcfca7a06c0eb74854c287', 'login', NULL, 4102444800, 1), ('e74488d6b5e5d84fd5487c3c1ad8ee35bade1aa4b26baf3360717de4f09168e1', 'login', NULL, 4102444800, 1), ('a85706e38f22f5c34887014a92057247464aec48a7bd46dbf2ec105ab3999182', 'login', NULL, 4102444800, 1), ('6a4160953fca67ab8bc02b8158995353c1ad04f2feb8488dd61a8d3eb5362ca6', 'login', NULL, 4102444800, 1), ('522691652df518c37d6bdcea9a3d14dc82ac8f07f8616ac131e7250a6c9675d8', 'login', NULL, 4102444800, 1), ('6dc1662eedb1328075cfc7a967671a6cbff6b17f6d2ca18d2a2bc43c1563e54d', 'login', NULL, 4102444800, 1), ('70bf7fbf25767fea92293dedc5dd218672b7c3e74999e63dfab5a4494625667e', 'login', NULL, 1, 1), ('2610cdfe9180960e7c2921a4345baf7302ce7d9b4d88356bfac85fbe84ba82f1', 'register', 'usr_ana', 4102444800, 1)"
+    }
+  ],
+  "cases": [
+    {
+      "name": "a real passkey assertion (ES256) signs in its user and records the new count",
+      "input": {
+        "rpId": "dev.dontneeda.pw",
+        "origins": "https://other.example, https://dev.dontneeda.pw",
+        "credential": {
+          "id": "KEbWNCc7NgaYnUyrNeFGX9_3Y-8oJ3KwzjnaiD1d1LVTxR7v3CaKfCz2Vy_g_MHSh7yJ8yL0Pxg6jo_o0hYiew",
+          "rawId": "KEbWNCc7NgaYnUyrNeFGX9_3Y-8oJ3KwzjnaiD1d1LVTxR7v3CaKfCz2Vy_g_MHSh7yJ8yL0Pxg6jo_o0hYiew",
+          "type": "public-key",
+          "clientExtensionResults": {},
+          "response": {
+            "authenticatorData": "PdxHEOnAiLIp26idVjIguzn3Ipr_RlsKZWsa-5qK-KABAAAAkA==",
+            "clientDataJSON": "eyJjaGFsbGVuZ2UiOiJkRzkwWVd4c2VWVnVhWEYxWlZaaGJIVmxSWFpsY25sVWFXMWwiLCJjbGllbnRFeHRlbnNpb25zIjp7fSwiaGFzaEFsZ29yaXRobSI6IlNIQS0yNTYiLCJvcmlnaW4iOiJodHRwczovL2Rldi5kb250bmVlZGEucHciLCJ0eXBlIjoid2ViYXV0aG4uZ2V0In0=",
+            "signature": "MEUCIQDYXBOpCWSWq2Ll4558GJKD2RoWg958lvJSB_GdeokxogIgWuEVQ7ee6AswQY0OsuQ6y8Ks6jhd45bDx92wjXKs900="
+          }
+        }
+      },
+      "expect": {
+        "output": {
+          "userId": "usr_ana",
+          "credentialId": "KEbWNCc7NgaYnUyrNeFGX9_3Y-8oJ3KwzjnaiD1d1LVTxR7v3CaKfCz2Vy_g_MHSh7yJ8yL0Pxg6jo_o0hYiew",
+          "signCount": 144
+        },
+        "sql": [
+          {
+            "sql": "SELECT sign_count FROM blok_auth_passkeys WHERE credential_id = $1",
+            "params": [
+              "KEbWNCc7NgaYnUyrNeFGX9_3Y-8oJ3KwzjnaiD1d1LVTxR7v3CaKfCz2Vy_g_MHSh7yJ8yL0Pxg6jo_o0hYiew"
+            ],
+            "rows": [
+              {
+                "sign_count": 144
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "the same assertion again answers invalid_challenge",
+      "input": {
+        "rpId": "dev.dontneeda.pw",
+        "origins": "https://other.example, https://dev.dontneeda.pw",
+        "credential": {
+          "id": "KEbWNCc7NgaYnUyrNeFGX9_3Y-8oJ3KwzjnaiD1d1LVTxR7v3CaKfCz2Vy_g_MHSh7yJ8yL0Pxg6jo_o0hYiew",
+          "rawId": "KEbWNCc7NgaYnUyrNeFGX9_3Y-8oJ3KwzjnaiD1d1LVTxR7v3CaKfCz2Vy_g_MHSh7yJ8yL0Pxg6jo_o0hYiew",
+          "type": "public-key",
+          "clientExtensionResults": {},
+          "response": {
+            "authenticatorData": "PdxHEOnAiLIp26idVjIguzn3Ipr_RlsKZWsa-5qK-KABAAAAkA==",
+            "clientDataJSON": "eyJjaGFsbGVuZ2UiOiJkRzkwWVd4c2VWVnVhWEYxWlZaaGJIVmxSWFpsY25sVWFXMWwiLCJjbGllbnRFeHRlbnNpb25zIjp7fSwiaGFzaEFsZ29yaXRobSI6IlNIQS0yNTYiLCJvcmlnaW4iOiJodHRwczovL2Rldi5kb250bmVlZGEucHciLCJ0eXBlIjoid2ViYXV0aG4uZ2V0In0=",
+            "signature": "MEUCIQDYXBOpCWSWq2Ll4558GJKD2RoWg958lvJSB_GdeokxogIgWuEVQ7ee6AswQY0OsuQ6y8Ks6jhd45bDx92wjXKs900="
+          }
+        }
+      },
+      "expect": {
+        "error": "invalid_challenge"
+      }
+    },
+    {
+      "name": "an RS256 passkey of an authenticator without a counter (0 and 0) signs in",
+      "input": {
+        "rpId": "dev.dontneeda.pw",
+        "origins": "https://other.example, https://dev.dontneeda.pw",
+        "credential": {
+          "id": "cnMtY3JlZC0tLS0tLS0tLQ",
+          "rawId": "cnMtY3JlZC0tLS0tLS0tLQ",
+          "type": "public-key",
+          "clientExtensionResults": {},
+          "response": {
+            "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiZDcwS1RTRzlPaW9KVDFWMEdiYkxaMHZMYzZhMV9LWVlDc2pwbVFudVRtMCIsIm9yaWdpbiI6Imh0dHBzOi8vZGV2LmRvbnRuZWVkYS5wdyIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+            "authenticatorData": "PdxHEOnAiLIp26idVjIguzn3Ipr_RlsKZWsa-5qK-KAFAAAAAA",
+            "signature": "d286eytZiafGhB5KY2c6RkE_wFQEXfUdEABb4fPk5clXfEzp6qI84Q2v8q6YBBblunFAml1EUIIgtBSsbH1TqWBj3GNr7LT3SVf5V8NUMq1iC15mLrgVlLM5gdR30Ok2nBlfjI3jYrtplfcIIkW8VcMSShc9c5LNCwGPf32SZu8GyUwcp4g3yiTlds1UUeiIKiXU9uwvDmfNMnZmxj8vRgLJIr2z9hRB2oOKCBIh-hAAGhz5ZINg523IDWpTC-tMFa04hfsVToEnaYt01RbgufH3G0P0uWEyEU9L8ZxpL6DruZ_2CazbPmAp_lv3U16M8ROe9JSFT2raUrp77co_nQ",
+            "userHandle": null
+          }
+        }
+      },
+      "expect": {
+        "output": {
+          "userId": "usr_ana",
+          "signCount": 0,
+          "userVerified": true
+        }
+      }
+    },
+    {
+      "name": "an EdDSA passkey with its userHandle signs in",
+      "input": {
+        "rpId": "dev.dontneeda.pw",
+        "origins": "https://other.example, https://dev.dontneeda.pw",
+        "credential": {
+          "id": "ZWQtY3JlZC0tLS0tLS0tLQ",
+          "rawId": "ZWQtY3JlZC0tLS0tLS0tLQ",
+          "type": "public-key",
+          "clientExtensionResults": {},
+          "response": {
+            "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiYXZsNW9VVTRZTVpsVUxlY3owbFNmMkdMRmI0RW5xZTRnZmdnOTFmZkpUbyIsIm9yaWdpbiI6Imh0dHBzOi8vZGV2LmRvbnRuZWVkYS5wdyIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+            "authenticatorData": "PdxHEOnAiLIp26idVjIguzn3Ipr_RlsKZWsa-5qK-KAFAAAABg",
+            "signature": "WOwfP4zASlGvnR7eMoKiEb5pD-vIuGygk2HaznF0oPan6qZYw-QcBGtlXFSDotGdWZIkq2KEiJdlouMrN7DcBw",
+            "userHandle": "dXNyX2FuYQ"
+          }
+        }
+      },
+      "expect": {
+        "output": {
+          "userId": "usr_ana",
+          "signCount": 6
+        }
+      }
+    },
+    {
+      "name": "a counter that did not grow answers possible_clone",
+      "input": {
+        "rpId": "dev.dontneeda.pw",
+        "origins": "https://other.example, https://dev.dontneeda.pw",
+        "credential": {
+          "id": "Y2xvbmUtY3JlZC0tLS0tLQ",
+          "rawId": "Y2xvbmUtY3JlZC0tLS0tLQ",
+          "type": "public-key",
+          "clientExtensionResults": {},
+          "response": {
+            "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoibHRJU2tGeDh1ZW9hb0ZGU29DdGc0ZlRfOExrM2k0czRFNHp1TzFJMThJWSIsIm9yaWdpbiI6Imh0dHBzOi8vZGV2LmRvbnRuZWVkYS5wdyIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+            "authenticatorData": "PdxHEOnAiLIp26idVjIguzn3Ipr_RlsKZWsa-5qK-KAFAAAACg",
+            "signature": "MEUCIQDrb9vO_rXhXrVHUK6_JeofXYBnnHNRYAI0DFQbVH_ivwIgIa_FqNQuj_n4-kNgASG45s3kFHqDV2JPJ3DGr19_CZ8",
+            "userHandle": null
+          }
+        }
+      },
+      "expect": {
+        "error": "possible_clone",
+        "sql": [
+          {
+            "sql": "SELECT sign_count FROM blok_auth_passkeys WHERE credential_id = $1",
+            "params": [
+              "Y2xvbmUtY3JlZC0tLS0tLQ"
+            ],
+            "rows": [
+              {
+                "sign_count": 10
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a tampered signature answers invalid_credential",
+      "input": {
+        "rpId": "dev.dontneeda.pw",
+        "origins": "https://other.example, https://dev.dontneeda.pw",
+        "credential": {
+          "id": "ZXMtY3JlZC0tLS0tLS0tLQ",
+          "rawId": "ZXMtY3JlZC0tLS0tLS0tLQ",
+          "type": "public-key",
+          "clientExtensionResults": {},
+          "response": {
+            "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiNGNNMDBfbXZHMkRndExfbHdkZVdZZTRreVBxaDZjMnhoTkVJTldRLU1iVSIsIm9yaWdpbiI6Imh0dHBzOi8vZGV2LmRvbnRuZWVkYS5wdyIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+            "authenticatorData": "PdxHEOnAiLIp26idVjIguzn3Ipr_RlsKZWsa-5qK-KAFAAAAAg",
+            "signature": "MEUCIAeTP4RyPmy0kmM-a2LXC3qv1na2D0TX1l0cVL7T-f5_AiEAyk_2SEL_PEIiujgNbHcRm-jdPRSw_DRx69nVI_VdwV0",
+            "userHandle": null
+          }
+        }
+      },
+      "expect": {
+        "error": "invalid_credential"
+      }
+    },
+    {
+      "name": "another origin answers invalid_credential",
+      "input": {
+        "rpId": "dev.dontneeda.pw",
+        "origins": "https://other.example, https://dev.dontneeda.pw",
+        "credential": {
+          "id": "ZXMtY3JlZC0tLS0tLS0tLQ",
+          "rawId": "ZXMtY3JlZC0tLS0tLS0tLQ",
+          "type": "public-key",
+          "clientExtensionResults": {},
+          "response": {
+            "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiUzk1QS1BV0NRSG1Kb3h5RFh0dDVZMjhPRGY0Z3RxLS1UejRlTlRyVWVjNCIsIm9yaWdpbiI6Imh0dHBzOi8vZXZpbC5leGFtcGxlIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ",
+            "authenticatorData": "PdxHEOnAiLIp26idVjIguzn3Ipr_RlsKZWsa-5qK-KAFAAAAAg",
+            "signature": "MEUCIQC0kNd5-m1HPbqsXaiebl9d0rkv6fPJZt8TNfaZrtpnlQIga0BefaWvLthXK_ZkMB6RLt_m277n8CU3r1zeYqrYcSk",
+            "userHandle": null
+          }
+        }
+      },
+      "expect": {
+        "error": "invalid_credential"
+      }
+    },
+    {
+      "name": "an assertion for another site (rpIdHash) answers invalid_credential",
+      "input": {
+        "rpId": "dev.dontneeda.pw",
+        "origins": "https://other.example, https://dev.dontneeda.pw",
+        "credential": {
+          "id": "ZXMtY3JlZC0tLS0tLS0tLQ",
+          "rawId": "ZXMtY3JlZC0tLS0tLS0tLQ",
+          "type": "public-key",
+          "clientExtensionResults": {},
+          "response": {
+            "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoidnFzYzBqVC1ZY0FfYXA2aEJRRFlNTHJoOExMWXJKM0F1NHFoNXZ3M01WdyIsIm9yaWdpbiI6Imh0dHBzOi8vZGV2LmRvbnRuZWVkYS5wdyIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+            "authenticatorData": "nBgN4M1pnueIl8R8_bPn7h11kG4xt3RqR0fepTaQmDcFAAAAAg",
+            "signature": "MEYCIQD0cFsKcGvbP0DvOHEGHfCv5htm4lNPeORYU6pn46XgkgIhAO2DQoC1YZcDZje7P3mtJtE8B2UzKdEq93283WX9Pi5t",
+            "userHandle": null
+          }
+        }
+      },
+      "expect": {
+        "error": "invalid_credential"
+      }
+    },
+    {
+      "name": "no user-present flag answers invalid_credential",
+      "input": {
+        "rpId": "dev.dontneeda.pw",
+        "origins": "https://other.example, https://dev.dontneeda.pw",
+        "credential": {
+          "id": "ZXMtY3JlZC0tLS0tLS0tLQ",
+          "rawId": "ZXMtY3JlZC0tLS0tLS0tLQ",
+          "type": "public-key",
+          "clientExtensionResults": {},
+          "response": {
+            "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiXy1EQ3RxTUJnOGNzaXpQRnhaOG14dFc1b045V2dOUkhOVVVaTG90SnJkdyIsIm9yaWdpbiI6Imh0dHBzOi8vZGV2LmRvbnRuZWVkYS5wdyIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+            "authenticatorData": "PdxHEOnAiLIp26idVjIguzn3Ipr_RlsKZWsa-5qK-KAEAAAAAg",
+            "signature": "MEUCIQDigWMn3lvjVdctMnQNM4OahvSOKHvduhF0LbbuR-y3tgIgH4FPkXNjMyiIo3PxiBpJahyzo7ZtRoDXSKaCYpYZI9Q",
+            "userHandle": null
+          }
+        }
+      },
+      "expect": {
+        "error": "invalid_credential"
+      }
+    },
+    {
+      "name": "user verification required but not done answers invalid_credential",
+      "input": {
+        "rpId": "dev.dontneeda.pw",
+        "origins": "https://other.example, https://dev.dontneeda.pw",
+        "credential": {
+          "id": "ZXMtY3JlZC0tLS0tLS0tLQ",
+          "rawId": "ZXMtY3JlZC0tLS0tLS0tLQ",
+          "type": "public-key",
+          "clientExtensionResults": {},
+          "response": {
+            "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiOWVaZUU0VHppbkxQZ3RyaF9mY2FBRXE2YVRTMWZFbVRib1l3ZWdTTU9TMCIsIm9yaWdpbiI6Imh0dHBzOi8vZGV2LmRvbnRuZWVkYS5wdyIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+            "authenticatorData": "PdxHEOnAiLIp26idVjIguzn3Ipr_RlsKZWsa-5qK-KABAAAAAg",
+            "signature": "MEQCIAg-XSWgKboA5X4a3R9OtF1gW5Ssjm_DGrPM_44uEh0GAiBA9glGEZPwNx41cSnfwkAHazYZFZHitZdiFJJmHkTz0Q",
+            "userHandle": null
+          }
+        },
+        "requireUserVerification": true
+      },
+      "expect": {
+        "error": "invalid_credential"
+      }
+    },
+    {
+      "name": "a userHandle of another user answers invalid_credential",
+      "input": {
+        "rpId": "dev.dontneeda.pw",
+        "origins": "https://other.example, https://dev.dontneeda.pw",
+        "credential": {
+          "id": "ZXMtY3JlZC0tLS0tLS0tLQ",
+          "rawId": "ZXMtY3JlZC0tLS0tLS0tLQ",
+          "type": "public-key",
+          "clientExtensionResults": {},
+          "response": {
+            "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoidWE1MFE4WGZacFpYVUx5Z05KSHlDUHA0RGFuTkRZQi03Y19DSzJkZWZ5TSIsIm9yaWdpbiI6Imh0dHBzOi8vZGV2LmRvbnRuZWVkYS5wdyIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+            "authenticatorData": "PdxHEOnAiLIp26idVjIguzn3Ipr_RlsKZWsa-5qK-KAFAAAAAg",
+            "signature": "MEYCIQDtUPvEcv8a8539HtJXkw9QxPVltPsbEnX7EmdiNOP7TwIhAPiHJvwTvLiBk1-dB9wUkmrVOooBG-eHLaNoO5DFqlde",
+            "userHandle": "dXNyX2JvYg"
+          }
+        }
+      },
+      "expect": {
+        "error": "invalid_credential"
+      }
+    },
+    {
+      "name": "a registration answer (webauthn.create) answers invalid_credential",
+      "input": {
+        "rpId": "dev.dontneeda.pw",
+        "origins": "https://other.example, https://dev.dontneeda.pw",
+        "credential": {
+          "id": "ZXMtY3JlZC0tLS0tLS0tLQ",
+          "rawId": "ZXMtY3JlZC0tLS0tLS0tLQ",
+          "type": "public-key",
+          "clientExtensionResults": {},
+          "response": {
+            "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiQU5ZQnBVQXFmZVh1MnpuT1pmZnhEWTVWcFRBUnl1RlhtUVVnZ2U2aVNoNCIsIm9yaWdpbiI6Imh0dHBzOi8vZGV2LmRvbnRuZWVkYS5wdyIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+            "authenticatorData": "PdxHEOnAiLIp26idVjIguzn3Ipr_RlsKZWsa-5qK-KAFAAAAAg",
+            "signature": "MEUCIDHqmQCeFQRnk_jwfdDemOlKgkvxuA2jqP2ZohYsFYYTAiEA1_fF1-jOZw1uuUunDwr2Zzw9kN-hXxZoDiMwFqr0biU",
+            "userHandle": null
+          }
+        }
+      },
+      "expect": {
+        "error": "invalid_credential"
+      }
+    },
+    {
+      "name": "a credential never registered answers unknown_credential",
+      "input": {
+        "rpId": "dev.dontneeda.pw",
+        "origins": "https://other.example, https://dev.dontneeda.pw",
+        "credential": {
+          "id": "bmV2ZXItcmVnaXN0ZXJlZA",
+          "rawId": "bmV2ZXItcmVnaXN0ZXJlZA",
+          "type": "public-key",
+          "clientExtensionResults": {},
+          "response": {
+            "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoib3J3NkpkdnhyYXZVOExZMjVKWHA3RnNhZ01RTUVEU0dzSkowR2JKZk14WSIsIm9yaWdpbiI6Imh0dHBzOi8vZGV2LmRvbnRuZWVkYS5wdyIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+            "authenticatorData": "PdxHEOnAiLIp26idVjIguzn3Ipr_RlsKZWsa-5qK-KAFAAAAAQ",
+            "signature": "MEQCIEh-92EyZ7I-e8Lqbtxu772wyfKcNC5jLfkUpFtvvPAKAiAxKzPexLfaDHSdLTw7_CbMbmcrvLRWlLTgYJRZJNgKXA",
+            "userHandle": null
+          }
+        }
+      },
+      "expect": {
+        "error": "unknown_credential"
+      }
+    },
+    {
+      "name": "an expired challenge answers invalid_challenge",
+      "input": {
+        "rpId": "dev.dontneeda.pw",
+        "origins": "https://other.example, https://dev.dontneeda.pw",
+        "credential": {
+          "id": "ZXMtY3JlZC0tLS0tLS0tLQ",
+          "rawId": "ZXMtY3JlZC0tLS0tLS0tLQ",
+          "type": "public-key",
+          "clientExtensionResults": {},
+          "response": {
+            "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoidmpCMlZCcEU0c0FuV29ic2ZEdnlaLTVsdGdEejhLYWFVaWVZN29GZDVSOCIsIm9yaWdpbiI6Imh0dHBzOi8vZGV2LmRvbnRuZWVkYS5wdyIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+            "authenticatorData": "PdxHEOnAiLIp26idVjIguzn3Ipr_RlsKZWsa-5qK-KAFAAAAAg",
+            "signature": "MEUCIDiaTO8iSWam5ODcpzg2T4AJR9Zm-wbBWMo8l1YjDSRwAiEArPvmv51BpfuQLUpBcHuviRqvQxhVLNaZ5BcPyrah1dk",
+            "userHandle": null
+          }
+        }
+      },
+      "expect": {
+        "error": "invalid_challenge"
+      }
+    },
+    {
+      "name": "a registration challenge answers invalid_challenge",
+      "input": {
+        "rpId": "dev.dontneeda.pw",
+        "origins": "https://other.example, https://dev.dontneeda.pw",
+        "credential": {
+          "id": "ZXMtY3JlZC0tLS0tLS0tLQ",
+          "rawId": "ZXMtY3JlZC0tLS0tLS0tLQ",
+          "type": "public-key",
+          "clientExtensionResults": {},
+          "response": {
+            "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiRk5URlVyaTVISkF5MS1xajFXQUhoZVc5d1pzbjN6VDZhV3JFWWNEM0FCTSIsIm9yaWdpbiI6Imh0dHBzOi8vZGV2LmRvbnRuZWVkYS5wdyIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+            "authenticatorData": "PdxHEOnAiLIp26idVjIguzn3Ipr_RlsKZWsa-5qK-KAFAAAAAg",
+            "signature": "MEYCIQCZnVZTtKxkQe7oLLKxn3FGBLoc0S-ZGGrhZ5dGl_rNGgIhAKwiC59O6lAiNuykLEYHt0Dd4F1Wpa7atZ-FZoRG_BkW",
+            "userHandle": null
+          }
+        }
+      },
+      "expect": {
+        "error": "invalid_challenge"
+      }
+    },
+    {
+      "name": "no origins answer not_configured",
+      "input": {
+        "rpId": "dev.dontneeda.pw",
+        "origins": " ",
+        "credential": {
+          "id": "KEbWNCc7NgaYnUyrNeFGX9_3Y-8oJ3KwzjnaiD1d1LVTxR7v3CaKfCz2Vy_g_MHSh7yJ8yL0Pxg6jo_o0hYiew",
+          "rawId": "KEbWNCc7NgaYnUyrNeFGX9_3Y-8oJ3KwzjnaiD1d1LVTxR7v3CaKfCz2Vy_g_MHSh7yJ8yL0Pxg6jo_o0hYiew",
+          "type": "public-key",
+          "clientExtensionResults": {},
+          "response": {
+            "authenticatorData": "PdxHEOnAiLIp26idVjIguzn3Ipr_RlsKZWsa-5qK-KABAAAAkA==",
+            "clientDataJSON": "eyJjaGFsbGVuZ2UiOiJkRzkwWVd4c2VWVnVhWEYxWlZaaGJIVmxSWFpsY25sVWFXMWwiLCJjbGllbnRFeHRlbnNpb25zIjp7fSwiaGFzaEFsZ29yaXRobSI6IlNIQS0yNTYiLCJvcmlnaW4iOiJodHRwczovL2Rldi5kb250bmVlZGEucHciLCJ0eXBlIjoid2ViYXV0aG4uZ2V0In0=",
+            "signature": "MEUCIQDYXBOpCWSWq2Ll4558GJKD2RoWg958lvJSB_GdeokxogIgWuEVQ7ee6AswQY0OsuQ6y8Ks6jhd45bDx92wjXKs900="
+          }
+        }
+      },
+      "expect": {
+        "error": "not_configured"
+      }
+    }
+  ]
+}

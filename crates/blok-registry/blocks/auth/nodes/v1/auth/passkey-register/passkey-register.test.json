@@ -1,0 +1,493 @@
+{
+  "node": "auth/passkey-register@1",
+  "generate": {
+    "description": "Property inputs: the real WebAuthn vector (simplewebauthn's attestation none), two generated ones (EdDSA, ES256) and a weak RSA key, each under its own seeded challenge.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "userId",
+      "rpId",
+      "origins",
+      "credential"
+    ],
+    "properties": {
+      "userId": {
+        "enum": [
+          "usr_ana"
+        ]
+      },
+      "rpId": {
+        "enum": [
+          "dev.dontneeda.pw"
+        ]
+      },
+      "origins": {
+        "enum": [
+          "https://dev.dontneeda.pw"
+        ]
+      },
+      "credential": {
+        "enum": [
+          {
+            "id": "AdKXJEch1aV5Wo7bj7qLHskVY4OoNaj9qu8TPdJ7kSAgUeRxWNngXlcNIGt4gexZGKVGcqZpqqWordXb_he1izY",
+            "rawId": "AdKXJEch1aV5Wo7bj7qLHskVY4OoNaj9qu8TPdJ7kSAgUeRxWNngXlcNIGt4gexZGKVGcqZpqqWordXb_he1izY",
+            "type": "public-key",
+            "clientExtensionResults": {},
+            "response": {
+              "attestationObject": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVjFPdxHEOnAiLIp26idVjIguzn3Ipr_RlsKZWsa-5qK-KBFAAAAAAAAAAAAAAAAAAAAAAAAAAAAQQHSlyRHIdWleVqO24-6ix7JFWODqDWo_arvEz3Se5EgIFHkcVjZ4F5XDSBreIHsWRilRnKmaaqlqK3V2_4XtYs2pQECAyYgASFYID5PQTZQQg6haZFQWFzqfAOyQ_ENsMH8xxQ4GRiNPsqrIlggU8IVUOV8qpgk_Jh-OTaLuZL52KdX1fTht07X4DiQPow",
+              "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiYUVWalkxQlhkWHBwVURBd1NEQndOV2Q0YURKZmRUVmZVRU0wVG1WWloyUSIsIm9yaWdpbiI6Imh0dHBzOlwvXC9kZXYuZG9udG5lZWRhLnB3IiwiYW5kcm9pZFBhY2thZ2VOYW1lIjoib3JnLm1vemlsbGEuZmlyZWZveCJ9",
+              "transports": []
+            }
+          },
+          {
+            "id": "CVyMxu93QuifhjYRyeIWqw",
+            "rawId": "CVyMxu93QuifhjYRyeIWqw",
+            "type": "public-key",
+            "clientExtensionResults": {},
+            "response": {
+              "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiWmdoREF6X1NQUWhjcjRMdXNUczFlbFhVYzdyS2pLVTFrbmlJMEZpbkVxZyIsIm9yaWdpbiI6Imh0dHBzOi8vZGV2LmRvbnRuZWVkYS5wdyIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+              "attestationObject": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YViUPdxHEOnAiLIp26idVjIguzn3Ipr_RlsKZWsa-5qK-KBFAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAlcjMbvd0Lon4Y2EcniFqulAQIDJiABIVgg4SbBFtDlejqxxzFJi87gWHwWkd0ypvDB5_Bq3XZKmPAiWCByMrgvIQoIpOp7tKbm8E2Sc_ZiQVCMBMn2o2DxvoCo_w",
+              "transports": [
+                "internal"
+              ]
+            }
+          },
+          {
+            "id": "adltg8o66bhqU_i38xaSAw",
+            "rawId": "adltg8o66bhqU_i38xaSAw",
+            "type": "public-key",
+            "clientExtensionResults": {},
+            "response": {
+              "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoieng3U2ItaDZSek9vTndRS3hsV1hySmpoaVN3bkZmUU1GdjZwLWxlQmVyVSIsIm9yaWdpbiI6Imh0dHBzOi8vZGV2LmRvbnRuZWVkYS5wdyIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+              "attestationObject": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVhxPdxHEOnAiLIp26idVjIguzn3Ipr_RlsKZWsa-5qK-KBFAAAAAAAAAAAAAAAAAAAAAAAAAAAAEGnZbYPKOum4alP4t_MWkgOkAQEDJyAGIVggUK-oDjM53FjVyG3KGhhVYpZ3EjXIzqJdVYyOrZs_1vA",
+              "transports": [
+                "internal"
+              ]
+            }
+          },
+          {
+            "id": "kPwENOSJpMsPJcC0LeB6wQ",
+            "rawId": "kPwENOSJpMsPJcC0LeB6wQ",
+            "type": "public-key",
+            "clientExtensionResults": {},
+            "response": {
+              "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoienFvTVZVMEd3SkFZR1hxZUZGcmthdUZQQmZsZGxIem56d0FwdGtnT0k3USIsIm9yaWdpbiI6Imh0dHBzOi8vZGV2LmRvbnRuZWVkYS5wdyIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+              "attestationObject": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVjWPdxHEOnAiLIp26idVjIguzn3Ipr_RlsKZWsa-5qK-KBFAAAAAAAAAAAAAAAAAAAAAAAAAAAAEJD8BDTkiaTLDyXAtC3gesGkAQMDOQEAIFiAtcOpE_9C1HxRM3aVprfiyiAUUjIRJ1nQ1ZUgy7MeIkxFhXN0Y6rWAu6RDz8NJzjm0bOKelciRnFyHJmSU2q2NAlZfuenY_koO_0yKedVaFQKbC6uoOm2mHnRPL11MMH2zKlEhmiqldZH8UZnBr3JCB1bO2wrEF_KAyMSGzsu7y0hQwEAAQ",
+              "transports": [
+                "internal"
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "setup": [
+    {
+      "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_ana', 'ana@example.com', '!', '{{ADAPTER}}', '2026-01-01T00:00:00Z'), ('usr_bob', 'bob@example.com', '!', '{{ADAPTER}}', '2026-01-01T00:00:00Z')"
+    },
+    {
+      "sql": "INSERT INTO blok_auth_webauthn_challenges (challenge_hash, purpose, user_id, expires_at, created_at) VALUES ('3b9075966bd1f9ec504958d7f71343b5405b380b425fe3253cf35a833bf032d8', 'register', 'usr_ana', 4102444800, 1), ('89d2e4e5bfa06797bec27f9f4662b872b16bb0916e3fecd1c008ecd4c3546671', 'register', 'usr_ana', 4102444800, 1), ('afa147fe6325ca2b3f124f06ffd7ae568a2361c5e90df7495211002106dc74ee', 'register', 'usr_ana', 4102444800, 1), ('38fd1d5588cdb08212d20c80ab923bd85a0cb12a4d7e2f316b278d1b979a82ee', 'register', 'usr_ana', 4102444800, 1), ('9802ab5571137d2e95db43fd21b078148fb1fb3735d970fd1696fca2ba111997', 'register', 'usr_ana', 4102444800, 1), ('5a98841cb8c28a6e28d36e1c8b494fdc61a550126976656e36c231b1f684e6f8', 'register', 'usr_ana', 4102444800, 1), ('31d4a0688ffae41e16ad67b39be32ac4492d3d1f8a244ecb44395ab09150cb7f', 'register', 'usr_ana', 4102444800, 1), ('a85706e38f22f5c34887014a92057247464aec48a7bd46dbf2ec105ab3999182', 'register', 'usr_ana', 4102444800, 1), ('891457104e9eeba518b61c48a5f58bb52be32ffb4218822e7d6539e7945f968e', 'register', 'usr_ana', 4102444800, 1), ('e60aedbe88def1e8ca67dc1fb97ad08a129f28c1576ea03961c6101cfc0c2875', 'register', 'usr_ana', 4102444800, 1), ('5b024de3e01a2771750a61707c2222d90424ad24f8538f7cb5dc5da472feee02', 'register', 'usr_ana', 4102444800, 1), ('cad01186be321aeaa5cb0d4223a72e7eb323db40a02ca9c2ce1c3c3073772db8', 'register', 'usr_ana', 4102444800, 1), ('70bf7fbf25767fea92293dedc5dd218672b7c3e74999e63dfab5a4494625667e', 'register', 'usr_ana', 1, 1), ('b08d58aa9c72b8857a438f782391826b9ce6a82e3dcfb7d160a03439163972ed', 'register', 'usr_bob', 4102444800, 1)"
+    },
+    {
+      "sql": "INSERT INTO blok_auth_webauthn_challenges (challenge_hash, purpose, user_id, expires_at, created_at) VALUES ('1788e8b9152aa11833fc02806b51a81ffafaccf64edcfca7a06c0eb74854c287', 'register', 'usr_ana', 4102444800, 1)"
+    }
+  ],
+  "cases": [
+    {
+      "name": "a real passkey (attestation none, ES256) is stored with its COSE key",
+      "input": {
+        "userId": "usr_ana",
+        "rpId": "dev.dontneeda.pw",
+        "origins": "https://other.example, https://dev.dontneeda.pw",
+        "credential": {
+          "id": "AdKXJEch1aV5Wo7bj7qLHskVY4OoNaj9qu8TPdJ7kSAgUeRxWNngXlcNIGt4gexZGKVGcqZpqqWordXb_he1izY",
+          "rawId": "AdKXJEch1aV5Wo7bj7qLHskVY4OoNaj9qu8TPdJ7kSAgUeRxWNngXlcNIGt4gexZGKVGcqZpqqWordXb_he1izY",
+          "type": "public-key",
+          "clientExtensionResults": {},
+          "response": {
+            "attestationObject": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVjFPdxHEOnAiLIp26idVjIguzn3Ipr_RlsKZWsa-5qK-KBFAAAAAAAAAAAAAAAAAAAAAAAAAAAAQQHSlyRHIdWleVqO24-6ix7JFWODqDWo_arvEz3Se5EgIFHkcVjZ4F5XDSBreIHsWRilRnKmaaqlqK3V2_4XtYs2pQECAyYgASFYID5PQTZQQg6haZFQWFzqfAOyQ_ENsMH8xxQ4GRiNPsqrIlggU8IVUOV8qpgk_Jh-OTaLuZL52KdX1fTht07X4DiQPow",
+            "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiYUVWalkxQlhkWHBwVURBd1NEQndOV2Q0YURKZmRUVmZVRU0wVG1WWloyUSIsIm9yaWdpbiI6Imh0dHBzOlwvXC9kZXYuZG9udG5lZWRhLnB3IiwiYW5kcm9pZFBhY2thZ2VOYW1lIjoib3JnLm1vemlsbGEuZmlyZWZveCJ9",
+            "transports": []
+          }
+        },
+        "name": "MacBook"
+      },
+      "expect": {
+        "output": {
+          "credentialId": "AdKXJEch1aV5Wo7bj7qLHskVY4OoNaj9qu8TPdJ7kSAgUeRxWNngXlcNIGt4gexZGKVGcqZpqqWordXb_he1izY",
+          "algorithm": -7,
+          "userVerified": true,
+          "name": "MacBook"
+        },
+        "sql": [
+          {
+            "sql": "SELECT user_id, public_key, algorithm, sign_count, name FROM blok_auth_passkeys WHERE credential_id = $1",
+            "params": [
+              "AdKXJEch1aV5Wo7bj7qLHskVY4OoNaj9qu8TPdJ7kSAgUeRxWNngXlcNIGt4gexZGKVGcqZpqqWordXb_he1izY"
+            ],
+            "rows": [
+              {
+                "user_id": "usr_ana",
+                "public_key": "pQECAyYgASFYID5PQTZQQg6haZFQWFzqfAOyQ_ENsMH8xxQ4GRiNPsqrIlggU8IVUOV8qpgk_Jh-OTaLuZL52KdX1fTht07X4DiQPow",
+                "algorithm": -7,
+                "sign_count": 0,
+                "name": "MacBook"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "the same answer again answers invalid_challenge (the challenge is spent)",
+      "input": {
+        "userId": "usr_ana",
+        "rpId": "dev.dontneeda.pw",
+        "origins": "https://other.example, https://dev.dontneeda.pw",
+        "credential": {
+          "id": "AdKXJEch1aV5Wo7bj7qLHskVY4OoNaj9qu8TPdJ7kSAgUeRxWNngXlcNIGt4gexZGKVGcqZpqqWordXb_he1izY",
+          "rawId": "AdKXJEch1aV5Wo7bj7qLHskVY4OoNaj9qu8TPdJ7kSAgUeRxWNngXlcNIGt4gexZGKVGcqZpqqWordXb_he1izY",
+          "type": "public-key",
+          "clientExtensionResults": {},
+          "response": {
+            "attestationObject": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVjFPdxHEOnAiLIp26idVjIguzn3Ipr_RlsKZWsa-5qK-KBFAAAAAAAAAAAAAAAAAAAAAAAAAAAAQQHSlyRHIdWleVqO24-6ix7JFWODqDWo_arvEz3Se5EgIFHkcVjZ4F5XDSBreIHsWRilRnKmaaqlqK3V2_4XtYs2pQECAyYgASFYID5PQTZQQg6haZFQWFzqfAOyQ_ENsMH8xxQ4GRiNPsqrIlggU8IVUOV8qpgk_Jh-OTaLuZL52KdX1fTht07X4DiQPow",
+            "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiYUVWalkxQlhkWHBwVURBd1NEQndOV2Q0YURKZmRUVmZVRU0wVG1WWloyUSIsIm9yaWdpbiI6Imh0dHBzOlwvXC9kZXYuZG9udG5lZWRhLnB3IiwiYW5kcm9pZFBhY2thZ2VOYW1lIjoib3JnLm1vemlsbGEuZmlyZWZveCJ9",
+            "transports": []
+          }
+        }
+      },
+      "expect": {
+        "error": "invalid_challenge"
+      }
+    },
+    {
+      "name": "an RS256 passkey is stored",
+      "input": {
+        "userId": "usr_ana",
+        "rpId": "dev.dontneeda.pw",
+        "origins": "https://other.example, https://dev.dontneeda.pw",
+        "credential": {
+          "id": "0FrDdNHHgFMowT8PuePYaA",
+          "rawId": "0FrDdNHHgFMowT8PuePYaA",
+          "type": "public-key",
+          "clientExtensionResults": {},
+          "response": {
+            "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiZDcwS1RTRzlPaW9KVDFWMEdiYkxaMHZMYzZhMV9LWVlDc2pwbVFudVRtMCIsIm9yaWdpbiI6Imh0dHBzOi8vZGV2LmRvbnRuZWVkYS5wdyIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+            "attestationObject": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVkBVz3cRxDpwIiyKduonVYyILs59yKa_0ZbCmVrGvuaivigRQAAAAAAAAAAAAAAAAAAAAAAAAAAABDQWsN00ceAUyjBPw-549hopAEDAzkBACBZAQDOTjHFusVpp1qN0c1RB72YOh5jHWlvu_x0J45X_PO3VqR3iDYKNMNYhcYpFBUVuttGY76uub92S4e_lLSG--EbFCQQtvL83wjHQ0Mktz9aJGixRraleXu43kZWlwIYuXaN1_UwzVcPuGwADMkQHUiPccO2oakR6Y1w1etSW6l107m6SdptETBZgZTEyTVtJMQr1HgakAZHbWUzw-f8Bh80I893buiosNi-P7Yd-9vwJ2TfZPB7jwiGcvnOIxGmFz24E16hILmmiFHNHWFt1FaDpcVfn1aBNXaFOpczUvKtcg4FL-QVGSzijC_-gUYhjACK7Pfs-KGMwgqYkzttRtOxIUMBAAE",
+            "transports": [
+              "internal"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "output": {
+          "credentialId": "0FrDdNHHgFMowT8PuePYaA",
+          "algorithm": -257,
+          "name": "Passkey"
+        }
+      }
+    },
+    {
+      "name": "an EdDSA passkey is stored",
+      "input": {
+        "userId": "usr_ana",
+        "rpId": "dev.dontneeda.pw",
+        "origins": "https://other.example, https://dev.dontneeda.pw",
+        "credential": {
+          "id": "iNO8s5SUkwUuuErSrOcEeg",
+          "rawId": "iNO8s5SUkwUuuErSrOcEeg",
+          "type": "public-key",
+          "clientExtensionResults": {},
+          "response": {
+            "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiYXZsNW9VVTRZTVpsVUxlY3owbFNmMkdMRmI0RW5xZTRnZmdnOTFmZkpUbyIsIm9yaWdpbiI6Imh0dHBzOi8vZGV2LmRvbnRuZWVkYS5wdyIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+            "attestationObject": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVhxPdxHEOnAiLIp26idVjIguzn3Ipr_RlsKZWsa-5qK-KBFAAAAAAAAAAAAAAAAAAAAAAAAAAAAEIjTvLOUlJMFLrhK0qznBHqkAQEDJyAGIVgg5ODohpEZrWLV5MLYKeqIcm8E2fe90xadjEXlLYYBv7c",
+            "transports": [
+              "internal"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "output": {
+          "credentialId": "iNO8s5SUkwUuuErSrOcEeg",
+          "algorithm": -8
+        }
+      }
+    },
+    {
+      "name": "a 1024-bit RSA key answers unsupported_algorithm",
+      "input": {
+        "userId": "usr_ana",
+        "rpId": "dev.dontneeda.pw",
+        "origins": "https://other.example, https://dev.dontneeda.pw",
+        "credential": {
+          "id": "kPwENOSJpMsPJcC0LeB6wQ",
+          "rawId": "kPwENOSJpMsPJcC0LeB6wQ",
+          "type": "public-key",
+          "clientExtensionResults": {},
+          "response": {
+            "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoienFvTVZVMEd3SkFZR1hxZUZGcmthdUZQQmZsZGxIem56d0FwdGtnT0k3USIsIm9yaWdpbiI6Imh0dHBzOi8vZGV2LmRvbnRuZWVkYS5wdyIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+            "attestationObject": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVjWPdxHEOnAiLIp26idVjIguzn3Ipr_RlsKZWsa-5qK-KBFAAAAAAAAAAAAAAAAAAAAAAAAAAAAEJD8BDTkiaTLDyXAtC3gesGkAQMDOQEAIFiAtcOpE_9C1HxRM3aVprfiyiAUUjIRJ1nQ1ZUgy7MeIkxFhXN0Y6rWAu6RDz8NJzjm0bOKelciRnFyHJmSU2q2NAlZfuenY_koO_0yKedVaFQKbC6uoOm2mHnRPL11MMH2zKlEhmiqldZH8UZnBr3JCB1bO2wrEF_KAyMSGzsu7y0hQwEAAQ",
+            "transports": [
+              "internal"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "error": "unsupported_algorithm"
+      }
+    },
+    {
+      "name": "a credential already registered answers credential_exists",
+      "input": {
+        "userId": "usr_ana",
+        "rpId": "dev.dontneeda.pw",
+        "origins": "https://other.example, https://dev.dontneeda.pw",
+        "credential": {
+          "id": "AdKXJEch1aV5Wo7bj7qLHskVY4OoNaj9qu8TPdJ7kSAgUeRxWNngXlcNIGt4gexZGKVGcqZpqqWordXb_he1izY",
+          "rawId": "AdKXJEch1aV5Wo7bj7qLHskVY4OoNaj9qu8TPdJ7kSAgUeRxWNngXlcNIGt4gexZGKVGcqZpqqWordXb_he1izY",
+          "type": "public-key",
+          "clientExtensionResults": {},
+          "response": {
+            "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiV1FNQUl0MUM0dGhxYXlLZ0lMNk1OVDNuc2JaMzhoNGE5NHBYekFoRDJzSSIsIm9yaWdpbiI6Imh0dHBzOi8vZGV2LmRvbnRuZWVkYS5wdyIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+            "attestationObject": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVjFPdxHEOnAiLIp26idVjIguzn3Ipr_RlsKZWsa-5qK-KBFAAAAAAAAAAAAAAAAAAAAAAAAAAAAQQHSlyRHIdWleVqO24-6ix7JFWODqDWo_arvEz3Se5EgIFHkcVjZ4F5XDSBreIHsWRilRnKmaaqlqK3V2_4XtYs2pQECAyYgASFYIE86tRLDbd7-TzOhs8Cm9-LkZ3r2OUzKO3kTA4MetJQ5IlggW4uakCnh1r8KOUcRAWcuGvWdGDU3WhLewgo5Bf3-cxQ",
+            "transports": [
+              "internal"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "error": "credential_exists"
+      }
+    },
+    {
+      "name": "no user-present flag answers invalid_credential",
+      "input": {
+        "userId": "usr_ana",
+        "rpId": "dev.dontneeda.pw",
+        "origins": "https://other.example, https://dev.dontneeda.pw",
+        "credential": {
+          "id": "7DNSfuRNHCez_FyKaxzRwA",
+          "rawId": "7DNSfuRNHCez_FyKaxzRwA",
+          "type": "public-key",
+          "clientExtensionResults": {},
+          "response": {
+            "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiXy1EQ3RxTUJnOGNzaXpQRnhaOG14dFc1b045V2dOUkhOVVVaTG90SnJkdyIsIm9yaWdpbiI6Imh0dHBzOi8vZGV2LmRvbnRuZWVkYS5wdyIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+            "attestationObject": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YViUPdxHEOnAiLIp26idVjIguzn3Ipr_RlsKZWsa-5qK-KBEAAAAAAAAAAAAAAAAAAAAAAAAAAAAEOwzUn7kTRwns_xcimsc0cClAQIDJiABIVgg4SbBFtDlejqxxzFJi87gWHwWkd0ypvDB5_Bq3XZKmPAiWCByMrgvIQoIpOp7tKbm8E2Sc_ZiQVCMBMn2o2DxvoCo_w",
+            "transports": [
+              "internal"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "error": "invalid_credential"
+      }
+    },
+    {
+      "name": "another origin answers invalid_credential",
+      "input": {
+        "userId": "usr_ana",
+        "rpId": "dev.dontneeda.pw",
+        "origins": "https://other.example, https://dev.dontneeda.pw",
+        "credential": {
+          "id": "6mKBzdfkk3lKDQbuyrm2PQ",
+          "rawId": "6mKBzdfkk3lKDQbuyrm2PQ",
+          "type": "public-key",
+          "clientExtensionResults": {},
+          "response": {
+            "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiUzk1QS1BV0NRSG1Kb3h5RFh0dDVZMjhPRGY0Z3RxLS1UejRlTlRyVWVjNCIsIm9yaWdpbiI6Imh0dHBzOi8vZXZpbC5leGFtcGxlIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ",
+            "attestationObject": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YViUPdxHEOnAiLIp26idVjIguzn3Ipr_RlsKZWsa-5qK-KBFAAAAAAAAAAAAAAAAAAAAAAAAAAAAEOpigc3X5JN5Sg0G7sq5tj2lAQIDJiABIVgg4SbBFtDlejqxxzFJi87gWHwWkd0ypvDB5_Bq3XZKmPAiWCByMrgvIQoIpOp7tKbm8E2Sc_ZiQVCMBMn2o2DxvoCo_w",
+            "transports": [
+              "internal"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "error": "invalid_credential"
+      }
+    },
+    {
+      "name": "a passkey for another site (rpIdHash) answers invalid_credential",
+      "input": {
+        "userId": "usr_ana",
+        "rpId": "dev.dontneeda.pw",
+        "origins": "https://other.example, https://dev.dontneeda.pw",
+        "credential": {
+          "id": "k738B42ae3350JWViv_8SQ",
+          "rawId": "k738B42ae3350JWViv_8SQ",
+          "type": "public-key",
+          "clientExtensionResults": {},
+          "response": {
+            "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoidnFzYzBqVC1ZY0FfYXA2aEJRRFlNTHJoOExMWXJKM0F1NHFoNXZ3M01WdyIsIm9yaWdpbiI6Imh0dHBzOi8vZGV2LmRvbnRuZWVkYS5wdyIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+            "attestationObject": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YViUnBgN4M1pnueIl8R8_bPn7h11kG4xt3RqR0fepTaQmDdFAAAAAAAAAAAAAAAAAAAAAAAAAAAAEJO9_AeNmnt9-dCVlYr__EmlAQIDJiABIVgg4SbBFtDlejqxxzFJi87gWHwWkd0ypvDB5_Bq3XZKmPAiWCByMrgvIQoIpOp7tKbm8E2Sc_ZiQVCMBMn2o2DxvoCo_w",
+            "transports": [
+              "internal"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "error": "invalid_credential"
+      }
+    },
+    {
+      "name": "a sign-in answer (webauthn.get) answers invalid_credential",
+      "input": {
+        "userId": "usr_ana",
+        "rpId": "dev.dontneeda.pw",
+        "origins": "https://other.example, https://dev.dontneeda.pw",
+        "credential": {
+          "id": "cW2APZZwLNoGPZROgkkvmA",
+          "rawId": "cW2APZZwLNoGPZROgkkvmA",
+          "type": "public-key",
+          "clientExtensionResults": {},
+          "response": {
+            "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiQU5ZQnBVQXFmZVh1MnpuT1pmZnhEWTVWcFRBUnl1RlhtUVVnZ2U2aVNoNCIsIm9yaWdpbiI6Imh0dHBzOi8vZGV2LmRvbnRuZWVkYS5wdyIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+            "attestationObject": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YViUPdxHEOnAiLIp26idVjIguzn3Ipr_RlsKZWsa-5qK-KBFAAAAAAAAAAAAAAAAAAAAAAAAAAAAEHFtgD2WcCzaBj2UToJJL5ilAQIDJiABIVgg4SbBFtDlejqxxzFJi87gWHwWkd0ypvDB5_Bq3XZKmPAiWCByMrgvIQoIpOp7tKbm8E2Sc_ZiQVCMBMn2o2DxvoCo_w",
+            "transports": [
+              "internal"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "error": "invalid_credential"
+      }
+    },
+    {
+      "name": "a credential id that is not the attested one answers invalid_credential",
+      "input": {
+        "userId": "usr_ana",
+        "rpId": "dev.dontneeda.pw",
+        "origins": "https://other.example, https://dev.dontneeda.pw",
+        "credential": {
+          "id": "YW5vdGhlci1pZA",
+          "rawId": "YW5vdGhlci1pZA",
+          "type": "public-key",
+          "clientExtensionResults": {},
+          "response": {
+            "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiY0JLRE1kQTZ1ZmQyRW1aZXhUaC1tZ0xiQ0YzZWotOUlTU1ZtQXBQWnB3cyIsIm9yaWdpbiI6Imh0dHBzOi8vZGV2LmRvbnRuZWVkYS5wdyIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+            "attestationObject": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVkBVz3cRxDpwIiyKduonVYyILs59yKa_0ZbCmVrGvuaivigRQAAAAAAAAAAAAAAAAAAAAAAAAAAABANxVOQhXcUY0ePc_lhrilypAEDAzkBACBZAQDOTjHFusVpp1qN0c1RB72YOh5jHWlvu_x0J45X_PO3VqR3iDYKNMNYhcYpFBUVuttGY76uub92S4e_lLSG--EbFCQQtvL83wjHQ0Mktz9aJGixRraleXu43kZWlwIYuXaN1_UwzVcPuGwADMkQHUiPccO2oakR6Y1w1etSW6l107m6SdptETBZgZTEyTVtJMQr1HgakAZHbWUzw-f8Bh80I893buiosNi-P7Yd-9vwJ2TfZPB7jwiGcvnOIxGmFz24E16hILmmiFHNHWFt1FaDpcVfn1aBNXaFOpczUvKtcg4FL-QVGSzijC_-gUYhjACK7Pfs-KGMwgqYkzttRtOxIUMBAAE",
+            "transports": [
+              "internal"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "error": "invalid_credential"
+      }
+    },
+    {
+      "name": "an expired challenge answers invalid_challenge",
+      "input": {
+        "userId": "usr_ana",
+        "rpId": "dev.dontneeda.pw",
+        "origins": "https://other.example, https://dev.dontneeda.pw",
+        "credential": {
+          "id": "bzhQ030_OEOjPPakJWNgdg",
+          "rawId": "bzhQ030_OEOjPPakJWNgdg",
+          "type": "public-key",
+          "clientExtensionResults": {},
+          "response": {
+            "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoidmpCMlZCcEU0c0FuV29ic2ZEdnlaLTVsdGdEejhLYWFVaWVZN29GZDVSOCIsIm9yaWdpbiI6Imh0dHBzOi8vZGV2LmRvbnRuZWVkYS5wdyIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+            "attestationObject": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YViUPdxHEOnAiLIp26idVjIguzn3Ipr_RlsKZWsa-5qK-KBFAAAAAAAAAAAAAAAAAAAAAAAAAAAAEG84UNN9PzhDozz2pCVjYHalAQIDJiABIVgg4SbBFtDlejqxxzFJi87gWHwWkd0ypvDB5_Bq3XZKmPAiWCByMrgvIQoIpOp7tKbm8E2Sc_ZiQVCMBMn2o2DxvoCo_w",
+            "transports": [
+              "internal"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "error": "invalid_challenge"
+      }
+    },
+    {
+      "name": "another user's challenge answers invalid_challenge and stores nothing",
+      "input": {
+        "userId": "usr_ana",
+        "rpId": "dev.dontneeda.pw",
+        "origins": "https://other.example, https://dev.dontneeda.pw",
+        "credential": {
+          "id": "lxz6sJyRmAshuChpPTzINg",
+          "rawId": "lxz6sJyRmAshuChpPTzINg",
+          "type": "public-key",
+          "clientExtensionResults": {},
+          "response": {
+            "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoidnY5OW5IMHNRdmRnVFFaeE1yeVJ0anhZNUFIUkpfZlYtVXVhUkFubWxqSSIsIm9yaWdpbiI6Imh0dHBzOi8vZGV2LmRvbnRuZWVkYS5wdyIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+            "attestationObject": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YViUPdxHEOnAiLIp26idVjIguzn3Ipr_RlsKZWsa-5qK-KBFAAAAAAAAAAAAAAAAAAAAAAAAAAAAEJcc-rCckZgLIbgoaT08yDalAQIDJiABIVgg4SbBFtDlejqxxzFJi87gWHwWkd0ypvDB5_Bq3XZKmPAiWCByMrgvIQoIpOp7tKbm8E2Sc_ZiQVCMBMn2o2DxvoCo_w",
+            "transports": [
+              "internal"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "error": "invalid_challenge",
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_auth_passkeys",
+            "rows": [
+              {
+                "n": 3
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "user verification required but not done answers invalid_credential",
+      "input": {
+        "userId": "usr_ana",
+        "rpId": "dev.dontneeda.pw",
+        "origins": "https://other.example, https://dev.dontneeda.pw",
+        "credential": {
+          "id": "o3wjtM78lEhmP9pY7l67bA",
+          "rawId": "o3wjtM78lEhmP9pY7l67bA",
+          "type": "public-key",
+          "clientExtensionResults": {},
+          "response": {
+            "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiOWVaZUU0VHppbkxQZ3RyaF9mY2FBRXE2YVRTMWZFbVRib1l3ZWdTTU9TMCIsIm9yaWdpbiI6Imh0dHBzOi8vZGV2LmRvbnRuZWVkYS5wdyIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+            "attestationObject": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YViUPdxHEOnAiLIp26idVjIguzn3Ipr_RlsKZWsa-5qK-KBBAAAAAAAAAAAAAAAAAAAAAAAAAAAAEKN8I7TO_JRIZj_aWO5eu2ylAQIDJiABIVgg4SbBFtDlejqxxzFJi87gWHwWkd0ypvDB5_Bq3XZKmPAiWCByMrgvIQoIpOp7tKbm8E2Sc_ZiQVCMBMn2o2DxvoCo_w",
+            "transports": [
+              "internal"
+            ]
+          }
+        },
+        "requireUserVerification": true
+      },
+      "expect": {
+        "error": "invalid_credential"
+      }
+    },
+    {
+      "name": "no rpId answers not_configured",
+      "input": {
+        "userId": "usr_ana",
+        "rpId": "",
+        "origins": "https://dev.dontneeda.pw",
+        "credential": {
+          "id": "AdKXJEch1aV5Wo7bj7qLHskVY4OoNaj9qu8TPdJ7kSAgUeRxWNngXlcNIGt4gexZGKVGcqZpqqWordXb_he1izY",
+          "rawId": "AdKXJEch1aV5Wo7bj7qLHskVY4OoNaj9qu8TPdJ7kSAgUeRxWNngXlcNIGt4gexZGKVGcqZpqqWordXb_he1izY",
+          "type": "public-key",
+          "clientExtensionResults": {},
+          "response": {
+            "attestationObject": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVjFPdxHEOnAiLIp26idVjIguzn3Ipr_RlsKZWsa-5qK-KBFAAAAAAAAAAAAAAAAAAAAAAAAAAAAQQHSlyRHIdWleVqO24-6ix7JFWODqDWo_arvEz3Se5EgIFHkcVjZ4F5XDSBreIHsWRilRnKmaaqlqK3V2_4XtYs2pQECAyYgASFYID5PQTZQQg6haZFQWFzqfAOyQ_ENsMH8xxQ4GRiNPsqrIlggU8IVUOV8qpgk_Jh-OTaLuZL52KdX1fTht07X4DiQPow",
+            "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiYUVWalkxQlhkWHBwVURBd1NEQndOV2Q0YURKZmRUVmZVRU0wVG1WWloyUSIsIm9yaWdpbiI6Imh0dHBzOlwvXC9kZXYuZG9udG5lZWRhLnB3IiwiYW5kcm9pZFBhY2thZ2VOYW1lIjoib3JnLm1vemlsbGEuZmlyZWZveCJ9",
+            "transports": []
+          }
+        }
+      },
+      "expect": {
+        "error": "not_configured"
+      }
+    }
+  ]
+}

@@ -1,0 +1,168 @@
+{
+  "id": "auth/passkey-register@1",
+  "description": "Passkey registration, step two: checks what navigator.credentials.create() answered (clientDataJSON type, origin and the user's unspent challenge, spent here; the CBOR attestation object with attestation none: the statement is not trusted; rpIdHash, the user-present flag, the credential id; an ES256, EdDSA or RS256 (2048+ bits) COSE key) and stores the credential id, COSE public key and sign count for the user.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "userId": {
+        "type": "string",
+        "description": "The signed-in user, ${auth.subject}."
+      },
+      "rpId": {
+        "type": "string",
+        "description": "The relying party id: the site's domain (BLOK_PUBLIC_WEBAUTHN_RP_ID), never taken from the request."
+      },
+      "origins": {
+        "type": "string",
+        "description": "The origins allowed in clientDataJSON, comma separated (BLOK_PUBLIC_WEBAUTHN_ORIGINS), e.g. https://app.example.com."
+      },
+      "credential": {
+        "type": "object",
+        "description": "The PublicKeyCredential as JSON (toJSON(), or base64url fields).",
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 1400
+          },
+          "rawId": {
+            "type": "string",
+            "maxLength": 1400
+          },
+          "type": {
+            "type": "string"
+          },
+          "authenticatorAttachment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "clientExtensionResults": {
+            "type": "object"
+          },
+          "response": {
+            "type": "object",
+            "properties": {
+              "clientDataJSON": {
+                "type": "string",
+                "maxLength": 65536
+              },
+              "attestationObject": {
+                "type": "string",
+                "maxLength": 65536
+              },
+              "transports": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "clientDataJSON",
+              "attestationObject"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "response"
+        ]
+      },
+      "name": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 100,
+        "description": "A name the user gives it (\"MacBook\"); Passkey when empty."
+      },
+      "requireUserVerification": {
+        "type": [
+          "boolean",
+          "null"
+        ],
+        "description": "Refuse a passkey whose authenticator did not verify the user (PIN, biometrics). Default false: user presence is always required."
+      }
+    },
+    "required": [
+      "userId",
+      "rpId",
+      "origins",
+      "credential"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "credentialId": {
+        "type": "string",
+        "description": "base64url"
+      },
+      "name": {
+        "type": "string"
+      },
+      "algorithm": {
+        "type": "integer",
+        "description": "COSE: -7 ES256, -8 EdDSA, -257 RS256."
+      },
+      "userVerified": {
+        "type": "boolean"
+      },
+      "createdAt": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "credentialId",
+      "name",
+      "algorithm",
+      "userVerified",
+      "createdAt"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "not_configured",
+    "invalid_credential",
+    "invalid_challenge",
+    "unsupported_algorithm",
+    "credential_exists"
+  ],
+  "errorMeanings": {
+    "not_configured": "rpId or origins are not set (BLOK_PUBLIC_WEBAUTHN_RP_ID, BLOK_PUBLIC_WEBAUTHN_ORIGINS).",
+    "invalid_credential": "The answer is malformed, of another type, from another origin or site, without user presence (or verification when required), or its credential id is not the attested one.",
+    "invalid_challenge": "The challenge is not one this user was given, expired or was already used.",
+    "unsupported_algorithm": "The key is not ES256 (P-256), EdDSA (Ed25519) or RS256 of 2048 bits or more.",
+    "credential_exists": "This credential is already registered."
+  },
+  "effects": [
+    "db"
+  ],
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "validate/schema@1",
+      "crypto/hash@1",
+      "db/write@1",
+      "jwt/verify@1"
+    ],
+    "why": "WebAuthn registration needs a CBOR decoder, the authenticator-data layout and COSE keys, which no built-in or catalog node has; it owns blok_auth_passkeys with auth/passkey-verify@1."
+  },
+  "properties": [
+    {
+      "name": "it stores the credential the browser sent",
+      "holds": "output.credentialId == input.credential.id"
+    },
+    {
+      "name": "only the accepted algorithms",
+      "holds": "output.algorithm == -7 || output.algorithm == -8 || output.algorithm == -257"
+    }
+  ]
+}

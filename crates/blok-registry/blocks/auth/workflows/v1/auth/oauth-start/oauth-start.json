@@ -1,0 +1,79 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "AuthOAuthStart",
+  "description": "Sign-in with a provider, step one: the browser opens this URL (a link or a button). Caps starts (30 per IP in 10 minutes; 429 after), makes the sign-in's state, PKCE verifier and nonce with auth/oauth-start@1 for the oidc connection's provider, sets this browser's flow token in the HttpOnly blok_oauth cookie (10 minutes, only sent to /auth/oauth) and sends the browser to the provider. Register the connection's redirectUri with the provider: a page of the app that posts the code and state it receives to POST /auth/oauth/callback. For a second provider, copy this workflow and the callback with another path and connection.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/auth/oauth/start",
+      "rateLimit": {
+        "limit": 10,
+        "per": "1m",
+        "by": "ip"
+      },
+      "query": {
+        "type": "object",
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "enum": [
+              "login",
+              "consent",
+              "select_account",
+              "none"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "errors": {
+        "too_many_requests": 429,
+        "not_configured": 500,
+        "provider_unavailable": 503,
+        "provider_refused": 502,
+        "invalid_input": 400
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "perIp",
+      "node": "limit/check@1",
+      "inputs": {
+        "key": "auth-oauth:start-ip:${request.ip}",
+        "limit": 30,
+        "windowMs": 600000
+      }
+    },
+    {
+      "fail": "too_many_requests",
+      "message": "Too many sign-ins started; wait a few minutes.",
+      "if": "${perIp.allowed} == false"
+    },
+    {
+      "name": "start",
+      "node": "auth/oauth-start@1",
+      "inputs": {
+        "prompt": "${request.query.prompt}"
+      },
+      "connect": {
+        "oidc": "oidc"
+      }
+    }
+  ],
+  "response": {
+    "location": "${start.url}",
+    "cookies": {
+      "blok_oauth": {
+        "value": "${start.flowToken}",
+        "maxAge": 600,
+        "path": "/auth/oauth"
+      }
+    }
+  },
+  "result": {
+    "provider": "${start.provider}",
+    "expiresAt": "${start.expiresAt}"
+  }
+}

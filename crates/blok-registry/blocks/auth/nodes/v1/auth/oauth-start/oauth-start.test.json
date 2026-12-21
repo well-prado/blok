@@ -1,0 +1,131 @@
+{
+  "node": "auth/oauth-start@1",
+  "connections": {
+    "oidc": {
+      "issuer": "https://idp.example.com",
+      "name": "example",
+      "clientId": "app-client",
+      "clientSecret": "test-secret",
+      "redirectUri": "https://app.example.com/login/callback",
+      "authorizationEndpoint": "https://idp.example.com/authorize",
+      "tokenEndpoint": "https://idp.example.com/token",
+      "jwksUri": "https://idp.example.com/jwks"
+    }
+  },
+  "generate": {
+    "description": "Property inputs: each prompt the contract allows, or none.",
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "prompt": {
+        "enum": [
+          null,
+          "login",
+          "consent",
+          "select_account",
+          "none"
+        ]
+      }
+    }
+  },
+  "cases": [
+    {
+      "name": "answers the provider URL (code, PKCE S256, state, nonce) and keeps only hashes",
+      "input": {
+        "prompt": "select_account"
+      },
+      "expect": {
+        "output": {
+          "provider": "example"
+        },
+        "sql": [
+          {
+            "sql": "SELECT provider, used_at, expires_at - created_at AS ttl, LENGTH(state_hash) AS s, LENGTH(flow_hash) AS f, LENGTH(nonce_hash) AS n FROM blok_auth_oauth_flows",
+            "rows": [
+              {
+                "provider": "example",
+                "used_at": null,
+                "ttl": 600,
+                "s": 64,
+                "f": 64,
+                "n": 64
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a plain OAuth 2 provider gets no nonce, with the github preset's endpoints",
+      "input": {},
+      "connections": {
+        "oidc": {
+          "preset": "github",
+          "clientId": "gh-client",
+          "redirectUri": "https://app.example.com/login/callback"
+        }
+      },
+      "expect": {
+        "output": {
+          "provider": "github"
+        }
+      }
+    },
+    {
+      "name": "a connection without redirectUri answers not_configured",
+      "input": {},
+      "connections": {
+        "oidc": {
+          "issuer": "https://idp.example.com",
+          "clientId": "app-client"
+        }
+      },
+      "expect": {
+        "error": "not_configured"
+      }
+    },
+    {
+      "name": "an unknown preset answers not_configured",
+      "input": {},
+      "connections": {
+        "oidc": {
+          "preset": "myspace",
+          "clientId": "c",
+          "redirectUri": "https://app.example.com/cb"
+        }
+      },
+      "expect": {
+        "error": "not_configured"
+      }
+    },
+    {
+      "name": "a discovery document nobody serves answers provider_unavailable",
+      "input": {},
+      "connections": {
+        "oidc": {
+          "issuer": "http://127.0.0.1:9",
+          "clientId": "c",
+          "redirectUri": "https://app.example.com/cb"
+        }
+      },
+      "expect": {
+        "error": "provider_unavailable"
+      }
+    },
+    {
+      "name": "a discovery document that is not JSON answers provider_refused",
+      "input": {},
+      "connections": {
+        "oidc": {
+          "issuer": "data:application/json,%7B%22issuer%22%3A%22https%3A%2F%2Fevil.example%22%7D",
+          "clientId": "c",
+          "redirectUri": "https://app.example.com/cb",
+          "name": "x"
+        }
+      },
+      "expect": {
+        "error": "provider_refused"
+      }
+    }
+  ]
+}
