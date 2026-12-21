@@ -7,8 +7,6 @@ on:
   workflow_dispatch:
     inputs:
       hours: { description: "Hours of load (up to 5)", default: "5" }
-  push:
-    branches: [claude/blok-57]
 
 permissions:
   contents: read
