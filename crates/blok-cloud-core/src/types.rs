@@ -263,7 +263,7 @@ pub struct EnrollReply {
 mod tests {
     use super::*;
 
-    /// The HostConfig example of docs/hosts.md parses and round-trips.
+    /// The `HostConfig` example of `docs/hosts.md` parses and round-trips.
     #[test]
     fn host_config_example_parses() -> Result<(), serde_json::Error> {
         let text = r#"{"version":1,"hostId":"hst_7a1","generation":42,
