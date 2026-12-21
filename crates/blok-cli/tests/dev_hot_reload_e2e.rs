@@ -292,3 +292,44 @@ async fn dev_server_hot_reloads_go_and_ruby_edits_without_restart() {
     drop(dev);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A template (`templates/`), a query (`queries/`) or a schema (`schemas/`) is read when the
+/// engine is built: editing one reloads it like a workflow edit (BLOK-39).
+#[tokio::test]
+async fn dev_server_reloads_an_edited_template() {
+    let dir = std::env::temp_dir().join(format!("blok-dev-template-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("workflows/v1/hi")).unwrap();
+    std::fs::create_dir_all(dir.join("templates")).unwrap();
+    blokctl(&dir, &["init", "."]);
+    let template = dir.join("templates/hi.txt");
+    std::fs::write(&template, "v1 {{name}}").unwrap();
+    let workflow = json!({
+        "$schema": "../../../.blok/project-workflow.schema.json",
+        "name": "hi",
+        "version": "1.0.0",
+        "trigger": { "http": { "method": "POST", "path": "/hi" } },
+        "steps": [{
+            "name": "body",
+            "node": "render/template@1",
+            "inputs": { "template": "hi.txt", "data": { "name": "dev" } }
+        }],
+        "result": { "echo": "${body.text}" }
+    });
+    std::fs::write(
+        dir.join("workflows/v1/hi/hi.json"),
+        serde_json::to_string_pretty(&workflow).unwrap(),
+    )
+    .unwrap();
+    blokctl(&dir, &["check"]);
+
+    let path = std::env::var("PATH").unwrap_or_default();
+    let mut dev = DevServer::start(&dir, &path);
+    dev.wait_for_echo("/hi", "v1 dev", FIRST_BUILD).await;
+    std::fs::write(&template, "v2, edited live {{name}}").unwrap();
+    dev.wait_for_echo("/hi", "v2, edited live dev", RELOAD)
+        .await;
+    dev.assert_still_running();
+    drop(dev);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -52,6 +52,14 @@ pub struct JsonSchema {
     pub items: Option<Box<JsonSchema>>,
     #[serde(rename = "enum", skip_serializing_if = "Option::is_none")]
     pub enum_values: Option<Vec<Value>>,
+    /// `const`: the one value allowed; `Some(Value::Null)` when it is `null`.
+    #[serde(
+        rename = "const",
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub const_value: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub additional_properties: Option<AdditionalProperties>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -62,7 +70,12 @@ pub struct JsonSchema {
     pub all_of: Option<Vec<JsonSchema>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// `Some(Value::Null)` for `"default": null`, `None` when there is no default.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub default: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
@@ -84,6 +97,101 @@ pub struct JsonSchema {
     pub min_items: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_items: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unique_items: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_properties: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_properties: Option<usize>,
+}
+
+/// A keyword that is written is present, `null` included (`"default": null`, `"const": null`):
+/// serde reads a plain `Option<Value>` null as absent.
+fn present<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(de).map(Some)
+}
+
+/// The keywords `validate_and_apply_defaults` checks, and annotations it may ignore.
+const KNOWN_KEYWORDS: &[&str] = &[
+    "type",
+    "properties",
+    "required",
+    "items",
+    "enum",
+    "const",
+    "additionalProperties",
+    "anyOf",
+    "oneOf",
+    "allOf",
+    "description",
+    "default",
+    "format",
+    "pattern",
+    "minimum",
+    "maximum",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "minLength",
+    "maxLength",
+    "minItems",
+    "maxItems",
+    "uniqueItems",
+    "minProperties",
+    "maxProperties",
+    "title",
+    "$schema",
+    "$id",
+    "$comment",
+    "examples",
+    "deprecated",
+    "readOnly",
+    "writeOnly",
+];
+
+/// The keywords of a raw schema (and of the schemas inside it) that the validator does not
+/// check, each as `<path>: "<keyword>"` (`properties.kind: "not"`), sorted. An `x-` extension
+/// is an annotation. A schema that is not an object (`true`) has none.
+pub fn unchecked_keywords(raw: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    collect_unchecked(raw, "", &mut out);
+    out.sort();
+    out
+}
+
+fn collect_unchecked(raw: &Value, at: &str, out: &mut Vec<String>) {
+    let Some(map) = raw.as_object() else {
+        return;
+    };
+    for key in map.keys() {
+        if !KNOWN_KEYWORDS.contains(&key.as_str()) && !key.starts_with("x-") {
+            out.push(if at.is_empty() {
+                format!("\"{key}\"")
+            } else {
+                format!("{at}: \"{key}\"")
+            });
+        }
+    }
+    if let Some(props) = map.get("properties").and_then(Value::as_object) {
+        for (name, inner) in props {
+            collect_unchecked(inner, &join_path(&join_path(at, "properties"), name), out);
+        }
+    }
+    for key in ["items", "additionalProperties"] {
+        if let Some(inner) = map.get(key) {
+            collect_unchecked(inner, &join_path(at, key), out);
+        }
+    }
+    for key in ["anyOf", "oneOf", "allOf"] {
+        for (i, inner) in map
+            .get(key)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            collect_unchecked(inner, &format!("{}[{i}]", join_path(at, key)), out);
+        }
+    }
 }
 
 impl JsonSchema {
@@ -136,6 +244,9 @@ impl JsonSchema {
     pub fn kinds(&self) -> Option<Vec<&str>> {
         if let Some(st) = &self.schema_type {
             return Some(st.kinds());
+        }
+        if let Some(only) = &self.const_value {
+            return Some(vec![json_kind_name(only)]);
         }
         if let Some(members) = self.any_of.as_ref().or(self.one_of.as_ref()) {
             let mut out = Vec::new();
@@ -223,6 +334,11 @@ fn validate_node(schema: &JsonSchema, value: &mut Value, path: &str, errors: &mu
         && !allowed.iter().any(|item| json_strict_eq(value, item))
     {
         errors.push(format_err(path, "value is not in allowed enum"));
+    }
+    if let Some(only) = &schema.const_value
+        && !json_strict_eq(value, only)
+    {
+        errors.push(format_err(path, &format!("must be {only}")));
     }
 
     // Keys a matched composition member declares; a sibling `additionalProperties` lets them in.
@@ -376,6 +492,15 @@ fn validate_array(schema: &JsonSchema, items: &mut [Value], path: &str, errors: 
     {
         errors.push(format_err(path, &format!("must have at most {max} items")));
     }
+    if schema.unique_items == Some(true)
+        && let Some(again) =
+            (1..items.len()).find(|&i| items[..i].iter().any(|x| json_strict_eq(x, &items[i])))
+    {
+        errors.push(format_err(
+            path,
+            &format!("must not repeat an item ([{again}])"),
+        ));
+    }
     if let Some(item_schema) = &schema.items {
         for (idx, item) in items.iter_mut().enumerate() {
             let child = format!("{path}[{idx}]");
@@ -391,6 +516,22 @@ fn validate_object(
     errors: &mut Vec<String>,
     composed: &[String],
 ) {
+    if let Some(min) = schema.min_properties
+        && map.len() < min
+    {
+        errors.push(format_err(
+            path,
+            &format!("must have at least {min} properties"),
+        ));
+    }
+    if let Some(max) = schema.max_properties
+        && map.len() > max
+    {
+        errors.push(format_err(
+            path,
+            &format!("must have at most {max} properties"),
+        ));
+    }
     if let Some(props) = &schema.properties {
         for (key, prop_schema) in props {
             if !map.contains_key(key)
@@ -715,16 +856,27 @@ pub fn validate_fields(schema: &JsonSchema, value: Value) -> Result<Value, Vec<(
         .collect())
 }
 
-/// A form's text fields as its body schema types them: `"3"` for an integer is 3, and an empty
-/// input (`""`) for a field that is not text is left out, as if the form never sent it.
+/// A form's text fields as its body schema types them: `"3"` for an integer is 3. An empty input
+/// (`""`) for a field `""` cannot be (not text, or text with a `format` such as a date) means
+/// "no value": `null` when the field's schema admits null, so an edit form can clear it, else
+/// left out, as if the form never sent it (a required one is then reported missing).
 pub fn coerce_form_fields(values: &mut Value, schema: &JsonSchema) {
     if let (Value::Object(map), Some(wanted)) = (&mut *values, &schema.properties) {
         map.retain(|key, val| {
-            let text = wanted
-                .get(key)
-                .and_then(|s| s.schema_type.as_ref())
-                .is_none_or(|t| t.kinds().contains(&"string"));
-            text || val.as_str() != Some("")
+            let Some(field) = wanted.get(key).filter(|_| val.as_str() == Some("")) else {
+                return true;
+            };
+            let kinds = field.schema_type.as_ref().map(SchemaType::kinds);
+            let plain_text =
+                field.format.is_none() && kinds.as_ref().is_none_or(|k| k.contains(&"string"));
+            if plain_text {
+                return true;
+            }
+            let nullable = kinds.is_some_and(|k| k.contains(&"null"));
+            if nullable {
+                *val = Value::Null;
+            }
+            nullable
         });
     }
     coerce_text_fields(values, schema);
@@ -741,8 +893,17 @@ pub fn coerce_text_fields(values: &mut Value, schema: &JsonSchema) {
     }
 }
 
+/// The type a text value is coerced to: the schema's one type, or the one beside `null`.
+fn text_target(shape: &JsonSchema) -> Option<&str> {
+    let kinds = shape.schema_type.as_ref()?.kinds();
+    match kinds.as_slice() {
+        [one] | [one, "null"] | ["null", one] => Some(*one),
+        _ => None,
+    }
+}
+
 fn coerce_text_value(value: &Value, shape: Option<&JsonSchema>) -> Value {
-    let kind = shape.and_then(JsonSchema::single_type);
+    let kind = shape.and_then(text_target);
     if kind == Some("array") {
         let item_shape = shape.and_then(|s| s.items.as_deref());
         let items = match value {
@@ -820,11 +981,46 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        JsonSchema, normalize_json_in_place, normalize_json_value, validate_and_apply_defaults,
+        JsonSchema, normalize_json_in_place, normalize_json_value, unchecked_keywords,
+        validate_and_apply_defaults,
     };
 
     fn schema(raw: serde_json::Value) -> JsonSchema {
         serde_json::from_value(raw).unwrap_or_default()
+    }
+
+    // BLOK-169: an edit form left an optional number empty and the old value stayed: `""` was
+    // dropped, so the update never saw the field cleared.
+    #[test]
+    fn an_empty_form_input_clears_a_nullable_field_and_drops_another() {
+        let body = schema(json!({
+            "type": "object",
+            "properties": {
+                "amount": { "type": ["number", "null"] },
+                "count": { "type": ["null", "integer"] },
+                "done": { "type": ["boolean", "null"] },
+                "due": { "type": ["string", "null"], "format": "date" },
+                "notes": { "type": ["string", "null"] },
+                "title": { "type": "string" },
+                "qty": { "type": "integer" },
+                "at": { "type": "string", "format": "date" }
+            }
+        }));
+        let mut empty = json!({ "amount": "", "count": "", "done": "", "due": "", "notes": "",
+            "title": "", "qty": "", "at": "" });
+        super::coerce_form_fields(&mut empty, &body);
+        assert_eq!(
+            empty,
+            json!({ "amount": null, "count": null, "done": null, "due": null, "notes": "",
+                "title": "" })
+        );
+        let mut filled = json!({ "amount": "2.5", "count": "3", "done": "true", "qty": "4",
+            "due": "2026-12-21" });
+        super::coerce_form_fields(&mut filled, &body);
+        assert_eq!(
+            filled,
+            json!({ "amount": 2.5, "count": 3, "done": true, "qty": 4, "due": "2026-12-21" })
+        );
     }
 
     // CORE-47: the keywords next to a top-level `anyOf` were skipped, so input outside the
@@ -925,5 +1121,98 @@ mod tests {
         );
         // Past 2^53 a float is not a safe integer, so it stays a float.
         assert_eq!(normalize_json_value(&json!(1e300)).to_string(), "1e+300");
+    }
+
+    // BLOK-141: `const` was not read, so a `oneOf` of `const` branches matched every branch.
+    #[test]
+    fn const_holds_one_value_and_tells_one_of_branches_apart() {
+        let kind = schema(json!({
+            "oneOf": [
+                { "const": "pix", "description": "Pix" },
+                { "const": "card" },
+                { "const": null }
+            ]
+        }));
+        for ok in [json!("pix"), json!("card"), json!(null)] {
+            assert_eq!(validate_and_apply_defaults(&kind, ok.clone()), Ok(ok));
+        }
+        assert_eq!(
+            validate_and_apply_defaults(&kind, json!("boleto")),
+            Err("does not match any allowed schema".to_owned())
+        );
+        let one = schema(json!({ "type": "integer", "const": 1 }));
+        assert!(validate_and_apply_defaults(&one, json!(1.0)).is_ok());
+        assert_eq!(
+            validate_and_apply_defaults(&one, json!(2)),
+            Err("must be 1".to_owned())
+        );
+        assert_eq!(kind.kinds(), Some(vec!["string", "null"]));
+    }
+
+    // BLOK-141: the keywords the catalog's contracts use beyond `const` are checked too.
+    #[test]
+    fn unique_items_and_property_counts_are_checked() {
+        let tags = schema(json!({ "type": "array", "uniqueItems": true }));
+        assert!(validate_and_apply_defaults(&tags, json!([1, "1", 2])).is_ok());
+        assert_eq!(
+            validate_and_apply_defaults(&tags, json!([{ "a": 1 }, { "a": 1.0 }])),
+            Err("must not repeat an item ([1])".to_owned())
+        );
+        let meta = schema(json!({ "type": "object", "minProperties": 1, "maxProperties": 2 }));
+        assert!(validate_and_apply_defaults(&meta, json!({ "a": 1 })).is_ok());
+        assert_eq!(
+            validate_and_apply_defaults(&meta, json!({})),
+            Err("must have at least 1 properties".to_owned())
+        );
+        assert_eq!(
+            validate_and_apply_defaults(&meta, json!({ "a": 1, "b": 2, "c": 3 })),
+            Err("must have at most 2 properties".to_owned())
+        );
+    }
+
+    // BLOK-141: a keyword the validator does not check is named, not silently ignored.
+    #[test]
+    fn keywords_the_validator_does_not_check_are_named() {
+        let raw = json!({
+            "type": "object", "title": "Order", "x-ui": "card",
+            "properties": {
+                "kind": { "const": "a", "not": { "const": "b" } },
+                "list": { "type": "array", "items": { "type": "string", "contains": {} } }
+            },
+            "oneOf": [ { "if": {} } ]
+        });
+        assert_eq!(
+            unchecked_keywords(&raw),
+            [
+                "oneOf[0]: \"if\"",
+                "properties.kind: \"not\"",
+                "properties.list.items: \"contains\"",
+            ]
+        );
+        assert_eq!(
+            unchecked_keywords(&json!({ "type": "string", "const": "x" })),
+            Vec::<String>::new()
+        );
+    }
+
+    // BLOK-150: `"default": null` was read as no default.
+    #[test]
+    fn a_null_default_is_a_default() {
+        let body = schema(json!({
+            "type": "object",
+            "properties": {
+                "note": { "type": ["string", "null"], "default": null },
+                "tag": { "type": "string" }
+            }
+        }));
+        assert_eq!(
+            validate_and_apply_defaults(&body, json!({})),
+            Ok(json!({ "note": null }))
+        );
+        let note = body.properties.as_ref().and_then(|p| p.get("note"));
+        assert_eq!(note.and_then(|n| n.default.clone()), Some(json!(null)));
+        let written = serde_json::to_value(&body).unwrap_or_default();
+        assert_eq!(written["properties"]["note"]["default"], json!(null));
+        assert!(written["properties"]["tag"].get("default").is_none());
     }
 }

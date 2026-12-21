@@ -113,7 +113,7 @@ for line in open("Dockerfile").read().splitlines():
         lines += [
             "COPY .e2e-ca.pem /e2e-ca.pem",
             "RUN mkdir -p /etc/apt/apt.conf.d && echo 'Acquire::https::CAInfo \"/e2e-ca.pem\";' > /etc/apt/apt.conf.d/99e2e-ca",
-            "ENV SSL_CERT_FILE=/e2e-ca.pem CURL_CA_BUNDLE=/e2e-ca.pem CARGO_HTTP_CAINFO=/e2e-ca.pem NODE_EXTRA_CA_CERTS=/e2e-ca.pem",
+            "ENV SSL_CERT_FILE=/e2e-ca.pem CURL_CA_BUNDLE=/e2e-ca.pem CARGO_HTTP_CAINFO=/e2e-ca.pem NODE_EXTRA_CA_CERTS=/e2e-ca.pem HEX_CACERTS_PATH=/e2e-ca.pem",
         ]
 open("Dockerfile", "w").write("\n".join(lines) + "\n")
 PY

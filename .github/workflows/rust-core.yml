@@ -83,12 +83,30 @@ jobs:
           BLOK_TEST_HTTP_REGISTRY: "1"
         run: cargo test -p blok-registry --test http_registry_e2e -- --nocapture
 
-      - name: Live PostgreSQL 16 Conformance & Crash-Replay
+      # Every blok-store-sql test that takes a Postgres DSN: conformance, crash replay, claims of
+      # jobs and wake-ups raced for by several replicas (BLOK-47), locks, retention.
+      - name: Live PostgreSQL 16 Conformance, Crash-Replay & Replica Races
         env:
           BLOK_TEST_POSTGRES_URL: postgres://blok:blok_ci_password@127.0.0.1:5432/blok_test
         run: |
-          cargo test -p blok-store-sql --test sql_conformance -- --nocapture
+          cargo test -p blok-store-sql -- --nocapture
           cargo test -p blok-cli --test node_test_postgres_e2e -- --nocapture
+
+      # Real `blokctl serve --workers` replicas on a private Postgres the tests stop, start and
+      # outlive (initdb/pg_ctl of the runner's PostgreSQL), with replicas killed by SIGKILL:
+      # BLOK-50 (replica killed mid-run), BLOK-46 (@blok/queue), BLOK-47 (wake-ups and signals),
+      # BLOK-48 (Postgres restarted under load, and kept down past the 30 s run lease). About
+      # 5 minutes; the 2 h soak stays in scripts/resilience/run.sh.
+      - name: Resilience (SIGKILL replicas, Postgres restart)
+        env:
+          BLOK_RES_JOBS: "80"
+          BLOK_RES_KILLS: "2"
+          BLOK_RES_RUNS: "40"
+          BLOK_RES_LONG_OUTAGE_S: "35"
+        run: |
+          export PATH="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -n 1):$PATH"
+          cargo test -p blok-cli --test resilience_replica_kill --test resilience_queue_kill \
+            --test resilience_wait_signals --test resilience_postgres_restart -- --ignored --nocapture --test-threads=1
 
       - name: Proved nodes with Lean 4 (ADR 0043)
         env:
@@ -116,6 +134,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: polyglot-e2e
+      # Packages the deps tests download (ADR 0042): Maven Central answers bursts from shared
+      # runners with HTTP 429, so keep them between runs.
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/blok/deps
+          key: blok-deps-${{ runner.os }}-${{ hashFiles('crates/blok-triggers/tests/polyglot_deps_*.rs', 'crates/blok-triggers/tests/support/deps.rs') }}
+          restore-keys: blok-deps-${{ runner.os }}-
       - uses: actions/setup-node@v7
         with:
           node-version: "24"

@@ -69,6 +69,9 @@ impl Rng {
 
 /// A value for `schema`. `size` (0..=100) bounds how big numbers, strings and lists get.
 pub fn generate(schema: &JsonSchema, rng: &mut Rng, size: u32) -> Value {
+    if let Some(only) = &schema.const_value {
+        return only.clone();
+    }
     if let Some(values) = schema.enum_values.as_ref().filter(|v| !v.is_empty()) {
         return values[rng.index(values.len())].clone();
     }
@@ -217,6 +220,9 @@ fn gen_object(schema: &JsonSchema, rng: &mut Rng, size: u32) -> Value {
 /// Smaller versions of `value` that still fit `schema`, the boldest first. A shrinker keeps the
 /// first one that still breaks the property and asks again, until none does.
 pub fn shrink(schema: &JsonSchema, value: &Value) -> Vec<Value> {
+    if schema.const_value.is_some() {
+        return Vec::new();
+    }
     if let Some(values) = schema.enum_values.as_ref() {
         let at = values.iter().position(|v| v == value).unwrap_or(0);
         return values[..at].to_vec();

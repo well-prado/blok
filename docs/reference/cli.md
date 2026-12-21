@@ -67,7 +67,7 @@ Options every command takes:
   - [`blokctl deps add`](#blokctl-deps-add): Add `<package>[@version]` to a node's `uses.packages` (newest version when none is given) and lock its language
   - [`blokctl deps lock`](#blokctl-deps-lock): Resolve every language's packages with its own tool and write `locks/<lang>/`
   - [`blokctl deps ls`](#blokctl-deps-ls): List the packages per language, the nodes that use them and whether the lock is current
-- [`blokctl deploy`](#blokctl-deploy): Generate serverless scale-to-zero deployment files (`keda`, `cloudrun`, `fly`, `aws-lambda`)
+- [`blokctl deploy`](#blokctl-deploy): Generate serverless scale-to-zero deployment files (`keda`, `cloudrun`, `fly`, `aws-lambda`, `azure`)
   - [`blokctl deploy init`](#blokctl-deploy-init): Generate a minimal runtime-aware `Dockerfile` and scale-to-zero serverless manifests
 - [`blokctl cloud`](#blokctl-cloud): BLOK Cloud: deploy this project to a live URL. Signed in (`blokctl cloud login`), the panel builds and releases it under your account; else (or with `--direct`) it uses `az login` and the install profile `~/.blokcloud/<BLOK_CLOUD_PROFILE>.secret.json`
   - [`blokctl cloud deploy`](#blokctl-cloud-deploy): Build the image in ACR, give the app its database, and create or update its container app
@@ -81,6 +81,24 @@ Options every command takes:
     - [`blokctl cloud domains verify`](#blokctl-cloud-domains-verify): Check the domain's DNS records now (the panel also checks them every few minutes)
     - [`blokctl cloud domains rm`](#blokctl-cloud-domains-rm): Remove the domain from the app and delete its certificate
   - [`blokctl cloud verify`](#blokctl-cloud-verify): Check that this folder is a BLOK app, the only kind BLOK Cloud deploys: blok.json names its BLOK 3 release (`"blok": "3.x.y"`), the app and a runtime; it serves a workflow; and its own Dockerfile, if any, builds on the BLOK base image and starts `blokctl serve` (ADR 0039)
+  - [`blokctl cloud ls`](#blokctl-cloud-ls): List your projects (production; `cloud env ls` lists a project's environments)
+  - [`blokctl cloud deploys`](#blokctl-cloud-deploys): List a project's last 100 deploys, newest first
+  - [`blokctl cloud rollback`](#blokctl-cloud-rollback): Roll the project back to an earlier deploy (`blokctl cloud rollback forge 41`); a warm revision of an Always-on app takes the traffic back in seconds
+  - [`blokctl cloud promote`](#blokctl-cloud-promote): Run the project's live deploy (or `--n`) in another environment, reusing its image
+  - [`blokctl cloud env`](#blokctl-cloud-env): The project's environments: `ls` (the default), `add <name>`, `rm <name> --yes`
+    - [`blokctl cloud env ls`](#blokctl-cloud-env-ls): List the environments, production first
+    - [`blokctl cloud env add`](#blokctl-cloud-env-add): Create an environment (its own app, database and URL); a GitHub project deploys its branch
+    - [`blokctl cloud env rm`](#blokctl-cloud-env-rm): Delete an environment with its app, domains and database
+  - [`blokctl cloud vars`](#blokctl-cloud-vars): The project's environment variables: `ls` (the default), `set KEY=VALUE..`, `unset KEY..`. Changes are staged and reach the app on its next deploy (`--apply` redeploys now)
+    - [`blokctl cloud vars ls`](#blokctl-cloud-vars-ls): List the live variables (secrets show as set) and the staged changes
+    - [`blokctl cloud vars set`](#blokctl-cloud-vars-set): Stage variables: `KEY=VALUE` (repeatable)
+    - [`blokctl cloud vars unset`](#blokctl-cloud-vars-unset): Stage the removal of variables
+  - [`blokctl cloud backups`](#blokctl-cloud-backups): The project's database backups: `ls` (the default), `create`, `restore <backup>`, `switch <restore>`
+    - [`blokctl cloud backups ls`](#blokctl-cloud-backups-ls): List the backups and the restores
+    - [`blokctl cloud backups create`](#blokctl-cloud-backups-create): Back the database up now
+    - [`blokctl cloud backups restore`](#blokctl-cloud-backups-restore): Restore a backup into a new database (the app keeps its own until `switch`)
+    - [`blokctl cloud backups switch`](#blokctl-cloud-backups-switch): Switch the app to a restored database and redeploy it
+  - [`blokctl cloud open`](#blokctl-cloud-open): Print the project's URL and its page in the panel
   - [`blokctl cloud logs`](#blokctl-cloud-logs): Print the app's console logs
 - [`blokctl obs`](#blokctl-obs): Manage opt-in modular observability packages (`metrics`, `logging`, `tracing`, `alerting`, `dashboards`, `stack`)
   - [`blokctl obs list`](#blokctl-obs-list): The observability modules and which of them the project has
@@ -767,7 +785,7 @@ blokctl deps ls [OPTIONS]
 
 ## blokctl deploy
 
-Generate serverless scale-to-zero deployment files (`keda`, `cloudrun`, `fly`, `aws-lambda`)
+Generate serverless scale-to-zero deployment files (`keda`, `cloudrun`, `fly`, `aws-lambda`, `azure`)
 
 ```text
 blokctl deploy [OPTIONS] <COMMAND>
@@ -783,7 +801,7 @@ blokctl deploy init [OPTIONS]
 
 | Argument | Description |
 | --- | --- |
-| `--target <TARGET>` | Deployment target: `keda`, `cloudrun`, `fly`, or `aws-lambda`. Default: `keda`. |
+| `--target <TARGET>` | Deployment target: `keda`, `cloudrun`, `fly`, `aws-lambda`, or `azure` (Azure Container Apps ARM body for `az rest`) Default: `keda`. |
 | `--image <IMAGE>` | Container image reference (e.g. `ghcr.io/org/app:latest`) |
 | `--base-image <BASE_IMAGE>` | Base `blokctl` binary image (defaults to `ghcr.io/well-prado/blokctl:<this blokctl's version>`) |
 | `--domain <DOMAIN>` | Public host domain for KEDA `HTTPScaledObject` routing. |
@@ -920,6 +938,212 @@ blokctl cloud verify [OPTIONS]
 | Argument | Description |
 | --- | --- |
 | `--json` | Print the verdict as JSON. |
+
+## blokctl cloud ls
+
+List your projects (production; `cloud env ls` lists a project's environments)
+
+```text
+blokctl cloud ls [OPTIONS]
+```
+
+| Argument | Description |
+| --- | --- |
+| `--json` | Print the panel's JSON. |
+
+## blokctl cloud deploys
+
+List a project's last 100 deploys, newest first
+
+```text
+blokctl cloud deploys [OPTIONS] [APP]
+```
+
+| Argument | Description |
+| --- | --- |
+| `[APP]` | The project's name in the panel (defaults to the slug of `blok.json` `name`) |
+| `--env <ENVIRONMENT>` | Another environment's deploys (`staging`, ...) |
+| `--json` |  |
+
+## blokctl cloud rollback
+
+Roll the project back to an earlier deploy (`blokctl cloud rollback forge 41`); a warm revision of an Always-on app takes the traffic back in seconds
+
+```text
+blokctl cloud rollback [OPTIONS] <APP> <N>
+```
+
+| Argument | Description |
+| --- | --- |
+| `<APP>` |  |
+| `<N>` | The deploy number to go back to (`blokctl cloud deploys` lists them) |
+| `--json` |  |
+
+## blokctl cloud promote
+
+Run the project's live deploy (or `--n`) in another environment, reusing its image
+
+```text
+blokctl cloud promote [OPTIONS] --to <TO> [APP]
+```
+
+| Argument | Description |
+| --- | --- |
+| `[APP]` |  |
+| `--to <TO>` | The environment that runs it (`production`, `staging`, ...) Required. |
+| `--n <N>` | The deploy number to promote (default: the live one) |
+| `--json` |  |
+
+## blokctl cloud env
+
+The project's environments: `ls` (the default), `add <name>`, `rm <name> --yes`
+
+```text
+blokctl cloud env [OPTIONS] [COMMAND]
+```
+
+## blokctl cloud env ls
+
+List the environments, production first
+
+```text
+blokctl cloud env ls [OPTIONS]
+```
+
+## blokctl cloud env add
+
+Create an environment (its own app, database and URL); a GitHub project deploys its branch
+
+```text
+blokctl cloud env add [OPTIONS] <ENV>
+```
+
+| Argument | Description |
+| --- | --- |
+| `<ENV>` |  |
+| `--branch <BRANCH>` | The branch it deploys (GitHub projects) |
+| `--plan <PLAN>` | One of: `hibernate`, `always-on`. |
+| `--copy-settings` | Copy production's variables and connections. |
+| `--no-deploy` | Do not queue its first deploy. |
+
+## blokctl cloud env rm
+
+Delete an environment with its app, domains and database
+
+```text
+blokctl cloud env rm [OPTIONS] <ENV>
+```
+
+| Argument | Description |
+| --- | --- |
+| `<ENV>` |  |
+| `--yes` | Confirm the deletion (it cannot be undone) |
+
+## blokctl cloud vars
+
+The project's environment variables: `ls` (the default), `set KEY=VALUE..`, `unset KEY..`. Changes are staged and reach the app on its next deploy (`--apply` redeploys now)
+
+```text
+blokctl cloud vars [OPTIONS] [COMMAND]
+```
+
+## blokctl cloud vars ls
+
+List the live variables (secrets show as set) and the staged changes
+
+```text
+blokctl cloud vars ls [OPTIONS]
+```
+
+## blokctl cloud vars set
+
+Stage variables: `KEY=VALUE` (repeatable)
+
+```text
+blokctl cloud vars set [OPTIONS] <KEY=VALUE>...
+```
+
+| Argument | Description |
+| --- | --- |
+| `<KEY=VALUE>` |  |
+| `--secret` | Secret values: sealed before they leave, never shown again. |
+| `--public` | Public values (`BLOK_PUBLIC_*`, visible to the page app) |
+| `--apply` | Redeploy now with the staged changes. |
+
+## blokctl cloud vars unset
+
+Stage the removal of variables
+
+```text
+blokctl cloud vars unset [OPTIONS] <KEYS>...
+```
+
+| Argument | Description |
+| --- | --- |
+| `<KEYS>` |  |
+| `--apply` |  |
+
+## blokctl cloud backups
+
+The project's database backups: `ls` (the default), `create`, `restore <backup>`, `switch <restore>`
+
+```text
+blokctl cloud backups [OPTIONS] [COMMAND]
+```
+
+## blokctl cloud backups ls
+
+List the backups and the restores
+
+```text
+blokctl cloud backups ls [OPTIONS]
+```
+
+## blokctl cloud backups create
+
+Back the database up now
+
+```text
+blokctl cloud backups create [OPTIONS]
+```
+
+## blokctl cloud backups restore
+
+Restore a backup into a new database (the app keeps its own until `switch`)
+
+```text
+blokctl cloud backups restore [OPTIONS] <BACKUP>
+```
+
+| Argument | Description |
+| --- | --- |
+| `<BACKUP>` |  |
+
+## blokctl cloud backups switch
+
+Switch the app to a restored database and redeploy it
+
+```text
+blokctl cloud backups switch [OPTIONS] <RESTORE>
+```
+
+| Argument | Description |
+| --- | --- |
+| `<RESTORE>` |  |
+
+## blokctl cloud open
+
+Print the project's URL and its page in the panel
+
+```text
+blokctl cloud open [OPTIONS] [APP]
+```
+
+| Argument | Description |
+| --- | --- |
+| `[APP]` |  |
+| `--env <ENVIRONMENT>` | Another environment's URL. |
+| `--json` |  |
 
 ## blokctl cloud logs
 

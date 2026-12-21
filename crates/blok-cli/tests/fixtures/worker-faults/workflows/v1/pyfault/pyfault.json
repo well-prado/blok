@@ -1,0 +1,11 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "pyfault",
+  "version": "1.0.0",
+  "description": "Calls the Python fault node: no effects, so not durable.",
+  "trigger": { "http": { "method": "POST", "path": "/pyfault" } },
+  "steps": [
+    { "name": "call", "node": "fault/py@1", "inputs": { "mode": "${request.body.mode}" } }
+  ],
+  "result": { "pid": "${call.pid}", "attempt": "${call.attempt}" }
+}

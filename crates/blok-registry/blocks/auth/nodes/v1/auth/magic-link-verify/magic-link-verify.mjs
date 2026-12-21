@@ -8,7 +8,7 @@ export default async function execute(input, ctx) {
   const token = String(input.token ?? "");
   if (!token.startsWith("ml_")) fail("invalid_link", "This link is invalid or expired.");
   const hash = sha256(token);
-  const now = nowSeconds();
+  const now = nowSeconds(ctx);
   const { rowsAffected } = await ctx.sql(
     "UPDATE blok_auth_magic_links SET used_at = $1 WHERE token_hash = $2 AND used_at IS NULL AND expires_at > $1",
     [now, hash],

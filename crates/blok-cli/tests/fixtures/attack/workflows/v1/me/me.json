@@ -1,0 +1,8 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "Me",
+  "version": "1.0.0",
+  "trigger": { "http": { "method": "GET", "path": "/me", "auth": { "mode": "required" } } },
+  "steps": [{ "name": "m", "node": "data/map@1", "inputs": { "ok": true } }],
+  "result": { "sub": "${auth.subject}" }
+}

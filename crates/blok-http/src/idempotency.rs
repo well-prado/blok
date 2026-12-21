@@ -260,8 +260,7 @@ impl<'a> Once<'a> {
             run_key: Some(self.run_key.clone()),
             ..CallOptions::default()
         };
-        let ip = self.options.remote_ip.as_deref();
-        let input = crate::handler::payload(self.binding, self.request, ip);
+        let input = crate::handler::payload(self.binding, self.request, self.options);
         let outcome = self
             .engine
             .call_with_options(&self.binding.workflow_id, input, call)

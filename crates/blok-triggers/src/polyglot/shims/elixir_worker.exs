@@ -15,6 +15,37 @@ defmodule Blok do
   def sql(ctx, query, params \\ []), do: ctx["sql"].(query, params)
 end
 
+# Hex packages (ADR 0042): `dir` is .blok/build/elixir, holding deps.json ({"name": "requirement"})
+# and mix.lock. Packages install into dir/mix and Hex into dir/archives, so the build and the image
+# carry them and a worker loads them offline. Every mode builds the same deps list, so Mix.install
+# finds the build's install.
+defmodule Blok.Deps do
+  def resolve(dir) do
+    setup(dir)
+    Mix.install(deps(dir))
+    [lock] = Path.wildcard(Path.join([dir, "mix", "*", "*", "mix.lock"]), match_dot: true) |> newest()
+    File.cp!(lock, Path.join(dir, "mix.lock"))
+  end
+
+  def install(dir) do
+    setup(dir)
+    Mix.install(deps(dir), lockfile: Path.join(dir, "mix.lock"))
+    true
+  end
+
+  defp setup(dir) do
+    System.put_env("MIX_INSTALL_DIR", Path.join(dir, "mix"))
+    System.put_env("MIX_ARCHIVES", Path.join(dir, "archives"))
+  end
+
+  defp deps(dir) do
+    for {name, requirement} <- dir |> Path.join("deps.json") |> File.read!() |> JSON.decode!() |> Enum.sort(),
+        do: {String.to_atom(name), requirement}
+  end
+
+  defp newest(paths), do: paths |> Enum.sort_by(&File.stat!(&1, time: :posix).mtime, :desc) |> Enum.take(1)
+end
+
 defmodule Blok.Worker do
   def run do
     proto = Process.group_leader()
@@ -23,9 +54,18 @@ defmodule Blok.Worker do
     # User output (IO.puts) goes to stderr; the protocol keeps the original stdio device.
     # Request processes inherit this group leader.
     Process.group_leader(self(), Process.whereis(:standard_error))
+    case System.argv() do
+      ["--blok-resolve", dir] -> Blok.Deps.resolve(dir)
+      ["--blok-install", dir] -> Blok.Deps.install(dir)
+      ["--blok-deps", dir | handlers] -> Blok.Deps.install(dir) && serve(proto, handlers)
+      handlers -> serve(proto, handlers)
+    end
+  end
+
+  defp serve(proto, handlers) do
     # Compiling a handler loads the Elixir compiler (~250 ms), so the project's handlers are
     # compiled before the first frame; a broken one is reported again when it is called.
-    Enum.each(System.argv(), &preload/1)
+    Enum.each(handlers, &preload/1)
     loop(proto)
   end
 

@@ -1,0 +1,19 @@
+{
+  "id": "perf/hold@1",
+  "description": "Inserts one row with ctx.sql, holds ms milliseconds (a slow provider call), then reads the row back: a slow handler that uses the database on both sides of its wait.",
+  "effects": ["db"],
+  "errors": [],
+  "reuse": { "checked": ["db/write@1", "db/query@1"], "why": "A benchmark fixture: one handler that uses ctx.sql around a slow wait." },
+  "input": {
+    "type": "object",
+    "properties": { "id": { "type": "string" }, "ms": { "type": "integer" } },
+    "required": ["id", "ms"],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": { "found": { "type": "integer" } },
+    "required": ["found"],
+    "additionalProperties": false
+  }
+}
