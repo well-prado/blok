@@ -1,0 +1,275 @@
+//! The `stream` trigger's consumer (CLOUD-8): one run per record, in offset order per partition,
+//! for one consumer group. A worker holds a partition by a lease on the group's offset row, runs
+//! each record as the run `stream:<stream>:<group>:<partition>:<offset>`, and moves the offset
+//! past the record only once that run succeeded. A failed run keeps the offset where it is: the
+//! record runs again after a backoff, and nothing after it runs before it does.
+//!
+//! After a crash (`kill -9`) the offset row still names the record in flight; once the lease runs
+//! out another worker (or the restarted one) runs that record again, as the same run, so the
+//! steps it had finished replay from the journal instead of running twice. Every record before
+//! it was committed, none after it was started: none is lost, at most that one is redelivered.
+
+use std::sync::Arc;
+
+use blok_domain::{BlokError, CODE_LEASE_LOST, StreamStart, StreamTrigger};
+use blok_engine::streams::{
+    Held, Holder, StreamRecord, claim, commit, fetch, join_group, record_failure, register, release,
+};
+use blok_engine::{CODE_RUN_RETRYING, CallOptions, Clock, Engine, SqlGateway, jitter_permille};
+use serde_json::{Value, json};
+
+/// How long a worker holds a partition without renewing it: a crashed holder's partition is
+/// taken over after this.
+pub const STREAM_LEASE_MS: u64 = 20_000;
+/// Records read from a partition at a time.
+const BATCH: u32 = 64;
+/// The longest wait before a failed record runs again.
+const BACKOFF_CAP_MS: u64 = 10_000;
+
+/// What one poll of one partition did.
+#[derive(Debug)]
+pub enum PartitionPoll {
+    /// Another worker holds the partition.
+    NotHeld,
+    /// Every record was delivered (`delivered` of them this poll, maybe 0).
+    CaughtUp { delivered: usize },
+    /// The record at `offset` failed (its `attempts`th failure): it runs again after
+    /// [`retry_after_ms`], before any record after it.
+    Failed {
+        delivered: usize,
+        offset: u64,
+        attempts: u32,
+        error: BlokError,
+    },
+    /// The record's run is still held by a worker that stopped: try again shortly.
+    Busy { delivered: usize },
+    /// The partition went to another worker (lease ran out, or `blokctl stream reset`).
+    Lost { delivered: usize },
+}
+
+/// Consumes one stream for one consumer group into one workflow.
+pub struct StreamWorker {
+    engine: Arc<Engine>,
+    db: Arc<dyn SqlGateway>,
+    clock: Arc<dyn Clock>,
+    trigger: StreamTrigger,
+    workflow_id: String,
+    worker_id: String,
+    lease_ms: u64,
+}
+
+impl std::fmt::Debug for StreamWorker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamWorker")
+            .field("stream", &self.trigger.name)
+            .field("group", &self.trigger.group)
+            .field("workflow_id", &self.workflow_id)
+            .finish_non_exhaustive()
+    }
+}
+
+enum Delivery {
+    Done,
+    Failed(BlokError),
+    Busy,
+    Lost,
+}
+
+impl StreamWorker {
+    pub fn new(
+        engine: Arc<Engine>,
+        db: Arc<dyn SqlGateway>,
+        clock: Arc<dyn Clock>,
+        trigger: StreamTrigger,
+        workflow_id: impl Into<String>,
+        worker_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            engine,
+            db,
+            clock,
+            trigger,
+            workflow_id: workflow_id.into(),
+            worker_id: worker_id.into(),
+            lease_ms: STREAM_LEASE_MS,
+        }
+    }
+
+    #[must_use]
+    pub fn with_lease_ms(mut self, lease_ms: u64) -> Self {
+        self.lease_ms = lease_ms.max(30);
+        self
+    }
+
+    pub fn trigger(&self) -> &StreamTrigger {
+        &self.trigger
+    }
+
+    /// Declares the stream (its partitions) and the group's offsets; answers the stream's
+    /// partitions, which may be more than the trigger asks for.
+    pub async fn start(&self) -> Result<u32, BlokError> {
+        let now = self.clock.now_ms();
+        let t = &self.trigger;
+        let partitions = register(self.db.as_ref(), &t.name, t.partition_count(), now).await?;
+        let from = t.from.unwrap_or(StreamStart::Earliest);
+        join_group(self.db.as_ref(), (&t.name, &t.group), partitions, from, now).await?;
+        Ok(partitions)
+    }
+
+    fn holder(&self, partition: u32) -> Holder<'_> {
+        Holder {
+            stream: &self.trigger.name,
+            group: &self.trigger.group,
+            partition,
+            owner: &self.worker_id,
+        }
+    }
+
+    /// Takes (or renews) the partition and runs its records in order, until it is caught up, a
+    /// record fails, or the partition is lost.
+    pub async fn poll(&self, partition: u32) -> Result<PartitionPoll, BlokError> {
+        let h = self.holder(partition);
+        let now = self.clock.now_ms();
+        let Some(held) = claim(self.db.as_ref(), &h, self.lease_ms, now).await? else {
+            return Ok(PartitionPoll::NotHeld);
+        };
+        let records = fetch(
+            self.db.as_ref(),
+            (h.stream, partition),
+            held.next_offset,
+            BATCH,
+        )
+        .await?;
+        let mut renewed = now;
+        let mut delivered = 0;
+        for record in records {
+            let now = self.clock.now_ms();
+            if now.saturating_sub(renewed) >= self.lease_ms / 3 {
+                if claim(self.db.as_ref(), &h, self.lease_ms, now)
+                    .await?
+                    .is_none()
+                {
+                    return Ok(PartitionPoll::Lost { delivered });
+                }
+                renewed = now;
+            }
+            match self.deliver(&h, &record).await? {
+                Delivery::Done => delivered += 1,
+                Delivery::Busy => return Ok(PartitionPoll::Busy { delivered }),
+                Delivery::Lost => return Ok(PartitionPoll::Lost { delivered }),
+                Delivery::Failed(error) => {
+                    return Ok(failed(&held, &record, delivered, error));
+                }
+            }
+        }
+        Ok(PartitionPoll::CaughtUp { delivered })
+    }
+
+    /// Runs one record and settles the group's offset by how its run ended.
+    async fn deliver(&self, h: &Holder<'_>, record: &StreamRecord) -> Result<Delivery, BlokError> {
+        let payload = json!({
+            "body": record.value,
+            "params": {
+                "stream": record.stream,
+                "group": h.group,
+                "partition": record.partition,
+                "offset": record.offset,
+                "key": record.key,
+                "recordId": record.id,
+                "appendedAt": record.appended_at_ms,
+            }
+        });
+        // One run per record: a retry replays it, so the steps it finished do not run again. The
+        // worker retries it itself, so the engine never hands it to the run claimer.
+        let opts = CallOptions {
+            run_id: Some(run_id(h, record.offset)),
+            caller_retries: Some(u32::MAX),
+            ..CallOptions::default()
+        };
+        let call = self
+            .engine
+            .call_with_options(&self.workflow_id, payload, opts);
+        let outcome = tokio::select! {
+            out = call => out,
+            () = self.keep_partition(h) => return Ok(Delivery::Lost),
+        };
+        let now = self.clock.now_ms();
+        let Err(error) = outcome else {
+            let moved = commit(self.db.as_ref(), h, record.offset, now).await?;
+            return Ok(if moved {
+                Delivery::Done
+            } else {
+                Delivery::Lost
+            });
+        };
+        if held_elsewhere(&error) {
+            return Ok(Delivery::Busy);
+        }
+        let detail =
+            json!({ "code": error.code, "message": error.message, "offset": record.offset });
+        if !record_failure(self.db.as_ref(), h, &detail, now).await? {
+            return Ok(Delivery::Lost);
+        }
+        Ok(Delivery::Failed(error))
+    }
+
+    /// Renews the partition every third of its lease while a record runs; returns when the
+    /// partition is lost, which stops the record's run.
+    async fn keep_partition(&self, h: &Holder<'_>) {
+        let every = std::time::Duration::from_millis((self.lease_ms / 3).max(10));
+        loop {
+            tokio::time::sleep(every).await;
+            let now = self.clock.now_ms();
+            if let Ok(None) = claim(self.db.as_ref(), h, self.lease_ms, now).await {
+                return;
+            }
+        }
+    }
+
+    /// Lets the partition go (a worker that stops), so another takes it at once.
+    pub async fn release(&self, partition: u32) -> Result<(), BlokError> {
+        release(self.db.as_ref(), &self.holder(partition)).await
+    }
+}
+
+/// A failed record's poll: the count the claim read is that of the first record left, so a later
+/// one starts at 1.
+fn failed(held: &Held, record: &StreamRecord, delivered: usize, error: BlokError) -> PartitionPoll {
+    let before = if delivered == 0 { held.attempts } else { 0 };
+    PartitionPoll::Failed {
+        delivered,
+        offset: record.offset,
+        attempts: before.saturating_add(1),
+        error,
+    }
+}
+
+/// The run of the record at `offset`.
+pub fn run_id(h: &Holder<'_>, offset: u64) -> String {
+    format!("stream:{}:{}:{}:{offset}", h.stream, h.group, h.partition)
+}
+
+/// How long to wait before a record that failed `attempts` times runs again:
+/// `min(2^(attempts-1) × 500 ms, 10 s)`, times a random half to whole.
+pub fn retry_after_ms(attempts: u32) -> u64 {
+    let base = 500_u64
+        .saturating_mul(1_u64 << attempts.saturating_sub(1).min(20))
+        .min(BACKOFF_CAP_MS);
+    base.saturating_mul(jitter_permille()) / 1_000
+}
+
+/// The record's run is held by another execution (a worker that stopped, until its lease runs
+/// out): refused at its start, or stopped when its lease went elsewhere.
+fn held_elsewhere(error: &BlokError) -> bool {
+    let cause = || -> Option<Value> {
+        let details = error.extra.as_ref()?.details.as_ref()?;
+        details.get("cause").cloned()
+    };
+    error.code == CODE_LEASE_LOST
+        || (error.code == CODE_RUN_RETRYING
+            && cause().as_ref().and_then(Value::as_str) == Some(CODE_LEASE_LOST))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests;

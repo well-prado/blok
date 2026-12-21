@@ -71,6 +71,10 @@ Options every command takes:
   - [`blokctl queue ls`](#blokctl-queue-ls): Each queue's ready, delayed, running and dead jobs, and the age of the oldest ready one
   - [`blokctl queue dead`](#blokctl-queue-dead): The newest dead letters, of one queue or of all, with why each died
   - [`blokctl queue retry`](#blokctl-queue-retry): Put dead letters back on their queue as new jobs (attempts 0, due now)
+- [`blokctl stream`](#blokctl-stream): The app's streams (CLOUD-8): `ls` (each consumer group's offset and lag), `tail <stream>`, `reset <stream> <group> --earliest | --latest | --to-offset N | --to-time T` (replay or skip)
+  - [`blokctl stream ls`](#blokctl-stream-ls): Each stream's partitions, records and bytes, and each consumer group's offset, lag, holder and failing record per partition
+  - [`blokctl stream tail`](#blokctl-stream-tail): The newest records of a stream, oldest first
+  - [`blokctl stream reset`](#blokctl-stream-reset): Move a consumer group: replay from the oldest record kept, an offset or a time, or skip to the end (a record that keeps failing is skipped with `--to-offset <its offset + 1>`)
 - [`blokctl build`](#blokctl-build): Compile the polyglot workers (Go, Rust, Swift, Java, Kotlin, C#, Dart) into `.blok/build/` without serving
 - [`blokctl deps`](#blokctl-deps): Third-party packages of Go and Rust handlers (more languages as they land; ADR 0042): a node lists them in its contract's `uses.packages`, the locks live in `locks/<lang>/`
   - [`blokctl deps add`](#blokctl-deps-add): Add `<package>[@version]` to a node's `uses.packages` (newest version when none is given) and lock its language
@@ -838,6 +842,62 @@ blokctl queue retry [OPTIONS] [IDS]...
 | --- | --- |
 | `[IDS]` |  |
 | `--all <ALL>` | Every dead letter of this queue. |
+| `--db <DB>` | PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
+
+## blokctl stream
+
+The app's streams (CLOUD-8): `ls` (each consumer group's offset and lag), `tail <stream>`, `reset <stream> <group> --earliest | --latest | --to-offset N | --to-time T` (replay or skip)
+
+```text
+blokctl stream [OPTIONS] <COMMAND>
+```
+
+## blokctl stream ls
+
+Each stream's partitions, records and bytes, and each consumer group's offset, lag, holder and failing record per partition
+
+```text
+blokctl stream ls [OPTIONS]
+```
+
+| Argument | Description |
+| --- | --- |
+| `--db <DB>` | PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
+| `--json` |  |
+
+## blokctl stream tail
+
+The newest records of a stream, oldest first
+
+```text
+blokctl stream tail [OPTIONS] <STREAM>
+```
+
+| Argument | Description |
+| --- | --- |
+| `<STREAM>` |  |
+| `--partition <PARTITION>` | Only this partition. |
+| `--limit <LIMIT>` | Default: `20`. |
+| `--db <DB>` | PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
+| `--json` |  |
+
+## blokctl stream reset
+
+Move a consumer group: replay from the oldest record kept, an offset or a time, or skip to the end (a record that keeps failing is skipped with `--to-offset <its offset + 1>`)
+
+```text
+blokctl stream reset [OPTIONS] <STREAM> <GROUP>
+```
+
+| Argument | Description |
+| --- | --- |
+| `<STREAM>` |  |
+| `<GROUP>` |  |
+| `--earliest` | Every record kept runs again. |
+| `--latest` | Skip every record there is: only those appended from now on run. |
+| `--to-offset <TO_OFFSET>` | The first offset to run (in each partition reset) |
+| `--to-time <TO_TIME>` | The first record appended at or after this RFC 3339 time. |
+| `--partition <PARTITION>` | Only this partition. |
 | `--db <DB>` | PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
 
 ## blokctl build
