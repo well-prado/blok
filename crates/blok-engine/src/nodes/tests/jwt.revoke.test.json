@@ -1,0 +1,36 @@
+{
+  "node": "jwt/revoke@1",
+  "cases": [
+    {
+      "name": "marks a jti until its token would have expired",
+      "input": { "jwtId": "t1", "expiresAt": 4102444800 },
+      "expect": {
+        "output": { "revoked": true },
+        "sql": [{ "sql": "SELECT COUNT(*) AS n FROM blok_kv WHERE kv_key LIKE 'blok:jwt-revoked:%' AND value_json = 'true' AND expires_at_ms IS NOT NULL", "rows": [{ "n": 1 }] }]
+      }
+    },
+    {
+      "name": "revoking it again changes nothing",
+      "input": { "jwtId": "t1", "expiresAt": 4102444800 },
+      "expect": { "output": { "revoked": true }, "sql": [{ "sql": "SELECT COUNT(*) AS n FROM blok_kv", "rows": [{ "n": 1 }] }] }
+    },
+    {
+      "name": "a jti without expiresAt is revoked for good",
+      "input": { "jwtId": "t2" },
+      "expect": { "output": { "revoked": true }, "sql": [{ "sql": "SELECT COUNT(*) AS n FROM blok_kv WHERE expires_at_ms IS NULL", "rows": [{ "n": 1 }] }] }
+    },
+    {
+      "name": "a token without a jti is revoked by itself",
+      "input": { "token": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhZGEiLCJleHAiOjQxMDI0NDQ4MDB9.c2ln", "jwtId": null },
+      "expect": { "output": { "revoked": true }, "sql": [{ "sql": "SELECT COUNT(*) AS n FROM blok_kv", "rows": [{ "n": 3 }] }] }
+    },
+    {
+      "name": "one that already expired leaves no mark",
+      "input": { "jwtId": "old", "expiresAt": 1000 },
+      "expect": { "output": { "revoked": true }, "sql": [{ "sql": "SELECT COUNT(*) AS n FROM blok_kv", "rows": [{ "n": 3 }] }] }
+    },
+    { "name": "neither an id nor a token is refused", "input": {}, "expect": { "error": "invalid_input" } },
+    { "name": "both are refused", "input": { "jwtId": "t1", "token": "a.b.c" }, "expect": { "error": "invalid_input" } },
+    { "name": "text that is not a JWT is refused", "input": { "token": "nope" }, "expect": { "error": "invalid_input" } }
+  ]
+}

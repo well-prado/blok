@@ -33,6 +33,7 @@ use crate::commands::engine_loader::{
     is_local_polyglot, require_polyglot_workers, runtimes_probed_at_boot, warm_polyglot_workers,
 };
 use crate::commands::obs::wire::Observability;
+use crate::commands::query_types::visit;
 use crate::commands::realtime_backplane;
 use crate::commands::workflow::{SharedWorkers, build_project_engine};
 use crate::commands::{migrate, retention, wake_listen};
@@ -1154,6 +1155,18 @@ pub(crate) async fn assemble_server(
     serve_generation(parts, &project, generation, assembled.polyglot)
 }
 
+/// Whether a workflow revokes tokens (`jwt/revoke@1`): only then does each signed-in request look
+/// its token up.
+fn revokes_tokens(workflows: &[(String, Workflow)]) -> bool {
+    let mut found = false;
+    for (_, workflow) in workflows {
+        visit(&workflow.steps, &mut |step| {
+            found |= step.node == blok_engine::nodes::jwt_revoke::ID;
+        });
+    }
+    found
+}
+
 /// The HTTP surface around `generation`'s engine. `blokctl dev` also builds it around a
 /// generation whose edited workflows alone were reloaded.
 pub(crate) fn serve_generation(
@@ -1181,12 +1194,15 @@ pub(crate) fn serve_generation(
     .project_runtimes(project.runtimes.clone())
     .binary_probe(Arc::clone(&parts.probe));
     let secret = parts.surface.jwt_secret.clone();
-    let builder = with_inertia(
-        parts.finish(builder),
-        &parts.project_dir,
-        &generation.workflows,
-        secret,
-    )?;
+    let mut builder = parts.finish(builder);
+    if let Some(auth) = &parts.surface.authenticator
+        && revokes_tokens(&generation.workflows)
+    {
+        let kv = Arc::clone(&parts.kv) as Arc<dyn blok_engine::KvStore>;
+        let check = blok_http::RevocationCheck::new(Arc::clone(auth), kv);
+        builder = builder.authenticator(Arc::new(check));
+    }
+    let builder = with_inertia(builder, &parts.project_dir, &generation.workflows, secret)?;
     let server = builder.build()?;
     Ok(BuiltServerBundle {
         server,
