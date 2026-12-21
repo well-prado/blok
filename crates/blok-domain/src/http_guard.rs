@@ -1,8 +1,7 @@
 //! What an http trigger asks of its callers before it runs (ADR 0028): an `Idempotency-Key`, and
-//! at most so many requests per caller. Also the JSON Schema of an http trigger.
+//! at most so many requests per caller.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 
 use crate::ir::parse_duration_ms;
 
@@ -70,74 +69,11 @@ fn positive(raw: &str, field: &str) -> Result<u64, String> {
     }
 }
 
-/// The JSON Schema of `trigger.http` in a workflow file.
-pub fn http_trigger_schema() -> Value {
-    let duration = json!({ "type": "string", "pattern": "^\\s*[0-9]+\\s*(ms|s|m|h|d)\\s*$" });
-    let strings = json!({ "type": "array", "items": { "type": "string" } });
-    json!({
-        "type": "object",
-        "required": ["method", "path"],
-        "additionalProperties": false,
-        "properties": {
-            "method": { "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"] },
-            "path": { "type": "string", "pattern": "^/" },
-            "query": {
-                "type": "object",
-                "description": "The query string's JSON schema, or { \"$ref\": \"../../../schemas/<name>.json\" }: each value becomes the integer, number or boolean its property declares, and a query it refuses answers 400 invalid_request."
-            },
-            "body": {
-                "type": "object",
-                "description": "The request body's JSON schema, or { \"$ref\": \"../../../schemas/<name>.json\" }: a form's text becomes the integer, number or boolean its property declares (an empty input for a field that is not text counts as left out), and a body it refuses answers 422 invalid_request with an error per field (a page app's form goes back with them as errors.<field>)."
-            },
-            "accept": { "type": "string" },
-            "status": { "type": "integer", "minimum": 100, "maximum": 599 },
-            "errors": {
-                "type": "object",
-                "additionalProperties": { "type": "integer", "minimum": 100, "maximum": 599 }
-            },
-            "signature": {
-                "type": "object",
-                "required": ["scheme", "secret"],
-                "additionalProperties": false,
-                "properties": {
-                    "scheme": { "enum": ["standard", "stripe", "github", "hmac"] },
-                    "secret": { "type": "string" },
-                    "header": { "type": "string" },
-                    "encoding": { "enum": ["hex", "base64"] },
-                    "prefix": { "type": "string" }
-                }
-            },
-            "auth": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "mode": { "enum": ["required", "optional", "public"] },
-                    "roles": strings,
-                    "scopes": strings
-                }
-            },
-            "idempotency": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": { "required": { "type": "boolean" }, "ttl": duration }
-            },
-            "rateLimit": {
-                "type": "object",
-                "required": ["limit", "per"],
-                "additionalProperties": false,
-                "properties": {
-                    "limit": { "type": "integer", "minimum": 1 },
-                    "per": duration,
-                    "by": { "enum": ["subject", "ip"] }
-                }
-            }
-        }
-    })
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]

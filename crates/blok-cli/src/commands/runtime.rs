@@ -135,6 +135,7 @@ fn init_project(
     let mut warnings = Vec::new();
     let starter = select_runtimes(selected_runtimes, &mut rt_cfg, &mut warnings);
     BlokProjectConfig {
+        schema: Some(blok_domain::schemas::schema_id_v1("blok")),
         name: name.to_owned(),
         version: "0.1.0".to_owned(),
         blok: Some(env!("CARGO_PKG_VERSION").to_owned()),
