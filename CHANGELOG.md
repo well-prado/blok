@@ -22,6 +22,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **Java and Kotlin apps without Maven packages build their image again (BLOK-219).** `blokctl build
+  --out`, which the generated Dockerfile runs, no longer asks for the `deps/` folder that only
+  handlers with `uses.packages` have.
 - **BLOK runs on Windows (BLOK-42).** Projects open their SQLite files (`sqlite://C:\...` was read
   as a host and a port), tools that ship as `.bat` or `.cmd` are found (`kotlinc`, `mix`,
   `composer`, `az`), and Java and Kotlin nodes get a `;` class path. A Windows job in CI builds
