@@ -170,7 +170,7 @@ What starts the workflow. A workflow without one runs only as a step of another 
 | `http.signature.encoding` | `"hex"` \| `"base64"` |  | With the hmac scheme: how the signature is encoded (hex when absent). |
 | `http.signature.header` | string |  | With the hmac scheme: the header carrying the signature. |
 | `http.signature.prefix` | string |  | With the hmac scheme: a prefix before the signature in its header (sha256=). |
-| `http.signature.scheme` | `"standard"` \| `"stripe"` \| `"github"` \| `"hmac"` | yes | How the sender signs: Standard Webhooks, Stripe, GitHub, or a plain HMAC of the body. |
+| `http.signature.scheme` | `"standard"` \| `"stripe"` \| `"github"` \| `"hmac"` \| `"blok"` | yes | How the sender signs: Standard Webhooks, Stripe, GitHub, a plain HMAC of the body, or another BLOK app's @blok/webhooks delivery (x-blok-signature). |
 | `http.signature.secret` | string | yes | The name of the environment variable holding the signing secret (never the secret itself). |
 | `http.status` | integer |  | The status of a successful answer (200 when absent). |
 | `mcp` | object |  | Serves the workflow as a tool for agents on POST /mcp; the tool's arguments are ${request.body.*}. |

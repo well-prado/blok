@@ -516,12 +516,13 @@
                   "type": "string"
                 },
                 "scheme": {
-                  "description": "How the sender signs: Standard Webhooks, Stripe, GitHub, or a plain HMAC of the body.",
+                  "description": "How the sender signs: Standard Webhooks, Stripe, GitHub, a plain HMAC of the body, or another BLOK app's @blok/webhooks delivery (x-blok-signature).",
                   "enum": [
                     "standard",
                     "stripe",
                     "github",
-                    "hmac"
+                    "hmac",
+                    "blok"
                   ]
                 },
                 "secret": {

@@ -1021,6 +1021,25 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   is `${request.body.name}`; an object whose keys are all `body`, `query`, `params`, `headers`,
   `cookies` is still the whole request.
 
+### Fixed
+
+- **`@blok/storage` 1.2.0 signs real S3/R2 URLs and deletes objects (BLOK-197).** The `s3` and
+  `r2` presign is an AWS Signature V4 query-presigned PUT (path-style `<endpoint>/<bucket>/<key>`)
+  from the `storage` connection's `accessKeyId`, `secretAccessKey`, `bucket` and `region` or
+  `endpoint` (`r2`: `accountId`); new `storage/delete-object@1` and `POST /storage/delete` send a
+  signed DELETE. Shared code is the module `storage/lib@1`. The `local` adapter stays a signed URL
+  for tests (no server takes uploads on it). Upgrade: add those fields to the `storage` connection;
+  `secret` alone now fails with `invalid_input` on `s3`/`r2`.
+- **A BLOK app verifies another BLOK app's webhooks (BLOK-201).** Webhook signature `"scheme":
+  "blok"` checks `@blok/webhooks`' `x-blok-signature: t=<ts>,v1=<hex HMAC(<ts>.<body>)>` (5 minutes
+  of skew) and keys `idempotency` on `x-blok-delivery`.
+
+### Upgrade
+
+- `@blok/storage` 1.2.0 on `s3` or `r2`: give the `storage` connection `accessKeyId`,
+  `secretAccessKey`, `bucket` and `region` (or `endpoint`; `accountId` for R2), for example
+  `blokctl connection add s3 --name storage --field accessKeyId=.. --field secretAccessKey=.. --field bucket=.. --field region=..`.
+
 ## [3.0.0-beta.10] — 2026-12-20
 
 Security hardening for apps on the open internet (SSRF, CSRF on cookie writes, guarded block routes, realtime channel authorization, deployment protection, replayed webhooks refused), the caller's address kept out of runs that never read it, `onError` that waits for a durable step's last attempt, page apps that work end to end, `"body"` schemas on http triggers, 55 more standard library nodes with `blokctl test --builtin`, and `blokctl cloud domains` / `cloud verify` for BLOK Cloud.
