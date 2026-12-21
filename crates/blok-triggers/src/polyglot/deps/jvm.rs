@@ -187,6 +187,12 @@ impl DepsBackend for JvmDeps {
             output.as_str(),
             "-DoutputAbsoluteArtifactFilename=true",
             "-DincludeScope=runtime",
+            // Maven Central answers bursts from shared CI runners with 429: wait and retry
+            // (Maven 3.9's resolver and Maven 4's names).
+            "-Daether.connector.http.retryHandler.count=8",
+            "-Daether.connector.http.retryHandler.interval=10000",
+            "-Daether.transport.http.retryHandler.count=8",
+            "-Daether.transport.http.retryHandler.interval=10000",
         ];
         run_tool(PolyLang::Java, build_dir, "mvn", &args)?;
         let listed = std::fs::read_to_string(&resolved)
