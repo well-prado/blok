@@ -203,6 +203,8 @@ pub(crate) async fn upgrade_project(
         ));
     }
     let mut out = header(&project, from.as_ref(), &to, opts);
+    let errors_before = guard::block_contract_errors(project_dir);
+    let passed_before = apply && cmd_check(project_dir).await.is_ok();
     let (blocks, block_conflicts) = upgrade_blocks(project_dir, apply)?;
     section(&mut out, "Blocks", &blocks);
     if !opts.skip_connectors {
@@ -222,10 +224,14 @@ pub(crate) async fn upgrade_project(
     project.blok = Some(CURRENT.to_owned());
     project.save(project_dir)?;
     let _ = writeln!(out, "blok.json now says \"blok\": \"{CURRENT}\".");
-    finish(project_dir, pending + block_conflicts, &mut out).await;
+    let passed = finish(project_dir, pending + block_conflicts, &mut out).await;
     let conflicts = block_conflicts + file_conflicts;
     if conflicts > 0 {
         return Err(upgrade_conflicts(&out, conflicts));
+    }
+    if passed_before && !passed {
+        let breaking = guard::breaking_report(project_dir, &errors_before);
+        return Err(broke_check(&out, &breaking));
     }
     Ok(out)
 }
@@ -265,14 +271,19 @@ fn section(out: &mut String, title: &str, body: &str) {
     }
 }
 
-/// `blokctl check` on the upgraded project, and what is left to do by hand.
-async fn finish(project_dir: &Path, pending: usize, out: &mut String) {
-    match cmd_check(project_dir).await {
-        Ok(_) => out.push_str("blokctl check: OK.\n"),
+/// `blokctl check` on the upgraded project, and what is left to do by hand. Returns whether
+/// the check passed.
+async fn finish(project_dir: &Path, pending: usize, out: &mut String) -> bool {
+    let passed = match cmd_check(project_dir).await {
+        Ok(_) => {
+            out.push_str("blokctl check: OK.\n");
+            true
+        }
         Err(e) => {
             let _ = writeln!(out, "blokctl check found what to fix:\n{}", e.message);
+            false
         }
-    }
+    };
     if pending > 0 {
         let _ = writeln!(
             out,
@@ -280,6 +291,30 @@ async fn finish(project_dir: &Path, pending: usize, out: &mut String) {
              from .blok/upgrade/ (then delete that folder)."
         );
     }
+    passed
+}
+
+/// The upgrade broke `blokctl check` on a project it passed (BLOK-208): say which block
+/// contracts grew an error and where the app calls them.
+fn broke_check(out: &str, breaking: &str) -> BlokError {
+    let why = if breaking.is_empty() {
+        "blokctl check passed before this upgrade and fails after it (see above).\n".to_owned()
+    } else {
+        format!(
+            "blokctl check passed before this upgrade and fails after it: a block node kept its \
+             version but gained errors, which your own workflows do not handle:\n{breaking}"
+        )
+    };
+    fail(
+        "upgrade_broke_check",
+        format!("{out}\n{why}"),
+        ErrorCategory::Configuration,
+    )
+    .with_remediation(
+        "Map the new errors in those workflows (the http trigger's `errors`, or an `onError`), \
+         or restore the old block files with git; a node that gains errors in a block upgrade is \
+         a BLOK bug (ADR 0033): report it.",
+    )
 }
 
 /// Every ejected `@blok/*` block whose files differ from this release's (catalog connectors
@@ -413,5 +448,6 @@ fn set_string_value(text: &str, key: &str, value: &str) -> Option<String> {
     ))
 }
 
+mod guard;
 #[cfg(test)]
 mod tests;

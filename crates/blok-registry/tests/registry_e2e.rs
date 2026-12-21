@@ -69,10 +69,10 @@ fn layer2_modular_block_eject_three_way_merge_and_safe_remove() {
     let auth = find_builtin_block("@blok/auth").unwrap();
     let v1 = with_features(&auth, "sql", &[]).unwrap();
 
-    // 1. Eject @blok/auth with --db sql: 3 migrations, the auth/lib@1 module (2 files), 4 nodes
-    // (contract + handler + test) and 3 workflows.
+    // 1. Eject @blok/auth with --db sql: 5 migrations, the auth/lib@1 module (2 files), 5 nodes
+    // (contract + handler + test; verify-credentials @1 and @2) and 3 workflows.
     let add_report = add_block(&dir, &v1, "sql", false).unwrap();
-    assert_eq!(add_report.written_files.len(), 20);
+    assert_eq!(add_report.written_files.len(), 25);
     assert!(dir.join("migrations/0001_blok_auth.sql").exists());
     assert!(dir.join("migrations/0002_blok_auth_3.sql").exists());
     assert!(dir.join("blocks/auth.block.json").exists());
@@ -294,7 +294,7 @@ fn auth_upgrade_from_2_4_adds_migrations_and_issue_session_but_no_new_route() {
     .unwrap();
     assert_eq!(
         (report.from_version.as_str(), report.to_version.as_str()),
-        ("2.4.0", "3.1.1")
+        ("2.4.0", "3.4.0")
     );
     assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
     for added in [
@@ -313,7 +313,7 @@ fn auth_upgrade_from_2_4_adds_migrations_and_issue_session_but_no_new_route() {
         !report
             .added
             .iter()
-            .any(|p| p.contains("code") || p.contains("totp"))
+            .any(|p| p.contains("code") || p.contains("totp") || p.contains("passkey"))
     );
     assert_eq!(std::fs::read_to_string(&me).unwrap(), edited);
     let users = std::fs::read_to_string(dir.join("migrations/0002_blok_auth.sql")).unwrap();

@@ -25,6 +25,7 @@ use blok_triggers::{
     CronJob, CronScheduler, CronTickOutcome, PolyglotWorkers, QueueWorker, SystemBinaryProbe,
 };
 
+use crate::commands::dev_generation::{Generation, Settings};
 use crate::commands::dev_reload::{self, DevReloader};
 use crate::commands::dev_vm;
 use crate::commands::engine_loader::{
@@ -33,18 +34,18 @@ use crate::commands::engine_loader::{
 use crate::commands::obs::wire::Observability;
 use crate::commands::realtime_backplane;
 use crate::commands::workflow::{SharedWorkers, build_project_engine};
-use crate::commands::{migrate, retention};
+use crate::commands::{migrate, retention, wake_listen};
 use crate::project::{BlokProjectConfig, cli_io};
 
 /// Fail-closed local dev authenticator, never used in `serve`: `Authorization: Bearer dev:<subject>`,
 /// or `dev:<subject>` in the session cookie a page app's login sets (`blok_session` or
 /// `session-id`), and, when `BLOK_JWT_SECRET` is set, the real tokens `serve` takes.
-struct DevBearerAuthenticator {
+pub(crate) struct DevBearerAuthenticator {
     jwt: Option<Arc<dyn Authenticator>>,
 }
 
 impl DevBearerAuthenticator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let secret = std::env::var("BLOK_JWT_SECRET").ok();
         let jwt = super::auth_config::production_authenticator(secret.as_deref(), &|name| {
             std::env::var(name).ok()
@@ -113,8 +114,7 @@ struct ServerStores {
 /// One assembled server generation: the HTTP surface, its engine and its polyglot workers.
 pub(crate) struct BuiltServerBundle {
     pub server: BlokServer,
-    pub engine: Arc<Engine>,
-    pub workflows: Vec<(String, Workflow)>,
+    pub generation: Generation,
     pub dispatch: Arc<dyn DispatchStore>,
     pub leases: Arc<dyn ConcurrencyLeaseStore>,
     pub marks: Arc<dyn StudioMetadataStore>,
@@ -136,8 +136,8 @@ impl From<BuiltServerBundle> for ServeApp {
     fn from(bundle: BuiltServerBundle) -> Self {
         Self {
             router: bundle.server.into_router(),
-            engine: bundle.engine,
-            workflows: bundle.workflows,
+            engine: bundle.generation.engine,
+            workflows: bundle.generation.workflows,
             dispatch: bundle.dispatch,
             leases: bundle.leases,
             marks: bundle.marks,
@@ -448,6 +448,7 @@ pub async fn cmd_serve(
     app.router = Observability::mount(app.router, readiness.clone());
     let draining = drain_on_signal(readiness);
     let wake = spawn_wake_hints(&parts.stores.sql, opts.memory, draining)?;
+    let _listen = wake_listen::start(parts.stores.postgres_dsn.as_deref(), opts.enable_workers);
     let retention = (opts.enable_workers && !opts.memory).then(|| {
         eprintln!("blok: {}", retention::describe(retention_age));
         retention_age.map(|age| parts.stores.sql.spawn_retention(age))
@@ -632,6 +633,8 @@ fn spawn_queue(
     mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
     let worker = Arc::new(worker);
+    // Subscribed before the first claim, so a job queued from then on is never slept through.
+    let mut wake = blok_engine::wakeups().queues();
     tokio::spawn(async move {
         let mut running = tokio::task::JoinSet::new();
         loop {
@@ -655,6 +658,7 @@ fn spawn_queue(
             tokio::select! {
                 () = tokio::time::sleep(period) => {},
                 Some(_) = running.join_next(), if !running.is_empty() => {},
+                Ok(()) = wake.changed() => {},
                 _ = shutdown.changed() => break,
             }
         }
@@ -670,6 +674,7 @@ fn spawn_run_claimer(
     period: Duration,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
+    let mut wake = blok_engine::wakeups().runs();
     tokio::spawn(async move {
         let mut running = tokio::task::JoinSet::new();
         loop {
@@ -686,9 +691,14 @@ fn spawn_run_claimer(
                     Err(err) => eprintln!("[blok-worker] claim error: {}", err.message),
                 }
             }
+            // Steps past their `deadline` alert once, whichever replica sees them (CLOUD-34).
+            if let Err(err) = engine.alert_deadlines(100).await {
+                eprintln!("[blok-worker] deadline scan error: {}", err.message);
+            }
             tokio::select! {
                 () = tokio::time::sleep(period) => {},
                 Some(_) = running.join_next(), if !running.is_empty() => {},
+                Ok(()) = wake.changed() => {},
                 _ = shutdown.changed() => break,
             }
         }
@@ -714,7 +724,12 @@ fn build_queue_workers(
                 q.name.clone(),
                 wf_id.clone(),
                 worker_id.to_owned(),
-            );
+            )
+            .with_dead_letter(q.dead_letter);
+            let worker = match q.max_attempts {
+                Some(max) => worker.with_max_attempts(max),
+                None => worker,
+            };
             Some((worker, q.concurrency.unwrap_or(1).max(1)))
         })
         .collect()
@@ -1006,6 +1021,7 @@ pub(crate) async fn assemble_server(
     parts: &ServerParts,
     workers: &SharedWorkers,
 ) -> Result<BuiltServerBundle, BlokError> {
+    let settings = Settings::read(&parts.project_dir);
     let project = BlokProjectConfig::load(&parts.project_dir)?;
     // Avoid unbounded in-memory run/step/trace accumulation in stateless production `--memory` mode.
     let attach_stateful = !parts.surface.is_memory || parts.surface.enable_studio;
@@ -1032,39 +1048,59 @@ pub(crate) async fn assemble_server(
     if let Some(polyglot) = &assembled.polyglot {
         parts.obs.watch_workers(polyglot);
     }
+    let generation = Generation {
+        engine: Arc::new(assembled.engine),
+        workflows: assembled.workflows,
+        shapes: assembled.shapes,
+        contracts: Arc::new(assembled.contracts),
+        files: assembled.workflow_files,
+        reader: assembled.workflow_reader,
+        settings,
+    };
+    serve_generation(parts, &project, generation, assembled.polyglot)
+}
+
+/// The HTTP surface around `generation`'s engine. `blokctl dev` also builds it around a
+/// generation whose edited workflows alone were reloaded.
+pub(crate) fn serve_generation(
+    parts: &ServerParts,
+    project: &BlokProjectConfig,
+    generation: Generation,
+    polyglot: Option<Arc<PolyglotWorkers>>,
+) -> Result<BuiltServerBundle, BlokError> {
     if parts.surface.enable_studio {
         // dev: the page components' props follow each edit of a workflow.
-        let shapes = &assembled.shapes;
         let _ = crate::workflow_types::write_page_types(
             &parts.project_dir,
-            &assembled.workflows,
-            shapes,
+            &generation.workflows,
+            &generation.shapes,
         );
     }
-    let engine = Arc::new(assembled.engine);
-    let workflows = assembled.workflows;
-    let builder = BlokServerBuilder::new(Arc::clone(&engine), workflows.clone(), assembled.shapes)
-        .config(server_config(&project, &parts.surface))
-        .env(std::env::vars().collect())
-        .contracts(assembled.contracts)
-        .project_runtimes(project.runtimes)
-        .binary_probe(Arc::clone(&parts.probe));
+    let builder = BlokServerBuilder::new(
+        Arc::clone(&generation.engine),
+        generation.workflows.clone(),
+        generation.shapes.clone(),
+    )
+    .config(server_config(project, &parts.surface))
+    .env(std::env::vars().collect())
+    .contracts(Arc::clone(&generation.contracts))
+    .project_runtimes(project.runtimes.clone())
+    .binary_probe(Arc::clone(&parts.probe));
     let secret = parts.surface.jwt_secret.clone();
     let builder = with_inertia(
         parts.finish(builder),
         &parts.project_dir,
-        &workflows,
+        &generation.workflows,
         secret,
     )?;
     let server = builder.build()?;
     Ok(BuiltServerBundle {
         server,
-        engine,
-        workflows,
+        generation,
         dispatch: Arc::clone(&parts.stores.dispatch),
         leases: Arc::clone(&parts.stores.leases),
         marks: Arc::clone(&parts.stores.metadata),
-        polyglot: assembled.polyglot,
+        polyglot,
     })
 }
 
@@ -1124,7 +1160,7 @@ fn env_flag(name: &str) -> bool {
 /// default) and serves its client build from `public/`, where the BLOK Vite plugin writes it.
 /// Its flash cookie is signed with the JWT secret, so every replica reads it (none: a key of
 /// this process's own); blok.json `inertia.errorPage` renders its failed pages.
-fn with_inertia(
+pub(crate) fn with_inertia(
     builder: BlokServerBuilder,
     project_dir: &Path,
     workflows: &[(String, Workflow)],

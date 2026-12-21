@@ -13,10 +13,11 @@ use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use async_trait::async_trait;
 use blok_domain::BlokError;
 use blok_engine::{
-    ConcurrencyLeaseStore, DispatchItem, DispatchStatus, DispatchStore, Fence, IdempotencyStore,
-    MetadataRecord, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus, Signal,
-    SignalTarget, StudioMetadataStore, TraceQuery, TraceRun, TraceSpan, TraceStore, UndoEntry,
-    run_backoff_ms, run_key_busy,
+    ConcurrencyLeaseStore, DeadLetter, DeadReason, DispatchItem, DispatchStatus, DispatchStore,
+    Fence, IdempotencyStore, MetadataRecord, OverdueDeadline, QueueStats, RunAbandon, RunEvent,
+    RunEventKind, RunJournal, RunLease, RunRecord, RunStatus, Signal, SignalTarget,
+    StudioMetadataStore, TraceQuery, TraceRun, TraceSpan, TraceStore, UndoEntry, run_backoff_ms,
+    run_key_busy,
 };
 use serde_json::Value;
 
@@ -34,9 +35,14 @@ struct MemoryState {
     events: BTreeMap<String, Vec<RunEvent>>,
     /// Signals by run and dedupe key.
     signals: BTreeMap<(String, String), StoredSignal>,
+    /// Step deadlines by run and step: due time, and when it alerted.
+    deadlines: BTreeMap<(String, String), (u64, Option<u64>)>,
     idempotency: BTreeMap<IdemKey, (Value, Option<u64>)>,
     leases: BTreeMap<LeaseBucketKey, BTreeMap<String, u64>>,
     dispatch: Vec<DispatchItem>,
+    /// The error each message's last run ended with (queue model 2).
+    dispatch_errors: BTreeMap<String, Value>,
+    dead: Vec<DeadLetter>,
     trace_runs: BTreeMap<String, TraceRun>,
     trace_spans: BTreeMap<String, Vec<TraceSpan>>,
     metadata: BTreeMap<MetaKey, MetadataRecord>,
@@ -53,6 +59,31 @@ struct StoredSignal {
 
 fn is_open(run: &RunRecord) -> bool {
     matches!(run.status, RunStatus::Running | RunStatus::Waiting)
+}
+
+/// The oldest queued run of each key no open run holds becomes `running`, due now (CLOUD-33).
+fn promote_queued(st: &mut MemoryState, now_ms: u64) {
+    let mut first: BTreeMap<String, (u64, String)> = BTreeMap::new();
+    for run in st.runs.values() {
+        let (RunStatus::Queued, Some(key)) = (run.status, &run.run_key) else {
+            continue;
+        };
+        let held = st
+            .runs
+            .values()
+            .any(|other| other.run_key.as_ref() == Some(key) && is_open(other));
+        let entry = (run.created_at_ms, run.run_id.clone());
+        if !held && first.get(key).is_none_or(|kept| entry < *kept) {
+            first.insert(key.clone(), entry);
+        }
+    }
+    for (_, id) in first.into_values() {
+        if let Some(run) = st.runs.get_mut(&id) {
+            run.status = RunStatus::Running;
+            run.lease.next_at_ms = Some(now_ms);
+            run.updated_at_ms = now_ms;
+        }
+    }
 }
 
 /// Shared in-memory store implementing all 6 segregated ISP traits.
@@ -125,13 +156,16 @@ impl RunJournal for MemoryStore {
                 lease.generation += 1;
                 lease.attempt += 1;
             }
-            existing.status = RunStatus::Running;
+            if existing.status != RunStatus::Unwinding {
+                existing.status = RunStatus::Running;
+            }
             existing.wakeup_step_key = None;
             existing.wakeup_at_ms = None;
             existing.updated_at_ms = record.updated_at_ms;
             return Ok(existing.lease.clone());
         }
         if let Some(key) = &record.run_key
+            && record.status != RunStatus::Queued
             && st
                 .runs
                 .values()
@@ -145,6 +179,95 @@ impl RunJournal for MemoryStore {
 
     async fn get_run(&self, run_id: &str) -> Result<Option<RunRecord>, BlokError> {
         Ok(self.read()?.runs.get(run_id).cloned())
+    }
+
+    async fn begin_unwind(
+        &self,
+        fence: &Fence,
+        error: &str,
+        updated_at_ms: u64,
+    ) -> Result<(), BlokError> {
+        let mut st = self.write()?;
+        let run = st.fenced(fence)?;
+        run.status = RunStatus::Unwinding;
+        run.error = Some(error.to_owned());
+        run.updated_at_ms = updated_at_ms;
+        Ok(())
+    }
+
+    async fn abandon_run(&self, run_id: &str, abandon: &RunAbandon) -> Result<bool, BlokError> {
+        let mut st = self.write()?;
+        let Some(run) = st.runs.get_mut(run_id) else {
+            return Ok(false);
+        };
+        if !matches!(run.status, RunStatus::Stuck | RunStatus::Failed) {
+            return Ok(false);
+        }
+        run.status = RunStatus::Abandoned;
+        run.abandoned = Some(abandon.clone());
+        run.updated_at_ms = abandon.at_ms;
+        run.lease.next_at_ms = None;
+        Ok(true)
+    }
+
+    async fn open_deadline(
+        &self,
+        fence: &Fence,
+        step_key: &str,
+        due_at_ms: u64,
+    ) -> Result<(), BlokError> {
+        self.write()?
+            .deadlines
+            .entry((fence.run_id.clone(), step_key.to_owned()))
+            .or_insert((due_at_ms, None));
+        Ok(())
+    }
+
+    async fn close_deadline(&self, fence: &Fence, step_key: &str) -> Result<bool, BlokError> {
+        let key = (fence.run_id.clone(), step_key.to_owned());
+        let removed = self.write()?.deadlines.remove(&key);
+        Ok(removed.is_some_and(|(_, alerted)| alerted.is_some()))
+    }
+
+    async fn take_overdue_deadlines(
+        &self,
+        now_ms: u64,
+        limit: u32,
+    ) -> Result<Vec<OverdueDeadline>, BlokError> {
+        let mut st = self.write()?;
+        let open = |run_id: &str, st: &MemoryState| {
+            st.runs.get(run_id).is_some_and(|run| {
+                is_open(run) || matches!(run.status, RunStatus::Queued | RunStatus::Unwinding)
+            })
+        };
+        let mut due: Vec<(u64, (String, String))> = st
+            .deadlines
+            .iter()
+            .filter(|(key, (at, alerted))| alerted.is_none() && *at <= now_ms && open(&key.0, &st))
+            .map(|(key, (at, _))| (*at, key.clone()))
+            .collect();
+        due.sort();
+        due.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        let mut taken = Vec::with_capacity(due.len());
+        for (at, key) in due {
+            if let Some(entry) = st.deadlines.get_mut(&key) {
+                entry.1 = Some(now_ms);
+            }
+            taken.push(OverdueDeadline {
+                run_id: key.0,
+                step_key: key.1,
+                due_at_ms: at,
+            });
+        }
+        Ok(taken)
+    }
+
+    async fn start_child(&self, record: &RunRecord) -> Result<bool, BlokError> {
+        if self.read()?.runs.contains_key(&record.run_id) {
+            return Ok(false);
+        }
+        self.start_run(record).await?;
+        Ok(true)
     }
 
     async fn put_plan(
@@ -347,10 +470,16 @@ impl RunJournal for MemoryStore {
         limit: u32,
     ) -> Result<Vec<RunRecord>, BlokError> {
         let mut st = self.write()?;
+        promote_queued(&mut st, now_ms);
         let mut due: Vec<(u64, String)> = st
             .runs
             .values()
-            .filter(|r| matches!(r.status, RunStatus::Running | RunStatus::Waiting))
+            .filter(|r| {
+                matches!(
+                    r.status,
+                    RunStatus::Running | RunStatus::Waiting | RunStatus::Unwinding
+                )
+            })
             .filter(|r| r.lease.lease_until_ms.is_none_or(|until| until <= now_ms))
             .filter_map(|r| {
                 let next = r.lease.next_at_ms.filter(|next| *next <= now_ms)?;
@@ -368,7 +497,9 @@ impl RunJournal for MemoryStore {
                 lease.generation += 1;
                 lease.attempt += 1;
                 lease.next_at_ms = Some(now_ms.saturating_add(run_backoff_ms(lease.attempt)));
-                run.status = RunStatus::Running;
+                if run.status != RunStatus::Unwinding {
+                    run.status = RunStatus::Running;
+                }
                 run.updated_at_ms = now_ms;
                 claimed.push(run.clone());
             }
@@ -381,7 +512,7 @@ impl RunJournal for MemoryStore {
         let Ok(run) = st.fenced(fence) else {
             return Ok(false);
         };
-        let held = run.status == RunStatus::Running;
+        let held = matches!(run.status, RunStatus::Running | RunStatus::Unwinding);
         if held {
             run.lease.lease_until_ms = Some(until_ms);
         }
@@ -574,12 +705,7 @@ impl DispatchStore for MemoryStore {
         let candidate = st
             .dispatch
             .iter_mut()
-            .filter(|d| d.queue == queue)
-            .filter(|d| {
-                d.status == DispatchStatus::Pending
-                    || (d.status == DispatchStatus::Claimed
-                        && d.lease_until_ms.is_some_and(|exp| exp <= now_ms))
-            })
+            .filter(|d| d.queue == queue && claimable(d, now_ms))
             .min_by(|a, b| a.created_at_ms.cmp(&b.created_at_ms).then(a.id.cmp(&b.id)));
 
         let Some(item) = candidate else {
@@ -636,6 +762,192 @@ impl DispatchStore for MemoryStore {
         }
         Ok(false)
     }
+
+    async fn claim_ranked(
+        &self,
+        queue: &str,
+        worker_id: &str,
+        lease_ms: u64,
+        now_ms: u64,
+    ) -> Result<Option<DispatchItem>, BlokError> {
+        let mut st = self.write()?;
+        let candidate = st
+            .dispatch
+            .iter_mut()
+            .filter(|d| d.queue == queue && claimable(d, now_ms))
+            .filter(|d| d.expires_at_ms.is_none_or(|at| at > now_ms))
+            .min_by(|a, b| {
+                (b.priority.cmp(&a.priority))
+                    .then(a.created_at_ms.cmp(&b.created_at_ms))
+                    .then(a.id.cmp(&b.id))
+            });
+        let Some(item) = candidate else {
+            return Ok(None);
+        };
+        item.status = DispatchStatus::Claimed;
+        item.claimed_by = Some(worker_id.to_owned());
+        item.lease_until_ms = Some(now_ms.saturating_add(lease_ms));
+        item.attempts += 1;
+        Ok(Some(item.clone()))
+    }
+
+    async fn retry_later(
+        &self,
+        id: &str,
+        worker_id: &str,
+        run_after_ms: u64,
+        error: &Value,
+    ) -> Result<bool, BlokError> {
+        let mut st = self.write()?;
+        let Some(item) = st.dispatch.iter_mut().find(|d| held_by(d, id, worker_id)) else {
+            return Ok(false);
+        };
+        item.status = DispatchStatus::Pending;
+        item.claimed_by = None;
+        item.lease_until_ms = None;
+        item.run_after_ms = Some(run_after_ms);
+        st.dispatch_errors.insert(id.to_owned(), error.clone());
+        Ok(true)
+    }
+
+    async fn dead_letter(
+        &self,
+        id: &str,
+        worker_id: &str,
+        reason: DeadReason,
+        error: &Value,
+        now_ms: u64,
+    ) -> Result<bool, BlokError> {
+        let mut st = self.write()?;
+        let Some(at) = st.dispatch.iter().position(|d| held_by(d, id, worker_id)) else {
+            return Ok(false);
+        };
+        let item = st.dispatch.remove(at);
+        st.dispatch_errors.remove(id);
+        st.dead.push(DeadLetter {
+            item,
+            reason,
+            error: Some(error.clone()),
+            dead_at_ms: now_ms,
+        });
+        Ok(true)
+    }
+
+    async fn expire(&self, queue: &str, now_ms: u64) -> Result<u64, BlokError> {
+        let mut st = self.write()?;
+        let (gone, kept): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut st.dispatch).into_iter().partition(|d| {
+                d.queue == queue
+                    && d.status == DispatchStatus::Pending
+                    && d.expires_at_ms.is_some_and(|at| at <= now_ms)
+            });
+        st.dispatch = kept;
+        let count = gone.len() as u64;
+        for item in gone {
+            let error = st.dispatch_errors.remove(&item.id);
+            st.dead.push(DeadLetter {
+                item,
+                reason: DeadReason::Expired,
+                error,
+                dead_at_ms: now_ms,
+            });
+        }
+        Ok(count)
+    }
+
+    async fn dead_letters(
+        &self,
+        queue: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<DeadLetter>, BlokError> {
+        let st = self.read()?;
+        let mut found: Vec<DeadLetter> = st
+            .dead
+            .iter()
+            .filter(|d| queue.is_none_or(|q| d.item.queue == q))
+            .cloned()
+            .collect();
+        found.sort_by(|a, b| {
+            b.dead_at_ms
+                .cmp(&a.dead_at_ms)
+                .then(a.item.id.cmp(&b.item.id))
+        });
+        found.truncate(limit as usize);
+        Ok(found)
+    }
+
+    async fn redrive(&self, id: &str, now_ms: u64) -> Result<bool, BlokError> {
+        let mut st = self.write()?;
+        let Some(at) = st.dead.iter().position(|d| d.item.id == id) else {
+            return Ok(false);
+        };
+        if st.dispatch.iter().any(|d| d.id == id) {
+            return Ok(false);
+        }
+        let mut item = st.dead.remove(at).item;
+        item.status = DispatchStatus::Pending;
+        item.claimed_by = None;
+        item.lease_until_ms = None;
+        item.attempts = 0;
+        item.run_after_ms = None;
+        item.expires_at_ms = None;
+        item.created_at_ms = now_ms;
+        st.dispatch.push(item);
+        Ok(true)
+    }
+
+    async fn queue_stats(&self, now_ms: u64) -> Result<Vec<QueueStats>, BlokError> {
+        let st = self.read()?;
+        let mut by: BTreeMap<String, QueueStats> = BTreeMap::new();
+        let entry = |by: &mut BTreeMap<String, QueueStats>, q: &str| {
+            by.entry(q.to_owned()).or_insert_with(|| QueueStats {
+                queue: q.to_owned(),
+                ..QueueStats::default()
+            });
+        };
+        for d in &st.dispatch {
+            entry(&mut by, &d.queue);
+            let Some(stats) = by.get_mut(&d.queue) else {
+                continue;
+            };
+            match d.status {
+                DispatchStatus::Claimed => stats.running += 1,
+                DispatchStatus::Pending if d.run_after_ms.is_some_and(|at| at > now_ms) => {
+                    stats.delayed += 1;
+                }
+                DispatchStatus::Pending => {
+                    stats.ready += 1;
+                    let age = now_ms.saturating_sub(due_at(d));
+                    stats.oldest_ready_ms = Some(stats.oldest_ready_ms.map_or(age, |a| a.max(age)));
+                }
+                DispatchStatus::Completed => {}
+            }
+        }
+        for d in &st.dead {
+            entry(&mut by, &d.item.queue);
+            if let Some(stats) = by.get_mut(&d.item.queue) {
+                stats.dead += 1;
+            }
+        }
+        Ok(by.into_values().collect())
+    }
+}
+
+/// Pending and due, or claimed with a lease that ran out.
+fn claimable(d: &DispatchItem, now_ms: u64) -> bool {
+    let due = d.run_after_ms.is_none_or(|at| at <= now_ms);
+    (d.status == DispatchStatus::Pending && due)
+        || (d.status == DispatchStatus::Claimed
+            && d.lease_until_ms.is_some_and(|exp| exp <= now_ms))
+}
+
+/// When a message became due: its `run_after_ms`, else when it was queued.
+fn due_at(d: &DispatchItem) -> u64 {
+    d.run_after_ms.unwrap_or(d.created_at_ms)
+}
+
+fn held_by(d: &DispatchItem, id: &str, worker_id: &str) -> bool {
+    d.id == id && d.status == DispatchStatus::Claimed && d.claimed_by.as_deref() == Some(worker_id)
 }
 
 #[async_trait]

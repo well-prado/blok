@@ -64,6 +64,13 @@ Options every command takes:
   - [`blokctl migrate status`](#blokctl-migrate-status): List each migration: applied, pending, or changed since it was applied
   - [`blokctl migrate up`](#blokctl-migrate-up): Apply the pending migrations in name order, each in its own transaction
   - [`blokctl migrate new`](#blokctl-migrate-new): Create `migrations/NNNN_<name>.sql` with the next number
+- [`blokctl db`](#blokctl-db): Fill or wipe the dev database (`.blok/dev.sqlite`) only: `seed` runs `seeds/*.sql` in name order, `reset` deletes it and applies the migrations (and the seeds) again
+  - [`blokctl db seed`](#blokctl-db-seed): Apply pending migrations, then run every `seeds/*.sql` file in name order, each in one transaction
+  - [`blokctl db reset`](#blokctl-db-reset): Delete `.blok/dev.sqlite` (runs, queues and app tables), recreate it with the migrations, then run the seeds
+- [`blokctl queue`](#blokctl-queue): What the app's queues hold and their dead letters (`deadLetter` queues, ADR 0051): `ls`, `dead [<queue>]`, `retry <id>... | --all <queue>`
+  - [`blokctl queue ls`](#blokctl-queue-ls): Each queue's ready, delayed, running and dead jobs, and the age of the oldest ready one
+  - [`blokctl queue dead`](#blokctl-queue-dead): The newest dead letters, of one queue or of all, with why each died
+  - [`blokctl queue retry`](#blokctl-queue-retry): Put dead letters back on their queue as new jobs (attempts 0, due now)
 - [`blokctl build`](#blokctl-build): Compile the polyglot workers (Go, Rust, Swift, Java, Kotlin, C#, Dart) into `.blok/build/` without serving
 - [`blokctl deps`](#blokctl-deps): Third-party packages of Go and Rust handlers (more languages as they land; ADR 0042): a node lists them in its contract's `uses.packages`, the locks live in `locks/<lang>/`
   - [`blokctl deps add`](#blokctl-deps-add): Add `<package>[@version]` to a node's `uses.packages` (newest version when none is given) and lock its language
@@ -440,7 +447,7 @@ blokctl add block [OPTIONS] <NAME>
 | --- | --- |
 | `<NAME>` | The block's name (`@blok/auth`) |
 | `--db <ADAPTER>` | The storage adapter its nodes use: `memory`, `sql` (the project database) or, where the block has it, `drizzle`. Default: `memory`. |
-| `--with <WITH>` | Optional parts of the block, e.g. `--with code,magic-link,api-keys,totp` for @blok/auth. |
+| `--with <WITH>` | Optional parts of the block, e.g. `--with code,magic-link,api-keys,totp,oidc,passkeys` for @blok/auth. |
 | `--force` | Overwrite files that already exist. |
 
 ## blokctl add connector
@@ -635,6 +642,10 @@ blokctl test [OPTIONS] [FILTERS]...
 | `--seed <SEED>` | The seed generated inputs come from (`--properties`); the same seed gives the same inputs. Default: `1`. |
 | `--cases <CASES>` | How many inputs each node's properties are checked on (`--properties`) Default: `200`. |
 | `--db <DB>` | A Postgres server (`postgres://user@host/db`) to run the benches on: each test file and property check gets a fresh database there, migrated, and dropped afterwards (the login needs CREATEDB). Defaults to `BLOK_TEST_DATABASE_URL`, else a fresh SQLite file each. |
+| `--junit <JUNIT>` | Also write the report as `JUnit` XML to this file (CI), passed or failed. |
+| `--faults <WORKFLOW_ID>` | Run this workflow under every fault of the fault kit instead (CLOUD-37): a crash before and after each step with effects, a step or an undo delivered twice, a lost lease, a step failing for good; fails when a run did not end once or ran a step twice. |
+| `--input <INPUT>` | The workflow's input for `--faults` (JSON, its `request`: `{"body": {..}}`) |
+| `--auth <SUBJECT>` | Run `--faults` as this signed-in subject (`${auth.subject}`), as `dev:<subject>` would. |
 
 ## blokctl prove
 
@@ -746,6 +757,84 @@ blokctl migrate new [OPTIONS] <NAME>
 | Argument | Description |
 | --- | --- |
 | `<NAME>` |  |
+
+## blokctl db
+
+Fill or wipe the dev database (`.blok/dev.sqlite`) only: `seed` runs `seeds/*.sql` in name order, `reset` deletes it and applies the migrations (and the seeds) again
+
+```text
+blokctl db [OPTIONS] <COMMAND>
+```
+
+## blokctl db seed
+
+Apply pending migrations, then run every `seeds/*.sql` file in name order, each in one transaction
+
+```text
+blokctl db seed [OPTIONS]
+```
+
+## blokctl db reset
+
+Delete `.blok/dev.sqlite` (runs, queues and app tables), recreate it with the migrations, then run the seeds
+
+```text
+blokctl db reset [OPTIONS]
+```
+
+| Argument | Description |
+| --- | --- |
+| `--no-seed` | Leave the recreated database empty. |
+
+## blokctl queue
+
+What the app's queues hold and their dead letters (`deadLetter` queues, ADR 0051): `ls`, `dead [<queue>]`, `retry <id>... | --all <queue>`
+
+```text
+blokctl queue [OPTIONS] <COMMAND>
+```
+
+## blokctl queue ls
+
+Each queue's ready, delayed, running and dead jobs, and the age of the oldest ready one
+
+```text
+blokctl queue ls [OPTIONS]
+```
+
+| Argument | Description |
+| --- | --- |
+| `--db <DB>` | PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
+| `--json` |  |
+
+## blokctl queue dead
+
+The newest dead letters, of one queue or of all, with why each died
+
+```text
+blokctl queue dead [OPTIONS] [QUEUE]
+```
+
+| Argument | Description |
+| --- | --- |
+| `[QUEUE]` |  |
+| `--limit <LIMIT>` | Default: `50`. |
+| `--db <DB>` | PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
+| `--json` |  |
+
+## blokctl queue retry
+
+Put dead letters back on their queue as new jobs (attempts 0, due now)
+
+```text
+blokctl queue retry [OPTIONS] [IDS]...
+```
+
+| Argument | Description |
+| --- | --- |
+| `[IDS]` |  |
+| `--all <ALL>` | Every dead letter of this queue. |
+| `--db <DB>` | PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
 
 ## blokctl build
 

@@ -146,7 +146,7 @@ fn session_cookie(value: &str, max_age: i64) -> Value {
     json!({ SESSION_COOKIE: { "value": value, "maxAge": max_age } })
 }
 
-/// Sign-in and sign-up (`auth/verify-credentials@1`), and sign-out.
+/// Sign-in (`auth/verify-credentials@2`), sign-up (`@1`), and sign-out.
 fn auth_files(home: &str, blueprint: &str) -> Vec<(String, String)> {
     let mut files = Vec::new();
     for (path, signup, page) in [("/login", false, "Login"), ("/signup", true, "Signup")] {
@@ -186,8 +186,7 @@ fn auth_files(home: &str, blueprint: &str) -> Vec<(String, String)> {
 
 fn credentials_post(path: &str, signup: bool, home: &str, page: &str, blueprint: &str) -> Page {
     let min = if signup { 8 } else { 1 };
-    let errors = json!({ "invalid_credentials": 422, "totp_required": 422, "invalid_totp": 422 });
-    let mut trigger = page_http("POST", path, false, errors);
+    let mut trigger = page_http("POST", path, false, credential_errors(signup));
     trigger["body"] = json!({
         "type": "object",
         "required": ["email", "password"],
@@ -198,38 +197,6 @@ fn credentials_post(path: &str, signup: bool, home: &str, page: &str, blueprint:
         }
     });
     trigger["rateLimit"] = json!({ "limit": 10, "per": "1m", "by": "ip" });
-    let message = if signup {
-        "This email is taken, or the password does not match it."
-    } else {
-        "These credentials do not match an account."
-    };
-    let step = json!({
-        "name": "session",
-        "node": "auth/verify-credentials@1",
-        "inputs": {
-            "email": "${request.body.email}",
-            "password": "${request.body.password}",
-            "allowSignup": signup,
-            "totpCode": "${request.body.totpCode}"
-        },
-        "connect": { "jwt": "jwt" },
-        "onError": [{
-            "fail": "invalid_credentials",
-            "field": "email",
-            "message": message,
-            "if": "${error.code} == 'invalid_credentials'"
-        }, {
-            "fail": "totp_required",
-            "field": "totpCode",
-            "message": "Two-factor sign-in is on: enter the code from your authenticator app.",
-            "if": "${error.code} == 'totp_required'"
-        }, {
-            "fail": "invalid_totp",
-            "field": "totpCode",
-            "message": "This code is wrong or was already used: enter the newest one.",
-            "if": "${error.code} == 'invalid_totp'"
-        }]
-    });
     let what = if signup {
         "Creates an account from the sign-up form and signs it in"
     } else {
@@ -239,10 +206,67 @@ fn credentials_post(path: &str, signup: bool, home: &str, page: &str, blueprint:
         format!("PageAuth{page}Post"),
         format!("{what}: the session goes in the {SESSION_COOKIE} cookie (blueprint {blueprint})."),
         http(trigger),
-        vec![step],
+        vec![credentials_step(signup)],
         None,
         json!({ "redirect": home, "cookies": session_cookie("${session.token}", SESSION_SECONDS) }),
     )
+}
+
+/// What the form's route answers each error of its step with (422, so the form shows it).
+fn credential_errors(signup: bool) -> Value {
+    if signup {
+        json!({ "invalid_credentials": 422 })
+    } else {
+        json!({ "invalid_credentials": 422, "totp_required": 422, "invalid_totp": 422 })
+    }
+}
+
+/// Sign-in asks a user with two-factor sign-in on for the code (`auth/verify-credentials@2`);
+/// sign-up makes a new user, who has none, so it keeps `@1` and its one error.
+fn credentials_step(signup: bool) -> Value {
+    let message = if signup {
+        "This email is taken, or the password does not match it."
+    } else {
+        "These credentials do not match an account."
+    };
+    let mut on_error = vec![json!({
+        "fail": "invalid_credentials",
+        "field": "email",
+        "message": message,
+        "if": "${error.code} == 'invalid_credentials'"
+    })];
+    let mut inputs = json!({
+        "email": "${request.body.email}",
+        "password": "${request.body.password}",
+        "allowSignup": signup
+    });
+    if !signup {
+        inputs["totpCode"] = json!("${request.body.totpCode}");
+        on_error.push(json!({
+            "fail": "totp_required",
+            "field": "totpCode",
+            "message": "Two-factor sign-in is on: enter the code from your authenticator app.",
+            "if": "${error.code} == 'totp_required'"
+        }));
+        on_error.push(json!({
+            "fail": "invalid_totp",
+            "field": "totpCode",
+            "message": "This code is wrong or was already used: enter the newest one.",
+            "if": "${error.code} == 'invalid_totp'"
+        }));
+    }
+    let node = if signup {
+        "auth/verify-credentials@1"
+    } else {
+        "auth/verify-credentials@2"
+    };
+    json!({
+        "name": "session",
+        "node": node,
+        "inputs": inputs,
+        "connect": { "jwt": "jwt" },
+        "onError": on_error
+    })
 }
 
 /// What a form sends, field by field: a required field cannot be left empty, and an optional

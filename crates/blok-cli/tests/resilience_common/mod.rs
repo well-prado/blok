@@ -296,8 +296,14 @@ impl Drop for Replica {
 
 impl Replica {
     pub async fn start(dir: &Path, dsn: &str, port: u16) -> Self {
+        Self::start_with(dir, dsn, port, &[]).await
+    }
+
+    /// [`Replica::start`] with more environment variables.
+    pub async fn start_with(dir: &Path, dsn: &str, port: u16, env: &[(&str, &str)]) -> Self {
         let log = dir.join(format!("serve-{port}-{}.log", now_ms()));
         let child = Command::new(blokctl_bin())
+            .envs(env.iter().copied())
             .arg("--cwd")
             .arg(dir)
             .args(["serve", "--host", "127.0.0.1", "--port", &port.to_string()])

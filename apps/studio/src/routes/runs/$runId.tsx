@@ -14,14 +14,15 @@ import { Inspector } from "@/components/trace/Inspector";
 import { LogViewer } from "@/components/trace/LogViewer";
 import { RequestBuilder } from "@/components/trace/RequestBuilder";
 import { StepRail } from "@/components/trace/StepRail";
+import { SpanTree } from "@/components/trace/SpanTree";
 import { TraceGraph } from "@/components/trace/TraceGraph";
 import { useRunDetail, useSubRuns, useTraceStream } from "@/hooks/useRunDetail";
 import { useShortcut } from "@/hooks/useShortcuts";
-import { exportRunCsv, exportRunJson, fetchRuns, replayRun } from "@/lib/api";
+import { abandonRun, exportRunCsv, exportRunJson, fetchRuns, replayRun } from "@/lib/api";
 import { formatTimestamp } from "@/lib/formatters";
 import { cn } from "@/lib/utils";
 import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
-import { Activity, GitBranch, Loader2, RotateCcw, Send } from "lucide-react";
+import { Activity, Ban, GitBranch, Loader2, RotateCcw, Send } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 /**
@@ -42,12 +43,12 @@ export const Route = createFileRoute("/runs/$runId")({
 	component: RunTracePage,
 });
 
-type Mode = "step" | "graph" | "logs" | "events" | "request";
+type Mode = "step" | "graph" | "logs" | "events" | "spans" | "request";
 
 function RunTracePage() {
 	const { runId } = Route.useParams();
 	const navigate = useNavigate();
-	const { data, isLoading, error } = useRunDetail(runId);
+	const { data, isLoading, error, refetch } = useRunDetail(runId);
 	const [activeStepId, setActiveStepId] = useState<string | null>(null);
 	const [mode, setMode] = useState<Mode>("step");
 	const [replaying, setReplaying] = useState(false);
@@ -74,8 +75,9 @@ function RunTracePage() {
 	useShortcut("alt+2", () => setMode("graph"), { description: "Graph pane" });
 	useShortcut("alt+3", () => setMode("logs"), { description: "Logs pane" });
 	useShortcut("alt+4", () => setMode("events"), { description: "Events pane" });
+	useShortcut("alt+5", () => setMode("spans"), { description: "Spans pane" });
 	useShortcut(
-		"alt+5",
+		"alt+6",
 		() => {
 			if (data?.run.triggerType === "http") setMode("request");
 		},
@@ -200,6 +202,19 @@ function RunTracePage() {
 		}
 	};
 
+	const handleAbandon = async () => {
+		const reason = window.prompt("Why is this run given up? (recorded with your name)");
+		if (!reason?.trim()) return;
+		setReplayError(null);
+		try {
+			await abandonRun(runId, reason.trim());
+			await refetch();
+		} catch (err) {
+			setReplayError(err instanceof Error ? err.message : "Abandon failed");
+		}
+	};
+	const canAbandon = data?.run.status === "stuck" || data?.run.status === "failed";
+
 	const isFinished =
 		data?.run.status === "completed" || data?.run.status === "failed" || data?.run.status === "cancelled";
 	const isHttpTrigger = data?.run.triggerType === "http";
@@ -241,6 +256,7 @@ function RunTracePage() {
 		{ key: "graph", label: "Graph", show: true },
 		{ key: "logs", label: "Logs", show: true },
 		{ key: "events", label: "Events", show: true },
+		{ key: "spans", label: "Spans", show: true },
 		{ key: "request", label: "Replay", show: isHttpTrigger },
 	];
 
@@ -285,6 +301,17 @@ function RunTracePage() {
 						)}
 					</div>
 					<PageAccessories className="ml-auto">
+						{canAbandon && (
+							<button
+								type="button"
+								onClick={handleAbandon}
+								className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors bg-raised text-zinc-300 hover:bg-hover hover:text-zinc-100"
+								title="Give up on this run, with a reason"
+							>
+								<Ban className="w-3 h-3" />
+								Abandon
+							</button>
+						)}
 						{isFinished && isHttpTrigger && (
 							<button
 								type="button"
@@ -428,6 +455,7 @@ function RunTracePage() {
 								<EventLog runId={runId} />
 							</div>
 						)}
+						{mode === "spans" && <SpanTree runId={runId} />}
 						{mode === "request" && (
 							<RequestBuilder
 								defaultMethod={triggerParts.method}

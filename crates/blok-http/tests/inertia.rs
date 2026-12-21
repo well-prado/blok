@@ -316,7 +316,9 @@ async fn a_redirect_never_leaves_the_site() {
     ] {
         let r = route("POST", &json!({ "redirect": to }));
         let ans = call(&r, &request("POST", &[], "//evil.example"), None).await;
-        assert_eq!(ans.status, 500, "{to}");
+        // The caller's off-site value is refused as its own fault (BLOK-176), not a 500.
+        assert_eq!(ans.status, 400, "{to}");
+        assert_eq!(ans.body["error"], "invalid_input", "{to}");
         assert_eq!(header(&ans, "location"), None, "{to}");
     }
     let r = route("POST", &json!({ "redirect": "${request.query.missing}" }));

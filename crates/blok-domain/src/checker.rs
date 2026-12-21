@@ -1,7 +1,7 @@
 //! Static workflow and project checker (`PATTERN.md` + Wave 1 Auth, Connections, and Transaction gates).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use chrono::DateTime;
 use regex::Regex;
@@ -59,13 +59,32 @@ impl From<&NodeContract> for NodeShape {
     }
 }
 
-/// What a checked workflow reads from its request and answers with.
+/// What a checked workflow reads from its request and answers with. Shared, so a map of
+/// thousands of them clones in a blink (`blokctl dev` keeps the last one across reloads).
 #[derive(Debug, Clone, PartialEq)]
-pub struct WorkflowShape {
+pub struct WorkflowShape(Arc<ShapeParts>);
+
+/// The fields of a [`WorkflowShape`], read through it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShapeParts {
     pub input: JsonSchema,
     pub output: Option<JsonSchema>,
     pub request: JsonSchema,
     pub errors: Vec<String>,
+}
+
+impl From<ShapeParts> for WorkflowShape {
+    fn from(parts: ShapeParts) -> Self {
+        Self(Arc::new(parts))
+    }
+}
+
+impl std::ops::Deref for WorkflowShape {
+    type Target = ShapeParts;
+
+    fn deref(&self) -> &ShapeParts {
+        &self.0
+    }
 }
 
 /// Output of checking a single workflow.
@@ -108,103 +127,177 @@ where
 pub const MAX_NESTED_WORKFLOW_CALLS: usize = 16;
 
 /// Checks every workflow in topological order (supporting workflow-calling-workflow),
-/// detecting cycles, chains of sub-workflow calls nested past `MAX_NESTED_WORKFLOW_CALLS`, and
-/// duplicate HTTP routes, queue names, or MCP tool names.
+/// detecting cycles, chains of sub-workflow calls nested past `MAX_NESTED_WORKFLOW_CALLS`, and duplicate HTTP routes, queue names, or MCP tool names.
 pub fn check_workflows(
     workflows: &[(String, Workflow)],
     contracts: &BTreeMap<String, NodeContract>,
 ) -> (Vec<String>, BTreeMap<String, WorkflowShape>) {
-    let own: BTreeMap<&str, &Workflow> =
-        workflows.iter().map(|(id, wf)| (id.as_str(), wf)).collect();
-    let mut done: BTreeMap<String, WorkflowShape> = BTreeMap::new();
-    // How many sub-workflow calls nest under each checked workflow at most.
-    let mut nesting: BTreeMap<String, usize> = BTreeMap::new();
+    let node = |id: &str| contracts.get(id).map(NodeShape::from);
+    let all = (0..workflows.len()).collect();
+    let (mut problems, shapes) = check_in_order(workflows, all, BTreeMap::new(), &node);
+    check_nesting(workflows, &mut problems);
+    check_duplicate_triggers(workflows, &mut problems);
+    (problems, shapes)
+}
+
+/// What [`recheck_workflows`] found: the problems, every workflow's shape, and the workflows it
+/// checked again.
+#[derive(Debug, Default)]
+pub struct Recheck {
+    pub problems: Vec<String>,
+    pub shapes: BTreeMap<String, WorkflowShape>,
+    pub rechecked: BTreeSet<String>,
+}
+
+/// After `changed` workflows were edited, added or removed, checks again only those still in
+/// `workflows` and every workflow that calls one of them, directly or through others; the
+/// others keep their shape from `previous`, the result of checking the workflows before the
+/// edit. Routes, queues and tools are checked across all of them, as [`check_workflows`] does.
+/// `previous` must come from a check that found no problem.
+pub fn recheck_workflows(
+    workflows: &[(String, Workflow)],
+    node: &dyn Fn(&str) -> Option<NodeShape>,
+    changed: &BTreeSet<String>,
+    previous: &BTreeMap<String, WorkflowShape>,
+) -> Recheck {
+    let rechecked = with_callers(workflows, changed);
+    let done = workflows
+        .iter()
+        .filter(|(id, _)| !rechecked.contains(id))
+        .filter_map(|(id, _)| Some((id.clone(), previous.get(id)?.clone())))
+        .collect();
+    let todo = (0..workflows.len())
+        .filter(|&i| rechecked.contains(&workflows[i].0))
+        .collect();
+    let (mut problems, shapes) = check_in_order(workflows, todo, done, node);
+    check_nesting(workflows, &mut problems);
+    check_duplicate_triggers(workflows, &mut problems);
+    Recheck {
+        problems,
+        shapes,
+        rechecked,
+    }
+}
+
+/// The ids in `changed` that are workflows, and every workflow that calls one, transitively.
+fn with_callers(workflows: &[(String, Workflow)], changed: &BTreeSet<String>) -> BTreeSet<String> {
+    let mut callers: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    for (id, wf) in workflows {
+        for unit in referenced_units(&wf.steps) {
+            callers.entry(unit).or_default().push(id);
+        }
+    }
+    let mut found: BTreeSet<String> = workflows
+        .iter()
+        .filter(|(id, _)| changed.contains(id))
+        .map(|(id, _)| id.clone())
+        .collect();
+    let mut todo: Vec<&str> = changed.iter().map(String::as_str).collect();
+    while let Some(id) = todo.pop() {
+        for caller in callers.get(id).into_iter().flatten() {
+            if found.insert((*caller).to_owned()) {
+                todo.push(caller);
+            }
+        }
+    }
+    found
+}
+
+/// Checks the workflows at `todo` once every workflow they call is in `done`, adding each one's
+/// shape there; the ones left call each other in a circle.
+fn check_in_order(
+    workflows: &[(String, Workflow)],
+    mut remaining: Vec<usize>,
+    mut done: BTreeMap<String, WorkflowShape>,
+    node: &dyn Fn(&str) -> Option<NodeShape>,
+) -> (Vec<String>, BTreeMap<String, WorkflowShape>) {
+    let own: BTreeSet<&str> = workflows.iter().map(|(id, _)| id.as_str()).collect();
     let mut problems = Vec::new();
-    let mut remaining: Vec<usize> = (0..workflows.len()).collect();
-
     while !remaining.is_empty() {
-        let ready: Vec<usize> = remaining
-            .iter()
-            .copied()
-            .filter(|&idx| {
-                referenced_units(&workflows[idx].1.steps)
-                    .iter()
-                    .all(|dep| !own.contains_key(dep.as_str()) || done.contains_key(dep))
-            })
-            .collect();
-
+        let (ready, waiting): (Vec<usize>, Vec<usize>) = remaining.iter().partition(|&&idx| {
+            referenced_units(&workflows[idx].1.steps)
+                .iter()
+                .all(|dep| !own.contains(dep.as_str()) || done.contains_key(dep))
+        });
         if ready.is_empty() {
-            let names: Vec<&str> = remaining.iter().map(|&i| workflows[i].0.as_str()).collect();
+            let names: Vec<&str> = waiting.iter().map(|&i| workflows[i].0.as_str()).collect();
             problems.push(format!(
                 "These workflows call each other in a circle: {}.",
                 names.join(", ")
             ));
             break;
         }
-
-        for idx in &ready {
-            let (id, wf) = &workflows[*idx];
-            note_nesting(id, wf, &mut nesting, &mut problems);
-            let result = check_workflow(wf, &|target| {
-                if let Some(shape) = done.get(target) {
-                    return Some(NodeShape {
-                        input: Some(shape.input.clone()),
-                        output: shape.output.clone(),
-                        errors: shape.errors.clone(),
-                        error_inputs: BTreeMap::new(),
-                        effects: Vec::new(),
-                        connections: BTreeMap::new(),
-                    });
-                }
-                contracts.get(target).map(NodeShape::from)
+        for idx in ready {
+            let (id, wf) = &workflows[idx];
+            let result = check_workflow(wf, &|target| match done.get(target) {
+                Some(shape) => Some(NodeShape {
+                    input: Some(shape.input.clone()),
+                    output: shape.output.clone(),
+                    errors: shape.errors.clone(),
+                    error_inputs: BTreeMap::new(),
+                    effects: Vec::new(),
+                    connections: BTreeMap::new(),
+                }),
+                None => node(target),
             });
-            for problem in result.problems {
-                problems.push(format!("{id}: {problem}"));
-            }
-            let body_input = result
-                .request
-                .properties
-                .as_ref()
-                .and_then(|p| p.get("body"))
-                .cloned()
-                .unwrap_or_else(|| JsonSchema::object(BTreeMap::new(), Vec::new()));
-            done.insert(
-                id.clone(),
-                WorkflowShape {
-                    input: body_input,
-                    output: result.returns,
-                    request: result.request,
-                    errors: result.errors,
-                },
-            );
+            problems.extend(result.problems.iter().map(|p| format!("{id}: {p}")));
+            done.insert(id.clone(), shape_of(result));
         }
-        remaining.retain(|idx| !ready.contains(idx));
+        remaining = waiting;
     }
-
-    check_duplicate_triggers(workflows, &mut problems);
     (problems, done)
 }
 
-/// Records how many sub-workflow calls nest under `id` (its callees are checked first), and
-/// names it when its chain is the first to go one call past the limit: every longer chain holds
-/// such a workflow, so each is reported once.
-fn note_nesting(
-    id: &str,
-    wf: &Workflow,
-    nesting: &mut BTreeMap<String, usize>,
-    problems: &mut Vec<String>,
-) {
-    let deepest = referenced_units(&wf.steps)
+/// Names each workflow whose chain is the first to go one sub-workflow call past
+/// [`MAX_NESTED_WORKFLOW_CALLS`]: every longer chain holds such a workflow, so each is reported
+/// once. Workflows in a circle are left to [`check_in_order`].
+fn check_nesting(workflows: &[(String, Workflow)], problems: &mut Vec<String>) {
+    let calls: BTreeMap<&str, Vec<String>> = workflows
         .iter()
-        .filter_map(|dep| nesting.get(dep.as_str()))
-        .max()
-        .map_or(0, |calls| calls + 1);
-    nesting.insert(id.to_owned(), deepest);
-    if deepest == MAX_NESTED_WORKFLOW_CALLS + 1 {
-        problems.push(format!(
-            "{id}: its steps start a chain of {deepest} nested sub-workflow calls; at most {MAX_NESTED_WORKFLOW_CALLS} nest (a deeper run fails with workflow_too_deep). Flatten the chain."
-        ));
+        .map(|(id, wf)| (id.as_str(), referenced_units(&wf.steps)))
+        .collect();
+    let mut nesting: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut remaining: Vec<&str> = calls.keys().copied().collect();
+    loop {
+        let (ready, waiting): (Vec<&str>, Vec<&str>) = remaining.iter().partition(|id| {
+            calls[*id]
+                .iter()
+                .all(|dep| !calls.contains_key(dep.as_str()) || nesting.contains_key(dep.as_str()))
+        });
+        if ready.is_empty() {
+            break;
+        }
+        for id in ready {
+            let deepest = calls[id]
+                .iter()
+                .filter_map(|dep| nesting.get(dep.as_str()))
+                .max()
+                .map_or(0, |calls| calls + 1);
+            nesting.insert(id, deepest);
+            if deepest == MAX_NESTED_WORKFLOW_CALLS + 1 {
+                problems.push(format!(
+                    "{id}: its steps start a chain of {deepest} nested sub-workflow calls; at most {MAX_NESTED_WORKFLOW_CALLS} nest (a deeper run fails with workflow_too_deep). Flatten the chain."
+                ));
+            }
+        }
+        remaining = waiting;
     }
+}
+
+fn shape_of(result: CheckResult) -> WorkflowShape {
+    let body_input = result
+        .request
+        .properties
+        .as_ref()
+        .and_then(|p| p.get("body"))
+        .cloned()
+        .unwrap_or_else(|| JsonSchema::object(BTreeMap::new(), Vec::new()));
+    WorkflowShape::from(ShapeParts {
+        input: body_input,
+        output: result.returns,
+        request: result.request,
+        errors: result.errors,
+    })
 }
 
 fn check_duplicate_triggers(workflows: &[(String, Workflow)], problems: &mut Vec<String>) {
@@ -610,6 +703,13 @@ impl<'a> WorkflowChecker<'a> {
         let at = format!("step \"{}\"", step.name);
         if let Some(cond) = &step.condition {
             self.check_if(cond, visible, &at);
+        }
+        if let Some(deadline) = &step.deadline
+            && parse_duration_ms(deadline).is_err()
+        {
+            self.problems.push(format!(
+                "{at}: invalid \"deadline\" duration \"{deadline}\"."
+            ));
         }
         let shape = lookup(&step.node);
         if let Some(found) = &shape {

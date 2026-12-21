@@ -31,9 +31,7 @@
           "path": "/auth/signup",
           "status": 201,
           "errors": {
-            "invalid_credentials": 401,
-            "totp_required": 401,
-            "invalid_totp": 401
+            "invalid_credentials": 401
           },
           "rateLimit": {
             "limit": 10,

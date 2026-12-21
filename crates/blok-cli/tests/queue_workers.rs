@@ -166,6 +166,7 @@ async fn enqueue(store: &MemoryStore, queue: &str, id: &str) {
         lease_until_ms: None,
         attempts: 0,
         created_at_ms: 0,
+        ..DispatchItem::default()
     };
     store.enqueue(&job).await.unwrap();
 }

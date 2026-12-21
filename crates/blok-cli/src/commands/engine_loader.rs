@@ -26,7 +26,9 @@ use blok_triggers::{
 use serde_json::{Value, json};
 
 use crate::commands::dev_vm::DevVm;
-use crate::project::{BlokProjectConfig, ConnectionSecretsFile, cli_io, load_project_units};
+use crate::project::{
+    BlokProjectConfig, ConnectionSecretsFile, WorkflowReader, cli_io, load_project_units,
+};
 
 struct ContractStubNode(NodeContract);
 
@@ -62,6 +64,9 @@ pub(crate) struct AssembledProjectEngine {
     pub workflows: Vec<(String, Workflow)>,
     pub contracts: Vec<NodeContract>,
     pub shapes: BTreeMap<String, WorkflowShape>,
+    /// Each workflow file with its workflow's id, and what read them.
+    pub workflow_files: BTreeMap<PathBuf, String>,
+    pub workflow_reader: WorkflowReader,
     /// Lazily built polyglot workers, if the project has any non-JS/Python handlers.
     pub polyglot: Option<Arc<PolyglotWorkers>>,
 }
@@ -222,6 +227,8 @@ pub(crate) async fn assemble_engine(
         workflows: loaded.workflows,
         contracts,
         shapes,
+        workflow_files: loaded.workflow_files,
+        workflow_reader: loaded.workflow_reader,
         polyglot,
     })
 }

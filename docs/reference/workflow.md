@@ -119,6 +119,7 @@ A step: one call of a node, or of a workflow of the project.
 | --- | --- | --- | --- |
 | `concurrency` | integer |  | With each: how many items run at once. |
 | `connect` | map of string |  | The node's connection handle to the name of a managed connection (blokctl connection add), when the two differ. |
+| `deadline` | string |  | How long after the run reaches this step it should have finished ("15m", "2h", "1d"). A durable run past it records deadline_missed once (a log line and a run event), and the step's late end deadline_resolved. |
 | `each` | string |  | Runs the step once for every item of this list (${request.body.items}), each reading ${item}; the output is the list of outputs. |
 | `if` | string |  | Runs the step only when this condition holds (${a.b} == 1, &&, \|\|, !); otherwise it is skipped. |
 | `inputs` | object |  | The node's input, field by field; values are JSON whose strings are ${} templates. |
@@ -187,6 +188,8 @@ What starts the workflow. A workflow without one runs only as a step of another 
 | `mcp.tool` | string |  | The tool's name (the workflow file's name with _ for - when absent). |
 | `queue` | object |  | Runs once for every job queued on this queue (queue/enqueue@1 or @blok/queue). |
 | `queue.concurrency` | integer |  | Jobs run at once per replica (1 when unset). |
+| `queue.deadLetter` | boolean |  | Queue model 2 (ADR 0051, preview): jobs are claimed by priority and dropped past their ttl, a retryable failure waits for a backoff, and a job that fails for good moves to the dead letters (blokctl queue dead, retry) instead of counting as done. |
+| `queue.maxAttempts` | integer |  | Runs a job gets before it fails for good (3 when unset); a job's own maxAttempts wins. |
 | `queue.name` | string | yes | The queue's name. |
 
 ## `wait`

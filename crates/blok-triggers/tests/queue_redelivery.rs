@@ -89,6 +89,7 @@ async fn a_job_delivered_again_after_a_crash_runs_its_next_attempt() {
         lease_until_ms: None,
         attempts: 0,
         created_at_ms: 1_000,
+        ..DispatchItem::default()
     };
     store.enqueue(&job).await.unwrap();
 

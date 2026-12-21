@@ -295,6 +295,10 @@
           "description": "The node's connection handle to the name of a managed connection (blokctl connection add), when the two differ.",
           "type": "object"
         },
+        "deadline": {
+          "description": "How long after the run reaches this step it should have finished (\"15m\", \"2h\", \"1d\"). A durable run past it records deadline_missed once (a log line and a run event), and the step's late end deadline_resolved.",
+          "type": "string"
+        },
         "each": {
           "description": "Runs the step once for every item of this list (${request.body.items}), each reading ${item}; the output is the list of outputs.",
           "type": "string"
@@ -632,6 +636,15 @@
             "concurrency": {
               "description": "Jobs run at once per replica (1 when unset).",
               "minimum": 0,
+              "type": "integer"
+            },
+            "deadLetter": {
+              "description": "Queue model 2 (ADR 0051, preview): jobs are claimed by priority and dropped past their ttl, a retryable failure waits for a backoff, and a job that fails for good moves to the dead letters (blokctl queue dead, retry) instead of counting as done.",
+              "type": "boolean"
+            },
+            "maxAttempts": {
+              "description": "Runs a job gets before it fails for good (3 when unset); a job's own maxAttempts wins.",
+              "minimum": 1,
               "type": "integer"
             },
             "name": {

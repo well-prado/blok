@@ -1,7 +1,7 @@
 // @blok/auth shared code (module auth/lib@1): the one session format every sign-in path uses
 // (password, code, magic link, API-key owners, and later OAuth and passkeys), plus TOTP.
 // Rows live in the project database (`ctx.sql`); the tables come from migrations/blok_auth*.sql.
-import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 
 // The access token expires soon; the refresh token renews it until the session ends (ADR 0030).
 export const ACCESS_TTL_SECONDS = 15 * 60;
@@ -92,6 +92,47 @@ export async function createUser(ctx, email, passwordHash, adapter) {
     [newId("usr_"), email, passwordHash, adapter, new Date().toISOString()],
   );
   return { user: await userByEmail(ctx, email), created: rowsAffected === 1 };
+}
+
+// ---- Passwords (auth/verify-credentials@1 and @2): salted scrypt, compared in constant time ----
+
+function hashPassword(password) {
+  const salt = randomBytes(16).toString("hex");
+  return `scrypt$${salt}$${scryptSync(password, salt, 32).toString("hex")}`;
+}
+
+// An unknown e-mail or a passwordless user (password_hash "!") has no scrypt hash: nothing
+// verifies against it, and the refusal costs the same scrypt work as a wrong password.
+function verifyPassword(password, stored) {
+  const parts = String(stored ?? "").split("$");
+  if (parts.length !== 3 || parts[0] !== "scrypt") {
+    scryptSync(password, "blok-no-password", 32);
+    return false;
+  }
+  const expected = Buffer.from(parts[2], "hex");
+  const actual = scryptSync(password, parts[1], 32);
+  return expected.length === actual.length && timingSafeEqual(expected, actual);
+}
+
+/**
+ * The user `input.email` and `input.password` name, or `invalid_credentials`. An unknown e-mail
+ * becomes a new user only when `input.allowSignup` is true.
+ */
+export async function checkCredentials(ctx, input, adapter) {
+  const email = normalizeEmail(input.email);
+  const password = String(input.password || "");
+  if (!email || password.length < 8) {
+    fail("invalid_credentials", "Valid email and password (min 8 chars) required.");
+  }
+  let row = await userByEmail(ctx, email);
+  let created = false;
+  if (!row && input.allowSignup === true) {
+    ({ user: row, created } = await createUser(ctx, email, hashPassword(password), adapter));
+  }
+  if (!created && !verifyPassword(password, row?.password_hash)) {
+    fail("invalid_credentials", "Invalid email or password.");
+  }
+  return row;
 }
 
 // ---- TOTP (RFC 6238: SHA-1, 6 digits, 30-second steps, as authenticator apps expect) ----
@@ -274,23 +315,80 @@ export async function requireSecondFactor(ctx, userId, code, now) {
   if (!(await spendSecondFactor(ctx, row, code, now))) fail("invalid_totp", "The authenticator code is wrong or was already used.");
 }
 
+// ---- A sign-in held for the second factor (auth/mfa-pending@1, auth/mfa-verify@1): the first
+// factor passed with no second one beside it (an OpenID Connect callback, a passkey, a sign-in
+// code or magic link), so the block keeps SHA-256 of a random token bound to the user for five minutes;
+// each try spends one of five attempts first, and the session opens once. ----
+
+export const PENDING_TTL_SECONDS = 5 * 60;
+const PENDING_MAX_ATTEMPTS = 5;
+
+/** A new pending token for `userId` (shown once; only its hash is kept). */
+export async function openPending(ctx, userId, now) {
+  const token = newSecret("mfa_");
+  await ctx.sql(
+    "INSERT INTO blok_auth_mfa_pending (token_hash, user_id, attempts, expires_at, created_at) VALUES ($1, $2, 0, $3, $4)",
+    [sha256(token), userId, now + PENDING_TTL_SECONDS, now],
+  );
+  return token;
+}
+
+/** The user of a live pending token, after spending one of its tries (`invalid_pending` else). */
+export async function tryPending(ctx, token, now) {
+  const hash = sha256(String(token ?? ""));
+  const { rowsAffected } = await ctx.sql(
+    "UPDATE blok_auth_mfa_pending SET attempts = attempts + 1 WHERE token_hash = $1 AND used_at IS NULL AND expires_at > $2 AND attempts < $3",
+    [hash, now, PENDING_MAX_ATTEMPTS],
+  );
+  if (rowsAffected !== 1) fail("invalid_pending", "This sign-in expired, was finished or had too many tries; sign in again.");
+  return (await ctx.sql("SELECT user_id FROM blok_auth_mfa_pending WHERE token_hash = $1", [hash])).rows[0].user_id;
+}
+
+/** Spends a pending token once (a guarded update: of two parallel finishes, one wins). */
+export async function spendPending(ctx, token, now) {
+  const { rowsAffected } = await ctx.sql(
+    "UPDATE blok_auth_mfa_pending SET used_at = $1 WHERE token_hash = $2 AND used_at IS NULL",
+    [now, sha256(String(token ?? ""))],
+  );
+  if (rowsAffected !== 1) fail("invalid_pending", "This sign-in was already finished; sign in again.");
+}
+
 // ---- OpenID Connect (auth/oidc-start@1, auth/oidc-exchange@1): the provider's settings come
 // from the step's `oidc` connection (issuer, clientId, clientSecret?, redirectUri, scopes?); its
 // endpoints from discovery, kept for ten minutes per worker, or from the connection itself
-// (authorizationEndpoint, tokenEndpoint, jwksUri) for a provider that publishes no discovery. ----
+// (authorizationEndpoint, tokenEndpoint, jwksUri) for a provider that publishes no discovery.
+// Other providers live in the same connection under a name: `google.issuer`, `google.clientId`,
+// ... (provider "google"); the plain fields are the default provider, `oidc`. ----
 
 const DISCOVERY_TTL_MS = 10 * 60 * 1000;
 const OIDC_TIMEOUT_MS = 10_000;
 const discovered = new Map();
+export const DEFAULT_PROVIDER = "oidc";
 
-/** The `oidc` connection, checked: `oidc_not_configured` when a field is missing. */
-export function oidcConfig(ctx) {
-  const conn = ctx?.connections?.oidc ?? {};
+/** The fields of `provider` in the `oidc` connection (`unknown_provider` when it has none). */
+function providerFields(ctx, provider) {
+  const all = ctx?.connections?.oidc ?? {};
+  if (provider === DEFAULT_PROVIDER) return all;
+  const prefix = `${provider}.`;
+  const fields = {};
+  if (/^[a-z0-9][a-z0-9_-]{0,31}$/.test(provider)) {
+    for (const [key, value] of Object.entries(all)) if (key.startsWith(prefix)) fields[key.slice(prefix.length)] = value;
+  }
+  if (Object.keys(fields).length === 0) {
+    fail("unknown_provider", `No OpenID Connect provider "${provider.slice(0, 40)}": give the oidc connection ${provider.slice(0, 40)}.issuer, .clientId and .redirectUri.`);
+  }
+  return fields;
+}
+
+/** The `oidc` connection's provider `provider` (default `oidc`), checked: `oidc_not_configured` when a field is missing. */
+export function oidcConfig(ctx, provider) {
+  const name = provider == null || provider === "" ? DEFAULT_PROVIDER : String(provider);
+  const conn = providerFields(ctx, name);
   const issuer = String(conn.issuer ?? "").replace(/\/+$/, "");
   const clientId = String(conn.clientId ?? "");
   const redirectUri = String(conn.redirectUri ?? "");
   if (!/^https?:\/\//.test(issuer) || !clientId || !/^https?:\/\//.test(redirectUri)) {
-    fail("oidc_not_configured", "The oidc connection needs issuer, clientId and redirectUri (blokctl connection add).");
+    fail("oidc_not_configured", `The oidc connection needs issuer, clientId and redirectUri for provider ${name} (blokctl connection add).`);
   }
   const scopes = String(conn.scopes ?? "openid email profile");
   const endpoints = [conn.authorizationEndpoint, conn.tokenEndpoint, conn.jwksUri];
@@ -300,7 +398,7 @@ export function oidcConfig(ctx) {
   const meta = endpoints[0] == null ? null : {
     issuer, authorization_endpoint: String(endpoints[0]), token_endpoint: String(endpoints[1]), jwks_uri: String(endpoints[2]),
   };
-  return { issuer, clientId, clientSecret: conn.clientSecret ? String(conn.clientSecret) : null, redirectUri, scopes, meta };
+  return { provider: name, issuer, clientId, clientSecret: conn.clientSecret ? String(conn.clientSecret) : null, redirectUri, scopes, meta };
 }
 
 /** GETs a JSON document of the provider (`oidc_unreachable` when it does not answer one). */

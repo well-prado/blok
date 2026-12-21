@@ -53,6 +53,12 @@ async fn make_legacy(store: &SqlStore) {
         "DROP TABLE blok_limits",
         "DROP TABLE blok_once",
         "DROP TABLE blok_counters",
+        "DROP INDEX blok_dispatch_ranked",
+        "DROP TABLE blok_dispatch_dead",
+        "ALTER TABLE blok_dispatch DROP COLUMN priority",
+        "ALTER TABLE blok_dispatch DROP COLUMN expires_at_ms",
+        "ALTER TABLE blok_dispatch DROP COLUMN max_attempts",
+        "ALTER TABLE blok_dispatch DROP COLUMN last_error_json",
         "ALTER TABLE blok_dispatch DROP COLUMN run_after_ms",
         "DROP TABLE blok_workflow_plans",
         "DROP TABLE blok_run_events",
@@ -96,7 +102,12 @@ async fn sqlite_records_each_host_migration_once() {
         { "scope": "host", "version": 5, "name": "run_signals" },
         { "scope": "host", "version": 6, "name": "app_migrations_and_retention" },
         { "scope": "host", "version": 7, "name": "delayed_jobs" },
-        { "scope": "host", "version": 8, "name": "concurrency_nodes" }
+        { "scope": "host", "version": 8, "name": "concurrency_nodes" },
+        { "scope": "host", "version": 9, "name": "wake_notify" },
+        { "scope": "host", "version": 10, "name": "queue_model_2" },
+        { "scope": "host", "version": 11, "name": "child_runs" },
+        { "scope": "host", "version": 12, "name": "run_deadlines" },
+        { "scope": "host", "version": 13, "name": "run_abandon" }
     ]);
     assert_eq!(host_migrations(&store).await, expected);
     store.migrate().await.unwrap();

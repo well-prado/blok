@@ -24,7 +24,8 @@ public struct BlokError: Error, CustomStringConvertible {
 }
 
 /// The request's ctx, typed. `stepKey` (`<runId>:<step path>`, nil outside a run) is the idempotency
-/// key of an effect; `stepStarts` counts this step's starts in its run.
+/// key of an effect; `stepStarts` counts this step's starts in its run; `now` is the time in unix ms,
+/// read instead of `Date()` so a test file's `"now"` fixes it.
 public struct Ctx {
     public let nodeId: String
     public let runId: String?
@@ -33,6 +34,7 @@ public struct Ctx {
     public let stepStarts: Int
     public let connections: [String: [String: Any]]
     public let traceparent: String?
+    public let now: Int
 
     public init(_ ctx: [String: Any]) {
         nodeId = ctx["nodeId"] as? String ?? ""
@@ -42,6 +44,7 @@ public struct Ctx {
         stepStarts = (ctx["stepStarts"] as? NSNumber)?.intValue ?? 0
         connections = ctx["connections"] as? [String: [String: Any]] ?? [:]
         traceparent = ctx["traceparent"] as? String
+        now = (ctx["now"] as? NSNumber)?.intValue ?? 0
     }
 }
 

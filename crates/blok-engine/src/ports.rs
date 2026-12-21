@@ -100,6 +100,15 @@ pub enum RunStatus {
     Completed,
     Failed,
     Compensated,
+    /// Waits its turn on a key an unfinished run holds (`run/start@1` with `onBusy: queue`); the
+    /// claim makes it `running` once no open run holds the key (CLOUD-33).
+    Queued,
+    /// Its undo steps run (CLOUD-35): a claim resumes the unwinding, never the failed step.
+    Unwinding,
+    /// An undo step failed: the run needs a person, who may abandon it (CLOUD-35).
+    Stuck,
+    /// A `stuck` or `failed` run a person gave up on, with their reason (CLOUD-35).
+    Abandoned,
 }
 
 impl RunStatus {
@@ -110,6 +119,10 @@ impl RunStatus {
             Self::Completed => "completed",
             Self::Failed => "failed",
             Self::Compensated => "compensated",
+            Self::Queued => "queued",
+            Self::Unwinding => "unwinding",
+            Self::Stuck => "stuck",
+            Self::Abandoned => "abandoned",
         }
     }
 
@@ -120,6 +133,10 @@ impl RunStatus {
             "completed" => Some(Self::Completed),
             "failed" => Some(Self::Failed),
             "compensated" => Some(Self::Compensated),
+            "queued" => Some(Self::Queued),
+            "unwinding" => Some(Self::Unwinding),
+            "stuck" => Some(Self::Stuck),
+            "abandoned" => Some(Self::Abandoned),
             _ => None,
         }
     }
@@ -147,10 +164,27 @@ pub struct RunRecord {
     /// At most one unfinished run holds a key (ADR 0022); signals can name the run by it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_key: Option<String>,
+    /// The run whose `run/start@1` step started this one (CLOUD-33): its end signals that run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_run_id: Option<String>,
+    /// Who gave the run up and why, once it is `abandoned` (CLOUD-35).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abandoned: Option<RunAbandon>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
     #[serde(flatten)]
     pub lease: RunLease,
+}
+
+/// A person's giving up on a run (CLOUD-35).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunAbandon {
+    pub reason: String,
+    /// The principal's subject, when one was signed in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    pub at_ms: u64,
 }
 
 /// Who runs a run and until when (ADR 0022): a run is its own queue entry. A worker claims it
@@ -284,6 +318,10 @@ pub enum RunEventKind {
     UndoStarted,
     UndoFinished,
     UndoFailed,
+    /// A step was still unfinished past its `deadline` (CLOUD-34); detail: the due time (ms).
+    DeadlineMissed,
+    /// A step that missed its deadline finished after all.
+    DeadlineResolved,
 }
 
 impl RunEventKind {
@@ -295,6 +333,8 @@ impl RunEventKind {
             Self::UndoStarted => "undo_started",
             Self::UndoFinished => "undo_finished",
             Self::UndoFailed => "undo_failed",
+            Self::DeadlineMissed => "deadline_missed",
+            Self::DeadlineResolved => "deadline_resolved",
         }
     }
 
@@ -306,6 +346,8 @@ impl RunEventKind {
             "undo_started" => Self::UndoStarted,
             "undo_finished" => Self::UndoFinished,
             "undo_failed" => Self::UndoFailed,
+            "deadline_missed" => Self::DeadlineMissed,
+            "deadline_resolved" => Self::DeadlineResolved,
             _ => return None,
         })
     }
@@ -324,6 +366,15 @@ pub struct RunEvent {
     pub detail: Option<String>,
 }
 
+/// A step of an open run past its `deadline`, as `take_overdue_deadlines` hands it out once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverdueDeadline {
+    pub run_id: String,
+    pub step_key: String,
+    pub due_at_ms: u64,
+}
+
 /// Segregated Port 1/6: DBOS-style durable workflow run & step memoization journal.
 ///
 /// Every write takes the writer's `Fence` and fails with `lease_lost` when the run has moved to
@@ -334,6 +385,16 @@ pub trait RunJournal: Send + Sync {
     /// Returns the lease as stored: the caller holds the run when it is the owner.
     async fn start_run(&self, record: &RunRecord) -> Result<RunLease, BlokError>;
     async fn get_run(&self, run_id: &str) -> Result<Option<RunRecord>, BlokError>;
+    /// Creates a child run (CLOUD-33) unless one with its id exists, which it leaves as it is:
+    /// a parent's replay starts no second child. `false` when it existed. A key an open run holds
+    /// fails with `run_key_busy`, unless the record is `queued`.
+    async fn start_child(&self, record: &RunRecord) -> Result<bool, BlokError> {
+        if self.get_run(&record.run_id).await?.is_some() {
+            return Ok(false);
+        }
+        self.start_run(record).await?;
+        Ok(true)
+    }
     async fn complete_run(
         &self,
         fence: &Fence,
@@ -475,6 +536,44 @@ pub trait RunJournal: Send + Sync {
     async fn get_plan(&self, _plan_hash: &str) -> Result<Option<String>, BlokError> {
         Ok(None)
     }
+    /// Moves the run to `unwinding` with the error that started it (CLOUD-35): a claim of it
+    /// then resumes its undos instead of running the failed step again. A store without it
+    /// keeps the run `running`.
+    async fn begin_unwind(
+        &self,
+        _fence: &Fence,
+        _error: &str,
+        _updated_at_ms: u64,
+    ) -> Result<(), BlokError> {
+        Ok(())
+    }
+    /// Gives up on a `stuck` or `failed` run (CLOUD-35); `false` when the run is not one.
+    async fn abandon_run(&self, _run_id: &str, _abandon: &RunAbandon) -> Result<bool, BlokError> {
+        Ok(false)
+    }
+    /// Records that step `step_key` is due by `due_at_ms` (CLOUD-34), unless it already is: a
+    /// replay keeps the time the run first reached the step. A store without it never alerts.
+    async fn open_deadline(
+        &self,
+        _fence: &Fence,
+        _step_key: &str,
+        _due_at_ms: u64,
+    ) -> Result<(), BlokError> {
+        Ok(())
+    }
+    /// Clears the deadline of a step that finished; `true` when it had alerted already.
+    async fn close_deadline(&self, _fence: &Fence, _step_key: &str) -> Result<bool, BlokError> {
+        Ok(false)
+    }
+    /// Marks up to `limit` deadlines of open runs that passed `now_ms` and never alerted as
+    /// alerted, and returns them: each alerts once, whichever worker takes it.
+    async fn take_overdue_deadlines(
+        &self,
+        _now_ms: u64,
+        _limit: u32,
+    ) -> Result<Vec<OverdueDeadline>, BlokError> {
+        Ok(Vec::new())
+    }
 }
 
 /// Segregated Port 2/6: cross-runtime-safe idempotency cache (`S9 §8`: includes `runtime_kind` in key).
@@ -523,9 +622,10 @@ pub trait ConcurrencyLeaseStore: Send + Sync {
 }
 
 /// Queue dispatch item lifecycle state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DispatchStatus {
+    #[default]
     Pending,
     Claimed,
     Completed,
@@ -551,7 +651,7 @@ impl DispatchStatus {
 }
 
 /// Outbox / durable worker dispatch item.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DispatchItem {
     pub id: String,
@@ -562,6 +662,76 @@ pub struct DispatchItem {
     pub lease_until_ms: Option<u64>,
     pub attempts: u32,
     pub created_at_ms: u64,
+    /// Not claimed before this time (`delay`, `runAt`, or a retry's backoff).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_after_ms: Option<u64>,
+    /// 0 to 9, higher first, on a queue with dead letters (ADR 0051).
+    #[serde(default)]
+    pub priority: i16,
+    /// Never handed out after this time; it goes to the dead letters as `expired`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at_ms: Option<u64>,
+    /// Overrides the queue trigger's `maxAttempts` for this message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_attempts: Option<u32>,
+}
+
+/// Why a message left its queue for the dead letters (ADR 0051).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeadReason {
+    /// Its run failed with an error that is not retryable.
+    Failed,
+    /// Its run failed with a retryable error on its last attempt.
+    AttemptsExhausted,
+    /// Its `expires_at_ms` passed before a consumer took it.
+    Expired,
+}
+
+impl DeadReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Failed => "failed",
+            Self::AttemptsExhausted => "attempts_exhausted",
+            Self::Expired => "expired",
+        }
+    }
+
+    pub fn parse_str(raw: &str) -> Option<Self> {
+        match raw {
+            "failed" => Some(Self::Failed),
+            "attempts_exhausted" => Some(Self::AttemptsExhausted),
+            "expired" => Some(Self::Expired),
+            _ => None,
+        }
+    }
+}
+
+/// A message in `blok_dispatch_dead`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeadLetter {
+    pub item: DispatchItem,
+    pub reason: DeadReason,
+    /// The error the last run ended with (`{code, message}`), none for `expired`.
+    pub error: Option<Value>,
+    pub dead_at_ms: u64,
+}
+
+/// What a queue holds now.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueStats {
+    pub queue: String,
+    /// Pending and due.
+    pub ready: u64,
+    /// Pending, waiting for `run_after_ms` (delay or backoff).
+    pub delayed: u64,
+    /// Claimed by a consumer.
+    pub running: u64,
+    pub dead: u64,
+    /// Age of the oldest due message, if any.
+    pub oldest_ready_ms: Option<u64>,
 }
 
 /// Segregated Port 4/6: durable queue / outbox dispatch with leases and heartbeats.
@@ -584,6 +754,46 @@ pub trait DispatchStore: Send + Sync {
     ) -> Result<bool, BlokError>;
     async fn release_claim(&self, id: &str, worker_id: &str) -> Result<bool, BlokError>;
     async fn complete(&self, id: &str, worker_id: &str) -> Result<bool, BlokError>;
+
+    /// Queue model 2 (ADR 0051): the due, unexpired message of `queue` with the highest
+    /// `priority`, oldest first; on Postgres one `FOR UPDATE SKIP LOCKED` statement.
+    async fn claim_ranked(
+        &self,
+        queue: &str,
+        worker_id: &str,
+        lease_ms: u64,
+        now_ms: u64,
+    ) -> Result<Option<DispatchItem>, BlokError>;
+    /// Gives a claimed message back, not to be claimed before `run_after_ms` (a retry's
+    /// backoff), with the error its run ended with.
+    async fn retry_later(
+        &self,
+        id: &str,
+        worker_id: &str,
+        run_after_ms: u64,
+        error: &Value,
+    ) -> Result<bool, BlokError>;
+    /// Moves a claimed message to the dead letters, in one transaction.
+    async fn dead_letter(
+        &self,
+        id: &str,
+        worker_id: &str,
+        reason: DeadReason,
+        error: &Value,
+        now_ms: u64,
+    ) -> Result<bool, BlokError>;
+    /// Moves the pending messages of `queue` past their `expires_at_ms` to the dead letters.
+    async fn expire(&self, queue: &str, now_ms: u64) -> Result<u64, BlokError>;
+    /// The newest dead letters, of one queue or of all.
+    async fn dead_letters(
+        &self,
+        queue: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<DeadLetter>, BlokError>;
+    /// Puts a dead letter back on its queue as a new message (attempts 0, due now).
+    async fn redrive(&self, id: &str, now_ms: u64) -> Result<bool, BlokError>;
+    /// Depth of every queue that holds a live or dead message.
+    async fn queue_stats(&self, now_ms: u64) -> Result<Vec<QueueStats>, BlokError>;
 }
 
 /// Persisted top-level execution summary for Studio / Blok Cloud.
