@@ -2,8 +2,6 @@ name: VPS guide
 
 # docs/guides/vps.md on a fresh Ubuntu: Postgres, systemd, a backup and its restore (BLOK-43).
 on:
-  push:
-    branches: [claude/blok-43]
   pull_request:
     paths:
       - "docs/guides/vps.md"
