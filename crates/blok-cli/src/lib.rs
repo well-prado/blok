@@ -229,6 +229,17 @@ pub enum Command {
         /// Also write the report as `JUnit` XML to this file (CI), passed or failed.
         #[arg(long)]
         junit: Option<PathBuf>,
+        /// Run this workflow under every fault of the fault kit instead (CLOUD-37): a crash before
+        /// and after each step with effects, a step or an undo delivered twice, a lost lease, a
+        /// step failing for good; fails when a run did not end once or ran a step twice.
+        #[arg(long, value_name = "WORKFLOW_ID")]
+        faults: Option<String>,
+        /// The workflow's input for `--faults` (JSON, its `request`: `{"body": {..}}`).
+        #[arg(long, requires = "faults")]
+        input: Option<String>,
+        /// Run `--faults` as this signed-in subject (`${auth.subject}`), as `dev:<subject>` would.
+        #[arg(long, requires = "faults", value_name = "SUBJECT")]
+        auth: Option<String>,
     },
     /// Check every proved node (contract "proof", ADR 0043): run its prover on its spec in a fresh
     /// folder, accept only theorems resting on the prover's own axioms, check its properties on
@@ -1281,6 +1292,25 @@ async fn dispatch_run(
             ..
         } => cmd_test_builtin(&filters, json).await,
         Command::Test {
+            json,
+            faults: Some(workflow),
+            input,
+            auth,
+            db,
+            ..
+        } => {
+            let database = test_database(db);
+            commands::fault_test::cmd_test_faults(
+                dir,
+                &workflow,
+                input.as_deref(),
+                auth.as_deref(),
+                json,
+                database.as_deref(),
+            )
+            .await
+        }
+        Command::Test {
             filters,
             json,
             builtin: false,
@@ -1289,6 +1319,7 @@ async fn dispatch_run(
             cases,
             db,
             junit,
+            ..
         } => {
             let run = properties.then_some(PropertyRun { seed, cases });
             let extras = commands::node_test::TestExtras {

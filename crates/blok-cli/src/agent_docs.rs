@@ -140,6 +140,7 @@ blokctl new node <domain/name@1> --runtime <nodejs|bun|python3|go|rust|java|kotl
 blokctl test [<node id or path>...] [--json]             # Run every node's own <name>.test.json
 blokctl test --junit out/junit.xml                       # Also each workflow's <wf>.test.json (request -> status/body/rows through the router); JUnit for CI
 blokctl test --properties [--seed N] [--cases N]       # Check contract "properties" on generated inputs; a breaking input is shrunk (ADR 0040)
+blokctl test --faults <workflow id> --input '{"body":{..}}' [--auth <subject>]  # Run one workflow under every fault (crash before/after each step with effects, a step or undo delivered twice, a lost lease, a failure) on its real nodes; fails if a run did not end once or ran a step twice (CLOUD-37)
 blokctl test --db postgres://user@host/db                # Benches on Postgres (also `prove --db`, or BLOK_TEST_DATABASE_URL): a fresh database per file, migrated, dropped after; for Postgres-only migrations
 blokctl prove [<node>...] [--update]                    # Check a node's Lean proof (contract "proof", spec in its proofs/): no hole, no axiom of its own, properties hold; receipt in blok.lock (ADR 0043)
 blokctl new workflow <name|group/name> --method POST --path /<route> --node <domain/name@1>

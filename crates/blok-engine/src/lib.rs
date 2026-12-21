@@ -24,6 +24,7 @@ mod stdlib_money;
 mod stdlib_text;
 mod stdlib_tokens;
 pub mod templates;
+pub mod testkit;
 pub mod trace_context;
 mod tx;
 pub mod wake;

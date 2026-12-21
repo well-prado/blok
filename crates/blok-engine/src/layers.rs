@@ -55,7 +55,7 @@ pub struct StepFailure {
 
 /// Continuation handle representing the remaining layers and terminal handler.
 pub struct Next<'a> {
-    layers: &'a [Arc<dyn StepLayer>],
+    pub(crate) layers: &'a [Arc<dyn StepLayer>],
 }
 
 impl std::fmt::Debug for Next<'_> {

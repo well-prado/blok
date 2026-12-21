@@ -62,6 +62,7 @@ pub struct EngineBuilder {
     external_sql: Option<Arc<dyn crate::ports::ExternalSql>>,
     services: BTreeMap<String, String>,
     extra_layers: Vec<Arc<dyn StepLayer>>,
+    outer_layers: Vec<Arc<dyn StepLayer>>,
     run_lease_ms: u64,
     redactor: Arc<Redactor>,
 }
@@ -102,6 +103,7 @@ impl EngineBuilder {
             external_sql: None,
             services: BTreeMap::new(),
             extra_layers: Vec::new(),
+            outer_layers: Vec::new(),
             run_lease_ms: RUN_LEASE_MS,
             redactor: Arc::new(Redactor::default()),
         }
@@ -248,6 +250,13 @@ impl EngineBuilder {
         self
     }
 
+    /// A layer around the whole step pipeline, the journal included: it sees cached steps too
+    /// (the fault kit, `testkit`, injects crashes there).
+    pub fn outer_layer(mut self, layer: Arc<dyn StepLayer>) -> Self {
+        self.outer_layers.push(layer);
+        self
+    }
+
     /// Validates all workflows statically against node contracts before constructing `Engine`.
     /// An engine with a journal signals runs through `run/signal@1`, unless the project has one.
     fn register_system_nodes(
@@ -278,10 +287,9 @@ impl EngineBuilder {
         journal: Option<&Arc<DeferredJournal>>,
         journal_in_tx: bool,
     ) -> Vec<Arc<dyn StepLayer>> {
-        let mut layers: Vec<Arc<dyn StepLayer>> = vec![
-            Arc::new(SpanLayer::new(Arc::clone(spans))),
-            Arc::new(ValidationLayer),
-        ];
+        let mut layers: Vec<Arc<dyn StepLayer>> = std::mem::take(&mut self.outer_layers);
+        layers.push(Arc::new(SpanLayer::new(Arc::clone(spans))));
+        layers.push(Arc::new(ValidationLayer));
         if self.sql.is_some() {
             layers.push(Arc::new(TxStepLayer {
                 journal: journal.cloned(),

@@ -795,6 +795,17 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   with an `undo_failed` event. `POST /__blok/api/runs/:id/abandon {"reason"}` (and an Abandon
   button on the Studio run page) moves a `stuck` or `failed` run to `abandoned`, recording the
   reason, the Studio principal and the time; any other status answers 409 `run_not_abandonable`.
+- **Fault kit: `blokctl test --faults`** (CLOUD-37, ADR 0022 as built). `blokctl test --faults
+  <workflow id> --input '{"body":{..}}' [--auth <subject>] [--json]` runs a workflow once cleanly,
+  then once per fault on its real nodes and a fresh test database: a crash before and after each
+  step with effects, the step delivered twice, the lease lost to another holder, the step failing
+  for good, and each undo delivered twice. Each run is resumed the way a claim would, and the
+  command fails when a run did not end, ended otherwise than the clean run (status and output
+  shape), was run again after it finished, ran a step with effects twice or failed an undo. The
+  kit is `blok_engine::testkit` (`FaultKit`, `run_with_faults`, `EngineBuilder::outer_layer`) for
+  tests in Rust. `scripts/resilience/run.sh chaos` (also in CI) runs three `serve --workers` on one
+  Postgres under timers, signals and fan-outs of child runs while killing one replica with
+  `SIGKILL` every 2.5 s: every run completes, none is doubled and every charge happens once.
 
 ### Upgrade
 

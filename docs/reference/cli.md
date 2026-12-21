@@ -621,6 +621,9 @@ blokctl test [OPTIONS] [FILTERS]...
 | `--cases <CASES>` | How many inputs each node's properties are checked on (`--properties`) Default: `200`. |
 | `--db <DB>` | A Postgres server (`postgres://user@host/db`) to run the benches on: each test file and property check gets a fresh database there, migrated, and dropped afterwards (the login needs CREATEDB). Defaults to `BLOK_TEST_DATABASE_URL`, else a fresh SQLite file each. |
 | `--junit <JUNIT>` | Also write the report as `JUnit` XML to this file (CI), passed or failed. |
+| `--faults <WORKFLOW_ID>` | Run this workflow under every fault of the fault kit instead (CLOUD-37): a crash before and after each step with effects, a step or an undo delivered twice, a lost lease, a step failing for good; fails when a run did not end once or ran a step twice. |
+| `--input <INPUT>` | The workflow's input for `--faults` (JSON, its `request`: `{"body": {..}}`) |
+| `--auth <SUBJECT>` | Run `--faults` as this signed-in subject (`${auth.subject}`), as `dev:<subject>` would. |
 
 ## blokctl prove
 

@@ -218,6 +218,19 @@ replicas: p50 118 ms / p99 920 ms polling only, p50 8 ms / p99 14 ms with wake-u
     (Plane CLOUD-23 to CLOUD-39), each one PR that passes the local CI.
   - The fault-injection kit of P0-14 (fail at every step, run every action and every undo twice, lose the
     lease) proves the whole.
+
+*As built (CLOUD-37, 2026-12-21):* `blok_engine::testkit` runs a workflow cleanly, then once per
+plan: crash before / after step *k* (the lease is lost, the run resumes once it runs out), step *k*
+delivered twice, the lease stolen before step *k*, step *k* failing for good, undo *k* delivered
+twice. A `FaultLayer` sits outside the journal (`EngineBuilder::outer_layer`) and a ledger layer
+inside it records each handler call of a step with effects; the run must end as the clean run did
+(status and output shape: fresh ids differ), refuse a resume once completed, call no handler twice
+for one step key and fail no undo. `blokctl test --faults <wf>` runs it on a project's real nodes;
+`crates/blok-store-memory/tests/fault_kit.rs` shows it catches a journal that forgets steps. The
+chaos test is `crates/blok-cli/tests/chaos_durable.rs` (`scripts/resilience/run.sh chaos`):
+three replicas, timers, signals sent while replicas die and fan-outs of three child runs each, one
+replica killed every 2.5 s; 60 runs of each kind and 8 kills: all 360 runs completed, no doubled
+run or charge (child runs taken over by another replica: 27 of 180).
 - **Cost:** about 15 more columns and 5 tables, one more statement per claim, a renewal per running run every
   10 s.
 
