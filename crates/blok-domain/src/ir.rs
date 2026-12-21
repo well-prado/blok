@@ -204,6 +204,99 @@ pub struct QueueTrigger {
     pub dead_letter: bool,
 }
 
+/// `trigger.stream` (CLOUD-8): one run per record of a stream, in order per partition, for one
+/// consumer group; the group's offset moves past a record only once its run succeeded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamTrigger {
+    pub name: String,
+    /// The consumer group: each group reads every record once, at its own offsets.
+    pub group: String,
+    /// Partitions of the stream (1 when unset); a stream only ever gains partitions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partitions: Option<u32>,
+    /// Where a group with no offset yet starts: `earliest` (default) or `latest`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<StreamStart>,
+    /// How long, or how much, the stream keeps; swept by `serve --workers`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention: Option<StreamRetention>,
+    /// Keep only the newest record of each key (records without a key are kept).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compact: bool,
+}
+
+/// The most partitions a stream may have.
+pub const MAX_STREAM_PARTITIONS: u32 = 256;
+
+impl StreamTrigger {
+    /// The partitions the trigger asks for (1 when unset).
+    pub fn partition_count(&self) -> u32 {
+        self.partitions.unwrap_or(1).clamp(1, MAX_STREAM_PARTITIONS)
+    }
+
+    /// `retention.maxAge` in milliseconds, when it is set and parses.
+    pub fn max_age_ms(&self) -> Option<u64> {
+        let age = self.retention.as_ref()?.max_age.as_deref()?;
+        parse_duration_ms(age).ok()
+    }
+
+    /// What `blokctl check` refuses in this trigger.
+    pub fn problems(&self) -> Vec<String> {
+        let mut problems = Vec::new();
+        let named = |s: &str| {
+            !s.trim().is_empty()
+                && s.len() <= 200
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+        };
+        if !named(&self.name) {
+            problems.push(format!(
+                "\"{}\" cannot be a stream name. Use letters, digits, \"-\", \"_\" and \".\".",
+                self.name
+            ));
+        }
+        if !named(&self.group) {
+            problems.push(format!(
+                "\"{}\" cannot be a consumer group. Use letters, digits, \"-\", \"_\" and \".\".",
+                self.group
+            ));
+        }
+        if self
+            .partitions
+            .is_some_and(|p| p == 0 || p > MAX_STREAM_PARTITIONS)
+        {
+            problems.push(format!(
+                "A stream has 1 to {MAX_STREAM_PARTITIONS} partitions."
+            ));
+        }
+        let age = self.retention.as_ref().and_then(|r| r.max_age.as_deref());
+        if let Some(Err(why)) = age.map(parse_duration_ms) {
+            problems.push(format!("The stream's retention.maxAge: {why}"));
+        }
+        problems
+    }
+}
+
+/// Where a new consumer group starts reading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StreamStart {
+    Earliest,
+    Latest,
+}
+
+/// `trigger.stream.retention`: records older than `maxAge`, and the oldest records of a
+/// partition past `maxBytes` of values, are deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StreamRetention {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_age: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpTrigger {
@@ -231,6 +324,8 @@ pub struct Trigger {
     pub cron: Option<CronTrigger>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queue: Option<QueueTrigger>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<StreamTrigger>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mcp: Option<McpTrigger>,
 }
@@ -424,4 +519,34 @@ pub fn parse_rfc3339_ms(raw: &str) -> Result<u64, String> {
         .map_err(|err| format!("Invalid RFC 3339 timestamp \"{raw}\": {err}"))?;
     u64::try_from(dt.timestamp_millis())
         .map_err(|_| format!("Timestamp \"{raw}\" precedes the Unix epoch."))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod stream_trigger_tests {
+    use super::*;
+
+    fn stream(v: Value) -> StreamTrigger {
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn a_stream_trigger_reads_and_checks_its_fields() {
+        let t = stream(serde_json::json!({
+            "name": "orders", "group": "billing", "partitions": 4, "from": "latest",
+            "retention": { "maxAge": "7d", "maxBytes": 1000 }, "compact": true
+        }));
+        assert_eq!(t.partition_count(), 4);
+        assert_eq!(t.from, Some(StreamStart::Latest));
+        assert_eq!(t.max_age_ms(), Some(7 * 86_400_000));
+        assert!(t.problems().is_empty(), "{:?}", t.problems());
+        let bad = stream(serde_json::json!({
+            "name": "a b", "group": "", "partitions": 0, "retention": { "maxAge": "soon" }
+        }));
+        assert_eq!(bad.problems().len(), 4, "{:?}", bad.problems());
+        assert_eq!(
+            stream(serde_json::json!({ "name": "s", "group": "g" })).partition_count(),
+            1
+        );
+    }
 }

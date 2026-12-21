@@ -176,9 +176,34 @@ fn trigger() -> Value {
                 }),
                 &["name"],
             ),
+            "stream": stream_trigger(),
             "mcp": mcp_trigger()
         }),
         &[],
+    )
+}
+
+/// `trigger.stream` (CLOUD-8).
+fn stream_trigger() -> Value {
+    let retention = closed(
+        "How much the stream keeps; serve --workers deletes the rest every minute.",
+        json!({
+            "maxAge": duration("Records older than this are deleted (7d, 12h)."),
+            "maxBytes": { "type": "integer", "minimum": 1, "description": "The oldest records of a partition are deleted while its values hold more bytes than this." }
+        }),
+        &[],
+    );
+    closed(
+        "Runs once for every record appended to this stream (stream/append@1), in order per partition, for one consumer group; the group's offset moves past a record only once its run succeeded, so a failing record is retried (with backoff) before the next one.",
+        json!({
+            "name": string("The stream's name."),
+            "group": string("The consumer group: each group reads every record once, at its own offsets (blokctl stream ls, reset)."),
+            "partitions": { "type": "integer", "minimum": 1, "maximum": 256, "description": "Partitions of the stream (1 when unset): records of one key keep their order; partitions run in parallel. A stream only ever gains partitions." },
+            "from": { "enum": ["earliest", "latest"], "description": "Where a new group starts: every record kept (earliest, default), or only those appended after it starts (latest)." },
+            "retention": retention,
+            "compact": { "type": "boolean", "description": "Keep only the newest record of each key (records without a key stay until retention removes them)." }
+        }),
+        &["name", "group"],
     )
 }
 

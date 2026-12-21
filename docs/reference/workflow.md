@@ -191,6 +191,15 @@ What starts the workflow. A workflow without one runs only as a step of another 
 | `queue.deadLetter` | boolean |  | Queue model 2 (ADR 0051, preview): jobs are claimed by priority and dropped past their ttl, a retryable failure waits for a backoff, and a job that fails for good moves to the dead letters (blokctl queue dead, retry) instead of counting as done. |
 | `queue.maxAttempts` | integer |  | Runs a job gets before it fails for good (3 when unset); a job's own maxAttempts wins. |
 | `queue.name` | string | yes | The queue's name. |
+| `stream` | object |  | Runs once for every record appended to this stream (stream/append@1), in order per partition, for one consumer group; the group's offset moves past a record only once its run succeeded, so a failing record is retried (with backoff) before the next one. |
+| `stream.compact` | boolean |  | Keep only the newest record of each key (records without a key stay until retention removes them). |
+| `stream.from` | `"earliest"` \| `"latest"` |  | Where a new group starts: every record kept (earliest, default), or only those appended after it starts (latest). |
+| `stream.group` | string | yes | The consumer group: each group reads every record once, at its own offsets (blokctl stream ls, reset). |
+| `stream.name` | string | yes | The stream's name. |
+| `stream.partitions` | integer |  | Partitions of the stream (1 when unset): records of one key keep their order; partitions run in parallel. A stream only ever gains partitions. |
+| `stream.retention` | object |  | How much the stream keeps; serve --workers deletes the rest every minute. |
+| `stream.retention.maxAge` | string |  | Records older than this are deleted (7d, 12h). Pattern: `^\s*[0-9]+\s*(ms\|s\|m\|h\|d)\s*$`. |
+| `stream.retention.maxBytes` | integer |  | The oldest records of a partition are deleted while its values hold more bytes than this. |
 
 ## `wait`
 

@@ -38,6 +38,31 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **Queues in Studio (CLOUD-6).** Studio's Queues page lists every queue the app holds or consumes,
+  with its ready, delayed, in-flight and dead jobs, the age of the oldest ready one and its rate
+  (runs of the consuming workflows per minute over the last 5 minutes, from the traces). Selecting
+  a queue lists its newest dead letters with the error, attempts and a payload preview (redacted
+  like the run API, ADR 0030), and Retry one, Retry selected or Retry all put them back after a
+  confirmation, as `blokctl queue retry` does. The server serves `GET /__blok/api/queues`,
+  `GET /__blok/api/queues/:queue/dead?limit=N` and `POST /__blok/api/queues/:queue/retry`
+  (`{"ids": [..]}` or `{"all": true}`; an id that is not a dead letter of that queue is listed as
+  `missing`, never moved), behind Studio's `blok:studio` scope under `serve`.
+- **Streams on the host database (CLOUD-8, preview).** `stream/append@1` appends a record to a
+  stream at the next offset of its partition (`key` keeps one key in one partition and in order,
+  `partition` picks one, `id` defaults to the step so a replay appends nothing; inside a
+  `transaction` block it commits with the block). A workflow with `"trigger": { "stream": { "name",
+  "group", "partitions"?, "from"?: "earliest" | "latest", "retention"?: { "maxAge", "maxBytes" },
+  "compact"? } }` runs once per record under `serve --workers` / `dev --workers`, in offset order
+  per partition, one worker per partition across replicas (a lease on the group's offset row);
+  the group's offset moves past a record only once its run succeeded, so a failing record runs
+  again (backoff up to 10 s) before any later one, and after `kill -9` the record in flight runs
+  again as the same run and nothing is lost (`tests/stream_kill_e2e.rs`, SQLite and Postgres).
+  Retention by age and by bytes per partition, and compaction by key, are swept every minute.
+  `blokctl stream ls` (offset, head, lag, holder and failing record per group and partition),
+  `stream tail <stream>` and `stream reset <stream> <group> --earliest | --latest | --to-offset N
+  | --to-time T` (replay or skip). Host migration 14 adds `blok_streams`, `blok_stream_heads`,
+  `blok_stream_records` and `blok_stream_offsets`, and on Postgres a `NOTIFY blok_wake 'streams'`
+  at each append. `.blok/runtime-profile.json` lists the streams.
 - **`blok-router` terminates TLS, choosing the certificate by SNI (CLOUD-42, plan P1-3).**
   `serve_tls` serves the proxy over `rustls` (TLS 1.3 and 1.2, ring provider) with ALPN `h2` then
   `http/1.1`, and requests go upstream with `X-Forwarded-Proto: https`. Many hostnames share one
