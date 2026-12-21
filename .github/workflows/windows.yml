@@ -5,7 +5,7 @@ name: Windows E2E
 # differs between systems; every push to main runs it too.
 on:
   push:
-    branches: [main, claude/blok-42]
+    branches: [main]
     paths:
       - "crates/**"
       - "Cargo.lock"
