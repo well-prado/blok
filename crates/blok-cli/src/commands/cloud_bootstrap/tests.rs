@@ -7,6 +7,17 @@ use crate::commands::cloud_hosts::tests::{mock, scratch};
 
 const KEY: &str = "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n";
 
+fn secrets() -> Result<Secrets, BlokError> {
+    let dir = scratch("bootstrap-folder").map_err(|e| cli_io("scratch", &e))?;
+    let text = r#"{"connections":{
+        "root-key":{"provider":"root-key","fields":{"key":"a2V5"}},
+        "jwt":{"provider":"jwt","fields":{"secret":"sessions"}}}}"#;
+    std::fs::create_dir_all(dir.join(".blok")).map_err(|e| cli_io("mkdir", &e))?;
+    std::fs::write(dir.join(".blok/connections.secret.json"), text)
+        .map_err(|e| cli_io("write", &e))?;
+    Secrets::load_or_make(&dir)
+}
+
 fn opts(key: PathBuf) -> Bootstrap {
     Bootstrap {
         db: "postgres://cp:secret@db.example/cloud".into(),
@@ -15,7 +26,7 @@ fn opts(key: PathBuf) -> Bootstrap {
         ssh_key: key,
         control_plane: PathBuf::from("control-plane"),
         image: "ghcr.io/well-prado/blok-cloud:3.0.0".into(),
-        token: "bkc_op".into(),
+        operator: Operator::Token("bkc_op".into()),
         app: DEFAULT_APP.into(),
     }
 }
@@ -41,7 +52,10 @@ fn takes_only_postgres_and_a_token() {
     assert!(database(Some("postgres://u@h/d".into())).is_ok());
     assert!(database(Some("postgresql://u@h/d".into())).is_ok());
     assert!(database(Some("sqlite://x".into())).is_err());
-    assert_eq!(token(Some(" bkc_1 ".into())).ok().as_deref(), Some("bkc_1"));
+    assert!(matches!(
+        operator(Some(" bkc_1 ".into()), Some("me@example.com".into())),
+        Ok(Operator::Token(t)) if t == "bkc_1"
+    ));
 }
 
 #[test]
@@ -61,9 +75,15 @@ fn the_first_host_has_every_role_and_the_app_one_instance() -> Result<(), BlokEr
     assert_eq!(host.name, "203-0-113-10");
     assert!(host.roles.is_empty(), "none means every role");
     assert_eq!(
-        self_app_body("blok-cloud", "postgres://x"),
-        json!({ "name": "blok-cloud", "instances_min": 1, "instances_max": 1,
-                "env": { "DATABASE_URL": "postgres://x" } })
+        self_app_body("blok-cloud", "postgres://x", &secrets()?, |name| {
+            (name == "BLOK_PUBLIC_URL").then(|| "https://cloud.example.com".to_owned())
+        }),
+        json!({ "name": "blok-cloud", "instances_min": 1, "instances_max": 1, "env": {
+            "DATABASE_URL": "postgres://x",
+            "BLOK_JWT_SECRET": "sessions",
+            "BLOK_CONNECTIONS_JSON": r#"{"jwt":{"secret":"sessions"},"root-key":{"key":"a2V5"}}"#,
+            "BLOK_PUBLIC_URL": "https://cloud.example.com",
+        } })
     );
     Ok(())
 }
@@ -80,12 +100,16 @@ fn reads_host_and_app_states() -> Result<(), BlokError> {
     );
     assert!(host_ready(&json!({ "state": "failed", "error": "host key changed" })).is_err());
     assert_eq!(
-        app_healthy(&json!({ "instances": [{ "state": "starting" }] }))?,
+        app_healthy(
+            &json!({ "blueprint": { "instances": [{ "state": "running", "health": "starting" }] } })
+        )?,
         None
     );
     assert_eq!(
-        app_healthy(&json!({ "url": "https://c.example", "instances": [{ "state": "healthy" }] }))?,
-        Some("https://c.example".into())
+        app_healthy(
+            &json!({ "blueprint": { "instances": [{ "state": "running", "health": "healthy" }] } })
+        )?,
+        Some(())
     );
     Ok(())
 }
@@ -99,6 +123,7 @@ fn serve_runs_with_workers_on_the_port_and_the_database() -> Result<(), Box<dyn 
         &dir,
         4123,
         "postgres://x",
+        &secrets()?,
         &dir.join("log"),
     )?;
     let std = cmd.as_std();
@@ -129,8 +154,7 @@ async fn hands_the_control_plane_over_to_its_host() -> Result<(), Box<dyn std::e
     std::fs::write(&key, KEY)?;
     let mut api = Api::with_token(&url, "bkc_op").await?;
     let fast = (Duration::from_secs(5), Duration::from_millis(10));
-    let out = hand_over(&mut api, &opts(key), [fast, fast]).await?;
-    assert_eq!(out, "https://cloud.example.com");
+    hand_over(&mut api, &opts(key), &secrets()?, [fast, fast]).await?;
     let seen = mock.requests();
     let routes: Vec<String> = seen.iter().map(|(m, p, _, _)| format!("{m} {p}")).collect();
     assert_eq!(
@@ -149,6 +173,7 @@ async fn hands_the_control_plane_over_to_its_host() -> Result<(), Box<dyn std::e
     );
     assert_eq!(seen[2].2["ssh_user"], "admin");
     assert_eq!(seen[2].2["ssh_key"], KEY);
+    assert_eq!(seen[5].2["team_id"], "team_me");
     assert_eq!(
         seen[5].2["env"]["DATABASE_URL"],
         "postgres://cp:secret@db.example/cloud"
@@ -157,6 +182,32 @@ async fn hands_the_control_plane_over_to_its_host() -> Result<(), Box<dyn std::e
         seen[6].2,
         json!({ "image": "ghcr.io/well-prado/blok-cloud:3.0.0" })
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_new_install_makes_its_owner_and_a_token() -> Result<(), Box<dyn std::error::Error>> {
+    let (url, mock) = mock().await?;
+    assert!(Api::is_first_run(&url).await?);
+    let owner = |password: Option<&str>| Operator::Owner {
+        email: "me@example.com".into(),
+        password: password.map(ToOwned::to_owned),
+    };
+    assert_eq!(sign_in(&url, &owner(None), true).await?, "bkc_made");
+    let seen = mock.requests();
+    assert_eq!(seen[1].1, "/auth/signup");
+    assert_eq!(seen[1].2["email"], "me@example.com");
+    assert!(seen[1].2["password"].as_str().unwrap_or_default().len() >= 40);
+    assert_eq!(
+        (seen[2].1.as_str(), seen[2].3.as_str()),
+        ("/v1/tokens", "Bearer acc_owner")
+    );
+    assert_eq!(seen[2].2["expires_in_days"], 1);
+    // A database in use: the owner signs in with the password, and without one nothing is sent.
+    assert!(sign_in(&url, &owner(None), false).await.is_err());
+    assert_eq!(mock.requests().len(), 3);
+    assert_eq!(sign_in(&url, &owner(Some("pw")), false).await?, "bkc_made");
+    assert_eq!(mock.requests()[3].1, "/auth/login");
     Ok(())
 }
 

@@ -1265,7 +1265,8 @@ blokctl cloud bootstrap [OPTIONS] --host <HOST> --ssh-key <SSH_KEY> --control-pl
 | `--ssh-key <SSH_KEY>` | The SSH private key that reaches the host. Required. |
 | `--control-plane <CONTROL_PLANE>` | The control-plane folder (well-prado/blok-cloud `control-plane/`) Required. |
 | `--image <IMAGE>` | The control plane's image. Default: `ghcr.io/well-prado/blok-cloud:latest`. |
-| `--token <TOKEN>` | An operator API token (`bkc_...`) valid on that database (else `BLOK_CLOUD_TOKEN`) |
+| `--email <EMAIL>` | A new install: the email of its owner, whose account is made (password from `BLOK_CLOUD_OWNER_PASSWORD`, else a random one printed once). On a database in use, with that password, who signs in. |
+| `--token <TOKEN>` | On a database in use: an operator API token (`bkc_...`) of it (else `BLOK_CLOUD_TOKEN`) |
 | `--app <APP>` | The name of the hosts app the control plane becomes. Default: `blok-cloud`. |
 
 ## blokctl cloud verify

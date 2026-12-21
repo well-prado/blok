@@ -817,7 +817,12 @@ pub struct BootstrapArgs {
     /// The control plane's image.
     #[arg(long, default_value = crate::commands::cloud_bootstrap::DEFAULT_IMAGE)]
     pub image: String,
-    /// An operator API token (`bkc_...`) valid on that database (else `BLOK_CLOUD_TOKEN`).
+    /// A new install: the email of its owner, whose account is made (password from
+    /// `BLOK_CLOUD_OWNER_PASSWORD`, else a random one printed once). On a database in use, with
+    /// that password, who signs in.
+    #[arg(long)]
+    pub email: Option<String>,
+    /// On a database in use: an operator API token (`bkc_...`) of it (else `BLOK_CLOUD_TOKEN`).
     #[arg(long)]
     pub token: Option<String>,
     /// The name of the hosts app the control plane becomes.
@@ -1332,7 +1337,7 @@ async fn dispatch_bootstrap(args: BootstrapArgs) -> Result<String, BlokError> {
         ssh_key: args.ssh_key,
         control_plane: args.control_plane,
         image: args.image,
-        token: boot::token(args.token)?,
+        operator: boot::operator(args.token, args.email)?,
         app: args.app,
     };
     boot::cmd_cloud_bootstrap(&opts).await
