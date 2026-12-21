@@ -19,6 +19,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `HTTPScaledObject`; the query counts only work that is due (a job for next week no longer keeps a
   replica up) and also running and due durable runs; and the Deployment has no `replicas`, so
   applying it again does not undo KEDA's scaling. `scripts/keda-e2e/run.sh` proves it on kind, in CI.
+- **Java and Kotlin apps without Maven packages build their image again (BLOK-219).** `blokctl build
+  --out`, which the generated Dockerfile runs, no longer asks for the `deps/` folder that only
+  handlers with `uses.packages` have.
 - **BLOK runs on Windows (BLOK-42).** Projects open their SQLite files (`sqlite://C:\...` was read
   as a host and a port), tools that ship as `.bat` or `.cmd` are found (`kotlinc`, `mix`,
   `composer`, `az`), and Java and Kotlin nodes get a `;` class path. A Windows job in CI builds
