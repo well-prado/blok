@@ -20,6 +20,7 @@ pub mod commands;
 mod contract_refs;
 pub mod isolation;
 mod isolation_imports;
+mod journal_key;
 mod node_types;
 pub mod project;
 pub mod sealed;

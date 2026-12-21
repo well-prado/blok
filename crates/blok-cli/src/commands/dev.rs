@@ -1027,7 +1027,8 @@ async fn open_stores(
         return memory_stores(project_dir).await;
     }
     let (dsn, label) = resolve_db_dsn(project_dir, db)?;
-    let sql = Arc::new(SqlStore::connect_with_max_connections(&dsn, db_pool_max()?).await?);
+    let store = SqlStore::connect_with_max_connections(&dsn, db_pool_max()?).await?;
+    let sql = Arc::new(crate::journal_key::sealed(store).await?);
     migrate::apply_at_boot(&sql, project_dir).await?;
     Ok(ServerStores {
         journal: Arc::clone(&sql) as Arc<dyn RunJournal>,
@@ -1153,6 +1154,11 @@ pub(crate) async fn assemble_server(
         ),
     )
     .await?;
+    if workers.mode == Some("serve") {
+        for note in super::workflow::outside_writes_note(&assembled.workflows).lines() {
+            eprintln!("blok: {note}");
+        }
+    }
     if let Some(polyglot) = &assembled.polyglot {
         parts.obs.watch_workers(polyglot);
     }

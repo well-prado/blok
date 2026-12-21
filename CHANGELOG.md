@@ -59,6 +59,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   to a node of the app. The `subject` it returns is `${auth.subject}`, and `rateLimit` and `idempotency` count
   by it; a refused key answers 401 before any run.
 - **`rateLimit.shared` (CORE-10).** Counts a caller over every replica, in the project database.
+- **The run journal sealed at rest: `BLOK_JOURNAL_KEY` (CORE-11).** With 32 random bytes in base64, a run's input,
+  output and caller, its steps' outputs, undos and signals are AES-256-GCM in the database; replay and Studio
+  read them as before. `BLOK_JOURNAL_PREVIOUS_KEYS` keeps retired keys for a rotation (ADR 0030).
+- **A note when a step writes another database (CORE-1).** `blokctl check` and the boot of `serve` name each
+  `db/write@1` bound to a `db` connection: it does not commit with the journal, so make it safe to repeat.
 - **A budget of calls per connection: blok.json `budgets` (CORE-14).** `"budgets": { "asaas": { "limit": 25000,
   "per": "12h" } }` counts, in the project database, every call all replicas make with that connection, retries
   included. A call over it is not sent: the step fails with the retryable `rate_limited` (503 over http).

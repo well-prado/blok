@@ -25,7 +25,10 @@ use sqlx::{
 use sqlx_core::transaction::TransactionManager;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
-use crate::journal::{insert_block_marker, insert_event, insert_steps, insert_undo, step_rows};
+use crate::journal::{
+    insert_block_marker, insert_event, insert_steps, insert_undo, step_rows, undo_json,
+};
+use crate::seal::JournalSeal;
 use crate::shape::{Shapes, Wrapped};
 use crate::store::{Db, SCHEMA_LOCK, SqlStore, map_sql_err};
 
@@ -77,6 +80,7 @@ impl SqlGateway for SqlStore {
             conn: Arc::new(Mutex::new(Slot::Idle)),
             is_postgres: self.is_postgres,
             shapes: self.shapes.clone(),
+            seal: self.seal.clone(),
         }))
     }
 }
@@ -145,6 +149,8 @@ struct StoreTx {
     conn: Arc<Mutex<Slot>>,
     is_postgres: bool,
     shapes: Option<Arc<Shapes>>,
+    /// Seals the block's journal rows, as the store seals its own.
+    seal: Option<Arc<JournalSeal>>,
 }
 
 enum Slot {
@@ -268,7 +274,7 @@ impl SqlTransaction for StoreTx {
             return Err(closed());
         };
         if let Some((fence, held)) = journal {
-            write_journal(&mut conn, self.is_postgres, fence, held).await?;
+            write_journal(&mut conn, self, fence, held).await?;
         }
         Manager::commit(&mut conn)
             .await
@@ -313,17 +319,19 @@ async fn read_postgres(
 /// holder already committed rolls back here.
 async fn write_journal(
     conn: &mut AnyConnection,
-    is_postgres: bool,
+    tx: &StoreTx,
     fence: &Fence,
     held: &BlockJournal,
 ) -> Result<(), BlokError> {
-    insert_block_marker(conn, fence, &held.marker).await?;
-    let rows = step_rows(&held.steps)?;
+    let seal = tx.seal.as_deref();
+    insert_block_marker(conn, seal, fence, &held.marker).await?;
+    let rows = step_rows(seal, &fence.run_id, &held.steps)?;
     for chunk in rows.chunks(1000) {
         insert_steps(conn, fence, chunk, None, false).await?;
     }
     for (key, payload) in &held.undos {
-        insert_undo(conn, is_postgres, fence, key, payload).await?;
+        let undo = (key.as_str(), undo_json(seal, &fence.run_id, key, payload)?);
+        insert_undo(conn, tx.is_postgres, fence, undo).await?;
     }
     for event in &held.events {
         insert_event(conn, event, false).await?;

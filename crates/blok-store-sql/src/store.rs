@@ -11,6 +11,7 @@ use sqlx::pool::PoolConnection;
 use sqlx::{Any, AnyConnection, AnyPool, Connection};
 
 use crate::schema::{HOST_MIGRATIONS, HOST_SCOPE, MIGRATIONS_TABLE, Migration};
+use crate::seal::JournalSeal;
 use crate::shape::Shapes;
 use crate::trace::TraceQueue;
 
@@ -134,6 +135,8 @@ pub struct SqlStore {
     pub(crate) read_pool: Option<AnyPool>,
     /// Postgres: what each `ctx.sql` statement returns, so columns `Any` refuses still read.
     pub(crate) shapes: Option<Arc<Shapes>>,
+    /// The key the run journal is sealed under, when it is (CORE-11).
+    pub(crate) seal: Option<Arc<JournalSeal>>,
 }
 
 impl SqlStore {
@@ -211,6 +214,7 @@ impl SqlStore {
             traces: Arc::default(),
             read_pool,
             shapes: is_postgres.then(|| Arc::new(Shapes::new(database_url))),
+            seal: None,
         };
         Ok(store)
     }
@@ -229,7 +233,12 @@ impl SqlStore {
             traces: Arc::default(),
             read_pool: None,
             shapes: None,
+            seal: None,
         }
+    }
+
+    pub(crate) fn seal(&self) -> Option<&JournalSeal> {
+        self.seal.as_deref()
     }
 
     /// Holds a connection for one of BLOK's own statements or transactions (SQLite: waits for the

@@ -520,7 +520,8 @@ pub async fn cmd_run(
             .filter(|url| !url.trim().is_empty()),
     };
     let (dsn, _) = crate::commands::dev::resolve_db_dsn(project_dir, served.as_deref())?;
-    let database = Arc::new(blok_store_sql::SqlStore::connect(&dsn).await?);
+    let store = blok_store_sql::SqlStore::connect(&dsn).await?;
+    let database = Arc::new(crate::journal_key::sealed(store).await?);
     // Like `dev`/`serve`: the app's tables, and the ones its blocks eject, exist before a step runs.
     crate::commands::migrate::apply_at_boot(&database, project_dir).await?;
     let kv = Arc::new(blok_store_sql::SqlKv::new(
