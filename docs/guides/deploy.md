@@ -1,0 +1,123 @@
+# Deploying an app
+
+A BLOK app runs in production as one command, `blokctl serve`, in a container.
+`blokctl deploy init` writes that container's `Dockerfile` (with the runtimes
+your `blok.json` enables, and compiled-language workers built ahead of time) and
+the manifests of a platform that scales it down to zero when idle.
+
+| Target | Platform | Files |
+|---|---|---|
+| `keda` (default) | Kubernetes with KEDA | `deploy/keda/{deployment,service,http-scaled-object,queue-scaled-object}.yaml` |
+| `cloudrun` | Google Cloud Run | `deploy/cloudrun/service.yaml` |
+| `fly` | Fly.io | `fly.toml` |
+| `aws-lambda` | AWS Lambda with the Lambda Web Adapter | `Dockerfile.lambda`, `deploy/aws-lambda/template.yaml` |
+
+Every target also writes `Dockerfile` and `.dockerignore`. BLOK Cloud, the
+hosted option, takes the same app with `blokctl cloud deploy`.
+
+## What production needs
+
+| Setting | Why |
+|---|---|
+| `DATABASE_URL=postgres://...` (or `--db`) | The project database. SQLite is for development: replicas cannot share it. |
+| `BLOK_JWT_SECRET` (or `BLOK_JWT_JWKS_URL`) | Verifies tokens on routes with `auth`; `serve` refuses to boot without it when a route needs it. |
+| `PORT` | The port to listen on (8080 by default). |
+| Connections | Each node's secrets (`mail`, `storage`, a PSP), as on your machine; never baked into the image. |
+| `--workers` | Runs queues, crons and durable retries. The generated Dockerfile passes it. |
+
+`serve` applies pending migrations at boot (under a lock, so replicas take turns),
+answers `/health` (alive) and `/ready` (ready for traffic), and on `SIGTERM`
+stops taking requests and finishes the ones in flight.
+
+## Example: generate every target and run the production server
+
+```bash guide-test
+blokctl init shop --runtimes runtime.nodejs
+cd shop
+blokctl deploy init --target keda --image ghcr.io/acme/shop:1.0.0
+blokctl deploy init --target cloudrun --image ghcr.io/acme/shop:1.0.0
+blokctl deploy init --target fly
+blokctl deploy init --target aws-lambda
+
+test -f Dockerfile && test -f .dockerignore && test -f fly.toml && test -f Dockerfile.lambda
+ls deploy/keda deploy/cloudrun deploy/aws-lambda
+grep 'blokctl", "serve"' Dockerfile
+grep -x '.blok/\*.secret.json' .dockerignore
+grep 'path = "/health"' fly.toml
+```
+
+The image never holds `.blok/*.secret.json` or the dev SQLite file
+(`.dockerignore`). Look at the `Dockerfile` before you ship it: it is yours to
+change, and `blokctl upgrade` merges later versions of it with your edits.
+
+`blokctl cloud verify` checks, offline, that the folder is an app BLOK Cloud can
+deploy (a `blok.json` with a name and a runtime, a workflow, and a Dockerfile
+that runs `blokctl serve`):
+
+```bash guide-test
+blokctl cloud verify
+```
+
+Before you build an image, run the production server locally the way the
+container will: `serve` instead of `dev`, with a JWT secret (the container
+sets the port with `PORT`; here `--port`). It uses `.blok/dev.sqlite`; in
+production give it `DATABASE_URL`.
+
+```bash guide-test
+BLOK_JWT_SECRET=a-long-random-secret-for-tests blokctl serve --workers --port 3000 > serve.log 2>&1 &
+curl -s --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:3000/health
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/ready | grep 200
+curl -s -X POST http://127.0.0.1:3000/hello -H 'content-type: application/json' \
+  -d '{"name": "prod"}' | grep 'Hello, prod!'
+
+kill -TERM %1
+wait %1 || true
+grep 'production' serve.log
+```
+
+## Building and shipping
+
+```bash
+docker build -t ghcr.io/acme/shop:1.0.0 .
+docker push ghcr.io/acme/shop:1.0.0
+kubectl apply -f deploy/keda/                       # keda
+gcloud run services replace deploy/cloudrun/service.yaml   # cloudrun
+fly secrets set BLOK_JWT_SECRET=... DATABASE_URL=... && fly deploy   # fly
+sam build -t deploy/aws-lambda/template.yaml && sam deploy --guided   # aws-lambda
+```
+
+With handlers in compiled languages (Go, Rust, Java, Kotlin, C#, Swift, Dart),
+the Dockerfile compiles each in its own build stage and ships only the workers;
+`blokctl build` does the same compile on your machine to catch errors early
+(see the [languages guide](languages.md)).
+
+On BLOK Cloud: `blokctl cloud login --url https://<panel>`, then
+`blokctl cloud deploy --tier hibernate` (scale to zero) or `--tier always-on`.
+Connections go from `.blok/connections.cloud.secret.json`, sealed into the panel.
+
+## Pitfalls
+
+- **Scale to zero stops your workers too.** While no replica runs, no queue job
+  or cron runs either; a due cron tick fires when a replica comes back. Keep one
+  replica (`min_machines_running = 1`, `minScale: "1"`) when jobs must run on time.
+- **Never use SQLite in production.** Replicas cannot share it, and these
+  platforms throw a container's disk away on redeploy. Use Postgres.
+- **Do not put secrets in `blok.json`, the Dockerfile or `env`.** Use the
+  platform's secrets for `BLOK_JWT_SECRET`/`DATABASE_URL`, and connections for
+  node credentials.
+- **Migrations run at boot.** A migration that fails stops the new version from
+  starting; a rolling deploy then keeps the old one serving. Never edit an
+  applied migration.
+- **Pin the base image.** The Dockerfile uses `ghcr.io/well-prado/blokctl:<version>`
+  of the `blokctl` that wrote it; `blokctl upgrade` moves it (see
+  [versioning](../versioning.md)).
+
+## Reference
+
+- [ADR 0018: serverless HTTP lifecycle](../architecture/adr-0018-serverless-http-lifecycle.md),
+  [ADR 0029: migrations and retention](../architecture/adr-0029-app-migrations-and-retention.md),
+  [ADR 0030: JWT](../architecture/adr-0030-jwt-for-a-payment-gateway.md),
+  [ADR 0033: blokctl upgrade](../architecture/adr-0033-blokctl-upgrade.md),
+  [ADR 0039: what is a BLOK app](../architecture/adr-0039-what-is-a-blok-app.md)
+- [CLI reference](../reference/cli.md), [blok.json reference](../reference/blok-json.md),
+  [versioning](../versioning.md)

@@ -109,6 +109,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   page: the page stays, the prop is named in `rescuedProps` (Inertia v3) and the error is logged.
 - **The error page renders a 404**, for a path no route or file serves, and gets the shared props
   (`inertia.share`, rendered with the request, `auth` and `env`) like any page.
+- **Guides per topic, tested in CI** (Plane BLOK-24). `docs/guides/` holds one guide each for
+  auth, the project database (migrations, `ctx.sql`, transactions), queues and crons, mail,
+  storage, webhooks, teams, billing, deploy (`keda`, `cloudrun`, `fly`, `aws-lambda`),
+  observability, the 13 handler languages and MCP, each with an example that runs. A block
+  marked `guide-test` is a shell step and one with `file=<path>` writes that file;
+  `crates/blok-cli/tests/guides_e2e.rs` runs every guide's steps in order with the `blokctl`
+  just built (starting `dev`/`serve` on a free port and calling the routes), so a guide that
+  no longer works fails `cargo test`. The polyglot CI job runs the languages guide with every
+  toolchain; elsewhere a language step without its toolchain is skipped.
 
 ### Changed
 

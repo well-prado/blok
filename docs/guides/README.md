@@ -1,0 +1,56 @@
+# BLOK guides
+
+One guide per topic, for a developer building an app with BLOK 3 and `blokctl`.
+Each one says what the feature is for, the commands, the files they write, a
+complete example you can paste into a terminal, how to test it, and the
+mistakes to avoid. Start with [auth](auth.md) and [the project database](database.md);
+the others can be read in any order.
+
+| Guide | What it covers |
+|---|---|
+| [Auth](auth.md) | `@blok/auth`: sign-up, login, tokens, protecting routes with `auth`, dev vs production tokens. |
+| [The project database](database.md) | Migrations, `queries/` with `db/query@1` and `db/write@1`, `ctx.sql` in a node, `transaction` blocks. |
+| [Queues and crons](queues.md) | `queue/enqueue@1`, queue and cron triggers, `@blok/queue`, `--workers`, retries. |
+| [Mail](mail.md) | `@blok/mail` (Resend or SMTP), the dev outbox, sending from your own workflow. |
+| [Storage](storage.md) | `@blok/storage`: signed upload URLs, keys derived from the caller. |
+| [Webhooks](webhooks.md) | Receiving signed webhooks with a trigger `signature`; sending them with `@blok/webhooks`. |
+| [Teams](teams.md) | `@blok/teams`: teams, members, per-team roles checked in SQL. |
+| [Billing and money](billing.md) | `@blok/billing`, idempotency keys, rate limits, integer cents, `ctx.stepKey` for payment providers. |
+| [Deploy](deploy.md) | `blokctl deploy init` for KEDA, Cloud Run, Fly.io and AWS Lambda; `blokctl serve` in production. |
+| [Observability](observability.md) | `blokctl obs`: Prometheus metrics, JSON logs, OTLP traces, alerts, Grafana, `blokctl monitor`. |
+| [13 languages](languages.md) | Node handlers in Node.js, Bun, Python, Ruby, PHP, Elixir, Go, Rust, Swift, Java, Kotlin, C# and Dart. |
+| [MCP and agents](mcp.md) | The `mcp` trigger: workflows as tools for AI agents on `POST /mcp`. |
+
+## The examples are tested
+
+Every example in these guides runs in CI, against the `blokctl` built from the
+same commit, so what you read here works on that version. In each guide:
+
+- a code block whose info string holds `guide-test` (` ```bash guide-test `) is
+  a step the test runs, in order, in one shell, from an empty folder;
+- a code block with `file=<path>` (` ```json file=workflows/v1/x/x.json `) is a
+  file the test writes there before the next step;
+- other blocks are illustrations and are not run.
+
+The test is `crates/blok-cli/tests/guides_e2e.rs`. A step that exits with an
+error fails the guide. Steps that need a language toolchain (`requires=go`) run
+where it is installed and in the polyglot CI job. Run one guide, or all:
+
+```bash
+cargo test -p blok-cli --test guides_e2e guide_auth
+cargo test -p blok-cli --test guides_e2e
+```
+
+Port `3000` in a step is replaced with a free port, so guides run side by side.
+The steps call `curl`, `jq` and (for webhooks) `openssl`.
+
+When you change a guide, run its test; when you add one, add it to `GUIDES` in
+the test file and to the table above.
+
+## More
+
+- Reference: [CLI](../reference/cli.md), [blok.json](../reference/blok-json.md),
+  [workflows](../reference/workflow.md), [node contracts](../reference/contract.md),
+  [node test files](../reference/node-test.md), [JSON schemas](../reference/schemas.md)
+- [Versioning and upgrades](../versioning.md)
+- [Architecture decisions](../architecture/README.md)
