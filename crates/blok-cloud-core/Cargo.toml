@@ -1,0 +1,15 @@
+[package]
+name = "blok-cloud-core"
+description = "Types shared by the BLOK Cloud control plane and `blokctl agent` (HostConfig, Inventory, heartbeat), host command templates and config renderers. Pure: no I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

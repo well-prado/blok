@@ -1,0 +1,250 @@
+//! `blokctl agent enroll|run`.
+
+use std::io::BufRead as _;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use clap::{Subcommand, ValueEnum};
+
+use crate::agent::Agent;
+use crate::builds::Builder;
+use crate::control::{HttpControl, default_client};
+use crate::edge::{CaddyEdge, Edge, FileEdge};
+use crate::identity::DataDir;
+use crate::ledger::Ledger;
+use crate::mesh::{Mesh, NoopMesh, WgMesh};
+use crate::peer::{PEER_PORT, PeerState, server_config};
+use crate::reconcile::{Reconciler, ReconcilerOptions};
+use crate::runtime::{PodmanRuntime, ProcessRuntime, Runtime};
+use crate::{AgentError, Result, note};
+
+const DEFAULT_DATA: &str = "/var/lib/blok-agent";
+
+/// Where instances run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum RuntimeKind {
+    Podman,
+    Process,
+}
+
+/// Which edge the agent drives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum EdgeKind {
+    Caddy,
+    File,
+}
+
+/// `blokctl agent …`
+#[derive(Debug, Subcommand)]
+pub enum AgentAction {
+    /// Enroll this host with the control plane. Reads the one-time enrollment token (`bke_…`) from stdin.
+    Enroll {
+        /// The control plane's URL (`https://cloud.example.com`).
+        #[arg(long)]
+        control: String,
+        /// The agent's data folder (identity, token, keys, ledger).
+        #[arg(long, default_value = DEFAULT_DATA)]
+        data: PathBuf,
+    },
+    /// Run the agent: heartbeat, ledger, reconciler, edge, mesh and the mTLS peer API.
+    Run(Box<RunArgs>),
+}
+
+/// `blokctl agent run` flags.
+#[derive(Debug, clap::Args)]
+pub struct RunArgs {
+    /// The control plane's URL (default: the one enrollment stored).
+    #[arg(long)]
+    pub control: Option<String>,
+    /// The agent's data folder.
+    #[arg(long, default_value = DEFAULT_DATA)]
+    pub data: PathBuf,
+    /// Where env files and certificates go (tmpfs).
+    #[arg(long, default_value = "/run/blok-agent")]
+    pub run_dir: PathBuf,
+    /// Where instances run.
+    #[arg(long, value_enum, default_value = "podman")]
+    pub runtime: RuntimeKind,
+    /// The command of `--runtime process`, split on spaces; `{port}`, `{id}`, `{app}`, `{release}`, `{image}`, `{bind}` are replaced.
+    #[arg(long, default_value = "blokctl serve --port {port}")]
+    pub exec: String,
+    /// The edge to drive.
+    #[arg(long, value_enum, default_value = "caddy")]
+    pub edge: EdgeKind,
+    /// Caddy's admin API.
+    #[arg(long, default_value = "http://127.0.0.1:2019")]
+    pub caddy_admin: String,
+    /// The file `--edge file` writes (default `<run-dir>/edge.json`).
+    #[arg(long)]
+    pub edge_file: Option<PathBuf>,
+    /// Leave `WireGuard` and `nftables` alone (a single host, or tests).
+    #[arg(long)]
+    pub no_mesh: bool,
+    /// Seconds a draining instance keeps running before SIGTERM.
+    #[arg(long, default_value_t = 30)]
+    pub drain_seconds: u64,
+    /// Seconds between reconciler passes.
+    #[arg(long, default_value_t = 5)]
+    pub reconcile_seconds: u64,
+    /// The address instances listen on (default: the mesh address).
+    #[arg(long)]
+    pub bind: Option<String>,
+    /// Do not serve the mTLS peer API.
+    #[arg(long)]
+    pub no_peer: bool,
+}
+
+/// Runs one `blokctl agent` action; answers what to print.
+pub async fn execute(action: AgentAction) -> Result<String> {
+    match action {
+        AgentAction::Enroll { control, data } => enroll(&control, data).await,
+        AgentAction::Run(args) => run(*args).await,
+    }
+}
+
+async fn enroll(control: &str, data: PathBuf) -> Result<String> {
+    let mut token = String::new();
+    std::io::stdin().lock().read_line(&mut token)?;
+    let dir = DataDir::new(data);
+    let facts = crate::sysinfo::host_facts(dir.root().parent().unwrap_or(dir.root()));
+    let identity =
+        crate::identity::enroll(&dir, &default_client()?, control, token.trim(), facts).await?;
+    Ok(format!(
+        "enrolled as {} (mesh {}); start it with `blokctl agent run --data {}`\n",
+        identity.host_id,
+        identity.mesh_address,
+        dir.root().display()
+    ))
+}
+
+/// The mesh address without its prefix length (`10.90.0.1/32` → `10.90.0.1`).
+fn bare_address(addr: &str) -> String {
+    addr.split('/').next().unwrap_or(addr).to_owned()
+}
+
+fn build_runtime(args: &RunArgs) -> Result<Arc<dyn Runtime>> {
+    Ok(match args.runtime {
+        RuntimeKind::Podman => Arc::new(PodmanRuntime::default()),
+        RuntimeKind::Process => {
+            let command = args.exec.split_whitespace().map(str::to_owned).collect();
+            Arc::new(ProcessRuntime::new(command, &args.run_dir)?)
+        }
+    })
+}
+
+fn build_edge(args: &RunArgs) -> Result<Arc<dyn Edge>> {
+    Ok(match args.edge {
+        EdgeKind::Caddy => Arc::new(CaddyEdge::new(&args.caddy_admin)?),
+        EdgeKind::File => {
+            let path = args
+                .edge_file
+                .clone()
+                .unwrap_or_else(|| args.run_dir.join("edge.json"));
+            Arc::new(FileEdge::new(path))
+        }
+    })
+}
+
+fn build_mesh(args: &RunArgs, dir: &DataDir) -> Arc<dyn Mesh> {
+    if args.no_mesh {
+        return Arc::new(NoopMesh);
+    }
+    Arc::new(WgMesh {
+        iface: blok_cloud_core::render::WG_INTERFACE.into(),
+        wg_dir: PathBuf::from("/etc/wireguard"),
+        private_key: dir.wg_private(),
+        nft_file: dir.root().join("blok.nft"),
+    })
+}
+
+async fn run(args: RunArgs) -> Result<String> {
+    let dir = DataDir::new(&args.data);
+    let identity = dir.load_identity()?;
+    let control_url = args
+        .control
+        .clone()
+        .unwrap_or_else(|| identity.control_url.clone());
+    let control = Arc::new(HttpControl::new(&control_url, &dir.load_token()?)?);
+    let runtime = build_runtime(&args)?;
+    let bind = args
+        .bind
+        .clone()
+        .unwrap_or_else(|| bare_address(&identity.mesh_address));
+    let mut opts = ReconcilerOptions::new(&bind, &args.run_dir);
+    opts.drain = Duration::from_secs(args.drain_seconds);
+    let reconciler = Arc::new(Reconciler::new(
+        Arc::clone(&runtime),
+        build_edge(&args)?,
+        build_mesh(&args, &dir),
+        control.clone(),
+        opts,
+    )?);
+    let blokctl = std::env::current_exe()?;
+    let builder = Arc::new(Builder::new(
+        Arc::clone(&runtime),
+        dir.root().join("builds"),
+        blokctl,
+    ));
+    let ledger = Arc::new(Ledger::open(&dir.ledger())?);
+    let agent = Arc::new(Agent::new(
+        &identity.host_id,
+        dir.root().to_path_buf(),
+        ledger,
+        Arc::clone(&reconciler),
+        Some(builder),
+        control,
+    ));
+    let every = Duration::from_secs(args.reconcile_seconds.max(1));
+    tokio::spawn(Arc::clone(&reconciler).run(agent.subscribe(), every));
+    if !args.no_peer {
+        spawn_peer(&dir, &identity.host_id, &bind, &agent, runtime).await?;
+    }
+    tokio::spawn(Arc::clone(&agent).heartbeat_loop());
+    note(&format!(
+        "running as {} against {control_url}",
+        identity.host_id
+    ));
+    wait_for_shutdown().await;
+    Ok("agent stopped\n".to_owned())
+}
+
+async fn spawn_peer(
+    dir: &DataDir,
+    host_id: &str,
+    bind: &str,
+    agent: &Arc<Agent>,
+    runtime: Arc<dyn Runtime>,
+) -> Result<()> {
+    let tls = server_config(
+        &std::fs::read_to_string(dir.tls_cert())?,
+        &std::fs::read_to_string(dir.tls_key())?,
+        &std::fs::read_to_string(dir.ca())?,
+    )?;
+    let listener = tokio::net::TcpListener::bind((bind, PEER_PORT))
+        .await
+        .map_err(|e| AgentError::Tls(format!("peer api on {bind}:{PEER_PORT}: {e}")))?;
+    let ledger = Arc::clone(agent.ledger());
+    let state = PeerState {
+        host_id: host_id.to_owned(),
+        runtime,
+        generation: Arc::new(move || ledger.generation()),
+    };
+    tokio::spawn(crate::peer::serve(listener, tls, state));
+    Ok(())
+}
+
+async fn wait_for_shutdown() {
+    let term = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut s) => {
+                s.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    tokio::select! {
+        () = term => {}
+        _ = tokio::signal::ctrl_c() => {}
+    }
+}

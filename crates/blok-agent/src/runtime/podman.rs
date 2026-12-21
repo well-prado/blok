@@ -1,0 +1,287 @@
+//! [`PodmanRuntime`]: each instance is a Quadlet `.container` unit under `/etc/containers/systemd`,
+//! started and stopped with `systemctl`. Commands run with an argument vector (no shell); the
+//! line logged for each is shell-quoted.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+use async_trait::async_trait;
+use blok_cloud_core::types::InstanceSpec;
+use tokio::process::Command;
+
+use super::{ImageStream, Runtime, Stats};
+use crate::control::LogLine;
+use blok_cloud_core::render::quadlet;
+
+use crate::render::{render_err, shell_line, unit_name};
+use crate::{AgentError, Result, check_id};
+
+/// Podman through Quadlet and systemd.
+#[derive(Debug, Clone)]
+pub struct PodmanRuntime {
+    unit_dir: PathBuf,
+}
+
+impl Default for PodmanRuntime {
+    fn default() -> Self {
+        Self::new("/etc/containers/systemd")
+    }
+}
+
+impl PodmanRuntime {
+    pub fn new(unit_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            unit_dir: unit_dir.into(),
+        }
+    }
+
+    fn unit_file(&self, instance: &str) -> PathBuf {
+        self.unit_dir.join(format!("blok-{instance}.container"))
+    }
+}
+
+/// Runs `args` and answers its stdout; a non-zero exit is an error carrying stderr.
+pub(crate) async fn run(args: &[&str]) -> Result<String> {
+    let (program, rest) = args
+        .split_first()
+        .ok_or_else(|| AgentError::Invalid("empty command".into()))?;
+    let out = Command::new(program)
+        .args(rest)
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .map_err(|e| AgentError::Runtime(format!("{}: {e}", shell_line(args))))?;
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+    }
+    let err = String::from_utf8_lossy(&out.stderr);
+    let tail: String = err
+        .chars()
+        .rev()
+        .take(500)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    Err(AgentError::Runtime(format!(
+        "{} exited with {}: {}",
+        shell_line(args),
+        out.status,
+        tail.trim()
+    )))
+}
+
+/// `12.5%` → 12.5.
+fn parse_pct(s: &str) -> f64 {
+    s.trim().trim_end_matches('%').parse().unwrap_or(0.0)
+}
+
+/// `180.2MB / 512MB` → 180 (MiB, roughly: podman prints SI units).
+fn parse_mem_mb(s: &str) -> u64 {
+    let used = s.split('/').next().unwrap_or("").trim();
+    let split = used
+        .find(|c: char| c.is_ascii_alphabetic())
+        .unwrap_or(used.len());
+    let (num, unit) = used.split_at(split);
+    let n: f64 = num.trim().parse().unwrap_or(0.0);
+    let mb = match unit.trim().to_ascii_lowercase().as_str() {
+        "b" => n / 1_000_000.0,
+        "kb" | "kib" => n / 1000.0,
+        "gb" | "gib" => n * 1000.0,
+        _ => n,
+    };
+    // Rounded and clamped at 0 before the cast: memory is never negative.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let out = mb.max(0.0).round() as u64;
+    out
+}
+
+/// One `podman stats` line `name|cpu|mem` → (instance, stats).
+fn parse_stats_line(line: &str) -> Option<(String, Stats)> {
+    let mut parts = line.split('|');
+    let name = parts.next()?.trim();
+    let id = name.strip_prefix("blok-")?;
+    let cpu = parse_pct(parts.next()?);
+    let mem = parse_mem_mb(parts.next()?);
+    Some((
+        id.to_owned(),
+        Stats {
+            cpu_pct: cpu,
+            mem_mb: mem,
+        },
+    ))
+}
+
+/// A `podman logs --timestamps` line → (at, text).
+fn split_timestamp(line: &str) -> (String, String) {
+    match line.split_once(' ') {
+        Some((at, text)) if at.contains('T') => (at.to_owned(), text.to_owned()),
+        _ => (super::now_rfc3339(), line.to_owned()),
+    }
+}
+
+#[async_trait]
+impl Runtime for PodmanRuntime {
+    /// The unit runs with `Network=host` (`blok_cloud_core::render::quadlet`): the instance listens
+    /// on its port on every address and nftables lets only the mesh reach it, so `bind` is unused.
+    async fn start(&self, spec: &InstanceSpec, _bind: &str, env_file: Option<&Path>) -> Result<()> {
+        check_id("instance", &spec.id)?;
+        let env = env_file
+            .map(|p| p.to_string_lossy().into_owned())
+            .ok_or_else(|| AgentError::Invalid("a Podman instance needs its env file".into()))?;
+        let unit = quadlet(spec, &env).map_err(render_err)?;
+        if run(&["podman", "image", "exists", &spec.image])
+            .await
+            .is_err()
+        {
+            run(&["podman", "pull", "--quiet", &spec.image]).await?;
+        }
+        let path = self.unit_file(&spec.id);
+        // The same unit, active: nothing to do (an agent restart must not restart instances).
+        if std::fs::read_to_string(&path).is_ok_and(|old| old == unit)
+            && self.is_running(&spec.id).await?
+        {
+            return Ok(());
+        }
+        crate::fsutil::write_atomic(&path, unit.as_bytes(), 0o644)?;
+        run(&["systemctl", "daemon-reload"]).await?;
+        run(&["systemctl", "restart", &unit_name(&spec.id)]).await?;
+        Ok(())
+    }
+
+    async fn stop(&self, instance: &str) -> Result<()> {
+        check_id("instance", instance)?;
+        // `systemctl stop` sends SIGTERM to the container and waits TimeoutStopSec.
+        let _ = run(&["systemctl", "stop", &unit_name(instance)]).await;
+        match std::fs::remove_file(self.unit_file(instance)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        run(&["systemctl", "daemon-reload"]).await?;
+        Ok(())
+    }
+
+    async fn list(&self) -> Result<Vec<String>> {
+        let entries = match std::fs::read_dir(&self.unit_dir) {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
+        Ok(entries
+            .filter_map(std::result::Result::ok)
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let id = name.strip_prefix("blok-")?.strip_suffix(".container")?;
+                crate::valid_id(id).then(|| id.to_owned())
+            })
+            .collect())
+    }
+
+    async fn is_running(&self, instance: &str) -> Result<bool> {
+        check_id("instance", instance)?;
+        Ok(
+            run(&["systemctl", "is-active", "--quiet", &unit_name(instance)])
+                .await
+                .is_ok(),
+        )
+    }
+
+    async fn stats(&self) -> HashMap<String, Stats> {
+        let format = "{{.Name}}|{{.CPUPerc}}|{{.MemUsage}}";
+        run(&["podman", "stats", "--no-stream", "--format", format])
+            .await
+            .map(|out| out.lines().filter_map(parse_stats_line).collect())
+            .unwrap_or_default()
+    }
+
+    async fn logs(&self, instance: &str, tail: u32) -> Result<Vec<LogLine>> {
+        check_id("instance", instance)?;
+        let name = format!("blok-{instance}");
+        let tail = tail.to_string();
+        let out = Command::new("podman")
+            .args(["logs", "--timestamps", "--tail", &tail, &name])
+            .stdin(Stdio::null())
+            .output()
+            .await
+            .map_err(|e| AgentError::Runtime(format!("podman logs: {e}")))?;
+        let mut lines = Vec::new();
+        for (stream, bytes) in [("stdout", &out.stdout), ("stderr", &out.stderr)] {
+            for line in String::from_utf8_lossy(bytes).lines() {
+                let (at, text) = split_timestamp(line);
+                lines.push(LogLine {
+                    at,
+                    stream: stream.to_owned(),
+                    text,
+                });
+            }
+        }
+        lines.sort_by(|a, b| a.at.cmp(&b.at));
+        Ok(lines)
+    }
+
+    async fn build(&self, dir: &Path, image: &str) -> Result<String> {
+        let iid = dir.join(".blok-agent.iid");
+        let dir_s = dir.to_string_lossy();
+        let iid_s = iid.to_string_lossy();
+        run(&[
+            "podman",
+            "build",
+            "--pull=newer",
+            "--iidfile",
+            &iid_s,
+            "-t",
+            image,
+            &dir_s,
+        ])
+        .await?;
+        let id = std::fs::read_to_string(&iid)?.trim().to_owned();
+        Ok(if id.starts_with("sha256:") {
+            id
+        } else {
+            format!("sha256:{id}")
+        })
+    }
+
+    async fn save_image(&self, digest: &str) -> Result<ImageStream> {
+        let mut child = Command::new("podman")
+            .args(["save", digest])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| AgentError::Runtime(format!("podman save: {e}")))?;
+        let out = child
+            .stdout
+            .take()
+            .ok_or_else(|| AgentError::Runtime("podman save: no stdout".into()))?;
+        tokio::spawn(async move {
+            let _ = child.wait().await;
+        });
+        Ok(Box::new(out))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_podman_stats() {
+        let (id, s) = parse_stats_line("blok-ins_9f2|12.50%|180.2MB / 512MB").unwrap_or_default();
+        assert_eq!(id, "ins_9f2");
+        assert!((s.cpu_pct - 12.5).abs() < f64::EPSILON);
+        assert_eq!(s.mem_mb, 180);
+        assert!(parse_stats_line("other|1%|1MB / 2MB").is_none());
+        assert_eq!(parse_mem_mb("1.5GB / 4GB"), 1500);
+    }
+
+    #[test]
+    fn splits_log_timestamps() {
+        let (at, text) = split_timestamp("2026-12-21T14:00:00.1Z hello world");
+        assert_eq!(at, "2026-12-21T14:00:00.1Z");
+        assert_eq!(text, "hello world");
+    }
+}
