@@ -43,7 +43,7 @@ brew install well-prado/tap/blokctl
 
 On Windows, download `blokctl-x86_64-pc-windows-msvc.exe` from the [releases](https://github.com/well-prado/blok/releases). To build from source, run `cargo build --release -p blok-cli --bin blokctl`.
 
-`blokctl` itself needs nothing else. Each language you write nodes in needs its own toolchain on the machine (`node`, `bun`, `python3`, `cargo`, ...), except Node.js and Bun under `blokctl dev --vm` ([below](#first-run-after-clone)). `blokctl runtime list` shows which ones are ready.
+`blokctl` itself needs nothing else. Each language you write nodes in needs its own toolchain on the machine (`node`, `bun`, `python3`, `cargo`, ...), except under `blokctl dev --vm` ([below](#first-run-after-clone)). `blokctl runtime list` shows which ones are ready.
 
 ### With Claude Code
 
@@ -88,7 +88,7 @@ Open Studio at http://127.0.0.1:3000/__blok to see that run, step by step. Leave
 
 ## First run after clone
 
-A project you clone should run as its author ran it, without installing its runtimes and packages first. `blokctl dev --vm` runs the Node.js, Bun and Python workers in a small Linux microVM built from the same steps as the production image, so a package with a native addon (a password hasher, an image library) gets the Linux build it will have in production, whatever your machine is:
+A project you clone should run as its author ran it, without installing its runtimes and packages first. `blokctl dev --vm` runs the workers of every language in a small Linux microVM built from the same steps as the production image (a compiled language's worker is built in a VM of its production build image), so a package with a native addon (a password hasher, an image library) gets the Linux build it will have in production, whatever your machine is:
 
 ```bash
 git clone https://github.com/you/your-app.git
@@ -96,7 +96,7 @@ cd your-app
 blokctl dev --vm
 ```
 
-The first run pulls `debian:trixie-slim`, installs the runtimes inside the VM and runs `npm ci --omit=dev` there: 70 s on an Apple Silicon Mac, once. After that, `dev --vm` starts like `dev`, and its first request waits about 0.3 s while the VM boots. The packages go in `.blok/vm/packages/` and are mounted over `node_modules` inside the VM only, so your own `node_modules` stays yours, for your editor and tests. Changing `package.json` or the lockfile installs them again on the next start. Python and the compiled languages still run on your machine's toolchains.
+The first run pulls `debian:trixie-slim`, installs the runtimes inside the VM and runs `npm ci --omit=dev` there: 70 s on an Apple Silicon Mac, once. After that, `dev --vm` starts like `dev`, and its first request waits about 0.3 s while the VM boots. The packages go in `.blok/vm/packages/` and are mounted over `node_modules` inside the VM only, so your own `node_modules` stays yours, for your editor and tests. Changing `package.json` or the lockfile installs them again on the next start. A Go, Rust, Swift, Java, Kotlin, C# or Dart project also pulls that language's build image (`golang:1-trixie`, `eclipse-temurin:21-jdk`, ...) once; its worker is built in `.blok/vm/build/`, apart from the native `.blok/build/`.
 
 `--vm` is a preview, on Apple Silicon Macs and Linux. The first `dev --vm` downloads libkrun and the `blok-vm` helper (about 15 MB) from BLOK's `blok-vm-v1` release into `~/.blok/vm/`, checked against a SHA-256 built into `blokctl`. Until that release is published, install libkrun yourself (on macOS, `brew tap slp/krun`, `brew trust --tap slp/krun`, then `brew install slp/krun/libkrun`; on Linux, your distribution's `libkrun` package) and build the `blok-vm` helper beside `blokctl`: `cargo build --release -p blok-cli -p blok-vm` builds both. [ADR 0026](docs/architecture/adr-0026-dev-workers-in-a-microvm.md) has the design and the numbers.
 

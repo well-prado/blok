@@ -29,6 +29,14 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **`blokctl dev --vm` runs every language (BLOK-154).** Ruby, PHP and Elixir workers now run in the
+  VM like Node.js, Bun and Python. A Go, Rust, Swift, Java, Kotlin, C# or Dart worker is built for
+  Linux in a VM of the build image `deploy init` uses for that language (one table in `deploy.rs`
+  for both), into `.blok/vm/build/<lang>/`, with its locked packages (ADR 0042) installed there;
+  hot reload rebuilds it there. Go, Rust, Dart, Java and Kotlin workers then run on the production
+  base, C# and Swift on their build image. The host needs none of these toolchains (ADR 0026
+  addendum).
+
 - **Test benches on Postgres (BLOK-155).** `blokctl test --db postgres://..` and `blokctl prove --db` (or `BLOK_TEST_DATABASE_URL`): each test file and property check gets a fresh Postgres database on that server, with the migrations applied, dropped afterwards even when a case fails, so a node of an app whose migrations are written for Postgres only (a ledger) can carry tests, properties and a proof. The login needs CREATEDB.
 
 - **Proved nodes (ADR 0043, BLOK-100).** A contract may declare `"proof": { "prover": "lean",

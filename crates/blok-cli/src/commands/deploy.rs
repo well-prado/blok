@@ -329,11 +329,7 @@ impl ImagePlan {
             node: enabled.contains_key(RUNTIME_NODEJS),
             bun: enabled.contains_key(RUNTIME_BUN),
             python: enabled.contains_key(RUNTIME_PYTHON3),
-            langs: enabled
-                .iter()
-                .filter(|(id, cfg)| is_local_polyglot(id, cfg))
-                .filter_map(|(id, _)| PolyLang::parse(id))
-                .collect(),
+            langs: local_polyglot_langs(runtimes),
         }
     }
 
@@ -355,43 +351,129 @@ impl ImagePlan {
     }
 }
 
+/// The polyglot languages `blok.json` enables that run on local workers: a language with a gRPC
+/// `endpoint`/`port` runs elsewhere.
+pub(crate) fn local_polyglot_langs(runtimes: &ProjectRuntimeConfig) -> BTreeSet<PolyLang> {
+    runtimes
+        .enabled
+        .iter()
+        .filter(|(id, cfg)| is_local_polyglot(id, cfg))
+        .filter_map(|(id, _)| PolyLang::parse(id))
+        .collect()
+}
+
 /// Build-stage toolchain of a compiled language: global `ARG`s (image defaults, overridable with
 /// `docker build --build-arg`), the stage's base image, and setup run before `blokctl build`.
+/// `blokctl dev --vm` builds its workers in a VM made from the same image and setup (ADR 0026).
 struct Toolchain {
     args: &'static [&'static str],
     image: &'static str,
-    setup: &'static str,
+    setup: Option<Setup>,
 }
 
-const KOTLINC_SETUP: &str = "ARG KOTLIN_VERSION\n\
-    RUN apt-get update && apt-get install -y --no-install-recommends curl unzip \\\n\
+/// A shell step run on the toolchain image, and the folder it adds in front of `PATH`.
+struct Setup {
+    run: &'static str,
+    path: &'static str,
+}
+
+const KOTLINC_SETUP: Setup = Setup {
+    run: "apt-get update && apt-get install -y --no-install-recommends curl unzip \\\n\
     \t&& rm -rf /var/lib/apt/lists/* \\\n\
     \t&& curl -fsSL -o /tmp/kotlinc.zip https://github.com/JetBrains/kotlin/releases/download/v${KOTLIN_VERSION}/kotlin-compiler-${KOTLIN_VERSION}.zip \\\n\
-    \t&& unzip -q /tmp/kotlinc.zip -d /opt && rm /tmp/kotlinc.zip\n\
-    ENV PATH=/opt/kotlinc/bin:$PATH\n";
+    \t&& unzip -q /tmp/kotlinc.zip -d /opt && rm /tmp/kotlinc.zip",
+    path: "/opt/kotlinc/bin",
+};
 
 const JDK_ARG: &str = "ARG JDK_IMAGE=eclipse-temurin:21-jdk";
 
 const fn toolchain(lang: PolyLang) -> Toolchain {
-    let (args, image, setup): (&'static [&'static str], &'static str, &'static str) = match lang {
-        PolyLang::Go => (&["ARG GO_IMAGE=golang:1-trixie"], "${GO_IMAGE}", ""),
-        PolyLang::Rust => (&["ARG RUST_IMAGE=rust:1-trixie"], "${RUST_IMAGE}", ""),
-        PolyLang::Swift => (&["ARG SWIFT_IMAGE=swift:6.4-trixie"], "${SWIFT_IMAGE}", ""),
-        PolyLang::Java => (&[JDK_ARG], "${JDK_IMAGE}", ""),
+    let (args, image, setup): (&'static [&'static str], &'static str, Option<Setup>) = match lang {
+        PolyLang::Go => (&["ARG GO_IMAGE=golang:1-trixie"], "${GO_IMAGE}", None),
+        PolyLang::Rust => (&["ARG RUST_IMAGE=rust:1-trixie"], "${RUST_IMAGE}", None),
+        PolyLang::Swift => (
+            &["ARG SWIFT_IMAGE=swift:6.4-trixie"],
+            "${SWIFT_IMAGE}",
+            None,
+        ),
+        PolyLang::Java => (&[JDK_ARG], "${JDK_IMAGE}", None),
         PolyLang::Kotlin => (
             &[JDK_ARG, "ARG KOTLIN_VERSION=2.5.0"],
             "${JDK_IMAGE}",
-            KOTLINC_SETUP,
+            Some(KOTLINC_SETUP),
         ),
         PolyLang::CSharp => (
             &[DOTNET_ARG],
             "mcr.microsoft.com/dotnet/sdk:${DOTNET_VERSION}",
-            "",
+            None,
         ),
-        PolyLang::Dart => (&["ARG DART_IMAGE=dart:3"], "${DART_IMAGE}", ""),
-        PolyLang::Ruby | PolyLang::Php | PolyLang::Elixir => (&[], "", ""),
+        PolyLang::Dart => (&["ARG DART_IMAGE=dart:3"], "${DART_IMAGE}", None),
+        PolyLang::Ruby | PolyLang::Php | PolyLang::Elixir => (&[], "", None),
     };
     Toolchain { args, image, setup }
+}
+
+impl Toolchain {
+    /// Each `ARG`'s name and default.
+    fn defaults(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        self.args.iter().filter_map(|arg| {
+            arg.strip_prefix("ARG ")
+                .and_then(|decl| decl.split_once('='))
+        })
+    }
+
+    /// The build stage's lines between `FROM` and `WORKDIR`: the setup, with the `ARG`s it reads.
+    fn render_setup(&self) -> String {
+        let Some(setup) = &self.setup else {
+            return String::new();
+        };
+        let mut out = String::new();
+        for (name, _) in self.defaults() {
+            if setup.run.contains(&format!("${{{name}}}")) {
+                let _ = writeln!(out, "ARG {name}");
+            }
+        }
+        let _ = write!(out, "RUN {}\nENV PATH={}:$PATH\n", setup.run, setup.path);
+        out
+    }
+}
+
+/// The image a compiled language's worker is built on, as its `deploy init` build stage makes it
+/// with the default `ARG`s: what `blokctl dev --vm` builds that worker in (ADR 0026).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct BuildImage {
+    /// The image reference, `ARG`s substituted (`golang:1-trixie`).
+    pub image: String,
+    /// The stage's setup as shell steps, its `ARG`s exported first.
+    pub steps: Vec<String>,
+    /// The folder the setup puts in front of `PATH`.
+    pub path: Option<&'static str>,
+}
+
+/// `None` for a language whose worker is not compiled (Ruby, PHP, Elixir).
+pub(crate) fn build_image(lang: PolyLang) -> Option<BuildImage> {
+    let tc = toolchain(lang);
+    if tc.image.is_empty() {
+        return None;
+    }
+    let image = tc
+        .defaults()
+        .fold(tc.image.to_owned(), |image, (name, value)| {
+            image.replace(&format!("${{{name}}}"), value)
+        });
+    let mut steps = Vec::new();
+    if let Some(setup) = &tc.setup {
+        steps.extend(
+            tc.defaults()
+                .map(|(name, value)| format!("export {name}='{value}'")),
+        );
+        steps.push(setup.run.to_owned());
+    }
+    Some(BuildImage {
+        image,
+        steps,
+        path: tc.setup.as_ref().map(|setup| setup.path),
+    })
 }
 
 /// The C# build stage (SDK) and run-time stage (runtime only) share one .NET version, so the
@@ -424,7 +506,7 @@ fn render_build_stages(plan: &ImagePlan) -> String {
              COPY . .\n\
              RUN blokctl build --lang {slug} --out /blok-dist\n\n",
             image = tc.image,
-            setup = tc.setup,
+            setup = tc.render_setup(),
             packages = packages_layer(lang),
         );
     }
@@ -1232,6 +1314,54 @@ mod tests {
                 "COPY --from=build-swift /usr/lib/swift/linux/*.so /usr/lib/swift/linux/"
             )
         );
+    }
+
+    #[test]
+    fn the_dev_vm_builds_each_compiled_worker_on_its_build_stage_image() {
+        for lang in PolyLang::ALL {
+            let Some(image) = build_image(lang) else {
+                assert!(matches!(
+                    lang,
+                    PolyLang::Ruby | PolyLang::Php | PolyLang::Elixir
+                ));
+                continue;
+            };
+            let df = dockerfile(&[lang.runtime_id()]);
+            // The stage's `FROM`, with the Dockerfile's own `ARG` defaults put in.
+            let from = df
+                .lines()
+                .find_map(|l| l.strip_suffix(&format!(" AS build-{}", lang.slug())))
+                .and_then(|l| l.strip_prefix("FROM "))
+                .unwrap();
+            let resolved = df
+                .lines()
+                .filter_map(|l| l.strip_prefix("ARG ")?.split_once('='))
+                .fold(from.to_owned(), |from, (name, value)| {
+                    from.replace(&format!("${{{name}}}"), value)
+                });
+            assert_eq!(image.image, resolved, "{lang:?}");
+            let stage = stage(&df, &format!("build-{}", lang.slug()));
+            for step in image.steps.iter().filter(|s| !s.starts_with("export ")) {
+                assert!(stage.contains(&format!("RUN {step}\n")), "{step}\n{stage}");
+            }
+            if let Some(path) = image.path {
+                assert!(
+                    stage.contains(&format!("ENV PATH={path}:$PATH\n")),
+                    "{stage}"
+                );
+            }
+        }
+        let kotlin = build_image(PolyLang::Kotlin).unwrap();
+        assert_eq!(kotlin.image, "eclipse-temurin:21-jdk");
+        assert!(
+            kotlin
+                .steps
+                .contains(&"export KOTLIN_VERSION='2.5.0'".to_owned())
+        );
+        assert_eq!(kotlin.path, Some("/opt/kotlinc/bin"));
+        let csharp = build_image(PolyLang::CSharp).unwrap();
+        assert_eq!(csharp.image, "mcr.microsoft.com/dotnet/sdk:10.0");
+        assert!(csharp.steps.is_empty());
     }
 
     #[test]
