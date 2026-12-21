@@ -254,7 +254,7 @@ fn layer2_block_migrations_are_numbered_kept_and_never_rewritten() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// ADR 0042: an app that ejected `@blok/auth` 2.4 (tables made by its handlers, no migrations)
+/// ADR 0044: an app that ejected `@blok/auth` 2.4 (tables made by its handlers, no migrations)
 /// upgrades to 3.0: it gets the migrations after its own (`CREATE TABLE IF NOT EXISTS`, so its rows
 /// stay), `auth/issue-session@1` and the module, keeps its edits, and gets no optional route.
 #[test]

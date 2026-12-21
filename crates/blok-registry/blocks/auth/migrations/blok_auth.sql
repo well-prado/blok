@@ -1,4 +1,4 @@
--- @blok/auth: users and refresh tokens (ADR 0042). The same tables, columns and types the 2.x
+-- @blok/auth: users and refresh tokens (ADR 0044). The same tables, columns and types the 2.x
 -- handlers created at run time, so an app upgrading from 2.x keeps every user and session.
 -- Never edit this file once shipped: a schema change is a new migration (blok_auth_3.sql).
 

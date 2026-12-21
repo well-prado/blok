@@ -187,7 +187,7 @@ pub fn upgrade_block(
         let dest = project_dir.join(&rel);
         let base_dest = base_root.join(&rel);
 
-        // An ejected migration may already be applied: it is never edited (ADR 0029, 0042).
+        // An ejected migration may already be applied: it is never edited (ADR 0029, 0044).
         if dest.exists() && is_migration(&file.relative_path) {
             continue;
         }
@@ -256,7 +256,7 @@ pub fn remove_block(
     let mut kept_modified = Vec::new();
 
     for (rel, original_digest) in &manifest.files {
-        // The block's tables stay: its migrations are part of the project's history (ADR 0042).
+        // The block's tables stay: its migrations are part of the project's history (ADR 0044).
         if is_migration(rel) {
             continue;
         }
@@ -299,7 +299,7 @@ fn numbered(file_name: &str) -> Option<(u32, &str)> {
     all_digits.then(|| number.parse().ok().map(|n| (n, name)))?
 }
 
-/// A block ships its tables as unnumbered `migrations/<name>.sql` (ADR 0042). Each takes the number
+/// A block ships its tables as unnumbered `migrations/<name>.sql` (ADR 0044). Each takes the number
 /// it already has in the project (`migrations/0007_<name>.sql`, from an earlier add or upgrade), or
 /// else the next free one, in the block's order, so it runs after the app's own migrations.
 fn place_migrations(
