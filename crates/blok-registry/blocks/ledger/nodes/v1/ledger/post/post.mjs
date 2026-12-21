@@ -157,7 +157,7 @@ export default async function execute(input, ctx) {
   }
   const hash = sha256(canonical({ entries, metadata }));
   const id = `ltx_${randomUUID().replace(/-/g, "")}`;
-  const now = new Date().toISOString();
+  const now = new Date(ctx?.now ?? Date.now()).toISOString();
   const json = metadata === null ? null : JSON.stringify(metadata);
   const { list, guarded } = statements({ id, key, hash, metadata: json, now, entries, accounts });
   let results;

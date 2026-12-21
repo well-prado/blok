@@ -34,6 +34,8 @@ export interface Ctx<Connections = Record<string, Record<string, string>>> {
   attempt: number;
   /** How many times this step has started in its run, this call included: send an effect whose receiver takes no idempotency key only when it is 1. */
   stepStarts: number;
+  /** Now, in unix ms: read it instead of `Date.now()`, so a test file's `"now"` fixes the time. */
+  now: number;
   runId: string | null;
   nodeId: string;
   /** The secrets of each connection the contract declares, by handle. */

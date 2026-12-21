@@ -6,7 +6,9 @@
     {"name": "the value itself", "input": {"value": "x", "schema": {"type": "integer"}}, "expect": {"output": {"valid": false, "errors": [{"path": "", "message": "expected integer, got string"}]}}},
     {"name": "a pattern holding ': ' and '; '", "input": {"value": {"a": "z", "b": "q"}, "schema": {"type": "object", "properties": {"a": {"type": "string", "pattern": "^x: y; b: is$"}, "b": {"type": "integer"}}}}, "expect": {"output": {"valid": false, "errors": [{"path": "a", "message": "must match pattern ^x: y; b: is$"}, {"path": "b", "message": "expected integer, got string"}]}}},
     {"name": "a $ref", "input": {"value": 1, "schema": {"$ref": "schemas/order.json"}}, "expect": {"error": "invalid_schema"}},
-    {"name": "an unknown keyword", "input": {"value": 1, "schema": {"type": "object", "properties": {"a": {"const": 1}}}}, "expect": {"error": "invalid_schema"}},
+    {"name": "an unknown keyword", "input": {"value": 1, "schema": {"type": "object", "properties": {"a": {"not": {"const": 1}}}}}, "expect": {"error": "invalid_schema"}},
+    {"name": "const tells oneOf branches apart", "input": {"value": {"kind": "pix"}, "schema": {"type": "object", "properties": {"kind": {"oneOf": [{"const": "pix"}, {"const": "card"}]}}}}, "expect": {"output": {"valid": true, "errors": []}}},
+    {"name": "a value const refuses", "input": {"value": {"kind": "boleto", "tags": ["a", "a"]}, "schema": {"type": "object", "properties": {"kind": {"const": "pix"}, "tags": {"type": "array", "uniqueItems": true}}}}, "expect": {"output": {"valid": false, "errors": [{"path": "kind", "message": "must be \"pix\""}, {"path": "tags", "message": "must not repeat an item ([1])"}]}}},
     {"name": "a bad pattern", "input": {"value": "a", "schema": {"type": "string", "pattern": "(("}}, "expect": {"error": "invalid_schema"}},
     {"name": "a bad type", "input": {"value": "a", "schema": {"type": 5}}, "expect": {"error": "invalid_schema"}}
   ]

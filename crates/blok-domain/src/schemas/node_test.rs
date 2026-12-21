@@ -23,7 +23,17 @@ pub fn node_test_v1() -> Value {
             "connections": connections("Fake connections, by the handle the contract's connections names: handle to its fields."),
             "setup": statements("Statements run once on the file's fresh database, after the migrations."),
             "cases": { "type": "array", "items": case(), "description": "The cases, run in order on the same database." },
-            "generate": user_schema("The schema blokctl test --properties generates inputs from, narrower than the contract's input (realistic amounts, a few payees), so most calls reach an output (ADR 0040).")
+            "generate": user_schema("The schema blokctl test --properties generates inputs from, narrower than the contract's input (realistic amounts, a few payees), so most calls reach an output (ADR 0040)."),
+            "balance": closed(
+                "Makes the generated lines of a list add up to zero per group (a posting's entries per currency), so a double-entry node's properties are checked on postings (ADR 0040).",
+                json!({
+                    "list": string("The input field holding the lines."),
+                    "amount": string("The integer field of each line that must add up to zero."),
+                    "by": string("The field that groups the lines; each group adds up to zero on its own (none: one group).")
+                }),
+                &["list", "amount"],
+            ),
+            "now": string("The instant every call takes as now (ctx.now, the standard library's clock), an RFC 3339 time: a node that reads the time gets the same answer every run.")
         }),
     );
     Value::Object(doc)
@@ -61,6 +71,7 @@ fn case() -> Value {
             "input": { "description": "The node's input." },
             "connections": connections("Replaces the file's connection of the same handle for this case."),
             "setup": statements("Statements run just before this case, after the cases above it."),
+            "now": string("Replaces the file's now for this case."),
             "expect": expectation()
         }),
         &["name"],

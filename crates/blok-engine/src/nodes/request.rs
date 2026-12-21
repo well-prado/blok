@@ -173,11 +173,13 @@ fn build_call(input: &Value, url: String, ctx: &NodeContext) -> HttpCall {
     if let Some(fields) = ctx.connections.get(AUTH) {
         headers.extend(fields.iter().map(|(k, v)| (k.clone(), v.clone())));
     }
+    // `ctx.stepKey` as handlers see it (`<runId>:<step path>`): the step path alone is the same
+    // in every run, so a receiver would take each run's charge for a repeat of the first one.
     if let (Some(name), Some(key)) = (
         input.get("idempotencyHeader").and_then(Value::as_str),
-        &ctx.step_key,
+        crate::stdlib_db::owner(ctx),
     ) {
-        headers.push((name.to_owned(), key.clone()));
+        headers.push((name.to_owned(), key));
     }
     if let Some(parent) = &ctx.traceparent
         && !headers
@@ -304,7 +306,9 @@ mod tests {
             )])),
         };
         let mut ctx = NodeContext::new(contract(), Arc::new(NoopLogger));
-        ctx.step_key = Some("run1:charge".to_owned());
+        // As the engine sets them: the run, and the step's path in it.
+        ctx.run_id = Some("run1".to_owned());
+        ctx.step_key = Some("charge".to_owned());
         ctx.traceparent = Some(PARENT.to_owned());
         ctx.step_starts = starts;
         ctx.connections.insert(

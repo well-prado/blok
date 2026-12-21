@@ -3,7 +3,8 @@
 //! no `none`): `secret` (and older ones in `previous`) for HS256; `publicKey` (PEM, SPKI
 //! `BEGIN PUBLIC KEY` or `BEGIN RSA PUBLIC KEY`) or `jwks` (a JSON Web Key Set's text, keys
 //! picked by the token's `kid`) for RS256 and ES256. A JWKS fetched by URL is not read: keep the
-//! set in the connection.
+//! set in the connection, or pass the one a step fetched as the input `jwks` (public keys only, so
+//! a sign-in provider's rotating keys need no connection; `@blok/auth`'s OIDC sign-in does this).
 //!
 //! Then `exp` (required unless `requireExp: false`) and `nbf` are checked with `leeway` seconds,
 //! and `iss` / `aud` against `issuer` / `audience` when given. Answers `{valid, reason, claims,
@@ -38,6 +39,7 @@ pub fn contract() -> NodeContract {
                     "audience": { "type": "string", "description": "An aud the token must name." },
                     "leeway": { "type": "integer", "minimum": 0, "maximum": 600, "default": 60, "description": "Seconds of clock skew allowed on exp and nbf." },
                     "requireExp": { "type": "boolean", "default": true },
+                    "jwks": { "type": "object", "description": "A JSON Web Key Set (public keys) a step fetched, as an OpenID provider's jwks_uri answers it; checked with the connection's keys." },
                     "now": now_schema()
                 } },
             "output": { "type": "object", "additionalProperties": false,
@@ -49,10 +51,10 @@ pub fn contract() -> NodeContract {
                     "subject": { "type": ["string", "null"], "description": "sub, when valid." },
                     "expiresAt": { "type": ["integer", "null"], "description": "exp, when valid." }
                 } },
-            "connections": { "key": { "provider": "secret" } },
+            "connections": { "key": { "provider": "secret", "optional": true } },
             "errors": ["key_missing", "key_invalid"],
             "errorMeanings": {
-                "key_missing": "The step's `key` connection has none of `secret`, `publicKey`, `jwks`.",
+                "key_missing": "The step's `key` connection has none of `secret`, `publicKey`, `jwks`, and no `jwks` was given.",
                 "key_invalid": "`publicKey` is not an RSA or P-256 public key PEM, or `jwks` is not a JSON Web Key (Set)."
             }
         }),
@@ -65,9 +67,14 @@ pub(crate) fn handler(deps: &SystemDeps) -> Option<Arc<dyn NodeHandler>> {
 }
 
 fn run(input: &Value, call: &Call<'_>) -> Result<Value, BlokError> {
-    if ["secret", "publicKey", "jwks"]
-        .iter()
-        .all(|f| field(call, f).is_none())
+    let given = input
+        .get("jwks")
+        .filter(|v| v.is_object())
+        .map(Value::to_string);
+    if given.is_none()
+        && ["secret", "publicKey", "jwks"]
+            .iter()
+            .all(|f| field(call, f).is_none())
     {
         return Err(missing(call, "secret\" or \"publicKey\" or \"jwks"));
     }
@@ -83,8 +90,10 @@ fn run(input: &Value, call: &Call<'_>) -> Result<Value, BlokError> {
                 ok | hmac_ok(key.as_bytes(), message, &signature)
             })
         }
-        Some(alg @ ("RS256" | "ES256")) if field(call, "secret").is_none() || has_public(call) => {
-            public_keys(call, alg, kid)?
+        Some(alg @ ("RS256" | "ES256"))
+            if field(call, "secret").is_none() || has_public(call) || given.is_some() =>
+        {
+            public_keys(call, alg, kid, given.as_deref())?
                 .iter()
                 .any(|k| k.verify(message, &signature))
         }
@@ -198,8 +207,19 @@ impl PublicKey {
 
 /// The connection's keys for `alg` (`RS256` or `ES256`), those of the token's `kid` when the
 /// JWKS names it.
-fn public_keys(call: &Call<'_>, alg: &str, kid: Option<&str>) -> Result<Vec<PublicKey>, BlokError> {
+fn public_keys(
+    call: &Call<'_>,
+    alg: &str,
+    kid: Option<&str>,
+    given: Option<&str>,
+) -> Result<Vec<PublicKey>, BlokError> {
     let mut keys = Vec::new();
+    if let Some(text) = given {
+        keys.extend(
+            jwks(text, kid)
+                .ok_or_else(|| call.fail("key_invalid", "`jwks` is not a JSON Web Key Set."))?,
+        );
+    }
     if let Some(text) = field(call, "publicKey") {
         keys.push(spki(text).ok_or_else(|| {
             call.fail(

@@ -35,6 +35,7 @@ fn contract_basics() -> Value {
         "output": user_schema("What the node returns; keep it closed (additionalProperties: false). An output it refuses fails the call with invalid_output."),
         "errors": strings("The business error codes the handler may throw (snake_case). Any other code fails the call as an undeclared error."),
         "errorMeanings": map_of(json!({ "type": "string" }), "An error code to what it means; a code here counts as declared."),
+        "errorInputs": map_of(json!({ "type": "array", "items": { "type": "string" } }), "A declared error the node raises only when a step gives it one of these inputs ({ \"unknown_timezone\": [\"timezone\"] }): blokctl check asks a route to map it only for a step that sets one of them."),
         "effects": strings("What the node changes outside its output: db (the project database), db.read (reads it only), http, http.read, network, network.read, email, payment, money, ... A node with no effect may run again when a crashed run is replayed; a step whose node has an effect other than db.read makes its run durable."),
         "retryable": strings("Declared errors that mean nothing was done (an outage, a rate limit): a durable run retries the step on them with backoff; every other declared error fails it at once."),
         "retries": { "type": "integer", "minimum": 0, "description": "A durable run tries a step that fails with a retryable error up to retries + 1 times (5 when 0)." },

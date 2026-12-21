@@ -1,0 +1,11 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "Note add",
+  "version": "1.0.0",
+  "trigger": { "http": { "method": "POST", "path": "/notes", "auth": { "mode": "required" }, "errors": { "sql_expect_failed": 409 } } },
+  "steps": [
+    { "name": "add", "node": "db/write@1", "inputs": { "query": "note_add", "params": { "id": "${request.body.id}", "body": "${request.body.body}" }, "expect": 1 } },
+    { "name": "get", "node": "db/query@1", "inputs": { "query": "note_get", "params": { "id": "${request.body.id}" } } }
+  ],
+  "result": { "rows": "${get.rows}" }
+}
