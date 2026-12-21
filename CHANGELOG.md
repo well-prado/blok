@@ -42,6 +42,16 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `BLOK_ORIGIN_SECRET_NEXT` is set, `blokctl serve` takes that secret as well as
   `BLOK_ORIGIN_SECRET`: set it on every app, switch the edge to it, then make it the current one.
 
+- **The edge compresses and serves files like Caddy does (CLOUD-47).** `blokctl edge` and the
+  `"edge"` section of `blok.json` send text-like responses of 512 bytes or more as brotli or gzip by
+  `Accept-Encoding` (`"compress": false` on a route turns it off), and files of a `static` folder
+  carry `ETag` and `Last-Modified`, answer `304` and one `Range` per request (`206`, `416`), and are
+  streamed instead of read whole into memory.
+
+- **A runbook for the edge, tested (CLOUD-49).** `docs/runbooks/edge.md` covers running it under
+  systemd, upgrades without downtime, a crash, backup, restore and renewals that fail; the parity
+  suite runs the upgrade under load, `kill -9` and the restore on the real process.
+
 - **`ctx.kv`: a key-value store with TTL, atomic counters and publish (CLOUD-17, ADR 0050 in the
   BLOK Cloud repository).** A node that declares `"effects": ["kv"]` (`["kv.read"]`: `get` only,
   and its runs need no journal) gets `ctx.kv` in Node.js, Bun and Python handlers: `get(key,

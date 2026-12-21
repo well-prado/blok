@@ -28,6 +28,7 @@ What blokctl edge serves: its listeners, the apps it routes to by host, their ce
 | `listen.http` | string |  | The plain listener: redirects to https (308) when there is an https listener, except /.well-known/acme-challenge/; proxies when there is none. |
 | `listen.https` | string |  | The TLS listener, certificates chosen by SNI. |
 | `routes` | array of object | yes | The apps the edge serves, each by its hostnames. |
+| `routes[].compress` | boolean |  | gzip or brotli by Accept-Encoding for text-like responses of 512 bytes or more, from the folder and from the upstreams (true when absent). Never one already encoded, text/event-stream, a 206 or Cache-Control: no-transform. |
 | `routes[].hosts` | array of string | yes | Hostnames routed to this app (exact names). |
 | `routes[].maxRequestBody` | integer |  | Largest request body in bytes: a larger one gets 413. |
 | `routes[].static` | object |  | A folder whose files a GET or HEAD gets before the upstreams (a path naming no file goes upstream; with no upstream, 404). Hidden files are never served. |
