@@ -571,6 +571,16 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   so the compiled packages load there. With no package declared the worker starts exactly as
   before and the stage builds nothing.
 
+- **Third-party packages in C#, Dart and Swift handlers (ADR 0042, BLOK-158).** `uses.packages`
+  and `blokctl deps add|lock|ls` now cover a NuGet id with a version or range (`"Humanizer.Core":
+  "2.14.1"`), a pub name with a constraint (`"collection": "^1.19.0"`) and a Swift package URL with
+  an exact version and the products the handler imports (`"https://github.com/apple/swift-collections":
+  "1.1.4 Collections"`). The lock is `locks/csharp/packages.lock.json`, `locks/dart/pubspec.lock` or
+  `locks/swift/Package.resolved`; builds install from it alone (`dotnet restore --locked-mode`,
+  `dart pub get --enforce-lockfile`, `--force-resolved-versions`) into
+  `~/.cache/blok/deps/<lang>/`. A C# worker targets the framework its lock was made for and rolls
+  forward to a newer runtime, so a lock made with one .NET SDK builds in the image's newer one.
+
 - **Formal checks of the core (BLOK-101).** `scripts/verify-tla.sh` model-checks durable runs
   (leases, `started` events, `ctx.stepStarts`, first-write-wins steps) with mutations that must
   fail; `scripts/verify-kani.sh` runs exhaustive cron checks and Kani proofs of property

@@ -298,3 +298,29 @@ without relocking fails `blokctl check`.
 - With no package declared nothing is written under `.blok/build/elixir/` and the worker's
   command line is unchanged; `blokctl build --out` exports Elixir only when it has a build
   (`PolyLang::builds_without_packages`).
+## Implementation notes: C#, Dart and Swift (BLOK-158)
+
+- **C#.** Names are `NuGet` ids, versions a `NuGet` version or range. The generated
+  `BlokWorker.csproj` lists them as `PackageReference`s with `RestorePackagesWithLockFile`; the
+  lock is `packages.lock.json` (`dotnet restore --force-evaluate`). Builds run `dotnet restore
+  --locked-mode` and `dotnet build --no-restore` with `NUGET_PACKAGES=~/.cache/blok/deps/csharp/packages`.
+  The worker targets the framework recorded in the lock (the SDK's own when it has none) and sets
+  `RollForward=LatestMajor`, so a lock made with .NET 9 builds with the image's .NET 10 SDK and runs
+  on its runtime; relock to move the framework.
+- **Dart.** Names are pub names, versions pub constraints. Without packages the worker keeps its
+  written `package_config.json` and never runs `pub`. With packages, `pubspec.yaml` has the worker's
+  `blok` package as a path dependency plus each package; the lock is `pubspec.lock` (`dart pub
+  get`), and builds run `dart pub get --enforce-lockfile` (`PUB_CACHE=~/.cache/blok/deps/dart`)
+  before `dart compile exe`.
+- **Swift.** The name is the package URL; the value is `"<exact version> <product> [<product>...]"`.
+  Each URL becomes `.package(url:exact:)`, and each handler's target depends on the products its
+  own node names (by the package identity, the URL's last segment without `.git`), so a handler
+  cannot import a package its contract leaves out. Two nodes that share a package give the same
+  value (one version per app). The lock is `Package.resolved` (`swift package resolve`); builds run
+  `swift package resolve` and `swift build` with `--force-resolved-versions` and `--cache-path
+  ~/.cache/blok/deps/swift`. The executable links `libm` on Linux when packages are present
+  (swift-collections calls `ceil` without linking it).
+- C# and Swift write the whole project in the worker tree (`write_manifest` writes one only in
+  `deps lock`'s folder, where none exists), since its targets and framework come from the build.
+  None of the three can install from the lock alone, so their `docker_install` is `true` and the
+  stage's `blokctl build` downloads into the same cache.
