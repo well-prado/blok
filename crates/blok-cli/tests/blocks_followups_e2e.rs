@@ -306,3 +306,78 @@ async fn on_postgres_the_app_role_cannot_rewrite_audit_events() {
         .await
         .unwrap();
 }
+
+async fn call(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    user: &str,
+    body: Value,
+) -> (u16, Value) {
+    use tower::ServiceExt as _;
+    let request = axum::http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("authorization", format!("Bearer dev:{user}"))
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(body.to_string()))
+        .unwrap();
+    let res = app.clone().oneshot(request).await.unwrap();
+    let status = res.status().as_u16();
+    let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+/// `@blok/auth` 3.1 over HTTP: the signed-in user lists only their own API keys (never a hash),
+/// and turning TOTP off needs a code.
+#[tokio::test]
+async fn auth_lists_api_keys_and_turns_totp_off_over_http() {
+    let dir = app_with(
+        "auth",
+        &["@blok/auth", "--db", "sql", "--with", "api-keys,totp"],
+    )
+    .await;
+    cli(&dir, &["check"]).await.unwrap();
+    // The dev server keeps its database in memory: the rows come as a migration of the app.
+    std::fs::write(
+        dir.join("migrations/0099_seed.sql"),
+        "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_ana', 'ana@example.com', '!', 'sql', 'x');
+         INSERT INTO blok_auth_api_keys (id, user_id, name, prefix, key_hash, scopes, created_at) VALUES ('key_a', 'usr_ana', 'CI', 'bk_a', 'hash_a', '[]', 5);
+         INSERT INTO blok_auth_api_keys (id, user_id, name, prefix, key_hash, scopes, created_at) VALUES ('key_b', 'usr_bob', 'CI', 'bk_b', 'hash_b', '[]', 5);
+         INSERT INTO blok_auth_totp (user_id, secret, confirmed_at, created_at) VALUES ('usr_ana', 'JBSWY3DPEHPK3PXP', 1, 1);",
+    )
+    .unwrap();
+    let probe =
+        std::sync::Arc::new(FakeBinaryProbe::new(HostOs::Linux).with_binary("node", "22.12.0"))
+            as std::sync::Arc<dyn blok_engine::HostBinaryProbe>;
+    let app = blok_cli::commands::dev::build_project_dev_server(&dir, None, probe)
+        .await
+        .unwrap()
+        .into_router();
+    let (status, keys) = call(&app, "GET", "/auth/api-keys", "usr_ana", Value::Null).await;
+    assert_eq!(status, 200, "{keys}");
+    let keys = keys["keys"].as_array().unwrap();
+    assert_eq!(keys.len(), 1, "{keys:?}");
+    assert_eq!(keys[0]["keyId"], "key_a");
+    assert!(!keys[0].to_string().contains("hash_"), "{keys:?}");
+
+    let (status, enrolled) = call(&app, "POST", "/auth/totp/enroll", "usr_ana", Value::Null).await;
+    assert_eq!(status, 409, "TOTP is on already: {enrolled}");
+    let wrong = serde_json::json!({ "code": "000000" });
+    let (status, _) = call(&app, "POST", "/auth/totp/disable", "usr_ana", wrong).await;
+    assert_eq!(status, 400);
+    let (status, _) = call(
+        &app,
+        "POST",
+        "/auth/totp/recovery-codes",
+        "usr_bob",
+        serde_json::json!({ "code": "000000" }),
+    )
+    .await;
+    assert_eq!(status, 409, "usr_bob has no TOTP");
+}

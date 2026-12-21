@@ -1,7 +1,7 @@
 // @blok/auth shared code (module auth/lib@1): the one session format every sign-in path uses
 // (password, code, magic link, API-key owners, and later OAuth and passkeys), plus TOTP.
 // Rows live in the project database (`ctx.sql`); the tables come from migrations/blok_auth*.sql.
-import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 
 // The access token expires soon; the refresh token renews it until the session ends (ADR 0030).
 export const ACCESS_TTL_SECONDS = 15 * 60;
@@ -148,29 +148,128 @@ export function totpUri(secret, account, issuer) {
   return `otpauth://totp/${label}?secret=${secret}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=6&period=${TOTP_PERIOD}`;
 }
 
+// ---- TOTP secret at rest: crypto/encrypt@1's format, `<kid>.<base64url(nonce ‖ ciphertext ‖ tag)>`
+// (AES-256-GCM, aad `blok-auth-totp:<userId>`), under the optional totp-key connection (secret:
+// 32 bytes as 64 hex digits or base64, kid, previous: `kid:key` pairs). Without it secrets are
+// kept as typed; a base32 secret has no `.`, so both kinds read back. ----
+
+function aesKey(text) {
+  const t = String(text ?? "").trim();
+  const tries = [/^[0-9a-fA-F]{64}$/.test(t) ? Buffer.from(t, "hex") : null, Buffer.from(t, "base64"), Buffer.from(t, "base64url")];
+  const key = tries.find((b) => b && b.length === 32);
+  if (!key) throw new Error("The totp-key connection's keys must be 32 bytes: 64 hex digits or base64.");
+  return key;
+}
+
+function totpKeys(ctx) {
+  const conn = ctx?.connections?.["totp-key"];
+  if (!conn?.secret) return null;
+  const kid = String(conn.kid || "k1");
+  const keys = new Map([[kid, aesKey(conn.secret)]]);
+  for (const pair of String(conn.previous ?? "").split(/[\s,]+/).filter(Boolean)) {
+    const at = pair.indexOf(":");
+    if (at > 0) keys.set(pair.slice(0, at), aesKey(pair.slice(at + 1)));
+  }
+  return { kid, keys };
+}
+
+const totpAad = (userId) => Buffer.from(`blok-auth-totp:${userId}`);
+
+/** The TOTP secret as stored: encrypted under the totp-key connection when it is bound. */
+export function sealTotpSecret(ctx, userId, secret) {
+  const k = totpKeys(ctx);
+  if (!k) return secret;
+  const nonce = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", k.keys.get(k.kid), nonce);
+  cipher.setAAD(totpAad(userId));
+  const sealed = Buffer.concat([cipher.update(secret, "utf8"), cipher.final(), cipher.getAuthTag()]);
+  return `${k.kid}.${Buffer.concat([nonce, sealed]).toString("base64url")}`;
+}
+
+/** The base32 TOTP secret of a stored value (plain, or sealed by sealTotpSecret). */
+export function openTotpSecret(ctx, userId, stored) {
+  const text = String(stored ?? "");
+  const dot = text.indexOf(".");
+  if (dot < 0) return text;
+  const kid = text.slice(0, dot);
+  const key = totpKeys(ctx)?.keys.get(kid);
+  if (!key) throw new Error(`A TOTP secret is encrypted with key "${kid}": bind the totp-key connection with that key (kid or previous).`);
+  const raw = Buffer.from(text.slice(dot + 1), "base64url");
+  const decipher = createDecipheriv("aes-256-gcm", key, raw.subarray(0, 12));
+  decipher.setAAD(totpAad(userId));
+  decipher.setAuthTag(raw.subarray(raw.length - 16));
+  return Buffer.concat([decipher.update(raw.subarray(12, raw.length - 16)), decipher.final()]).toString("utf8");
+}
+
 /**
- * Spends a TOTP code of `userId`: the step must be newer than the last one used (a code works
- * once), checked and recorded in one statement so two requests cannot both use it.
+ * Spends a TOTP code of `row.user_id`: the step must be newer than the last one used (a code
+ * works once), checked and recorded in one statement so two requests cannot both use it. A secret
+ * still kept plain is sealed on the way when the totp-key connection is bound.
  */
 export async function spendTotp(ctx, row, code, now) {
-  const step = matchTotp(row.secret, code, now);
+  const secret = openTotpSecret(ctx, row.user_id, row.secret);
+  const step = matchTotp(secret, code, now);
   if (step === null) return false;
+  const stored = String(row.secret).includes(".") ? row.secret : sealTotpSecret(ctx, row.user_id, secret);
   const { rowsAffected } = await ctx.sql(
-    "UPDATE blok_auth_totp SET last_step = $1, confirmed_at = COALESCE(confirmed_at, $2) WHERE user_id = $3 AND (last_step IS NULL OR last_step < $1)",
-    [step, now, row.user_id],
+    "UPDATE blok_auth_totp SET last_step = $1, confirmed_at = COALESCE(confirmed_at, $2), secret = $4 WHERE user_id = $3 AND (last_step IS NULL OR last_step < $1)",
+    [step, now, row.user_id, stored],
   );
   return rowsAffected === 1;
 }
 
-/**
- * The second factor at sign-in: a user with a confirmed TOTP must give a valid, unused code
- * (`totp_required` without one, `invalid_totp` for a wrong or reused one). Others pass.
- */
-export async function requireSecondFactor(ctx, userId, code, now) {
-  const row = (
+// ---- Recovery codes: ten single-use codes (`xxxxx-xxxxx`, base32) a user with TOTP on types in
+// place of an authenticator code; only SHA-256(userId:code) is kept. ----
+
+export const RECOVERY_CODES = 10;
+const recoveryText = (code) => String(code ?? "").toLowerCase().replace(/[\s-]/g, "");
+const isRecoveryCode = (code) => /^[a-z2-7]{10}$/.test(recoveryText(code));
+const recoveryHash = (userId, code) => sha256(`${userId}:${recoveryText(code)}`);
+
+/** Replaces the user's recovery codes with ten new ones, in one transaction; answers them. */
+export async function replaceRecoveryCodes(ctx, userId, now) {
+  const codes = Array.from({ length: RECOVERY_CODES }, () => {
+    const text = newTotpSecret().toLowerCase().slice(0, 10);
+    return `${text.slice(0, 5)}-${text.slice(5)}`;
+  });
+  await ctx.sql([
+    { sql: "DELETE FROM blok_auth_recovery_codes WHERE user_id = $1", params: [userId] },
+    ...codes.map((code) => ({
+      sql: "INSERT INTO blok_auth_recovery_codes (user_id, code_hash, created_at) VALUES ($1, $2, $3)",
+      params: [userId, recoveryHash(userId, code), now],
+    })),
+  ]);
+  return codes;
+}
+
+async function spendRecoveryCode(ctx, userId, code, now) {
+  const { rowsAffected } = await ctx.sql(
+    "UPDATE blok_auth_recovery_codes SET used_at = $1 WHERE user_id = $2 AND code_hash = $3 AND used_at IS NULL",
+    [now, userId, recoveryHash(userId, code)],
+  );
+  return rowsAffected === 1;
+}
+
+/** The user's confirmed TOTP row, or none. */
+export async function confirmedTotp(ctx, userId) {
+  return (
     await ctx.sql("SELECT user_id, secret FROM blok_auth_totp WHERE user_id = $1 AND confirmed_at IS NOT NULL", [userId])
   ).rows[0];
+}
+
+/** Spends a second factor of a confirmed TOTP row: a 6-digit code, or else a recovery code. */
+export async function spendSecondFactor(ctx, row, code, now) {
+  if (isRecoveryCode(code)) return spendRecoveryCode(ctx, row.user_id, code, now);
+  return spendTotp(ctx, row, code, now);
+}
+
+/**
+ * The second factor at sign-in: a user with a confirmed TOTP must give a valid, unused code or
+ * recovery code (`totp_required` without one, `invalid_totp` for a wrong or reused one). Others pass.
+ */
+export async function requireSecondFactor(ctx, userId, code, now) {
+  const row = await confirmedTotp(ctx, userId);
   if (!row) return;
   if (code == null || code === "") fail("totp_required", "Enter the code from your authenticator app.");
-  if (!(await spendTotp(ctx, row, code, now))) fail("invalid_totp", "The authenticator code is wrong or was already used.");
+  if (!(await spendSecondFactor(ctx, row, code, now))) fail("invalid_totp", "The authenticator code is wrong or was already used.");
 }

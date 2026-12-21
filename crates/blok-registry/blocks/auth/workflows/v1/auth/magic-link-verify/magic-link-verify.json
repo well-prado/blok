@@ -31,7 +31,7 @@
       "name": "session",
       "node": "auth/issue-session@1",
       "inputs": { "email": "${verified.email}", "createIfMissing": true, "totpCode": "${request.body.totpCode}" },
-      "connect": { "jwt": "jwt" }
+      "connect": { "jwt": "jwt", "totp-key": "totp-key" }
     }
   ],
   "result": "${session}"

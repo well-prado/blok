@@ -22,7 +22,7 @@ use crate::layer2::{BlockFile, BlockTemplate};
 /// Built-in modular block catalog (12 official blocks).
 pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
     vec![
-        auth_block_template("3.0.0"),
+        auth_block_template("3.1.0"),
         billing_block_template("3.0.0"),
         notifications_block_template("4.0.0"),
         storage_block_template("1.1.0"),
@@ -127,6 +127,7 @@ macro_rules! auth_files {
 const AUTH_FILES: &[(&str, &str)] = auth_files![
     "migrations/blok_auth.sql",
     "migrations/blok_auth_3.sql",
+    "migrations/blok_auth_3_1.sql",
     "nodes/v1/auth/lib/module.json",
     "nodes/v1/auth/lib/lib.mjs",
     "nodes/v1/auth/verify-credentials/verify-credentials.contract.json",
@@ -178,6 +179,8 @@ const AUTH_FILES: &[(&str, &str)] = auth_files![
     "nodes/v1/auth/api-key-revoke/api-key-revoke.test.json",
     "workflows/v1/auth/api-key-create/api-key-create.json",
     "workflows/v1/auth/api-key-revoke/api-key-revoke.json",
+    "workflows/v1/auth/api-keys/api-keys.json",
+    "queries/auth/api-keys.sql",
     // --with totp
     "nodes/v1/auth/totp-enroll/totp-enroll.contract.json",
     "nodes/v1/auth/totp-enroll/totp-enroll.mjs",
@@ -187,6 +190,14 @@ const AUTH_FILES: &[(&str, &str)] = auth_files![
     "nodes/v1/auth/totp-challenge/totp-challenge.test.json",
     "workflows/v1/auth/totp-enroll/totp-enroll.json",
     "workflows/v1/auth/totp-confirm/totp-confirm.json",
+    "nodes/v1/auth/totp-disable/totp-disable.contract.json",
+    "nodes/v1/auth/totp-disable/totp-disable.mjs",
+    "nodes/v1/auth/totp-disable/totp-disable.test.json",
+    "nodes/v1/auth/totp-recovery-codes/totp-recovery-codes.contract.json",
+    "nodes/v1/auth/totp-recovery-codes/totp-recovery-codes.mjs",
+    "nodes/v1/auth/totp-recovery-codes/totp-recovery-codes.test.json",
+    "workflows/v1/auth/totp-disable/totp-disable.json",
+    "workflows/v1/auth/totp-recovery-codes/totp-recovery-codes.json",
 ];
 
 /// The `memory` adapter's files: handlers that open their own SQLite file (`.blok/blocks.sqlite`).
@@ -231,6 +242,7 @@ fn auth_memory_files() -> Vec<(&'static str, &'static str)> {
         // `memory` keeps its own SQLite file: no migration.
         ("migrations/blok_auth.sql", ""),
         ("migrations/blok_auth_3.sql", ""),
+        ("migrations/blok_auth_3_1.sql", ""),
     ];
     let memory: &[(&str, &str)] = auth_files![
         "memory/nodes/v1/auth/issue-session/issue-session.contract.json",
@@ -1351,10 +1363,10 @@ mod tests {
                 }
             }
         }
-        // sql + drizzle: auth 13 nodes x2; sql: billing, webhooks; notifications 5 nodes;
+        // sql + drizzle: auth 15 nodes x2; sql: billing, webhooks; notifications 5 nodes;
         // sql + nats: queue x2; sql + drizzle: teams x2; ledger 5 nodes x2; audit 5 nodes x2;
         // flags 3 nodes x2; privacy 3 nodes x2.
-        assert_eq!(host_sql_variants, 26 + 2 + 5 + 2 + 2 + 10 + 10 + 6 + 6);
+        assert_eq!(host_sql_variants, 30 + 2 + 5 + 2 + 2 + 10 + 10 + 6 + 6);
     }
 
     #[test]
@@ -1883,7 +1895,7 @@ mod tests {
         assert!(!report.added.iter().any(|p| p.contains("request-code")));
         assert_eq!(
             (report.from_version.as_str(), report.to_version.as_str()),
-            ("1.0.0", "3.0.0")
+            ("1.0.0", "3.1.0")
         );
         assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
         let merged = std::fs::read_to_string(&login).unwrap();

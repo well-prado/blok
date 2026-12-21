@@ -62,6 +62,14 @@ once real apps used them:
   prefix shown, SHA-256 stored), **TOTP 2FA** (`auth/totp-enroll@1`, `auth/totp-challenge@1`; once a
   user confirms TOTP every sign-in path, `issue-session` included, needs `totpCode`, else
   `totp_required` / `invalid_totp`).
+- Auth 3.1 (BLOK-161): confirming TOTP answers ten single-use recovery codes (`xxxxx-xxxxx`, only
+  `SHA-256(userId:code)` kept in `blok_auth_recovery_codes`), which sign in once in place of
+  `totpCode`; `auth/totp-recovery-codes@1` replaces them and `auth/totp-disable@1` turns TOTP off,
+  each after a code (`POST /auth/totp/recovery-codes`, `POST /auth/totp/disable`). The secret is kept
+  encrypted at rest when the optional `totp-key` connection is bound (AES-256-GCM in
+  `crypto/encrypt@1`'s format `<kid>.<base64url>`, aad `blok-auth-totp:<userId>`, old keys in
+  `previous`; a plain secret is sealed on its next use). `GET /auth/api-keys` lists the caller's
+  keys with `db/query@1` (`queries/auth/api-keys.sql`), never their hashes.
 - Codes, link tokens and API keys are generated and hashed inside the block nodes (codes salted with
   their row id), not by `otp/code@1` / `url/sign@1`, so the modes need no extra key connection and
   single use is a guarded `UPDATE` with `expect`. Workflows still compose `limit/check@1` (per e-mail

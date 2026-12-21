@@ -44,8 +44,10 @@ const AUTH_FEATURES: &[BlockFeature] = &[
     },
     BlockFeature {
         name: "api-keys",
-        description: "API keys: POST /auth/api-keys, DELETE /auth/api-keys/:keyId, auth/api-key-verify@1",
+        description: "API keys: POST /auth/api-keys, GET /auth/api-keys, DELETE /auth/api-keys/:keyId, auth/api-key-verify@1",
         paths: &[
+            "workflows/v1/auth/api-keys/",
+            "queries/auth/api-keys.sql",
             "nodes/v1/auth/api-key-create/",
             "nodes/v1/auth/api-key-verify/",
             "nodes/v1/auth/api-key-revoke/",
@@ -55,8 +57,12 @@ const AUTH_FEATURES: &[BlockFeature] = &[
     },
     BlockFeature {
         name: "totp",
-        description: "two-factor sign-in with an authenticator app: POST /auth/totp/enroll, POST /auth/totp/confirm",
+        description: "two-factor sign-in with an authenticator app and recovery codes: POST /auth/totp/enroll, /auth/totp/confirm, /auth/totp/disable, /auth/totp/recovery-codes",
         paths: &[
+            "nodes/v1/auth/totp-disable/",
+            "nodes/v1/auth/totp-recovery-codes/",
+            "workflows/v1/auth/totp-disable/",
+            "workflows/v1/auth/totp-recovery-codes/",
             "nodes/v1/auth/totp-enroll/",
             "nodes/v1/auth/totp-challenge/",
             "workflows/v1/auth/totp-enroll/",
@@ -208,7 +214,7 @@ mod tests {
             .map(|f| f.name.to_owned())
             .collect();
         assert_eq!(
-            paths(&[]).len() + 10 + 10 + 11 + 8,
+            paths(&[]).len() + 10 + 10 + 13 + 16,
             paths(&all.iter().map(String::as_str).collect::<Vec<_>>()).len()
         );
     }
