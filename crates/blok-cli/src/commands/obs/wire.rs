@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::Router;
+use blok_domain::NodeContract;
 use blok_engine::{Logger, SpanSink, SqlGateway, TraceStore};
 use blok_server::metrics::{Collector, Family};
 use blok_server::otlp::OtlpStats;
@@ -14,6 +15,7 @@ use blok_server::{
 };
 use blok_store_sql::SqlStore;
 use blok_triggers::polyglot::PolyglotWorkers;
+use blok_triggers::{LocalWorkerPool, WorkerLaunch};
 
 use crate::project::BlokProjectConfig;
 
@@ -135,6 +137,46 @@ impl Observability {
             })
         });
         self.readiness.set("workers", check);
+    }
+
+    /// `/ready` requires a live Node.js, Bun or Python worker for each of those runtimes the
+    /// project's handlers use: a probe finding none starts one, and fails if it does not answer.
+    pub fn watch_interpreters(
+        &self,
+        pool: &Arc<LocalWorkerPool>,
+        launches: Vec<Arc<WorkerLaunch>>,
+    ) {
+        let pool = Arc::clone(pool);
+        let check: ReadyCheck = Arc::new(move || {
+            let (pool, launches) = (Arc::clone(&pool), launches.clone());
+            Box::pin(async move {
+                // Its own task: a probe that times out must not cancel a worker booting.
+                let warm = tokio::spawn(async move {
+                    for launch in &launches {
+                        let worker = pool.worker_for(launch).await;
+                        worker
+                            .prewarm()
+                            .await
+                            .map_err(|e| format!("{} worker: {}", launch.runtime_id, e.message))?;
+                    }
+                    Ok(())
+                });
+                warm.await.map_err(|e| e.to_string())?
+            })
+        });
+        self.readiness.set("interpreters", check);
+    }
+
+    /// `/metrics` exports each error the contracts declare at 0, so an alert on
+    /// `increase(blok_node_errors_total[..])` sees the first one.
+    pub fn declare_errors(&self, contracts: &[NodeContract]) {
+        if let Some(metrics) = &self.metrics {
+            metrics.declare_node_errors(
+                contracts
+                    .iter()
+                    .flat_map(|c| c.errors.iter().map(|code| (c.id.as_str(), code.as_str()))),
+            );
+        }
     }
 
     /// The `/ready` checks; a graceful shutdown calls `drain()` on it first.
@@ -365,7 +407,7 @@ mod tests {
     use std::time::Duration;
 
     use async_trait::async_trait;
-    use blok_domain::{BlokError, JsonSchema, NodeContract};
+    use blok_domain::{BlokError, JsonSchema};
     use blok_engine::{
         BlockJournal, CallOptions, Engine, EngineBuilder, Fence, NodeContext, NodeHandler,
         RunJournal, SqlResult, SqlStatement, SqlTransaction,
@@ -583,6 +625,31 @@ mod tests {
         assert_eq!(balances(&store).await, [90, 10], "the block committed");
         let marker = store.get_step("block", "t0:__committed").await.unwrap();
         assert_eq!(marker, Some(json!(true)));
+    }
+
+    /// CORE-12: a runtime whose worker cannot start answers no request, so the app is not ready.
+    #[tokio::test]
+    async fn ready_fails_while_an_interpreter_the_app_uses_is_dead() {
+        let obs = Observability::from_project(&project(&["metrics"]));
+        let pool = Arc::new(LocalWorkerPool::new());
+        let gone = WorkerLaunch::new("runtime.bun", "/nonexistent/bun", Vec::<String>::new());
+        obs.watch_interpreters(&pool, vec![Arc::new(gone)]);
+        let (ready, body) = obs.readiness().evaluate().await;
+        assert!(!ready, "{body}");
+        assert!(body.to_string().contains("runtime.bun worker"), "{body}");
+    }
+
+    #[test]
+    fn declared_errors_reach_metrics_at_zero() {
+        let obs = Observability::from_project(&project(&["metrics"]));
+        let any = || JsonSchema::object(BTreeMap::new(), vec![]);
+        let mut contract = NodeContract::new("psp/charge@1", any(), any());
+        contract.errors = vec!["card_declined".to_owned()];
+        obs.declare_errors(&[contract]);
+        let text = obs.metrics.as_ref().unwrap().render_prometheus();
+        let zero =
+            r#"blok_node_errors_total{service="gw",node="psp/charge@1",code="card_declined"} 0"#;
+        assert!(text.contains(zero), "{text}");
     }
 
     #[test]

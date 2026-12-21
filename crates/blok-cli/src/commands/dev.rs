@@ -22,7 +22,8 @@ use blok_server::{BlokServer, BlokServerBuilder, Readiness, RealtimeHub, ServerC
 use blok_store_memory::MemoryStore;
 use blok_store_sql::{SqlKv, SqlStore};
 use blok_triggers::{
-    CronJob, CronScheduler, CronTickOutcome, PolyglotWorkers, QueueWorker, SystemBinaryProbe,
+    CronJob, CronScheduler, CronTickOutcome, PolyglotWorkers, QueueJobOutcome, QueueWorker,
+    SystemBinaryProbe,
 };
 
 use crate::commands::dev_generation::{Generation, Settings};
@@ -614,8 +615,12 @@ pub fn spawn_background_workers(
         .into_iter()
         .map(|(worker, limit)| spawn_queue(worker, limit, period, shutdown.clone()))
         .collect();
-    for cron in build_cron_schedulers(&engine, (leases, marks), &clock, workflows, &worker_id) {
-        tasks.push(spawn_cron(cron, &clock, period, shutdown.clone()));
+    if crons_on(std::env::var("BLOK_CRONS").ok().as_deref()) {
+        for cron in build_cron_schedulers(&engine, (leases, marks), &clock, workflows, &worker_id) {
+            tasks.push(spawn_cron(cron, &clock, period, shutdown.clone()));
+        }
+    } else {
+        eprintln!("blok: BLOK_CRONS=off, so this process fires no cron");
     }
     tasks.push(spawn_run_claimer(engine, max_runs, period, shutdown));
     tokio::spawn(async move {
@@ -623,6 +628,12 @@ pub fn spawn_background_workers(
             let _ = task.await;
         }
     })
+}
+
+/// `BLOK_CRONS=off` keeps the workers but fires no cron here: a test that runs a sweep itself, or a
+/// replica that only takes jobs. Ticks nobody fired are caught up later as after a downtime.
+fn crons_on(raw: Option<&str>) -> bool {
+    !matches!(raw.map(str::trim), Some("off" | "0" | "false"))
 }
 
 /// Ticks one cron every `period` in its own task, so no queue job nor other cron delays it.
@@ -684,6 +695,21 @@ fn log_cron_failure(outcome: &CronTickOutcome) {
     }
 }
 
+/// The log line of a job that ended without success; one that is tried again has none.
+fn job_failure(queue: &str, outcome: &QueueJobOutcome) -> Option<String> {
+    let (job_id, error, end) = match outcome {
+        QueueJobOutcome::FailedPermanent { job_id, error } => (job_id, error, "failed"),
+        QueueJobOutcome::DeadLettered { job_id, error, .. } => {
+            (job_id, error, "went to the dead letters")
+        }
+        QueueJobOutcome::Completed { .. } | QueueJobOutcome::Retried { .. } => return None,
+    };
+    Some(format!(
+        "[blok-worker] queue {queue}: job {job_id} {end} with \"{}\": {}",
+        error.code, error.message
+    ))
+}
+
 /// Serves one queue: claims while fewer than `limit` of its jobs run here, then waits for one to
 /// end or for `period`. On shutdown it claims no more and lets the jobs in flight finish.
 fn spawn_queue(
@@ -703,8 +729,16 @@ fn spawn_queue(
                     Ok(Some(job)) => {
                         let worker = Arc::clone(&worker);
                         running.spawn(async move {
-                            if let Err(err) = worker.run(job).await {
-                                eprintln!("[blok-worker] queue job error: {}", err.message);
+                            let queue = job.queue.clone();
+                            match worker.run(job).await {
+                                Ok(outcome) => {
+                                    if let Some(line) = job_failure(&queue, &outcome) {
+                                        eprintln!("{line}");
+                                    }
+                                }
+                                Err(err) => {
+                                    eprintln!("[blok-worker] queue job error: {}", err.message);
+                                }
                             }
                         });
                     }
@@ -1121,6 +1155,12 @@ pub(crate) async fn assemble_server(
     if let Some(polyglot) = &assembled.polyglot {
         parts.obs.watch_workers(polyglot);
     }
+    if !assembled.interpreters.is_empty() {
+        parts
+            .obs
+            .watch_interpreters(&workers.pool, assembled.interpreters);
+    }
+    parts.obs.declare_errors(&assembled.contracts);
     let generation = Generation {
         engine: Arc::new(assembled.engine),
         workflows: assembled.workflows,
@@ -1309,7 +1349,30 @@ fn resolve_studio_dist_dir(project_dir: &Path, explicit: Option<&Path>) -> Optio
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{Workflow, idle_workers_line, realtime_requires_auth, sqlite_creating};
+    use super::{
+        BlokError, QueueJobOutcome, Workflow, crons_on, idle_workers_line, job_failure,
+        realtime_requires_auth, sqlite_creating,
+    };
+
+    #[test]
+    fn crons_run_unless_turned_off() {
+        assert!(crons_on(None) && crons_on(Some("")) && crons_on(Some("on")));
+        assert!(!crons_on(Some("off")) && !crons_on(Some(" 0 ")));
+    }
+
+    #[test]
+    fn a_job_that_ends_in_failure_is_logged() {
+        let (job_id, error) = (
+            "j1".to_owned(),
+            BlokError::business("sku_gone", "Gone.", "n"),
+        );
+        let failed = QueueJobOutcome::FailedPermanent { job_id, error };
+        let line = "[blok-worker] queue sync: job j1 failed with \"sku_gone\": Gone.";
+        assert_eq!(job_failure("sync", &failed).as_deref(), Some(line));
+        let (job_id, output) = ("j2".to_owned(), json!({}));
+        let done = QueueJobOutcome::Completed { job_id, output };
+        assert_eq!(job_failure("sync", &done), None);
+    }
 
     #[test]
     fn a_sqlite_url_creates_its_file_and_folder() {

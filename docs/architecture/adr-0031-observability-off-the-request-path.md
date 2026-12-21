@@ -108,8 +108,8 @@ expose the current run; see "Changes in other files".
 
 `/health` stays the liveness probe: the process answers. `/ready` (`health.rs`) runs every check at
 once, each within 2 s: `database` (`SELECT 1` on the durable store) and `workers` (a live worker for
-each polyglot language, warmed in its own task so a probe that times out never cancels a boot;
-Node.js, Bun and Python pools are not checked yet, because `LocalWorkerPool` exposes no probe). It
+each polyglot language, warmed in its own task so a probe that times out never cancels a boot) and
+`interpreters` (the same for each of Node.js, Bun and Python that a handler of the project uses). It
 answers `200 {"status":"ready"}` or `503` with each check's verdict, and `503 {"status":"draining"}`
 once `Readiness::drain()` is called; `serve` calls it on the first SIGTERM, so a load balancer stops
 sending while in-flight requests finish. Checks can be replaced after the route is mounted
@@ -171,9 +171,7 @@ Still needed elsewhere:
 - Worker shims: pass `ctx.traceparent` to handlers (request line `ctx`), and write `console.log` /
   `print` as JSON lines carrying the current request's run id and trace id (AsyncLocalStorage in
   Node.js and Bun, `contextvars` in Python). Expose pool stats per language (workers, busy,
-  capacity, waiters, restarts) for `blok_worker_pool_*` gauges, and a probe on `LocalWorkerPool`
-  (a live worker per runtime) so `/ready` covers Node.js, Bun and Python as it covers the polyglot
-  languages.
+  capacity, waiters, restarts) for `blok_worker_pool_*` gauges.
 - `blok-store-sql` `store.rs`: time `pool.acquire()` in `conn()` into a wait histogram
   (`blok_db_pool_wait_ms`); `blok_sql_duration_ms` includes the wait today.
 - Journal: keep the incoming `traceparent` with a durable run, so its resumes stay in the caller's

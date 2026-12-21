@@ -40,7 +40,11 @@ fn manifest_basics() -> Value {
                 "modules": strings("The modules added: metrics, logging, tracing, alerting, dashboards."),
                 "stackTier": { "enum": ["lite", "full"], "description": "The tier of the stack module." },
                 "otlpEndpoint": string("Where traces go (OTEL_EXPORTER_OTLP_ENDPOINT wins)."),
-                "dashboardsBackend": { "enum": ["grafana", "blok"], "description": "Where the dashboards module writes the BLOK overview: grafana (observability/grafana/, the default) or blok (dashboards/blok-overview.json, drawn by Studio)." }
+                "dashboardsBackend": { "enum": ["grafana", "blok"], "description": "Where the dashboards module writes the BLOK overview: grafana (observability/grafana/, the default) or blok (dashboards/blok-overview.json, drawn by Studio)." },
+                "alerts": closed("How this app's alert rules differ from BLOK's (blokctl obs add alerting).", json!({
+                    "ignoreCodes": strings("Error codes that are answers of the business (card_declined), left out of the error rate."),
+                    "severity": map_of(string("The severity it alerts with."), "Another severity for a rule, by its name (BlokStepRetries).")
+                }), &[])
             }),
             &[],
         ),

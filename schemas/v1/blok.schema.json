@@ -205,6 +205,28 @@
       "additionalProperties": false,
       "description": "Opt-in observability modules (blokctl obs add).",
       "properties": {
+        "alerts": {
+          "additionalProperties": false,
+          "description": "How this app's alert rules differ from BLOK's (blokctl obs add alerting).",
+          "properties": {
+            "ignoreCodes": {
+              "description": "Error codes that are answers of the business (card_declined), left out of the error rate.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "severity": {
+              "additionalProperties": {
+                "description": "The severity it alerts with.",
+                "type": "string"
+              },
+              "description": "Another severity for a rule, by its name (BlokStepRetries).",
+              "type": "object"
+            }
+          },
+          "type": "object"
+        },
         "dashboardsBackend": {
           "description": "Where the dashboards module writes the BLOK overview: grafana (observability/grafana/, the default) or blok (dashboards/blok-overview.json, drawn by Studio).",
           "enum": [

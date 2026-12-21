@@ -87,6 +87,8 @@ pub struct HttpBinding {
     pub success: u16,
     pub status: BTreeMap<String, u16>,
     pub signature: Option<SignatureConfig>,
+    /// `signature` with the secret a rotation replaced (`<NAME>_PREVIOUS`), accepted too.
+    pub previous_signature: Option<SignatureConfig>,
     pub auth: Option<AuthPolicy>,
     /// Replays answers by `Idempotency-Key` (ADR 0028).
     pub idempotency: Option<IdempotencyPolicy>,
@@ -183,6 +185,14 @@ pub fn http_binding(
         None
     };
 
+    let previous_signature = http.signature.as_ref().and_then(|sig| {
+        let secret = env.get(&format!("{}_PREVIOUS", sig.secret))?;
+        (!secret.is_empty()).then(|| SignatureConfig {
+            secret: secret.clone(),
+            ..sig.clone()
+        })
+    });
+
     let idempotency = http
         .idempotency
         .as_ref()
@@ -190,6 +200,8 @@ pub fn http_binding(
             i.ttl_ms().map(|ttl_ms| IdempotencyPolicy {
                 required: i.required,
                 ttl_ms,
+                cookie: i.cookie.clone(),
+                retry_on: i.retry_on.clone(),
             })
         })
         .transpose()
@@ -209,6 +221,7 @@ pub fn http_binding(
         success: http.status.unwrap_or(200),
         status: http.errors.clone(),
         signature,
+        previous_signature,
         auth: http.auth.clone(),
         idempotency,
         rate_limit,
@@ -323,6 +336,7 @@ async fn answer_verified(
         Err(auth_err) => return refused(auth_err, binding, request, options).await,
     };
     if let Some(limited) = limit(binding, principal.as_ref(), options) {
+        crate::guard_metrics::count(binding, "rate_limited");
         return limited;
     }
     if header_first(&request.headers, "precognition") == Some("true") {
@@ -337,7 +351,7 @@ async fn answer_verified(
         Err(refused) => return invalid_form(refused, request, options),
     };
     let request = checked.as_ref().unwrap_or(request);
-    if let Some(policy) = binding.idempotency
+    if let Some(policy) = &binding.idempotency
         && let Some(ans) = answer_once(
             binding,
             policy,
@@ -348,6 +362,7 @@ async fn answer_verified(
         )
         .await
     {
+        crate::guard_metrics::count_keyed(binding, &ans);
         return ans;
     }
 
@@ -899,7 +914,10 @@ fn check_signature(
             }),
         ));
     };
-    if !verify_signature(sig, raw, &request.headers, options.clock.now_ms()) {
+    let now = options.clock.now_ms();
+    let signed = |sig: &SignatureConfig| verify_signature(sig, raw, &request.headers, now);
+    if !signed(sig) && !binding.previous_signature.as_ref().is_some_and(signed) {
+        crate::guard_metrics::count(binding, "invalid_signature");
         return Some(HttpAnswer::json(
             401,
             json!({
@@ -981,6 +999,7 @@ mod tests {
             success: 200,
             status: BTreeMap::new(),
             signature: None,
+            previous_signature: None,
             auth: None,
             idempotency: None,
             rate_limit: None,

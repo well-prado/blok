@@ -19,6 +19,14 @@ pub struct HttpIdempotency {
     /// How long the answer is kept after the request ends (`24h` when absent).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ttl: Option<String>,
+    /// The cookie of a session the app opens itself: an anonymous caller's keys are scoped by its
+    /// value, so nobody without that session is answered from the store.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cookie: Option<String>,
+    /// Error codes whose answer frees the key instead of being replayed: a retry with the same key
+    /// runs again. Only for errors that mean nothing was done (`refund_unavailable`, a 503).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retry_on: Vec<String>,
 }
 
 impl HttpIdempotency {

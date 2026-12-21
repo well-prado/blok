@@ -13,6 +13,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **A queued job that ends in failure is logged (CORE-30)** with its queue, id, code and message, or that
+  it went to the dead letters; before, `serve --workers` said nothing.
+- **An open run keeps its `Idempotency-Key` past `ttl` (CORE-3).** The interim 202 expired with the
+  `ttl`, so a retry sent a day into a longer run started a second one. The key is now held until the
+  run ends, and `ttl` counts from there.
+- **`/ready` covers Node.js, Bun and Python (CORE-12).** A new `interpreters` check needs a live worker
+  for each of them that a handler of the project uses, so a replica whose Bun is dead gets no traffic.
+- **Retention deletes finished queue jobs and dead leases (CORE-4).** A pass now removes completed
+  `blok_dispatch` rows enqueued before the age and `blok_leases` rows past their end.
 - **A refused SQL statement is not retried (BLOK-173).** A syntax error, an unknown column or
   type (SQLSTATE 42), a value the database cannot read and other statement errors fail a durable
   run at once; only a passing failure (connection lost or refused, pool timeout, deadlock or
@@ -38,6 +47,28 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **Webhooks that send the secret itself: `"scheme": "token"` (CORE-16).** `"signature": { "scheme":
+  "token", "secret": "ASAAS_WEBHOOK_TOKEN", "header": "asaas-access-token" }` compares the header (after
+  an optional `prefix`) in constant time and answers 401 before the run. It signs nothing, so the run
+  still reads the event again at its source. For every scheme, `<NAME>_PREVIOUS` in the environment is
+  accepted beside the secret, for a rotation with no lost delivery.
+- **`idempotency.cookie` and `idempotency.retryOn` (CORE-50, CORE-27).** `"cookie": "sid"` scopes the
+  keys of a caller BLOK did not sign in by the session cookie the app sets itself, so a stored answer
+  goes to that session only. `"retryOn": ["refund_unavailable"]` frees the key after an error that means
+  nothing was done, so the retry runs again; `blokctl check` wants each code in the trigger's `errors`.
+- **`blok_http_guards_total{route, outcome}` (CORE-8)** counts what a route's guards answered without a
+  new run: `replayed`, `key_in_use`, `key_reused`, `key_missing`, `rate_limited`, `invalid_signature`.
+- **Declared error codes are exported at 0 from boot (CORE-36)** in `blok_node_errors_total`, so
+  `increase()` sees the first failure of a node.
+- **`"effects": ["db.touch"]` (CORE-40)**: a `ctx.sql` write that may be lost or repeated without harm
+  (`last_used_at`) and does not make its run durable, so a read route can record it.
+- **`blokctl run --db <url>` (CORE-20)** runs a node or workflow once on that database (`DATABASE_URL`
+  when absent), journaled like a run of `serve`; so does `blokctl cloud run <app> -- blokctl run ..`.
+- **`BLOK_CRONS=off` (CORE-25)** keeps `--workers` (queues, durable runs) without firing crons, for a
+  test that runs a sweep itself or a replica that only takes jobs.
+- **blok.json `observability.alerts` (CORE-32)**: `"ignoreCodes": ["card_declined"]` leaves business
+  codes out of the error-rate alert and `"severity": { "BlokStepRetries": "critical" }` changes a rule's
+  severity, kept when `blokctl obs add` writes the rules again.
 - **`ctx.kv`: a key-value store with TTL, atomic counters and publish (CLOUD-17, ADR 0050 in the
   BLOK Cloud repository).** A node that declares `"effects": ["kv"]` (`["kv.read"]`: `get` only,
   and its runs need no journal) gets `ctx.kv` in Node.js, Bun and Python handlers: `get(key,
@@ -244,6 +275,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Upgrade
 
+- `blokctl run` now uses `DATABASE_URL` when it is set, as `serve` and `migrate` do; unset it (or pass
+  `--db .blok/dev.sqlite`) to run on the dev database.
 - Apps with `@blok/auth` get migration `blok_auth_3_4.sql` (the provider's tables) on
   `blokctl upgrade`; it only adds tables. `--with provider` is opt-in.
 

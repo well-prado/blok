@@ -22,6 +22,73 @@ pub struct ProjectObservabilityConfig {
     /// Where the `dashboards` module's dashboards go: `grafana` (absent) or `blok` (Studio).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dashboards_backend: Option<String>,
+    /// How this app's alert rules differ from BLOK's.
+    #[serde(default, skip_serializing_if = "AlertTuning::is_empty")]
+    pub alerts: AlertTuning,
+}
+
+/// `"alerts": { "ignoreCodes": ["card_declined"], "severity": { "BlokStepRetries": "critical" } }`:
+/// kept in blok.json, so writing the rules again (`blokctl obs add`, `upgrade`) keeps them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlertTuning {
+    /// Error codes that are answers of the business, not failures: left out of the error rate.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub ignore_codes: BTreeSet<String>,
+    /// Another severity for a rule, by its name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub severity: BTreeMap<String, String>,
+}
+
+impl AlertTuning {
+    pub fn is_empty(&self) -> bool {
+        self.ignore_codes.is_empty() && self.severity.is_empty()
+    }
+
+    /// `expr` without the ignored codes: `{status="error"}` counts only the others.
+    pub fn expr(&self, expr: &str) -> String {
+        if self.ignore_codes.is_empty() {
+            return expr.to_owned();
+        }
+        let codes: Vec<&str> = self.ignore_codes.iter().map(String::as_str).collect();
+        let kept = format!("{{status=\"error\",code!~\"{}\"}}", codes.join("|"));
+        expr.replace("{status=\"error\"}", &kept)
+    }
+
+    /// The severity of the rule `alert`, `usual` unless the app gives another.
+    pub fn severity<'a>(&'a self, alert: &str, usual: &'a str) -> &'a str {
+        self.severity.get(alert).map_or(usual, String::as_str)
+    }
+
+    /// Refuses a code or severity that is not a plain word, and a rule not in `rules`: a typo
+    /// would silently leave the rule as it was.
+    pub fn check(&self, rules: &[&str]) -> Result<(), BlokError> {
+        let word = |s: &str| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        };
+        let refuse = |message: String| Err(BlokError::invalid_input(message, "cli.obs"));
+        if let Some(bad) = self.ignore_codes.iter().find(|c| !word(c)) {
+            return refuse(format!(
+                "blok.json observability.alerts.ignoreCodes: \"{bad}\" is not an error code."
+            ));
+        }
+        for (alert, severity) in &self.severity {
+            if !rules.contains(&alert.as_str()) {
+                return refuse(format!(
+                    "blok.json observability.alerts.severity: no rule is named \"{alert}\". The rules: {}.",
+                    rules.join(", ")
+                ));
+            }
+            if !word(severity) {
+                return refuse(format!(
+                    "blok.json observability.alerts.severity.{alert}: \"{severity}\" is not one word."
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl ProjectObservabilityConfig {
@@ -30,6 +97,7 @@ impl ProjectObservabilityConfig {
             && self.stack_tier.is_none()
             && self.otlp_endpoint.is_none()
             && self.dashboards_backend.is_none()
+            && self.alerts.is_empty()
     }
 
     pub fn has(&self, module_id: &str) -> bool {

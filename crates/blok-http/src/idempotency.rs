@@ -27,12 +27,20 @@ pub const IDEMPOTENCY_HEADER: &str = "idempotency-key";
 pub const REPLAYED_HEADER: &str = "idempotent-replayed";
 /// How long a claim whose run has not started is left to its request before a retry takes it over.
 pub const CLAIM_GRACE_MS: u64 = 60_000;
+/// How long the 202 of an open run holds its key. `ttl` counts from the run's end: with it, a retry
+/// a day into a longer run took the key again and started a second one (CORE-3). A year bounds the
+/// row of a run nobody asks about any more.
+const OPEN_RUN_MS: u64 = 365 * 24 * 60 * 60 * 1_000;
 
 /// What a route's trigger asks: whether the header is required, and how long answers are kept.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IdempotencyPolicy {
     pub required: bool,
     pub ttl_ms: u64,
+    /// The cookie whose value scopes an anonymous caller's keys.
+    pub cookie: Option<String>,
+    /// Error codes whose answer frees the key, so a retry with it runs again.
+    pub retry_on: Vec<String>,
 }
 
 /// Where one key's record lives.
@@ -41,7 +49,8 @@ pub struct KeySlot {
     pub workflow: String,
     /// The route, as `POST /checkout/:id/pay`.
     pub route: String,
-    /// The client's key, then the caller's tenant and subject, each after a newline.
+    /// The client's key, then the caller's tenant and subject (or, for an anonymous caller of a route
+    /// with `idempotency.cookie`, a hash of that cookie), each after a newline.
     pub key: String,
 }
 
@@ -114,7 +123,7 @@ pub fn validate_idempotency_bindings(
 /// Answers a request on a route with `idempotency`; `None` when it carries no key and needs none.
 pub(crate) async fn answer_once(
     binding: &HttpBinding,
-    policy: IdempotencyPolicy,
+    policy: &IdempotencyPolicy,
     engine: &Engine,
     request: &HttpRequest,
     options: &AnswerOptions,
@@ -156,7 +165,7 @@ pub(crate) async fn answer_once(
 /// One keyed request on its way through.
 struct Once<'a> {
     binding: &'a HttpBinding,
-    policy: IdempotencyPolicy,
+    policy: &'a IdempotencyPolicy,
     engine: &'a Engine,
     request: &'a HttpRequest,
     options: &'a AnswerOptions,
@@ -170,7 +179,7 @@ impl<'a> Once<'a> {
     #[allow(clippy::too_many_arguments)]
     fn new(
         binding: &'a HttpBinding,
-        policy: IdempotencyPolicy,
+        policy: &'a IdempotencyPolicy,
         engine: &'a Engine,
         request: &'a HttpRequest,
         options: &'a AnswerOptions,
@@ -180,7 +189,17 @@ impl<'a> Once<'a> {
     ) -> Self {
         let route = format!("{} {}", binding.method.as_str(), binding.path);
         let tenant = principal.and_then(|p| p.tenant_id.as_deref()).unwrap_or("");
-        let subject = principal.map_or("", |p| p.subject.as_str());
+        let session = policy
+            .cookie
+            .as_deref()
+            .filter(|_| principal.is_none())
+            .and_then(|name| {
+                let cookies = crate::handler::request_cookies(request);
+                let value = cookies.get(name)?.as_str()?;
+                Some(format!("cookie:{}", sha256_hex(value.as_bytes())))
+            });
+        let subject =
+            principal.map_or_else(|| session.as_deref().unwrap_or(""), |p| p.subject.as_str());
         Self {
             run_key: format!("{route} {key} {tenant}/{subject}"),
             slot: KeySlot {
@@ -240,7 +259,10 @@ impl<'a> Once<'a> {
             },
             Ok(Some(run)) => {
                 let ans = answer_of_run(self.binding, &run, self.request, self.options);
-                self.settle(&held, held_text, &ans).await;
+                let failed = (run.status != RunStatus::Completed)
+                    .then(|| error_of_text(run.error.as_deref()).code);
+                self.settle_or_free(&held, held_text, failed.as_deref(), &ans)
+                    .await;
                 replayed(ans)
             }
             Ok(None) if self.options.clock.now_ms() < held.at_ms + CLAIM_GRACE_MS => {
@@ -285,10 +307,11 @@ impl<'a> Once<'a> {
                             ..record.clone()
                         },
                         text,
+                        OPEN_RUN_MS,
                     )
                     .await;
                 } else {
-                    self.after_error(record, text, &ans).await;
+                    self.after_error(record, text, &err.code, &ans).await;
                 }
                 ans
             }
@@ -296,19 +319,37 @@ impl<'a> Once<'a> {
     }
 
     /// A failed run's answer is final; a run retried later keeps the key; nothing run frees it.
-    async fn after_error(&self, record: &Record, text: &str, ans: &HttpAnswer) {
+    async fn after_error(&self, record: &Record, text: &str, code: &str, ans: &HttpAnswer) {
         if self.options.runs.is_none() {
-            return self.settle(record, text, ans).await;
+            return self.settle_or_free(record, text, Some(code), ans).await;
         }
         match self.run_of(&record.run_id).await {
             Ok(Some(run)) if is_open(run.status) => {}
-            Ok(Some(_)) => self.settle(record, text, ans).await,
-            Ok(None) => {
-                if let Err(err) = self.keys.release(&self.slot, text).await {
-                    self.log_store(&err);
-                }
+            Ok(Some(_)) => {
+                self.settle_or_free(record, text, Some(code), ans).await;
             }
+            Ok(None) => self.free(text).await,
             Err(err) => self.log_store(&err),
+        }
+    }
+
+    /// Keeps the answer of a run that is over, unless it failed with a code of `retryOn`.
+    async fn settle_or_free(
+        &self,
+        record: &Record,
+        text: &str,
+        code: Option<&str>,
+        ans: &HttpAnswer,
+    ) {
+        if code.is_some_and(|code| self.policy.retry_on.iter().any(|c| c == code)) {
+            return self.free(text).await;
+        }
+        self.settle(record, text, ans).await;
+    }
+
+    async fn free(&self, text: &str) {
+        if let Err(err) = self.keys.release(&self.slot, text).await {
+            self.log_store(&err);
         }
     }
 
@@ -320,20 +361,17 @@ impl<'a> Once<'a> {
                 ..record.clone()
             },
             text,
+            self.policy.ttl_ms,
         )
         .await;
     }
 
-    /// Replaces the record `text` with `next`, kept `ttl` from now.
-    async fn store(&self, next: Record, text: &str) {
+    /// Replaces the record `text` with `next`, kept `keep_ms` from now.
+    async fn store(&self, next: Record, text: &str, keep_ms: u64) {
         let Ok(next_text) = serde_json::to_string(&next) else {
             return;
         };
-        let expires = self
-            .options
-            .clock
-            .now_ms()
-            .saturating_add(self.policy.ttl_ms);
+        let expires = self.options.clock.now_ms().saturating_add(keep_ms);
         // A failed write loses nothing: a retry finds the run over and settles the key then.
         if let Err(err) = self
             .keys
@@ -420,7 +458,11 @@ impl StoredAnswer {
 fn fingerprint(request: &HttpRequest) -> String {
     let parts = [&request.params, &request.query, &request.body];
     let bytes = serde_json::to_vec(&parts).unwrap_or_default();
-    Sha256::digest(&bytes)
+    sha256_hex(&bytes)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
         .iter()
         .fold(String::with_capacity(64), |mut hex, b| {
             hex.push(char::from(b"0123456789abcdef"[usize::from(b >> 4)]));

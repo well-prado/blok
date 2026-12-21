@@ -32,7 +32,7 @@ static TOOL_NAME_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// The only effects a `transaction` block allows: a rollback undoes nothing else (ADR 0027).
-const TRANSACTIONAL_EFFECTS: &[&str] = &["db", "db.read"];
+const TRANSACTIONAL_EFFECTS: &[&str] = &["db", "db.read", "db.touch"];
 
 /// Summary shape of a node or sub-workflow consulted by the static checker.
 #[derive(Debug, Clone, Default)]
@@ -1485,6 +1485,13 @@ impl<'a> WorkflowChecker<'a> {
                 ));
             }
         }
+        for code in http.idempotency.iter().flat_map(|i| &i.retry_on) {
+            if !http.errors.contains_key(code) {
+                self.problems.push(format!(
+                    "The trigger's idempotency.retryOn names \"{code}\", which its errors do not. Give \"{code}\" a status there, or take it out."
+                ));
+            }
+        }
         if let Some(status) = http.status
             && !(200..=299).contains(&status)
         {
@@ -1499,12 +1506,17 @@ impl<'a> WorkflowChecker<'a> {
                         .to_owned(),
                 );
             }
-            if sig.scheme == SignatureScheme::Hmac && sig.header.as_deref().unwrap_or("").is_empty()
+            let scheme = match sig.scheme {
+                SignatureScheme::Hmac => Some("hmac"),
+                SignatureScheme::Token => Some("token"),
+                _ => None,
+            };
+            if let Some(scheme) = scheme
+                && sig.header.as_deref().unwrap_or("").is_empty()
             {
-                self.problems.push(
-                    "A signature with the scheme \"hmac\" needs \"header\": the header that carries the signature."
-                        .to_owned(),
-                );
+                self.problems.push(format!(
+                    "A signature with the scheme \"{scheme}\" needs \"header\": the header that carries it."
+                ));
             }
         }
     }

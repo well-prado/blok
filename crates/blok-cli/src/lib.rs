@@ -276,6 +276,11 @@ pub enum Command {
         input: String,
         #[arg(long)]
         run_id: Option<String>,
+        /// Run it on this database (defaults to `DATABASE_URL`), journaled as a run of `blokctl
+        /// serve` there: an operator's one-off sweep against the served app. Without one, on
+        /// `.blok/dev.sqlite` and not journaled.
+        #[arg(long)]
+        db: Option<String>,
     },
     /// Start the local Blok 3 development server (HTTP triggers, `OpenAPI`, MCP, Studio UI, SQLite persistence).
     Dev {
@@ -1750,7 +1755,12 @@ async fn dispatch_run(
             )
             .await
         }
-        Command::Run { id, input, run_id } => cmd_run(dir, &id, &input, run_id, probe).await,
+        Command::Run {
+            id,
+            input,
+            run_id,
+            db,
+        } => cmd_run(dir, &id, &input, run_id, db.as_deref(), probe).await,
         Command::Prove {
             filters,
             update,

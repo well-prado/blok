@@ -22,7 +22,9 @@ pub(crate) fn http_trigger_props() -> Value {
             "Replays the first answer to a retry with the same Idempotency-Key header (ADR 0028). A route that moves money sets required.",
             json!({
                 "required": boolean("A request without the Idempotency-Key header is refused with 400."),
-                "ttl": duration("How long the answer is kept after the request ends (24h when absent).")
+                "ttl": duration("How long the answer is kept after the request ends (24h when absent)."),
+                "cookie": string("The cookie of a session the app opens itself (sid): an anonymous caller's keys are scoped by its value, so a stored answer goes only to that session. A caller BLOK signed in is scoped by its subject anyway."),
+                "retryOn": strings("Error codes, each one in this trigger's errors, whose answer frees the key: a retry with the same key runs again instead of getting the stored error (a 503 the caller should try again). Only for errors that mean nothing was done.")
             }),
             &[],
         ),
@@ -34,11 +36,11 @@ fn signature() -> Value {
     closed(
         "Checks a webhook's signature before the run; a request that fails it answers 401.",
         json!({
-            "scheme": { "enum": ["standard", "stripe", "github", "hmac", "blok"], "description": "How the sender signs: Standard Webhooks, Stripe, GitHub, a plain HMAC of the body, or another BLOK app's @blok/webhooks delivery (x-blok-signature)." },
-            "secret": string("The name of the environment variable holding the signing secret (never the secret itself)."),
-            "header": string("With the hmac scheme: the header carrying the signature."),
+            "scheme": { "enum": ["standard", "stripe", "github", "hmac", "token", "blok"], "description": "How the sender signs: Standard Webhooks, Stripe, GitHub, a plain HMAC of the body, the shared secret itself in a header (token: Asaas and most Brazilian PSPs; it signs nothing, so read the event again at its source), or another BLOK app's @blok/webhooks delivery (x-blok-signature)." },
+            "secret": string("The name of the environment variable holding the signing secret (never the secret itself). While <NAME>_PREVIOUS is set too, its value is accepted beside it, for a rotation."),
+            "header": string("With the hmac scheme: the header carrying the signature; with token: the header carrying the secret."),
             "encoding": { "enum": ["hex", "base64"], "description": "With the hmac scheme: how the signature is encoded (hex when absent)." },
-            "prefix": string("With the hmac scheme: a prefix before the signature in its header (sha256=).")
+            "prefix": string("With the hmac or token scheme: what comes before the signature or the secret in its header (sha256=, Bearer ).")
         }),
         &["scheme", "secret"],
     )

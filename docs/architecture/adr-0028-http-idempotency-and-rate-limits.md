@@ -188,5 +188,14 @@ SQLite file (WAL) and Postgres on localhost.
   { required: true }, rateLimit: { limit: 10, per: "1m" } })` and `mcp({ rateLimit: { .. } })`, or
   `#[workflow(http = "POST /pay", idempotency(required = true), rate_limit(limit = 10, per = "1m"))]`
   and `mcp(rate_limit(..), idempotent = true)` (TypeScript: `mcp({ rateLimit: { .. }, idempotent: true })`).
-- Not done: a cluster-wide rate limit, `RateLimit-*` headers, metrics for replays, 409s and 429s (they are
-  not logged either, so an attack does not flood the log).
+- What a guard answers without a new run is counted in `blok_http_guards_total{route, outcome}`
+  (`replayed`, `key_in_use`, `key_reused`, `key_missing`, `rate_limited`, `invalid_signature`); it is not
+  logged, so an attack does not flood the log.
+- The 202 of an open run holds its key until the run ends, however long that takes: `ttl` counts from the
+  end. Before, a run open for longer than `ttl` lost its key and a retry started a second one.
+- `idempotency.cookie: "sid"` scopes an anonymous caller's keys by a hash of that cookie, for an app that
+  opens its own session: without it every anonymous caller shares one scope, and a stored answer goes to
+  whoever sends the same key and body.
+- `idempotency.retryOn: ["refund_unavailable"]` frees the key when the run fails with one of those codes, so
+  "try again later" does not need a new key. Only for errors that mean nothing was done.
+- Not done: a cluster-wide rate limit and `RateLimit-*` headers.

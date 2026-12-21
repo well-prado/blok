@@ -2,6 +2,7 @@
 //!
 //! Shared across Axum (`blok-server`), Fastify/Hono/Express (`blok-napi`), and `FastAPI` (`blok-pyo3`).
 
+pub mod guard_metrics;
 pub mod handler;
 pub mod idempotency;
 pub mod inertia;

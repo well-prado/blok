@@ -45,6 +45,9 @@ The project's manifest at its root: its name, the BLOK release it is on, its run
 | `isolation` | `"warn"` \| `"strict"` \| `"off"` |  | What blokctl check does with an import that leaves its node's folder without being declared in uses: warn (the default), strict (fails the check) or off. |
 | `name` | string | yes | The app's name (BLOK Cloud names the app after it). |
 | `observability` | object |  | Opt-in observability modules (blokctl obs add). |
+| `observability.alerts` | object |  | How this app's alert rules differ from BLOK's (blokctl obs add alerting). |
+| `observability.alerts.ignoreCodes` | array of string |  | Error codes that are answers of the business (card_declined), left out of the error rate. |
+| `observability.alerts.severity` | map of string |  | Another severity for a rule, by its name (BlokStepRetries). |
 | `observability.dashboardsBackend` | `"grafana"` \| `"blok"` |  | Where the dashboards module writes the BLOK overview: grafana (observability/grafana/, the default) or blok (dashboards/blok-overview.json, drawn by Studio). |
 | `observability.modules` | array of string |  | The modules added: metrics, logging, tracing, alerting, dashboards. |
 | `observability.otlpEndpoint` | string |  | Where traces go (OTEL_EXPORTER_OTLP_ENDPOINT wins). |

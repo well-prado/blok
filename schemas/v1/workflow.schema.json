@@ -441,9 +441,20 @@
               "additionalProperties": false,
               "description": "Replays the first answer to a retry with the same Idempotency-Key header (ADR 0028). A route that moves money sets required.",
               "properties": {
+                "cookie": {
+                  "description": "The cookie of a session the app opens itself (sid): an anonymous caller's keys are scoped by its value, so a stored answer goes only to that session. A caller BLOK signed in is scoped by its subject anyway.",
+                  "type": "string"
+                },
                 "required": {
                   "description": "A request without the Idempotency-Key header is refused with 400.",
                   "type": "boolean"
+                },
+                "retryOn": {
+                  "description": "Error codes, each one in this trigger's errors, whose answer frees the key: a retry with the same key runs again instead of getting the stored error (a 503 the caller should try again). Only for errors that mean nothing was done.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
                 },
                 "ttl": {
                   "description": "How long the answer is kept after the request ends (24h when absent).",
@@ -512,25 +523,26 @@
                   ]
                 },
                 "header": {
-                  "description": "With the hmac scheme: the header carrying the signature.",
+                  "description": "With the hmac scheme: the header carrying the signature; with token: the header carrying the secret.",
                   "type": "string"
                 },
                 "prefix": {
-                  "description": "With the hmac scheme: a prefix before the signature in its header (sha256=).",
+                  "description": "With the hmac or token scheme: what comes before the signature or the secret in its header (sha256=, Bearer ).",
                   "type": "string"
                 },
                 "scheme": {
-                  "description": "How the sender signs: Standard Webhooks, Stripe, GitHub, a plain HMAC of the body, or another BLOK app's @blok/webhooks delivery (x-blok-signature).",
+                  "description": "How the sender signs: Standard Webhooks, Stripe, GitHub, a plain HMAC of the body, the shared secret itself in a header (token: Asaas and most Brazilian PSPs; it signs nothing, so read the event again at its source), or another BLOK app's @blok/webhooks delivery (x-blok-signature).",
                   "enum": [
                     "standard",
                     "stripe",
                     "github",
                     "hmac",
+                    "token",
                     "blok"
                   ]
                 },
                 "secret": {
-                  "description": "The name of the environment variable holding the signing secret (never the secret itself).",
+                  "description": "The name of the environment variable holding the signing secret (never the secret itself). While <NAME>_PREVIOUS is set too, its value is accepted beside it, for a rotation.",
                   "type": "string"
                 }
               },

@@ -5,7 +5,7 @@
 //! pool, the workers) is read by collectors at scrape time, off the request path. `blok-server`
 //! mounts `/metrics` only when the project enables the `metrics` module (`blokctl obs add metrics`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -73,6 +73,9 @@ struct MetricsState {
     node_calls: BTreeMap<Key<2>, u64>,
     /// node, code.
     node_errors: BTreeMap<Key<2>, u64>,
+    /// The (node, code) pairs the contracts declare, exported at 0 until one happens. Apart from
+    /// `node_errors`, so a project with many declared codes never fills its `MAX_SERIES`.
+    declared_errors: BTreeSet<Key<2>>,
     /// op (`run` | `read`), status.
     sql_ms: BTreeMap<Key<2>, Histogram>,
 }
@@ -158,9 +161,21 @@ impl PrometheusMetricsRegistry {
             "HTTP requests being answered now.",
         )
         .sample(&[], in_flight);
+        write_guards(&mut out, svc);
         let state = lock(&self.state);
         write_state(&mut out, svc, &state);
         out
+    }
+
+    /// Exports each `(node, code)` a contract declares at 0 from boot. A series born at its first
+    /// error has no earlier value, so `increase()` misses that first failure (CORE-36).
+    /// Replaces the pairs of an earlier call, so a hot reload drops the nodes it removed.
+    pub fn declare_node_errors<'a>(&self, declared: impl IntoIterator<Item = (&'a str, &'a str)>) {
+        lock(&self.state).declared_errors = declared
+            .into_iter()
+            .map(|(node, code)| [node.to_owned(), code.to_owned()])
+            .take(MAX_SERIES)
+            .collect();
     }
 
     /// Every family: the span-recorded ones, then each collector's (one that fails or takes longer
@@ -231,6 +246,25 @@ fn step_name(key: Option<&str>) -> &str {
     }
 }
 
+/// Requests a route's guards answered without a new run (`blok_http::guard_metrics`).
+fn write_guards(out: &mut String, svc: &str) {
+    let counts = blok_http::guard_metrics::guard_counts();
+    if counts.is_empty() {
+        return;
+    }
+    let mut family = Family::new(
+        out,
+        svc,
+        "blok_http_guards_total",
+        "counter",
+        "Requests a route's guard answered: replayed, key_in_use, key_reused, key_missing, rate_limited, invalid_signature.",
+    );
+    for (route, outcome, count) in &counts {
+        #[allow(clippy::cast_precision_loss)]
+        family.sample(&[("route", route), ("outcome", outcome)], *count as f64);
+    }
+}
+
 fn write_state(out: &mut String, svc: &str, state: &MetricsState) {
     write_counter(
         out,
@@ -279,12 +313,18 @@ fn write_state(out: &mut String, svc: &str, state: &MetricsState) {
         ["node", "status"],
         &state.node_calls,
     );
+    let mut errors: BTreeMap<Key<2>, u64> = state
+        .declared_errors
+        .iter()
+        .map(|key| (key.clone(), 0))
+        .collect();
+    errors.extend(state.node_errors.iter().map(|(k, n)| (k.clone(), *n)));
     write_counter(
         out,
         svc,
         ("blok_node_errors_total", "Node errors by error code."),
         ["node", "code"],
-        &state.node_errors,
+        &errors,
     );
     write_histogram(
         out,
@@ -595,6 +635,30 @@ mod tests {
         ] {
             assert!(text.contains(line), "missing {line} in\n{text}");
         }
+    }
+
+    #[test]
+    fn declared_errors_are_zero_until_they_happen_and_stay_out_of_the_cap() {
+        let reg = PrometheusMetricsRegistry::new("gw");
+        reg.declare_node_errors([("old/node@1", "gone")]);
+        reg.declare_node_errors([
+            ("psp/charge@1", "card_declined"),
+            ("psp/charge@1", "timeout"),
+        ]);
+        reg.record(Span {
+            ok: false,
+            error: Some("card_declined".to_owned()),
+            ..span(UnitKind::Node, "psp/charge@1", Some("pay"), Some("charge"))
+        });
+        let text = reg.render_prometheus();
+        for line in [
+            r#"blok_node_errors_total{service="gw",node="psp/charge@1",code="card_declined"} 1"#,
+            r#"blok_node_errors_total{service="gw",node="psp/charge@1",code="timeout"} 0"#,
+        ] {
+            assert!(text.contains(line), "missing {line} in\n{text}");
+        }
+        assert!(!text.contains("old/node@1"), "{text}");
+        assert_eq!(lock(&reg.state).node_errors.len(), 1);
     }
 
     #[test]
