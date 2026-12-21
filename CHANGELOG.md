@@ -15,6 +15,14 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 - **A list field sent as `null` stays `null` (BLOK-221).** A body or query field whose schema is
   `["array", "null"]` became `[null]` and the request was refused with 422.
+- **BLOK runs on Windows (BLOK-42).** Projects open their SQLite files (`sqlite://C:\...` was read
+  as a host and a port), tools that ship as `.bat` or `.cmd` are found (`kotlinc`, `mix`,
+  `composer`, `az`), and Java and Kotlin nodes get a `;` class path. A Windows job in CI builds
+  `blokctl` and takes one app in ten languages through check, test, dev and serve.
+- **`blokctl check` refuses an http path without a leading `/` (BLOK-42)**, which made `serve`
+  panic at boot.
+- **`blokctl` builds on Windows again (BLOK-42).** `blokctl agent`, which runs a Linux host of BLOK
+  Cloud, is left out of the Windows binary.
 - **`blokctl cloud verify` accepts workflow tests (BLOK-217).** A `<wf>.test.json` beside its
   workflow no longer makes the folder "not a BLOK app".
 - **A refused SQL statement is not retried (BLOK-173).** A syntax error, an unknown column or
@@ -287,6 +295,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `sql_busy` too.
 
 ### Internal
+
+- **BLOK against NestJS, Laravel, Temporal and Inngest (BLOK-51).** `docs/benchmarks/comparison.md`: the
+  same API and the same durable workflow, with throughput, latency, memory and lines of code
+  (`bench/compare`).
 
 - **Plane on BLOK against the official Plane, in memory (BLOK-52).** `docs/benchmarks/plane-ram.md`: the
   same web app and work in 184 MiB and 2 containers against 1278 MiB and 12 (`bench/plane-ram`).

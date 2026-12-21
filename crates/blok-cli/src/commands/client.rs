@@ -293,6 +293,7 @@ fn restore_build(project_dir: &Path) {
 
 /// SIGTERM to the whole group `child` leads, then a kill once 3 s have passed. Where there is
 /// no `kill` to send it (debian:trixie-slim has none), the kill comes at once.
+#[cfg_attr(not(unix), allow(unused_mut))]
 pub(crate) async fn stop_group(mut child: tokio::process::Child) {
     #[cfg(unix)]
     if let Some(pid) = child.id() {
