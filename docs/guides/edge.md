@@ -35,6 +35,7 @@ Both are built on the `blok-router` crate; nothing of it enters the engine.
 | `static` | `{ "dir" }`: files a `GET`/`HEAD` gets from the edge before the app is asked. |
 | `listen`, `httpsPort`, `httpPort` | Where the edge listens: `0.0.0.0`, `443` and `80` by default. Use high ports to try it without root. |
 | `maxRequestBody` | Largest request body in bytes (413 past it). |
+| `compress` | `false` turns off gzip and brotli (see [Compression and files](#compression-and-files)). |
 | `drainTimeout` | How long a stopping edge lets requests in flight finish (`30s`). |
 
 `blokctl serve --port 8080` then listens on `:8080` for the app itself (bind it to `127.0.0.1`
@@ -84,13 +85,26 @@ blokctl edge --config edge.json           # serve until SIGTERM or Ctrl-C, then 
 - `listen`: `https` (TLS), `http` (redirects to `https` when there is an `https` listener,
   otherwise proxies) and `admin`. Absent, `https` is `0.0.0.0:443` and `http` `0.0.0.0:80`.
 - `routes`: each with `hosts` and `upstreams` (`host:port`, round robin; one that refuses a
-  connection is skipped for a few seconds), an optional `static` folder and `maxRequestBody`. A
-  route with only a `static` folder answers 404 for a path that names no file.
+  connection is skipped for a few seconds), an optional `static` folder, `maxRequestBody` and
+  `compress`. A route with only a `static` folder answers 404 for a path that names no file.
 - `certs`, `acme`, `drainTimeout`: as in `blok.json`, paths relative to the file.
 - `trustedProxies`: load balancers in front of the edge whose `X-Forwarded-For` chain is kept.
 
 The file is the schema [`schemas/v1/edge.schema.json`](../../schemas/v1/edge.schema.json)
 ([reference](../reference/edge.md)).
+
+### Compression and files
+
+Text-like responses of 512 bytes or more (HTML, CSS, JavaScript, JSON, XML, SVG, WebAssembly) are
+sent as brotli or gzip, by the client's `Accept-Encoding`, whether they come from the folder or from
+an upstream. A streamed response stays streamed. Left as they are: a response its upstream already
+encoded (`blokctl serve` compresses its own), `text/event-stream`, a `206`, and one marked
+`Cache-Control: no-transform`. `"compress": false` on a route turns it off, for example for pages
+that echo user input next to a secret (the BREACH attack).
+
+A file from a `static` folder carries an `ETag` and `Last-Modified`, so a client that has it gets
+`304`, and answers one `Range` per request with `206` (`416` past the end), which video players and
+resumed downloads need.
 
 ### Changing the configuration
 

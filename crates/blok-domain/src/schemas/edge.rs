@@ -47,7 +47,8 @@ fn route() -> Value {
             "hosts": strings("Hostnames routed to this app (exact names)."),
             "upstreams": strings("The app's listeners as host:port, used in round robin; one that refuses connections is skipped for a while."),
             "static": static_files(),
-            "maxRequestBody": max_body()
+            "maxRequestBody": max_body(),
+            "compress": compress()
         }),
         &["hosts"],
     )
@@ -63,6 +64,10 @@ pub(crate) fn static_files() -> Value {
 
 pub(crate) fn max_body() -> Value {
     json!({ "type": "integer", "minimum": 0, "description": "Largest request body in bytes: a larger one gets 413." })
+}
+
+fn compress() -> Value {
+    json!({ "type": "boolean", "description": "gzip or brotli by Accept-Encoding for text-like responses of 512 bytes or more, from the folder and from the upstreams (true when absent). Never one already encoded, text/event-stream, a 206 or Cache-Control: no-transform." })
 }
 
 pub(crate) fn certs() -> Value {
@@ -104,6 +109,7 @@ pub(crate) fn project_edge() -> Value {
             "acme": acme(),
             "static": static_files(),
             "maxRequestBody": max_body(),
+            "compress": compress(),
             "drainTimeout": duration("How long a stopping edge lets requests in flight finish: 30s when absent.")
         }),
         &["domains"],
