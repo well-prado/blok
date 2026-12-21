@@ -111,6 +111,24 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **`@blok/notifications` 4.0.0 (ADR 0042, BLOK-86).** Notifications that reach each user on the
+  channels they accepted per type: `notifications/send@1` resolves in-app, e-mail, SMS, push and
+  chat from the user's choice for the type, then for every type, then the app's default, then the
+  block's (in-app and e-mail on), records the notification with one delivery row per channel and
+  answers each channel's outcome (idempotent by key, by default the step's `ctx.stepKey`);
+  `notifications/preferences@1` reads and writes choices (`GET`/`PUT /notifications/preferences`,
+  admins `PUT /notifications/defaults`); `notifications/inbox@1` pages the caller's in-app inbox
+  and marks it read (`GET /notifications`, `POST /notifications/read`). `POST /notifications`
+  (`workflows/notifications/notify@1`, also callable as a step) hands each accepted channel to
+  `workflows/notifications/deliver-<channel>@1`, which renders the message: the app adds the step
+  that sends it with its provider and `notifications/record-delivery@1`. No provider is built in.
+- **`@blok/privacy` 1.0.0 (ADR 0042, BLOK-85).** LGPD/GDPR data-subject rights:
+  `privacy/consent-record@1` (insert-only consent history per subject and purpose),
+  `privacy/export@1` (every mapped row of a subject in one JSON document) and `privacy/erase@1`
+  (delete, anonymize or keep per table in one transaction, with a receipt in
+  `blok_privacy_requests`; idempotent). The app lists its tables in `blok_privacy_map` with its
+  own migrations, never from a request; identifiers are checked and quoted, values bound. The erase
+  and export workflows append to `@blok/audit` by the subject's SHA-256: add both blocks.
 - **`@blok/ledger` 1.0.0 (ADR 0042, BLOK-84).** A double-entry ledger in the project database:
   `ledger/post@1` (lines summing to zero per currency, idempotent by key, optional per-line
   `floor` checked atomically against the available balance), `ledger/balance@1` (balance, held,
@@ -150,6 +168,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Upgrade
 
+- `blokctl upgrade block @blok/notifications` (3.0.0 to 4.0.0) adds
+  `migrations/NNNN_blok_notifications_2.sql` (new tables only: `blok_notifications` keeps every
+  row) and the new nodes, workflows and templates; `notifications/dispatch@1` and `POST
+  /notifications/send` are unchanged. Apply it (`blokctl migrate up` or the next boot), then add
+  each channel's send step in `workflows/v1/notifications/deliver-<channel>/`. The `memory`
+  adapter keeps the 3.x files only.
 - Run `blokctl upgrade block @blok/<billing|notifications|webhooks|teams>`: it adds the block's
   migration; the next `dev`/`serve` boot (or `blokctl migrate up`) applies it. It creates the tables
   `IF NOT EXISTS`, so tables a 2.x handler already made keep every row.

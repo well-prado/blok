@@ -31,7 +31,7 @@ contracts, starter executable handlers, and checked workflows straight into your
 |---|---|---|---|---|
 | `@blok/auth` | `blokctl add block @blok/auth --db sql` | `auth/verify-credentials@1`, `auth/profile@1` | `POST /auth/login` (401 on `invalid_credentials`), `GET /auth/me` (`auth: required`) | `memory`, `sql`, `drizzle` |
 | `@blok/billing` | `blokctl add block @blok/billing --db sql` | `billing/record-invoice@1` | `POST /billing/checkout` (201) | `memory`, `sql` |
-| `@blok/notifications` | `blokctl add block @blok/notifications --db sql` | `notifications/dispatch@1` | `POST /notifications/send` (202) | `memory`, `sql` |
+| `@blok/notifications` | `blokctl add block @blok/notifications --db sql` | `notifications/send@1`, `notifications/preferences@1`, `notifications/inbox@1`, `notifications/record-delivery@1` (3.x `notifications/dispatch@1` kept) | `POST /notifications` (admin; `workflows/notifications/notify@1` as a step), `GET /notifications`, `POST /notifications/read`, `GET`/`PUT /notifications/preferences`, `PUT /notifications/defaults`, `POST /notifications/send` (3.x); the app sends each channel in `workflows/notifications/deliver-<channel>@1` | `sql` (`memory`: 3.x only) |
 | `@blok/storage` | `blokctl add block @blok/storage --db s3` | `storage/presign-upload@1` | `POST /storage/presign` (200) | `s3`, `r2`, `local` |
 | `@blok/queue` | `blokctl add block @blok/queue --db sql` | `queue/enqueue-job@1` | `POST /queues/:queue/jobs` (202) | `memory`, `sql`, `nats` |
 | `@blok/mail` | `blokctl add block @blok/mail --db resend` | `mail/send-template@1` | `POST /mail/send` (202) | `resend`, `smtp` |

@@ -1,0 +1,27 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "NotificationsDeliverPush",
+  "description": "Delivers one notification as a push notification (called by workflows/notifications/notify@1 with {deliveryId, to, userId, type, title, body, data} when the user accepted push and has an address). As ejected it only renders templates/notifications/push.txt, so in dev the message shows in the Studio trace of this step and the delivery stays `pending`. Add a step named `send` that sends title `${request.body.title}` and `${message.text}` with `${request.body.data}` to `${request.body.to}` with a push connector (`blokctl catalog search push`, e.g. FCM or APNs) or http/request@1, then a step `recorded` with node notifications/record-delivery@1 and inputs { \"deliveryId\": \"${request.body.deliveryId}\", \"status\": \"sent\", \"providerId\": \"${send.id}\" } ; give the send step `\"onError\": [{ \"name\": \"failed\", \"node\": \"notifications/record-delivery@1\", \"inputs\": { \"deliveryId\": \"${request.body.deliveryId}\", \"status\": \"failed\", \"error\": \"${error.message}\" } }]` so a refusal is recorded (a retryable error retries the run first). Pass `${request.body.deliveryId}` as the provider's idempotency key when it takes one.",
+  "version": "1.0.0",
+  "steps": [
+    {
+      "name": "message",
+      "node": "render/template@1",
+      "inputs": {
+        "template": "notifications/push.txt",
+        "data": {
+          "to": "${request.body.to}",
+          "userId": "${request.body.userId}",
+          "type": "${request.body.type}",
+          "title": "${request.body.title}",
+          "body": "${request.body.body}",
+          "data": "${request.body.data}"
+        }
+      }
+    }
+  ],
+  "result": {
+    "deliveryId": "${request.body.deliveryId}",
+    "rendered": true
+  }
+}
