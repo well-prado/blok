@@ -499,6 +499,25 @@ impl RunJournal for SqlStore {
         insert_event(&mut *self.conn().await?, event, self.is_postgres).await
     }
 
+    async fn start_step(
+        &self,
+        steps: &[(String, Value)],
+        event: &RunEvent,
+        flush: bool,
+    ) -> Result<(), BlokError> {
+        let rows = step_rows(steps)?;
+        let mut conn = self.conn().await?;
+        if self.is_postgres && rows.len() <= STEP_ROWS {
+            let flush = if flush { "NULL" } else { self.no_flush() };
+            return insert_start(&mut conn, event, &rows, flush).await;
+        }
+        let fence = event_fence(event);
+        for chunk in rows.chunks(STEP_ROWS) {
+            insert_steps(&mut conn, &fence, chunk, None, self.is_postgres).await?;
+        }
+        insert_event(&mut conn, event, self.is_postgres).await
+    }
+
     async fn list_events(&self, run_id: &str) -> Result<Vec<RunEvent>, BlokError> {
         let rows = sqlx::query(
             "SELECT generation, step_key, kind, at_ms, detail FROM blok_run_events
@@ -1086,13 +1105,66 @@ pub(crate) async fn insert_event(
         .await
         .map_err(|e| map_sql_err("append_event", &e))?;
     if done.rows_affected() == 0 {
-        let fence = Fence {
-            run_id: event.run_id.clone(),
-            generation: event.generation,
-        };
-        check_fence(conn, &fence).await?;
+        check_fence(conn, &event_fence(event)).await?;
     }
     Ok(())
+}
+
+fn event_fence(event: &RunEvent) -> Fence {
+    Fence {
+        run_id: event.run_id.clone(),
+        generation: event.generation,
+    }
+}
+
+/// Postgres: `rows` and a step's `started` event in one statement, while the event's generation
+/// holds the run (its row share-locked, see `FENCE_LOCK`). `flush` is `SqlStore::no_flush` or NULL.
+async fn insert_start(
+    conn: &mut AnyConnection,
+    event: &RunEvent,
+    rows: &[(&str, String)],
+    flush: &str,
+) -> Result<(), BlokError> {
+    let steps = if rows.is_empty() {
+        String::new()
+    } else {
+        let values: Vec<String> = (0..rows.len())
+            .map(|i| format!("(${}, ${})", 2 * i + 6, 2 * i + 7))
+            .collect();
+        format!(
+            ", steps AS (
+                 INSERT INTO blok_run_steps (run_id, step_key, output_json, generation, at_ms)
+                 SELECT $1, column1, column2, $2, $5 FROM held, (VALUES {}) AS v
+                 ON CONFLICT (run_id, step_key) DO NOTHING)",
+            values.join(", ")
+        )
+    };
+    let sql = format!(
+        "WITH held AS (
+             SELECT run_id FROM blok_runs WHERE run_id = $1 AND generation = $2{FENCE_LOCK}){steps}
+         INSERT INTO blok_run_events (run_id, generation, step_key, kind, at_ms, detail)
+         SELECT $1, $2, $3, $4, $5, NULL FROM held
+         ON CONFLICT (run_id, generation, step_key, kind) DO NOTHING
+         RETURNING {flush}"
+    );
+    let mut query = sqlx::query(AssertSqlSafe(sql))
+        .bind(&event.run_id)
+        .bind(to_i64(event.generation))
+        .bind(&event.step_key)
+        .bind(event.kind.as_str())
+        .bind(to_i64(event.at_ms));
+    for (key, output_json) in rows {
+        query = query.bind(*key).bind(output_json.as_str());
+    }
+    let written = query
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(|e| map_sql_err("start_step", &e))?;
+    match written {
+        Some(_) => Ok(()),
+        // The event was there already, or another generation holds the run.
+        None => check_fence(conn, &event_fence(event)).await,
+    }
 }
 
 /// On Postgres, a fenced write takes a share lock on the run's row (`FENCE_LOCK`). Under READ

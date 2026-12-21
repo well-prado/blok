@@ -53,15 +53,25 @@ fn started(run_id: &str, generation: u64) -> RunEvent {
 
 #[tokio::test]
 async fn a_claim_in_flight_fences_out_the_old_holders_started_event() {
+    fenced_out(false).await;
+}
+
+/// The same for the statement that also carries the run's deferred steps (BLOK-218).
+#[tokio::test]
+async fn a_claim_in_flight_fences_out_the_old_holders_steps_and_started_event() {
+    fenced_out(true).await;
+}
+
+async fn fenced_out(with_steps: bool) {
     let Ok(dsn) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
         return;
     };
     let store = std::sync::Arc::new(SqlStore::connect(&dsn).await.unwrap());
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let run_id = format!("fence-lock-{nanos}");
+    let run_id = unique(if with_steps {
+        "fence-steps"
+    } else {
+        "fence-lock"
+    });
     let lease = store.start_run(&record(&run_id)).await.unwrap();
     let generation = lease.generation;
 
@@ -78,7 +88,14 @@ async fn a_claim_in_flight_fences_out_the_old_holders_started_event() {
     let old = {
         let store = store.clone();
         let event = started(&run_id, generation);
-        tokio::spawn(async move { store.append_event(&event).await })
+        tokio::spawn(async move {
+            if with_steps {
+                let steps = [("id".to_owned(), json!({ "id": 1 }))];
+                store.start_step(&steps, &event, false).await
+            } else {
+                store.append_event(&event).await
+            }
+        })
     };
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(
@@ -94,4 +111,31 @@ async fn a_claim_in_flight_fences_out_the_old_holders_started_event() {
         .unwrap_err();
     assert_eq!(err.code, CODE_LEASE_LOST, "{err}");
     assert_eq!(store.count_step_starts(&run_id, "pay").await.unwrap(), 0);
+    assert_eq!(store.get_step(&run_id, "id").await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_step_s_start_lands_once_with_the_steps_before_it() {
+    let Ok(dsn) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let store = SqlStore::connect(&dsn).await.unwrap();
+    let run_id = unique("start-step");
+    let lease = store.start_run(&record(&run_id)).await.unwrap();
+    let steps = [("id".to_owned(), json!({ "id": 2 }))];
+    let event = started(&run_id, lease.generation);
+    for flush in [true, false] {
+        store.start_step(&steps, &event, flush).await.unwrap();
+    }
+    assert_eq!(store.count_step_starts(&run_id, "pay").await.unwrap(), 1);
+    let step = store.get_step(&run_id, "id").await.unwrap();
+    assert_eq!(step, Some(json!({ "id": 2 })));
+}
+
+fn unique(name: &str) -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    format!("{name}-{nanos}")
 }

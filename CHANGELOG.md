@@ -11,6 +11,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Changed
+
+- **A route that writes once takes fewer trips to the database (BLOK-218).** A run's first execution no
+  longer asks the journal for steps it cannot have run yet, and a step that writes the project
+  database records its start together with the results before it, in one statement that does not
+  wait for the disk (its own commit does). BLOK's own Postgres pool is now half of
+  `BLOK_DB_POOL_MAX` instead of a quarter, so a replica opens up to 2.5 times that number (3 with
+  busy queues, as before).
+
 ## [3.0.0-beta.12] — 2026-12-21
 
 BLOK's own edge (`blokctl edge`, `blok.json` `"edge"`: TLS, ACME, routes by host), `ctx.kv`, streams and
