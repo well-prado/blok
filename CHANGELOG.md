@@ -13,6 +13,17 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **Java and Kotlin apps without Maven packages build their image again (BLOK-219).** `blokctl build
+  --out`, which the generated Dockerfile runs, no longer asks for the `deps/` folder that only
+  handlers with `uses.packages` have.
+- **BLOK runs on Windows (BLOK-42).** Projects open their SQLite files (`sqlite://C:\...` was read
+  as a host and a port), tools that ship as `.bat` or `.cmd` are found (`kotlinc`, `mix`,
+  `composer`, `az`), and Java and Kotlin nodes get a `;` class path. A Windows job in CI builds
+  `blokctl` and takes one app in ten languages through check, test, dev and serve.
+- **`blokctl check` refuses an http path without a leading `/` (BLOK-42)**, which made `serve`
+  panic at boot.
+- **`blokctl` builds on Windows again (BLOK-42).** `blokctl agent`, which runs a Linux host of BLOK
+  Cloud, is left out of the Windows binary.
 - **`blokctl cloud verify` accepts workflow tests (BLOK-217).** A `<wf>.test.json` beside its
   workflow no longer makes the folder "not a BLOK app".
 - **A refused SQL statement is not retried (BLOK-173).** A syntax error, an unknown column or

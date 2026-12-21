@@ -32,6 +32,18 @@ use crate::local_worker::WorkerLaunch;
 pub use types::{type_files, types_dir_name};
 pub use workers::PolyglotWorkers;
 
+/// Where `cargo` leaves the Rust worker, and `SwiftPM` the Swift one, in their build directory.
+const RUST_WORKER: &str = if cfg!(windows) {
+    "target/release/worker.exe"
+} else {
+    "target/release/worker"
+};
+const SWIFT_WORKER: &str = if cfg!(windows) {
+    ".build/release/BlokWorker.exe"
+} else {
+    ".build/release/BlokWorker"
+};
+
 /// A language served by a polyglot worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PolyLang {
@@ -131,8 +143,8 @@ impl PolyLang {
             ],
             Self::Php => &[build::HASH_FILE, "composer.json", "composer.lock", "vendor"],
             Self::Go | Self::Dart => &[build::HASH_FILE, "worker"],
-            Self::Rust => &[build::HASH_FILE, "target/release/worker"],
-            Self::Swift => &[build::HASH_FILE, ".build/release/BlokWorker"],
+            Self::Rust => &[build::HASH_FILE, RUST_WORKER],
+            Self::Swift => &[build::HASH_FILE, SWIFT_WORKER],
             Self::CSharp => &[build::HASH_FILE, "BlokWorker.csproj", "out"],
             Self::Java => &[
                 build::HASH_FILE,
@@ -147,6 +159,16 @@ impl PolyLang {
                 "handlers.jar",
                 deps::jvm::DEPS_DIR,
             ],
+        }
+    }
+
+    /// Whether a built worker may lack `rel`, one of its [`Self::runtime_files`], because its
+    /// handlers declare no packages (ADR 0042).
+    pub fn may_lack(self, rel: &str) -> bool {
+        match self {
+            Self::Ruby | Self::Php => true,
+            Self::Java | Self::Kotlin => rel == deps::jvm::DEPS_DIR,
+            _ => false,
         }
     }
 
