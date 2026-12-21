@@ -1,0 +1,29 @@
+name: Comparison benchmark
+
+# BLOK against NestJS, Laravel, Temporal and Inngest on a clean runner (BLOK-51, docs/benchmarks/comparison.md).
+# Started by hand.
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/blok-51]
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: ${{ matrix.contender }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        contender: [blok, nest, laravel, temporal, inngest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq wrk jq
+      - run: lscpu | grep -E 'Model name|^CPU\(s\)' && ./bench/compare/run.sh ${{ matrix.contender }}
+      - if: failure()
+        run: cat bench/compare/*.log

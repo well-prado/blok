@@ -1,0 +1,11 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "GetOrder",
+  "version": "1.0.0",
+  "trigger": { "http": { "method": "GET", "path": "/orders/:id", "errors": { "not_found": 404 } } },
+  "steps": [
+    { "name": "order", "node": "db/query@1", "inputs": { "query": "get-order", "params": { "id": "${request.params.id}" } } },
+    { "if": "${order.rows.0} == null", "fail": "not_found", "message": "No such order." }
+  ],
+  "result": "${order.rows.0}"
+}

@@ -1,0 +1,20 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "CreateOrder",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST", "path": "/orders", "status": 201,
+      "body": {
+        "type": "object", "additionalProperties": false, "required": ["customer", "amount"],
+        "properties": { "customer": { "type": "string", "minLength": 1 }, "amount": { "type": "integer", "minimum": 1 } }
+      },
+      "errors": { "sql_constraint_failed": 409, "sql_expect_failed": 409, "random_unavailable": 503 }
+    }
+  },
+  "steps": [
+    { "name": "id", "node": "id/uuid@1", "inputs": {} },
+    { "name": "order", "node": "db/write@1", "inputs": { "query": "create-order", "params": { "id": "${id.id}", "customer": "${request.body.customer}", "amount": "${request.body.amount}" } } }
+  ],
+  "result": "${order.rows.0}"
+}

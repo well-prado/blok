@@ -1,0 +1,4 @@
+.blok/
+node_modules/
+dist/
+*.log
