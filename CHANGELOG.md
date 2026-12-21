@@ -13,6 +13,13 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **`blokctl cloud deploy` uploads a context ACR can extract from a Mac (CLOUD-105).** The
+  upload archive was packed with the system `tar`, so on macOS it could still carry
+  `AppleDouble` `._*` files, `.DS_Store` and `LIBARCHIVE.xattr.*` pax records for
+  `com.apple.*` attributes, and the ACR build failed to download the context. blokctl now
+  writes the `.tar.gz` itself on every host: plain ustar headers (a pax `path` record only for
+  a path too long for ustar), no extended attributes, and never a `._*` or `.DS_Store` file.
+
 - **`blokctl cloud deploy --direct` reads older and hand-written install profiles (CLOUD-79,
   CLOUD-80).** A profile written before blokctl read the install from it (only `postgres` and
   `apps`) now fails with "the profile has no azure object" and says how to write it: in a

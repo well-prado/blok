@@ -294,6 +294,7 @@ dependencies = [
  "blok-triggers",
  "chrono",
  "clap",
+ "flate2",
  "regex",
  "reqwest",
  "ring",
