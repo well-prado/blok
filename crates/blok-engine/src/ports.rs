@@ -523,9 +523,10 @@ pub trait ConcurrencyLeaseStore: Send + Sync {
 }
 
 /// Queue dispatch item lifecycle state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DispatchStatus {
+    #[default]
     Pending,
     Claimed,
     Completed,
@@ -551,7 +552,7 @@ impl DispatchStatus {
 }
 
 /// Outbox / durable worker dispatch item.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DispatchItem {
     pub id: String,
@@ -562,6 +563,76 @@ pub struct DispatchItem {
     pub lease_until_ms: Option<u64>,
     pub attempts: u32,
     pub created_at_ms: u64,
+    /// Not claimed before this time (`delay`, `runAt`, or a retry's backoff).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_after_ms: Option<u64>,
+    /// 0 to 9, higher first, on a queue with dead letters (ADR 0051).
+    #[serde(default)]
+    pub priority: i16,
+    /// Never handed out after this time; it goes to the dead letters as `expired`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at_ms: Option<u64>,
+    /// Overrides the queue trigger's `maxAttempts` for this message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_attempts: Option<u32>,
+}
+
+/// Why a message left its queue for the dead letters (ADR 0051).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeadReason {
+    /// Its run failed with an error that is not retryable.
+    Failed,
+    /// Its run failed with a retryable error on its last attempt.
+    AttemptsExhausted,
+    /// Its `expires_at_ms` passed before a consumer took it.
+    Expired,
+}
+
+impl DeadReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Failed => "failed",
+            Self::AttemptsExhausted => "attempts_exhausted",
+            Self::Expired => "expired",
+        }
+    }
+
+    pub fn parse_str(raw: &str) -> Option<Self> {
+        match raw {
+            "failed" => Some(Self::Failed),
+            "attempts_exhausted" => Some(Self::AttemptsExhausted),
+            "expired" => Some(Self::Expired),
+            _ => None,
+        }
+    }
+}
+
+/// A message in `blok_dispatch_dead`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeadLetter {
+    pub item: DispatchItem,
+    pub reason: DeadReason,
+    /// The error the last run ended with (`{code, message}`), none for `expired`.
+    pub error: Option<Value>,
+    pub dead_at_ms: u64,
+}
+
+/// What a queue holds now.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueStats {
+    pub queue: String,
+    /// Pending and due.
+    pub ready: u64,
+    /// Pending, waiting for `run_after_ms` (delay or backoff).
+    pub delayed: u64,
+    /// Claimed by a consumer.
+    pub running: u64,
+    pub dead: u64,
+    /// Age of the oldest due message, if any.
+    pub oldest_ready_ms: Option<u64>,
 }
 
 /// Segregated Port 4/6: durable queue / outbox dispatch with leases and heartbeats.
@@ -584,6 +655,46 @@ pub trait DispatchStore: Send + Sync {
     ) -> Result<bool, BlokError>;
     async fn release_claim(&self, id: &str, worker_id: &str) -> Result<bool, BlokError>;
     async fn complete(&self, id: &str, worker_id: &str) -> Result<bool, BlokError>;
+
+    /// Queue model 2 (ADR 0051): the due, unexpired message of `queue` with the highest
+    /// `priority`, oldest first; on Postgres one `FOR UPDATE SKIP LOCKED` statement.
+    async fn claim_ranked(
+        &self,
+        queue: &str,
+        worker_id: &str,
+        lease_ms: u64,
+        now_ms: u64,
+    ) -> Result<Option<DispatchItem>, BlokError>;
+    /// Gives a claimed message back, not to be claimed before `run_after_ms` (a retry's
+    /// backoff), with the error its run ended with.
+    async fn retry_later(
+        &self,
+        id: &str,
+        worker_id: &str,
+        run_after_ms: u64,
+        error: &Value,
+    ) -> Result<bool, BlokError>;
+    /// Moves a claimed message to the dead letters, in one transaction.
+    async fn dead_letter(
+        &self,
+        id: &str,
+        worker_id: &str,
+        reason: DeadReason,
+        error: &Value,
+        now_ms: u64,
+    ) -> Result<bool, BlokError>;
+    /// Moves the pending messages of `queue` past their `expires_at_ms` to the dead letters.
+    async fn expire(&self, queue: &str, now_ms: u64) -> Result<u64, BlokError>;
+    /// The newest dead letters, of one queue or of all.
+    async fn dead_letters(
+        &self,
+        queue: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<DeadLetter>, BlokError>;
+    /// Puts a dead letter back on its queue as a new message (attempts 0, due now).
+    async fn redrive(&self, id: &str, now_ms: u64) -> Result<bool, BlokError>;
+    /// Depth of every queue that holds a live or dead message.
+    async fn queue_stats(&self, now_ms: u64) -> Result<Vec<QueueStats>, BlokError>;
 }
 
 /// Persisted top-level execution summary for Studio / Blok Cloud.

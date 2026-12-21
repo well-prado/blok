@@ -229,6 +229,17 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **Queue model 2, behind `"deadLetter": true` on a queue trigger (CLOUD-4, ADR 0051, preview).**
+  Such a queue claims the highest `priority` first (0 to 9) with one `FOR UPDATE SKIP LOCKED`
+  statement on Postgres, skips a job past its `ttl` and moves it to the dead letters as `expired`,
+  retries a retryable failure after a backoff (`min(2^attempt × 1 s, 5 min)`, jittered) instead of
+  at once, and moves a job that fails for good (not retryable, or out of `maxAttempts`) to
+  `blok_dispatch_dead` with its error, where it no longer counts as completed. `queue/enqueue@1`
+  takes `priority`, `ttl` and `maxAttempts`, and the trigger `maxAttempts`. `blokctl queue ls`
+  shows each queue's ready, delayed, running and dead jobs, `blokctl queue dead [<queue>]` lists the
+  dead letters and why they died, and `blokctl queue retry <id>... | --all <queue>` puts them back.
+  A queue without the flag works exactly as before. Throughput against RabbitMQ quorum queues is
+  in `docs/benchmarks/queues.md`: about the same, but the p99 is not there yet.
 - **`ctx.now` in every language (BLOK-189).** The fixed clock of BLOK-162 reaches every handler,
   not only Node.js, Bun and Python: Ruby, PHP and Elixir read `ctx["now"]`, and the typed ctx of
   the compiled languages carries it (Go `blok.CtxOf(ctx).Now`, Rust `ctx.now`, Java/Kotlin
@@ -546,6 +557,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   (BLOK-209), so `blokctl test --properties` no longer lists it as changing state with no property.
 
 ### Upgrade
+
+- Host migration 10 (`queue_model_2`) adds nullable or defaulted columns to `blok_dispatch`
+  (`priority`, `expires_at_ms`, `max_attempts`, `last_error_json`), the table `blok_dispatch_dead`
+  and one partial index. It runs at boot like the others. Every `INSERT` into `blok_dispatch`
+  written before still works. Nothing changes for a queue until its trigger sets `"deadLetter": true`.
 
 - **`@blok/webhooks` and `@blok/notifications` 2.3.1 refuse IPv4-mapped IPv6 URLs.** URL parsing
   writes `http://[::ffff:169.254.169.254]/` as `[::ffff:a9fe:a9fe]`, which their guard read as a
