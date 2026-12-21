@@ -5,7 +5,8 @@
 use std::time::Instant;
 
 use blok_domain::{
-    Answer, BlokError, NodeContract, NodeProperty, Rng, Verdict, generate, judge, shrink,
+    Answer, BlokError, JsonSchema, NodeContract, NodeProperty, Rng, Verdict, generate, judge,
+    shrink,
 };
 use blok_engine::CallOptions;
 use serde_json::Value;
@@ -34,7 +35,10 @@ const SHRINK_BUDGET: usize = 400;
 /// One property's tally over the generated inputs.
 #[derive(Debug, Default)]
 struct Tally {
+    /// Outputs the property held on.
     held: u32,
+    /// Declared errors the property allowed: they check nothing.
+    errors: u32,
     broken: Option<(Value, String)>,
 }
 
@@ -49,6 +53,7 @@ pub(crate) async fn check_properties(
     let caller = Caller {
         bench,
         contract,
+        schema: file.generate.as_ref().unwrap_or(&contract.input),
         options: file_options(file),
     };
     let mut rng = Rng::for_node(run.seed, &contract.id);
@@ -61,7 +66,7 @@ pub(crate) async fn check_properties(
     let mut refusal = None;
     for index in 0..run.cases {
         let size = index.saturating_mul(100) / run.cases.max(1);
-        let input = generate(&contract.input, &mut rng, size);
+        let input = generate(caller.schema, &mut rng, size);
         let answer = caller.call(&input).await;
         if let Err(err) = &answer
             && err.code == "invalid_input"
@@ -73,7 +78,8 @@ pub(crate) async fn check_properties(
         for (property, tally) in contract.properties.iter().zip(&mut tallies) {
             if tally.broken.is_none() {
                 match caller.judge(property, &input, &answer) {
-                    Verdict::Holds => tally.held += 1,
+                    Verdict::Holds if answer.is_ok() => tally.held += 1,
+                    Verdict::Holds => tally.errors += 1,
                     Verdict::Broken(why) => tally.broken = Some((input.clone(), why)),
                     Verdict::NotApplicable | Verdict::Discarded => {}
                 }
@@ -114,6 +120,8 @@ fn file_options(file: &NodeTestFile) -> CallOptions {
 struct Caller<'a> {
     bench: &'a TestBench,
     contract: &'a NodeContract,
+    /// Where inputs come from: the test file's `generate`, else the contract's `input`.
+    schema: &'a JsonSchema,
     options: CallOptions,
 }
 
@@ -161,7 +169,7 @@ impl Caller<'_> {
         let (mut current, mut reason, mut steps) = (input, why, 0_u32);
         let mut budget = SHRINK_BUDGET;
         'outer: while budget > 0 {
-            for candidate in shrink(&self.contract.input, &current) {
+            for candidate in shrink(self.schema, &current) {
                 if budget == 0 {
                     break 'outer;
                 }
@@ -213,13 +221,14 @@ impl Caller<'_> {
         } else if tally.held == 0 {
             report.ok = false;
             report.message = Some(format!(
-                "never checked: `when` was false for all {} inputs",
-                ctx.run.cases - ctx.discarded
+                "never checked on an output: of {} inputs, {} ended in a declared error and the rest had `when` false; narrow the inputs with \"generate\" in the test file",
+                ctx.run.cases - ctx.discarded,
+                tally.errors
             ));
         } else {
             report.message = Some(format!(
-                "held on {} inputs ({} discarded, seed {})",
-                tally.held, ctx.discarded, ctx.run.seed
+                "held on {} outputs ({} declared errors, {} discarded, seed {})",
+                tally.held, tally.errors, ctx.discarded, ctx.run.seed
             ));
         }
         report.ms = ctx.started.elapsed().as_millis();

@@ -88,7 +88,8 @@ inside the guest, and installed again when a package file or the image changes. 
 
 **Workers.** One VM per language. A Node.js or Bun worker takes many requests at once (ADR 0025), so a
 VM launch caps its pool at one process (`WorkerLaunch::max_processes`). Hot reload boots a new VM and
-swaps it in like any worker. Python and the compiled languages run natively.
+swaps it in like any worker. Python runs in the VM too (addendum below); Ruby, PHP, Elixir and the
+compiled languages run natively.
 
 **Default.** `--vm` stays opt-in until the first bundle release is out, its hashes are in `blokctl`, and
 a clean Apple Silicon Mac and a Linux host with KVM run `dev --vm` from it with nothing else installed.
@@ -131,3 +132,19 @@ VM ran Node.js 26, the native worker the host's Node.js 24.
 - Windows.
 - An x86-64 production image built on an Apple Silicon Mac: the VM runs Linux arm64. The image runs
   `npm ci` itself, so its native addons are right, but dev and production are not the same machine.
+
+## Addendum (2026-12-20, BLOK-94): Python in the VM
+
+- The Python worker runs in the VM like Node.js and Bun: one VM, one process (a Python worker takes
+  one request at a time, but each process would be a whole VM). `dev --vm` no longer needs Python
+  on the host, only in `blok.json`.
+- The VM's image already came from `runtime_steps`, the steps the Dockerfile runs, so it has the
+  image's `python3` and `python3-pip`. `requirements.txt` installs with the image's own command
+  (`PIP_INSTALL` in `deploy.rs`, shared by both) plus `--target .blok/vm/python/site-packages`,
+  run from the project folder so a relative path in it resolves, again only when the file or the
+  image changes; the guest runs `python3` with that folder on `PYTHONPATH`.
+- Not yet in the VM: Ruby, PHP and Elixir (their interpreters are in the VM's image already, from
+  the same package list, but their workers are launched by the polyglot code, which `--vm` does not
+  wrap yet), and the compiled languages, whose toolchains the production image keeps in build
+  stages of their own images (`golang`, `rust`, `swift`, `eclipse-temurin`, `dotnet/sdk`, `dart`),
+  not in the base the VM boots.
