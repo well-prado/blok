@@ -69,6 +69,17 @@ const AUTH_FEATURES: &[BlockFeature] = &[
             "workflows/v1/auth/totp-confirm/",
         ],
     },
+    BlockFeature {
+        name: "oidc",
+        description: "sign-in with an OpenID Connect provider (Google, Microsoft, Auth0, Keycloak): GET /auth/oidc/start, GET /auth/oidc/callback (connection oidc)",
+        paths: &[
+            "nodes/v1/auth/oidc-start/",
+            "nodes/v1/auth/oidc-exchange/",
+            "nodes/v1/auth/oidc-link/",
+            "workflows/v1/auth/oidc-start/",
+            "workflows/v1/auth/oidc-callback/",
+        ],
+    },
 ];
 
 const AUDIT_FEATURES: &[BlockFeature] = &[BlockFeature {
@@ -214,7 +225,7 @@ mod tests {
             .map(|f| f.name.to_owned())
             .collect();
         assert_eq!(
-            paths(&[]).len() + 10 + 10 + 13 + 16,
+            paths(&[]).len() + 10 + 10 + 13 + 16 + 11,
             paths(&all.iter().map(String::as_str).collect::<Vec<_>>()).len()
         );
     }

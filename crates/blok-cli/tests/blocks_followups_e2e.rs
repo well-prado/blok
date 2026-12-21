@@ -1,7 +1,12 @@
 //! Blocks v2 follow-ups on a real app: `@blok/ledger` 1.1 (hold sweep, balanced property inputs,
 //! `doctor --reuse` clean), `@blok/audit` 1.1 and `@blok/auth` 3.1, each ejected by `blokctl add
 //! block` and run by `blokctl test --properties` in its own worker.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::too_many_lines
+)]
 
 use std::path::{Path, PathBuf};
 
@@ -243,7 +248,7 @@ async fn audit_ships_seals_to_an_http_store_and_an_s3_bucket() {
 }
 
 /// On Postgres the app's role loses UPDATE, DELETE and TRUNCATE on the audit events: appending
-/// still works, rewriting fails (BLOK-163). Runs when BLOK_TEST_POSTGRES_URL names a server.
+/// still works, rewriting fails (BLOK-163). Runs when `BLOK_TEST_POSTGRES_URL` names a server.
 #[tokio::test]
 async fn on_postgres_the_app_role_cannot_rewrite_audit_events() {
     use blok_engine::{SqlGateway, SqlStatement};
@@ -437,4 +442,197 @@ async fn a_feature_is_added_to_an_ejected_block_without_force() {
         dir.join("nodes/v1/auth/totp-disable/totp-disable.mjs")
             .is_file()
     );
+}
+
+/// What the fake `OpenID` provider learned from the sign-in it serves.
+#[derive(Default)]
+struct Provider {
+    nonce: String,
+    challenge: String,
+    tokens: usize,
+}
+
+type Shared = std::sync::Arc<std::sync::Mutex<Provider>>;
+
+fn b64(bytes: &[u8]) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// An ES256 `id_token` for `claims`, signed by `key`, and the provider's JWKS.
+fn sign_es256(key: &ring::signature::EcdsaKeyPair, claims: &Value) -> String {
+    let head = b64(br#"{"alg":"ES256","typ":"JWT","kid":"k1"}"#);
+    let body = b64(claims.to_string().as_bytes());
+    let input = format!("{head}.{body}");
+    let rng = ring::rand::SystemRandom::new();
+    let sig = key.sign(&rng, input.as_bytes()).unwrap();
+    format!("{input}.{}", b64(sig.as_ref()))
+}
+
+fn es256_key() -> ring::signature::EcdsaKeyPair {
+    use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
+    let rng = ring::rand::SystemRandom::new();
+    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+    EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng).unwrap()
+}
+
+/// A provider with discovery, a JWKS and a token endpoint that checks the PKCE verifier and
+/// answers an `id_token` carrying the nonce the authorization URL sent.
+async fn fake_provider() -> (String, Shared, tokio::task::JoinHandle<()>) {
+    use axum::routing::{get, post};
+    use ring::signature::KeyPair as _;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let issuer = format!("http://{}", listener.local_addr().unwrap());
+    let key = std::sync::Arc::new(es256_key());
+    let point = key.public_key().as_ref().to_vec();
+    let jwks = serde_json::json!({ "keys": [{
+        "kty": "EC", "crv": "P-256", "alg": "ES256", "use": "sig", "kid": "k1",
+        "x": b64(&point[1..33]), "y": b64(&point[33..65]),
+    }]});
+    let meta = serde_json::json!({
+        "issuer": issuer,
+        "authorization_endpoint": format!("{issuer}/authorize"),
+        "token_endpoint": format!("{issuer}/token"),
+        "jwks_uri": format!("{issuer}/jwks"),
+    });
+    let shared: Shared = std::sync::Arc::default();
+    let (seen, iss) = (std::sync::Arc::clone(&shared), issuer.clone());
+    let token = move |body: String| {
+        let form: std::collections::HashMap<String, String> = body
+            .split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect();
+        let (seen, key, iss) = (
+            std::sync::Arc::clone(&seen),
+            std::sync::Arc::clone(&key),
+            iss.clone(),
+        );
+        async move {
+            let mut p = seen.lock().unwrap();
+            let verifier = form.get("code_verifier").cloned().unwrap_or_default();
+            let digest = ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes());
+            if form.get("code").map(String::as_str) != Some("code-1")
+                || b64(digest.as_ref()) != p.challenge
+            {
+                let refused = serde_json::json!({ "error": "invalid_grant" });
+                return (axum::http::StatusCode::BAD_REQUEST, axum::Json(refused));
+            }
+            p.tokens += 1;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            let claims = serde_json::json!({
+                "iss": iss, "aud": "client-1", "sub": "google-42", "email": "Ana@Example.com",
+                "email_verified": true, "nonce": p.nonce, "iat": now, "exp": now + 600,
+            });
+            let answer = serde_json::json!({ "id_token": sign_es256(&key, &claims), "token_type": "Bearer" });
+            (axum::http::StatusCode::OK, axum::Json(answer))
+        }
+    };
+    let app = axum::Router::new()
+        .route(
+            "/.well-known/openid-configuration",
+            get(move || async move { axum::Json(meta) }),
+        )
+        .route("/jwks", get(move || async move { axum::Json(jwks) }))
+        .route("/token", post(token));
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (issuer, shared, task)
+}
+
+async fn get_route(app: &axum::Router, uri: &str) -> (u16, Option<String>, Value) {
+    use tower::ServiceExt as _;
+    let request = axum::http::Request::builder()
+        .uri(uri)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(request).await.unwrap();
+    let status = res.status().as_u16();
+    let location = res
+        .headers()
+        .get("location")
+        .map(|v| v.to_str().unwrap().to_owned());
+    let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, location, body)
+}
+
+fn query_param(url: &str, name: &str) -> String {
+    let query = url.split_once('?').unwrap().1;
+    query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix(&format!("{name}=")))
+        .unwrap()
+        .to_owned()
+}
+
+/// `@blok/auth` OIDC (BLOK-161): start sends the browser to the provider with PKCE; the callback
+/// trades the code, checks the `id_token` with `jwt/verify@1` against the provider's JWKS, signs a
+/// new user up from the verified e-mail and opens a session; the same callback again is refused,
+/// and a token for another sign-in (another nonce) is refused too.
+#[tokio::test]
+async fn auth_signs_in_with_an_openid_provider() {
+    let (issuer, provider, _task) = fake_provider().await;
+    let dir = app_with("oidc", &["@blok/auth", "--db", "sql", "--with", "oidc"]).await;
+    let redirect = "https://app.example/auth/oidc/callback";
+    let fields = [
+        format!("issuer={issuer}"),
+        "clientId=client-1".to_owned(),
+        format!("redirectUri={redirect}"),
+    ];
+    let mut args = vec!["connection", "add", "oidc", "--name", "oidc"];
+    for field in &fields {
+        args.extend(["--field", field.as_str()]);
+    }
+    cli(&dir, &args).await.unwrap();
+    cli(&dir, &["check"]).await.unwrap();
+    let probe =
+        std::sync::Arc::new(FakeBinaryProbe::new(HostOs::Linux).with_binary("node", "22.12.0"))
+            as std::sync::Arc<dyn blok_engine::HostBinaryProbe>;
+    let app = blok_cli::commands::dev::build_project_dev_server(&dir, None, probe)
+        .await
+        .unwrap()
+        .into_router();
+
+    let (status, location, _) = get_route(&app, "/auth/oidc/start?returnTo=/app").await;
+    let url = location.unwrap_or_else(|| panic!("no redirect ({status})"));
+    assert!(url.starts_with(&format!("{issuer}/authorize?")), "{url}");
+    assert_eq!(query_param(&url, "code_challenge_method"), "S256");
+    assert_eq!(query_param(&url, "client_id"), "client-1");
+    let state = query_param(&url, "state");
+    {
+        let mut p = provider.lock().unwrap();
+        p.challenge = query_param(&url, "code_challenge");
+        p.nonce = "another-sign-in".to_owned();
+    }
+    let callback = format!("/auth/oidc/callback?code=code-1&state={state}");
+    let (status, _, refused) = get_route(&app, &callback).await;
+    assert_eq!(status, 401, "a token minted with another nonce: {refused}");
+
+    let (_, location, _) = get_route(&app, "/auth/oidc/start?returnTo=/app").await;
+    let url = location.unwrap();
+    let state = query_param(&url, "state");
+    {
+        let mut p = provider.lock().unwrap();
+        p.challenge = query_param(&url, "code_challenge");
+        p.nonce = query_param(&url, "nonce");
+    }
+    let callback = format!("/auth/oidc/callback?code=code-1&state={state}");
+    let (status, _, session) = get_route(&app, &callback).await;
+    assert_eq!(status, 200, "{session}");
+    assert_eq!(session["created"], true, "{session}");
+    assert_eq!(session["returnTo"], "/app");
+    let user = session["userId"].as_str().unwrap();
+    assert_eq!(session["token"], format!("dev:{user}"));
+    assert_eq!(provider.lock().unwrap().tokens, 2);
+
+    let (status, _, again) = get_route(&app, &callback).await;
+    assert_eq!(status, 400, "the state is spent: {again}");
+    assert_eq!(provider.lock().unwrap().tokens, 2, "no second trade");
 }

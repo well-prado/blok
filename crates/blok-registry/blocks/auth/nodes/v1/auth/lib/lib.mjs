@@ -273,3 +273,67 @@ export async function requireSecondFactor(ctx, userId, code, now) {
   if (code == null || code === "") fail("totp_required", "Enter the code from your authenticator app.");
   if (!(await spendSecondFactor(ctx, row, code, now))) fail("invalid_totp", "The authenticator code is wrong or was already used.");
 }
+
+// ---- OpenID Connect (auth/oidc-start@1, auth/oidc-exchange@1): the provider's settings come
+// from the step's `oidc` connection (issuer, clientId, clientSecret?, redirectUri, scopes?); its
+// endpoints from discovery, kept for ten minutes per worker, or from the connection itself
+// (authorizationEndpoint, tokenEndpoint, jwksUri) for a provider that publishes no discovery. ----
+
+const DISCOVERY_TTL_MS = 10 * 60 * 1000;
+const OIDC_TIMEOUT_MS = 10_000;
+const discovered = new Map();
+
+/** The `oidc` connection, checked: `oidc_not_configured` when a field is missing. */
+export function oidcConfig(ctx) {
+  const conn = ctx?.connections?.oidc ?? {};
+  const issuer = String(conn.issuer ?? "").replace(/\/+$/, "");
+  const clientId = String(conn.clientId ?? "");
+  const redirectUri = String(conn.redirectUri ?? "");
+  if (!/^https?:\/\//.test(issuer) || !clientId || !/^https?:\/\//.test(redirectUri)) {
+    fail("oidc_not_configured", "The oidc connection needs issuer, clientId and redirectUri (blokctl connection add).");
+  }
+  const scopes = String(conn.scopes ?? "openid email profile");
+  const endpoints = [conn.authorizationEndpoint, conn.tokenEndpoint, conn.jwksUri];
+  if (endpoints.some((e) => e != null) && !endpoints.every((e) => /^https?:\/\//.test(String(e ?? "")))) {
+    fail("oidc_not_configured", "The oidc connection gives authorizationEndpoint, tokenEndpoint and jwksUri together, or none of them.");
+  }
+  const meta = endpoints[0] == null ? null : {
+    issuer, authorization_endpoint: String(endpoints[0]), token_endpoint: String(endpoints[1]), jwks_uri: String(endpoints[2]),
+  };
+  return { issuer, clientId, clientSecret: conn.clientSecret ? String(conn.clientSecret) : null, redirectUri, scopes, meta };
+}
+
+/** GETs a JSON document of the provider (`oidc_unreachable` when it does not answer one). */
+export async function oidcJson(url, init = {}) {
+  let res;
+  try {
+    res = await fetch(url, { ...init, redirect: "manual", signal: AbortSignal.timeout(OIDC_TIMEOUT_MS) });
+  } catch (err) {
+    fail("oidc_unreachable", `The identity provider did not answer ${new URL(url).origin}: ${err?.message ?? err}`);
+  }
+  const body = await res.json().catch(() => null);
+  if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
+    fail("oidc_refused", `The identity provider refused (${res.status}${body?.error ? `: ${body.error}` : ""}).`);
+  }
+  if (!res.ok || body === null || typeof body !== "object") {
+    fail("oidc_unreachable", `The identity provider answered ${res.status} at ${new URL(url).origin}.`);
+  }
+  return body;
+}
+
+/** The provider's metadata: the connection's endpoints, else `/.well-known/openid-configuration`, whose issuer must be the one configured. */
+export async function discover(cfg, now = Date.now()) {
+  if (cfg.meta) return cfg.meta;
+  const issuer = cfg.issuer;
+  const hit = discovered.get(issuer);
+  if (hit && hit.until > now) return hit.meta;
+  const meta = await oidcJson(`${issuer}/.well-known/openid-configuration`);
+  if (String(meta.issuer ?? "").replace(/\/+$/, "") !== issuer || !meta.authorization_endpoint || !meta.token_endpoint || !meta.jwks_uri) {
+    fail("oidc_refused", "The provider's discovery document names another issuer or lacks its endpoints.");
+  }
+  discovered.set(issuer, { meta, until: now + DISCOVERY_TTL_MS });
+  return meta;
+}
+
+export const base64url = (bytes) => Buffer.from(bytes).toString("base64url");
+export const pkceChallenge = (verifier) => createHash("sha256").update(verifier).digest("base64url");

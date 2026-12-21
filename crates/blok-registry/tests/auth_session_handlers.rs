@@ -293,6 +293,11 @@ fn check_keys_and_totp(out: &Value) {
     assert_eq!(out["twoFactor"], 900);
     assert_eq!(out["enrollAgain"], "totp_already_enabled");
     assert_eq!(out["storesSecrets"], false);
+    check_recovery_and_secret(out);
+}
+
+/// Auth 3.1: recovery codes, the secret sealed at rest, and turning TOTP off.
+fn check_recovery_and_secret(out: &Value) {
     assert_eq!(
         out["confirmed"]["recoveryCodes"].as_array().unwrap().len(),
         10

@@ -198,6 +198,17 @@ const AUTH_FILES: &[(&str, &str)] = auth_files![
     "nodes/v1/auth/totp-recovery-codes/totp-recovery-codes.test.json",
     "workflows/v1/auth/totp-disable/totp-disable.json",
     "workflows/v1/auth/totp-recovery-codes/totp-recovery-codes.json",
+    "nodes/v1/auth/oidc-start/oidc-start.contract.json",
+    "nodes/v1/auth/oidc-start/oidc-start.mjs",
+    "nodes/v1/auth/oidc-start/oidc-start.test.json",
+    "nodes/v1/auth/oidc-exchange/oidc-exchange.contract.json",
+    "nodes/v1/auth/oidc-exchange/oidc-exchange.mjs",
+    "nodes/v1/auth/oidc-exchange/oidc-exchange.test.json",
+    "nodes/v1/auth/oidc-link/oidc-link.contract.json",
+    "nodes/v1/auth/oidc-link/oidc-link.mjs",
+    "nodes/v1/auth/oidc-link/oidc-link.test.json",
+    "workflows/v1/auth/oidc-start/oidc-start.json",
+    "workflows/v1/auth/oidc-callback/oidc-callback.json",
 ];
 
 /// The `memory` adapter's files: handlers that open their own SQLite file (`.blok/blocks.sqlite`).
@@ -1363,10 +1374,10 @@ mod tests {
                 }
             }
         }
-        // sql + drizzle: auth 15 nodes x2; sql: billing, webhooks; notifications 5 nodes;
+        // sql + drizzle: auth 18 nodes x2; sql: billing, webhooks; notifications 5 nodes;
         // sql + nats: queue x2; sql + drizzle: teams x2; ledger 5 nodes x2; audit 5 nodes x2;
         // flags 3 nodes x2; privacy 3 nodes x2.
-        assert_eq!(host_sql_variants, 30 + 2 + 5 + 2 + 2 + 10 + 10 + 6 + 6);
+        assert_eq!(host_sql_variants, 36 + 2 + 5 + 2 + 2 + 10 + 10 + 6 + 6);
     }
 
     #[test]

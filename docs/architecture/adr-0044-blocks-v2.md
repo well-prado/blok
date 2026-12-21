@@ -72,6 +72,18 @@ once real apps used them:
   `crypto/encrypt@1`'s format `<kid>.<base64url>`, aad `blok-auth-totp:<userId>`, old keys in
   `previous`; a plain secret is sealed on its next use). `GET /auth/api-keys` lists the caller's
   keys with `db/query@1` (`queries/auth/api-keys.sql`), never their hashes.
+- OpenID Connect (auth 3.1, `--with oidc`): `GET /auth/oidc/start` (`auth/oidc-start@1`) sends the
+  browser to the provider of the `oidc` connection (`issuer`, `clientId`, `clientSecret?`,
+  `redirectUri`, `scopes?`; endpoints from discovery, or `authorizationEndpoint`, `tokenEndpoint`,
+  `jwksUri` for a provider without it) with the authorization code flow, PKCE S256, a state and a
+  nonce kept ten minutes in `blok_auth_oidc_states` (only the state's hash). `GET
+  /auth/oidc/callback` trades the code (`auth/oidc-exchange@1`, which spends the state once), checks
+  the id_token with the built-in `jwt/verify@1` (its new `jwks` input: the provider's public keys,
+  issuer and audience = `clientId`), maps it to a user (`auth/oidc-link@1`: the identity linked in
+  `blok_auth_identities`, else the user of an e-mail the provider marks verified, else a new
+  passwordless user) and ends in `auth/issue-session@1`, so TOTP still applies (`totpCode` in the
+  query). One provider per pair of workflows: copy both with another connection alias for a second.
+  Passkeys (WebAuthn) are not in 3.1.
 - Codes, link tokens and API keys are generated and hashed inside the block nodes (codes salted with
   their row id), not by `otp/code@1` / `url/sign@1`, so the modes need no extra key connection and
   single use is a guarded `UPDATE` with `expect`. Workflows still compose `limit/check@1` (per e-mail
