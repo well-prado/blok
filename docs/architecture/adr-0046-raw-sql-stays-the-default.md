@@ -1,6 +1,6 @@
 # ADR 0046: Raw SQL stays the default; types come from the database, not a query builder
 
-- Status: Proposed
+- Status: Accepted (2026-12-21, Wellington)
 - Date: 2026-12-21
 - Scope: `ctx.sql` (ADR 0020), `db/query@1` / `db/write@1` and `queries/*.sql` (ADR 0032),
   `blok-store-sql` (`shape.rs`), `blokctl check`
@@ -34,7 +34,7 @@ What BLOK is matters here:
   types `ctx.sql` rows as `any`. The host already learns each Postgres statement's columns
   (`blok-store-sql` `Shapes`, a `describe` per statement) to read types `Any` refuses.
 
-## Decision (proposed)
+## Decision
 
 1. **Raw SQL stays the only way to the database.** No query builder or ORM ships in BLOK core,
    in any language. `ctx.sql` and `queries/*.sql` with `:name` parameters remain the API, and
@@ -66,6 +66,6 @@ What BLOK is matters here:
 ## Consequences
 
 - Nothing changes for existing apps, blocks, recipes or catalog nodes.
-- Follow-up issues once accepted: (a) describe `queries/*.sql` in `blokctl check` and type
+- Follow-up issues (Plane BLOK-211, BLOK-212, BLOK-213): (a) describe `queries/*.sql` in `blokctl check` and type
   `db/query@1` `rows`; (b) emit per-query row types for TypeScript and the typed languages;
   (c) document "your own builder through `ctx.sql`" in the guides.

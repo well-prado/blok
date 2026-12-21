@@ -14,6 +14,23 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 ### Fixed
 
 - **`blokctl dev` reloads an edited workflow without rebuilding the engine** (BLOK-181). At 3000 workflows a workflow edit rebuilt everything (about 600 ms here); now only the edited files are read again, and only those workflows and the ones that call them (ADR 0035) are checked and get a new plan, so the reload takes about 60 ms at 3000 workflows and 6 ms at 300. Route, queue and tool conflicts are still checked across every workflow, a deleted or renamed file loses its route, and a run already going keeps the plan it started with (ADR 0022). Contract, handler, `schemas/`, `queries/`, `templates/`, `blok.json`, `blok.lock` and connection changes still rebuild the whole engine. `/openapi.json` is written on its first request instead of on every server build. Numbers in [docs/architecture/dev-hot-reload-at-scale.md](docs/architecture/dev-hot-reload-at-scale.md).
+
+- **`blokctl upgrade` no longer breaks a project's own signup route (BLOK-208).** On an app made
+  by `blokctl new <app> --blueprint api` with beta.9, the upgrade moved `@blok/auth` to 3.x, whose
+  `auth/verify-credentials@1` had gained `totp_required` and `invalid_totp`; the app's
+  `workflows/v1/auth/signup/signup.json` (the app's, so the upgrade leaves it) mapped neither, and
+  `blokctl check` and `blokctl test` failed. A released contract never gains an error under its
+  id now: `@blok/auth` 3.4.0 gives `auth/verify-credentials@1` back its one error
+  `invalid_credentials` (a user with two-factor sign-in on is refused there, never let in
+  without the code) and adds `auth/verify-credentials@2` (`nodes/v2/auth/verify-credentials/`)
+  with `totpCode`, `totp_required` and `invalid_totp`, which the block's `POST /auth/login` and
+  a blueprint's sign-in page use. A blueprint's `signup` keeps `@1` (a new user has no second
+  factor). A test in `blok-registry` (`released_contracts`) fails when any block node gains an
+  error under the same id (`blocks/released-errors.json` records them), and `blokctl upgrade`
+  exits non-zero with `upgrade_broke_check` when `blokctl check` passed before it and fails
+  after, naming each block node that gained an error and the app's workflows that call it.
+  The old-projects e2e test (beta.1 and beta.9 fixtures, BLOK-19) passes with it.
+
 - **An off-site `redirect` answers 400 `invalid_input`, not 500 (BLOK-176).** The target usually
   comes from the request (`?next=//evil.example`), so it is the caller's fault; it is still refused.
 
@@ -276,8 +293,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `scripts/acr-build.sh <registry> blokctl:<tag> [dockerfile] [ref]`.
 - **A blueprint's sign-in page asks for the TOTP code (BLOK-168).** A user with @blok/auth's
   two-factor sign-in on could not sign in through `/login`: the form had no code field and the
-  error came back as `errors.totp_required`, which the page never showed. The sign-in and sign-up
-  workflows now pass `totpCode` and send `totp_required`/`invalid_totp` back as `errors.totpCode`,
+  error came back as `errors.totp_required`, which the page never showed. The sign-in workflow
+  now passes `totpCode` and sends `totp_required`/`invalid_totp` back as `errors.totpCode`,
   and the page then shows the authenticator code field (email and password kept).
 - **An edit page clears an optional field left empty (BLOK-169).** A blueprint's edit form saved
   through the API's `update` query (`COALESCE(:field, field)`), and an empty number or yes/no input
@@ -506,7 +523,7 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 - Realtime rooms across replicas (BLOK-137): blok.json `"realtime": { "backplane": "postgres" }` sends every event a replica's rooms emit (`/__blok/realtime/publish`, chat and `presence.*`) through the project database's `NOTIFY` and delivers every replica's through `LISTEN`, so a message published on one replica reaches the WebSocket and SSE subscribers of all of them, once. `local` (the default) keeps rooms on their replica; without a Postgres database `postgres` warns and stays local; an event of 8000 bytes or more stays on its replica. The presence roster stays each replica's own. `blok_server::RealtimeBackplane` is the trait another backplane implements (`RealtimeHub::set_backplane` / `receive`). Checked by `resilience_realtime_replicas` (two `serve` replicas on one Postgres) in the CI resilience step.
 
-- ADR 0046 (proposed, BLOK-15): raw SQL stays the only way to the database, with no query builder or ORM in core; types for `queries/*.sql` rows are to come from describing them against the migrated database, sqlc-style.
+- ADR 0046 (accepted, BLOK-15; follow-ups BLOK-211..213): raw SQL stays the only way to the database, with no query builder or ORM in core; types for `queries/*.sql` rows are to come from describing them against the migrated database, sqlc-style.
 
 - **`@blok/auth` 3.2.0: OpenID Connect sign-in stops at the second factor (BLOK-190).** The
   callback of a user with TOTP on opens no session: it answers `totpRequired: true` and a
@@ -545,6 +562,44 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   listens on it. Signal to resume over two replicas: p50 118 ms to 8 ms, p99 920 ms to 14 ms
   (docs/benchmarks/engine-durable.md). `BLOK_PUSH_WAKE=0` goes back to polling only.
 
+- **`run/start@1`: child runs and one run per key** (CLOUD-33, ADR 0022 as built). A step starts
+  a workflow as a run of its own, a child of the calling run, with the id `<runId>:<step>`, so a
+  replay of the step never starts a second child; `each` with `concurrency` fans out. With
+  `"wait": true` (the default) the step suspends the parent until the child ends and answers
+  `{ runId, status: "completed", output }`, or fails with `child_failed`; the child's end signals
+  the parent (`run.ended:<child>`) and a safety wake-up a minute later reads the child again should
+  that signal be lost. With `"wait": false` it answers `{ runId, status }` at once. A `key` an open
+  run holds queues the child (`"onBusy": "queue"`, status `queued`, made `running` by the next
+  claim once the key is free, oldest first), skips it (`"skip"`) or fails with `run_key_busy`
+  (`"fail"`). Host migration 11 adds `blok_runs.parent_run_id` and an index of queued runs.
+
+- **Step deadlines** (CLOUD-34, ADR 0022 as built). A step's `"deadline": "15m"` records, when a
+  durable run first reaches the step, the time it is due (host migration 12,
+  `blok_run_deadlines`); its end clears it. The run claimer of `serve --workers` / `dev --workers`
+  takes overdue deadlines of open runs once per poll, across replicas exactly once each, and logs
+  `run.deadline_missed` with a `deadline_missed` run event; a step that ends after missing it
+  records `deadline_resolved`. `blokctl check` refuses a deadline that is not a duration.
+
+- **Resumable unwinding, `stuck` runs and abandon** (CLOUD-35, ADR 0022 as built). A durable run
+  whose step failed for good is `unwinding` while its undo steps run (host migration 13): a crash
+  among them leaves it claimable, and the claim resumes the undos (the finished ones are not run
+  again) and never runs the failed step again. An undo that fails no longer ends the run
+  `compensated`: the other undos still run, and the run ends `stuck`, its error naming the undo,
+  with an `undo_failed` event. `POST /__blok/api/runs/:id/abandon {"reason"}` (and an Abandon
+  button on the Studio run page) moves a `stuck` or `failed` run to `abandoned`, recording the
+  reason, the Studio principal and the time; any other status answers 409 `run_not_abandonable`.
+- **Fault kit: `blokctl test --faults`** (CLOUD-37, ADR 0022 as built). `blokctl test --faults
+  <workflow id> --input '{"body":{..}}' [--auth <subject>] [--json]` runs a workflow once cleanly,
+  then once per fault on its real nodes and a fresh test database: a crash before and after each
+  step with effects, the step delivered twice, the lease lost to another holder, the step failing
+  for good, and each undo delivered twice. Each run is resumed the way a claim would, and the
+  command fails when a run did not end, ended otherwise than the clean run (status and output
+  shape), was run again after it finished, ran a step with effects twice or failed an undo. The
+  kit is `blok_engine::testkit` (`FaultKit`, `run_with_faults`, `EngineBuilder::outer_layer`) for
+  tests in Rust. `scripts/resilience/run.sh chaos` (also in CI) runs three `serve --workers` on one
+  Postgres under timers, signals and fan-outs of child runs while killing one replica with
+  `SIGKILL` every 2.5 s: every run completes, none is doubled and every charge happens once.
+
 - **`blokctl test` serves a fake HTTP service for a test file (`"http"`).** A test file lists
   answers, `"http": [{ "method": "POST", "path": "/token", "status": 200, "body": {..} }]`, the
   bench serves them on a loopback port of its own for the file's cases and `--properties`, and
@@ -562,6 +617,13 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   (`priority`, `expires_at_ms`, `max_attempts`, `last_error_json`), the table `blok_dispatch_dead`
   and one partial index. It runs at boot like the others. Every `INSERT` into `blok_dispatch`
   written before still works. Nothing changes for a queue until its trigger sets `"deadLetter": true`.
+
+- **`@blok/auth` sign-in with two-factor codes is `auth/verify-credentials@2` (BLOK-208).**
+  `blokctl upgrade` moves the block's own `POST /auth/login` to it. A workflow of your own on
+  `@1` keeps working unchanged; it refuses a user who turned TOTP on (`invalid_credentials`),
+  so a sign-in route of your own for such users moves to `@2` and maps `totp_required` and
+  `invalid_totp`. `blokctl upgrade` now exits non-zero (`upgrade_broke_check`) when it leaves
+  `blokctl check` failing on a project it passed.
 
 - **`@blok/webhooks` and `@blok/notifications` 2.3.1 refuse IPv4-mapped IPv6 URLs.** URL parsing
   writes `http://[::ffff:169.254.169.254]/` as `[::ffff:a9fe:a9fe]`, which their guard read as a
@@ -638,9 +700,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   migration; the next `dev`/`serve` boot (or `blokctl migrate up`) applies it. It creates the tables
   `IF NOT EXISTS`, so tables a 2.x handler already made keep every row.
 - `blokctl upgrade block @blok/auth` adds the two migrations (`CREATE TABLE IF NOT EXISTS`: users
-  and sessions stay), `auth/issue-session@1` and the `auth/lib@1` module, and no new route. A
-  workflow of your own that calls `auth/verify-credentials@1` maps its new errors
-  `totp_required` and `invalid_totp` (401) on its trigger, or `blokctl check` refuses it.
+  and sessions stay), `auth/issue-session@1`, `auth/verify-credentials@2` and the `auth/lib@1`
+  module, and no new route. A workflow of your own that calls `auth/verify-credentials@1` (a
+  blueprint's `signup`) needs no edit: `@1` keeps its one error `invalid_credentials` (BLOK-208).
+  To let users with two-factor sign-in on through a route of your own, move its step to
+  `auth/verify-credentials@2`, pass `totpCode` and map `totp_required` and `invalid_totp` (401).
 
 - `@blok/storage` 1.2.0 on `s3` or `r2`: give the `storage` connection `accessKeyId`,
   `secretAccessKey`, `bucket` and `region` (or `endpoint`; `accountId` for R2), for example

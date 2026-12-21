@@ -119,6 +119,7 @@ A step: one call of a node, or of a workflow of the project.
 | --- | --- | --- | --- |
 | `concurrency` | integer |  | With each: how many items run at once. |
 | `connect` | map of string |  | The node's connection handle to the name of a managed connection (blokctl connection add), when the two differ. |
+| `deadline` | string |  | How long after the run reaches this step it should have finished ("15m", "2h", "1d"). A durable run past it records deadline_missed once (a log line and a run event), and the step's late end deadline_resolved. |
 | `each` | string |  | Runs the step once for every item of this list (${request.body.items}), each reading ${item}; the output is the list of outputs. |
 | `if` | string |  | Runs the step only when this condition holds (${a.b} == 1, &&, \|\|, !); otherwise it is skipped. |
 | `inputs` | object |  | The node's input, field by field; values are JSON whose strings are ${} templates. |

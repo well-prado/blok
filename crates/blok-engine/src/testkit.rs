@@ -1,0 +1,507 @@
+//! Fault injection for durable workflows (CLOUD-37, ADR 0022): runs a workflow once cleanly, then
+//! once per fault — a crash before or after each step with effects, a step delivered twice, the
+//! lease lost before a step, a step failing for good, an undo delivered twice — resuming each run
+//! the way a claim would, and checks that every run ends once, that no step with effects ran twice
+//! and that no undo failed.
+//!
+//! The kit's two layers go on the engine under test: [`FaultKit::outer`] with
+//! [`crate::EngineBuilder::outer_layer`] (it acts around the journal) and [`FaultKit::ledger`]
+//! with [`crate::EngineBuilder::layer`] (it sees only the handler calls that really happen). The
+//! engine's clock must be [`FaultKit::clock`], so a crashed run's lease can be let run out.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use async_trait::async_trait;
+use blok_domain::{BlokError, CODE_WORKFLOW_SUSPENDED, Principal, UnitKind};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::context::CallOptions;
+use crate::engine::Engine;
+use crate::layers::{Next, StepCall, StepFailure, StepLayer, StepOutcome};
+use crate::ports::{
+    Clock, FixedClock, RUN_LEASE_MS, RunEventKind, RunJournal, RunLease, RunStatus,
+};
+
+/// One fault, at the `k`-th step with effects the run reaches (from 1), or its `k`-th undo step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "fault", content = "at", rename_all = "camelCase")]
+pub enum FaultPlan {
+    /// The process dies as the step is about to start.
+    CrashBefore(usize),
+    /// The process dies right after the step's result was journaled.
+    CrashAfter(usize),
+    /// The step is delivered twice (a duplicate claim or message).
+    StepTwice(usize),
+    /// Another worker takes the run's lease just before the step.
+    LoseLease(usize),
+    /// The step fails for good: the run unwinds its undos.
+    Fail(usize),
+    /// With the last step failing for good, the `k`-th undo step is delivered twice.
+    UndoTwice(usize),
+}
+
+impl fmt::Display for FaultPlan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (name, at) = match self {
+            Self::CrashBefore(k) => ("crash before step", k),
+            Self::CrashAfter(k) => ("crash after step", k),
+            Self::StepTwice(k) => ("step delivered twice:", k),
+            Self::LoseLease(k) => ("lease lost before step", k),
+            Self::Fail(k) => ("step fails for good:", k),
+            Self::UndoTwice(k) => ("undo delivered twice:", k),
+        };
+        write!(f, "{name} #{at}")
+    }
+}
+
+/// What one plan found; `problems` is empty when the run kept every promise.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FaultOutcome {
+    pub plan: String,
+    pub run_id: String,
+    pub status: String,
+    pub problems: Vec<String>,
+}
+
+/// Every plan's outcome, after the clean run's.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FaultReport {
+    pub workflow: String,
+    /// Steps with effects and undo steps the clean run reached.
+    pub steps: usize,
+    pub undos: usize,
+    /// How the run with no fault ended, and its error when it failed.
+    pub clean_status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clean_error: Option<String>,
+    pub outcomes: Vec<FaultOutcome>,
+}
+
+impl FaultReport {
+    pub fn ok(&self) -> bool {
+        self.outcomes.iter().all(|o| o.problems.is_empty())
+    }
+}
+
+#[derive(Default)]
+struct KitState {
+    plan: Option<FaultPlan>,
+    /// Steps with effects and undo steps reached in this execution, in order.
+    reached: usize,
+    undos_reached: usize,
+    fired: bool,
+    /// Handler calls of steps with effects, by step key.
+    ledger: Vec<String>,
+}
+
+/// The kit: shared state behind both layers and the clock the engine reads.
+#[derive(Clone)]
+pub struct FaultKit {
+    state: Arc<Mutex<KitState>>,
+    clock: Arc<FixedClock>,
+    journal: Arc<dyn RunJournal>,
+    auth: Option<Principal>,
+}
+
+impl fmt::Debug for FaultKit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FaultKit").finish_non_exhaustive()
+    }
+}
+
+impl FaultKit {
+    /// A kit over the journal the engine under test writes to, its clock starting at `now_ms`.
+    pub fn new(journal: Arc<dyn RunJournal>, now_ms: u64) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(KitState::default())),
+            clock: Arc::new(FixedClock::new(now_ms)),
+            journal,
+            auth: None,
+        }
+    }
+
+    /// Runs every plan as this caller (`${auth.*}`), as an http route's signed-in user would.
+    #[must_use]
+    pub fn with_auth(mut self, auth: Principal) -> Self {
+        self.auth = Some(auth);
+        self
+    }
+
+    pub fn clock(&self) -> Arc<dyn Clock> {
+        Arc::clone(&self.clock) as Arc<dyn Clock>
+    }
+
+    /// The layer that injects the faults, outside the journal.
+    pub fn outer(&self) -> Arc<dyn StepLayer> {
+        Arc::new(FaultLayer { kit: self.clone() })
+    }
+
+    /// The layer that records each handler call of a step with effects, inside the journal.
+    pub fn ledger(&self) -> Arc<dyn StepLayer> {
+        Arc::new(LedgerLayer { kit: self.clone() })
+    }
+
+    fn state(&self) -> MutexGuard<'_, KitState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn arm(&self, plan: Option<FaultPlan>) {
+        *self.state() = KitState {
+            plan,
+            ..KitState::default()
+        };
+    }
+
+    /// Starts counting again for the next execution of the same run (a resume).
+    fn next_execution(&self) {
+        let mut state = self.state();
+        state.reached = 0;
+        state.undos_reached = 0;
+    }
+
+    /// Another worker claims the run: its generation moves on, so the holder's writes fail.
+    async fn steal_lease(&self, run_id: &str) -> Result<(), BlokError> {
+        let Some(run) = self.journal.get_run(run_id).await? else {
+            return Ok(());
+        };
+        let lease_end = run.lease.lease_until_ms.unwrap_or_default();
+        let now = self.clock.now_ms().max(lease_end).saturating_add(1);
+        self.clock.set_ms(now);
+        let thief = RunLease {
+            owner: Some("testkit-thief".to_owned()),
+            lease_until_ms: Some(now.saturating_add(RUN_LEASE_MS)),
+            next_at_ms: Some(now.saturating_add(RUN_LEASE_MS)),
+            ..RunLease::default()
+        };
+        let stolen = crate::ports::RunRecord {
+            updated_at_ms: now,
+            lease: thief,
+            ..run
+        };
+        self.journal.start_run(&stolen).await.map(|_| ())
+    }
+}
+
+/// What the outer layer does with one step.
+enum Act {
+    Pass,
+    CrashBefore,
+    CrashAfter,
+    Twice,
+    LoseLease,
+    Fail,
+}
+
+struct FaultLayer {
+    kit: FaultKit,
+}
+
+impl FaultLayer {
+    /// Counts the step and picks what happens to it; a plan fires once per kit arming.
+    fn act(&self, call: &StepCall) -> Act {
+        let contract = call.handler.contract();
+        if contract.kind != UnitKind::Node || !contract.changes_state() {
+            return Act::Pass;
+        }
+        let undo = in_undo(&call.options);
+        let mut state = self.kit.state();
+        let (count, plan) = if undo {
+            state.undos_reached += 1;
+            (state.undos_reached, state.plan)
+        } else {
+            state.reached += 1;
+            (state.reached, state.plan)
+        };
+        let act = match (plan, undo) {
+            (Some(FaultPlan::CrashBefore(k)), false) if k == count => Act::CrashBefore,
+            (Some(FaultPlan::CrashAfter(k)), false) if k == count => Act::CrashAfter,
+            (Some(FaultPlan::StepTwice(k)), false) if k == count => Act::Twice,
+            (Some(FaultPlan::LoseLease(k)), false) if k == count => Act::LoseLease,
+            (Some(FaultPlan::Fail(k)), false) if k == count => Act::Fail,
+            (Some(FaultPlan::UndoTwice(k)), true) if k == count => Act::Twice,
+            _ => Act::Pass,
+        };
+        let fails_for_good = matches!(act, Act::Fail);
+        if matches!(act, Act::Pass) || (state.fired && !fails_for_good) {
+            return Act::Pass;
+        }
+        state.fired = true;
+        act
+    }
+}
+
+#[async_trait]
+impl StepLayer for FaultLayer {
+    async fn call(&self, req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure> {
+        let run_id = req.options.run_id.clone().unwrap_or_default();
+        let crash = || StepFailure {
+            error: BlokError::lease_lost(&run_id, "testkit"),
+            attempts: 0,
+        };
+        match self.act(&req) {
+            Act::Pass => next.run(req).await,
+            Act::CrashBefore => Err(crash()),
+            Act::CrashAfter => {
+                next.run(req).await?;
+                Err(crash())
+            }
+            Act::Twice => {
+                let again = copy_call(&req);
+                let layers = next.layers;
+                Next::new(layers).run(req).await?;
+                Next::new(layers).run(again).await
+            }
+            Act::LoseLease => {
+                self.kit
+                    .steal_lease(&run_id)
+                    .await
+                    .map_err(|error| StepFailure { error, attempts: 0 })?;
+                next.run(req).await
+            }
+            Act::Fail => Err(StepFailure {
+                error: BlokError::business(
+                    "testkit_failed",
+                    "The fault kit failed this step.",
+                    "testkit",
+                )
+                .with_retryable(false),
+                attempts: 0,
+            }),
+        }
+    }
+}
+
+struct LedgerLayer {
+    kit: FaultKit,
+}
+
+#[async_trait]
+impl StepLayer for LedgerLayer {
+    async fn call(&self, req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure> {
+        let contract = req.handler.contract();
+        if contract.kind == UnitKind::Node && contract.changes_state() {
+            let key = step_key(&req.options);
+            self.kit.state().ledger.push(key);
+        }
+        next.run(req).await
+    }
+}
+
+fn copy_call(call: &StepCall) -> StepCall {
+    StepCall {
+        handler: Arc::clone(&call.handler),
+        input: call.input.clone(),
+        options: call.options.clone(),
+        log: Arc::clone(&call.log),
+        connections: call.connections.clone(),
+        sql: call.sql.clone(),
+    }
+}
+
+fn step_key(options: &CallOptions) -> String {
+    let key = options.key.clone().unwrap_or_default();
+    match &options.step_key_prefix {
+        Some(prefix) => format!("{prefix}:{key}"),
+        None => key,
+    }
+}
+
+fn in_undo(options: &CallOptions) -> bool {
+    options
+        .step_key_prefix
+        .as_deref()
+        .is_some_and(|prefix| prefix.split(':').any(|part| part.starts_with("undo")))
+}
+
+/// Runs `workflow` with `input` cleanly, then under every fault plan its clean run allows, each as
+/// its own run (`<prefix>-<n>`), and reports what each found.
+pub async fn run_with_faults(
+    kit: &FaultKit,
+    engine: &Engine,
+    workflow: &str,
+    input: &Value,
+    run_prefix: &str,
+) -> Result<FaultReport, BlokError> {
+    kit.arm(None);
+    let base_id = format!("{run_prefix}-clean");
+    drive(kit, engine, workflow, input, &base_id).await?;
+    let base = kit.journal.get_run(&base_id).await?;
+    let steps = kit.state().reached;
+    let clean_error = base.as_ref().and_then(|run| run.error.clone());
+    let (base_status, base_output) =
+        base.map_or((None, None), |run| (Some(run.status), run.output));
+    // How many undo steps a failure of the last step unwinds.
+    kit.arm(Some(FaultPlan::Fail(steps.max(1))));
+    let undo_probe = format!("{run_prefix}-undos");
+    drive(kit, engine, workflow, input, &undo_probe).await?;
+    let undos = kit.state().undos_reached;
+    let mut outcomes = Vec::new();
+    for (n, plan) in plans(steps, undos).into_iter().enumerate() {
+        let run_id = format!("{run_prefix}-{n}");
+        kit.arm(Some(plan));
+        drive(kit, engine, workflow, input, &run_id).await?;
+        let expected = match plan {
+            FaultPlan::Fail(_) | FaultPlan::UndoTwice(_) => None,
+            _ => Some((base_status, base_output.clone())),
+        };
+        outcomes.push(check(kit, engine, plan, &run_id, expected).await?);
+    }
+    Ok(FaultReport {
+        workflow: workflow.to_owned(),
+        steps,
+        undos,
+        clean_status: base_status
+            .map_or("not started", RunStatus::as_str)
+            .to_owned(),
+        clean_error,
+        outcomes,
+    })
+}
+
+fn plans(steps: usize, undos: usize) -> Vec<FaultPlan> {
+    let mut plans = Vec::new();
+    for k in 1..=steps {
+        plans.extend([
+            FaultPlan::CrashBefore(k),
+            FaultPlan::CrashAfter(k),
+            FaultPlan::StepTwice(k),
+            FaultPlan::LoseLease(k),
+            FaultPlan::Fail(k),
+        ]);
+    }
+    plans.extend((1..=undos).map(FaultPlan::UndoTwice));
+    plans
+}
+
+/// Starts the run, then resumes it as claims would until it ends: past a crashed holder's or a
+/// thief's lease, and past each time wait. A run waiting for a signal stops there.
+async fn drive(
+    kit: &FaultKit,
+    engine: &Engine,
+    workflow: &str,
+    input: &Value,
+    run_id: &str,
+) -> Result<(), BlokError> {
+    let options = CallOptions {
+        run_id: Some(run_id.to_owned()),
+        auth: kit.auth.clone(),
+        ..CallOptions::default()
+    };
+    drop(
+        engine
+            .call_with_options(workflow, input.clone(), options)
+            .await,
+    );
+    for _ in 0..50 {
+        let Some(run) = kit.journal.get_run(run_id).await? else {
+            return Ok(());
+        };
+        let open = matches!(
+            run.status,
+            RunStatus::Running | RunStatus::Waiting | RunStatus::Unwinding
+        );
+        if !open || (run.status == RunStatus::Waiting && run.lease.next_at_ms.is_none()) {
+            return Ok(());
+        }
+        let due = run
+            .lease
+            .lease_until_ms
+            .into_iter()
+            .chain(run.lease.next_at_ms)
+            .max()
+            .unwrap_or_default();
+        kit.clock
+            .set_ms(kit.clock.now_ms().max(due).saturating_add(1));
+        kit.next_execution();
+        match engine.resume_run(run_id).await {
+            Err(err) if err.code == CODE_WORKFLOW_SUSPENDED => {}
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// The output's shape (keys and value types, not values): a fresh id or a timestamp a step
+/// without effects makes differs from run to run, a missing or extra field does not.
+fn shape(value: Option<&Value>) -> Value {
+    match value {
+        None | Some(Value::Null) => json!("null"),
+        Some(Value::Bool(_)) => json!("boolean"),
+        Some(Value::Number(_)) => json!("number"),
+        Some(Value::String(_)) => json!("string"),
+        Some(Value::Array(items)) => Value::Array(items.iter().map(|v| shape(Some(v))).collect()),
+        Some(Value::Object(map)) => Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), shape(Some(v))))
+                .collect(),
+        ),
+    }
+}
+
+/// The promises one run under a fault must keep.
+async fn check(
+    kit: &FaultKit,
+    engine: &Engine,
+    plan: FaultPlan,
+    run_id: &str,
+    expected: Option<(Option<RunStatus>, Option<Value>)>,
+) -> Result<FaultOutcome, BlokError> {
+    let mut problems = Vec::new();
+    let run = kit.journal.get_run(run_id).await?;
+    let status = run.as_ref().map(|r| r.status);
+    let ended = matches!(
+        status,
+        Some(RunStatus::Completed | RunStatus::Failed | RunStatus::Compensated)
+    );
+    let waits = status == Some(RunStatus::Waiting);
+    if !ended && !waits {
+        problems.push(format!("the run did not end: {status:?}"));
+    }
+    if let (Some((want, output)), Some(run)) = (&expected, &run)
+        && (Some(run.status) != *want || shape(run.output.as_ref()) != shape(output.as_ref()))
+    {
+        problems.push(format!(
+            "it ended {} with {}, the clean run {:?} with {}",
+            run.status.as_str(),
+            json!(run.output),
+            want.map(RunStatus::as_str),
+            json!(output)
+        ));
+    }
+    // A failed run may be resumed on purpose (a retry by hand); a finished one never again.
+    let finished = matches!(status, Some(RunStatus::Completed | RunStatus::Compensated));
+    if finished && engine.resume_run(run_id).await.is_ok() {
+        problems.push("a resume after its end ran it again".to_owned());
+    }
+    problems.extend(repeated_steps(&kit.state().ledger));
+    let events = kit.journal.list_events(run_id).await?;
+    if let Some(failed) = events.iter().find(|e| e.kind == RunEventKind::UndoFailed) {
+        problems.push(format!("undo \"{}\" failed", failed.step_key));
+    }
+    Ok(FaultOutcome {
+        plan: plan.to_string(),
+        run_id: run_id.to_owned(),
+        status: status.map_or("missing", RunStatus::as_str).to_owned(),
+        problems,
+    })
+}
+
+/// A step with effects whose handler ran more than once.
+fn repeated_steps(ledger: &[String]) -> Vec<String> {
+    let mut calls: BTreeMap<&str, usize> = BTreeMap::new();
+    for key in ledger {
+        *calls.entry(key.as_str()).or_default() += 1;
+    }
+    calls
+        .into_iter()
+        .filter(|(_, n)| *n > 1)
+        .map(|(key, n)| format!("step \"{key}\" ran {n} times"))
+        .collect()
+}

@@ -62,8 +62,9 @@ once real apps used them:
   (`auth/magic-link@1`, `auth/magic-link-verify@1`, a POST so mail scanners that prefetch links do not
   spend them), **API keys** (`auth/api-key-create@1`, `auth/api-key-verify@1`, `auth/api-key-revoke@1`:
   prefix shown, SHA-256 stored), **TOTP 2FA** (`auth/totp-enroll@1`, `auth/totp-challenge@1`; once a
-  user confirms TOTP every sign-in path, `issue-session` included, needs `totpCode`, else
-  `totp_required` / `invalid_totp`).
+  user confirms TOTP every sign-in path, `issue-session` and `verify-credentials@2` included, needs
+  `totpCode`, else `totp_required` / `invalid_totp`; `verify-credentials@1` refuses such a user, see
+  the BLOK-208 addendum).
 - Auth 3.1 (BLOK-161): confirming TOTP answers ten single-use recovery codes (`xxxxx-xxxxx`, only
   `SHA-256(userId:code)` kept in `blok_auth_recovery_codes`), which sign in once in place of
   `totpCode`; `auth/totp-recovery-codes@1` replaces them and `auth/totp-disable@1` turns TOTP off,
@@ -264,3 +265,23 @@ once real apps used them:
   recipes should move to it once this ships.
 - Blocks now touch `migrations/`, so `blokctl add block` on an app makes it apply new migrations at the
   next `dev`/`serve` boot, like `add recipe` already did.
+
+## Addendum: a block node's contract never gains an error (BLOK-208)
+
+Auth 3 added `totp_required` and `invalid_totp` to `auth/verify-credentials@1`. The block's own
+workflows mapped them, but an app's own workflows call block nodes too (a blueprint's `signup`), and
+`blokctl upgrade` never edits those: on a beta.9 app the upgrade left `blokctl check` failing.
+
+- A node id names a contract the app's workflows were checked against. Within one id a block
+  release may drop an error, never add one: a node that must fail in a new way ships as the next
+  version (`@2` in `nodes/v2/<group>/<name>/`) next to the old one, and the block's workflows move
+  to it. `crates/blok-registry/blocks/released-errors.json` records every block node's errors, and
+  the `released_contracts` test fails when a contract has one that is not there.
+- `auth/verify-credentials@1` keeps the one error it was released with, `invalid_credentials`,
+  and has no `totpCode`. Without a way to say "this user needs a code", it refuses a user who
+  turned TOTP on (`invalid_credentials`), so no route on `@1` signs such a user in with the
+  password alone. `auth/verify-credentials@2` is the same check plus the second factor; the
+  password code is in `auth/lib@1` (`checkCredentials`), shared by both. The block's
+  `POST /auth/login` and a blueprint's sign-in page use `@2`; a blueprint's sign-up keeps `@1`
+  (a new user has no second factor). The `memory` adapter has no TOTP and keeps `@1`.
+- `blokctl upgrade` checks the result too (ADR 0033, BLOK-208 addendum).

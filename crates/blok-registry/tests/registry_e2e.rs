@@ -69,10 +69,10 @@ fn layer2_modular_block_eject_three_way_merge_and_safe_remove() {
     let auth = find_builtin_block("@blok/auth").unwrap();
     let v1 = with_features(&auth, "sql", &[]).unwrap();
 
-    // 1. Eject @blok/auth with --db sql: 5 migrations, the auth/lib@1 module (2 files), 4 nodes
-    // (contract + handler + test) and 3 workflows.
+    // 1. Eject @blok/auth with --db sql: 5 migrations, the auth/lib@1 module (2 files), 5 nodes
+    // (contract + handler + test; verify-credentials @1 and @2) and 3 workflows.
     let add_report = add_block(&dir, &v1, "sql", false).unwrap();
-    assert_eq!(add_report.written_files.len(), 22);
+    assert_eq!(add_report.written_files.len(), 25);
     assert!(dir.join("migrations/0001_blok_auth.sql").exists());
     assert!(dir.join("migrations/0002_blok_auth_3.sql").exists());
     assert!(dir.join("blocks/auth.block.json").exists());

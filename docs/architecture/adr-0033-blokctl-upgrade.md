@@ -95,3 +95,16 @@ run `cargo test -p blok-cli --test old_projects_e2e`. A fixture is never regener
 when the new `blokctl` breaks one, the release fixes `blokctl`, the block or the upgrade, or
 writes what the app must do under `### Upgrade` and teaches `upgrade` to do it; the test never
 gets weaker.
+
+## Addendum: an upgrade that breaks `blokctl check` fails (BLOK-208)
+
+The upgrade merges block files, but the app's own workflows stay as the app wrote them, so a block
+node that gains an error under the same id breaks them with nothing to merge. ADR 0044 now forbids
+that in the blocks; `blokctl upgrade` guards it too. Before it moves the blocks it notes whether
+`blokctl check` passes and the errors of every block-owned contract. When the check passed before
+and fails after, the upgrade exits non-zero with `upgrade_broke_check`, after writing everything
+(as with conflicts), and lists each block node whose errors grew under the same id
+(`BREAKING <id> can now fail with <errors>`) with the app's own workflows that call it. Keeping
+the older node behind the app's back was rejected: the block's own workflows, upgraded with it,
+may need the new node, and two versions of one file would leave the block half upgraded. The
+developer maps the new errors or restores the block from git, and reports the block.
