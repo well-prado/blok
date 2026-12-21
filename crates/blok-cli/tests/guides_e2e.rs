@@ -33,6 +33,10 @@ const GUIDES: &[&str] = &[
     "observability",
     "languages",
     "mcp",
+    "edge",
+    "oidc-provider",
+    "query-builders",
+    "studio-dashboards",
 ];
 
 fn guides_dir() -> PathBuf {
@@ -295,4 +299,8 @@ guide_tests! {
     guide_observability => "observability",
     guide_languages => "languages",
     guide_mcp => "mcp",
+    guide_edge => "edge",
+    guide_oidc_provider => "oidc-provider",
+    guide_query_builders => "query-builders",
+    guide_studio_dashboards => "studio-dashboards",
 }
