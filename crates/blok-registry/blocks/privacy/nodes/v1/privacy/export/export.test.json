@@ -59,6 +59,15 @@
       "expect": { "error": "missing_identifier" }
     },
     {
+      "name": "with @blok/auth the signed-in user's e-mail fills that identifier (BLOK-166)",
+      "setup": [
+        { "sql": "CREATE TABLE IF NOT EXISTS blok_auth_users (id TEXT PRIMARY KEY, email TEXT NOT NULL, password_hash TEXT NOT NULL, adapter TEXT, created_at TEXT)", "params": [] },
+        { "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_1', 'ana@example.com', '!', 'sql', '2026-01-01T00:00:00Z')", "params": [] }
+      ],
+      "input": { "subject": "usr_1" },
+      "expect": { "output": { "total": 4, "tables": [ { "count": 2 }, { "table": "test_newsletter", "rows": [ { "email": "ana@example.com" } ] }, { "count": 1 } ] } }
+    },
+    {
       "name": "a column name that is not a plain identifier is map_invalid",
       "setup": [
         { "sql": "DELETE FROM blok_privacy_map WHERE table_name = 'test_newsletter'", "params": [] },

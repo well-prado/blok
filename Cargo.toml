@@ -110,6 +110,8 @@ axum = { version = "0.7.9", default-features = false, features = ["json", "query
 bytes = "1.12.2"
 http = "1.6.0"
 tower = { version = "0.4.13", default-features = false, features = ["util"] }
+# Native file events (inotify, FSEvents, kqueue, ReadDirectoryChangesW) for `blokctl dev` hot reload.
+notify = { version = "9.0.1", default-features = false, features = ["macos_fsevent"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

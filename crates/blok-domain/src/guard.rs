@@ -27,7 +27,22 @@ pub(crate) fn proven_present(expr: &ConditionExpr) -> Vec<Vec<String>> {
                 vec![cmp.left.clone()]
             }
             ConditionExpr::Not(twice) => proven_present(twice),
-            _ => Vec::new(),
+            // `!(a || b)` is `!a && !b`.
+            ConditionExpr::Any(items) => items
+                .iter()
+                .flat_map(|item| proven_present(&ConditionExpr::Not(Box::new(item.clone()))))
+                .collect(),
+            // `!(a && b)` is `!a || !b`: what every side proves.
+            ConditionExpr::All(items) => {
+                let mut sides = items
+                    .iter()
+                    .map(|item| proven_present(&ConditionExpr::Not(Box::new(item.clone()))));
+                let first = sides.next().unwrap_or_default();
+                sides.fold(first, |kept, side| {
+                    kept.into_iter().filter(|p| side.contains(p)).collect()
+                })
+            }
+            ConditionExpr::Compare(..) => Vec::new(),
         },
         ConditionExpr::All(items) => items.iter().flat_map(proven_present).collect(),
         ConditionExpr::Any(items) => {
@@ -88,6 +103,20 @@ pub(crate) fn implies(facts: &[ConditionExpr], goal: &ConditionExpr) -> bool {
     })
 }
 
+/// Adds `null` to what a schema allows, when its `type` says what it allows.
+pub(crate) fn add_null(schema: &mut crate::schema::JsonSchema) {
+    use crate::schema::SchemaType;
+    match &mut schema.schema_type {
+        Some(SchemaType::Single(kind)) if kind != "null" => {
+            schema.schema_type = Some(SchemaType::Multiple(vec![kind.clone(), "null".to_owned()]));
+        }
+        Some(SchemaType::Multiple(kinds)) if !kinds.iter().any(|k| k == "null") => {
+            kinds.push("null".to_owned());
+        }
+        _ => {}
+    }
+}
+
 /// Strips `null` from what a schema allows: its `type` list, or a `null` member of its
 /// `anyOf`/`oneOf`.
 pub(crate) fn strip_null(schema: &mut crate::schema::JsonSchema) {
@@ -127,5 +156,12 @@ mod tests {
         assert!(implies(&[cond("${a.b} == 'x'")], &cond("${a.b} != null")));
         assert!(!implies(&[cond("${x} || ${y}")], &cond("${x}")));
         assert!(!implies(&[], &cond("${x}")));
+        let (a, c) = (vec!["a".to_owned()], vec!["c".to_owned()]);
+        assert_eq!(paths("!(${a} == null || ${c} == null)"), vec![a.clone(), c]);
+        assert_eq!(
+            paths("!(${a} == null && ${c} == null)"),
+            Vec::<Vec<String>>::new()
+        );
+        assert_eq!(paths("!(${a} == null && ${a} == null)"), vec![a]);
     }
 }

@@ -260,6 +260,26 @@ fn serves_blok(value: &str) -> bool {
         && argv.get(1).and_then(Value::as_str) == Some("serve")
 }
 
+/// The verdict on `dir`, and when its shape is a BLOK app, `blokctl check` too (BLOK-193): an app
+/// that does not pass the check would only fail later, in the cloud build.
+pub async fn verify_and_check(dir: &Path) -> Verdict {
+    let mut v = verify_app(dir);
+    if v.ok
+        && let Err(err) = crate::commands::workflow::cmd_check(dir).await
+    {
+        let first = err
+            .message
+            .lines()
+            .take(12)
+            .collect::<Vec<_>>()
+            .join("\n    ");
+        v.problems
+            .push(format!("blokctl check fails ({}): {first}", err.code));
+        v.ok = false;
+    }
+    v
+}
+
 /// The error `cloud deploy` and `cloud verify` fail with.
 pub fn not_a_blok_app(v: &Verdict) -> BlokError {
     BlokError::invalid_input(
@@ -275,8 +295,8 @@ pub fn not_a_blok_app(v: &Verdict) -> BlokError {
 }
 
 /// `blokctl cloud verify [--json]`: the verdict, failing (exit 1) when the folder is not a BLOK app.
-pub fn cmd_cloud_verify(dir: &Path, json: bool) -> Result<String, BlokError> {
-    let v = verify_app(dir);
+pub async fn cmd_cloud_verify(dir: &Path, json: bool) -> Result<String, BlokError> {
+    let v = verify_and_check(dir).await;
     if json {
         let text = serde_json::to_string_pretty(&v)
             .map_err(|e| BlokError::unexpected(e.to_string(), NODE))?;
@@ -292,7 +312,7 @@ pub fn cmd_cloud_verify(dir: &Path, json: bool) -> Result<String, BlokError> {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "BLOK app \"{}\" on BLOK {}: {} workflow(s), {} Dockerfile. BLOK Cloud can deploy it.",
+        "BLOK app \"{}\" on BLOK {}: {} workflow(s), {} Dockerfile, blokctl check passes. BLOK Cloud can deploy it.",
         v.name.as_deref().unwrap_or(""),
         v.blok.as_deref().unwrap_or(""),
         v.workflows,
