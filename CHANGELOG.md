@@ -38,6 +38,20 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **`blok-router`: the edge's proxy by host (CLOUD-41, plan P1-2).** A new crate,
+  `crates/blok-router`, the first piece of BLOK's own edge (ADR 0021 piece 1). It routes each
+  request by `Host` (HTTP/2 `:authority`; case, port and a trailing dot ignored) to one of the
+  route's upstreams in round robin, skips for a few seconds an upstream that refused a connection,
+  passes WebSocket upgrades through as a byte tunnel and streams bodies frame by frame, so an SSE
+  event reaches the client as soon as the app writes it. An unknown host gets `421 Misdirected
+  Request` unless the table has a fallback route; an upstream that is down gets `502`, one that
+  does not answer in time `504`, and a body over the route's limit `413`. It sets
+  `X-Forwarded-For` (kept and extended only from a trusted proxy), `-Proto` and `-Host`, and drops
+  hop-by-hop headers both ways. Clients speak HTTP/1.1 or HTTP/2 (h2c) on one port. The route table
+  sits behind an `ArcSwap`: `Proxy::replace_routes` swaps it whole, so a request sees the old table
+  or the new one and requests in flight keep their route. TLS (P1-3), ACME (P1-4) and `edge` in
+  `blok.json` (P1-7) come next; nothing from the crate enters the engine.
+
 - **Rows typed from the database** (BLOK-211/212, ADR 0046 as built). `blokctl check` applies the
   project's migrations to a scratch SQLite file (or, with `--db <postgres server>`, to a fresh
   database it drops after) and describes every `queries/<name>.sql` there. A `db/query@1` or

@@ -1,0 +1,26 @@
+[package]
+name = "blok-router"
+description = "BLOK edge router: reverse proxy by Host with WebSocket and streamed (SSE) bodies over an atomically swapped route table (Ring 3, ADR 0021 piece 1)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The route table is read on every request and replaced whole (P1-7 file watch, P1-3 SNI resolver).
+arc-swap = "1"
+bytes.workspace = true
+http.workspace = true
+http-body-util = "0.1.5"
+hyper = { version = "1.13", features = ["client", "server", "http1", "http2"] }
+hyper-util = { version = "0.1.22", features = ["client-legacy", "server-auto", "http1", "http2", "tokio"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net"] }
+tracing.workspace = true
+
+[dev-dependencies]
+futures.workspace = true
+tokio-tungstenite = "0.24"
