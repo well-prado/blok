@@ -55,7 +55,9 @@ once real apps used them:
   `blokctl check` users should see it only behind such a step.
 - Sign-in modes are opt-in at eject: `blokctl add block @blok/auth --with code,magic-link,api-keys,totp`
   (`upgrade block` keeps the features the app already has, so an upgrade adds no route; `memory`
-  refuses features). Each mode is workflows plus small block nodes that own its tables:
+  refuses features). On a block already ejected, `add block --with <feature>` adds that feature's
+  files by the same 3-way merge as `upgrade block`, keeping the adapter, the features and the edits
+  the app has, with no `--force` (auth 3.1). Each mode is workflows plus small block nodes that own its tables:
   **login by code** (`auth/request-code@1`, `auth/verify-code@1`), **magic link**
   (`auth/magic-link@1`, `auth/magic-link-verify@1`, a POST so mail scanners that prefetch links do not
   spend them), **API keys** (`auth/api-key-create@1`, `auth/api-key-verify@1`, `auth/api-key-revoke@1`:

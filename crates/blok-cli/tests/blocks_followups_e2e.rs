@@ -381,3 +381,60 @@ async fn auth_lists_api_keys_and_turns_totp_off_over_http() {
     .await;
     assert_eq!(status, 409, "usr_bob has no TOTP");
 }
+
+/// `add block --with <feature>` on a block already ejected adds only that feature's files, keeps
+/// the app's edits and the features it had, and needs no `--force` (BLOK-161).
+#[tokio::test]
+async fn a_feature_is_added_to_an_ejected_block_without_force() {
+    let dir = app_with("features", &["@blok/auth", "--db", "sql", "--with", "code"]).await;
+    let login = dir.join("workflows/v1/auth/login/login.json");
+    let edited = std::fs::read_to_string(&login)
+        .unwrap()
+        .replace(r#""allowSignup": false"#, r#""allowSignup": true"#);
+    std::fs::write(&login, &edited).unwrap();
+
+    let out = cli(&dir, &["add", "block", "@blok/auth", "--with", "totp"])
+        .await
+        .unwrap();
+    assert!(out.contains("Added --with totp to @blok/auth"), "{out}");
+    assert!(
+        dir.join("nodes/v1/auth/totp-disable/totp-disable.mjs")
+            .is_file()
+    );
+    assert!(
+        dir.join("nodes/v1/auth/request-code/request-code.mjs")
+            .is_file()
+    );
+    assert!(!dir.join("nodes/v1/auth/api-key-create").exists());
+    assert_eq!(std::fs::read_to_string(&login).unwrap(), edited);
+    cli(&dir, &["check"]).await.unwrap();
+
+    let again = cli(&dir, &["add", "block", "@blok/auth", "--with", "totp,code"])
+        .await
+        .unwrap();
+    assert!(again.contains("nothing to add"), "{again}");
+    let other = cli(
+        &dir,
+        &[
+            "add",
+            "block",
+            "@blok/auth",
+            "--db",
+            "drizzle",
+            "--with",
+            "api-keys",
+        ],
+    )
+    .await
+    .unwrap_err();
+    assert!(other.message.contains("--db sql"), "{}", other.message);
+    // An upgrade keeps both features.
+    let upgraded = cli(&dir, &["upgrade", "block", "@blok/auth"])
+        .await
+        .unwrap();
+    assert!(upgraded.contains("0 conflict(s)"), "{upgraded}");
+    assert!(
+        dir.join("nodes/v1/auth/totp-disable/totp-disable.mjs")
+            .is_file()
+    );
+}
