@@ -1,6 +1,7 @@
 //! Modular Studio API compatible with `apps/studio` (`/__blok/*`) and `/__blok/api/*`.
 
 pub mod catalog;
+pub mod dashboards;
 pub mod metadata;
 pub mod runs;
 pub mod runtimes;
@@ -34,6 +35,8 @@ pub struct StudioState {
     pub workflows: Arc<Vec<(String, Workflow)>>,
     pub contracts: Arc<Vec<NodeContract>>,
     pub studio_dist_dir: Option<PathBuf>,
+    /// The app's `dashboards/` folder, served read-only at `/__blok/api/dashboards`.
+    pub dashboards_dir: Option<PathBuf>,
     pub clock: Arc<dyn Clock>,
     pub trace_store: Option<Arc<dyn TraceStore>>,
     pub metadata_store: Option<Arc<dyn StudioMetadataStore>>,
@@ -66,6 +69,7 @@ pub fn studio_router(state: StudioState) -> Router {
         .merge(catalog::router())
         .merge(runs::router())
         .merge(metadata::router())
+        .merge(dashboards::router())
         .merge(runtimes::router())
         .merge(static_ui::router())
         .with_state(state);

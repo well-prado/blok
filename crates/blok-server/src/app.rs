@@ -127,6 +127,7 @@ pub struct BlokServerBuilder {
     contracts: Arc<Vec<NodeContract>>,
     shapes: Arc<BTreeMap<String, WorkflowShape>>,
     studio_dist_dir: Option<PathBuf>,
+    dashboards_dir: Option<PathBuf>,
     public_dir: Option<PathBuf>,
     cors_origins: Vec<String>,
     env: BTreeMap<String, String>,
@@ -169,6 +170,7 @@ impl BlokServerBuilder {
             contracts: Arc::default(),
             shapes: shapes.into(),
             studio_dist_dir: None,
+            dashboards_dir: None,
             public_dir: None,
             cors_origins: Vec::new(),
             env: BTreeMap::new(),
@@ -200,6 +202,12 @@ impl BlokServerBuilder {
 
     pub fn studio_dist_dir(mut self, dir: PathBuf) -> Self {
         self.studio_dist_dir = Some(dir);
+        self
+    }
+
+    /// The app's `dashboards/` folder, which Studio reads at `/__blok/api/dashboards` (CLOUD-12).
+    pub fn dashboards_dir(mut self, dir: PathBuf) -> Self {
+        self.dashboards_dir = Some(dir);
         self
     }
 
@@ -575,6 +583,7 @@ impl BlokServerBuilder {
             workflows: self.workflows,
             contracts: self.contracts,
             studio_dist_dir: self.studio_dist_dir,
+            dashboards_dir: self.dashboards_dir,
             clock: self.clock,
             trace_store: self.trace_store,
             metadata_store: self.metadata_store,

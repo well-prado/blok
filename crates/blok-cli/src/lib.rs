@@ -51,6 +51,7 @@ use crate::commands::node_publish::{PublishOptions, cmd_node_publish};
 use crate::commands::node_test::cmd_test_builtin;
 use crate::commands::obs::{
     AlertsOptions, cmd_obs_add_with, cmd_obs_list, cmd_obs_remove, cmd_obs_status,
+    cmd_obs_add_with_backend, cmd_obs_import_grafana, cmd_obs_list, cmd_obs_remove, cmd_obs_status,
 };
 use crate::commands::runtime::{
     cmd_doctor, cmd_init, cmd_runtime_add, cmd_runtime_list, cmd_runtime_remove,
@@ -557,6 +558,27 @@ pub enum ObsAction {
         /// or `webhooks:<https url>` (repeatable); the blocks they need are ejected.
         #[arg(long)]
         notify: Vec<String>,
+        /// For `dashboards`: `grafana` (the default: Grafana JSON under `observability/grafana/`)
+        /// or `blok` (`dashboards/blok-overview.json`, drawn by Studio without Grafana).
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// Convert a Grafana dashboard JSON into a BLOK dashboard Studio draws (`dashboards/<name>.json`).
+    ///
+    /// Panels (timeseries, graph, stat, singlestat, gauge, table, bargauge, barchart, logs, text),
+    /// `PromQL` targets and legends, grid positions, units, decimals and thresholds, rows (collapsed
+    /// ones too) and query/custom/interval variables convert; `$__rate_interval` and `$__interval`
+    /// become a fixed 5m and datasources are dropped. Any other panel becomes a text placeholder,
+    /// listed in the warnings.
+    ImportGrafana {
+        /// The Grafana dashboard JSON (a file exported from Grafana, or its API's `{ "dashboard" }`).
+        file: PathBuf,
+        /// Where to write it, from the project root (default `dashboards/<title in kebab case>.json`).
+        #[arg(long)]
+        out: Option<String>,
+        /// Replace the file if it exists.
+        #[arg(long)]
+        force: bool,
     },
     /// Take a module out of `blok.json` and remove its generated files.
     Remove {
@@ -1145,6 +1167,7 @@ fn dispatch_obs(dir: &Path, action: ObsAction) -> Result<String, BlokError> {
             backend,
             notify,
         } => cmd_obs_add_with(
+        } => cmd_obs_add_with_backend(
             dir,
             &module,
             &tier,
@@ -1155,6 +1178,11 @@ fn dispatch_obs(dir: &Path, action: ObsAction) -> Result<String, BlokError> {
                 notify: &notify,
             },
         ),
+            backend.as_deref(),
+        ),
+        ObsAction::ImportGrafana { file, out, force } => {
+            cmd_obs_import_grafana(dir, &file, out.as_deref(), force)
+        }
         ObsAction::Remove { module } => cmd_obs_remove(dir, &module),
         ObsAction::Status => cmd_obs_status(dir),
     }

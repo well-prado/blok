@@ -4,6 +4,7 @@
 //! only the observability layers their app needs via `blokctl obs add <module>`.
 
 pub mod alerting;
+pub mod grafana_import;
 pub mod wire;
 
 use std::fmt::Write as _;
@@ -12,8 +13,9 @@ use std::path::Path;
 use blok_domain::BlokError;
 
 use crate::commands::obs_templates::{
-    GRAFANA_DASHBOARD_PROVIDER_YML, TEMPO_YML, render_alerts_yml, render_docker_compose,
-    render_grafana_datasources, render_grafana_overview_dashboard, render_prometheus_yml,
+    GRAFANA_DASHBOARD_PROVIDER_YML, TEMPO_YML, render_alerts_yml, render_blok_overview_dashboard,
+    render_docker_compose, render_grafana_datasources, render_grafana_overview_dashboard,
+    render_prometheus_yml,
 };
 use crate::project::{BlokProjectConfig, cli_io, write_project_file};
 
@@ -53,8 +55,8 @@ pub const OBS_MODULES: &[ObsModuleSpec] = &[
     },
     ObsModuleSpec {
         id: "dashboards",
-        label: "Grafana Dashboards",
-        description: "Grafana dashboard (rates, errors by code, p50/p95/p99, retries, durable runs, pool) + datasources.",
+        label: "Dashboards",
+        description: "The BLOK overview (rates, errors by code, p50/p95/p99, retries, durable runs, pool): Grafana dashboard + datasources, or --backend blok for dashboards/blok-overview.json drawn by Studio.",
         deps: &["metrics"],
     },
     ObsModuleSpec {
@@ -104,6 +106,7 @@ pub fn cmd_obs_add(
         notify: &[],
     };
     cmd_obs_add_with(
+    cmd_obs_add_with_backend(
         project_dir,
         module_id,
         tier,
@@ -124,12 +127,20 @@ pub struct AlertsOptions<'a> {
 
 /// `blokctl obs add ... [--backend prometheus|blok] [--notify <via>:<target>]...`.
 pub fn cmd_obs_add_with(
+        None,
+    )
+}
+
+/// `obs add` with `--backend`: for `dashboards`, `grafana` (the default: Grafana JSON under
+/// `observability/grafana/`) or `blok` (`dashboards/blok-overview.json`, drawn by Studio).
+pub fn cmd_obs_add_with_backend(
     project_dir: &Path,
     module_id: &str,
     tier: &str,
     otlp_endpoint: Option<&str>,
     scrape_port: u16,
     alerts: &AlertsOptions<'_>,
+    backend: Option<&str>,
 ) -> Result<String, BlokError> {
     let spec = find_module(module_id)?;
     let full_tier = parse_tier(tier)?;
@@ -150,6 +161,8 @@ pub fn cmd_obs_add_with(
         if !allow.iter().any(|r| r == "no-undo") {
             allow.push("no-undo".to_owned());
         }
+    if let Some(raw) = backend {
+        project.observability.dashboards_backend = parse_dashboards_backend(spec.id, raw)?;
     }
 
     let mut to_enable: Vec<&str> = spec.deps.to_vec();
@@ -190,6 +203,11 @@ pub fn cmd_obs_add_with(
     if blok_alerts.is_some() {
         out.push_str(
             "\nBLOK evaluates alerts/rules.json under `blokctl serve` and starts workflows/alerts/notify@1 for each notification.\n",
+    if spec.id == "dashboards"
+        && project.observability.dashboards_backend.as_deref() == Some("blok")
+    {
+        out.push_str(
+            "\nOpen Studio (blokctl dev, /__blok/dashboards) to see dashboards/blok-overview.json. Its panels query the app's metrics backend: blokctl obs add metrics --backend blok.\n",
         );
     }
     if spec.id == "stack" {
@@ -214,6 +232,8 @@ pub fn cmd_obs_remove(project_dir: &Path, module_id: &str) -> Result<String, Blo
         let _ = std::fs::remove_dir_all(project_dir.join("observability/alerts"));
     } else if spec.id == "dashboards" {
         let _ = std::fs::remove_dir_all(project_dir.join("observability/grafana"));
+        remove_if_exists(&project_dir.join("dashboards/blok-overview.json"));
+        project.observability.dashboards_backend = None;
     } else if spec.id == "tracing" {
         project.observability.otlp_endpoint = None;
     }
@@ -279,24 +299,7 @@ fn scaffold_enabled_obs_files(
         )?;
     }
     if project.observability.has("dashboards") {
-        write_project_file(
-            project_dir,
-            "observability/grafana/provisioning/datasources/datasources.yml",
-            &render_grafana_datasources(full),
-            written,
-        )?;
-        write_project_file(
-            project_dir,
-            "observability/grafana/provisioning/dashboards/dashboards.yml",
-            GRAFANA_DASHBOARD_PROVIDER_YML,
-            written,
-        )?;
-        write_project_file(
-            project_dir,
-            "observability/grafana/dashboards/blok-overview.json",
-            &render_grafana_overview_dashboard(&project.name),
-            written,
-        )?;
+        scaffold_dashboards(project_dir, project, full, written)?;
     }
     if project.observability.has("stack") {
         let alerts_dir = project_dir.join("observability/alerts");
@@ -349,6 +352,97 @@ fn parse_backend(
             "Invalid --backend \"{other}\": expected `prometheus` or `blok`."
         )),
     }
+/// The BLOK overview: `dashboards/blok-overview.json` for Studio (`--backend blok`), and the
+/// Grafana files when Grafana shows it (the default backend, or the stack's Grafana).
+fn scaffold_dashboards(
+    project_dir: &Path,
+    project: &BlokProjectConfig,
+    full: bool,
+    written: &mut Vec<String>,
+) -> Result<(), BlokError> {
+    let blok_dashboards = project.observability.dashboards_backend.as_deref() == Some("blok");
+    if blok_dashboards {
+        write_project_file(
+            project_dir,
+            "dashboards/blok-overview.json",
+            &render_blok_overview_dashboard(&project.name),
+            written,
+        )?;
+    }
+    // The stack's Grafana needs its dashboards whatever the backend.
+    if !blok_dashboards || project.observability.has("stack") {
+        write_project_file(
+            project_dir,
+            "observability/grafana/provisioning/datasources/datasources.yml",
+            &render_grafana_datasources(full),
+            written,
+        )?;
+        write_project_file(
+            project_dir,
+            "observability/grafana/provisioning/dashboards/dashboards.yml",
+            GRAFANA_DASHBOARD_PROVIDER_YML,
+            written,
+        )?;
+        write_project_file(
+            project_dir,
+            "observability/grafana/dashboards/blok-overview.json",
+            &render_grafana_overview_dashboard(&project.name),
+            written,
+        )?;
+    }
+    Ok(())
+}
+
+/// `blokctl obs import-grafana <file> [--out dashboards/<name>.json] [--force]`: converts a
+/// Grafana dashboard into a BLOK dashboard Studio draws (CLOUD-13).
+pub fn cmd_obs_import_grafana(
+    project_dir: &Path,
+    file: &Path,
+    out: Option<&str>,
+    force: bool,
+) -> Result<String, BlokError> {
+    let source = project_dir.join(file);
+    let text =
+        std::fs::read_to_string(&source).map_err(|e| cli_io("read Grafana dashboard", &e))?;
+    let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
+        BlokError::invalid_input(format!("{} is not JSON: {e}", file.display()), "cli.obs")
+    })?;
+    let imported = grafana_import::import_grafana(&value)
+        .map_err(|why| BlokError::invalid_input(why, "cli.obs"))?;
+    let title = imported.dashboard["title"].as_str().unwrap_or("dashboard");
+    let rel = out.map_or_else(
+        || {
+            format!(
+                "dashboards/{}.json",
+                grafana_import::dashboard_file_stem(title)
+            )
+        },
+        str::to_owned,
+    );
+    if project_dir.join(&rel).exists() && !force {
+        return Err(BlokError::invalid_input(
+            format!(
+                "{rel} already exists; pass --force to replace it or --out to write elsewhere."
+            ),
+            "cli.obs",
+        ));
+    }
+    let body = serde_json::to_string_pretty(&imported.dashboard)
+        .map_err(|e| BlokError::unexpected(e.to_string(), "cli.obs"))?;
+    let mut written = Vec::new();
+    write_project_file(project_dir, &rel, &format!("{body}\n"), &mut written)?;
+    let panels = imported.dashboard["panels"].as_array().map_or(0, Vec::len);
+    let mut report = format!("Wrote {rel}: \"{title}\", {panels} panels.\n");
+    if imported.warnings.is_empty() {
+        report.push_str("Every panel converted.\n");
+    } else {
+        let _ = writeln!(&mut report, "{} warnings:", imported.warnings.len());
+        for w in &imported.warnings {
+            let _ = writeln!(&mut report, "  - {w}");
+        }
+    }
+    report.push_str("Studio shows it under Dashboards (blokctl dev, /__blok/dashboards).\n");
+    Ok(report)
 }
 
 fn find_module(raw: &str) -> Result<&'static ObsModuleSpec, BlokError> {
@@ -363,6 +457,23 @@ fn find_module(raw: &str) -> Result<&'static ObsModuleSpec, BlokError> {
             "cli.obs",
         )
     })
+}
+
+fn parse_dashboards_backend(module: &str, raw: &str) -> Result<Option<String>, BlokError> {
+    if module != "dashboards" {
+        return Err(BlokError::invalid_input(
+            format!("--backend applies to the `dashboards` module, not `{module}`."),
+            "cli.obs",
+        ));
+    }
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "grafana" => Ok(None),
+        "blok" => Ok(Some("blok".to_owned())),
+        other => Err(BlokError::invalid_input(
+            format!("Invalid --backend \"{other}\": expected `grafana` or `blok`."),
+            "cli.obs",
+        )),
+    }
 }
 
 fn parse_tier(raw: &str) -> Result<bool, BlokError> {

@@ -249,6 +249,9 @@ impl ServerParts {
         {
             builder = builder.studio_dist_dir(dir);
         }
+        if self.surface.enable_studio {
+            builder = builder.dashboards_dir(self.project_dir.join("dashboards"));
+        }
         configure_web_options(builder, &self.project_dir)
     }
 }
