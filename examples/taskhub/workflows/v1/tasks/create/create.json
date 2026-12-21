@@ -1,0 +1,101 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "TasksCreate",
+  "description": "Creates one of the signed-in user's tasks.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "auth": {
+        "mode": "required"
+      },
+      "body": {
+        "additionalProperties": false,
+        "properties": {
+          "done": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "due_on": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project_id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id",
+          "title"
+        ],
+        "type": "object"
+      },
+      "errors": {
+        "random_unavailable": 503,
+        "sql_constraint_failed": 400,
+        "sql_invalid_value": 400,
+        "not_found": 404
+      },
+      "method": "POST",
+      "path": "/tasks",
+      "status": 201
+    }
+  },
+  "steps": [
+    {
+      "inputs": {
+        "version": 7
+      },
+      "name": "id",
+      "node": "id/uuid@1"
+    },
+    {
+      "inputs": {
+        "params": {
+          "done": "${request.body.done}",
+          "due_on": "${request.body.due_on}",
+          "id": "${id.id}",
+          "owner": "${auth.subject}",
+          "project_id": "${request.body.project_id}",
+          "title": "${request.body.title}"
+        },
+        "query": "tasks/create"
+      },
+      "name": "row",
+      "node": "db/write@1",
+      "output": {
+        "additionalProperties": false,
+        "properties": {
+          "rows": {
+            "items": {
+              "$ref": "../../../../schemas/tasks.json"
+            },
+            "type": "array"
+          },
+          "rowsAffected": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rows",
+          "rowsAffected"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "if": "${row.rows.0} == null",
+      "fail": "not_found",
+      "message": "No such project."
+    }
+  ],
+  "result": "${row.rows.0}"
+}

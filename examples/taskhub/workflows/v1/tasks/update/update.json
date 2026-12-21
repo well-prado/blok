@@ -1,0 +1,97 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "TasksUpdate",
+  "description": "Changes the fields sent of one of the signed-in user's tasks.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "auth": {
+        "mode": "required"
+      },
+      "body": {
+        "additionalProperties": false,
+        "properties": {
+          "done": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "due_on": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "errors": {
+        "not_found": 404,
+        "sql_constraint_failed": 400,
+        "sql_expect_failed": 404,
+        "sql_invalid_value": 400
+      },
+      "method": "PATCH",
+      "path": "/tasks/:id"
+    }
+  },
+  "steps": [
+    {
+      "inputs": {
+        "expect": 1,
+        "params": {
+          "done": "${request.body.done}",
+          "due_on": "${request.body.due_on}",
+          "id": "${request.params.id}",
+          "owner": "${auth.subject}",
+          "project_id": "${request.body.project_id}",
+          "title": "${request.body.title}"
+        },
+        "query": "tasks/update"
+      },
+      "name": "row",
+      "node": "db/write@1",
+      "onError": [
+        {
+          "fail": "not_found",
+          "if": "${error.code} == 'sql_expect_failed'",
+          "message": "None of your tasks has this id."
+        }
+      ],
+      "output": {
+        "additionalProperties": false,
+        "properties": {
+          "rows": {
+            "items": {
+              "$ref": "../../../../schemas/tasks.json"
+            },
+            "type": "array"
+          },
+          "rowsAffected": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rows",
+          "rowsAffected"
+        ],
+        "type": "object"
+      }
+    }
+  ],
+  "result": "${row.rows.0}"
+}

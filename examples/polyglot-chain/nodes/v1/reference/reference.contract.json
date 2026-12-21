@@ -1,0 +1,40 @@
+{
+  "id": "order/reference@1",
+  "description": "Makes a reference a person can read out.",
+  "input": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "customer",
+      "totalCents"
+    ],
+    "properties": {
+      "customer": {
+        "type": "string"
+      },
+      "totalCents": {
+        "type": "integer"
+      }
+    }
+  },
+  "output": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "reference"
+    ],
+    "properties": {
+      "reference": {
+        "type": "string"
+      }
+    }
+  },
+  "reuse": {
+    "checked": [
+      "data/map@1",
+      "money/format@1",
+      "text/template@1"
+    ],
+    "why": "This example shows a step written in Ruby; the standard library would do much of the arithmetic and text."
+  }
+}

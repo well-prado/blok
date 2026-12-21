@@ -1,0 +1,42 @@
+{
+  "id": "order/money@1",
+  "description": "Writes amounts in cents as money.",
+  "input": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "amounts"
+    ],
+    "properties": {
+      "amounts": {
+        "type": "array",
+        "items": {
+          "type": "integer"
+        }
+      }
+    }
+  },
+  "output": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "texts"
+    ],
+    "properties": {
+      "texts": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "reuse": {
+    "checked": [
+      "data/map@1",
+      "money/format@1",
+      "text/template@1"
+    ],
+    "why": "This example shows a step written in PHP; the standard library would do much of the arithmetic and text."
+  }
+}

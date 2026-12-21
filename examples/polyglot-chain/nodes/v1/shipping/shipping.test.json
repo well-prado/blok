@@ -1,0 +1,29 @@
+{
+  "node": "order/shipping@1",
+  "cases": [
+    {
+      "name": "free",
+      "input": {
+        "amountCents": 15000
+      },
+      "expect": {
+        "output": {
+          "cents": 0,
+          "totalCents": 15000
+        }
+      }
+    },
+    {
+      "name": "charged",
+      "input": {
+        "amountCents": 14999
+      },
+      "expect": {
+        "output": {
+          "cents": 1500,
+          "totalCents": 16499
+        }
+      }
+    }
+  ]
+}
