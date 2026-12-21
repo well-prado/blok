@@ -15,8 +15,18 @@ use crate::project::cli_io;
 /// The command that regenerates every file, run at the repository's root.
 pub const REGENERATE: &str = "cargo run -p blok-cli --bin blokctl -- reference";
 
-/// Every generated file: its path from the root, and its content.
-pub fn generated() -> Vec<(String, String)> {
+/// Every generated file under `root`: its path from the root, and its content. The reference
+/// pages and schemas come from the code; the documentation site's content (`docs/site/`) from
+/// them and the Markdown under `root/docs`.
+pub fn generated(root: &Path) -> Result<Vec<(String, String)>, BlokError> {
+    let mut out = code_generated();
+    let site = crate::site_content::site_files(&root.join("docs"), &out)?;
+    out.extend(site);
+    Ok(out)
+}
+
+/// The files generated from the code alone: the v1 schemas and the reference pages.
+fn code_generated() -> Vec<(String, String)> {
     let mut out = Vec::new();
     for (name, schema) in blok_domain::schemas::all_v1() {
         let text = serde_json::to_string_pretty(&schema).unwrap_or_default();
@@ -38,19 +48,19 @@ pub fn generated() -> Vec<(String, String)> {
 }
 
 /// The generated files whose committed copy under `root` is missing or differs.
-pub fn stale(root: &Path) -> Vec<String> {
-    generated()
+pub fn stale(root: &Path) -> Result<Vec<String>, BlokError> {
+    Ok(generated(root)?
         .into_iter()
         .filter(|(rel, text)| std::fs::read_to_string(root.join(rel)).ok().as_ref() != Some(text))
         .map(|(rel, _)| rel)
-        .collect()
+        .collect())
 }
 
 /// `blokctl reference [--check]`: writes (or checks) `schemas/v1/` and `docs/reference/` under
 /// `root`.
 pub fn cmd_reference(root: &Path, check: bool) -> Result<String, BlokError> {
     if check {
-        let stale = stale(root);
+        let stale = stale(root)?;
         if stale.is_empty() {
             return Ok("The reference pages and schemas are up to date.\n".to_owned());
         }
@@ -68,7 +78,7 @@ pub fn cmd_reference(root: &Path, check: bool) -> Result<String, BlokError> {
         )));
     }
     let mut out = String::new();
-    for (rel, text) in generated() {
+    for (rel, text) in generated(root)? {
         let dest = root.join(&rel);
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent).map_err(|e| cli_io("mkdir reference", &e))?;

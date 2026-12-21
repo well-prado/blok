@@ -221,6 +221,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   link tokens and keys are stored only as SHA-256. Delivery of a code or link is the ejected
   `workflows/auth/deliver-code@1` / `deliver-link@1`, which renders the message: add the step
   that sends it.
+- **A documentation site that is a BLOK app (BLOK-25):** `docs/site/` serves the docs index,
+  getting started, concepts, every guide, the generated reference and the release policies as an
+  Inertia page app built from built-in nodes only, plus the v1 schemas at
+  `/schemas/v1/<name>.schema.json`. `blokctl reference` also writes its content
+  (`docs/site/templates/content/`), and `docs_site_e2e` runs it under a real `blokctl dev`.
+- **Versioning and support policy, and an upgrade guide template (BLOK-20)** in `docs/releases/`
+  (proposed: the support windows need sign-off before 3.0.0).
+- **Getting started and concepts pages** (`docs/getting-started.md`, `docs/concepts.md`) and a
+  docs index (`docs/README.md`).
 
 ### Changed
 
@@ -261,6 +270,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **`@blok/auth`'s tables are migrations** (`migrations/NNNN_blok_auth.sql`,
   `NNNN_blok_auth_3.sql`); its handlers run no DDL any more, so a refused first sign-in inside a
   Postgres transaction no longer leaves the worker without tables (BLOK-58).
+- **TypeScript-era architecture documents moved to `docs/history/architecture/` (BLOK-22):** ADRs
+  0016 to 0018, the runtime sidecar ADRs, the agent harness program and the observability,
+  security, trigger and runtime adapter documents of Blok 1/2. `docs/architecture/` now holds only
+  BLOK 3 decisions, indexed in its README.
 
 ### Upgrade
 

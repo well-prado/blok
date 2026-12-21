@@ -21,6 +21,7 @@ pub mod isolation;
 mod isolation_imports;
 mod node_types;
 pub mod project;
+mod site_content;
 mod workflow_types;
 
 use std::path::{Path, PathBuf};

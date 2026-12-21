@@ -21,7 +21,7 @@ fn repo_root() -> PathBuf {
 
 #[test]
 fn the_committed_schemas_and_reference_pages_are_current() {
-    let stale = stale(&repo_root());
+    let stale = stale(&repo_root()).expect("generate the reference");
     assert!(
         stale.is_empty(),
         "These generated files differ from what the code makes: {stale:?}. A change to a v1 \
