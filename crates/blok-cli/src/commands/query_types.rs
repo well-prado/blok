@@ -5,26 +5,30 @@
 //! columns, so `${orders.rows.0.totl}` is a check error. It also writes `.blok/queries.d.ts`, a
 //! row type per query for TypeScript handlers. A query the database cannot describe stays untyped.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use blok_domain::schema::AdditionalProperties;
 use blok_domain::{Branch, Entry, JsonSchema, Step, Workflow};
-use blok_store_sql::{DescribedColumn, ScratchDatabase, SqlStore, describe_queries};
+use blok_store_sql::{
+    DescribedColumn, DescribedQueries, ScratchDatabase, SqlStore, describe_queries_report,
+};
 use serde_json::json;
 
 use crate::workflow_types::ts_type;
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
-/// Each query's columns, by its name under `queries/`. `Err` says why nothing was described (a
-/// migration the scratch database refused): the check then goes on with untyped rows.
+/// Each query's columns (or database error), by its name under `queries/`. `Err` says why nothing
+/// was described (a migration the scratch database refused): the check then goes on with untyped
+/// rows.
 pub(crate) async fn describe_project(
     project_dir: &Path,
     texts: &BTreeMap<String, String>,
     server: Option<&str>,
-) -> Result<BTreeMap<String, Vec<DescribedColumn>>, String> {
+) -> Result<DescribedQueries, String> {
     let queries: BTreeMap<String, String> = texts
         .iter()
         .filter_map(|(name, text)| {
@@ -32,7 +36,7 @@ pub(crate) async fn describe_project(
         })
         .collect();
     if queries.is_empty() {
-        return Ok(BTreeMap::new());
+        return Ok(DescribedQueries::default());
     }
     let name = format!(
         "blok_check_{}_{}",
@@ -61,12 +65,14 @@ async fn migrate_and_describe(
     project_dir: &Path,
     url: &str,
     queries: &BTreeMap<String, String>,
-) -> Result<BTreeMap<String, Vec<DescribedColumn>>, String> {
+) -> Result<DescribedQueries, String> {
     let store = SqlStore::connect(url).await.map_err(|e| e.message)?;
     let applied = crate::commands::migrate::apply(&store, project_dir).await;
     drop(store);
     applied.map_err(|e| e.message)?;
-    describe_queries(url, queries).await.map_err(|e| e.message)
+    describe_queries_report(url, queries)
+        .await
+        .map_err(|e| e.message)
 }
 
 /// The row a query returns as a JSON schema: a closed object of its columns, each typed only
@@ -131,6 +137,171 @@ fn step_rows(
         props.insert("rowsAffected".to_owned(), JsonSchema::kind("integer"));
     }
     Some(JsonSchema::object(props, vec!["rows".to_owned()]).closed())
+}
+
+fn step_query_name(step: &Step) -> Option<&str> {
+    if !matches!(step.node.as_str(), "db/query@1" | "db/write@1") {
+        return None;
+    }
+    step.inputs
+        .iter()
+        .find(|(key, _)| key.as_str() == "query")
+        .and_then(|(_, value)| value.as_str())
+        .filter(|name| !name.contains("${"))
+}
+
+/// Checks each named query against the migrated scratch database and against any `step.output`
+/// row schema: unknown columns in SQL and columns a step's output schema requires (or forbids)
+/// fail `blokctl check` (BLOK-216). Queries bound only to an external database (`connect`) are
+/// skipped; on SQLite without `--db`, Postgres-only syntax/function errors stay ignored.
+pub(crate) fn check_query_steps(
+    project_dir: &Path,
+    workflows: &[(String, Workflow)],
+    report: &DescribedQueries,
+    on_postgres: bool,
+) -> Vec<String> {
+    let mut project_queries = BTreeSet::new();
+    let mut external_queries = BTreeSet::new();
+    let mut problems = Vec::new();
+    for (wf_id, workflow) in workflows {
+        visit(&workflow.steps, &mut |step| {
+            let Some(name) = step_query_name(step) else {
+                return;
+            };
+            if step.connect.is_empty() {
+                project_queries.insert(name.to_owned());
+                check_step_output(wf_id, step, name, &report.columns, &mut problems);
+            } else {
+                external_queries.insert(name.to_owned());
+            }
+        });
+    }
+    let (has_migrations, has_pg_ddl) = migration_dialects(project_dir);
+    for (name, err) in &report.errors {
+        if external_queries.contains(name) && !project_queries.contains(name) {
+            continue;
+        }
+        if on_postgres || sqlite_schema_error(err, has_migrations, has_pg_ddl) {
+            problems.push(format!("queries/{name}.sql: {err}"));
+        }
+    }
+    problems
+}
+
+fn check_step_output(
+    wf_id: &str,
+    step: &Step,
+    query: &str,
+    described: &BTreeMap<String, Vec<DescribedColumn>>,
+    problems: &mut Vec<String>,
+) {
+    let Some(declared) = step.output.as_deref() else {
+        return;
+    };
+    let Some(columns) = described.get(query).filter(|c| !c.is_empty()) else {
+        return;
+    };
+    let Some(row) = declared
+        .properties
+        .as_ref()
+        .and_then(|p| p.get("rows"))
+        .and_then(|r| r.items.as_deref())
+    else {
+        return;
+    };
+    let returned: BTreeSet<&str> = columns.iter().map(|c| c.name.as_str()).collect();
+    if let Some(required) = &row.required {
+        let missing: Vec<&str> = required
+            .iter()
+            .map(String::as_str)
+            .filter(|col| !returned.contains(col))
+            .collect();
+        if !missing.is_empty() {
+            problems.push(format!(
+                "{wf_id}: step \"{}\": queries/{query}.sql does not return required column(s): {}.",
+                step.name,
+                missing.join(", ")
+            ));
+        }
+    }
+    if matches!(
+        row.additional_properties,
+        Some(AdditionalProperties::Bool(false))
+    ) && let Some(props) = &row.properties
+    {
+        let extra: Vec<&str> = columns
+            .iter()
+            .map(|c| c.name.as_str())
+            .filter(|col| !props.contains_key(*col))
+            .collect();
+        if !extra.is_empty() {
+            problems.push(format!(
+                "{wf_id}: step \"{}\": queries/{query}.sql returns column(s) not allowed by its output schema: {}.",
+                step.name,
+                extra.join(", ")
+            ));
+        }
+    }
+}
+
+fn sqlite_schema_error(err: &str, has_migrations: bool, has_pg_ddl: bool) -> bool {
+    err.contains("no such column:")
+        || err.contains("has no column named")
+        || err.contains("ambiguous column name:")
+        || (has_migrations && !has_pg_ddl && err.contains("no such table:"))
+}
+
+fn migration_dialects(project_dir: &Path) -> (bool, bool) {
+    let Ok(entries) = std::fs::read_dir(project_dir.join("migrations")) else {
+        return (false, false);
+    };
+    let mut any = false;
+    let mut pg_ddl = false;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !Path::new(name)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("sql"))
+        {
+            continue;
+        }
+        any = true;
+        if name.ends_with(".postgres.sql")
+            && let Ok(text) = std::fs::read_to_string(entry.path())
+        {
+            let upper = text.to_ascii_uppercase();
+            if upper.contains("CREATE TABLE") || upper.contains("ALTER TABLE") {
+                pg_ddl = true;
+            }
+        }
+    }
+    (any, pg_ddl)
+}
+
+fn visit(entries: &[Entry], each: &mut impl FnMut(&Step)) {
+    for entry in entries {
+        match entry {
+            Entry::Step(step) => {
+                each(step);
+                for nested in [&step.on_error, &step.undo].into_iter().flatten() {
+                    visit(nested, each);
+                }
+            }
+            Entry::Parallel { parallel } => visit(parallel, each),
+            Entry::Transaction(tx) => visit(&tx.steps, each),
+            Entry::Conditions { conditions } => {
+                for branch in conditions {
+                    match branch {
+                        Branch::If { steps, .. } | Branch::Else { steps } => visit(steps, each),
+                    }
+                }
+            }
+            Entry::Fail(_) | Entry::Wait(_) => {}
+        }
+    }
 }
 
 fn visit_mut(entries: &mut [Entry], each: &mut impl FnMut(&mut Step)) {

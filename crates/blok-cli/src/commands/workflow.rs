@@ -34,7 +34,7 @@ pub async fn cmd_check_with(project_dir: &Path, db: Option<&str>) -> Result<Stri
         return Ok(out);
     }
     let mut loaded = load_project_units(project_dir)?;
-    let mut isolation = query_types_report(project_dir, &mut loaded, db).await;
+    let (query_problems, mut isolation) = query_types_report(project_dir, &mut loaded, db).await;
     let (mut problems, shapes) =
         check_workflows(&loaded.workflows, &with_system_contracts(&loaded.contracts));
     problems.extend(blok_engine::nodes::check_named_files(
@@ -42,6 +42,7 @@ pub async fn cmd_check_with(project_dir: &Path, db: Option<&str>) -> Result<Stri
         &loaded.queries,
         &loaded.templates,
     ));
+    problems.extend(query_problems);
     let schema_path = write_dynamic_workflow_schema(project_dir, &loaded.contracts)?;
     let all_contracts = with_system_contracts(&loaded.contracts);
     crate::workflow_types::write_workflow_types_with(project_dir, &all_contracts, &shapes)?;
@@ -93,24 +94,31 @@ fn config_problems(project_dir: &Path, loaded: &crate::project::LoadedProject) -
     found
 }
 
-/// Types `db/query@1` / `db/write@1` rows from the migrated database and writes
-/// `.blok/queries.d.ts` (ADR 0046); a database that could not be migrated is a note, not a problem.
+/// Types `db/query@1` / `db/write@1` rows from the migrated database, checks SQL columns against
+/// the database and any declared `step.output` row schema, and writes `.blok/queries.d.ts`
+/// (ADR 0046, BLOK-216); a database that could not be migrated is a note, not a problem.
 async fn query_types_report(
     project_dir: &Path,
     loaded: &mut crate::project::LoadedProject,
     db: Option<&str>,
-) -> String {
-    use crate::commands::query_types::{describe_project, type_query_steps, write_query_types};
+) -> (Vec<String>, String) {
+    use crate::commands::query_types::{
+        check_query_steps, describe_project, type_query_steps, write_query_types,
+    };
     match describe_project(project_dir, &loaded.queries, db).await {
-        Ok(described) => {
-            type_query_steps(&mut loaded.workflows, &described);
-            if !described.is_empty() {
-                write_query_types(project_dir, &described).ok();
+        Ok(report) => {
+            let problems = check_query_steps(project_dir, &loaded.workflows, &report, db.is_some());
+            type_query_steps(&mut loaded.workflows, &report.columns);
+            if !report.columns.is_empty() {
+                write_query_types(project_dir, &report.columns).ok();
             }
-            String::new()
+            (problems, String::new())
         }
-        Err(why) => format!(
-            "\nQuery types: skipped, the migrations did not apply on a scratch database ({why}); rows stay untyped.\n"
+        Err(why) => (
+            Vec::new(),
+            format!(
+                "\nQuery types: skipped, the migrations did not apply on a scratch database ({why}); rows stay untyped.\n"
+            ),
         ),
     }
 }

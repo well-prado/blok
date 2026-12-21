@@ -20,6 +20,8 @@ async-trait.workspace = true
 # The run journal sealed at rest (CORE-11).
 base64.workspace = true
 ring.workspace = true
+# CRC-32 of every record in a stream segment file (CLOUD-9).
+crc32fast.workspace = true
 futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -13,20 +13,6 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
-- **`blokctl check` names a field a closed input does not take (CORE-46).** A step's output that always
-  carries an extra field, handed whole to an input with `additionalProperties: false`, directly or through a
-  sub-workflow's `request.body`, passed the check and failed every run with `invalid_input`.
-
-- **A queued job that ends in failure is logged (CORE-30)** with its queue, id, code and message, or that
-  it went to the dead letters; before, `serve --workers` said nothing.
-- **An open run keeps its `Idempotency-Key` past `ttl` (CORE-3).** The interim 202 expired with the
-  `ttl`, so a retry sent a day into a longer run started a second one. The key is now held until the
-  run ends, and `ttl` counts from there.
-- **`/ready` covers Node.js, Bun and Python (CORE-12).** A new `interpreters` check needs a live worker
-  for each of them that a handler of the project uses, so a replica whose Bun is dead gets no traffic.
-- **Retention deletes finished queue jobs and dead leases (CORE-4).** A pass now removes completed
-  `blok_dispatch` rows enqueued before the age and `blok_leases` rows past their end.
-
 - **`blokctl cloud verify` accepts workflow tests (BLOK-217).** A `<wf>.test.json` beside its
   workflow no longer makes the folder "not a BLOK app".
 - **A refused SQL statement is not retried (BLOK-173).** A syntax error, an unknown column or
@@ -51,54 +37,24 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   the lookup is now by key (`crates/blok-store-sql/tests/each_scale.rs`, `--ignored`).
 - **`blokctl check` refuses sub-workflow chains past 16 nested calls (BLOK-172)**, naming the
   workflow where the chain goes past the limit, instead of the run failing later.
+- **`blokctl check` names a field a closed input does not take (CORE-46).** A step's output that always
+  carries an extra field, handed whole to an input with `additionalProperties: false`, directly or through a
+  sub-workflow's `request.body`, passed the check and failed every run with `invalid_input`.
+- **A queued job that ends in failure is logged (CORE-30)** with its queue, id, code and message, or that
+  it went to the dead letters; before, `serve --workers` said nothing.
+- **An open run keeps its `Idempotency-Key` past `ttl` (CORE-3).** The interim 202 expired with the
+  `ttl`, so a retry sent a day into a longer run started a second one. The key is now held until the
+  run ends, and `ttl` counts from there.
+- **`/ready` covers Node.js, Bun and Python (CORE-12).** A new `interpreters` check needs a live worker
+  for each of them that a handler of the project uses, so a replica whose Bun is dead gets no traffic.
+- **Retention deletes finished queue jobs and dead leases (CORE-4).** A pass now removes completed
+  `blok_dispatch` rows enqueued before the age and `blok_leases` rows past their end.
 
 ### Added
 
-- **An app's own API keys as the caller: `auth.verify` (CORE-48, CORE-49).** `"auth": { "mode": "optional",
-  "verify": "keys/verify@1" }`, on an http route or an MCP tool, gives the Bearer token the host does not know
-  to a node of the app. The `subject` it returns is `${auth.subject}`, and `rateLimit` and `idempotency` count
-  by it; a refused key answers 401 before any run.
-- **`rateLimit.shared` (CORE-10).** Counts a caller over every replica, in the project database.
-- **The run journal sealed at rest: `BLOK_JOURNAL_KEY` (CORE-11).** With 32 random bytes in base64, a run's input,
-  output and caller, its steps' outputs, undos and signals are AES-256-GCM in the database; replay and Studio
-  read them as before. `BLOK_JOURNAL_PREVIOUS_KEYS` keeps retired keys for a rotation (ADR 0030).
-- **A note when a step writes another database (CORE-1).** `blokctl check` and the boot of `serve` name each
-  `db/write@1` bound to a `db` connection: it does not commit with the journal, so make it safe to repeat.
-- **A budget of calls per connection: blok.json `budgets` (CORE-14).** `"budgets": { "asaas": { "limit": 25000,
-  "per": "12h" } }` counts, in the project database, every call all replicas make with that connection, retries
-  included. A call over it is not sent: the step fails with the retryable `rate_limited` (503 over http).
-- **Trace sampling: `OTEL_TRACES_SAMPLER` (CORE-2).** `traceidratio` with `OTEL_TRACES_SAMPLER_ARG=0.1` exports
-  a tenth of the runs, and every one that failed, was retried or came with a sampled trace. The default still
-  exports all.
-- **The app's own gauges (CORE-7).** `blok.json` `observability.metrics` turns a query of `queries/` into a
-  gauge read at each `/metrics` scrape, read-only.
-- **`@blok/mail` 1.3 (CORE-31)** sends the caller's `html`, `text` and `replyTo`, and passes the step's key (or
-  `idempotencyKey`) to Resend, so a step that runs again mails nobody twice. The connection takes a `baseUrl`.
-- **Exclusive branches may name their steps alike (CORE-28).** Two branches of one `conditions` can both have
-  a step `charge`; each reads its own.
-
-- **Webhooks that send the secret itself: `"scheme": "token"` (CORE-16).** `"signature": { "scheme":
-  "token", "secret": "ASAAS_WEBHOOK_TOKEN", "header": "asaas-access-token" }` compares the header (after
-  an optional `prefix`) in constant time and answers 401 before the run. It signs nothing, so the run
-  still reads the event again at its source. For every scheme, `<NAME>_PREVIOUS` in the environment is
-  accepted beside the secret, for a rotation with no lost delivery.
-- **`idempotency.cookie` and `idempotency.retryOn` (CORE-50, CORE-27).** `"cookie": "sid"` scopes the
-  keys of a caller BLOK did not sign in by the session cookie the app sets itself, so a stored answer
-  goes to that session only. `"retryOn": ["refund_unavailable"]` frees the key after an error that means
-  nothing was done, so the retry runs again; `blokctl check` wants each code in the trigger's `errors`.
-- **`blok_http_guards_total{route, outcome}` (CORE-8)** counts what a route's guards answered without a
-  new run: `replayed`, `key_in_use`, `key_reused`, `key_missing`, `rate_limited`, `invalid_signature`.
-- **Declared error codes are exported at 0 from boot (CORE-36)** in `blok_node_errors_total`, so
-  `increase()` sees the first failure of a node.
-- **`"effects": ["db.touch"]` (CORE-40)**: a `ctx.sql` write that may be lost or repeated without harm
-  (`last_used_at`) and does not make its run durable, so a read route can record it.
-- **`blokctl run --db <url>` (CORE-20)** runs a node or workflow once on that database (`DATABASE_URL`
-  when absent), journaled like a run of `serve`; so does `blokctl cloud run <app> -- blokctl run ..`.
-- **`BLOK_CRONS=off` (CORE-25)** keeps `--workers` (queues, durable runs) without firing crons, for a
-  test that runs a sweep itself or a replica that only takes jobs.
-- **blok.json `observability.alerts` (CORE-32)**: `"ignoreCodes": ["card_declined"]` leaves business
-  codes out of the error-rate alert and `"severity": { "BlokStepRetries": "critical" }` changes a rule's
-  severity, kept when `blokctl obs add` writes the rules again.
+- **The origin secret rotates without a refused request (CLOUD-115).** While
+  `BLOK_ORIGIN_SECRET_NEXT` is set, `blokctl serve` takes that secret as well as
+  `BLOK_ORIGIN_SECRET`: set it on every app, switch the edge to it, then make it the current one.
 
 - **The edge compresses and serves files like Caddy does (CLOUD-47).** `blokctl edge` and the
   `"edge"` section of `blok.json` send text-like responses of 512 bytes or more as brotli or gzip by
@@ -255,6 +211,23 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   | --to-time T` (replay or skip). Host migration 14 adds `blok_streams`, `blok_stream_heads`,
   `blok_stream_records` and `blok_stream_offsets`, and on Postgres a `NOTIFY blok_wake 'streams'`
   at each append. `.blok/runtime-profile.json` lists the streams.
+- **File-segment tier for streams (CLOUD-9, preview).** With `BLOK_STREAM_SEGMENTS_DIR` set,
+  `serve --workers` moves each partition's records past `BLOK_STREAM_TIER_KEEP_RECORDS` (10000) or
+  older than `BLOK_STREAM_TIER_KEEP_AGE` from the database into append-only segment files
+  (`<dir>/<stream>/<partition>/<base offset>.log` + a sparse `.index`; `BLOK_STREAM_SEGMENT_BYTES`,
+  64 MiB, per file; a CRC-32 per record; `BLOK_STREAM_FSYNC=always|never|<interval>`). Consumers
+  read by offset across segments and database; a crash between the move's append and delete
+  leaves no duplicate, and opening a segment cuts it after its last record whose CRC holds.
+  Retention deletes whole segments (age, then bytes over both tiers). One process writes a
+  directory (lock file). `blokctl stream ls` shows the segments and `stream reset --to-time`
+  finds offsets in them. `docs/benchmarks/streams.md` and `scripts/bench/streams_vs_kafka.sh`
+  measure it against Kafka 3.9 and Redpanda 25.1.
+- **`stream/append-batch@1` (CLOUD-9, preview).** Appends up to 10,000 records to a stream in one
+  transaction, all or none, each partition in the batch's order: about 55,000 to 63,000 records/s from one
+  producer on Postgres, against about 900/s with one `stream/append@1` per record.
+- **Appends to a new stream stay fast (CLOUD-9).** On a stream created after Postgres last
+  gathered the table's statistics, the check for a repeated id could read the whole stream for each append; the
+  unique index now does it. A repeated id leaves its offset unused, as retention does.
 - **`blok-router` terminates TLS, choosing the certificate by SNI (CLOUD-42, plan P1-3).**
   `serve_tls` serves the proxy over `rustls` (TLS 1.3 and 1.2, ring provider) with ALPN `h2` then
   `http/1.1`, and requests go upstream with `X-Forwarded-Proto: https`. Many hostnames share one
@@ -313,20 +286,63 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   SSE, `Cache-Control: no-transform`, 204/206/304), and every file under `public/` carries a strong
   `ETag` (answers `If-None-Match` with 304) and `Accept-Ranges: bytes` (one `Range` gets 206, past
   the end 416, an `If-Range` of another version the whole file).
+- **An app's own API keys as the caller: `auth.verify` (CORE-48, CORE-49).** `"auth": { "mode": "optional",
+  "verify": "keys/verify@1" }`, on an http route or an MCP tool, gives the Bearer token the host does not know
+  to a node of the app. The `subject` it returns is `${auth.subject}`, and `rateLimit` and `idempotency` count
+  by it; a refused key answers 401 before any run.
+- **`rateLimit.shared` (CORE-10).** Counts a caller over every replica, in the project database.
+- **The run journal sealed at rest: `BLOK_JOURNAL_KEY` (CORE-11).** With 32 random bytes in base64, a run's input,
+  output and caller, its steps' outputs, undos and signals are AES-256-GCM in the database; replay and Studio
+  read them as before. `BLOK_JOURNAL_PREVIOUS_KEYS` keeps retired keys for a rotation (ADR 0030).
+- **A note when a step writes another database (CORE-1).** `blokctl check` and the boot of `serve` name each
+  `db/write@1` bound to a `db` connection: it does not commit with the journal, so make it safe to repeat.
+- **A budget of calls per connection: blok.json `budgets` (CORE-14).** `"budgets": { "asaas": { "limit": 25000,
+  "per": "12h" } }` counts, in the project database, every call all replicas make with that connection, retries
+  included. A call over it is not sent: the step fails with the retryable `rate_limited` (503 over http).
+- **Trace sampling: `OTEL_TRACES_SAMPLER` (CORE-2).** `traceidratio` with `OTEL_TRACES_SAMPLER_ARG=0.1` exports
+  a tenth of the runs, and every one that failed, was retried or came with a sampled trace. The default still
+  exports all.
+- **The app's own gauges (CORE-7).** `blok.json` `observability.metrics` turns a query of `queries/` into a
+  gauge read at each `/metrics` scrape, read-only.
+- **`@blok/mail` 1.3 (CORE-31)** sends the caller's `html`, `text` and `replyTo`, and passes the step's key (or
+  `idempotencyKey`) to Resend, so a step that runs again mails nobody twice. The connection takes a `baseUrl`.
+- **Exclusive branches may name their steps alike (CORE-28).** Two branches of one `conditions` can both have
+  a step `charge`; each reads its own.
+- **Webhooks that send the secret itself: `"scheme": "token"` (CORE-16).** `"signature": { "scheme":
+  "token", "secret": "ASAAS_WEBHOOK_TOKEN", "header": "asaas-access-token" }` compares the header (after
+  an optional `prefix`) in constant time and answers 401 before the run. It signs nothing, so the run
+  still reads the event again at its source. For every scheme, `<NAME>_PREVIOUS` in the environment is
+  accepted beside the secret, for a rotation with no lost delivery.
+- **`idempotency.cookie` and `idempotency.retryOn` (CORE-50, CORE-27).** `"cookie": "sid"` scopes the
+  keys of a caller BLOK did not sign in by the session cookie the app sets itself, so a stored answer
+  goes to that session only. `"retryOn": ["refund_unavailable"]` frees the key after an error that means
+  nothing was done, so the retry runs again; `blokctl check` wants each code in the trigger's `errors`.
+- **`blok_http_guards_total{route, outcome}` (CORE-8)** counts what a route's guards answered without a
+  new run: `replayed`, `key_in_use`, `key_reused`, `key_missing`, `rate_limited`, `invalid_signature`.
+- **Declared error codes are exported at 0 from boot (CORE-36)** in `blok_node_errors_total`, so
+  `increase()` sees the first failure of a node.
+- **`"effects": ["db.touch"]` (CORE-40)**: a `ctx.sql` write that may be lost or repeated without harm
+  (`last_used_at`) and does not make its run durable, so a read route can record it.
+- **`blokctl run --db <url>` (CORE-20)** runs a node or workflow once on that database (`DATABASE_URL`
+  when absent), journaled like a run of `serve`; so does `blokctl cloud run <app> -- blokctl run ..`.
+- **`BLOK_CRONS=off` (CORE-25)** keeps `--workers` (queues, durable runs) without firing crons, for a
+  test that runs a sweep itself or a replica that only takes jobs.
+- **blok.json `observability.alerts` (CORE-32)**: `"ignoreCodes": ["card_declined"]` leaves business
+  codes out of the error-rate alert and `"severity": { "BlokStepRetries": "critical" }` changes a rule's
+  severity, kept when `blokctl obs add` writes the rules again.
 
 ### Upgrade
 
-- `blokctl check` may now refuse a step that hands an object with an extra field to a closed input. That step
-  failed at run time: pass the fields the input takes, or let `data/pick@1` choose them.
-
-- `blokctl run` now uses `DATABASE_URL` when it is set, as `serve` and `migrate` do; unset it (or pass
-  `--db .blok/dev.sqlite`) to run on the dev database.
 - Apps with `@blok/auth` get migration `blok_auth_3_4.sql` (the provider's tables) on
   `blokctl upgrade`; it only adds tables. `--with provider` is opt-in.
 
 - A node contract with `"retries": 0` used to get 5 attempts; it now gets one. Remove the key to
   keep the old behaviour. A handler that matched `sql_error` to catch a busy database matches
   `sql_busy` too.
+- `blokctl check` may now refuse a step that hands an object with an extra field to a closed input. That step
+  failed at run time: pass the fields the input takes, or let `data/pick@1` choose them.
+- `blokctl run` now uses `DATABASE_URL` when it is set, as `serve` and `migrate` do; unset it (or pass
+  `--db .blok/dev.sqlite`) to run on the dev database.
 
 ### Internal
 

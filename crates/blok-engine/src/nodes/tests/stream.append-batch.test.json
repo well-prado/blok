@@ -1,0 +1,36 @@
+{
+  "node": "stream/append-batch@1",
+  "cases": [
+    {
+      "name": "a batch takes the next offsets in order",
+      "input": { "stream": "events", "records": [{ "value": { "n": 1 }, "id": "r1" }, { "value": { "n": 2 }, "id": "r2", "key": "c1" }, { "value": { "n": 3 }, "id": "r3" }] },
+      "expect": {
+        "output": { "stream": "events", "appended": 3, "duplicates": 0 },
+        "sql": [
+          { "sql": "SELECT record_offset, record_id, record_key FROM blok_stream_records WHERE stream = 'events' ORDER BY record_offset", "rows": [
+            { "record_offset": 0, "record_id": "r1", "record_key": null },
+            { "record_offset": 1, "record_id": "r2", "record_key": "c1" },
+            { "record_offset": 2, "record_id": "r3", "record_key": null }
+          ] },
+          { "sql": "SELECT next_offset FROM blok_stream_heads WHERE stream = 'events'", "rows": [{ "next_offset": 3 }] }
+        ]
+      }
+    },
+    {
+      "name": "ids already in the stream or twice in the batch are left out",
+      "input": { "stream": "events", "records": [{ "value": 9, "id": "r2" }, { "value": 4, "id": "r4" }, { "value": 5, "id": "r4" }, { "value": 6, "id": "r5" }] },
+      "expect": {
+        "output": { "appended": 2, "duplicates": 2 },
+        "sql": [{ "sql": "SELECT record_offset, value_json FROM blok_stream_records WHERE stream = 'events' AND record_offset > 2 ORDER BY record_offset", "rows": [{ "record_offset": 4, "value_json": "4" }, { "record_offset": 5, "value_json": "6" }] }]
+      }
+    },
+    { "name": "an empty batch appends nothing", "input": { "stream": "events", "records": [] }, "expect": { "output": { "appended": 0, "duplicates": 0 } } },
+    {
+      "name": "a record for a partition the stream does not have refuses the whole batch",
+      "input": { "stream": "events", "records": [{ "value": 1, "id": "ok" }, { "value": 1, "id": "bad", "partition": 7 }] },
+      "expect": { "error": "invalid_input", "sql": [{ "sql": "SELECT COUNT(*) AS n FROM blok_stream_records WHERE record_id = 'ok'", "rows": [{ "n": 0 }] }] }
+    },
+    { "name": "a stream name with a space is refused", "input": { "stream": "a b", "records": [{ "value": 1 }] }, "expect": { "error": "invalid_input" } },
+    { "name": "a blank key is refused", "input": { "stream": "events", "records": [{ "value": 1, "key": " " }] }, "expect": { "error": "invalid_input" } }
+  ]
+}

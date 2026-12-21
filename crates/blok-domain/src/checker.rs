@@ -450,7 +450,7 @@ impl<'a> WorkflowChecker<'a> {
         self.collect_names(&self.workflow.steps);
 
         let mut visible = Visible::new();
-        visible.insert("request".to_owned(), None);
+        visible.insert("request".to_owned(), request_visible_schema(self.workflow));
         visible.insert("env".to_owned(), None);
         if self.auth_mode() != AuthMode::Public {
             visible.insert("auth".to_owned(), Some(auth_principal_schema()));
@@ -789,14 +789,17 @@ impl<'a> WorkflowChecker<'a> {
         }
 
         // `data/map@1` returns its inputs, so they are its output's type.
-        let output = step
-            .output
-            .as_deref()
-            .cloned()
-            .or_else(|| match step.node.as_str() {
-                MAP_NODE => Some(given),
-                _ => shape.and_then(|s| s.output),
-            });
+        // A step's `output` narrows the node's own output (runtime checks both), so it inherits
+        // `additionalProperties: false` and any fields it did not restate.
+        let base_output = match step.node.as_str() {
+            MAP_NODE => Some(given),
+            _ => shape.and_then(|s| s.output),
+        };
+        let output = match (base_output, step.output.as_deref().cloned()) {
+            (base, None) => base,
+            (None, Some(declared)) => Some(declared),
+            (Some(base), Some(declared)) => Some(narrow_output(base, declared)),
+        };
         let result_shape = match (&step.each, output) {
             (Some(_), Some(output)) => Some(JsonSchema::array(output)),
             (Some(_), None) => Some(JsonSchema::kind("array")),
@@ -1212,10 +1215,15 @@ impl<'a> WorkflowChecker<'a> {
                     Some(crate::schema::AdditionalProperties::Bool(false))
                 ) {
                     let keys: Vec<&str> = props.keys().map(String::as_str).collect();
-                    self.problems.push(format!(
-                        "{at}: \"{walked}\" has no field \"{field}\". It has: {}.",
-                        keys.join(", ")
-                    ));
+                    let msg = if keys.is_empty() {
+                        format!("{at}: \"{walked}\" has no field \"{field}\".")
+                    } else {
+                        format!(
+                            "{at}: \"{walked}\" has no field \"{field}\". It has: {}.",
+                            keys.join(", ")
+                        )
+                    };
+                    self.problems.push(msg);
                     return None;
                 } else {
                     return None;
@@ -1723,6 +1731,60 @@ fn error_shape() -> JsonSchema {
     props.insert("message".to_owned(), JsonSchema::kind("string"));
     props.insert("node".to_owned(), JsonSchema::kind("string"));
     JsonSchema::object(props, Vec::new()).closed()
+}
+
+/// The `request` fields whose schema the http trigger declares (`query`, `body`): left open so
+/// `params`, `headers`, `cookies`, `ip` and undeclared parts still read as untyped.
+fn request_visible_schema(workflow: &Workflow) -> Option<JsonSchema> {
+    let http = workflow.trigger.as_ref()?.http.as_ref()?;
+    let mut props = BTreeMap::new();
+    if let Some(query) = &http.query {
+        props.insert("query".to_owned(), query.clone());
+    }
+    if let Some(body) = &http.body {
+        props.insert("body".to_owned(), body.clone());
+    }
+    (!props.is_empty()).then(|| JsonSchema::object(props, Vec::new()))
+}
+
+/// Narrows `base` (the node's contract output) with `declared` (the step's `output` override).
+/// Runtime validates both, so an open `declared` keeps `base`'s closedness and unmentioned fields.
+fn narrow_output(base: JsonSchema, declared: JsonSchema) -> JsonSchema {
+    use crate::schema::AdditionalProperties;
+    if matches!(
+        declared.additional_properties,
+        Some(AdditionalProperties::Bool(false))
+    ) {
+        return declared;
+    }
+    let mut out = declared;
+    if matches!(
+        base.additional_properties,
+        Some(AdditionalProperties::Bool(false))
+    ) {
+        out.additional_properties = Some(AdditionalProperties::Bool(false));
+    }
+    if let (Some(base_props), Some(out_props)) = (base.properties, &mut out.properties) {
+        for (key, base_prop) in base_props {
+            if let Some(declared_prop) = out_props.remove(&key) {
+                out_props.insert(key, narrow_output(base_prop, declared_prop));
+            } else {
+                out_props.insert(key, base_prop);
+            }
+        }
+    }
+    if let Some(base_req) = base.required {
+        let req = out.required.get_or_insert_with(Vec::new);
+        for key in base_req {
+            if !req.contains(&key) {
+                req.push(key);
+            }
+        }
+    }
+    if let (Some(base_items), Some(out_items)) = (base.items, out.items.take()) {
+        out.items = Some(Box::new(narrow_output(*base_items, *out_items)));
+    }
+    out
 }
 
 fn auth_principal_schema() -> JsonSchema {
