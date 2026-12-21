@@ -174,13 +174,17 @@ Subscribes to topics in event streaming platforms.
 
 ### Cron Trigger
 
-Executes workflows on a schedule using cron expressions.
+Executes workflows on a schedule using cron expressions. A schedule has five fields (minute, hour,
+day of month, month, day of week), or six with the second first, for reconcilers that run every few
+seconds; `@hourly`, `@daily`, `@weekly`, `@monthly` and `@yearly` work too. Under
+`blokctl serve --workers` each tick runs once across replicas: its lease is keyed by the workflow
+and the tick's time in milliseconds, so every second a six-field schedule names gets its own.
 
 ```json
 {
   "trigger": {
     "cron": {
-      "expression": "0 */5 * * * *",
+      "schedule": "*/15 * * * * *",
       "timezone": "UTC"
     }
   }

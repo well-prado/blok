@@ -67,7 +67,7 @@ export declare class BlokKernel {
   checkProjectRuntimes(configJson: string): string;
 }
 
-/** Computes the next RFC 3339 UTC timestamp for a 5-field cron schedule in an IANA timezone. */
+/** Computes the next RFC 3339 UTC timestamp for a cron schedule (five fields, or six with seconds) in an IANA timezone. */
 export declare function nextScheduleRun(
   scheduleExpr: string,
   afterIso: string,

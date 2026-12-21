@@ -454,6 +454,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `.blok-vite.json` and SSR URL when its Vite took over `public/`; stopping it now puts them back.
 
 
+- **Cron schedules with seconds (CLOUD-39).** A cron trigger's `"schedule"` takes six fields, the
+  second first, so a reconciler can run every 10 to 30 s: `"*/15 * * * * *"` fires four times a
+  minute. Five-field schedules keep their meaning (second 0). Each tick still runs once across
+  replicas, since its lease is keyed by the tick's time in milliseconds, and a replica back from a
+  long downtime finds the latest missed tick without walking every second of the gap.
+
 - **`blokctl deploy init --target azure` (CLOUD-71).** For a deploy to Azure Container Apps by
   hand, without BLOK Cloud: the Dockerfile as for the other targets, plus
   `deploy/azure/containerapp.json`, the ARM body of `Microsoft.App/containerApps` (api-version
