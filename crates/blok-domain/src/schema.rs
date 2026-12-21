@@ -453,6 +453,13 @@ fn validate_string(schema: &JsonSchema, text: &str, path: &str, errors: &mut Vec
     {
         errors.push(format_err(path, &format!("must match pattern {pat}")));
     }
+    if let Some(problem) = schema
+        .format
+        .as_deref()
+        .and_then(|f| crate::schema_format::problem(f, text))
+    {
+        errors.push(format_err(path, problem));
+    }
 }
 
 fn validate_number(schema: &JsonSchema, num: &Number, path: &str, errors: &mut Vec<String>) {

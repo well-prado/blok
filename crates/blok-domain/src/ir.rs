@@ -109,6 +109,9 @@ pub enum SignatureScheme {
     Stripe,
     Github,
     Hmac,
+    /// Another BLOK app's `@blok/webhooks` delivery: `x-blok-signature: t=<ts>,v1=<hex>`, an
+    /// HMAC-SHA256 of `<ts>.<body>` (Stripe's format under BLOK's header), keyed by `x-blok-delivery`.
+    Blok,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

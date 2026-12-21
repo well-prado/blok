@@ -13,6 +13,7 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **A step whose output is over the worker protocol's 16 MiB line fails once with `output_too_large`** (BLOK-184), instead of `worker_lost`, which killed the worker and made a durable run retry the step 5 times. The error is not retryable, names the size and the limit in `details` (`bytes`, `limitBytes`) and says to return a reference to stored data instead; the host skips the oversized frame, so the worker and the requests beside it keep running, in every language (Node.js, Bun, Python, Ruby, PHP, Elixir, Go, Rust, Java, Kotlin, C#, Swift, Dart). An input over 16 MiB fails with `input_too_large` before it is sent. The Java and C# workers now write a frame's `id` first, so the host finds it in a frame cut short.
 - `serve` on SQLite now says on its `Store:` line what SQLite holds (one connection: about 850 durable runs/s and 2,500 reads/s here, and a durable step that writes holds the connection until it ends, so slow ones run one at a time) and when to move to Postgres (BLOK-54). The trace writer's 10 ms window stays: 0 and 50 ms measured the same; writing run history costs 10-20% on SQLite (BLOK-55). Numbers and the rerunnable `bench/hardening/run.sh` in [docs/performance/hardening-2026-12.md](docs/performance/hardening-2026-12.md).
 - **A chain of about 40 nested sub-workflow calls no longer aborts the whole server** with a stack overflow (BLOK-53): the engine stops a chain past 16 nested calls with `workflow_too_deep`, failing that run only, and `blokctl` runs its tokio threads on 8 MiB stacks. `each` over 10,000 items, 5 MB step outputs and 16-deep chains run without errors; the times, memory and journal sizes are in [docs/performance/hardening-2026-12.md](docs/performance/hardening-2026-12.md).
 - **`serve` on Postgres no longer starves its own journal behind slow steps** (BLOK-56). A durable step that writes the database holds its transaction's connection while its node runs, and the journal, lease renewals and queues took connections from the same pool: 4 replicas with `BLOK_DB_POOL_MAX=2` and 128 clients on a two-step workflow whose node held 1 s finished **0** runs, every one losing its lease after 25 s. BLOK's own statements now have a pool of their own of a quarter of `BLOK_DB_POOL_MAX` (at least one connection), beside the nodes' read-write and read-only pools of `BLOK_DB_POOL_MAX` each (so a replica opens up to 2.25 × `BLOK_DB_POOL_MAX`, 9 for BLOK Cloud's 4), and `blok_db_pool_*` reports the two read-write pools together. Numbers and limits in [docs/performance/hardening-2026-12.md](docs/performance/hardening-2026-12.md).
@@ -1009,6 +1010,41 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   library shows "implements email/send@1" and reads BLOK 3's `/__blok/nodes` contracts. The
   workflow editor schema (`.blok/project-workflow.schema.json`) accepts and suggests the interfaces
   the project provides (blok.json `providers` keys and nodes' `implements`).
+
+### Fixed
+
+- **JSON Schema `"format"` is checked (BLOK-198).** `email`, `uuid`, `date`, `date-time`, `time`
+  and `uri` refuse a value that is not one (`must be an email address`, 422/`invalid_input` like
+  any schema error); other formats stay annotations. `email` is the rule `validate/email@1` applies.
+- **`@blok/mail` 1.2.0 never loses mail in a file under `serve` (BLOK-199, BLOK-200).** Without an
+  `apiKey`, `blokctl serve` fails the step with `mail_not_configured` (503 on `/mail/send`) instead
+  of writing `.blok/mail-outbox/` and answering success; `blokctl test` writes nothing to the
+  project; `blokctl dev` and `run` still write the outbox. Workers now get `BLOK_MODE` (`serve` or
+  `test`) in their environment.
+- **`serve --db sqlite:<file>` creates the file (BLOK-202).** A `sqlite:` URL gets `mode=rwc` and
+  its folder, like a bare path, unless it sets a mode or is in memory.
+- **`blokctl run <workflow> --input` takes the request body (BLOK-203).** `--input '{"name":"x"}'`
+  is `${request.body.name}`; an object whose keys are all `body`, `query`, `params`, `headers`,
+  `cookies` is still the whole request.
+
+### Fixed
+
+- **`@blok/storage` 1.2.0 signs real S3/R2 URLs and deletes objects (BLOK-197).** The `s3` and
+  `r2` presign is an AWS Signature V4 query-presigned PUT (path-style `<endpoint>/<bucket>/<key>`)
+  from the `storage` connection's `accessKeyId`, `secretAccessKey`, `bucket` and `region` or
+  `endpoint` (`r2`: `accountId`); new `storage/delete-object@1` and `POST /storage/delete` send a
+  signed DELETE. Shared code is the module `storage/lib@1`. The `local` adapter stays a signed URL
+  for tests (no server takes uploads on it). Upgrade: add those fields to the `storage` connection;
+  `secret` alone now fails with `invalid_input` on `s3`/`r2`.
+- **A BLOK app verifies another BLOK app's webhooks (BLOK-201).** Webhook signature `"scheme":
+  "blok"` checks `@blok/webhooks`' `x-blok-signature: t=<ts>,v1=<hex HMAC(<ts>.<body>)>` (5 minutes
+  of skew) and keys `idempotency` on `x-blok-delivery`.
+
+### Upgrade
+
+- `@blok/storage` 1.2.0 on `s3` or `r2`: give the `storage` connection `accessKeyId`,
+  `secretAccessKey`, `bucket` and `region` (or `endpoint`; `accountId` for R2), for example
+  `blokctl connection add s3 --name storage --field accessKeyId=.. --field secretAccessKey=.. --field bucket=.. --field region=..`.
 
 ## [3.0.0-beta.10] — 2026-12-20
 

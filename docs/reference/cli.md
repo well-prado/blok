@@ -643,7 +643,7 @@ blokctl run [OPTIONS] <ID>
 | Argument | Description |
 | --- | --- |
 | `<ID>` |  |
-| `--input <INPUT>` | Default: `{}`. |
+| `--input <INPUT>` | The node's input; for a workflow, its request body (`${request.body.*}`), or the whole request when every key is one of `body`, `query`, `params`, `headers`, `cookies`. Default: `{}`. |
 | `--run-id <RUN_ID>` |  |
 
 ## blokctl dev

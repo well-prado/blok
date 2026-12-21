@@ -17,8 +17,8 @@ use tokio::sync::{Notify, mpsc};
 
 use super::WorkerLaunch;
 use super::protocol::{
-    CallReply, Takes, WorkerCtx, WorkerRequest, WorkerResponse, answer_call, encode_line, outcome,
-    parse_frame, probe, read_frame,
+    CallReply, MAX_LINE_BYTES, Oversized, Read, Takes, WorkerCtx, WorkerRequest, WorkerResponse,
+    answer_call, encode_line, outcome, parse_frame, probe, read_frame,
 };
 
 const MAX_POOL_SIZE: usize = 64;
@@ -30,7 +30,7 @@ const ABANDON_GRACE: Duration = Duration::from_secs(2);
 const BOOT_TIMEOUT: Duration = Duration::from_mins(1);
 const EXITED: &str = "persistent worker exited before returning a response";
 
-pub use blok_domain::error::CODE_WORKER_LOST;
+pub use blok_domain::error::{CODE_INPUT_TOO_LARGE, CODE_OUTPUT_TOO_LARGE, CODE_WORKER_LOST};
 
 fn worker_lost(why: String, node_id: &str) -> BlokError {
     BlokError::new(CODE_WORKER_LOST, why, node_id, ErrorCategory::Dependency)
@@ -41,8 +41,40 @@ fn worker_lost(why: String, node_id: &str) -> BlokError {
         )
 }
 
+/// A line over the protocol's limit (ADR 0019): not retryable, the same step writes it again.
+fn too_large(code: &str, line: &str, bytes: u64, node_id: &str) -> BlokError {
+    let message = format!(
+        "{node_id}: its {line} is {bytes} bytes of JSON, over the {MAX_LINE_BYTES} byte (16 MiB) line limit of the worker protocol."
+    );
+    BlokError::new(code, message, node_id, ErrorCategory::Internal)
+        .with_retryable(false)
+        .with_details(serde_json::json!({ "bytes": bytes, "limitBytes": MAX_LINE_BYTES }))
+        .with_remediation(
+            "Keep large data out of a step's input and output: write it to storage (@blok/storage, \
+             a table through ctx.sql) and pass a reference (a key, an id, a signed URL) instead.",
+        )
+}
+
+/// Why a request ends without a response frame it can use.
+#[derive(Debug)]
+enum Unanswered {
+    /// The worker died or broke the protocol: `worker_lost`.
+    Lost(String),
+    /// Its frame was over the line limit and skipped: `output_too_large`.
+    TooLarge(u64),
+}
+
+impl Unanswered {
+    fn into_error(self, node_id: &str) -> BlokError {
+        match self {
+            Self::Lost(why) => worker_lost(why, node_id),
+            Self::TooLarge(bytes) => too_large(CODE_OUTPUT_TOO_LARGE, "output", bytes, node_id),
+        }
+    }
+}
+
 /// Frames for one request; `None` once the request was cancelled and its answer is unwanted.
-type Route = Option<mpsc::UnboundedSender<Result<WorkerResponse, String>>>;
+type Route = Option<mpsc::UnboundedSender<Result<WorkerResponse, Unanswered>>>;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -123,11 +155,21 @@ impl Worker {
     /// Queues a line. Fails once the worker is dead: a request routed after `retire` drained the
     /// routes would wait forever (`kill` marks it dead before the drain).
     fn send(&self, value: &impl Serialize) -> Result<(), String> {
+        self.queue(encode_line(value)?)
+    }
+
+    fn queue(&self, line: Vec<u8>) -> Result<(), String> {
         if !self.alive.load(Ordering::Acquire) {
             return Err(EXITED.to_owned());
         }
-        let line = encode_line(value)?;
         self.lines.send(line).map_err(|_| EXITED.to_owned())
+    }
+
+    /// Gives back the capacity `reserve` took, for a request that was never sent.
+    fn release(&self, freed: &Notify) {
+        self.running.fetch_sub(1, Ordering::AcqRel);
+        self.in_flight.fetch_sub(1, Ordering::AcqRel);
+        freed.notify_one();
     }
 
     fn kill(&self) {
@@ -166,7 +208,7 @@ impl Worker {
     /// Hands a frame to its request. A frame without an id belongs to the one request a
     /// one-at-a-time worker holds. A call from a cancelled request is refused, so it can finish.
     fn deliver(&self, frame: WorkerResponse, freed: &Notify) {
-        let mut routes = lock(&self.routes);
+        let routes = lock(&self.routes);
         let only = if routes.len() == 1 {
             routes.keys().next().copied()
         } else {
@@ -188,17 +230,55 @@ impl Worker {
             }
             return;
         }
-        let Some(route) = routes.remove(&id) else {
-            return;
-        };
         drop(routes);
+        if let Some(tx) = self.finish(id, freed) {
+            let _ = tx.send(Ok(frame));
+        }
+    }
+
+    /// Request `id` got its last frame: its capacity is free. Returns where its answer goes.
+    fn finish(&self, id: u64, freed: &Notify) -> Route {
+        let route = lock(&self.routes).remove(&id)?;
         self.running.fetch_sub(1, Ordering::AcqRel);
         self.in_flight.fetch_sub(1, Ordering::AcqRel);
         self.answered.fetch_add(1, Ordering::AcqRel);
         freed.notify_one();
+        route
+    }
+
+    /// A frame over the line limit, skipped on stdout: its request fails with `output_too_large`
+    /// and the worker keeps serving. A call is refused with that code, so its handler ends. False
+    /// when the frame names no request and more than one is in flight: the worker is retired.
+    fn oversized(&self, big: &Oversized, freed: &Notify) -> bool {
+        let mut routes = lock(&self.routes);
+        let only = if routes.len() == 1 {
+            routes.keys().next().copied()
+        } else {
+            None
+        };
+        let Some(id) = big.id.or(only) else {
+            return routes.is_empty();
+        };
+        let route = if big.call {
+            self.called(freed);
+            let route = routes.get_mut(&id).and_then(Option::take);
+            drop(routes);
+            route
+        } else {
+            drop(routes);
+            self.finish(id, freed)
+        };
         if let Some(tx) = route {
-            let _ = tx.send(Ok(frame));
+            let _ = tx.send(Err(Unanswered::TooLarge(big.bytes)));
         }
+        if big.call {
+            let message = format!(
+                "The ctx.sql call is {} bytes, over the {MAX_LINE_BYTES} byte line limit.",
+                big.bytes
+            );
+            let _ = self.answer(&CallReply::refused(id, CODE_OUTPUT_TOO_LARGE, message));
+        }
+        true
     }
 
     /// The process is gone or broke the protocol: every request still on it fails with `why`.
@@ -209,7 +289,7 @@ impl Worker {
         let lost = routes.len();
         for (_, route) in routes.drain() {
             if let Some(tx) = route {
-                let _ = tx.send(Err(why.to_owned()));
+                let _ = tx.send(Err(Unanswered::Lost(why.to_owned())));
             }
         }
         lost
@@ -287,12 +367,20 @@ async fn read_frames(mut stdout: BufReader<ChildStdout>, worker: Weak<Worker>, p
         return;
     };
     let why = loop {
-        let frame = match read_frame(&mut stdout).await {
-            Ok((line, start)) => parse_frame(&line[start..]),
-            Err(why) => break why,
-        };
+        let read = read_frame(&mut stdout).await;
         let Some(worker) = worker.upgrade() else {
             return;
+        };
+        let frame = match read {
+            Ok(Read::Frame(line, start)) => parse_frame(&line[start..]),
+            Ok(Read::Oversized(big)) if worker.oversized(&big, &freed) => continue,
+            Ok(Read::Oversized(big)) => {
+                break format!(
+                    "the worker wrote a frame of {} bytes, over the {MAX_LINE_BYTES} byte line limit, that names none of its requests",
+                    big.bytes
+                );
+            }
+            Err(why) => break why,
         };
         match frame {
             Ok(frame) => worker.deliver(frame, &freed),
@@ -465,6 +553,18 @@ impl PersistentLocalWorker {
             input,
             module,
         };
+        let line = match encode_line(&request) {
+            Ok(line) if line.len() <= MAX_LINE_BYTES => line,
+            refused => {
+                worker.release(&self.shared.freed);
+                return Err(match refused {
+                    Ok(line) => {
+                        too_large(CODE_INPUT_TOO_LARGE, "input", line.len() as u64, node_id)
+                    }
+                    Err(why) => BlokError::unexpected(why, node_id),
+                });
+            }
+        };
         let (tx, frames) = mpsc::unbounded_channel();
         lock(&worker.routes).insert(id, Some(tx));
         let in_flight = InFlight {
@@ -472,13 +572,13 @@ impl PersistentLocalWorker {
             id,
             answering: AtomicBool::new(false),
         };
-        if let Err(why) = in_flight.worker.send(&request) {
+        if let Err(why) = in_flight.worker.queue(line) {
             in_flight.worker.retire(&why);
             return Err(worker_lost(why, node_id));
         }
         serve(&in_flight, frames, ctx)
             .await
-            .map_err(|why| worker_lost(why, node_id))?
+            .map_err(|why| why.into_error(node_id))?
     }
 
     /// Starts the first worker ahead of traffic and waits for it to answer its probe.
@@ -586,13 +686,14 @@ async fn start(shared: &Arc<Shared>) -> Result<Arc<Worker>, BlokError> {
 /// Answers the request's calls until its response comes in.
 async fn serve(
     in_flight: &InFlight,
-    mut frames: mpsc::UnboundedReceiver<Result<WorkerResponse, String>>,
+    mut frames: mpsc::UnboundedReceiver<Result<WorkerResponse, Unanswered>>,
     ctx: &NodeContext,
-) -> Result<Result<Value, BlokError>, String> {
+) -> Result<Result<Value, BlokError>, Unanswered> {
+    let exited = || Unanswered::Lost(EXITED.to_owned());
     loop {
         let frame = match frames.recv().await {
             Some(frame) => frame?,
-            None => return Err(EXITED.to_owned()),
+            None => return Err(exited()),
         };
         if frame.call.is_none() {
             return Ok(outcome(frame, ctx));
@@ -603,11 +704,11 @@ async fn serve(
             // The worker died meanwhile: fail now, not when a slow query ends.
             gone = frames.recv() => return Err(match gone {
                 Some(Err(why)) => why,
-                Some(Ok(_)) => "persistent worker answered while the host ran its call".to_owned(),
-                None => EXITED.to_owned(),
+                Some(Ok(_)) => Unanswered::Lost("persistent worker answered while the host ran its call".to_owned()),
+                None => exited(),
             }),
         };
-        in_flight.worker.answer(&reply)?;
+        in_flight.worker.answer(&reply).map_err(Unanswered::Lost)?;
         in_flight.answering.store(false, Ordering::Release);
     }
 }

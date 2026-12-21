@@ -82,14 +82,17 @@ internal static class BlokWorker
         WriteFrame(id, payload);
     }
 
-    /// Writes one whole frame, whichever thread writes it.
+    /// Writes one whole frame, whichever thread writes it; the id first, so the host still finds
+    /// it in a frame over its line limit.
     private static void WriteFrame(long? id, Dictionary<string, object?> payload)
     {
-        if (id != null) payload["id"] = id;
+        var framed = new Dictionary<string, object?>();
+        if (id != null) framed["id"] = id;
+        foreach (var (key, value) in payload) framed[key] = value;
         string encoded;
         try
         {
-            encoded = JsonSerializer.Serialize(payload);
+            encoded = JsonSerializer.Serialize(framed);
         }
         catch (Exception e)
         {
@@ -111,13 +114,16 @@ internal static class BlokWorker
         }
     }
 
-    /// Sends this thread's request's call and waits for the host's reply to it.
-    internal static string? Call(JsonObject call)
+    /// Sends this thread's request's call, its id first, and waits for the host's reply to it.
+    internal static string? Call(string kind, JsonNode statements)
     {
         var scope = Request.Value ?? new Scope(null);
         lock (scope.Gate)
         {
+            var call = new JsonObject();
             if (scope.Id != null) call["id"] = scope.Id;
+            call["call"] = kind;
+            call["statements"] = statements;
             var reply = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
             Waiting[scope.Id ?? 0] = reply;
             if (closed) reply.TrySetResult(null);
@@ -232,7 +238,7 @@ public static class Blok
 
     private static JsonArray Call(JsonArray statements)
     {
-        var line = BlokWorker.Call(new JsonObject { ["call"] = "sql", ["statements"] = statements.DeepClone() })
+        var line = BlokWorker.Call("sql", statements.DeepClone())
             ?? throw new BlokSqlException("sql_error", "the Blok host closed the worker during Blok.Sql");
         var reply = JsonNode.Parse(line) as JsonObject;
         if (reply?["ok"]?.GetValue<bool>() == true && reply["results"] is JsonArray results) return results;
