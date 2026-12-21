@@ -43,6 +43,11 @@ pub async fn cmd_check(project_dir: &Path) -> Result<String, BlokError> {
     let mut isolation = isolation_report(project_dir, &loaded, &mut problems)?;
     isolation.push_str(&verify_report(project_dir, &loaded, &mut problems));
     isolation.push_str(&prove_report(project_dir, &loaded));
+    isolation.push_str(&crate::commands::family::family_report(
+        project_dir,
+        &loaded,
+        &mut problems,
+    ));
     if !problems.is_empty() {
         return Err(BlokError::new(
             "workflow_check_failed",

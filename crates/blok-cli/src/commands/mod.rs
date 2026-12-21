@@ -19,6 +19,7 @@ pub(crate) mod dev_vm;
 pub(crate) mod dev_vm_bundle;
 pub(crate) mod dev_vm_image;
 pub mod engine_loader;
+pub mod family;
 pub(crate) mod managed;
 pub mod marketplace;
 pub mod migrate;

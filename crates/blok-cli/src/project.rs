@@ -131,6 +131,14 @@ pub struct BlokProjectConfig {
     /// `{ "workflows/notify@1": ["no-undo"] }`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub verify_allow: BTreeMap<String, Vec<String>>,
+    /// Which node does each family interface a step names (ADR 0045):
+    /// `{ "email/send@1": "resend/send-email@1" }`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub providers: BTreeMap<String, String>,
+    /// What `blokctl check` does with a node that strays from the catalog node standard's errors
+    /// (ADR 0045): `warn` (unset), `strict` (fails the check) or `off`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standard: Option<IsolationMode>,
     /// The project's services (ADR 0038): at a project's root, each one a BLOK app in its own
     /// folder (`path`) that `blokctl check`, `dev` and `cloud deploy` take in turn; in any app, the
     /// services its `http/request@1` steps call by name (`url`, unless `BLOK_SERVICE_<NAME>_URL`).
@@ -304,6 +312,8 @@ pub struct LoadedProject {
     pub queries: BTreeMap<String, String>,
     /// `templates/**/*` by path (`emails/welcome.html`).
     pub templates: BTreeMap<String, String>,
+    /// Family interfaces by id: the core's, then the project's `interfaces/<family>/<verb>@N.json`.
+    pub interfaces: BTreeMap<String, blok_domain::Interface>,
 }
 
 /// Loads all `nodes/**/*.contract.json`, `.blok/packages/**/contract.json`, and the workflows.
@@ -383,10 +393,28 @@ pub fn load_project_units(project_dir: &Path) -> Result<LoadedProject, BlokError
         loaded.contracts.insert(contract.id.clone(), contract);
     }
 
+    loaded.interfaces = load_interfaces(project_dir)?;
     load_workflows(project_dir, &mut loaded)?;
     loaded.queries = load_named_files(&project_dir.join("queries"), ".sql")?;
     loaded.templates = load_named_files(&project_dir.join("templates"), "")?;
     Ok(loaded)
+}
+
+/// The core's family interfaces, with the project's own `interfaces/**/*.json` on top.
+fn load_interfaces(
+    project_dir: &Path,
+) -> Result<BTreeMap<String, blok_domain::Interface>, BlokError> {
+    let mut all = blok_domain::builtin_interfaces();
+    for (name, text) in load_named_files(&project_dir.join("interfaces"), ".json")? {
+        let interface: blok_domain::Interface = serde_json::from_str(&text).map_err(|e| {
+            BlokError::invalid_input(
+                format!("Invalid interface interfaces/{name}.json: {e}"),
+                "cli.project",
+            )
+        })?;
+        all.insert(interface.id.clone(), interface);
+    }
+    Ok(all)
 }
 
 /// The files under `root` ending in `suffix`, by path without that suffix:
@@ -414,8 +442,8 @@ fn load_named_files(root: &Path, suffix: &str) -> Result<BTreeMap<String, String
 /// `shop/create-order@1`.
 fn load_workflows(project_dir: &Path, loaded: &mut LoadedProject) -> Result<(), BlokError> {
     let config = BlokProjectConfig::load(project_dir).ok();
-    let (defaults, shared) = config
-        .map(|p| (p.defaults, p.inertia.share))
+    let (defaults, shared, providers) = config
+        .map(|p| (p.defaults, p.inertia.share, p.providers))
         .unwrap_or_default();
     // A node's Rust path (`shop::create_order`) and TypeScript path (`shop.createOrder`) never
     // collide. shortcut: two ids with the same path (`a/b-c@1`, `a/b_c@1`): the later one wins.
@@ -439,6 +467,7 @@ fn load_workflows(project_dir: &Path, loaded: &mut LoadedProject) -> Result<(), 
         let Some((given_id, mut wf)) = read_workflow(&path, &raw, &node_paths, project_dir)? else {
             continue;
         };
+        blok_domain::resolve_providers(&mut wf, &providers);
         if let Some(http) = wf.trigger.as_mut().and_then(|t| t.http.as_mut()) {
             for (code, status) in &defaults.http_errors {
                 http.errors.entry(code.clone()).or_insert(*status);

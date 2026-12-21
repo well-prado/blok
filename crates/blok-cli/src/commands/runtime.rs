@@ -148,6 +148,8 @@ fn init_project(
         isolation: None,
         verify: None,
         verify_allow: BTreeMap::new(),
+        providers: BTreeMap::new(),
+        standard: None,
         services: BTreeMap::new(),
     }
     .save(project_dir)?;

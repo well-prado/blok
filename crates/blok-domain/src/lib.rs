@@ -10,6 +10,7 @@ pub mod contract;
 pub mod cron;
 pub mod error;
 pub mod expr;
+pub mod family;
 pub mod http_guard;
 pub mod ids;
 pub mod ir;
@@ -39,6 +40,10 @@ pub use expr::{
     Condition, ConditionExpr, ConditionOp, ConditionRhs, Lookup, Scope, TemplatePart,
     eval_condition, parse_condition, parse_path, parse_template, read_path, render_json,
     render_string,
+};
+pub use family::{
+    COMMON_ERRORS, Interface, builtin_interfaces, implements_problems, resolve_providers,
+    standard_findings,
 };
 pub use http_guard::{
     HttpIdempotency, HttpRateLimit, IDEMPOTENCY_TTL_MS, RateLimitBy, http_trigger_schema,
