@@ -1050,6 +1050,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `query` and `body` schemas type the values and fill their `default`s, as under `dev`/`serve`.
 - **Per-step `retries` in TypeScript and Rust workflows (BLOK-178).** `step(node, input, {
   retries: 0 })` and `step(node, Input { .. }).retries(0)` lower to the step's `"retries"`.
+- **`auth/issue-session@1` takes a null `userId` or `email` (BLOK-165, @blok/auth 3.1.1).** A
+  step can pass both (`${found.id}` may be null) and the node goes by id, else by e-mail.
+- **@blok/privacy 1.1.0 (BLOK-166).** `/privacy/export` and erasure fill a map row's `email`
+  identifier from @blok/auth's users when the step passed none, so a map that matches by e-mail
+  works for the signed-in user's own routes; `privacy/consent-record@1` reads `previous` after its
+  insert, so two decisions recorded at once each name the one really before them; new
+  `GET /privacy/consents` lists the user's current decision per purpose (`db/query@1`).
+- **@blok/webhooks 3.1.0 signs each endpoint with its own secret (BLOK-174).** `webhooks/deliver@1`
+  takes `secret`, the endpoint's own signing secret; the connection's secret stays the fallback.
 
 ## [3.0.0-beta.10] — 2026-12-20
 
