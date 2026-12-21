@@ -24,7 +24,7 @@ async function findOrCreate(input, ctx) {
 
 export default async function execute(input, ctx) {
   const user = await findOrCreate(input, ctx);
-  const now = nowSeconds();
+  const now = nowSeconds(ctx);
   await requireSecondFactor(ctx, user.id, input.totpCode, now);
   return signIn(ctx, user, now);
 }

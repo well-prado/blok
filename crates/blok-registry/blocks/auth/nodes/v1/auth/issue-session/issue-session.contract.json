@@ -22,7 +22,7 @@
           "string",
           "null"
         ],
-        "description": "The authenticator code, for a user with TOTP on."
+        "description": "The authenticator code, or one of the user's recovery codes, for a user with TOTP on."
       }
     },
     "additionalProperties": false
@@ -69,6 +69,10 @@
   "connections": {
     "jwt": {
       "provider": "jwt",
+      "optional": true
+    },
+    "totp-key": {
+      "provider": "secret",
       "optional": true
     }
   },

@@ -16,7 +16,7 @@
         "password": "${request.body.password}",
         "allowSignup": false
       },
-      "connect": { "jwt": "jwt" }
+      "connect": { "jwt": "jwt", "totp-key": "totp-key" }
     }
   ]
 }

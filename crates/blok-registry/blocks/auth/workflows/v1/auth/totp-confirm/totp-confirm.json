@@ -1,7 +1,7 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
   "name": "AuthTotpConfirm",
-  "description": "Checks a code from the signed-in user's authenticator app (5 tries per user in 15 minutes; 429 after). The first right code turns two-factor sign-in on.",
+  "description": "Checks a code from the signed-in user's authenticator app (5 tries per user in 15 minutes; 429 after). The first right code turns two-factor sign-in on and answers ten recovery codes, once (recoveryCodes): each signs in once in place of totpCode.",
   "version": "1.0.0",
   "trigger": {
     "http": {
@@ -33,7 +33,8 @@
     {
       "name": "checked",
       "node": "auth/totp-challenge@1",
-      "inputs": { "userId": "${auth.subject}", "code": "${request.body.code}" }
+      "inputs": { "userId": "${auth.subject}", "code": "${request.body.code}" },
+      "connect": { "totp-key": "totp-key" }
     }
   ],
   "result": "${checked}"

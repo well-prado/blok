@@ -92,7 +92,7 @@ export default async function execute(input, ctx) {
   const { key, account, currency, amount, floor, ttlSeconds, metadata } = req;
   const hash = sha256(canonical({ account, currency, amount, floor, ttlSeconds, metadata }));
   const id = `hld_${randomUUID().replace(/-/g, "")}`;
-  const now = new Date().toISOString();
+  const now = new Date(ctx?.now ?? Date.now()).toISOString();
   const expiresAt = ttlSeconds === null ? null : new Date(Date.parse(now) + ttlSeconds * 1000).toISOString();
   let results;
   try {
