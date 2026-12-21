@@ -698,6 +698,11 @@ pub fn write_dynamic_workflow_schema(
                         },
                         "inputs": { "type": "object" },
                         "connect": { "type": "object" },
+                        "retries": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "description": "How many times a durable run retries this step's retryable error, at most (its node's contract allows retries + 1 attempts, else 5). 0 fails the run on the first error: an http route answers it at once instead of 202 retrying."
+                        },
                         "output": {
                             "type": "object",
                             "description": "What the node returns at this step, narrower than its contract (a query's rows): later steps are checked against it, and the output is validated against it."
@@ -1190,6 +1195,11 @@ export default workflow({ trigger: http.get("/quote") }, async ({ request, step 
             .collect();
         assert!(ids.contains(&"workflows/charge@1"), "{ids:?}");
         assert!(ids.contains(&"db/query@1"), "{ids:?}");
+        let retries = &schema["properties"]["steps"]["items"]["properties"]["retries"];
+        assert_eq!(
+            (&retries["type"], &retries["minimum"]),
+            (&json!("integer"), &json!(0))
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

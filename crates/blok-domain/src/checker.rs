@@ -1073,7 +1073,7 @@ impl<'a> WorkflowChecker<'a> {
             return;
         }
         let shown = format!("${{{}}}", target.join("."));
-        self.check_request_ip(target, expected, &shown, at);
+        self.check_request_text(target, expected, &shown, at);
         if target.get(1).map(String::as_str) == Some("params")
             && let Some(param) = target.get(2)
             && let Some(route) = self.route
@@ -1126,27 +1126,30 @@ impl<'a> WorkflowChecker<'a> {
     }
 
     /// `${request.ip}` is the caller's address as text (an http route's peer, or the entry a
-    /// private-network proxy added to `X-Forwarded-For`): it has no fields and is no number.
-    fn check_request_ip(
+    /// private-network proxy added to `X-Forwarded-For`), and `${request.rawBody}` the exact
+    /// bytes of the body as text: neither has fields, and neither is a number.
+    fn check_request_text(
         &mut self,
         target: &[String],
         expected: Option<&JsonSchema>,
         shown: &str,
         at: &str,
     ) {
-        if target.get(1).map(String::as_str) != Some("ip") {
-            return;
-        }
+        let (name, what) = match target.get(1).map(String::as_str) {
+            Some(name @ "ip") => (name, "the caller's address as text"),
+            Some(name @ "rawBody") => (name, "the exact bytes of the body as text"),
+            _ => return,
+        };
+        let field = format!("${{request.{name}}}");
         if target.len() > 2 {
             self.problems.push(format!(
-                "{at}: {shown} reads into ${{request.ip}}, which is the caller's address as text."
+                "{at}: {shown} reads into {field}, which is {what}."
             ));
         } else if let Some(kind) = expected.and_then(JsonSchema::single_type)
             && kind != "string"
         {
-            self.problems.push(format!(
-                "{at}: ${{request.ip}} is the caller's address as text, and {kind} is needed."
-            ));
+            self.problems
+                .push(format!("{at}: {field} is {what}, and {kind} is needed."));
         }
     }
 

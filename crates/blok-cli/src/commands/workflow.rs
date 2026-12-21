@@ -12,7 +12,7 @@ use serde_json::Value;
 
 pub(crate) use crate::commands::engine_loader::{SharedWorkers, build_project_engine};
 pub use crate::commands::engine_loader::{
-    cmd_run, merge_connections_from_env, merge_connections_from_json,
+    cmd_run, merge_connections_from_env, merge_connections_from_json, stray_connection_env,
 };
 pub use crate::commands::marketplace::{
     cmd_add_block, cmd_blocks_list, cmd_install, cmd_publish, cmd_remove_block, cmd_upgrade_block,
