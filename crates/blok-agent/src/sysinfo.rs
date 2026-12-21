@@ -28,7 +28,9 @@ fn parse_meminfo_kb(text: &str, key: &str) -> Option<u64> {
 /// Size of the filesystem holding `path`, in GiB (0 when unknown).
 pub fn disk_gb(path: &Path) -> u64 {
     nix::sys::statvfs::statvfs(path).map_or(0, |s| {
-        let bytes = s.blocks().saturating_mul(s.fragment_size());
+        // `fsblkcnt_t` is `u32` on macOS and `u64` on 64-bit Linux.
+        #[allow(clippy::useless_conversion)]
+        let bytes = u64::from(s.blocks()).saturating_mul(s.fragment_size());
         bytes / (1024 * 1024 * 1024)
     })
 }

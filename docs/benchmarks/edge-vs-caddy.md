@@ -40,34 +40,39 @@ of the machine. The script exits 1 when the edge was measured and misses the bar
 
 ## Results
 
-### Caddy alone, 2026-12-21
+**The edge passes in all four cases** (2026-12-21): 1.0 to 3.1 times Caddy's requests per second,
+and a p99 between 0.24 and 0.42 of Caddy's.
 
-Caddy v2.11.9 (official release binary), oha 1.17.0, a 4-vCPU cloud container (Intel Xeon
-2.10 GHz). Two other agents were compiling Rust on the same machine at the time, so the load
-average went from 1 to 5 during the runs: these numbers are noisy and only show the order of
-magnitude. Two full runs, one minute apart:
+Caddy v2.11.9 (official release binary), `blokctl` 3.0.0-beta.11 built with `--release` from the
+change that brought compression and ranges to the edge (CLOUD-47), oha 1.17.0, a 4-vCPU cloud
+container (Intel Xeon 2.30 GHz) with nothing else building on it. Compression is on for both and
+unused, as oha accepts no encoding. The load average it shows, 3 to 5, is the bench's own.
 
-| Case | Caddy rps | Caddy p50 (ms) | Caddy p99 (ms) |
-|---|---|---|---|
-| static h1 | 16,720 to 26,569 | 1.5 to 1.8 | 7.9 to 18.1 |
-| static h2 | 9,060 to 10,725 | 15.4 to 16.6 | 71.9 to 94.5 |
-| proxied h1 | 8,063 to 9,310 | 3.8 to 4.4 | 23.4 to 25.9 |
-| proxied h2 | 5,171 to 7,220 | 24.9 to 36.0 | 73.9 to 93.6 |
-
-HTTP/2 is slower than HTTP/1.1 here for both cases because 50 connections × 4 streams put 200
-requests in flight on the same two cores, against 50 on HTTP/1.1: the p50 grows with the queue.
-Compare the edge against Caddy case by case, never HTTP/2 against HTTP/1.1.
-
-### Edge against Caddy
-
-_To fill in with `scripts/bench/edge-vs-caddy.sh both` once `blokctl edge` lands, on a quiet
-machine (no build running), pasting the script's table:_
+First run, Caddy then the edge:
 
 | Case | Caddy rps | Caddy p50 (ms) | Caddy p99 (ms) | Edge rps | Edge p50 (ms) | Edge p99 (ms) | rps edge/caddy | p99 edge/caddy | Bar |
 |---|---|---|---|---|---|---|---|---|---|
-| static h1 | | | | | | | | | |
-| static h2 | | | | | | | | | |
-| proxied h1 | | | | | | | | | |
-| proxied h2 | | | | | | | | | |
+| static h1 | 27788 | 1.356 | 8.278 | 34924 | 1.370 | 3.005 | 1.26 | 0.36 | pass |
+| static h2 | 15155 | 12.224 | 37.797 | 31514 | 6.265 | 14.125 | 2.08 | 0.37 | pass |
+| proxied h1 | 18685 | 2.075 | 10.699 | 43177 | 1.053 | 3.409 | 2.31 | 0.32 | pass |
+| proxied h2 | 12696 | 14.830 | 38.621 | 39053 | 4.855 | 10.639 | 3.08 | 0.28 | pass |
 
-Bar: edge rps ≥ 0.70 × Caddy and edge p99 ≤ 1.5 × Caddy in every case.
+Second run, the edge then Caddy, to rule out the order:
+
+| Case | Caddy rps | Caddy p50 (ms) | Caddy p99 (ms) | Edge rps | Edge p50 (ms) | Edge p99 (ms) | rps edge/caddy | p99 edge/caddy | Bar |
+|---|---|---|---|---|---|---|---|---|---|
+| static h1 | 30544 | 1.235 | 7.477 | 31398 | 1.546 | 3.157 | 1.03 | 0.42 | pass |
+| static h2 | 12025 | 15.955 | 47.325 | 32539 | 5.949 | 14.395 | 2.71 | 0.30 | pass |
+| proxied h1 | 18645 | 2.100 | 10.017 | 46967 | 0.937 | 3.336 | 2.52 | 0.33 | pass |
+| proxied h2 | 11460 | 16.190 | 46.047 | 35090 | 5.490 | 10.971 | 3.06 | 0.24 | pass |
+
+What to read into it:
+
+- The target has two cores and the load generator the other two, so these are ratios on a small
+  machine, not the most either can serve.
+- HTTP/1.1 static is where the edge gains least, and its p50 there is slightly worse than Caddy's: each
+  file is looked up and read on the blocking pool, once per request. The edge keeps no file cache.
+- HTTP/2 has 200 requests in flight (50 connections × 4 streams) against 50 on HTTP/1.1, so its p50
+  grows with the queue. Compare the edge with Caddy case by case, never HTTP/2 with HTTP/1.1.
+- An earlier measurement of Caddy alone, on a machine that was also compiling, gave 5,171 to 26,569
+  requests per second for the same cases: run the bench on a quiet machine.

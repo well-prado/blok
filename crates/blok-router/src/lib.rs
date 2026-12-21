@@ -3,7 +3,8 @@
 //! A reverse proxy that picks an app by the request's `Host` (or HTTP/2 `:authority`) from a
 //! [`RouteTable`], forwards to one of the route's upstreams in round robin, passes WebSocket
 //! upgrades through as a byte tunnel and streams bodies (SSE included) frame by frame, never
-//! buffering them. An unknown host gets `421 Misdirected Request` unless the table has a fallback.
+//! buffering them. Text-like responses are compressed by `Accept-Encoding` (P1-5) and a route can
+//! answer from a folder first, with `ETag`, `304` and `Range` (P1-6). An unknown host gets `421 Misdirected Request` unless the table has a fallback.
 //!
 //! The table lives behind an [`arc_swap::ArcSwap`]: [`Proxy::replace_routes`] swaps it whole and
 //! atomically, so a request sees either the old table or the new one, and requests in flight keep
@@ -56,6 +57,7 @@
 //!   fsynced, renamed and its directory fsynced before use, so `kill -9` loses nothing.
 
 pub mod acme;
+mod compress;
 mod error;
 mod headers;
 mod health;

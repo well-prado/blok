@@ -311,6 +311,7 @@ pub async fn cmd_cloud_bootstrap(opts: &Bootstrap) -> Result<String, BlokError> 
 }
 
 /// `SIGTERM` to the child's process group, then a kill once `grace` has passed.
+#[cfg_attr(not(unix), allow(unused_variables))]
 pub async fn terminate(mut child: tokio::process::Child, grace: Duration) {
     #[cfg(unix)]
     if let Some(pid) = child.id() {

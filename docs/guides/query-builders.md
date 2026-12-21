@@ -15,19 +15,25 @@ builder never opens a connection, a pool or a driver of its own (ADR 0020).
 
 ## An example in TypeScript with Kysely
 
-The table:
+Start an app and add the table:
 
-```sql
--- migrations/0001_orders.sql
+```bash guide-test
+blokctl init shop --runtimes runtime.bun && cd shop
+```
+
+```sql file=migrations/0001_orders.sql
 CREATE TABLE orders (id TEXT PRIMARY KEY NOT NULL, merchant TEXT NOT NULL, total INTEGER NOT NULL, created_at INTEGER NOT NULL);
 ```
 
-`bun add kysely`, then the node. Its contract declares the package in `uses.packages` (`blokctl
+```bash guide-test requires=bun
+bun add kysely@^0.29
+```
+
+Then the node. Its contract declares the package in `uses.packages` (`blokctl
 check` warns about an import it does not declare) and says in `reuse` why a fixed query was not
 enough:
 
-```json
-// nodes/v1/recent/recent.contract.json
+```json file=nodes/v1/recent/recent.contract.json
 {
   "id": "orders/recent@1",
   "description": "A merchant's orders over a minimum total, newest first, with a filter list built at run time.",
@@ -101,8 +107,7 @@ enough:
 The handler builds the query on a Kysely whose driver is `DummyDriver`, which renders and never
 connects, and passes the compiled text and parameters to `ctx.sql`; `ctx.sql<Row>` types the rows:
 
-```ts
-// nodes/v1/recent/recent.ts
+```ts file=nodes/v1/recent/recent.ts
 import { Kysely, DummyDriver, SqliteAdapter, SqliteIntrospector, SqliteQueryCompiler } from "kysely";
 import type { Handler } from "../../../.blok/node";
 
@@ -130,8 +135,7 @@ export default execute;
 
 Its test runs the real handler on a fresh SQLite database with the migrations applied:
 
-```json
-// nodes/v1/recent/recent.test.json
+```json file=nodes/v1/recent/recent.test.json
 {
   "node": "orders/recent@1",
   "setup": [
@@ -145,7 +149,7 @@ Its test runs the real handler on a fresh SQLite database with the migrations ap
 }
 ```
 
-```bash
+```bash guide-test requires=bun
 blokctl check && blokctl test orders/recent
 # orders/recent@1 (nodes/v1/recent/recent.test.json)
 #   ok   every order of the merchant, newest first
