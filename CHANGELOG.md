@@ -11,6 +11,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Changed
+
+- **Queues run about three times as many jobs per second (CLOUD-5).** `serve --workers` on default settings
+  went from about 850 to 2,500 jobs/s on the benchmark machine (`docs/benchmarks/queues.md`). BLOK's own
+  Postgres pool grows to one connection per queue slot and stream partition, up to
+  `BLOK_DB_POOL_MAX`, so a replica with busy queues opens up to 3 times that number instead of 2.25. A job's claim,
+  the start of its run and its acknowledgement no longer wait for the disk; the results of its steps and
+  the end of its run still do. A new database's queue table gets its statistics within 5 seconds.
+
 ### Fixed
 
 - **A refused SQL statement is not retried (BLOK-173).** A syntax error, an unknown column or

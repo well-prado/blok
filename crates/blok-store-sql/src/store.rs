@@ -1,6 +1,7 @@
 //! `SqlStore` connection management, schema bootstrap, and DRY SQL helpers.
 
 use std::ops::{Deref, DerefMut};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Once};
 use std::time::Duration;
 
@@ -61,8 +62,12 @@ fn pool_options(max_connections: u32) -> AnyPoolOptions {
 /// transaction holds its connection for as long as the node runs, and with one shared pool a burst
 /// of slow steps queued every run's lease renewal behind them until the leases ran out and no run
 /// finished (BLOK-56). BLOK's statements each hold a connection for milliseconds.
-pub(crate) fn host_pool_size(max: u32) -> u32 {
-    (max / 4).max(1)
+///
+/// Workers need more: each queue slot claims, journals and acknowledges its own job, and eight of
+/// them behind 2 connections ran at half their speed (CLOUD-5). `workers`, how many of them run
+/// statements at once, raises it to one each, never past `max`.
+pub(crate) fn host_pool_size(max: u32, workers: u32) -> u32 {
+    (max / 4).max(workers.min(max)).max(1)
 }
 
 /// A lazy Postgres pool whose every transaction is read-only unless a statement turns that off:
@@ -134,6 +139,8 @@ pub struct SqlStore {
     pub(crate) read_pool: Option<AnyPool>,
     /// Postgres: what each `ctx.sql` statement returns, so columns `Any` refuses still read.
     pub(crate) shapes: Option<Arc<Shapes>>,
+    /// `blok_dispatch` is known to have statistics ([`crate::dispatch_ranked::expire`]).
+    pub(crate) dispatch_analyzed: Arc<AtomicBool>,
 }
 
 impl SqlStore {
@@ -149,9 +156,35 @@ impl SqlStore {
         database_url: &str,
         max_connections: u32,
     ) -> Result<Self, BlokError> {
-        let store = Self::open(database_url, max_connections, true).await?;
+        Self::connect_for_workers(database_url, max_connections, 0).await
+    }
+
+    /// As [`Self::connect_with_max_connections`], for a process whose workers (queue slots, stream
+    /// partitions, the run claimer) run up to `workers` of BLOK's own statements at once: on
+    /// Postgres they get up to a connection each, at most `max_connections`.
+    pub async fn connect_for_workers(
+        database_url: &str,
+        max_connections: u32,
+        workers: u32,
+    ) -> Result<Self, BlokError> {
+        let host = host_pool_size(max_connections, workers);
+        let store = Self::open(database_url, max_connections, Some(host)).await?;
         store.migrate().await?;
         Ok(store)
+    }
+
+    /// What a statement of a queue's own bookkeeping ends with so its commit does not wait for the
+    /// disk (CLOUD-5): a job's claim, its run's row and its acknowledgement. On Postgres a commit
+    /// that waits (a step's `started` event, a step's or a run's end) flushes every commit
+    /// before it, so nothing a job did outlives them. Lost alone in a crash of the database
+    /// (its last fraction of a second), a claim or a run's row leaves a job no step with effects
+    /// started, and an acknowledgement a finished run, which the job's next delivery replays.
+    pub(crate) fn no_flush(&self) -> &'static str {
+        if self.is_postgres {
+            "set_config('synchronous_commit', 'off', true)"
+        } else {
+            "NULL"
+        }
     }
 
     /// Another Postgres database for `db/query@1` and `db/write@1` (ADR 0032): the same reads,
@@ -168,20 +201,19 @@ impl SqlStore {
                 ErrorCategory::Configuration,
             ));
         }
-        Self::open(database_url, max_connections, false).await
+        Self::open(database_url, max_connections, None).await
     }
 
-    /// `split`: the project database, where BLOK's own statements get a pool of their own
-    /// ([`host_pool_size`]) beside the nodes' `max_connections`.
+    /// `host_max`: the project database, where BLOK's own statements get a pool of their own of
+    /// this many connections ([`host_pool_size`]) beside the nodes' `max_connections`.
     async fn open(
         database_url: &str,
         max_connections: u32,
-        split: bool,
+        host_max: Option<u32>,
     ) -> Result<Self, BlokError> {
         ensure_drivers();
         let is_postgres = database_url.starts_with("postgres");
         let (db, app, read_pool) = if is_postgres {
-            let host_max = split.then(|| host_pool_size(max_connections));
             let pool = pool_options(host_max.unwrap_or(max_connections))
                 .connect(database_url)
                 .await
@@ -211,6 +243,7 @@ impl SqlStore {
             traces: Arc::default(),
             read_pool,
             shapes: is_postgres.then(|| Arc::new(Shapes::new(database_url))),
+            dispatch_analyzed: Arc::default(),
         };
         Ok(store)
     }
@@ -229,6 +262,7 @@ impl SqlStore {
             traces: Arc::default(),
             read_pool: None,
             shapes: None,
+            dispatch_analyzed: Arc::default(),
         }
     }
 
