@@ -1361,7 +1361,7 @@ mod tests {
         assert_eq!(kotlin.path, Some("/opt/kotlinc/bin"));
         let csharp = build_image(PolyLang::CSharp).unwrap();
         assert_eq!(csharp.image, "mcr.microsoft.com/dotnet/sdk:10.0");
-        assert!(csharp.steps.is_empty());
+        assert_eq!(csharp.steps, Vec::<String>::new());
     }
 
     #[test]
