@@ -31,6 +31,10 @@ const STARTER_CONTRACT: &str = r#"{
     "properties": { "greeting": { "type": "string" } },
     "required": ["greeting"],
     "additionalProperties": false
+  },
+  "reuse": {
+    "checked": ["data/map@1"],
+    "why": "The starter that shows how a handler is written; data/map@1 makes this greeting without a node, so replace or delete it."
   }
 }
 "#;
