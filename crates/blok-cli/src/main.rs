@@ -22,6 +22,18 @@ use clap::Parser;
 const THREAD_STACK_BYTES: usize = 8 << 20;
 
 fn main() -> ExitCode {
+    // Windows gives the main thread 1 MiB, which one command's futures can overflow.
+    if cfg!(windows)
+        && let Ok(main) = std::thread::Builder::new()
+            .stack_size(THREAD_STACK_BYTES)
+            .spawn(start)
+    {
+        return main.join().unwrap_or(ExitCode::FAILURE);
+    }
+    start()
+}
+
+fn start() -> ExitCode {
     match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_stack_size(THREAD_STACK_BYTES)

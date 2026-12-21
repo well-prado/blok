@@ -1,6 +1,6 @@
 //! Studio's API on BLOK's own observability (`blokctl obs add metrics|logging|alerting --backend
 //! blok`): the Prometheus query API subset of ADR 0047, the log search of ADR 0048, and the
-//! alerts with their silences. The contract is in `docs/guides/observability.md`; a server
+//! alerts with their silences. The contract is in `docs/guides/own-observability.md`; a server
 //! without a backend answers 404 on its routes, which Studio shows as "not enabled".
 
 use std::collections::BTreeMap;

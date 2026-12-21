@@ -5,11 +5,30 @@ its runs, from JSON files kept in the app. `blokctl obs add dashboards --backend
 BLOK overview, and a Grafana dashboard converts with `blokctl obs import-grafana` or Studio's
 **Import Grafana JSON** (CLOUD-13).
 
-```bash
-blokctl obs add metrics --backend blok        # the metrics backend the panels query (blok-tsdb, ADR 0047)
+```bash guide-test
+blokctl init shop && cd shop
+blokctl obs add metrics                       # the counters the panels draw
 blokctl obs add dashboards --backend blok     # dashboards/blok-overview.json
-blokctl obs import-grafana node-exporter.json # dashboards/<title>.json, warnings listed
-blokctl dev                                   # Studio → Dashboards → Project dashboards
+```
+
+`runs` and `text` panels work with that alone. The metric and log panels read BLOK's own metrics
+and logs backends (ADR 0047), which `blokctl serve` and `blokctl dev` do not start yet
+(CLOUD-200): until they do, Studio says so on those panels.
+
+A Grafana export converts the same way, with what it could not convert listed as warnings:
+
+```json file=orders-grafana.json
+{
+  "title": "Orders",
+  "panels": [
+    { "id": 1, "title": "Runs / s", "type": "timeseries", "gridPos": { "x": 0, "y": 0, "w": 12, "h": 8 },
+      "targets": [{ "expr": "sum(rate(blok_workflow_runs_total[5m]))", "legendFormat": "runs" }] }
+  ]
+}
+```
+
+```bash guide-test
+blokctl obs import-grafana orders-grafana.json   # dashboards/orders.json
 ```
 
 `blokctl obs add dashboards` without `--backend` (or `--backend grafana`) keeps writing the
@@ -17,7 +36,7 @@ Grafana dashboard and datasources under `observability/grafana/`, as before; the
 `blok.json` (`observability.dashboardsBackend`). With `--backend blok` and the `stack` module, the
 Grafana files are written too, since the stack's Grafana needs them.
 
-What the app keeps, for how long and where: [Metrics, logs and alerts kept by the app](observability.md).
+What the app keeps, for how long and where: [Metrics, logs and alerts kept by the app](own-observability.md).
 
 ## The dashboard file
 
@@ -26,7 +45,7 @@ What the app keeps, for how long and where: [Metrics, logs and alerts kept by th
 [dashboard.md](../reference/dashboard.md)); `blokctl check` (and `init`, `new`) writes a copy to
 `.blok/dashboard.schema.json`, which a dashboard names for editors:
 
-```json
+```json file=dashboards/payments.json
 {
   "$schema": "../.blok/dashboard.schema.json",
   "title": "Payments",
@@ -51,6 +70,17 @@ What the app keeps, for how long and where: [Metrics, logs and alerts kept by th
     { "id": 4, "title": "Latest runs", "type": "runs", "options": { "status": "failed", "limit": 20 }, "grid": { "x": 12, "y": 8, "w": 12, "h": 8 } }
   ]
 }
+```
+
+Studio lists them under Dashboards, Project dashboards:
+
+```bash guide-test
+blokctl check
+blokctl dev --port 3000 > dev.log 2>&1 &     # Studio: http://127.0.0.1:3000/__blok
+curl -s --retry 30 --retry-all-errors --retry-delay 1 http://127.0.0.1:3000/health
+curl -fsS http://127.0.0.1:3000/__blok/api/dashboards | jq -e '[.dashboards[].name] == ["blok-overview", "orders", "payments"]'
+curl -fsS http://127.0.0.1:3000/__blok/api/dashboards/payments | jq -e '.panels | length == 4'
+kill %1
 ```
 
 | Panel `type` | Draws | Queries |

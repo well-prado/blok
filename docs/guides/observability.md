@@ -1,82 +1,139 @@
-# Metrics, logs and alerts kept by the app
+# Observability: metrics, logs, traces and alerts
 
-An app can keep its own observability, with no Prometheus, Loki or Alertmanager beside it
-(CLOUD-200; [ADR 0031, addendum](../architecture/adr-0031-observability-off-the-request-path.md)):
+In development, Studio (`http://127.0.0.1:3000/__blok`) shows every run, step by
+step. In production you need the same answers from standard tools: how many
+runs fail and why (metrics), what one failed request did (logs and traces), and
+a page to the on-call person when something breaks (alerts). `blokctl obs` turns
+each of these on in `blok.json` and writes the configuration files for
+Prometheus, Grafana and an OpenTelemetry collector. None of it sits on the
+request path: a slow collector never slows a request.
+
+## Modules
 
 ```bash
-blokctl obs add metrics --backend blok      # /metrics scraped by the app itself every 15 s into blok-tsdb
-blokctl obs add logging --backend blok      # server and handler lines into blok-logs
-blokctl obs add dashboards --backend blok   # dashboards/blok-overview.json, drawn by Studio
-blokctl obs add alerting --backend blok --notify mail:oncall@example.com
-blokctl serve --workers --studio
+blokctl obs list
+blokctl obs add metrics                      # GET /metrics (Prometheus)
+blokctl obs add logging                      # NDJSON logs on stderr, with trace_id
+blokctl obs add tracing --otlp-endpoint http://collector:4318   # one OTLP trace per run
+blokctl obs add alerting                     # Prometheus alert rules (needs metrics)
+blokctl obs add dashboards                   # Grafana dashboard + datasources (needs metrics)
+blokctl obs add stack --tier lite            # docker compose: Prometheus + Grafana (full: + Loki + Tempo)
+blokctl monitor --host http://127.0.0.1:3000 [--once]   # a live view in the terminal
 ```
 
-Each command writes its choice in `blok.json`; without `--backend` the modules work as before
-(`/metrics` for a Prometheus, NDJSON on stderr), and those keep working with `--backend blok` too.
+| Path | Written by |
+|---|---|
+| `blok.json` `"observability": { "modules": [..], "otlpEndpoint": ".." }` | every `obs add` |
+| `observability/alerts/blok-alerts.yml` | `alerting` |
+| `observability/grafana/provisioning/...`, `observability/grafana/dashboards/blok-overview.json` | `dashboards` |
+| `observability/docker-compose.yml`, `observability/prometheus.yml` | `stack` |
 
-```json
-{ "observability": { "modules": ["alerting", "logging", "metrics"], "metricsBackend": "blok", "loggingBackend": "blok" } }
+## Example: turn it on and read it
+
+```bash guide-test
+blokctl init shop --runtimes runtime.nodejs
+cd shop
+blokctl obs add metrics
+blokctl obs add logging
+blokctl obs add tracing --otlp-endpoint http://127.0.0.1:4318
+blokctl obs add alerting
+blokctl obs add dashboards
+grep -A 8 '"observability"' blok.json
+ls observability/alerts observability/grafana/dashboards
 ```
 
-## What is kept
+Make the starter node fail on one input, so there is an error to look at:
 
-| | Metrics (`crates/blok-tsdb`) | Logs (`crates/blok-logs`) |
-|---|---|---|
-| Source | the process' own `/metrics`, and `up`; labels `app`, `job`, `instance` | the lines `blokctl` writes on stderr (`source: blokctl`) and what handlers print (`source: handler`, `runtime`) |
-| Every | 15 s | 1 s, or 5,000 lines |
-| Kept for | 90 days, 5-minute points after 15 | 7 days, up to 5 GB, the oldest day deleted first |
-| Limit | 100,000 series; new ones past it are refused, said once on stderr | 10,000 lines waiting; past it a line is only on stderr, and the count of those is stored as a `warn` line |
-| Lost in a crash (`kill -9`) | the last scrape or so | the lines of the last second |
+```js file=nodes/v1/greet/greet.mjs
+export default async function execute(input) {
+  if (input.name === "boom") throw new Error("kaboom");
+  return { greeting: `Hello, ${input.name}!` };
+}
+```
 
-No request waits for either store. A line written while answering a request that came with a
-`traceparent` holds its trace id, so `trace_id=` finds it, and a handler's JSON line keeps its own
-`level`, `trace_id` and `run_id`.
+Run the production server, send one good and one failing request, and read the
+metrics. Under `blokctl serve`, `/metrics` answers only the bearer token in
+`BLOK_METRICS_TOKEN` (what your Prometheus scraper sends) or an operator token
+with the `blok:studio` scope, since it maps every route of the app:
 
-## Where it is
+```bash guide-test
+BLOK_METRICS_TOKEN=scrape-secret blokctl serve --port 3000 > serve.log 2>&1 &
+curl -s --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:3000/health
 
-`.blok/observability/` (it ignores itself in git), or the folder `BLOK_OBSERVABILITY_DIR` names.
+curl -s -X POST http://127.0.0.1:3000/hello -H 'content-type: application/json' -d '{"name": "Ana"}'
+curl -s -X POST http://127.0.0.1:3000/hello -H 'content-type: application/json' \
+  -H 'traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01' \
+  -d '{"name": "boom"}'
 
-- **In production put it on a volume** the server can write. Without one a redeploy, or a platform
-  that starts a new container, starts empty; a folder it cannot write is said on stderr and the
-  app serves without the store.
-- **One process owns the folder**, by a file lock. A second one (a rolling restart on the same
-  volume) serves as usual, answers `503` to these queries, and takes over when the first ends.
-- **Each replica keeps its own.** With several replicas Studio shows the series and lines of the
-  replica that answered. To see all of them together keep Prometheus or a log collector.
+curl -s http://127.0.0.1:3000/metrics -H 'authorization: Bearer scrape-secret' \
+  | grep 'blok_workflow_runs_total{service="shop",workflow="workflows/hello@1",status="ok"} 1'
+test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/metrics)" = 401
+```
 
-## Alerts
+The failed run wrote one JSON line to stderr, carrying the caller's trace id, so
+you can find the logs of one request in Loki or CloudWatch:
 
-`alerts/rules.json` ([schema](../../schemas/v1/alert-rules.schema.json)) holds PromQL rules with
-`for`, `keepFiringFor`, a `severity`, labels, annotations and `notify` targets. Under
-`blokctl serve --workers` (and `blokctl dev`) one replica at a time evaluates it, the one holding
-a 30-second lease, over **its own metrics**; another takes over when it dies. Each firing or
-resolved alert starts a durable run of `workflows/alerts/notify@1`, whose id is the
-notification's, so one delivered twice runs once. An edited rule file is taken within 5 seconds,
-and one with an error is refused, with the reason on stderr and the old rules kept. A rule file
-that does not load at boot stops the start.
+```bash guide-test
+grep '"level":"error"' serve.log | grep '"trace_id":"4bf92f3577b34da6a3ce929d0e0e4736"'
+kill %1
+wait %1 || true
+```
 
-Alerts and silences are in the project database, so a restart neither forgets a firing alert nor
-sends it again.
+In development every endpoint is open, and `blokctl monitor` gives a live view
+of health, recent runs and metrics in the terminal (against `serve`, start it
+with `--studio` and pass a `blok:studio` token with `--token`):
 
-A rule on `up == 0` never fires here: an app that is down evaluates nothing. Watch `/health` from
-outside for that.
+```bash guide-test
+blokctl dev --port 3000 > dev.log 2>&1 &
+curl -s --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:3000/health
+curl -s -X POST http://127.0.0.1:3000/hello -H 'content-type: application/json' -d '{"name": "Ana"}'
+blokctl monitor --host http://127.0.0.1:3000 --once | grep 'Prometheus /metrics: ACTIVE'
+kill %1
+```
 
-## The API
+## What each signal tells you
 
-Under `/__blok/api`, served when Studio is (`blokctl dev`, `blokctl serve --studio`; there it takes
-a token with the `blok:studio` scope). A server without the backend answers `404`
-`{"errorType": "no_backend"}`, one whose store is not open yet `503`.
+- **Metrics** (`/metrics`): runs by workflow and outcome
+  (`blok_workflow_runs_total`), run and step latency histograms, retries, open
+  durable runs, journal lag, `ctx.sql` and pool use. The `alerting` rules page on
+  error rate, p99 latency, retry storms, stuck runs and lost telemetry; the
+  Grafana dashboard plots the same.
+- **Logs** (`logging`): one NDJSON line per event on stderr, with `level`,
+  `service`, `msg` and the request's `trace_id`. Ship stderr with your platform's
+  log agent.
+- **Traces** (`tracing`): each run is one trace and each step a span, exported
+  over OTLP/HTTP to `otlpEndpoint` (or `OTEL_EXPORTER_OTLP_ENDPOINT`). An incoming
+  W3C `traceparent` joins the caller's trace, and `http/request@1` passes it on,
+  so a call across services is one trace ([ADR 0038](../architecture/adr-0038-services-and-distributed-traces.md)).
+- **Studio** (`/__blok`, in `dev`; `serve --studio` to opt in): every run with its
+  steps, inputs and outputs.
 
-- `GET /metrics/query`, `GET /metrics/query_range`: PromQL, in the Prometheus HTTP API's shapes
-  (the subset is in [blok-promql's README](../../crates/blok-promql/README.md); anything else is
-  `422 unsupported_query`).
-- `GET /logs/search?q=&level=error,warn&app=&trace_id=&run_id=&start=&end=&limit=`: newest first,
-  200 lines unless told, at most 5,000. `q` takes terms, `"phrases"`, `AND`/`OR`/`NOT`.
-- `GET /alerts` → `{ "alerts": [{ "rule", "status": "pending"|"firing"|"silenced"|"resolved", "labels",
-  "annotations", "value", "activeAt", "silencedBy", .. }], "now" }`
-- `GET /alerts/silences` → `{ "silences": [..] }`; `POST` with
-  `{ "matchers": [{ "name": "alertname", "value": "BlokStepRetries" }], "startsAt"?, "endsAt"?, "comment"? }`
-  (unix ms; now, for two hours) → `201`; `DELETE /alerts/silences/:id` ends one now. A matcher's
-  `op` is `=` (default), `!=`, `=~` or `!~`.
+An app can also keep its own metrics, logs and alerts, with no Prometheus or Loki beside it:
+`--backend blok`, in [its own guide](own-observability.md).
 
-The shapes the dashboards read are in [Dashboards in Studio](studio-dashboards.md#the-api-studio-reads).
+To try the whole stack on your machine (Docker needed):
+
+```bash
+blokctl obs add stack --tier full
+docker compose -f observability/docker-compose.yml up -d   # Grafana on :3001, Prometheus on :9090
+```
+
+## Pitfalls
+
+- **Set `BLOK_METRICS_TOKEN` for your scraper.** Without it, `/metrics` under
+  `serve` answers only `blok:studio` tokens; never open it to the internet.
+- **Secrets are redacted by key name** (`password`, `token`, `apiKey`, `cardNumber`, ...)
+  in logs and Studio; add your own with `blok.json` `"redact": ["iban", "taxId"]`.
+- **Do not log from handlers with `console.log` for data you need later.** Return
+  it, or let the run's trace hold it; stdout of a worker is not your log stream.
+- **`stack` is for local use.** In production, point Prometheus and your OTLP
+  collector at the app instead of running the compose file next to it.
+
+## Reference
+
+- [ADR 0031: observability off the request path](../architecture/adr-0031-observability-off-the-request-path.md),
+  [ADR 0038: services and distributed traces](../architecture/adr-0038-services-and-distributed-traces.md),
+  [ADR 0030 and addendum: redaction](../architecture/adr-0030-jwt-for-a-payment-gateway.md),
+  [observability architecture](../history/architecture/observability.md)
+- [CLI reference](../reference/cli.md), [blok.json reference](../reference/blok-json.md),
+  [versioning](../releases/versioning.md)

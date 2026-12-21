@@ -1,7 +1,7 @@
 # blok-tsdb: BLOK's embedded metric store
 
 - Status: implemented (CLOUD-10) and used by `blokctl serve` and `dev` for apps with
-  `blokctl obs add metrics --backend blok` (CLOUD-200, [guide](../guides/observability.md))
+  `blokctl obs add metrics --backend blok` (CLOUD-200, [guide](../guides/own-observability.md))
 - Design: BLOK Cloud ADR 0047 "Metrics — where the series live and how they are queried"
   (private repository), piece 4 of ADR 0021
 - Crate: [`crates/blok-tsdb`](../../crates/blok-tsdb/README.md)

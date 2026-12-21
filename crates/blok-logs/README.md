@@ -4,7 +4,7 @@ BLOK's log store: ingest, an index per day and team, and search by label, time a
 Plane **CLOUD-14**; design in BLOK Cloud's ADR 0048 (*Logs and outside traces*, §`blok-logs`
 points 1, 2, 3, 5 and 6, and §The bar). This crate is the storage and search library; the HTTP
 search route (`GET /__blok/api/logs/search`) and what feeds it are in `blokctl serve` (`blokctl obs
-add logging --backend blok`, [guide](../../docs/guides/observability.md)). Outside OTLP **traces** (point 4, CLOUD-15) are not here.
+add logging --backend blok`, [guide](../../docs/guides/own-observability.md)). Outside OTLP **traces** (point 4, CLOUD-15) are not here.
 
 ## Ingest
 

@@ -19,7 +19,6 @@ workspace = true
 
 [dependencies]
 blok-alerting.workspace = true
-blok-agent.workspace = true
 blok-domain.workspace = true
 blok-engine.workspace = true
 blok-http.workspace = true
@@ -51,6 +50,10 @@ subtle.workspace = true
 chrono.workspace = true
 tokio.workspace = true
 tower.workspace = true
+
+# The host agent runs Podman, WireGuard and nftables: it builds for Unix only.
+[target."cfg(unix)".dependencies]
+blok-agent.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
