@@ -62,6 +62,7 @@ pub async fn assert_run_journal_conformance<S: RunJournal>(store: &S) {
         wakeup_step_key: None,
         wakeup_at_ms: None,
         run_key: None,
+        parent_run_id: None,
         created_at_ms: 1_000,
         updated_at_ms: 1_000,
         lease: RunLease {
@@ -817,6 +818,8 @@ where
     assert_signals_reach_waiting_runs(&open_store).await;
     assert_a_suspension_sees_a_signal_that_came_first(&open_store).await;
     assert_a_sub_workflow_step_resumes_and_undoes_with_its_run(&open_store).await;
+    assert_child_runs_fan_out_and_survive_a_crash(&open_store).await;
+    assert_child_runs_queue_on_a_busy_key(&open_store).await;
 }
 
 async fn assert_crash_replay_skips_completed_steps<F, Fut, S>(open_store: &F)
@@ -1717,6 +1720,7 @@ where
         wakeup_step_key: None,
         wakeup_at_ms: None,
         run_key: None,
+        parent_run_id: None,
         created_at_ms: 1,
         updated_at_ms: 1,
         lease: RunLease::default(),
@@ -2375,6 +2379,7 @@ where
         wakeup_step_key: None,
         wakeup_at_ms: None,
         run_key: None,
+        parent_run_id: None,
         created_at_ms: 98_000,
         updated_at_ms: 98_000,
         lease: RunLease {
@@ -2551,4 +2556,155 @@ impl NodeHandler for Flaky {
         }
         Ok(json!({ "ok": true, "call": count }))
     }
+}
+
+/// CLOUD-33: a parent fans out to 10 child runs (`run/start@1` with `each`, concurrency 10) and
+/// its engine dies once they started. Another engine runs every child once, each child's end
+/// wakes the parent, and the parent ends with every child's output; a replay starts no child twice.
+async fn assert_child_runs_fan_out_and_survive_a_crash<F, Fut, S>(open_store: &F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+    S: RunJournal + 'static,
+{
+    let (calls, open) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicBool::new(true)));
+    let clock = Arc::new(FixedClock::new(99_000));
+    let store = Arc::new(open_store().await);
+    let engine = || {
+        EngineBuilder::new()
+            .node(gate("kid/work@1", &calls, &open, 0))
+            .workflow(
+                "workflows/fan@1",
+                serde_json::from_value(json!({ "name": "Fan", "result": "${kids}", "steps": [
+                    { "name": "kids", "node": "run/start@1", "each": "${request.body.items}",
+                      "concurrency": 10, "inputs": {
+                        "workflow": "workflows/kid@1", "input": { "n": "${item}" } } }
+                ] }))
+                .unwrap(),
+            )
+            .workflow(
+                "workflows/kid@1",
+                serde_json::from_value(json!({ "name": "Kid", "result": "${work}", "steps": [
+                    { "name": "work", "node": "kid/work@1" }
+                ] }))
+                .unwrap(),
+            )
+            .clock(Arc::clone(&clock) as Arc<dyn Clock>)
+            .journal(Arc::clone(&store) as Arc<dyn RunJournal>)
+            .build()
+            .unwrap()
+            .0
+    };
+    let items: Vec<u32> = (1..=10).collect();
+    let first = engine();
+    let call = first.call_with_options(
+        "workflows/fan@1",
+        json!({ "body": { "items": items } }),
+        run_opts("run_fan_parent"),
+    );
+    let err = call.await.unwrap_err();
+    assert_eq!(err.code, CODE_WORKFLOW_SUSPENDED, "{err:?}");
+    drop(first);
+    let kid = |i: u32| format!("run_fan_parent:kids[{}]", i - 1);
+    for i in &items {
+        let child = store.get_run(&kid(*i)).await.unwrap().unwrap();
+        assert_eq!(child.parent_run_id.as_deref(), Some("run_fan_parent"));
+        assert_eq!(child.input, json!({ "body": { "n": i } }));
+    }
+
+    let second = engine();
+    // A replay while the children still run starts none again.
+    let replay = second.resume_run("run_fan_parent").await.unwrap_err();
+    assert_eq!(replay.code, CODE_WORKFLOW_SUSPENDED);
+    let mut rounds = 0;
+    let parent = loop {
+        second.process_claimed(50).await.unwrap();
+        let parent = store.get_run("run_fan_parent").await.unwrap().unwrap();
+        rounds += 1;
+        if parent.status == RunStatus::Completed || rounds == 5 {
+            break parent;
+        }
+    };
+    assert_eq!(parent.status, RunStatus::Completed, "{parent:?}");
+    assert_eq!(calls.load(Ordering::SeqCst), 10, "each child ran once");
+    let outputs = parent.output.unwrap();
+    assert_eq!(outputs.as_array().map(Vec::len), Some(10));
+    assert_eq!(outputs[3]["runId"], json!(kid(4)));
+    assert_eq!(outputs[3]["status"], json!("completed"));
+    assert_eq!(outputs[3]["output"]["ok"], json!(true));
+}
+
+/// CLOUD-33: a second child on a key an open run holds waits as `queued` and runs once the
+/// first ends; `onBusy: skip` starts none.
+async fn assert_child_runs_queue_on_a_busy_key<F, Fut, S>(open_store: &F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+    S: RunJournal + 'static,
+{
+    let clock = Arc::new(FixedClock::new(99_500));
+    let store = Arc::new(open_store().await);
+    let start = |on_busy: &str| -> Workflow {
+        serde_json::from_value(json!({ "name": "Start", "result": "${child}", "steps": [
+            { "name": "child", "node": "run/start@1", "inputs": {
+                "workflow": "workflows/hold@1", "key": "acct-1", "wait": false,
+                "onBusy": on_busy } }
+        ] }))
+        .unwrap()
+    };
+    let engine = EngineBuilder::new()
+        .workflow("workflows/start@1", start("queue"))
+        .workflow("workflows/start-or-skip@1", start("skip"))
+        .workflow(
+            "workflows/hold@1",
+            serde_json::from_value(json!({ "name": "Hold", "result": "${go}", "steps": [
+                { "name": "go", "wait": { "event": "go" } }
+            ] }))
+            .unwrap(),
+        )
+        .clock(Arc::clone(&clock) as Arc<dyn Clock>)
+        .journal(Arc::clone(&store) as Arc<dyn RunJournal>)
+        .build()
+        .unwrap()
+        .0;
+    let started = |wf: &'static str, run: &'static str| {
+        engine.call_with_options(wf, json!({}), run_opts(run))
+    };
+    let first = started("workflows/start@1", "run_q1").await.unwrap();
+    assert_eq!(
+        first,
+        json!({ "runId": "run_q1:child", "status": "running" })
+    );
+    let second = started("workflows/start@1", "run_q2").await.unwrap();
+    assert_eq!(
+        second,
+        json!({ "runId": "run_q2:child", "status": "queued" })
+    );
+    let skipped = started("workflows/start-or-skip@1", "run_q3")
+        .await
+        .unwrap();
+    assert_eq!(skipped["status"], json!("skipped"));
+    assert!(store.get_run("run_q3:child").await.unwrap().is_none());
+
+    let status = |id: &'static str| {
+        let store = Arc::clone(&store);
+        async move { store.get_run(id).await.unwrap().unwrap().status }
+    };
+    engine.process_claimed(10).await.unwrap();
+    assert_eq!(status("run_q1:child").await, RunStatus::Waiting);
+    assert_eq!(
+        status("run_q2:child").await,
+        RunStatus::Queued,
+        "the key is still held"
+    );
+    let go = SignalTarget::Run("run_q1:child".to_owned());
+    engine.signal(&go, "go", &json!(1), None).await.unwrap();
+    engine.process_claimed(10).await.unwrap();
+    assert_eq!(status("run_q1:child").await, RunStatus::Completed);
+    engine.process_claimed(10).await.unwrap();
+    assert_eq!(
+        status("run_q2:child").await,
+        RunStatus::Waiting,
+        "its turn came"
+    );
 }

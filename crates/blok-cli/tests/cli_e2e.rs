@@ -724,6 +724,7 @@ async fn production_s10_env_secrets_and_background_queue_workers_work_end_to_end
         wakeup_step_key: None,
         wakeup_at_ms: None,
         run_key: None,
+        parent_run_id: None,
         created_at_ms: 1,
         updated_at_ms: 1,
         lease: blok_engine::RunLease {

@@ -140,6 +140,17 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
         statements: &[],
         postgres: WAKE_NOTIFY,
     },
+    Migration {
+        version: 10,
+        name: "child_runs",
+        // CLOUD-33: the run a `run/start@1` step started, and runs queued on a busy key.
+        statements: &[
+            "ALTER TABLE blok_runs ADD COLUMN parent_run_id TEXT",
+            "CREATE INDEX IF NOT EXISTS blok_runs_queued ON blok_runs (run_key, created_at_ms)
+                WHERE status = 'queued'",
+        ],
+        postgres: &[],
+    },
 ];
 
 /// Version 9 (CLOUD-36): on Postgres, `NOTIFY blok_wake` when a run falls due within a second

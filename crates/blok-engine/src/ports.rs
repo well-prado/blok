@@ -100,6 +100,9 @@ pub enum RunStatus {
     Completed,
     Failed,
     Compensated,
+    /// Waits its turn on a key an unfinished run holds (`run/start@1` with `onBusy: queue`); the
+    /// claim makes it `running` once no open run holds the key (CLOUD-33).
+    Queued,
 }
 
 impl RunStatus {
@@ -110,6 +113,7 @@ impl RunStatus {
             Self::Completed => "completed",
             Self::Failed => "failed",
             Self::Compensated => "compensated",
+            Self::Queued => "queued",
         }
     }
 
@@ -120,6 +124,7 @@ impl RunStatus {
             "completed" => Some(Self::Completed),
             "failed" => Some(Self::Failed),
             "compensated" => Some(Self::Compensated),
+            "queued" => Some(Self::Queued),
             _ => None,
         }
     }
@@ -147,6 +152,9 @@ pub struct RunRecord {
     /// At most one unfinished run holds a key (ADR 0022); signals can name the run by it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_key: Option<String>,
+    /// The run whose `run/start@1` step started this one (CLOUD-33): its end signals that run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_run_id: Option<String>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
     #[serde(flatten)]
@@ -334,6 +342,16 @@ pub trait RunJournal: Send + Sync {
     /// Returns the lease as stored: the caller holds the run when it is the owner.
     async fn start_run(&self, record: &RunRecord) -> Result<RunLease, BlokError>;
     async fn get_run(&self, run_id: &str) -> Result<Option<RunRecord>, BlokError>;
+    /// Creates a child run (CLOUD-33) unless one with its id exists, which it leaves as it is:
+    /// a parent's replay starts no second child. `false` when it existed. A key an open run holds
+    /// fails with `run_key_busy`, unless the record is `queued`.
+    async fn start_child(&self, record: &RunRecord) -> Result<bool, BlokError> {
+        if self.get_run(&record.run_id).await?.is_some() {
+            return Ok(false);
+        }
+        self.start_run(record).await?;
+        Ok(true)
+    }
     async fn complete_run(
         &self,
         fence: &Fence,

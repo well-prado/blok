@@ -771,6 +771,17 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   listens on it. Signal to resume over two replicas: p50 118 ms to 8 ms, p99 920 ms to 14 ms
   (docs/benchmarks/engine-durable.md). `BLOK_PUSH_WAKE=0` goes back to polling only.
 
+- **`run/start@1`: child runs and one run per key** (CLOUD-33, ADR 0022 as built). A step starts
+  a workflow as a run of its own, a child of the calling run, with the id `<runId>:<step>`, so a
+  replay of the step never starts a second child; `each` with `concurrency` fans out. With
+  `"wait": true` (the default) the step suspends the parent until the child ends and answers
+  `{ runId, status: "completed", output }`, or fails with `child_failed`; the child's end signals
+  the parent (`run.ended:<child>`) and a safety wake-up a minute later reads the child again should
+  that signal be lost. With `"wait": false` it answers `{ runId, status }` at once. A `key` an open
+  run holds queues the child (`"onBusy": "queue"`, status `queued`, made `running` by the next
+  claim once the key is free, oldest first), skips it (`"skip"`) or fails with `run_key_busy`
+  (`"fail"`). Host migration 10 adds `blok_runs.parent_run_id` and an index of queued runs.
+
 ### Upgrade
 
 - **A cross-site write that carries `Basic` credentials next to the cookie is refused.** The

@@ -26,6 +26,7 @@ fn record(run_id: &str) -> RunRecord {
         wakeup_step_key: None,
         wakeup_at_ms: None,
         run_key: None,
+        parent_run_id: None,
         created_at_ms: 1,
         updated_at_ms: 1,
         lease: RunLease {

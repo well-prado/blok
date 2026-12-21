@@ -176,6 +176,10 @@ impl RunJournal for DeferredJournal {
         self.inner.get_run(run_id).await
     }
 
+    async fn start_child(&self, record: &RunRecord) -> Result<bool, BlokError> {
+        self.inner.start_child(record).await
+    }
+
     async fn complete_run(
         &self,
         fence: &Fence,

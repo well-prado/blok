@@ -111,6 +111,19 @@ rules the control plane needs, with `path:line` for each. About half are met. Th
     step, so a replay finds the same child.
   - A child's end wakes a waiting parent in the same transaction.
 
+*As built (CLOUD-33, 2026-12-21):* `run/start@1` takes `{workflow, input?, key?, wait? = true,
+onBusy? = queue}`. The child's id is `<parent run id>:<step path>` (an `each` item adds `[i]`), its
+input `{"body": input}`, its principal the parent's, and `blok_runs.parent_run_id` (host migration
+10) names the parent. `RunJournal::start_child` inserts it unless that id exists, so a replay finds
+the same child. The child's end wakes the parent with a signal (`run.ended:<child>`, dedupe
+`ended:<child>`) right after its end commits, not in the same transaction: a parent waiting on the
+child also holds a safety wake-up one minute out and reads the child's status itself when it wakes,
+so a signal lost to a crash only delays it. Waiting is a suspension on the step key + `.child`; an
+`each` fan-out suspends on every unfinished child's signal at once. The open-key index only covers
+`running`/`waiting`, so a `queued` child is inserted freely; each claim first promotes, per key with
+no open run, the oldest queued run to `running` (two replicas promoting one key at once: the index
+refuses the second, which the next claim retries).
+
 ### Statuses, unwinding and deadlines
 
 - **Statuses:**

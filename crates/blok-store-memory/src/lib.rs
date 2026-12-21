@@ -55,6 +55,31 @@ fn is_open(run: &RunRecord) -> bool {
     matches!(run.status, RunStatus::Running | RunStatus::Waiting)
 }
 
+/// The oldest queued run of each key no open run holds becomes `running`, due now (CLOUD-33).
+fn promote_queued(st: &mut MemoryState, now_ms: u64) {
+    let mut first: BTreeMap<String, (u64, String)> = BTreeMap::new();
+    for run in st.runs.values() {
+        let (RunStatus::Queued, Some(key)) = (run.status, &run.run_key) else {
+            continue;
+        };
+        let held = st
+            .runs
+            .values()
+            .any(|other| other.run_key.as_ref() == Some(key) && is_open(other));
+        let entry = (run.created_at_ms, run.run_id.clone());
+        if !held && first.get(key).is_none_or(|kept| entry < *kept) {
+            first.insert(key.clone(), entry);
+        }
+    }
+    for (_, id) in first.into_values() {
+        if let Some(run) = st.runs.get_mut(&id) {
+            run.status = RunStatus::Running;
+            run.lease.next_at_ms = Some(now_ms);
+            run.updated_at_ms = now_ms;
+        }
+    }
+}
+
 /// Shared in-memory store implementing all 6 segregated ISP traits.
 #[derive(Debug, Default, Clone)]
 pub struct MemoryStore {
@@ -132,6 +157,7 @@ impl RunJournal for MemoryStore {
             return Ok(existing.lease.clone());
         }
         if let Some(key) = &record.run_key
+            && record.status != RunStatus::Queued
             && st
                 .runs
                 .values()
@@ -145,6 +171,14 @@ impl RunJournal for MemoryStore {
 
     async fn get_run(&self, run_id: &str) -> Result<Option<RunRecord>, BlokError> {
         Ok(self.read()?.runs.get(run_id).cloned())
+    }
+
+    async fn start_child(&self, record: &RunRecord) -> Result<bool, BlokError> {
+        if self.read()?.runs.contains_key(&record.run_id) {
+            return Ok(false);
+        }
+        self.start_run(record).await?;
+        Ok(true)
     }
 
     async fn put_plan(
@@ -347,6 +381,7 @@ impl RunJournal for MemoryStore {
         limit: u32,
     ) -> Result<Vec<RunRecord>, BlokError> {
         let mut st = self.write()?;
+        promote_queued(&mut st, now_ms);
         let mut due: Vec<(u64, String)> = st
             .runs
             .values()

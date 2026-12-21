@@ -27,11 +27,11 @@ use crate::nodes::parse_named_files;
 use crate::nodes::signal::fresh_dedupe_key;
 use crate::plan::{LoadedWorkflow, RunPlan, seal_plans};
 use crate::ports::{
-    BlockJournal, CODE_RUN_RETRYING, CODE_WAIT_TIMEOUT, Clock, Fence, HttpClient, IdempotencyStore,
-    Logger, MemorySecretStore, NodeHandler, NoopLogger, NoopSpanSink, RUN_LEASE_MS,
-    RUN_MAX_ATTEMPTS, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus,
-    SecretStore, SignalTarget, SpanSink, SqlGateway, SqlTransaction, SystemClock, TraceRun,
-    TraceStore, run_backoff_ms,
+    BlockJournal, CODE_RUN_NOT_FOUND, CODE_RUN_RETRYING, CODE_WAIT_TIMEOUT, Clock, Fence,
+    HttpClient, IdempotencyStore, Logger, MemorySecretStore, NodeHandler, NoopLogger, NoopSpanSink,
+    RUN_LEASE_MS, RUN_MAX_ATTEMPTS, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord,
+    RunStatus, SecretStore, SignalTarget, SpanSink, SqlGateway, SqlTransaction, SystemClock,
+    TraceRun, TraceStore, run_backoff_ms,
 };
 use crate::queries::NamedQuery;
 use crate::redact::{RedactingLogger, Redactor, input_lost_secrets, open_run_input};
@@ -734,6 +734,7 @@ impl Engine {
             auth: record.auth,
             plan,
             fence: Some(fence),
+            parent_run: record.parent_run_id,
             attempt: u32::try_from(record.lease.attempt).unwrap_or(u32::MAX),
             ..CallOptions::default()
         };
@@ -1191,6 +1192,7 @@ impl Engine {
                 wakeup_step_key: None,
                 wakeup_at_ms: None,
                 run_key: options.run_key.clone(),
+                parent_run_id: None,
                 created_at_ms: now,
                 updated_at_ms: now,
                 // The caller holds the run: if it dies, a worker claims the run once this expires.
@@ -1283,7 +1285,37 @@ impl Engine {
                 err_msg.as_deref(),
                 self.clock.now_ms(),
             )
-            .await
+            .await?;
+        if let Some(parent) = &options.parent_run {
+            self.tell_parent(journal, parent, &fence.run_id, status)
+                .await;
+        }
+        Ok(())
+    }
+
+    /// Wakes the parent of a child run that ended (CLOUD-33). A parent that ended or a lost
+    /// signal is no error: the parent's safety wake-up reads the child again.
+    async fn tell_parent(
+        &self,
+        journal: &DeferredJournal,
+        parent: &str,
+        child: &str,
+        status: RunStatus,
+    ) {
+        let target = SignalTarget::Run(parent.to_owned());
+        let name = crate::nodes::start::ended_event(child);
+        let payload = json!({ "runId": child, "status": status.as_str() });
+        let dedupe = format!("ended:{child}");
+        let sent = journal
+            .signal(&target, &name, &payload, &dedupe, self.clock.now_ms())
+            .await;
+        match sent {
+            Ok(_) => crate::wake::wakeups().wake_runs(),
+            Err(err) if err.code == CODE_RUN_NOT_FOUND => {}
+            Err(err) => self.log.error(&format!(
+                "Run \"{child}\" ended but could not wake its parent \"{parent}\": {err}"
+            )),
+        }
     }
 
     fn run_entries<'a>(
@@ -1731,6 +1763,7 @@ impl Engine {
             sub_undos: is_subworkflow.then(|| sink.clone()),
             depth: parent_options.depth,
             now_ms: parent_options.now_ms,
+            parent_run: None,
         };
         let output = self
             .call_with_options(&step.node, payload, child_opts)
@@ -1928,7 +1961,7 @@ fn wait_key(options: &CallOptions, wait: &WaitEntry, idx: usize) -> String {
 
 /// The suspension of wait `key` until `at`, or until signal `event`; the run's top level
 /// schedules its wake-up.
-fn suspension(
+pub(crate) fn suspension(
     run_id: &str,
     key: &str,
     at: Option<u64>,
