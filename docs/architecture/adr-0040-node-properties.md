@@ -45,8 +45,11 @@ against the real handler on many inputs.
 
 3. **`blokctl test --properties [--seed N] [--cases N]`** runs, besides the test files, every
    property of every contract selected by the filters, on a bench of its own (the test file's
-   connections and `setup` when there is one, a fresh `SQLite` database with the migrations). For each
-   node it generates `--cases` inputs (200) from the contract's `input` schema
+   connections and `setup` when there is one, a fresh `SQLite` database with the migrations; a node
+   whose effects never touch the project database, and whose test file has no `setup`, gets no
+   migrations, so it runs where they are written for Postgres only). For each node it generates
+   `--cases` inputs (200) from the test file's `"generate"` schema when it has one, else from the
+   contract's `input` schema
    (`blok_domain::property_gen`): `type`, `enum`, `anyOf`/`oneOf`, `required` (optional fields
    present half the time), `minimum`/`maximum` and their exclusive forms, `minLength`/`maxLength`,
    `minItems`/`maxItems`, `items`, and the formats `email`, `uuid`, `date`, `date-time`, `uri`.
@@ -62,7 +65,12 @@ against the real handler on many inputs.
      property**, since the node left its contract.
    - a declared error: holds, unless the property says `"errors": "forbidden"`.
    - an output: `holds` must evaluate to `true`.
-   A property whose `when` never held fails too ("never checked").
+   The report counts the outputs a property held on apart from the declared errors ("held on 79
+   outputs (121 declared errors, 0 discarded)"). A property that never saw an output, because its
+   `when` never held or every input ended in a declared error, fails ("never checked"): the
+   contract's `input` schema is often wider than the inputs that reach the code (an amount that only
+   makes sense below another one), and the test file's `"generate"` schema narrows them. It must
+   generate inputs the contract accepts; anything else is discarded.
 
 5. **Shrinking.** The first input that breaks a property is shrunk: integers toward 0 (or the
    nearest bound), strings and lists shorter, optional fields dropped, enum values toward the first,
