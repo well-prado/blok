@@ -33,7 +33,6 @@ tokio-rustls.workspace = true
 tokio-util = { version = "0.7", features = ["io"] }
 tower.workspace = true
 tracing.workspace = true
-x25519-dalek.workspace = true
 
 [dev-dependencies]
 tempfile = "3"

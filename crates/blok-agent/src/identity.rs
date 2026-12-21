@@ -4,10 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as B64;
 use blok_cloud_core::types::{EnrollRequest, HostFacts};
-use ring::rand::{SecureRandom as _, SystemRandom};
 use serde::{Deserialize, Serialize};
 
 use crate::fsutil::{private_dir, write_atomic, write_secret};
@@ -87,7 +84,7 @@ pub struct Keys {
 }
 
 /// A P-256 key with its CSR (CN `blok-agent`) and an `x25519` `WireGuard` key pair, base64 as `wg` prints.
-pub fn generate_keys() -> Result<Keys> {
+pub fn generate_keys(wg_keygen: WgKeygen) -> Result<Keys> {
     let tls = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
         .map_err(|e| AgentError::Tls(e.to_string()))?;
     let mut params = rcgen::CertificateParams::new(Vec::<String>::new())
@@ -99,7 +96,7 @@ pub fn generate_keys() -> Result<Keys> {
         .serialize_request(&tls)
         .and_then(|csr| csr.pem())
         .map_err(|e| AgentError::Tls(e.to_string()))?;
-    let (wg_private, wg_public) = wireguard_keypair()?;
+    let (wg_private, wg_public) = wg_keygen()?;
     Ok(Keys {
         tls_key_pem: tls.serialize_pem(),
         csr_pem,
@@ -108,16 +105,46 @@ pub fn generate_keys() -> Result<Keys> {
     })
 }
 
-/// An `x25519` key pair (private, public), each base64 of 32 bytes.
+/// A `WireGuard` key pair (private, public), base64 as `wg` prints, made by `wg genkey` and
+/// `wg pubkey` (wireguard-tools, which bootstrap installs). The private key goes through stdin and
+/// pipes only, never argv or a file.
 pub fn wireguard_keypair() -> Result<(String, String)> {
-    let mut bytes = [0_u8; 32];
-    SystemRandom::new()
-        .fill(&mut bytes)
-        .map_err(|_| AgentError::Invalid("no system randomness".into()))?;
-    let secret = x25519_dalek::StaticSecret::from(bytes);
-    let public = x25519_dalek::PublicKey::from(&secret);
-    Ok((B64.encode(secret.to_bytes()), B64.encode(public.as_bytes())))
+    let private = run_wg(&["genkey"], None)?;
+    let public = run_wg(&["pubkey"], Some(&private))?;
+    Ok((private, public))
 }
+
+/// One `wg` call: its trimmed stdout, or an error naming the subcommand.
+fn run_wg(args: &[&str], stdin: Option<&str>) -> Result<String> {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+    let what = format!("wg {}", args.join(" "));
+    let mut child = Command::new("wg")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| AgentError::Invalid(format!("{what}: {e} (install wireguard-tools)")))?;
+    if let (Some(mut pipe), Some(text)) = (child.stdin.take(), stdin) {
+        pipe.write_all(text.as_bytes())
+            .map_err(|e| AgentError::Invalid(format!("{what}: {e}")))?;
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| AgentError::Invalid(format!("{what}: {e}")))?;
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    if !out.status.success() || text.is_empty() {
+        return Err(AgentError::Invalid(format!(
+            "{what} failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    Ok(text)
+}
+
+/// Makes a `WireGuard` key pair: `wireguard_keypair` on a host, a fake in tests.
+pub type WgKeygen = fn() -> Result<(String, String)>;
 
 /// Enrolls this host: fresh keys, `POST /agent/v1/enroll` with the one-time token, then the
 /// token, certificate, CA and identity written to `data`. Refuses a folder already enrolled.
@@ -127,6 +154,18 @@ pub async fn enroll(
     control_url: &str,
     token: &str,
     facts: HostFacts,
+) -> Result<Identity> {
+    enroll_with(data, http, control_url, token, facts, wireguard_keypair).await
+}
+
+/// `enroll` with the `WireGuard` key maker given.
+pub async fn enroll_with(
+    data: &DataDir,
+    http: &reqwest::Client,
+    control_url: &str,
+    token: &str,
+    facts: HostFacts,
+    wg_keygen: WgKeygen,
 ) -> Result<Identity> {
     if !token.starts_with("bke_") {
         return Err(AgentError::Invalid(
@@ -140,7 +179,7 @@ pub async fn enroll(
         )));
     }
     private_dir(&data.root)?;
-    let keys = generate_keys()?;
+    let keys = generate_keys(wg_keygen)?;
     let request = EnrollRequest {
         token: token.to_owned(),
         csr_pem: keys.csr_pem.clone(),

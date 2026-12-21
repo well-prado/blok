@@ -10,7 +10,16 @@ use std::sync::Arc;
 
 use axum::routing::post;
 use axum::{Json, Router};
-use blok_agent::identity::{DataDir, enroll};
+use blok_agent::identity::{DataDir, enroll_with};
+
+/// A fixed key pair: the test host has no `wg`.
+#[allow(clippy::unnecessary_wraps)] // the shape `enroll_with` takes
+fn fake_wg() -> blok_agent::Result<(String, String)> {
+    Ok((
+        "YEh0dBfLiSmKmn0qaNo4sJDmEKXzkLp9g7KW71bCAWs=".to_owned(),
+        "hSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo=".to_owned(),
+    ))
+}
 use blok_agent::peer::{PeerState, serve, server_config};
 use blok_cloud_core::types::{EnrollReply, EnrollRequest, HostFacts};
 use rcgen::{
@@ -101,11 +110,11 @@ async fn enrolls_and_serves_peers_over_mtls() {
     let data = DataDir::new(tmp.path().join("agent"));
     let http = reqwest::Client::builder().no_proxy().build().unwrap();
     assert!(
-        enroll(&data, &http, &url, "not-a-token", facts())
+        enroll_with(&data, &http, &url, "not-a-token", facts(), fake_wg)
             .await
             .is_err()
     );
-    let id = enroll(&data, &http, &url, "bke_once", facts())
+    let id = enroll_with(&data, &http, &url, "bke_once", facts(), fake_wg)
         .await
         .unwrap();
     assert_eq!(id.host_id, "hst_1");
@@ -116,7 +125,7 @@ async fn enrolls_and_serves_peers_over_mtls() {
     }
     assert_eq!(mode(data.root()), 0o700);
     assert!(
-        enroll(&data, &http, &url, "bke_once", facts())
+        enroll_with(&data, &http, &url, "bke_once", facts(), fake_wg)
             .await
             .is_err(),
         "enrolls once"

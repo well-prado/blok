@@ -121,7 +121,6 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio", "service"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring", "pem"] }
-x25519-dalek = { version = "2", features = ["static_secrets"] }
 nix = { version = "0.32", default-features = false, features = ["signal", "fs"] }
 # Native file events (inotify, FSEvents, kqueue, ReadDirectoryChangesW) for `blokctl dev` hot reload.
 notify = { version = "9.0.1", default-features = false, features = ["macos_fsevent"] }
