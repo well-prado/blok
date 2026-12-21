@@ -38,6 +38,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **Queues in Studio (CLOUD-6).** Studio's Queues page lists every queue the app holds or consumes,
+  with its ready, delayed, in-flight and dead jobs, the age of the oldest ready one and its rate
+  (runs of the consuming workflows per minute over the last 5 minutes, from the traces). Selecting
+  a queue lists its newest dead letters with the error, attempts and a payload preview (redacted
+  like the run API, ADR 0030), and Retry one, Retry selected or Retry all put them back after a
+  confirmation, as `blokctl queue retry` does. The server serves `GET /__blok/api/queues`,
+  `GET /__blok/api/queues/:queue/dead?limit=N` and `POST /__blok/api/queues/:queue/retry`
+  (`{"ids": [..]}` or `{"all": true}`; an id that is not a dead letter of that queue is listed as
+  `missing`, never moved), behind Studio's `blok:studio` scope under `serve`.
 - **Rows typed from the database** (BLOK-211/212, ADR 0046 as built). `blokctl check` applies the
   project's migrations to a scratch SQLite file (or, with `--db <postgres server>`, to a fresh
   database it drops after) and describes every `queries/<name>.sql` there. A `db/query@1` or
