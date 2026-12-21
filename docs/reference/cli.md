@@ -661,7 +661,7 @@ blokctl dev [OPTIONS]
 | `--db <DB>` | SQLite path or PostgreSQL URL (defaults to `.blok/dev.sqlite`) |
 | `--memory` | Use ephemeral in-memory storage instead of SQLite. |
 | `--studio-dir <STUDIO_DIR>` | Optional path to built `apps/studio/dist` static SPA directory. |
-| `--vm` | Run the Node.js, Bun and Python workers in a microVM built like the production image (ADR 0026; macOS on Apple Silicon and Linux; libkrun is downloaded once) |
+| `--vm` | Run every language's workers in a microVM built like the production image, compiled ones built on their production build image (ADR 0026; macOS on Apple Silicon and Linux; libkrun is downloaded once) |
 | `--workers` | Run queued jobs, crons and durable retries, as `serve --workers` does. They run the workflows dev booted with: restart dev after editing a queue or cron workflow. |
 
 ## blokctl serve
