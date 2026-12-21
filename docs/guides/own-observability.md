@@ -18,6 +18,35 @@ Each command writes its choice in `blok.json`; without `--backend` the modules w
 { "observability": { "modules": ["alerting", "logging", "metrics"], "metricsBackend": "blok", "loggingBackend": "blok" } }
 ```
 
+## Example
+
+```bash guide-test
+blokctl init shop --runtimes runtime.nodejs
+cd shop
+blokctl obs add metrics --backend blok
+blokctl obs add logging --backend blok
+blokctl obs add alerting --backend blok
+blokctl dev --port 3000 > dev.log 2>&1 &
+curl -s --retry 30 --retry-all-errors --retry-delay 1 http://127.0.0.1:3000/health
+```
+
+Run the starter workflow once, then ask the app for its own numbers (the first scrape that counts
+the run comes within 15 seconds) and its own lines:
+
+```bash guide-test
+curl -fsS -X POST http://127.0.0.1:3000/hello -H 'content-type: application/json' -d '{"name": "Ana"}'
+for i in $(seq 40); do
+  curl -fsS -G http://127.0.0.1:3000/__blok/api/metrics/query \
+    --data-urlencode 'query=blok_workflow_runs_total{status="ok"}' > runs.json
+  if jq -e '.data.result | length > 0' runs.json; then break; fi
+  sleep 1
+done
+jq -e '.data.result[0].value[1] == "1"' runs.json
+curl -fsS 'http://127.0.0.1:3000/__blok/api/logs/search?limit=5' | jq -e 'type == "object"'
+curl -fsS http://127.0.0.1:3000/__blok/api/alerts | jq -e '.alerts | type == "array"'
+kill %1
+```
+
 ## What is kept
 
 | | Metrics (`crates/blok-tsdb`) | Logs (`crates/blok-logs`) |
