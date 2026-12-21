@@ -127,8 +127,19 @@ impl PolyLang {
             Self::Rust => &[build::HASH_FILE, "target/release/worker"],
             Self::Swift => &[build::HASH_FILE, ".build/release/BlokWorker"],
             Self::CSharp => &[build::HASH_FILE, "BlokWorker.csproj", "out"],
-            Self::Java => &[build::HASH_FILE, "registry.tsv", "classes"],
-            Self::Kotlin => &[build::HASH_FILE, "registry.tsv", "classes", "handlers.jar"],
+            Self::Java => &[
+                build::HASH_FILE,
+                "registry.tsv",
+                "classes",
+                deps::jvm::DEPS_DIR,
+            ],
+            Self::Kotlin => &[
+                build::HASH_FILE,
+                "registry.tsv",
+                "classes",
+                "handlers.jar",
+                deps::jvm::DEPS_DIR,
+            ],
         }
     }
 
