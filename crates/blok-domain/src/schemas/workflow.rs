@@ -158,7 +158,7 @@ fn trigger() -> Value {
             "cron": closed(
                 "Runs on a schedule.",
                 json!({
-                    "schedule": string("A five-field cron expression (minute hour day-of-month month day-of-week)."),
+                    "schedule": string("A cron expression: five fields (minute hour day-of-month month day-of-week), or six with the second first (\"*/15 * * * * *\" runs every 15 seconds); @hourly, @daily, @weekly, @monthly and @yearly too."),
                     "timezone": string("An IANA time zone (America/Sao_Paulo) the schedule reads in; UTC when absent."),
                     "body": { "description": "The request.body every scheduled run gets." }
                 }),
