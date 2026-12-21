@@ -946,6 +946,22 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   route. The `Deploy Image E2E` workflow runs it weekly and on pull requests that touch
   `deploy.rs`, the worker shims or the script.
 
+### Added
+
+- **Catalog node standard in `blokctl check` (ADR 0045, BLOK-72).** A node with a connection
+  declares the common error codes (`invalid_input`, `unauthorized`, `forbidden`, `not_found`,
+  `conflict`, `provider_rejected`, `quota_exceeded`, `rate_limited`, `upstream_unavailable`,
+  `timeout`, `invalid_signature`) or ones prefixed with its provider (`asaas_*`), never a renamed
+  common one (`asaas_unreachable`), and keeps `rate_limited` / `upstream_unavailable` retryable.
+  `check` warns (`Standard:`); blok.json `"standard": "strict"` fails, `"off"` silences.
+- **Family interfaces (ADR 0045, BLOK-73).** The core ships the catalog's 36 interfaces
+  (`email/send@1`, `payment/charge@1`, `storage/put@1`, `llm/chat@1`, …); a project adds its own in
+  `interfaces/<family>/<verb>@1.json`. A contract's `"implements": "email/send@1"` is checked: the
+  node takes what the interface requires, requires nothing it lacks, and answers what it answers. A
+  step may name the interface (`"node": "email/send@1"`) and blok.json `"providers": {
+  "email/send@1": "resend/send-email@1" }` picks the node, so changing provider is one line; with
+  no provider `check` fails with `interface_without_provider` and lists the nodes that implement it.
+
 ## [3.0.0-beta.10] — 2026-12-20
 
 Security hardening for apps on the open internet (SSRF, CSRF on cookie writes, guarded block routes, realtime channel authorization, deployment protection, replayed webhooks refused), the caller's address kept out of runs that never read it, `onError` that waits for a durable step's last attempt, page apps that work end to end, `"body"` schemas on http triggers, 55 more standard library nodes with `blokctl test --builtin`, and `blokctl cloud domains` / `cloud verify` for BLOK Cloud.

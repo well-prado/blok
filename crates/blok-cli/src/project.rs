@@ -435,6 +435,8 @@ fn load_interfaces(
         all.insert(interface.id.clone(), interface);
     }
     Ok(all)
+}
+
 /// A contract's `errorInputs` names its own errors and inputs.
 fn check_error_inputs(contract: &NodeContract) -> Result<(), String> {
     let accepted = contract.input.properties.as_ref();
