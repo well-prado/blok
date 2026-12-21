@@ -198,15 +198,14 @@ pub async fn cmd_deps_add(
             lang.slug()
         )));
     }
-    let version = match version {
-        Some(v) => v.to_owned(),
-        None => {
-            let owned = name.to_owned();
-            tokio::task::spawn_blocking(move || backend.latest(&owned))
-                .await
-                .map_err(|e| BlokError::unexpected(e.to_string(), NODE))?
-                .map_err(invalid)?
-        }
+    let version = if let Some(v) = version {
+        v.to_owned()
+    } else {
+        let owned = name.to_owned();
+        tokio::task::spawn_blocking(move || backend.latest(&owned))
+            .await
+            .map_err(|e| BlokError::unexpected(e.to_string(), NODE))?
+            .map_err(invalid)?
     };
     backend
         .check_version(name, &version)
@@ -278,32 +277,29 @@ fn set_package(raw: &str, name: &str, version: &str) -> Result<String, String> {
             .unwrap_or_default()
             .replace('\n', &format!("\n{indent}"))
     };
-    match top_level_value(raw, "uses") {
-        Some((start, end)) => {
-            let indent = line_indent(raw, start);
-            Ok(format!(
-                "{}{}{}",
-                &raw[..start],
-                pretty(&indent),
-                &raw[end..]
-            ))
-        }
-        None => {
-            let close = raw.rfind('}').ok_or("the contract has no closing brace")?;
-            let body_end = raw[..close].trim_end().len();
-            let indent = first_key_indent(raw);
-            let comma = if raw[..body_end].trim_end().ends_with('{') {
-                ""
-            } else {
-                ","
-            };
-            Ok(format!(
-                "{}{comma}\n{indent}\"uses\": {}\n{}",
-                &raw[..body_end],
-                pretty(&indent),
-                &raw[close..]
-            ))
-        }
+    if let Some((start, end)) = top_level_value(raw, "uses") {
+        let indent = line_indent(raw, start);
+        Ok(format!(
+            "{}{}{}",
+            &raw[..start],
+            pretty(&indent),
+            &raw[end..]
+        ))
+    } else {
+        let close = raw.rfind('}').ok_or("the contract has no closing brace")?;
+        let body_end = raw[..close].trim_end().len();
+        let indent = first_key_indent(raw);
+        let comma = if raw[..body_end].trim_end().ends_with('{') {
+            ""
+        } else {
+            ","
+        };
+        Ok(format!(
+            "{}{comma}\n{indent}\"uses\": {}\n{}",
+            &raw[..body_end],
+            pretty(&indent),
+            &raw[close..]
+        ))
     }
 }
 

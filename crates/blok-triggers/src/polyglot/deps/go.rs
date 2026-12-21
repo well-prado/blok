@@ -44,10 +44,10 @@ fn direct_requires(go_mod: &str) -> Vec<String> {
         } else {
             continue;
         };
-        if !entry.is_empty() && !entry.contains("// indirect") {
-            if let Some(path) = entry.split_whitespace().next() {
-                out.push(path.to_owned());
-            }
+        if !entry.contains("// indirect")
+            && let Some(path) = entry.split_whitespace().next()
+        {
+            out.push(path.to_owned());
         }
     }
     out
