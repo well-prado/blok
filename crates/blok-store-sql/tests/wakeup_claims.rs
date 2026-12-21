@@ -133,10 +133,18 @@ async fn each_wakeup_is_taken_once(replicas: Vec<Arc<SqlStore>>) {
         f64::from(u32::try_from(RUNS).unwrap()) / elapsed.as_secs_f64(),
     );
 
-    // Replica 0 dies holding its runs; the others finish theirs. Once the lease runs out, each
-    // run replica 0 held is taken again, by one survivor, and no finished run is.
+    replica_zero_dies(&replicas, &first, &prefix).await;
+}
+
+/// Replica 0 dies holding its runs; the others finish theirs. Once the lease runs out, each run
+/// replica 0 held is taken again, by one survivor, and no finished run is.
+async fn replica_zero_dies(
+    replicas: &[Arc<SqlStore>],
+    first: &[(usize, String, u64)],
+    prefix: &str,
+) {
     let mut orphaned = Vec::new();
-    for (r, run, generation) in &first {
+    for (r, run, generation) in first {
         if *r == 0 {
             orphaned.push(run.clone());
             continue;
@@ -151,7 +159,7 @@ async fn each_wakeup_is_taken_once(replicas: Vec<Arc<SqlStore>>) {
             .unwrap();
     }
     orphaned.sort();
-    let second = race(&replicas[1..], AFTER_LEASE, &prefix).await;
+    let second = race(&replicas[1..], AFTER_LEASE, prefix).await;
     let counts = takes(&second);
     assert!(counts.values().all(|n| *n == 1), "taken twice: {counts:?}");
     assert_eq!(
