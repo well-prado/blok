@@ -32,6 +32,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **Studio draws a run's spans as a tree (BLOK-97).** A Spans tab on the run page nests each
+  span under the sub-workflow call it ran inside (`within` = its parent's `path`), so a child
+  called twice shows two subtrees that open and close; older spans without them stay at the top.
+
 - **`blokctl check` writes `.blok/runtime-profile.json` (BLOK-138).** Version 1: the triggers the
   app uses, its shortest cron interval, queues, durable waits, realtime, runtimes, pages and SSR,
   for a platform (BLOK Cloud) to pick on-demand, always-on or split. It also warns about a
