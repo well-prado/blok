@@ -1,0 +1,132 @@
+//! The parts of the workflow schema an http route and an MCP tool share: triggers, auth, rate
+//! limits and the response.
+
+use serde_json::{Value, json};
+
+use super::{boolean, closed, duration, map_of, string, strings, user_schema};
+
+/// The properties of `trigger.http`.
+pub(crate) fn http_trigger_props() -> Value {
+    let status = json!({ "type": "integer", "minimum": 100, "maximum": 599 });
+    json!({
+        "method": { "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"], "description": "The http method." },
+        "path": { "type": "string", "pattern": "^/", "description": "The route's path; :name segments read as ${request.params.name}." },
+        "query": user_schema("The query string's schema, or { \"$ref\": \"../../../schemas/<name>.json\" }: each value becomes the integer, number or boolean its property declares, its defaults fill what the request left out, and a query it refuses answers 400 invalid_request."),
+        "body": user_schema("The request body's schema, or { \"$ref\": \"../../../schemas/<name>.json\" }: a form's text becomes the integer, number or boolean its property declares (an empty input for a field that is not text counts as left out), its defaults fill what the body left out, and a body it refuses answers 422 invalid_request with an error per field (a page app's form goes back with them as errors.<field>)."),
+        "accept": string("Reserved: the content type the route expects. BLOK parses it and does not act on it yet."),
+        "status": { "type": "integer", "minimum": 100, "maximum": 599, "description": "The status of a successful answer (200 when absent)." },
+        "errors": map_of(status, "An error code (a node's declared error or a fail entry's) to the http status it answers with, over blok.json defaults.httpErrors."),
+        "signature": signature(),
+        "auth": auth(),
+        "idempotency": closed(
+            "Replays the first answer to a retry with the same Idempotency-Key header (ADR 0028). A route that moves money sets required.",
+            json!({
+                "required": boolean("A request without the Idempotency-Key header is refused with 400."),
+                "ttl": duration("How long the answer is kept after the request ends (24h when absent).")
+            }),
+            &[],
+        ),
+        "rateLimit": rate_limit()
+    })
+}
+
+fn signature() -> Value {
+    closed(
+        "Checks a webhook's signature before the run; a request that fails it answers 401.",
+        json!({
+            "scheme": { "enum": ["standard", "stripe", "github", "hmac"], "description": "How the sender signs: Standard Webhooks, Stripe, GitHub, or a plain HMAC of the body." },
+            "secret": string("The name of the environment variable holding the signing secret (never the secret itself)."),
+            "header": string("With the hmac scheme: the header carrying the signature."),
+            "encoding": { "enum": ["hex", "base64"], "description": "With the hmac scheme: how the signature is encoded (hex when absent)." },
+            "prefix": string("With the hmac scheme: a prefix before the signature in its header (sha256=).")
+        }),
+        &["scheme", "secret"],
+    )
+}
+
+/// Who may call an http route or an MCP tool.
+pub(crate) fn auth() -> Value {
+    closed(
+        "Who may call: public (anyone, the default), optional (anyone; ${auth} is null for an anonymous caller) or required (a signed-in caller, else 401). Never read ${auth.*} unless mode is required or optional.",
+        json!({
+            "mode": { "enum": ["required", "optional", "public"], "description": "public when absent." },
+            "roles": strings("The caller needs one of these roles, else 403."),
+            "scopes": strings("The caller needs all of these scopes, else 403.")
+        }),
+        &[],
+    )
+}
+
+/// At most so many calls per caller.
+pub(crate) fn rate_limit() -> Value {
+    closed(
+        "At most limit calls per caller in each per window, on each replica (a burst of limit, refilled evenly); the next call gets 429 (ADR 0028).",
+        json!({
+            "limit": { "type": "integer", "minimum": 1, "description": "Calls per window." },
+            "per": duration("The window (1m, 1h)."),
+            "by": { "enum": ["subject", "ip"], "description": "Whose calls count: the signed-in subject, or the caller's IP when anonymous (subject, the default), or always the IP." }
+        }),
+        &["limit", "per"],
+    )
+}
+
+/// `trigger.mcp`: the workflow as a tool on `POST /mcp`.
+pub(crate) fn mcp_trigger() -> Value {
+    closed(
+        "Serves the workflow as a tool for agents on POST /mcp; the tool's arguments are ${request.body.*}.",
+        json!({
+            "tool": string("The tool's name (the workflow file's name with _ for - when absent)."),
+            "description": string("What the tool does, for the agent (the workflow's description when absent)."),
+            "auth": auth(),
+            "rateLimit": rate_limit(),
+            "idempotent": boolean("The same caller with the same arguments gets the same run (its answer, never a second charge). A tool that moves money sets it.")
+        }),
+        &[],
+    )
+}
+
+/// The properties of a workflow's `response`.
+pub(crate) fn response_props() -> Value {
+    let templates = json!({ "type": "string" });
+    json!({
+        "page": { "type": "string", "pattern": "^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$", "description": "The Inertia page component this route renders (Orders/Show); result is its props." },
+        "props": page_props(),
+        "share": map_of(templates.clone(), "Props every page shares (${} templates); the result wins. blok.json inertia.share fills them in."),
+        "flash": map_of(templates.clone(), "One-shot messages for the next page (${} templates), in its page object's flash."),
+        "redirect": string("A path on this site to send the browser to instead (/orders/${order.id}): 302, or 303 after PUT, PATCH or DELETE."),
+        "location": string("A URL to load as a full page, off this site too (a payment page, an OAuth provider): an Inertia visit gets 409 with X-Inertia-Location, anything else 302 (303 after PUT, PATCH or DELETE). Never fill it from the request."),
+        "encryptHistory": boolean("Inertia encrypts this page in the browser's history (over blok.json inertia.encryptHistory)."),
+        "clearHistory": boolean("The client drops its encrypted history (a logout): on this page, or with redirect or location, on the next one."),
+        "headers": map_of(templates, "Header name to a ${} template; one that renders to nothing sends no header. blok.json defaults.response.headers adds the names a route does not set."),
+        "cookies": map_of(cookie(), "Cookie name to the cookie to set.")
+    })
+}
+
+fn cookie() -> Value {
+    closed(
+        "One Set-Cookie, safe by default: HttpOnly, Secure, SameSite=Lax, Path=/.",
+        json!({
+            "value": string("A ${} template; one that renders to nothing sets no cookie."),
+            "maxAge": { "type": "integer", "description": "Seconds; 0 deletes the cookie, none makes it last the browser session." },
+            "path": string("The cookie's path (/ when absent)."),
+            "domain": string("The cookie's domain."),
+            "httpOnly": { "type": "boolean", "default": true, "description": "Scripts cannot read it." },
+            "secure": { "type": "boolean", "default": true, "description": "Sent over https only." },
+            "sameSite": { "enum": ["Strict", "Lax", "None"], "default": "Lax", "description": "When a cross-site request carries it." }
+        }),
+        &["value"],
+    )
+}
+
+fn page_props() -> Value {
+    let names = json!({ "type": "array", "items": { "type": "string" } });
+    closed(
+        "How the page's props load: deferred and optional props skip the first visit (a step reads ${request.wants.<prop>}); once props ship until the client holds them; merge, prepend, deepMerge and matchOn merge on a partial reload; a scroll prop is { data, previousPage, nextPage, currentPage }.",
+        json!({
+            "deferred": map_of(names.clone(), "Group (default) to the props the client loads after the first visit."),
+            "optional": names, "once": names, "merge": names, "prepend": names,
+            "deepMerge": names, "matchOn": names, "scroll": names
+        }),
+        &[],
+    )
+}
