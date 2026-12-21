@@ -11,10 +11,12 @@ pub mod cron;
 pub mod error;
 pub mod expr;
 pub mod family;
+mod guard;
 pub mod http_guard;
 pub mod ids;
 pub mod ir;
 pub mod property;
+pub mod property_balance;
 pub mod property_gen;
 pub mod response;
 pub mod runtime;
@@ -58,6 +60,7 @@ pub use property::{
     Answer, ErrorPolicy, NodeProperty, PropExpr, PropScope, Verdict, eval_bool, eval_property,
     judge, parse_guard, parse_property, validate_properties,
 };
+pub use property_balance::{Balance, balance};
 pub use property_gen::{Rng, generate, shrink};
 pub use response::{Cookie, HttpResponse, PageProps, SameSite};
 pub use runtime::{
@@ -71,7 +74,7 @@ pub use runtime::{
 pub use schema::{
     JsonSchema, coerce_form_fields, coerce_request, coerce_text_fields, dig_json,
     format_json_value, normalize_json_in_place, normalize_json_value, required_paths,
-    validate_and_apply_defaults, validate_fields,
+    unchecked_keywords, validate_and_apply_defaults, validate_fields,
 };
 pub use schemas::http_trigger_schema;
 pub use shape::{ConnectionShape, FieldShape, NodeTypes, ObjectShape, Shape};

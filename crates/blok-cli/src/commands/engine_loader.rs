@@ -14,7 +14,7 @@ use blok_domain::{
 use blok_engine::{
     CallOptions, Engine, EngineBuilder, HostBinaryProbe, Logger, MemorySecretStore, NodeContext,
     NodeHandler, RunJournal, RuntimeManager, RuntimePlugin, SecretStore, SpanSink, SqlGateway,
-    TraceStore,
+    TraceStore, connection_key,
 };
 use blok_registry::{BlokLockfile, PackageKind, safe_rel_path, verify_sri};
 use blok_runtime_grpc::GrpcSidecarPlugin;
@@ -548,29 +548,113 @@ pub fn merge_connections_from_json(
     Ok(count)
 }
 
-/// Merges `BLOK_CONN_<ALIAS>__<FIELD>=value` environment variables into `store`.
+/// Merges `BLOK_CONN_<ALIAS>__<FIELD>=value` environment variables into `store` (BLOK-59): the
+/// alias fills the connection of that name in any case, `-` written `_` (`BLOK_CONN_MY_DB__URL`
+/// fills `my-db`), next to the fields it already holds; a field written all in upper case is read
+/// in lower camel case (`ADMIN__API_KEY` is `admin.apiKey`), any other exactly.
 pub fn merge_connections_from_env<I>(store: &mut MemorySecretStore, vars: I) -> usize
 where
     I: IntoIterator<Item = (String, String)>,
 {
     let mut grouped: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     for (key, val) in vars {
-        if let Some(rest) = key.strip_prefix("BLOK_CONN_")
-            && let Some((alias, field)) = rest.split_once("__")
-            && !alias.is_empty()
-            && !field.is_empty()
-        {
+        if let Some((alias, field)) = env_connection_name(&key) {
             grouped
-                .entry(alias.to_owned())
+                .entry(screaming_to_lower(alias))
                 .or_default()
-                .insert(field.to_owned(), val);
+                .insert(screaming_to_camel(field), val);
         }
     }
     let count = grouped.len();
     for (alias, fields) in grouped {
-        store.insert(alias, fields);
+        store.merge(&alias, fields);
     }
     count
+}
+
+/// `(alias, field)` of a `BLOK_CONN_<ALIAS>__<FIELD>` variable.
+fn env_connection_name(key: &str) -> Option<(&str, &str)> {
+    let (alias, field) = key.strip_prefix("BLOK_CONN_")?.split_once("__")?;
+    (!alias.is_empty() && !field.is_empty()).then_some((alias, field))
+}
+
+/// `MY_DB` → `my_db`; a name with a lower-case letter stays as written.
+fn screaming_to_lower(name: &str) -> String {
+    if name.chars().any(|c| c.is_ascii_lowercase()) {
+        return name.to_owned();
+    }
+    name.to_ascii_lowercase()
+}
+
+/// `API_KEY` → `apiKey`, `EMAIL` → `email`; a name with a lower-case letter stays as written.
+fn screaming_to_camel(name: &str) -> String {
+    if name.chars().any(|c| c.is_ascii_lowercase()) {
+        return name.to_owned();
+    }
+    let mut out = String::with_capacity(name.len());
+    for (at, word) in name.split('_').filter(|w| !w.is_empty()).enumerate() {
+        let lower = word.to_ascii_lowercase();
+        let mut chars = lower.chars();
+        match chars.next() {
+            Some(first) if at > 0 => {
+                out.push(first.to_ascii_uppercase());
+                out.extend(chars);
+            }
+            _ => out.push_str(&lower),
+        }
+    }
+    out
+}
+
+/// `blokctl doctor` warnings: each `BLOK_CONN_*` variable whose alias no workflow binds with
+/// `connect` and no connections file holds (a typo fills a connection nothing reads).
+pub fn stray_connection_env<I>(project_dir: &Path, vars: I) -> Vec<String>
+where
+    I: IntoIterator<Item = (String, String)>,
+{
+    let mut known: BTreeSet<String> = BTreeSet::from([connection_key("jwt")]);
+    if let Ok(file) = ConnectionSecretsFile::load_or_default(project_dir) {
+        known.extend(file.connections.keys().map(|k| connection_key(k)));
+    }
+    if let Ok(loaded) = load_project_units(project_dir) {
+        for (_, workflow) in &loaded.workflows {
+            if let Ok(doc) = serde_json::to_value(workflow) {
+                collect_bound_aliases(&doc, &mut known);
+            }
+        }
+    }
+    let mut warnings = Vec::new();
+    for (key, _) in vars {
+        let Some((alias, _)) = env_connection_name(&key) else {
+            continue;
+        };
+        if !known.contains(&connection_key(alias)) {
+            warnings.push(format!(
+                "Warning: {key} fills connection \"{}\", which no workflow binds with `connect` \
+                 and no connections file holds.",
+                screaming_to_lower(alias)
+            ));
+        }
+    }
+    warnings
+}
+
+/// Every alias a `"connect": { "<handle>": "<alias>" }` in `doc` names.
+fn collect_bound_aliases(doc: &Value, out: &mut BTreeSet<String>) {
+    match doc {
+        Value::Object(map) => {
+            for (key, value) in map {
+                if key == "connect"
+                    && let Some(bound) = value.as_object()
+                {
+                    out.extend(bound.values().filter_map(Value::as_str).map(connection_key));
+                }
+                collect_bound_aliases(value, out);
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|v| collect_bound_aliases(v, out)),
+        _ => {}
+    }
 }
 
 fn register_locked_wasi_nodes(

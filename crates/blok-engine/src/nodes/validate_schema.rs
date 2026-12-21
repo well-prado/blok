@@ -1,16 +1,18 @@
 //! `validate/schema@1`: whether a value fits an inline JSON Schema, with every problem by
 //! field (`{path, message}`; the path is empty for the value itself, `items[2].sku` inside).
 //! It uses the validator that checks node contracts and workflow bodies, so it knows the same
-//! keywords: `type`, `enum`, `properties`, `required`, `additionalProperties`, `items`,
+//! keywords: `type`, `enum`, `const`, `properties`, `required`, `additionalProperties`, `items`,
 //! `anyOf`/`oneOf`/`allOf`, `minimum`/`maximum` (and exclusive), `minLength`/`maxLength`,
-//! `pattern`, `minItems`/`maxItems` and `default` (filled into `value` when it fits).
-//! `format` is an annotation, not checked. A schema with any other keyword (`$ref`, `const`,
-//! ...) or a bad `pattern` fails with `invalid_schema` rather than passing values it cannot
-//! check.
+//! `pattern`, `minItems`/`maxItems`, `uniqueItems`, `minProperties`/`maxProperties` and
+//! `default` (filled into `value` when it fits). `format` is an annotation, not checked. A
+//! schema with any other keyword (`$ref`, `not`, ...) or a bad `pattern` fails with
+//! `invalid_schema` rather than passing values it cannot check.
 
 use std::sync::Arc;
 
-use blok_domain::{BlokError, JsonSchema, NodeContract, validate_and_apply_defaults};
+use blok_domain::{
+    BlokError, JsonSchema, NodeContract, unchecked_keywords, validate_and_apply_defaults,
+};
 use serde_json::{Map, Value, json};
 
 use super::SystemDeps;
@@ -49,41 +51,14 @@ pub(crate) fn handler(deps: &SystemDeps) -> Option<Arc<dyn NodeHandler>> {
     Some(node(contract(), run, &deps.clock))
 }
 
-/// The keywords the validator checks, and annotations it may ignore.
-const KNOWN: &[&str] = &[
-    "type",
-    "properties",
-    "required",
-    "items",
-    "enum",
-    "additionalProperties",
-    "anyOf",
-    "oneOf",
-    "allOf",
-    "description",
-    "default",
-    "format",
-    "pattern",
-    "minimum",
-    "maximum",
-    "exclusiveMinimum",
-    "exclusiveMaximum",
-    "minLength",
-    "maxLength",
-    "minItems",
-    "maxItems",
-    "title",
-    "$schema",
-    "$id",
-    "$comment",
-    "examples",
-    "deprecated",
-    "readOnly",
-    "writeOnly",
-];
-
 fn run(input: &Value, call: &Call<'_>) -> Result<Value, BlokError> {
     let raw = input.get("schema").cloned().unwrap_or(Value::Null);
+    if let Some(first) = unchecked_keywords(&raw).first() {
+        return Err(call.fail(
+            "invalid_schema",
+            format!("schema uses {first}, which this validator does not check."),
+        ));
+    }
     supported(&raw, "schema").map_err(|why| call.fail("invalid_schema", why))?;
     let schema: JsonSchema = serde_json::from_value(raw)
         .map_err(|e| call.fail("invalid_schema", format!("The schema does not parse: {e}")))?;
@@ -153,16 +128,11 @@ fn split(text: &str) -> (&str, &str) {
     ("", text)
 }
 
-/// `Err` naming the first keyword the validator would not check.
+/// `Err` naming the first `pattern` that does not compile.
 fn supported(schema: &Value, at: &str) -> Result<(), String> {
     let Some(map) = schema.as_object() else {
         return Err(format!("{at} is not a schema object."));
     };
-    if let Some(key) = map.keys().find(|k| !KNOWN.contains(&k.as_str())) {
-        return Err(format!(
-            "{at} uses \"{key}\", which this validator does not check."
-        ));
-    }
     if let Some(Value::String(pattern)) = map.get("pattern")
         && let Err(e) = regex::Regex::new(pattern)
     {

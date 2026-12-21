@@ -79,7 +79,13 @@ async fn a_published_node_is_found_and_added_alone_by_another_app() {
     )
     .await
     .unwrap();
-    assert!(out.contains("Published text/slugify@1@1.0.0"), "{out}");
+    // BLOK-146: the id already ends in its major; the version stands apart, never `@1@1.0.0`.
+    assert!(
+        out.contains("Published text/slugify@1 version 1.0.0 to"),
+        "{out}"
+    );
+    assert!(out.contains("tag it `text/slugify@1.0.0`"), "{out}");
+    assert!(!out.contains("@1@"), "{out}");
     let pack = catalog.join("nodes/text/slugify");
     assert_eq!(
         std::fs::read_to_string(pack.join("nodes/v1/text/slugify/slugify.ts")).unwrap(),
@@ -167,7 +173,11 @@ async fn a_published_node_is_found_and_added_alone_by_another_app() {
     let out = run(&app, &["node", "add", "text/slugify@1", "--from", to])
         .await
         .unwrap();
-    assert!(out.contains("Added text/slugify@1@1.0.1"), "{out}");
+    assert!(
+        out.contains("Added text/slugify@1 version 1.0.1 from"),
+        "{out}"
+    );
+    assert!(!out.contains("@1@"), "{out}");
     assert_eq!(
         std::fs::read_to_string(app.join("nodes/v1/text/slugify/slugify.ts")).unwrap(),
         v2

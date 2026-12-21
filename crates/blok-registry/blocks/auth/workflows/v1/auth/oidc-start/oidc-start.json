@@ -1,0 +1,29 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "AuthOidcStart",
+  "description": "Sends the browser to the identity provider of the oidc connection (OpenID Connect, authorization code with PKCE). ?returnTo=/path comes back in the callback's answer. For a second provider, copy this workflow and oidc-callback with another connection alias and paths.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/auth/oidc/start",
+      "rateLimit": { "limit": 30, "per": "1m", "by": "ip" },
+      "query": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": { "returnTo": { "type": "string", "maxLength": 512 } }
+      },
+      "errors": { "invalid_input": 400, "oidc_not_configured": 500, "oidc_unreachable": 502, "oidc_refused": 502 }
+    }
+  },
+  "steps": [
+    {
+      "name": "start",
+      "node": "auth/oidc-start@1",
+      "inputs": { "returnTo": "${request.query.returnTo}" },
+      "connect": { "oidc": "oidc" }
+    }
+  ],
+  "result": "${start}",
+  "response": { "location": "${start.url}" }
+}

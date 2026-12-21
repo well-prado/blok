@@ -1,0 +1,16 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "LedgerExpireHolds",
+  "description": "Every 5 minutes, releases the open holds whose ttlSeconds ran out (runs under serve --workers / dev --workers). Balances already ignore an expired hold; the sweep settles its row so open holds are only the live ones.",
+  "version": "1.0.0",
+  "trigger": { "cron": { "schedule": "*/5 * * * *" } },
+  "steps": [
+    { "name": "now", "node": "time/now@1", "inputs": {} },
+    {
+      "name": "expire",
+      "node": "db/write@1",
+      "inputs": { "query": "ledger/expire-holds", "params": { "now": "${now.iso}" } }
+    }
+  ],
+  "result": { "released": "${expire.rows}" }
+}

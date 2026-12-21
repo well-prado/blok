@@ -1,16 +1,20 @@
 #!/usr/bin/env bash
 # Runs the resilience scenarios (crates/blok-cli/tests/resilience_*.rs) against real processes:
 # a private Postgres each test makes with initdb on port 55470 (BLOK_RESILIENCE_PG_PORT) and
-# blokctl serve replicas on ports 3170-3179. Needs initdb/pg_ctl and bun on PATH.
+# blokctl serve replicas on ports 3170-3181. Needs initdb/pg_ctl and bun on PATH.
 #
 #   scripts/resilience/run.sh postgres   # 1. Postgres restarted under load (~6 min)
 #   scripts/resilience/run.sh queue      # 2. @blok/queue with a replica killed -9 mid-job (~4 min)
 #   scripts/resilience/run.sh signals    # 3. waits and signals contested by 3 replicas (~2 min)
+#   scripts/resilience/run.sh replica    # 5. a replica killed -9 mid-run, taken over by the other (~1 min)
 #   scripts/resilience/run.sh soak       # 4. 2 h soak, 2 replicas, mixed load (BLOK_SOAK_MINUTES=120)
-#   scripts/resilience/run.sh all        # 1-3
+#   scripts/resilience/run.sh all        # 1-3 and 5
 #   scripts/resilience/run.sh queue claim_runs_out   # only the tests whose name has this
 #
-# Knobs: BLOK_RES_OUTAGE_S, BLOK_RES_LONG_OUTAGE_S, BLOK_RES_JOBS, BLOK_RES_RUNS, BLOK_SOAK_MINUTES,
+# CI (.github/workflows/rust-core.yml) runs 1, 2, 3 and 5 with smaller loads
+# (BLOK_RES_JOBS=80 BLOK_RES_KILLS=2 BLOK_RES_RUNS=40 BLOK_RES_LONG_OUTAGE_S=35) after the workspace tests.
+#
+# Knobs: BLOK_RES_OUTAGE_S, BLOK_RES_LONG_OUTAGE_S, BLOK_RES_JOBS, BLOK_RES_KILLS, BLOK_RES_RUNS, BLOK_SOAK_MINUTES,
 # BLOK_RESILIENCE_KEEP=1 keeps the Postgres data dir. Logs and samples go to $BLOK_RESILIENCE_OUT
 # (default $CARGO_TARGET_DIR/resilience, else target/resilience).
 set -euo pipefail
@@ -21,11 +25,12 @@ case "${1:-}" in
   queue) tests=(resilience_queue_kill) ;;
   signals) tests=(resilience_wait_signals) ;;
   soak) tests=(resilience_soak) ;;
-  all) tests=(resilience_postgres_restart resilience_queue_kill resilience_wait_signals) ;;
-  *) sed -n '2,15p' "$0"; exit 2 ;;
+  replica) tests=(resilience_replica_kill) ;;
+  all) tests=(resilience_postgres_restart resilience_queue_kill resilience_wait_signals resilience_replica_kill) ;;
+  *) sed -n '2,18p' "$0"; exit 2 ;;
 esac
 
-free_gb=$(df -g / | awk 'NR==2 {print $4}')
+free_gb=$(df -Pk / | awk 'NR==2 {print int($4 / 1048576)}')
 if [ "$free_gb" -lt "${BLOK_RESILIENCE_MIN_FREE_GB:-8}" ]; then
   echo "Only ${free_gb} GB free on /: not starting a build." >&2
   exit 1

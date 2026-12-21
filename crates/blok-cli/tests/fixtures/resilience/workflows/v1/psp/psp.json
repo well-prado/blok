@@ -1,0 +1,16 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "Psp",
+  "version": "1.0.0",
+  "description": "A charge in the database, a call to a payment provider that takes an idempotency key, a notice to one that takes none, a pause, then a second charge.",
+  "trigger": { "http": { "method": "POST", "path": "/psp", "status": 200,
+    "errors": { "http_busy": 503, "http_lost": 502, "http_refused": 502, "http_unreachable": 503 } } },
+  "steps": [
+    { "name": "first", "node": "pay/charge@1", "inputs": { "order": "${request.body.order}", "step": "first", "holdMs": 0 } },
+    { "name": "capture", "node": "http/request@1", "inputs": { "method": "POST", "url": "${request.body.captureUrl}", "query": { "hold": "${request.body.captureHold}" }, "body": { "order": "${request.body.order}" }, "idempotencyHeader": "Idempotency-Key", "timeoutMs": 120000 } },
+    { "name": "notify", "node": "http/request@1", "inputs": { "method": "POST", "url": "${request.body.notifyUrl}", "query": { "hold": "${request.body.notifyHold}" }, "body": { "order": "${request.body.order}" }, "timeoutMs": 120000 } },
+    { "name": "pause", "node": "pay/slow@1", "inputs": { "ms": "${request.body.ms}" } },
+    { "name": "second", "node": "pay/charge@1", "inputs": { "order": "${request.body.order}", "step": "second", "holdMs": 0 } }
+  ],
+  "result": { "capture": "${capture.status}", "notify": "${notify.status}" }
+}

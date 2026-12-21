@@ -1,0 +1,9 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "Go",
+  "version": "1.0.0",
+  "trigger": { "http": { "method": "GET", "path": "/go" } },
+  "steps": [{ "name": "m", "node": "data/map@1", "inputs": { "ok": true } }],
+  "result": {},
+  "response": { "redirect": "${request.query.to}" }
+}

@@ -49,6 +49,16 @@
       },
       "type": "array"
     },
+    "errorInputs": {
+      "additionalProperties": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "description": "A declared error the node raises only when a step gives it one of these inputs ({ \"unknown_timezone\": [\"timezone\"] }): blokctl check asks a route to map it only for a step that sets one of them.",
+      "type": "object"
+    },
     "errorMeanings": {
       "additionalProperties": {
         "type": "string"

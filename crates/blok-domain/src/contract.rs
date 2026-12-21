@@ -42,6 +42,11 @@ pub struct NodeContract {
     pub errors: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub error_meanings: BTreeMap<String, String>,
+    /// Errors the node raises only when a step gives it one of these inputs, by code:
+    /// `{ "unknown_timezone": ["timezone"] }`. `blokctl check` asks a route to map such an error
+    /// only for a step that sets one of them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub error_inputs: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub effects: Vec<String>,
     #[serde(default)]
@@ -168,6 +173,7 @@ impl NodeContract {
             output,
             errors: Vec::new(),
             error_meanings: BTreeMap::new(),
+            error_inputs: BTreeMap::new(),
             effects: Vec::new(),
             idempotent: false,
             retries: 0,
