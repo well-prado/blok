@@ -13,6 +13,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **`scripts/acr-build.sh` builds the repository's images in ACR from a `git archive` (CLOUD-78).**
+  `az acr build` at the repository root walks every folder before it applies `.dockerignore`, so it
+  opened `target/` (24 GB) and failed with `[Errno 2] No such file or directory: ./target/release/deps/...`
+  while cargo was writing there. The script sends only the files git tracks at a ref:
+  `scripts/acr-build.sh <registry> blokctl:<tag> [dockerfile] [ref]`.
+
 - **`blokctl cloud deploy` uploads a context ACR can extract from a Mac (CLOUD-105).** The
   upload archive was packed with the system `tar`, so on macOS it could still carry
   `AppleDouble` `._*` files, `.DS_Store` and `LIBARCHIVE.xattr.*` pax records for
