@@ -53,7 +53,7 @@ once real apps used them:
   (`password_hash` = `!`, which no password verifies). It never decides *whether* the caller may sign
   in: the step before it does (a code, a link, a provider, a passkey). It is not a route by itself, and
   `blokctl check` users should see it only behind such a step.
-- Sign-in modes are opt-in at eject: `blokctl add block @blok/auth --with code,magic-link,api-keys,totp`
+- Sign-in modes are opt-in at eject: `blokctl add block @blok/auth --with code,magic-link,api-keys,totp,oidc,passkeys`
   (`upgrade block` keeps the features the app already has, so an upgrade adds no route; `memory`
   refuses features). On a block already ejected, `add block --with <feature>` adds that feature's
   files by the same 3-way merge as `upgrade block`, keeping the adapter, the features and the edits
@@ -93,7 +93,32 @@ once real apps used them:
   state row keeps it so the callback trades with the same one, and an unknown name answers
   `unknown_provider`. One connection rather than one per provider, because a step binds its
   connections statically: a request never chooses which secret a node gets.
-  Passkeys (WebAuthn) are not in 3.1.
+- Passkeys (auth 3.3, BLOK-188, `--with passkeys`, WebAuthn Level 2): `auth/passkey-register-options@1`
+  and `auth/passkey-register@1` (the signed-in user: `POST /auth/passkeys/register/options`, `POST
+  /auth/passkeys/register`), `auth/passkey-login-options@1` and `auth/passkey-verify@1` (`POST
+  /auth/passkeys/login/options`, `POST /auth/passkeys/login`), and `GET /auth/passkeys`, `DELETE
+  /auth/passkeys/:credentialId` with `db/query@1` / `db/write@1`. The relying party id and origins
+  come from `BLOK_PUBLIC_WEBAUTHN_RP_ID`, `BLOK_PUBLIC_WEBAUTHN_ORIGINS` (and
+  `BLOK_PUBLIC_WEBAUTHN_RP_NAME`), never from the request. Challenges are 32 random bytes, single
+  use, five minutes, only their SHA-256 kept (`blok_auth_webauthn_challenges`; a registration's is
+  bound to its user); a sign-in asks for no e-mail and lists no credential (discoverable
+  passkeys), so it never says whether an account exists. Attestation is `none`: the statement is
+  never trusted, only the COSE key (ES256, EdDSA, RS256 of 2048 bits or more) is kept in
+  `blok_auth_passkeys` with the sign count, which must grow (both 0 is an authenticator without a
+  counter; anything else is refused as `possible_clone`). CBOR, authenticator data and COSE are
+  parsed in `nodes/v1/auth/lib/webauthn.mjs` (part of `auth/lib@1`) on `node:crypto` alone, no
+  package. The tables come in a new migration, `blok_auth_3_3.sql`.
+  **Second factor:** a passkey sign-in ends like the OpenID Connect callback: `auth/mfa-pending@1`
+  holds a user with TOTP on at a pending token for `POST /auth/mfa/verify`, and only a user
+  without TOTP gets the session at once. A passkey whose authenticator verified the user (the UV
+  flag: PIN or biometrics) is itself two factors, but the block does not require UV: many
+  security keys have no PIN and give only user presence, which is one factor (something held), and
+  requiring UV would lock those users out. Skipping the hold only when UV is set would make the
+  second factor depend on a flag the user's device chooses, so the hold applies to every passkey
+  sign-in of a TOTP user; an app that wants passkeys alone to suffice sets
+  `requireUserVerification: true` on `auth/passkey-verify@1` and drops the `mfa` step. The hold's
+  nodes and `POST /auth/mfa/verify` are shared by the `oidc` and `passkeys` features (either brings
+  them; `upgrade block` counts a feature installed only by a file of its own).
 - Codes, link tokens and API keys are generated and hashed inside the block nodes (codes salted with
   their row id), not by `otp/code@1` / `url/sign@1`, so the modes need no extra key connection and
   single use is a guarded `UPDATE` with `expect`. Workflows still compose `limit/check@1` (per e-mail
@@ -102,8 +127,8 @@ once real apps used them:
 - Delivery: the block ejects internal workflows `workflows/auth/deliver-code@1` and `deliver-link@1`
   that render `templates/auth/*.txt`; the app adds the step that sends the message (e-mail, SMS) with
   the provider it uses. In dev the code shows in the step journal.
-- OAuth/OIDC (needs the `identity/*` interfaces of BLOK-73) and passkeys (WebAuthn attestation
-  parsing) are follow-ups; both end in `auth/issue-session@1`, so they add workflows, not token code.
+- OpenID Connect and passkeys both end in `auth/issue-session@1` (behind `auth/mfa-pending@1`), so
+  they add workflows, not token code.
 - Upgrade from 2.x keeps every user and refresh token: the new migration only adds tables and the
   2.x tables are created `IF NOT EXISTS`.
 

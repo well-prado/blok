@@ -22,7 +22,7 @@ use crate::layer2::{BlockFile, BlockTemplate};
 /// Built-in modular block catalog (12 official blocks).
 pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
     vec![
-        auth_block_template("3.2.0"),
+        auth_block_template("3.3.0"),
         billing_block_template("3.0.0"),
         notifications_block_template("4.0.0"),
         storage_block_template("1.2.0"),
@@ -129,12 +129,13 @@ macro_rules! auth_files {
 
 /// What `@blok/auth` ejects with the `sql` and `drizzle` adapters: rows in the project database
 /// (`ctx.sql`), tables from its migrations. The optional modes' files are listed in
-/// `block_features` (`--with code,magic-link,api-keys,totp`).
+/// `block_features` (`--with code,magic-link,api-keys,totp,oidc,passkeys`).
 const AUTH_FILES: &[(&str, &str)] = auth_files![
     "migrations/blok_auth.sql",
     "migrations/blok_auth_3.sql",
     "migrations/blok_auth_3_1.sql",
     "migrations/blok_auth_3_2.sql",
+    "migrations/blok_auth_3_3.sql",
     "nodes/v1/auth/lib/module.json",
     "nodes/v1/auth/lib/lib.mjs",
     "nodes/v1/auth/verify-credentials/verify-credentials.contract.json",
@@ -223,6 +224,28 @@ const AUTH_FILES: &[(&str, &str)] = auth_files![
     "nodes/v1/auth/mfa-verify/mfa-verify.mjs",
     "nodes/v1/auth/mfa-verify/mfa-verify.test.json",
     "workflows/v1/auth/mfa-verify/mfa-verify.json",
+    // --with passkeys
+    "nodes/v1/auth/lib/webauthn.mjs",
+    "nodes/v1/auth/passkey-register-options/passkey-register-options.contract.json",
+    "nodes/v1/auth/passkey-register-options/passkey-register-options.mjs",
+    "nodes/v1/auth/passkey-register-options/passkey-register-options.test.json",
+    "nodes/v1/auth/passkey-register/passkey-register.contract.json",
+    "nodes/v1/auth/passkey-register/passkey-register.mjs",
+    "nodes/v1/auth/passkey-register/passkey-register.test.json",
+    "nodes/v1/auth/passkey-login-options/passkey-login-options.contract.json",
+    "nodes/v1/auth/passkey-login-options/passkey-login-options.mjs",
+    "nodes/v1/auth/passkey-login-options/passkey-login-options.test.json",
+    "nodes/v1/auth/passkey-verify/passkey-verify.contract.json",
+    "nodes/v1/auth/passkey-verify/passkey-verify.mjs",
+    "nodes/v1/auth/passkey-verify/passkey-verify.test.json",
+    "workflows/v1/auth/passkey-register-options/passkey-register-options.json",
+    "workflows/v1/auth/passkey-register/passkey-register.json",
+    "workflows/v1/auth/passkey-login-options/passkey-login-options.json",
+    "workflows/v1/auth/passkey-login/passkey-login.json",
+    "workflows/v1/auth/passkeys/passkeys.json",
+    "workflows/v1/auth/passkey-delete/passkey-delete.json",
+    "queries/auth/passkeys.sql",
+    "queries/auth/passkey-delete.sql",
 ];
 
 /// The `memory` adapter's files: handlers that open their own SQLite file (`.blok/blocks.sqlite`).
@@ -269,6 +292,7 @@ fn auth_memory_files() -> Vec<(&'static str, &'static str)> {
         ("migrations/blok_auth_3.sql", ""),
         ("migrations/blok_auth_3_1.sql", ""),
         ("migrations/blok_auth_3_2.sql", ""),
+        ("migrations/blok_auth_3_3.sql", ""),
     ];
     let memory: &[(&str, &str)] = auth_files![
         "memory/nodes/v1/auth/issue-session/issue-session.contract.json",
@@ -289,7 +313,7 @@ fn auth_block_template(version: &str) -> BlockTemplate {
             "@blok/auth",
             "auth",
             version,
-            "Authentication modular block: login, refresh, /auth/me and auth/issue-session@1; --with code,magic-link,api-keys,totp adds those sign-in modes.",
+            "Authentication modular block: login, refresh, /auth/me and auth/issue-session@1; --with code,magic-link,api-keys,totp,oidc,passkeys adds those sign-in modes.",
         ),
         &["memory", "sql", "drizzle"],
         AUTH_FILES,
@@ -1339,10 +1363,10 @@ mod tests {
                 }
             }
         }
-        // sql + drizzle: auth 20 nodes x2; sql: billing, webhooks; notifications 5 nodes;
+        // sql + drizzle: auth 24 nodes x2; sql: billing, webhooks; notifications 5 nodes;
         // sql + nats: queue x2; sql + drizzle: teams x2; ledger 5 nodes x2; audit 5 nodes x2;
         // flags 3 nodes x2; privacy 3 nodes x2.
-        assert_eq!(host_sql_variants, 40 + 2 + 5 + 2 + 2 + 10 + 10 + 6 + 6);
+        assert_eq!(host_sql_variants, 48 + 2 + 5 + 2 + 2 + 10 + 10 + 6 + 6);
     }
 
     #[test]
@@ -1871,7 +1895,7 @@ mod tests {
         assert!(!report.added.iter().any(|p| p.contains("request-code")));
         assert_eq!(
             (report.from_version.as_str(), report.to_version.as_str()),
-            ("1.0.0", "3.2.0")
+            ("1.0.0", "3.3.0")
         );
         assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
         let merged = std::fs::read_to_string(&login).unwrap();

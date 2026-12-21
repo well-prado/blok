@@ -2,8 +2,9 @@
 //!
 //! A feature names the files of a block that are ejected only when asked for: routes a fresh app
 //! should not expose before it wires them (a sign-in code needs a delivery step). The rest of the
-//! block is always ejected. `upgrade block` keeps the features a project already has: a feature
-//! counts as installed when the block's manifest lists any of its files.
+//! block is always ejected; a file two features share comes with either. `upgrade block` keeps
+//! the features a project already has: a feature counts as installed when the block's manifest
+//! lists a file of its own.
 
 use blok_domain::{BlokError, ErrorCategory};
 
@@ -83,6 +84,23 @@ const AUTH_FEATURES: &[BlockFeature] = &[
             "workflows/v1/auth/mfa-verify/",
         ],
     },
+    BlockFeature {
+        name: "passkeys",
+        description: "passkeys (WebAuthn): POST /auth/passkeys/register/options, POST /auth/passkeys/register, POST /auth/passkeys/login/options, POST /auth/passkeys/login (POST /auth/mfa/verify for a user with TOTP on), GET /auth/passkeys, DELETE /auth/passkeys/:credentialId",
+        paths: &[
+            "nodes/v1/auth/lib/webauthn.mjs",
+            "nodes/v1/auth/passkey-",
+            // The second-factor hold, shared with oidc: a user with TOTP on signs in by passkey
+            // through POST /auth/mfa/verify.
+            "nodes/v1/auth/mfa-pending/",
+            "nodes/v1/auth/mfa-verify/",
+            "workflows/v1/auth/mfa-verify/",
+            "workflows/v1/auth/passkey-",
+            "workflows/v1/auth/passkeys/",
+            "queries/auth/passkeys.sql",
+            "queries/auth/passkey-delete.sql",
+        ],
+    },
 ];
 
 const AUDIT_FEATURES: &[BlockFeature] = &[BlockFeature {
@@ -100,11 +118,14 @@ pub fn block_features(slug: &str) -> &'static [BlockFeature] {
     }
 }
 
-fn feature_of(features: &[BlockFeature], path: &str) -> Option<&'static str> {
+/// The features whose files include `path`: none for a file of the base, several for a file two
+/// features share (the second-factor hold of oidc and passkeys).
+fn features_of(features: &[BlockFeature], path: &str) -> Vec<&'static str> {
     features
         .iter()
-        .find(|f| f.paths.iter().any(|p| path.starts_with(p)))
+        .filter(|f| f.paths.iter().any(|p| path.starts_with(p)))
         .map(|f| f.name)
+        .collect()
 }
 
 /// `template` with only the optional parts named in `with` (each name checked). The features
@@ -144,7 +165,8 @@ pub fn with_features(
         ));
     }
     let keep = |file: &BlockFile| {
-        feature_of(features, &file.relative_path).is_none_or(|f| with.iter().any(|w| w == f))
+        let owners = features_of(features, &file.relative_path);
+        owners.is_empty() || owners.iter().any(|f| with.iter().any(|w| w == f))
     };
     let mut selected = template.clone();
     selected.files.retain(keep);
@@ -154,7 +176,8 @@ pub fn with_features(
     Ok(selected)
 }
 
-/// The features of `slug` a project has: those with a file among `installed` (manifest paths).
+/// The features of `slug` a project has: those with a file of their own (one no other feature
+/// shares) among `installed` (manifest paths).
 pub fn installed_features<'a>(
     slug: &str,
     installed: impl IntoIterator<Item = &'a String>,
@@ -162,7 +185,7 @@ pub fn installed_features<'a>(
     let features = block_features(slug);
     let mut names: Vec<String> = Vec::new();
     for path in installed {
-        if let Some(name) = feature_of(features, path)
+        if let [name] = features_of(features, path)[..]
             && !names.iter().any(|n| n == name)
         {
             names.push(name.to_owned());
@@ -210,6 +233,35 @@ mod tests {
     }
 
     #[test]
+    fn passkeys_bring_their_module_file_and_routes_only_when_asked() {
+        let base = paths(&["code", "oidc"]);
+        for absent in ["lib/webauthn.mjs", "passkey"] {
+            assert!(
+                !base.iter().any(|p| p.contains(absent)),
+                "{absent} is ejected without its feature"
+            );
+        }
+        assert!(base.iter().any(|p| p == "migrations/blok_auth_3_3.sql"));
+        assert!(base.iter().any(|p| p == "nodes/v1/auth/lib/lib.mjs"));
+        let passkeys = paths(&["passkeys"]);
+        assert!(
+            passkeys
+                .iter()
+                .any(|p| p == "nodes/v1/auth/lib/webauthn.mjs")
+        );
+        assert!(passkeys.iter().any(|p| p == "queries/auth/passkeys.sql"));
+        assert!(passkeys.iter().any(|p| p.contains("passkey-login/")));
+        assert!(passkeys.iter().any(|p| p.contains("mfa-verify/")));
+        assert!(!passkeys.iter().any(|p| p.contains("oidc")));
+        assert_eq!(installed_features("auth", &passkeys), vec!["passkeys"]);
+        assert_eq!(installed_features("auth", &paths(&["oidc"])), vec!["oidc"]);
+        assert_eq!(
+            installed_features("auth", &paths(&["passkeys", "oidc"])),
+            vec!["oidc", "passkeys"]
+        );
+    }
+
+    #[test]
     fn every_auth_file_belongs_to_the_base_or_one_feature_and_every_feature_has_files() {
         let auth = find_builtin_block("auth").unwrap();
         for feature in block_features("auth") {
@@ -228,7 +280,7 @@ mod tests {
             .map(|f| f.name.to_owned())
             .collect();
         assert_eq!(
-            paths(&[]).len() + 10 + 10 + 13 + 16 + 18,
+            paths(&[]).len() + 10 + 10 + 13 + 16 + 18 + 21,
             paths(&all.iter().map(String::as_str).collect::<Vec<_>>()).len()
         );
     }
