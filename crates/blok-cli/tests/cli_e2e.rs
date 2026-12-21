@@ -2016,6 +2016,97 @@ async fn upgrade_block_moves_a_pre_adr_0020_sql_block_to_the_project_database() 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The starter handlers in `nodes/v1/greet/` (every file but the contract and its test).
+fn greet_handlers(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir.join("nodes/v1/greet"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| Path::new(n).extension().is_none_or(|e| e != "json"))
+        .collect();
+    names.sort();
+    names
+}
+
+fn enabled_runtimes(dir: &Path) -> Vec<String> {
+    let blok: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("blok.json")).unwrap()).unwrap();
+    blok["runtimes"]["enabled"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect()
+}
+
+#[tokio::test]
+async fn init_force_in_another_language_leaves_one_starter_handler() {
+    let dir = fresh_dir("init-force-lang");
+    let probe = every_toolchain_probe();
+    run_args(&dir, &["init", ".", "--runtimes", "runtime.nodejs"], &probe)
+        .await
+        .unwrap();
+    assert_eq!(greet_handlers(&dir), ["greet.mjs"]);
+    for (runtime, handler) in [
+        ("runtime.python3", "greet.py"),
+        ("runtime.go", "greet.go"),
+        ("runtime.bun", "greet.ts"),
+    ] {
+        let out = run_args(
+            &dir,
+            &["init", ".", "--runtimes", runtime, "--force"],
+            &probe,
+        )
+        .await
+        .unwrap();
+        assert_eq!(greet_handlers(&dir), [handler], "{out}");
+        assert_eq!(enabled_runtimes(&dir), [runtime]);
+        run_args(&dir, &["check"], &probe).await.unwrap();
+    }
+
+    // A starter the developer edited is never deleted: it stays, and init says so.
+    let edited = dir.join("nodes/v1/greet/greet.ts");
+    std::fs::write(
+        &edited,
+        "// mine\nexport default async () => ({ greeting: \"hi\" });\n",
+    )
+    .unwrap();
+    let out = run_args(
+        &dir,
+        &["init", ".", "--runtimes", "runtime.python3", "--force"],
+        &probe,
+    )
+    .await
+    .unwrap();
+    assert_eq!(greet_handlers(&dir), ["greet.py", "greet.ts"]);
+    assert!(
+        std::fs::read_to_string(&edited)
+            .unwrap()
+            .contains("// mine")
+    );
+    assert!(out.contains("nodes/v1/greet/greet.ts"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn init_with_a_compiled_runtime_writes_only_its_starter() {
+    let probe = every_toolchain_probe();
+    for (runtime, handler) in [
+        ("runtime.go", "greet.go"),
+        ("runtime.rust", "greet.rs"),
+        ("runtime.java", "greet.java"),
+    ] {
+        let dir = fresh_dir(&format!("init-only-{handler}"));
+        let out = run_args(&dir, &["init", ".", "--runtimes", runtime], &probe)
+            .await
+            .unwrap();
+        assert_eq!(greet_handlers(&dir), [handler], "{out}");
+        assert_eq!(enabled_runtimes(&dir), [runtime], "{out}");
+        assert!(!out.contains("runtime.nodejs"), "{out}");
+        run_args(&dir, &["check"], &probe).await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 #[tokio::test]
 async fn check_knows_the_engines_own_nodes() {
     let dir = fresh_dir("system-nodes");

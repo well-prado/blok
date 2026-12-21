@@ -314,6 +314,11 @@ Map<String, Object?> execute(Map<String, dynamic> input, Map<String, dynamic> ct
     ),
 ];
 
+/// Every language's `init` starter: (runtime id, extension, source).
+pub const fn greet_starters() -> &'static [(&'static str, &'static str, &'static str)] {
+    &GREET
+}
+
 /// The `init` starter for the first of `runtimes` (in the user's order) that runs local handlers:
 /// (runtime id, extension, source). `None` when none of them does (e.g. only `runtime.wasi`).
 pub fn greet_starter<'a>(
