@@ -7,13 +7,13 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use async_trait::async_trait;
-use blok_cloud_core::types::InstanceSpec;
+use blok_cloud_core::types::{InstanceSpec, JobSpec};
 use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
 
-use super::{ImageStream, Runtime, Stats};
+use super::{ImageStream, JobRun, Runtime, Stats};
 use crate::control::LogLine;
-use blok_cloud_core::render::{app_network, app_subnet, quadlet};
+use blok_cloud_core::render::{JOB_SLOTS, app_network, app_subnet, job_args, job_subnet, quadlet};
 
 use crate::peer::PeerImages;
 use crate::render::{render_err, shell_line, unit_name};
@@ -103,13 +103,50 @@ fn ensure_id_range(file: &Path) -> Result<()> {
 /// since it would listen on the host, where the firewall drops it.
 async fn create_network(port: u16) -> Result<()> {
     let (name, subnet) = (app_network(port), app_subnet(port));
-    if run(&["podman", "network", "exists", &name]).await.is_ok() {
+    if network_exists(&name).await {
         return Ok(());
     }
+    make_network(&name, &subnet).await
+}
+
+async fn network_exists(name: &str) -> bool {
+    run(&["podman", "network", "exists", name]).await.is_ok()
+}
+
+async fn make_network(name: &str, subnet: &str) -> Result<()> {
     let create = ["podman", "network", "create", "--disable-dns"];
-    let args = ["--opt", "isolate=true", "--subnet", &subnet, &name];
+    let args = ["--opt", "isolate=true", "--subnet", subnet, name];
     run(&[&create[..], &args[..]].concat()).await?;
     Ok(())
+}
+
+/// The network of one job, on the first free subnet: Podman refuses one that is taken.
+async fn create_job_network(name: &str) -> Result<()> {
+    if network_exists(name).await {
+        return Ok(());
+    }
+    let mut last = Ok(());
+    for slot in 0..JOB_SLOTS {
+        last = make_network(name, &job_subnet(slot)).await;
+        match &last {
+            Err(AgentError::Runtime(e)) if e.contains("already used") => {}
+            _ => return last,
+        }
+    }
+    last
+}
+
+/// `status|exit code|finished at` of `podman inspect` → where the job is.
+fn parse_job_state(line: &str) -> Option<JobRun> {
+    let mut parts = line.trim().split('|');
+    let status = parts.next()?;
+    let code = parts.next()?.parse().ok()?;
+    let ended = parts.next().is_some_and(|at| !at.starts_with("0001-"));
+    Some(match status {
+        "running" | "stopping" | "paused" => JobRun::Running,
+        "exited" | "stopped" if ended => JobRun::Exited(code),
+        _ => JobRun::Lost,
+    })
 }
 
 /// Runs `args` and answers its stdout; a non-zero exit is an error carrying stderr.
@@ -383,6 +420,63 @@ impl Runtime for PodmanRuntime {
         });
         Ok(Box::new(out))
     }
+
+    async fn start_job(&self, job: &JobSpec, env_file: &Path) -> Result<()> {
+        check_id("job", &job.id)?;
+        let image = self.ensure_image(&job.image).await?;
+        let args = job_args(job, &image, &env_file.to_string_lossy()).map_err(render_err)?;
+        for file in ["/etc/subuid", "/etc/subgid"] {
+            ensure_id_range(Path::new(file))?;
+        }
+        create_job_network(&format!("blok-{}", job.id)).await?;
+        let args: Vec<&str> = std::iter::once("podman")
+            .chain(args.iter().map(String::as_str))
+            .collect();
+        let started = run(&args).await;
+        // Without a container nothing would remove its network later.
+        if started.is_err() && self.job(&job.id).await?.is_none() {
+            self.remove_job(&job.id).await?;
+        }
+        started.map(drop)
+    }
+
+    async fn job(&self, id: &str) -> Result<Option<JobRun>> {
+        check_id("job", id)?;
+        let name = format!("blok-{id}");
+        if run(&["podman", "container", "exists", &name])
+            .await
+            .is_err()
+        {
+            return Ok(None);
+        }
+        let format = "{{.State.Status}}|{{.State.ExitCode}}|{{.State.FinishedAt}}";
+        let out = run(&["podman", "container", "inspect", "--format", format, &name]).await?;
+        parse_job_state(&out)
+            .map(Some)
+            .ok_or_else(|| AgentError::Runtime(format!("podman inspect {name}: {out:?}")))
+    }
+
+    async fn list_jobs(&self) -> Result<Vec<String>> {
+        let format = "{{index .Labels \"blok.job\"}}";
+        let args = ["podman", "ps", "--all", "--filter", "label=blok.job"];
+        let out = run(&[&args[..], &["--format", format]].concat()).await?;
+        Ok(out
+            .lines()
+            .map(str::trim)
+            .filter(|id| crate::valid_id(id))
+            .map(str::to_owned)
+            .collect())
+    }
+
+    async fn remove_job(&self, id: &str) -> Result<()> {
+        check_id("job", id)?;
+        let name = format!("blok-{id}");
+        run(&["podman", "rm", "--force", "--ignore", "--time", "10", &name]).await?;
+        if network_exists(&name).await {
+            run(&["podman", "network", "rm", &name]).await?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -427,6 +521,22 @@ mod tests {
             "azureuser:100000:65536\ncontainers:2147483647:2147483648\n"
         );
         Ok(())
+    }
+
+    #[test]
+    fn a_job_without_an_end_is_lost() {
+        let at = "2026-12-21 23:00:00.1 +0000 UTC";
+        assert_eq!(
+            parse_job_state("running|0|0001-01-01"),
+            Some(JobRun::Running)
+        );
+        assert_eq!(
+            parse_job_state(&format!("exited|3|{at}\n")),
+            Some(JobRun::Exited(3))
+        );
+        assert_eq!(parse_job_state("exited|0|0001-01-01"), Some(JobRun::Lost));
+        assert_eq!(parse_job_state("created|0|0001-01-01"), Some(JobRun::Lost));
+        assert_eq!(parse_job_state(""), None);
     }
 
     #[test]

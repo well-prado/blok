@@ -9,7 +9,9 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
-use crate::types::{Challenge, EdgeConfig, FirewallConfig, InstanceSpec, Route, WireguardConfig};
+use crate::types::{
+    Challenge, EdgeConfig, FirewallConfig, InstanceSpec, JobSpec, Route, WireguardConfig,
+};
 
 /// The `WireGuard` interface the agent brings up (`wg-quick up blok0`).
 pub const WG_INTERFACE: &str = "blok0";
@@ -155,6 +157,65 @@ pub fn app_subnet(port: u16) -> String {
 /// The Podman network of the instance on `port`.
 pub fn app_network(port: u16) -> String {
     format!("blok-p{port}")
+}
+
+/// How many jobs may have a network at once ([`job_subnet`]).
+pub const JOB_SLOTS: u16 = 256;
+
+/// The `/30` of a job's network, `slot` below [`JOB_SLOTS`]: past the ones of the instances' ports.
+pub fn job_subnet(slot: u16) -> String {
+    app_subnet(14_000 + slot % JOB_SLOTS)
+}
+
+/// The `podman` arguments that start one job in the background, as contained as an instance
+/// ([`quadlet`]): its own network and users, a read-only root, no capability, capped CPU and memory.
+/// Podman stops it after `timeout_secs`. The container stays after it ends, with its exit code and
+/// output, until the agent removes it.
+pub fn job_args(
+    job: &JobSpec,
+    image: &str,
+    env_file_path: &str,
+) -> Result<Vec<String>, RenderError> {
+    let id = check("job id", &job.id, ident)?;
+    let bad = |what: &'static str, value: String| Err(RenderError { what, value });
+    if !(job.cpu.is_finite() && job.cpu > 0.0) || job.mem_mb == 0 || job.timeout_secs == 0 {
+        return bad(
+            "job limits",
+            format!(
+                "cpu {} memMb {} timeoutSecs {}",
+                job.cpu, job.mem_mb, job.timeout_secs
+            ),
+        );
+    }
+    let Some((program, args)) = job.argv.split_first().filter(|(p, _)| !p.is_empty()) else {
+        return bad("job argv", format!("{:?}", job.argv));
+    };
+    if image.starts_with('-') {
+        return bad("job image", image.to_owned());
+    }
+    let mut out: Vec<String> = ["run", "--detach", "--quiet"].map(str::to_owned).to_vec();
+    out.extend([
+        format!("--name=blok-{id}"),
+        format!("--network=blok-{id}"),
+        format!("--label=blok.job={id}"),
+        format!("--label=blok.app={}", check("job app", &job.app, ident)?),
+        format!(
+            "--env-file={}",
+            check("env file path", env_file_path, path_or_ref)?
+        ),
+        format!("--timeout={}", job.timeout_secs),
+        format!("--cpus={}", job.cpu),
+        format!("--memory={}m", job.mem_mb),
+        "--userns=auto:size=65536".into(),
+        "--read-only".into(),
+        "--tmpfs=/tmp".into(),
+        "--cap-drop=ALL".into(),
+        "--security-opt=no-new-privileges".into(),
+        format!("--entrypoint={}", serde_json::json!([program])),
+        check("job image", image, path_or_ref)?.to_owned(),
+    ]);
+    out.extend(args.iter().cloned());
+    Ok(out)
 }
 
 /// The Podman Quadlet unit (`/etc/containers/systemd/blok-<id>.container`) of one instance.

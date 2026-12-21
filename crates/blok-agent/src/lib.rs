@@ -14,6 +14,7 @@ pub mod edge;
 mod error;
 pub mod fsutil;
 pub mod identity;
+pub mod jobs;
 pub mod ledger;
 pub mod mesh;
 pub mod peer;

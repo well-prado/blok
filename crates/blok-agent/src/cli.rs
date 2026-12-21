@@ -12,6 +12,7 @@ use crate::builds::Builder;
 use crate::control::{HttpControl, default_client};
 use crate::edge::{CaddyEdge, Edge, FileEdge};
 use crate::identity::DataDir;
+use crate::jobs::Jobs;
 use crate::ledger::Ledger;
 use crate::mesh::{Mesh, NoopMesh, WgMesh};
 use crate::peer::{PEER_PORT, PeerImages, PeerState, server_config};
@@ -190,14 +191,20 @@ async fn run(args: RunArgs) -> Result<String> {
         dir.root().join("builds"),
         blokctl,
     ));
-    let agent = Arc::new(Agent::new(
+    let jobs = Arc::new(Jobs::new(
+        Arc::clone(&runtime),
+        control.clone(),
+        args.run_dir.join("jobs"),
+    ));
+    let agent = Agent::new(
         &identity.host_id,
         dir.root().to_path_buf(),
         ledger,
         Arc::clone(&reconciler),
         Some(builder),
         control,
-    ));
+    );
+    let agent = Arc::new(agent.with_jobs(jobs));
     let every = Duration::from_secs(args.reconcile_seconds.max(1));
     tokio::spawn(Arc::clone(&reconciler).run(agent.subscribe(), every));
     if !args.no_peer {

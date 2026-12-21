@@ -12,12 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::{AgentError, Result, check_id};
 
 /// One log line answered to a log request.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LogLine {
-    pub at: String,
-    pub stream: String,
-    pub text: String,
-}
+pub use blok_cloud_core::types::OutputLine as LogLine;
 
 /// `GET /agent/v1/certs/:id`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

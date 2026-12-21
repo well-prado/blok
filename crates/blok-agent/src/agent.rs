@@ -13,6 +13,7 @@ use tokio::sync::watch;
 
 use crate::builds::Builder;
 use crate::control::Control;
+use crate::jobs::Jobs;
 use crate::ledger::{Ledger, Stored};
 use crate::reconcile::Reconciler;
 use crate::runtime::now_rfc3339;
@@ -28,6 +29,7 @@ pub struct Agent {
     ledger: Arc<Ledger>,
     reconciler: Arc<Reconciler>,
     builder: Option<Arc<Builder>>,
+    jobs: Option<Arc<Jobs>>,
     control: Arc<dyn Control>,
     config: watch::Sender<Option<HostConfig>>,
     last_error: StdMutex<Option<String>>,
@@ -58,9 +60,27 @@ impl Agent {
             ledger,
             reconciler,
             builder,
+            jobs: None,
             control,
             config,
             last_error: StdMutex::new(None),
+        }
+    }
+
+    /// Runs the config's one-off commands with `jobs`.
+    #[must_use]
+    pub fn with_jobs(mut self, jobs: Arc<Jobs>) -> Self {
+        self.jobs = Some(jobs);
+        self
+    }
+
+    /// Hands the config's builds and jobs on; what already runs is left alone.
+    fn sync_work(&self, cfg: &HostConfig) {
+        if let Some(b) = &self.builder {
+            b.sync(&cfg.builds);
+        }
+        if let Some(j) = &self.jobs {
+            j.sync(&cfg.jobs);
         }
     }
 
@@ -108,6 +128,7 @@ impl Agent {
                 .as_ref()
                 .map(|b| b.statuses())
                 .unwrap_or_default(),
+            jobs: self.jobs.as_ref().map(|j| j.statuses()).unwrap_or_default(),
             error,
         }
     }
@@ -143,9 +164,7 @@ impl Agent {
         }
         let stored = self.ledger.store(&cfg)?;
         if stored == Stored::Newer {
-            if let Some(b) = &self.builder {
-                b.sync(&cfg.builds);
-            }
+            self.sync_work(&cfg);
             self.config.send_replace(Some(cfg));
         }
         Ok(stored)
@@ -164,8 +183,8 @@ impl Agent {
 
     /// Heartbeats forever, one at a time. A failed one is retried after the same interval.
     pub async fn heartbeat_loop(self: Arc<Self>) {
-        if let (Some(b), Some(cfg)) = (&self.builder, self.ledger.current()) {
-            b.sync(&cfg.builds);
+        if let Some(cfg) = self.ledger.current() {
+            self.sync_work(&cfg);
         }
         let mut wait = Duration::ZERO;
         loop {

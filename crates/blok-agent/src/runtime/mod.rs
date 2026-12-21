@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use async_trait::async_trait;
-use blok_cloud_core::types::InstanceSpec;
+use blok_cloud_core::types::{InstanceSpec, JobSpec};
 use tokio::io::AsyncRead;
 
 pub use podman::PodmanRuntime;
@@ -27,6 +27,21 @@ pub struct Stats {
 
 /// An image stream (`podman save` output).
 pub type ImageStream = Box<dyn AsyncRead + Send + Unpin>;
+
+/// Where a job this runtime was given is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobRun {
+    Running,
+    Exited(i32),
+    /// It started and never ended: the host went down under it.
+    Lost,
+}
+
+fn no_jobs<T>() -> Result<T> {
+    Err(crate::AgentError::Runtime(
+        "this runtime runs no one-off commands".into(),
+    ))
+}
 
 /// What the reconciler asks of the place instances run.
 #[async_trait]
@@ -48,6 +63,23 @@ pub trait Runtime: Send + Sync {
     async fn build(&self, dir: &Path, image: &str) -> Result<String>;
     /// The image of `digest` as a `podman save` archive, for a peer.
     async fn save_image(&self, digest: &str) -> Result<ImageStream>;
+
+    /// Starts a one-off command and answers once it runs; its output is read with [`Self::logs`].
+    async fn start_job(&self, _job: &JobSpec, _env_file: &Path) -> Result<()> {
+        no_jobs()
+    }
+    /// Where the job is; `None` when this runtime was never given it (or removed it).
+    async fn job(&self, _id: &str) -> Result<Option<JobRun>> {
+        no_jobs()
+    }
+    /// The jobs this runtime holds, ended ones included.
+    async fn list_jobs(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+    /// Stops the job if it still runs and forgets it, its output included.
+    async fn remove_job(&self, _id: &str) -> Result<()> {
+        no_jobs()
+    }
 }
 
 /// `KEY=VALUE` lines of an env file (as `--env-file` reads them).
