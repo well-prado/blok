@@ -715,16 +715,27 @@ pub fn validate_fields(schema: &JsonSchema, value: Value) -> Result<Value, Vec<(
         .collect())
 }
 
-/// A form's text fields as its body schema types them: `"3"` for an integer is 3, and an empty
-/// input (`""`) for a field that is not text is left out, as if the form never sent it.
+/// A form's text fields as its body schema types them: `"3"` for an integer is 3. An empty input
+/// (`""`) for a field `""` cannot be (not text, or text with a `format` such as a date) means
+/// "no value": `null` when the field's schema admits null, so an edit form can clear it, else
+/// left out, as if the form never sent it (a required one is then reported missing).
 pub fn coerce_form_fields(values: &mut Value, schema: &JsonSchema) {
     if let (Value::Object(map), Some(wanted)) = (&mut *values, &schema.properties) {
         map.retain(|key, val| {
-            let text = wanted
-                .get(key)
-                .and_then(|s| s.schema_type.as_ref())
-                .is_none_or(|t| t.kinds().contains(&"string"));
-            text || val.as_str() != Some("")
+            let Some(field) = wanted.get(key).filter(|_| val.as_str() == Some("")) else {
+                return true;
+            };
+            let kinds = field.schema_type.as_ref().map(SchemaType::kinds);
+            let plain_text =
+                field.format.is_none() && kinds.as_ref().is_none_or(|k| k.contains(&"string"));
+            if plain_text {
+                return true;
+            }
+            let nullable = kinds.is_some_and(|k| k.contains(&"null"));
+            if nullable {
+                *val = Value::Null;
+            }
+            nullable
         });
     }
     coerce_text_fields(values, schema);
@@ -741,8 +752,17 @@ pub fn coerce_text_fields(values: &mut Value, schema: &JsonSchema) {
     }
 }
 
+/// The type a text value is coerced to: the schema's one type, or the one beside `null`.
+fn text_target(shape: &JsonSchema) -> Option<&str> {
+    let kinds = shape.schema_type.as_ref()?.kinds();
+    match kinds.as_slice() {
+        [one] | [one, "null"] | ["null", one] => Some(*one),
+        _ => None,
+    }
+}
+
 fn coerce_text_value(value: &Value, shape: Option<&JsonSchema>) -> Value {
-    let kind = shape.and_then(JsonSchema::single_type);
+    let kind = shape.and_then(text_target);
     if kind == Some("array") {
         let item_shape = shape.and_then(|s| s.items.as_deref());
         let items = match value {
@@ -825,6 +845,40 @@ mod tests {
 
     fn schema(raw: serde_json::Value) -> JsonSchema {
         serde_json::from_value(raw).unwrap_or_default()
+    }
+
+    // BLOK-169: an edit form left an optional number empty and the old value stayed: `""` was
+    // dropped, so the update never saw the field cleared.
+    #[test]
+    fn an_empty_form_input_clears_a_nullable_field_and_drops_another() {
+        let body = schema(json!({
+            "type": "object",
+            "properties": {
+                "amount": { "type": ["number", "null"] },
+                "count": { "type": ["null", "integer"] },
+                "done": { "type": ["boolean", "null"] },
+                "due": { "type": ["string", "null"], "format": "date" },
+                "notes": { "type": ["string", "null"] },
+                "title": { "type": "string" },
+                "qty": { "type": "integer" },
+                "at": { "type": "string", "format": "date" }
+            }
+        }));
+        let mut empty = json!({ "amount": "", "count": "", "done": "", "due": "", "notes": "",
+            "title": "", "qty": "", "at": "" });
+        super::coerce_form_fields(&mut empty, &body);
+        assert_eq!(
+            empty,
+            json!({ "amount": null, "count": null, "done": null, "due": null, "notes": "",
+                "title": "" })
+        );
+        let mut filled = json!({ "amount": "2.5", "count": "3", "done": "true", "qty": "4",
+            "due": "2026-12-21" });
+        super::coerce_form_fields(&mut filled, &body);
+        assert_eq!(
+            filled,
+            json!({ "amount": 2.5, "count": 3, "done": true, "qty": 4, "due": "2026-12-21" })
+        );
     }
 
     // CORE-47: the keywords next to a top-level `anyOf` were skipped, so input outside the

@@ -1,0 +1,295 @@
+{
+  "$id": "https://raw.githubusercontent.com/well-prado/blok/main/schemas/v1/blok.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The project's manifest at its root: its name, the BLOK release it is on, its runtimes and project-wide settings.",
+  "properties": {
+    "$schema": {
+      "description": "The schema this file follows, for editors: the published URL of this schema or a path to a copy (a workflow uses .blok/project-workflow.schema.json, which blokctl writes). BLOK ignores the value.",
+      "type": "string"
+    },
+    "blok": {
+      "description": "The BLOK release the project was created or last upgraded with (3.x.y); blokctl upgrade reads it to show the notes of every release since, and writes it.",
+      "pattern": "^3\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.]+)?$",
+      "type": "string"
+    },
+    "defaults": {
+      "additionalProperties": false,
+      "description": "Project-wide defaults for every http workflow.",
+      "properties": {
+        "httpErrors": {
+          "additionalProperties": {
+            "maximum": 599,
+            "minimum": 100,
+            "type": "integer"
+          },
+          "description": "An error code to the http status it answers with, unless the workflow's trigger.http.errors maps it.",
+          "type": "object"
+        },
+        "response": {
+          "additionalProperties": false,
+          "description": "What every http route answers with.",
+          "properties": {
+            "headers": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Header name to a ${} template.",
+              "type": "object"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "env": {
+      "description": "Process environment variables workflows may read as ${env.NAME}, besides every BLOK_PUBLIC_* variable. Secrets belong in node connections, never here.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "inertia": {
+      "additionalProperties": false,
+      "description": "The page app's settings (blokctl add spa).",
+      "properties": {
+        "encryptHistory": {
+          "description": "Every page is encrypted in the browser's history (a route's encryptHistory wins).",
+          "type": "boolean"
+        },
+        "errorPage": {
+          "description": "The component that renders a failed page or a 404, with { status, error, message } as props.",
+          "type": "string"
+        },
+        "login": {
+          "description": "Where a page route sends a visitor who is not signed in (/login), instead of a 401.",
+          "type": "string"
+        },
+        "share": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Props every page shares (${} templates); a page's own result wins.",
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "isolation": {
+      "description": "What blokctl check does with an import that leaves its node's folder without being declared in uses: warn (the default), strict (fails the check) or off.",
+      "enum": [
+        "warn",
+        "strict",
+        "off"
+      ]
+    },
+    "name": {
+      "description": "The app's name (BLOK Cloud names the app after it).",
+      "type": "string"
+    },
+    "observability": {
+      "additionalProperties": false,
+      "description": "Opt-in observability modules (blokctl obs add).",
+      "properties": {
+        "modules": {
+          "description": "The modules added: metrics, logging, tracing, alerting, dashboards.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "otlpEndpoint": {
+          "description": "Where traces go (OTEL_EXPORTER_OTLP_ENDPOINT wins).",
+          "type": "string"
+        },
+        "stackTier": {
+          "description": "The tier of the stack module.",
+          "enum": [
+            "lite",
+            "full"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "redact": {
+      "description": "Key names the logs and the Studio run API hide, besides password, token, cardNumber and the other defaults (ADR 0030); matched at any depth, ignoring case, _ and -.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "retention": {
+      "additionalProperties": false,
+      "description": "How long serve --workers keeps finished runs, their traces and unused plans (ADR 0029); BLOK_RETENTION_AGE wins.",
+      "properties": {
+        "age": {
+          "description": "<n>d or <n>h, at least 1h (30d when absent), or off to keep everything.",
+          "pattern": "^\\s*([0-9]+[dh]|off)\\s*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "age"
+      ],
+      "type": "object"
+    },
+    "runtimes": {
+      "additionalProperties": false,
+      "description": "The runtimes the project's nodes run on.",
+      "properties": {
+        "customPlugins": {
+          "description": "Runtimes beyond the built-in catalog.",
+          "items": {
+            "description": "A runtime plugin: its id, how BLOK reaches it, and the host binaries it needs.",
+            "properties": {
+              "aliases": {
+                "description": "Other names for the runtime.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "defaultEnabled": {
+                "description": "Enabled in new projects.",
+                "type": "boolean"
+              },
+              "description": {
+                "description": "What it runs.",
+                "type": "string"
+              },
+              "displayName": {
+                "description": "Its name for people.",
+                "type": "string"
+              },
+              "hostRequirements": {
+                "description": "Host binaries it needs: { binary, versionArgs, minVersion?, installHints: { macos, linux, windows, url } }.",
+                "items": {
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "id": {
+                "description": "The runtime id (runtime.<name>).",
+                "type": "string"
+              },
+              "transport": {
+                "description": "{ \"kind\": \"inProcess\" | \"wasiComponent\" } or { \"kind\": \"grpcSidecar\", \"defaultPort\", \"command\" }.",
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "inProcess",
+                      "wasiComponent",
+                      "grpcSidecar"
+                    ]
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "id",
+              "displayName",
+              "description",
+              "transport"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "enabled": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "description": "One enabled runtime.",
+            "properties": {
+              "endpoint": {
+                "description": "A remote gRPC sidecar's address (blokctl runtime add <lang> --endpoint); local handlers need none.",
+                "type": "string"
+              },
+              "options": {
+                "description": "Runtime-specific options.",
+                "type": "object"
+              },
+              "port": {
+                "description": "The sidecar's port.",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "description": "Runtime id (runtime.nodejs, runtime.python3, runtime.go, ...) to its settings; blokctl doctor checks each one's toolchain.",
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "services": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "description": "One service of the project.",
+        "properties": {
+          "path": {
+            "description": "The service's folder, relative to this blok.json, holding its own blok.json.",
+            "type": "string"
+          },
+          "port": {
+            "description": "The port blokctl dev runs it on (the next free one after the root's when absent).",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "public": {
+            "description": "The service gets a public URL on BLOK Cloud; the others are reachable only by the project's own services.",
+            "type": "boolean"
+          },
+          "url": {
+            "description": "Where the service answers when no BLOK_SERVICE_<NAME>_URL says otherwise.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "description": "The project's services (ADR 0038): at a project's root, each one a BLOK app in its own folder that blokctl check, dev and cloud deploy take in turn; in any app, the services its http/request@1 steps call by name.",
+      "type": "object"
+    },
+    "verify": {
+      "description": "What blokctl check does with the workflow verifier's findings (ADR 0041): warn (the default), strict (fails the check) or off.",
+      "enum": [
+        "warn",
+        "strict",
+        "off"
+      ]
+    },
+    "verifyAllow": {
+      "additionalProperties": {
+        "items": {
+          "enum": [
+            "no-undo",
+            "money-guard",
+            "wait-forever",
+            "unreachable"
+          ]
+        },
+        "type": "array"
+      },
+      "description": "Verifier rules a workflow accepts on purpose, by workflow id: { \"workflows/notify@1\": [\"no-undo\"] }.",
+      "type": "object"
+    },
+    "version": {
+      "description": "The app's own version.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "version"
+  ],
+  "title": "BLOK project manifest (blok.json), schema v1",
+  "type": "object"
+}

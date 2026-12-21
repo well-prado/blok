@@ -752,12 +752,14 @@ fn numbers_equal(want: &Value, got: &Value) -> bool {
 }
 
 /// The starter test `blokctl new node` writes beside the starter handler, which answers
-/// `{ "ok": true, "echo": input }`. Written by hand so `node` comes first.
+/// `{ "ok": true, "echo": input }`. Written by hand so `$schema` and `node` come first.
 #[must_use]
 pub fn starter_test(node_id: &str) -> String {
     let node = Value::String(node_id.to_owned());
+    let schema = Value::String(blok_domain::schemas::schema_id_v1("node-test"));
     format!(
         r#"{{
+  "$schema": {schema},
   "node": {node},
   "cases": [
     {{

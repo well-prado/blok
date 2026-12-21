@@ -13,6 +13,24 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **`scripts/acr-build.sh` builds the repository's images in ACR from a `git archive` (CLOUD-78).**
+  `az acr build` at the repository root walks every folder before it applies `.dockerignore`, so it
+  opened `target/` (24 GB) and failed with `[Errno 2] No such file or directory: ./target/release/deps/...`
+  while cargo was writing there. The script sends only the files git tracks at a ref:
+  `scripts/acr-build.sh <registry> blokctl:<tag> [dockerfile] [ref]`.
+- **A blueprint's sign-in page asks for the TOTP code (BLOK-168).** A user with @blok/auth's
+  two-factor sign-in on could not sign in through `/login`: the form had no code field and the
+  error came back as `errors.totp_required`, which the page never showed. The sign-in and sign-up
+  workflows now pass `totpCode` and send `totp_required`/`invalid_totp` back as `errors.totpCode`,
+  and the page then shows the authenticator code field (email and password kept).
+- **An edit page clears an optional field left empty (BLOK-169).** A blueprint's edit form saved
+  through the API's `update` query (`COALESCE(:field, field)`), and an empty number or yes/no input
+  was dropped from the body, so the old value stayed. The page form's optional fields now admit
+  `null`, a form's empty input for a field that is not plain text becomes `null` when its schema
+  admits null (`coerce_form_fields`, also for a text field with a `format`, such as a date, and a
+  `[type, "null"]` field's text is typed as `type`), and the form saves every field through
+  `queries/<r>/save.sql`. The API's `PATCH` still keeps the fields it is not sent.
+
 - **`blokctl cloud deploy` uploads a context ACR can extract from a Mac (CLOUD-105).** The
   upload archive was packed with the system `tar`, so on macOS it could still carry
   `AppleDouble` `._*` files, `.DS_Store` and `LIBARCHIVE.xattr.*` pax records for
@@ -41,6 +59,16 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `.blok-vite.json` and SSR URL when its Vite took over `public/`; stopping it now puts them back.
 
 ### Added
+
+- **`blokctl cloud` drives the panel's API (CLOUD-75).** Signed in (`blokctl cloud login`, or
+  `BLOK_CLOUD_TOKEN` + `BLOK_CLOUD_URL`), the CLI now does from the terminal what the panel does:
+  `cloud ls` (projects), `cloud deploys [app] [--env <name>]`, `cloud rollback <app> <n>`,
+  `cloud promote [app] --to <env> [--n N]`, `cloud env ls|add <name>|rm <name> --yes`,
+  `cloud vars ls|set KEY=VALUE..|unset KEY..` (staged like the Settings page and applied on the
+  next deploy, or now with `--apply`; `--secret` seals each value for the panel's CLI key before
+  it leaves, as `cloud deploy --connections` does), `cloud backups ls|create|restore <backup>|switch <restore>`
+  and `cloud open [app] [--env <name>]` (the app's URL and its panel page). Each prints a short
+  table, or the panel's JSON with `--json`.
 
 - **`serve` reports its next wake (BLOK-136).** When a scale-to-zero platform sets `BLOK_WAKE_URL`
   and `BLOK_WAKE_TOKEN` (BLOK Cloud does for Hibernate apps), `blokctl serve` sends `POST
@@ -174,6 +202,20 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   page: the page stays, the prop is named in `rescuedProps` (Inertia v3) and the error is logged.
 - **The error page renders a 404**, for a path no route or file serves, and gets the shared props
   (`inertia.share`, rendered with the request, `auth` and `env`) like any page.
+- **Frozen v1 schemas for the files an app is written in (BLOK-21).** `schemas/v1/` publishes the
+  JSON Schemas of `blok.json`, a workflow, a node contract and a `<name>.test.json`, each with a
+  versioned `$id` (`https://raw.githubusercontent.com/well-prado/blok/main/schemas/v1/<name>.schema.json`)
+  and a description on every field. `docs/reference/schemas.md` says what may change in them: a
+  minor only adds optional fields, enum values and descriptions, a patch only fixes, anything else
+  is v2. `.blok/project-workflow.schema.json` is now the v1 workflow schema with the project's node
+  ids, so an editor checks every entry kind (conditions, parallel, fail, wait, transaction) and
+  flags a misspelled key. `blokctl init` writes `"$schema"` in `blok.json` (kept when blokctl
+  saves it again) and `blokctl new node` in the contract and the starter test.
+- **Generated reference pages (BLOK-23).** `docs/reference/cli.md` (every command, from the CLI's
+  own definitions) and one page per schema (`blok-json.md`, `workflow.md`, `contract.md`,
+  `node-test.md`) are written by `cargo run -p blok-cli --bin blokctl -- reference`; a test fails
+  when a committed page or schema is stale, and checks that the schemas accept every file the
+  blocks, the standard library and a blueprint app ship.
 
 - **`@blok/notifications` 4.0.0 (ADR 0044, BLOK-86).** Notifications that reach each user on the
   channels they accepted per type: `notifications/send@1` resolves in-app, e-mail, SMS, push and
