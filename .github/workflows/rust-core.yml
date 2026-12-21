@@ -130,7 +130,7 @@ jobs:
         with:
           php-version: "8.4"
           coverage: none
-          tools: none
+          tools: composer
       - uses: erlef/setup-beam@v1
         with:
           otp-version: "28"
@@ -154,7 +154,7 @@ jobs:
         run: |
           set -x
           node --version; bun --version; python3 --version
-          ruby --version; php --version; elixir --version
+          ruby --version; bundle --version; php --version; composer --version; elixir --version
           go version; cargo --version; swift --version
           java -version; javac -version; kotlinc -version
           dotnet --version; dart --version
@@ -164,6 +164,9 @@ jobs:
 
       - name: Ruby, PHP, Elixir, Go, Rust, Swift, Java, Kotlin, C# and Dart workers
         run: cargo test -p blok-triggers --test polyglot_e2e -- --nocapture --test-threads=2
+
+      - name: Third-party packages per language (ADR 0042, every polyglot_deps_<lang> test)
+        run: cargo test -p blok-triggers --test 'polyglot_deps_*' -- --nocapture --test-threads=2
 
       - name: Worker faults (kill, hang, crash) on Node.js, Bun, Python, Go and Rust
         run: cargo test -p blok-triggers --lib worker_faults -- --nocapture

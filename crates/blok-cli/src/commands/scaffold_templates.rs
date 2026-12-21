@@ -69,6 +69,7 @@ end
 const GO: &str =
     "// Node implementation for {ID} (Go persistent worker, built into .blok/build/go/).
 // Standard library plus the worker's own `blok` package; the package clause is rewritten at build time.
+// Another module: `blokctl deps add <node id> github.com/google/uuid@1.6.0` (uses.packages, locks/go/).
 // Database (effects [\"db\"]): res, err := blok.Sql(ctx, \"SELECT ... $1\", v); res.Rows
 // Business errors: return nil, blok.NewError(\"declared_code\", \"message\")
 // Typed from the contract (BLOK-91): `func Execute(input Input, ctx map[string]any) (Output, error)`
@@ -88,6 +89,7 @@ const RUST: &str =
     "// Node implementation for {ID} (Rust persistent worker, built into .blok/build/rust/).
 // In scope without imports: `BlokError::new(code, message)` for declared business errors,
 // `sql(text, json!([v]))` for the database (effects [\"db\"]), and `Ctx` (step_key, attempt, ...).
+// A crate: `blokctl deps add <node id> uuid@1.11` (uses.packages, locks/rust/), then `uuid::Uuid`.
 use serde_json::{Value, json};
 
 pub fn execute(input: Value, _ctx: Ctx) -> Result<Value, BlokError> {
