@@ -1,0 +1,40 @@
+name: Soak
+
+# Two replicas and Postgres under a steady load for hours, on a release build (scripts/soak/soak.mjs,
+# BLOK-57). A hosted runner stops a job after 6 hours, so this is the long check before a release; the
+# 24-hour one runs on a machine of ours with the same script.
+on:
+  workflow_dispatch:
+    inputs:
+      hours: { description: "Hours of load (up to 5)", default: "5" }
+  push:
+    branches: [claude/blok-57]
+
+permissions:
+  contents: read
+
+jobs:
+  soak:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env: { POSTGRES_USER: soak, POSTGRES_PASSWORD: soak, POSTGRES_DB: soak }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -h 127.0.0.1 -U soak" --health-interval 2s --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p blok-cli --bin blokctl
+      - run: node scripts/soak/soak.mjs
+        env:
+          HOURS: ${{ inputs.hours || '5' }}
+          DATABASE_URL: postgres://soak:soak@127.0.0.1:5432/soak
+          BLOKCTL: ${{ github.workspace }}/target/release/blokctl
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: soak, path: soak-out }
