@@ -384,6 +384,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **`ctx.now` in every language (BLOK-189).** The fixed clock of BLOK-162 reaches every handler,
+  not only Node.js, Bun and Python: Ruby, PHP and Elixir read `ctx["now"]`, and the typed ctx of
+  the compiled languages carries it (Go `blok.CtxOf(ctx).Now`, Rust `ctx.now`, Java/Kotlin
+  `Blok.ctx(ctx).now()`, C# `BlokCtx.Of(ctx).Now`, Swift and Dart `Ctx(ctx).now`), so a test
+  file's `"now"` fixes the time of a node and its properties in any language.
 - **An attack suite runs against a real `blokctl serve` in CI** (`crates/blok-cli/tests/attack_e2e.rs`,
   BLOK-37): forged, expired, unsigned, `crit`, `kid`-confused and HS/ES-confused JWTs; SQL
   injection through `db/query@1`, `db/write@1` and `ctx.sql`; path traversal on `public/`, the

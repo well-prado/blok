@@ -23,7 +23,7 @@ separately deployed services.
 ### Protocol (all languages)
 
 - Request, one line on stdin:
-  `{"ctx": {"attempt", "connections", "nodeId", "runId", "stepKey", "stepStarts"}, "id": n, "input": {...}, "module": "<absolute handler path>"}`.
+  `{"ctx": {"attempt", "connections", "nodeId", "now", "runId", "stepKey", "stepStarts", "traceparent"}, "id": n, "input": {...}, "module": "<absolute handler path>"}`.
   `stepKey` is `<runId>:<step path>`, the same on every retry and replay of that step in its run (null
   outside a run's step); `attempt` is 1 on the first try and higher on each retry, of the step or of
   its run (a queue job delivered again after a crash included). `stepStarts` counts the starts of
@@ -32,7 +32,9 @@ separately deployed services.
   every later one 2 or more. A handler passes `stepKey` to an outside service as the idempotency
   key of an effect, and sends an effect whose receiver takes no such key only when `stepStarts` is
   1. The engine reads the count from the run's `started` events only once the run is past its
-  first generation, so a first run pays no read for it.
+  first generation, so a first run pays no read for it. `now` is the time in unix ms: the instant a
+  test file's `"now"` fixes under `blokctl test`, the host clock otherwise. A handler reads it
+  instead of its language's clock, so a test of an expiry or a TOTP code answers the same every day.
   A worker that writes the request's `id` in its frames takes many requests at
   once (Node.js and Bun; Rust while its requests wait on `ctx.sql`); the others
   take one at a time (ADR 0025).
@@ -75,7 +77,7 @@ found by extension.
 `blokctl new node <id> --runtime <lang>` writes these starters and records the
 runtime in `blok.json`. Each compiled worker carries its own small API, generated with it (no package
 to install): `Sql` on the project database (ADR 0020), the shared `BlokError`, and the request's ctx
-typed (`stepKey`, `attempt`, `stepStarts`, `connections`, `traceparent`): Go `blok.CtxOf(ctx)`,
+typed (`stepKey`, `attempt`, `stepStarts`, `connections`, `traceparent`, `now`): Go `blok.CtxOf(ctx)`,
 Java/Kotlin `Blok.ctx(ctx)`, C# `BlokCtx.Of(ctx)`, Swift and Dart `Ctx(ctx)`, Rust `ctx: Ctx`.
 
 ### Types from the contract (BLOK-91)
