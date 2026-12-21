@@ -7,7 +7,9 @@
 //!
 //! The table lives behind an [`arc_swap::ArcSwap`]: [`Proxy::replace_routes`] swaps it whole and
 //! atomically, so a request sees either the old table or the new one, and requests in flight keep
-//! the route they started with. TLS (P1-3), ACME (P1-4) and the `edge` section of `blok.json`
+//! the route they started with. TLS ([`serve_tls`], P1-3) terminates with `rustls`, choosing the
+//! certificate by SNI from a [`CertTable`] swapped the same way ([`TlsCerts::replace`]); a
+//! certificate is checked before it enters the table. ACME (P1-4) and the `edge` section of `blok.json`
 //! (P1-7) build on this crate; nothing from it enters the engine.
 
 mod error;
@@ -16,8 +18,10 @@ mod health;
 mod proxy;
 mod server;
 mod table;
+mod tls;
 
-pub use error::RouterError;
+pub use error::{CertError, RouterError};
 pub use proxy::{BoxError, Proxy, ProxyBody, ProxyConfig};
-pub use server::{serve, serve_until};
+pub use server::{serve, serve_redirect, serve_tls, serve_tls_until, serve_until};
 pub use table::{Route, RouteOptions, RouteTable, Upstream, normalize_host};
+pub use tls::{ALPN_PROTOCOLS, CertEntry, CertTable, TlsCerts};
