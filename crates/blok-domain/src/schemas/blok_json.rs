@@ -1,0 +1,135 @@
+//! The v1 schema of `blok.json`, the project manifest `blokctl` reads (`BlokProjectConfig`).
+
+use serde_json::{Value, json};
+
+use super::{boolean, closed, document, map_of, schema_key, string, strings};
+
+/// The v1 `blok.json` schema.
+pub fn blok_json_v1() -> Value {
+    let mut doc = document(
+        "blok",
+        "BLOK project manifest (blok.json), schema v1",
+        "The project's manifest at its root: its name, the BLOK release it is on, its runtimes \
+         and project-wide settings.",
+    );
+    doc.insert("type".to_owned(), json!("object"));
+    doc.insert("required".to_owned(), json!(["name", "version"]));
+    doc.insert("additionalProperties".to_owned(), json!(false));
+    let mut props = manifest_basics();
+    if let (Some(props), Value::Object(more)) = (props.as_object_mut(), manifest_checks()) {
+        props.extend(more);
+    }
+    doc.insert("properties".to_owned(), props);
+    Value::Object(doc)
+}
+
+fn manifest_basics() -> Value {
+    let headers = map_of(
+        json!({ "type": "string" }),
+        "Header name to a ${} template.",
+    );
+    json!({
+        "$schema": schema_key(),
+        "name": string("The app's name (BLOK Cloud names the app after it)."),
+        "version": string("The app's own version."),
+        "blok": { "type": "string", "pattern": "^3\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.]+)?$", "description": "The BLOK release the project was created or last upgraded with (3.x.y); blokctl upgrade reads it to show the notes of every release since, and writes it." },
+        "runtimes": runtimes(),
+        "observability": closed(
+            "Opt-in observability modules (blokctl obs add).",
+            json!({
+                "modules": strings("The modules added: metrics, logging, tracing, alerting, dashboards."),
+                "stackTier": { "enum": ["lite", "full"], "description": "The tier of the stack module." },
+                "otlpEndpoint": string("Where traces go (OTEL_EXPORTER_OTLP_ENDPOINT wins).")
+            }),
+            &[],
+        ),
+        "defaults": closed(
+            "Project-wide defaults for every http workflow.",
+            json!({
+                "httpErrors": map_of(json!({ "type": "integer", "minimum": 100, "maximum": 599 }), "An error code to the http status it answers with, unless the workflow's trigger.http.errors maps it."),
+                "response": closed("What every http route answers with.", json!({ "headers": headers }), &[])
+            }),
+            &[],
+        ),
+        "inertia": closed(
+            "The page app's settings (blokctl add spa).",
+            json!({
+                "share": map_of(json!({ "type": "string" }), "Props every page shares (${} templates); a page's own result wins."),
+                "errorPage": string("The component that renders a failed page or a 404, with { status, error, message } as props."),
+                "login": string("Where a page route sends a visitor who is not signed in (/login), instead of a 401."),
+                "encryptHistory": boolean("Every page is encrypted in the browser's history (a route's encryptHistory wins).")
+            }),
+            &[],
+        ),
+        "env": strings("Process environment variables workflows may read as ${env.NAME}, besides every BLOK_PUBLIC_* variable. Secrets belong in node connections, never here."),
+        "retention": closed(
+            "How long serve --workers keeps finished runs, their traces and unused plans (ADR 0029); BLOK_RETENTION_AGE wins.",
+            json!({ "age": { "type": "string", "pattern": "^\\s*([0-9]+[dh]|off)\\s*$", "description": "<n>d or <n>h, at least 1h (30d when absent), or off to keep everything." } }),
+            &["age"],
+        ),
+        "redact": strings("Key names the logs and the Studio run API hide, besides password, token, cardNumber and the other defaults (ADR 0030); matched at any depth, ignoring case, _ and -.")
+    })
+}
+
+fn manifest_checks() -> Value {
+    let mode = |what: &str| json!({ "enum": ["warn", "strict", "off"], "description": format!("What blokctl check does with {what}: warn (the default), strict (fails the check) or off.") });
+    json!({
+        "isolation": mode("an import that leaves its node's folder without being declared in uses"),
+        "verify": mode("the workflow verifier's findings (ADR 0041)"),
+        "verifyAllow": map_of(
+            json!({ "type": "array", "items": { "enum": ["no-undo", "money-guard", "wait-forever", "unreachable"] } }),
+            "Verifier rules a workflow accepts on purpose, by workflow id: { \"workflows/notify@1\": [\"no-undo\"] }.",
+        ),
+        "services": map_of(service(), "The project's services (ADR 0038): at a project's root, each one a BLOK app in its own folder that blokctl check, dev and cloud deploy take in turn; in any app, the services its http/request@1 steps call by name.")
+    })
+}
+
+fn service() -> Value {
+    closed(
+        "One service of the project.",
+        json!({
+            "path": string("The service's folder, relative to this blok.json, holding its own blok.json."),
+            "url": string("Where the service answers when no BLOK_SERVICE_<NAME>_URL says otherwise."),
+            "public": boolean("The service gets a public URL on BLOK Cloud; the others are reachable only by the project's own services."),
+            "port": { "type": "integer", "minimum": 0, "maximum": 65535, "description": "The port blokctl dev runs it on (the next free one after the root's when absent)." }
+        }),
+        &[],
+    )
+}
+
+fn runtimes() -> Value {
+    let enabled = closed(
+        "One enabled runtime.",
+        json!({
+            "endpoint": string("A remote gRPC sidecar's address (blokctl runtime add <lang> --endpoint); local handlers need none."),
+            "port": { "type": "integer", "minimum": 0, "maximum": 65535, "description": "The sidecar's port." },
+            "options": { "type": "object", "description": "Runtime-specific options." }
+        }),
+        &[],
+    );
+    closed(
+        "The runtimes the project's nodes run on.",
+        json!({
+            "enabled": map_of(enabled, "Runtime id (runtime.nodejs, runtime.python3, runtime.go, ...) to its settings; blokctl doctor checks each one's toolchain."),
+            "customPlugins": { "type": "array", "items": custom_plugin(), "description": "Runtimes beyond the built-in catalog." }
+        }),
+        &[],
+    )
+}
+
+fn custom_plugin() -> Value {
+    json!({
+        "type": "object",
+        "required": ["id", "displayName", "description", "transport"],
+        "description": "A runtime plugin: its id, how BLOK reaches it, and the host binaries it needs.",
+        "properties": {
+            "id": string("The runtime id (runtime.<name>)."),
+            "displayName": string("Its name for people."),
+            "description": string("What it runs."),
+            "transport": { "type": "object", "required": ["kind"], "description": "{ \"kind\": \"inProcess\" | \"wasiComponent\" } or { \"kind\": \"grpcSidecar\", \"defaultPort\", \"command\" }.", "properties": { "kind": { "enum": ["inProcess", "wasiComponent", "grpcSidecar"] } } },
+            "hostRequirements": { "type": "array", "items": { "type": "object" }, "description": "Host binaries it needs: { binary, versionArgs, minVersion?, installHints: { macos, linux, windows, url } }." },
+            "aliases": strings("Other names for the runtime."),
+            "defaultEnabled": boolean("Enabled in new projects.")
+        }
+    })
+}

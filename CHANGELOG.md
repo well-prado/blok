@@ -164,6 +164,20 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   page: the page stays, the prop is named in `rescuedProps` (Inertia v3) and the error is logged.
 - **The error page renders a 404**, for a path no route or file serves, and gets the shared props
   (`inertia.share`, rendered with the request, `auth` and `env`) like any page.
+- **Frozen v1 schemas for the files an app is written in (BLOK-21).** `schemas/v1/` publishes the
+  JSON Schemas of `blok.json`, a workflow, a node contract and a `<name>.test.json`, each with a
+  versioned `$id` (`https://raw.githubusercontent.com/well-prado/blok/main/schemas/v1/<name>.schema.json`)
+  and a description on every field. `docs/reference/schemas.md` says what may change in them: a
+  minor only adds optional fields, enum values and descriptions, a patch only fixes, anything else
+  is v2. `.blok/project-workflow.schema.json` is now the v1 workflow schema with the project's node
+  ids, so an editor checks every entry kind (conditions, parallel, fail, wait, transaction) and
+  flags a misspelled key. `blokctl init` writes `"$schema"` in `blok.json` (kept when blokctl
+  saves it again) and `blokctl new node` in the contract and the starter test.
+- **Generated reference pages (BLOK-23).** `docs/reference/cli.md` (every command, from the CLI's
+  own definitions) and one page per schema (`blok-json.md`, `workflow.md`, `contract.md`,
+  `node-test.md`) are written by `cargo run -p blok-cli --bin blokctl -- reference`; a test fails
+  when a committed page or schema is stale, and checks that the schemas accept every file the
+  blocks, the standard library and a blueprint app ship.
 
 - **`@blok/notifications` 4.0.0 (ADR 0044, BLOK-86).** Notifications that reach each user on the
   channels they accepted per type: `notifications/send@1` resolves in-app, e-mail, SMS, push and
