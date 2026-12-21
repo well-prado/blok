@@ -344,8 +344,9 @@ impl ImagePlan {
         self.has(PolyLang::Java) || self.has(PolyLang::Kotlin)
     }
 
-    /// Languages whose worker is compiled, each in a build stage of its own (all but Ruby, PHP
-    /// and Elixir, which run their handlers straight from the project).
+    /// Languages whose worker is built, each in a build stage of its own (all but Ruby and PHP,
+    /// which run their handlers straight from the project; Elixir's stage installs its Hex
+    /// packages).
     fn compiled(&self) -> impl Iterator<Item = PolyLang> + '_ {
         self.langs
             .iter()
@@ -369,6 +370,10 @@ const KOTLINC_SETUP: &str = "ARG KOTLIN_VERSION\n\
     \t&& unzip -q /tmp/kotlinc.zip -d /opt && rm /tmp/kotlinc.zip\n\
     ENV PATH=/opt/kotlinc/bin:$PATH\n";
 
+/// The Elixir build stage installs the Hex packages its handlers declare (none: it builds nothing).
+const ELIXIR_SETUP: &str = "RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates elixir \\\n\
+    \t&& rm -rf /var/lib/apt/lists/*\n";
+
 const JDK_ARG: &str = "ARG JDK_IMAGE=eclipse-temurin:21-jdk";
 
 const fn toolchain(lang: PolyLang) -> Toolchain {
@@ -388,7 +393,10 @@ const fn toolchain(lang: PolyLang) -> Toolchain {
             "",
         ),
         PolyLang::Dart => (&["ARG DART_IMAGE=dart:3"], "${DART_IMAGE}", ""),
-        PolyLang::Ruby | PolyLang::Php | PolyLang::Elixir => (&[], "", ""),
+        // The final image's own base and Elixir: Mix.install keys a build by Elixir and ERTS
+        // versions, so packages compiled here load there (ADR 0042).
+        PolyLang::Elixir => (&[], BASE_IMAGE, ELIXIR_SETUP),
+        PolyLang::Ruby | PolyLang::Php => (&[], "", ""),
     };
     Toolchain { args, image, setup }
 }
@@ -1141,13 +1149,24 @@ mod tests {
 
     #[test]
     fn scripted_languages_install_their_interpreter_and_build_nothing() {
-        let df = dockerfile(&["runtime.ruby", "runtime.php", "runtime.elixir"]);
-        assert_eq!(
-            packages(&df),
-            "ca-certificates curl unzip ruby php-cli elixir"
-        );
+        let df = dockerfile(&["runtime.ruby", "runtime.php"]);
+        assert_eq!(packages(&df), "ca-certificates curl unzip ruby php-cli");
         assert!(!df.contains(" AS build-"), "{df}");
         assert!(!df.contains("/blok-dist"), "{df}");
+    }
+
+    #[test]
+    fn elixir_installs_its_packages_on_the_final_images_base() {
+        let df = dockerfile(&["runtime.elixir"]);
+        let build = stage(&df, "build-elixir");
+        assert!(
+            df.contains("FROM debian:trixie-slim AS build-elixir\n"),
+            "{df}"
+        );
+        assert!(build.contains("install -y --no-install-recommends ca-certificates elixir"));
+        assert!(build.contains("RUN blokctl build --lang elixir --out /blok-dist"));
+        assert!(final_stage(&df).contains("COPY --from=build-elixir /blok-dist/ /app/"));
+        assert_eq!(packages(&df), "ca-certificates curl unzip elixir");
     }
 
     #[test]
@@ -1240,8 +1259,8 @@ mod tests {
                 );
             }
         }
-        assert_eq!(df.matches(" AS build-").count(), 7);
-        assert_eq!(df.matches("FROM debian:trixie-slim").count(), 1);
+        assert_eq!(df.matches(" AS build-").count(), 8);
+        assert_eq!(df.matches("FROM debian:trixie-slim").count(), 2);
         assert_eq!(
             packages(&df),
             "ca-certificates curl unzip ruby php-cli elixir openjdk-21-jre-headless"

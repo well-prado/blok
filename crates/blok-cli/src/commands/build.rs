@@ -39,7 +39,7 @@ pub async fn cmd_build(
         let started = Instant::now();
         eprintln!("blok: building the {} worker", lang.runtime_id());
         match workers.launch(*lang).await {
-            Ok(_) if lang.runtime_files().is_empty() => {
+            Ok(_) if lang.runtime_files().is_empty() || !has_build(project_dir, *lang) => {
                 let _ = writeln!(
                     report,
                     "  ✓ {} (interpreted, no build step)",
@@ -116,6 +116,9 @@ fn export_prebuilt(project_dir: &Path, langs: &[PolyLang], out: &Path) -> Result
     for lang in langs {
         let from = poly_build_dir(project_dir, *lang);
         let to = poly_build_dir(out, *lang);
+        if !has_build(project_dir, *lang) {
+            continue;
+        }
         for (src, dst) in worker_roots(*lang, &from, &to)? {
             for rel in lang.runtime_files() {
                 copy_tree(&src.join(rel), &dst.join(rel))?;
@@ -123,6 +126,14 @@ fn export_prebuilt(project_dir: &Path, langs: &[PolyLang], out: &Path) -> Result
         }
     }
     Ok(())
+}
+
+/// Whether `lang` built something to export: Elixir builds only with Hex packages (ADR 0042).
+fn has_build(project_dir: &Path, lang: PolyLang) -> bool {
+    lang.builds_without_packages()
+        || poly_build_dir(project_dir, lang)
+            .join(".blok-hash")
+            .is_file()
 }
 
 /// The directories holding a built worker: the language's build dir itself, or each finished

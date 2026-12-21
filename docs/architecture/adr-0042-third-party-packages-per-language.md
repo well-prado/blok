@@ -182,3 +182,24 @@ without relocking fails `blokctl check`.
    stage acceptable?
 3. Should `blokctl check` refuse packages whose license is not on an allow-list (as `cargo-deny`
    does for BLOK itself), or only report them in `doctor`?
+
+## Implementation notes: Elixir (BLOK-160)
+
+- `crates/blok-triggers/src/polyglot/deps/elixir.rs`: Hex names (`jason`, `phoenix_html`), Mix
+  requirements (`~> 1.4`, `1.4.5`, `>= 1.0.0 and < 2.0.0`, `or`), lock file `mix.lock`.
+- `.blok/build/elixir/` holds `deps.json` (the merged packages, sorted), `mix.lock`, `archives/`
+  (`MIX_ARCHIVES`: Hex itself, which `Mix.install` needs to load a locked Hex dependency even
+  offline) and `mix/` (`MIX_INSTALL_DIR`). `MIX_HOME` and `HEX_HOME` point at
+  `~/.cache/blok/deps/elixir/{mix,hex}`. The fingerprint covers `deps.json`, `mix.lock` and the
+  worker shim; handler edits never reinstall.
+- One shim does every Mix step (`--blok-resolve`, `--blok-install`, `--blok-deps <dir>` before
+  the handler paths), so the build and the worker compute the same `Mix.install` id and the worker
+  finds the build's install. The pool's workers only read it.
+- The lock comes from `locks/elixir/mix.lock`, else from a previous build in the build dir (an
+  image's prebuilt worker), else a fresh resolution that is also written to `locks/elixir/`.
+- `Mix.install` keys an install by Elixir and ERTS version, so the image's `build-elixir` stage
+  runs on the final image's own base (`debian:trixie-slim` + Debian's `elixir`). Packages with C
+  NIFs would also need `build-essential` in that stage; not added yet.
+- With no package declared nothing is written under `.blok/build/elixir/` and the worker's
+  command line is unchanged; `blokctl build --out` exports Elixir only when it has a build
+  (`PolyLang::builds_without_packages`).

@@ -153,6 +153,9 @@ jobs:
       - name: Ruby, PHP, Elixir, Go, Rust, Swift, Java, Kotlin, C# and Dart workers
         run: cargo test -p blok-triggers --test polyglot_e2e -- --nocapture --test-threads=2
 
+      - name: Third-party packages, Elixir (ADR 0042)
+        run: cargo test -p blok-triggers --test polyglot_deps_elixir -- --nocapture
+
       - name: Worker faults (kill, hang, crash) on Node.js, Bun, Python, Go and Rust
         run: cargo test -p blok-triggers --lib worker_faults -- --nocapture
 

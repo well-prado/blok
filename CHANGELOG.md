@@ -11,6 +11,18 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **Elixir handlers use Hex packages (ADR 0042, BLOK-160).** A node declares them in its contract,
+  `"uses": { "packages": { "jason": "~> 1.4" } }` (Hex name, Mix requirement). The Elixir build
+  writes `.blok/build/elixir/deps.json`, installs from `locks/elixir/mix.lock` (resolving and writing
+  it when there is none) into `.blok/build/elixir/mix` with Hex in `archives/` and the download
+  cache in `~/.cache/blok/deps/elixir`, and the worker calls `Mix.install(deps, lockfile: ...)`
+  before loading handlers, offline. `blokctl build --out` ships the install; the `deploy init`
+  image gets a `build-elixir` stage on `debian:trixie-slim` with Debian's Elixir, the same as the
+  final image, so the compiled packages load there. With no package declared the worker starts
+  exactly as before and the stage builds nothing.
+
 ### Fixed
 
 - **`ctx.stepStarts` is 1 for one execution only, on Postgres too (BLOK-101).** A worker that lost

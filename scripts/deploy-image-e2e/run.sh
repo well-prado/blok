@@ -48,12 +48,16 @@ ext_of() {
   esac
 }
 
-# Contract: { lang } in, { lang, db } out, reads the database.
+# Contract: { lang } in, { lang, db } out, reads the database. A language with a third-party
+# package (ADR 0042) declares it, so the image proves the package installs and loads.
 write_contract() {
-  python3 - "$1" <<'PY'
+  python3 - "$1" "$2" <<'PY'
 import json, sys
-path = sys.argv[1]
+path, lang = sys.argv[1], sys.argv[2]
+packages = {"elixir": {"jason": "~> 1.4"}}
 c = json.load(open(path))
+if lang in packages:
+    c["uses"] = {"packages": packages[lang]}
 c["effects"] = ["db.read"]
 c["input"] = {"type": "object", "properties": {"lang": {"type": "string"}}, "required": ["lang"]}
 c["output"] = {
@@ -81,7 +85,7 @@ make_app() {
     cls="$(tr '[:lower:]' '[:upper:]' <<<"${lang:0:1}")${lang:1}"
     find "$dir" -type f ! -name '*.contract.json' -delete
     sed "s/__CLASS__/$cls/" "$HERE/handlers/$lang.$ext" >"$dir/$lang.$ext"
-    write_contract "$dir/$lang.contract.json"
+    write_contract "$dir/$lang.contract.json" "$lang"
     "$BLOKCTL" new workflow "$lang" --method POST --path "/$lang" --node "e2e/$lang@1" >/dev/null
     python3 - "workflows/v1/$lang/$lang.json" "$lang" <<'PY'
 import json, sys
@@ -107,7 +111,7 @@ for line in open("Dockerfile").read().splitlines():
         lines += [
             "COPY .e2e-ca.pem /e2e-ca.pem",
             "RUN mkdir -p /etc/apt/apt.conf.d && echo 'Acquire::https::CAInfo \"/e2e-ca.pem\";' > /etc/apt/apt.conf.d/99e2e-ca",
-            "ENV SSL_CERT_FILE=/e2e-ca.pem CURL_CA_BUNDLE=/e2e-ca.pem CARGO_HTTP_CAINFO=/e2e-ca.pem NODE_EXTRA_CA_CERTS=/e2e-ca.pem",
+            "ENV SSL_CERT_FILE=/e2e-ca.pem CURL_CA_BUNDLE=/e2e-ca.pem CARGO_HTTP_CAINFO=/e2e-ca.pem NODE_EXTRA_CA_CERTS=/e2e-ca.pem HEX_CACERTS_PATH=/e2e-ca.pem",
         ]
 open("Dockerfile", "w").write("\n".join(lines) + "\n")
 PY
