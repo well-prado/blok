@@ -17,6 +17,100 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **A chain of about 40 nested sub-workflow calls no longer aborts the whole server** with a stack overflow (BLOK-53): the engine stops a chain past 16 nested calls with `workflow_too_deep`, failing that run only, and `blokctl` runs its tokio threads on 8 MiB stacks. `each` over 10,000 items, 5 MB step outputs and 16-deep chains run without errors; the times, memory and journal sizes are in [docs/performance/hardening-2026-12.md](docs/performance/hardening-2026-12.md).
 - **`serve` on Postgres no longer starves its own journal behind slow steps** (BLOK-56). A durable step that writes the database holds its transaction's connection while its node runs, and the journal, lease renewals and queues took connections from the same pool: 4 replicas with `BLOK_DB_POOL_MAX=2` and 128 clients on a two-step workflow whose node held 1 s finished **0** runs, every one losing its lease after 25 s. BLOK's own statements now have a pool of their own of a quarter of `BLOK_DB_POOL_MAX` (at least one connection), beside the nodes' read-write and read-only pools of `BLOK_DB_POOL_MAX` each (so a replica opens up to 2.25 × `BLOK_DB_POOL_MAX`, 9 for BLOK Cloud's 4), and `blok_db_pool_*` reports the two read-write pools together. Numbers and limits in [docs/performance/hardening-2026-12.md](docs/performance/hardening-2026-12.md).
 - A step that runs past its contract's `timeoutMs` now answers **504 `timeout`** naming the node, like `worker_lost` answers 503, instead of a bare 500 "The server could not complete the request." (BLOK-49). `crates/blok-cli/tests/worker_faults_e2e.rs` kills, loops and crashes Node.js, Bun and Python workers behind a real `blokctl serve` and checks every answer is declared and the next request is served by a fresh worker; the numbers are in [docs/performance/hardening-2026-12.md](docs/performance/hardening-2026-12.md).
+- **`blokctl upgrade` never loses an edit to an ejected block** (BLOK-38). A file the app deleted
+  or moved is no longer brought back: when the release changed it, its new version goes to
+  `.blok/upgrade/<path>` and it is reported as a conflict. An edited file whose eject copy
+  (`.blok/blocks-base/`) is missing now conflicts as a whole instead of being replaced by the new
+  version. A conflict that leaves a JSON file unparsable no longer stops the upgrade of the
+  blocks after it. Every conflict is listed as `CONFLICT <path>`, and `blokctl upgrade` and
+  `blokctl upgrade block` exit non-zero (`upgrade_conflicts`) while one is left, with everything
+  else already written. An e2e test ejects all 8 blocks at an older release, edits handlers,
+  contracts and workflows, deletes, moves and adds files, upgrades, and checks each edit.
+- **`blokctl init --force` in another language leaves one starter handler** (BLOK-40): the
+  `greet` handler an earlier `init` wrote in another language is removed (one the developer
+  edited stays, with a warning). `init --runtimes runtime.go` (or any compiled language) already
+  wrote only that language's starter; e2e tests now hold both.
+- **`blokctl dev` reloads edits in `schemas/`, `queries/` and `templates/`** (BLOK-39): the engine
+  reads them when it is built, but the watcher only looked at `nodes/` and `workflows/`.
+- **`blokctl dev` idles at a few % of a core on big projects** (BLOK-39): the watcher's full scan
+  now runs at most every 50 times its own duration (250 ms to 2 s), while the 32 files edited
+  last are still checked every 250 ms. At 3000 nodes + 3000 workflows idle CPU went from 17 % to
+  3 %; at 300 + 300 nothing else changes. Numbers and the benchmark script in
+  `docs/architecture/dev-hot-reload-at-scale.md`.
+- **`http/request@1` sends each run's own idempotency key.** Its `idempotencyHeader` carried the
+  step's name alone (`capture`), the same in every run, so a payment provider that honours the key
+  took every run's charge after the first for a repeat: it answered the first charge again and
+  charged nothing. The header now carries `<runId>:<step path>`, as `ctx.stepKey` does in
+  handlers (found by the BLOK-50 replica kill test).
+- **JSON Schema `const` is checked (BLOK-141).** The validator read no `const`, so a `oneOf` of
+  `const` branches matched every branch ("matches more than one allowed schema") and a `const`
+  held nothing. `const` (null included), `uniqueItems`, `minProperties` and `maxProperties` are
+  now checked everywhere a schema is (contracts, `body`/`query` schemas, `validate/schema@1`), and
+  `blokctl check` warns, under "Schemas", about any other keyword in a contract (`not`, `if`,
+  `patternProperties`, ...), which the host does not check.
+- **`"default": null` is a default (BLOK-150).** It was read as no default; an absent field with
+  `"default": null` is now filled in with null.
+- **An `if` reads a missing path as null (BLOK-143).** `${x.list.0} != null` was true on an empty
+  list (a missing value did not equal null) and `${x.list.0.field}` failed the run with
+  `workflow_ref`. In a condition, a path that reads nothing (a missing key, an item past a list's
+  end, a field under a null) is now equal to `null` and unequal to anything else.
+- **`blokctl check` narrows by the `if` in force (BLOK-141, BLOK-145).** A step's `if`, a
+  `conditions` branch and the earlier parts of an `&&` prove a path is there (`!= null`, `==` a
+  value, an ordering, a bare `${flag}`), so a nullable `${x.id}` passes as a string under
+  `${x.id} != null`.
+- **A step reads a step its `if` may skip under the same `if` (BLOK-151).** `blokctl check`
+  refused every read of such a step but an object `result` key's; it now lets one through where
+  the `if` in force implies the skipped step's (the same condition, a stronger `&&`, or a
+  `!= null` test of its output), and in any `== null` / `!= null` test.
+- **`blokctl check` asks a status only for errors a step can raise (BLOK-144).** A contract can
+  name the inputs an error needs, `"errorInputs": { "unknown_timezone": ["timezone"] }`; `time/now`,
+  `time/add`, `time/diff` and `time/format` do, so a step that sets no `timezone` no longer needs a
+  status for `unknown_timezone` (`db/query` and `db/write` declare their `expect` the same way).
+  `blokctl check` refuses an `errorInputs` naming an error or input the contract lacks.
+- OTLP traces: each run execution is now a SERVER span, so trace backends list it as a request (Application Insights `requests`), also when no `traceparent` came in; before, such runs showed only as dependencies.
+
+
+- **A SQLite `BOOLEAN`, `DATE`, `TIME`, `DATETIME` or `TIMESTAMP` column reads back (BLOK-71).**
+  `db/query@1`, `db/write@1 ... RETURNING` and `ctx.sql` failed on such a column with "Any driver
+  does not support the SQLite type", after the statement ran, as a retryable `store_sql_error`: the
+  route answered `202 retrying` forever. sqlx-sqlite 0.9.1 is patched in `crates/vendor/` to read
+  them, a `BOOLEAN` answers `true`/`false` on SQLite as on Postgres, and a value the store cannot
+  read is no longer retried.
+- **`BLOK_CONN_ADMIN__EMAIL` fills connection `admin`, field `email` (BLOK-59).** The alias of a
+  `BLOK_CONN_<ALIAS>__<FIELD>` variable matched only in the exact case, so the upper-case names
+  deploy tools write filled nothing. The alias now matches in any case (`_` for `-`), an
+  all-upper-case field reads in camelCase (`API_KEY` is `apiKey`), the variable joins the fields
+  the connections file holds instead of replacing them, and `blokctl doctor` warns about a
+  `BLOK_CONN_*` variable no workflow binds.
+- **`blokctl node publish` and `node add` print `text/slugify@1 version 1.0.0`, not
+  `text/slugify@1@1.0.0` (BLOK-146).** And `blokctl doctor --reuse` no longer says a handler
+  "calls an HTTP endpoint itself" for words in its comments ("safe across concurrent requests.")
+  or inside other names (`prefetch(`, `forgot(`): `image/transform@1` was flagged for its comment.
+
+- **A retried durable run reads the real cookies (BLOK-148).** The run header stored cookies and
+  credential headers already redacted, so a retry or resume of a workflow reading
+  `${request.cookies.*}` or `${request.headers.*}` saw `"[REDACTED]"`. The journal now keeps the
+  ones the workflow reads while the run is open and redacts them when it ends, as ADR 0030's
+  addendum says for the rest of the input; the Studio shows an open run's ones redacted.
+
+- OTLP traces: each run execution is now a SERVER span, so trace backends list it as a request (Application Insights `requests`), also when no `traceparent` came in; before, such runs showed only as dependencies.
+
+- **A SQLite `BOOLEAN`, `DATE`, `TIME`, `DATETIME` or `TIMESTAMP` column reads back (BLOK-71).**
+  `db/query@1`, `db/write@1 ... RETURNING` and `ctx.sql` failed on such a column with "Any driver
+  does not support the SQLite type", after the statement ran, as a retryable `store_sql_error`: the
+  route answered `202 retrying` forever. sqlx-sqlite 0.9.1 is patched in `crates/vendor/` to read
+  them, a `BOOLEAN` answers `true`/`false` on SQLite as on Postgres, and a value the store cannot
+  read is no longer retried.
+- **`BLOK_CONN_ADMIN__EMAIL` fills connection `admin`, field `email` (BLOK-59).** The alias of a
+  `BLOK_CONN_<ALIAS>__<FIELD>` variable matched only in the exact case, so the upper-case names
+  deploy tools write filled nothing. The alias now matches in any case (`_` for `-`), an
+  all-upper-case field reads in camelCase (`API_KEY` is `apiKey`), the variable joins the fields
+  the connections file holds instead of replacing them, and `blokctl doctor` warns about a
+  `BLOK_CONN_*` variable no workflow binds.
+- **`blokctl node publish` and `node add` print `text/slugify@1 version 1.0.0`, not
+  `text/slugify@1@1.0.0` (BLOK-146).** And `blokctl doctor --reuse` no longer says a handler
+  "calls an HTTP endpoint itself" for words in its comments ("safe across concurrent requests.")
+  or inside other names (`prefetch(`, `forgot(`): `image/transform@1` was flagged for its comment.
 - **`ctx.stepStarts` is 1 for one execution only, on Postgres too (BLOK-101).** A worker that lost
   its lease could append its `started` event after the new holder counted the step's starts (the
   fenced insert read a snapshot under READ COMMITTED and locked nothing), so both sent the step's
@@ -31,30 +125,14 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **`serve` after `dev` shows the built client.** `blokctl dev` set aside the client build's
   `.blok-vite.json` and SSR URL when its Vite took over `public/`; stopping it now puts them back.
 
-### Added
 
-- **Test benches on Postgres (BLOK-155).** `blokctl test --db postgres://..` and `blokctl prove --db` (or `BLOK_TEST_DATABASE_URL`): each test file and property check gets a fresh Postgres database on that server, with the migrations applied, dropped afterwards even when a case fails, so a node of an app whose migrations are written for Postgres only (a ledger) can carry tests, properties and a proof. The login needs CREATEDB.
+- **A retried durable run reads the real cookies (BLOK-148).** The run header stored cookies and
+  credential headers already redacted, so a retry or resume of a workflow reading
+  `${request.cookies.*}` or `${request.headers.*}` saw `"[REDACTED]"`. The journal now keeps the
+  ones the workflow reads while the run is open and redacts them when it ends, as ADR 0030's
+  addendum says for the rest of the input; the Studio shows an open run's ones redacted.
 
-- **Proved nodes (ADR 0043, BLOK-100).** A contract may declare `"proof": { "prover": "lean",
-  "spec": "proofs/Split.lean", "theorems": [..] }`. `blokctl prove` checks the Lean 4 spec in a
-  fresh folder, accepts each theorem only when it rests on Lean's own axioms (a `sorry` or an axiom
-  of the spec's own is refused, and so are `#eval`, `#print` and other commands that could fake the
-  verdict), runs the node's properties on its handler, and writes the receipt to `blok.lock`
-  `"proofs"`; a spec or theorem list that changed since the receipt needs `--update`. `blokctl
-  check` warns when a proved node has no receipt or changed after it.
-
-- **Formal checks of the core (BLOK-101).** `scripts/verify-tla.sh` model-checks durable runs
-  (leases, `started` events, `ctx.stepStarts`, first-write-wins steps) with mutations that must
-  fail; `scripts/verify-kani.sh` runs exhaustive cron checks and Kani proofs of property
-  arithmetic. Each has a project skill (`.claude/skills/verify-durable-runs`,
-  `verify-domain-bounds`).
-- **`blokctl dev --vm` runs the Python worker in the VM too** (BLOK-94), like Node.js and Bun: the
-  VM's image already had the production image's `python3`, from the same steps, and
-  `requirements.txt` now installs there with the image's own pip command into
-  `.blok/vm/python/site-packages`, put on the guest's `PYTHONPATH` (installed again only when the
-  file changes). Python no longer has to be on the host for `dev --vm`. Ruby, PHP, Elixir and the
-  compiled languages still run on the host's toolchains (ADR 0026 addendum).
-
+- OTLP traces: each run execution is now a SERVER span, so trace backends list it as a request (Application Insights `requests`), also when no `traceparent` came in; before, such runs showed only as dependencies.
 - **A ready API in every compiled worker (BLOK-92).** Handlers no longer cast `ctx["sql"]` or declare
   their own error type: Go `blok.Sql(ctx, text, p1, p2)`, `blok.SqlBatch`, `blok.NewError`,
   `blok.CtxOf(ctx)` (`import "blokworker/blok"`); Java and Kotlin `Blok.sql(ctx, text, p1, p2)`,
@@ -98,52 +176,34 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **The error page renders a 404**, for a path no route or file serves, and gets the shared props
   (`inertia.share`, rendered with the request, `auth` and `env`) like any page.
 
-### Changed
+### Security
 
-- **GitHub CI runs a handler in all 13 languages.** A new `Polyglot Workers E2E` job of Rust Core
-  CI installs every toolchain (Node.js, Bun, Python 3, Ruby, PHP, Elixir, Go, Rust, Swift, Java,
-  Kotlin, C#, Dart) and runs the persistent-worker tests on each. Before, a missing toolchain
-  printed `skip <lang>` and passed, so a regression in nine of them reached `main` green.
-  `BLOK_POLYGLOT_REQUIRE=all` (or a comma list such as `go,java,ruby`) turns that skip into a
-  failure naming the language, in `polyglot_e2e`, the worker fault tests and
-  `dev_hot_reload_e2e`.
-- **`blokctl test --properties` counts outputs apart from declared errors, and a test file can narrow
-  the inputs.** A property held only on declared errors (every generated input refused by the node)
-  used to pass; it now fails as "never checked on an output", and the report reads "held on 79 outputs
-  (121 declared errors, 0 discarded)". A test file's `"generate"` JSON schema replaces the contract's
-  `input` schema for the generated inputs, and a test file may hold only `generate` (no `cases`).
-  A node whose effects never touch the project database gets no migrations on its test bench, so it
-  runs in apps whose migrations are written for Postgres only (ADR 0040, PAG-185).
+- **A cross-site write that carries `Basic` credentials next to the cookie is refused.** The
+  cookie guard left alone any request with `Authorization`, but a browser sends the `Basic`
+  credentials it keeps for a site (a staging app behind a password) with another site's form
+  post, so the write went through signed in by the cookie. Only a `Bearer` token lifts the
+  guard now, and a bearer token that fails no longer falls back to the cookie next to it (401).
+- **`http/request@1` refuses internal IPv4 addresses behind the NAT64 prefix** (`64:ff9b::/96`,
+  `64:ff9b:1::/48`): on an IPv6-only host with DNS64, `64:ff9b::a00:5` reaches `10.0.0.5`.
+- **`@blok/webhooks` 3.0.0 and `@blok/notifications` 4.0.0 refuse IPv4-mapped IPv6 URLs.** URL parsing
+  writes `http://[::ffff:169.254.169.254]/` as `[::ffff:a9fe:a9fe]`, which their guard read as a
+  public IPv6 address, so the metadata service, loopback and private ranges were reachable from
+  a host with IPv6. Mapped, compatible and NAT64 addresses are now read by the IPv4 inside.
 
-- **The Swift build stage of `deploy init` is `swift:6.4-trixie`** (was `swift:6.2-bookworm`), the
-  Debian release of the final image (`debian:trixie-slim`), so the Swift run-time libraries the image
-  copies were built against the same system. Override with `--build-arg SWIFT_IMAGE=...`.
 
-- **Go, Java, Kotlin, C# and Elixir workers take many requests at once (BLOK-93, ADR 0025).** Each
-  request runs on its own goroutine, thread (a virtual thread on Java 21+), or BEAM process, and its
-  frames carry its id, so a request waiting on `ctx.sql` no longer holds a worker process: one JVM or
-  .NET process serves what took a pool of them. Module-level state in those handlers must now be safe
-  to share between requests. Python, Ruby, PHP, Swift and Dart still take one at a time.
-- **A body its `"body"` schema refuses answers 422, not 400.** The answer stays
-  `invalid_request` and now carries `fields`, one message per field (`The name field is required.`),
-  which a page app's form shows under each field.
-
-### Upgrade
-
+- **A cross-site write that carries `Basic` credentials next to the cookie is refused.** The
+  cookie guard left alone any request with `Authorization`, but a browser sends the `Basic`
+  credentials it keeps for a site (a staging app behind a password) with another site's form
+  post, so the write went through signed in by the cookie. Only a `Bearer` token lifts the
+  guard now, and a bearer token that fails no longer falls back to the cookie next to it (401).
+- **`http/request@1` refuses internal IPv4 addresses behind the NAT64 prefix** (`64:ff9b::/96`,
+  `64:ff9b:1::/48`): on an IPv6-only host with DNS64, `64:ff9b::a00:5` reaches `10.0.0.5`.
+- **`@blok/webhooks` and `@blok/notifications` 2.3.1 refuse IPv4-mapped IPv6 URLs.** URL parsing
+  writes `http://[::ffff:169.254.169.254]/` as `[::ffff:a9fe:a9fe]`, which their guard read as a
+  public IPv6 address, so the metadata service, loopback and private ranges were reachable from
+  a host with IPv6. Mapped, compatible and NAT64 addresses are now read by the IPv4 inside.
 - A Swift app with a Dockerfile from an older `deploy init`: run `blokctl upgrade` (or
   `blokctl deploy init` again) to get the trixie Swift stage.
-- A client that checked for 400 when a route's `"body"` schema refused the request checks for 422
-  (and can show `fields.<name>`).
-
-### Internal
-
-- **The `deploy init` image is tested per language** (BLOK-89). `scripts/deploy-image-e2e/run.sh`
-  generates an app with one node per language (all 13), each reading Postgres through `ctx.sql`,
-  builds the image `deploy init` writes, serves it against a Postgres container and calls every
-  route. The `Deploy Image E2E` workflow runs it weekly and on pull requests that touch
-  `deploy.rs`, the worker shims or the script.
-
-### Added
 
 - **`@blok/notifications` 4.0.0 (ADR 0044, BLOK-86).** Notifications that reach each user on the
   channels they accepted per type: `notifications/send@1` resolves in-app, e-mail, SMS, push and
@@ -188,19 +248,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `workflows/auth/deliver-code@1` / `deliver-link@1`, which renders the message: add the step
   that sends it.
 
-### Changed
 
-- **Block tables come from migrations (BLOK-58, ADR 0044).** `@blok/billing`, `@blok/notifications`,
-  `@blok/webhooks` and `@blok/teams` 3.0.0 eject `migrations/NNNN_blok_<slug>.sql` (numbered after
-  the app's own) and their `sql` handlers no longer run `CREATE TABLE`: on Postgres a rolled-back
-  first call used to leave the worker believing the table existed. `blokctl run` now applies pending
-  migrations first, like `dev` and `serve`. Block sources live as files under
-  `crates/blok-registry/blocks/<slug>/`.
-- **`@blok/auth`'s tables are migrations** (`migrations/NNNN_blok_auth.sql`,
-  `NNNN_blok_auth_3.sql`); its handlers run no DDL any more, so a refused first sign-in inside a
-  Postgres transaction no longer leaves the worker without tables (BLOK-58).
+- A Swift app with a Dockerfile from an older `deploy init`: run `blokctl upgrade` (or
+  `blokctl deploy init` again) to get the trixie Swift stage.
+- A client that checked for 400 when a route's `"body"` schema refused the request checks for 422
+  (and can show `fields.<name>`).
 
-### Upgrade
 
 - `blokctl upgrade block @blok/notifications` (3.0.0 to 4.0.0) adds
   `migrations/NNNN_blok_notifications_2.sql` (new tables only: `blok_notifications` keeps every
@@ -215,6 +268,136 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   and sessions stay), `auth/issue-session@1` and the `auth/lib@1` module, and no new route. A
   workflow of your own that calls `auth/verify-credentials@1` maps its new errors
   `totp_required` and `invalid_totp` (401) on its trigger, or `blokctl check` refuses it.
+
+
+- **A cross-site write that carries `Basic` credentials next to the cookie is refused.** The
+  cookie guard left alone any request with `Authorization`, but a browser sends the `Basic`
+  credentials it keeps for a site (a staging app behind a password) with another site's form
+  post, so the write went through signed in by the cookie. Only a `Bearer` token lifts the
+  guard now, and a bearer token that fails no longer falls back to the cookie next to it (401).
+- **`http/request@1` refuses internal IPv4 addresses behind the NAT64 prefix** (`64:ff9b::/96`,
+  `64:ff9b:1::/48`): on an IPv6-only host with DNS64, `64:ff9b::a00:5` reaches `10.0.0.5`.
+- **`@blok/webhooks` and `@blok/notifications` 2.3.1 refuse IPv4-mapped IPv6 URLs.** URL parsing
+  writes `http://[::ffff:169.254.169.254]/` as `[::ffff:a9fe:a9fe]`, which their guard read as a
+  public IPv6 address, so the metadata service, loopback and private ranges were reachable from
+  a host with IPv6. Mapped, compatible and NAT64 addresses are now read by the IPv4 inside.
+
+### Added
+
+- **Resilience tests in CI** (BLOK-46, BLOK-47, BLOK-48, BLOK-50): Rust Core CI runs real
+  `blokctl serve --workers` replicas on a private Postgres: a replica killed with SIGKILL in the
+  middle of runs is taken over by the other one, which sends a held keyed call again with the same
+  key and never an unkeyed one (`resilience_replica_kill`); `@blok/queue` with replicas killed
+  mid-job; durable wake-ups and signals raced for by three replicas; Postgres restarted under load.
+  `wakeup_claims` races four store replicas for 400 due wake-ups (each taken once, none lost, the
+  dead replica's runs taken again once), and every `blok-store-sql` Postgres test now runs in CI,
+  not only `sql_conformance`. `scripts/resilience/run.sh replica` runs the new scenario locally.
+- **`webhook/sign@1` signs with a secret per endpoint (BLOK-152).** Standard Webhooks gives every
+  endpoint its own secret: input `secret` signs with the one the app stored for the endpoint (the
+  `key` connection may then be unbound), and `derive: "<endpoint id>"` signs with
+  HMAC-SHA256(key, `webhook-endpoint:<endpoint id>`) and answers it as `secret` (`whsec_<base64>`)
+  to give that receiver. A step without either signs with the connection's key as before.
+
+- **An attack suite runs against a real `blokctl serve` in CI** (`crates/blok-cli/tests/attack_e2e.rs`,
+  BLOK-37): forged, expired, unsigned, `crit`, `kid`-confused and HS/ES-confused JWTs; SQL
+  injection through `db/query@1`, `db/write@1` and `ctx.sql`; path traversal on `public/`, the
+  Studio assets and `@blok/storage` presign keys; SSRF through `http/request@1` (literals,
+  decimal/hex/octal IPv4, mapped IPv6, NAT64, DNS names and redirects); open redirects and
+  header splitting; cross-site cookie writes; oversized, deep and malformed bodies; oversized
+  headers, duplicate `Content-Length` and `Transfer-Encoding` smuggling; MCP batch limits. It
+  boots one server and takes about 2 seconds.
+
+- **`${request.rawBody}` on http routes (BLOK-142).** A webhook route reads the body's exact bytes
+  as text, so a step can check the sender's signature over them (`webhook/verify@1`, the catalog's
+  `*/verify-webhook@1`); `${request.body}` still holds the parsed JSON or form fields (Twilio's
+  `application/x-www-form-urlencoded` included). It enters the run only when the workflow reads it,
+  like `${request.ip}`; a body that is not UTF-8 gets 400 `invalid_request` on such a route; `rawBody`
+  is a default redacted key, so Studio, the logs and an ended run's stored input hide it.
+  `blokctl check` refuses it where a number is needed or a field is read into it.
+- **A step's `"retries"` (BLOK-149).** `"retries": n` on a workflow step lets a durable run retry
+  that step's retryable error at most `n` times; `"retries": 0` fails the run at once, so an http
+  route answers the error now (an OIDC callback that sets cookies) instead of
+  `202 {"status": "retrying"}`. Typed in `.blok/project-workflow.schema.json` (ADR 0028 addendum).
+
+
+
+- **Test benches on Postgres (BLOK-155).** `blokctl test --db postgres://..` and `blokctl prove --db` (or `BLOK_TEST_DATABASE_URL`): each test file and property check gets a fresh Postgres database on that server, with the migrations applied, dropped afterwards even when a case fails, so a node of an app whose migrations are written for Postgres only (a ledger) can carry tests, properties and a proof. The login needs CREATEDB.
+
+- **Proved nodes (ADR 0043, BLOK-100).** A contract may declare `"proof": { "prover": "lean",
+  "spec": "proofs/Split.lean", "theorems": [..] }`. `blokctl prove` checks the Lean 4 spec in a
+  fresh folder, accepts each theorem only when it rests on Lean's own axioms (a `sorry` or an axiom
+  of the spec's own is refused, and so are `#eval`, `#print` and other commands that could fake the
+  verdict), runs the node's properties on its handler, and writes the receipt to `blok.lock`
+  `"proofs"`; a spec or theorem list that changed since the receipt needs `--update`. `blokctl
+  check` warns when a proved node has no receipt or changed after it.
+
+- **Formal checks of the core (BLOK-101).** `scripts/verify-tla.sh` model-checks durable runs
+  (leases, `started` events, `ctx.stepStarts`, first-write-wins steps) with mutations that must
+  fail; `scripts/verify-kani.sh` runs exhaustive cron checks and Kani proofs of property
+  arithmetic. Each has a project skill (`.claude/skills/verify-durable-runs`,
+  `verify-domain-bounds`).
+- **`blokctl dev --vm` runs the Python worker in the VM too** (BLOK-94), like Node.js and Bun: the
+  VM's image already had the production image's `python3`, from the same steps, and
+  `requirements.txt` now installs there with the image's own pip command into
+  `.blok/vm/python/site-packages`, put on the guest's `PYTHONPATH` (installed again only when the
+  file changes). Python no longer has to be on the host for `dev --vm`. Ruby, PHP, Elixir and the
+  compiled languages still run on the host's toolchains (ADR 0026 addendum).
+
+### Upgrade
+
+- Apps with `@blok/webhooks` or `@blok/notifications`: `blokctl upgrade` takes them to 2.3.1.
+
+- A Swift app with a Dockerfile from an older `deploy init`: run `blokctl upgrade` (or
+  `blokctl deploy init` again) to get the trixie Swift stage.
+
+### Changed
+
+- **GitHub CI runs a handler in all 13 languages.** A new `Polyglot Workers E2E` job of Rust Core
+  CI installs every toolchain (Node.js, Bun, Python 3, Ruby, PHP, Elixir, Go, Rust, Swift, Java,
+  Kotlin, C#, Dart) and runs the persistent-worker tests on each. Before, a missing toolchain
+  printed `skip <lang>` and passed, so a regression in nine of them reached `main` green.
+  `BLOK_POLYGLOT_REQUIRE=all` (or a comma list such as `go,java,ruby`) turns that skip into a
+  failure naming the language, in `polyglot_e2e`, the worker fault tests and
+  `dev_hot_reload_e2e`.
+- **`blokctl test --properties` counts outputs apart from declared errors, and a test file can narrow
+  the inputs.** A property held only on declared errors (every generated input refused by the node)
+  used to pass; it now fails as "never checked on an output", and the report reads "held on 79 outputs
+  (121 declared errors, 0 discarded)". A test file's `"generate"` JSON schema replaces the contract's
+  `input` schema for the generated inputs, and a test file may hold only `generate` (no `cases`).
+  A node whose effects never touch the project database gets no migrations on its test bench, so it
+  runs in apps whose migrations are written for Postgres only (ADR 0040, PAG-185).
+
+- **The Swift build stage of `deploy init` is `swift:6.4-trixie`** (was `swift:6.2-bookworm`), the
+  Debian release of the final image (`debian:trixie-slim`), so the Swift run-time libraries the image
+  copies were built against the same system. Override with `--build-arg SWIFT_IMAGE=...`.
+
+- **Go, Java, Kotlin, C# and Elixir workers take many requests at once (BLOK-93, ADR 0025).** Each
+  request runs on its own goroutine, thread (a virtual thread on Java 21+), or BEAM process, and its
+  frames carry its id, so a request waiting on `ctx.sql` no longer holds a worker process: one JVM or
+  .NET process serves what took a pool of them. Module-level state in those handlers must now be safe
+  to share between requests. Python, Ruby, PHP, Swift and Dart still take one at a time.
+- **A body its `"body"` schema refuses answers 422, not 400.** The answer stays
+  `invalid_request` and now carries `fields`, one message per field (`The name field is required.`),
+  which a page app's form shows under each field.
+
+
+- **Block tables come from migrations (BLOK-58, ADR 0044).** `@blok/billing`, `@blok/notifications`,
+  `@blok/webhooks` and `@blok/teams` 3.0.0 eject `migrations/NNNN_blok_<slug>.sql` (numbered after
+  the app's own) and their `sql` handlers no longer run `CREATE TABLE`: on Postgres a rolled-back
+  first call used to leave the worker believing the table existed. `blokctl run` now applies pending
+  migrations first, like `dev` and `serve`. Block sources live as files under
+  `crates/blok-registry/blocks/<slug>/`.
+- **`@blok/auth`'s tables are migrations** (`migrations/NNNN_blok_auth.sql`,
+  `NNNN_blok_auth_3.sql`); its handlers run no DDL any more, so a refused first sign-in inside a
+  Postgres transaction no longer leaves the worker without tables (BLOK-58).
+
+### Internal
+
+- **The `deploy init` image is tested per language** (BLOK-89). `scripts/deploy-image-e2e/run.sh`
+  generates an app with one node per language (all 13), each reading Postgres through `ctx.sql`,
+  builds the image `deploy init` writes, serves it against a Postgres container and calls every
+  route. The `Deploy Image E2E` workflow runs it weekly and on pull requests that touch
+  `deploy.rs`, the worker shims or the script.
 
 ## [3.0.0-beta.10] — 2026-12-20
 

@@ -33,8 +33,8 @@ pub use layer1::{
     verify_lockfile_integrity,
 };
 pub use layer2::{
-    AddBlockReport, BlockFile, BlockTemplate, RemoveBlockReport, UpgradeBlockReport, add_block,
-    remove_block, upgrade_block,
+    AddBlockReport, BlockFile, BlockTemplate, RemoveBlockReport, UPGRADE_PROPOSAL_DIR,
+    UpgradeBlockReport, add_block, remove_block, upgrade_block,
 };
 pub use lockfile::{
     BlockInstallManifest, BlokLockfile, LockedConnector, LockedPackage, LockedProof, PackageKind,

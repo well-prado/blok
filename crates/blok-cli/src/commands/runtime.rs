@@ -12,7 +12,7 @@ use blok_engine::{HostBinaryProbe, RuntimeManager};
 use blok_registry::verify_lockfile_integrity;
 
 use crate::agent_docs::write_project_agent_docs;
-use crate::commands::scaffold_templates::greet_starter;
+use crate::commands::scaffold_templates::{greet_starter, greet_starters};
 use crate::project::{
     BlokProjectConfig, ProjectDefaultsConfig, ProjectObservabilityConfig, cli_io,
     load_project_units, write_dynamic_workflow_schema,
@@ -151,7 +151,7 @@ fn init_project(
         services: BTreeMap::new(),
     }
     .save(project_dir)?;
-    write_starter_files(project_dir, starter)?;
+    write_starter_files(project_dir, starter, &mut warnings)?;
     let loaded = load_project_units(project_dir)?;
     write_dynamic_workflow_schema(project_dir, &loaded.contracts)?;
 
@@ -211,7 +211,10 @@ fn select_runtimes(
 fn write_starter_files(
     project_dir: &Path,
     starter: Option<(&str, &str, &str)>,
+    warnings: &mut Vec<String>,
 ) -> Result<(), BlokError> {
+    let keep = starter.map(|(_, ext, _)| ext);
+    warnings.extend(clear_other_starters(project_dir, keep)?);
     std::fs::write(
         project_dir.join("nodes/v1/greet/greet.contract.json"),
         STARTER_CONTRACT,
@@ -240,6 +243,31 @@ fn write_starter_files(
     )
     .map_err(|e| cli_io("write .gitignore", &e))?;
     write_project_agent_docs(project_dir)
+}
+
+/// Removes the starter handlers an earlier `init` wrote in another language (`init --force`
+/// with other runtimes), so the starter node has one handler. One the developer edited stays,
+/// with a warning naming it.
+fn clear_other_starters(project_dir: &Path, keep: Option<&str>) -> Result<Vec<String>, BlokError> {
+    let mut kept = Vec::new();
+    for (_, ext, source) in greet_starters() {
+        if Some(*ext) == keep {
+            continue;
+        }
+        let rel = format!("nodes/v1/greet/greet.{ext}");
+        let Ok(text) = std::fs::read_to_string(project_dir.join(&rel)) else {
+            continue;
+        };
+        if text == *source {
+            std::fs::remove_file(project_dir.join(&rel))
+                .map_err(|e| cli_io("remove the old starter handler", &e))?;
+        } else {
+            kept.push(format!(
+                "kept {rel} (edited by you): the starter node now has two handlers, delete the one you do not want."
+            ));
+        }
+    }
+    Ok(kept)
 }
 
 /// Lists all pluggable runtimes along with live detection status on the user's computer.
@@ -388,11 +416,18 @@ pub fn cmd_doctor(project_dir: &Path, probe: &dyn HostBinaryProbe) -> Result<Str
         ));
     }
 
+    let mut warnings =
+        crate::commands::engine_loader::stray_connection_env(project_dir, std::env::vars())
+            .join("\n");
+    if !warnings.is_empty() {
+        warnings.push('\n');
+    }
     Ok(format!(
-        "Doctor OK: {} runtime(s) ready, {} contract(s), {} workflow(s), lockfile verified.\n{}",
+        "Doctor OK: {} runtime(s) ready, {} contract(s), {} workflow(s), lockfile verified.\n{}{}",
         readiness.runtimes.len(),
         loaded.contracts.len(),
         loaded.workflows.len(),
+        warnings,
         version_note(&project)
     ))
 }

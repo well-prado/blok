@@ -480,8 +480,32 @@ fn statement_err(err: &sqlx::Error) -> BlokError {
             format!("The statement broke a constraint: {}", db.message()),
             "store.sql",
         ),
+        _ if is_decode(err) => decode_err(err),
         _ => map_sql_err("sql.statement", err),
     }
+}
+
+/// sqlx could not read a value the statement returned: the same row fails the same way on every
+/// try, so a durable run must not retry it (BLOK-71), and the statement may already have written.
+fn is_decode(err: &sqlx::Error) -> bool {
+    matches!(
+        err,
+        sqlx::Error::ColumnDecode { .. }
+            | sqlx::Error::Decode(_)
+            | sqlx::Error::AnyDriverError(_)
+            | sqlx::Error::TypeNotFound { .. }
+            | sqlx::Error::ColumnNotFound(_)
+            | sqlx::Error::ColumnIndexOutOfBounds { .. }
+    )
+}
+
+fn decode_err(err: &sqlx::Error) -> BlokError {
+    BlokError::new(
+        "store_sql_error",
+        format!("SQL store operation \"sql.decode\" failed: {err}"),
+        "store.sql",
+        ErrorCategory::Internal,
+    )
 }
 
 /// JSON parameter → SQL value. `null` is a text-typed NULL; objects and arrays bind as JSON text.
@@ -531,15 +555,23 @@ fn row_to_json(row: &AnyRow) -> Result<Map<String, Value>, BlokError> {
 }
 
 fn cell(row: &AnyRow, idx: usize) -> Result<Value, BlokError> {
-    let decode = |e: sqlx::Error| map_sql_err("sql.decode", &e);
+    let decode = |e: sqlx::Error| decode_err(&e);
     let raw = row.try_get_raw(idx).map_err(decode)?;
     if raw.is_null() {
         return Ok(Value::Null);
     }
     let kind = raw.type_info().kind();
+    // SQLite keeps a `BOOLEAN` column's value as the integer 0 or 1: the column says it is one.
+    let declared_bool = row
+        .columns()
+        .get(idx)
+        .is_some_and(|c| c.type_info().kind() == AnyTypeInfoKind::Bool);
     Ok(match kind {
         AnyTypeInfoKind::Null => Value::Null,
         AnyTypeInfoKind::Bool => json!(row.try_get::<bool, _>(idx).map_err(decode)?),
+        k if k.is_integer() && declared_bool => {
+            json!(row.try_get::<i64, _>(idx).map_err(decode)? != 0)
+        }
         k if k.is_integer() => json!(row.try_get::<i64, _>(idx).map_err(decode)?),
         AnyTypeInfoKind::Real | AnyTypeInfoKind::Double => {
             json!(row.try_get::<f64, _>(idx).map_err(decode)?)
@@ -547,4 +579,22 @@ fn cell(row: &AnyRow, idx: usize) -> Result<Value, BlokError> {
         AnyTypeInfoKind::Blob => json!(row.try_get::<Vec<u8>, _>(idx).map_err(decode)?),
         _ => json!(row.try_get::<String, _>(idx).map_err(decode)?),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::statement_err;
+
+    #[test]
+    fn a_value_sqlx_cannot_read_is_not_retried() {
+        let err = sqlx::Error::ColumnDecode {
+            index: "done".into(),
+            source: "Any driver does not support the SQLite type".into(),
+        };
+        let got = statement_err(&err);
+        assert!(!got.retryable, "{got:?}");
+        assert!(!got.is_retryable_by_kernel(), "{got:?}");
+        let outage = statement_err(&sqlx::Error::PoolTimedOut);
+        assert!(outage.retryable, "an outage is still retried: {outage:?}");
+    }
 }

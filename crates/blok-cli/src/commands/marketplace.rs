@@ -5,10 +5,10 @@ use std::path::Path;
 
 use blok_domain::{BlokError, ErrorCategory};
 use blok_registry::{
-    BlockInstallManifest, BuiltinCatalogFetcher, HttpRegistryClient, HttpRegistryConfig,
-    LocalDirFetcher, PackageFetcher, PackageRef, add_block, block_features, builtin_block_catalog,
-    find_builtin_block, install_package, installed_features, load_publishable_dir, remove_block,
-    upgrade_block, with_features,
+    BlockInstallManifest, BlockTemplate, BuiltinCatalogFetcher, HttpRegistryClient,
+    HttpRegistryConfig, LocalDirFetcher, PackageFetcher, PackageRef, add_block, block_features,
+    builtin_block_catalog, find_builtin_block, install_package, installed_features,
+    load_publishable_dir, remove_block, upgrade_block, with_features,
 };
 
 use crate::commands::scaffold::enable_runtime;
@@ -215,8 +215,35 @@ pub(crate) fn enable_block_runtime<'a>(
     enable_runtime(project_dir, first).then_some(first.as_str())
 }
 
-/// `blokctl upgrade block <@blok/name>` — Layer 2 3-way merge upgrade.
+/// `blokctl upgrade block <@blok/name>` — Layer 2 3-way merge upgrade. Fails with
+/// `upgrade_conflicts` (the report as its message) when files are left for the developer.
 pub fn cmd_upgrade_block(project_dir: &Path, block_name: &str) -> Result<String, BlokError> {
+    let (out, needs_you) = upgrade_one_block(project_dir, block_name)?;
+    if needs_you > 0 {
+        return Err(upgrade_conflicts(&out, needs_you));
+    }
+    Ok(out)
+}
+
+/// The error `blokctl upgrade` ends with when `count` files are left with conflicts.
+pub(crate) fn upgrade_conflicts(report: &str, count: usize) -> BlokError {
+    BlokError::new(
+        "upgrade_conflicts",
+        format!("{report}{count} file(s) left with a conflict (listed above as CONFLICT)."),
+        "cli.upgrade",
+        ErrorCategory::Conflict,
+    )
+    .with_remediation(
+        "Resolve the <<<<<<< markers, merge each new version in .blok/upgrade/ where you moved \
+         the file (then delete it), and run `blokctl check`.",
+    )
+}
+
+/// Upgrades one block: its report, and how many files are left for the developer.
+pub(crate) fn upgrade_one_block(
+    project_dir: &Path,
+    block_name: &str,
+) -> Result<(String, usize), BlokError> {
     let template = find_builtin_block(block_name).ok_or_else(|| {
         BlokError::new(
             "block_not_found",
@@ -232,41 +259,38 @@ pub fn cmd_upgrade_block(project_dir: &Path, block_name: &str) -> Result<String,
     let features = installed_features(&template.slug, installed.files.keys());
     let template = with_features(&template, &installed.adapter, &features)?;
     let report = upgrade_block(project_dir, &template.slug, &template)?;
-    let loaded = load_project_units(project_dir)?;
-    let _ = write_dynamic_workflow_schema(project_dir, &loaded.contracts);
-    let mut out = format!(
-        "Upgraded {} ({} -> {}): {} clean, {} auto-merged, {} conflict(s), {} added.\n",
-        template.name,
-        report.from_version,
-        report.to_version,
-        report.updated_clean.len(),
-        report.merged_auto.len(),
-        report.conflicts.len(),
-        report.added.len()
-    );
+    // A file left with conflict markers does not parse: the schema waits for the next check.
+    if let Ok(loaded) = load_project_units(project_dir) {
+        let _ = write_dynamic_workflow_schema(project_dir, &loaded.contracts);
+    }
+    let mut out = report.summary(&template.name);
     out.push_str(&migrations_note(&report.added));
     let manifest = BlockInstallManifest::load(
         &project_dir.join(format!("blocks/{}.block.json", template.slug)),
     )?;
-    // Blocks before 2.0.0 (ADR 0020) kept their rows in `.blok/blocks.sqlite`; from 2.x they move nothing.
-    let was_before_ctx_sql = report
-        .from_version
-        .split('.')
-        .next()
-        .and_then(|major| major.parse::<u32>().ok())
-        .is_some_and(|major| major < 2);
-    let moved_to_database = was_before_ctx_sql
-        && template
-            .files_for(&manifest.adapter)
-            .iter()
-            .any(|f| f.content.contains("ctx.sql("));
-    if moved_to_database && project_dir.join(".blok/blocks.sqlite").is_file() {
+    if moved_to_database(&report.from_version, &template, &manifest.adapter)
+        && project_dir.join(".blok/blocks.sqlite").is_file()
+    {
         out.push_str(
             "Note: this block now keeps its rows in the project database (blokctl dev: .blok/dev.sqlite, \
              blokctl serve: --db / DATABASE_URL). Rows already in .blok/blocks.sqlite are not copied.\n",
         );
     }
-    Ok(out)
+    Ok((out, report.needs_you()))
+}
+
+/// Blocks before 2.0.0 (ADR 0020) kept their rows in `.blok/blocks.sqlite`; from 2.x they move nothing.
+fn moved_to_database(from_version: &str, template: &BlockTemplate, adapter: &str) -> bool {
+    let was_before_ctx_sql = from_version
+        .split('.')
+        .next()
+        .and_then(|major| major.parse::<u32>().ok())
+        .is_some_and(|major| major < 2);
+    was_before_ctx_sql
+        && template
+            .files_for(adapter)
+            .iter()
+            .any(|f| f.content.contains("ctx.sql("))
 }
 
 /// Names the migrations a block just ejected (its tables, ADR 0044) and when they apply.

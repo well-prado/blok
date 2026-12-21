@@ -1,0 +1,131 @@
+//! What a workflow condition proves when it holds, for the static checker: which paths it shows
+//! are there (not null), and whether one condition implies another (BLOK-141, 145, 151).
+
+use serde_json::Value;
+
+use crate::expr::{Condition, ConditionExpr, ConditionOp, ConditionRhs};
+
+/// The `&&`-joined parts of a condition (the condition itself when it is not a conjunction).
+fn conjuncts(expr: &ConditionExpr) -> Vec<&ConditionExpr> {
+    match expr {
+        ConditionExpr::All(items) => items.iter().flat_map(conjuncts).collect(),
+        other => vec![other],
+    }
+}
+
+/// The paths a condition proves are there (neither missing nor null) when it holds:
+/// `${a.b} != null`, `${a.b} == 'x'`, `${a.b}` (true), `${a.b} > 1`, `!(${a.b} == null)`, each part
+/// of an `&&`, and what every side of an `||` proves.
+pub(crate) fn proven_present(expr: &ConditionExpr) -> Vec<Vec<String>> {
+    match expr {
+        ConditionExpr::Compare(_, cmp) => compare_proves(cmp),
+        ConditionExpr::Not(inner) => match inner.as_ref() {
+            ConditionExpr::Compare(_, cmp)
+                if cmp.op == Some(ConditionOp::Eq)
+                    && cmp.right == Some(ConditionRhs::Value(Value::Null)) =>
+            {
+                vec![cmp.left.clone()]
+            }
+            ConditionExpr::Not(twice) => proven_present(twice),
+            _ => Vec::new(),
+        },
+        ConditionExpr::All(items) => items.iter().flat_map(proven_present).collect(),
+        ConditionExpr::Any(items) => {
+            let mut sides = items.iter().map(proven_present);
+            let first = sides.next().unwrap_or_default();
+            sides.fold(first, |kept, side| {
+                kept.into_iter().filter(|p| side.contains(p)).collect()
+            })
+        }
+    }
+}
+
+fn compare_proves(cmp: &Condition) -> Vec<Vec<String>> {
+    let Some(op) = cmp.op else {
+        return vec![cmp.left.clone()];
+    };
+    let mut out = Vec::new();
+    match (op, cmp.right.as_ref()) {
+        (ConditionOp::Ne, Some(ConditionRhs::Value(Value::Null))) => out.push(cmp.left.clone()),
+        (ConditionOp::Eq, Some(ConditionRhs::Value(v))) if !v.is_null() => {
+            out.push(cmp.left.clone());
+        }
+        (op, right) if op.is_ordered() => {
+            out.push(cmp.left.clone());
+            if let Some(ConditionRhs::Path(path)) = right {
+                out.push(path.clone());
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// The same condition, whatever its spacing.
+fn same(a: &ConditionExpr, b: &ConditionExpr) -> bool {
+    match (a, b) {
+        (ConditionExpr::Compare(_, x), ConditionExpr::Compare(_, y)) => x == y,
+        (ConditionExpr::Not(x), ConditionExpr::Not(y)) => same(x, y),
+        (ConditionExpr::All(xs), ConditionExpr::All(ys))
+        | (ConditionExpr::Any(xs), ConditionExpr::Any(ys)) => {
+            xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| same(x, y))
+        }
+        _ => false,
+    }
+}
+
+/// Whether `facts` (conditions known to hold) imply `goal`: each part of `goal`'s `&&` is one of
+/// the facts' parts, or a `!= null` test of a path the facts prove is there. Conservative: anything it cannot see is not implied.
+pub(crate) fn implies(facts: &[ConditionExpr], goal: &ConditionExpr) -> bool {
+    let known: Vec<&ConditionExpr> = facts.iter().flat_map(conjuncts).collect();
+    let present: Vec<Vec<String>> = facts.iter().flat_map(proven_present).collect();
+    conjuncts(goal).into_iter().all(|part| {
+        known.iter().any(|fact| same(fact, part))
+            || matches!(part, ConditionExpr::Compare(_, cmp)
+                if cmp.op == Some(ConditionOp::Ne)
+                    && cmp.right == Some(ConditionRhs::Value(Value::Null))
+                    && present.contains(&cmp.left))
+    })
+}
+
+/// Strips `null` from what a schema allows: its `type` list, or a `null` member of its
+/// `anyOf`/`oneOf`.
+pub(crate) fn strip_null(schema: &mut crate::schema::JsonSchema) {
+    use crate::schema::SchemaType;
+    if let Some(SchemaType::Multiple(kinds)) = &mut schema.schema_type {
+        kinds.retain(|k| k != "null");
+        if let [only] = kinds.as_slice() {
+            schema.schema_type = Some(SchemaType::Single(only.clone()));
+        }
+    }
+    for members in [&mut schema.any_of, &mut schema.one_of]
+        .into_iter()
+        .flatten()
+    {
+        members.retain(|m| m.kinds().is_none_or(|k| k != ["null"]));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{implies, proven_present};
+    use crate::expr::parse_condition;
+
+    fn cond(text: &str) -> crate::expr::ConditionExpr {
+        parse_condition(text).unwrap_or(crate::expr::ConditionExpr::All(Vec::new()))
+    }
+
+    #[test]
+    fn a_condition_proves_what_every_way_it_holds_needs() {
+        let paths = |t: &str| proven_present(&cond(t));
+        let ab = vec!["a".to_owned(), "b".to_owned()];
+        assert_eq!(paths("${a.b} != null"), vec![ab.clone()]);
+        assert_eq!(paths("${a.b} == null"), Vec::<Vec<String>>::new());
+        assert_eq!(paths("${a.b} != 'x'"), Vec::<Vec<String>>::new());
+        assert_eq!(paths("(${a.b} > 1 && ${c}) || ${a.b} < 0"), vec![ab]);
+        assert!(implies(&[cond("${x}  &&  ${y} == 1")], &cond("${y} == 1")));
+        assert!(implies(&[cond("${a.b} == 'x'")], &cond("${a.b} != null")));
+        assert!(!implies(&[cond("${x} || ${y}")], &cond("${x}")));
+        assert!(!implies(&[], &cond("${x}")));
+    }
+}

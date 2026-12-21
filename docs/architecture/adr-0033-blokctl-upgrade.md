@@ -31,7 +31,11 @@ redoing each step by hand, so they drifted several releases behind and missed st
    that in a `### Upgrade` section.
 3. **Ejected code.** Every `@blok/*` block whose files differ from this release's goes through
    `upgrade block`; every connector in `blok.lock` whose catalog version moved goes through
-   `upgrade connector` (one catalog fetch; `--skip-connectors` leaves them).
+   `upgrade connector` (one catalog fetch; `--skip-connectors` leaves them). A file the app
+   deleted or moved is never brought back: when the release changed it, its new version goes
+   to `.blok/upgrade/<path>` and it is reported as a conflict; an edited file whose eject copy
+   (`.blok/blocks-base/`) is missing conflicts as a whole instead of being replaced. A conflict
+   in one block never stops the others (BLOK-38).
 4. **Generated files.** `AGENTS.md`, `CLAUDE.md` and the `deploy init` files are *managed*: when
    `blokctl` writes one it keeps a copy in `.blok/managed-base/<path>`, and `deploy init` keeps
    its flags in `.blok/deploy.json`. The upgrade renders each again and merges it like a block
@@ -40,7 +44,10 @@ redoing each step by hand, so they drifted several releases behind and missed st
    version is written to `.blok/upgrade/<path>` to merge by hand and the file is not touched.
 5. **Packages.** The `@blokjs/*` ranges this release's `add spa` writes are set in the app's
    `package.json` and `client/package.json` where they differ, in place (key order kept).
-6. **Record and check.** `blok.json` gets the new `"blok"`, then `blokctl check` runs.
+6. **Record and check.** `blok.json` gets the new `"blok"`, then `blokctl check` runs. When
+   files are left with conflict markers, or a block file the app removed has a new version in
+   `.blok/upgrade/`, the upgrade lists each as `CONFLICT <path>` and exits non-zero
+   (`upgrade_conflicts`), like `git merge`; everything else is already written.
 
 `--check` reports all of it (with the newer release's notes, read from its tag's changelog) and
 writes nothing. `blokctl doctor` notes a project whose `"blok"` differs from the binary.
