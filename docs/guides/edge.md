@@ -9,7 +9,8 @@ upgrades without dropping a request. It comes in two forms:
 - **In front of several apps:** `blokctl edge --config edge.json` is one process serving many
   apps by hostname, configured by a file it watches.
 
-Both are built on the `blok-router` crate; nothing of it enters the engine.
+Both are built on the `blok-router` crate; nothing of it enters the engine. Operating it (upgrade, crash,
+backup and restore, a renewal that fails) is in the [runbook](../runbooks/edge.md).
 
 ## One app: `blok.json` `"edge"`
 
