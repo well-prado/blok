@@ -57,6 +57,23 @@ pub fn openapi_document(
     doc
 }
 
+/// The trigger's own `body` schema, else the shape the steps' reads give the body; none without
+/// fields.
+fn request_body<'a>(
+    http: &'a blok_domain::HttpTrigger,
+    shape: Option<&'a WorkflowShape>,
+) -> Option<&'a JsonSchema> {
+    let inferred = || {
+        shape
+            .and_then(|s| s.request.properties.as_ref())
+            .and_then(|p| p.get("body"))
+    };
+    http.body
+        .as_ref()
+        .or_else(inferred)
+        .filter(|b| has_fields(b))
+}
+
 fn build_operation(
     id: &str,
     wf: &Workflow,
@@ -76,12 +93,7 @@ fn build_operation(
         op.insert("parameters".to_owned(), Value::Array(params));
     }
 
-    let inferred = shape
-        .and_then(|s| s.request.properties.as_ref())
-        .and_then(|p| p.get("body"));
-    if let Some(body_schema) = http.body.as_ref().or(inferred)
-        && has_fields(body_schema)
-    {
+    if let Some(body_schema) = request_body(http, shape) {
         op.insert(
             "requestBody".to_owned(),
             json!({

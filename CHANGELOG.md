@@ -21,6 +21,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   Found by the new TLA+ model of durable runs (`verify/tla`, `scripts/verify-tla.sh`).
 
 - OTLP traces: each run execution is now a SERVER span, so trace backends list it as a request (Application Insights `requests`), also when no `traceparent` came in; before, such runs showed only as dependencies.
+- **`blokctl dev` and Safari.** Dev on plain `http://localhost` drops `Secure` from the cookies it
+  sets (Safari refuses a Secure cookie there, so a page app could not sign in); a
+  `SameSite=None` cookie keeps it, and `serve` is unchanged.
+- **`serve` after `dev` shows the built client.** `blokctl dev` set aside the client build's
+  `.blok-vite.json` and SSR URL when its Vite took over `public/`; stopping it now puts them back.
 
 ### Added
 
@@ -68,6 +73,26 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `Input.fromJson(input)` (importing `.blok/types/dart/<node>/types.dart`); PHP, Ruby and Elixir get
   PHPStan array shapes, RBS and typespecs. A handler that already declares an `Input` of its own
   builds as before.
+- **A page app blueprint signs in and serves its resources as pages.** `blokctl new <app>
+  --blueprint saas|internal-tool` now also writes `/login`, `/signup` and `POST /logout` (the session
+  in the `blok_session` cookie, `inertia.login` in blok.json, the history cleared on sign-out) and,
+  for each resource, the pages `/app/<r>` (a page of rows at a time), `/app/<r>/new` and
+  `/app/<r>/:id/edit` with the routes their forms post to, all on the built-in nodes and the
+  resource's queries (`workflows/v1/<r>/page-*`, React pages in `client/src/pages/`).
+- **A form's text is typed by the `"body"` schema.** `"3"` for an integer is 3, `true`/`false`
+  are booleans, and an empty input for a field that is not text counts as left out; a refused page
+  form goes back with `The title field is required.` under each field.
+- **Precognition.** A request with `Precognition: true` (Inertia's `<Form validate>`, Laravel
+  Precognition clients) is checked against the route's `body` schema without running the workflow:
+  204 with `Precognition-Success: true`, or 422 with `errors` (only the fields named in
+  `Precognition-Validate-Only`, when sent).
+- **`encryptHistory` and `clearHistory`.** `"response": { "encryptHistory": true }` keeps a page
+  encrypted in the browser's history (blok.json `inertia.encryptHistory` for every page), and
+  `"clearHistory": true` (next to a `redirect`, as on a sign-out) clears it on the next page.
+- **`rescuedProps`.** A deferred prop whose step fails no longer replaces the page with the error
+  page: the page stays, the prop is named in `rescuedProps` (Inertia v3) and the error is logged.
+- **The error page renders a 404**, for a path no route or file serves, and gets the shared props
+  (`inertia.share`, rendered with the request, `auth` and `env`) like any page.
 
 ### Changed
 
@@ -95,11 +120,16 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   frames carry its id, so a request waiting on `ctx.sql` no longer holds a worker process: one JVM or
   .NET process serves what took a pool of them. Module-level state in those handlers must now be safe
   to share between requests. Python, Ruby, PHP, Swift and Dart still take one at a time.
+- **A body its `"body"` schema refuses answers 422, not 400.** The answer stays
+  `invalid_request` and now carries `fields`, one message per field (`The name field is required.`),
+  which a page app's form shows under each field.
 
 ### Upgrade
 
 - A Swift app with a Dockerfile from an older `deploy init`: run `blokctl upgrade` (or
   `blokctl deploy init` again) to get the trixie Swift stage.
+- A client that checked for 400 when a route's `"body"` schema refused the request checks for 422
+  (and can show `fields.<name>`).
 
 ### Internal
 

@@ -78,6 +78,9 @@ pub struct ProjectInertiaConfig {
     /// Where a page route sends a visitor who is not signed in (`/login`), instead of a 401.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login: Option<String>,
+    /// Every page is encrypted in the browser's history (a route's `encryptHistory` wins).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub encrypt_history: bool,
 }
 
 impl ProjectInertiaConfig {
@@ -587,6 +590,8 @@ fn response_schema() -> Value {
                 "type": "string",
                 "description": "A path on this site to send the browser to instead (\"/orders/${order.id}\"): 302, or 303 after PUT, PATCH or DELETE."
             },
+            "encryptHistory": { "type": "boolean", "description": "Inertia encrypts this page in the browser's history (over blok.json inertia.encryptHistory)." },
+            "clearHistory": { "type": "boolean", "description": "The client drops its encrypted history (a logout): on this page, or with redirect or location, on the next one." },
             "location": {
                 "type": "string",
                 "description": "A URL to load as a full page, off this site too (a payment page, an OAuth provider): an Inertia visit gets 409 with X-Inertia-Location, anything else 302 (303 after PUT, PATCH or DELETE). Never fill it from the request."
