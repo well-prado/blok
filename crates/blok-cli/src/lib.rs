@@ -367,6 +367,17 @@ pub enum Command {
         #[arg(long)]
         once: bool,
     },
+    /// Write the generated reference of the BLOK repository: `schemas/v1/*.schema.json` and
+    /// `docs/reference/*.md` (this command reference from the CLI itself, one page per schema).
+    #[command(hide = true)]
+    Reference {
+        /// The repository's root, holding `schemas/` and `docs/` (default: `--cwd`).
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Write nothing; fail when a committed file differs from what this would write.
+        #[arg(long)]
+        check: bool,
+    },
 }
 
 /// `blokctl upgrade` flags (the whole project; see `commands::upgrade`).
@@ -461,7 +472,9 @@ pub enum MigrateAction {
 
 #[derive(Debug, Subcommand)]
 pub enum ObsAction {
+    /// The observability modules and which of them the project has.
     List,
+    /// Add a module to `blok.json` and write its files.
     Add {
         /// Module id: `metrics`, `logging`, `tracing`, `alerting`, `dashboards`, or `stack`.
         module: String,
@@ -475,9 +488,12 @@ pub enum ObsAction {
         #[arg(long, default_value_t = 3000)]
         port: u16,
     },
+    /// Take a module out of `blok.json` and remove its generated files.
     Remove {
+        /// The module to remove.
         module: String,
     },
+    /// The active modules and their configured endpoints.
     Status,
 }
 
@@ -637,14 +653,19 @@ pub enum BlueprintsAction {
 
 #[derive(Debug, Subcommand)]
 pub enum BlocksAction {
+    /// The official ejectable blocks (`@blok/auth`, `@blok/billing`, ...).
     List,
 }
 
 #[derive(Debug, Subcommand)]
 pub enum RuntimeAction {
+    /// Every pluggable runtime and whether this machine has its toolchain.
     List,
+    /// Enable a runtime in `blok.json`, after checking its toolchain on this machine.
     Add {
+        /// Runtime id or alias (`go`, `runtime.python3`, ...).
         runtime: String,
+        /// Enable it even when its toolchain is missing here.
         #[arg(long)]
         allow_missing: bool,
         /// Optional gRPC sidecar endpoint URL (e.g. `http://127.0.0.1:9001`).
@@ -654,7 +675,9 @@ pub enum RuntimeAction {
         #[arg(long)]
         port: Option<u16>,
     },
+    /// Disable a runtime in `blok.json`.
     Remove {
+        /// Runtime id or alias.
         runtime: String,
     },
 }
@@ -729,21 +752,30 @@ pub enum NodeAction {
 
 #[derive(Debug, Subcommand)]
 pub enum BlockAddTarget {
+    /// An official block (`@blok/auth`, ...): its nodes, workflows and migrations, pinned in
+    /// `blok.lock`.
     Block {
+        /// The block's name (`@blok/auth`).
         name: String,
+        /// The storage adapter its nodes use: `memory`, `sql` (the project database) or, where
+        /// the block has it, `drizzle`.
         #[arg(long = "db", default_value = "memory")]
         adapter: String,
         /// Optional parts of the block, e.g. `--with code,magic-link,api-keys,totp` for @blok/auth.
         #[arg(long = "with", value_delimiter = ',')]
         with: Vec<String>,
+        /// Overwrite files that already exist.
         #[arg(long)]
         force: bool,
     },
     /// A catalog connector, `name` or `name@version`.
     Connector {
+        /// The connector, `name` or `name@version`.
         spec: String,
+        /// A catalog folder or git URL instead of the official catalog.
         #[arg(long)]
         from: Option<String>,
+        /// Overwrite files that already exist.
         #[arg(long)]
         force: bool,
     },
@@ -766,11 +798,16 @@ pub enum BlockAddTarget {
 
 #[derive(Debug, Subcommand)]
 pub enum BlockTarget {
+    /// Upgrade one ejected block, 3-way merging the app's edits.
     Block {
+        /// The block's name (`@blok/auth`).
         name: String,
     },
+    /// Upgrade one connector, 3-way merging the app's edits.
     Connector {
+        /// The connector, `name` or `name@version`.
         spec: String,
+        /// A catalog folder or git URL instead of the official catalog.
         #[arg(long)]
         from: Option<String>,
     },
@@ -778,13 +815,19 @@ pub enum BlockTarget {
 
 #[derive(Debug, Subcommand)]
 pub enum BlockRemoveTarget {
+    /// Remove an ejected block; files the app edited are kept without `--force`.
     Block {
+        /// The block's name (`@blok/auth`).
         name: String,
+        /// Remove files the app edited too.
         #[arg(long)]
         force: bool,
     },
+    /// Remove a connector; files the app edited are kept without `--force`.
     Connector {
+        /// The connector's name.
         name: String,
+        /// Remove files the app edited too.
         #[arg(long)]
         force: bool,
     },
@@ -792,15 +835,22 @@ pub enum BlockRemoveTarget {
 
 #[derive(Debug, Subcommand)]
 pub enum ConnectionAction {
+    /// Store a connection in `.blok/connections.secret.json` (gitignored).
     Add {
+        /// The provider (`stripe`, `slack`, `sql`, ...).
         provider: String,
+        /// The connection's name, which a step's `connect` or a node's handle refers to.
         #[arg(long)]
         name: String,
+        /// One field, `key=value`; repeat for more.
         #[arg(long = "field")]
         fields: Vec<String>,
     },
+    /// The stored connections, without their values.
     List,
+    /// Delete a stored connection.
     Remove {
+        /// The connection's name.
         name: String,
     },
 }
@@ -852,8 +902,10 @@ pub async fn execute_cli(
         Command::New { .. } | Command::Blueprints { .. } => scaffold(dir, cli.command, probe).await,
         Command::Runtime { action } => dispatch_runtime(dir, action, probe),
         Command::Doctor { reuse, json } => dispatch_doctor(dir, reuse, json, probe),
-        Command::Check => cmd_check(dir).await,
-        Command::Openapi { out } => cmd_openapi(dir, out.as_deref()),
+        Command::Check
+        | Command::Openapi { .. }
+        | Command::Reference { .. }
+        | Command::Monitor { .. } => dispatch_tools(dir, cli.command).await,
         Command::Install { .. } | Command::Publish { .. } => {
             dispatch_registry(dir, cli.command).await
         }
@@ -890,6 +942,16 @@ pub async fn execute_cli(
         ),
         Command::Cloud { action } => dispatch_cloud(dir, action).await,
         Command::Obs { action } => dispatch_obs(dir, action),
+    }
+}
+
+/// The commands that read the project (or a server) and write a report.
+async fn dispatch_tools(dir: &Path, command: Command) -> Result<String, BlokError> {
+    match command {
+        Command::Openapi { out } => cmd_openapi(dir, out.as_deref()),
+        Command::Reference { out, check } => {
+            commands::reference::cmd_reference(out.as_deref().unwrap_or(dir), check)
+        }
         Command::Monitor {
             host,
             token,
@@ -904,6 +966,7 @@ pub async fn execute_cli(
             })
             .await
         }
+        _ => cmd_check(dir).await,
     }
 }
 
