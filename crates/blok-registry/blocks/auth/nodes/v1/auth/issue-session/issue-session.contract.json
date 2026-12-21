@@ -5,13 +5,13 @@
     "type": "object",
     "properties": {
       "userId": {
-        "type": "string",
-        "description": "The verified user's id (blok_auth_users.id)."
+        "type": ["string", "null"],
+        "description": "The verified user's id (blok_auth_users.id); null to find the user by email."
       },
       "email": {
-        "type": "string",
+        "type": ["string", "null"],
         "format": "email",
-        "description": "Or the verified e-mail."
+        "description": "Or the verified e-mail, used when userId is null or absent (by id, else by e-mail)."
       },
       "createIfMissing": {
         "type": "boolean",

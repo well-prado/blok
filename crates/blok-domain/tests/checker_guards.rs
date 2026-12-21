@@ -27,6 +27,13 @@ fn lookup(id: &str) -> Option<NodeShape> {
                 "properties": { "id": { "type": "string" } } },
             "output": { "type": "object", "additionalProperties": false, "properties": {} }
         }),
+        "t/nest@1" => json!({
+            "id": id,
+            "input": { "type": "object" },
+            "output": { "type": "object", "additionalProperties": false, "required": ["customer"],
+                "properties": { "customer": { "type": ["object", "null"], "required": ["id"],
+                    "additionalProperties": false, "properties": { "id": { "type": "string" } } } } }
+        }),
         "t/tz@1" => json!({
             "id": id,
             "input": { "type": "object", "additionalProperties": false,
@@ -156,4 +163,44 @@ fn a_step_answers_only_for_errors_its_inputs_can_raise() {
         given.len() == 1 && given[0].contains("\"unknown_timezone\""),
         "{given:?}"
     );
+}
+
+/// A later branch knows every earlier condition failed: `else` after `== null` proves the value
+/// is there (BLOK-180).
+#[test]
+fn an_else_knows_the_earlier_conditions_failed() {
+    let u = json!({ "name": "u", "node": "t/take@1", "inputs": { "id": "${g.id}" } });
+    let after_null = json!([give(), { "conditions": [
+        { "if": "${g.id} == null", "steps": [] },
+        { "else": [u.clone()] }
+    ] }]);
+    assert_eq!(problems(&after_null), Vec::<String>::new());
+    let after_either = json!([give(), { "conditions": [
+        { "if": "${g.n} > 1 || ${g.id} == null", "steps": [] },
+        { "if": "${g.n} > 0", "steps": [u.clone()] }
+    ] }]);
+    assert_eq!(problems(&after_either), Vec::<String>::new());
+    let after_other = json!([give(), { "conditions": [
+        { "if": "${g.n} > 0", "steps": [] },
+        { "else": [u] }
+    ] }]);
+    let found = problems(&after_other);
+    assert!(found.iter().any(|p| p.contains("may be null")), "{found:?}");
+}
+
+/// A field read through an object that may be null may be null itself (BLOK-180).
+#[test]
+fn a_field_of_a_nullable_object_may_be_null() {
+    let read = |guard: Option<&str>| {
+        let mut step =
+            json!({ "name": "t", "node": "t/take@1", "inputs": { "id": "${c.customer.id}" } });
+        if let Some(guard) = guard {
+            step["if"] = json!(guard);
+        }
+        problems(&json!([{ "name": "c", "node": "t/nest@1", "inputs": {} }, step]))
+    };
+    let found = read(None);
+    assert!(found.iter().any(|p| p.contains("may be null")), "{found:?}");
+    assert_eq!(read(Some("${c.customer} != null")), Vec::<String>::new());
+    assert_eq!(read(Some("${c.customer.id} != null")), Vec::<String>::new());
 }
