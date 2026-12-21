@@ -3,12 +3,19 @@
 //! Provides cross-transport pub/sub broadcasting and automatic RAII presence tracking
 //! across WebSocket (`/ws/:channel`), SSE (`/sse/:channel`), and HTTP publish
 //! (`/publish/:channel`) endpoints without global singletons.
+//!
+//! A room lives in the replica that holds its connections. With a [`RealtimeBackplane`]
+//! (blok.json `"realtime": { "backplane": "postgres" }`), every event a replica emits is also
+//! handed to the backplane, and what other replicas emitted arrives through
+//! [`RealtimeHub::receive`], so a message published on one replica reaches the subscribers of
+//! every replica. The presence roster (`/presence/:channel`) stays each replica's own; the
+//! `presence.*` events reach everyone (BLOK-137).
 
 mod routes;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -66,11 +73,34 @@ impl RoomState {
     }
 }
 
+/// Carries the events of one replica's rooms to the other replicas (BLOK-137). `send` must
+/// not block: it gets the message on the hub's hot path and delivers it in the background, in
+/// order. What other replicas sent goes to [`RealtimeHub::receive`].
+pub trait RealtimeBackplane: Send + Sync + std::fmt::Debug {
+    /// Hands one message (a JSON envelope the hub reads back) to the other replicas.
+    fn send(&self, message: String);
+}
+
+/// What travels between replicas: the event and the replica that emitted it, so a replica that
+/// hears its own message back drops it.
+#[derive(Debug, Serialize, Deserialize)]
+struct Envelope {
+    origin: String,
+    event: RealtimeEvent,
+}
+
+#[derive(Debug)]
+struct Backplane {
+    origin: String,
+    pipe: Arc<dyn RealtimeBackplane>,
+}
+
 /// Thread-safe, cloneable in-process realtime pub/sub & live presence hub.
 #[derive(Debug, Default)]
 pub struct RealtimeHub {
     rooms: RwLock<BTreeMap<String, RoomState>>,
     seq: AtomicU64,
+    backplane: OnceLock<Backplane>,
 }
 
 /// RAII guard that automatically leaves a channel and broadcasts `presence.leave` on drop.
@@ -98,6 +128,57 @@ impl RealtimeHub {
         Self::default()
     }
 
+    /// Sends every event this replica emits through `pipe` too. Set once; a second call is
+    /// refused (`false`).
+    pub fn set_backplane(&self, pipe: Arc<dyn RealtimeBackplane>) -> bool {
+        let origin = format!(
+            "{}-{}-{:p}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos(),
+            self
+        );
+        self.backplane.set(Backplane { origin, pipe }).is_ok()
+    }
+
+    /// Delivers a message another replica sent through the backplane to this replica's
+    /// subscribers of its channel. Answers how many got it; a message this replica sent itself,
+    /// or one that does not parse, reaches nobody.
+    pub fn receive(&self, message: &str) -> usize {
+        let Ok(envelope) = serde_json::from_str::<Envelope>(message) else {
+            return 0;
+        };
+        if self
+            .backplane
+            .get()
+            .is_some_and(|b| b.origin == envelope.origin)
+        {
+            return 0;
+        }
+        let tx = self
+            .read_rooms()
+            .get(&envelope.event.channel)
+            .map(|r| r.tx.clone());
+        tx.map_or(0, |tx| tx.send(envelope.event).unwrap_or(0))
+    }
+
+    /// Sends `event` to this replica's subscribers (through `tx`, when the room exists here) and
+    /// to the backplane; answers how many local subscribers got it.
+    fn emit(&self, tx: Option<&broadcast::Sender<RealtimeEvent>>, event: RealtimeEvent) -> usize {
+        if let Some(backplane) = self.backplane.get() {
+            let envelope = Envelope {
+                origin: backplane.origin.clone(),
+                event: event.clone(),
+            };
+            if let Ok(message) = serde_json::to_string(&envelope) {
+                backplane.pipe.send(message);
+            }
+        }
+        tx.map_or(0, |tx| tx.send(event).unwrap_or(0))
+    }
+
     /// Joins `channel`, broadcasts `presence.join`, and returns the member, roster snapshot,
     /// live broadcast receiver, and an RAII [`PresenceGuard`] that cleans up on disconnect.
     pub fn join(
@@ -118,6 +199,14 @@ impl RealtimeHub {
             joined_at_ms: now_ms(),
             meta,
         };
+        let joined = RealtimeEvent {
+            channel: channel.to_owned(),
+            event: "presence.join".to_owned(),
+            sender: member.subject.clone(),
+            client_id: Some(client_id.clone()),
+            ts_ms: now_ms(),
+            payload: json!({ "member": member }),
+        };
         let (rx, roster) = {
             let mut rooms = self.write_rooms();
             let room = rooms
@@ -125,17 +214,12 @@ impl RealtimeHub {
                 .or_insert_with(RoomState::new);
             room.members.insert(client_id.clone(), member.clone());
             let roster: Vec<PresenceMember> = room.members.values().cloned().collect();
-            let _ = room.tx.send(RealtimeEvent {
-                channel: channel.to_owned(),
-                event: "presence.join".to_owned(),
-                sender: member.subject.clone(),
-                client_id: Some(client_id.clone()),
-                ts_ms: now_ms(),
-                payload: json!({ "member": member }),
-            });
+            // Sent before subscribing: the member does not hear its own join.
+            let _ = room.tx.send(joined.clone());
             let rx = room.tx.subscribe();
             (rx, roster)
         };
+        self.emit(None, joined);
 
         let guard = PresenceGuard {
             hub: Arc::clone(self),
@@ -157,14 +241,17 @@ impl RealtimeHub {
             })
         };
         if let Some((member, tx)) = updated {
-            let _ = tx.send(RealtimeEvent {
-                channel: channel.to_owned(),
-                event: "presence.update".to_owned(),
-                sender: member.subject.clone(),
-                client_id: Some(client_id.to_owned()),
-                ts_ms: now_ms(),
-                payload: json!({ "member": member }),
-            });
+            self.emit(
+                Some(&tx),
+                RealtimeEvent {
+                    channel: channel.to_owned(),
+                    event: "presence.update".to_owned(),
+                    sender: member.subject.clone(),
+                    client_id: Some(client_id.to_owned()),
+                    ts_ms: now_ms(),
+                    payload: json!({ "member": member }),
+                },
+            );
             true
         } else {
             false
@@ -187,18 +274,22 @@ impl RealtimeHub {
             res
         };
         if let Some((member, tx, _)) = removed {
-            let _ = tx.send(RealtimeEvent {
-                channel: channel.to_owned(),
-                event: "presence.leave".to_owned(),
-                sender: member.subject.clone(),
-                client_id: Some(client_id.to_owned()),
-                ts_ms: now_ms(),
-                payload: json!({ "member": member }),
-            });
+            self.emit(
+                Some(&tx),
+                RealtimeEvent {
+                    channel: channel.to_owned(),
+                    event: "presence.leave".to_owned(),
+                    sender: member.subject.clone(),
+                    client_id: Some(client_id.to_owned()),
+                    ts_ms: now_ms(),
+                    payload: json!({ "member": member }),
+                },
+            );
         }
     }
 
-    /// Publishes an event to all WebSocket and SSE subscribers currently attached to `channel`.
+    /// Publishes an event to all WebSocket and SSE subscribers currently attached to `channel`
+    /// (on every replica, with a backplane); answers how many of this replica's got it.
     pub fn publish(
         &self,
         channel: &str,
@@ -211,18 +302,18 @@ impl RealtimeHub {
             let rooms = self.read_rooms();
             rooms.get(channel).map(|r| r.tx.clone())
         };
-        let Some(tx) = tx else {
-            return 0;
-        };
-        tx.send(RealtimeEvent {
-            channel: channel.to_owned(),
-            event: event.into(),
-            sender: sender.into(),
-            client_id,
-            ts_ms: now_ms(),
-            payload,
-        })
-        .unwrap_or(0)
+        // Sent to the backplane even with no room here: its subscribers may be on another replica.
+        self.emit(
+            tx.as_ref(),
+            RealtimeEvent {
+                channel: channel.to_owned(),
+                event: event.into(),
+                sender: sender.into(),
+                client_id,
+                ts_ms: now_ms(),
+                payload,
+            },
+        )
     }
 
     /// Returns the live presence roster for `channel`.
@@ -271,4 +362,76 @@ fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     i64::try_from(dur.as_millis()).unwrap_or(i64::MAX)
+}
+
+#[cfg(test)]
+mod backplane_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::{Arc, Mutex, Weak};
+
+    use serde_json::json;
+
+    use super::{RealtimeBackplane, RealtimeHub};
+
+    /// Every hub on it hears every message, its sender included, as `LISTEN/NOTIFY` does.
+    #[derive(Debug, Default)]
+    struct Bus(Mutex<Vec<Weak<RealtimeHub>>>);
+
+    #[derive(Debug)]
+    struct Pipe(Arc<Bus>);
+
+    impl RealtimeBackplane for Pipe {
+        fn send(&self, message: String) {
+            let hubs: Vec<_> = self.0.0.lock().unwrap().clone();
+            for hub in hubs.iter().filter_map(Weak::upgrade) {
+                hub.receive(&message);
+            }
+        }
+    }
+
+    fn replica(bus: &Arc<Bus>) -> Arc<RealtimeHub> {
+        let hub = Arc::new(RealtimeHub::new());
+        assert!(hub.set_backplane(Arc::new(Pipe(Arc::clone(bus)))));
+        bus.0.lock().unwrap().push(Arc::downgrade(&hub));
+        hub
+    }
+
+    #[tokio::test]
+    async fn a_message_published_on_one_replica_reaches_the_other_once() {
+        let bus = Arc::new(Bus::default());
+        let (a, b) = (replica(&bus), replica(&bus));
+        let (_, _, mut on_a, _guard_a) = a.join("room", "ana", json!({}));
+        let (_, _, mut on_b, _guard_b) = b.join("room", "bia", json!({}));
+        let joined = on_a.recv().await.unwrap();
+        assert_eq!(
+            (joined.event.as_str(), joined.sender.as_str()),
+            ("presence.join", "bia")
+        );
+        assert!(
+            on_b.try_recv().is_err(),
+            "a member does not hear its own join"
+        );
+
+        assert_eq!(a.publish("room", "chat", "ana", None, json!({ "n": 1 })), 1);
+        let got = on_b.recv().await.unwrap();
+        assert_eq!(
+            (got.event.as_str(), got.payload["n"].as_i64()),
+            ("chat", Some(1))
+        );
+        let own = on_a.recv().await.unwrap();
+        assert_eq!(own.event, "chat");
+        assert!(
+            on_a.try_recv().is_err(),
+            "a replica hears its own message once"
+        );
+        assert!(on_b.try_recv().is_err());
+
+        // A channel with no room on the publishing replica still reaches the others.
+        let (_, _, mut only_b, _guard) = b.join("solo", "bia", json!({}));
+        assert_eq!(a.publish("solo", "ping", "ana", None, json!(null)), 0);
+        assert_eq!(only_b.recv().await.unwrap().event, "ping");
+        assert!(!a.set_backplane(Arc::new(Pipe(Arc::clone(&bus)))));
+        assert_eq!(a.receive("not json"), 0);
+    }
 }

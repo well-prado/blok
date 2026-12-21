@@ -33,10 +33,28 @@ pub fn node_test_v1() -> Value {
                 }),
                 &["list", "amount"],
             ),
-            "now": string("The instant every call takes as now (ctx.now, the standard library's clock), an RFC 3339 time: a node that reads the time gets the same answer every run.")
+            "now": string("The instant every call takes as now (ctx.now, the standard library's clock), an RFC 3339 time: a node that reads the time gets the same answer every run."),
+            "http": {
+                "type": "array",
+                "items": fake_response(),
+                "description": "Answers of a fake HTTP service blokctl test serves on a loopback port for this file's cases and properties; every {{http}} in the file (connections, setup, inputs, the answers) is its base URL, so a node that calls an outside service reaches an output. A request no entry matches gets 404."
+            }
         }),
     );
     Value::Object(doc)
+}
+
+fn fake_response() -> Value {
+    closed(
+        "One answer: a request with this method and path gets this status and JSON body.",
+        json!({
+            "method": string("GET, POST, ...; any method when absent."),
+            "path": string("The path, without the query string (/token)."),
+            "status": { "type": "integer", "minimum": 100, "maximum": 599, "description": "200 when absent." },
+            "body": { "description": "The JSON body." }
+        }),
+        &["path"],
+    )
 }
 
 fn connections(description: &str) -> Value {

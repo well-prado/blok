@@ -202,6 +202,16 @@
           }
         ]
       }
+    },
+    {
+      "name": "a null userId finds the user by e-mail (by id, else by e-mail)",
+      "input": { "userId": null, "email": "ana@example.com" },
+      "expect": { "output": { "userId": "usr_ana" } }
+    },
+    {
+      "name": "neither a userId nor an e-mail is refused",
+      "input": { "userId": null, "email": null },
+      "expect": { "error": "invalid_input" }
     }
   ]
 }

@@ -1,7 +1,7 @@
 //! Static workflow and project checker (`PATTERN.md` + Wave 1 Auth, Connections, and Transaction gates).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use chrono::DateTime;
 use regex::Regex;
@@ -13,7 +13,7 @@ use crate::expr::{
     Condition, ConditionExpr, ConditionOp, ConditionRhs, TemplatePart, parse_condition,
     parse_template, whole_placeholder,
 };
-use crate::guard::{implies, proven_present, strip_null};
+use crate::guard::{add_null, implies, proven_present, strip_null};
 use crate::ids::{ErrorCode, StepName};
 use crate::ir::{
     Branch, Entry, HttpMethod, SignatureScheme, Step, Workflow, parse_duration_ms,
@@ -59,13 +59,32 @@ impl From<&NodeContract> for NodeShape {
     }
 }
 
-/// What a checked workflow reads from its request and answers with.
+/// What a checked workflow reads from its request and answers with. Shared, so a map of
+/// thousands of them clones in a blink (`blokctl dev` keeps the last one across reloads).
 #[derive(Debug, Clone, PartialEq)]
-pub struct WorkflowShape {
+pub struct WorkflowShape(Arc<ShapeParts>);
+
+/// The fields of a [`WorkflowShape`], read through it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShapeParts {
     pub input: JsonSchema,
     pub output: Option<JsonSchema>,
     pub request: JsonSchema,
     pub errors: Vec<String>,
+}
+
+impl From<ShapeParts> for WorkflowShape {
+    fn from(parts: ShapeParts) -> Self {
+        Self(Arc::new(parts))
+    }
+}
+
+impl std::ops::Deref for WorkflowShape {
+    type Target = ShapeParts;
+
+    fn deref(&self) -> &ShapeParts {
+        &self.0
+    }
 }
 
 /// Output of checking a single workflow.
@@ -109,72 +128,134 @@ pub fn check_workflows(
     workflows: &[(String, Workflow)],
     contracts: &BTreeMap<String, NodeContract>,
 ) -> (Vec<String>, BTreeMap<String, WorkflowShape>) {
-    let own: BTreeMap<&str, &Workflow> =
-        workflows.iter().map(|(id, wf)| (id.as_str(), wf)).collect();
-    let mut done: BTreeMap<String, WorkflowShape> = BTreeMap::new();
+    let node = |id: &str| contracts.get(id).map(NodeShape::from);
+    let all = (0..workflows.len()).collect();
+    let (mut problems, shapes) = check_in_order(workflows, all, BTreeMap::new(), &node);
+    check_duplicate_triggers(workflows, &mut problems);
+    (problems, shapes)
+}
+
+/// What [`recheck_workflows`] found: the problems, every workflow's shape, and the workflows it
+/// checked again.
+#[derive(Debug, Default)]
+pub struct Recheck {
+    pub problems: Vec<String>,
+    pub shapes: BTreeMap<String, WorkflowShape>,
+    pub rechecked: BTreeSet<String>,
+}
+
+/// After `changed` workflows were edited, added or removed, checks again only those still in
+/// `workflows` and every workflow that calls one of them, directly or through others; the
+/// others keep their shape from `previous`, the result of checking the workflows before the
+/// edit. Routes, queues and tools are checked across all of them, as [`check_workflows`] does.
+/// `previous` must come from a check that found no problem.
+pub fn recheck_workflows(
+    workflows: &[(String, Workflow)],
+    node: &dyn Fn(&str) -> Option<NodeShape>,
+    changed: &BTreeSet<String>,
+    previous: &BTreeMap<String, WorkflowShape>,
+) -> Recheck {
+    let rechecked = with_callers(workflows, changed);
+    let done = workflows
+        .iter()
+        .filter(|(id, _)| !rechecked.contains(id))
+        .filter_map(|(id, _)| Some((id.clone(), previous.get(id)?.clone())))
+        .collect();
+    let todo = (0..workflows.len())
+        .filter(|&i| rechecked.contains(&workflows[i].0))
+        .collect();
+    let (mut problems, shapes) = check_in_order(workflows, todo, done, node);
+    check_duplicate_triggers(workflows, &mut problems);
+    Recheck {
+        problems,
+        shapes,
+        rechecked,
+    }
+}
+
+/// The ids in `changed` that are workflows, and every workflow that calls one, transitively.
+fn with_callers(workflows: &[(String, Workflow)], changed: &BTreeSet<String>) -> BTreeSet<String> {
+    let mut callers: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    for (id, wf) in workflows {
+        for unit in referenced_units(&wf.steps) {
+            callers.entry(unit).or_default().push(id);
+        }
+    }
+    let mut found: BTreeSet<String> = workflows
+        .iter()
+        .filter(|(id, _)| changed.contains(id))
+        .map(|(id, _)| id.clone())
+        .collect();
+    let mut todo: Vec<&str> = changed.iter().map(String::as_str).collect();
+    while let Some(id) = todo.pop() {
+        for caller in callers.get(id).into_iter().flatten() {
+            if found.insert((*caller).to_owned()) {
+                todo.push(caller);
+            }
+        }
+    }
+    found
+}
+
+/// Checks the workflows at `todo` once every workflow they call is in `done`, adding each one's
+/// shape there; the ones left call each other in a circle.
+fn check_in_order(
+    workflows: &[(String, Workflow)],
+    mut remaining: Vec<usize>,
+    mut done: BTreeMap<String, WorkflowShape>,
+    node: &dyn Fn(&str) -> Option<NodeShape>,
+) -> (Vec<String>, BTreeMap<String, WorkflowShape>) {
+    let own: BTreeSet<&str> = workflows.iter().map(|(id, _)| id.as_str()).collect();
     let mut problems = Vec::new();
-    let mut remaining: Vec<usize> = (0..workflows.len()).collect();
-
     while !remaining.is_empty() {
-        let ready: Vec<usize> = remaining
-            .iter()
-            .copied()
-            .filter(|&idx| {
-                referenced_units(&workflows[idx].1.steps)
-                    .iter()
-                    .all(|dep| !own.contains_key(dep.as_str()) || done.contains_key(dep))
-            })
-            .collect();
-
+        let (ready, waiting): (Vec<usize>, Vec<usize>) = remaining.iter().partition(|&&idx| {
+            referenced_units(&workflows[idx].1.steps)
+                .iter()
+                .all(|dep| !own.contains(dep.as_str()) || done.contains_key(dep))
+        });
         if ready.is_empty() {
-            let names: Vec<&str> = remaining.iter().map(|&i| workflows[i].0.as_str()).collect();
+            let names: Vec<&str> = waiting.iter().map(|&i| workflows[i].0.as_str()).collect();
             problems.push(format!(
                 "These workflows call each other in a circle: {}.",
                 names.join(", ")
             ));
             break;
         }
-
-        for idx in &ready {
-            let (id, wf) = &workflows[*idx];
-            let result = check_workflow(wf, &|target| {
-                if let Some(shape) = done.get(target) {
-                    return Some(NodeShape {
-                        input: Some(shape.input.clone()),
-                        output: shape.output.clone(),
-                        errors: shape.errors.clone(),
-                        error_inputs: BTreeMap::new(),
-                        effects: Vec::new(),
-                        connections: BTreeMap::new(),
-                    });
-                }
-                contracts.get(target).map(NodeShape::from)
+        for idx in ready {
+            let (id, wf) = &workflows[idx];
+            let result = check_workflow(wf, &|target| match done.get(target) {
+                Some(shape) => Some(NodeShape {
+                    input: Some(shape.input.clone()),
+                    output: shape.output.clone(),
+                    errors: shape.errors.clone(),
+                    error_inputs: BTreeMap::new(),
+                    effects: Vec::new(),
+                    connections: BTreeMap::new(),
+                }),
+                None => node(target),
             });
-            for problem in result.problems {
-                problems.push(format!("{id}: {problem}"));
-            }
-            let body_input = result
-                .request
-                .properties
-                .as_ref()
-                .and_then(|p| p.get("body"))
-                .cloned()
-                .unwrap_or_else(|| JsonSchema::object(BTreeMap::new(), Vec::new()));
-            done.insert(
-                id.clone(),
-                WorkflowShape {
-                    input: body_input,
-                    output: result.returns,
-                    request: result.request,
-                    errors: result.errors,
-                },
-            );
+            problems.extend(result.problems.iter().map(|p| format!("{id}: {p}")));
+            done.insert(id.clone(), shape_of(result));
         }
-        remaining.retain(|idx| !ready.contains(idx));
+        remaining = waiting;
     }
-
-    check_duplicate_triggers(workflows, &mut problems);
     (problems, done)
+}
+
+fn shape_of(result: CheckResult) -> WorkflowShape {
+    let body_input = result
+        .request
+        .properties
+        .as_ref()
+        .and_then(|p| p.get("body"))
+        .cloned()
+        .unwrap_or_else(|| JsonSchema::object(BTreeMap::new(), Vec::new()));
+    WorkflowShape::from(ShapeParts {
+        input: body_input,
+        output: result.returns,
+        request: result.request,
+        errors: result.errors,
+    })
 }
 
 fn check_duplicate_triggers(workflows: &[(String, Workflow)], problems: &mut Vec<String>) {
@@ -533,6 +614,9 @@ impl<'a> WorkflowChecker<'a> {
         let had_prev = visible.contains_key("prev");
         let mut ends = Vec::with_capacity(branches.len());
         let mut exhaustive = false;
+        // The first branch whose condition holds runs: a later one, `else` included, also knows
+        // that every earlier condition failed (BLOK-180).
+        let mut failed: Vec<ConditionExpr> = Vec::new();
         for branch in branches {
             let steps = match branch {
                 Branch::If { condition, steps } => {
@@ -546,9 +630,13 @@ impl<'a> WorkflowChecker<'a> {
             };
             let (steps, guard) = steps;
             let depth = self.context.len();
+            self.context.extend(failed.iter().cloned());
             self.assume(guard);
             ends.push(self.walk(steps, visible.clone(), false, counts, in_tx, lookup));
             self.context.truncate(depth);
+            if let Some(parsed) = guard.and_then(|c| parse_condition(c).ok()) {
+                failed.push(ConditionExpr::Not(Box::new(parsed)));
+            }
         }
         let covered = exhaustive && ends.iter().all(|end| end.contains_key("prev"));
         let first_prev = ends.first().and_then(|e| e.get("prev")).cloned().flatten();
@@ -1002,8 +1090,11 @@ impl<'a> WorkflowChecker<'a> {
         let mut current = visible.get(root)?.clone();
         narrow(0, &mut current);
         let mut walked = root.clone();
+        // A field read through an object that may be null reads null too (BLOK-180).
+        let mut through_null = false;
         for (depth, field) in rest.iter().enumerate() {
             let shape = current.as_ref()?;
+            through_null |= shape.kinds().is_some_and(|kinds| kinds.contains(&"null"));
             if shape.single_type() == Some("array") && field.bytes().all(|b| b.is_ascii_digit()) {
                 current = shape.items.as_deref().cloned();
             } else if shape.single_type() == Some("array") {
@@ -1033,6 +1124,9 @@ impl<'a> WorkflowChecker<'a> {
             narrow(depth + 1, &mut current);
             walked.push('.');
             walked.push_str(field);
+        }
+        if through_null && let Some(shape) = current.as_mut() {
+            add_null(shape);
         }
         current
     }

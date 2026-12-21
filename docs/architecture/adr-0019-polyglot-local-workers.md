@@ -23,7 +23,7 @@ separately deployed services.
 ### Protocol (all languages)
 
 - Request, one line on stdin:
-  `{"ctx": {"attempt", "connections", "nodeId", "runId", "stepKey", "stepStarts"}, "id": n, "input": {...}, "module": "<absolute handler path>"}`.
+  `{"ctx": {"attempt", "connections", "nodeId", "now", "runId", "stepKey", "stepStarts", "traceparent"}, "id": n, "input": {...}, "module": "<absolute handler path>"}`.
   `stepKey` is `<runId>:<step path>`, the same on every retry and replay of that step in its run (null
   outside a run's step); `attempt` is 1 on the first try and higher on each retry, of the step or of
   its run (a queue job delivered again after a crash included). `stepStarts` counts the starts of
@@ -32,7 +32,9 @@ separately deployed services.
   every later one 2 or more. A handler passes `stepKey` to an outside service as the idempotency
   key of an effect, and sends an effect whose receiver takes no such key only when `stepStarts` is
   1. The engine reads the count from the run's `started` events only once the run is past its
-  first generation, so a first run pays no read for it.
+  first generation, so a first run pays no read for it. `now` is the time in unix ms: the instant a
+  test file's `"now"` fixes under `blokctl test`, the host clock otherwise. A handler reads it
+  instead of its language's clock, so a test of an expiry or a TOTP code answers the same every day.
   A worker that writes the request's `id` in its frames takes many requests at
   once (Node.js and Bun; Rust while its requests wait on `ctx.sql`); the others
   take one at a time (ADR 0025).
@@ -45,10 +47,18 @@ separately deployed services.
   with `worker_lost` (Dependency, retryable, 503 with `Retry-After: 1`; the
   message carries the pid and exit status or signal) and, if it died under
   requests, is replaced at once. An idempotent node retries it in-process like
-  `timeout`; a durable run retries the step. A request abandoned (step timeout,
-  client gone) whose worker gives no answer within 2 s gets the worker killed;
-  on a worker that runs one request per thread (Rust, ADR 0025) it is killed
-  even if other requests answered meanwhile. The Node/Bun bootstrap exits on an
+  `timeout`; a durable run retries the step. A worker holding an abandoned
+  request (step timeout, client gone) takes no new request until that request
+  answers: the next one goes to another worker, started at once if needed
+  (BLOK-183). If it has not answered within 2 s, the worker is killed with
+  SIGKILL. A worker that takes many requests at once is pinged first (the probe
+  under a fresh id): one that still answers (a Go goroutine or a Java thread
+  looping, a slow call) is killed once its other requests are done instead. On
+  a worker that runs one request per thread (Rust, ADR 0025) it is killed even
+  if other requests answered meanwhile. Every worker dies with its host, even
+  a host killed with SIGKILL: on Linux it is started with
+  `PR_SET_PDEATHSIG = SIGKILL`; elsewhere it exits when its stdin closes, which
+  a worker stuck in a handler never reads (BLOK-182). The Node/Bun bootstrap exits on an
   uncaught exception or unhandled rejection. A worker gets 60 s to answer its
   boot probe.
 - A line is at most 16 MiB either way (BLOK-184). A request line over it is
@@ -97,7 +107,7 @@ found by extension.
 `blokctl new node <id> --runtime <lang>` writes these starters and records the
 runtime in `blok.json`. Each compiled worker carries its own small API, generated with it (no package
 to install): `Sql` on the project database (ADR 0020), the shared `BlokError`, and the request's ctx
-typed (`stepKey`, `attempt`, `stepStarts`, `connections`, `traceparent`): Go `blok.CtxOf(ctx)`,
+typed (`stepKey`, `attempt`, `stepStarts`, `connections`, `traceparent`, `now`): Go `blok.CtxOf(ctx)`,
 Java/Kotlin `Blok.ctx(ctx)`, C# `BlokCtx.Of(ctx)`, Swift and Dart `Ctx(ctx)`, Rust `ctx: Ctx`.
 
 ### Types from the contract (BLOK-91)
@@ -176,9 +186,10 @@ serde types (ADR 0024).
 
 ### Hot reload in `blokctl dev`
 
-`blokctl dev` watches `nodes/` and `workflows/` (an mtime poller; no file
-notification crate is vendored) and acts once a burst of saves settles.
-`BLOK_DEV_WATCH=0` turns it off; `serve` never watches.
+`blokctl dev` watches `nodes/` and `workflows/` (the operating system's file
+events wake an mtime scan, which runs every 5 s anyway; an mtime poller where
+there are no events or with `BLOK_DEV_WATCH=poll`) and acts once a burst of
+saves settles. `BLOK_DEV_WATCH=0` turns it off; `serve` never watches.
 
 - A handler edit reloads only that language. Compiled languages rebuild (the
   fingerprint skips an unchanged tree); Ruby, PHP, Elixir, Node.js, Bun and
@@ -213,14 +224,23 @@ notification crate is vendored) and acts once a burst of saves settles.
   concurrent clients (Elixir 1.0-1.6k before the change below), and a workflow
   chaining ten languages in about 7 ms.
 - Elixir workers start the BEAM with busy-waiting schedulers off (`--erl "+sbwt
-  none +sbwtdcpu none +sbwtdio none"`): a worker serves one request at a time,
-  and the default spinning cost CPU the host and the other workers need.
+  none +sbwtdcpu none +sbwtdio none"`): the default spinning cost CPU the host
+  and the other workers need.
   `serve --memory`, echo node, 4 workers, 16 clients on the same laptop: 18.6k
   -> 22.3k requests/s, and the BEAM processes used 2.4 s -> 0.8 s of CPU for
   6,000 requests. In a 2-CPU Linux container the same load used 18% less CPU
   (p99 2.4 -> 1.9 ms, throughput unchanged); with Node.js loaded at the same
   time, Elixir went 16.5-19.1k -> 19.6-22.5k and Node.js 21.8-24.1k ->
   25.1-26.0k requests/s. A handler's own processes still get every scheduler.
+  In the 13-language deploy image (BLOK-41) the flags cut BEAM CPU per request
+  by 30% and p99 from 21 to 13 ms, with no CPU at idle.
+- An Elixir pool runs one BEAM (`max_processes` 1, BLOK-41). It runs each
+  request in its own Erlang process on every CPU (ADR 0025), so the pool's
+  second process, one per CPU, added only its memory (about 58 MiB each). In
+  the 13-language image at 2 and 4 CPUs, one BEAM served the same or more
+  requests than two or four, with p99 14 -> 9 ms and 12 -> 8 ms, and the
+  Elixir pool's memory went from 118 and 235 MiB to 60 MiB
+  ([docs/performance/elixir-full-image.md](../performance/elixir-full-image.md)).
 - First build of a language, toolchain caches cold: Go 0.4-0.6 s, Java 0.4 s,
   Rust 0.7-2.3 s, Dart 1.2 s, C# 1.9 s, Swift 2.7 s, Kotlin 2.7 s. With an
   unchanged project every language is ready about 0.4 s after boot (Elixir's

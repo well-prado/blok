@@ -1,0 +1,281 @@
+{
+  "node": "auth/mfa-verify@1",
+  "now": "2026-01-01T00:00:00Z",
+  "generate": {
+    "description": "Property inputs at the file's now (step 58907520 of the seeded secret): live, expired, spent-out and orphan pending tokens, the codes of the step before, now and after, a wrong one, a recovery code and none.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "pendingToken"
+    ],
+    "properties": {
+      "pendingToken": {
+        "enum": [
+          "mfa_live",
+          "mfa_old",
+          "mfa_tired",
+          "mfa_off",
+          "mfa_gone",
+          "nope"
+        ]
+      },
+      "totpCode": {
+        "enum": [
+          null,
+          "000000",
+          "849280",
+          "260025",
+          "307890",
+          "abcde-fghij"
+        ]
+      }
+    }
+  },
+  "setup": [
+    {
+      "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_ana', 'ana@example.com', '!', '{{ADAPTER}}', '2026-01-01T00:00:00Z')"
+    },
+    {
+      "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_eva', 'eva@example.com', '!', '{{ADAPTER}}', '2026-01-01T00:00:00Z')"
+    },
+    {
+      "sql": "INSERT INTO blok_auth_totp (user_id, secret, confirmed_at, created_at) VALUES ('usr_eva', 'JBSWY3DPEHPK3PXP', 1, 1)"
+    },
+    {
+      "sql": "INSERT INTO blok_auth_recovery_codes (user_id, code_hash, created_at) VALUES ('usr_eva', $1, 1)",
+      "params": [
+        "149378b58b21c0278bd44a3cd708ba4524394a427968cbd9aad097f9b3bfeccb"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_mfa_pending (token_hash, user_id, attempts, expires_at, created_at) VALUES ($1, $2, $3, $4, 1767225600)",
+      "params": [
+        "6d604a1d511be6e392e3a6632565181d54d83a6d17570524d1d4a580da6df921",
+        "usr_eva",
+        0,
+        1767225900
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_mfa_pending (token_hash, user_id, attempts, expires_at, created_at) VALUES ($1, $2, $3, $4, 1767225600)",
+      "params": [
+        "b0ebb7594c767501a0407bbd53b54c79405ba5cf8eface1557c01ecceab0a154",
+        "usr_eva",
+        0,
+        1767225000
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_mfa_pending (token_hash, user_id, attempts, expires_at, created_at) VALUES ($1, $2, $3, $4, 1767225600)",
+      "params": [
+        "8574af52e137ed164e5cefd11a95ca6aabab302f431e8e75a217de893660f1af",
+        "usr_eva",
+        5,
+        1767225900
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_mfa_pending (token_hash, user_id, attempts, expires_at, created_at) VALUES ($1, $2, $3, $4, 1767225600)",
+      "params": [
+        "f70ff2ae757d62ca51bbed16bc4d4f469b0da1b17543b39633b0616df27f1a24",
+        "usr_ana",
+        0,
+        1767225900
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_mfa_pending (token_hash, user_id, attempts, expires_at, created_at) VALUES ($1, $2, $3, $4, 1767225600)",
+      "params": [
+        "4fc321a65ff832f03ecba50da3aa588d74cca9e6ae7f8d523eeeecff9f1f27c4",
+        "usr_gone",
+        0,
+        1767225900
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_mfa_pending (token_hash, user_id, attempts, expires_at, created_at) VALUES ($1, $2, $3, $4, 1767225600)",
+      "params": [
+        "1895da88e839a1b79903dd39b47eb25691a9cdb90dc63809e0aef18321b74af7",
+        "usr_eva",
+        0,
+        1767225900
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "name": "an unknown pendingToken answers invalid_pending",
+      "input": {
+        "pendingToken": "nope",
+        "totpCode": "260025"
+      },
+      "expect": {
+        "error": "invalid_pending"
+      }
+    },
+    {
+      "name": "an expired pendingToken answers invalid_pending",
+      "input": {
+        "pendingToken": "mfa_old",
+        "totpCode": "260025"
+      },
+      "expect": {
+        "error": "invalid_pending"
+      }
+    },
+    {
+      "name": "a pendingToken out of tries answers invalid_pending",
+      "input": {
+        "pendingToken": "mfa_tired",
+        "totpCode": "260025"
+      },
+      "expect": {
+        "error": "invalid_pending"
+      }
+    },
+    {
+      "name": "a pendingToken of a user whose TOTP is off answers invalid_pending",
+      "input": {
+        "pendingToken": "mfa_off",
+        "totpCode": "260025"
+      },
+      "expect": {
+        "error": "invalid_pending"
+      }
+    },
+    {
+      "name": "a pendingToken of a user that is gone answers unknown_user",
+      "input": {
+        "pendingToken": "mfa_gone",
+        "totpCode": "260025"
+      },
+      "expect": {
+        "error": "unknown_user"
+      }
+    },
+    {
+      "name": "no code answers totp_required and spends a try",
+      "input": {
+        "pendingToken": "mfa_live"
+      },
+      "expect": {
+        "error": "totp_required",
+        "sql": [
+          {
+            "sql": "SELECT attempts, used_at FROM blok_auth_mfa_pending WHERE token_hash = '6d604a1d511be6e392e3a6632565181d54d83a6d17570524d1d4a580da6df921'",
+            "rows": [
+              {
+                "attempts": 1,
+                "used_at": null
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a wrong code answers invalid_totp, opens nothing and keeps the hold",
+      "input": {
+        "pendingToken": "mfa_live",
+        "totpCode": "000000"
+      },
+      "expect": {
+        "error": "invalid_totp",
+        "sql": [
+          {
+            "sql": "SELECT attempts, used_at FROM blok_auth_mfa_pending WHERE token_hash = '6d604a1d511be6e392e3a6632565181d54d83a6d17570524d1d4a580da6df921'",
+            "rows": [
+              {
+                "attempts": 2,
+                "used_at": null
+              }
+            ]
+          },
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_auth_refresh_tokens",
+            "rows": [
+              {
+                "n": 0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "the code of now opens the session of the token's user and spends the token",
+      "input": {
+        "pendingToken": "mfa_live",
+        "totpCode": "260025"
+      },
+      "expect": {
+        "output": {
+          "userId": "usr_eva",
+          "expiresIn": 900
+        },
+        "sql": [
+          {
+            "sql": "SELECT attempts, used_at FROM blok_auth_mfa_pending WHERE token_hash = '6d604a1d511be6e392e3a6632565181d54d83a6d17570524d1d4a580da6df921'",
+            "rows": [
+              {
+                "attempts": 3,
+                "used_at": 1767225600
+              }
+            ]
+          },
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_auth_refresh_tokens WHERE user_id = 'usr_eva'",
+            "rows": [
+              {
+                "n": 1
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "the same pendingToken again answers invalid_pending",
+      "input": {
+        "pendingToken": "mfa_live",
+        "totpCode": "307890"
+      },
+      "expect": {
+        "error": "invalid_pending",
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_auth_refresh_tokens",
+            "rows": [
+              {
+                "n": 1
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a recovery code finishes another hold, once",
+      "input": {
+        "pendingToken": "mfa_spare",
+        "totpCode": "ABCDE-FGHIJ"
+      },
+      "expect": {
+        "output": {
+          "userId": "usr_eva",
+          "expiresIn": 900
+        },
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_auth_recovery_codes WHERE used_at IS NOT NULL",
+            "rows": [
+              {
+                "n": 1
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

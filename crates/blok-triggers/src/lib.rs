@@ -3,7 +3,9 @@
 //! All protocol rules stay in `blok-domain` / `blok-http` / `blok-engine`; this crate only adapts
 //! external transports: Axum HTTP, distributed Cron, Queue/Outbox worker, MCP JSON-RPC 2.0,
 //! and host OS binary probing for modular pluggable runtimes.
-#![forbid(unsafe_code)]
+// One audited `unsafe` block: a worker's parent-death signal, set between fork and exec
+// (`local_worker::die_with_host`).
+#![deny(unsafe_code)]
 
 pub mod cron;
 pub mod http_axum;

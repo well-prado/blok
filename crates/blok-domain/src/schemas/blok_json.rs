@@ -82,8 +82,22 @@ fn manifest_checks() -> Value {
             json!({ "type": "array", "items": { "enum": ["no-undo", "money-guard", "wait-forever", "unreachable"] } }),
             "Verifier rules a workflow accepts on purpose, by workflow id: { \"workflows/notify@1\": [\"no-undo\"] }.",
         ),
-        "services": map_of(service(), "The project's services (ADR 0038): at a project's root, each one a BLOK app in its own folder that blokctl check, dev and cloud deploy take in turn; in any app, the services its http/request@1 steps call by name.")
+        "services": map_of(service(), "The project's services (ADR 0038): at a project's root, each one a BLOK app in its own folder that blokctl check, dev and cloud deploy take in turn; in any app, the services its http/request@1 steps call by name."),
+        "realtime": realtime()
     })
+}
+
+fn realtime() -> Value {
+    closed(
+        "The realtime rooms (/__blok/realtime/*).",
+        json!({
+            "backplane": {
+                "enum": ["local", "postgres"],
+                "description": "How rooms reach other replicas: local (default) keeps each replica's events to itself; postgres sends them through the project database's LISTEN/NOTIFY (an event of 8000 bytes or more stays local), so a message published on one replica reaches every replica's subscribers (BLOK-137)."
+            }
+        }),
+        &[],
+    )
 }
 
 fn service() -> Value {

@@ -20,6 +20,16 @@ const FRAME_MARKER: u8 = 0x1e;
 const PROBE: &[u8] =
     b"{\"ctx\":{\"connections\":{},\"nodeId\":\"\",\"runId\":\"\"},\"id\":0,\"input\":{},\"module\":\"\"}\n";
 
+/// The probe again, under request `id`: a health check of a worker that takes many at once.
+pub(super) fn ping_request(id: u64) -> Value {
+    serde_json::json!({
+        "ctx": { "connections": {}, "nodeId": "", "runId": "" },
+        "id": id,
+        "input": {},
+        "module": "",
+    })
+}
+
 /// One request line, written straight from the borrowed input, its fields in key order.
 #[derive(Debug, Serialize)]
 pub(super) struct WorkerRequest<'a> {

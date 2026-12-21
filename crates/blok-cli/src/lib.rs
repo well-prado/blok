@@ -47,7 +47,7 @@ use crate::commands::node_catalog::{
 };
 use crate::commands::node_properties::PropertyRun;
 use crate::commands::node_publish::{PublishOptions, cmd_node_publish};
-use crate::commands::node_test::{cmd_test, cmd_test_builtin};
+use crate::commands::node_test::cmd_test_builtin;
 use crate::commands::obs::{cmd_obs_add, cmd_obs_list, cmd_obs_remove, cmd_obs_status};
 use crate::commands::runtime::{
     cmd_doctor, cmd_init, cmd_runtime_add, cmd_runtime_list, cmd_runtime_remove,
@@ -226,6 +226,9 @@ pub enum Command {
         /// needs CREATEDB). Defaults to `BLOK_TEST_DATABASE_URL`, else a fresh SQLite file each.
         #[arg(long)]
         db: Option<String>,
+        /// Also write the report as `JUnit` XML to this file (CI), passed or failed.
+        #[arg(long)]
+        junit: Option<PathBuf>,
     },
     /// Check every proved node (contract "proof", ADR 0043): run its prover on its spec in a fresh
     /// folder, accept only theorems resting on the prover's own axioms, check its properties on
@@ -314,6 +317,18 @@ pub enum Command {
     Migrate {
         #[command(subcommand)]
         action: MigrateAction,
+    },
+    /// Fill or wipe the dev database (`.blok/dev.sqlite`) only: `seed` runs `seeds/*.sql` in name
+    /// order, `reset` deletes it and applies the migrations (and the seeds) again.
+    Db {
+        #[command(subcommand)]
+        action: DbAction,
+    },
+    /// What the app's queues hold and their dead letters (`deadLetter` queues, ADR 0051): `ls`,
+    /// `dead [<queue>]`, `retry <id>... | --all <queue>`.
+    Queue {
+        #[command(subcommand)]
+        action: QueueAction,
     },
     /// Compile the polyglot workers (Go, Rust, Swift, Java, Kotlin, C#, Dart) into `.blok/build/` without serving.
     Build {
@@ -430,6 +445,53 @@ pub enum DepsAction {
     },
     /// List the packages per language, the nodes that use them and whether the lock is current.
     Ls,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DbAction {
+    /// Apply pending migrations, then run every `seeds/*.sql` file in name order, each in one
+    /// transaction.
+    Seed,
+    /// Delete `.blok/dev.sqlite` (runs, queues and app tables), recreate it with the migrations,
+    /// then run the seeds.
+    Reset {
+        /// Leave the recreated database empty.
+        #[arg(long)]
+        no_seed: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum QueueAction {
+    /// Each queue's ready, delayed, running and dead jobs, and the age of the oldest ready one.
+    Ls {
+        /// PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
+        #[arg(long)]
+        db: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// The newest dead letters, of one queue or of all, with why each died.
+    Dead {
+        queue: Option<String>,
+        #[arg(long, default_value_t = commands::queue::DEAD_LIMIT)]
+        limit: u32,
+        /// PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
+        #[arg(long)]
+        db: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Put dead letters back on their queue as new jobs (attempts 0, due now).
+    Retry {
+        ids: Vec<String>,
+        /// Every dead letter of this queue.
+        #[arg(long)]
+        all: Option<String>,
+        /// PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
+        #[arg(long)]
+        db: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -741,7 +803,7 @@ pub enum BlockAddTarget {
         /// the block has it, `drizzle`.
         #[arg(long = "db", default_value = "memory")]
         adapter: String,
-        /// Optional parts of the block, e.g. `--with code,magic-link,api-keys,totp` for @blok/auth.
+        /// Optional parts of the block, e.g. `--with code,magic-link,api-keys,totp,oidc,passkeys` for @blok/auth.
         #[arg(long = "with", value_delimiter = ',')]
         with: Vec<String>,
         /// Overwrite files that already exist.
@@ -903,7 +965,9 @@ pub async fn execute_cli(
         Command::Dev { .. } | Command::Serve { .. } => {
             dispatch_server(dir, cli.command, probe).await
         }
-        Command::Migrate { action } => dispatch_migrate(dir, action).await,
+        Command::Migrate { .. } | Command::Db { .. } | Command::Queue { .. } => {
+            dispatch_migrate(dir, cli.command).await
+        }
         Command::Build { .. } | Command::Deps { .. } => dispatch_build(dir, cli.command).await,
         Command::Deploy {
             action:
@@ -978,7 +1042,9 @@ async fn dispatch_cloud(dir: &Path, action: CloudAction) -> Result<String, BlokE
         CloudAction::Logout => crate::commands::cloud_api::cmd_cloud_logout().await,
         CloudAction::Whoami => crate::commands::cloud_api::cmd_cloud_whoami().await,
         CloudAction::Logs { follow, name } => cmd_cloud_logs(dir, name.as_deref(), follow),
-        CloudAction::Verify { json } => crate::commands::cloud_verify::cmd_cloud_verify(dir, json),
+        CloudAction::Verify { json } => {
+            crate::commands::cloud_verify::cmd_cloud_verify(dir, json).await
+        }
         CloudAction::Run { name, argv } => {
             let app = crate::commands::cloud::app_name(dir, name.as_deref())?;
             crate::commands::cloud_api::cmd_cloud_run(&app, &argv).await
@@ -999,11 +1065,38 @@ async fn dispatch_cloud(dir: &Path, action: CloudAction) -> Result<String, BlokE
     }
 }
 
-async fn dispatch_migrate(dir: &Path, action: MigrateAction) -> Result<String, BlokError> {
+async fn dispatch_migrate(dir: &Path, command: Command) -> Result<String, BlokError> {
+    let action = match command {
+        Command::Db { action } => {
+            return match action {
+                DbAction::Seed => commands::db::cmd_db_seed(dir).await,
+                DbAction::Reset { no_seed } => commands::db::cmd_db_reset(dir, no_seed).await,
+            };
+        }
+        Command::Queue { action } => return dispatch_queue(dir, action).await,
+        Command::Migrate { action } => action,
+        _ => return Err(BlokError::unexpected("not a database command", "cli")),
+    };
     match action {
         MigrateAction::Status { db } => cmd_migrate_status(dir, db.as_deref()).await,
         MigrateAction::Up { db } => cmd_migrate_up(dir, db.as_deref()).await,
         MigrateAction::New { name } => cmd_migrate_new(dir, &name),
+    }
+}
+
+async fn dispatch_queue(dir: &Path, action: QueueAction) -> Result<String, BlokError> {
+    use commands::queue::{cmd_queue_dead, cmd_queue_ls, cmd_queue_retry};
+    match action {
+        QueueAction::Ls { db, json } => cmd_queue_ls(dir, db.as_deref(), json).await,
+        QueueAction::Dead {
+            queue,
+            limit,
+            db,
+            json,
+        } => cmd_queue_dead(dir, queue.as_deref(), (limit, db.as_deref(), json)).await,
+        QueueAction::Retry { ids, all, db } => {
+            cmd_queue_retry(dir, &ids, all.as_deref(), db.as_deref()).await
+        }
     }
 }
 
@@ -1253,9 +1346,23 @@ async fn dispatch_run(
             seed,
             cases,
             db,
+            junit,
         } => {
             let run = properties.then_some(PropertyRun { seed, cases });
-            cmd_test(dir, &filters, json, run, test_database(db).as_deref()).await
+            let extras = commands::node_test::TestExtras {
+                workflows: true,
+                junit,
+            };
+            let database = test_database(db);
+            commands::node_test::cmd_test_with(
+                dir,
+                &filters,
+                json,
+                run,
+                database.as_deref(),
+                &extras,
+            )
+            .await
         }
         Command::Run { id, input, run_id } => cmd_run(dir, &id, &input, run_id, probe).await,
         Command::Prove {

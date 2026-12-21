@@ -31,6 +31,8 @@ The project's manifest at its root: its name, the BLOK release it is on, its run
 | `observability.otlpEndpoint` | string |  | Where traces go (OTEL_EXPORTER_OTLP_ENDPOINT wins). |
 | `observability.stackTier` | `"lite"` \| `"full"` |  | The tier of the stack module. |
 | `providers` | map of string |  | Which node runs each family interface a step names (ADR 0045): { "email/send@1": "resend/send-email@1" }. |
+| `realtime` | object |  | The realtime rooms (/__blok/realtime/*). |
+| `realtime.backplane` | `"local"` \| `"postgres"` |  | How rooms reach other replicas: local (default) keeps each replica's events to itself; postgres sends them through the project database's LISTEN/NOTIFY (an event of 8000 bytes or more stays local), so a message published on one replica reaches every replica's subscribers (BLOK-137). |
 | `redact` | array of string |  | Key names the logs and the Studio run API hide, besides password, token, cardNumber and the other defaults (ADR 0030); matched at any depth, ignoring case, _ and -. |
 | `retention` | object |  | How long serve --workers keeps finished runs, their traces and unused plans (ADR 0029); BLOK_RETENTION_AGE wins. |
 | `retention.age` | string | yes | &lt;n&gt;d or &lt;n&gt;h, at least 1h (30d when absent), or off to keep everything. Pattern: `^\s*([0-9]+[dh]\|off)\s*$`. |
