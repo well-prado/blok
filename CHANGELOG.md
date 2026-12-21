@@ -236,7 +236,7 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `/schemas/v1/<name>.schema.json`. `blokctl reference` also writes its content
   (`docs/site/templates/content/`), and `docs_site_e2e` runs it under a real `blokctl dev`.
 - **Versioning and support policy, and an upgrade guide template (BLOK-20)** in `docs/releases/`
-  (proposed: the support windows need sign-off before 3.0.0).
+  (accepted 2026-12-21).
 - **Getting started and concepts pages** (`docs/getting-started.md`, `docs/concepts.md`) and a
   docs index (`docs/README.md`).
 

@@ -1,7 +1,6 @@
 # Versioning and support policy
 
-Status: **proposed** for the first release after the beta (Plane BLOK-20); the support windows
-below need the maintainers' sign-off before `3.0.0`.
+Status: **accepted** (2026-12-21, Wellington), from the first release after the beta (Plane BLOK-20).
 
 How BLOK numbers its releases, what each number promises, and how long a release is
 supported. The shape of the files an app writes is covered in more detail by the
