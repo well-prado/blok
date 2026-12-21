@@ -60,13 +60,13 @@ fn nftables_golden() -> Result<(), RenderError> {
          \x20   tcp dport { 22, 80, 443 } accept\n\
          \x20   udp dport { 51820 } accept\n\
          \x20   ip saddr 10.90.0.0/16 accept\n  }\n\
-         \x20 chain output {\n    type filter hook output priority 0; policy accept;\n\
-         \x20   meta skuid 10001 jump metadata\n  }\n\
          \x20 chain forward {\n    type filter hook forward priority 0; policy accept;\n\
-         \x20   jump metadata\n  }\n\
-         \x20 chain metadata {\n    meta l4proto { tcp, udp } th dport 53 accept\n\
+         \x20   ct state established,related accept\n\
+         \x20   ip daddr { 169.254.0.0/16, 168.63.129.16 } meta l4proto { tcp, udp } th dport 53 accept\n\
          \x20   ip daddr { 169.254.0.0/16, 168.63.129.16 } reject\n\
-         \x20   ip6 daddr fd00:ec2::254 reject\n  }\n}\n"
+         \x20   ip6 daddr fd00:ec2::254 reject\n\
+         \x20   iifname != \"blok0\" ip daddr 10.91.0.0/16 reject\n\
+         \x20   iifname != \"blok0\" ip daddr 10.90.0.0/16 reject\n  }\n}\n"
     );
     let v6 = FirewallConfig {
         public_tcp: vec![],
@@ -102,15 +102,16 @@ fn instance() -> InstanceSpec {
 #[test]
 fn quadlet_golden() -> Result<(), RenderError> {
     assert_eq!(
-        quadlet(&instance(), "/run/blok-agent/env/ins_9f2.env")?,
+        quadlet(&instance(), "10.90.0.1", "/run/blok-agent/env/ins_9f2.env")?,
         "# Written by blokctl agent from the control plane's HostConfig. Do not edit.\n\
-         [Unit]\nDescription=BLOK app app_shop instance ins_9f2 (rel_12)\n\n\
+         [Unit]\nDescription=BLOK app app_shop instance ins_9f2 (rel_12)\nStartLimitIntervalSec=0\n\n\
          [Container]\nContainerName=blok-ins_9f2\nImage=registry.example/apps/shop@sha256:4f\n\
-         Network=host\nUser=10001\nEnvironment=PORT=20001\nEnvironmentFile=/run/blok-agent/env/ins_9f2.env\n\
+         Network=blok-p20001\nPublishPort=10.90.0.1:20001:20001\n\
+         UserNS=auto:size=65536\nEnvironment=PORT=20001\nEnvironmentFile=/run/blok-agent/env/ins_9f2.env\n\
          Label=blok.instance=ins_9f2\nLabel=blok.app=app_shop\nLabel=blok.release=rel_12\n\
          PodmanArgs=--cpus=0.5 --memory=512m\n\
          ReadOnly=true\nTmpfs=/tmp\nDropCapability=ALL\nNoNewPrivileges=true\n\n\
-         [Service]\nRestart=always\nTimeoutStopSec=40\n\n\
+         [Service]\nRestart=always\nRestartSec=2\nTimeoutStopSec=40\n\n\
          [Install]\nWantedBy=multi-user.target\n"
     );
     Ok(())
@@ -120,17 +121,25 @@ fn quadlet_golden() -> Result<(), RenderError> {
 fn quadlet_refuses_bad_values() {
     let mut bad = instance();
     bad.image = "x\nExec=reboot".into();
-    assert!(quadlet(&bad, "/e").is_err());
+    assert!(quadlet(&bad, "10.90.0.1", "/e").is_err());
     let mut bad = instance();
     bad.cpu = f64::NAN;
-    assert!(quadlet(&bad, "/e").is_err());
+    assert!(quadlet(&bad, "10.90.0.1", "/e").is_err());
     let mut bad = instance();
     bad.mem_mb = 0;
-    assert!(quadlet(&bad, "/e").is_err());
+    assert!(quadlet(&bad, "10.90.0.1", "/e").is_err());
     let mut bad = instance();
     bad.id = "../x".into();
-    assert!(quadlet(&bad, "/e").is_err());
-    assert!(quadlet(&instance(), "/e/%h").is_err());
+    assert!(quadlet(&bad, "10.90.0.1", "/e").is_err());
+    assert!(quadlet(&instance(), "10.90.0.1", "/e/%h").is_err());
+    assert!(quadlet(&instance(), "0.0.0.0:80\nExec=x", "/e").is_err());
+}
+
+#[test]
+fn every_port_of_a_host_has_its_own_subnet() {
+    assert_eq!(app_subnet(20_001), "10.91.56.132/30");
+    let all: std::collections::BTreeSet<String> = (20_000..30_000).map(app_subnet).collect();
+    assert_eq!(all.len(), 10_000);
 }
 
 fn edge() -> EdgeConfig {

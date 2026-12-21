@@ -13,7 +13,7 @@ use tokio::process::Command;
 
 use super::{ImageStream, Runtime, Stats};
 use crate::control::LogLine;
-use blok_cloud_core::render::quadlet;
+use blok_cloud_core::render::{app_network, app_subnet, quadlet};
 
 use crate::peer::PeerImages;
 use crate::render::{render_err, shell_line, unit_name};
@@ -75,6 +75,41 @@ impl PodmanRuntime {
     fn unit_file(&self, instance: &str) -> PathBuf {
         self.unit_dir.join(format!("blok-{instance}.container"))
     }
+}
+
+/// The ids `UserNS=auto` takes each instance's range from: Podman wants them under the name
+/// `containers`, and no distribution ships that line. The upper half of the ids, as Podman's manual
+/// says, so 32,768 instances of 65,536 ids each.
+fn ensure_id_range(file: &Path) -> Result<()> {
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.into()),
+    };
+    if text.lines().any(|l| l.starts_with("containers:")) {
+        return Ok(());
+    }
+    let sep = if text.is_empty() || text.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    let text = format!("{text}{sep}containers:2147483647:2147483648\n");
+    crate::fsutil::write_atomic(file, text.as_bytes(), 0o644)
+}
+
+/// The network of the instance on `port`. It stays after the instance: the port's next one has the
+/// same subnet, and with no container on it there is no interface either. Podman's own DNS is off,
+/// since it would listen on the host, where the firewall drops it.
+async fn create_network(port: u16) -> Result<()> {
+    let (name, subnet) = (app_network(port), app_subnet(port));
+    if run(&["podman", "network", "exists", &name]).await.is_ok() {
+        return Ok(());
+    }
+    let create = ["podman", "network", "create", "--disable-dns"];
+    let args = ["--opt", "isolate=true", "--subnet", &subnet, &name];
+    run(&[&create[..], &args[..]].concat()).await?;
+    Ok(())
 }
 
 /// Runs `args` and answers its stdout; a non-zero exit is an error carrying stderr.
@@ -209,9 +244,7 @@ fn split_timestamp(line: &str) -> (String, String) {
 
 #[async_trait]
 impl Runtime for PodmanRuntime {
-    /// The unit runs with `Network=host` (`blok_cloud_core::render::quadlet`): the instance listens
-    /// on its port on every address and nftables lets only the mesh reach it, so `bind` is unused.
-    async fn start(&self, spec: &InstanceSpec, _bind: &str, env_file: Option<&Path>) -> Result<()> {
+    async fn start(&self, spec: &InstanceSpec, bind: &str, env_file: Option<&Path>) -> Result<()> {
         check_id("instance", &spec.id)?;
         let env = env_file
             .map(|p| p.to_string_lossy().into_owned())
@@ -220,7 +253,7 @@ impl Runtime for PodmanRuntime {
             image: self.ensure_image(&spec.image).await?,
             ..spec.clone()
         };
-        let unit = quadlet(spec, &env).map_err(render_err)?;
+        let unit = quadlet(spec, bind, &env).map_err(render_err)?;
         let path = self.unit_file(&spec.id);
         // The same unit, active: nothing to do (an agent restart must not restart instances).
         if std::fs::read_to_string(&path).is_ok_and(|old| old == unit)
@@ -228,6 +261,10 @@ impl Runtime for PodmanRuntime {
         {
             return Ok(());
         }
+        for file in ["/etc/subuid", "/etc/subgid"] {
+            ensure_id_range(Path::new(file))?;
+        }
+        create_network(spec.port).await?;
         crate::fsutil::write_atomic(&path, unit.as_bytes(), 0o644)?;
         run(&["systemctl", "daemon-reload"]).await?;
         run(&["systemctl", "restart", &unit_name(&spec.id)]).await?;
@@ -376,6 +413,20 @@ mod tests {
         assert!(names_registry("localhost:5000/shop:1"));
         assert!(!names_registry("apps/shop@sha256:4f"));
         assert!(!names_registry("shop:1"));
+    }
+
+    #[test]
+    fn the_id_range_is_added_once() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("subuid");
+        std::fs::write(&file, "azureuser:100000:65536")?;
+        ensure_id_range(&file)?;
+        ensure_id_range(&file)?;
+        assert_eq!(
+            std::fs::read_to_string(&file)?,
+            "azureuser:100000:65536\ncontainers:2147483647:2147483648\n"
+        );
+        Ok(())
     }
 
     #[test]
