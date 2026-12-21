@@ -30,6 +30,7 @@ mod scratch;
 mod shape;
 mod store;
 mod trace;
+mod wake;
 
 pub use admin::PgAdmin;
 pub use app_migrations::{APP_SCOPE, AppMigration, AppliedMigration};

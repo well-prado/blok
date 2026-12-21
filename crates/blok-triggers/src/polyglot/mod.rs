@@ -113,7 +113,16 @@ impl PolyLang {
     /// there without the toolchain. Empty for languages with no build step.
     pub const fn runtime_files(self) -> &'static [&'static str] {
         match self {
-            Self::Ruby | Self::Php | Self::Elixir => &[],
+            Self::Elixir => &[],
+            // Present only when the handlers declare packages (ADR 0042).
+            Self::Ruby => &[
+                build::HASH_FILE,
+                "Gemfile",
+                "Gemfile.lock",
+                ".bundle",
+                "vendor",
+            ],
+            Self::Php => &[build::HASH_FILE, "composer.json", "composer.lock", "vendor"],
             Self::Go | Self::Dart => &[build::HASH_FILE, "worker"],
             Self::Rust => &[build::HASH_FILE, "target/release/worker"],
             Self::Swift => &[build::HASH_FILE, ".build/release/BlokWorker"],
@@ -239,7 +248,8 @@ async fn prepare_lang(
     handlers: &[&PolyHandler],
 ) -> Result<WorkerLaunch, BlokError> {
     match lang {
-        PolyLang::Ruby | PolyLang::Php | PolyLang::Elixir => scripted::launch(lang, handlers),
+        PolyLang::Ruby | PolyLang::Php => scripted::with_packages(lang, build_dir, handlers).await,
+        PolyLang::Elixir => scripted::launch(lang, handlers, None),
         PolyLang::Dart => scripted::dart(build_dir, handlers).await,
         PolyLang::Go => compiled::go(build_dir, handlers).await,
         PolyLang::Rust => compiled::rust(build_dir, handlers).await,

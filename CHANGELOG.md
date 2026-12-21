@@ -13,6 +13,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **`blokctl cloud deploy --direct` reads older and hand-written install profiles (CLOUD-79,
+  CLOUD-80).** A profile written before blokctl read the install from it (only `postgres` and
+  `apps`) now fails with "the profile has no azure object" and says how to write it: in a
+  well-prado/blok-cloud checkout, `bun scripts/configure.ts azure <profile>`, which keeps the
+  stored logins. `azure.environments` takes `alwaysOn` as well as `always_on` (the form Terraform
+  writes, as the panel names plans), and the other keys of `azure` their `snake_case` spelling too.
 - **`ctx.stepStarts` is 1 for one execution only, on Postgres too (BLOK-101).** A worker that lost
   its lease could append its `started` event after the new holder counted the step's starts (the
   fenced insert read a snapshot under READ COMMITTED and locked nothing), so both sent the step's
@@ -29,6 +35,17 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **`serve` reports its next wake (BLOK-136).** When a scale-to-zero platform sets `BLOK_WAKE_URL`
+  and `BLOK_WAKE_TOKEN` (BLOK Cloud does for Hibernate apps), `blokctl serve` sends `POST
+  $BLOK_WAKE_URL` with `Authorization: Bearer $BLOK_WAKE_TOKEN` and `{"next_at": "<RFC 3339>"}`
+  (or `null` when nothing is scheduled): the soonest durable run retry, resume or `wait` timeout
+  and queued job (a delayed job's `run_after_ms`, a pending one at once, a claimed one when its
+  lease runs out). It checks every 5 s and sends only when that time changes (always at boot), and
+  once more after the `SIGTERM` drain, so the platform wakes the app before the work falls due.
+  Crons are left to the platform, which knows the schedule. A hint has a 5 s timeout; a failed one
+  is logged as a warning and retried, never stopping a run or `serve`. Without both variables (or
+  with `--memory`) nothing changes.
+
 - **Test benches on Postgres (BLOK-155).** `blokctl test --db postgres://..` and `blokctl prove --db` (or `BLOK_TEST_DATABASE_URL`): each test file and property check gets a fresh Postgres database on that server, with the migrations applied, dropped afterwards even when a case fails, so a node of an app whose migrations are written for Postgres only (a ledger) can carry tests, properties and a proof. The login needs CREATEDB.
 
 - **Proved nodes (ADR 0043, BLOK-100).** A contract may declare `"proof": { "prover": "lean",
@@ -38,6 +55,16 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   verdict), runs the node's properties on its handler, and writes the receipt to `blok.lock`
   `"proofs"`; a spec or theorem list that changed since the receipt needs `--update`. `blokctl
   check` warns when a proved node has no receipt or changed after it.
+
+- **Ruby gems and PHP Composer packages in handlers (ADR 0042, BLOK-157).** A Ruby or PHP node
+  lists what it imports in `uses.packages` (`"mustermann": "~> 3.0"`, `"nesbot/carbon": "^3.8"`,
+  ranges in the ecosystem's own syntax); `blokctl deps lock` writes `locks/ruby/Gemfile.lock` or
+  `locks/php/composer.lock`, and every build installs from it into `.blok/build/<lang>/`
+  (`bundle install --standalone` frozen, `composer install --no-dev`), once per lock. The worker
+  loads Bundler's standalone setup or `vendor/autoload.php`, so the image needs neither Bundler nor
+  Composer at run time. `deploy init` installs them in a `debian:trixie-slim` stage with the final
+  image's Ruby (`ruby-dev`, `build-essential` for native extensions) or PHP (Composer from
+  `composer:2`); a lock requiring an `ext-*` the PHP lacks fails naming the extension and package.
 
 - **Java and Kotlin handlers use Maven packages (ADR 0042, BLOK-159).** A node lists
   `"uses": { "packages": { "org.apache.commons:commons-lang3": "3.17.0" } }` (`group:artifact`, an
@@ -121,53 +148,6 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **The error page renders a 404**, for a path no route or file serves, and gets the shared props
   (`inertia.share`, rendered with the request, `auth` and `env`) like any page.
 
-### Changed
-
-- **GitHub CI runs a handler in all 13 languages.** A new `Polyglot Workers E2E` job of Rust Core
-  CI installs every toolchain (Node.js, Bun, Python 3, Ruby, PHP, Elixir, Go, Rust, Swift, Java,
-  Kotlin, C#, Dart) and runs the persistent-worker tests on each. Before, a missing toolchain
-  printed `skip <lang>` and passed, so a regression in nine of them reached `main` green.
-  `BLOK_POLYGLOT_REQUIRE=all` (or a comma list such as `go,java,ruby`) turns that skip into a
-  failure naming the language, in `polyglot_e2e`, the worker fault tests and
-  `dev_hot_reload_e2e`.
-- **`blokctl test --properties` counts outputs apart from declared errors, and a test file can narrow
-  the inputs.** A property held only on declared errors (every generated input refused by the node)
-  used to pass; it now fails as "never checked on an output", and the report reads "held on 79 outputs
-  (121 declared errors, 0 discarded)". A test file's `"generate"` JSON schema replaces the contract's
-  `input` schema for the generated inputs, and a test file may hold only `generate` (no `cases`).
-  A node whose effects never touch the project database gets no migrations on its test bench, so it
-  runs in apps whose migrations are written for Postgres only (ADR 0040, PAG-185).
-
-- **The Swift build stage of `deploy init` is `swift:6.4-trixie`** (was `swift:6.2-bookworm`), the
-  Debian release of the final image (`debian:trixie-slim`), so the Swift run-time libraries the image
-  copies were built against the same system. Override with `--build-arg SWIFT_IMAGE=...`.
-
-- **Go, Java, Kotlin, C# and Elixir workers take many requests at once (BLOK-93, ADR 0025).** Each
-  request runs on its own goroutine, thread (a virtual thread on Java 21+), or BEAM process, and its
-  frames carry its id, so a request waiting on `ctx.sql` no longer holds a worker process: one JVM or
-  .NET process serves what took a pool of them. Module-level state in those handlers must now be safe
-  to share between requests. Python, Ruby, PHP, Swift and Dart still take one at a time.
-- **A body its `"body"` schema refuses answers 422, not 400.** The answer stays
-  `invalid_request` and now carries `fields`, one message per field (`The name field is required.`),
-  which a page app's form shows under each field.
-
-### Upgrade
-
-- A Swift app with a Dockerfile from an older `deploy init`: run `blokctl upgrade` (or
-  `blokctl deploy init` again) to get the trixie Swift stage.
-- A client that checked for 400 when a route's `"body"` schema refused the request checks for 422
-  (and can show `fields.<name>`).
-
-### Internal
-
-- **The `deploy init` image is tested per language** (BLOK-89). `scripts/deploy-image-e2e/run.sh`
-  generates an app with one node per language (all 13), each reading Postgres through `ctx.sql`,
-  builds the image `deploy init` writes, serves it against a Postgres container and calls every
-  route. The `Deploy Image E2E` workflow runs it weekly and on pull requests that touch
-  `deploy.rs`, the worker shims or the script.
-
-### Added
-
 - **`@blok/notifications` 4.0.0 (ADR 0044, BLOK-86).** Notifications that reach each user on the
   channels they accepted per type: `notifications/send@1` resolves in-app, e-mail, SMS, push and
   chat from the user's choice for the type, then for every type, then the app's default, then the
@@ -213,6 +193,34 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Changed
 
+- **GitHub CI runs a handler in all 13 languages.** A new `Polyglot Workers E2E` job of Rust Core
+  CI installs every toolchain (Node.js, Bun, Python 3, Ruby, PHP, Elixir, Go, Rust, Swift, Java,
+  Kotlin, C#, Dart) and runs the persistent-worker tests on each. Before, a missing toolchain
+  printed `skip <lang>` and passed, so a regression in nine of them reached `main` green.
+  `BLOK_POLYGLOT_REQUIRE=all` (or a comma list such as `go,java,ruby`) turns that skip into a
+  failure naming the language, in `polyglot_e2e`, the worker fault tests and
+  `dev_hot_reload_e2e`.
+- **`blokctl test --properties` counts outputs apart from declared errors, and a test file can narrow
+  the inputs.** A property held only on declared errors (every generated input refused by the node)
+  used to pass; it now fails as "never checked on an output", and the report reads "held on 79 outputs
+  (121 declared errors, 0 discarded)". A test file's `"generate"` JSON schema replaces the contract's
+  `input` schema for the generated inputs, and a test file may hold only `generate` (no `cases`).
+  A node whose effects never touch the project database gets no migrations on its test bench, so it
+  runs in apps whose migrations are written for Postgres only (ADR 0040, PAG-185).
+
+- **The Swift build stage of `deploy init` is `swift:6.4-trixie`** (was `swift:6.2-bookworm`), the
+  Debian release of the final image (`debian:trixie-slim`), so the Swift run-time libraries the image
+  copies were built against the same system. Override with `--build-arg SWIFT_IMAGE=...`.
+
+- **Go, Java, Kotlin, C# and Elixir workers take many requests at once (BLOK-93, ADR 0025).** Each
+  request runs on its own goroutine, thread (a virtual thread on Java 21+), or BEAM process, and its
+  frames carry its id, so a request waiting on `ctx.sql` no longer holds a worker process: one JVM or
+  .NET process serves what took a pool of them. Module-level state in those handlers must now be safe
+  to share between requests. Python, Ruby, PHP, Swift and Dart still take one at a time.
+- **A body its `"body"` schema refuses answers 422, not 400.** The answer stays
+  `invalid_request` and now carries `fields`, one message per field (`The name field is required.`),
+  which a page app's form shows under each field.
+
 - **Block tables come from migrations (BLOK-58, ADR 0044).** `@blok/billing`, `@blok/notifications`,
   `@blok/webhooks` and `@blok/teams` 3.0.0 eject `migrations/NNNN_blok_<slug>.sql` (numbered after
   the app's own) and their `sql` handlers no longer run `CREATE TABLE`: on Postgres a rolled-back
@@ -224,6 +232,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   Postgres transaction no longer leaves the worker without tables (BLOK-58).
 
 ### Upgrade
+
+- A Swift app with a Dockerfile from an older `deploy init`: run `blokctl upgrade` (or
+  `blokctl deploy init` again) to get the trixie Swift stage.
+- A client that checked for 400 when a route's `"body"` schema refused the request checks for 422
+  (and can show `fields.<name>`).
 
 - `blokctl upgrade block @blok/notifications` (3.0.0 to 4.0.0) adds
   `migrations/NNNN_blok_notifications_2.sql` (new tables only: `blok_notifications` keeps every
@@ -238,6 +251,14 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   and sessions stay), `auth/issue-session@1` and the `auth/lib@1` module, and no new route. A
   workflow of your own that calls `auth/verify-credentials@1` maps its new errors
   `totp_required` and `invalid_totp` (401) on its trigger, or `blokctl check` refuses it.
+
+### Internal
+
+- **The `deploy init` image is tested per language** (BLOK-89). `scripts/deploy-image-e2e/run.sh`
+  generates an app with one node per language (all 13), each reading Postgres through `ctx.sql`,
+  builds the image `deploy init` writes, serves it against a Postgres container and calls every
+  route. The `Deploy Image E2E` workflow runs it weekly and on pull requests that touch
+  `deploy.rs`, the worker shims or the script.
 
 ## [3.0.0-beta.10] — 2026-12-20
 
