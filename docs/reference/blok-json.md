@@ -14,6 +14,9 @@ The project's manifest at its root: its name, the BLOK release it is on, its run
 | --- | --- | --- | --- |
 | `$schema` | string |  | The schema this file follows, for editors: the published URL of this schema or a path to a copy (a workflow uses .blok/project-workflow.schema.json, which blokctl writes). BLOK ignores the value. |
 | `blok` | string |  | The BLOK release the project was created or last upgraded with (3.x.y); blokctl upgrade reads it to show the notes of every release since, and writes it. Pattern: `^3\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`. |
+| `budgets` | map of object |  | Calls all replicas together may make with a connection, by the name steps bind it with: { "asaas": { "limit": 25000, "per": "12h" } }. A call over it is not made: the step fails with the retryable rate_limited (503 over http). |
+| `budgets.<key>.limit` | integer | yes | Calls allowed per window. |
+| `budgets.<key>.per` | string | yes | The window: 1m, 12h, at most 31d. |
 | `defaults` | object |  | Project-wide defaults for every http workflow. |
 | `defaults.httpErrors` | map of integer |  | An error code to the http status it answers with, unless the workflow's trigger.http.errors maps it. |
 | `defaults.response` | object |  | What every http route answers with. |

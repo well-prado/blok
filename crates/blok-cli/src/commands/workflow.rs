@@ -47,7 +47,7 @@ pub async fn cmd_check_with(project_dir: &Path, db: Option<&str>) -> Result<Stri
     crate::workflow_types::write_workflow_types_with(project_dir, &all_contracts, &shapes)?;
     crate::workflow_types::write_page_types(project_dir, &loaded.workflows, &shapes)?;
     crate::node_types::write_polyglot_types(project_dir, &loaded)?;
-    problems.extend(metric_problems(project_dir, &loaded.queries));
+    problems.extend(config_problems(project_dir, &loaded));
     problems.extend(crate::commands::deps::check_problems(project_dir));
     problems.extend(crate::capabilities::undeclared_kv(&loaded));
     isolation.push_str(&isolation_report(project_dir, &loaded, &mut problems)?);
@@ -78,16 +78,18 @@ pub async fn cmd_check_with(project_dir: &Path, db: Option<&str>) -> Result<Stri
     ))
 }
 
-/// What is wrong with blok.json `observability.metrics`.
-fn metric_problems(
-    project_dir: &Path,
-    queries: &std::collections::BTreeMap<String, String>,
-) -> Vec<String> {
-    BlokProjectConfig::load(project_dir)
-        .map(|project| {
-            crate::commands::obs::app_metrics::problems(&project.observability.metrics, queries)
-        })
-        .unwrap_or_default()
+/// What is wrong with blok.json `observability.metrics` and `budgets`.
+fn config_problems(project_dir: &Path, loaded: &crate::project::LoadedProject) -> Vec<String> {
+    let Ok(project) = BlokProjectConfig::load(project_dir) else {
+        return Vec::new();
+    };
+    let mut found = crate::commands::obs::app_metrics::problems(
+        &project.observability.metrics,
+        &loaded.queries,
+    );
+    let budgets = blok_engine::budget::check_budgets(&project.budgets, &loaded.workflows);
+    found.extend(budgets);
+    found
 }
 
 /// Types `db/query@1` / `db/write@1` rows from the migrated database and writes

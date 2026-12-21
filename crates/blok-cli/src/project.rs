@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use blok_domain::{
-    BlokError, ErrorCategory, NodeContract, ProjectRuntimeConfig, Workflow, workflow_id,
+    BlokError, ConnectionBudget, ErrorCategory, NodeContract, ProjectRuntimeConfig, Workflow,
+    workflow_id,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -237,6 +238,10 @@ pub struct BlokProjectConfig {
     /// services its `http/request@1` steps call by name (`url`, unless `BLOK_SERVICE_<NAME>_URL`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub services: BTreeMap<String, ProjectService>,
+    /// Calls all replicas together may make with a connection, by its name (CORE-14):
+    /// `{ "asaas": { "limit": 25000, "per": "12h" } }`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub budgets: BTreeMap<String, ConnectionBudget>,
     /// `"realtime": { "backplane": "postgres" }`: rooms that reach every replica (BLOK-137).
     #[serde(default, skip_serializing_if = "ProjectRealtimeConfig::is_empty")]
     pub realtime: ProjectRealtimeConfig,

@@ -80,6 +80,32 @@ impl HttpRateLimit {
     }
 }
 
+/// blok.json `"budgets": { "asaas": { "limit": 25000, "per": "12h" } }`: the calls all replicas
+/// together may make with a connection, in a sliding window counted in the project database.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ConnectionBudget {
+    pub limit: u32,
+    pub per: String,
+}
+
+impl ConnectionBudget {
+    /// The window in milliseconds; an error for a zero limit, or a window of 0 or over 31 days.
+    pub fn per_ms(&self) -> Result<u64, String> {
+        if !(1..=MAX_LIMIT).contains(&self.limit) {
+            return Err(format!("limit must be from 1 to {MAX_LIMIT}."));
+        }
+        let per = positive(&self.per, "per")?;
+        if per > MAX_SHARED_MS {
+            return Err("per is at most 31d.".to_owned());
+        }
+        Ok(per)
+    }
+}
+
+/// The highest limit `limit/check@1` counts to.
+const MAX_LIMIT: u32 = 1_000_000_000;
+
 fn positive(raw: &str, field: &str) -> Result<u64, String> {
     match parse_duration_ms(raw) {
         Ok(0) => Err(format!("{field} must be longer than 0.")),

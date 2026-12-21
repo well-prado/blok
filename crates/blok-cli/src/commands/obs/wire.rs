@@ -8,7 +8,7 @@ use axum::Router;
 use blok_domain::{BlokError, NodeContract};
 use blok_engine::{Logger, SpanSink, SqlGateway, TraceStore};
 use blok_server::metrics::{Collector, Family};
-use blok_server::otlp::OtlpStats;
+use blok_server::otlp::{OtlpStats, TraceSampling};
 use blok_server::{
     JsonLogger, MeteredSqlGateway, OtlpTraceStore, PrometheusMetricsRegistry, Readiness,
     ReadyCheck, observe_request, with_ready,
@@ -30,6 +30,7 @@ pub struct Observability {
     /// JSON lines on stderr, always on: without it a 500 leaves no trace in the server's output.
     pub logger: Arc<dyn Logger>,
     otlp_endpoint: Option<String>,
+    sampling: TraceSampling,
     readiness: Readiness,
 }
 
@@ -69,12 +70,21 @@ impl Observability {
                     .or_else(|| project.observability.otlp_endpoint.clone())
             })
             .flatten();
+        let sampling = TraceSampling::from_names(
+            set("OTEL_TRACES_SAMPLER").as_deref(),
+            set("OTEL_TRACES_SAMPLER_ARG").as_deref(),
+        )
+        .unwrap_or_else(|why| {
+            eprintln!("[blok] {why}: exporting every run");
+            TraceSampling::ALL
+        });
         Self {
             span_sink: metrics.clone().map(|m| m as Arc<dyn SpanSink>),
             metrics,
             logger: Arc::new(JsonLogger::new(&service)),
             service,
             otlp_endpoint,
+            sampling,
             readiness: Readiness::default(),
         }
     }
@@ -87,7 +97,7 @@ impl Observability {
         if tokio::runtime::Handle::try_current().is_err() {
             return inner;
         }
-        match OtlpTraceStore::spawn(Arc::clone(&inner), &self.service, endpoint) {
+        match OtlpTraceStore::spawn(Arc::clone(&inner), &self.service, endpoint, self.sampling) {
             Ok(store) => {
                 self.collect(otlp_collector(store.stats(), self.service.clone()));
                 Arc::new(store)

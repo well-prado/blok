@@ -59,6 +59,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   to a node of the app. The `subject` it returns is `${auth.subject}`, and `rateLimit` and `idempotency` count
   by it; a refused key answers 401 before any run.
 - **`rateLimit.shared` (CORE-10).** Counts a caller over every replica, in the project database.
+- **A budget of calls per connection: blok.json `budgets` (CORE-14).** `"budgets": { "asaas": { "limit": 25000,
+  "per": "12h" } }` counts, in the project database, every call all replicas make with that connection, retries
+  included. A call over it is not sent: the step fails with the retryable `rate_limited` (503 over http).
+- **Trace sampling: `OTEL_TRACES_SAMPLER` (CORE-2).** `traceidratio` with `OTEL_TRACES_SAMPLER_ARG=0.1` exports
+  a tenth of the runs, and every one that failed, was retried or came with a sampled trace. The default still
+  exports all.
 - **The app's own gauges (CORE-7).** `blok.json` `observability.metrics` turns a query of `queries/` into a
   gauge read at each `/metrics` scrape, read-only.
 - **`@blok/mail` 1.3 (CORE-31)** sends the caller's `html`, `text` and `replyTo`, and passes the step's key (or

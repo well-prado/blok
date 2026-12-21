@@ -219,6 +219,7 @@ pub(crate) async fn assemble_engine(
         .templates(loaded.templates.clone())
         .http(Arc::new(outbound.client(&services)))
         .services(services)
+        .budgets(project.budgets.clone())
         .external_sql(Arc::new(blok_store_sql::ExternalDatabases::default()));
     let mut registered_ids = register_locked_wasi_nodes(project_dir, &mut builder)?;
     let grpc_contracts =

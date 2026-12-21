@@ -13,6 +13,31 @@
       "pattern": "^3\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.]+)?$",
       "type": "string"
     },
+    "budgets": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "description": "One connection's budget, counted in a sliding window in the project database.",
+        "properties": {
+          "limit": {
+            "description": "Calls allowed per window.",
+            "maximum": 1000000000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "per": {
+            "description": "The window: 1m, 12h, at most 31d.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "limit",
+          "per"
+        ],
+        "type": "object"
+      },
+      "description": "Calls all replicas together may make with a connection, by the name steps bind it with: { \"asaas\": { \"limit\": 25000, \"per\": \"12h\" } }. A call over it is not made: the step fails with the retryable rate_limited (503 over http).",
+      "type": "object"
+    },
     "defaults": {
       "additionalProperties": false,
       "description": "Project-wide defaults for every http workflow.",

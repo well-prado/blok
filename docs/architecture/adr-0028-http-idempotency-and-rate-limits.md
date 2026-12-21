@@ -210,4 +210,11 @@ SQLite file (WAL) and Postgres on localhost.
   503 (`auth_unavailable`, `-32004`); neither starts a run nor leaves a trace. `blokctl check` refuses a
   verifier that writes (`db.read`, `db.touch`, `kv.read`, `http.read` and `network.read` are allowed),
   returns no `subject` or needs a connection.
+- blok.json `"budgets": { "asaas": { "limit": 25000, "per": "12h" } }` limits the other direction (CORE-14):
+  the calls all replicas together make with a connection, in a sliding window on `blok_limits`, counted by
+  the innermost step layer, so each try of a step counts and a refused one is never sent. The step fails
+  with the retryable `rate_limited` (503 over http: the app is out of calls, not the caller), whatever its
+  contract declares, and a durable run backs off. A node that sends several requests in one call counts one.
+  While the database does not answer, calls pass uncounted and it is logged once. `sql` connections are not
+  counted. `blokctl check` refuses a budget of a connection no step binds.
 - Not done: `RateLimit-*` headers; `verify` in the TypeScript and Rust workflow syntax.

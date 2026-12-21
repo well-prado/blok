@@ -97,6 +97,14 @@ fn manifest_checks() -> Value {
             "Verifier rules a workflow accepts on purpose, by workflow id: { \"workflows/notify@1\": [\"no-undo\"] }.",
         ),
         "services": map_of(service(), "The project's services (ADR 0038): at a project's root, each one a BLOK app in its own folder that blokctl check, dev and cloud deploy take in turn; in any app, the services its http/request@1 steps call by name."),
+        "budgets": map_of(closed(
+            "One connection's budget, counted in a sliding window in the project database.",
+            json!({
+                "limit": { "type": "integer", "minimum": 1, "maximum": 1_000_000_000, "description": "Calls allowed per window." },
+                "per": string("The window: 1m, 12h, at most 31d.")
+            }),
+            &["limit", "per"],
+        ), "Calls all replicas together may make with a connection, by the name steps bind it with: { \"asaas\": { \"limit\": 25000, \"per\": \"12h\" } }. A call over it is not made: the step fails with the retryable rate_limited (503 over http)."),
         "realtime": realtime(),
         "edge": super::edge::project_edge()
     })
