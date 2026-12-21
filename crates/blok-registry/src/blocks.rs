@@ -27,7 +27,7 @@ pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
         notifications_block_template("4.0.0"),
         storage_block_template("1.1.0"),
         queue_block_template("2.2.0"),
-        mail_block_template("1.1.0"),
+        mail_block_template("1.2.0"),
         webhooks_block_template("3.0.0"),
         teams_block_template("3.0.0"),
         ledger_block_template("1.1.0"),
@@ -1099,7 +1099,8 @@ const MAIL_SEND_CONTRACT: &str = r#"{
     "required": ["messageId"],
     "additionalProperties": false
   },
-  "errors": ["invalid_input"],
+  "errors": ["invalid_input", "mail_not_configured"],
+  "errorMeanings": { "mail_not_configured": "Under serve the mail connection has no apiKey: nothing was sent." },
   "effects": ["network"],
   "connections": { "mail": { "provider": "{{ADAPTER}}", "optional": true } }
 }
@@ -1116,7 +1117,7 @@ const MAIL_SEND_WORKFLOW: &str = r#"{
       "path": "/mail/send",
       "status": 202,
       "auth": { "mode": "required", "roles": ["admin"] },
-      "errors": { "invalid_input": 400 }
+      "errors": { "invalid_input": 400, "mail_not_configured": 503 }
     }
   },
   "steps": [

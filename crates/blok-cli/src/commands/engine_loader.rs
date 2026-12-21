@@ -51,6 +51,9 @@ pub(crate) struct SharedWorkers {
     pub polyglot: Option<Arc<PolyglotWorkers>>,
     /// `dev --vm`: the VMs the workers run in (ADR 0026).
     pub vm: Option<Arc<DevVm>>,
+    /// `BLOK_MODE` in the Node.js, Bun and Python workers' environment: `serve` (production) or
+    /// `test` (`blokctl test`), so a block's dev fallback (the mail outbox) knows where it runs.
+    pub mode: Option<&'static str>,
 }
 
 /// Assembled project engine, workflows, contracts, and inferred shapes shared by `run`, `dev`, and `serve`.
@@ -220,10 +223,13 @@ fn register_local_nodes(
         if let Some((kind, handler_path)) =
             contract_path.and_then(|p| discover_local_handler(p, prefer_bun))
         {
-            let launch = match &workers.vm {
+            let mut launch = match &workers.vm {
                 Some(vm) => vm.wrap(kind, kind.launch()),
                 None => kind.launch(),
             };
+            if let Some(mode) = workers.mode {
+                launch = launch.with_env("BLOK_MODE", mode);
+            }
             builder = builder.node(Arc::new(LocalScriptNodeHandler::new(
                 contract,
                 Arc::new(launch),
@@ -462,6 +468,12 @@ pub async fn cmd_run(
     .await?;
     let input: Value = serde_json::from_str(input_json)
         .map_err(|e| BlokError::invalid_input(format!("Invalid --input JSON: {e}"), "cli.run"))?;
+    let is_workflow = assembled.workflows.iter().any(|(id, _)| id == target_id);
+    let input = if is_workflow {
+        workflow_request(input)
+    } else {
+        input
+    };
     let out = assembled
         .engine
         .call_with_options(
@@ -476,6 +488,21 @@ pub async fn cmd_run(
     let pretty = serde_json::to_string_pretty(&json!(out))
         .map_err(|e| BlokError::unexpected(e.to_string(), "cli.run"))?;
     Ok(format!("{pretty}\n"))
+}
+
+/// What `blokctl run <workflow> --input` hands a workflow as its request (BLOK-203): an object
+/// whose keys are all request parts (`body`, `query`, `params`, `headers`, `cookies`) as it is,
+/// anything else as `request.body`, the way an HTTP call would send it.
+fn workflow_request(input: Value) -> Value {
+    const PARTS: [&str; 5] = ["body", "query", "params", "headers", "cookies"];
+    match &input {
+        Value::Object(map)
+            if !map.is_empty() && map.keys().all(|k| PARTS.contains(&k.as_str())) =>
+        {
+            input
+        }
+        _ => json!({ "body": input }),
+    }
 }
 
 fn load_secret_store(
@@ -701,6 +728,17 @@ fn register_locked_wasi_nodes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_hands_a_workflow_its_input_as_the_request_body() {
+        let body = json!({ "name": "x" });
+        assert_eq!(workflow_request(body.clone()), json!({ "body": body }));
+        let whole = json!({ "body": { "name": "x" }, "query": { "page": 2 } });
+        assert_eq!(workflow_request(whole.clone()), whole);
+        let search = json!({ "query": "shoes", "limit": 5 });
+        assert_eq!(workflow_request(search.clone()), json!({ "body": search }));
+        assert_eq!(workflow_request(json!({})), json!({ "body": {} }));
+    }
 
     #[test]
     fn serve_guards_outbound_requests_unless_told_otherwise() {
