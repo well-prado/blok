@@ -32,9 +32,19 @@
         "title": "Auth: sign-up, login and protected routes"
       },
       {
+        "href": "/docs/guides-oidc-provider",
+        "slug": "guides-oidc-provider",
+        "title": "One sign-in for all your apps: `@blok/auth` as an OpenID Connect provider"
+      },
+      {
         "href": "/docs/guides-database",
         "slug": "guides-database",
         "title": "The project database: migrations, queries, `ctx.sql` and transactions"
+      },
+      {
+        "href": "/docs/guides-query-builders",
+        "slug": "guides-query-builders",
+        "title": "Your own query builder, through `ctx.sql`"
       },
       {
         "href": "/docs/guides-queues",
@@ -72,9 +82,24 @@
         "title": "Deploying an app"
       },
       {
+        "href": "/docs/guides-vps",
+        "slug": "guides-vps",
+        "title": "One server: systemd, Postgres and backups"
+      },
+      {
+        "href": "/docs/guides-edge",
+        "slug": "guides-edge",
+        "title": "BLOK's edge: HTTPS in front of your apps"
+      },
+      {
         "href": "/docs/guides-observability",
         "slug": "guides-observability",
         "title": "Observability: metrics, logs, traces and alerts"
+      },
+      {
+        "href": "/docs/guides-studio-dashboards",
+        "slug": "guides-studio-dashboards",
+        "title": "Dashboards in Studio"
       },
       {
         "href": "/docs/guides-languages",
@@ -88,6 +113,16 @@
       }
     ],
     "section": "Guides"
+  },
+  {
+    "pages": [
+      {
+        "href": "/docs/guides-objects",
+        "slug": "guides-objects",
+        "title": "BLOK's object storage: an S3 server in `blokctl`"
+      }
+    ],
+    "section": "Object storage"
   },
   {
     "pages": [
