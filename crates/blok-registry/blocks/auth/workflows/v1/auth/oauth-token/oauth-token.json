@@ -1,0 +1,59 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "AuthOauthToken",
+  "description": "The token endpoint (application/x-www-form-urlencoded, RFC 6749): authorization_code with code_verifier, refresh_token, and urn:ietf:params:oauth:grant-type:device_code. Clients authenticate with HTTP Basic, client_id + client_secret in the form, or client_id alone when public. Errors are OAuth's ({ error, message }).",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/oauth/token",
+      "rateLimit": {
+        "limit": 120,
+        "per": "1m",
+        "by": "ip"
+      },
+      "errors": {
+        "invalid_request": 400,
+        "invalid_client": 401,
+        "invalid_grant": 400,
+        "unauthorized_client": 400,
+        "unsupported_grant_type": 400,
+        "invalid_scope": 400,
+        "authorization_pending": 400,
+        "slow_down": 400,
+        "access_denied": 400,
+        "expired_token": 400,
+        "oauth_not_configured": 500
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "token",
+      "node": "auth/oauth-token@1",
+      "retries": 0,
+      "inputs": {
+        "grantType": "${request.body.grant_type}",
+        "code": "${request.body.code}",
+        "redirectUri": "${request.body.redirect_uri}",
+        "codeVerifier": "${request.body.code_verifier}",
+        "refreshToken": "${request.body.refresh_token}",
+        "deviceCode": "${request.body.device_code}",
+        "scope": "${request.body.scope}",
+        "clientId": "${request.body.client_id}",
+        "clientSecret": "${request.body.client_secret}",
+        "authorization": "${request.headers.authorization}"
+      },
+      "connect": {
+        "oauth": "oauth"
+      }
+    }
+  ],
+  "result": "${token}",
+  "response": {
+    "headers": {
+      "Cache-Control": "no-store",
+      "Pragma": "no-cache"
+    }
+  }
+}

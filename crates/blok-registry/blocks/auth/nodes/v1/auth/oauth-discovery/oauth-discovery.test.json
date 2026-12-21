@@ -1,0 +1,42 @@
+{
+  "node": "auth/oauth-discovery@1",
+  "now": "2026-01-01T00:00:00Z",
+  "connections": {
+    "oauth": {
+      "issuer": "https://id.example",
+      "secret": "0000000000000000000000000000000000000000000000000000000000000000",
+      "devicePage": "/device"
+    }
+  },
+  "cases": [
+    {
+      "name": "every endpoint is under the issuer",
+      "input": {},
+      "expect": {
+        "output": {
+          "issuer": "https://id.example",
+          "token_endpoint": "https://id.example/oauth/token",
+          "jwks_uri": "https://id.example/oauth/jwks.json",
+          "code_challenge_methods_supported": [
+            "S256"
+          ],
+          "id_token_signing_alg_values_supported": [
+            "ES256"
+          ]
+        }
+      }
+    },
+    {
+      "name": "without a sealing secret the provider refuses to start",
+      "input": {},
+      "connections": {
+        "oauth": {
+          "issuer": "https://id.example"
+        }
+      },
+      "expect": {
+        "error": "oauth_not_configured"
+      }
+    }
+  ]
+}

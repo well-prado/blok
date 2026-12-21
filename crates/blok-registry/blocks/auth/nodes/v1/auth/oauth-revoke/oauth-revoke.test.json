@@ -1,0 +1,153 @@
+{
+  "node": "auth/oauth-revoke@1",
+  "now": "2026-01-01T00:00:00Z",
+  "connections": {
+    "oauth": {
+      "issuer": "https://id.example",
+      "secret": "0000000000000000000000000000000000000000000000000000000000000000",
+      "devicePage": "/device"
+    }
+  },
+  "setup": [
+    {
+      "sql": "INSERT INTO blok_oauth_clients (client_id, name, secret_hash, auth_method, redirect_uris, post_logout_redirect_uris, grant_types, first_party, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8)",
+      "params": [
+        "web",
+        "App web",
+        null,
+        "none",
+        "[\"https://app.example/cb\"]",
+        "[\"https://app.example/bye\"]",
+        "[\"authorization_code\", \"refresh_token\"]",
+        1767225600
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_oauth_clients (client_id, name, secret_hash, auth_method, redirect_uris, post_logout_redirect_uris, grant_types, first_party, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8)",
+      "params": [
+        "conf",
+        "App conf",
+        "b4f852e460b4115e3bdcdf527ddedb212ef50ddaffa73780e7e7cad478fe2ebd",
+        "client_secret_basic",
+        "[\"https://app.example/cb\"]",
+        "[\"https://app.example/bye\"]",
+        "[\"authorization_code\", \"refresh_token\"]",
+        1767225600
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_ana', 'ana@example.com', '!', 'sql', '2026-01-01T00:00:00Z')",
+      "params": []
+    },
+    {
+      "sql": "INSERT INTO blok_oauth_refresh_tokens (token_hash, family_id, client_id, user_id, scope, auth_time, expires_at, used_at, created_at) VALUES ($1, $2, $3, 'usr_ana', 'openid email', $4, $5, CAST($6 AS BIGINT), $4)",
+      "params": [
+        "544b12c50b32ef18bc84e58175863fab2ca24a5c2000eb6be1f76fe686af93b5",
+        "famA",
+        "web",
+        1767225600,
+        1767312000,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_oauth_refresh_tokens (token_hash, family_id, client_id, user_id, scope, auth_time, expires_at, used_at, created_at) VALUES ($1, $2, $3, 'usr_ana', 'openid email', $4, $5, CAST($6 AS BIGINT), $4)",
+      "params": [
+        "24661db5bcd9e7818291457d115316b3f508deee9d6ce782f99a17c82a9f7c85",
+        "famA",
+        "web",
+        1767225600,
+        1767312000,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_oauth_refresh_tokens (token_hash, family_id, client_id, user_id, scope, auth_time, expires_at, used_at, created_at) VALUES ($1, $2, $3, 'usr_ana', 'openid email', $4, $5, CAST($6 AS BIGINT), $4)",
+      "params": [
+        "8dbde1079ca3a683a1275d37dc082b418f90c06123e2ddafff41d26175765df5",
+        "famC",
+        "conf",
+        1767225600,
+        1767312000,
+        null
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "name": "a client revokes its token and the family",
+      "input": {
+        "token": "ort_a",
+        "clientId": "web"
+      },
+      "expect": {
+        "output": {
+          "revoked": true
+        },
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_oauth_refresh_tokens WHERE family_id = 'famA' AND revoked_at IS NULL",
+            "rows": [
+              {
+                "n": 0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "another client's token is left alone, answered the same way",
+      "input": {
+        "token": "ort_c",
+        "clientId": "web"
+      },
+      "expect": {
+        "output": {
+          "revoked": false
+        },
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_oauth_refresh_tokens WHERE family_id = 'famC' AND revoked_at IS NULL",
+            "rows": [
+              {
+                "n": 1
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a confidential client by Basic",
+      "input": {
+        "token": "ort_c",
+        "authorization": "Basic Y29uZjpvY3Nfc2VjcmV0"
+      },
+      "expect": {
+        "output": {
+          "revoked": true
+        }
+      }
+    },
+    {
+      "name": "no token",
+      "input": {
+        "clientId": "web"
+      },
+      "expect": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "name": "a wrong secret",
+      "input": {
+        "token": "ort_c",
+        "authorization": "Basic Y29uZjpub3Bl"
+      },
+      "expect": {
+        "error": "invalid_client"
+      }
+    }
+  ]
+}

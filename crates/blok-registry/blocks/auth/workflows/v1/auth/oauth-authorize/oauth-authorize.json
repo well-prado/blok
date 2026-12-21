@@ -1,0 +1,94 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "AuthOauthAuthorize",
+  "description": "The authorization endpoint (code flow, PKCE S256 required). A person signed in to this app (the blok_session cookie) goes back to the client with a code: that is single sign-on for every app that uses this one as its provider. Anyone else goes to /login?returnTo=<this request> first; change loginPath to your sign-in page, which must send the browser back to returnTo. Unknown clients and redirect URIs are answered here (400), never redirected. No account is ever made here.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/oauth/authorize",
+      "auth": {
+        "mode": "optional"
+      },
+      "rateLimit": {
+        "limit": 60,
+        "per": "1m",
+        "by": "ip"
+      },
+      "query": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "response_type": {
+            "type": "string",
+            "maxLength": 2048
+          },
+          "client_id": {
+            "type": "string",
+            "maxLength": 2048
+          },
+          "redirect_uri": {
+            "type": "string",
+            "maxLength": 2048
+          },
+          "scope": {
+            "type": "string",
+            "maxLength": 2048
+          },
+          "state": {
+            "type": "string",
+            "maxLength": 2048
+          },
+          "nonce": {
+            "type": "string",
+            "maxLength": 2048
+          },
+          "code_challenge": {
+            "type": "string",
+            "maxLength": 2048
+          },
+          "code_challenge_method": {
+            "type": "string",
+            "maxLength": 2048
+          },
+          "prompt": {
+            "type": "string",
+            "maxLength": 2048
+          }
+        }
+      },
+      "errors": {
+        "invalid_input": 400,
+        "invalid_client": 400,
+        "invalid_redirect_uri": 400,
+        "oauth_not_configured": 500
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "authz",
+      "node": "auth/oauth-authorize@1",
+      "inputs": {
+        "responseType": "${request.query.response_type}",
+        "clientId": "${request.query.client_id}",
+        "redirectUri": "${request.query.redirect_uri}",
+        "scope": "${request.query.scope}",
+        "state": "${request.query.state}",
+        "nonce": "${request.query.nonce}",
+        "codeChallenge": "${request.query.code_challenge}",
+        "codeChallengeMethod": "${request.query.code_challenge_method}",
+        "prompt": "${request.query.prompt}",
+        "subject": "${auth.subject}",
+        "loginPath": "/login"
+      },
+      "connect": {
+        "oauth": "oauth"
+      }
+    }
+  ],
+  "result": "${authz}",
+  "response": {
+    "location": "${authz.location}"
+  }
+}

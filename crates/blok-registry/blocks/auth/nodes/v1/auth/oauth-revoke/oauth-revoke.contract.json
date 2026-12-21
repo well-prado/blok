@@ -1,0 +1,88 @@
+{
+  "id": "auth/oauth-revoke@1",
+  "description": "Token revocation (POST /oauth/revoke, RFC 7009): an authenticated client revokes one of its refresh tokens and that token's family. Another client's token or an unknown one answers revoked false, still 200.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "token": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 512
+      },
+      "tokenTypeHint": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 64
+      },
+      "clientId": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 128,
+        "description": "client_id from the form (a public client, or client_secret_post)."
+      },
+      "clientSecret": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 256,
+        "description": "client_secret from the form (client_secret_post)."
+      },
+      "authorization": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 1024,
+        "description": "The Authorization header (client_secret_basic)."
+      }
+    },
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "revoked": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "revoked"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_request",
+    "invalid_client",
+    "oauth_not_configured"
+  ],
+  "errorMeanings": {
+    "oauth_not_configured": "The oauth connection lacks issuer or a 32-byte secret, or a key was sealed with another secret; nothing was done."
+  },
+  "effects": [
+    "db"
+  ],
+  "connections": {
+    "oauth": {
+      "provider": "oauth"
+    }
+  },
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "db/write@1",
+      "auth/api-key-revoke@1"
+    ],
+    "why": "The client must be authenticated the token endpoint's way and may revoke only its own family; db/write@1 alone cannot check the client secret."
+  }
+}

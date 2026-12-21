@@ -1,0 +1,157 @@
+{
+  "id": "auth/oauth-token@1",
+  "description": "The provider's token endpoint (POST /oauth/token, RFC 6749 \u00a75): authenticates the client (client_secret_basic, client_secret_post, or a public client by clientId) and answers access_token (ES256, RFC 9068, 15 minutes), id_token (with openid), refresh_token (single use, rotated) for grant authorization_code (with the PKCE verifier; a code used twice revokes what it gave), refresh_token (a spent one replayed revokes its family) or the device code (authorization_pending, slow_down, access_denied, expired_token).",
+  "input": {
+    "type": "object",
+    "properties": {
+      "grantType": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 128
+      },
+      "code": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 256
+      },
+      "redirectUri": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 2048
+      },
+      "codeVerifier": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 256
+      },
+      "refreshToken": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 256
+      },
+      "deviceCode": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 256
+      },
+      "scope": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 512
+      },
+      "clientId": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 128,
+        "description": "client_id from the form (a public client, or client_secret_post)."
+      },
+      "clientSecret": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 256,
+        "description": "client_secret from the form (client_secret_post)."
+      },
+      "authorization": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 1024,
+        "description": "The Authorization header (client_secret_basic)."
+      }
+    },
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "access_token": {
+        "type": "string"
+      },
+      "token_type": {
+        "type": "string"
+      },
+      "expires_in": {
+        "type": "integer"
+      },
+      "scope": {
+        "type": "string"
+      },
+      "id_token": {
+        "type": "string"
+      },
+      "refresh_token": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "access_token",
+      "token_type",
+      "expires_in",
+      "scope"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_request",
+    "invalid_client",
+    "invalid_grant",
+    "unauthorized_client",
+    "unsupported_grant_type",
+    "invalid_scope",
+    "authorization_pending",
+    "slow_down",
+    "access_denied",
+    "expired_token",
+    "oauth_not_configured"
+  ],
+  "errorMeanings": {
+    "oauth_not_configured": "The oauth connection lacks issuer or a 32-byte secret, or a key was sealed with another secret; nothing was done."
+  },
+  "effects": [
+    "db"
+  ],
+  "connections": {
+    "oauth": {
+      "provider": "oauth"
+    }
+  },
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "jwt/sign@1",
+      "db/write@1",
+      "auth/refresh@1",
+      "auth/issue-session@1"
+    ],
+    "why": "jwt/sign@1 signs with a secret the step holds, not with sealed ES256 rows that rotate; auth/refresh@1 and auth/issue-session@1 open the app's own HS256 session, which a client must never get. Spending a code, its PKCE check and the tokens it gives belong in one handler."
+  },
+  "properties": [
+    {
+      "name": "a token answer is a bearer token that ends",
+      "holds": "output.token_type == \"Bearer\" && output.expires_in == 900"
+    }
+  ]
+}

@@ -1,0 +1,67 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "AuthOauthLogout",
+  "description": "RP-initiated logout: ends this app's session (clears blok_session), revokes the client's refresh tokens for the user and returns to a post_logout_redirect_uri the client registered.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/oauth/logout",
+      "auth": {
+        "mode": "optional"
+      },
+      "query": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "id_token_hint": {
+            "type": "string",
+            "maxLength": 2048
+          },
+          "post_logout_redirect_uri": {
+            "type": "string",
+            "maxLength": 2048
+          },
+          "state": {
+            "type": "string",
+            "maxLength": 2048
+          },
+          "client_id": {
+            "type": "string",
+            "maxLength": 2048
+          }
+        }
+      },
+      "errors": {
+        "invalid_request": 400,
+        "oauth_not_configured": 500
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "logout",
+      "node": "auth/oauth-logout@1",
+      "inputs": {
+        "idTokenHint": "${request.query.id_token_hint}",
+        "postLogoutRedirectUri": "${request.query.post_logout_redirect_uri}",
+        "state": "${request.query.state}",
+        "clientId": "${request.query.client_id}",
+        "subject": "${auth.subject}"
+      },
+      "connect": {
+        "oauth": "oauth"
+      }
+    }
+  ],
+  "result": "${logout}",
+  "response": {
+    "location": "${logout.location}",
+    "cookies": {
+      "blok_session": {
+        "value": "",
+        "maxAge": 0
+      }
+    }
+  }
+}
