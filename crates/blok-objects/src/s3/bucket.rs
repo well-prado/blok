@@ -10,7 +10,7 @@ use futures::StreamExt as _;
 use super::{Call, Result, Service, XML_LIMIT, iso, not_implemented, xml_response};
 use crate::index::Change;
 use crate::model::Bucket;
-use crate::xml::{self, Event, tag};
+use crate::xml::{self, Event, tag, wrap};
 use crate::{S3Error, now_ms};
 
 /// Configurations a bucket has in S3 and not here.
@@ -50,17 +50,11 @@ pub fn valid_name(name: &str) -> bool {
 impl Service {
     pub(super) async fn list_buckets(&self, call: &Call) -> Result<Response> {
         let buckets = self.index.buckets().await?;
-        let items: String = buckets
-            .iter()
-            .filter(|b| call.who.reaches(&b.name))
-            .map(|b| {
-                format!(
-                    "<Bucket>{}{}</Bucket>",
-                    tag("Name", &b.name),
-                    tag("CreationDate", iso(b.created_ms))
-                )
-            })
-            .collect();
+        let mut items = String::new();
+        for bucket in buckets.iter().filter(|b| call.who.reaches(&b.name)) {
+            let about = tag("Name", &bucket.name) + &tag("CreationDate", iso(bucket.created_ms));
+            items += &wrap("Bucket", &about);
+        }
         let owner = format!(
             "<Owner>{}{}</Owner>",
             tag("ID", "blok"),
@@ -187,13 +181,11 @@ impl Service {
         for (key, result) in results {
             match result {
                 Ok(()) if quiet => {}
-                Ok(()) => out.push_str(&format!("<Deleted>{}</Deleted>", tag("Key", key))),
-                Err(e) => out.push_str(&format!(
-                    "<Error>{}{}{}</Error>",
-                    tag("Key", key),
-                    tag("Code", e.code),
-                    tag("Message", e.message)
-                )),
+                Ok(()) => out += &wrap("Deleted", &tag("Key", key)),
+                Err(e) => {
+                    let why = tag("Key", key) + &tag("Code", e.code) + &tag("Message", e.message);
+                    out += &wrap("Error", &why);
+                }
             }
         }
         Ok(xml_response("DeleteResult", &out))

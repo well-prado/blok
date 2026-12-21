@@ -115,8 +115,8 @@ impl ChunkedDecoder {
     }
 
     /// Takes the next piece of the body and answers the object bytes in it.
-    pub fn push(&mut self, piece: Bytes) -> Result<Vec<Bytes>, S3Error> {
-        self.buffer.extend_from_slice(&piece);
+    pub fn push(&mut self, piece: &[u8]) -> Result<Vec<Bytes>, S3Error> {
+        self.buffer.extend_from_slice(piece);
         let mut out = Vec::new();
         while self.advance(&mut out)? {}
         Ok(out)
@@ -301,7 +301,7 @@ mod tests {
             let mut decoder = ChunkedDecoder::new(Some(signer), false);
             let mut got = 0;
             for piece in raw.chunks(size) {
-                for data in decoder.push(Bytes::copy_from_slice(piece)).unwrap() {
+                for data in decoder.push(piece).unwrap() {
                     assert!(data.iter().all(|b| *b == b'a'));
                     got += data.len();
                 }
@@ -316,14 +316,12 @@ mod tests {
         let (signer, mut raw) = example();
         raw[5000] = b'b';
         let mut decoder = ChunkedDecoder::new(Some(signer), false);
-        let err = decoder.push(raw.into()).unwrap_err();
+        let err = decoder.push(raw.as_ref()).unwrap_err();
         assert_eq!(err.code, "SignatureDoesNotMatch");
 
         let (signer, raw) = example();
         let mut decoder = ChunkedDecoder::new(Some(signer), false);
-        decoder
-            .push(Bytes::copy_from_slice(&raw[..66_000]))
-            .unwrap();
+        decoder.push(&raw[..66_000]).unwrap();
         assert_eq!(decoder.finish().unwrap_err().code, "IncompleteBody");
     }
 
@@ -331,13 +329,13 @@ mod tests {
     fn an_unsigned_body_with_a_trailer() {
         let mut decoder = ChunkedDecoder::new(None, true);
         let raw = b"5\r\nhello\r\n0\r\nx-amz-checksum-crc32:NhCmhg==\r\n\r\n";
-        assert_eq!(decoder.push(Bytes::from_static(raw)).unwrap(), ["hello"]);
+        assert_eq!(decoder.push(raw).unwrap(), ["hello"]);
         decoder.finish().unwrap();
         let expected = ("x-amz-checksum-crc32".to_owned(), "NhCmhg==".to_owned());
         assert_eq!(decoder.trailer(), Some(expected));
 
         // Announced and missing.
         let mut decoder = ChunkedDecoder::new(None, true);
-        assert!(decoder.push(Bytes::from_static(b"0\r\n\r\n")).is_err());
+        assert!(decoder.push(b"0\r\n\r\n").is_err());
     }
 }

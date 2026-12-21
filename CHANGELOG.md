@@ -40,6 +40,19 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **`blokctl objects`: BLOK's own S3-compatible object storage (CLOUD-18, ADR 0049 in the BLOK Cloud
+  repository).** `objects serve --data <folder>` speaks the S3 subset apps use: put, get with ranges
+  and conditions, head, delete, copy, list, multipart uploads, presigned URLs, SigV4 in headers and
+  chunked bodies, `x-amz-checksum-*`. What it does not do answers `501 NotImplemented`. Every 1 MiB
+  block carries its SHA-256 and is checked on every read; an upload is synced to disk before it is
+  acknowledged. With `--replica zone/name=<folder or http://host:port>` each blob gets 3 copies in
+  different zones, acknowledged at 2; reads go on from another copy, and bad or missing copies are
+  made again. A weekly scrub reads every copy. Buckets, keys and object metadata live in SQLite or
+  Postgres (`--db`). `objects keys` issues access keys limited to buckets or to reading, and
+  `objects backup` (beside a running store) and `objects restore` move a store. `@blok/storage --db
+  s3` works with it through the connection's `endpoint`. `scripts/s3-parity.sh` runs the same cases,
+  boto3, `@blok/storage` and Bun's client on a MinIO fork and on BLOK
+  ([guide](docs/guides/objects.md), [benchmark](docs/benchmarks/objects.md)).
 - **The edge compresses and serves files like Caddy does (CLOUD-47).** `blokctl edge` and the
   `"edge"` section of `blok.json` send text-like responses of 512 bytes or more as brotli or gzip by
   `Accept-Encoding` (`"compress": false` on a route turns it off), and files of a `static` folder

@@ -241,25 +241,27 @@ impl Maintenance {
                     ..Progress::default()
                 };
             }
-            // Idle nine times as long as it reads: the disks are for the requests.
-            let rest = async |spent: Duration| tokio::time::sleep(spent * 9).await;
-            let page = self
-                .scrub_page(&progress.after, true, rest, &mut progress.report)
-                .await;
-            match page {
-                Ok(Some(last)) => progress.after = last,
-                Ok(None) => {
-                    let report = progress.report;
-                    tracing::info!(?report, "object scrub done");
-                    progress.after.clear();
-                }
-                Err(e) => {
-                    tracing::warn!(error = %e, "object scrub");
-                    tokio::time::sleep(Duration::from_mins(1)).await;
-                }
+            if let Err(e) = self.scrub_on(&mut progress).await {
+                tracing::warn!(error = %e, "object scrub");
+                tokio::time::sleep(Duration::from_mins(1)).await;
             }
             progress.save(state);
         }
+    }
+
+    /// The scrub's next page.
+    async fn scrub_on(&self, progress: &mut Progress) -> Result<(), StoreError> {
+        // Idle nine times as long as it reads: the disks are for the requests.
+        let rest = async |spent: Duration| tokio::time::sleep(spent * 9).await;
+        let page = self
+            .scrub_page(&progress.after, true, rest, &mut progress.report)
+            .await?;
+        if page.is_none() {
+            let report = progress.report;
+            tracing::info!(?report, "object scrub done");
+        }
+        progress.after = page.unwrap_or_default();
+        Ok(())
     }
 }
 

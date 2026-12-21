@@ -148,7 +148,7 @@ impl Incoming {
             match &mut self.chunked {
                 None => self.take(piece)?,
                 Some(chunked) => {
-                    for data in chunked.push(piece)? {
+                    for data in chunked.push(&piece)? {
                         self.take(data)?;
                     }
                 }

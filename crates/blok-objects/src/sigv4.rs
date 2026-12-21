@@ -1,6 +1,8 @@
 //! AWS Signature Version 4: who sent a request, in the `Authorization` header or in the query of
 //! a presigned URL. <https://docs.aws.amazon.com/AmazonS3/latest/API/sig-v4-authenticating-requests.html>
 
+use std::fmt::Write as _;
+
 use axum::http::request::Parts;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
@@ -270,7 +272,7 @@ impl Claim {
                     text.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
                 })
                 .collect();
-            headers.push_str(&format!("{name}:{}\n", values.join(",")));
+            let _ = writeln!(headers, "{name}:{}", values.join(","));
         }
         let canonical = format!(
             "{}\n{}\n{}\n{headers}\n{}\n{}",

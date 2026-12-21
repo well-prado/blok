@@ -13,7 +13,7 @@ use super::{Call, Result, Service, XML_LIMIT, iso, not_implemented, quoted, xml_
 use crate::blob::hex;
 use crate::index::Change;
 use crate::model::{Object, Part, Upload};
-use crate::xml::{self, Event, tag};
+use crate::xml::{self, Event, tag, wrap};
 use crate::{S3Error, keys, now_ms};
 
 const MAX_PARTS: u32 = 10_000;
@@ -83,7 +83,10 @@ fn assemble(listed: &[(u32, String)], uploaded: &[Part]) -> Result<(u64, String)
         ));
     }
     let mut md5 = Md5::new();
-    for pair in parts.iter().flat_map(|p| p.etag.as_bytes().chunks_exact(2)) {
+    for pair in parts
+        .iter()
+        .flat_map(|p| p.etag.as_bytes().as_chunks::<2>().0)
+    {
         let digits = std::str::from_utf8(pair).unwrap_or_default();
         md5.update([u8::from_str_radix(digits, 16).unwrap_or(0)]);
     }
@@ -221,13 +224,11 @@ impl Service {
             out += &tag("NextPartNumberMarker", last.number);
         }
         for part in &parts {
-            out += &format!(
-                "<Part>{}{}{}{}</Part>",
-                tag("PartNumber", part.number),
-                tag("LastModified", iso(part.modified_ms)),
-                tag("ETag", quoted(&part.etag)),
-                tag("Size", part.size),
-            );
+            let about = tag("PartNumber", part.number)
+                + &tag("LastModified", iso(part.modified_ms))
+                + &tag("ETag", quoted(&part.etag))
+                + &tag("Size", part.size);
+            out += &wrap("Part", &about);
         }
         Ok(xml_response("ListPartsResult", &out))
     }

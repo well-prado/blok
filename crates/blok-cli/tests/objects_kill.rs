@@ -1,7 +1,13 @@
 //! `blokctl objects serve` killed with SIGKILL in the middle of uploads, again and again
 //! (CLOUD-18): every acknowledged object is there and whole, and whatever can be read is an
 //! object some client sent, never a part of one.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::too_many_lines,
+    clippy::cognitive_complexity
+)]
 
 use std::collections::BTreeSet;
 use std::path::Path;

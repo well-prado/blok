@@ -108,7 +108,8 @@ impl Client {
         all.insert("x-amz-date".into(), date.clone());
         all.insert("x-amz-content-sha256".into(), payload.into());
         let names = all.keys().cloned().collect::<Vec<_>>().join(";");
-        let lines: String = all.iter().map(|(n, v)| format!("{n}:{v}\n")).collect();
+        let lines = all.iter().map(|(n, v)| format!("{n}:{v}\n"));
+        let lines = lines.collect::<Vec<_>>().concat();
         let canonical = format!(
             "{method}\n{}\n{}\n{lines}\n{names}\n{payload}",
             encode_path(path),

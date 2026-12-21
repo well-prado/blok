@@ -2,13 +2,14 @@
 //!
 //! `cases` holds what a client may count on. It runs against a store in this process and, with
 //! `BLOK_S3_PARITY_ENDPOINT` (and `_ACCESS_KEY`, `_SECRET_KEY`), against another S3 server:
-//! `scripts/s3-parity.sh` runs it against MinIO. The rest is about BLOK's own store: corrupt
+//! `scripts/s3-parity.sh` runs it against `MinIO`. The rest is about BLOK's own store: corrupt
 //! disks, replicas that go away, access keys, collection, backup.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
-    clippy::too_many_lines
+    clippy::too_many_lines,
+    clippy::cognitive_complexity
 )]
 #![allow(unknown_lints, clippy::assert_is_empty)]
 
@@ -197,10 +198,11 @@ async fn listing(s3: &Client, b: &str) {
     assert_eq!(encoded.one("Key"), "d/%C3%A9");
 
     // Deleted together.
-    let objects: String = keys
+    let objects = keys
         .iter()
         .map(|k| format!("<Object><Key>{k}</Key></Object>"))
-        .collect();
+        .collect::<Vec<_>>()
+        .concat();
     let body = format!("<Delete><Quiet>false</Quiet>{objects}</Delete>");
     let sum = md5_base64(body.as_bytes());
     let gone = s3
@@ -224,10 +226,11 @@ fn md5_base64(bytes: &[u8]) -> String {
 }
 
 fn complete(parts: &[(u32, String)]) -> Vec<u8> {
-    let parts: String = parts
+    let parts = parts
         .iter()
         .map(|(n, etag)| format!("<Part><PartNumber>{n}</PartNumber><ETag>{etag}</ETag></Part>"))
-        .collect();
+        .collect::<Vec<_>>()
+        .concat();
     format!("<CompleteMultipartUpload>{parts}</CompleteMultipartUpload>").into_bytes()
 }
 

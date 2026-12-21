@@ -109,11 +109,9 @@ impl Manifest {
             len,
             digests: Vec::with_capacity(blocks),
         };
-        for d in raw[..blocks * 32].chunks_exact(32) {
-            let mut digest = [0; 32];
-            digest.copy_from_slice(d);
-            manifest.digests.push(digest);
-        }
+        manifest
+            .digests
+            .extend_from_slice(raw[..blocks * 32].as_chunks::<32>().0);
         if manifest.id() == id {
             Ok(manifest)
         } else {

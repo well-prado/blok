@@ -33,6 +33,11 @@ pub fn tag(name: &str, text: impl std::fmt::Display) -> String {
     format!("<{name}>{}</{name}>", escape(&text.to_string()))
 }
 
+/// `<name>inner</name>`, `inner` being XML already.
+pub fn wrap(name: &str, inner: &str) -> String {
+    format!("<{name}>{inner}</{name}>")
+}
+
 /// A document with the S3 namespace.
 pub fn document(root: &str, inner: &str) -> String {
     format!(

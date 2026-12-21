@@ -68,6 +68,16 @@ fn quorum_of(copies: usize) -> usize {
     copies.min(2)
 }
 
+/// The members by the state of their copy of one blob.
+#[derive(Debug, Default)]
+struct Copies {
+    whole: Vec<usize>,
+    /// Corrupt, or missing where one should be.
+    broken: Vec<usize>,
+    /// One that should have it is down. Still part of the store, it is expected back with it.
+    waiting: bool,
+}
+
 impl Cluster {
     /// `copies` is capped at the number of members.
     pub fn new(members: Vec<Member>, copies: usize) -> Result<Self, StoreError> {
@@ -289,6 +299,27 @@ impl Cluster {
             .map(move |item| item.map(|(index, bytes): (usize, Bytes)| cut(&bytes, index, &range))))
     }
 
+    /// Asks every member about its copy of a blob.
+    async fn copies_of(&self, blob: &str, placement: &[String], deep: bool) -> Copies {
+        let mut found = Copies::default();
+        for (index, member) in self.members.iter().enumerate() {
+            let placed = placement.contains(&member.name);
+            match member.replica.check(blob, deep).await {
+                Ok(Health::Ok) => found.whole.push(index),
+                Ok(health) => {
+                    if health == Health::Corrupt {
+                        self.metrics.corrupt.fetch_add(1, Ordering::Relaxed);
+                    }
+                    if placed || health == Health::Corrupt {
+                        found.broken.push(index);
+                    }
+                }
+                Err(_) => found.waiting |= placed,
+            }
+        }
+        found
+    }
+
     /// Brings a blob back to `copies` whole copies. Answers its placement, or `None` when some
     /// copy could not be made now. `deep` reads every block of every copy.
     pub async fn repair(
@@ -297,25 +328,11 @@ impl Cluster {
         placement: &[String],
         deep: bool,
     ) -> Result<Option<Vec<String>>, StoreError> {
-        let mut whole = Vec::new();
-        let mut broken = Vec::new();
-        let mut waiting = false;
-        for (index, member) in self.members.iter().enumerate() {
-            let placed = placement.contains(&member.name);
-            match member.replica.check(blob, deep).await {
-                Ok(Health::Ok) => whole.push(index),
-                Ok(health) => {
-                    if health == Health::Corrupt {
-                        self.metrics.corrupt.fetch_add(1, Ordering::Relaxed);
-                    }
-                    if placed || health == Health::Corrupt {
-                        broken.push(index);
-                    }
-                }
-                // Down, but still part of the store: it is expected back with its copy.
-                Err(_) => waiting |= placed,
-            }
-        }
+        let Copies {
+            mut whole,
+            mut broken,
+            waiting,
+        } = self.copies_of(blob, placement, deep).await;
         if whole.is_empty() {
             self.metrics.unreadable.fetch_add(1, Ordering::Relaxed);
             tracing::error!(

@@ -1,5 +1,6 @@
 //! Runs the S3 API, or a replica, until told to stop.
 
+use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -111,10 +112,11 @@ fn replicas_up(service: &Service) -> String {
     let mut out = "# HELP blok_objects_replica_up Whether the replica answers.\n# TYPE blok_objects_replica_up gauge\n".to_owned();
     for (member, space) in service.cluster.spaces() {
         let up = u8::from(space.is_some());
-        out.push_str(&format!(
-            "blok_objects_replica_up{{replica=\"{}\"}} {up}\n",
+        let _ = writeln!(
+            out,
+            "blok_objects_replica_up{{replica=\"{}\"}} {up}",
             member.name
-        ));
+        );
     }
     out
 }

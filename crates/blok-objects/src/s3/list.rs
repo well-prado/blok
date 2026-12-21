@@ -11,7 +11,7 @@ use crate::S3Error;
 use crate::index::{From, ObjectIndex};
 use crate::model::Object;
 use crate::sigv4::encode_path;
-use crate::xml::tag;
+use crate::xml::{tag, wrap};
 
 const MAX_KEYS: usize = 1000;
 
@@ -148,9 +148,22 @@ async fn page(index: &Arc<dyn ObjectIndex>, ask: Ask<'_>) -> Result<Page> {
     Ok(page)
 }
 
-impl Service {
-    pub(super) async fn list_objects(&self, call: &Call, bucket: &str) -> Result<Response> {
-        self.known_bucket(bucket).await?;
+/// The request's parameters.
+#[derive(Debug)]
+struct Query<'a> {
+    v2: bool,
+    max: usize,
+    /// Names are answered percent-encoded.
+    url: bool,
+    prefix: &'a str,
+    delimiter: &'a str,
+    /// `start-after`, or the older `marker`.
+    start: Option<&'a str>,
+    token: Option<&'a str>,
+}
+
+impl<'a> Query<'a> {
+    fn of(call: &'a Call) -> Result<Self> {
         let v2 = match call.param("list-type") {
             Some("2") => true,
             None => false,
@@ -168,73 +181,89 @@ impl Service {
             Some("url") => true,
             Some(_) => return Err(S3Error::invalid("encoding-type must be url.")),
         };
-        let prefix = call.param("prefix").unwrap_or_default();
-        let delimiter = call.param("delimiter").unwrap_or_default();
-        let start = call
-            .param(if v2 { "start-after" } else { "marker" })
-            .filter(|s| !s.is_empty());
-        let after = match call.param("continuation-token") {
-            Some(token) if v2 => Some(Mark::from_token(token)?),
-            // A marker that is a common prefix comes from `NextMarker`: go on after all of it.
-            _ => start.map(|s| {
-                if !v2 && !delimiter.is_empty() && s.ends_with(delimiter) {
-                    Mark::Prefix(s.to_owned())
-                } else {
-                    Mark::Key(s.to_owned())
-                }
-            }),
-        };
-        let page = if max == 0 {
-            Page::default()
-        } else {
-            let ask = Ask {
-                bucket,
-                prefix,
-                delimiter,
-                max,
-                after,
-            };
-            page(&self.index, ask).await?
-        };
-        let name = |text: &str| {
-            if url {
-                encode_path(text)
-            } else {
-                text.to_owned()
-            }
-        };
-        let mut out = tag("Name", bucket) + &tag("Prefix", name(prefix)) + &tag("MaxKeys", max);
-        if !delimiter.is_empty() {
-            out += &tag("Delimiter", name(delimiter));
+        Ok(Self {
+            v2,
+            max,
+            url,
+            prefix: call.param("prefix").unwrap_or_default(),
+            delimiter: call.param("delimiter").unwrap_or_default(),
+            start: call
+                .param(if v2 { "start-after" } else { "marker" })
+                .filter(|s| !s.is_empty()),
+            token: call.param("continuation-token").filter(|_| v2),
+        })
+    }
+
+    fn after(&self) -> Result<Option<Mark>> {
+        if let Some(token) = self.token {
+            return Mark::from_token(token).map(Some);
         }
-        if url {
+        Ok(self.start.map(|s| {
+            // A marker that is a common prefix comes from `NextMarker`: go on after all of it.
+            if !self.v2 && !self.delimiter.is_empty() && s.ends_with(self.delimiter) {
+                Mark::Prefix(s.to_owned())
+            } else {
+                Mark::Key(s.to_owned())
+            }
+        }))
+    }
+
+    fn name(&self, text: &str) -> String {
+        if self.url {
+            encode_path(text)
+        } else {
+            text.to_owned()
+        }
+    }
+
+    fn answer(&self, bucket: &str, page: &Page) -> String {
+        let name = |text: &str| self.name(text);
+        let mut out =
+            tag("Name", bucket) + &tag("Prefix", name(self.prefix)) + &tag("MaxKeys", self.max);
+        if !self.delimiter.is_empty() {
+            out += &tag("Delimiter", name(self.delimiter));
+        }
+        if self.url {
             out += &tag("EncodingType", "url");
         }
         out += &tag("IsTruncated", page.next.is_some());
-        out += &if v2 {
+        let next = page.next.as_ref();
+        out += &if self.v2 {
             tag("KeyCount", page.objects.len() + page.prefixes.len())
-                + &optional("ContinuationToken", call.param("continuation-token"))
-                + &optional("StartAfter", start.map(name).as_deref())
-                + &optional(
-                    "NextContinuationToken",
-                    page.next.as_ref().map(Mark::token).as_deref(),
-                )
+                + &optional("ContinuationToken", self.token)
+                + &optional("StartAfter", self.start.map(name).as_deref())
+                + &optional("NextContinuationToken", next.map(Mark::token).as_deref())
         } else {
-            tag("Marker", start.map(name).unwrap_or_default())
-                + &optional(
-                    "NextMarker",
-                    page.next.as_ref().map(|m| name(m.text())).as_deref(),
-                )
+            tag("Marker", self.start.map(name).unwrap_or_default())
+                + &optional("NextMarker", next.map(|m| name(m.text())).as_deref())
         };
         for object in &page.objects {
             out += &contents(object, &name(&object.key));
         }
         for prefix in &page.prefixes {
-            out += &format!(
-                "<CommonPrefixes>{}</CommonPrefixes>",
-                tag("Prefix", name(prefix))
-            );
+            out += &wrap("CommonPrefixes", &tag("Prefix", name(prefix)));
         }
+        out
+    }
+}
+
+impl Service {
+    pub(super) async fn list_objects(&self, call: &Call, bucket: &str) -> Result<Response> {
+        self.known_bucket(bucket).await?;
+        let query = Query::of(call)?;
+        let ask = Ask {
+            bucket,
+            prefix: query.prefix,
+            delimiter: query.delimiter,
+            max: query.max,
+            after: query.after()?,
+        };
+        let page = if query.max == 0 {
+            Page::default()
+        } else {
+            page(&self.index, ask).await?
+        };
+        let out = query.answer(bucket, &page);
         Ok(xml_response("ListBucketResult", &out))
     }
 }

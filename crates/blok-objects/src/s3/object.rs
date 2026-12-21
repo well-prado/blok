@@ -237,17 +237,10 @@ impl Service {
         let asked = call
             .header("range")
             .filter(|_| if_range_holds(call, &object))
-            .and_then(|r| parse_range(r, object.size));
+            .and_then(parse_range);
         let (status, range) = match asked {
             None => (StatusCode::OK, 0..object.size),
-            Some(Some(range)) => (StatusCode::PARTIAL_CONTENT, range),
-            Some(None) => {
-                return Err(S3Error::new(
-                    416,
-                    "InvalidRange",
-                    "The requested range is not satisfiable.",
-                ));
-            }
+            Some(asked) => (StatusCode::PARTIAL_CONTENT, asked.of(object.size)?),
         };
         if status == StatusCode::PARTIAL_CONTENT {
             let text = format!("bytes {}-{}/{}", range.start, range.end - 1, object.size);
@@ -410,24 +403,47 @@ fn if_range_holds(call: &Call, object: &Object) -> bool {
     })
 }
 
-/// `bytes=a-b`, `a-` or `-n`. `None`: not a single range, so the whole object is sent, as S3 does.
-/// `Some(None)`: outside the object.
-fn parse_range(text: &str, size: u64) -> Option<Option<Range<u64>>> {
+/// A `Range` header's one range.
+#[derive(Debug, Clone, Copy)]
+enum Asked {
+    /// `a-b` or `a-`, both ends in it.
+    Between(u64, u64),
+    /// `-n`.
+    Last(u64),
+}
+
+/// `None`: not a single range, so the whole object is sent, as S3 does.
+fn parse_range(text: &str) -> Option<Asked> {
     let (from, to) = text.trim().strip_prefix("bytes=")?.split_once('-')?;
     if from.is_empty() {
-        let last: u64 = to.parse().ok()?;
-        return Some((last > 0 && size > 0).then(|| size.saturating_sub(last)..size));
+        return to.parse().ok().map(Asked::Last);
     }
-    let from: u64 = from.parse().ok()?;
+    let from = from.parse().ok()?;
     let to = if to.is_empty() {
         u64::MAX
     } else {
         to.parse().ok()?
     };
-    if to < from {
-        return None;
+    (from <= to).then_some(Asked::Between(from, to))
+}
+
+impl Asked {
+    /// The part of an object of `size` bytes.
+    fn of(self, size: u64) -> Result<Range<u64>> {
+        let range = match self {
+            Self::Between(from, to) => from..to.saturating_add(1).min(size),
+            Self::Last(n) => size.saturating_sub(n)..size,
+        };
+        if range.is_empty() {
+            Err(S3Error::new(
+                416,
+                "InvalidRange",
+                "The requested range is not satisfiable.",
+            ))
+        } else {
+            Ok(range)
+        }
     }
-    Some((from < size).then(|| from..to.saturating_add(1).min(size)))
 }
 
 #[cfg(test)]
@@ -448,8 +464,11 @@ mod tests {
             ("bytes=0-1,3-4", None),
             ("items=0-1", None),
         ] {
-            assert_eq!(parse_range(text, 10), expected, "{text}");
+            let range = parse_range(text).map(|r| r.of(10).ok());
+            assert_eq!(range, expected, "{text}");
         }
-        assert_eq!(parse_range("bytes=0-", 0), Some(None));
+        for text in ["bytes=0-", "bytes=-1"] {
+            assert!(parse_range(text).unwrap().of(0).is_err(), "{text}");
+        }
     }
 }
