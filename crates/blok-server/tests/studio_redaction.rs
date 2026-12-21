@@ -29,6 +29,7 @@ const TOKEN: &str = "tok-tok-tok-studio";
 const REFRESH: &str = "rt_studio_refresh";
 const CARD: &str = "4242424242424242";
 const RUN: &str = "run_login_studio";
+const SESSION: &str = "sess-sess-studio";
 
 struct Verify(NodeContract);
 
@@ -79,6 +80,7 @@ fn step(name: &str, node: &str, inputs: &[(&str, &str)]) -> Entry {
         condition: None,
         each: None,
         concurrency: None,
+        retries: None,
         on_error: None,
         undo: None,
         output: None,
@@ -111,7 +113,8 @@ fn login_workflow() -> Workflow {
                 ],
             ),
             confirm,
-            step(
+            // It reads the session cookie, so the open run keeps it for its resume (BLOK-148).
+            match step(
                 "finish",
                 "auth/finish@1",
                 &[
@@ -120,7 +123,13 @@ fn login_workflow() -> Workflow {
                     ("refreshToken", "${verify.refreshToken}"),
                     ("cardNumber", "${confirm.payload.cardNumber}"),
                 ],
-            ),
+            ) {
+                Entry::Step(mut finish) => {
+                    finish.condition = Some("${request.cookies.sid} != null".to_owned());
+                    Entry::Step(finish)
+                }
+                other => other,
+            },
         ],
         result: None,
         response: None,
@@ -173,7 +182,10 @@ async fn every_studio_run_route_hides_the_login_secrets() {
         .unwrap()
         .into_router();
 
-    let request = json!({ "body": { "email": "a@b.dev", "password": PASSWORD } });
+    let request = json!({
+        "body": { "email": "a@b.dev", "password": PASSWORD },
+        "cookies": { "sid": SESSION }
+    });
     let options = CallOptions {
         run_id: Some(RUN.to_owned()),
         ..CallOptions::default()
@@ -186,6 +198,12 @@ async fn every_studio_run_route_hides_the_login_secrets() {
     // Suspended, the run keeps the input its resume replays.
     let open = store.get_run(RUN).await.unwrap().unwrap();
     assert_eq!(open.input["body"]["password"], PASSWORD);
+    assert_eq!(open.input["cookies"]["sid"], SESSION);
+    let open_view = call(&app, "GET", &format!("/__blok/api/runs/{RUN}"), None).await;
+    assert_eq!(open_view.0, StatusCode::OK);
+    for secret in [PASSWORD, SESSION] {
+        assert!(!open_view.1.contains(secret), "open run shows {secret}");
+    }
 
     let mut seen = Vec::new();
     let signal = json!({ "cardNumber": CARD, "otp": "991" });
@@ -221,7 +239,7 @@ async fn every_studio_run_route_hides_the_login_secrets() {
 
     let mut leaks = Vec::new();
     for (uri, (status, body)) in &seen {
-        for secret in [PASSWORD, TOKEN, REFRESH, CARD] {
+        for secret in [PASSWORD, TOKEN, REFRESH, CARD, SESSION] {
             if body.contains(secret) {
                 leaks.push(format!("{uri} ({status}) shows {secret}"));
             }
@@ -242,6 +260,7 @@ async fn every_studio_run_route_hides_the_login_secrets() {
     let record = store.get_run(RUN).await.unwrap().unwrap();
     assert_eq!(record.input["body"]["password"], "[REDACTED]");
     assert_eq!(record.input["body"]["email"], "a@b.dev");
+    assert_eq!(record.input["cookies"]["sid"], "[REDACTED]");
     assert_eq!(record.output.unwrap()["cardNumber"], CARD);
     let verified = store.get_step(RUN, "verify").await.unwrap().unwrap();
     assert_eq!(verified["token"], TOKEN);

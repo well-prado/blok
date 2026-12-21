@@ -51,6 +51,28 @@ separately deployed services.
   even if other requests answered meanwhile. The Node/Bun bootstrap exits on an
   uncaught exception or unhandled rejection. A worker gets 60 s to answer its
   boot probe.
+- A line is at most 16 MiB either way (BLOK-184). A request line over it is
+  never sent: the step fails with `input_too_large`. A frame over it is skipped
+  up to its newline and its request fails with `output_too_large` (a call frame
+  is answered with that code too, so its handler ends); the worker keeps serving.
+  Both are Internal errors and not retryable (the same step writes the same
+  line again), with `details: {bytes, limitBytes}` and a remediation: write the
+  data to storage and pass a reference. The host finds the request in the
+  frame's top-level `"id"`, which every bootstrap writes before the output; a
+  frame that names none while two or more requests are in flight retires the
+  worker with `worker_lost`. A user line over 16 MiB with no marker is forwarded
+  to stderr in pieces.
+- A line is at most 16 MiB either way (BLOK-184). A request line over it is
+  never sent: the step fails with `input_too_large`. A frame over it is skipped
+  up to its newline and its request fails with `output_too_large` (a call frame
+  is answered with that code too, so its handler ends); the worker keeps serving.
+  Both are Internal errors and not retryable (the same step writes the same
+  line again), with `details: {bytes, limitBytes}` and a remediation: write the
+  data to storage and pass a reference. The host finds the request in the
+  frame's top-level `"id"`, which every bootstrap writes before the output; a
+  frame that names none while two or more requests are in flight retires the
+  worker with `worker_lost`. A user line over 16 MiB with no marker is forwarded
+  to stderr in pieces.
 - A request for an unknown module answers an `invalid_handler` frame; the pool
   uses this as its readiness probe, with `"id": 0`.
 
@@ -154,9 +176,10 @@ serde types (ADR 0024).
 
 ### Hot reload in `blokctl dev`
 
-`blokctl dev` watches `nodes/` and `workflows/` (an mtime poller; no file
-notification crate is vendored) and acts once a burst of saves settles.
-`BLOK_DEV_WATCH=0` turns it off; `serve` never watches.
+`blokctl dev` watches `nodes/` and `workflows/` (the operating system's file
+events wake an mtime scan, which runs every 5 s anyway; an mtime poller where
+there are no events or with `BLOK_DEV_WATCH=poll`) and acts once a burst of
+saves settles. `BLOK_DEV_WATCH=0` turns it off; `serve` never watches.
 
 - A handler edit reloads only that language. Compiled languages rebuild (the
   fingerprint skips an unchanged tree); Ruby, PHP, Elixir, Node.js, Bun and

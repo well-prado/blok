@@ -21,6 +21,8 @@ members = [
     "crates/blok-lower",
     "crates/blok",
 ]
+# Third-party crates patched in place (see crates/vendor/README.md); not ours to lint.
+exclude = ["crates/vendor/sqlx-sqlite"]
 
 [workspace.package]
 version = "3.0.0-beta.10"
@@ -108,6 +110,8 @@ axum = { version = "0.7.9", default-features = false, features = ["json", "query
 bytes = "1.12.2"
 http = "1.6.0"
 tower = { version = "0.4.13", default-features = false, features = ["util"] }
+# Native file events (inotify, FSEvents, kqueue, ReadDirectoryChangesW) for `blokctl dev` hot reload.
+notify = { version = "9.0.1", default-features = false, features = ["macos_fsevent"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
@@ -136,3 +140,8 @@ lto = "thin"
 codegen-units = 1
 strip = "symbols"
 opt-level = 3
+
+# sqlx's `Any` driver refuses SQLite columns declared BOOLEAN, DATE, TIME, DATETIME or TIMESTAMP
+# after the statement ran (BLOK-71): crates/vendor/sqlx-sqlite is 0.9.1 with that mapping fixed.
+[patch.crates-io]
+sqlx-sqlite = { path = "crates/vendor/sqlx-sqlite" }

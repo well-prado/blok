@@ -1,0 +1,50 @@
+{
+  "id": "audit/ship@1",
+  "description": "Sends the audit seals not sent yet (audit/seal@1) out of the database, to the seal-store connection: an HTTP endpoint ({url, token?}: POST, JSON, Idempotency-Key blok-audit:<stream>:<seq>) or an S3 bucket ({url, region, accessKeyId, secretAccessKey, retainDays?}: PUT audit-seals/<stream>/<seq>.json signed with AWS Signature V4, under Object Lock COMPLIANCE for retainDays). A seal taken records sent_at; a refused one keeps send_error and is sent again next call, the same bytes. Keep the copies where the app's database role cannot write; audit/verify@1 takes them back as anchors (@blok/audit).",
+  "input": {
+    "type": "object",
+    "properties": {
+      "limit": { "type": "integer", "minimum": 1, "maximum": 500, "description": "Seals sent at most per call, oldest first (50)." }
+    },
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "required": ["sent", "failed", "failedCount"],
+    "properties": {
+      "sent": {
+        "type": "array",
+        "items": {
+          "type": "object", "required": ["stream", "seq"], "additionalProperties": false,
+          "properties": { "stream": { "type": "string" }, "seq": { "type": "integer" } }
+        }
+      },
+      "failed": {
+        "type": "array",
+        "items": {
+          "type": "object", "required": ["stream", "seq", "error"], "additionalProperties": false,
+          "properties": { "stream": { "type": "string" }, "seq": { "type": "integer" }, "error": { "type": "string" } }
+        }
+      },
+      "failedCount": { "type": "integer" }
+    },
+    "additionalProperties": false
+  },
+  "errors": ["store_not_configured"],
+  "errorMeanings": {
+    "store_not_configured": "The seal-store connection has no http(s) url, or an S3 one misses region, accessKeyId or secretAccessKey; nothing was sent."
+  },
+  "effects": ["db", "http"],
+  "idempotent": true,
+  "connections": { "seal-store": { "provider": "seal-store" } },
+  "properties": [
+    {
+      "name": "every unsent seal it read is either sent or failed, never both",
+      "holds": "output.failedCount == len(output.failed) && all(output.sent, it.seq >= 1)"
+    }
+  ],
+  "reuse": {
+    "checked": ["http/request@1", "db/query@1", "db/write@1", "@blok/storage"],
+    "why": "Sends each unsent seal and records the answer on its row, so a refused one is sent again with the same bytes; http/request@1 cannot sign an S3 PUT (Signature V4, Object Lock headers) and @blok/storage only presigns uploads for clients."
+  }
+}

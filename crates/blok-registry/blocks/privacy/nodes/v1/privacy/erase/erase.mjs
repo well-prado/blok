@@ -10,7 +10,7 @@
 // retryable). Idempotent: once erased, the map matches no row of the subject (deleted, or unlinked
 // by anonymize), so erasing again changes nothing; the same step (ctx.stepKey) answers its receipt.
 import { randomUUID } from "node:crypto";
-import { PSEUDONYM, column, fail, loadMap, onMap, onTable, pseudonym, quote, subjectHash, valueFor } from "../../../../lib/privacy/map.mjs";
+import { PSEUDONYM, column, fail, loadMap, onMap, onTable, pseudonym, quote, subjectHash, valueFor, withAuthEmail } from "../../../../lib/privacy/map.mjs";
 
 const TRIES = 4;
 
@@ -88,7 +88,8 @@ export default async function execute(input, ctx) {
   const done = await replay(ctx);
   if (done) return done;
   const map = await loadMap(ctx);
-  const values = map.map((e) => valueFor(e, input.subject, input.identifiers));
+  const identifiers = await withAuthEmail(ctx, input.subject, input.identifiers, map);
+  const values = map.map((e) => valueFor(e, input.subject, identifiers));
   for (let n = 1; n <= TRIES; n++) {
     const out = await attempt(input, ctx, map, values);
     if (out) return out;

@@ -10,7 +10,9 @@ use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout};
 
-const MAX_RESPONSE_LINE_BYTES: u64 = 16 * 1024 * 1024;
+/// The longest line either side writes: a request over it is refused with `input_too_large`, a
+/// frame over it is skipped and fails its request with `output_too_large` (ADR 0019).
+pub(super) const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
 /// ASCII record separator that opens every protocol frame on a worker's stdout.
 const FRAME_MARKER: u8 = 0x1e;
 /// A request for no module, with id 0: every bootstrap answers it with an `invalid_handler` frame,
@@ -45,6 +47,9 @@ pub(super) struct WorkerCtx<'a> {
     /// The run's W3C `traceparent` (`NodeContext::traceparent`): a handler that calls another
     /// service sends it, so that service joins the run's trace (ADR 0031).
     pub traceparent: Option<&'a str>,
+    /// Now in unix ms: the bench's fixed instant (`NodeContext::now_ms`), else the host clock.
+    /// A handler reads `ctx.now` instead of its language's clock so a test can fix the time.
+    pub now: u64,
 }
 
 impl<'a> WorkerCtx<'a> {
@@ -61,8 +66,15 @@ impl<'a> WorkerCtx<'a> {
             attempt: ctx.attempt,
             step_starts: ctx.step_starts,
             traceparent: ctx.traceparent.as_deref(),
+            now: ctx.now_ms.unwrap_or_else(host_now_ms),
         }
     }
+}
+
+fn host_now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// The host's answer to a worker's call, carrying the id of the request that made it.
@@ -131,9 +143,15 @@ pub(super) async fn probe(
         .write_all(PROBE)
         .await
         .map_err(|e| BlokError::unexpected(format!("write worker stdin: {e}"), node_id))?;
-    let (line, start) = read_frame(stdout)
+    let Read::Frame(line, start) = read_frame(stdout)
         .await
-        .map_err(|e| BlokError::unexpected(e, node_id))?;
+        .map_err(|e| BlokError::unexpected(e, node_id))?
+    else {
+        return Err(BlokError::unexpected(
+            "worker probe answer too large",
+            node_id,
+        ));
+    };
     Ok(match parse_frame(&line[start..]) {
         Ok(frame) if frame.id == Some(0) && frame.yields.as_deref() == Some("calls") => {
             Takes::AtCalls
@@ -162,32 +180,115 @@ pub(super) fn parse_frame(bytes: &[u8]) -> Result<WorkerResponse, String> {
     })
 }
 
-/// Reads stdout until the next protocol frame (`\x1e{..}\n`): the line, and where the frame starts
-/// in it. Bytes before the marker are user output (a stray `print`, native code writing to fd 1)
-/// and are forwarded to stderr.
-pub(super) async fn read_frame(
-    stdout: &mut BufReader<ChildStdout>,
-) -> Result<(Vec<u8>, usize), String> {
+/// What the next frame on a worker's stdout is.
+pub(super) enum Read {
+    /// A whole frame: the line, and where the frame starts in it.
+    Frame(Vec<u8>, usize),
+    /// A frame over `MAX_LINE_BYTES`, already skipped up to its newline.
+    Oversized(Oversized),
+}
+
+/// A frame too large to read: its size, and what its first `MAX_LINE_BYTES` say about it.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Oversized {
+    /// The request it belongs to, when its top-level `id` comes before the cut.
+    pub id: Option<u64>,
+    /// A call (`"call": ..`) rather than a response.
+    pub call: bool,
+    pub bytes: u64,
+}
+
+/// Reads stdout until the next protocol frame (`\x1e{..}\n`). Bytes before the marker are user
+/// output (a stray `print`, native code writing to fd 1) and are forwarded to stderr, a line at
+/// most `MAX_LINE_BYTES` at a time. A frame longer than that is skipped to its newline, so the
+/// stream stays in step and the worker can serve the next request.
+pub(super) async fn read_frame(stdout: &mut BufReader<ChildStdout>) -> Result<Read, String> {
     loop {
         let mut line_buf = Vec::new();
         let n = (&mut *stdout)
-            .take(MAX_RESPONSE_LINE_BYTES)
+            .take(MAX_LINE_BYTES as u64)
             .read_until(b'\n', &mut line_buf)
             .await
             .map_err(|e| format!("read worker stdout: {e}"))?;
         if n == 0 {
             return Err("persistent worker exited before returning a response".to_owned());
         }
-        if line_buf.last() != Some(&b'\n') && n as u64 >= MAX_RESPONSE_LINE_BYTES {
-            return Err("persistent worker response exceeded maximum line size".to_owned());
-        }
         let Some(marker) = line_buf.iter().position(|b| *b == FRAME_MARKER) else {
             forward_user_output(&line_buf);
             continue;
         };
         forward_user_output(&line_buf[..marker]);
-        return Ok((line_buf, marker + 1));
+        if line_buf.last() == Some(&b'\n') {
+            return Ok(Read::Frame(line_buf, marker + 1));
+        }
+        let head = frame_head(&line_buf[marker + 1..]);
+        let rest = skip_line(stdout).await?;
+        let bytes = (line_buf.len() - marker - 1) as u64 + rest.saturating_sub(1);
+        return Ok(Read::Oversized(Oversized { bytes, ..head }));
     }
+}
+
+/// Discards stdout up to and including the next newline; returns how many bytes that was.
+async fn skip_line(stdout: &mut BufReader<ChildStdout>) -> Result<u64, String> {
+    let mut skipped = 0u64;
+    loop {
+        let buf = stdout
+            .fill_buf()
+            .await
+            .map_err(|e| format!("read worker stdout: {e}"))?;
+        if buf.is_empty() {
+            return Err("persistent worker exited in the middle of a frame".to_owned());
+        }
+        let (n, done) = match buf.iter().position(|b| *b == b'\n') {
+            Some(at) => (at + 1, true),
+            None => (buf.len(), false),
+        };
+        stdout.consume(n);
+        skipped += n as u64;
+        if done {
+            return Ok(skipped);
+        }
+    }
+}
+
+/// The top-level `id` and `call` keys of the start of a frame: every bootstrap writes them
+/// before the output or the statements, so a frame cut short still names its request.
+pub(super) fn frame_head(frame: &[u8]) -> Oversized {
+    let mut head = Oversized::default();
+    let (mut depth, mut in_str, mut escaped) = (0usize, false, false);
+    let (mut start, mut key) = (0, 0..0);
+    for (at, &byte) in frame.iter().enumerate() {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_str = false;
+                key = start..at;
+            }
+            continue;
+        }
+        match byte {
+            b'"' => (in_str, start) = (true, at + 1),
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' if depth <= 1 => break,
+            b'}' | b']' => depth -= 1,
+            b':' if depth == 1 => match &frame[key.clone()] {
+                b"id" => head.id = leading_u64(&frame[at + 1..]),
+                b"call" => head.call = true,
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    head
+}
+
+fn leading_u64(bytes: &[u8]) -> Option<u64> {
+    let bytes = bytes.trim_ascii_start();
+    let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
+    std::str::from_utf8(&bytes[..digits]).ok()?.parse().ok()
 }
 
 fn forward_user_output(bytes: &[u8]) {

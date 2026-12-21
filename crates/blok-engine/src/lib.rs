@@ -28,7 +28,7 @@ pub mod trace_context;
 mod tx;
 
 pub use context::{CallOptions, NodeContext, ResolvedConnections};
-pub use engine::{Engine, EngineBuilder, SubUndos};
+pub use engine::{Engine, EngineBuilder, MAX_WORKFLOW_DEPTH, SubUndos};
 pub use layers::{
     ConnectionInjectionLayer, IdempotencyLayer, JournalLayer, Next, RetryTimeoutLayer, SpanLayer,
     SqlCapabilityLayer, StepCall, StepLayer, StepOutcome, ValidationLayer,
@@ -45,7 +45,7 @@ pub use ports::{
     RUN_MAX_ATTEMPTS, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus,
     SecretStore, Signal, SignalTarget, SpanSink, SqlExpect, SqlGateway, SqlResult, SqlStatement,
     SqlTransaction, StudioMetadataStore, SystemClock, TraceQuery, TraceRun, TraceSpan, TraceStore,
-    UndoEntry, jitter_permille, run_backoff_base_ms, run_backoff_ms, run_key_busy,
+    UndoEntry, connection_key, jitter_permille, run_backoff_base_ms, run_backoff_ms, run_key_busy,
 };
 pub use redact::{
     DEFAULT_REDACT_KEYS, REDACTED, Redactor, input_lost_secrets, is_sensitive_header,

@@ -132,6 +132,7 @@ where
             step_starts: ctx.step_starts,
             sql: ctx.sql.clone(),
             traceparent: ctx.traceparent.clone(),
+            now_ms: ctx.now_ms,
         };
         (self.func)(input, owned).await
     }

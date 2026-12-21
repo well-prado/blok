@@ -279,7 +279,7 @@
 			}
 		},
 		{
-			"name": "a failure nobody planned for answers 500 and says nothing about what broke, which goes to the log",
+			"name": "a failure nobody planned for answers 500 and says nothing about what broke, which goes to the log; a step past its timeoutMs answers 504 timeout",
 			"workflows": {
 				"broken": {
 					"name": "Broken",
@@ -337,14 +337,13 @@
 						"method": "POST",
 						"body": {}
 					},
-					"status": 500,
+					"status": 504,
 					"body": {
 						"error": "timeout",
-						"message": "The server could not complete the request."
+						"message": "test/slow@1 was aborted",
+						"node": "test/slow@1"
 					},
-					"logged": [
-						"workflows/late@1 failed with \"timeout\" at test/slow@1: test/slow@1 was aborted"
-					]
+					"logged": []
 				}
 			],
 			"built": {

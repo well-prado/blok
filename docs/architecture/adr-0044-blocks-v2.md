@@ -55,13 +55,35 @@ once real apps used them:
   `blokctl check` users should see it only behind such a step.
 - Sign-in modes are opt-in at eject: `blokctl add block @blok/auth --with code,magic-link,api-keys,totp`
   (`upgrade block` keeps the features the app already has, so an upgrade adds no route; `memory`
-  refuses features). Each mode is workflows plus small block nodes that own its tables:
+  refuses features). On a block already ejected, `add block --with <feature>` adds that feature's
+  files by the same 3-way merge as `upgrade block`, keeping the adapter, the features and the edits
+  the app has, with no `--force` (auth 3.1). Each mode is workflows plus small block nodes that own its tables:
   **login by code** (`auth/request-code@1`, `auth/verify-code@1`), **magic link**
   (`auth/magic-link@1`, `auth/magic-link-verify@1`, a POST so mail scanners that prefetch links do not
   spend them), **API keys** (`auth/api-key-create@1`, `auth/api-key-verify@1`, `auth/api-key-revoke@1`:
   prefix shown, SHA-256 stored), **TOTP 2FA** (`auth/totp-enroll@1`, `auth/totp-challenge@1`; once a
   user confirms TOTP every sign-in path, `issue-session` included, needs `totpCode`, else
   `totp_required` / `invalid_totp`).
+- Auth 3.1 (BLOK-161): confirming TOTP answers ten single-use recovery codes (`xxxxx-xxxxx`, only
+  `SHA-256(userId:code)` kept in `blok_auth_recovery_codes`), which sign in once in place of
+  `totpCode`; `auth/totp-recovery-codes@1` replaces them and `auth/totp-disable@1` turns TOTP off,
+  each after a code (`POST /auth/totp/recovery-codes`, `POST /auth/totp/disable`). The secret is kept
+  encrypted at rest when the optional `totp-key` connection is bound (AES-256-GCM in
+  `crypto/encrypt@1`'s format `<kid>.<base64url>`, aad `blok-auth-totp:<userId>`, old keys in
+  `previous`; a plain secret is sealed on its next use). `GET /auth/api-keys` lists the caller's
+  keys with `db/query@1` (`queries/auth/api-keys.sql`), never their hashes.
+- OpenID Connect (auth 3.1, `--with oidc`): `GET /auth/oidc/start` (`auth/oidc-start@1`) sends the
+  browser to the provider of the `oidc` connection (`issuer`, `clientId`, `clientSecret?`,
+  `redirectUri`, `scopes?`; endpoints from discovery, or `authorizationEndpoint`, `tokenEndpoint`,
+  `jwksUri` for a provider without it) with the authorization code flow, PKCE S256, a state and a
+  nonce kept ten minutes in `blok_auth_oidc_states` (only the state's hash). `GET
+  /auth/oidc/callback` trades the code (`auth/oidc-exchange@1`, which spends the state once), checks
+  the id_token with the built-in `jwt/verify@1` (its new `jwks` input: the provider's public keys,
+  issuer and audience = `clientId`), maps it to a user (`auth/oidc-link@1`: the identity linked in
+  `blok_auth_identities`, else the user of an e-mail the provider marks verified, else a new
+  passwordless user) and ends in `auth/issue-session@1`, so TOTP still applies (`totpCode` in the
+  query). One provider per pair of workflows: copy both with another connection alias for a second.
+  Passkeys (WebAuthn) are not in 3.1.
 - Codes, link tokens and API keys are generated and hashed inside the block nodes (codes salted with
   their row id), not by `otp/code@1` / `url/sign@1`, so the modes need no extra key connection and
   single use is a guarded `UPDATE` with `expect`. Workflows still compose `limit/check@1` (per e-mail
@@ -93,10 +115,13 @@ once real apps used them:
 - `ledger/hold@1` reserves an amount against the available balance (balance minus open holds),
   `ledger/release@1` releases or captures it (capture posts a transaction), `ledger/balance@1` reads
   balance and available at an instant, `ledger/entries@1` pages a statement.
-- Contracts declare ADR 0040 properties, tested with `blokctl test --properties`. The generator
-  cannot yet build balanced lines in one currency, so on `ledger/post@1` they mostly prove refusals;
-  the balanced cases are in its test file.
-- Expired holds stay `open` in the table and are ignored when reading; there is no sweep.
+- Contracts declare ADR 0040 properties, tested with `blokctl test --properties`. `ledger/post@1`'s
+  test file sets `"balance": { "list": "entries", "amount": "amount", "by": "currency" }`, so four
+  generated postings in five add up to zero per currency and its properties hold on postings, not
+  only on refusals (ledger 1.1.0, BLOK-164).
+- Expired holds are ignored when reading; the cron workflow `workflows/ledger/expire-holds@1`
+  (every 5 minutes, `db/write@1` on `queries/ledger/expire-holds.sql`) releases them, guarded by
+  `status = 'open'` so a release or capture racing with it wins cleanly (ledger 1.1.0).
 
 ### 4. `@blok/audit` and `@blok/flags`
 
@@ -105,9 +130,14 @@ once real apps used them:
   one), `audit/query@1`. Generalised from HybridPay's ledger chain without payment rules. Shared code
   is the module `audit/chain@1` under `lib/audit/`. An append takes the next `seq` with a guarded
   insert and retries on the new head (then `append_conflict`, retryable); the same `ctx.stepKey`
-  writes once. Seals stay in the database for now: someone who can rewrite both tables can rewrite the
-  chain, so shipping seals out (object store, `http/request@1`) is a follow-up, as is `REVOKE UPDATE,
-  DELETE` on Postgres.
+  writes once. Someone who can rewrite both tables can rewrite the chain, so audit 1.1.0 (BLOK-163)
+  sends seals out: `--with ship` ejects `audit/ship@1` and a cron workflow that POST each seal to an
+  HTTP store (`Idempotency-Key: blok-audit:<stream>:<seq>`) or PUT it to an S3 bucket (Signature V4,
+  Object Lock COMPLIANCE for `retainDays`) from the `seal-store` connection, recording `sent_at` and
+  sending a refused one again; `audit/verify@1` takes the copies back as anchors. On Postgres the
+  migration `blok_audit_append_only.postgres.sql` revokes `UPDATE, DELETE, TRUNCATE` on
+  `blok_audit_events` from `PUBLIC` and the app's own role (a superuser bypasses it: run the app as a
+  role of its own).
 - `@blok/flags`: flags in the project database; `flags/evaluate@1` answers per subject with rules and a
   stable percentage (`sha256(flag + ":" + subject)` mod 10000, rollout kept in hundredths of a percent),
   `flags/set@1`, `flags/list@1`. An unknown flag fails `not_found` unless the step passes `fallback`.

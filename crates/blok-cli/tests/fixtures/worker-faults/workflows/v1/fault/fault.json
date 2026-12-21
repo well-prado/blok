@@ -1,0 +1,11 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "fault",
+  "version": "1.0.0",
+  "description": "Calls the JavaScript fault node: no effects, so not durable.",
+  "trigger": { "http": { "method": "POST", "path": "/fault" } },
+  "steps": [
+    { "name": "call", "node": "fault/js@1", "inputs": { "mode": "${request.body.mode}" } }
+  ],
+  "result": { "pid": "${call.pid}", "attempt": "${call.attempt}" }
+}

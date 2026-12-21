@@ -7,11 +7,15 @@
 //! Every build then installs from that lock alone ([`Plan`]), and the lock's bytes enter the
 //! build's fingerprint, so an unchanged lock never rebuilds and `serve` never resolves.
 
+pub mod csharp;
+pub mod dart;
+pub mod elixir;
 pub mod go;
 pub mod jvm;
 pub mod php;
 pub mod ruby;
 pub mod rust;
+pub mod swift;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -56,15 +60,18 @@ pub trait DepsBackend: Sync {
     }
 }
 
-/// The backend of `lang`, or `None` while its slice is not built.
+/// The backend of `lang`: every polyglot language has one (ADR 0042).
 pub fn backend(lang: PolyLang) -> Option<&'static dyn DepsBackend> {
     match lang {
+        PolyLang::Elixir => Some(&elixir::ELIXIR),
         PolyLang::Go => Some(&go::GO),
         PolyLang::Java | PolyLang::Kotlin => Some(&jvm::JVM),
         PolyLang::Rust => Some(&rust::RUST),
+        PolyLang::CSharp => Some(&csharp::CSHARP),
+        PolyLang::Dart => Some(&dart::DART),
+        PolyLang::Swift => Some(&swift::SWIFT),
         PolyLang::Ruby => Some(&ruby::RUBY),
         PolyLang::Php => Some(&php::PHP),
-        _ => None,
     }
 }
 

@@ -187,6 +187,12 @@ impl DepsBackend for JvmDeps {
             output.as_str(),
             "-DoutputAbsoluteArtifactFilename=true",
             "-DincludeScope=runtime",
+            // Maven Central answers bursts from shared CI runners with 429: wait and retry
+            // (Maven 3.9's resolver and Maven 4's names).
+            "-Daether.connector.http.retryHandler.count=8",
+            "-Daether.connector.http.retryHandler.interval=10000",
+            "-Daether.transport.http.retryHandler.count=8",
+            "-Daether.transport.http.retryHandler.interval=10000",
         ];
         run_tool(PolyLang::Java, build_dir, "mvn", &args)?;
         let listed = std::fs::read_to_string(&resolved)
@@ -312,17 +318,30 @@ pub fn install_jars(build_dir: &Path, jars: &[Jar]) -> Result<(), String> {
 
 /// The cached copy of `jar` (`~/.cache/blok/deps/jvm/<maven layout>`), downloaded when missing or
 /// when its bytes do not match the lock.
+fn sha_mismatch(jar: &Jar, from: &str, got: &str) -> String {
+    format!(
+        "{} from {from} has SHA-256 {got}, but {JARS_LOCK} says {}: refusing it (run `blokctl deps lock` if the lock is out of date)",
+        jar.coords(),
+        jar.sha256
+    )
+}
+
 fn fetch(jar: &Jar) -> Result<PathBuf, String> {
     let cached = cache_root(PolyLang::Java).join(jar.repo_path());
-    if sha256_file(&cached).is_ok_and(|sha| sha == jar.sha256) {
-        return Ok(cached);
+    if let Ok(sha) = sha256_file(&cached) {
+        if sha == jar.sha256 {
+            return Ok(cached);
+        }
+        // A Maven release never changes, so a cached copy with another hash means the lock and
+        // the repository disagree: refuse now, without asking the repository again.
+        return Err(sha_mismatch(jar, &cached.display().to_string(), &sha));
     }
     let parent = cached.parent().unwrap_or(&cached);
     std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
     let url = format!("{}/{}", repository(), jar.repo_path());
     let tmp = cached.with_extension(format!("{}.part", std::process::id()));
     let output = Command::new(tool("curl"))
-        .args(["-fsSL", "--retry", "3", "-o"])
+        .args(["-fsSL", "--retry", "6", "-o"])
         .arg(&tmp)
         .arg(&url)
         .output()
@@ -337,11 +356,7 @@ fn fetch(jar: &Jar) -> Result<PathBuf, String> {
     let got = sha256_file(&tmp)?;
     if got != jar.sha256 {
         let _ = std::fs::remove_file(&tmp);
-        return Err(format!(
-            "{} from {url} has SHA-256 {got}, but {JARS_LOCK} says {}: refusing it (run `blokctl deps lock` if the lock is out of date)",
-            jar.coords(),
-            jar.sha256
-        ));
+        return Err(sha_mismatch(jar, &url, &got));
     }
     std::fs::rename(&tmp, &cached).map_err(|e| format!("cache {}: {e}", cached.display()))?;
     Ok(cached)

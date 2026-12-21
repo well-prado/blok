@@ -44,8 +44,10 @@ const AUTH_FEATURES: &[BlockFeature] = &[
     },
     BlockFeature {
         name: "api-keys",
-        description: "API keys: POST /auth/api-keys, DELETE /auth/api-keys/:keyId, auth/api-key-verify@1",
+        description: "API keys: POST /auth/api-keys, GET /auth/api-keys, DELETE /auth/api-keys/:keyId, auth/api-key-verify@1",
         paths: &[
+            "workflows/v1/auth/api-keys/",
+            "queries/auth/api-keys.sql",
             "nodes/v1/auth/api-key-create/",
             "nodes/v1/auth/api-key-verify/",
             "nodes/v1/auth/api-key-revoke/",
@@ -55,20 +57,42 @@ const AUTH_FEATURES: &[BlockFeature] = &[
     },
     BlockFeature {
         name: "totp",
-        description: "two-factor sign-in with an authenticator app: POST /auth/totp/enroll, POST /auth/totp/confirm",
+        description: "two-factor sign-in with an authenticator app and recovery codes: POST /auth/totp/enroll, /auth/totp/confirm, /auth/totp/disable, /auth/totp/recovery-codes",
         paths: &[
+            "nodes/v1/auth/totp-disable/",
+            "nodes/v1/auth/totp-recovery-codes/",
+            "workflows/v1/auth/totp-disable/",
+            "workflows/v1/auth/totp-recovery-codes/",
             "nodes/v1/auth/totp-enroll/",
             "nodes/v1/auth/totp-challenge/",
             "workflows/v1/auth/totp-enroll/",
             "workflows/v1/auth/totp-confirm/",
         ],
     },
+    BlockFeature {
+        name: "oidc",
+        description: "sign-in with an OpenID Connect provider (Google, Microsoft, Auth0, Keycloak): GET /auth/oidc/start, GET /auth/oidc/callback (connection oidc)",
+        paths: &[
+            "nodes/v1/auth/oidc-start/",
+            "nodes/v1/auth/oidc-exchange/",
+            "nodes/v1/auth/oidc-link/",
+            "workflows/v1/auth/oidc-start/",
+            "workflows/v1/auth/oidc-callback/",
+        ],
+    },
 ];
+
+const AUDIT_FEATURES: &[BlockFeature] = &[BlockFeature {
+    name: "ship",
+    description: "sends each seal out of the database every 5 minutes, to an HTTP endpoint or an S3 bucket (connection seal-store)",
+    paths: &["nodes/v1/audit/ship/", "workflows/v1/audit/ship/"],
+}];
 
 /// The optional parts of the block `slug` (none for most blocks).
 pub fn block_features(slug: &str) -> &'static [BlockFeature] {
     match slug {
         "auth" => AUTH_FEATURES,
+        "audit" => AUDIT_FEATURES,
         _ => &[],
     }
 }
@@ -201,7 +225,7 @@ mod tests {
             .map(|f| f.name.to_owned())
             .collect();
         assert_eq!(
-            paths(&[]).len() + 10 + 10 + 11 + 8,
+            paths(&[]).len() + 10 + 10 + 13 + 16 + 11,
             paths(&all.iter().map(String::as_str).collect::<Vec<_>>()).len()
         );
     }

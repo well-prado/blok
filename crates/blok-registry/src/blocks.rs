@@ -13,8 +13,8 @@ use blok_domain::{RUNTIME_BUN, RUNTIME_NODEJS};
 
 use crate::block_handlers::{
     AUTH_PROFILE_HANDLER, AUTH_REFRESH_HANDLER, AUTH_VERIFY_HANDLER, BILLING_INVOICE_HANDLER,
-    MAIL_SEND_HANDLER, NOTIF_DISPATCH_HANDLER, QUEUE_ENQUEUE_HANDLER, STORAGE_PRESIGN_HANDLER,
-    TEAMS_CREATE_HANDLER, WEBHOOK_DELIVER_HANDLER,
+    MAIL_SEND_HANDLER, NOTIF_DISPATCH_HANDLER, QUEUE_ENQUEUE_HANDLER, TEAMS_CREATE_HANDLER,
+    WEBHOOK_DELIVER_HANDLER,
 };
 use crate::block_sql as sql;
 use crate::layer2::{BlockFile, BlockTemplate};
@@ -22,18 +22,18 @@ use crate::layer2::{BlockFile, BlockTemplate};
 /// Built-in modular block catalog (12 official blocks).
 pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
     vec![
-        auth_block_template("3.0.0"),
+        auth_block_template("3.1.1"),
         billing_block_template("3.0.0"),
         notifications_block_template("4.0.0"),
-        storage_block_template("1.1.0"),
+        storage_block_template("1.2.0"),
         queue_block_template("2.2.0"),
-        mail_block_template("1.1.0"),
-        webhooks_block_template("3.0.0"),
+        mail_block_template("1.2.0"),
+        webhooks_block_template("3.1.0"),
         teams_block_template("3.0.0"),
-        ledger_block_template("1.0.0"),
-        audit_block_template("1.0.0"),
+        ledger_block_template("1.1.0"),
+        audit_block_template("1.1.0"),
         flags_block_template("1.0.0"),
-        privacy_block_template("1.0.0"),
+        privacy_block_template("1.1.0"),
     ]
 }
 
@@ -64,7 +64,6 @@ mod tests_of {
     pub const MEM_ENQUEUE: &str = include_str!("block_tests/memory/enqueue.test.json");
     pub const MEM_DELIVER: &str = include_str!("block_tests/memory/deliver.test.json");
     pub const MEM_TEAMS: &str = include_str!("block_tests/memory/create.test.json");
-    pub const PRESIGN: &str = include_str!("block_tests/any/presign.test.json");
     pub const MAIL: &str = include_str!("block_tests/any/send.test.json");
 }
 
@@ -114,6 +113,13 @@ fn data_block(
     template
 }
 
+/// The `@blok/storage` sources as an app gets them (`blocks/storage/`): `(path, content)`.
+macro_rules! storage_files {
+    ($($path:literal),* $(,)?) => {
+        &[$(($path, include_str!(concat!("../blocks/storage/", $path)))),*]
+    };
+}
+
 /// The `@blok/auth` sources as an app gets them (`blocks/auth/`, ADR 0044): `(path, content)`.
 macro_rules! auth_files {
     ($($path:literal),* $(,)?) => {
@@ -127,6 +133,7 @@ macro_rules! auth_files {
 const AUTH_FILES: &[(&str, &str)] = auth_files![
     "migrations/blok_auth.sql",
     "migrations/blok_auth_3.sql",
+    "migrations/blok_auth_3_1.sql",
     "nodes/v1/auth/lib/module.json",
     "nodes/v1/auth/lib/lib.mjs",
     "nodes/v1/auth/verify-credentials/verify-credentials.contract.json",
@@ -178,6 +185,8 @@ const AUTH_FILES: &[(&str, &str)] = auth_files![
     "nodes/v1/auth/api-key-revoke/api-key-revoke.test.json",
     "workflows/v1/auth/api-key-create/api-key-create.json",
     "workflows/v1/auth/api-key-revoke/api-key-revoke.json",
+    "workflows/v1/auth/api-keys/api-keys.json",
+    "queries/auth/api-keys.sql",
     // --with totp
     "nodes/v1/auth/totp-enroll/totp-enroll.contract.json",
     "nodes/v1/auth/totp-enroll/totp-enroll.mjs",
@@ -187,6 +196,25 @@ const AUTH_FILES: &[(&str, &str)] = auth_files![
     "nodes/v1/auth/totp-challenge/totp-challenge.test.json",
     "workflows/v1/auth/totp-enroll/totp-enroll.json",
     "workflows/v1/auth/totp-confirm/totp-confirm.json",
+    "nodes/v1/auth/totp-disable/totp-disable.contract.json",
+    "nodes/v1/auth/totp-disable/totp-disable.mjs",
+    "nodes/v1/auth/totp-disable/totp-disable.test.json",
+    "nodes/v1/auth/totp-recovery-codes/totp-recovery-codes.contract.json",
+    "nodes/v1/auth/totp-recovery-codes/totp-recovery-codes.mjs",
+    "nodes/v1/auth/totp-recovery-codes/totp-recovery-codes.test.json",
+    "workflows/v1/auth/totp-disable/totp-disable.json",
+    "workflows/v1/auth/totp-recovery-codes/totp-recovery-codes.json",
+    "nodes/v1/auth/oidc-start/oidc-start.contract.json",
+    "nodes/v1/auth/oidc-start/oidc-start.mjs",
+    "nodes/v1/auth/oidc-start/oidc-start.test.json",
+    "nodes/v1/auth/oidc-exchange/oidc-exchange.contract.json",
+    "nodes/v1/auth/oidc-exchange/oidc-exchange.mjs",
+    "nodes/v1/auth/oidc-exchange/oidc-exchange.test.json",
+    "nodes/v1/auth/oidc-link/oidc-link.contract.json",
+    "nodes/v1/auth/oidc-link/oidc-link.mjs",
+    "nodes/v1/auth/oidc-link/oidc-link.test.json",
+    "workflows/v1/auth/oidc-start/oidc-start.json",
+    "workflows/v1/auth/oidc-callback/oidc-callback.json",
 ];
 
 /// The `memory` adapter's files: handlers that open their own SQLite file (`.blok/blocks.sqlite`).
@@ -231,6 +259,7 @@ fn auth_memory_files() -> Vec<(&'static str, &'static str)> {
         // `memory` keeps its own SQLite file: no migration.
         ("migrations/blok_auth.sql", ""),
         ("migrations/blok_auth_3.sql", ""),
+        ("migrations/blok_auth_3_1.sql", ""),
     ];
     let memory: &[(&str, &str)] = auth_files![
         "memory/nodes/v1/auth/issue-session/issue-session.contract.json",
@@ -405,26 +434,20 @@ fn storage_block_template(version: &str) -> BlockTemplate {
         "@blok/storage",
         "storage",
         version,
-        "Object storage modular block: presigned upload & delete (S3/R2/local).",
+        "Object storage modular block: presigned upload & delete (S3/R2 with AWS Signature V4, local for tests).",
         &["s3", "r2", "local"],
-        &[
-            (
-                "nodes/v1/storage/presign/presign.contract.json",
-                STORAGE_PRESIGN_CONTRACT,
-            ),
-            (
-                "nodes/v1/storage/presign/presign.mjs",
-                STORAGE_PRESIGN_HANDLER,
-            ),
-            (
-                "nodes/v1/storage/presign/presign.test.json",
-                tests_of::PRESIGN,
-            ),
-            (
-                "workflows/v1/storage/upload/upload.json",
-                STORAGE_UPLOAD_WORKFLOW,
-            ),
-        ],
+        storage_files!(
+            "nodes/v1/storage/lib/module.json",
+            "nodes/v1/storage/lib/sigv4.mjs",
+            "nodes/v1/storage/presign/presign.contract.json",
+            "nodes/v1/storage/presign/presign.mjs",
+            "nodes/v1/storage/presign/presign.test.json",
+            "nodes/v1/storage/delete/delete.contract.json",
+            "nodes/v1/storage/delete/delete.mjs",
+            "nodes/v1/storage/delete/delete.test.json",
+            "workflows/v1/storage/upload/upload.json",
+            "workflows/v1/storage/delete/delete.json",
+        ),
     )
 }
 
@@ -621,6 +644,8 @@ fn ledger_block_template(version: &str) -> BlockTemplate {
         "workflows/v1/ledger/hold/hold.json",
         "workflows/v1/ledger/release/release.json",
         "workflows/v1/ledger/capture/capture.json",
+        "workflows/v1/ledger/expire-holds/expire-holds.json",
+        "queries/ledger/expire-holds.sql",
     ];
     block(
         "@blok/ledger",
@@ -642,6 +667,8 @@ fn audit_block_template(version: &str) -> BlockTemplate {
     }
     let files = audit_files![
         "migrations/blok_audit.sql",
+        "migrations/blok_audit_2.sql",
+        "migrations/blok_audit_append_only.postgres.sql",
         "lib/audit/module.json",
         "lib/audit/chain.mjs",
         "nodes/v1/audit/append/append.contract.json",
@@ -659,12 +686,16 @@ fn audit_block_template(version: &str) -> BlockTemplate {
         "workflows/v1/audit/events/events.json",
         "workflows/v1/audit/verify/verify.json",
         "workflows/v1/audit/seal/seal.json",
+        "nodes/v1/audit/ship/ship.contract.json",
+        "nodes/v1/audit/ship/ship.mjs",
+        "nodes/v1/audit/ship/ship.test.json",
+        "workflows/v1/audit/ship/ship.json",
     ];
     block(
         "@blok/audit",
         "audit",
         version,
-        "Append-only, hash-chained audit trail: who changed what, sealed by cron, verified on demand.",
+        "Append-only, hash-chained audit trail: who changed what, sealed by cron, verified on demand; --with ship sends the seals out of the database.",
         &["sql", "drizzle"],
         &files,
     )
@@ -729,6 +760,8 @@ fn privacy_block_template(version: &str) -> BlockTemplate {
         "workflows/v1/privacy/export/export.json",
         "workflows/v1/privacy/export-subject/export-subject.json",
         "workflows/v1/privacy/erase/erase.json",
+        "workflows/v1/privacy/consents/consents.json",
+        "queries/privacy/current-consents.sql",
     ];
     block(
         "@blok/privacy",
@@ -963,51 +996,6 @@ const NOTIF_SEND_WORKFLOW: &str = r#"{
 }
 "#;
 
-const STORAGE_PRESIGN_CONTRACT: &str = r#"{
-  "id": "storage/presign-upload@1",
-  "description": "Generates a short-lived presigned upload URL ({{ADAPTER}}), signed with the storage connection secret.",
-  "input": {
-    "type": "object",
-    "properties": { "key": { "type": "string" }, "contentType": { "type": "string" } },
-    "required": ["key"]
-  },
-  "output": {
-    "type": "object",
-    "properties": { "uploadUrl": { "type": "string" }, "expiresInSec": { "type": "integer" } },
-    "required": ["uploadUrl", "expiresInSec"],
-    "additionalProperties": false
-  },
-  "errors": ["invalid_input"],
-  "effects": ["network"],
-  "connections": { "storage": { "provider": "{{ADAPTER}}" } }
-}
-"#;
-
-const STORAGE_UPLOAD_WORKFLOW: &str = r#"{
-  "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "StoragePresignUpload",
-  "description": "Issues a presigned object upload URL ({{ADAPTER}}).",
-  "version": "1.0.0",
-  "trigger": {
-    "http": {
-      "method": "POST",
-      "path": "/storage/presign",
-      "status": 200,
-      "auth": { "mode": "required" },
-      "errors": { "invalid_input": 400 }
-    }
-  },
-  "steps": [
-    {
-      "name": "presign",
-      "node": "storage/presign-upload@1",
-      "inputs": { "key": "${request.body.key}", "contentType": "${request.body.contentType}" },
-      "connect": { "storage": "storage" }
-    }
-  ]
-}
-"#;
-
 const QUEUE_ENQUEUE_CONTRACT: &str = r#"{
   "id": "queue/enqueue-job@1",
   "description": "Enqueues a durable background job on the {{ADAPTER}} broker.",
@@ -1068,7 +1056,8 @@ const MAIL_SEND_CONTRACT: &str = r#"{
     "required": ["messageId"],
     "additionalProperties": false
   },
-  "errors": ["invalid_input"],
+  "errors": ["invalid_input", "mail_not_configured"],
+  "errorMeanings": { "mail_not_configured": "Under serve the mail connection has no apiKey: nothing was sent." },
   "effects": ["network"],
   "connections": { "mail": { "provider": "{{ADAPTER}}", "optional": true } }
 }
@@ -1085,7 +1074,7 @@ const MAIL_SEND_WORKFLOW: &str = r#"{
       "path": "/mail/send",
       "status": 202,
       "auth": { "mode": "required", "roles": ["admin"] },
-      "errors": { "invalid_input": 400 }
+      "errors": { "invalid_input": 400, "mail_not_configured": 503 }
     }
   },
   "steps": [
@@ -1108,7 +1097,12 @@ const WEBHOOK_DELIVER_CONTRACT: &str = r#"{
   "description": "Signs and delivers an outbound webhook event ({{ADAPTER}}).",
   "input": {
     "type": "object",
-    "properties": { "url": { "type": "string" }, "event": { "type": "string" }, "payload": {} },
+    "properties": {
+      "url": { "type": "string" },
+      "event": { "type": "string" },
+      "payload": {},
+      "secret": { "type": ["string", "null"], "description": "This endpoint's own signing secret, which its receiver verifies with (scheme \"blok\"); the webhooks connection's secret signs when it is null or absent." }
+    },
     "required": ["url", "event", "payload"]
   },
   "output": {
@@ -1343,10 +1337,10 @@ mod tests {
                 }
             }
         }
-        // sql + drizzle: auth 13 nodes x2; sql: billing, webhooks; notifications 5 nodes;
-        // sql + nats: queue x2; sql + drizzle: teams x2; ledger 5 nodes x2; audit 4 nodes x2;
+        // sql + drizzle: auth 18 nodes x2; sql: billing, webhooks; notifications 5 nodes;
+        // sql + nats: queue x2; sql + drizzle: teams x2; ledger 5 nodes x2; audit 5 nodes x2;
         // flags 3 nodes x2; privacy 3 nodes x2.
-        assert_eq!(host_sql_variants, 26 + 2 + 5 + 2 + 2 + 10 + 8 + 6 + 6);
+        assert_eq!(host_sql_variants, 36 + 2 + 5 + 2 + 2 + 10 + 10 + 6 + 6);
     }
 
     #[test]
@@ -1689,7 +1683,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("migrations")).unwrap();
         std::fs::write(dir.join("migrations/0003_orders.sql"), "SELECT 1;").unwrap();
         let ledger = find_builtin_block("@blok/ledger").unwrap();
-        assert_eq!(ledger.version, "1.0.0");
+        assert_eq!(ledger.version, "1.1.0");
         let report = add_block(&dir, &ledger, "sql", false).unwrap();
         assert!(
             report
@@ -1737,6 +1731,9 @@ mod tests {
                 continue;
             }
             let wf: Value = serde_json::from_str(&raw).unwrap();
+            if wf["trigger"]["cron"].is_object() {
+                continue;
+            }
             let http = &wf["trigger"]["http"];
             assert_eq!(http["auth"]["mode"], "required", "{path}");
             if http["method"] == "GET" {
@@ -1752,6 +1749,24 @@ mod tests {
             assert!(http["rateLimit"]["limit"].is_u64(), "{path}");
         }
         assert_eq!(writes, 4);
+    }
+
+    /// Expired holds are released by a cron sweep: the built-in db/write@1 on a guarded query,
+    /// never a node or a route of its own (BLOK-164).
+    #[test]
+    fn ledger_sweeps_expired_holds_on_a_cron() {
+        let ledger = find_builtin_block("@blok/ledger").unwrap();
+        let wf: Value = serde_json::from_str(&file(
+            &ledger,
+            "sql",
+            "workflows/v1/ledger/expire-holds/expire-holds.json",
+        ))
+        .unwrap();
+        assert!(wf["trigger"]["cron"]["schedule"].is_string());
+        assert_eq!(wf["steps"][1]["node"], "db/write@1");
+        let query = file(&ledger, "sql", "queries/ledger/expire-holds.sql");
+        assert!(query.contains("WHERE status = 'open'"));
+        assert!(query.contains("expires_at <= :now"));
     }
 
     /// `@blok/flags` ejects its table as a numbered migration after the app's own, and no handler
@@ -1854,7 +1869,7 @@ mod tests {
         assert!(!report.added.iter().any(|p| p.contains("request-code")));
         assert_eq!(
             (report.from_version.as_str(), report.to_version.as_str()),
-            ("1.0.0", "3.0.0")
+            ("1.0.0", "3.1.1")
         );
         assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
         let merged = std::fs::read_to_string(&login).unwrap();
@@ -1881,13 +1896,23 @@ mod tests {
         )
         .unwrap();
         let audit = find_builtin_block("@blok/audit").unwrap();
-        assert_eq!(audit.version, "1.0.0");
+        assert_eq!(audit.version, "1.1.0");
+        let audit = crate::with_features(&audit, "sql", &["ship".to_owned()]).unwrap();
         let report = add_block(&dir, &audit, "sql", false).unwrap();
         let written = &report.written_files;
-        assert!(
-            written.contains(&"migrations/0002_blok_audit.sql".to_owned()),
-            "{written:?}"
-        );
+        for (n, name) in [
+            (2, "blok_audit.sql"),
+            (3, "blok_audit_2.sql"),
+            (4, "blok_audit_append_only.postgres.sql"),
+        ] {
+            let path = format!("migrations/{n:04}_{name}");
+            assert!(written.contains(&path), "{path}: {written:?}");
+        }
+        let revoke = std::fs::read_to_string(
+            dir.join("migrations/0004_blok_audit_append_only.postgres.sql"),
+        )
+        .unwrap();
+        assert!(revoke.contains("REVOKE UPDATE, DELETE, TRUNCATE ON blok_audit_events"));
         let migration =
             std::fs::read_to_string(dir.join("migrations/0002_blok_audit.sql")).unwrap();
         for table in ["blok_audit_events", "blok_audit_seals"] {
@@ -1895,7 +1920,7 @@ mod tests {
         }
         assert!(migration.contains("ON blok_audit_events (stream, seq)"));
         assert!(dir.join("lib/audit/chain.mjs").is_file());
-        for node in ["append", "seal", "verify", "query"] {
+        for node in ["append", "seal", "verify", "query", "ship"] {
             let folder = dir.join(format!("nodes/v1/audit/{node}"));
             assert!(folder.join(format!("{node}.test.json")).is_file(), "{node}");
             let handler = std::fs::read_to_string(folder.join(format!("{node}.mjs"))).unwrap();
@@ -1925,7 +1950,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("migrations")).unwrap();
         std::fs::write(dir.join("migrations/0001_users.sql"), "SELECT 1;").unwrap();
         let privacy = find_builtin_block("@blok/privacy").unwrap();
-        assert_eq!(privacy.version, "1.0.0");
+        assert_eq!(privacy.version, "1.1.0");
         let report = add_block(&dir, &privacy, "sql", false).unwrap();
         let path = "migrations/0002_blok_privacy.sql";
         assert!(

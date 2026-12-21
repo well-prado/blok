@@ -1,0 +1,19 @@
+{
+  "id": "storage/presign-upload@1",
+  "description": "Generates a short-lived presigned upload URL ({{ADAPTER}}): for s3 and r2 an AWS Signature V4 PUT URL S3 and R2 accept (connection fields accessKeyId, secretAccessKey, bucket, and region or endpoint; r2 takes accountId instead of endpoint); for local a URL signed with the connection secret, for tests.",
+  "input": {
+    "type": "object",
+    "properties": { "key": { "type": "string" }, "contentType": { "type": "string" } },
+    "required": ["key"]
+  },
+  "output": {
+    "type": "object",
+    "properties": { "uploadUrl": { "type": "string" }, "expiresInSec": { "type": "integer" } },
+    "required": ["uploadUrl", "expiresInSec"],
+    "additionalProperties": false
+  },
+  "errors": ["invalid_input"],
+  "effects": ["network"],
+  "connections": { "storage": { "provider": "{{ADAPTER}}" } },
+  "uses": { "modules": ["storage/lib@1"] }
+}

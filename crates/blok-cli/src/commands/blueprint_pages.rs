@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 
 use crate::commands::blueprint_resources::{
     Field, ID, ID_NODE, OWNER, PAGE, ROW, Resource, SCHEMA_REF, body_params, created_errors,
-    errors, parse_fields, pascal, rows_output, sql_step,
+    errors, parse_fields, pascal, rows_output, save_query, sql_step,
 };
 use crate::project::{BlokProjectConfig, cli_io};
 
@@ -193,7 +193,8 @@ fn credentials_post(path: &str, signup: bool, home: &str, page: &str, blueprint:
         "required": ["email", "password"],
         "properties": {
             "email": { "type": "string", "format": "email" },
-            "password": { "type": "string", "minLength": min }
+            "password": { "type": "string", "minLength": min },
+            "totpCode": { "type": ["string", "null"] }
         }
     });
     trigger["rateLimit"] = json!({ "limit": 10, "per": "1m", "by": "ip" });
@@ -208,7 +209,8 @@ fn credentials_post(path: &str, signup: bool, home: &str, page: &str, blueprint:
         "inputs": {
             "email": "${request.body.email}",
             "password": "${request.body.password}",
-            "allowSignup": signup
+            "allowSignup": signup,
+            "totpCode": "${request.body.totpCode}"
         },
         "connect": { "jwt": "jwt" },
         "onError": [{
@@ -216,6 +218,16 @@ fn credentials_post(path: &str, signup: bool, home: &str, page: &str, blueprint:
             "field": "email",
             "message": message,
             "if": "${error.code} == 'invalid_credentials'"
+        }, {
+            "fail": "totp_required",
+            "field": "totpCode",
+            "message": "Two-factor sign-in is on: enter the code from your authenticator app.",
+            "if": "${error.code} == 'totp_required'"
+        }, {
+            "fail": "invalid_totp",
+            "field": "totpCode",
+            "message": "This code is wrong or was already used: enter the newest one.",
+            "if": "${error.code} == 'invalid_totp'"
         }]
     });
     let what = if signup {
@@ -233,13 +245,18 @@ fn credentials_post(path: &str, signup: bool, home: &str, page: &str, blueprint:
     )
 }
 
-/// What a form sends, field by field: a required text field cannot be left empty, and a number
-/// or a yes/no left empty is not sent (`null`).
+/// What a form sends, field by field: a required field cannot be left empty, and an optional
+/// number or yes/no left empty arrives as `null` (`coerce_form_fields`), so saving clears it.
 fn body_schema(fields: &[Field]) -> Value {
     let mut props = Map::new();
     let mut required = Vec::new();
     for f in fields {
-        let mut prop = json!({ "type": f.kind });
+        let kind = if f.optional {
+            json!([f.kind, "null"])
+        } else {
+            json!(f.kind)
+        };
+        let mut prop = json!({ "type": kind });
         if !f.optional {
             required.push(json!(f.name));
             if f.kind == "string" {
@@ -257,6 +274,7 @@ fn resource_pages(r: &str, fields: &[Field], blueprint: &str) -> Vec<(String, St
         .into_iter()
         .map(|(file, page)| workflow_text(&format!("{r}/{file}/{file}"), page))
         .collect();
+    files.push(save_query(r, fields));
     files.push((
         format!("client/src/pages/{name}/Index.tsx"),
         index_tsx(r, fields),
@@ -386,7 +404,7 @@ fn write_pages_of(r: &str, fields: &[Field], blueprint: &str) -> Vec<(&'static s
                 "Update",
                 "Changes one of the signed-in user's",
                 update_trigger,
-                vec![sql_step(r, "row", "db/write@1", "update", &update, true)],
+                vec![sql_step(r, "row", "db/write@1", "save", &update, true)],
                 "Saved.",
             ),
         ),
@@ -427,7 +445,9 @@ fn credentials_tsx(path: &str, signup: bool) -> String {
         r#"import {{ Form, Link }} from "@inertiajs/react";
 
 // Made by the blueprint: posts to {path} (workflows/v1/auth/page-{slug}-post), which sets the
-// blok_session cookie and goes on; a failed form comes back with `errors.<field>`.
+// blok_session cookie and goes on; a failed form comes back with `errors.<field>`. A user with
+// two-factor sign-in on (@blok/auth POST /auth/totp/enroll, then /auth/totp/confirm) comes back
+// with `errors.totpCode`, and the form then asks for the authenticator code too.
 export default function {page}({{ title, errors }}: BlokPages["Auth/{page}"]) {{
   return (
     <main>
@@ -445,6 +465,15 @@ export default function {page}({{ title, errors }}: BlokPages["Auth/{page}"]) {{
               <input id="password" name="password" type="password" autoComplete="{autocomplete}" required />
             </label>
             {{errors.password && <p className="error">{{errors.password}}</p>}}
+            {{errors.totpCode && (
+              <>
+                <label>
+                  Authenticator code
+                  <input id="totpCode" name="totpCode" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{{6}}" maxLength={{6}} autoFocus required />
+                </label>
+                <p className="error">{{errors.totpCode}}</p>
+              </>
+            )}}
             <button type="submit" disabled={{processing}}>{button}</button>
           </>
         )}}
@@ -646,6 +675,26 @@ mod tests {
             .expect("edit")
             .1;
         assert!(edit.contains(r#"method="put""#));
+        // BLOK-169: an optional field takes null (an input left empty), and the edit form saves
+        // every field as sent instead of keeping the old value of one left empty.
+        assert_eq!(
+            body["properties"]["amount"]["type"],
+            json!(["number", "null"])
+        );
+        let update = &files
+            .iter()
+            .find(|(p, _)| p.ends_with("page-update.json"))
+            .expect("update")
+            .1;
+        let update: Value = serde_json::from_str(update).expect("json");
+        assert_eq!(update["steps"][0]["inputs"]["query"], json!("records/save"));
+        let save = &files
+            .iter()
+            .find(|(p, _)| p == "queries/records/save.sql")
+            .expect("save query")
+            .1;
+        assert!(save.contains("amount = :amount, done = CAST(:done AS INTEGER)"));
+        assert!(!save.contains("COALESCE"));
         assert!(edit.contains("defaultValue={row.title ?? \"\"}"));
     }
 
@@ -663,6 +712,27 @@ mod tests {
             json!("${session.token}")
         );
         assert_eq!(login["steps"][0]["inputs"]["allowSignup"], json!(false));
+        // BLOK-168: a user with two-factor sign-in on is asked for the code on the same form.
+        assert_eq!(
+            login["steps"][0]["inputs"]["totpCode"],
+            json!("${request.body.totpCode}")
+        );
+        let fields: Vec<&Value> = login["steps"][0]["onError"]
+            .as_array()
+            .expect("onError")
+            .iter()
+            .map(|e| &e["field"])
+            .collect();
+        assert_eq!(
+            fields,
+            [&json!("email"), &json!("totpCode"), &json!("totpCode")]
+        );
+        let page = &files
+            .iter()
+            .find(|(p, _)| p.ends_with("Auth/Login.tsx"))
+            .expect("login page")
+            .1;
+        assert!(page.contains(r#"name="totpCode""#));
         let logout = find("page-logout.json");
         assert_eq!(logout["response"]["clearHistory"], json!(true));
         assert_eq!(

@@ -1,0 +1,31 @@
+{
+  "node": "auth/totp-disable@1",
+  "now": "2026-01-01T00:00:00Z",
+  "generate": {
+    "description": "Property inputs: a user with TOTP on (codes of the step before, now and after, a recovery code, a wrong one), a pending one and one without TOTP.",
+    "type": "object", "additionalProperties": false, "required": ["userId", "code"],
+    "properties": {
+      "userId": { "enum": ["usr_ana", "usr_pending", "usr_bob"] },
+      "code": { "enum": ["849280", "260025", "307890", "aaaaa-bbbbb", "000000", null] }
+    }
+  },
+  "setup": [
+    { "sql": "INSERT INTO blok_auth_totp (user_id, secret, confirmed_at, created_at) VALUES ('usr_ana', 'JBSWY3DPEHPK3PXP', 1, 1)" },
+    { "sql": "INSERT INTO blok_auth_totp (user_id, secret, created_at) VALUES ('usr_pending', 'JBSWY3DPEHPK3PXP', 1)" },
+    { "sql": "INSERT INTO blok_auth_recovery_codes (user_id, code_hash, created_at) VALUES ('usr_ana', 'x', 1)" }
+  ],
+  "cases": [
+    { "name": "a wrong code answers invalid_totp and keeps two-factor on", "input": { "userId": "usr_ana", "code": "000000" },
+      "expect": { "error": "invalid_totp", "sql": [{ "sql": "SELECT COUNT(*) AS n FROM blok_auth_totp WHERE user_id = 'usr_ana'", "rows": [{ "n": 1 }] }] } },
+    { "name": "without a code answers invalid_totp", "input": { "userId": "usr_ana" }, "expect": { "error": "invalid_totp" } },
+    { "name": "a user without TOTP answers totp_not_enrolled", "input": { "userId": "usr_bob", "code": "260025" }, "expect": { "error": "totp_not_enrolled" } },
+    { "name": "a pending enrollment is dropped without a code", "input": { "userId": "usr_pending" },
+      "expect": { "output": { "enabled": false }, "sql": [{ "sql": "SELECT COUNT(*) AS n FROM blok_auth_totp WHERE user_id = 'usr_pending'", "rows": [{ "n": 0 }] }] } },
+    { "name": "the code of now turns it off and deletes the recovery codes", "input": { "userId": "usr_ana", "code": "260025" },
+      "expect": { "output": { "userId": "usr_ana", "enabled": false },
+        "sql": [
+          { "sql": "SELECT COUNT(*) AS n FROM blok_auth_totp WHERE user_id = 'usr_ana'", "rows": [{ "n": 0 }] },
+          { "sql": "SELECT COUNT(*) AS n FROM blok_auth_recovery_codes WHERE user_id = 'usr_ana'", "rows": [{ "n": 0 }] }
+        ] } }
+  ]
+}

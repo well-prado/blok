@@ -93,6 +93,9 @@ impl ProjectInertiaConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BlokProjectConfig {
+    /// The schema an editor checks this file against (`blokctl init` writes the published v1 one).
+    #[serde(rename = "$schema", default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
     pub name: String,
     pub version: String,
     /// The BLOK release the project was created or last upgraded with (`blokctl upgrade` reads
@@ -131,11 +134,22 @@ pub struct BlokProjectConfig {
     /// `{ "workflows/notify@1": ["no-undo"] }`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub verify_allow: BTreeMap<String, Vec<String>>,
+    /// Which node does each family interface a step names (ADR 0045):
+    /// `{ "email/send@1": "resend/send-email@1" }`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub providers: BTreeMap<String, String>,
+    /// What `blokctl check` does with a node that strays from the catalog node standard's errors
+    /// (ADR 0045): `warn` (unset), `strict` (fails the check) or `off`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standard: Option<IsolationMode>,
     /// The project's services (ADR 0038): at a project's root, each one a BLOK app in its own
     /// folder (`path`) that `blokctl check`, `dev` and `cloud deploy` take in turn; in any app, the
     /// services its `http/request@1` steps call by name (`url`, unless `BLOK_SERVICE_<NAME>_URL`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub services: BTreeMap<String, ProjectService>,
+    /// `"realtime": { "backplane": "postgres" }`: rooms that reach every replica (BLOK-137).
+    #[serde(default, skip_serializing_if = "ProjectRealtimeConfig::is_empty")]
+    pub realtime: ProjectRealtimeConfig,
 }
 
 /// One entry of `blok.json` `services`.
@@ -175,6 +189,28 @@ pub enum IsolationMode {
     Warn,
     Strict,
     Off,
+}
+
+/// `"realtime"` in blok.json.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectRealtimeConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backplane: Option<RealtimeBackplaneKind>,
+}
+
+impl ProjectRealtimeConfig {
+    pub fn is_empty(&self) -> bool {
+        self.backplane.is_none()
+    }
+}
+
+/// How realtime rooms reach other replicas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RealtimeBackplaneKind {
+    Local,
+    Postgres,
 }
 
 /// Prefix that exposes a process environment variable to workflows without declaring it.
@@ -304,6 +340,11 @@ pub struct LoadedProject {
     pub queries: BTreeMap<String, String>,
     /// `templates/**/*` by path (`emails/welcome.html`).
     pub templates: BTreeMap<String, String>,
+    /// Family interfaces by id: the core's, then the project's `interfaces/<family>/<verb>@N.json`.
+    pub interfaces: BTreeMap<String, blok_domain::Interface>,
+    /// Keywords of a contract's `input`/`output` schema that the host does not check
+    /// (`not`, `if`, ...), one line each, for `blokctl check` to warn about (BLOK-141).
+    pub unchecked_keywords: Vec<String>,
 }
 
 /// Loads all `nodes/**/*.contract.json`, `.blok/packages/**/contract.json`, and the workflows.
@@ -358,7 +399,21 @@ pub fn load_project_units(project_dir: &Path) -> Result<LoadedProject, BlokError
         };
         let mut doc: Value = serde_json::from_str(&raw).map_err(invalid)?;
         crate::contract_refs::resolve_refs(&mut doc, &path, project_dir)?;
+        for side in ["input", "output"] {
+            for found in blok_domain::unchecked_keywords(&doc[side]) {
+                loaded.unchecked_keywords.push(format!(
+                    "{}: {side} {found} is not checked by the host; values it would refuse pass.",
+                    path.display()
+                ));
+            }
+        }
         let contract: NodeContract = serde_json::from_value(doc).map_err(invalid)?;
+        check_error_inputs(&contract).map_err(|e| {
+            BlokError::invalid_input(
+                format!("Invalid contract {}: {e}", path.display()),
+                "cli.project",
+            )
+        })?;
         if let Some(code) = contract
             .retryable
             .iter()
@@ -383,10 +438,66 @@ pub fn load_project_units(project_dir: &Path) -> Result<LoadedProject, BlokError
         loaded.contracts.insert(contract.id.clone(), contract);
     }
 
+    loaded.interfaces = load_interfaces(project_dir)?;
     load_workflows(project_dir, &mut loaded)?;
     loaded.queries = load_named_files(&project_dir.join("queries"), ".sql")?;
     loaded.templates = load_named_files(&project_dir.join("templates"), "")?;
     Ok(loaded)
+}
+
+/// The core's family interfaces, with the project's own `interfaces/**/*.json` on top.
+pub(crate) fn load_interfaces(
+    project_dir: &Path,
+) -> Result<BTreeMap<String, blok_domain::Interface>, BlokError> {
+    let mut all = blok_domain::builtin_interfaces();
+    for (name, text) in load_named_files(&project_dir.join("interfaces"), ".json")? {
+        let interface: blok_domain::Interface = serde_json::from_str(&text).map_err(|e| {
+            BlokError::invalid_input(
+                format!("Invalid interface interfaces/{name}.json: {e}"),
+                "cli.project",
+            )
+        })?;
+        all.insert(interface.id.clone(), interface);
+    }
+    Ok(all)
+}
+
+/// A contract's `errorInputs` names its own errors and inputs.
+fn check_error_inputs(contract: &NodeContract) -> Result<(), String> {
+    let accepted = contract.input.properties.as_ref();
+    for (code, inputs) in &contract.error_inputs {
+        if !contract.declares_error(code) {
+            return Err(format!("errorInputs \"{code}\" is not one of its errors"));
+        }
+        if let Some(input) = inputs
+            .iter()
+            .find(|i| accepted.is_some_and(|p| !p.contains_key(*i)))
+        {
+            return Err(format!(
+                "errorInputs \"{code}\" names input \"{input}\", which its input does not have"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The warning block `blokctl check` prints for contract schema keywords the host does not
+/// check (empty when there are none).
+pub fn unchecked_keywords_note(loaded: &LoadedProject) -> String {
+    if loaded.unchecked_keywords.is_empty() {
+        return String::new();
+    }
+    let mut out = format!(
+        "\nSchemas: {} warning(s). Contracts use JSON Schema keywords the host does not check; \
+         express them with the keywords it does (type, enum, const, ...) or check them in the node.\n",
+        loaded.unchecked_keywords.len()
+    );
+    for line in &loaded.unchecked_keywords {
+        out.push_str("  warning: ");
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
 }
 
 /// The files under `root` ending in `suffix`, by path without that suffix:
@@ -414,8 +525,8 @@ fn load_named_files(root: &Path, suffix: &str) -> Result<BTreeMap<String, String
 /// `shop/create-order@1`.
 fn load_workflows(project_dir: &Path, loaded: &mut LoadedProject) -> Result<(), BlokError> {
     let config = BlokProjectConfig::load(project_dir).ok();
-    let (defaults, shared) = config
-        .map(|p| (p.defaults, p.inertia.share))
+    let (defaults, shared, providers) = config
+        .map(|p| (p.defaults, p.inertia.share, p.providers))
         .unwrap_or_default();
     // A node's Rust path (`shop::create_order`) and TypeScript path (`shop.createOrder`) never
     // collide. shortcut: two ids with the same path (`a/b-c@1`, `a/b_c@1`): the later one wins.
@@ -439,6 +550,7 @@ fn load_workflows(project_dir: &Path, loaded: &mut LoadedProject) -> Result<(), 
         let Some((given_id, mut wf)) = read_workflow(&path, &raw, &node_paths, project_dir)? else {
             continue;
         };
+        blok_domain::resolve_providers(&mut wf, &providers);
         if let Some(http) = wf.trigger.as_mut().and_then(|t| t.http.as_mut()) {
             for (code, status) in &defaults.http_errors {
                 http.errors.entry(code.clone()).or_insert(*status);
@@ -572,65 +684,29 @@ pub fn with_system_contracts(
 
 /// The generated schema of a workflow's `response`: headers, cookies, the Inertia page and the
 /// redirect besides its `result`.
-fn response_schema() -> Value {
-    json!({
-        "type": "object",
-        "description": "Headers and cookies the http route answers with besides \"result\"; values are ${} templates.",
-        "additionalProperties": false,
-        "properties": {
-            "page": {
-                "type": "string",
-                "pattern": "^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$",
-                "description": "The Inertia page component this route renders (\"Orders/Show\"); \"result\" is its props."
-            },
-            "props": page_props_schema(),
-            "share": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Props every page shares (${} templates); the result wins. blok.json inertia.share fills them in." },
-            "flash": { "type": "object", "additionalProperties": { "type": "string" }, "description": "One-shot messages for the next page (${} templates), in its page object's flash." },
-            "redirect": {
-                "type": "string",
-                "description": "A path on this site to send the browser to instead (\"/orders/${order.id}\"): 302, or 303 after PUT, PATCH or DELETE."
-            },
-            "encryptHistory": { "type": "boolean", "description": "Inertia encrypts this page in the browser's history (over blok.json inertia.encryptHistory)." },
-            "clearHistory": { "type": "boolean", "description": "The client drops its encrypted history (a logout): on this page, or with redirect or location, on the next one." },
-            "location": {
-                "type": "string",
-                "description": "A URL to load as a full page, off this site too (a payment page, an OAuth provider): an Inertia visit gets 409 with X-Inertia-Location, anything else 302 (303 after PUT, PATCH or DELETE). Never fill it from the request."
-            },
-            "headers": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Header name to a ${} template. blok.json defaults.response.headers adds the names a route does not set (in any case)." },
-            "cookies": {
-                "type": "object",
-                "additionalProperties": {
-                    "type": "object",
-                    "required": ["value"],
-                    "additionalProperties": false,
-                    "properties": {
-                        "value": { "type": "string" },
-                        "maxAge": { "type": "integer", "description": "Seconds; 0 deletes the cookie." },
-                        "path": { "type": "string" },
-                        "domain": { "type": "string" },
-                        "httpOnly": { "type": "boolean", "default": true },
-                        "secure": { "type": "boolean", "default": true },
-                        "sameSite": { "enum": ["Strict", "Lax", "None"], "default": "Lax" }
-                    }
-                }
-            }
-        }
-    })
-}
-
-/// How a page's props load (`"props"` next to `"page"`), in the protocol's own names.
-fn page_props_schema() -> Value {
-    let names = json!({ "type": "array", "items": { "type": "string" } });
-    json!({
-        "type": "object",
-        "additionalProperties": false,
-        "description": "deferred and optional props skip the first visit (a step reads ${request.wants.<prop>}); once props ship until the client holds them; merge, prepend, deepMerge and matchOn merge on a partial reload; a scroll prop is { data, previousPage, nextPage, currentPage }.",
-        "properties": {
-            "deferred": { "type": "object", "additionalProperties": names, "description": "Group (\"default\") to the props the client loads after the first visit." },
-            "optional": names, "once": names, "merge": names, "prepend": names,
-            "deepMerge": names, "matchOn": names, "scroll": names
-        }
-    })
+/// The v1 workflow schema with a step's `node` narrowed to this project's node and workflow ids.
+/// It carries no `$id` (it is not the published schema) and names the one it is built from.
+pub fn project_workflow_schema(node_ids: Vec<Value>) -> Value {
+    let mut schema = blok_domain::schemas::workflow_v1();
+    let published = schema["$id"].clone();
+    if let Some(doc) = schema.as_object_mut() {
+        doc.remove("$id");
+        doc.insert(
+            "title".to_owned(),
+            json!("BLOK workflow, schema v1, with this project's nodes"),
+        );
+        doc.insert(
+            "$comment".to_owned(),
+            json!(format!(
+                "Written by blokctl from {} and this project's node ids; do not edit.",
+                published.as_str().unwrap_or("the v1 workflow schema")
+            )),
+        );
+    }
+    if let Some(node) = schema.pointer_mut("/$defs/step/properties/node") {
+        node["enum"] = Value::Array(node_ids);
+    }
+    schema
 }
 
 /// Generates a zero-Java JSON Schema (`project-workflow.schema.json`) listing every loaded node id,
@@ -644,49 +720,23 @@ pub fn write_dynamic_workflow_schema(
     let workflows = load_project_units(project_dir)
         .map(|loaded| loaded.workflows)
         .unwrap_or_default();
+    // A step may name a family interface the project provides, by blok.json `providers` or a
+    // node's `implements` (ADR 0045); `blokctl check` says when one still needs a provider.
+    let providers = BlokProjectConfig::load(project_dir)
+        .map(|p| p.providers)
+        .unwrap_or_default();
+    let interfaces: std::collections::BTreeSet<&String> = providers
+        .keys()
+        .chain(contracts.values().filter_map(|c| c.implements.as_ref()))
+        .filter(|id| !contracts.contains_key(*id))
+        .collect();
     let node_ids: Vec<Value> = contracts
         .keys()
         .chain(workflows.iter().map(|(id, _)| id))
+        .chain(interfaces)
         .map(|id| Value::String(id.clone()))
         .collect();
-    let schema = json!({
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "Blok Project Workflow Schema",
-        "type": "object",
-        "required": ["name", "steps"],
-        "properties": {
-            "$schema": { "type": "string" },
-            "name": { "type": "string" },
-            "description": { "type": "string" },
-            "version": { "type": "string" },
-            "trigger": {
-                "type": "object",
-                "properties": { "http": blok_domain::http_trigger_schema() }
-            },
-            "steps": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "name": { "type": "string" },
-                        "node": {
-                            "type": "string",
-                            "enum": node_ids,
-                            "description": "A node, or a workflow of this project (workflows/<name>@1): its steps run in this run, keyed under this step, and its `result` is the step's output."
-                        },
-                        "inputs": { "type": "object" },
-                        "connect": { "type": "object" },
-                        "output": {
-                            "type": "object",
-                            "description": "What the node returns at this step, narrower than its contract (a query's rows): later steps are checked against it, and the output is validated against it."
-                        }
-                    }
-                }
-            },
-            "result": {},
-            "response": response_schema()
-        }
-    });
+    let schema = project_workflow_schema(node_ids);
     let out_dir = project_dir.join(".blok");
     std::fs::create_dir_all(&out_dir).map_err(|e| cli_io("mkdir .blok", &e))?;
     let out_path = out_dir.join("project-workflow.schema.json");
@@ -1200,7 +1250,7 @@ export default workflow({ trigger: http.get("/quote") }, async ({ request, step 
         .unwrap();
         let path = write_dynamic_workflow_schema(&dir, &BTreeMap::new()).unwrap();
         let schema: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-        let ids = &schema["properties"]["steps"]["items"]["properties"]["node"]["enum"];
+        let ids = &schema["$defs"]["step"]["properties"]["node"]["enum"];
         let ids: Vec<&str> = ids
             .as_array()
             .unwrap()
@@ -1209,6 +1259,11 @@ export default workflow({ trigger: http.get("/quote") }, async ({ request, step 
             .collect();
         assert!(ids.contains(&"workflows/charge@1"), "{ids:?}");
         assert!(ids.contains(&"db/query@1"), "{ids:?}");
+        let retries = &schema["$defs"]["step"]["properties"]["retries"];
+        assert_eq!(
+            (&retries["type"], &retries["minimum"]),
+            (&json!("integer"), &json!(0))
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

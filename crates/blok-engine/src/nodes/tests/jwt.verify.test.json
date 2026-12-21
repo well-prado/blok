@@ -98,6 +98,94 @@
       "expect": {
         "error": "key_missing"
       }
+    },
+    {
+      "name": "an ES256 token checked with a JWKS given as input, no key in the connection",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImstMjAyNiJ9.eyJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUiLCJhdWQiOiJjbGllbnQtMSIsInN1YiI6InVzZXItNDIiLCJlbWFpbCI6ImFuYUBleGFtcGxlLmNvbSIsIm5vbmNlIjoibjEiLCJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MTc2NzIyNTYwMH0.WQ2D1bBg_vD4K9nk_PUPOun2qv8aZL8EBSDTdb5_Gj4vrN9rEx-Hv_WaVqX3X8RwnmuRNFoz4IAVMeQfeXY9FQ",
+        "jwks": {
+          "keys": [
+            {
+              "kty": "EC",
+              "x": "zFvq78wOJ2CuABu4KCioH0zjKUBSDIVQRCBFMExVLGA",
+              "y": "DPiPBswTcuYpNflv-Moxq6qhuxuw2cBsJAwmOFvugyk",
+              "crv": "P-256",
+              "kid": "k-2026",
+              "alg": "ES256",
+              "use": "sig"
+            }
+          ]
+        },
+        "issuer": "https://id.example",
+        "audience": "client-1"
+      },
+      "connections": {
+        "key": {}
+      },
+      "expect": {
+        "output": {
+          "valid": true,
+          "subject": "user-42",
+          "claims": {
+            "nonce": "n1"
+          }
+        }
+      }
+    },
+    {
+      "name": "the same token against another key of that kid",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImstMjAyNiJ9.eyJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUiLCJhdWQiOiJjbGllbnQtMSIsInN1YiI6InVzZXItNDIiLCJlbWFpbCI6ImFuYUBleGFtcGxlLmNvbSIsIm5vbmNlIjoibjEiLCJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MTc2NzIyNTYwMH0.WQ2D1bBg_vD4K9nk_PUPOun2qv8aZL8EBSDTdb5_Gj4vrN9rEx-Hv_WaVqX3X8RwnmuRNFoz4IAVMeQfeXY9FQ",
+        "jwks": {
+          "keys": [
+            {
+              "kty": "EC",
+              "x": "R4zASQcD12CJGoKjcT3pwinNxlkzdgvpjIczYfpX9No",
+              "y": "M6-JDzmmfI7As5ysb9p6RbeSqpb-78xFu8ZhrwHv-Pw",
+              "crv": "P-256",
+              "kid": "k-2026"
+            }
+          ]
+        }
+      },
+      "connections": {
+        "key": {}
+      },
+      "expect": {
+        "output": {
+          "valid": false,
+          "reason": "invalid_signature"
+        }
+      }
+    },
+    {
+      "name": "a JWKS input still checks the audience",
+      "input": {
+        "token": "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImstMjAyNiJ9.eyJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUiLCJhdWQiOiJjbGllbnQtMSIsInN1YiI6InVzZXItNDIiLCJlbWFpbCI6ImFuYUBleGFtcGxlLmNvbSIsIm5vbmNlIjoibjEiLCJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MTc2NzIyNTYwMH0.WQ2D1bBg_vD4K9nk_PUPOun2qv8aZL8EBSDTdb5_Gj4vrN9rEx-Hv_WaVqX3X8RwnmuRNFoz4IAVMeQfeXY9FQ",
+        "jwks": {
+          "keys": [
+            {
+              "kty": "EC",
+              "x": "zFvq78wOJ2CuABu4KCioH0zjKUBSDIVQRCBFMExVLGA",
+              "y": "DPiPBswTcuYpNflv-Moxq6qhuxuw2cBsJAwmOFvugyk",
+              "crv": "P-256",
+              "kid": "k-2026",
+              "alg": "ES256",
+              "use": "sig"
+            }
+          ]
+        },
+        "audience": "client-2"
+      },
+      "connections": {
+        "key": {}
+      },
+      "expect": {
+        "output": {
+          "valid": false,
+          "reason": "wrong_audience"
+        }
+      }
     }
   ]
 }
