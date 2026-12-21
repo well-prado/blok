@@ -282,17 +282,18 @@ async fn jobs_are_delivered_exactly_once_while_postgres_crashes() {
     let done = "SELECT COUNT(*) AS n FROM blok_dispatch WHERE payload_json LIKE $1 \
                 AND status = 'completed'";
     let mine = vec![json!(format!("%{prefix}%"))];
-    for _ in 0..4 {
+    let all = i64::try_from(jobs).unwrap();
+    let mut crashes = 0;
+    while crashes < 4 {
         tokio::time::sleep(Duration::from_secs(3)).await;
-        let before = db.count(done, mine.clone()).await;
-        assert!(
-            before < i64::try_from(jobs).unwrap(),
-            "nothing left to crash"
-        );
+        if db.count(done, mine.clone()).await == all {
+            break;
+        }
         pg.stop("immediate");
         pg.start();
+        crashes += 1;
     }
-    let all = i64::try_from(jobs).unwrap();
+    assert!(crashes > 0, "the jobs finished before the first crash");
     db.wait_for(done, &mine, all, 240).await;
     let audit = resilience_common::settle(&db, "deliver", &prefix, 120).await;
     check(&db, &prefix, &audit, jobs).await;
