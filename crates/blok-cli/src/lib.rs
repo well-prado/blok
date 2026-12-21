@@ -21,6 +21,7 @@ pub mod isolation;
 mod isolation_imports;
 mod node_types;
 pub mod project;
+pub mod sealed;
 mod workflow_types;
 
 use std::path::{Path, PathBuf};
@@ -776,6 +777,11 @@ pub enum ConnectionAction {
     Remove {
         name: String,
     },
+    /// Seals `.blok/connections.secret.json` with a key kept out of the project (BLOK-7):
+    /// `BLOK_SECRETS_KEY`, else a new key file in `~/.blok/keys/`. Later saves stay sealed.
+    Seal,
+    /// Writes `.blok/connections.secret.json` back as plain JSON and forgets nothing else.
+    Unseal,
 }
 
 /// `doctor`, or with `--reuse` only the reuse lint.
@@ -1295,5 +1301,7 @@ fn dispatch_connection(dir: &Path, action: ConnectionAction) -> Result<String, B
         } => cmd_connection_add(dir, &provider, &name, &fields),
         ConnectionAction::List => cmd_connection_list(dir),
         ConnectionAction::Remove { name } => cmd_connection_remove(dir, &name),
+        ConnectionAction::Seal => commands::workflow::cmd_connection_seal(dir),
+        ConnectionAction::Unseal => commands::workflow::cmd_connection_unseal(dir),
     }
 }

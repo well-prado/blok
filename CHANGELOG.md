@@ -161,6 +161,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   page: the page stays, the prop is named in `rescuedProps` (Inertia v3) and the error is logged.
 - **The error page renders a 404**, for a path no route or file serves, and gets the shared props
   (`inertia.share`, rendered with the request, `auth` and `env`) like any page.
+- **Connections sealed at rest (BLOK-7).** `blokctl connection seal` encrypts
+  `.blok/connections.secret.json` with AES-256-GCM under `BLOK_SECRETS_KEY` (32 bytes, base64)
+  or a key file it makes in `~/.blok/keys/` (0600), outside the project; every later save stays
+  sealed and `dev`, `run`, `test` and `connection list` open it with that key. A sealed file
+  without its key fails to load and says where the key goes. `blokctl connection unseal` writes
+  it back as plain JSON.
 
 ### Changed
 
