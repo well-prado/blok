@@ -104,8 +104,10 @@ makes, the property calls included: the host passes it to the handler as `ctx.no
 host clock when unset) and the standard library reads it instead of the engine clock. With it,
 `auth/totp-challenge@1` declares that a right code answers its user and that only a code of the
 current step (or one either side) passes, on generated codes that are right at that instant.
-Node.js, Bun and Python handlers read `ctx.now`; the compiled languages' typed `ctx` gains it
-with their SDKs.
+Every handler reads it: `ctx.now` in Node.js and Bun, `ctx["now"]` in Python, Ruby, PHP and
+Elixir, and the typed ctx of the compiled languages (BLOK-189): Go `blok.CtxOf(ctx).Now`, Rust
+`ctx.now`, Java/Kotlin `Blok.ctx(ctx).now()`, C# `BlokCtx.Of(ctx).Now`, Swift and Dart
+`Ctx(ctx).now`.
 
 ## Addendum: balanced lines (BLOK-164)
 
