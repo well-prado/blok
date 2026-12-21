@@ -204,16 +204,16 @@ impl Render<'_> {
             DeployTarget::Keda => vec![
                 file(
                     "deploy/keda/deployment.yaml",
-                    render_keda_deployment(slug, &self.image, min),
+                    render_keda_deployment(slug, &self.image),
                 ),
                 file("deploy/keda/service.yaml", render_keda_service(slug)),
                 file(
                     "deploy/keda/http-scaled-object.yaml",
-                    render_keda_http_scaler(slug, &self.domain, min),
+                    render_keda_http_route(slug, &self.domain),
                 ),
                 file(
                     "deploy/keda/queue-scaled-object.yaml",
-                    render_keda_queue_scaler(slug, min),
+                    render_keda_scaler(slug, min),
                 ),
             ],
             DeployTarget::CloudRun => vec![file(
@@ -866,14 +866,16 @@ fn render_dockerfile_inner(
     )
 }
 
-fn render_keda_deployment(slug: &str, image: &str, min: u8) -> String {
+/// No `replicas`: the first apply boots one replica, whose migrations make the tables the queue
+/// trigger counts, and a later apply leaves the number KEDA has set alone.
+fn render_keda_deployment(slug: &str, image: &str) -> String {
     format!(
         "apiVersion: apps/v1\n\
          kind: Deployment\n\
          metadata:\n\
          \x20 name: {slug}\n\
          spec:\n\
-         \x20 replicas: {min} # Managed by KEDA (1 when the app has a cron: it fires only on a running replica)\n\
+         \x20 # replicas is KEDA's (queue-scaled-object.yaml): set here, every apply would reset it\n\
          \x20 selector:\n\
          \x20   matchLabels:\n\
          \x20     app: {slug}\n\
@@ -911,7 +913,7 @@ fn render_keda_deployment(slug: &str, image: &str, min: u8) -> String {
          \x20                 optional: true\n\
          \x20         readinessProbe:\n\
          \x20           httpGet:\n\
-         \x20             path: /health\n\
+         \x20             path: /ready\n\
          \x20             port: 8080\n\
          \x20           initialDelaySeconds: 1\n\
          \x20           periodSeconds: 3\n\
@@ -939,49 +941,60 @@ fn render_keda_service(slug: &str) -> String {
     )
 }
 
-fn render_keda_http_scaler(slug: &str, domain: &str, min: u8) -> String {
+fn render_keda_http_route(slug: &str, domain: &str) -> String {
     format!(
-        "# Requires KEDA + KEDA HTTP Add-on installed in your EKS/k3s/GKE cluster\n\
-         apiVersion: http.keda.sh/v1alpha1\n\
-         kind: HTTPScaledObject\n\
+        "# Holds a request while a replica starts from zero. Requires KEDA and its HTTP Add-on (0.14 or\n\
+         # later): point your ingress at keda-add-ons-http-interceptor-proxy.keda:8080, not at the app.\n\
+         apiVersion: http.keda.sh/v1beta1\n\
+         kind: InterceptorRoute\n\
          metadata:\n\
-         \x20 name: {slug}-http\n\
+         \x20 name: {slug}\n\
          spec:\n\
-         \x20 hosts:\n\
-         \x20   - {domain}\n\
-         \x20 scaleTargetRef:\n\
-         \x20   name: {slug}\n\
-         \x20   kind: Deployment\n\
-         \x20   apiVersion: apps/v1\n\
+         \x20 target:\n\
          \x20   service: {slug}\n\
          \x20   port: 80\n\
-         \x20 replicas:\n\
-         \x20   min: {min}\n\
-         \x20   max: 20\n\
-         \x20 scaledownPeriod: 300\n\
+         \x20 rules:\n\
+         \x20   - hosts:\n\
+         \x20       - {domain}\n\
          \x20 scalingMetric:\n\
          \x20   concurrency:\n\
          \x20     targetValue: 50\n"
     )
 }
 
-fn render_keda_queue_scaler(slug: &str, min: u8) -> String {
+/// The work that needs a replica now: jobs that are due or in a worker's hands (so a busy app is
+/// not stopped under them) and durable runs that are due or running.
+const KEDA_WORK_QUERY: &str = "SELECT \
+    (SELECT COUNT(*) FROM blok_dispatch WHERE status = 'claimed' OR (status = 'pending' \
+    AND COALESCE(run_after_ms, 0) <= EXTRACT(EPOCH FROM now()) * 1000)) + \
+    (SELECT COUNT(*) FROM blok_runs WHERE status IN ('running', 'waiting', 'unwinding') \
+    AND (owner IS NOT NULL OR next_at_ms <= EXTRACT(EPOCH FROM now()) * 1000))";
+
+/// One `ScaledObject` with every trigger: KEDA refuses a second one for the same Deployment.
+fn render_keda_scaler(slug: &str, min: u8) -> String {
     format!(
-        "# Optional KEDA ScaledObject for scaling Blok Queue/Outbox workers from 0 -> N\n\
+        "# Scales the Deployment on HTTP requests and on queued jobs and durable runs. KEDA takes one\n\
+         # ScaledObject per Deployment, so every trigger goes here. Without the HTTP Add-on, delete the\n\
+         # external-push trigger and http-scaled-object.yaml.\n\
          apiVersion: keda.sh/v1alpha1\n\
          kind: ScaledObject\n\
          metadata:\n\
-         \x20 name: {slug}-queue\n\
+         \x20 name: {slug}\n\
          spec:\n\
          \x20 scaleTargetRef:\n\
          \x20   name: {slug}\n\
-         \x20 minReplicaCount: {min}\n\
-         \x20 maxReplicaCount: 20\n\
+         \x20 minReplicaCount: {min} # 1 when the app has a cron: it fires only on a running replica\n\
+         \x20 maxReplicaCount: 20 # each replica opens up to BLOK_DB_POOL_MAX (10) + 3 connections and more to read\n\
+         \x20 pollingInterval: 10\n\
          \x20 cooldownPeriod: 120\n\
          \x20 triggers:\n\
+         \x20   - type: external-push\n\
+         \x20     metadata:\n\
+         \x20       scalerAddress: keda-add-ons-http-external-scaler.keda:9090\n\
+         \x20       interceptorRoute: {slug}\n\
          \x20   - type: postgresql\n\
          \x20     metadata:\n\
-         \x20       query: \"SELECT COUNT(*) FROM blok_dispatch WHERE status = 'pending' AND (run_after_ms IS NULL OR run_after_ms <= EXTRACT(EPOCH FROM now()) * 1000)\"\n\
+         \x20       query: \"{KEDA_WORK_QUERY}\"\n\
          \x20       targetQueryValue: \"10\"\n\
          \x20       connectionFromEnv: DATABASE_URL\n"
     )
@@ -1186,7 +1199,7 @@ mod tests {
             "a cron fires only on a running replica"
         );
         assert!(render_fly_toml("app", 1).contains("min_machines_running = 1"));
-        assert!(render_keda_queue_scaler("app", 1).contains("FROM blok_dispatch WHERE"));
+        assert!(render_keda_scaler("app", 1).contains("FROM blok_dispatch WHERE"));
     }
 
     #[test]

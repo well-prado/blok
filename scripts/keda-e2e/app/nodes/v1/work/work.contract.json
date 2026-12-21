@@ -1,0 +1,20 @@
+{
+  "id": "e2e/work@1",
+  "description": "Takes `ms` to run, then records which pod ran the job.",
+  "runtime": "runtime.bun",
+  "input": {
+    "type": "object",
+    "properties": { "job": { "type": "string" }, "ms": { "type": "integer" } },
+    "required": ["job", "ms"],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": { "pod": { "type": "string" } },
+    "required": ["pod"],
+    "additionalProperties": false
+  },
+  "errors": [],
+  "effects": ["db"],
+  "reuse": { "checked": ["db/write@1"], "why": "Holds a worker for a set time, to see what scaling in does to a running job." }
+}

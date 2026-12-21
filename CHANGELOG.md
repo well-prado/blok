@@ -13,6 +13,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **The KEDA manifests scale on a real cluster (BLOK-44).** `deploy init --target keda` now writes one
+  `ScaledObject` for the app, with every trigger in it, since KEDA refuses a second one for the same
+  Deployment; HTTP scaling uses the HTTP Add-on's `InterceptorRoute` in place of the deprecated
+  `HTTPScaledObject`; the query counts only work that is due (a job for next week no longer keeps a
+  replica up) and also running and due durable runs; and the Deployment has no `replicas`, so
+  applying it again does not undo KEDA's scaling. `scripts/keda-e2e/run.sh` proves it on kind, in CI.
 - **A refused SQL statement is not retried (BLOK-173).** A syntax error, an unknown column or
   type (SQLSTATE 42), a value the database cannot read and other statement errors fail a durable
   run at once; only a passing failure (connection lost or refused, pool timeout, deadlock or
@@ -244,6 +250,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Upgrade
 
+- Deployed with KEDA: `blokctl upgrade` rewrites `deploy/keda/`. Before applying it, delete the
+  objects it replaces: `kubectl delete httpscaledobject,scaledobject --all` in the app's namespace
+  (or by name), then `kubectl apply -f deploy/keda/`. The HTTP Add-on must be 0.14 or later.
 - Apps with `@blok/auth` get migration `blok_auth_3_4.sql` (the provider's tables) on
   `blokctl upgrade`; it only adds tables. `--with provider` is opt-in.
 
