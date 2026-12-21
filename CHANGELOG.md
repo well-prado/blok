@@ -11,9 +11,16 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.13] — 2026-12-21
+
+Durable writes that cost fewer trips to the database, an app's own metrics, logs and alerts with no
+Prometheus or Loki, `blokctl objects` (S3-compatible object storage), JWT revocation, API keys checked
+by the app before a run, budgets of calls per connection, a run journal sealed at rest and the host agent
+tested on real servers. It adds no host migration to the project database.
+
 ### Changed
 
-- **A route that writes once takes fewer trips to the database (BLOK-218).** A run's first execution no
+- **A route that writes once takes fewer trips to the database (BLOK-218, CORE-13).** A run's first execution no
   longer asks the journal for steps it cannot have run yet, and a step that writes the project
   database records its start together with the results before it, in one statement that does not
   wait for the disk (its own commit does). BLOK's own Postgres pool is now half of
@@ -101,8 +108,19 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **blok.json `observability.alerts` (CORE-32)**: `"ignoreCodes": ["card_declined"]` leaves business
   codes out of the error-rate alert and `"severity": { "BlokStepRetries": "critical" }` changes a rule's
   severity, kept when `blokctl obs add` writes the rules again.
-- **Fewer journal round trips (CORE-13).** A run's first execution no longer asks the journal for a step before
-  running it: only a resumed run can have one stored. A payment of six steps makes 13 journal statements, not 17.
+- **`blokctl objects`: BLOK's own S3-compatible object storage (CLOUD-18, ADR 0049 in the BLOK Cloud
+  repository).** `objects serve --data <folder>` speaks the S3 subset apps use: put, get with ranges
+  and conditions, head, delete, copy, list, multipart uploads, presigned URLs, SigV4 in headers and
+  chunked bodies, `x-amz-checksum-*`. What it does not do answers `501 NotImplemented`. Every 1 MiB
+  block carries its BLAKE3 hash and is checked on every read; an upload is synced to disk before it is
+  acknowledged. With `--replica zone/name=<folder or http://host:port>` each blob gets 3 copies in
+  different zones, acknowledged at 2; reads go on from another copy, and bad or missing copies are
+  made again. A weekly scrub reads every copy. Buckets, keys and object metadata live in SQLite or
+  Postgres (`--db`). `objects keys` issues access keys limited to buckets or to reading, and
+  `objects backup` (beside a running store) and `objects restore` move a store. `@blok/storage --db
+  s3` works with it through the connection's `endpoint`. `scripts/s3-parity.sh` runs the same cases,
+  boto3, `@blok/storage` and Bun's client on a MinIO fork and on BLOK
+  ([guide](docs/guides/objects.md), [benchmark](docs/benchmarks/objects.md)).
 
 ### Upgrade
 
@@ -110,6 +128,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   failed at run time: pass the fields the input takes, or let `data/pick@1` choose them.
 - `blokctl run` now uses `DATABASE_URL` when it is set, as `serve` and `migrate` do; unset it (or pass
   `--db .blok/dev.sqlite`) to run on the dev database.
+- BLOK's own Postgres pool is half of `BLOK_DB_POOL_MAX`, was a quarter: a replica at the default 10 opens up to
+  25 connections. On a small Postgres with many replicas, lower `BLOK_DB_POOL_MAX`.
 
 ## [3.0.0-beta.12] — 2026-12-21
 
@@ -2020,7 +2040,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.12...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.13...HEAD
+[3.0.0-beta.13]: https://github.com/well-prado/blok/compare/v3.0.0-beta.12...v3.0.0-beta.13
 [3.0.0-beta.12]: https://github.com/well-prado/blok/compare/v3.0.0-beta.11...v3.0.0-beta.12
 [3.0.0-beta.11]: https://github.com/well-prado/blok/compare/v3.0.0-beta.10...v3.0.0-beta.11
 [3.0.0-beta.10]: https://github.com/well-prado/blok/compare/v3.0.0-beta.9...v3.0.0-beta.10

@@ -209,6 +209,15 @@ impl SqlStore {
         Self::open(database_url, max_connections, None).await
     }
 
+    /// A database of BLOK's that is not a project's, without the host schema: its owner makes its
+    /// own tables.
+    pub(crate) async fn connect_plain(
+        database_url: &str,
+        max_connections: u32,
+    ) -> Result<Self, BlokError> {
+        Self::open(database_url, max_connections, None).await
+    }
+
     /// `host_max`: the project database, where BLOK's own statements get a pool of their own of
     /// this many connections ([`host_pool_size`]) beside the nodes' `max_connections`.
     async fn open(

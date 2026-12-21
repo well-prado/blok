@@ -376,6 +376,13 @@ pub enum Command {
         #[command(subcommand)]
         action: StreamAction,
     },
+    /// BLOK's S3-compatible object storage (CLOUD-18): `serve` the API, `replica` on other hosts,
+    /// `buckets`, `keys`, `scrub`, `backup` and `restore`.
+    #[cfg(unix)]
+    Objects {
+        #[command(subcommand)]
+        action: commands::objects::ObjectsAction,
+    },
     /// Compile the polyglot workers (Go, Rust, Swift, Java, Kotlin, C#, Dart) into `.blok/build/` without serving.
     Build {
         /// Only these languages (`go`, `runtime.java`, ...; comma-separated). Default: every language with handlers.
@@ -1241,6 +1248,8 @@ pub async fn execute_cli(
         Command::Cloud { action } => dispatch_cloud(dir, action).await,
         #[cfg(unix)]
         Command::Agent { action } => dispatch_agent(action).await,
+        #[cfg(unix)]
+        Command::Objects { action } => commands::objects::cmd_objects(action).await,
         Command::Obs { action } => dispatch_obs(dir, action),
     }
 }

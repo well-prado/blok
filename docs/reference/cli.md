@@ -76,6 +76,20 @@ Options every command takes:
   - [`blokctl stream ls`](#blokctl-stream-ls): Each stream's partitions, records and bytes, and each consumer group's offset, lag, holder and failing record per partition
   - [`blokctl stream tail`](#blokctl-stream-tail): The newest records of a stream, oldest first
   - [`blokctl stream reset`](#blokctl-stream-reset): Move a consumer group: replay from the oldest record kept, an offset or a time, or skip to the end (a record that keeps failing is skipped with `--to-offset <its offset + 1>`)
+- [`blokctl objects`](#blokctl-objects): BLOK's S3-compatible object storage (CLOUD-18): `serve` the API, `replica` on other hosts, `buckets`, `keys`, `scrub`, `backup` and `restore`
+  - [`blokctl objects serve`](#blokctl-objects-serve): Serve the S3 API: put, get, head, delete, copy, list, multipart uploads, presigned URLs
+  - [`blokctl objects replica`](#blokctl-objects-replica): Keep blobs for a store on another host (`--replica name=http://..` there). Not S3: put it on a private network, with the same `BLOK_OBJECTS_REPLICA_TOKEN` on both sides
+  - [`blokctl objects buckets`](#blokctl-objects-buckets): Create, list and remove buckets
+    - [`blokctl objects buckets ls`](#blokctl-objects-buckets-ls): Which store
+    - [`blokctl objects buckets add`](#blokctl-objects-buckets-add): Which store
+    - [`blokctl objects buckets rm`](#blokctl-objects-buckets-rm): Only an empty one
+  - [`blokctl objects keys`](#blokctl-objects-keys): Create, list and remove access keys
+    - [`blokctl objects keys ls`](#blokctl-objects-keys-ls): Which store
+    - [`blokctl objects keys add`](#blokctl-objects-keys-add): Prints the access key and its secret
+    - [`blokctl objects keys rm`](#blokctl-objects-keys-rm): Stops working within 10 seconds on a running store
+  - [`blokctl objects scrub`](#blokctl-objects-scrub): Read and check every copy of every blob now, and repair what is broken. Stop the store first: it does this by itself every week
+  - [`blokctl objects backup`](#blokctl-objects-backup): Copy the store to a folder, while it serves: every blob, checked, and the index. Run again, it copies only what is new
+  - [`blokctl objects restore`](#blokctl-objects-restore): Fill an empty store from a backup
 - [`blokctl build`](#blokctl-build): Compile the polyglot workers (Go, Rust, Swift, Java, Kotlin, C#, Dart) into `.blok/build/` without serving
 - [`blokctl deps`](#blokctl-deps): Third-party packages of Go and Rust handlers (more languages as they land; ADR 0042): a node lists them in its contract's `uses.packages`, the locks live in `locks/<lang>/`
   - [`blokctl deps add`](#blokctl-deps-add): Add `<package>[@version]` to a node's `uses.packages` (newest version when none is given) and lock its language
@@ -925,6 +939,199 @@ blokctl stream reset [OPTIONS] <STREAM> <GROUP>
 | `--to-time <TO_TIME>` | The first record appended at or after this RFC 3339 time. |
 | `--partition <PARTITION>` | Only this partition. |
 | `--db <DB>` | PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
+
+## blokctl objects
+
+BLOK's S3-compatible object storage (CLOUD-18): `serve` the API, `replica` on other hosts, `buckets`, `keys`, `scrub`, `backup` and `restore`
+
+```text
+blokctl objects [OPTIONS] <COMMAND>
+```
+
+## blokctl objects serve
+
+Serve the S3 API: put, get, head, delete, copy, list, multipart uploads, presigned URLs
+
+```text
+blokctl objects serve [OPTIONS] --data <DATA>
+```
+
+| Argument | Description |
+| --- | --- |
+| `--data <DATA>` | The store's folder: the root key, the index (without `--db`) and the blobs (without `--replica`) Required. |
+| `--db <DB>` | The index's database, `postgres://..` or `sqlite://..` (default: `BLOK_OBJECTS_DB`, else `<data>/index.sqlite`) |
+| `--replica <REPLICAS>` | A replica, `[zone/]name=<folder or http://host:port>`; once for each. Default: one, in `<data>/blobs`. |
+| `--copies <COPIES>` | Copies of each blob, on replicas of different zones when there are enough. A write is acknowledged once 2 are on disk. Default: `3`. |
+| `--listen <LISTEN>` | Default: `127.0.0.1:9000`. |
+| `--admin <ADMIN>` | Also serve `/-/metrics` (Prometheus) and `/-/status` here, without a password: a private address. |
+| `--region <REGION>` | The region `GetBucketLocation` answers. Signatures may name any. Default: `us-east-1`. |
+| `--domain <DOMAIN>` | Also take `<bucket>.<domain>` addresses. |
+| `--cors-origin <CORS_ORIGIN>` | The origin browsers may use presigned URLs from; empty for none. Default: `*`. |
+| `--keep-unused-hours <KEEP_UNUSED_HOURS>` | Hours a blob nothing refers to is kept, and the longest a download of a replaced object can go on. Default: `24`. |
+
+## blokctl objects replica
+
+Keep blobs for a store on another host (`--replica name=http://..` there). Not S3: put it on a private network, with the same `BLOK_OBJECTS_REPLICA_TOKEN` on both sides
+
+```text
+blokctl objects replica [OPTIONS] --data <DATA>
+```
+
+| Argument | Description |
+| --- | --- |
+| `--data <DATA>` | The folder of the blobs. Required. |
+| `--listen <LISTEN>` | Default: `127.0.0.1:9002`. |
+
+## blokctl objects buckets
+
+Create, list and remove buckets
+
+```text
+blokctl objects buckets [OPTIONS] <COMMAND>
+```
+
+## blokctl objects buckets ls
+
+Which store
+
+```text
+blokctl objects buckets ls [OPTIONS] --data <DATA>
+```
+
+| Argument | Description |
+| --- | --- |
+| `--data <DATA>` | The store's folder: the root key, the index (without `--db`) and the blobs (without `--replica`) Required. |
+| `--db <DB>` | The index's database, `postgres://..` or `sqlite://..` (default: `BLOK_OBJECTS_DB`, else `<data>/index.sqlite`) |
+| `--json` |  |
+
+## blokctl objects buckets add
+
+Which store
+
+```text
+blokctl objects buckets add [OPTIONS] --data <DATA> <NAME>
+```
+
+| Argument | Description |
+| --- | --- |
+| `<NAME>` |  |
+| `--data <DATA>` | The store's folder: the root key, the index (without `--db`) and the blobs (without `--replica`) Required. |
+| `--db <DB>` | The index's database, `postgres://..` or `sqlite://..` (default: `BLOK_OBJECTS_DB`, else `<data>/index.sqlite`) |
+
+## blokctl objects buckets rm
+
+Only an empty one
+
+```text
+blokctl objects buckets rm [OPTIONS] --data <DATA> <NAME>
+```
+
+| Argument | Description |
+| --- | --- |
+| `<NAME>` |  |
+| `--data <DATA>` | The store's folder: the root key, the index (without `--db`) and the blobs (without `--replica`) Required. |
+| `--db <DB>` | The index's database, `postgres://..` or `sqlite://..` (default: `BLOK_OBJECTS_DB`, else `<data>/index.sqlite`) |
+
+## blokctl objects keys
+
+Create, list and remove access keys
+
+```text
+blokctl objects keys [OPTIONS] <COMMAND>
+```
+
+## blokctl objects keys ls
+
+Which store
+
+```text
+blokctl objects keys ls [OPTIONS] --data <DATA>
+```
+
+| Argument | Description |
+| --- | --- |
+| `--data <DATA>` | The store's folder: the root key, the index (without `--db`) and the blobs (without `--replica`) Required. |
+| `--db <DB>` | The index's database, `postgres://..` or `sqlite://..` (default: `BLOK_OBJECTS_DB`, else `<data>/index.sqlite`) |
+| `--json` |  |
+
+## blokctl objects keys add
+
+Prints the access key and its secret
+
+```text
+blokctl objects keys add [OPTIONS] --data <DATA>
+```
+
+| Argument | Description |
+| --- | --- |
+| `--data <DATA>` | The store's folder: the root key, the index (without `--db`) and the blobs (without `--replica`) Required. |
+| `--db <DB>` | The index's database, `postgres://..` or `sqlite://..` (default: `BLOK_OBJECTS_DB`, else `<data>/index.sqlite`) |
+| `--bucket <BUCKETS>` | Only these buckets; without it, all of them, and it may create and delete buckets. |
+| `--read-only` |  |
+| `--label <LABEL>` | What it is for. Default: ``. |
+| `--json` |  |
+
+## blokctl objects keys rm
+
+Stops working within 10 seconds on a running store
+
+```text
+blokctl objects keys rm [OPTIONS] --data <DATA> <ACCESS_KEY>
+```
+
+| Argument | Description |
+| --- | --- |
+| `<ACCESS_KEY>` |  |
+| `--data <DATA>` | The store's folder: the root key, the index (without `--db`) and the blobs (without `--replica`) Required. |
+| `--db <DB>` | The index's database, `postgres://..` or `sqlite://..` (default: `BLOK_OBJECTS_DB`, else `<data>/index.sqlite`) |
+
+## blokctl objects scrub
+
+Read and check every copy of every blob now, and repair what is broken. Stop the store first: it does this by itself every week
+
+```text
+blokctl objects scrub [OPTIONS] --data <DATA>
+```
+
+| Argument | Description |
+| --- | --- |
+| `--data <DATA>` | The store's folder: the root key, the index (without `--db`) and the blobs (without `--replica`) Required. |
+| `--db <DB>` | The index's database, `postgres://..` or `sqlite://..` (default: `BLOK_OBJECTS_DB`, else `<data>/index.sqlite`) |
+| `--replica <REPLICAS>` | A replica, `[zone/]name=<folder or http://host:port>`; once for each. Default: one, in `<data>/blobs`. |
+| `--copies <COPIES>` | Copies of each blob, on replicas of different zones when there are enough. A write is acknowledged once 2 are on disk. Default: `3`. |
+| `--shallow` | Only look whether the copies are there, without reading them. |
+
+## blokctl objects backup
+
+Copy the store to a folder, while it serves: every blob, checked, and the index. Run again, it copies only what is new
+
+```text
+blokctl objects backup [OPTIONS] --data <DATA> --out <OUT>
+```
+
+| Argument | Description |
+| --- | --- |
+| `--data <DATA>` | The store's folder: the root key, the index (without `--db`) and the blobs (without `--replica`) Required. |
+| `--db <DB>` | The index's database, `postgres://..` or `sqlite://..` (default: `BLOK_OBJECTS_DB`, else `<data>/index.sqlite`) |
+| `--replica <REPLICAS>` | A replica, `[zone/]name=<folder or http://host:port>`; once for each. Default: one, in `<data>/blobs`. |
+| `--copies <COPIES>` | Copies of each blob, on replicas of different zones when there are enough. A write is acknowledged once 2 are on disk. Default: `3`. |
+| `--out <OUT>` | Required. |
+
+## blokctl objects restore
+
+Fill an empty store from a backup
+
+```text
+blokctl objects restore [OPTIONS] --data <DATA> --from <FROM>
+```
+
+| Argument | Description |
+| --- | --- |
+| `--data <DATA>` | The store's folder: the root key, the index (without `--db`) and the blobs (without `--replica`) Required. |
+| `--db <DB>` | The index's database, `postgres://..` or `sqlite://..` (default: `BLOK_OBJECTS_DB`, else `<data>/index.sqlite`) |
+| `--replica <REPLICAS>` | A replica, `[zone/]name=<folder or http://host:port>`; once for each. Default: one, in `<data>/blobs`. |
+| `--copies <COPIES>` | Copies of each blob, on replicas of different zones when there are enough. A write is acknowledged once 2 are on disk. Default: `3`. |
+| `--from <FROM>` | Required. |
 
 ## blokctl build
 

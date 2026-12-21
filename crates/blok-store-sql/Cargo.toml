@@ -13,6 +13,8 @@ workspace = true
 blok-domain.workspace = true
 # `AlertStore` (CLOUD-16): alert state and silences in the project database.
 blok-alerting.workspace = true
+# `ObjectIndex` (CLOUD-18): buckets, keys, uploads and placement of the object store.
+blok-objects.workspace = true
 blok-engine.workspace = true
 # `IdempotencyKeys`, the port of HTTP `Idempotency-Key` records (ADR 0028).
 blok-http.workspace = true
