@@ -1,0 +1,20 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "render",
+  "description": "One documentation page as props: its Markdown, picked by slug from templates/content/pages.json (written by `blokctl reference`), rendered to safe HTML, and the menu. Called as a step by the page routes with { slug }.",
+  "version": "1.0.0",
+  "steps": [
+    { "name": "source", "node": "render/template@1", "inputs": { "template": "content/pages.json", "data": { "lb": "{{" } } },
+    { "name": "pages", "node": "json/parse@1", "inputs": { "text": "${source.text}" } },
+    {
+      "name": "found",
+      "node": "data/filter@1",
+      "inputs": { "items": "${pages.value}", "where": { "field": "slug", "op": "eq", "value": "${request.body.slug}" } }
+    },
+    { "fail": "not_found", "message": "There is no such page.", "if": "${found.count} == 0" },
+    { "name": "page", "node": "markdown/render@1", "inputs": { "markdown": "${found.items.0.markdown}" } },
+    { "name": "menu", "node": "render/template@1", "inputs": { "template": "content/nav.json", "data": { "lb": "{{" } } },
+    { "name": "nav", "node": "json/parse@1", "inputs": { "text": "${menu.text}" } }
+  ],
+  "result": { "slug": "${request.body.slug}", "title": "${found.items.0.title}", "html": "${page.html}", "nav": "${nav.value}" }
+}

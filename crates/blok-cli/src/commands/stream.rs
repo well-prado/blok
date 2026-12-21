@@ -1,7 +1,8 @@
 //! `blokctl stream ls | tail | reset` (CLOUD-8): the app's streams with each consumer group's
 //! offset and lag, the newest records of a stream, and moving a group (replay from the start, an
 //! offset or a time, or skip to the end). They read the database `migrate` reads: `--db`, else
-//! `DATABASE_URL`, else `.blok/dev.sqlite`.
+//! `DATABASE_URL`, else `.blok/dev.sqlite`. With `BLOK_STREAM_SEGMENTS_DIR` set (the file-segment
+//! tier, CLOUD-9) they read its segments too, without locking or cutting any file.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -9,6 +10,8 @@ use std::path::Path;
 use blok_domain::{BlokError, parse_rfc3339_ms};
 use blok_engine::SqlGateway;
 use blok_engine::streams::{StreamReset, StreamState, list, reset, tail};
+use blok_engine::streams_tier::{SegmentTier, TierStats};
+use blok_store_sql::SegmentStore;
 use serde_json::json;
 
 use super::migrate::open;
@@ -26,10 +29,72 @@ pub async fn cmd_stream_ls(
     let streams = list(&store as &dyn SqlGateway).await;
     store.close().await;
     let streams = streams?;
+    let tiers = segment_stats(&streams)?;
     if as_json {
-        return Ok(format!("{}\n", json!({ "streams": streams })));
+        let mut out = json!({ "streams": streams });
+        if let Some(tiers) = &tiers {
+            out["segments"] = json!(tiers);
+        }
+        return Ok(format!("{out}\n"));
     }
-    Ok(render_streams(&label, &streams))
+    let mut out = render_streams(&label, &streams);
+    for (stream, parts) in tiers.iter().flatten() {
+        for (p, t) in parts.iter().enumerate().filter(|(_, t)| t.segments > 0) {
+            let _ = writeln!(
+                out,
+                "  {stream} partition {p} segments: {} file(s)  {} byte(s)  offsets {}..{}",
+                t.segments,
+                t.bytes,
+                t.first_offset.unwrap_or(t.next_offset),
+                t.next_offset
+            );
+        }
+    }
+    Ok(out)
+}
+
+/// The segment tier named by `BLOK_STREAM_SEGMENTS_DIR`, opened to read only.
+fn segments() -> Option<SegmentStore> {
+    let dir = std::env::var_os("BLOK_STREAM_SEGMENTS_DIR").filter(|d| !d.is_empty())?;
+    Some(SegmentStore::open_read_only(std::path::PathBuf::from(dir)))
+}
+
+type TierByStream = std::collections::BTreeMap<String, Vec<TierStats>>;
+
+fn segment_stats(streams: &[StreamState]) -> Result<Option<TierByStream>, BlokError> {
+    let Some(tier) = segments() else {
+        return Ok(None);
+    };
+    let mut by = TierByStream::new();
+    for s in streams {
+        let parts = (0..s.partitions)
+            .map(|p| tier.stats(&s.name, p))
+            .collect::<Result<Vec<_>, _>>()?;
+        by.insert(s.name.clone(), parts);
+    }
+    Ok(Some(by))
+}
+
+/// A reset to a time, per partition: the segment tier's first record at or after it when the
+/// tier holds one, else the database's.
+async fn reset_to_time(
+    db: &dyn SqlGateway,
+    (stream, group): (&str, &str),
+    (at, partition): (u64, Option<u32>),
+    now: u64,
+) -> Result<u64, BlokError> {
+    let Some(tier) = segments() else {
+        return reset(db, (stream, group), StreamReset::Time(at), partition, now).await;
+    };
+    let count = blok_engine::streams_tier::partitions(db, stream).await?;
+    let mut moved = 0;
+    for p in (0..count).filter(|p| partition.is_none_or(|only| only == *p)) {
+        let to = tier
+            .offset_at_time(stream, p, at)?
+            .map_or(StreamReset::Time(at), StreamReset::Offset);
+        moved += reset(db, (stream, group), to, Some(p), now).await?;
+    }
+    Ok(moved)
 }
 
 fn render_streams(label: &str, streams: &[StreamState]) -> String {
@@ -144,14 +209,11 @@ pub async fn cmd_stream_reset(
     let to = target.parse()?;
     let (store, label) = open(project_dir, db).await?;
     let now = super::queue::now_ms();
-    let moved = reset(
-        &store as &dyn SqlGateway,
-        (stream, group),
-        to,
-        partition,
-        now,
-    )
-    .await;
+    let db = &store as &dyn SqlGateway;
+    let moved = match to {
+        StreamReset::Time(at) => reset_to_time(db, (stream, group), (at, partition), now).await,
+        _ => reset(db, (stream, group), to, partition, now).await,
+    };
     store.close().await;
     let moved = moved?;
     if moved == 0 {
