@@ -22,6 +22,12 @@ pub const CADDY_ADMIN: &str = "unix//var/lib/caddy/admin.sock";
 pub const CADDY_ADMIN_ORIGIN: &str = "localhost";
 /// The `@id` of the config the agent loads: `GET /id/blok` answers 200 while Caddy still holds it.
 pub const CADDY_CONFIG_ID: &str = "blok";
+/// The user every instance runs as (`User=` of its unit), the one `blokctl deploy init` creates in the
+/// image. No service of the host uses it, so the firewall knows an app's packets by it.
+pub const APP_UID: u32 = 10001;
+/// Where clouds answer a machine's metadata: link-local on all of them, plus Azure's own host address.
+const METADATA_V4: &str = "169.254.0.0/16, 168.63.129.16";
+const METADATA_V6: &str = "fd00:ec2::254";
 /// Grace an instance's container gets between `SIGTERM` and `SIGKILL`.
 pub const STOP_TIMEOUT_SECS: u32 = 40;
 
@@ -104,6 +110,10 @@ fn peer_section(peer: &crate::types::WireguardPeer) -> Result<String, RenderErro
 /// The host's nftables ruleset, for `nft -f`: it replaces table `inet blok` in one transaction.
 /// Loopback, established flows and ICMP (IPv6 needs it for neighbour discovery) pass; the public
 /// ports of the config pass from anywhere; everything else only from the mesh CIDR.
+///
+/// What an app sends ([`APP_UID`]) and what an image build sends (forwarded from its bridge) never
+/// reaches the cloud's metadata service, which would hand out the host's own identity. DNS passes,
+/// since some clouds serve it on the same address, and the host's own services are not touched.
 pub fn nftables(fw: &FirewallConfig) -> Result<String, RenderError> {
     let mesh = check("firewall meshCidr", &fw.mesh_cidr, address)?;
     let family = if mesh.contains(':') { "ip6" } else { "ip" };
@@ -125,7 +135,13 @@ pub fn nftables(fw: &FirewallConfig) -> Result<String, RenderError> {
          table inet {NFT_TABLE} {{\n  chain input {{\n    type filter hook input priority 0; policy drop;\n\
          \x20   iif \"lo\" accept\n    ct state established,related accept\n    ct state invalid drop\n\
          \x20   meta l4proto {{ icmp, ipv6-icmp }} accept\n{rules}\
-         \x20   {family} saddr {mesh} accept\n  }}\n}}\n"
+         \x20   {family} saddr {mesh} accept\n  }}\n\
+         \x20 chain output {{\n    type filter hook output priority 0; policy accept;\n\
+         \x20   meta skuid {APP_UID} jump metadata\n  }}\n\
+         \x20 chain forward {{\n    type filter hook forward priority 0; policy accept;\n\
+         \x20   jump metadata\n  }}\n\
+         \x20 chain metadata {{\n    meta l4proto {{ tcp, udp }} th dport 53 accept\n\
+         \x20   ip daddr {{ {METADATA_V4} }} reject\n    ip6 daddr {METADATA_V6} reject\n  }}\n}}\n"
     ))
 }
 
@@ -134,8 +150,9 @@ pub fn nftables(fw: &FirewallConfig) -> Result<String, RenderError> {
 /// Networking is `Network=host` with `PORT=<port>` (which `blokctl serve` reads): the instance
 /// listens on the host's own port, the firewall lets only the mesh reach it, and an edge on any host
 /// dials `<mesh address>:<port>` as the route's upstreams say. No NAT and no port mapping to keep in
-/// step with the mesh address. The root filesystem is read-only with a tmpfs `/tmp`, every
-/// capability dropped and no privilege gain; CPU and memory are capped by the config.
+/// step with the mesh address. It runs as [`APP_UID`] whatever user the image names, so the firewall
+/// can tell an app's traffic from the host's own. The root filesystem is read-only with a tmpfs
+/// `/tmp`, every capability dropped and no privilege gain; CPU and memory are capped by the config.
 pub fn quadlet(spec: &InstanceSpec, env_file_path: &str) -> Result<String, RenderError> {
     let id = check("instance id", &spec.id, ident)?;
     if !(spec.cpu.is_finite() && spec.cpu > 0.0) || spec.mem_mb == 0 {
@@ -147,7 +164,7 @@ pub fn quadlet(spec: &InstanceSpec, env_file_path: &str) -> Result<String, Rende
     Ok(format!(
         "# Written by blokctl agent from the control plane's HostConfig. Do not edit.\n\
          [Unit]\nDescription=BLOK app {app} instance {id} ({release})\n\n\
-         [Container]\nContainerName=blok-{id}\nImage={image}\nNetwork=host\n\
+         [Container]\nContainerName=blok-{id}\nImage={image}\nNetwork=host\nUser={APP_UID}\n\
          Environment=PORT={port}\nEnvironmentFile={env}\n\
          Label=blok.instance={id}\nLabel=blok.app={app}\nLabel=blok.release={release}\n\
          PodmanArgs=--cpus={cpu} --memory={mem}m\n\

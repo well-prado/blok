@@ -59,7 +59,14 @@ fn nftables_golden() -> Result<(), RenderError> {
          \x20   meta l4proto { icmp, ipv6-icmp } accept\n\
          \x20   tcp dport { 22, 80, 443 } accept\n\
          \x20   udp dport { 51820 } accept\n\
-         \x20   ip saddr 10.90.0.0/16 accept\n  }\n}\n"
+         \x20   ip saddr 10.90.0.0/16 accept\n  }\n\
+         \x20 chain output {\n    type filter hook output priority 0; policy accept;\n\
+         \x20   meta skuid 10001 jump metadata\n  }\n\
+         \x20 chain forward {\n    type filter hook forward priority 0; policy accept;\n\
+         \x20   jump metadata\n  }\n\
+         \x20 chain metadata {\n    meta l4proto { tcp, udp } th dport 53 accept\n\
+         \x20   ip daddr { 169.254.0.0/16, 168.63.129.16 } reject\n\
+         \x20   ip6 daddr fd00:ec2::254 reject\n  }\n}\n"
     );
     let v6 = FirewallConfig {
         public_tcp: vec![],
@@ -68,7 +75,7 @@ fn nftables_golden() -> Result<(), RenderError> {
     };
     let text = nftables(&v6)?;
     assert!(text.contains("    ip6 saddr fd00::/64 accept\n"));
-    assert!(!text.contains("dport"));
+    assert!(!text.contains("dport {"), "no public port, no rule for one");
     let bad = FirewallConfig {
         mesh_cidr: "0.0.0.0/0 accept; flush".into(),
         ..v6
@@ -99,7 +106,7 @@ fn quadlet_golden() -> Result<(), RenderError> {
         "# Written by blokctl agent from the control plane's HostConfig. Do not edit.\n\
          [Unit]\nDescription=BLOK app app_shop instance ins_9f2 (rel_12)\n\n\
          [Container]\nContainerName=blok-ins_9f2\nImage=registry.example/apps/shop@sha256:4f\n\
-         Network=host\nEnvironment=PORT=20001\nEnvironmentFile=/run/blok-agent/env/ins_9f2.env\n\
+         Network=host\nUser=10001\nEnvironment=PORT=20001\nEnvironmentFile=/run/blok-agent/env/ins_9f2.env\n\
          Label=blok.instance=ins_9f2\nLabel=blok.app=app_shop\nLabel=blok.release=rel_12\n\
          PodmanArgs=--cpus=0.5 --memory=512m\n\
          ReadOnly=true\nTmpfs=/tmp\nDropCapability=ALL\nNoNewPrivileges=true\n\n\
