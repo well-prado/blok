@@ -1,4 +1,4 @@
-//! `blokctl prove` (ADR 0042): runs the prover a node's contract names on its spec, in a fresh
+//! `blokctl prove` (ADR 0043): runs the prover a node's contract names on its spec, in a fresh
 //! folder, accepts only theorems proved from the prover's standard axioms (or ones the contract
 //! lists), checks the node's properties on the real handler, and writes the receipt to `blok.lock`.
 

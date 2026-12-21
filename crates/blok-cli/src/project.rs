@@ -304,7 +304,7 @@ pub struct LoadedProject {
 }
 
 /// Loads all `nodes/**/*.contract.json`, `.blok/packages/**/contract.json`, and the workflows.
-/// A contract's `"proof"` (ADR 0042) must name a known prover, a theorem and a spec in the node's
+/// A contract's `"proof"` (ADR 0043) must name a known prover, a theorem and a spec in the node's
 /// `proofs/` folder, and come with `"properties"`, which tie the proof's model to the handler.
 fn check_proof(contract: &NodeContract, path: &Path) -> Result<(), BlokError> {
     let Some(proof) = &contract.proof else {
@@ -314,7 +314,7 @@ fn check_proof(contract: &NodeContract, path: &Path) -> Result<(), BlokError> {
     if contract.properties.is_empty() {
         problems.push(
             "a proved node also declares \"properties\", which tie the proof's model to the \
-             handler (ADR 0042)"
+             handler (ADR 0043)"
                 .to_owned(),
         );
     }

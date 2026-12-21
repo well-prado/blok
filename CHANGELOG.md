@@ -26,7 +26,7 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 - **Test benches on Postgres (BLOK-155).** `blokctl test --db postgres://..` and `blokctl prove --db` (or `BLOK_TEST_DATABASE_URL`): each test file and property check gets a fresh Postgres database on that server, with the migrations applied, dropped afterwards even when a case fails, so a node of an app whose migrations are written for Postgres only (a ledger) can carry tests, properties and a proof. The login needs CREATEDB.
 
-- **Proved nodes (ADR 0042, BLOK-100).** A contract may declare `"proof": { "prover": "lean",
+- **Proved nodes (ADR 0043, BLOK-100).** A contract may declare `"proof": { "prover": "lean",
   "spec": "proofs/Split.lean", "theorems": [..] }`. `blokctl prove` checks the Lean 4 spec in a
   fresh folder, accepts each theorem only when it rests on Lean's own axioms (a `sorry` or an axiom
   of the spec's own is refused, and so are `#eval`, `#print` and other commands that could fake the

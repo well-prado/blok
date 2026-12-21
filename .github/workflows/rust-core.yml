@@ -90,7 +90,7 @@ jobs:
           cargo test -p blok-store-sql --test sql_conformance -- --nocapture
           cargo test -p blok-cli --test node_test_postgres_e2e -- --nocapture
 
-      - name: Proved nodes with Lean 4 (ADR 0042)
+      - name: Proved nodes with Lean 4 (ADR 0043)
         env:
           BLOK_PROVE_REQUIRE: "1"
         run: |

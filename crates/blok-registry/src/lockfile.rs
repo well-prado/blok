@@ -51,7 +51,7 @@ pub struct LockedConnector {
     pub integrity: Sha256Digest,
 }
 
-/// The receipt `blokctl prove` writes for a proved node (ADR 0042): which prover accepted which
+/// The receipt `blokctl prove` writes for a proved node (ADR 0043): which prover accepted which
 /// theorems, on which spec and which node files, resting on which axioms.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -85,7 +85,7 @@ pub struct BlokLockfile {
     /// The blueprint the app was created from (`blokctl new <app> --blueprint`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub blueprints: BTreeMap<String, LockedConnector>,
-    /// Proved nodes (`blokctl prove`, ADR 0042), by node id.
+    /// Proved nodes (`blokctl prove`, ADR 0043), by node id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub proofs: BTreeMap<String, LockedProof>,
 }

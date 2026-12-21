@@ -226,7 +226,7 @@ pub enum Command {
         #[arg(long)]
         db: Option<String>,
     },
-    /// Check every proved node (contract "proof", ADR 0042): run its prover on its spec in a fresh
+    /// Check every proved node (contract "proof", ADR 0043): run its prover on its spec in a fresh
     /// folder, accept only theorems resting on the prover's own axioms, check its properties on
     /// the handler, and write the receipt to blok.lock.
     Prove {

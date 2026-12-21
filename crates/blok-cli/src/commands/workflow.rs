@@ -132,14 +132,14 @@ fn verify_report(
     out
 }
 
-/// Proved nodes (ADR 0042) whose receipt in blok.lock is missing or stale, as warnings.
+/// Proved nodes (ADR 0043) whose receipt in blok.lock is missing or stale, as warnings.
 fn prove_report(project_dir: &Path, loaded: &crate::project::LoadedProject) -> String {
     let found = crate::commands::prove::proof_warnings(project_dir, loaded);
     if found.is_empty() {
         return String::new();
     }
     let mut out = format!(
-        "\nProve: {} warning(s) (ADR 0042); run `blokctl prove`.\n",
+        "\nProve: {} warning(s) (ADR 0043); run `blokctl prove`.\n",
         found.len()
     );
     for line in found {
