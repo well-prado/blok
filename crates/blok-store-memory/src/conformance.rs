@@ -688,6 +688,8 @@ pub async fn assert_trace_conformance<S: TraceStore>(store: &S) {
             error_code: None,
             duration_ms: 12.5,
             started_at_ms: 1_000,
+            trace_id: None,
+            parent_span_id: None,
         })
         .await
         .unwrap();
@@ -699,6 +701,8 @@ pub async fn assert_trace_conformance<S: TraceStore>(store: &S) {
             error_code: Some("card_declined".to_owned()),
             duration_ms: 4.2,
             started_at_ms: 2_000,
+            trace_id: None,
+            parent_span_id: None,
         })
         .await
         .unwrap();
@@ -728,6 +732,7 @@ pub async fn assert_trace_conformance<S: TraceStore>(store: &S) {
             ok: Some(false),
             run_id: None,
             limit: 10,
+            trace_id: None,
         })
         .await
         .unwrap();
@@ -740,6 +745,85 @@ pub async fn assert_trace_conformance<S: TraceStore>(store: &S) {
     assert_eq!(spans[0].span.path.as_deref(), Some("charge"));
     assert_spans_keep_their_order_across_runs(store).await;
     assert_a_burst_of_traces_is_kept(store).await;
+    assert_runs_and_outside_spans_are_found_by_trace(store).await;
+}
+
+/// CLOUD-15: runs are found by their W3C trace, a resumed run keeps its first execution's trace,
+/// and outside spans are kept once per span id and listed oldest first.
+async fn assert_runs_and_outside_spans_are_found_by_trace<S: TraceStore>(store: &S) {
+    let trace = "4bf92f3577b34da6a3ce929d0e0e4736";
+    let run = |run_id: &str, trace_id: &str, parent: Option<&str>| TraceRun {
+        run_id: run_id.to_owned(),
+        workflow_id: "workflows/hop@1".to_owned(),
+        ok: true,
+        error_code: None,
+        duration_ms: 1.0,
+        started_at_ms: 50,
+        trace_id: Some(trace_id.to_owned()),
+        parent_span_id: parent.map(str::to_owned),
+    };
+    store.save_run(&run("hop_a", trace, None)).await.unwrap();
+    store
+        .save_run(&run("hop_b", trace, Some("00f067aa0ba902b7")))
+        .await
+        .unwrap();
+    store
+        .save_run(&run("hop_c", "0af7651916cd43dd8448eb211c80319c", None))
+        .await
+        .unwrap();
+    // A resume of `hop_b` came with no `traceparent`: its first execution's trace stays.
+    store
+        .save_run(&run("hop_b", "11111111111111111111111111111111", None))
+        .await
+        .unwrap();
+    let query = TraceQuery {
+        trace_id: Some(trace.to_owned()),
+        limit: 10,
+        ..TraceQuery::default()
+    };
+    let mut found = store.query_runs(&query).await.unwrap();
+    found.sort_by(|a, b| a.run_id.cmp(&b.run_id));
+    let ids: Vec<&str> = found.iter().map(|r| r.run_id.as_str()).collect();
+    assert_eq!(ids, ["hop_a", "hop_b"]);
+    assert_eq!(found[1].parent_span_id.as_deref(), Some("00f067aa0ba902b7"));
+
+    let span = |id: &str, start: u64, name: &str| blok_engine::ExternalSpan {
+        trace_id: trace.to_owned(),
+        span_id: id.to_owned(),
+        parent_span_id: Some("00f067aa0ba902b7".to_owned()),
+        service: "inventory".to_owned(),
+        name: name.to_owned(),
+        kind: 2,
+        start_unix_nano: start,
+        end_unix_nano: start + 1_000,
+        status_code: 1,
+        status_message: None,
+        attributes: serde_json::Map::from_iter([("http.route".to_owned(), json!("/hop"))]),
+        received_at_ms: 60,
+    };
+    let first = [
+        span("bbbbbbbbbbbbbbbb", 2_000, "late"),
+        span("aaaaaaaaaaaaaaaa", 1_000, "early"),
+    ];
+    store.save_external_spans(&first).await.unwrap();
+    // The exporter sent the batch again: kept once, first copy wins.
+    store
+        .save_external_spans(&[span("aaaaaaaaaaaaaaaa", 1_000, "again")])
+        .await
+        .unwrap();
+    let kept = store.external_spans(trace, 10).await.unwrap();
+    let names: Vec<&str> = kept.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["early", "late"]);
+    assert_eq!(kept[0], first[1]);
+    assert_eq!(store.external_spans(trace, 1).await.unwrap().len(), 1);
+    assert_eq!(
+        store
+            .external_spans("0af7651916cd43dd8448eb211c80319c", 10)
+            .await
+            .unwrap()
+            .len(),
+        0
+    );
 }
 
 /// Spans of several runs saved together keep each run's order, after the spans the run already had;
@@ -768,6 +852,8 @@ async fn assert_spans_keep_their_order_across_runs<S: TraceStore>(store: &S) {
         error_code: None,
         duration_ms: 1.0,
         started_at_ms: 1,
+        trace_id: None,
+        parent_span_id: None,
     };
     store.save_span(&span("order_1", "a")).await.unwrap();
     store.flush().await.unwrap();
@@ -812,6 +898,8 @@ async fn assert_a_burst_of_traces_is_kept<S: TraceStore>(store: &S) {
             error_code: None,
             duration_ms: 1.0,
             started_at_ms: n,
+            trace_id: None,
+            parent_span_id: None,
         };
         store.save_run(&run).await.unwrap();
         let span = Span {

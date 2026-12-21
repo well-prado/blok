@@ -25,9 +25,10 @@ tokio.workspace = true
 tokio-stream.workspace = true
 tracing.workspace = true
 sha2.workspace = true
-tower-http = { version = "0.6", default-features = false, features = ["compression-gzip", "compression-br"] }
+tower-http = { version = "0.6", default-features = false, features = ["compression-gzip", "compression-br", "decompression-gzip"] }
 
 [dev-dependencies]
 blok-store-memory.workspace = true
+flate2.workspace = true
 tokio-tungstenite = "0.24"
 tower.workspace = true

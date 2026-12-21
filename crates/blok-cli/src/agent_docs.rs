@@ -115,7 +115,7 @@ blokctl edge --config edge.json  # BLOK's edge for several apps (TLS by SNI, rou
 blokctl migrate new <name> # Write migrations/NNNN_<name>.sql; `blokctl migrate up|status` applies or lists them
 blokctl build              # Compile polyglot workers into .blok/build/<lang>/ without serving
 blokctl deploy init --target keda|cloudrun|fly|aws-lambda|azure  # Multi-stage Dockerfile (workers prebuilt per language) + scale-to-zero manifests
-blokctl obs list && blokctl obs add metrics|logging|tracing|alerting|dashboards|stack [--tier lite|full]
+blokctl obs list && blokctl obs add metrics|logging|tracing|alerting|dashboards|stack [--tier lite|full]  # dashboards --backend blok: dashboards/blok-overview.json drawn by Studio; `blokctl obs import-grafana <file.json>` converts a Grafana dashboard
 blokctl monitor --host http://127.0.0.1:3000 [--once]      # Live terminal monitor (runs, latency, Prometheus /metrics)
 ```
 "#;
@@ -156,7 +156,7 @@ blokctl migrate new <name> && blokctl migrate up|status  # App tables in migrati
 blokctl deps add <node id> <package>[@version] && blokctl deps lock|ls  # Go/Rust/Ruby/PHP/Java/Kotlin/Elixir/C#/Dart/Swift packages: uses.packages in the contract, locks in locks/<lang>/ (ADR 0042)
 blokctl build                                            # Compile polyglot workers ahead of time
 blokctl deploy init --target keda|cloudrun|fly|aws-lambda|azure # Generate Dockerfile (workers prebuilt) + scale-to-zero manifests
-blokctl obs add metrics|logging|tracing|alerting|dashboards|stack [--tier lite|full]
+blokctl obs add metrics|logging|tracing|alerting|dashboards|stack [--tier lite|full]  # `obs import-grafana <file.json>`: Grafana dashboard → dashboards/<name>.json for Studio
 blokctl monitor --host http://127.0.0.1:3000 [--once]     # Real-time terminal monitor
 ```
 

@@ -10,6 +10,7 @@ says what a release may change in them. For how BLOK versions its releases as a 
 | `workflows/v1/**/<name>.json` | [`schemas/v1/workflow.schema.json`](../../schemas/v1/workflow.schema.json) | [workflow.md](workflow.md) |
 | `nodes/v1/**/<name>.contract.json` | [`schemas/v1/contract.schema.json`](../../schemas/v1/contract.schema.json) | [contract.md](contract.md) |
 | `nodes/v1/**/<name>.test.json` | [`schemas/v1/node-test.schema.json`](../../schemas/v1/node-test.schema.json) | [node-test.md](node-test.md) |
+| `dashboards/<name>.json` | [`schemas/v1/dashboard.schema.json`](../../schemas/v1/dashboard.schema.json) | [dashboard.md](dashboard.md) |
 | `edge.json` (`blokctl edge --config`) | [`schemas/v1/edge.schema.json`](../../schemas/v1/edge.schema.json) | [edge.md](edge.md) |
 
 Every schema's `$id` is
@@ -26,6 +27,8 @@ editor can fetch it by that URL. The version is in the path: a v2 would live bes
   when nested). `blokctl check` writes that file (so do `init`, `new` and the commands that add nodes): the v1 workflow schema with a
   step's `node` narrowed to this project's node and workflow ids. It names the v1 schema it was
   built from in its `$comment`.
+- A dashboard keeps `"$schema": "../.blok/dashboard.schema.json"`, the v1 dashboard schema,
+  which the same commands write beside it ([Studio dashboards](../guides/studio-dashboards.md)).
 - The schemas are closed: a key they do not name is an error in the editor, so a misspelled
   `"inptus"` shows at once. A JSON Schema inside a BLOK file (a contract's `input` and `output`,
   a trigger's `body` and `query`, a step's `output`, a test's `generate`) stays open.

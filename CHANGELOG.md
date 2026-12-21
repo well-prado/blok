@@ -38,6 +38,49 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **Dashboards in Studio, without Grafana (CLOUD-12).** `blokctl obs add dashboards --backend blok`
+  writes the BLOK overview as `dashboards/blok-overview.json` (the same 16 panels as the Grafana
+  one, which stays the default), and Studio draws every `dashboards/*.json` of the app: time
+  series, stat, gauge, bar, table, logs, runs and text panels on a 24-column grid, a time range
+  picker, auto refresh and variables, querying the metrics backend's Prometheus API
+  (`/__blok/api/metrics/query[_range]`) and the logs search. `blok-server` serves the files at
+  `GET /__blok/api/dashboards[/:name]`; the format is `schemas/v1/dashboard.schema.json`, copied to
+  `.blok/dashboard.schema.json` by `blokctl check` ([guide](docs/guides/studio-dashboards.md)).
+- **`blokctl obs import-grafana <file.json>` (CLOUD-13)** converts a Grafana dashboard into that
+  format (panels, PromQL targets and legends, grid, rows, units, thresholds, variables); a panel
+  type Studio does not draw becomes a text placeholder listed in the warnings. Studio's
+  Dashboards page has the same converter under **Import Grafana JSON**.
+
+- **`blok-promql`: PromQL with Prometheus' numbers (CLOUD-11, ADR 0047).** A new crate,
+  `crates/blok-promql`, the query side of BLOK's own metrics. It parses and evaluates a subset of
+  PromQL (selectors with `= != =~ !~`, range selectors, `offset`, `rate`, `irate`, `increase`,
+  `delta`, `idelta`, `histogram_quantile`, `sum`/`avg`/`max`/`min`/`count` with `by`/`without`,
+  arithmetic and comparisons between scalars and vectors, one-to-one `on`/`ignoring`) with
+  Prometheus 3's semantics: 5 m lookback, staleness markers, `extrapolatedRate` with counter resets
+  and the zero floor, `BucketQuantile`, Kahan sums. Anything else is `unsupported_query` (422), never
+  a different number. It reads series through a `SeriesSource` trait, answers instant and range
+  queries in the Prometheus HTTP API JSON byte for byte, and parses the text exposition of other
+  services' `/metrics` with Prometheus' target labels (`job`, `instance`, `exported_*`, `up`,
+  staleness markers). 1,702 evaluations equal Prometheus 3.5.0's (`promtool`) within 1e-9 on a
+  fixture shaped like BLOK's `/metrics`; `blokctl serve` wires it in a later change.
+- **`blok-logs`: log ingest and search (CLOUD-14, BLOK Cloud ADR 0048).** A new crate,
+  `crates/blok-logs`, the storage and search library of BLOK's own log store. It ingests NDJSON
+  (the lines `blokctl serve` writes on stderr and the BLOK Cloud `http` log drain sends) and
+  OTLP/HTTP logs in JSON or protobuf; appends each batch to the team's raw log and `fsync`s it
+  before acknowledging; indexes it into one tantivy index per day and team (time, level, app,
+  environment, replica, source, trace and run ids, `key=value` labels, the message as full text,
+  the whole line stored), skipping on re-index the ingest sequence numbers a day already committed,
+  so a crash loses no acknowledged line and indexes none twice; and searches one team by filters,
+  time range and text (terms, phrases, `AND`/`OR`/`NOT`, `field:value` on the allowed fields only),
+  newest first. Retention in days and a disk cap per team delete the oldest closed day first and
+  record each deletion in the team's own logs. HTTP routes and Studio's views come next.
+- **Outside services in a run's trace (CLOUD-15).** `blokctl dev` and `serve` take OTLP/HTTP JSON
+  spans on `POST /v1/traces` (and `/__blok/otlp/v1/traces`; gzip allowed, protobuf answered 415,
+  4 MiB and 1,000 spans per request) and keep them by trace id in `blok_trace_external_spans`
+  (host migration 16, aged out with the traces); Studio's run view draws the run's whole trace as
+  one tree: BLOK runs, their steps and the outside spans between them. Under `serve` the routes
+  answer a `BLOK_OTLP_INGEST_TOKEN` bearer or a `blok:studio` token (ADR 0038 addendum).
+
 - **`blok-router` issues and renews certificates with ACME (CLOUD-43, plan P1-4).**
   `blok_router::acme::AcmeManager` keeps one certificate per configured hostname set from any
   RFC 8555 CA (`AcmeConfig`: directory URL, contact, store directory, domains, challenge kind,

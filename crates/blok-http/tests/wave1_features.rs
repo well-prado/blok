@@ -741,6 +741,7 @@ async fn durable_run_header_never_persists_credential_headers_or_cookies() {
             ok: None,
             run_id: None,
             limit: 10,
+            trace_id: None,
         })
         .await
         .unwrap();

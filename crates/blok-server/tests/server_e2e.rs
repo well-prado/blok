@@ -128,6 +128,8 @@ async fn blok_server_enforces_runtime_readiness_and_serves_http_health_and_studi
             error_code: None,
             duration_ms: 1.5,
             started_at_ms: 5_000,
+            trace_id: None,
+            parent_span_id: None,
         })
         .await
         .unwrap();

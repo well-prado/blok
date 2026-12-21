@@ -23,6 +23,7 @@ import { Route as StorybookRouteImport } from "./routes/storybook"
 import { Route as WebhooksRouteImport } from "./routes/webhooks"
 import { Route as CatalogIndexRouteImport } from "./routes/catalog/index"
 import { Route as CatalogPageRouteImport } from "./routes/catalog/$page"
+import { Route as DashboardsNameRouteImport } from "./routes/dashboards_.$name"
 import { Route as RunsIndexRouteImport } from "./routes/runs/index"
 import { Route as RunsRunIdRouteImport } from "./routes/runs/$runId"
 import { Route as RunsDiffRouteImport } from "./routes/runs/diff"
@@ -98,6 +99,11 @@ const CatalogPageRoute = CatalogPageRouteImport.update({
   path: "/$page",
   getParentRoute: () => CatalogRouteRoute,
 } as any)
+const DashboardsNameRoute = DashboardsNameRouteImport.update({
+  id: "/dashboards_/$name",
+  path: "/dashboards/$name",
+  getParentRoute: () => rootRouteImport,
+} as any)
 const RunsIndexRoute = RunsIndexRouteImport.update({
   id: "/runs/",
   path: "/runs/",
@@ -133,6 +139,7 @@ export interface FileRoutesByFullPath {
   "/storybook": typeof StorybookRoute
   "/webhooks": typeof WebhooksRoute
   "/catalog/$page": typeof CatalogPageRoute
+  "/dashboards/$name": typeof DashboardsNameRoute
   "/runs/$runId": typeof RunsRunIdRoute
   "/runs/diff": typeof RunsDiffRoute
   "/workflows/$name": typeof WorkflowsNameRoute
@@ -152,6 +159,7 @@ export interface FileRoutesByTo {
   "/storybook": typeof StorybookRoute
   "/webhooks": typeof WebhooksRoute
   "/catalog/$page": typeof CatalogPageRoute
+  "/dashboards/$name": typeof DashboardsNameRoute
   "/runs/$runId": typeof RunsRunIdRoute
   "/runs/diff": typeof RunsDiffRoute
   "/workflows/$name": typeof WorkflowsNameRoute
@@ -173,6 +181,7 @@ export interface FileRoutesById {
   "/storybook": typeof StorybookRoute
   "/webhooks": typeof WebhooksRoute
   "/catalog/$page": typeof CatalogPageRoute
+  "/dashboards_/$name": typeof DashboardsNameRoute
   "/runs/$runId": typeof RunsRunIdRoute
   "/runs/diff": typeof RunsDiffRoute
   "/workflows/$name": typeof WorkflowsNameRoute
@@ -195,6 +204,7 @@ export interface FileRouteTypes {
     | "/storybook"
     | "/webhooks"
     | "/catalog/$page"
+    | "/dashboards/$name"
     | "/runs/$runId"
     | "/runs/diff"
     | "/workflows/$name"
@@ -214,6 +224,7 @@ export interface FileRouteTypes {
     | "/storybook"
     | "/webhooks"
     | "/catalog/$page"
+    | "/dashboards/$name"
     | "/runs/$runId"
     | "/runs/diff"
     | "/workflows/$name"
@@ -234,6 +245,7 @@ export interface FileRouteTypes {
     | "/storybook"
     | "/webhooks"
     | "/catalog/$page"
+    | "/dashboards_/$name"
     | "/runs/$runId"
     | "/runs/diff"
     | "/workflows/$name"
@@ -254,6 +266,7 @@ export interface RootRouteChildren {
   SettingsRoute: typeof SettingsRoute
   StorybookRoute: typeof StorybookRoute
   WebhooksRoute: typeof WebhooksRoute
+  DashboardsNameRoute: typeof DashboardsNameRoute
   RunsRunIdRoute: typeof RunsRunIdRoute
   RunsDiffRoute: typeof RunsDiffRoute
   WorkflowsNameRoute: typeof WorkflowsNameRoute
@@ -360,6 +373,13 @@ declare module "@tanstack/react-router" {
       preLoaderRoute: typeof CatalogPageRouteImport
       parentRoute: typeof CatalogRouteRoute
     }
+    "/dashboards_/$name": {
+      id: "/dashboards_/$name"
+      path: "/dashboards/$name"
+      fullPath: "/dashboards/$name"
+      preLoaderRoute: typeof DashboardsNameRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     "/runs/": {
       id: "/runs/"
       path: "/runs"
@@ -418,6 +438,7 @@ const rootRouteChildren: RootRouteChildren = {
   SettingsRoute: SettingsRoute,
   StorybookRoute: StorybookRoute,
   WebhooksRoute: WebhooksRoute,
+  DashboardsNameRoute: DashboardsNameRoute,
   RunsRunIdRoute: RunsRunIdRoute,
   RunsDiffRoute: RunsDiffRoute,
   WorkflowsNameRoute: WorkflowsNameRoute,

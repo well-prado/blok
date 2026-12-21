@@ -133,6 +133,7 @@ async fn rate(state: &StudioState, consumers: &[String], now: u64) -> Value {
             workflow_id: Some(workflow.clone()),
             ok: None,
             run_id: None,
+            trace_id: None,
             limit: RATE_SCAN,
         };
         let Ok(runs) = traces.query_runs(&query).await else {

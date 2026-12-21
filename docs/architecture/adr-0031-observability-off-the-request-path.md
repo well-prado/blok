@@ -128,6 +128,17 @@ orphaned runs at the top; outcomes, errors by code, p50/p95/p99, step p99, retri
 durable runs, oldest run, `ctx.sql` and pool, and the telemetry pipeline below. A test checks that
 every metric the rules and the dashboard query is one the server emits.
 
+**Addendum (CLOUD-16, ADR 0047 of BLOK Cloud).** `blokctl obs add alerting --backend blok
+[--notify mail:<address>|notifications:<user id>|webhooks:<url>]...` writes the same fifteen rules
+as `alerts/rules.json` (schema `schemas/v1/alert-rules.schema.json`) instead of Prometheus rules,
+for BLOK to evaluate itself (crate `blok-alerting`: Prometheus' pending/firing/resolved state
+machine with `for` and `keepFiringFor`, Alertmanager's silences and repeat interval). Each
+notification starts a run of `workflows/alerts/notify@1`, which the command writes with one step
+per target kind: `mail/send-template@1` (`@blok/mail`), `workflows/notifications/notify@1`
+(`@blok/notifications`) and `webhooks/deliver@1` (`@blok/webhooks`), ejecting the blocks the app
+lacks. Alert state and silences live in the project database (`blok_tsdb_alerts`,
+`blok_tsdb_silences`, host migration 17). `--backend prometheus` stays the default.
+
 ### 6. Wiring
 
 `blokctl obs`'s runtime side is `commands/obs/wire.rs`: `Observability::from_project` builds the

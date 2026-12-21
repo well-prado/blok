@@ -261,6 +261,9 @@ impl ServerParts {
         {
             builder = builder.studio_dist_dir(dir);
         }
+        if self.surface.enable_studio {
+            builder = builder.dashboards_dir(self.project_dir.join("dashboards"));
+        }
         configure_web_options(builder, &self.project_dir)
     }
 }
@@ -1185,6 +1188,10 @@ fn server_config(project: &BlokProjectConfig, surface: &Surface) -> ServerConfig
         operator_endpoints_require_auth: surface.studio_require_auth,
         public_openapi: env_flag("BLOK_PUBLIC_OPENAPI"),
         metrics_token: std::env::var("BLOK_METRICS_TOKEN")
+            .ok()
+            .filter(|t| !t.is_empty())
+            .map(blok_server::operator::Secret),
+        otlp_ingest_token: std::env::var("BLOK_OTLP_INGEST_TOKEN")
             .ok()
             .filter(|t| !t.is_empty())
             .map(blok_server::operator::Secret),
