@@ -145,7 +145,7 @@ INSERT INTO blok_teams VALUES ('team_1', 'a-1', 'A', 'usr_1', 't');
 INSERT INTO blok_team_members VALUES ('team_1', 'usr_1', 'owner', 't');
 ";
 
-/// ADR 0042 / BLOK-58: an app whose 2.x block handlers created their tables (and has rows) runs
+/// ADR 0044 / BLOK-58: an app whose 2.x block handlers created their tables (and has rows) runs
 /// `upgrade block`, which adds each block's migration after the app's own; `migrate up` applies
 /// them and every row is still there.
 #[tokio::test]

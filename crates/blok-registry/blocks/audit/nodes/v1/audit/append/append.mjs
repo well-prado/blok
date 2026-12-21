@@ -1,4 +1,4 @@
-// audit/append@1 (@blok/audit, ADR 0042): appends one event to a stream of the audit trail.
+// audit/append@1 (@blok/audit, ADR 0044): appends one event to a stream of the audit trail.
 // It reads the stream's head, links the new event to it (hash chain, lib/audit/chain.mjs) and inserts
 // it only while that head is still the head: the insert is guarded by the head's seq (expect 1 row)
 // and by the unique (stream, seq), so two appends racing for one seq never both land; the loser fails

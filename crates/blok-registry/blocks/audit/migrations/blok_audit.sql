@@ -1,4 +1,4 @@
--- @blok/audit 1.0.0 (ADR 0042): an append-only, hash-chained audit trail.
+-- @blok/audit 1.0.0 (ADR 0044): an append-only, hash-chained audit trail.
 -- Each event carries the SHA-256 of the one before it in its stream (prev_hash) and its own (hash),
 -- so audit/verify@1 recomputes the chain and names the first row that changed. seq is gap-free per
 -- stream: (stream, seq) is unique and audit/append@1 inserts only while the head it read is still

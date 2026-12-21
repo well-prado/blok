@@ -1,4 +1,4 @@
--- @blok/teams tables (ADR 0042). IF NOT EXISTS: an app whose 2.x handler already created
+-- @blok/teams tables (ADR 0044). IF NOT EXISTS: an app whose 2.x handler already created
 -- them keeps its rows. A later schema change is a new migration, never an edit of this one.
 CREATE TABLE IF NOT EXISTS blok_teams (
   id TEXT PRIMARY KEY,

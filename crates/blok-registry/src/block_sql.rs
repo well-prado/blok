@@ -5,7 +5,7 @@
 //!
 //! Tables use portable `TEXT`/`BIGINT` columns and `$1, $2, …` placeholders (SQLite and Postgres).
 //! A block's tables come from the migrations it ejects (`migrations/blok_<slug>.sql`, numbered at
-//! `add block`; ADR 0042): no `sql` handler runs DDL. The auth block's files are embedded in
+//! `add block`; ADR 0044): no `sql` handler runs DDL. The auth block's files are embedded in
 //! `blocks.rs` from `blocks/auth/`.
 
 pub(crate) const BILLING_MIGRATION: &str =

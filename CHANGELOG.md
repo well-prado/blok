@@ -111,7 +111,7 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
-- **`@blok/notifications` 4.0.0 (ADR 0042, BLOK-86).** Notifications that reach each user on the
+- **`@blok/notifications` 4.0.0 (ADR 0044, BLOK-86).** Notifications that reach each user on the
   channels they accepted per type: `notifications/send@1` resolves in-app, e-mail, SMS, push and
   chat from the user's choice for the type, then for every type, then the app's default, then the
   block's (in-app and e-mail on), records the notification with one delivery row per channel and
@@ -122,26 +122,26 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   (`workflows/notifications/notify@1`, also callable as a step) hands each accepted channel to
   `workflows/notifications/deliver-<channel>@1`, which renders the message: the app adds the step
   that sends it with its provider and `notifications/record-delivery@1`. No provider is built in.
-- **`@blok/privacy` 1.0.0 (ADR 0042, BLOK-85).** LGPD/GDPR data-subject rights:
+- **`@blok/privacy` 1.0.0 (ADR 0044, BLOK-85).** LGPD/GDPR data-subject rights:
   `privacy/consent-record@1` (insert-only consent history per subject and purpose),
   `privacy/export@1` (every mapped row of a subject in one JSON document) and `privacy/erase@1`
   (delete, anonymize or keep per table in one transaction, with a receipt in
   `blok_privacy_requests`; idempotent). The app lists its tables in `blok_privacy_map` with its
   own migrations, never from a request; identifiers are checked and quoted, values bound. The erase
   and export workflows append to `@blok/audit` by the subject's SHA-256: add both blocks.
-- **`@blok/ledger` 1.0.0 (ADR 0042, BLOK-84).** A double-entry ledger in the project database:
+- **`@blok/ledger` 1.0.0 (ADR 0044, BLOK-84).** A double-entry ledger in the project database:
   `ledger/post@1` (lines summing to zero per currency, idempotent by key, optional per-line
   `floor` checked atomically against the available balance), `ledger/balance@1` (balance, held,
   available, `asOf`), `ledger/hold@1`, `ledger/release@1` (release or capture, settles once) and
   `ledger/entries@1` (keyset-paged statement). Balances are always `SUM` of entries. Admin routes
   that move money require an `Idempotency-Key` and are rate limited.
-- **`@blok/audit` 1.0.0 (ADR 0042, BLOK-82).** An append-only, hash-chained audit trail:
+- **`@blok/audit` 1.0.0 (ADR 0044, BLOK-82).** An append-only, hash-chained audit trail:
   `audit/append@1` (gap-free sequence per stream, one write per step), `audit/seal@1` (cron),
   `audit/verify@1` (names the first altered, missing or truncated event) and `audit/query@1`.
-- **`@blok/flags` 1.0.0 (ADR 0042, BLOK-83).** Feature flags in the project database:
+- **`@blok/flags` 1.0.0 (ADR 0044, BLOK-83).** Feature flags in the project database:
   `flags/evaluate@1` (rules per subject, team or attribute, then a stable percentage rollout by
   `sha256(key:subject)`), `flags/set@1`, `flags/list@1`.
-- **`@blok/auth` 3.0.0 (ADR 0042, BLOK-81, BLOK-58).** `auth/issue-session@1` opens a session (the
+- **`@blok/auth` 3.0.0 (ADR 0044, BLOK-81, BLOK-58).** `auth/issue-session@1` opens a session (the
   15-minute access token and single-use refresh token of `auth/verify-credentials@1`, same claims
   and `kid`) for a user the workflow already verified, by `userId` or `email`, with
   `createIfMissing` making a passwordless user (`password_hash` `!`). `blokctl add block @blok/auth
@@ -156,7 +156,7 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Changed
 
-- **Block tables come from migrations (BLOK-58, ADR 0042).** `@blok/billing`, `@blok/notifications`,
+- **Block tables come from migrations (BLOK-58, ADR 0044).** `@blok/billing`, `@blok/notifications`,
   `@blok/webhooks` and `@blok/teams` 3.0.0 eject `migrations/NNNN_blok_<slug>.sql` (numbered after
   the app's own) and their `sql` handlers no longer run `CREATE TABLE`: on Postgres a rolled-back
   first call used to leave the worker believing the table existed. `blokctl run` now applies pending

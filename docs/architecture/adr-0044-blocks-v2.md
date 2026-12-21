@@ -1,6 +1,7 @@
-# ADR 0042: Blocks v2 (own migrations, sessions for verified users, ledger, audit, flags)
+# ADR 0044: Blocks v2 (own migrations, sessions for verified users, ledger, audit, flags)
 
 - Status: Accepted (2026-12-20)
+- Renumbered from 0042 on 2026-12-21: 0042 is third-party packages per language (#1177).
 - Issues: BLOK-58, BLOK-81, BLOK-82, BLOK-83, BLOK-84, BLOK-85 (Plane, project BLOK)
 - Builds on: ADR 0020 (block SQL on the host database), ADR 0027 (transaction block), ADR 0029 (app
   migrations), ADR 0030 (JWT), ADR 0040 (node properties)

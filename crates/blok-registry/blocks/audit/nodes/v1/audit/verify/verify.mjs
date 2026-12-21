@@ -1,4 +1,4 @@
-// audit/verify@1 (@blok/audit, ADR 0042): recomputes the hash chain of one stream (or every stream)
+// audit/verify@1 (@blok/audit, ADR 0044): recomputes the hash chain of one stream (or every stream)
 // from its first event and checks it against the seals audit/seal@1 recorded and the anchors given
 // (heads kept outside the database). Reads only. Answers ok, or the first broken event: its seq and
 // why (missing, hash_mismatch, prev_mismatch, seal_mismatch, truncated), and how many breaks.
