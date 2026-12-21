@@ -11,6 +11,25 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`http/request@1` sends each run's own idempotency key.** Its `idempotencyHeader` carried the
+  step's name alone (`capture`), the same in every run, so a payment provider that honours the key
+  took every run's charge after the first for a repeat: it answered the first charge again and
+  charged nothing. The header now carries `<runId>:<step path>`, as `ctx.stepKey` does in
+  handlers (found by the BLOK-50 replica kill test).
+
+### Added
+
+- **Resilience tests in CI** (BLOK-46, BLOK-47, BLOK-48, BLOK-50): Rust Core CI runs real
+  `blokctl serve --workers` replicas on a private Postgres: a replica killed with SIGKILL in the
+  middle of runs is taken over by the other one, which sends a held keyed call again with the same
+  key and never an unkeyed one (`resilience_replica_kill`); `@blok/queue` with replicas killed
+  mid-job; durable wake-ups and signals raced for by three replicas; Postgres restarted under load.
+  `wakeup_claims` races four store replicas for 400 due wake-ups (each taken once, none lost, the
+  dead replica's runs taken again once), and every `blok-store-sql` Postgres test now runs in CI,
+  not only `sql_conformance`. `scripts/resilience/run.sh replica` runs the new scenario locally.
+
 ## [3.0.0-beta.10] — 2026-12-20
 
 Security hardening for apps on the open internet (SSRF, CSRF on cookie writes, guarded block routes, realtime channel authorization, deployment protection, replayed webhooks refused), the caller's address kept out of runs that never read it, `onError` that waits for a durable step's last attempt, page apps that work end to end, `"body"` schemas on http triggers, 55 more standard library nodes with `blokctl test --builtin`, and `blokctl cloud domains` / `cloud verify` for BLOK Cloud.
