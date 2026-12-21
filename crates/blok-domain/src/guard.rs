@@ -1,5 +1,6 @@
-//! What a workflow condition proves when it holds, for the static checker: which paths it shows
-//! are there (not null), and whether one condition implies another (BLOK-141, 145, 151).
+//! What a workflow condition proves when it holds, or when it does not (an `else` branch), for
+//! the static checker: which paths it shows are there (not null) or null, and whether one
+//! condition implies another (BLOK-141, 145, 151, 180).
 
 use serde_json::Value;
 
@@ -13,52 +14,93 @@ fn conjuncts(expr: &ConditionExpr) -> Vec<&ConditionExpr> {
     }
 }
 
-/// The paths a condition proves are there (neither missing nor null) when it holds:
-/// `${a.b} != null`, `${a.b} == 'x'`, `${a.b}` (true), `${a.b} > 1`, `!(${a.b} == null)`, each part
-/// of an `&&`, and what every side of an `||` proves.
-pub(crate) fn proven_present(expr: &ConditionExpr) -> Vec<Vec<String>> {
-    match expr {
-        ConditionExpr::Compare(_, cmp) => compare_proves(cmp),
-        ConditionExpr::Not(inner) => match inner.as_ref() {
-            ConditionExpr::Compare(_, cmp)
-                if cmp.op == Some(ConditionOp::Eq)
-                    && cmp.right == Some(ConditionRhs::Value(Value::Null)) =>
-            {
-                vec![cmp.left.clone()]
-            }
-            ConditionExpr::Not(twice) => proven_present(twice),
-            _ => Vec::new(),
-        },
-        ConditionExpr::All(items) => items.iter().flat_map(proven_present).collect(),
-        ConditionExpr::Any(items) => {
-            let mut sides = items.iter().map(proven_present);
-            let first = sides.next().unwrap_or_default();
-            sides.fold(first, |kept, side| {
-                kept.into_iter().filter(|p| side.contains(p)).collect()
-            })
-        }
+/// The paths a condition shows are there (neither missing nor null) and those it shows read
+/// nothing (missing or null), when it comes out `holds`.
+#[derive(Debug, Default, PartialEq)]
+struct Proof {
+    present: Vec<Vec<String>>,
+    null: Vec<Vec<String>>,
+}
+
+impl Proof {
+    fn union(sides: impl Iterator<Item = Self>) -> Self {
+        sides.fold(Self::default(), |mut all, side| {
+            all.present.extend(side.present);
+            all.null.extend(side.null);
+            all
+        })
+    }
+
+    /// What every side proves: all a condition that holds one way or another can rely on.
+    fn common(mut sides: impl Iterator<Item = Self>) -> Self {
+        let first = sides.next().unwrap_or_default();
+        sides.fold(first, |kept, side| Self {
+            present: kept
+                .present
+                .into_iter()
+                .filter(|p| side.present.contains(p))
+                .collect(),
+            null: kept
+                .null
+                .into_iter()
+                .filter(|p| side.null.contains(p))
+                .collect(),
+        })
     }
 }
 
-fn compare_proves(cmp: &Condition) -> Vec<Vec<String>> {
+/// `!` flips what is known; `&&` that holds and `||` that fails prove what each part proves, and
+/// `||` that holds and `&&` that fails only what every part proves.
+fn proof(expr: &ConditionExpr, holds: bool) -> Proof {
+    match expr {
+        ConditionExpr::Compare(_, cmp) => compare_proof(cmp, holds),
+        ConditionExpr::Not(inner) => proof(inner, !holds),
+        ConditionExpr::All(items) if holds => Proof::union(items.iter().map(|i| proof(i, true))),
+        ConditionExpr::All(items) => Proof::common(items.iter().map(|i| proof(i, false))),
+        ConditionExpr::Any(items) if holds => Proof::common(items.iter().map(|i| proof(i, true))),
+        ConditionExpr::Any(items) => Proof::union(items.iter().map(|i| proof(i, false))),
+    }
+}
+
+fn compare_proof(cmp: &Condition, holds: bool) -> Proof {
+    let mut out = Proof::default();
     let Some(op) = cmp.op else {
-        return vec![cmp.left.clone()];
-    };
-    let mut out = Vec::new();
-    match (op, cmp.right.as_ref()) {
-        (ConditionOp::Ne, Some(ConditionRhs::Value(Value::Null))) => out.push(cmp.left.clone()),
-        (ConditionOp::Eq, Some(ConditionRhs::Value(v))) if !v.is_null() => {
-            out.push(cmp.left.clone());
+        if holds {
+            out.present.push(cmp.left.clone());
         }
-        (op, right) if op.is_ordered() => {
-            out.push(cmp.left.clone());
+        return out;
+    };
+    let left = cmp.left.clone();
+    match (op, cmp.right.as_ref(), holds) {
+        (ConditionOp::Ne, Some(ConditionRhs::Value(Value::Null)), true)
+        | (ConditionOp::Eq, Some(ConditionRhs::Value(Value::Null)), false) => {
+            out.present.push(left);
+        }
+        (ConditionOp::Eq, Some(ConditionRhs::Value(Value::Null)), true)
+        | (ConditionOp::Ne, Some(ConditionRhs::Value(Value::Null)), false) => out.null.push(left),
+        (ConditionOp::Eq, Some(ConditionRhs::Value(_)), true) => out.present.push(left),
+        (op, right, true) if op.is_ordered() => {
+            out.present.push(left);
             if let Some(ConditionRhs::Path(path)) = right {
-                out.push(path.clone());
+                out.present.push(path.clone());
             }
         }
         _ => {}
     }
     out
+}
+
+/// The paths a condition proves are there (neither missing nor null) when it holds:
+/// `${a.b} != null`, `${a.b} == 'x'`, `${a.b}` (true), `${a.b} > 1`, `!(${a.b} == null)`, each part
+/// of an `&&`, what every side of an `||` proves, and what each part of a negated `||` proves.
+pub(crate) fn proven_present(expr: &ConditionExpr) -> Vec<Vec<String>> {
+    proof(expr, true).present
+}
+
+/// The paths a condition proves read nothing (missing or null) when it holds: `${a.b} == null`,
+/// `!(${a.b} != null)`, and the same through `&&`, `||` and `!` as [`proven_present`].
+pub(crate) fn proven_null(expr: &ConditionExpr) -> Vec<Vec<String>> {
+    proof(expr, true).null
 }
 
 /// The same condition, whatever its spacing.
@@ -106,9 +148,30 @@ pub(crate) fn strip_null(schema: &mut crate::schema::JsonSchema) {
     }
 }
 
+/// Lets a schema be null too: what a field reads through a value that may be null.
+pub(crate) fn add_null(schema: &mut crate::schema::JsonSchema) {
+    use crate::schema::SchemaType;
+    match &mut schema.schema_type {
+        Some(SchemaType::Single(kind)) if kind != "null" => {
+            schema.schema_type = Some(SchemaType::Multiple(vec![kind.clone(), "null".to_owned()]));
+        }
+        Some(SchemaType::Multiple(kinds)) if !kinds.iter().any(|k| k == "null") => {
+            kinds.push("null".to_owned());
+        }
+        _ => {}
+    }
+}
+
+/// Narrows a schema that allows `null` to `null` alone: a value a condition proves is null.
+pub(crate) fn only_null(schema: &mut crate::schema::JsonSchema) {
+    if schema.kinds().is_some_and(|kinds| kinds.contains(&"null")) {
+        *schema = crate::schema::JsonSchema::kind("null");
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{implies, proven_present};
+    use super::{implies, proven_null, proven_present};
     use crate::expr::parse_condition;
 
     fn cond(text: &str) -> crate::expr::ConditionExpr {
@@ -127,5 +190,35 @@ mod tests {
         assert!(implies(&[cond("${a.b} == 'x'")], &cond("${a.b} != null")));
         assert!(!implies(&[cond("${x} || ${y}")], &cond("${x}")));
         assert!(!implies(&[], &cond("${x}")));
+    }
+
+    #[test]
+    fn a_failed_condition_proves_what_every_way_it_fails_needs() {
+        let ab = vec!["a".to_owned(), "b".to_owned()];
+        let failed = |t: &str| cond(&format!("!({t})"));
+        assert_eq!(proven_present(&failed("${a.b} == null")), vec![ab.clone()]);
+        assert_eq!(proven_null(&failed("${a.b} != null")), vec![ab.clone()]);
+        assert_eq!(proven_null(&cond("${a.b} == null")), vec![ab.clone()]);
+        assert_eq!(
+            proven_present(&failed("${a.b} == null || ${c} == 1")),
+            vec![ab.clone()]
+        );
+        assert_eq!(
+            proven_null(&failed("${a.b} != null && ${c} != null")),
+            Vec::<Vec<String>>::new()
+        );
+        assert_eq!(
+            proven_null(&failed("(${a.b} != null && ${c}) || ${a.b} != null")),
+            vec![ab]
+        );
+        assert_eq!(
+            proven_present(&failed("${a.b} == 'x'")),
+            Vec::<Vec<String>>::new()
+        );
+        assert_eq!(proven_present(&failed("${a.b}")), Vec::<Vec<String>>::new());
+        assert_eq!(
+            proven_present(&failed("${a.b} > 1")),
+            Vec::<Vec<String>>::new()
+        );
     }
 }

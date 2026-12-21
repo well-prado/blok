@@ -13,7 +13,7 @@ use crate::expr::{
     Condition, ConditionExpr, ConditionOp, ConditionRhs, TemplatePart, parse_condition,
     parse_template, whole_placeholder,
 };
-use crate::guard::{implies, proven_present, strip_null};
+use crate::guard::{add_null, implies, only_null, proven_null, proven_present, strip_null};
 use crate::ids::{ErrorCode, StepName};
 use crate::ir::{
     Branch, Entry, HttpMethod, SignatureScheme, Step, Workflow, parse_duration_ms,
@@ -533,8 +533,10 @@ impl<'a> WorkflowChecker<'a> {
         let had_prev = visible.contains_key("prev");
         let mut ends = Vec::with_capacity(branches.len());
         let mut exhaustive = false;
+        let depth = self.context.len();
         for branch in branches {
-            let steps = match branch {
+            // A later branch runs only when every earlier `if` failed (BLOK-180).
+            let (steps, guard) = match branch {
                 Branch::If { condition, steps } => {
                     self.check_if(condition, visible, "conditions");
                     (steps, Some(condition.as_str()))
@@ -544,12 +546,16 @@ impl<'a> WorkflowChecker<'a> {
                     (steps, None)
                 }
             };
-            let (steps, guard) = steps;
-            let depth = self.context.len();
+            let failed = self.context.len();
             self.assume(guard);
             ends.push(self.walk(steps, visible.clone(), false, counts, in_tx, lookup));
-            self.context.truncate(depth);
+            if self.context.len() > failed
+                && let Some(held) = self.context.pop()
+            {
+                self.context.push(ConditionExpr::Not(Box::new(held)));
+            }
         }
+        self.context.truncate(depth);
         let covered = exhaustive && ends.iter().all(|end| end.contains_key("prev"));
         let first_prev = ends.first().and_then(|e| e.get("prev")).cloned().flatten();
         let same = covered
@@ -971,8 +977,10 @@ impl<'a> WorkflowChecker<'a> {
         self.shape_of_in(target, visible, at, false)
     }
 
-    /// The type of `target` here, narrowed by what the conditions in force prove is there;
-    /// `presence` is an `==`/`!=` test, which may read a step its `if` skipped.
+    /// The type of `target` here, narrowed by what the conditions in force prove is there or
+    /// null; `presence` is an `==`/`!=` test, which may read a step its `if` skipped. A step that
+    /// may have been skipped, and every field read through a value that may be null, may be null
+    /// (BLOK-180).
     fn shape_of_in(
         &mut self,
         target: &[String],
@@ -981,41 +989,76 @@ impl<'a> WorkflowChecker<'a> {
         presence: bool,
     ) -> Option<JsonSchema> {
         let (root, rest) = target.split_first()?;
-        let shown = format!("${{{}}}", target.join("."));
-        if visible.contains_key(root) && !presence && !self.skip_ok {
-            self.check_ran(root, &shown, at);
-        }
-        let proven: Vec<Vec<String>> = self.context.iter().flat_map(proven_present).collect();
-        let narrow = |depth: usize, shape: &mut Option<JsonSchema>| {
-            if let Some(shape) = shape
-                && proven
-                    .iter()
-                    .any(|p| p.len() > depth && p[..=depth] == target[..=depth])
-            {
-                strip_null(shape);
-            }
-        };
         if !visible.contains_key(root) {
-            self.unknown_root(root, &shown, at);
+            self.unknown_root(root, &format!("${{{}}}", target.join(".")), at);
             return None;
         }
+        let skipped = !self.ran_here(root);
+        if skipped && !presence && !self.skip_ok {
+            self.check_ran(root, &format!("${{{}}}", target.join(".")), at);
+        }
+        let present: Vec<Vec<String>> = self.context.iter().flat_map(proven_present).collect();
+        let null: Vec<Vec<String>> = self.context.iter().flat_map(proven_null).collect();
+        let narrow = |depth: usize, shape: &mut Option<JsonSchema>| {
+            let Some(shape) = shape else {
+                return;
+            };
+            let here = &target[..=depth];
+            if present
+                .iter()
+                .any(|p| p.len() > depth && p[..=depth] == *here)
+            {
+                strip_null(shape);
+            } else if null.iter().any(|p| here.starts_with(p)) {
+                only_null(shape);
+            }
+        };
         let mut current = visible.get(root)?.clone();
+        // A refused read says so already; one allowed to see a skipped step sees it as null.
+        if skipped
+            && (presence || self.skip_ok)
+            && let Some(shape) = &mut current
+        {
+            add_null(shape);
+        }
         narrow(0, &mut current);
         let mut walked = root.clone();
         for (depth, field) in rest.iter().enumerate() {
-            let shape = current.as_ref()?;
-            if shape.single_type() == Some("array") && field.bytes().all(|b| b.is_ascii_digit()) {
-                current = shape.items.as_deref().cloned();
-            } else if shape.single_type() == Some("array") {
-                self.problems.push(format!(
-                    "{at}: \"{walked}\" is a list, so it has no field \"{field}\"."
-                ));
-                return None;
-            } else if let Some(props) = &shape.properties {
-                if let Some(next) = props.get(field) {
-                    current = Some(next.clone());
-                } else if matches!(
-                    shape.additional_properties,
+            current = self.field_shape(current.as_ref()?, field, &walked, at);
+            narrow(depth + 1, &mut current);
+            walked.push('.');
+            walked.push_str(field);
+        }
+        current
+    }
+
+    /// The type of `field` in a value of type `shape` (an item when `shape` is a list and `field`
+    /// an index); null too when `shape` may be null, since a field of null reads nothing.
+    fn field_shape(
+        &mut self,
+        shape: &JsonSchema,
+        field: &str,
+        walked: &str,
+        at: &str,
+    ) -> Option<JsonSchema> {
+        let kinds = shape.kinds().unwrap_or_default();
+        let list = kinds.contains(&"array") && !kinds.contains(&"object");
+        let body = shape
+            .as_kind(if list { "array" } else { "object" })
+            .unwrap_or(shape);
+        let mut next = if list && field.bytes().all(|b| b.is_ascii_digit()) {
+            body.items.as_deref().cloned()
+        } else if list {
+            self.problems.push(format!(
+                "{at}: \"{walked}\" is a list, so it has no field \"{field}\"."
+            ));
+            return None;
+        } else if let Some(props) = &body.properties {
+            if let Some(next) = props.get(field) {
+                Some(next.clone())
+            } else {
+                if matches!(
+                    body.additional_properties,
                     Some(crate::schema::AdditionalProperties::Bool(false))
                 ) {
                     let keys: Vec<&str> = props.keys().map(String::as_str).collect();
@@ -1023,18 +1066,18 @@ impl<'a> WorkflowChecker<'a> {
                         "{at}: \"{walked}\" has no field \"{field}\". It has: {}.",
                         keys.join(", ")
                     ));
-                    return None;
-                } else {
-                    return None;
                 }
-            } else {
                 return None;
             }
-            narrow(depth + 1, &mut current);
-            walked.push('.');
-            walked.push_str(field);
+        } else {
+            return None;
+        };
+        if kinds.contains(&"null")
+            && let Some(next) = &mut next
+        {
+            add_null(next);
         }
-        current
+        next
     }
 
     /// Why `${root...}` reads nothing here.
