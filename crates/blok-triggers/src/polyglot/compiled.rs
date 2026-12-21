@@ -1,13 +1,14 @@
 //! Natively compiled polyglot workers (Go, Rust, Swift, C#): a generated program links every
 //! handler of the language and dispatches by handler path.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
 use blok_domain::BlokError;
 
 use super::build::{self, Job, Step, Tree, path_str, quoted, read_handler};
-use super::deps::{self, BuildDeps};
+use super::deps::{self, Wanted};
 use super::{PolyHandler, PolyLang, set_package, tool, types};
 use crate::local_worker::WorkerLaunch;
 
@@ -20,31 +21,29 @@ const SWIFT_MAIN: &str = include_str!("shims/swift_main.swift");
 const SWIFT_BLOK: &str = include_str!("shims/swift_blok.swift");
 const CSHARP_MAIN: &str = include_str!("shims/Program.cs");
 
-const GO_MOD: &str = "module blokworker\n\ngo 1.21\n";
-// The comment line is part of the build's fingerprint: it also retires caches marked fresh by a
-// build whose binary went to CARGO_TARGET_DIR.
-const RUST_MANIFEST: &str = r#"# Built with `cargo build --target-dir target`, whatever CARGO_TARGET_DIR says.
-[package]
-name = "blok-worker"
-version = "0.0.0"
-edition = "2021"
-publish = false
-
-[[bin]]
-name = "worker"
-path = "src/main.rs"
-
-[dependencies]
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["raw_value"] }
-
-[workspace]
-"#;
-
 pub(super) async fn go(
     build_dir: &Path,
     handlers: &[&PolyHandler],
 ) -> Result<WorkerLaunch, BlokError> {
+    let lang = PolyLang::Go;
+    let tree = go_tree(handlers)?;
+    let job = Job {
+        lang,
+        build_dir,
+        clean: &["handlers"],
+        artifact: build_dir.join("worker"),
+    };
+    let steps = [Step::new(tool("go"), ["build", "-o", "worker", "."])];
+    job.ensure(&tree, handlers, &steps).await?;
+    Ok(WorkerLaunch::new(
+        lang.runtime_id(),
+        job.path("worker")?,
+        Vec::<String>::new(),
+    ))
+}
+
+/// The generated Go worker: one package per handler, the `blok` package and `main.go`.
+pub(super) fn go_tree(handlers: &[&PolyHandler]) -> Result<Tree, BlokError> {
     let lang = PolyLang::Go;
     let mut tree = Tree::default();
     let mut imports = String::new();
@@ -74,7 +73,7 @@ pub(super) async fn go(
             quoted(&path_str(lang, &handler.path)?)
         );
     }
-    tree.file("go.mod", GO_MOD);
+    tree.file("go.mod", super::deps::go::GO_MOD);
     tree.file("blok/blok.go", GO_BLOK);
     tree.file(
         "main.go",
@@ -82,19 +81,7 @@ pub(super) async fn go(
             .replace("//{{IMPORTS}}", &imports)
             .replace("//{{REGISTRY}}", &registry),
     );
-    let job = Job {
-        lang,
-        build_dir,
-        clean: &["handlers"],
-        artifact: build_dir.join("worker"),
-    };
-    let steps = [Step::new(tool("go"), ["build", "-o", "worker", "."])];
-    job.ensure(&tree, handlers, &steps).await?;
-    Ok(WorkerLaunch::new(
-        lang.runtime_id(),
-        job.path("worker")?,
-        Vec::<String>::new(),
-    ))
+    Ok(tree)
 }
 
 /// Handlers are spliced in with `include!` inside one module each, so compiler errors point at the
@@ -116,7 +103,11 @@ pub(super) async fn rust(
         let _ = writeln!(registry, "    map.insert({path}, h{i}::blok_handler());");
     }
     let mut tree = Tree::default();
-    tree.file("Cargo.toml", RUST_MANIFEST);
+    tree.file(
+        "Cargo.toml",
+        super::deps::rust::manifest(&[])
+            .map_err(|why| build::error(lang, "node_build_failed", why))?,
+    );
     tree.file(
         "src/main.rs",
         RUST_MAIN
@@ -130,7 +121,7 @@ pub(super) async fn rust(
         artifact: build_dir.join("target/release/worker"),
     };
     // An explicit target dir: a CARGO_TARGET_DIR in the environment would put the fresh binary
-    // elsewhere, and the launch would run a stale one (see RUST_MANIFEST).
+    // elsewhere, and the launch would run a stale one (see deps::rust::manifest).
     let args = ["build", "--release", "--quiet", "--target-dir", "target"];
     let steps = [Step::new(tool("cargo"), args)];
     job.ensure(&tree, handlers, &steps).await?;
@@ -148,8 +139,8 @@ pub(super) async fn swift(
     handlers: &[&PolyHandler],
 ) -> Result<WorkerLaunch, BlokError> {
     let lang = PolyLang::Swift;
-    let deps = deps::for_build(lang, build_dir, handlers).await?;
-    let wanted = deps.as_ref().map_or(&[][..], |d| d.wanted.as_slice());
+    let (wanted, uses) = declared_packages(lang, handlers)?;
+    let wanted = wanted.as_slice();
     let mut tree = Tree::default();
     let mut targets = String::new();
     let mut exe_deps = Vec::new();
@@ -172,7 +163,7 @@ pub(super) async fn swift(
             source,
             &handler.path,
         );
-        targets.push_str(&swift_target(i, &handler.node_id, wanted));
+        targets.push_str(&swift_target(i, uses.get(&handler.node_id)));
         exe_deps.push(format!("\"H{i}\""));
         let _ = writeln!(imports, "import H{i}");
         let _ = writeln!(
@@ -199,7 +190,7 @@ pub(super) async fn swift(
         clean: &["Handlers", "Sources"],
         artifact: build_dir.join(".build/release/BlokWorker"),
     };
-    let steps = swift_steps(deps.as_ref(), &mut tree);
+    let steps = swift_steps(wanted);
     job.ensure(&tree, handlers, &steps).await?;
     Ok(WorkerLaunch::new(
         lang.runtime_id(),
@@ -209,9 +200,9 @@ pub(super) async fn swift(
 }
 
 /// The target of handler `i`: the `Blok` module plus the products its node declares.
-fn swift_target(i: usize, node_id: &str, wanted: &[deps::Wanted]) -> String {
+fn swift_target(i: usize, packages: Option<&BTreeMap<String, String>>) -> String {
     let target_deps: Vec<String> = std::iter::once("\"Blok\"".to_owned())
-        .chain(deps::swift::products_of(wanted, node_id))
+        .chain(packages.map(deps::swift::products).unwrap_or_default())
         .collect();
     format!(
         "        .target(name: \"H{i}\", dependencies: [{}], path: \"Handlers/H{i}\"),\n",
@@ -219,33 +210,36 @@ fn swift_target(i: usize, node_id: &str, wanted: &[deps::Wanted]) -> String {
     )
 }
 
-/// `swift build`; with packages (ADR 0042) a resolve first, only from
-/// `locks/swift/Package.resolved` (which joins the tree), downloads in the per-user cache.
-fn swift_steps(deps: Option<&BuildDeps>, tree: &mut Tree) -> Vec<Step> {
+/// `swift build`; with packages (ADR 0042) only from the `Package.resolved` the build copied
+/// from `locks/swift/`, with downloads in the per-user cache.
+fn swift_steps(wanted: &[Wanted]) -> Vec<Step> {
     let mut build: Vec<String> = ["build", "-c", "release", "--product", "BlokWorker"]
         .map(str::to_owned)
         .into();
-    let Some(deps) = deps else {
-        return vec![Step::new(tool("swift"), build)];
-    };
-    for (name, text) in &deps.locks {
-        tree.file(name.clone(), text.clone());
+    if !wanted.is_empty() {
+        build.push(deps::swift::FROZEN.to_owned());
+        build.extend(deps::swift::cache_args());
     }
-    let cache = deps::swift::cache_args();
-    let resolve = ["package".to_owned()]
-        .into_iter()
-        .chain(cache.iter().cloned())
-        .chain(["resolve".to_owned(), deps::swift::FROZEN.to_owned()])
-        .collect::<Vec<_>>();
-    build.push(deps::swift::FROZEN.to_owned());
-    build.extend(cache.iter().cloned());
-    vec![
-        Step::new(tool("swift"), resolve).hint(deps.relock_hint()),
-        Step::new(tool("swift"), build),
-    ]
+    vec![Step::new(tool("swift"), build)]
 }
 
-fn swift_manifest(targets: &str, exe_deps: &str, wanted: &[deps::Wanted]) -> String {
+/// The packages `handlers` (all of `lang`) declare, merged, and each node's own; the lock itself
+/// is checked by `Job::ensure`. The generated manifest names them, so the lock and the build agree.
+pub(super) fn declared_packages(
+    lang: PolyLang,
+    handlers: &[&PolyHandler],
+) -> Result<(Vec<Wanted>, PackagesByNode), BlokError> {
+    let owned: Vec<PolyHandler> = handlers.iter().map(|h| (*h).clone()).collect();
+    let invalid = |why| build::error(lang, "invalid_packages", why);
+    let uses = deps::uses_of(&owned).map_err(invalid)?;
+    let mut by_lang = deps::wanted(&owned, &uses).map_err(invalid)?;
+    Ok((by_lang.remove(&lang).unwrap_or_default(), uses))
+}
+
+/// `uses.packages` by node id.
+pub(super) type PackagesByNode = BTreeMap<String, BTreeMap<String, String>>;
+
+fn swift_manifest(targets: &str, exe_deps: &str, wanted: &[Wanted]) -> String {
     // Some packages (swift-collections) call libm without linking it on Linux.
     let (packages, link) = if wanted.is_empty() {
         (String::new(), String::new())
@@ -272,8 +266,8 @@ pub(super) async fn csharp(
 ) -> Result<WorkerLaunch, BlokError> {
     let lang = PolyLang::CSharp;
     let dotnet = tool("dotnet");
-    let deps = deps::for_build(lang, build_dir, handlers).await?;
-    let tfm = csharp_tfm(build_dir, &dotnet, deps.as_ref()).await?;
+    let (wanted, _) = declared_packages(lang, handlers)?;
+    let tfm = csharp_tfm(build_dir, &dotnet, !wanted.is_empty()).await?;
     let mut tree = Tree::default();
     let mut registry = String::new();
     for (i, handler) in handlers.iter().enumerate() {
@@ -291,8 +285,7 @@ pub(super) async fn csharp(
             quoted(&path_str(lang, &handler.path)?)
         );
     }
-    let wanted = deps.as_ref().map_or(&[][..], |d| d.wanted.as_slice());
-    let (props, items) = deps::csharp::project_items(wanted);
+    let (props, items) = deps::csharp::project_items(&wanted);
     tree.file(
         deps::csharp::PROJECT,
         deps::csharp::project(&tfm, &props, &items),
@@ -307,7 +300,13 @@ pub(super) async fn csharp(
         clean: &["Handlers"],
         artifact: build_dir.join("out/BlokWorker.dll"),
     };
-    let steps = csharp_steps(&dotnet, deps.as_ref(), &mut tree);
+    // With packages, `Job::ensure` has restored them from the lock (locked mode) already.
+    let build = ["build", "-c", "Release", "-o", "out", "--nologo", "-v", "q"];
+    let no_restore = (!wanted.is_empty()).then_some("--no-restore");
+    let steps = [Step::new(
+        dotnet.clone(),
+        build.into_iter().chain(no_restore),
+    )];
     job.ensure(&tree, handlers, &steps).await?;
     Ok(WorkerLaunch::new(
         lang.runtime_id(),
@@ -316,19 +315,10 @@ pub(super) async fn csharp(
     ))
 }
 
-/// The framework of the lock when there is one (a lock written with one SDK keeps building with
-/// a newer one), else the installed SDK's, else the previous build's (a host with no SDK).
-async fn csharp_tfm(
-    build_dir: &Path,
-    dotnet: &str,
-    deps: Option<&BuildDeps>,
-) -> Result<String, BlokError> {
-    let locked = deps.and_then(|d| {
-        d.locks
-            .iter()
-            .find_map(|(_, text)| deps::csharp::lock_tfm(text))
-    });
-    if let Some(tfm) = locked {
+/// The framework of the lock when there are packages (a lock written with one SDK keeps building
+/// with a newer one), else the installed SDK's, else the previous build's (a host with no SDK).
+async fn csharp_tfm(build_dir: &Path, dotnet: &str, packages: bool) -> Result<String, BlokError> {
+    if let Some(tfm) = packages.then(|| locked_tfm(build_dir)).flatten() {
         return Ok(tfm);
     }
     match dotnet_tfm(PolyLang::CSharp, build_dir, dotnet).await {
@@ -337,25 +327,14 @@ async fn csharp_tfm(
     }
 }
 
-/// `dotnet build`, after a locked restore when there are packages (their lock joins the tree).
-fn csharp_steps(dotnet: &str, deps: Option<&BuildDeps>, tree: &mut Tree) -> Vec<Step> {
-    let build = ["build", "-c", "Release", "-o", "out", "--nologo", "-v", "q"];
-    let Some(deps) = deps else {
-        return vec![Step::new(dotnet.to_owned(), build)];
-    };
-    for (name, text) in &deps.locks {
-        tree.file(name.clone(), text.clone());
-    }
-    let env = deps::csharp::env();
-    vec![
-        Step::new(
-            dotnet.to_owned(),
-            deps::csharp::RESTORE_LOCKED.iter().copied(),
-        )
-        .env(env.clone())
-        .hint(deps.relock_hint()),
-        Step::new(dotnet.to_owned(), build.into_iter().chain(["--no-restore"])).env(env),
-    ]
+/// The framework `locks/csharp/packages.lock.json` of the project of `build_dir` was resolved for.
+fn locked_tfm(build_dir: &Path) -> Option<String> {
+    let project = build_dir
+        .ancestors()
+        .find(|dir| dir.file_name().is_some_and(|name| name == ".blok"))?
+        .parent()?;
+    let lock = deps::locks_dir(project, PolyLang::CSharp).join(deps::csharp::LOCK);
+    deps::csharp::lock_tfm(&std::fs::read_to_string(lock).ok()?)
 }
 
 /// `net<major>.<minor>` of the installed SDK, so the build never needs another targeting pack.

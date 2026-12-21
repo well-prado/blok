@@ -1,37 +1,38 @@
-//! A Swift handler importing a `SwiftPM` package (`swift-collections`) through the generated
-//! `Package.swift`, locked in `locks/swift/Package.resolved` (ADR 0042). Runs with
-//! `BLOK_POLYGLOT_E2E=1` and Swift; clones from GitHub the first time.
+//! ADR 0042, Swift: a handler importing `Collections` from `swift-collections` builds only once its
+//! contract's `uses.packages` is locked (`locks/swift/Package.resolved`), runs on its worker, and a
+//! contract edited without relocking is refused again. Runs with `BLOK_POLYGLOT_E2E=1` and Swift;
+//! `BLOK_POLYGLOT_REQUIRE=swift` (or `all`) turns a skip into a failure.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-#[path = "support/deps_e2e.rs"]
+#[path = "support/deps.rs"]
 mod support;
 
 use blok_triggers::PolyLang;
-use serde_json::json;
 
 const HANDLER: &str = r#"import Collections
 
 func execute(_ input: [String: Any], _ ctx: [String: Any]) throws -> Any {
-    var queue = Deque<Int>([2, 3])
-    queue.prepend(1)
-    return ["queue": Array(queue)]
+    var queue = Deque<Character>(input["name"] as? String ?? "")
+    queue.prepend("@")
+    return ["id": String(queue)]
 }
 "#;
 
 #[tokio::test]
 async fn a_swift_handler_uses_a_locked_swiftpm_package() {
-    support::run(support::Case {
+    support::prove(support::Case {
         lang: PolyLang::Swift,
-        file: "demo.swift",
+        file: "greet.swift",
         source: HANDLER,
+        probe: ("swift", "--version"),
         package: (
             "https://github.com/apple/swift-collections",
             "1.1.4 Collections",
+            "1.1.3 Collections",
         ),
-        other_version: "1.1.3 Collections",
-        lock: "Package.resolved",
-        probe: ("swift", "--version"),
-        expect: json!({ "queue": [1, 2, 3] }),
+        lock_files: &["Package.resolved"],
+        input: "blok",
+        expected: "@blok",
     })
     .await;
 }

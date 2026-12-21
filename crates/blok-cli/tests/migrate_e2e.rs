@@ -145,7 +145,7 @@ INSERT INTO blok_teams VALUES ('team_1', 'a-1', 'A', 'usr_1', 't');
 INSERT INTO blok_team_members VALUES ('team_1', 'usr_1', 'owner', 't');
 ";
 
-/// ADR 0042 / BLOK-58: an app whose 2.x block handlers created their tables (and has rows) runs
+/// ADR 0044 / BLOK-58: an app whose 2.x block handlers created their tables (and has rows) runs
 /// `upgrade block`, which adds each block's migration after the app's own; `migrate up` applies
 /// them and every row is still there.
 #[tokio::test]
@@ -191,8 +191,15 @@ async fn upgrading_2x_blocks_adds_their_migrations_and_keeps_every_row() {
         assert!(out.contains(&format!("_blok_{slug}.sql")), "{out}");
     }
     let up = cli(&dir, &["migrate", "up", "--db", &db]).await.unwrap();
-    for (n, slug) in blocks.iter().enumerate() {
-        let file = format!("{:04}_blok_{slug}.sql", n + 2);
+    let shipped = [
+        "blok_billing",
+        "blok_notifications",
+        "blok_notifications_2",
+        "blok_webhooks",
+        "blok_teams",
+    ];
+    for (n, name) in shipped.iter().enumerate() {
+        let file = format!("{:04}_{name}.sql", n + 2);
         assert!(dir.join("migrations").join(&file).exists(), "{file}");
         assert!(up.contains(&file), "{up}");
     }
@@ -207,6 +214,57 @@ async fn upgrading_2x_blocks_adds_their_migrations_and_keeps_every_row() {
     }
     let members = query(&db, "SELECT user_id, role FROM blok_team_members").await;
     assert_eq!(members, json!([{ "user_id": "usr_1", "role": "owner" }]));
+    if let Some((dsn, drop)) = drop_schema {
+        query(&dsn, &drop).await;
+    }
+}
+
+/// `@blok/notifications` 3.0.0 to 4 on a database with 3.x rows: `upgrade block` adds only the
+/// second migration, `migrate up` applies it, every 3.x row stays and the 4.x tables are there.
+#[tokio::test]
+async fn upgrading_notifications_3_to_4_keeps_every_row() {
+    const V3: [&str; 5] = [
+        "migrations/blok_notifications.sql",
+        "nodes/v1/notifications/dispatch/dispatch.contract.json",
+        "nodes/v1/notifications/dispatch/dispatch.mjs",
+        "nodes/v1/notifications/dispatch/dispatch.test.json",
+        "workflows/v1/notifications/send/send.json",
+    ];
+    let dir = project("notif-3to4");
+    let (db, drop_schema) = database(&dir, "notif3to4").await;
+    let current = blok_registry::find_builtin_block("notifications").unwrap();
+    let mut v3 = current.clone();
+    v3.version = "3.0.0".to_owned();
+    v3.files.retain(|f| V3.contains(&f.relative_path.as_str()));
+    blok_registry::add_block(&dir, &v3, "sql", false).unwrap();
+    cli(&dir, &["migrate", "up", "--db", &db]).await.unwrap();
+    let store = SqlStore::connect(&db).await.unwrap();
+    let st = SqlStatement {
+        sql: "INSERT INTO blok_notifications VALUES ('n_1', 'usr_1', 'oi', 'sql', 1, 't')"
+            .to_owned(),
+        params: Vec::new(),
+        expect: None,
+    };
+    store.run(&[st]).await.unwrap();
+    store.close().await;
+
+    let out = cli(&dir, &["upgrade", "block", "@blok/notifications"])
+        .await
+        .unwrap();
+    assert!(out.contains("_blok_notifications_2.sql"), "{out}");
+    let up = cli(&dir, &["migrate", "up", "--db", &db]).await.unwrap();
+    assert!(up.contains("_blok_notifications_2.sql"), "{up}");
+    assert!(!up.contains("_blok_notifications.sql"), "{up}");
+    let rows = query(&db, "SELECT id, recipient FROM blok_notifications").await;
+    assert_eq!(rows, json!([{ "id": "n_1", "recipient": "usr_1" }]));
+    for table in [
+        "blok_notification_messages",
+        "blok_notification_deliveries",
+        "blok_notification_preferences",
+    ] {
+        let rows = query(&db, &format!("SELECT COUNT(*) AS n FROM {table}")).await;
+        assert_eq!(rows, json!([{ "n": 0 }]), "{table}");
+    }
     if let Some((dsn, drop)) = drop_schema {
         query(&dsn, &drop).await;
     }

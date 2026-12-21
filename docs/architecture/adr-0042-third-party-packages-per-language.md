@@ -183,33 +183,74 @@ without relocking fails `blokctl check`.
 3. Should `blokctl check` refuse packages whose license is not on an allow-list (as `cargo-deny`
    does for BLOK itself), or only report them in `doctor`?
 
+## Implementation notes: shared core (BLOK-156)
+
+- `crates/blok-triggers/src/polyglot/deps/mod.rs` holds the `DepsBackend` trait each language
+  implements and `backend(lang)`, its registry. `uses_of` reads `uses.packages` from the contract
+  beside each handler (so a build sees a contract edit), `wanted` merges them per language and
+  refuses one package at two versions, naming both nodes.
+- `locks/<slug>/` holds the tool's own lock files plus `packages.json`, the packages that lock was
+  resolved for. A lock is fresh when `packages.json` equals the contracts' packages and every lock
+  file is there (Java and Kotlin share `locks/jvm/`, so for them a superset is fresh).
+  `blokctl check` reports any other state, and a leftover `locks/<slug>/` with no packages.
+- `blokctl deps lock` resolves in `.blok/deps/<slug>/`, never in the build directory a running
+  worker uses. `Job::ensure` (compiled languages) asks `deps::Plan::for_build` first: no packages,
+  no change; otherwise the stale-lock check (relock under `blokctl dev`, `deps_not_locked`
+  elsewhere), the lock digest mixed into the build fingerprint, then after writing the tree:
+  `write_manifest`, the lock files copied over it (the lock wins), `install_frozen`, and every
+  build step run with the backend's `cache_env`. A language with no build step calls
+  `Plan::for_build`/`apply` itself.
+- Dev hot reload: a language's generation also keeps the contracts' `uses.packages`, so a contract
+  edit that changes them rebuilds (and relocks) that language only.
+- `deploy init`: each compiled language's build stage runs `ENV BLOK_DEPS_CACHE=/root/.cache/blok/deps`,
+  `COPY blok.json locks* /app/locks/` (always valid; `blok.json` is removed again) and, when
+  `locks/<slug>/` exists, the backend's `docker_install`, all before `COPY . .`.
+- `blokctl deps add` without a version asks the backend's `latest` (a default trait method that
+  answers "give the version" until a language implements it).
+- `scripts/deploy-image-e2e`: `handlers/<lang>.packages.json` goes into that node's
+  `uses.packages`, the script runs `blokctl deps lock`, and `handlers/<lang>.expect` is the
+  `package` value the route must answer.
+
+## Implementation notes: Go
+
+- Names are module paths (a dot in the first element), versions exact (`1.6.0` or `v1.6.0`).
+- The generated `go.mod` requires each module at its version; `deps lock` writes the whole Go
+  worker tree, runs `go mod tidy` and refuses a module the handlers import that no contract
+  declares. The lock is the tidied `go.mod` and `go.sum`; builds run `go mod download` and then
+  `go build` (read-only module mode), with `GOMODCACHE=~/.cache/blok/deps/go`.
+
+## Implementation notes: Rust
+
+- Names are crate names; the version is a Cargo requirement, optionally followed by
+  `features=a,b`. `serde` and `serde_json` are always there for the shim; declaring them adds
+  features or changes the requirement.
+- The lock is the generated `Cargo.toml` and `Cargo.lock` (`cargo generate-lockfile`); builds run
+  `cargo fetch --locked`, with `CARGO_HOME=~/.cache/blok/deps/rust` (a registry configured in
+  `~/.cargo/config.toml` is not read there; set it in the cache's own `config.toml`).
+
 ## Implementation notes: C#, Dart and Swift (BLOK-158)
 
-- **C#.** `uses.packages` entries are `PackageReference` items of the generated
-  `BlokWorker.csproj`, which sets `RestorePackagesWithLockFile`. The build runs `dotnet restore
-  --locked-mode` (`NUGET_PACKAGES=~/.cache/blok/deps/csharp/packages`) and then `dotnet build
-  --no-restore`. The worker targets the framework recorded in `packages.lock.json` (the SDK's own
-  when there is no lock) and sets `RollForward=LatestMajor`, so a lock made with .NET 9 builds with
-  the image's .NET 10 SDK and runs on its runtime; relock to move the framework.
-- **Dart.** Without packages the worker keeps its written `package_config.json` and never runs
-  `pub`. With packages, the build writes `pubspec.yaml` (the worker's `blok` package as a path
-  dependency, then each package with its constraint) and runs `dart pub get --enforce-lockfile`
-  (`PUB_CACHE=~/.cache/blok/deps/dart`) before `dart compile exe`.
-- **Swift.** The contract value is `"<exact version> <product> [<product>...]"`. Each URL becomes
-  `.package(url:exact:)`; each handler's target depends on the products its own node names (by the
-  package identity, the URL's last segment without `.git`), so a handler cannot import a package
-  its contract leaves out. The build runs `swift package resolve --force-resolved-versions`, then
-  `swift build --force-resolved-versions` with `--cache-path ~/.cache/blok/deps/swift`. The
-  executable links `libm` on Linux when packages are present (swift-collections calls `ceil`
-  without linking it). SwiftPM links package products statically, so the image still copies only
-  the binary and the Swift runtime libraries.
-- **No lock yet.** The first build of a language whose nodes declare packages and that has no
-  `locks/<lang>/` resolves once (as `blokctl deps lock`) and writes the lock there; commit it.
-  A stale lock fails the frozen install with the native tool's message, after "run `blokctl deps
-  lock --lang <lang>`". `blokctl build --out` copies `locks/<lang>/` with the worker, so an image
-  stage that resolved still serves with the lock that fingerprints its build.
-- **Tests.** `crates/blok-triggers/tests/polyglot_deps_{csharp,dart,swift}.rs` (with
-  `BLOK_POLYGLOT_E2E=1`) build a handler that imports `Humanizer.Core`, `collection` and
-  `swift-collections`, call it, check the second build is cached, and check a contract edited to
-  another version fails until relocked. The deploy image test (`scripts/deploy-image-e2e`) gives
-  the C#, Dart and Swift nodes those packages with committed locks (the C# one made with .NET 9).
+- **C#.** Names are `NuGet` ids, versions a `NuGet` version or range. The generated
+  `BlokWorker.csproj` lists them as `PackageReference`s with `RestorePackagesWithLockFile`; the
+  lock is `packages.lock.json` (`dotnet restore --force-evaluate`). Builds run `dotnet restore
+  --locked-mode` and `dotnet build --no-restore` with `NUGET_PACKAGES=~/.cache/blok/deps/csharp/packages`.
+  The worker targets the framework recorded in the lock (the SDK's own when it has none) and sets
+  `RollForward=LatestMajor`, so a lock made with .NET 9 builds with the image's .NET 10 SDK and runs
+  on its runtime; relock to move the framework.
+- **Dart.** Names are pub names, versions pub constraints. Without packages the worker keeps its
+  written `package_config.json` and never runs `pub`. With packages, `pubspec.yaml` has the worker's
+  `blok` package as a path dependency plus each package; the lock is `pubspec.lock` (`dart pub
+  get`), and builds run `dart pub get --enforce-lockfile` (`PUB_CACHE=~/.cache/blok/deps/dart`)
+  before `dart compile exe`.
+- **Swift.** The name is the package URL; the value is `"<exact version> <product> [<product>...]"`.
+  Each URL becomes `.package(url:exact:)`, and each handler's target depends on the products its
+  own node names (by the package identity, the URL's last segment without `.git`), so a handler
+  cannot import a package its contract leaves out. Two nodes that share a package give the same
+  value (one version per app). The lock is `Package.resolved` (`swift package resolve`); builds run
+  `swift package resolve` and `swift build` with `--force-resolved-versions` and `--cache-path
+  ~/.cache/blok/deps/swift`. The executable links `libm` on Linux when packages are present
+  (swift-collections calls `ceil` without linking it).
+- C# and Swift write the whole project in the worker tree (`write_manifest` writes one only in
+  `deps lock`'s folder, where none exists), since its targets and framework come from the build.
+  None of the three can install from the lock alone, so their `docker_install` is `true` and the
+  stage's `blokctl build` downloads into the same cache.

@@ -1,4 +1,4 @@
-// audit/seal@1 (@blok/audit, ADR 0042): records the head of each stream that grew since its last seal
+// audit/seal@1 (@blok/audit, ADR 0044): records the head of each stream that grew since its last seal
 // (cron-friendly: run it every few minutes). Before sealing, it rechecks the events since the last
 // seal, from that sealed event on, so a seal never blesses a chain that was already edited: such a
 // stream is left unsealed and named in `refused`. Two replicas sealing at once write one seal (the

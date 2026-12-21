@@ -1,4 +1,4 @@
-// The audit chain of @blok/audit (ADR 0042), shared by audit/append@1, audit/seal@1 and audit/verify@1
+// The audit chain of @blok/audit (ADR 0044), shared by audit/append@1, audit/seal@1 and audit/verify@1
 // so all three encode an event alike. Generalised from HybridPay's ledger chain, without its payment rules.
 //
 // Per stream, event n carries prev_hash = hash of event n-1 (64 zeros for n = 1) and

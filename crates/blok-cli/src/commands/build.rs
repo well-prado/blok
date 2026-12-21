@@ -9,14 +9,12 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use blok_domain::BlokError;
-use blok_triggers::polyglot::deps::lock_dir;
 use blok_triggers::{PolyLang, PolyglotWorkers, poly_build_dir};
 
 use crate::commands::engine_loader::{discover_polyglot_handlers, polyglot_failure};
 use crate::project::{BlokProjectConfig, cli_io};
 
-const REMEDIATION: &str =
-    "Fix the handler or install the toolchain named above, then re-run `blokctl build`.";
+const REMEDIATION: &str = "Fix the handler, install the toolchain or run `blokctl deps lock`, as named above, then re-run `blokctl build`.";
 
 /// Builds the worker of every polyglot language with handlers (or only `langs`) and, with `out`,
 /// copies what each worker needs at run time to `<out>/.blok/build/<lang>/`. Fails, naming the
@@ -121,11 +119,6 @@ fn export_prebuilt(project_dir: &Path, langs: &[PolyLang], out: &Path) -> Result
             for rel in lang.runtime_files() {
                 copy_tree(&src.join(rel), &dst.join(rel))?;
             }
-        }
-        // A lock this build wrote (none was committed) goes with the worker it fingerprints.
-        let locks = lock_dir(project_dir, *lang);
-        if locks.is_dir() {
-            copy_tree(&locks, &lock_dir(out, *lang))?;
         }
     }
     Ok(())

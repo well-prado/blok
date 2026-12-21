@@ -1,4 +1,4 @@
-// ledger/hold@1 (@blok/ledger, ADR 0042 §3): reserves an amount on an account without moving it.
+// ledger/hold@1 (@blok/ledger, ADR 0044 §3): reserves an amount on an account without moving it.
 // An open hold counts against the account's available balance (ledger/balance@1) until
 // ledger/release@1 releases or captures it, or it expires. One ctx.sql list (one transaction):
 // 1. the hold, by its unique idempotency key (`expect` 1: a key already used stops the list);

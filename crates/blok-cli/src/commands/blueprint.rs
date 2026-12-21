@@ -16,6 +16,7 @@ use blok_registry::{BlokLockfile, LockedConnector, compute_digest, find_builtin_
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::commands::blueprint_pages::write_pages;
 use crate::commands::blueprint_resources::{Resource, validate_resources, write_resources};
 use crate::commands::catalog::{
     catalog_blueprint, catalog_blueprints, cmd_add_connector, cmd_add_recipe,
@@ -315,6 +316,9 @@ fn add_parts(dir: &Path, bp: &Blueprint, from: Option<&str>) -> Result<String, B
     }
     if bp.spa {
         out.push_str(&cmd_add_spa(dir, false)?);
+        if bp.blocks.iter().any(|b| block_adapter(b).0 == "@blok/auth") {
+            out.push_str(&write_pages(dir, &bp.name, &bp.resources)?);
+        }
     }
     Ok(out)
 }

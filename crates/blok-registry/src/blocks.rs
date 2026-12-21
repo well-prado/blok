@@ -1,4 +1,4 @@
-//! Official modular block catalog (11 ejectable source blocks).
+//! Official modular block catalog (12 ejectable source blocks).
 //!
 //! Each block ejects clean, 100% editable JSON workflows + node contracts passing `blokctl check`
 //! and `OpenAPI` 3.1 generation out of the box.
@@ -19,12 +19,12 @@ use crate::block_handlers::{
 use crate::block_sql as sql;
 use crate::layer2::{BlockFile, BlockTemplate};
 
-/// Built-in modular block catalog (11 official blocks).
+/// Built-in modular block catalog (12 official blocks).
 pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
     vec![
         auth_block_template("3.0.0"),
         billing_block_template("3.0.0"),
-        notifications_block_template("3.0.0"),
+        notifications_block_template("4.0.0"),
         storage_block_template("1.1.0"),
         queue_block_template("2.2.0"),
         mail_block_template("1.1.0"),
@@ -33,6 +33,7 @@ pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
         ledger_block_template("1.0.0"),
         audit_block_template("1.0.0"),
         flags_block_template("1.0.0"),
+        privacy_block_template("1.0.0"),
     ]
 }
 
@@ -49,8 +50,6 @@ pub fn find_builtin_block(query: &str) -> Option<BlockTemplate> {
 mod tests_of {
     pub const SQL_INVOICE: &str =
         include_str!("../blocks/billing/nodes/v1/billing/record-invoice/record-invoice.test.json");
-    pub const SQL_DISPATCH: &str =
-        include_str!("../blocks/notifications/nodes/v1/notifications/dispatch/dispatch.test.json");
     pub const SQL_ENQUEUE: &str =
         include_str!("../blocks/queue/nodes/v1/queue/enqueue/enqueue.test.json");
     pub const SQL_DELIVER: &str =
@@ -115,7 +114,7 @@ fn data_block(
     template
 }
 
-/// The `@blok/auth` sources as an app gets them (`blocks/auth/`, ADR 0042): `(path, content)`.
+/// The `@blok/auth` sources as an app gets them (`blocks/auth/`, ADR 0044): `(path, content)`.
 macro_rules! auth_files {
     ($($path:literal),* $(,)?) => {
         &[$(($path, include_str!(concat!("../blocks/auth/", $path)))),*]
@@ -311,54 +310,93 @@ fn billing_block_template(version: &str) -> BlockTemplate {
     )
 }
 
+/// The `@blok/notifications` sources as an app gets them (`blocks/notifications/`): `(path, content)`.
+macro_rules! notif_files {
+    ($($path:literal),* $(,)?) => {
+        &[$(($path, include_str!(concat!("../blocks/notifications/", $path)))),*]
+    };
+}
+
+/// What `@blok/notifications` 4 ejects with `sql`: the 3.x dispatcher and route (kept for apps
+/// that call them), sending by preferences, the inbox and the per-channel delivery workflows.
+const NOTIF_FILES: &[(&str, &str)] = notif_files![
+    "migrations/blok_notifications.sql",
+    "migrations/blok_notifications_2.sql",
+    "nodes/v1/notifications/dispatch/dispatch.contract.json",
+    "nodes/v1/notifications/dispatch/dispatch.mjs",
+    "nodes/v1/notifications/dispatch/dispatch.test.json",
+    "nodes/v1/notifications/lib/module.json",
+    "nodes/v1/notifications/lib/lib.mjs",
+    "nodes/v1/notifications/send/send.contract.json",
+    "nodes/v1/notifications/send/send.mjs",
+    "nodes/v1/notifications/send/send.test.json",
+    "nodes/v1/notifications/preferences/preferences.contract.json",
+    "nodes/v1/notifications/preferences/preferences.mjs",
+    "nodes/v1/notifications/preferences/preferences.test.json",
+    "nodes/v1/notifications/inbox/inbox.contract.json",
+    "nodes/v1/notifications/inbox/inbox.mjs",
+    "nodes/v1/notifications/inbox/inbox.test.json",
+    "nodes/v1/notifications/record-delivery/record-delivery.contract.json",
+    "nodes/v1/notifications/record-delivery/record-delivery.mjs",
+    "nodes/v1/notifications/record-delivery/record-delivery.test.json",
+    "workflows/v1/notifications/send/send.json",
+    "workflows/v1/notifications/notify/notify.json",
+    "workflows/v1/notifications/deliver-email/deliver-email.json",
+    "workflows/v1/notifications/deliver-sms/deliver-sms.json",
+    "workflows/v1/notifications/deliver-push/deliver-push.json",
+    "workflows/v1/notifications/deliver-chat/deliver-chat.json",
+    "workflows/v1/notifications/inbox/inbox.json",
+    "workflows/v1/notifications/read/read.json",
+    "workflows/v1/notifications/preferences/preferences.json",
+    "workflows/v1/notifications/preferences-set/preferences-set.json",
+    "workflows/v1/notifications/defaults-set/defaults-set.json",
+    "templates/notifications/email.txt",
+    "templates/notifications/sms.txt",
+    "templates/notifications/push.txt",
+    "templates/notifications/chat.txt",
+];
+
+/// The `memory` adapter keeps the 3.x files (a SQLite file of its own, the dispatcher and its
+/// route): every file only the project database can serve is left out.
+fn notifications_memory_files() -> Vec<(&'static str, &'static str)> {
+    let memory: [(&str, &str); 4] = [
+        (
+            "nodes/v1/notifications/dispatch/dispatch.contract.json",
+            NOTIF_DISPATCH_CONTRACT,
+        ),
+        (
+            "nodes/v1/notifications/dispatch/dispatch.mjs",
+            NOTIF_DISPATCH_HANDLER,
+        ),
+        (
+            "nodes/v1/notifications/dispatch/dispatch.test.json",
+            tests_of::MEM_DISPATCH,
+        ),
+        (
+            "workflows/v1/notifications/send/send.json",
+            NOTIF_SEND_WORKFLOW,
+        ),
+    ];
+    NOTIF_FILES
+        .iter()
+        .map(|(path, _)| {
+            let kept = memory.iter().find(|(p, _)| p == path);
+            (*path, kept.map_or("", |(_, content)| *content))
+        })
+        .collect()
+}
+
 fn notifications_block_template(version: &str) -> BlockTemplate {
     data_block(
         (
             "@blok/notifications",
             "notifications",
             version,
-            "Multi-channel notification modular block: email, webhook, and in-app delivery.",
+            "Notifications by user preference: notifications/send@1 picks the channels each user accepted per type (in-app, e-mail, SMS, push, chat), the in-app inbox, preferences and app defaults; the app wires each channel's provider in workflows/notifications/deliver-<channel>@1.",
         ),
         &["memory", "sql"],
-        &[
-            (
-                "nodes/v1/notifications/dispatch/dispatch.contract.json",
-                sql::NOTIF_DISPATCH_CONTRACT,
-            ),
-            (
-                "nodes/v1/notifications/dispatch/dispatch.mjs",
-                sql::NOTIF_DISPATCH_HANDLER,
-            ),
-            (
-                "nodes/v1/notifications/dispatch/dispatch.test.json",
-                tests_of::SQL_DISPATCH,
-            ),
-            (
-                "workflows/v1/notifications/send/send.json",
-                sql::NOTIF_SEND_WORKFLOW,
-            ),
-            ("migrations/blok_notifications.sql", sql::NOTIF_MIGRATION),
-        ],
-        &[
-            (
-                "nodes/v1/notifications/dispatch/dispatch.contract.json",
-                NOTIF_DISPATCH_CONTRACT,
-            ),
-            (
-                "nodes/v1/notifications/dispatch/dispatch.mjs",
-                NOTIF_DISPATCH_HANDLER,
-            ),
-            (
-                "nodes/v1/notifications/dispatch/dispatch.test.json",
-                tests_of::MEM_DISPATCH,
-            ),
-            (
-                "workflows/v1/notifications/send/send.json",
-                NOTIF_SEND_WORKFLOW,
-            ),
-            // `memory` keeps its own SQLite file: no migration.
-            ("migrations/blok_notifications.sql", ""),
-        ],
+        NOTIF_FILES,
+        &notifications_memory_files(),
     )
 }
 
@@ -550,7 +588,7 @@ fn teams_block_template(version: &str) -> BlockTemplate {
     )
 }
 
-/// `@blok/ledger` (ADR 0042 §3): its ejected tree lives as real files under `blocks/ledger/`.
+/// `@blok/ledger` (ADR 0044 §3): its ejected tree lives as real files under `blocks/ledger/`.
 macro_rules! ledger_files {
     ($($path:literal),* $(,)?) => {
         &[$(($path, include_str!(concat!("../blocks/ledger/", $path)))),*]
@@ -594,7 +632,7 @@ fn ledger_block_template(version: &str) -> BlockTemplate {
     )
 }
 
-/// `@blok/audit` (ADR 0042): an append-only, hash-chained audit trail. Its sources are the files
+/// `@blok/audit` (ADR 0044): an append-only, hash-chained audit trail. Its sources are the files
 /// under `blocks/audit/`, the tree the app gets; its table is a migration, never DDL in a handler.
 fn audit_block_template(version: &str) -> BlockTemplate {
     macro_rules! audit_files {
@@ -632,7 +670,7 @@ fn audit_block_template(version: &str) -> BlockTemplate {
     )
 }
 
-/// `@blok/flags` (ADR 0042): feature flags in the project database, per subject, team, attribute
+/// `@blok/flags` (ADR 0044): feature flags in the project database, per subject, team, attribute
 /// and stable percentage. Its sources are the files under `blocks/flags/`, the tree the app gets.
 fn flags_block_template(version: &str) -> BlockTemplate {
     macro_rules! flags_file {
@@ -661,6 +699,44 @@ fn flags_block_template(version: &str) -> BlockTemplate {
             flags_file!("workflows/v1/flags/set/set.json"),
             flags_file!("workflows/v1/flags/list/list.json"),
         ],
+    )
+}
+
+/// `@blok/privacy` (BLOK-85): LGPD/GDPR data-subject rights. Consents are insert-only history;
+/// export and erasure follow the app's privacy map, the table `blok_privacy_map` its own
+/// migrations fill (identifiers only from there, checked and quoted; values bound). Its erase and
+/// export workflows append to `@blok/audit`.
+fn privacy_block_template(version: &str) -> BlockTemplate {
+    macro_rules! privacy_files {
+        ($($path:literal),* $(,)?) => {
+            [$(($path, include_str!(concat!("../blocks/privacy/", $path)))),*]
+        };
+    }
+    let files = privacy_files![
+        "migrations/blok_privacy.sql",
+        "lib/privacy/module.json",
+        "lib/privacy/map.mjs",
+        "nodes/v1/privacy/consent-record/consent-record.contract.json",
+        "nodes/v1/privacy/consent-record/consent-record.mjs",
+        "nodes/v1/privacy/consent-record/consent-record.test.json",
+        "nodes/v1/privacy/export/export.contract.json",
+        "nodes/v1/privacy/export/export.mjs",
+        "nodes/v1/privacy/export/export.test.json",
+        "nodes/v1/privacy/erase/erase.contract.json",
+        "nodes/v1/privacy/erase/erase.mjs",
+        "nodes/v1/privacy/erase/erase.test.json",
+        "workflows/v1/privacy/consent/consent.json",
+        "workflows/v1/privacy/export/export.json",
+        "workflows/v1/privacy/export-subject/export-subject.json",
+        "workflows/v1/privacy/erase/erase.json",
+    ];
+    block(
+        "@blok/privacy",
+        "privacy",
+        version,
+        "LGPD/GDPR data-subject rights: consent history, export and erasure (delete, anonymize or keep) from the app's privacy map, each erasure receipted and audited (needs @blok/audit).",
+        &["sql", "drizzle"],
+        &files,
     )
 }
 
@@ -1267,9 +1343,10 @@ mod tests {
                 }
             }
         }
-        // sql + drizzle: auth 13 nodes x2; sql: billing, notifications, webhooks; sql + nats: queue x2;
-        // sql + drizzle: teams x2; ledger 5 nodes x2; audit 4 nodes x2; flags 3 nodes x2.
-        assert_eq!(host_sql_variants, 26 + 3 + 2 + 2 + 10 + 8 + 6);
+        // sql + drizzle: auth 13 nodes x2; sql: billing, webhooks; notifications 5 nodes;
+        // sql + nats: queue x2; sql + drizzle: teams x2; ledger 5 nodes x2; audit 4 nodes x2;
+        // flags 3 nodes x2; privacy 3 nodes x2.
+        assert_eq!(host_sql_variants, 26 + 2 + 5 + 2 + 2 + 10 + 8 + 6 + 6);
     }
 
     #[test]
@@ -1406,7 +1483,7 @@ mod tests {
         }
     }
 
-    /// The blocks whose `sql` handlers take their tables from an ejected migration (ADR 0042).
+    /// The blocks whose `sql` handlers take their tables from an ejected migration (ADR 0044).
     /// `@blok/auth` joins once its handlers stop creating their own.
     const MIGRATED: [(&str, &str); 4] = [
         ("billing", "blok_invoices"),
@@ -1430,6 +1507,16 @@ mod tests {
             .collect()
     }
 
+    /// The migrations a block ejects with `adapter`, in order (`blok_<slug>.sql`, then later ones).
+    fn block_migrations(block: &BlockTemplate, adapter: &str) -> Vec<(String, String)> {
+        block
+            .files_for(adapter)
+            .into_iter()
+            .filter(|f| f.relative_path.starts_with("migrations/blok_"))
+            .map(|f| (f.relative_path, f.content))
+            .collect()
+    }
+
     /// BLOK-58: no `sql` handler of a migrated block runs DDL; every table it writes comes from
     /// the migration it ejects, which only creates (`IF NOT EXISTS`, so 2.x tables keep their
     /// rows). `memory` ejects no migration: it keeps its own SQLite file.
@@ -1437,26 +1524,29 @@ mod tests {
     fn migrated_blocks_eject_their_tables_and_handlers_run_no_ddl() {
         for (slug, table) in MIGRATED {
             let block = find_builtin_block(slug).unwrap();
-            assert!(block.version.starts_with("3."), "{slug} {}", block.version);
+            let major: u32 = block.version.split('.').next().unwrap().parse().unwrap();
+            assert!(major >= 3, "{slug} {}", block.version);
             let migration_path = format!("migrations/blok_{slug}.sql");
             for adapter in &block.supported_adapters {
-                let files = block.files_for(adapter);
-                let migration = files.iter().find(|f| f.relative_path == migration_path);
+                let migrations = block_migrations(&block, adapter);
                 if adapter == "memory" {
-                    assert!(migration.is_none(), "{slug} memory ejects {migration_path}");
+                    assert!(migrations.is_empty(), "{slug} memory ejects {migrations:?}");
                     continue;
                 }
-                let migration = migration.unwrap().content.as_str();
-                let created = tables_after(migration, "CREATE TABLE IF NOT EXISTS");
-                assert!(created.contains(table), "{slug}: {created:?}");
-                assert_eq!(
-                    migration.matches("CREATE ").count(),
-                    migration.matches(" IF NOT EXISTS ").count(),
-                    "{slug}: every CREATE is IF NOT EXISTS"
-                );
-                for verb in ["DROP ", "ALTER ", "DELETE ", "UPDATE ", "INSERT "] {
-                    assert!(!migration.contains(verb), "{slug} migration runs {verb}");
+                assert_eq!(migrations[0].0, migration_path, "{slug}");
+                let mut created = BTreeSet::new();
+                for (path, migration) in &migrations {
+                    created.extend(tables_after(migration, "CREATE TABLE IF NOT EXISTS"));
+                    assert_eq!(
+                        migration.matches("CREATE ").count(),
+                        migration.matches(" IF NOT EXISTS ").count(),
+                        "{path}: every CREATE is IF NOT EXISTS"
+                    );
+                    for verb in ["DROP ", "ALTER ", "DELETE ", "UPDATE ", "INSERT "] {
+                        assert!(!migration.contains(verb), "{path} runs {verb}");
+                    }
                 }
+                assert!(created.contains(table), "{slug}: {created:?}");
                 for (path, handler) in rendered(&block, adapter, ".mjs") {
                     for ddl in ["CREATE ", "ALTER ", "DROP ", "ensureSchema"] {
                         assert!(!handler.contains(ddl), "{path} ({adapter}) runs {ddl}");
@@ -1471,9 +1561,9 @@ mod tests {
         }
     }
 
-    /// An app on a 2.x block (no migration) upgrades to 3: the migration is added with the next
-    /// free number after the app's own, every other file is unchanged, and a second upgrade
-    /// keeps the (maybe applied) migration as it is.
+    /// An app on a 2.x block (no migration) upgrades: every migration of the block is added, in
+    /// order, with the next free numbers after the app's own, every other file is unchanged, and
+    /// a second upgrade keeps the (maybe applied) migrations as they are.
     #[test]
     fn upgrading_a_2x_block_adds_its_migration_after_the_apps_own() {
         for (slug, _) in MIGRATED {
@@ -1483,12 +1573,14 @@ mod tests {
             std::fs::create_dir_all(dir.join("migrations")).unwrap();
             std::fs::write(dir.join("migrations/0001_app.sql"), "SELECT 1;\n").unwrap();
             let current = find_builtin_block(slug).unwrap();
-            let migration_path = format!("migrations/blok_{slug}.sql");
+            let shipped = block_migrations(&current, "sql");
             let mut legacy = current.clone();
             legacy.version = "2.2.0".to_owned();
-            legacy.files.retain(|f| f.relative_path != migration_path);
+            legacy
+                .files
+                .retain(|f| !f.relative_path.starts_with("migrations/blok_"));
             for files in legacy.adapter_files.values_mut() {
-                files.retain(|f| f.relative_path != migration_path);
+                files.retain(|f| !f.relative_path.starts_with("migrations/blok_"));
             }
             add_block(&dir, &legacy, "sql", false).unwrap();
             assert!(
@@ -1498,26 +1590,98 @@ mod tests {
 
             let report = upgrade_block(&dir, slug, &current).unwrap();
             assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
-            let placed = format!("migrations/0002_blok_{slug}.sql");
-            assert!(report.added.contains(&placed), "{:?}", report.added);
-            let ejected = std::fs::read_to_string(dir.join(&placed)).unwrap();
-            assert_eq!(ejected, file(&current, "sql", &migration_path));
-
-            std::fs::write(dir.join(&placed), "-- applied\n").unwrap();
+            let mut placed = Vec::new();
+            for (n, (path, content)) in shipped.iter().enumerate() {
+                let name = path.trim_start_matches("migrations/");
+                let at = format!("migrations/{:04}_{name}", n + 2);
+                assert!(report.added.contains(&at), "{at} {:?}", report.added);
+                let ejected = std::fs::read_to_string(dir.join(&at)).unwrap();
+                assert_eq!(&ejected, content, "{at}");
+                std::fs::write(dir.join(&at), "-- applied\n").unwrap();
+                placed.push(at);
+            }
             upgrade_block(&dir, slug, &current).unwrap();
-            let kept = std::fs::read_to_string(dir.join(&placed)).unwrap();
-            assert_eq!(
-                kept, "-- applied\n",
-                "{slug}: an ejected migration is never rewritten"
-            );
+            for at in &placed {
+                let kept = std::fs::read_to_string(dir.join(at)).unwrap();
+                assert_eq!(
+                    kept, "-- applied\n",
+                    "{at}: an ejected migration is never rewritten"
+                );
+            }
             let migrations = std::fs::read_dir(dir.join("migrations")).unwrap().count();
-            assert_eq!(migrations, 2, "{slug}");
+            assert_eq!(migrations, 1 + shipped.len(), "{slug}");
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
 
+    /// `@blok/notifications` 3.0.0 to 4: the 3.x dispatcher, its route and its migration stay as
+    /// they were (an app calling `POST /notifications/send` keeps working), the new tables come in
+    /// a second migration numbered after the first, and `memory` keeps only the 3.x files.
+    #[test]
+    fn notifications_4_upgrades_3_without_touching_its_files() {
+        const V3: [&str; 5] = [
+            "migrations/blok_notifications.sql",
+            "nodes/v1/notifications/dispatch/dispatch.contract.json",
+            "nodes/v1/notifications/dispatch/dispatch.mjs",
+            "nodes/v1/notifications/dispatch/dispatch.test.json",
+            "workflows/v1/notifications/send/send.json",
+        ];
+        let dir = std::env::temp_dir().join(format!("blok-notif-3to4-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("migrations")).unwrap();
+        std::fs::write(dir.join("migrations/0001_app.sql"), "SELECT 1;\n").unwrap();
+        let current = find_builtin_block("@blok/notifications").unwrap();
+        assert_eq!(current.version, "4.0.0");
+        let mut v3 = current.clone();
+        v3.version = "3.0.0".to_owned();
+        v3.files.retain(|f| V3.contains(&f.relative_path.as_str()));
+        for files in v3.adapter_files.values_mut() {
+            files.retain(|f| V3.contains(&f.relative_path.as_str()));
+        }
+        add_block(&dir, &v3, "sql", false).unwrap();
+        let before: Vec<String> = ["migrations/0002_blok_notifications.sql", V3[2], V3[4]]
+            .iter()
+            .map(|p| std::fs::read_to_string(dir.join(p)).unwrap())
+            .collect();
+
+        let report = upgrade_block(&dir, "notifications", &current).unwrap();
+        assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
+        assert!(
+            report
+                .added
+                .contains(&"migrations/0003_blok_notifications_2.sql".to_owned()),
+            "{:?}",
+            report.added
+        );
+        for path in [
+            "nodes/v1/notifications/send/send.mjs",
+            "nodes/v1/notifications/inbox/inbox.contract.json",
+            "workflows/v1/notifications/notify/notify.json",
+            "templates/notifications/email.txt",
+        ] {
+            assert!(
+                report.added.contains(&path.to_owned()),
+                "{path} {:?}",
+                report.added
+            );
+        }
+        let after: Vec<String> = ["migrations/0002_blok_notifications.sql", V3[2], V3[4]]
+            .iter()
+            .map(|p| std::fs::read_to_string(dir.join(p)).unwrap())
+            .collect();
+        assert_eq!(before, after, "a 3.x file changed on upgrade");
+
+        let memory: Vec<String> = current
+            .files_for("memory")
+            .into_iter()
+            .map(|f| f.relative_path)
+            .collect();
+        assert_eq!(memory, V3[1..].to_vec(), "memory ejects the 3.x files only");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// `@blok/ledger` ejects its tables as a numbered migration, every node with its test file and
-    /// properties, and no handler runs DDL (ADR 0042 §1, §3).
+    /// properties, and no handler runs DDL (ADR 0044 §1, §3).
     #[test]
     fn ledger_ejects_its_migration_nodes_tests_and_properties() {
         let dir = std::env::temp_dir().join(format!("blok-ledger-eject-{}", std::process::id()));
@@ -1591,7 +1755,7 @@ mod tests {
     }
 
     /// `@blok/flags` ejects its table as a numbered migration after the app's own, and no handler
-    /// runs DDL (ADR 0042); every node carries its test file and its workflow guards its routes.
+    /// runs DDL (ADR 0044); every node carries its test file and its workflow guards its routes.
     #[test]
     fn flags_block_ejects_with_its_migration_and_no_ddl_in_handlers() {
         let dir = std::env::temp_dir().join(format!("blok-flags-eject-{}", std::process::id()));
@@ -1705,7 +1869,7 @@ mod tests {
     }
 
     /// `@blok/audit` ejects its table as a numbered migration after the app's own, its shared chain
-    /// module, a test beside every contract, and handlers that never run DDL (ADR 0042).
+    /// module, a test beside every contract, and handlers that never run DDL (ADR 0044).
     #[test]
     fn audit_ejects_its_migration_module_and_tests() {
         let dir = std::env::temp_dir().join(format!("blok-audit-eject-{}", std::process::id()));
@@ -1747,6 +1911,72 @@ mod tests {
                 contract["output"]["additionalProperties"],
                 Value::Bool(false)
             );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `@blok/privacy` ejects its tables as a numbered migration (with the map row of its own
+    /// consent table), the map module, a test and properties beside every contract, handlers that
+    /// never run DDL, and erase/export workflows that append to `@blok/audit` (BLOK-85).
+    #[test]
+    fn privacy_ejects_its_migration_map_module_and_audited_workflows() {
+        let dir = std::env::temp_dir().join(format!("blok-privacy-eject-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("migrations")).unwrap();
+        std::fs::write(dir.join("migrations/0001_users.sql"), "SELECT 1;").unwrap();
+        let privacy = find_builtin_block("@blok/privacy").unwrap();
+        assert_eq!(privacy.version, "1.0.0");
+        let report = add_block(&dir, &privacy, "sql", false).unwrap();
+        let path = "migrations/0002_blok_privacy.sql";
+        assert!(
+            report.written_files.contains(&path.to_owned()),
+            "{:?}",
+            report.written_files
+        );
+        let migration = std::fs::read_to_string(dir.join(path)).unwrap();
+        let created = tables_after(&migration, "CREATE TABLE IF NOT EXISTS");
+        for table in [
+            "blok_privacy_consents",
+            "blok_privacy_map",
+            "blok_privacy_requests",
+        ] {
+            assert!(created.contains(table), "{created:?}");
+        }
+        assert!(migration.contains("ON CONFLICT (table_name, subject_column) DO NOTHING"));
+        assert!(dir.join("lib/privacy/map.mjs").is_file());
+        for node in ["consent-record", "export", "erase"] {
+            let folder = dir.join(format!("nodes/v1/privacy/{node}"));
+            assert!(folder.join(format!("{node}.test.json")).is_file(), "{node}");
+            let handler = std::fs::read_to_string(folder.join(format!("{node}.mjs"))).unwrap();
+            for ddl in ["CREATE ", "ALTER ", "DROP "] {
+                assert!(!handler.contains(ddl), "{node} runs {ddl}");
+            }
+            let contract: Value = serde_json::from_str(
+                &std::fs::read_to_string(folder.join(format!("{node}.contract.json"))).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                contract["output"]["additionalProperties"],
+                Value::Bool(false)
+            );
+            assert_ne!(
+                contract["properties"].as_array().map_or(0, Vec::len),
+                0,
+                "{node}"
+            );
+        }
+        for wf in ["erase", "export", "export-subject"] {
+            let raw =
+                std::fs::read_to_string(dir.join(format!("workflows/v1/privacy/{wf}/{wf}.json")))
+                    .unwrap();
+            let wf_json: Value = serde_json::from_str(&raw).unwrap();
+            let nodes: Vec<&Value> = wf_json["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| &s["node"])
+                .collect();
+            assert!(nodes.contains(&&Value::from("audit/append@1")), "{wf}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

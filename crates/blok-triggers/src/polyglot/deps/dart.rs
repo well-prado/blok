@@ -4,8 +4,8 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use super::{DepsBackend, Wanted, run_tool, write_file};
-use crate::polyglot::{PolyLang, tool};
+use super::{DepsBackend, Wanted, run_tool};
+use crate::polyglot::PolyLang;
 
 #[derive(Debug)]
 pub struct Dart;
@@ -16,7 +16,7 @@ pub const PUBSPEC: &str = "pubspec.yaml";
 pub const LOCK: &str = "pubspec.lock";
 /// The `blok` package handlers import, as a path package of the worker.
 pub const BLOK_PUBSPEC: &str = "name: blok\nenvironment:\n  sdk: ^3.0.0\n";
-pub const GET_LOCKED: &[&str] = &["pub", "get", "--enforce-lockfile"];
+const GET_LOCKED: &[&str] = &["pub", "get", "--enforce-lockfile"];
 
 /// The worker's `pubspec.yaml`: `blok` from its folder plus every wanted package once.
 pub fn pubspec(wanted: &[Wanted]) -> String {
@@ -38,9 +38,12 @@ pub fn pubspec(wanted: &[Wanted]) -> String {
     out
 }
 
-/// The pub cache, for every `dart pub` call.
-pub fn env() -> Vec<(String, String)> {
-    super::cache_vars(&DART)
+fn write_file(dir: &Path, rel: &str, contents: &str) -> Result<(), String> {
+    let path = dir.join(rel);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+    std::fs::write(&path, contents).map_err(|e| format!("write {rel}: {e}"))
 }
 
 impl DepsBackend for Dart {
@@ -89,17 +92,18 @@ impl DepsBackend for Dart {
 
     fn resolve(&self, build_dir: &Path) -> Result<Vec<PathBuf>, String> {
         let _ = std::fs::remove_file(build_dir.join(LOCK));
-        run_tool(build_dir, &tool("dart"), &["pub", "get"], &env())?;
+        run_tool(PolyLang::Dart, build_dir, "dart", &["pub", "get"])?;
         Ok(vec![build_dir.join(LOCK)])
     }
 
     fn install_frozen(&self, build_dir: &Path) -> Result<(), String> {
-        run_tool(build_dir, &tool("dart"), GET_LOCKED, &env()).map(drop)
+        run_tool(PolyLang::Dart, build_dir, "dart", GET_LOCKED).map(drop)
     }
 
-    /// `blokctl build` runs `dart pub get --enforce-lockfile` from `locks/dart/` itself.
+    /// The lock alone cannot be fetched (pub needs the pubspec): the stage's `blokctl build` runs
+    /// `dart pub get --enforce-lockfile` into the same cache.
     fn docker_install(&self) -> &'static str {
-        ""
+        "true"
     }
 
     fn cache_env(&self, cache_root: &Path) -> Vec<(String, String)> {

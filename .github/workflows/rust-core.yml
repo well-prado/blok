@@ -165,11 +165,8 @@ jobs:
       - name: Ruby, PHP, Elixir, Go, Rust, Swift, Java, Kotlin, C# and Dart workers
         run: cargo test -p blok-triggers --test polyglot_e2e -- --nocapture --test-threads=2
 
-      - name: Third-party packages in C#, Dart and Swift handlers (ADR 0042)
-        run: |
-          cargo test -p blok-triggers --test polyglot_deps_csharp -- --nocapture
-          cargo test -p blok-triggers --test polyglot_deps_dart -- --nocapture
-          cargo test -p blok-triggers --test polyglot_deps_swift -- --nocapture
+      - name: Third-party packages per language (ADR 0042, every polyglot_deps_<lang> test)
+        run: cargo test -p blok-triggers --test 'polyglot_deps_*' -- --nocapture --test-threads=2
 
       - name: Worker faults (kill, hang, crash) on Node.js, Bun, Python, Go and Rust
         run: cargo test -p blok-triggers --lib worker_faults -- --nocapture

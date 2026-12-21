@@ -58,7 +58,7 @@ async fn every_official_blueprint_makes_an_app_that_checks() {
         assert!(run(&dir, &["doctor"]).await.is_ok(), "{name}: doctor");
     }
     let saas = base.join("saas-app");
-    // The blocks' own migrations (ADR 0042) come first: the resource takes the next number.
+    // The blocks' own migrations (ADR 0044) come first: the resource takes the next number.
     let migrations: Vec<String> = std::fs::read_dir(saas.join("migrations"))
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())

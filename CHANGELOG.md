@@ -21,6 +21,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   Found by the new TLA+ model of durable runs (`verify/tla`, `scripts/verify-tla.sh`).
 
 - OTLP traces: each run execution is now a SERVER span, so trace backends list it as a request (Application Insights `requests`), also when no `traceparent` came in; before, such runs showed only as dependencies.
+- **`blokctl dev` and Safari.** Dev on plain `http://localhost` drops `Secure` from the cookies it
+  sets (Safari refuses a Secure cookie there, so a page app could not sign in); a
+  `SameSite=None` cookie keeps it, and `serve` is unchanged.
+- **`serve` after `dev` shows the built client.** `blokctl dev` set aside the client build's
+  `.blok-vite.json` and SSR URL when its Vite took over `public/`; stopping it now puts them back.
 
 ### Added
 
@@ -34,21 +39,31 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `"proofs"`; a spec or theorem list that changed since the receipt needs `--update`. `blokctl
   check` warns when a proved node has no receipt or changed after it.
 
-- **Third-party packages in C#, Dart and Swift handlers (ADR 0042, BLOK-158).** A node lists the
-  packages it imports in its contract's `uses.packages`: a NuGet id with a version or range
-  (`"Humanizer.Core": "2.14.1"`), a pub name with a constraint (`"collection": "^1.19.0"`), or a
-  Swift package URL with an exact version and the products the handler imports
-  (`"https://github.com/apple/swift-collections": "1.1.4 Collections"`). The worker build adds them
-  to the generated `BlokWorker.csproj`, `pubspec.yaml` or `Package.swift`, installs them only from
-  the lock committed in `locks/csharp/packages.lock.json`, `locks/dart/pubspec.lock` or
-  `locks/swift/Package.resolved` (`dotnet restore --locked-mode`, `dart pub get
-  --enforce-lockfile`, `--force-resolved-versions`), and hashes the lock into the build
-  fingerprint. With no lock yet, the build resolves once and writes it; a contract that no longer
-  matches its lock fails the build with "run `blokctl deps lock`". Downloads go to
-  `~/.cache/blok/deps/<lang>/`. A C# lock keeps its target framework, so a lock written with one
-  .NET SDK builds in the image's newer one (the worker rolls forward to the installed runtime).
-  `blokctl build --out` carries the lock with the worker. A language with no packages builds as
-  before.
+- **Third-party packages in Go and Rust handlers (ADR 0042, BLOK-156).** A node lists what it
+  imports in its contract's `uses.packages` with the ecosystem's own name and version
+  (`"github.com/google/uuid": "1.6.0"`, an exact version for Go; `"uuid": "1.11 features=v4"`, a
+  Cargo requirement for Rust). `blokctl deps add <node id> <package>[@version]` writes the entry
+  (the newest version when none is given) and locks it; `blokctl deps lock [--lang ..]` merges every
+  node's packages into the generated worker's manifest, resolves them once with the language's own
+  tool (`go mod tidy`, `cargo generate-lockfile`) and writes `locks/<lang>/` (`go.mod` + `go.sum`,
+  `Cargo.toml` + `Cargo.lock`, and `packages.json`); `blokctl deps ls` lists them. Every build
+  (`dev`, `build`, `test`, `serve`) installs from the lock alone (`go mod download`, `cargo fetch
+  --locked`) into `~/.cache/blok/deps/<lang>/` (`BLOK_DEPS_CACHE`), and the lock's bytes enter the
+  worker's fingerprint. `blokctl check` fails while a contract and its lock differ ("run `blokctl
+  deps lock`"), `serve` refuses to build from a stale lock, and `blokctl dev` relocks by itself; a
+  Go handler that imports a module no contract declares fails `deps lock`. The `deploy init`
+  Dockerfile downloads the locked packages in each build stage before copying the project, so a
+  code change reuses that layer. Other languages follow in their own slices.
+
+- **Third-party packages in C#, Dart and Swift handlers (ADR 0042, BLOK-158).** `uses.packages`
+  and `blokctl deps add|lock|ls` now cover a NuGet id with a version or range (`"Humanizer.Core":
+  "2.14.1"`), a pub name with a constraint (`"collection": "^1.19.0"`) and a Swift package URL with
+  an exact version and the products the handler imports (`"https://github.com/apple/swift-collections":
+  "1.1.4 Collections"`). The lock is `locks/csharp/packages.lock.json`, `locks/dart/pubspec.lock` or
+  `locks/swift/Package.resolved`; builds install from it alone (`dotnet restore --locked-mode`,
+  `dart pub get --enforce-lockfile`, `--force-resolved-versions`) into
+  `~/.cache/blok/deps/<lang>/`. A C# worker targets the framework its lock was made for and rolls
+  forward to a newer runtime, so a lock made with one .NET SDK builds in the image's newer one.
 
 - **Formal checks of the core (BLOK-101).** `scripts/verify-tla.sh` model-checks durable runs
   (leases, `started` events, `ctx.stepStarts`, first-write-wins steps) with mutations that must
@@ -84,6 +99,26 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `Input.fromJson(input)` (importing `.blok/types/dart/<node>/types.dart`); PHP, Ruby and Elixir get
   PHPStan array shapes, RBS and typespecs. A handler that already declares an `Input` of its own
   builds as before.
+- **A page app blueprint signs in and serves its resources as pages.** `blokctl new <app>
+  --blueprint saas|internal-tool` now also writes `/login`, `/signup` and `POST /logout` (the session
+  in the `blok_session` cookie, `inertia.login` in blok.json, the history cleared on sign-out) and,
+  for each resource, the pages `/app/<r>` (a page of rows at a time), `/app/<r>/new` and
+  `/app/<r>/:id/edit` with the routes their forms post to, all on the built-in nodes and the
+  resource's queries (`workflows/v1/<r>/page-*`, React pages in `client/src/pages/`).
+- **A form's text is typed by the `"body"` schema.** `"3"` for an integer is 3, `true`/`false`
+  are booleans, and an empty input for a field that is not text counts as left out; a refused page
+  form goes back with `The title field is required.` under each field.
+- **Precognition.** A request with `Precognition: true` (Inertia's `<Form validate>`, Laravel
+  Precognition clients) is checked against the route's `body` schema without running the workflow:
+  204 with `Precognition-Success: true`, or 422 with `errors` (only the fields named in
+  `Precognition-Validate-Only`, when sent).
+- **`encryptHistory` and `clearHistory`.** `"response": { "encryptHistory": true }` keeps a page
+  encrypted in the browser's history (blok.json `inertia.encryptHistory` for every page), and
+  `"clearHistory": true` (next to a `redirect`, as on a sign-out) clears it on the next page.
+- **`rescuedProps`.** A deferred prop whose step fails no longer replaces the page with the error
+  page: the page stays, the prop is named in `rescuedProps` (Inertia v3) and the error is logged.
+- **The error page renders a 404**, for a path no route or file serves, and gets the shared props
+  (`inertia.share`, rendered with the request, `auth` and `env`) like any page.
 
 ### Changed
 
@@ -111,11 +146,16 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   frames carry its id, so a request waiting on `ctx.sql` no longer holds a worker process: one JVM or
   .NET process serves what took a pool of them. Module-level state in those handlers must now be safe
   to share between requests. Python, Ruby, PHP, Swift and Dart still take one at a time.
+- **A body its `"body"` schema refuses answers 422, not 400.** The answer stays
+  `invalid_request` and now carries `fields`, one message per field (`The name field is required.`),
+  which a page app's form shows under each field.
 
 ### Upgrade
 
 - A Swift app with a Dockerfile from an older `deploy init`: run `blokctl upgrade` (or
   `blokctl deploy init` again) to get the trixie Swift stage.
+- A client that checked for 400 when a route's `"body"` schema refused the request checks for 422
+  (and can show `fields.<name>`).
 
 ### Internal
 
@@ -127,19 +167,37 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
-- **`@blok/ledger` 1.0.0 (ADR 0042, BLOK-84).** A double-entry ledger in the project database:
+- **`@blok/notifications` 4.0.0 (ADR 0044, BLOK-86).** Notifications that reach each user on the
+  channels they accepted per type: `notifications/send@1` resolves in-app, e-mail, SMS, push and
+  chat from the user's choice for the type, then for every type, then the app's default, then the
+  block's (in-app and e-mail on), records the notification with one delivery row per channel and
+  answers each channel's outcome (idempotent by key, by default the step's `ctx.stepKey`);
+  `notifications/preferences@1` reads and writes choices (`GET`/`PUT /notifications/preferences`,
+  admins `PUT /notifications/defaults`); `notifications/inbox@1` pages the caller's in-app inbox
+  and marks it read (`GET /notifications`, `POST /notifications/read`). `POST /notifications`
+  (`workflows/notifications/notify@1`, also callable as a step) hands each accepted channel to
+  `workflows/notifications/deliver-<channel>@1`, which renders the message: the app adds the step
+  that sends it with its provider and `notifications/record-delivery@1`. No provider is built in.
+- **`@blok/privacy` 1.0.0 (ADR 0044, BLOK-85).** LGPD/GDPR data-subject rights:
+  `privacy/consent-record@1` (insert-only consent history per subject and purpose),
+  `privacy/export@1` (every mapped row of a subject in one JSON document) and `privacy/erase@1`
+  (delete, anonymize or keep per table in one transaction, with a receipt in
+  `blok_privacy_requests`; idempotent). The app lists its tables in `blok_privacy_map` with its
+  own migrations, never from a request; identifiers are checked and quoted, values bound. The erase
+  and export workflows append to `@blok/audit` by the subject's SHA-256: add both blocks.
+- **`@blok/ledger` 1.0.0 (ADR 0044, BLOK-84).** A double-entry ledger in the project database:
   `ledger/post@1` (lines summing to zero per currency, idempotent by key, optional per-line
   `floor` checked atomically against the available balance), `ledger/balance@1` (balance, held,
   available, `asOf`), `ledger/hold@1`, `ledger/release@1` (release or capture, settles once) and
   `ledger/entries@1` (keyset-paged statement). Balances are always `SUM` of entries. Admin routes
   that move money require an `Idempotency-Key` and are rate limited.
-- **`@blok/audit` 1.0.0 (ADR 0042, BLOK-82).** An append-only, hash-chained audit trail:
+- **`@blok/audit` 1.0.0 (ADR 0044, BLOK-82).** An append-only, hash-chained audit trail:
   `audit/append@1` (gap-free sequence per stream, one write per step), `audit/seal@1` (cron),
   `audit/verify@1` (names the first altered, missing or truncated event) and `audit/query@1`.
-- **`@blok/flags` 1.0.0 (ADR 0042, BLOK-83).** Feature flags in the project database:
+- **`@blok/flags` 1.0.0 (ADR 0044, BLOK-83).** Feature flags in the project database:
   `flags/evaluate@1` (rules per subject, team or attribute, then a stable percentage rollout by
   `sha256(key:subject)`), `flags/set@1`, `flags/list@1`.
-- **`@blok/auth` 3.0.0 (ADR 0042, BLOK-81, BLOK-58).** `auth/issue-session@1` opens a session (the
+- **`@blok/auth` 3.0.0 (ADR 0044, BLOK-81, BLOK-58).** `auth/issue-session@1` opens a session (the
   15-minute access token and single-use refresh token of `auth/verify-credentials@1`, same claims
   and `kid`) for a user the workflow already verified, by `userId` or `email`, with
   `createIfMissing` making a passwordless user (`password_hash` `!`). `blokctl add block @blok/auth
@@ -154,7 +212,7 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Changed
 
-- **Block tables come from migrations (BLOK-58, ADR 0042).** `@blok/billing`, `@blok/notifications`,
+- **Block tables come from migrations (BLOK-58, ADR 0044).** `@blok/billing`, `@blok/notifications`,
   `@blok/webhooks` and `@blok/teams` 3.0.0 eject `migrations/NNNN_blok_<slug>.sql` (numbered after
   the app's own) and their `sql` handlers no longer run `CREATE TABLE`: on Postgres a rolled-back
   first call used to leave the worker believing the table existed. `blokctl run` now applies pending
@@ -166,6 +224,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Upgrade
 
+- `blokctl upgrade block @blok/notifications` (3.0.0 to 4.0.0) adds
+  `migrations/NNNN_blok_notifications_2.sql` (new tables only: `blok_notifications` keeps every
+  row) and the new nodes, workflows and templates; `notifications/dispatch@1` and `POST
+  /notifications/send` are unchanged. Apply it (`blokctl migrate up` or the next boot), then add
+  each channel's send step in `workflows/v1/notifications/deliver-<channel>/`. The `memory`
+  adapter keeps the 3.x files only.
 - Run `blokctl upgrade block @blok/<billing|notifications|webhooks|teams>`: it adds the block's
   migration; the next `dev`/`serve` boot (or `blokctl migrate up`) applies it. It creates the tables
   `IF NOT EXISTS`, so tables a 2.x handler already made keep every row.

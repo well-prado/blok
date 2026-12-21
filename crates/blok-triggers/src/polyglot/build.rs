@@ -7,6 +7,7 @@ use blok_domain::{BlokError, ErrorCategory};
 use sha2::{Digest, Sha256};
 use tokio::process::Command;
 
+use super::deps::Plan;
 use super::{PolyHandler, PolyLang};
 
 /// Fingerprint of the last successful build, next to its artifact.
@@ -93,13 +94,14 @@ pub(super) fn fingerprint(
         hasher.update([3u8]);
         hasher.update(read_handler(handler)?.as_bytes());
     }
-    Ok(hasher
-        .finalize()
-        .iter()
-        .fold(String::with_capacity(64), |mut hex, b| {
-            let _ = write!(hex, "{b:02x}");
-            hex
-        }))
+    Ok(hex(&hasher.finalize()))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::with_capacity(64), |mut hex, b| {
+        let _ = write!(hex, "{b:02x}");
+        hex
+    })
 }
 
 /// Build directory of one content-addressed generation (`<build_dir>/gen-<fingerprint>`), for
@@ -192,21 +194,20 @@ pub(super) async fn run(
     program: &str,
     args: &[&str],
 ) -> Result<String, BlokError> {
-    run_with_env(lang, build_dir, tree, program, args, &[]).await
+    run_env(lang, build_dir, tree, (program, args), &[]).await
 }
 
-/// [`run`] with extra environment variables (a package manager's cache).
-pub(super) async fn run_with_env(
+/// [`run`] with extra environment variables (the package cache of a language with packages).
+pub(super) async fn run_env(
     lang: PolyLang,
     build_dir: &Path,
     tree: &Tree,
-    program: &str,
-    args: &[&str],
-    envs: &[(String, String)],
+    (program, args): (&str, &[&str]),
+    env: &[(String, String)],
 ) -> Result<String, BlokError> {
     let output = Command::new(program)
         .args(args)
-        .envs(envs.iter().map(|(k, v)| (k, v)))
+        .envs(env.iter().map(|(k, v)| (k, v)))
         .current_dir(build_dir)
         .kill_on_drop(true)
         .output()
@@ -252,10 +253,6 @@ pub(super) async fn run_with_env(
 pub(super) struct Step {
     pub program: String,
     pub args: Vec<String>,
-    /// Extra environment variables (a package manager's cache).
-    pub env: Vec<(String, String)>,
-    /// Added to the error when the step fails (what to do about it).
-    pub hint: Option<String>,
 }
 
 impl Step {
@@ -267,19 +264,7 @@ impl Step {
         Self {
             program,
             args: args.into_iter().map(Into::into).collect(),
-            env: Vec::new(),
-            hint: None,
         }
-    }
-
-    pub fn env(mut self, env: Vec<(String, String)>) -> Self {
-        self.env = env;
-        self
-    }
-
-    pub fn hint(mut self, hint: String) -> Self {
-        self.hint = Some(hint);
-        self
     }
 }
 
@@ -301,28 +286,26 @@ impl Job<'_> {
         handlers: &[&PolyHandler],
         steps: &[Step],
     ) -> Result<(), BlokError> {
-        let hash = fingerprint(self.lang, tree, handlers)?;
+        let packages = Plan::for_build(self.lang, self.build_dir, handlers).await?;
+        let mut hash = fingerprint(self.lang, tree, handlers)?;
+        if let Some(plan) = &packages {
+            hash = hex(&Sha256::digest(format!("{hash}+{}", plan.digest)));
+        }
         if is_fresh(self.build_dir, &hash, &self.artifact) {
             return Ok(());
         }
         write_tree(self.lang, self.build_dir, self.clean, tree)?;
+        let env = match &packages {
+            Some(plan) => {
+                plan.apply(self.build_dir).await?;
+                plan.env()
+            }
+            None => Vec::new(),
+        };
         for step in steps {
             let args: Vec<&str> = step.args.iter().map(String::as_str).collect();
-            run_with_env(
-                self.lang,
-                self.build_dir,
-                tree,
-                &step.program,
-                &args,
-                &step.env,
-            )
-            .await
-            .map_err(|mut err| {
-                if let Some(hint) = &step.hint {
-                    err.message = format!("{hint}\n{}", err.message);
-                }
-                err
-            })?;
+            let command = (step.program.as_str(), args.as_slice());
+            run_env(self.lang, self.build_dir, tree, command, &env).await?;
         }
         if !self.artifact.exists() {
             return Err(error(

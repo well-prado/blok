@@ -4,8 +4,8 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use super::{DepsBackend, Wanted, run_tool, write_file};
-use crate::polyglot::{PolyLang, tool};
+use super::{DepsBackend, Wanted, run_tool};
+use crate::polyglot::PolyLang;
 
 #[derive(Debug)]
 pub struct CSharp;
@@ -64,7 +64,7 @@ pub fn lock_tfm(lock: &str) -> Option<String> {
 
 /// `net<major>.<minor>` of the installed SDK.
 fn sdk_tfm(dir: &Path) -> Result<String, String> {
-    let version = run_tool(dir, &tool("dotnet"), &["--version"], &[])?;
+    let version = run_tool(PolyLang::CSharp, dir, "dotnet", &["--version"])?;
     let mut parts = version.trim().split('.');
     match (parts.next(), parts.next()) {
         (Some(major), Some(minor)) if !major.is_empty() => Ok(format!("net{major}.{minor}")),
@@ -73,17 +73,6 @@ fn sdk_tfm(dir: &Path) -> Result<String, String> {
             version.trim()
         )),
     }
-}
-
-/// The `NuGet` cache plus quiet first-run defaults, for every `dotnet` call that restores.
-pub fn env() -> Vec<(String, String)> {
-    super::cache_vars(&CSHARP)
-        .into_iter()
-        .chain([
-            ("DOTNET_CLI_TELEMETRY_OPTOUT".to_owned(), "1".to_owned()),
-            ("DOTNET_NOLOGO".to_owned(), "1".to_owned()),
-        ])
-        .collect()
 }
 
 impl DepsBackend for CSharp {
@@ -120,34 +109,46 @@ impl DepsBackend for CSharp {
         &[LOCK]
     }
 
+    /// A worker build has written the whole project already (with the lock's framework); `deps
+    /// lock` gets one for the installed SDK.
     fn write_manifest(&self, build_dir: &Path, wanted: &[Wanted]) -> Result<(), String> {
+        let path = build_dir.join(PROJECT);
+        if path.is_file() {
+            return Ok(());
+        }
         let tfm = sdk_tfm(build_dir)?;
         let (props, items) = project_items(wanted);
-        write_file(build_dir, PROJECT, &project(&tfm, &props, &items))
+        std::fs::write(&path, project(&tfm, &props, &items))
+            .map_err(|e| format!("write {PROJECT}: {e}"))
     }
 
     fn resolve(&self, build_dir: &Path) -> Result<Vec<PathBuf>, String> {
         let _ = std::fs::remove_file(build_dir.join(LOCK));
         let args = ["restore", "--force-evaluate", "--nologo", "-v", "q"];
-        run_tool(build_dir, &tool("dotnet"), &args, &env())?;
+        run_tool(PolyLang::CSharp, build_dir, "dotnet", &args)?;
         Ok(vec![build_dir.join(LOCK)])
     }
 
     fn install_frozen(&self, build_dir: &Path) -> Result<(), String> {
-        run_tool(build_dir, &tool("dotnet"), RESTORE_LOCKED, &env()).map(drop)
+        run_tool(PolyLang::CSharp, build_dir, "dotnet", RESTORE_LOCKED).map(drop)
     }
 
-    /// `blokctl build` restores in locked mode from `locks/csharp/` itself; the stage only keeps
-    /// the `NuGet` download under the per-user cache it uses.
+    /// The lock alone cannot be restored (`NuGet` needs the project): the stage's `blokctl build`
+    /// restores it in locked mode into the same cache.
     fn docker_install(&self) -> &'static str {
-        ""
+        "true"
     }
 
+    /// The `NuGet` cache plus quiet first-run defaults.
     fn cache_env(&self, cache_root: &Path) -> Vec<(String, String)> {
-        vec![(
-            "NUGET_PACKAGES".to_owned(),
-            cache_root.join("packages").display().to_string(),
-        )]
+        vec![
+            (
+                "NUGET_PACKAGES".to_owned(),
+                cache_root.join("packages").display().to_string(),
+            ),
+            ("DOTNET_CLI_TELEMETRY_OPTOUT".to_owned(), "1".to_owned()),
+            ("DOTNET_NOLOGO".to_owned(), "1".to_owned()),
+        ]
     }
 }
 

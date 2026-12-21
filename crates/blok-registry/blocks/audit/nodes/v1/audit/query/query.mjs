@@ -1,4 +1,4 @@
-// audit/query@1 (@blok/audit, ADR 0042): pages the audit trail newest first, filtered by stream,
+// audit/query@1 (@blok/audit, ADR 0044): pages the audit trail newest first, filtered by stream,
 // entity, actor, action and period, with an opaque cursor (keyset on (at, id), so a page never skips
 // or repeats an event appended meanwhile). Reads only.
 const COLUMNS =

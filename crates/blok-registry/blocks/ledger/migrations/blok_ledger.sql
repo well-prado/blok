@@ -1,4 +1,4 @@
--- @blok/ledger 1.0.0 (ADR 0042 §3): a double-entry ledger in the project database, portable to
+-- @blok/ledger 1.0.0 (ADR 0044 §3): a double-entry ledger in the project database, portable to
 -- SQLite and Postgres. A balance is the SUM of an account's entries, never a column: correct a
 -- posting with another posting, never by editing or deleting a row. Times are ISO-8601 UTC text
 -- ("2026-12-20T10:00:00.000Z"), written by the handlers, so they compare as text on both databases.

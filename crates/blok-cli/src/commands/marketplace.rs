@@ -105,7 +105,7 @@ pub fn cmd_add_block(
 }
 
 /// `blokctl add block <@blok/name> [--db ..] [--with code,totp] [--force]`: the block with the
-/// optional features named in `with` (ADR 0042).
+/// optional features named in `with` (ADR 0044).
 pub fn cmd_add_block_with(
     project_dir: &Path,
     block_name: &str,
@@ -141,6 +141,7 @@ pub fn cmd_add_block_with(
         report.manifest_path.display()
     );
     out.push_str(&migrations_note(&report.written_files));
+    out.push_str(&needed_blocks_note(&template, adapter, &loaded.contracts));
     let left: Vec<&str> = block_features(&all.slug)
         .iter()
         .filter(|f| !with.iter().any(|w| w == f.name))
@@ -160,6 +161,41 @@ pub fn cmd_add_block_with(
         );
     }
     Ok(out)
+}
+
+/// The official blocks whose nodes the block's workflows call (`@blok/privacy` appends to
+/// `@blok/audit`) and that the project does not have yet: `blokctl check` fails until it does.
+fn needed_blocks_note(
+    template: &blok_registry::BlockTemplate,
+    adapter: &str,
+    contracts: &std::collections::BTreeMap<String, blok_domain::NodeContract>,
+) -> String {
+    let mut needed = std::collections::BTreeSet::new();
+    for file in template.files_for(adapter) {
+        if !file.relative_path.starts_with("workflows/") {
+            continue;
+        }
+        let Ok(wf) = serde_json::from_str::<serde_json::Value>(&file.content) else {
+            continue;
+        };
+        let steps = wf["steps"].as_array().map_or(&[][..], Vec::as_slice);
+        for node in steps.iter().filter_map(|s| s["node"].as_str()) {
+            let family = node.split('/').next().unwrap_or_default();
+            if family != template.slug
+                && !contracts.contains_key(node)
+                && find_builtin_block(family).is_some()
+            {
+                needed.insert(format!("@blok/{family}"));
+            }
+        }
+    }
+    needed.iter().fold(String::new(), |mut out, name| {
+        let _ = writeln!(
+            out,
+            "Needs {name}: its workflows call it. Run `blokctl add block {name} --db {adapter}`."
+        );
+        out
+    })
 }
 
 /// The block's handlers run on any one of `required` (e.g. Node.js or Bun). When the project
@@ -189,7 +225,7 @@ pub fn cmd_upgrade_block(project_dir: &Path, block_name: &str) -> Result<String,
             ErrorCategory::NotFound,
         )
     })?;
-    // Only the optional features the project already has (ADR 0042): an upgrade adds no route.
+    // Only the optional features the project already has (ADR 0044): an upgrade adds no route.
     let installed = BlockInstallManifest::load(
         &project_dir.join(format!("blocks/{}.block.json", template.slug)),
     )?;
@@ -233,7 +269,7 @@ pub fn cmd_upgrade_block(project_dir: &Path, block_name: &str) -> Result<String,
     Ok(out)
 }
 
-/// Names the migrations a block just ejected (its tables, ADR 0042) and when they apply.
+/// Names the migrations a block just ejected (its tables, ADR 0044) and when they apply.
 fn migrations_note(written: &[String]) -> String {
     let migrations: Vec<&str> = written
         .iter()

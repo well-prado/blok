@@ -5,12 +5,13 @@
 //! The contract entry is the package URL with the exact version and the products:
 //! `"https://github.com/apple/swift-collections": "1.1.4 Collections"`.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use super::{DepsBackend, Wanted, run_tool, write_file};
+use super::{DepsBackend, Wanted, cache_root, run_tool};
+use crate::polyglot::PolyLang;
 use crate::polyglot::build::quoted;
-use crate::polyglot::{PolyLang, tool};
 
 #[derive(Debug)]
 pub struct Swift;
@@ -55,14 +56,13 @@ pub fn package_lines(wanted: &[Wanted]) -> String {
     out
 }
 
-/// The `.product(name:package:)` dependencies of the target of `node_id`.
-pub fn products_of(wanted: &[Wanted], node_id: &str) -> Vec<String> {
-    wanted
+/// The `.product(name:package:)` dependencies of a target whose node declares `packages`.
+pub fn products(packages: &BTreeMap<String, String>) -> Vec<String> {
+    packages
         .iter()
-        .filter(|w| w.node_id == node_id)
-        .flat_map(|w| {
-            let package = identity(&w.name);
-            split_version(&w.version)
+        .flat_map(|(url, version)| {
+            let package = identity(url);
+            split_version(version)
                 .1
                 .into_iter()
                 .map(move |product| {
@@ -77,11 +77,12 @@ pub fn products_of(wanted: &[Wanted], node_id: &str) -> Vec<String> {
         .collect()
 }
 
-/// The `SwiftPM` cache flag, beside the per-user cache.
+/// `SwiftPM` takes its cache as a flag: `--cache-path ~/.cache/blok/deps/swift`.
 pub fn cache_args() -> Vec<String> {
-    super::cache_root(PolyLang::Swift).map_or_else(Vec::new, |root| {
-        vec!["--cache-path".to_owned(), root.display().to_string()]
-    })
+    vec![
+        "--cache-path".to_owned(),
+        cache_root(PolyLang::Swift).display().to_string(),
+    ]
 }
 
 fn swift_package(build_dir: &Path, sub: &str, extra: &[&str]) -> Result<String, String> {
@@ -90,7 +91,7 @@ fn swift_package(build_dir: &Path, sub: &str, extra: &[&str]) -> Result<String, 
     args.extend(cache.iter().map(String::as_str));
     args.push(sub);
     args.extend_from_slice(extra);
-    run_tool(build_dir, &tool("swift"), &args, &[])
+    run_tool(PolyLang::Swift, build_dir, "swift", &args)
 }
 
 impl DepsBackend for Swift {
@@ -130,13 +131,18 @@ impl DepsBackend for Swift {
         &[LOCK]
     }
 
-    /// A package with the dependencies alone: resolving needs no target.
+    /// A worker build has written the whole package already (its targets name the products);
+    /// `deps lock` gets one with the dependencies alone: resolving needs no target.
     fn write_manifest(&self, build_dir: &Path, wanted: &[Wanted]) -> Result<(), String> {
+        let path = build_dir.join("Package.swift");
+        if path.is_file() {
+            return Ok(());
+        }
         let manifest = format!(
             "// swift-tools-version:5.9\nimport PackageDescription\n\nlet package = Package(\n    name: \"BlokWorker\",\n    dependencies: [\n{}    ],\n    targets: []\n)\n",
             package_lines(wanted)
         );
-        write_file(build_dir, "Package.swift", &manifest)
+        std::fs::write(&path, manifest).map_err(|e| format!("write Package.swift: {e}"))
     }
 
     fn resolve(&self, build_dir: &Path) -> Result<Vec<PathBuf>, String> {
@@ -149,9 +155,10 @@ impl DepsBackend for Swift {
         swift_package(build_dir, "resolve", &[FROZEN]).map(drop)
     }
 
-    /// `blokctl build` resolves with `--force-resolved-versions` from `locks/swift/` itself.
+    /// The lock alone cannot be resolved (`SwiftPM` needs the package): the stage's `blokctl
+    /// build` resolves it with `--force-resolved-versions` into the same cache.
     fn docker_install(&self) -> &'static str {
-        ""
+        "true"
     }
 
     /// `SwiftPM` takes its cache as a flag (see [`cache_args`]), not a variable.
@@ -162,7 +169,7 @@ impl DepsBackend for Swift {
 
 #[cfg(test)]
 mod tests {
-    use super::{DepsBackend, SWIFT, Wanted, identity, package_lines, products_of};
+    use super::{DepsBackend, SWIFT, Wanted, identity, package_lines, products};
 
     #[test]
     fn a_url_with_version_and_products_becomes_a_package_and_target_products() {
@@ -174,10 +181,14 @@ mod tests {
         assert_eq!(identity(&wanted[0].name), "swift-collections");
         let lines = package_lines(&wanted);
         assert!(lines.contains("exact: \"1.1.4\""), "{lines}");
-        let products = products_of(&wanted, "a");
-        assert_eq!(products.len(), 2);
-        assert!(products[0].contains("package: \"swift-collections\""));
-        assert_eq!(products_of(&wanted, "b"), Vec::<String>::new());
+        let node = [(wanted[0].name.clone(), wanted[0].version.clone())].into();
+        let deps = products(&node);
+        assert_eq!(deps.len(), 2);
+        assert!(deps[0].contains("package: \"swift-collections\""));
+        assert_eq!(
+            products(&std::collections::BTreeMap::new()),
+            Vec::<String>::new()
+        );
     }
 
     #[test]

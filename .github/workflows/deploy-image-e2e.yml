@@ -11,6 +11,7 @@ on:
     paths:
       - "crates/blok-cli/src/commands/deploy.rs"
       - "crates/blok-cli/src/commands/build.rs"
+      - "crates/blok-cli/src/commands/deps.rs"
       - "crates/blok-triggers/src/polyglot/**"
       - "scripts/deploy-image-e2e/**"
       - ".github/workflows/deploy-image-e2e.yml"
@@ -41,6 +42,18 @@ jobs:
           df -h /
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # `blokctl deps lock` resolves the test app's packages on the runner: Go, Rust, C# (.NET SDK
+      # installed again after the disk cleanup), Dart and Swift (the runner image's own).
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: dart-lang/setup-dart@v1
+      - name: Swift on the runner
+        run: swift --version
       - name: Build blokctl
         run: cargo build --release --locked -p blok-cli --bin blokctl
       - name: Build the deploy image and call one route per language

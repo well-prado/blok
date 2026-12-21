@@ -2,6 +2,7 @@
 
 pub(crate) mod auth_config;
 pub mod blueprint;
+pub mod blueprint_pages;
 pub mod blueprint_resources;
 pub mod build;
 pub mod catalog;
@@ -11,6 +12,7 @@ pub mod cloud_api;
 pub mod cloud_domains;
 pub mod cloud_verify;
 pub mod deploy;
+pub mod deps;
 pub mod dev;
 pub(crate) mod dev_reload;
 pub(crate) mod dev_vm;
