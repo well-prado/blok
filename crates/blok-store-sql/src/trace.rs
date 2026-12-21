@@ -483,16 +483,26 @@ impl SqlStore {
         }
     }
 
-    /// The Postgres pool's state; `None` on SQLite, which lends its one connection in turn.
+    /// The read-write Postgres pools' state, BLOK's own and the nodes' together; `None` on SQLite,
+    /// which lends its one connection in turn.
     pub fn pool_stats(&self) -> Option<PoolStats> {
-        match &self.db {
+        let stats = |db: &crate::store::Db| match db {
             crate::store::Db::Pool(pool) => Some(PoolStats {
                 size: pool.size(),
                 idle: u32::try_from(pool.num_idle()).unwrap_or(u32::MAX),
                 max: pool.options().get_max_connections(),
             }),
             crate::store::Db::Sqlite(_) => None,
-        }
+        };
+        let host = stats(&self.db)?;
+        let Some(app) = self.app.as_ref().and_then(stats) else {
+            return Some(host);
+        };
+        Some(PoolStats {
+            size: host.size + app.size,
+            idle: host.idle.saturating_add(app.idle),
+            max: host.max + app.max,
+        })
     }
 
     /// `SELECT 1` on a connection of the store, for `/ready`.

@@ -56,6 +56,19 @@ fn pool_options(max_connections: u32) -> AnyPoolOptions {
         })
 }
 
+/// How a project database's `max` read-write connections are shared out: `(nodes, BLOK)`. BLOK's
+/// own statements (journal, lease renewals, queues, traces) get a quarter, at least one, in a pool
+/// of their own: a node's step transaction holds its connection for as long as the node runs, and
+/// with one shared pool a burst of slow steps queued every run's lease renewal behind them until
+/// the leases ran out and no run finished (BLOK-56). `None`: one pool for both (`max` below 2).
+pub(crate) fn split_pool(max: u32) -> (u32, Option<u32>) {
+    if max < 2 {
+        return (max, None);
+    }
+    let host = (max / 4).max(1);
+    (max - host, Some(host))
+}
+
 /// A lazy Postgres pool whose every transaction is read-only unless a statement turns that off:
 /// a guard against a `db.read` node writing by mistake, at no extra round trip per statement.
 fn read_only_pool(database_url: &str, max_connections: u32) -> Result<AnyPool, BlokError> {
@@ -111,7 +124,14 @@ impl DerefMut for Conn<'_> {
 /// Unified SQLite + PostgreSQL persistence store backed by `sqlx` (`Any` driver).
 #[derive(Debug, Clone)]
 pub struct SqlStore {
+    /// BLOK's own statements: the run journal, leases, queues, idempotency keys, traces. Each holds
+    /// its connection for one short statement or transaction.
     pub(crate) db: Db,
+    /// Nodes' `ctx.sql` writes and the transactions of steps and `transaction` blocks, which hold
+    /// their connection while the node runs. A pool of its own on a Postgres project database, so
+    /// a run's journal writes and lease renewals never queue behind a slow step's open
+    /// transaction; `None` shares `db`.
+    pub(crate) app: Option<Db>,
     pub(crate) is_postgres: bool,
     pub(crate) traces: Arc<TraceQueue>,
     /// Postgres connections that start read-only, for `db.read` nodes; opened on first use.
@@ -133,7 +153,7 @@ impl SqlStore {
         database_url: &str,
         max_connections: u32,
     ) -> Result<Self, BlokError> {
-        let store = Self::open(database_url, max_connections).await?;
+        let store = Self::open(database_url, max_connections, true).await?;
         store.migrate().await?;
         Ok(store)
     }
@@ -152,25 +172,49 @@ impl SqlStore {
                 ErrorCategory::Configuration,
             ));
         }
-        Self::open(database_url, max_connections).await
+        Self::open(database_url, max_connections, false).await
     }
 
-    async fn open(database_url: &str, max_connections: u32) -> Result<Self, BlokError> {
+    /// `split`: the project database, whose `max_connections` read-write connections are shared
+    /// out between nodes and BLOK's own statements ([`split_pool`]).
+    async fn open(
+        database_url: &str,
+        max_connections: u32,
+        split: bool,
+    ) -> Result<Self, BlokError> {
         ensure_drivers();
         let is_postgres = database_url.starts_with("postgres");
-        let (db, read_pool) = if is_postgres {
-            let pool = pool_options(max_connections)
+        let (db, app, read_pool) = if is_postgres {
+            let (app_max, host_max) = if split {
+                split_pool(max_connections)
+            } else {
+                (max_connections, None)
+            };
+            let pool = pool_options(host_max.unwrap_or(app_max))
                 .connect(database_url)
                 .await
                 .map_err(|err| map_sql_err("connect", &err))?;
+            let app = match host_max {
+                Some(_) => Some(Db::Pool(
+                    pool_options(app_max)
+                        .connect_lazy(database_url)
+                        .map_err(|err| map_sql_err("connect", &err))?,
+                )),
+                None => None,
+            };
             let read_pool = read_only_pool(database_url, max_connections)?;
-            (Db::Pool(pool), Some(read_pool))
+            (Db::Pool(pool), app, Some(read_pool))
         } else {
             let conn = open_sqlite(database_url).await?;
-            (Db::Sqlite(Arc::new(tokio::sync::Mutex::new(conn))), None)
+            (
+                Db::Sqlite(Arc::new(tokio::sync::Mutex::new(conn))),
+                None,
+                None,
+            )
         };
         let store = Self {
             db,
+            app,
             is_postgres,
             traces: Arc::default(),
             read_pool,
@@ -188,6 +232,7 @@ impl SqlStore {
     pub fn from_pool(pool: AnyPool) -> Self {
         Self {
             db: Db::Pool(pool),
+            app: None,
             is_postgres: false,
             traces: Arc::default(),
             read_pool: None,
@@ -195,9 +240,24 @@ impl SqlStore {
         }
     }
 
-    /// Holds a connection for one statement or transaction (SQLite: waits for the previous one).
+    /// Holds a connection for one of BLOK's own statements or transactions (SQLite: waits for the
+    /// previous one).
     pub(crate) async fn conn(&self) -> Result<Conn<'_>, BlokError> {
-        match &self.db {
+        Self::conn_of(&self.db).await
+    }
+
+    /// Holds a connection of the nodes' pool for one `ctx.sql` statement or list.
+    pub(crate) async fn app_conn(&self) -> Result<Conn<'_>, BlokError> {
+        Self::conn_of(self.app_db()).await
+    }
+
+    /// Where nodes' statements run.
+    pub(crate) fn app_db(&self) -> &Db {
+        self.app.as_ref().unwrap_or(&self.db)
+    }
+
+    async fn conn_of(db: &Db) -> Result<Conn<'_>, BlokError> {
+        match db {
             Db::Pool(pool) => pool
                 .acquire()
                 .await
@@ -295,6 +355,9 @@ impl SqlStore {
     /// Writes the queued traces, then closes the connection(s) gracefully.
     pub async fn close(self) {
         let _ = TraceStore::flush(&self).await;
+        if let Some(Db::Pool(app)) = &self.app {
+            app.close().await;
+        }
         match self.db {
             Db::Pool(pool) => pool.close().await,
             // A clone still alive (a trace write in flight) closes it when dropped.

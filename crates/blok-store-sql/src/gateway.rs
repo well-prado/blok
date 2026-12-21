@@ -1,6 +1,6 @@
 //! `SqlGateway` over `SqlStore`: the project database lent to nodes that declare `effects: ["db"]`
-//! (ADR 0020), or read-only to `db.read` nodes. Statements run on the store's own pool, the same
-//! database as the run journal, so a `transaction` block's journal writes commit with its own
+//! (ADR 0020), or read-only to `db.read` nodes. Statements run on the nodes' pool of the store, the
+//! same database as the run journal, so a `transaction` block's journal writes commit with its own
 //! (ADR 0027).
 
 use std::borrow::Cow;
@@ -34,7 +34,7 @@ type Manager = <Any as Database>::TransactionManager;
 #[async_trait]
 impl SqlGateway for SqlStore {
     async fn run(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
-        let mut conn = self.conn().await?;
+        let mut conn = self.app_conn().await?;
         run_all(
             &mut conn,
             statements,
@@ -73,7 +73,7 @@ impl SqlGateway for SqlStore {
 
     async fn begin(&self) -> Result<Arc<dyn SqlTransaction>, BlokError> {
         Ok(Arc::new(StoreTx {
-            db: self.db.clone(),
+            db: self.app_db().clone(),
             conn: Arc::new(Mutex::new(Slot::Idle)),
             is_postgres: self.is_postgres,
             shapes: self.shapes.clone(),

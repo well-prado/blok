@@ -1,0 +1,54 @@
+//! BLOK-56: on Postgres, a step's transaction holds its connection while its node runs, so the
+//! run journal (lease renewals included) must never wait for one. With every node connection held
+//! by an open transaction, a journal read still answers at once. Runs with
+//! `BLOK_TEST_POSTGRES_URL` (CI's Postgres step), skipped without it.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use blok_engine::{RunJournal, SqlGateway, SqlStatement};
+use blok_store_sql::SqlStore;
+use serde_json::json;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_journal_answers_while_slow_steps_hold_every_node_connection() {
+    let Ok(dsn) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        eprintln!("skip: BLOK_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let max = 4;
+    let store = Arc::new(
+        SqlStore::connect_with_max_connections(&dsn, max)
+            .await
+            .unwrap(),
+    );
+    let select: SqlStatement =
+        serde_json::from_value(json!({ "sql": "SELECT 1 AS n", "params": [] })).unwrap();
+    // As many open step transactions as the setting allows connections: each holds its own
+    // until it is dropped, as a node still running would.
+    let mut held = Vec::new();
+    for _ in 0..max {
+        let (store, select) = (Arc::clone(&store), select.clone());
+        held.push(tokio::spawn(async move {
+            let tx = store.begin().await.unwrap();
+            tx.run(&[select], false).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            drop(tx);
+        }));
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let read = tokio::time::timeout(
+        Duration::from_secs(3),
+        store.get_step("run_pool_split", "step"),
+    )
+    .await;
+    for task in &held {
+        task.abort();
+    }
+    let got = read.expect("the journal waited for a node's transaction");
+    assert_eq!(got.unwrap(), None);
+    // BLOK_DB_POOL_MAX still caps the read-write connections of the two pools together.
+    assert_eq!(store.pool_stats().unwrap().max, max);
+}

@@ -33,7 +33,7 @@ const API_VERSION: &str = "2026-07-01";
 const DEFAULT_PROFILE: &str = "azure-centralus";
 /// Every resource group BLOK Cloud writes in starts with this.
 const GROUP_PREFIX: &str = "blokcloud-";
-/// Connections per pool and replica (`serve` keeps two pools); the B1ms server takes 35 in all.
+/// Read-write connections per replica, and as many read-only ones; the B1ms server takes 35 in all.
 const DB_POOL_MAX: u32 = 4;
 const MAX_REPLICAS: u32 = 2;
 /// shortcut: an app's pull token lives this long and every deploy renews it; the control plane rotates it in phase C.
