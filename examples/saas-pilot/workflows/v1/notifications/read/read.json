@@ -1,0 +1,51 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "NotificationsRead",
+  "description": "Marks the signed-in caller's notifications read: the ids in `ids`, or every one with `all: true` (sql). Another user's ids are ignored. Answers how many were marked and how many are still unread.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/notifications/read",
+      "auth": {
+        "mode": "required"
+      },
+      "errors": {
+        "invalid_input": 400
+      },
+      "body": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "ids": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "type": "string",
+              "maxLength": 100
+            }
+          },
+          "all": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "inbox",
+      "node": "notifications/inbox@1",
+      "inputs": {
+        "userId": "${auth.subject}",
+        "read": "${request.body.ids}",
+        "readAll": "${request.body.all}",
+        "limit": 1
+      }
+    }
+  ],
+  "result": {
+    "marked": "${inbox.marked}",
+    "unread": "${inbox.unread}"
+  }
+}

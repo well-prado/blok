@@ -1,0 +1,72 @@
+{
+  "setup": [
+    {
+      "sql": "INSERT INTO projects (id, owner, name) VALUES ('p1', 'ana', 'Launch'), ('p2', 'bob', 'Other')"
+    }
+  ],
+  "cases": [
+    {
+      "name": "anonymous is refused",
+      "request": {
+        "body": {
+          "project_id": "p1",
+          "title": "a"
+        }
+      },
+      "expect": {
+        "status": 401
+      }
+    },
+    {
+      "name": "adds a task to my project",
+      "request": {
+        "auth": "ana",
+        "body": {
+          "project_id": "p1",
+          "title": "Announce"
+        }
+      },
+      "expect": {
+        "status": 201,
+        "body": {
+          "title": "Announce",
+          "project_id": "p1"
+        },
+        "sql": [
+          {
+            "sql": "SELECT owner, title FROM tasks",
+            "rows": [
+              {
+                "owner": "ana",
+                "title": "Announce"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "another user's project is not found",
+      "request": {
+        "auth": "ana",
+        "body": {
+          "project_id": "p2",
+          "title": "a"
+        }
+      },
+      "expect": {
+        "status": 404,
+        "sql": [
+          {
+            "sql": "SELECT count(*) AS n FROM tasks WHERE project_id = 'p2'",
+            "rows": [
+              {
+                "n": 0
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

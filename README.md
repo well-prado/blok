@@ -298,6 +298,10 @@ The Dockerfile builds each compiled language in its own stage and ships only the
   - [ADR 0025](docs/architecture/adr-0025-one-worker-many-requests.md): one worker, many requests.
 - Security: [ADR 0028](docs/architecture/adr-0028-http-idempotency-and-rate-limits.md) and [ADR 0030](docs/architecture/adr-0030-jwt-for-a-payment-gateway.md); observability: [ADR 0031](docs/architecture/adr-0031-observability-off-the-request-path.md). The Blok 1/2 security and observability documents are in [docs/history](docs/history/README.md).
 
+## Examples
+
+[`examples/`](examples) holds three complete apps that start with one command: a JSON API with login and Postgres, a SaaS with a page app, and one workflow in ten languages.
+
 ## Contributing
 
 Thank you for considering a contribution! The Rust workspace lives in `crates/`. Before you open a pull request, run the local CI: formatting, clippy, the workspace tests, Postgres and the conformance suite on Node.js, Bun and Python.

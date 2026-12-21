@@ -1,0 +1,11 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "home",
+  "version": "1.0.0",
+  "trigger": { "http": { "method": "GET", "path": "/" } },
+  "steps": [
+    { "name": "props", "node": "data/map@1", "inputs": { "greeting": "Hello from BLOK" } }
+  ],
+  "result": "${props}",
+  "response": { "page": "Home" }
+}

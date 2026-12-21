@@ -61,6 +61,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   Debian to HTTPS with Postgres, a `systemd` service that restarts it, and a nightly backup that is
   restored; CI runs every step on a fresh Ubuntu. The docs site now also serves the edge, OpenID
   provider, query builder and Studio dashboard guides.
+- **Three complete example apps (BLOK-5).** `examples/taskhub` (projects and tasks with login, on
+  Postgres), `examples/saas-pilot` (the `saas` blueprint, page app included) and
+  `examples/polyglot-chain` (one workflow in ten languages) start with `docker compose up --build`,
+  and CI checks, tests and uses each one.
 
 - **The origin secret rotates without a refused request (CLOUD-115).** While
   `BLOK_ORIGIN_SECRET_NEXT` is set, `blokctl serve` takes that secret as well as

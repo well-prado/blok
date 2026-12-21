@@ -1,0 +1,40 @@
+{
+  "id": "order/shipping@1",
+  "description": "Adds shipping to a total below 150.00.",
+  "input": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "amountCents"
+    ],
+    "properties": {
+      "amountCents": {
+        "type": "integer"
+      }
+    }
+  },
+  "output": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "cents",
+      "totalCents"
+    ],
+    "properties": {
+      "cents": {
+        "type": "integer"
+      },
+      "totalCents": {
+        "type": "integer"
+      }
+    }
+  },
+  "reuse": {
+    "checked": [
+      "data/map@1",
+      "money/format@1",
+      "text/template@1"
+    ],
+    "why": "This example shows a step written in Kotlin; the standard library would do much of the arithmetic and text."
+  }
+}

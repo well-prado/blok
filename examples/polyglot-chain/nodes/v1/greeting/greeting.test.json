@@ -1,0 +1,17 @@
+{
+  "node": "order/greeting@1",
+  "cases": [
+    {
+      "name": "first name",
+      "input": {
+        "customer": "Ana Silva",
+        "points": 7
+      },
+      "expect": {
+        "output": {
+          "text": "Thank you, Ana! You earned 7 points."
+        }
+      }
+    }
+  ]
+}
