@@ -203,3 +203,6 @@ research-notes/
 
 # Elixir/BEAM crash dumps
 erl_crash.dump
+
+# CycloneDX SBOMs (cargo cyclonedx; the release publishes them)
+*.cdx.json

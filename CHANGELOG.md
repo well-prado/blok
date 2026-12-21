@@ -199,6 +199,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   builds the image `deploy init` writes, serves it against a Postgres container and calls every
   route. The `Deploy Image E2E` workflow runs it weekly and on pull requests that touch
   `deploy.rs`, the worker shims or the script.
+- **Releases check the supply chain and ship an SBOM (BLOK-8).** The `Rust Core Release` workflow
+  runs `cargo deny check advisories bans licenses sources` before any build, so a known
+  vulnerable dependency stops the release, and publishes CycloneDX SBOMs (`blok-cli.cdx.json`,
+  `blok-napi.cdx.json`, `blok-pyo3.cdx.json`) with the binaries.
 
 ### Added
 
