@@ -2162,12 +2162,12 @@ impl Engine {
         };
         // A journal outside the transaction does not fence the block's commit, so the marker is
         // always read there: a worker that lost the run must not write the block again.
-        let marked = if self.journal_in_tx {
+        let stored = if self.journal_in_tx {
             journal.recorded_step(fence, marker).await?
         } else {
             journal.get_step(&fence.run_id, marker).await?
         };
-        if marked.is_some() {
+        if stored.is_some() {
             return Ok(true);
         }
         journal.save_steps(fence, &[]).await?;
