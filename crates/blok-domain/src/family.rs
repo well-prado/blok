@@ -253,12 +253,12 @@ mod tests {
         assert!(!found.contains("asaas_customer_blocked"), "{found}");
         let mut own = node.clone();
         own.connections.clear();
-        assert!(standard_findings(&own).is_empty());
+        assert_eq!(standard_findings(&own), Vec::<String>::new());
         let mut signs = node.clone();
         signs.connections =
             serde_json::from_value(serde_json::json!({ "jwt": { "provider": "jwt" } }))
                 .unwrap_or_else(|e| panic!("{e}"));
-        assert!(standard_findings(&signs).is_empty());
+        assert_eq!(standard_findings(&signs), Vec::<String>::new());
     }
 
     #[test]
@@ -273,7 +273,7 @@ mod tests {
                 "properties": { "to": {}, "from": {}, "subject": {}, "html": {} } },
             "output": { "type": "object", "required": ["id", "provider"], "properties": { "id": {}, "provider": {} } }
         }));
-        assert!(implements_problems(&fits, send).is_empty());
+        assert_eq!(implements_problems(&fits, send), Vec::<String>::new());
         let wrong = contract(&serde_json::json!({
             "id": "x/send@1",
             "input": { "type": "object", "required": ["to", "template"],
