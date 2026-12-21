@@ -556,7 +556,7 @@ async fn load_with(proxy: &Proxy, upstream: SocketAddr, inflight: u64) -> Result
 async fn requests_are_counted_per_upstream_until_their_body_ends() -> TestResult {
     let h = harness().await?;
     let (app1, app2, app3) = (h.apps[0].0, h.apps[1].0, h.apps[2].0);
-    assert!(h.proxy.upstream_load().is_empty());
+    assert_eq!(h.proxy.upstream_load(), []);
     for _ in 0..5 {
         h.get_text("app1.test", "/").await?;
     }
