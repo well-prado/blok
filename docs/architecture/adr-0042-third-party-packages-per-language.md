@@ -1,6 +1,6 @@
 # ADR 0042: Third-party packages in every handler language
 
-- Status: Proposed (needs a person's decision before code: GATE human)
+- Status: Accepted (2026-12-21, Wellington; the open questions below keep the proposed answers until reviewed)
 - Date: 2026-12-20
 - Scope: `blok-domain` (`contract.rs` `NodeUses`), `blok-triggers` (`polyglot/build.rs`,
   `compiled.rs`, `jvm.rs`, `scripted.rs`, the worker shims), `blok-cli` (`commands/build.rs`,
