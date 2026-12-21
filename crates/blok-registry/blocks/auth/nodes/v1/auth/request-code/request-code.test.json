@@ -1,0 +1,13 @@
+{
+  "node": "auth/request-code@1",
+  "cases": [
+    { "name": "makes a 6-digit code for 10 minutes and stores only its hash", "input": { "email": "Ana@Example.com" },
+      "expect": { "output": { "email": "ana@example.com", "expiresIn": 600 },
+        "sql": [{ "sql": "SELECT email, attempts, max_attempts, expires_at - created_at AS ttl, used_at, length(code_hash) AS hash_len FROM blok_auth_codes", "rows": [{ "email": "ana@example.com", "attempts": 0, "max_attempts": 5, "ttl": 600, "used_at": null, "hash_len": 64 }] }] } },
+    { "name": "a new code spends the e-mail's older one", "input": { "email": "ana@example.com", "digits": 8, "ttlSeconds": 300, "maxAttempts": 3 },
+      "expect": { "output": { "expiresIn": 300 },
+        "sql": [{ "sql": "SELECT COUNT(*) AS live FROM blok_auth_codes WHERE used_at IS NULL", "rows": [{ "live": 1 }] }] } },
+    { "name": "an e-mail that is not one answers invalid_input", "input": { "email": "ana" },
+      "expect": { "error": "invalid_input" } }
+  ]
+}

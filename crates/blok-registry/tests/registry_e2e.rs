@@ -13,8 +13,8 @@ use std::path::PathBuf;
 use blok_domain::Sha256Digest;
 use blok_registry::{
     BlockFile, BuiltinCatalogFetcher, PackageArtifact, PackageFetcher, PackageRef, add_block,
-    find_builtin_block, install_package, merge_three_way, remove_block, upgrade_block,
-    verify_lockfile_integrity,
+    find_builtin_block, install_package, installed_features, merge_three_way, remove_block,
+    upgrade_block, verify_lockfile_integrity, with_features,
 };
 
 fn fresh_temp_dir(label: &str) -> PathBuf {
@@ -66,11 +66,15 @@ fn layer1_install_enforces_sri_provenance_and_verifies_blok_lock() {
 #[test]
 fn layer2_modular_block_eject_three_way_merge_and_safe_remove() {
     let dir = fresh_temp_dir("layer2");
-    let v1 = find_builtin_block("@blok/auth").unwrap();
+    let auth = find_builtin_block("@blok/auth").unwrap();
+    let v1 = with_features(&auth, "sql", &[]).unwrap();
 
-    // 1. Eject @blok/auth with --db sql (3 contracts + 3 handlers + 3 tests + 3 workflows)
+    // 1. Eject @blok/auth with --db sql: 2 migrations, the auth/lib@1 module (2 files), 4 nodes
+    // (contract + handler + test) and 3 workflows.
     let add_report = add_block(&dir, &v1, "sql", false).unwrap();
-    assert_eq!(add_report.written_files.len(), 12);
+    assert_eq!(add_report.written_files.len(), 19);
+    assert!(dir.join("migrations/0001_blok_auth.sql").exists());
+    assert!(dir.join("migrations/0002_blok_auth_3.sql").exists());
     assert!(dir.join("blocks/auth.block.json").exists());
     assert!(dir.join("workflows/v1/auth/me/me.json").exists());
 
@@ -173,5 +177,155 @@ fn layer2_upgrade_merges_user_inserted_lines_without_spurious_conflicts() {
     assert!(merged.contains("\"1.1.0\""));
     assert_eq!(merged, user_edited.replace("\"1.0.0\"", "\"1.1.0\""));
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A block's unnumbered `migrations/<name>.sql` takes the next number after the app's own, keeps
+/// that number on upgrade, is never rewritten once there (it may be applied), and stays on remove.
+#[test]
+fn layer2_block_migrations_are_numbered_kept_and_never_rewritten() {
+    use blok_registry::BlockTemplate;
+    let dir = fresh_temp_dir("layer2-migrations");
+    std::fs::create_dir_all(dir.join("migrations")).unwrap();
+    std::fs::write(
+        dir.join("migrations/0004_orders.sql"),
+        "CREATE TABLE o (id TEXT);",
+    )
+    .unwrap();
+    let file = |path: &str, content: &str| BlockFile {
+        relative_path: path.to_owned(),
+        content: content.to_owned(),
+    };
+    let template = |version: &str, files: Vec<BlockFile>| BlockTemplate {
+        name: "@blok/demo".to_owned(),
+        slug: "demo".to_owned(),
+        version: version.to_owned(),
+        description: String::new(),
+        supported_adapters: vec!["sql".to_owned()],
+        required_runtimes: Vec::new(),
+        files,
+        adapter_files: std::collections::BTreeMap::new(),
+    };
+    let v1 = template(
+        "1.0.0",
+        vec![
+            file("migrations/blok_demo.sql", "CREATE TABLE d (id TEXT);"),
+            file("nodes/v1/demo/x.txt", "x"),
+        ],
+    );
+    let report = add_block(&dir, &v1, "sql", false).unwrap();
+    assert!(
+        report
+            .written_files
+            .contains(&"migrations/0005_blok_demo.sql".to_owned())
+    );
+    assert!(dir.join("migrations/0005_blok_demo.sql").is_file());
+
+    let v2 = template(
+        "2.0.0",
+        vec![
+            file(
+                "migrations/blok_demo.sql",
+                "CREATE TABLE d (id TEXT, edited TEXT);",
+            ),
+            file(
+                "migrations/blok_demo_2.sql",
+                "ALTER TABLE d ADD COLUMN n TEXT;",
+            ),
+            file("nodes/v1/demo/x.txt", "x"),
+        ],
+    );
+    let up = upgrade_block(&dir, "demo", &v2).unwrap();
+    assert_eq!(up.added, vec!["migrations/0006_blok_demo_2.sql".to_owned()]);
+    let first = std::fs::read_to_string(dir.join("migrations/0005_blok_demo.sql")).unwrap();
+    assert_eq!(
+        first, "CREATE TABLE d (id TEXT);",
+        "an applied migration is never rewritten"
+    );
+
+    let removed = remove_block(&dir, "demo", true).unwrap();
+    assert!(
+        removed
+            .removed_files
+            .contains(&"nodes/v1/demo/x.txt".to_owned())
+    );
+    assert!(dir.join("migrations/0005_blok_demo.sql").is_file());
+    assert!(dir.join("migrations/0006_blok_demo_2.sql").is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ADR 0042: an app that ejected `@blok/auth` 2.4 (tables made by its handlers, no migrations)
+/// upgrades to 3.0: it gets the migrations after its own (`CREATE TABLE IF NOT EXISTS`, so its rows
+/// stay), `auth/issue-session@1` and the module, keeps its edits, and gets no optional route.
+#[test]
+fn auth_upgrade_from_2_4_adds_migrations_and_issue_session_but_no_new_route() {
+    let dir = fresh_temp_dir("auth-2-4");
+    let auth = find_builtin_block("@blok/auth").unwrap();
+    let v3 = with_features(&auth, "sql", &[]).unwrap();
+    let mut v24 = v3.clone();
+    v24.version = "2.4.0".to_owned();
+    v24.files.retain(|f| {
+        !f.relative_path.starts_with("migrations/")
+            && !f.relative_path.contains("/lib/")
+            && !f.relative_path.contains("issue-session")
+    });
+    std::fs::create_dir_all(dir.join("migrations")).unwrap();
+    std::fs::write(
+        dir.join("migrations/0001_orders.sql"),
+        "CREATE TABLE orders (id TEXT);\n",
+    )
+    .unwrap();
+    add_block(&dir, &v24, "sql", false).unwrap();
+    let me = dir.join("workflows/v1/auth/me/me.json");
+    let edited = std::fs::read_to_string(&me)
+        .unwrap()
+        .replace("AuthMe", "WhoAmI");
+    std::fs::write(&me, &edited).unwrap();
+
+    let manifest =
+        blok_registry::BlockInstallManifest::load(&dir.join("blocks/auth.block.json")).unwrap();
+    let features = installed_features("auth", manifest.files.keys());
+    assert_eq!(features, Vec::<String>::new());
+    let report = upgrade_block(
+        &dir,
+        "auth",
+        &with_features(&auth, "sql", &features).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        (report.from_version.as_str(), report.to_version.as_str()),
+        ("2.4.0", "3.0.0")
+    );
+    assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
+    for added in [
+        "migrations/0002_blok_auth.sql",
+        "migrations/0003_blok_auth_3.sql",
+        "nodes/v1/auth/issue-session/issue-session.mjs",
+        "nodes/v1/auth/lib/lib.mjs",
+    ] {
+        assert!(
+            report.added.contains(&added.to_owned()),
+            "{added}: {:?}",
+            report.added
+        );
+    }
+    assert!(
+        !report
+            .added
+            .iter()
+            .any(|p| p.contains("code") || p.contains("totp"))
+    );
+    assert_eq!(std::fs::read_to_string(&me).unwrap(), edited);
+    let users = std::fs::read_to_string(dir.join("migrations/0002_blok_auth.sql")).unwrap();
+    assert!(users.contains("CREATE TABLE IF NOT EXISTS blok_auth_users"));
+
+    // A later upgrade keeps what the project has: the numbered migrations stay as they are.
+    std::fs::write(dir.join("migrations/0002_blok_auth.sql"), "-- applied\n").unwrap();
+    let again = upgrade_block(&dir, "auth", &v3).unwrap();
+    assert!(again.added.is_empty(), "{:?}", again.added);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("migrations/0002_blok_auth.sql")).unwrap(),
+        "-- applied\n"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

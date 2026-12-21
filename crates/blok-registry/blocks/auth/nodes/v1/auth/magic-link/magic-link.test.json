@@ -1,0 +1,10 @@
+{
+  "node": "auth/magic-link@1",
+  "cases": [
+    { "name": "makes a 15-minute link token and stores only its hash", "input": { "email": "Ana@Example.com" },
+      "expect": { "output": { "email": "ana@example.com", "expiresIn": 900 },
+        "sql": [{ "sql": "SELECT email, expires_at - created_at AS ttl, used_at, length(token_hash) AS hash_len FROM blok_auth_magic_links", "rows": [{ "email": "ana@example.com", "ttl": 900, "used_at": null, "hash_len": 64 }] }] } },
+    { "name": "an e-mail that is not one answers invalid_input", "input": { "email": "ana" },
+      "expect": { "error": "invalid_input" } }
+  ]
+}

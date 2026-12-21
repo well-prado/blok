@@ -1,0 +1,28 @@
+{
+  "node": "auth/api-key-create@1",
+  "generate": {
+    "description": "Property inputs: the seeded owner (and one unknown), short names, scopes that fit the pattern, with and without an expiry.",
+    "type": "object", "additionalProperties": false, "required": ["userId", "name"],
+    "properties": {
+      "userId": { "enum": ["usr_ana", "usr_ghost"] },
+      "name": { "type": "string", "minLength": 1, "maxLength": 20 },
+      "scopes": { "type": ["array", "null"], "maxItems": 3, "items": { "enum": ["deploy", "read:orders", "billing.write"] } },
+      "expiresInDays": { "type": ["integer", "null"], "minimum": 1, "maximum": 3650 }
+    }
+  },
+  "setup": [
+    { "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_ana', 'ana@example.com', '!', '{{ADAPTER}}', '2026-01-01T00:00:00Z')" }
+  ],
+  "cases": [
+    { "name": "makes a key and stores only its hash and prefix", "input": { "userId": "usr_ana", "name": "CI", "scopes": ["deploy"] },
+      "expect": { "output": { "name": "CI", "scopes": ["deploy"], "expiresAt": null },
+        "sql": [{ "sql": "SELECT user_id, name, scopes, length(key_hash) AS hash_len, length(prefix) AS prefix_len, revoked_at FROM blok_auth_api_keys", "rows": [{ "user_id": "usr_ana", "name": "CI", "scopes": "[\"deploy\"]", "hash_len": 64, "prefix_len": 15, "revoked_at": null }] }] } },
+    { "name": "a key with expiresInDays expires", "input": { "userId": "usr_ana", "name": "temp", "expiresInDays": 1 },
+      "expect": { "output": { "name": "temp", "scopes": [] },
+        "sql": [{ "sql": "SELECT expires_at - created_at AS ttl FROM blok_auth_api_keys WHERE name = 'temp'", "rows": [{ "ttl": 86400 }] }] } },
+    { "name": "an unknown owner answers unknown_user", "input": { "userId": "usr_gone", "name": "CI" },
+      "expect": { "error": "unknown_user" } },
+    { "name": "a blank name answers invalid_input", "input": { "userId": "usr_ana", "name": "  " },
+      "expect": { "error": "invalid_input" } }
+  ]
+}

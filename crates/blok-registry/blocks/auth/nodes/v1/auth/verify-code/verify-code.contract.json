@@ -1,0 +1,63 @@
+{
+  "id": "auth/verify-code@1",
+  "description": "Login by code, step two: checks the code typed back against the e-mail's latest live code (auth/request-code@1). Each try spends an attempt; a right code works once. A wrong, expired, spent or missing code all answer invalid_code. Answers the verified e-mail: follow it with auth/issue-session@1.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "email": {
+        "type": "string",
+        "format": "email"
+      },
+      "code": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "email",
+      "code"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "email": {
+        "type": "string",
+        "description": "The verified e-mail, lower-cased."
+      },
+      "challengeId": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "email",
+      "challengeId"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_code"
+  ],
+  "effects": [
+    "db"
+  ],
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "crypto/hmac-verify@1",
+      "once/claim@1",
+      "db/write@1"
+    ],
+    "why": "Owns blok_auth_codes: spends an attempt, compares the hash in constant time and spends the code in guarded updates, so the attempt budget and single use hold under parallel tries."
+  },
+  "properties": [
+    {
+      "name": "a verified code names the challenge it spent",
+      "holds": "contains(output.challengeId, \"lc_\")"
+    }
+  ]
+}

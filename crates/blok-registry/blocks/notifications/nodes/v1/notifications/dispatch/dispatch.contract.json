@@ -1,0 +1,17 @@
+{
+  "id": "notifications/dispatch@1",
+  "description": "Dispatches a multi-channel notification and records it in the project database ({{ADAPTER}} adapter).",
+  "input": {
+    "type": "object",
+    "properties": { "recipient": { "type": "string" }, "message": { "type": "string" } },
+    "required": ["recipient", "message"]
+  },
+  "output": {
+    "type": "object",
+    "properties": { "delivered": { "type": "boolean" } },
+    "required": ["delivered"],
+    "additionalProperties": false
+  },
+  "errors": ["invalid_input"],
+  "effects": ["network", "db"]
+}

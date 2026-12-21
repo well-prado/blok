@@ -49,6 +49,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   Go handler that imports a module no contract declares fails `deps lock`. The `deploy init`
   Dockerfile downloads the locked packages in each build stage before copying the project, so a
   code change reuses that layer. Other languages follow in their own slices.
+- **Test benches on Postgres (BLOK-155).** `blokctl test --db postgres://..` and `blokctl prove --db` (or `BLOK_TEST_DATABASE_URL`): each test file and property check gets a fresh Postgres database on that server, with the migrations applied, dropped afterwards even when a case fails, so a node of an app whose migrations are written for Postgres only (a ledger) can carry tests, properties and a proof. The login needs CREATEDB.
+
+- **Proved nodes (ADR 0043, BLOK-100).** A contract may declare `"proof": { "prover": "lean",
+  "spec": "proofs/Split.lean", "theorems": [..] }`. `blokctl prove` checks the Lean 4 spec in a
+  fresh folder, accepts each theorem only when it rests on Lean's own axioms (a `sorry` or an axiom
+  of the spec's own is refused, and so are `#eval`, `#print` and other commands that could fake the
+  verdict), runs the node's properties on its handler, and writes the receipt to `blok.lock`
+  `"proofs"`; a spec or theorem list that changed since the receipt needs `--update`. `blokctl
+  check` warns when a proved node has no receipt or changed after it.
 
 - **Formal checks of the core (BLOK-101).** `scripts/verify-tla.sh` model-checks durable runs
   (leases, `started` events, `ctx.stepStarts`, first-write-wins steps) with mutations that must
@@ -124,6 +133,79 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   builds the image `deploy init` writes, serves it against a Postgres container and calls every
   route. The `Deploy Image E2E` workflow runs it weekly and on pull requests that touch
   `deploy.rs`, the worker shims or the script.
+
+### Added
+
+- **`@blok/notifications` 4.0.0 (ADR 0042, BLOK-86).** Notifications that reach each user on the
+  channels they accepted per type: `notifications/send@1` resolves in-app, e-mail, SMS, push and
+  chat from the user's choice for the type, then for every type, then the app's default, then the
+  block's (in-app and e-mail on), records the notification with one delivery row per channel and
+  answers each channel's outcome (idempotent by key, by default the step's `ctx.stepKey`);
+  `notifications/preferences@1` reads and writes choices (`GET`/`PUT /notifications/preferences`,
+  admins `PUT /notifications/defaults`); `notifications/inbox@1` pages the caller's in-app inbox
+  and marks it read (`GET /notifications`, `POST /notifications/read`). `POST /notifications`
+  (`workflows/notifications/notify@1`, also callable as a step) hands each accepted channel to
+  `workflows/notifications/deliver-<channel>@1`, which renders the message: the app adds the step
+  that sends it with its provider and `notifications/record-delivery@1`. No provider is built in.
+- **`@blok/privacy` 1.0.0 (ADR 0042, BLOK-85).** LGPD/GDPR data-subject rights:
+  `privacy/consent-record@1` (insert-only consent history per subject and purpose),
+  `privacy/export@1` (every mapped row of a subject in one JSON document) and `privacy/erase@1`
+  (delete, anonymize or keep per table in one transaction, with a receipt in
+  `blok_privacy_requests`; idempotent). The app lists its tables in `blok_privacy_map` with its
+  own migrations, never from a request; identifiers are checked and quoted, values bound. The erase
+  and export workflows append to `@blok/audit` by the subject's SHA-256: add both blocks.
+- **`@blok/ledger` 1.0.0 (ADR 0042, BLOK-84).** A double-entry ledger in the project database:
+  `ledger/post@1` (lines summing to zero per currency, idempotent by key, optional per-line
+  `floor` checked atomically against the available balance), `ledger/balance@1` (balance, held,
+  available, `asOf`), `ledger/hold@1`, `ledger/release@1` (release or capture, settles once) and
+  `ledger/entries@1` (keyset-paged statement). Balances are always `SUM` of entries. Admin routes
+  that move money require an `Idempotency-Key` and are rate limited.
+- **`@blok/audit` 1.0.0 (ADR 0042, BLOK-82).** An append-only, hash-chained audit trail:
+  `audit/append@1` (gap-free sequence per stream, one write per step), `audit/seal@1` (cron),
+  `audit/verify@1` (names the first altered, missing or truncated event) and `audit/query@1`.
+- **`@blok/flags` 1.0.0 (ADR 0042, BLOK-83).** Feature flags in the project database:
+  `flags/evaluate@1` (rules per subject, team or attribute, then a stable percentage rollout by
+  `sha256(key:subject)`), `flags/set@1`, `flags/list@1`.
+- **`@blok/auth` 3.0.0 (ADR 0042, BLOK-81, BLOK-58).** `auth/issue-session@1` opens a session (the
+  15-minute access token and single-use refresh token of `auth/verify-credentials@1`, same claims
+  and `kid`) for a user the workflow already verified, by `userId` or `email`, with
+  `createIfMissing` making a passwordless user (`password_hash` `!`). `blokctl add block @blok/auth
+  --db sql --with code,magic-link,api-keys,totp` adds sign-in modes as workflows over small nodes
+  that own their tables: login by code (`POST /auth/code`, `/auth/code/verify`), magic links
+  (`POST /auth/magic-link`, `/auth/magic-link/verify`), API keys (`POST /auth/api-keys`, `DELETE
+  /auth/api-keys/:keyId`, `auth/api-key-verify@1`) and TOTP two-factor sign-in (`POST
+  /auth/totp/enroll`, `/auth/totp/confirm`), enforced by every sign-in path once confirmed. Codes,
+  link tokens and keys are stored only as SHA-256. Delivery of a code or link is the ejected
+  `workflows/auth/deliver-code@1` / `deliver-link@1`, which renders the message: add the step
+  that sends it.
+
+### Changed
+
+- **Block tables come from migrations (BLOK-58, ADR 0042).** `@blok/billing`, `@blok/notifications`,
+  `@blok/webhooks` and `@blok/teams` 3.0.0 eject `migrations/NNNN_blok_<slug>.sql` (numbered after
+  the app's own) and their `sql` handlers no longer run `CREATE TABLE`: on Postgres a rolled-back
+  first call used to leave the worker believing the table existed. `blokctl run` now applies pending
+  migrations first, like `dev` and `serve`. Block sources live as files under
+  `crates/blok-registry/blocks/<slug>/`.
+- **`@blok/auth`'s tables are migrations** (`migrations/NNNN_blok_auth.sql`,
+  `NNNN_blok_auth_3.sql`); its handlers run no DDL any more, so a refused first sign-in inside a
+  Postgres transaction no longer leaves the worker without tables (BLOK-58).
+
+### Upgrade
+
+- `blokctl upgrade block @blok/notifications` (3.0.0 to 4.0.0) adds
+  `migrations/NNNN_blok_notifications_2.sql` (new tables only: `blok_notifications` keeps every
+  row) and the new nodes, workflows and templates; `notifications/dispatch@1` and `POST
+  /notifications/send` are unchanged. Apply it (`blokctl migrate up` or the next boot), then add
+  each channel's send step in `workflows/v1/notifications/deliver-<channel>/`. The `memory`
+  adapter keeps the 3.x files only.
+- Run `blokctl upgrade block @blok/<billing|notifications|webhooks|teams>`: it adds the block's
+  migration; the next `dev`/`serve` boot (or `blokctl migrate up`) applies it. It creates the tables
+  `IF NOT EXISTS`, so tables a 2.x handler already made keep every row.
+- `blokctl upgrade block @blok/auth` adds the two migrations (`CREATE TABLE IF NOT EXISTS`: users
+  and sessions stay), `auth/issue-session@1` and the `auth/lib@1` module, and no new route. A
+  workflow of your own that calls `auth/verify-credentials@1` maps its new errors
+  `totp_required` and `invalid_totp` (401) on its trigger, or `blokctl check` refuses it.
 
 ## [3.0.0-beta.10] — 2026-12-20
 

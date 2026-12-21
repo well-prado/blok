@@ -20,14 +20,18 @@ before creating or editing nodes, workflows, or runtimes.
 
 | If the app needs… | Use this ready-made module | Command | Nodes & HTTP routes included |
 |---|---|---|---|
-| Login, sessions, `/auth/me`, RBAC guard | `@blok/auth` | `blokctl add block @blok/auth --db sql` | `auth/verify-credentials@1`, `auth/profile@1` · `POST /auth/login`, `GET /auth/me` |
+| Login, sessions, `/auth/me`, RBAC guard | `@blok/auth` | `blokctl add block @blok/auth --db sql` | `auth/verify-credentials@1`, `auth/issue-session@1` (a session for a user a code, link or provider verified), `auth/profile@1` · `POST /auth/login`, `GET /auth/me`; `--with code,magic-link,api-keys,totp` adds those modes |
 | Checkout & invoices | `@blok/billing` | `blokctl add block @blok/billing --db sql` | `billing/record-invoice@1` · `POST /billing/checkout` |
-| User alerts (email/webhook/in-app) | `@blok/notifications` | `blokctl add block @blok/notifications --db sql` | `notifications/dispatch@1` · `POST /notifications/send` |
+| User notifications by preference (in-app inbox, e-mail, SMS, push, chat) | `@blok/notifications` | `blokctl add block @blok/notifications --db sql` | `notifications/send@1` (channels each user accepted per type), `notifications/preferences@1`, `notifications/inbox@1`, `notifications/record-delivery@1` · `POST /notifications` (`workflows/notifications/notify@1`, also a step), `GET /notifications`, `POST /notifications/read`, `GET`/`PUT /notifications/preferences`, `PUT /notifications/defaults`; the app sends each channel in `workflows/notifications/deliver-<channel>@1`; 3.x `notifications/dispatch@1` · `POST /notifications/send` kept |
 | File uploads / presigned URLs | `@blok/storage` | `blokctl add block @blok/storage --db s3` | `storage/presign-upload@1` · `POST /storage/presign` |
 | Background jobs / async queues | `@blok/queue` | `blokctl add block @blok/queue --db sql` | `queue/enqueue-job@1` · `POST /queues/:queue/jobs` |
 | Transactional emails | `@blok/mail` | `blokctl add block @blok/mail --db resend` | `mail/send-template@1` · `POST /mail/send` |
 | Outbound signed webhooks | `@blok/webhooks` | `blokctl add block @blok/webhooks --db sql` | `webhooks/deliver@1` · `POST /webhooks/deliver` |
 | Multi-tenant teams / workspaces | `@blok/teams` | `blokctl add block @blok/teams --db sql` | `teams/create@1` · `POST /teams` (`auth: required`) |
+| Double-entry ledger (wallets, credits, marketplace balances) | `@blok/ledger` | `blokctl add block @blok/ledger --db sql` | `ledger/{post,balance,hold,release,entries}@1` · `POST /ledger/transactions` (admin, idempotent) |
+| Hash-chained audit trail | `@blok/audit` | `blokctl add block @blok/audit --db sql` | `audit/{append,seal,verify,query}@1` · `GET /audit/events` (admin) |
+| Feature flags / gradual rollout | `@blok/flags` | `blokctl add block @blok/flags --db sql` | `flags/{evaluate,set,list}@1` · `GET /flags/:key` |
+| LGPD/GDPR consent, data export and erasure | `@blok/privacy` (with `@blok/audit`) | `blokctl add block @blok/privacy --db sql` | `privacy/{consent-record,export,erase}@1` · `POST /privacy/consents`, `POST /privacy/export`, `POST /privacy/subjects/:subject/{export,erase}` (admin); tables and columns in `blok_privacy_map`, filled by the app's migrations |
 | Sandboxed Stripe charge (WASI 0.2) | `@blok/stripe` | `blokctl install @blok/stripe --require-provenance` | `stripe/charge@1` (runs in Wasmtime, zero host deps) |
 
 **Outside services (Slack, Stripe, MongoDB, OpenAI, Google Sheets, ...): search the connector catalog before writing a node.** `blokctl catalog search <words>` lists ready connectors with their nodes; `blokctl add connector <name>` ejects their tested nodes into `nodes/` as code you own (pinned in `blok.lock`, packages added to `package.json`: run `bun install`) and prints the connection to create and bind with `"connect"`. `blokctl upgrade connector <name>` keeps your edits (3-way merge). Write your own node only when the catalog has none. Whole features come as recipes: `blokctl add recipe <name>` (`crud-api`, `webhook-to-slack`, `signup-with-team`, `recurring-billing`) ejects their workflows, queries and migrations (numbered after the app's) once the connectors and `@blok` blocks they name are added, pins them in `blok.lock` and prints their setup steps; `blokctl catalog search` finds them too. **Before `blokctl new node`, run `blokctl node search <words>`:** it lists every tested catalog node, alone or one of a connector's, and `blokctl node add <family>/<name>@<major>` ejects only that node into `nodes/` (pinned in `blok.lock`). `blokctl node publish <id> --to <catalog checkout>` shares one of yours once it is closed, tested and self-contained.
@@ -121,7 +125,7 @@ Read `AGENTS.md` in this project root for full node/workflow rules and the built
 
 ```bash
 blokctl runtime list                                     # Check installed host runtimes
-blokctl blocks list                                      # See all 8 ready-made modular blocks
+blokctl blocks list                                      # See all 12 ready-made modular blocks
 blokctl add block @blok/<auth|billing|notifications|storage|queue|mail|webhooks|teams> --db <adapter>
 blokctl install @blok/stripe --require-provenance        # Install Layer 1 WASI 0.2 package
 blokctl catalog search <words>                           # Find a ready connector (Slack, Stripe, MongoDB, OpenAI, ...)
@@ -134,6 +138,8 @@ blokctl runtime add <lang> --endpoint http://127.0.0.1:<port>  # Optional: conne
 blokctl new node <domain/name@1> --runtime <nodejs|bun|python3|go|rust|java|kotlin|csharp|php|ruby|elixir|swift|dart>
 blokctl test [<node id or path>...] [--json]             # Run every node's own <name>.test.json
 blokctl test --properties [--seed N] [--cases N]       # Check contract "properties" on generated inputs; a breaking input is shrunk (ADR 0040)
+blokctl test --db postgres://user@host/db                # Benches on Postgres (also `prove --db`, or BLOK_TEST_DATABASE_URL): a fresh database per file, migrated, dropped after; for Postgres-only migrations
+blokctl prove [<node>...] [--update]                    # Check a node's Lean proof (contract "proof", spec in its proofs/): no hole, no axiom of its own, properties hold; receipt in blok.lock (ADR 0043)
 blokctl new workflow <name|group/name> --method POST --path /<route> --node <domain/name@1>
 blokctl connection add <provider> --name <alias> --field key=val
 blokctl check && blokctl doctor

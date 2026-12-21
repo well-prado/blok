@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use blok_registry::find_builtin_block;
+use blok_registry::{block_features, find_builtin_block, with_features};
 use serde_json::Value;
 
 const SECRET: &str = "ssssssssssssssssssssssssssssssss";
@@ -17,9 +17,11 @@ const KID: &str = "1c5407e603976059";
 /// Signs up, refreshes, races, replays, expires; prints what each step returned.
 const DRIVER: &str = r#"
 import { DatabaseSync } from "node:sqlite";
+import { readFileSync } from "node:fs";
 const [, , adapter, dir] = process.argv;
-const login = (await import(`${dir}/verify-credentials.mjs`)).default;
-const refresh = (await import(`${dir}/refresh.mjs`)).default;
+const node = async (name) => (await import(`${dir}/nodes/v1/auth/${name}/${name}.mjs`)).default;
+const login = await node("verify-credentials");
+const refresh = await node("refresh");
 const jwt = { secret: "SECRET", issuer: "https://pay.example", audience: "payments" };
 const file = `${dir}/${adapter}.sqlite`;
 let db;
@@ -35,6 +37,8 @@ if (adapter !== "memory") {
   const sql = async (text, params) =>
     Array.isArray(text) ? text.map((s) => run(s.sql, s.params)) : run(text, params);
   ctx = { connections: { jwt }, sql };
+  // The block's migrations, as `serve`/`dev` apply them at boot: handlers run no DDL (ADR 0042).
+  for (const m of ["blok_auth", "blok_auth_3"]) raw().exec(readFileSync(`${dir}/migrations/${m}.sql`, "utf8"));
 }
 const outcome = async (p) => p.then(() => "ok", (e) => e.code ?? String(e));
 const creds = { email: "a@b.dev", password: "pw-pw-pw-pw" };
@@ -73,20 +77,23 @@ fn node_major() -> Option<u32> {
         .ok()
 }
 
-fn run_driver(adapter: &str, dir: &Path) -> Value {
+/// Writes the block's tree as `add block` ejects it (every feature but with `memory`, migrations
+/// unnumbered) into `dir`, then runs `driver` there with Node.js.
+fn run_driver(adapter: &str, dir: &Path, driver_source: &str) -> Value {
     let auth = find_builtin_block("@blok/auth").unwrap();
-    std::fs::create_dir_all(dir).unwrap();
+    let all: Vec<String> = block_features("auth")
+        .iter()
+        .filter(|_| adapter != "memory")
+        .map(|f| f.name.to_owned())
+        .collect();
+    let auth = with_features(&auth, adapter, &all).unwrap();
     for file in auth.files_for(adapter) {
-        let path = Path::new(&file.relative_path);
-        if path.extension().is_some_and(|ext| ext == "mjs")
-            && let Some(name) = path.file_name()
-        {
-            let body = file.content.replace("{{ADAPTER}}", adapter);
-            std::fs::write(dir.join(name), body).unwrap();
-        }
+        let path = dir.join(&file.relative_path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, file.content.replace("{{ADAPTER}}", adapter)).unwrap();
     }
     let driver = dir.join("driver.mjs");
-    std::fs::write(&driver, DRIVER.replace("SECRET", SECRET)).unwrap();
+    std::fs::write(&driver, driver_source.replace("SECRET", SECRET)).unwrap();
     let out = Command::new("node")
         .arg("--no-warnings")
         .arg(&driver)
@@ -115,7 +122,7 @@ fn auth_sessions_rotate_refresh_tokens_and_end_on_replay() {
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
-        let out = run_driver(adapter, &dir);
+        let out = run_driver(adapter, &dir, DRIVER);
         let _ = std::fs::remove_dir_all(&dir);
 
         let (s1, s3) = (&out["s1"], &out["s3"]);
@@ -148,4 +155,123 @@ fn auth_sessions_rotate_refresh_tokens_and_end_on_replay() {
             );
         }
     }
+}
+
+/// Login by code, magic link, API keys and TOTP end to end, each ending in the session
+/// `auth/issue-session@1` opens (project database, `sql` adapter).
+const MODES_DRIVER: &str = r#"
+import { DatabaseSync } from "node:sqlite";
+import { readFileSync } from "node:fs";
+const [, , adapter, dir] = process.argv;
+const node = async (name) => (await import(`${dir}/nodes/v1/auth/${name}/${name}.mjs`)).default;
+const lib = await import(`${dir}/nodes/v1/auth/lib/lib.mjs`);
+const db = new DatabaseSync(`${dir}/modes.sqlite`);
+for (const m of ["blok_auth", "blok_auth_3"]) db.exec(readFileSync(`${dir}/migrations/${m}.sql`, "utf8"));
+const run = (text, params = []) => {
+  const stmt = db.prepare(text.replace(/\$(\d+)/g, "?$1"));
+  if (/^\s*select/i.test(text)) return { rows: stmt.all(...params), rowsAffected: 0 };
+  return { rows: [], rowsAffected: Number(stmt.run(...params).changes) };
+};
+const sql = async (text, params) => (Array.isArray(text) ? text.map((s) => run(s.sql, s.params)) : run(text, params));
+const ctx = { connections: { jwt: { secret: "SECRET" } }, sql };
+const outcome = async (p) => p.then((v) => v, (e) => e.code ?? String(e));
+const [issue, login, refresh, requestCode, verifyCode, magicLink, magicVerify, keyCreate, keyVerify, keyRevoke, enroll, challenge] =
+  await Promise.all(["issue-session", "verify-credentials", "refresh", "request-code", "verify-code", "magic-link",
+    "magic-link-verify", "api-key-create", "api-key-verify", "api-key-revoke", "totp-enroll", "totp-challenge"].map(node));
+
+// Login by code: a wrong try, the right code, then it is spent.
+const sent = await requestCode({ email: "Ana@Example.com" }, ctx);
+const wrong = await outcome(verifyCode({ email: "ana@example.com", code: sent.secret === "000000" ? "111111" : "000000" }, ctx));
+const verified = await verifyCode({ email: "ana@example.com", code: sent.secret }, ctx);
+const replayed = await outcome(verifyCode({ email: "ana@example.com", code: sent.secret }, ctx));
+const codeSession = await issue({ email: verified.email, createIfMissing: true }, ctx);
+const renewed = await refresh({ refreshToken: codeSession.refreshToken }, ctx);
+const noPassword = await outcome(login({ email: "ana@example.com", password: "!!!!!!!!" }, ctx));
+
+// Magic link: works once.
+const link = await magicLink({ email: "bob@example.com" }, ctx);
+const linked = await magicVerify({ token: link.token }, ctx);
+const linkAgain = await outcome(magicVerify({ token: link.token }, ctx));
+const linkSession = await issue({ email: linked.email, createIfMissing: true }, ctx);
+
+// API keys: shown once, resolve to the owner, refused once revoked.
+const key = await keyCreate({ userId: codeSession.userId, name: "CI", scopes: ["deploy"] }, ctx);
+const owner = await keyVerify({ apiKey: key.apiKey }, ctx);
+await keyRevoke({ userId: codeSession.userId, keyId: key.keyId }, ctx);
+const revoked = await outcome(keyVerify({ apiKey: key.apiKey }, ctx));
+
+// TOTP: enroll, confirm with a real code, then every sign-in asks for a fresh one.
+const totp = await enroll({ userId: linkSession.userId, issuer: "Acme" }, ctx);
+const now = Math.floor(Date.now() / 1000);
+const code0 = lib.totpAt(totp.secret, Math.floor(now / 30) - 1);
+const code1 = lib.totpAt(totp.secret, Math.floor(now / 30));
+const confirmed = await challenge({ userId: linkSession.userId, code: code0 }, ctx);
+const needsCode = await outcome(issue({ userId: linkSession.userId }, ctx));
+const reused = await outcome(issue({ userId: linkSession.userId, totpCode: code0 }, ctx));
+const twoFactor = await outcome(issue({ userId: linkSession.userId, totpCode: code1 }, ctx));
+const enrollAgain = await outcome(enroll({ userId: linkSession.userId }, ctx));
+
+const stored = JSON.stringify(db.prepare("SELECT * FROM blok_auth_codes").all()) +
+  JSON.stringify(db.prepare("SELECT * FROM blok_auth_magic_links").all()) +
+  JSON.stringify(db.prepare("SELECT * FROM blok_auth_api_keys").all());
+const users = db.prepare("SELECT email, password_hash FROM blok_auth_users ORDER BY email").all();
+const part = (token, i) => JSON.parse(Buffer.from(token.split(".")[i], "base64url"));
+console.log(JSON.stringify({
+  sent: { ...sent, secret: sent.secret.length }, wrong, verified, replayed, codeSession, renewed, noPassword,
+  linkAgain, linkSession, key: { ...key, apiKey: undefined }, keyShape: /^bk_[0-9a-f]{12}_/.test(key.apiKey), owner, revoked,
+  confirmed, needsCode, reused, twoFactor: typeof twoFactor === "string" ? twoFactor : twoFactor.expiresIn, enrollAgain,
+  storesSecrets: [sent.secret, link.token, key.apiKey].some((s) => stored.includes(s)), users,
+  header: part(codeSession.token, 0), claims: part(codeSession.token, 1),
+}));
+"#;
+
+#[test]
+fn sign_in_modes_end_in_the_session_issue_session_opens() {
+    if node_major().is_none_or(|major| major < 22) {
+        eprintln!("skipped: Node.js 22+ (node:sqlite) is not on PATH");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("blok-auth-modes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let out = run_driver("sql", &dir, MODES_DRIVER);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    check_code_and_link(&out);
+    check_keys_and_totp(&out);
+}
+
+fn check_code_and_link(out: &Value) {
+    assert_eq!(out["sent"]["secret"], 6);
+    assert_eq!(out["sent"]["email"], "ana@example.com");
+    assert_eq!(out["wrong"], "invalid_code");
+    assert_eq!(out["verified"]["email"], "ana@example.com");
+    assert_eq!(out["replayed"], "invalid_code");
+    let session = &out["codeSession"];
+    assert_eq!(session["expiresIn"], 900);
+    assert_eq!(out["renewed"]["userId"], session["userId"]);
+    assert_eq!(out["noPassword"], "invalid_credentials");
+    assert_eq!(
+        out["header"]["kid"], KID,
+        "the same kid as verify-credentials"
+    );
+    assert_eq!(out["claims"]["sub"], session["userId"]);
+    assert_eq!(out["claims"]["email"], "ana@example.com");
+    assert_eq!(out["linkAgain"], "invalid_link");
+    for user in out["users"].as_array().unwrap() {
+        assert_eq!(user["password_hash"], "!", "{user}");
+    }
+}
+
+fn check_keys_and_totp(out: &Value) {
+    let session = &out["codeSession"];
+    assert_eq!(out["keyShape"], true);
+    assert_eq!(out["owner"]["userId"], session["userId"]);
+    assert_eq!(out["owner"]["scopes"], serde_json::json!(["deploy"]));
+    assert_eq!(out["revoked"], "invalid_api_key");
+    assert_eq!(out["confirmed"]["confirmedNow"], true);
+    assert_eq!(out["needsCode"], "totp_required");
+    assert_eq!(out["reused"], "invalid_totp");
+    assert_eq!(out["twoFactor"], 900);
+    assert_eq!(out["enrollAgain"], "totp_already_enabled");
+    assert_eq!(out["storesSecrets"], false);
 }
