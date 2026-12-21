@@ -171,7 +171,7 @@ fn die_with_host(cmd: &mut Command) {
 fn die_with_host(_: &mut Command) {}
 
 /// The server's own secrets, kept out of every handler worker's environment.
-const SERVER_SECRETS: [&str; 9] = [
+const SERVER_SECRETS: [&str; 10] = [
     "DATABASE_URL",
     "BLOK_JWT_SECRET",
     "BLOK_JWT_PREVIOUS_SECRETS",
@@ -179,6 +179,7 @@ const SERVER_SECRETS: [&str; 9] = [
     "BLOK_METRICS_TOKEN",
     "BLOK_OTLP_INGEST_TOKEN",
     "BLOK_ORIGIN_SECRET",
+    "BLOK_ORIGIN_SECRET_NEXT",
     "BLOK_PROTECTION_SECRET",
     "BLOK_CLOUD_TOKEN",
 ];

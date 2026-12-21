@@ -1293,19 +1293,11 @@ fn server_config(project: &BlokProjectConfig, surface: &Surface) -> ServerConfig
         // Production (`serve`): the operator endpoints and security headers follow Studio's auth.
         operator_endpoints_require_auth: surface.studio_require_auth,
         public_openapi: env_flag("BLOK_PUBLIC_OPENAPI"),
-        metrics_token: std::env::var("BLOK_METRICS_TOKEN")
-            .ok()
-            .filter(|t| !t.is_empty())
-            .map(blok_server::operator::Secret),
-        otlp_ingest_token: std::env::var("BLOK_OTLP_INGEST_TOKEN")
-            .ok()
-            .filter(|t| !t.is_empty())
-            .map(blok_server::operator::Secret),
+        metrics_token: env_secret("BLOK_METRICS_TOKEN"),
+        otlp_ingest_token: env_secret("BLOK_OTLP_INGEST_TOKEN"),
         security_headers: surface.studio_require_auth,
-        origin_secret: std::env::var("BLOK_ORIGIN_SECRET")
-            .ok()
-            .filter(|t| !t.is_empty())
-            .map(blok_server::operator::Secret),
+        origin_secret: env_secret("BLOK_ORIGIN_SECRET"),
+        origin_secret_next: env_secret("BLOK_ORIGIN_SECRET_NEXT"),
         // `blokctl dev` (no production Studio auth) runs on plain http.
         plain_http_cookies: !surface.studio_require_auth,
         protection: blok_server::protection::Protection::from_values(
@@ -1324,6 +1316,13 @@ fn realtime_requires_auth(production: bool, flag: Option<&str>) -> bool {
         Some(v) if v == "0" || v.eq_ignore_ascii_case("false") => false,
         _ => production,
     }
+}
+
+fn env_secret(name: &str) -> Option<blok_server::operator::Secret> {
+    std::env::var(name)
+        .ok()
+        .filter(|value| !value.is_empty())
+        .map(blok_server::operator::Secret)
 }
 
 fn env_flag(name: &str) -> bool {

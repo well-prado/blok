@@ -40,17 +40,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
-- **An app keeps its own metrics, logs and alerts (CLOUD-200, ADR 0031 addendum).** `blokctl obs add
-  metrics --backend blok` makes `blokctl serve` and `dev` scrape themselves every 15 s into
-  `blok-tsdb`, and `obs add logging --backend blok` keeps the server's lines and what handlers print
-  in `blok-logs`, both in `.blok/observability/` (`BLOK_OBSERVABILITY_DIR` puts them on a volume), so
-  Studio's dashboards and log panels work with no Prometheus or Loki. Under `--workers` the replica
-  holding a lease evaluates `alerts/rules.json` over its metrics and starts the notify workflow for
-  each alert. New Studio API: `GET /__blok/api/metrics/query[_range]`, `/logs/search`, `/alerts` and
-  `/alerts/silences` (list, create, end). Without `--backend` nothing changes. Each replica keeps its
-  own series and lines ([guide](docs/guides/observability.md)).
-- **`and`, `or` and `unless` in `blok-promql` (CLOUD-200)**, equal to Prometheus 3.5.0's on 1,961
-  evaluations; the default `BlokWorkflowErrorRate` rule needs `and`.
+- **The origin secret rotates without a refused request (CLOUD-115).** While
+  `BLOK_ORIGIN_SECRET_NEXT` is set, `blokctl serve` takes that secret as well as
+  `BLOK_ORIGIN_SECRET`: set it on every app, switch the edge to it, then make it the current one.
+
 - **The edge compresses and serves files like Caddy does (CLOUD-47).** `blokctl edge` and the
   `"edge"` section of `blok.json` send text-like responses of 512 bytes or more as brotli or gzip by
   `Accept-Encoding` (`"compress": false` on a route turns it off), and files of a `static` folder
@@ -81,6 +74,17 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   Node.js handler, p99 `get` 0.15 to 0.19 ms from the cache and 0.6 to 0.9 ms from the Postgres
   table, `set` 1.2 to 1.3 ms on Postgres with `synchronous_commit` on (the 1 ms bar is missed
   there) and 0.31 ms on SQLite; Redis 0.07 to 0.08 ms.
+- **An app keeps its own metrics, logs and alerts (CLOUD-200, ADR 0031 addendum).** `blokctl obs add
+  metrics --backend blok` makes `blokctl serve` and `dev` scrape themselves every 15 s into
+  `blok-tsdb`, and `obs add logging --backend blok` keeps the server's lines and what handlers print
+  in `blok-logs`, both in `.blok/observability/` (`BLOK_OBSERVABILITY_DIR` puts them on a volume), so
+  Studio's dashboards and log panels work with no Prometheus or Loki. Under `--workers` the replica
+  holding a lease evaluates `alerts/rules.json` over its metrics and starts the notify workflow for
+  each alert. New Studio API: `GET /__blok/api/metrics/query[_range]`, `/logs/search`, `/alerts` and
+  `/alerts/silences` (list, create, end). Without `--backend` nothing changes. Each replica keeps its
+  own series and lines ([guide](docs/guides/observability.md)).
+- **`and`, `or` and `unless` in `blok-promql` (CLOUD-200)**, equal to Prometheus 3.5.0's on 1,961
+  evaluations; the default `BlokWorkflowErrorRate` rule needs `and`.
 - **Dashboards in Studio, without Grafana (CLOUD-12).** `blokctl obs add dashboards --backend blok`
   writes the BLOK overview as `dashboards/blok-overview.json` (the same 16 panels as the Grafana
   one, which stays the default), and Studio draws every `dashboards/*.json` of the app: time
@@ -206,6 +210,23 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   | --to-time T` (replay or skip). Host migration 14 adds `blok_streams`, `blok_stream_heads`,
   `blok_stream_records` and `blok_stream_offsets`, and on Postgres a `NOTIFY blok_wake 'streams'`
   at each append. `.blok/runtime-profile.json` lists the streams.
+- **File-segment tier for streams (CLOUD-9, preview).** With `BLOK_STREAM_SEGMENTS_DIR` set,
+  `serve --workers` moves each partition's records past `BLOK_STREAM_TIER_KEEP_RECORDS` (10000) or
+  older than `BLOK_STREAM_TIER_KEEP_AGE` from the database into append-only segment files
+  (`<dir>/<stream>/<partition>/<base offset>.log` + a sparse `.index`; `BLOK_STREAM_SEGMENT_BYTES`,
+  64 MiB, per file; a CRC-32 per record; `BLOK_STREAM_FSYNC=always|never|<interval>`). Consumers
+  read by offset across segments and database; a crash between the move's append and delete
+  leaves no duplicate, and opening a segment cuts it after its last record whose CRC holds.
+  Retention deletes whole segments (age, then bytes over both tiers). One process writes a
+  directory (lock file). `blokctl stream ls` shows the segments and `stream reset --to-time`
+  finds offsets in them. `docs/benchmarks/streams.md` and `scripts/bench/streams_vs_kafka.sh`
+  measure it against Kafka 3.9 and Redpanda 25.1.
+- **`stream/append-batch@1` (CLOUD-9, preview).** Appends up to 10,000 records to a stream in one
+  transaction, all or none, each partition in the batch's order: about 55,000 to 63,000 records/s from one
+  producer on Postgres, against about 900/s with one `stream/append@1` per record.
+- **Appends to a new stream stay fast (CLOUD-9).** On a stream created after Postgres last
+  gathered the table's statistics, the check for a repeated id could read the whole stream for each append; the
+  unique index now does it. A repeated id leaves its offset unused, as retention does.
 - **`blok-router` terminates TLS, choosing the certificate by SNI (CLOUD-42, plan P1-3).**
   `serve_tls` serves the proxy over `rustls` (TLS 1.3 and 1.2, ring provider) with ALPN `h2` then
   `http/1.1`, and requests go upstream with `X-Forwarded-Proto: https`. Many hostnames share one

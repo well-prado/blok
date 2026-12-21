@@ -765,6 +765,7 @@ dependencies = [
  "blok-engine",
  "blok-http",
  "blok-store-memory",
+ "crc32fast",
  "futures",
  "serde_json",
  "sqlx",
