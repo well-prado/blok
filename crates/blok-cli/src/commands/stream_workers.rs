@@ -1,6 +1,11 @@
 //! `serve --workers` (and `dev --workers`) for workflows with a `stream` trigger (CLOUD-8): one
 //! task per partition of each stream and group, which holds the partition while it can and runs
 //! its records in order, and one task that sweeps the streams' retention every minute.
+//!
+//! With `BLOK_STREAM_SEGMENTS_DIR` set, the file-segment tier (CLOUD-9) is on: one more task
+//! moves each partition's older records from the database into segment files there every few
+//! seconds, the consumers read both, and retention deletes whole segments. See
+//! [`segment_tier_from_env`] for its settings.
 
 use std::collections::BTreeMap;
 use std::collections::hash_map::RandomState;
@@ -9,14 +14,18 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use blok_domain::Workflow;
-use blok_engine::streams::{Retention, sweep};
+use blok_engine::streams::Retention;
+use blok_engine::streams_tier::{SegmentTier, TierPolicy, partitions, sweep_spanning, tier_out};
 use blok_engine::{Clock, Engine, SqlGateway};
+use blok_store_sql::{FsyncPolicy, SegmentConfig, SegmentStore};
 use blok_triggers::{PartitionPoll, StreamWorker, retry_after_ms};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 /// How often the streams' retention is swept.
 const SWEEP_EVERY: Duration = Duration::from_mins(1);
+/// How often records move from the database into the segment tier.
+const TIER_EVERY: Duration = Duration::from_secs(5);
 /// How long to wait for a record whose run another worker still holds.
 const BUSY_WAIT: Duration = Duration::from_secs(1);
 
@@ -32,28 +41,59 @@ pub fn spawn_stream_workers(
     let worker_id = worker_id();
     let clock = Arc::clone(engine.clock());
     let period = Duration::from_millis(poll_ms.max(50));
+    let has_streams = workflows
+        .iter()
+        .any(|(_, wf)| wf.trigger.as_ref().is_some_and(|t| t.stream.is_some()));
+    let tier = if has_streams {
+        match segment_tier_from_env() {
+            Ok(tier) => tier,
+            Err(why) => {
+                // Without the tier its records would be skipped: consume nothing rather.
+                eprintln!("[blok-worker] streams not consumed: {why}");
+                return tokio::spawn(async {});
+            }
+        }
+    } else {
+        None
+    };
+    let shared: Option<Arc<dyn SegmentTier>> = tier
+        .as_ref()
+        .map(|(store, _)| Arc::clone(store) as Arc<dyn SegmentTier>);
     let workers: Vec<StreamWorker> = workflows
         .iter()
         .filter_map(|(id, wf)| {
             let trigger = wf.trigger.as_ref()?.stream.clone()?;
-            Some(StreamWorker::new(
-                Arc::clone(engine),
-                Arc::clone(&db),
-                Arc::clone(&clock),
-                trigger,
-                id.clone(),
-                worker_id.clone(),
-            ))
+            Some(
+                StreamWorker::new(
+                    Arc::clone(engine),
+                    Arc::clone(&db),
+                    Arc::clone(&clock),
+                    trigger,
+                    id.clone(),
+                    worker_id.clone(),
+                )
+                .with_tier(shared.clone()),
+            )
         })
         .collect();
     let retention = retention_by_stream(&workers);
+    let names: Vec<String> = workers
+        .iter()
+        .map(|w| w.trigger().name.clone())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
     tokio::spawn(async move {
         let mut tasks = Vec::new();
         for worker in workers {
             tasks.extend(start(worker, period, &shutdown).await);
         }
+        if let Some((store, policy)) = tier {
+            let mover = (Arc::clone(&db), Arc::clone(&clock), store, policy);
+            tasks.push(spawn_tierer(mover, names, shutdown.clone()));
+        }
         if !retention.is_empty() {
-            tasks.push(spawn_sweeper(db, clock, retention, shutdown));
+            tasks.push(spawn_sweeper((db, clock, shared), retention, shutdown));
         }
         for task in tasks {
             let _ = task.await;
@@ -165,10 +205,16 @@ fn log_failure(
     );
 }
 
+/// What the sweeper works with: the database, the clock and the segment tier, if on.
+type Sweeping = (
+    Arc<dyn SqlGateway>,
+    Arc<dyn Clock>,
+    Option<Arc<dyn SegmentTier>>,
+);
+
 /// Sweeps every stream's retention every [`SWEEP_EVERY`], from the first minute on.
 fn spawn_sweeper(
-    db: Arc<dyn SqlGateway>,
-    clock: Arc<dyn Clock>,
+    (db, clock, tier): Sweeping,
     retention: BTreeMap<String, Retention>,
     mut shutdown: watch::Receiver<bool>,
 ) -> JoinHandle<()> {
@@ -180,12 +226,100 @@ fn spawn_sweeper(
             }
             for (stream, kept) in &retention {
                 let now = clock.now_ms();
-                if let Err(err) = sweep(db.as_ref(), stream, kept, now).await {
+                let swept = sweep_spanning(db.as_ref(), tier.as_deref(), stream, kept, now).await;
+                if let Err(err) = swept {
                     eprintln!(
                         "[blok-worker] stream {stream} retention error: {}",
                         err.message
                     );
                 }
+            }
+        }
+    })
+}
+
+/// The file-segment tier the environment asks for (CLOUD-9), if any:
+///
+/// - `BLOK_STREAM_SEGMENTS_DIR`: the directory (turns the tier on); one process writes it.
+/// - `BLOK_STREAM_TIER_KEEP_RECORDS` (default 10000): records of a partition kept in the
+///   database; older ones move.
+/// - `BLOK_STREAM_TIER_KEEP_AGE` (a duration like `1h`; unset: no bound): records older move too.
+/// - `BLOK_STREAM_SEGMENT_BYTES` (default 64 MiB): the size a segment file grows to.
+/// - `BLOK_STREAM_FSYNC` (`always`, the default; `never`; or an interval like `200ms`).
+pub fn segment_tier_from_env() -> Result<Option<(Arc<SegmentStore>, TierPolicy)>, String> {
+    let Some(dir) = std::env::var_os("BLOK_STREAM_SEGMENTS_DIR").filter(|d| !d.is_empty()) else {
+        return Ok(None);
+    };
+    let number = |name: &str| -> Result<Option<u64>, String> {
+        match std::env::var(name) {
+            Ok(raw) if !raw.trim().is_empty() => raw
+                .trim()
+                .parse()
+                .map(Some)
+                .map_err(|_| format!("{name}=\"{raw}\" is not a whole number")),
+            _ => Ok(None),
+        }
+    };
+    let mut policy = TierPolicy::default();
+    if let Some(n) = number("BLOK_STREAM_TIER_KEEP_RECORDS")? {
+        policy.keep_records = n;
+    }
+    if let Ok(raw) = std::env::var("BLOK_STREAM_TIER_KEEP_AGE")
+        && !raw.trim().is_empty()
+    {
+        let age = blok_domain::parse_duration_ms(raw.trim())
+            .map_err(|e| format!("BLOK_STREAM_TIER_KEEP_AGE: {e}"))?;
+        policy.keep_age_ms = Some(age);
+    }
+    let mut config = SegmentConfig::default();
+    if let Some(n) = number("BLOK_STREAM_SEGMENT_BYTES")? {
+        config.max_segment_bytes = n.max(4_096);
+    }
+    if let Ok(raw) = std::env::var("BLOK_STREAM_FSYNC") {
+        config.fsync = FsyncPolicy::parse(&raw).map_err(|e| format!("BLOK_STREAM_FSYNC: {e}"))?;
+    }
+    let store = SegmentStore::open(std::path::PathBuf::from(dir), config).map_err(|e| e.message)?;
+    Ok(Some((Arc::new(store), policy)))
+}
+
+/// Moves the streams' older records into the segment tier every [`TIER_EVERY`].
+fn spawn_tierer(
+    (db, clock, store, policy): (
+        Arc<dyn SqlGateway>,
+        Arc<dyn Clock>,
+        Arc<SegmentStore>,
+        TierPolicy,
+    ),
+    streams: Vec<String>,
+    mut shutdown: watch::Receiver<bool>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            for stream in &streams {
+                let count = match partitions(db.as_ref(), stream).await {
+                    Ok(n) => n,
+                    Err(err) => {
+                        eprintln!(
+                            "[blok-worker] stream {stream} tiering error: {}",
+                            err.message
+                        );
+                        continue;
+                    }
+                };
+                for part in 0..count {
+                    let now = clock.now_ms();
+                    let moved = tier_out(db.as_ref(), store.as_ref(), (stream, part), &policy, now);
+                    if let Err(err) = moved.await {
+                        eprintln!(
+                            "[blok-worker] stream {stream} partition {part} tiering error: {}",
+                            err.message
+                        );
+                    }
+                }
+            }
+            tokio::select! {
+                () = tokio::time::sleep(TIER_EVERY) => {},
+                _ = shutdown.changed() => break,
             }
         }
     })

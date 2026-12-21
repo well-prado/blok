@@ -10,6 +10,9 @@
 //! row per partition holds `next_offset`, the first record it has not finished, and the worker
 //! that holds the partition (`owner`, until `lease_until_ms`).
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+
 use blok_domain::{BlokError, StreamStart};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -36,17 +39,9 @@ const PARTITIONS: &str = "SELECT partitions FROM blok_streams WHERE name = $1";
 const HEAD: &str = "INSERT INTO blok_stream_heads (stream, part, next_offset)
     VALUES ($1, $2, 0) ON CONFLICT (stream, part) DO NOTHING";
 
-/// Takes the partition's next offset, unless a record with this id is already there.
-const BUMP: &str = "UPDATE blok_stream_heads SET next_offset = next_offset + 1
-    WHERE stream = $1 AND part = $2
-      AND NOT EXISTS (SELECT 1 FROM blok_stream_records WHERE stream = $1 AND record_id = $3)";
-
-const INSERT: &str = "INSERT INTO blok_stream_records
-    (stream, part, record_offset, record_id, record_key, value_json, size_bytes, appended_at_ms)
-    SELECT $1, $2, next_offset - 1, $3, CAST($4 AS TEXT), $5, $6, $7
-    FROM blok_stream_heads
-    WHERE stream = $1 AND part = $2
-      AND NOT EXISTS (SELECT 1 FROM blok_stream_records WHERE stream = $1 AND record_id = $3)";
+/// Takes the partition's next `$3` offsets, and its head's lock until the append commits.
+const TAKE: &str = "UPDATE blok_stream_heads SET next_offset = next_offset + $3
+    WHERE stream = $1 AND part = $2";
 
 const APPENDED: &str = "SELECT part, record_offset FROM blok_stream_records
     WHERE stream = $1 AND record_id = $2";
@@ -93,63 +88,133 @@ pub fn partition_of(key: &str, partitions: u32) -> u32 {
     u32::try_from(hash % u64::from(partitions.max(1))).unwrap_or(0)
 }
 
-/// Appends one record (see [`Append`]); an id already in the stream appends nothing and answers
-/// where that record is.
-pub async fn append(db: &dyn SqlGateway, a: &Append<'_>) -> Result<Appended, BlokError> {
-    let now = int(a.now_ms);
-    let ensure = vec![
-        statement(ENSURE_STREAM, vec![json!(a.stream), json!(now)]),
-        statement(PARTITIONS, vec![json!(a.stream)]),
+/// Creates the stream when it is new and answers how many partitions it has.
+async fn ensure(db: &dyn SqlGateway, stream: &str, now_ms: u64) -> Result<u32, BlokError> {
+    let list = vec![
+        statement(ENSURE_STREAM, vec![json!(stream), json!(int(now_ms))]),
+        statement(PARTITIONS, vec![json!(stream)]),
     ];
-    let done = db.run(&ensure).await?;
-    let partitions = first_row(&done, 1)
+    let done = db.run(&list).await?;
+    Ok(first_row(&done, 1)
         .and_then(|row| cell(row, "partitions"))
         .and_then(|n| u32::try_from(n).ok())
         .unwrap_or(1)
-        .max(1);
-    let part = match (a.partition, a.key) {
-        (Some(p), _) if p < partitions => p,
+        .max(1))
+}
+
+/// The partition an append goes to: the one it names, else its key's, else its id's.
+fn pick_partition(a: &Append<'_>, partitions: u32, node: &str) -> Result<u32, BlokError> {
+    match (a.partition, a.key) {
+        (Some(p), _) if p < partitions => Ok(p),
         (Some(p), _) => {
             let why = format!(
                 "Stream \"{}\" has {partitions} partition(s); {p} is not one.",
                 a.stream
             );
-            return Err(BlokError::invalid_input(why, "stream/append@1"));
+            Err(BlokError::invalid_input(why, node))
         }
-        (None, Some(key)) => partition_of(key, partitions),
-        (None, None) => partition_of(a.id, partitions),
-    };
-    let value_json = a.value.to_string();
-    let size = value_json.len();
-    let (stream, id, part_v) = (json!(a.stream), json!(a.id), json!(part));
-    let key = a.key.map_or(Value::Null, |k| json!(k));
+        (None, Some(key)) => Ok(partition_of(key, partitions)),
+        (None, None) => Ok(partition_of(a.id, partitions)),
+    }
+}
+
+/// Appends one record (see [`Append`]); an id already in the stream appends nothing and answers
+/// where that record is.
+pub async fn append(db: &dyn SqlGateway, a: &Append<'_>) -> Result<Appended, BlokError> {
+    let partitions = ensure(db, a.stream, a.now_ms).await?;
+    let part = pick_partition(a, partitions, "stream/append@1")?;
     let list = vec![
-        statement(HEAD, vec![stream.clone(), part_v.clone()]),
-        statement(BUMP, vec![stream.clone(), part_v.clone(), id.clone()]),
-        statement(
-            INSERT,
-            vec![
-                stream.clone(),
-                part_v,
-                id.clone(),
-                key,
-                json!(value_json),
-                json!(size),
-                json!(now),
-            ],
-        ),
-        statement(APPENDED, vec![stream, id]),
+        statement(HEAD, vec![json!(a.stream), json!(part)]),
+        statement(TAKE, vec![json!(a.stream), json!(part), json!(1)]),
+        insert_rows(a.stream, part, &[a], a.now_ms),
     ];
     let done = db.run(&list).await?;
-    let appended = done.get(2).is_some_and(|r| r.rows_affected > 0);
-    let row = first_row(&done, 3).ok_or_else(|| {
+    if let Some(row) = first_row(&done, 2) {
+        return Ok(Appended {
+            partition: part,
+            offset: u64_cell(row, "record_offset"),
+            appended: true,
+        });
+    }
+    let there = statement(APPENDED, vec![json!(a.stream), json!(a.id)]);
+    let done = db.run(&[there]).await?;
+    let row = first_row(&done, 0).ok_or_else(|| {
         BlokError::unexpected("The appended record was not found.", "stream/append@1")
     })?;
     Ok(Appended {
         partition: u32_cell(row, "part"),
         offset: u64_cell(row, "record_offset"),
-        appended,
+        appended: false,
     })
+}
+
+/// Records per INSERT of a batch, 4 parameters each: SQLite looks each parameter up by name, so a
+/// statement of thousands of them costs more than several smaller ones.
+const BATCH_ROWS: usize = 500;
+
+/// Appends a batch to one stream in one transaction (one commit, so one fsync, for all of them)
+/// and answers how many records it wrote. Each partition's records keep the batch's order; an id
+/// already in the stream, or twice in the batch, is appended once.
+pub async fn append_batch(
+    db: &dyn SqlGateway,
+    stream: &str,
+    batch: &[Append<'_>],
+    now_ms: u64,
+) -> Result<u64, BlokError> {
+    let partitions = ensure(db, stream, now_ms).await?;
+    let mut seen = BTreeSet::new();
+    // In partition order, so two batches lock the heads they share in the same order.
+    let mut by_part: BTreeMap<u32, Vec<&Append<'_>>> = BTreeMap::new();
+    for a in batch {
+        let part = pick_partition(a, partitions, "stream/append-batch@1")?;
+        if seen.insert(a.id) {
+            by_part.entry(part).or_default().push(a);
+        }
+    }
+    let mut list = Vec::new();
+    for (part, records) in &by_part {
+        list.push(statement(HEAD, vec![json!(stream), json!(part)]));
+        for rows in records.chunks(BATCH_ROWS) {
+            let take = vec![json!(stream), json!(part), json!(rows.len())];
+            list.push(statement(TAKE, take));
+            list.push(insert_rows(stream, *part, rows, now_ms));
+        }
+    }
+    // Only the INSERTs answer rows: one per record written.
+    let done = db.run(&list).await?;
+    Ok(done.iter().map(|r| r.rows.len() as u64).sum())
+}
+
+/// One INSERT of `rows` at the offsets the [`TAKE`] before it took, answering the offset of each
+/// record written. An id already in the stream is left out and its offset stays unused, as after
+/// retention. The unique index finds it (`ON CONFLICT`), never a query: on a stream newer than
+/// the table's statistics, Postgres answers `stream = .. AND record_id = ..` from an index on the
+/// stream alone and reads all of it for each record.
+fn insert_rows(stream: &str, part: u32, rows: &[&Append<'_>], now_ms: u64) -> SqlStatement {
+    let mut params = vec![json!(stream), json!(part), json!(int(now_ms))];
+    let mut values = String::new();
+    for (n, a) in rows.iter().enumerate() {
+        let value = a.value.to_string();
+        let p = params.len();
+        let comma = if n == 0 { "" } else { ", " };
+        let back = rows.len() - n;
+        let (id, key, json, size) = (p + 1, p + 2, p + 3, p + 4);
+        let _ = write!(values, "{comma}({back}, ${id}, ${key}, ${json}, ${size})");
+        params.push(json!(a.id));
+        params.push(a.key.map_or(Value::Null, |k| json!(k)));
+        params.push(json!(value));
+        params.push(json!(value.len()));
+    }
+    let sql = format!(
+        "INSERT INTO blok_stream_records
+    (stream, part, record_offset, record_id, record_key, value_json, size_bytes, appended_at_ms)
+    SELECT h.stream, h.part, h.next_offset - v.column1, v.column2, CAST(v.column3 AS TEXT),
+           v.column4, v.column5, $3
+    FROM (VALUES {values}) AS v CROSS JOIN blok_stream_heads h
+    WHERE h.stream = $1 AND h.part = $2
+    ON CONFLICT (stream, record_id) DO NOTHING RETURNING record_offset"
+    );
+    statement(&sql, params)
 }
 
 /// Declares the stream with at least `partitions` partitions (a stream only gains some) and
