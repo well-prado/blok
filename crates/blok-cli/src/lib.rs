@@ -312,6 +312,12 @@ pub enum Command {
         #[command(subcommand)]
         action: MigrateAction,
     },
+    /// Fill or wipe the dev database (`.blok/dev.sqlite`) only: `seed` runs `seeds/*.sql` in name
+    /// order, `reset` deletes it and applies the migrations (and the seeds) again.
+    Db {
+        #[command(subcommand)]
+        action: DbAction,
+    },
     /// Compile the polyglot workers (Go, Rust, Swift, Java, Kotlin, C#, Dart) into `.blok/build/` without serving.
     Build {
         /// Only these languages (`go`, `runtime.java`, ...; comma-separated). Default: every language with handlers.
@@ -416,6 +422,20 @@ pub enum DepsAction {
     },
     /// List the packages per language, the nodes that use them and whether the lock is current.
     Ls,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DbAction {
+    /// Apply pending migrations, then run every `seeds/*.sql` file in name order, each in one
+    /// transaction.
+    Seed,
+    /// Delete `.blok/dev.sqlite` (runs, queues and app tables), recreate it with the migrations,
+    /// then run the seeds.
+    Reset {
+        /// Leave the recreated database empty.
+        #[arg(long)]
+        no_seed: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -844,7 +864,7 @@ pub async fn execute_cli(
         Command::Dev { .. } | Command::Serve { .. } => {
             dispatch_server(dir, cli.command, probe).await
         }
-        Command::Migrate { action } => dispatch_migrate(dir, action).await,
+        Command::Migrate { .. } | Command::Db { .. } => dispatch_migrate(dir, cli.command).await,
         Command::Build { .. } | Command::Deps { .. } => dispatch_build(dir, cli.command).await,
         Command::Deploy {
             action:
@@ -928,7 +948,17 @@ async fn dispatch_cloud(dir: &Path, action: CloudAction) -> Result<String, BlokE
     }
 }
 
-async fn dispatch_migrate(dir: &Path, action: MigrateAction) -> Result<String, BlokError> {
+async fn dispatch_migrate(dir: &Path, command: Command) -> Result<String, BlokError> {
+    let action = match command {
+        Command::Db { action } => {
+            return match action {
+                DbAction::Seed => commands::db::cmd_db_seed(dir).await,
+                DbAction::Reset { no_seed } => commands::db::cmd_db_reset(dir, no_seed).await,
+            };
+        }
+        Command::Migrate { action } => action,
+        _ => return Err(BlokError::unexpected("not a database command", "cli")),
+    };
     match action {
         MigrateAction::Status { db } => cmd_migrate_status(dir, db.as_deref()).await,
         MigrateAction::Up { db } => cmd_migrate_up(dir, db.as_deref()).await,

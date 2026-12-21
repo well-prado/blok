@@ -43,6 +43,7 @@ pub async fn cmd_check(project_dir: &Path) -> Result<String, BlokError> {
     let mut isolation = isolation_report(project_dir, &loaded, &mut problems)?;
     isolation.push_str(&verify_report(project_dir, &loaded, &mut problems));
     isolation.push_str(&prove_report(project_dir, &loaded));
+    isolation.push_str(&migration_report(project_dir, &mut problems).await);
     if !problems.is_empty() {
         return Err(BlokError::new(
             "workflow_check_failed",
@@ -126,6 +127,33 @@ fn verify_report(
     let mut out = format!(
         "\nVerify: {} warning(s) on the workflows' paths (ADR 0041). Accept one on purpose in \
          blok.json \"verifyAllow\": {{ \"<workflow id>\": [\"<rule>\"] }}; \"verify\": \"strict\" makes them errors.\n",
+        found.len()
+    );
+    for line in found {
+        let _ = writeln!(out, "  warning: {line}");
+    }
+    out
+}
+
+/// Destructive migrations not applied yet: warnings, or errors under blok.json `"verify": "strict"`.
+async fn migration_report(project_dir: &Path, problems: &mut Vec<String>) -> String {
+    let mode = BlokProjectConfig::load(project_dir)
+        .ok()
+        .and_then(|p| p.verify)
+        .unwrap_or_default();
+    if mode == IsolationMode::Off {
+        return String::new();
+    }
+    let found = crate::commands::migration_lint::destructive_warnings(project_dir).await;
+    if found.is_empty() {
+        return String::new();
+    }
+    if mode == IsolationMode::Strict {
+        problems.extend(found);
+        return String::new();
+    }
+    let mut out = format!(
+        "\nMigrations: {} warning(s); \"verify\": \"strict\" makes them errors.\n",
         found.len()
     );
     for line in found {

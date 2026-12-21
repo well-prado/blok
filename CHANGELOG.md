@@ -13,6 +13,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **An off-site `redirect` answers 400 `invalid_input`, not 500 (BLOK-176).** The target usually
+  comes from the request (`?next=//evil.example`), so it is the caller's fault; it is still refused.
+
 - **`ctx.stepStarts` is 1 for one execution only, on Postgres too (BLOK-101).** A worker that lost
   its lease could append its `started` event after the new holder counted the step's starts (the
   fenced insert read a snapshot under READ COMMITTED and locked nothing), so both sent the step's
@@ -28,6 +31,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `.blok-vite.json` and SSR URL when its Vite took over `public/`; stopping it now puts them back.
 
 ### Added
+
+- **`blokctl check` warns about destructive migrations (BLOK-135).** A migration not applied yet
+  (not in `.blok/dev.sqlite`, else the newest file) that drops or renames a table or column, changes
+  a column type or truncates is a warning (an error under `"verify": "strict"`): the release still
+  serving breaks while the new one migrates. Expand/contract instead, or mark the file
+  `-- blok:allow-destructive`.
+- **`blokctl db seed` and `blokctl db reset [--no-seed]` (BLOK-16).** Seeds are `seeds/*.sql`, run
+  in name order after the migrations, each in one transaction; `reset` recreates `.blok/dev.sqlite`.
+  Both work on the dev database only and refuse to run while `DATABASE_URL` is set.
 
 - **Test benches on Postgres (BLOK-155).** `blokctl test --db postgres://..` and `blokctl prove --db` (or `BLOK_TEST_DATABASE_URL`): each test file and property check gets a fresh Postgres database on that server, with the migrations applied, dropped afterwards even when a case fails, so a node of an app whose migrations are written for Postgres only (a ledger) can carry tests, properties and a proof. The login needs CREATEDB.
 
