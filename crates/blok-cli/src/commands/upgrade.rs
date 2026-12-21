@@ -12,7 +12,9 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use blok_domain::{BlokError, ErrorCategory};
-use blok_registry::{BlockInstallManifest, BlockTemplate, compute_digest, find_builtin_block};
+use blok_registry::{
+    BlockInstallManifest, block_is_current, find_builtin_block, installed_features, with_features,
+};
 use serde_json::Value;
 
 use crate::agent_docs::PROJECT_AGENT_DOCS;
@@ -298,7 +300,10 @@ fn upgrade_blocks(project_dir: &Path, apply: bool) -> Result<(String, usize), Bl
         let Some(template) = find_builtin_block(&manifest.name) else {
             continue;
         };
-        if block_is_current(&manifest, &template) {
+        // Only the optional features the project already has (ADR 0044), as `upgrade_one_block`.
+        let features = installed_features(&template.slug, manifest.files.keys());
+        let template = with_features(&template, &manifest.adapter, &features)?;
+        if block_is_current(project_dir, &manifest, &template)? {
             let _ = writeln!(out, "  {} {}: up to date", manifest.name, manifest.version);
         } else if apply {
             let (report, needs_you) = upgrade_one_block(project_dir, &manifest.name)?;
@@ -315,14 +320,6 @@ fn upgrade_blocks(project_dir: &Path, apply: bool) -> Result<(String, usize), Bl
         }
     }
     Ok((out, conflicts))
-}
-
-/// The block's files as this release ejects them are the ones the project last took in.
-fn block_is_current(manifest: &BlockInstallManifest, template: &BlockTemplate) -> bool {
-    template.files_for(&manifest.adapter).iter().all(|file| {
-        let rendered = file.content.replace("{{ADAPTER}}", &manifest.adapter);
-        manifest.files.get(&file.relative_path) == Some(&compute_digest(rendered.as_bytes()))
-    })
 }
 
 /// The agent guides and deploy files, merged with the app's edits. Returns the report, how

@@ -34,7 +34,7 @@ pub use layer1::{
 };
 pub use layer2::{
     AddBlockReport, BlockFile, BlockTemplate, RemoveBlockReport, UPGRADE_PROPOSAL_DIR,
-    UpgradeBlockReport, add_block, remove_block, upgrade_block,
+    UpgradeBlockReport, add_block, block_is_current, remove_block, upgrade_block,
 };
 pub use lockfile::{
     BlockInstallManifest, BlokLockfile, LockedConnector, LockedPackage, LockedProof, PackageKind,
