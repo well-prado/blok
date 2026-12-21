@@ -1,0 +1,8 @@
+{
+  "node": "storage/delete-object@1",
+  "connections": { "storage": { "secret": "pw", "accessKeyId": "AKTEST", "secretAccessKey": "pw", "bucket": "files", "endpoint": "http://127.0.0.1:9" } },
+  "cases": [
+    { "name": "a key that climbs out of its folder is refused", "input": { "key": "../etc/passwd" }, "expect": { "error": "invalid_input" } },
+    { "name": "an absolute key is refused", "input": { "key": "/root" }, "expect": { "error": "invalid_input" } }
+  ]
+}

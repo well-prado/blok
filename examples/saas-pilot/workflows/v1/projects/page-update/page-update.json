@@ -1,0 +1,94 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "ProjectsPageUpdate",
+  "description": "Changes one of the signed-in user's projects from its form (blueprint saas).",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "auth": {
+        "mode": "required"
+      },
+      "body": {
+        "properties": {
+          "archived": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "errors": {
+        "not_found": 404,
+        "sql_constraint_failed": 400,
+        "sql_expect_failed": 404,
+        "sql_invalid_value": 400
+      },
+      "method": "PUT",
+      "path": "/app/projects/:id"
+    }
+  },
+  "steps": [
+    {
+      "inputs": {
+        "expect": 1,
+        "params": {
+          "archived": "${request.body.archived}",
+          "description": "${request.body.description}",
+          "id": "${request.params.id}",
+          "name": "${request.body.name}",
+          "owner": "${auth.subject}"
+        },
+        "query": "projects/save"
+      },
+      "name": "row",
+      "node": "db/write@1",
+      "onError": [
+        {
+          "fail": "not_found",
+          "if": "${error.code} == 'sql_expect_failed'",
+          "message": "None of your projects has this id."
+        }
+      ],
+      "output": {
+        "additionalProperties": false,
+        "properties": {
+          "rows": {
+            "items": {
+              "$ref": "../../../../schemas/projects.json"
+            },
+            "type": "array"
+          },
+          "rowsAffected": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rows",
+          "rowsAffected"
+        ],
+        "type": "object"
+      }
+    }
+  ],
+  "response": {
+    "flash": {
+      "success": "Saved."
+    },
+    "redirect": "/app/projects"
+  }
+}

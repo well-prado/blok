@@ -1,0 +1,11 @@
+{
+  "version": "1",
+  "packages": {},
+  "blueprints": {
+    "saas": {
+      "version": "1.0.0",
+      "source": "blokctl (built in: saas)",
+      "integrity": "sha256:48d2f69989a0d66902f8aab46b3cc9dff764e128e025b72ef80ec6e1835833fd"
+    }
+  }
+}

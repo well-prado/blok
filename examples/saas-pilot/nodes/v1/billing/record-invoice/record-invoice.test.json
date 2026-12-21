@@ -1,0 +1,11 @@
+{
+  "node": "billing/record-invoice@1",
+  "cases": [
+    { "name": "records an invoice in minor units, currency upper-cased", "input": { "amount": 1990, "currency": "brl" },
+      "expect": { "output": {},
+        "sql": [{ "sql": "SELECT amount_cents, currency, status FROM blok_invoices", "rows": [{ "amount_cents": 1990, "currency": "BRL", "status": "recorded" }] }] } },
+    { "name": "USD when no currency is given", "input": { "amount": 500 },
+      "expect": { "sql": [{ "sql": "SELECT currency FROM blok_invoices WHERE amount_cents = 500", "rows": [{ "currency": "USD" }] }] } },
+    { "name": "a zero amount is refused", "input": { "amount": 0 }, "expect": { "error": "invalid_input" } }
+  ]
+}

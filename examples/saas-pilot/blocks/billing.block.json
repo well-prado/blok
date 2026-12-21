@@ -1,0 +1,13 @@
+{
+  "name": "@blok/billing",
+  "slug": "billing",
+  "version": "3.0.0",
+  "adapter": "sql",
+  "files": {
+    "migrations/0008_blok_billing.sql": "sha256:aa336c852d4c058b050b4d5b922ecb754ff62d46d6959b5fe3b48156ce5842b2",
+    "nodes/v1/billing/record-invoice/record-invoice.contract.json": "sha256:24894d19df6540428e1b47342e55ef1ff6020b8db5f16c88f903dd1e47782656",
+    "nodes/v1/billing/record-invoice/record-invoice.mjs": "sha256:15d87510db09aa57f289f3f8515634bd8ee7cb4a95f9b7eda49f6daeda5b56cf",
+    "nodes/v1/billing/record-invoice/record-invoice.test.json": "sha256:fa2249c4a1694208ffcba1c7c4a2f563f31fa4942e0a5ae62b0095939944119a",
+    "workflows/v1/billing/checkout/checkout.json": "sha256:4b9eef2a1e4aea6099c7521fe1c96a8027496d8ae3b89b43aa62b55215124c61"
+  }
+}

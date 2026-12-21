@@ -1,0 +1,90 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "ProjectsUpdate",
+  "description": "Changes the fields sent of one of the signed-in user's projects (blueprint saas).",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "auth": {
+        "mode": "required"
+      },
+      "body": {
+        "additionalProperties": false,
+        "properties": {
+          "archived": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "errors": {
+        "not_found": 404,
+        "sql_constraint_failed": 400,
+        "sql_expect_failed": 404,
+        "sql_invalid_value": 400
+      },
+      "method": "PATCH",
+      "path": "/projects/:id"
+    }
+  },
+  "steps": [
+    {
+      "inputs": {
+        "expect": 1,
+        "params": {
+          "archived": "${request.body.archived}",
+          "description": "${request.body.description}",
+          "id": "${request.params.id}",
+          "name": "${request.body.name}",
+          "owner": "${auth.subject}"
+        },
+        "query": "projects/update"
+      },
+      "name": "row",
+      "node": "db/write@1",
+      "onError": [
+        {
+          "fail": "not_found",
+          "if": "${error.code} == 'sql_expect_failed'",
+          "message": "None of your projects has this id."
+        }
+      ],
+      "output": {
+        "additionalProperties": false,
+        "properties": {
+          "rows": {
+            "items": {
+              "$ref": "../../../../schemas/projects.json"
+            },
+            "type": "array"
+          },
+          "rowsAffected": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rows",
+          "rowsAffected"
+        ],
+        "type": "object"
+      }
+    }
+  ],
+  "result": "${row.rows.0}"
+}

@@ -1,0 +1,107 @@
+{
+  "id": "notifications/record-delivery@1",
+  "description": "Records what the app's send step did with one channel of a notification (sql adapter): moves a `pending` (or earlier `failed`) delivery to `sent` or `failed`, keeping the provider's message id (providerId) or the error, and counts attempts. Recording `sent` for a delivery already sent answers it unchanged, so a retried step is safe. A delivery never handed on (delivered in-app, opted_out, no_address, not_requested) or already sent fails not_pending; an unknown id not_found.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "deliveryId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100
+      },
+      "status": {
+        "type": "string",
+        "enum": [
+          "sent",
+          "failed"
+        ]
+      },
+      "providerId": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 500
+      },
+      "error": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 2000
+      }
+    },
+    "required": [
+      "deliveryId",
+      "status"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "deliveryId": {
+        "type": "string"
+      },
+      "notificationId": {
+        "type": "string"
+      },
+      "channel": {
+        "type": "string",
+        "enum": [
+          "in_app",
+          "email",
+          "sms",
+          "push",
+          "chat"
+        ]
+      },
+      "status": {
+        "type": "string",
+        "enum": [
+          "sent",
+          "failed"
+        ]
+      },
+      "attempts": {
+        "type": "integer",
+        "minimum": 1
+      }
+    },
+    "required": [
+      "deliveryId",
+      "notificationId",
+      "channel",
+      "status",
+      "attempts"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "not_found",
+    "not_pending"
+  ],
+  "errorMeanings": {
+    "not_found": "No delivery has this id.",
+    "not_pending": "The delivery was never handed to a provider, or was already sent."
+  },
+  "effects": [
+    "db"
+  ],
+  "reuse": {
+    "checked": [
+      "db/write@1"
+    ],
+    "why": "One guarded update that only moves a pending or failed delivery, answers a repeated `sent` as done and tells an unknown id (not_found) from a finished one (not_pending), which a db/write@1 `expect` alone cannot tell apart."
+  },
+  "properties": [
+    {
+      "name": "records the status it was given",
+      "holds": "output.status == input.status && output.deliveryId == input.deliveryId"
+    },
+    {
+      "name": "every recorded delivery counts an attempt",
+      "holds": "output.attempts >= 1"
+    }
+  ]
+}

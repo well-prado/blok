@@ -1,0 +1,75 @@
+{
+  "id": "order/receipt@1",
+  "description": "Lays the receipt out as text.",
+  "input": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "reference",
+      "lines",
+      "texts",
+      "greeting"
+    ],
+    "properties": {
+      "reference": {
+        "type": "string"
+      },
+      "lines": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "quantity",
+            "unitCents"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "quantity": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "unitCents": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      },
+      "texts": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "greeting": {
+        "type": "string"
+      }
+    }
+  },
+  "output": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "text"
+    ],
+    "properties": {
+      "text": {
+        "type": "string"
+      }
+    }
+  },
+  "reuse": {
+    "checked": [
+      "data/map@1",
+      "money/format@1",
+      "text/template@1"
+    ],
+    "why": "This example shows a step written in JavaScript; the standard library would do much of the arithmetic and text."
+  }
+}
