@@ -105,6 +105,7 @@ impl Offer<'_> {
             "effects": list("effects"),
             "errors": list("errors"),
             "connections": self.contract.get("connections").cloned().unwrap_or(json!({})),
+            "implements": self.contract.get("implements").cloned().unwrap_or(Value::Null),
             "add": format!("blokctl node add {}", self.id),
         })
     }
@@ -186,7 +187,8 @@ pub fn cmd_node_search(
         let list: Vec<Value> = hits.iter().map(|(_, o)| o.as_json()).collect();
         return Ok(format!("{}\n", Value::Array(list)));
     }
-    if hits.is_empty() {
+    let families = families(&catalog, &all, &words);
+    if hits.is_empty() && families.is_empty() {
         let msg = format!(
             "No node in {} matches \"{}\". Write one with `blokctl new node`, then share it with `blokctl node publish`.\n",
             catalog.source,
@@ -195,6 +197,19 @@ pub fn cmd_node_search(
         return Ok(msg);
     }
     let mut out = String::new();
+    if !families.is_empty() {
+        out.push_str("Interfaces (a step names one; blok.json \"providers\" picks the node):\n");
+        for (interface, providers) in &families {
+            let about = interface.description.split(". ").next().unwrap_or("");
+            let _ = writeln!(out, "{}  interface\n    {about}", interface.id);
+            for o in providers {
+                let _ = writeln!(out, "    - {}  {}@{}", o.id, o.source(), o.version);
+            }
+        }
+        if !hits.is_empty() {
+            out.push_str("Nodes:\n");
+        }
+    }
     for (_, o) in hits {
         let about = text(&o.contract, "description");
         let about = about.split(". ").next().unwrap_or("");
@@ -210,6 +225,32 @@ pub fn cmd_node_search(
     }
     out.push_str("Add one with `blokctl node add <id>`.\n");
     Ok(out)
+}
+
+/// The family interfaces (the core's and the catalog's own `interfaces/`) whose id or
+/// description holds every word, each with the catalog nodes that implement it; an interface
+/// no node implements is left out, since no step could use it (ADR 0045).
+fn families<'a, 'o>(
+    catalog: &Catalog,
+    all: &'a [Offer<'o>],
+    words: &[String],
+) -> Vec<(blok_domain::Interface, Vec<&'a Offer<'o>>)> {
+    let interfaces = crate::project::load_interfaces(&catalog.root)
+        .unwrap_or_else(|_| blok_domain::builtin_interfaces());
+    interfaces
+        .into_values()
+        .filter(|i| {
+            let hay = format!("{} {}", i.id, i.description).to_lowercase();
+            words.iter().all(|w| hay.contains(w.as_str()))
+        })
+        .filter_map(|i| {
+            let providers: Vec<&Offer<'o>> = all
+                .iter()
+                .filter(|o| text(&o.contract, "implements") == i.id)
+                .collect();
+            (!providers.is_empty()).then_some((i, providers))
+        })
+        .collect()
 }
 
 /// The files to eject for `offer`, as a block template named after the node id.

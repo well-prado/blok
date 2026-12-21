@@ -998,6 +998,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   step may name the interface (`"node": "email/send@1"`) and blok.json `"providers": {
   "email/send@1": "resend/send-email@1" }` picks the node, so changing provider is one line; with
   no provider `check` fails with `interface_without_provider` and lists the nodes that implement it.
+- **Interfaces in search, Studio and the editor (ADR 0045 addendum, BLOK-204..206).**
+  `blokctl node search email` lists `email/send@1  interface` first, with the catalog nodes that
+  implement it under it, then the nodes; `--json` adds each node's `implements`. The Studio's node
+  library shows "implements email/send@1" and reads BLOK 3's `/__blok/nodes` contracts. The
+  workflow editor schema (`.blok/project-workflow.schema.json`) accepts and suggests the interfaces
+  the project provides (blok.json `providers` keys and nodes' `implements`).
 
 ## [3.0.0-beta.10] — 2026-12-20
 

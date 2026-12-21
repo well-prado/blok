@@ -327,3 +327,86 @@ async fn one_node_of_a_connector_comes_with_its_helpers_and_nothing_else() {
     .unwrap_err();
     assert_eq!(err.code, "node_version_not_found");
 }
+
+/// BLOK-204/206: search lists a family interface before the nodes that implement it, and an
+/// app holding a provider lets its steps name the interface (ADR 0045).
+#[tokio::test]
+async fn search_shows_the_interface_first_and_the_editor_schema_offers_it() {
+    let catalog = fresh_dir("family");
+    let contract = |id: &str| {
+        json!({ "id": id, "description": format!("{id}. Sends one email."),
+        "implements": "email/send@1", "input": { "type": "object" },
+        "output": { "type": "object", "additionalProperties": false, "properties": {} },
+        "errors": [], "effects": ["email"] })
+    };
+    let mut connectors = Vec::new();
+    for (name, node) in [("smtp", "send"), ("resend", "send-email")] {
+        let id = format!("{name}/{node}@1");
+        let dir = catalog.join(format!("connectors/email/{name}/nodes/v1/{name}/{node}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(format!("{node}.ts")),
+            "export default async function execute() { return {}; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(format!("{node}.contract.json")),
+            contract(&id).to_string(),
+        )
+        .unwrap();
+        connectors.push(
+            json!({ "name": name, "version": "0.2.0", "category": "email",
+            "description": "Mail.", "keywords": ["mail"],
+            "path": format!("connectors/email/{name}"), "nodes": [contract(&id)] }),
+        );
+    }
+    let index = json!({ "connectors": connectors });
+    std::fs::write(catalog.join("index.json"), index.to_string()).unwrap();
+    let from = catalog.to_str().unwrap();
+    let app = fresh_dir("family-app");
+    run(&app, &["init", "--runtimes", "runtime.bun"])
+        .await
+        .unwrap();
+
+    let found = run(&app, &["node", "search", "email", "--from", from])
+        .await
+        .unwrap();
+    let interface = found.find("email/send@1  interface").expect(&found);
+    let provider = found.find("    - resend/send-email@1  connector resend@0.2.0");
+    assert!(provider.is_some_and(|p| p > interface), "{found}");
+    assert!(
+        found.contains("    - smtp/send@1  connector smtp@0.2.0"),
+        "{found}"
+    );
+    let nodes = found.find("Nodes:\n").expect(&found);
+    assert!(nodes > interface, "{found}");
+    let listed: Value = serde_json::from_str(
+        &run(&app, &["node", "search", "smtp", "--json", "--from", from])
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(listed[0]["implements"], "email/send@1");
+    let none = run(&app, &["node", "search", "geocode", "--from", from])
+        .await
+        .unwrap();
+    assert!(
+        !none.contains("interface"),
+        "no provider, no interface: {none}"
+    );
+
+    run(&app, &["node", "add", "smtp/send@1", "--from", from])
+        .await
+        .unwrap();
+    let schema = read_json(&app.join(".blok/project-workflow.schema.json"));
+    let ids = &schema["$defs"]["step"]["properties"]["node"]["enum"];
+    let ids: Vec<&str> = ids
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(ids.contains(&"email/send@1"), "{ids:?}");
+    assert!(ids.contains(&"smtp/send@1"), "{ids:?}");
+    assert!(!ids.contains(&"sms/send@1"), "{ids:?}");
+}

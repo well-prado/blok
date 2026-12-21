@@ -421,7 +421,7 @@ pub fn load_project_units(project_dir: &Path) -> Result<LoadedProject, BlokError
 }
 
 /// The core's family interfaces, with the project's own `interfaces/**/*.json` on top.
-fn load_interfaces(
+pub(crate) fn load_interfaces(
     project_dir: &Path,
 ) -> Result<BTreeMap<String, blok_domain::Interface>, BlokError> {
     let mut all = blok_domain::builtin_interfaces();
@@ -695,9 +695,20 @@ pub fn write_dynamic_workflow_schema(
     let workflows = load_project_units(project_dir)
         .map(|loaded| loaded.workflows)
         .unwrap_or_default();
+    // A step may name a family interface the project provides, by blok.json `providers` or a
+    // node's `implements` (ADR 0045); `blokctl check` says when one still needs a provider.
+    let providers = BlokProjectConfig::load(project_dir)
+        .map(|p| p.providers)
+        .unwrap_or_default();
+    let interfaces: std::collections::BTreeSet<&String> = providers
+        .keys()
+        .chain(contracts.values().filter_map(|c| c.implements.as_ref()))
+        .filter(|id| !contracts.contains_key(*id))
+        .collect();
     let node_ids: Vec<Value> = contracts
         .keys()
         .chain(workflows.iter().map(|(id, _)| id))
+        .chain(interfaces)
         .map(|id| Value::String(id.clone()))
         .collect();
     let schema = project_workflow_schema(node_ids);

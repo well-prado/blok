@@ -78,6 +78,8 @@ named the vendor in every step: changing providers meant editing workflows.
   to be wired: `check` names a missing connection or an error without an HTTP status, which
   blok.json `defaults.errors` can give once for the common codes.
 - Interfaces are versioned like nodes: a breaking change is `@2` beside `@1`.
-- Not done here: `blokctl node search` listing interfaces before providers, the Studio's
-  "implements" line, and the workflow editor schema offering interface ids (a step naming one is
-  checked, but the editor does not suggest it yet).
+- Addendum (BLOK-204..206): `blokctl node search` lists a matching interface first, with the
+  catalog nodes that implement it under it (an interface no node implements is left out), and
+  `--json` gives each node's `implements`; the Studio's node library shows "implements
+  email/send@1"; `.blok/project-workflow.schema.json` accepts the interfaces the project provides
+  (a blok.json `providers` key or a node's `implements`), so the editor suggests them.
