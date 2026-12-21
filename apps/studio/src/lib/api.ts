@@ -340,28 +340,80 @@ export interface LogsResponse {
 	query: { workflow?: string; level?: string; q?: string; since?: number; limit: number };
 }
 
-// === Queues (Phase 5) ===
-export interface QueueSummary {
-	id: string;
-	name: string;
-	triggerType: string;
-	triggerTypes: string[];
-	depth: number | null;
-	runs24h: number;
-	totalRuns: number;
-	lastRunAt?: number;
-	lastRunStatus?: string;
-	avgDurationMs: number;
-	errorRate: number;
+// === Queues (CLOUD-6) ===
+
+/** Runs of a queue's consumer workflows over the last `rateWindowMs`, from the trace store. */
+export interface QueueRate {
+	processed: number;
+	failed: number;
+	perMinute: number;
 }
 
-export function fetchQueues(params?: { env?: string }): Promise<{
+/** One queue: what it holds now (queue model 2, ADR 0051) and what its triggers declare. */
+export interface QueueSummary {
+	queue: string;
+	/** Pending and due. */
+	ready: number;
+	/** Pending, waiting for a delay or a retry's backoff. */
+	delayed: number;
+	/** Claimed by a consumer (in flight). */
+	running: number;
+	dead: number;
+	/** ready + delayed. */
+	depth: number;
+	oldestReadyMs: number | null;
+	/** Workflow ids whose queue trigger names this queue. */
+	consumers: string[];
+	deadLetter: boolean;
+	maxAttempts: number | null;
+	concurrency: number | null;
+	/** null with no consumer or no trace store. */
+	rate: QueueRate | null;
+}
+
+export interface QueuesResponse {
 	queues: QueueSummary[];
-	total: number;
-	env: string | null;
-}> {
-	const qs = params?.env ? `?env=${encodeURIComponent(params.env)}` : "";
-	return fetchJson(`/queues${qs}`);
+	rateWindowMs: number;
+	now: number;
+}
+
+/** Backend: `GET /__blok/api/queues` (blokctl queue ls). */
+export function fetchQueues(): Promise<QueuesResponse> {
+	return fetchJson("/api/queues");
+}
+
+/** A message that left its queue for good; payload and error come redacted. */
+export interface DeadLetter {
+	id: string;
+	queue: string;
+	reason: "failed" | "attempts_exhausted" | "expired";
+	error: { code?: string; message?: string } | null;
+	attempts: number;
+	maxAttempts: number | null;
+	priority: number;
+	payload: unknown;
+	createdAtMs: number;
+	deadAtMs: number;
+}
+
+/** Backend: `GET /__blok/api/queues/:queue/dead?limit=N` (blokctl queue dead), newest first. */
+export function fetchDeadLetters(queue: string, limit = 50): Promise<{ queue: string; dead: DeadLetter[]; limit: number }> {
+	return fetchJson(`/api/queues/${encodeURIComponent(queue)}/dead?limit=${limit}`);
+}
+
+/**
+ * Put dead letters back on their queue as new messages (attempts 0, due now), as
+ * `blokctl queue retry`. Ids that are not dead letters of `queue` come back in `missing`.
+ */
+export function retryDeadLetters(
+	queue: string,
+	target: { ids: string[] } | { all: true },
+): Promise<{ queue: string; retried: number; missing: string[] }> {
+	return fetchJson(`/api/queues/${encodeURIComponent(queue)}/retry`, {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify(target),
+	});
 }
 
 // === Deployments (Phase 5) ===

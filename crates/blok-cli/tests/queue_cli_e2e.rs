@@ -110,3 +110,49 @@ async fn queue_commands_list_and_redrive_dead_letters() {
     assert!(refused.to_string().contains("--all <queue>"), "{refused}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+async fn get(app: axum::Router, uri: &str) -> (u16, serde_json::Value) {
+    use tower::ServiceExt;
+    let req = axum::http::Request::builder()
+        .uri(uri)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let res = app.oneshot(req).await.unwrap();
+    let status = res.status().as_u16();
+    let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap_or_default())
+}
+
+/// CLOUD-6: the servers hand Studio their queue store; in production only a `blok:studio` token
+/// reaches it.
+#[tokio::test]
+async fn studio_reads_the_queues_of_the_server() {
+    let dir = fresh_dir("studio");
+    cli(&dir, &["init"]).await.unwrap();
+    let probe =
+        std::sync::Arc::new(FakeBinaryProbe::new(HostOs::Linux).with_binary("node", "22.12.0"))
+            as std::sync::Arc<dyn blok_engine::HostBinaryProbe>;
+    let dev = blok_cli::commands::dev::build_project_dev_server(&dir, None, probe.clone())
+        .await
+        .unwrap()
+        .into_router();
+    let (status, body) = get(dev, "/__blok/api/queues").await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body["queues"].is_array(), "{body}");
+
+    let prod = blok_cli::commands::dev::build_project_prod_server(
+        &dir,
+        Some("a-long-enough-test-secret-for-hs256-0123456789"),
+        true,
+        None,
+        probe,
+    )
+    .await
+    .unwrap()
+    .into_router();
+    let (status, _) = get(prod, "/__blok/api/queues").await;
+    assert_eq!(status, 401);
+    let _ = std::fs::remove_dir_all(&dir);
+}

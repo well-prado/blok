@@ -1,0 +1,185 @@
+//! CLOUD-8 gate: a stream consumer resumes from its committed offset after `kill -9`. A real
+//! `blokctl serve --workers` on SQLite consumes 200 records of the stream `events` through a
+//! slow Node.js node that writes one row per delivery; the server is killed with SIGKILL in the
+//! middle of the stream and started again. Every record must be delivered, in order, and at
+//! most one (the one in flight at the kill) twice. Skipped, with a line on stderr, without node.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod resilience_common;
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use blok_domain::HostOs;
+use blok_engine::{FakeBinaryProbe, SqlGateway, SqlStatement};
+use blok_store_sql::SqlStore;
+use resilience_common::{Replica, client, fresh_dir};
+use serde_json::{Value, json};
+
+const RECORDS: u64 = 200;
+
+fn on_path(bin: &str) -> bool {
+    Command::new(bin)
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+async fn project(label: &str) -> PathBuf {
+    use clap::Parser;
+    let dir = fresh_dir(label);
+    let probe = FakeBinaryProbe::new(HostOs::Linux).with_binary("node", "22.0.0");
+    let cli = blok_cli::Cli::parse_from(["blokctl", "init", ".", "--runtimes", "runtime.nodejs"]);
+    blok_cli::execute_cli(cli, &dir, &probe)
+        .await
+        .unwrap_or_else(|e| panic!("blokctl init failed: {}", e.message));
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/stream-kill");
+    copy_tree(&fixtures, &dir);
+    dir
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    for entry in std::fs::read_dir(from).unwrap().flatten() {
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            std::fs::create_dir_all(&target).unwrap();
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+async fn rows(db: &SqlStore, sql: &str) -> Vec<Value> {
+    let statement = SqlStatement {
+        sql: sql.to_owned(),
+        params: Vec::new(),
+        expect: None,
+    };
+    let mut done = db.run(&[statement]).await.unwrap();
+    let found = done.pop().map(|r| r.rows).unwrap_or_default();
+    found.into_iter().map(Value::Object).collect()
+}
+
+async fn delivered(db: &SqlStore) -> u64 {
+    let found = rows(db, "SELECT COUNT(DISTINCT off) AS n FROM seen").await;
+    found[0]["n"].as_u64().unwrap_or(0)
+}
+
+/// Waits up to `secs` for `want` distinct records to be delivered.
+async fn wait_delivered(db: &SqlStore, want: u64, secs: u64) -> u64 {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    loop {
+        let n = delivered(db).await;
+        if n >= want || Instant::now() > deadline {
+            return n;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stream_consumer_killed_with_sigkill_resumes_from_its_committed_offset() {
+    if !on_path("node") {
+        eprintln!("skip: node is not on PATH");
+        return;
+    }
+    let dir = project("stream-kill").await;
+    let file = dir.join(".blok/stream.sqlite");
+    let dsn = file.to_str().unwrap().to_owned();
+    let db = SqlStore::connect(&format!("sqlite://{dsn}?mode=rwc"))
+        .await
+        .unwrap();
+    scenario(&dir, &dsn, &db, 3195).await;
+}
+
+/// The same on Postgres, when `BLOK_TEST_POSTGRES_URL` names a server (a fresh database on it).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stream_consumer_killed_with_sigkill_resumes_on_postgres() {
+    let Ok(admin) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    if !on_path("node") {
+        eprintln!("skip: node is not on PATH");
+        return;
+    }
+    let name = format!("stream_kill_{}", resilience_common::now_ms());
+    let scratch = blok_store_sql::ScratchDatabase::create(&admin, &name)
+        .await
+        .unwrap();
+    let dsn = scratch.url().to_owned();
+    let dir = project("stream-kill-pg").await;
+    let db = SqlStore::connect(&dsn).await.unwrap();
+    scenario(&dir, &dsn, &db, 3196).await;
+    db.close().await;
+    let _ = scratch.drop_database().await;
+}
+
+async fn scenario(dir: &Path, dsn: &str, db: &SqlStore, port: u16) {
+    let mut replica = Replica::start(dir, dsn, port).await;
+    let items: Vec<u64> = (0..RECORDS).collect();
+    let res = client()
+        .post(format!("{}/produce", replica.base))
+        .json(&json!({ "items": items }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status().as_u16(), 200, "{}", res.text().await.unwrap());
+
+    let before = wait_delivered(db, 40, 60).await;
+    assert!(
+        before >= 40,
+        "the consumer never got going:\n{}",
+        replica.log()
+    );
+    replica.kill9();
+    let at_kill = delivered(db).await;
+    assert!(at_kill < RECORDS, "the stream finished before the kill");
+
+    let replica = Replica::start(dir, dsn, port).await;
+    let after = wait_delivered(db, RECORDS, 120).await;
+    assert_eq!(after, RECORDS, "records lost:\n{}", replica.log());
+    let twice = check_deliveries(db).await;
+
+    let ls = Command::new(env!("CARGO_BIN_EXE_blokctl"))
+        .arg("--cwd")
+        .arg(dir)
+        .args(["stream", "ls", "--json", "--db", dsn])
+        .output()
+        .unwrap();
+    let ls: Value = serde_json::from_slice(&ls.stdout).unwrap();
+    let group = &ls["streams"][0]["groups"][0];
+    assert_eq!(group["nextOffset"], RECORDS, "{ls}");
+    assert_eq!(group["lag"], 0, "{ls}");
+    println!(
+        "RESULT stream-kill: records={RECORDS} delivered_at_kill={at_kill} redelivered={twice:?}"
+    );
+}
+
+/// Every record ran, in offset order, and at most one ran twice (in a row): the one in flight.
+async fn check_deliveries(db: &SqlStore) -> Vec<Value> {
+    let twice = rows(
+        db,
+        "SELECT off, COUNT(*) AS n FROM seen GROUP BY off HAVING COUNT(*) > 1",
+    )
+    .await;
+    assert!(
+        twice.len() <= 1,
+        "more than the record in flight ran twice: {twice:?}"
+    );
+    assert!(twice.iter().all(|r| r["n"] == 2), "{twice:?}");
+    let order = rows(db, "SELECT off, n FROM seen ORDER BY at_ms, off").await;
+    let offsets: Vec<u64> = order.iter().map(|r| r["off"].as_u64().unwrap()).collect();
+    let mut expected: Vec<u64> = (0..RECORDS).collect();
+    if let Some(again) = twice.first().and_then(|r| r["off"].as_u64()) {
+        let at = usize::try_from(again).unwrap() + 1;
+        expected.insert(at, again);
+    }
+    assert_eq!(offsets, expected, "records ran out of order");
+    assert!(
+        order.iter().all(|r| r["off"] == r["n"]),
+        "offset and value disagree"
+    );
+    twice
+}

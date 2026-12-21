@@ -14,7 +14,7 @@ use blok_domain::{
     BlokError, ErrorCategory, NodeContract, ProjectRuntimeConfig, Workflow, WorkflowShape,
 };
 use blok_engine::{
-    Clock, Engine, HostBinaryProbe, Logger, NoopLogger, RunJournal, RuntimeManager,
+    Clock, DispatchStore, Engine, HostBinaryProbe, Logger, NoopLogger, RunJournal, RuntimeManager,
     StudioMetadataStore, SystemClock, TraceStore,
 };
 use blok_http::{
@@ -132,6 +132,7 @@ pub struct BlokServerBuilder {
     trace_store: Option<Arc<dyn TraceStore>>,
     metadata_store: Option<Arc<dyn StudioMetadataStore>>,
     journal: Option<Arc<dyn RunJournal>>,
+    dispatch_store: Option<Arc<dyn DispatchStore>>,
     http_idempotency: Option<Arc<dyn IdempotencyKeys>>,
     inertia: Option<Arc<blok_http::Inertia>>,
     metrics_registry: Option<Arc<PrometheusMetricsRegistry>>,
@@ -175,6 +176,7 @@ impl BlokServerBuilder {
             trace_store: None,
             metadata_store: None,
             journal: None,
+            dispatch_store: None,
             http_idempotency: None,
             inertia: None,
             metrics_registry: None,
@@ -257,6 +259,12 @@ impl BlokServerBuilder {
 
     pub fn journal(mut self, journal: Arc<dyn RunJournal>) -> Self {
         self.journal = Some(journal);
+        self
+    }
+
+    /// The queues Studio's Queues page reads (depth, dead letters) and redrives (CLOUD-6).
+    pub fn dispatch_store(mut self, store: Arc<dyn DispatchStore>) -> Self {
+        self.dispatch_store = Some(store);
         self
     }
 
@@ -557,6 +565,7 @@ impl BlokServerBuilder {
             trace_store: self.trace_store,
             metadata_store: self.metadata_store,
             journal: self.journal,
+            dispatch_store: self.dispatch_store,
             runtime_manager: self.runtime_manager,
             project_runtimes: Arc::new(self.project_runtimes),
             binary_probe: self.binary_probe,

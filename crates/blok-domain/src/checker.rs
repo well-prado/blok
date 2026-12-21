@@ -338,6 +338,18 @@ fn check_duplicate_triggers(workflows: &[(String, Workflow)], problems: &mut Vec
                 ),
             );
         }
+        if let Some(stream) = &trigger.stream
+            && !stream.name.is_empty()
+        {
+            claim(
+                format!("stream {} {}", stream.name, stream.group),
+                id,
+                format!(
+                    "both read the stream \"{}\" as the group \"{}\". A group belongs to one workflow; give the other its own group.",
+                    stream.name, stream.group
+                ),
+            );
+        }
         if trigger.mcp.is_some() {
             let tool = tool_name(id, wf);
             claim(
@@ -1504,7 +1516,7 @@ impl<'a> WorkflowChecker<'a> {
         let needed = required_paths(&self.request);
         // What each trigger hands the workflow: an MCP call also brings its HTTP request's headers.
         let body_only: &[&str] = &["body"];
-        let non_http: [(&str, bool, &[&str]); 3] = [
+        let non_http: [(&str, bool, &[&str]); 4] = [
             (
                 "a schedule, which hands it a body and nothing else",
                 trigger.cron.is_some(),
@@ -1514,6 +1526,11 @@ impl<'a> WorkflowChecker<'a> {
                 "a queue message, which hands it a body and nothing else",
                 trigger.queue.is_some(),
                 body_only,
+            ),
+            (
+                "a stream record, which hands it a body and params (stream, group, partition, offset, key)",
+                trigger.stream.is_some(),
+                &["body", "params"],
             ),
             (
                 "an agent calling it as a tool, which hands it a body and the request's headers and cookies",
@@ -1544,24 +1561,31 @@ impl<'a> WorkflowChecker<'a> {
             self.problems
                 .push("A queue trigger needs the name of its queue.".to_owned());
         }
+        if let Some(stream) = &trigger.stream {
+            self.problems.extend(stream.problems());
+        }
         if let Some(mcp) = &trigger.mcp {
-            if let Some(tool) = &mcp.tool
-                && !TOOL_NAME_RE.is_match(tool)
-            {
-                self.problems.push(format!(
-                    "\"{tool}\" cannot be a tool name. Use letters, digits, \"_\" and \"-\", 64 at most."
-                ));
-            }
-            let desc = mcp
-                .description
-                .as_deref()
-                .or(self.workflow.description.as_deref());
-            if desc.unwrap_or("").is_empty() {
-                self.problems.push(
-                    "It is a tool for agents and has no description, and the description is how an agent chooses a tool. Give the workflow a description."
-                        .to_owned(),
-                );
-            }
+            self.check_mcp_trigger(mcp);
+        }
+    }
+
+    fn check_mcp_trigger(&mut self, mcp: &crate::ir::McpTrigger) {
+        if let Some(tool) = &mcp.tool
+            && !TOOL_NAME_RE.is_match(tool)
+        {
+            self.problems.push(format!(
+                "\"{tool}\" cannot be a tool name. Use letters, digits, \"_\" and \"-\", 64 at most."
+            ));
+        }
+        let desc = mcp
+            .description
+            .as_deref()
+            .or(self.workflow.description.as_deref());
+        if desc.unwrap_or("").is_empty() {
+            self.problems.push(
+                "It is a tool for agents and has no description, and the description is how an agent chooses a tool. Give the workflow a description."
+                    .to_owned(),
+            );
         }
     }
 
