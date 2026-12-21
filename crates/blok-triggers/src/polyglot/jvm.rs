@@ -207,12 +207,18 @@ async fn locked_jars(
     Ok(jars)
 }
 
+/// What `java`, `javac` and `kotlinc` split a class path on.
+const CLASSPATH_SEPARATOR: &str = if cfg!(windows) { ";" } else { ":" };
+
 /// `-cp deps/a.jar:deps/b.jar` for javac and kotlinc, nothing without locked jars.
 fn compile_classpath(jars: &[Jar]) -> Vec<String> {
     if jars.is_empty() {
         return Vec::new();
     }
-    vec!["-cp".to_owned(), jvm_deps::classpath(jars).join(":")]
+    vec![
+        "-cp".to_owned(),
+        jvm_deps::classpath(jars).join(CLASSPATH_SEPARATOR),
+    ]
 }
 
 /// The bootstrap, the `blok` package and the registry, the same for Java and Kotlin.
@@ -229,7 +235,7 @@ fn jvm_launch(job: &Job<'_>, own: &[String], jars: &[Jar]) -> Result<WorkerLaunc
     for rel in jvm_deps::classpath(jars) {
         entries.push(job.path(&rel)?);
     }
-    let classpath = entries.join(":");
+    let classpath = entries.join(CLASSPATH_SEPARATOR);
     Ok(WorkerLaunch::new(
         job.lang.runtime_id(),
         tool("java"),

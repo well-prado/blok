@@ -6,6 +6,8 @@
 #   BLOKCTL=<path> LANGS="nodejs bun python3 go" PG_URL=postgres://... scripts/windows-smoke.sh
 set -uo pipefail
 
+# Git Bash rewrites an argument like `/nodejs` into a Windows path unless told not to.
+export MSYS_NO_PATHCONV=1
 BLOKCTL="${BLOKCTL:-blokctl}"
 LANGS="${LANGS:-nodejs bun python3}"
 PG_URL="${PG_URL:-}"
@@ -24,7 +26,7 @@ step() { # step <name> <command...>
 stop_server() {
 	[ -z "$server" ] && return
 	if command -v taskkill >/dev/null 2>&1; then
-		taskkill //F //T //PID "$(cat "/proc/$server/winpid")" >/dev/null 2>&1
+		taskkill /F /T /PID "$(cat "/proc/$server/winpid")" >/dev/null 2>&1
 	else
 		kill "$server" 2>/dev/null
 	fi

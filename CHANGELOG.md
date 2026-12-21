@@ -13,6 +13,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **BLOK runs on Windows (BLOK-42).** Projects open their SQLite files (`sqlite://C:\\...` was read
+  as a host and a port), tools that ship as `.bat` or `.cmd` are found (`kotlinc`, `mix`,
+  `composer`, `az`), and Java and Kotlin nodes get a `;` class path. A Windows job in CI builds
+  `blokctl` and takes one app in ten languages through check, test, dev and serve.
+- **`blokctl check` refuses an http path without a leading `/` (BLOK-42)**, which made `serve`
+  panic at boot.
 - **A refused SQL statement is not retried (BLOK-173).** A syntax error, an unknown column or
   type (SQLSTATE 42), a value the database cannot read and other statement errors fail a durable
   run at once; only a passing failure (connection lost or refused, pool timeout, deadlock or
