@@ -151,11 +151,14 @@ const WAKE_NOTIFY: &[&str] = &[
      BEGIN PERFORM pg_notify('blok_wake', 'runs'); RETURN NULL; END $$",
     "CREATE OR REPLACE FUNCTION blok_wake_queue() RETURNS trigger LANGUAGE plpgsql AS $$
      BEGIN PERFORM pg_notify('blok_wake', 'queue'); RETURN NULL; END $$",
+    // A database that went back to an older schema (the dispatch table kept) may hold them.
+    "DROP TRIGGER IF EXISTS blok_runs_wake ON blok_runs",
     "CREATE TRIGGER blok_runs_wake AFTER INSERT OR UPDATE OF next_at_ms ON blok_runs
      FOR EACH ROW WHEN (NEW.owner IS NULL AND NEW.next_at_ms IS NOT NULL
          AND NEW.status IN ('running', 'waiting')
          AND NEW.next_at_ms <= (EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT + 1000)
      EXECUTE FUNCTION blok_wake_runs()",
+    "DROP TRIGGER IF EXISTS blok_dispatch_wake ON blok_dispatch",
     "CREATE TRIGGER blok_dispatch_wake AFTER INSERT ON blok_dispatch
      FOR EACH STATEMENT EXECUTE FUNCTION blok_wake_queue()",
 ];
