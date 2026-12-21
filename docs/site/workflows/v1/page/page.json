@@ -1,0 +1,31 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "page",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/docs/:slug",
+      "errors": {
+        "not_found": 404,
+        "invalid_json": 500,
+        "too_large": 500,
+        "invalid_condition": 500,
+        "invalid_input": 500
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "doc",
+      "node": "workflows/render@1",
+      "inputs": {
+        "slug": "${request.params.slug}"
+      }
+    }
+  ],
+  "result": "${doc}",
+  "response": {
+    "page": "Doc"
+  }
+}

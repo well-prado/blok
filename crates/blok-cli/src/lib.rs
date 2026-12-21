@@ -23,6 +23,7 @@ mod isolation_imports;
 mod node_types;
 pub mod project;
 pub mod sealed;
+mod site_content;
 mod workflow_types;
 
 use std::path::{Path, PathBuf};
@@ -371,6 +372,7 @@ pub enum Command {
     },
     /// BLOK's S3-compatible object storage (CLOUD-18): `serve` the API, `replica` on other hosts,
     /// `buckets`, `keys`, `scrub`, `backup` and `restore`.
+    #[cfg(unix)]
     Objects {
         #[command(subcommand)]
         action: commands::objects::ObjectsAction,
@@ -396,6 +398,7 @@ pub enum Command {
         action: DeployAction,
     },
     /// BLOK Cloud host agent (`agent enroll` with the token on stdin, `agent run`): keeps this machine's config and runs its instances, edge and mesh.
+    #[cfg(unix)]
     Agent {
         #[command(subcommand)]
         action: blok_agent::cli::AgentAction,
@@ -1149,6 +1152,7 @@ fn dispatch_doctor(
     }
 }
 
+#[cfg(unix)]
 async fn dispatch_agent(action: blok_agent::cli::AgentAction) -> Result<String, BlokError> {
     blok_agent::cli::execute(action)
         .await
@@ -1233,7 +1237,9 @@ pub async fn execute_cli(
             domain.as_deref(),
         ),
         Command::Cloud { action } => dispatch_cloud(dir, action).await,
+        #[cfg(unix)]
         Command::Agent { action } => dispatch_agent(action).await,
+        #[cfg(unix)]
         Command::Objects { action } => commands::objects::cmd_objects(action).await,
         Command::Obs { action } => dispatch_obs(dir, action),
     }

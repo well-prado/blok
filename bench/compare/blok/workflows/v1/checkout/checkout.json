@@ -1,0 +1,28 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "Checkout",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST", "path": "/checkout", "status": 202,
+      "body": {
+        "type": "object", "additionalProperties": false, "required": ["id", "customer", "amount", "requestedAt"],
+        "properties": { "id": { "type": "string" }, "customer": { "type": "string" }, "amount": { "type": "integer" }, "requestedAt": { "type": "integer" } }
+      },
+      "errors": { "sql_constraint_failed": 409, "sql_expect_failed": 409, "http_refused": 402, "http_busy": 503, "http_unreachable": 503, "http_lost": 503 }
+    }
+  },
+  "steps": [
+    {
+      "name": "reserved", "node": "db/write@1",
+      "inputs": { "query": "reserve-order", "params": { "id": "${request.body.id}", "customer": "${request.body.customer}", "amount": "${request.body.amount}", "requestedAt": "${request.body.requestedAt}" } },
+      "undo": [{ "name": "released", "node": "db/write@1", "inputs": { "query": "settle-order", "params": { "id": "${request.body.id}", "status": "released", "chargeId": null } } }]
+    },
+    {
+      "name": "charge", "node": "http/request@1",
+      "inputs": { "method": "POST", "url": "http://psp:9000/charge", "idempotencyHeader": "Idempotency-Key", "body": { "id": "${request.body.id}", "amount": "${request.body.amount}" } }
+    },
+    { "name": "settled", "node": "db/write@1", "inputs": { "query": "settle-order", "params": { "id": "${request.body.id}", "status": "paid", "chargeId": "${charge.body.chargeId}" } } }
+  ],
+  "result": { "id": "${request.body.id}" }
+}

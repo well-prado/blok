@@ -19,8 +19,6 @@ workspace = true
 
 [dependencies]
 blok-alerting.workspace = true
-blok-agent.workspace = true
-blok-objects = { workspace = true, features = ["server"] }
 blok-domain.workspace = true
 blok-engine.workspace = true
 blok-http.workspace = true
@@ -49,6 +47,12 @@ subtle.workspace = true
 chrono.workspace = true
 tokio.workspace = true
 tower.workspace = true
+
+# The host agent runs Podman, WireGuard and nftables, and the object storage locks and measures its
+# folders with Unix calls: they build for Unix only.
+[target."cfg(unix)".dependencies]
+blok-agent.workspace = true
+blok-objects = { workspace = true, features = ["server"] }
 
 [dev-dependencies]
 # The S3 tests (CLOUD-18): ETags, checksum trailers, folders of replicas.

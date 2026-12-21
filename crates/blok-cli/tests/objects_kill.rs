@@ -1,6 +1,7 @@
 //! `blokctl objects serve` killed with SIGKILL in the middle of uploads, again and again
 //! (CLOUD-18): every acknowledged object is there and whole, and whatever can be read is an
 //! object some client sent, never a part of one.
+#![cfg(unix)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

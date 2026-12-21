@@ -4,6 +4,7 @@
 //! `BLOK_S3_PARITY_ENDPOINT` (and `_ACCESS_KEY`, `_SECRET_KEY`), against another S3 server:
 //! `scripts/s3-parity.sh` runs it against `MinIO`. The rest is about BLOK's own store: corrupt
 //! disks, replicas that go away, access keys, collection, backup.
+#![cfg(unix)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

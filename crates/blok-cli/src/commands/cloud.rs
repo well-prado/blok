@@ -1031,7 +1031,7 @@ fn stderr() -> Stdio {
 }
 
 fn az_command(args: &[&str]) -> Command {
-    let mut command = Command::new("az");
+    let mut command = Command::new(blok_triggers::tool_binary("az"));
     // The Azure CLI's own Python prints SyntaxWarnings on some installs.
     command
         .args(args)

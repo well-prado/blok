@@ -1,5 +1,6 @@
 //! `SqlStore` connection management, schema bootstrap, and DRY SQL helpers.
 
+use std::borrow::Cow;
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Once};
 use std::time::Duration;
@@ -376,8 +377,30 @@ impl SqlStore {
     }
 }
 
+/// A `sqlite:` URL whose path starts with a Windows drive (`sqlite://C:\\app\\dev.sqlite`), in the
+/// form a URL parser accepts (`sqlite:C:/app/dev.sqlite`): after `//` it reads `C:` as a host and
+/// a port. Any other URL is returned as it is.
+pub(crate) fn sqlite_file_url(url: &str) -> Cow<'_, str> {
+    let Some(rest) = url.strip_prefix("sqlite:") else {
+        return Cow::Borrowed(url);
+    };
+    let path = rest.trim_start_matches('/');
+    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+    let mut start = path.chars();
+    let drive = start.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && start.next() == Some(':')
+        && matches!(start.next(), Some('/' | '\\'));
+    if !drive {
+        return Cow::Borrowed(url);
+    }
+    let (file, query) = path
+        .split_once('?')
+        .map_or((path, String::new()), |(f, q)| (f, format!("?{q}")));
+    Cow::Owned(format!("sqlite:{}{query}", file.replace('\\', "/")))
+}
+
 async fn open_sqlite(database_url: &str) -> Result<AnyConnection, BlokError> {
-    let mut conn = AnyConnection::connect(database_url)
+    let mut conn = AnyConnection::connect(&sqlite_file_url(database_url))
         .await
         .map_err(|err| map_sql_err("connect", &err))?;
     if !database_url.contains(":memory:") {
@@ -490,6 +513,26 @@ mod tests {
 
     /// BLOK-173: a statement the database refuses fails every try alike, so it is not retried;
     /// an outage, a busy database or a deadlock victim is.
+    #[test]
+    fn a_windows_drive_is_the_path_of_a_sqlite_url_not_its_host() {
+        for (url, expected) in [
+            (
+                r"sqlite://C:\app\.blok\dev.sqlite?mode=rwc",
+                "sqlite:C:/app/.blok/dev.sqlite?mode=rwc",
+            ),
+            ("sqlite:///C:/app/x.db", "sqlite:C:/app/x.db"),
+            (r"sqlite://\\?\D:\a b\x.db", "sqlite:D:/a b/x.db"),
+            (
+                "sqlite:///var/app/x.db?mode=rwc",
+                "sqlite:///var/app/x.db?mode=rwc",
+            ),
+            ("sqlite::memory:", "sqlite::memory:"),
+            ("sqlite://c:x.db", "sqlite://c:x.db"),
+        ] {
+            assert_eq!(super::sqlite_file_url(url), expected);
+        }
+    }
+
     #[tokio::test]
     async fn only_passing_sql_failures_are_retryable() {
         let store = SqlStore::connect("sqlite::memory:").await.unwrap();

@@ -118,7 +118,7 @@ pub(super) async fn rust(
         lang,
         build_dir,
         clean: &["src"],
-        artifact: build_dir.join("target/release/worker"),
+        artifact: build_dir.join(super::RUST_WORKER),
     };
     // An explicit target dir: a CARGO_TARGET_DIR in the environment would put the fresh binary
     // elsewhere, and the launch would run a stale one (see deps::rust::manifest).
@@ -127,7 +127,7 @@ pub(super) async fn rust(
     job.ensure(&tree, handlers, &steps).await?;
     Ok(WorkerLaunch::new(
         lang.runtime_id(),
-        job.path("target/release/worker")?,
+        job.path(super::RUST_WORKER)?,
         Vec::<String>::new(),
     ))
 }
@@ -188,13 +188,13 @@ pub(super) async fn swift(
         lang,
         build_dir,
         clean: &["Handlers", "Sources"],
-        artifact: build_dir.join(".build/release/BlokWorker"),
+        artifact: build_dir.join(super::SWIFT_WORKER),
     };
     let steps = swift_steps(wanted);
     job.ensure(&tree, handlers, &steps).await?;
     Ok(WorkerLaunch::new(
         lang.runtime_id(),
-        job.path(".build/release/BlokWorker")?,
+        job.path(super::SWIFT_WORKER)?,
         Vec::<String>::new(),
     ))
 }

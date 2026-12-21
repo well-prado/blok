@@ -204,3 +204,19 @@ fn a_field_of_a_nullable_object_may_be_null() {
     assert_eq!(read(Some("${c.customer} != null")), Vec::<String>::new());
     assert_eq!(read(Some("${c.customer.id} != null")), Vec::<String>::new());
 }
+
+#[test]
+fn an_http_path_starts_with_a_slash() {
+    let wf: Workflow = serde_json::from_value(json!({
+        "name": "orders",
+        "trigger": { "http": { "method": "GET", "path": "orders" } },
+        "steps": [{ "name": "a", "node": "t/give@1" }],
+        "result": { "ok": true }
+    }))
+    .unwrap();
+    let problems = check_workflow(&wf, &lookup).problems;
+    assert!(
+        problems.iter().any(|p| p.contains("A path starts with")),
+        "{problems:?}"
+    );
+}
