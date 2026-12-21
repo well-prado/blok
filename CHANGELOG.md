@@ -11,6 +11,18 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **Java and Kotlin handlers use Maven packages (ADR 0042, BLOK-159).** A node lists
+  `"uses": { "packages": { "org.apache.commons:commons-lang3": "3.17.0" } }` (`group:artifact`, an
+  exact version; ranges, `LATEST` and SNAPSHOTs are refused). Locking writes a `pom.xml`, resolves it
+  once with Maven and commits `locks/jvm/jars.lock` (shared by Java and Kotlin): every jar of the
+  closure with its SHA-256. A build then fetches exactly those jars from Maven Central (or
+  `BLOK_MAVEN_REPOSITORY`) into `~/.cache/blok/deps/jvm`, refuses any whose hash differs, compiles
+  with them on the classpath and puts them in `deps/` beside the classes, which `blokctl build --out`
+  and the `deploy init` image carry. Maven is needed only to lock; the image's build stage needs only
+  `curl` and the lock.
+
 ### Fixed
 
 - **`ctx.stepStarts` is 1 for one execution only, on Postgres too (BLOK-101).** A worker that lost

@@ -144,7 +144,7 @@ jobs:
           node --version; bun --version; python3 --version
           ruby --version; php --version; elixir --version
           go version; cargo --version; swift --version
-          java -version; javac -version; kotlinc -version
+          java -version; javac -version; kotlinc -version; mvn -version
           dotnet --version; dart --version
 
       - name: Node.js, Bun and Python 3 workers
@@ -152,6 +152,9 @@ jobs:
 
       - name: Ruby, PHP, Elixir, Go, Rust, Swift, Java, Kotlin, C# and Dart workers
         run: cargo test -p blok-triggers --test polyglot_e2e -- --nocapture --test-threads=2
+
+      - name: Java and Kotlin packages from locks/jvm/jars.lock (ADR 0042; Maven is preinstalled)
+        run: cargo test -p blok-triggers --test polyglot_deps_jvm -- --nocapture
 
       - name: Worker faults (kill, hang, crash) on Node.js, Bun, Python, Go and Rust
         run: cargo test -p blok-triggers --lib worker_faults -- --nocapture

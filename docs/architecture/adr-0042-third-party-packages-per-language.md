@@ -182,3 +182,23 @@ without relocking fails `blokctl check`.
    stage acceptable?
 3. Should `blokctl check` refuse packages whose license is not on an allow-list (as `cargo-deny`
    does for BLOK itself), or only report them in `doctor`?
+
+## Implementation notes: Java and Kotlin (BLOK-159)
+
+- One backend (`polyglot/deps/jvm.rs`) serves both languages; their packages merge into one
+  `locks/jvm/jars.lock`, so two nodes asking for different versions of one artifact fail whatever
+  their language.
+- Locking runs `maven-dependency-plugin:3.8.1:list` (pinned) on the generated `pom.xml` with
+  `-Dmaven.repo.local=~/.cache/blok/deps/jvm`, keeps the compile and runtime jars, and writes one
+  `group:artifact:version[:classifier] <sha256>` line per jar after `requested <name>:<version>`
+  lines (the contracts' entries, for the check that contracts and lock agree).
+- Installing reads only the lock: each jar comes from the cache (Maven layout) or from
+  `<BLOK_MAVEN_REPOSITORY or https://repo.maven.apache.org/maven2>/<group path>/<artifact>/<version>/`
+  with `curl`, is checked against its SHA-256 (a mismatch fails the build),
+  and is copied into the build generation's `deps/` as `<group>_<artifact>-<version>.jar`. The lock
+  is part of the generation's fingerprint, so a relock gives a new generation and an unchanged one
+  is offline.
+- `javac` and `kotlinc` get `-cp deps/...`; the worker's classpath is its classes (and the Kotlin
+  `handlers.jar`) then the jars. `deps/` is one of the run-time files, so `blokctl build --out` and
+  the image copy it.
+- `docker_install()` is empty: the build stage's `blokctl build` fetches the locked jars itself.

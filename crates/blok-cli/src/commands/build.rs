@@ -248,12 +248,14 @@ mod tests {
         std::fs::create_dir_all(root.join("gen-unfinished/classes")).unwrap();
         std::fs::create_dir_all(build.join("classes/h0")).unwrap();
         std::fs::create_dir_all(build.join("src/h0")).unwrap();
+        std::fs::create_dir_all(build.join("deps")).unwrap();
         for (rel, body) in [
             (".blok-hash", "abc"),
             ("registry.tsv", "x\th0.Greet\n"),
             ("classes/BlokWorker.class", "cafe"),
             ("classes/h0/Greet.class", "babe"),
             ("src/h0/Greet.java", "class Greet {}"),
+            ("deps/org.example_lib-1.0.jar", "PK"),
         ] {
             std::fs::write(build.join(rel), body).unwrap();
         }
@@ -272,6 +274,10 @@ mod tests {
         );
         assert!(copied.join("registry.tsv").is_file());
         assert!(copied.join("classes/h0/Greet.class").is_file());
+        assert!(
+            copied.join("deps/org.example_lib-1.0.jar").is_file(),
+            "the locked jars (ADR 0042) go beside the classes"
+        );
         assert!(
             !copied.join("src").exists(),
             "build sources are not run-time files"

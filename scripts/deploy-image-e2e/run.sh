@@ -67,6 +67,17 @@ json.dump(c, open(path, "w"), indent=2)
 PY
 }
 
+# The package the Java and Kotlin handlers import, pinned in locks/jvm/jars.lock.
+uses_lang3() {
+  python3 - "$1" <<'PY'
+import json, sys
+path = sys.argv[1]
+c = json.load(open(path))
+c.setdefault("uses", {}).setdefault("packages", {})["org.apache.commons:commons-lang3"] = "3.17.0"
+json.dump(c, open(path, "w"), indent=2)
+PY
+}
+
 make_app() {
   local ids=() lang
   for lang in $LANGS; do ids+=("runtime.$lang"); done
@@ -82,6 +93,7 @@ make_app() {
     find "$dir" -type f ! -name '*.contract.json' -delete
     sed "s/__CLASS__/$cls/" "$HERE/handlers/$lang.$ext" >"$dir/$lang.$ext"
     write_contract "$dir/$lang.contract.json"
+    case "$lang" in java | kotlin) uses_lang3 "$dir/$lang.contract.json" ;; esac
     "$BLOKCTL" new workflow "$lang" --method POST --path "/$lang" --node "e2e/$lang@1" >/dev/null
     python3 - "workflows/v1/$lang/$lang.json" "$lang" <<'PY'
 import json, sys
@@ -91,6 +103,8 @@ w["steps"][0]["inputs"] = {"lang": lang}
 json.dump(w, open(path, "w"), indent=2)
 PY
   done
+  # The Java and Kotlin handlers import a Maven package (ADR 0042), installed from this lock.
+  case " $LANGS " in *" java "* | *" kotlin "*) mkdir -p locks && cp -R "$HERE/locks/jvm" locks/ ;; esac
   "$BLOKCTL" check
   "$BLOKCTL" deploy init --target fly >/dev/null
   if [ -n "${CA_BUNDLE:-}" ]; then trust_ca; fi
