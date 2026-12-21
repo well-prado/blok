@@ -1,0 +1,18 @@
+{
+  "name": "@blok/storage",
+  "slug": "storage",
+  "version": "1.2.0",
+  "adapter": "s3",
+  "files": {
+    "nodes/v1/storage/delete/delete.contract.json": "sha256:33ee190b396ef87819dc2f1128cdc40d9d402799c809c4a046eb8afe2737954b",
+    "nodes/v1/storage/delete/delete.mjs": "sha256:7a1092bea41f6ea764029cc1f2ac8cab971b6b5e0d1fc30cb7ac3afa57319384",
+    "nodes/v1/storage/delete/delete.test.json": "sha256:b940b1b35c3f7dde8be7048cffa761cb2f3ffb890b42033d4c308c6d8124a43b",
+    "nodes/v1/storage/lib/module.json": "sha256:15e2c2eccf899cd8108b67d7f889f42a7098a5bf36c9bba45733f382cc5779cf",
+    "nodes/v1/storage/lib/sigv4.mjs": "sha256:b018b8dbc5f68eec8e79a60f222f5c6d6d82b3041fba4ff170d4f36776af303d",
+    "nodes/v1/storage/presign/presign.contract.json": "sha256:751e05a323e4f2b62a324de4fd8f03b053d611bb688308b15c3a18e73544e6f2",
+    "nodes/v1/storage/presign/presign.mjs": "sha256:7af94390602f21eb871f9209b410c1fc2027c73ad0c3c82f6cfbf977c9a86176",
+    "nodes/v1/storage/presign/presign.test.json": "sha256:8f0b519acfb55a606c738b2ad062a31a6c0230fc65f57c156b442413da890ac3",
+    "workflows/v1/storage/delete/delete.json": "sha256:f8a1e3292e3c4408d1427b5800ef8ab037d3bd5c7b9174bc43f9d5599a7f201a",
+    "workflows/v1/storage/upload/upload.json": "sha256:e951a1e5031867b243389fd08429748a15d247f7e09a062a8ec07cf1a1d5eaa5"
+  }
+}

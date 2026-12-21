@@ -1,0 +1,29 @@
+{
+  "node": "order/discount@1",
+  "cases": [
+    {
+      "name": "a large order",
+      "input": {
+        "subtotalCents": 12345
+      },
+      "expect": {
+        "output": {
+          "cents": 1234,
+          "netCents": 11111
+        }
+      }
+    },
+    {
+      "name": "a small order",
+      "input": {
+        "subtotalCents": 9999
+      },
+      "expect": {
+        "output": {
+          "cents": 0,
+          "netCents": 9999
+        }
+      }
+    }
+  ]
+}

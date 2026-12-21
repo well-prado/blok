@@ -1,0 +1,27 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "MailSend",
+  "description": "Sends a transactional email (resend).",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/mail/send",
+      "status": 202,
+      "auth": { "mode": "required", "roles": ["admin"] },
+      "errors": { "invalid_input": 400, "mail_not_configured": 503 }
+    }
+  },
+  "steps": [
+    {
+      "name": "mail",
+      "node": "mail/send-template@1",
+      "inputs": {
+        "to": "${request.body.to}",
+        "template": "${request.body.template}",
+        "subject": "${request.body.subject}"
+      },
+      "connect": { "mail": "mail" }
+    }
+  ]
+}

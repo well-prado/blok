@@ -1,0 +1,13 @@
+{
+  "name": "@blok/teams",
+  "slug": "teams",
+  "version": "3.0.0",
+  "adapter": "sql",
+  "files": {
+    "migrations/0007_blok_teams.sql": "sha256:3555cf0eca91879a4f20b703cb5d101a4627d830c5d57657912649ba1b39694e",
+    "nodes/v1/teams/create/create.contract.json": "sha256:811a1e7b55c4814201e89edb581e9eaddbcadd7e3dd1adf387e67e93f18ae396",
+    "nodes/v1/teams/create/create.mjs": "sha256:c03e4710be6f1140e63a245b126fd8b9665fc2dc9068441f005422d68a265e42",
+    "nodes/v1/teams/create/create.test.json": "sha256:976341189fc729c1b0697fbf7ef3f10f5abaa83b8a71e579636497e14773c6f9",
+    "workflows/v1/teams/create/create.json": "sha256:edb69aff3b57436c43ed09adb47cf83c4d02e31f537943296c432adf351aede3"
+  }
+}

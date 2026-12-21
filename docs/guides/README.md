@@ -17,6 +17,7 @@ the others can be read in any order.
 | [Teams](teams.md) | `@blok/teams`: teams, members, per-team roles checked in SQL. |
 | [Billing and money](billing.md) | `@blok/billing`, idempotency keys, rate limits, integer cents, `ctx.stepKey` for payment providers. |
 | [Deploy](deploy.md) | `blokctl deploy init` for KEDA, Cloud Run, Fly.io and AWS Lambda; `blokctl serve` in production. |
+| [One server](vps.md) | A Linux machine with `systemd`, Postgres, HTTPS and a nightly backup you have restored. |
 | [Observability](observability.md) | `blokctl obs`: Prometheus metrics, JSON logs, OTLP traces, alerts, Grafana, `blokctl monitor`. |
 | [13 languages](languages.md) | Node handlers in Node.js, Bun, Python, Ruby, PHP, Elixir, Go, Rust, Swift, Java, Kotlin, C# and Dart. |
 | [MCP and agents](mcp.md) | The `mcp` trigger: workflows as tools for AI agents on `POST /mcp`. |
@@ -44,6 +45,9 @@ where it is installed and in the polyglot CI job. Run one guide, or all:
 cargo test -p blok-cli --test guides_e2e guide_auth
 cargo test -p blok-cli --test guides_e2e
 ```
+
+The [one-server guide](vps.md) changes the machine it runs on, so it has its own workflow
+(`.github/workflows/vps.yml`), on a fresh Ubuntu.
 
 Port `3000` in a step is replaced with a free port, so guides run side by side.
 The steps call `curl`, `jq` and (for webhooks) `openssl`.

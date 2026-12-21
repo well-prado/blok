@@ -1,0 +1,39 @@
+{
+  "id": "shop/receipt-text@1",
+  "description": "Writes a receipt.",
+  "input": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "id",
+      "amount"
+    ],
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "amount": {
+        "type": "integer"
+      }
+    }
+  },
+  "output": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "text"
+    ],
+    "properties": {
+      "text": {
+        "type": "string"
+      }
+    }
+  },
+  "reuse": {
+    "checked": [
+      "text/template@1",
+      "db/write@1"
+    ],
+    "why": "The soak watches a Node.js worker's memory."
+  }
+}

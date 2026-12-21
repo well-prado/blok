@@ -1,0 +1,27 @@
+{
+  "node": "shop/save-receipt@1",
+  "cases": [
+    {
+      "name": "keeps it",
+      "input": {
+        "id": "o1",
+        "text": "x"
+      },
+      "expect": {
+        "output": {
+          "saved": true
+        },
+        "sql": [
+          {
+            "sql": "SELECT order_id FROM receipts",
+            "rows": [
+              {
+                "order_id": "o1"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

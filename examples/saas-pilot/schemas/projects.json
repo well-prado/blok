@@ -1,0 +1,40 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "archived": {
+      "maximum": 1,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "created_at": {
+      "type": "string"
+    },
+    "description": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "updated_at": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "name",
+    "description",
+    "archived",
+    "created_at",
+    "updated_at"
+  ],
+  "type": "object"
+}
