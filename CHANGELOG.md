@@ -34,6 +34,22 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `"proofs"`; a spec or theorem list that changed since the receipt needs `--update`. `blokctl
   check` warns when a proved node has no receipt or changed after it.
 
+- **Third-party packages in C#, Dart and Swift handlers (ADR 0042, BLOK-158).** A node lists the
+  packages it imports in its contract's `uses.packages`: a NuGet id with a version or range
+  (`"Humanizer.Core": "2.14.1"`), a pub name with a constraint (`"collection": "^1.19.0"`), or a
+  Swift package URL with an exact version and the products the handler imports
+  (`"https://github.com/apple/swift-collections": "1.1.4 Collections"`). The worker build adds them
+  to the generated `BlokWorker.csproj`, `pubspec.yaml` or `Package.swift`, installs them only from
+  the lock committed in `locks/csharp/packages.lock.json`, `locks/dart/pubspec.lock` or
+  `locks/swift/Package.resolved` (`dotnet restore --locked-mode`, `dart pub get
+  --enforce-lockfile`, `--force-resolved-versions`), and hashes the lock into the build
+  fingerprint. With no lock yet, the build resolves once and writes it; a contract that no longer
+  matches its lock fails the build with "run `blokctl deps lock`". Downloads go to
+  `~/.cache/blok/deps/<lang>/`. A C# lock keeps its target framework, so a lock written with one
+  .NET SDK builds in the image's newer one (the worker rolls forward to the installed runtime).
+  `blokctl build --out` carries the lock with the worker. A language with no packages builds as
+  before.
+
 - **Formal checks of the core (BLOK-101).** `scripts/verify-tla.sh` model-checks durable runs
   (leases, `started` events, `ctx.stepStarts`, first-write-wins steps) with mutations that must
   fail; `scripts/verify-kani.sh` runs exhaustive cron checks and Kani proofs of property

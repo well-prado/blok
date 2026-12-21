@@ -192,8 +192,21 @@ pub(super) async fn run(
     program: &str,
     args: &[&str],
 ) -> Result<String, BlokError> {
+    run_with_env(lang, build_dir, tree, program, args, &[]).await
+}
+
+/// [`run`] with extra environment variables (a package manager's cache).
+pub(super) async fn run_with_env(
+    lang: PolyLang,
+    build_dir: &Path,
+    tree: &Tree,
+    program: &str,
+    args: &[&str],
+    envs: &[(String, String)],
+) -> Result<String, BlokError> {
     let output = Command::new(program)
         .args(args)
+        .envs(envs.iter().map(|(k, v)| (k, v)))
         .current_dir(build_dir)
         .kill_on_drop(true)
         .output()
@@ -239,6 +252,10 @@ pub(super) async fn run(
 pub(super) struct Step {
     pub program: String,
     pub args: Vec<String>,
+    /// Extra environment variables (a package manager's cache).
+    pub env: Vec<(String, String)>,
+    /// Added to the error when the step fails (what to do about it).
+    pub hint: Option<String>,
 }
 
 impl Step {
@@ -250,7 +267,19 @@ impl Step {
         Self {
             program,
             args: args.into_iter().map(Into::into).collect(),
+            env: Vec::new(),
+            hint: None,
         }
+    }
+
+    pub fn env(mut self, env: Vec<(String, String)>) -> Self {
+        self.env = env;
+        self
+    }
+
+    pub fn hint(mut self, hint: String) -> Self {
+        self.hint = Some(hint);
+        self
     }
 }
 
@@ -279,7 +308,21 @@ impl Job<'_> {
         write_tree(self.lang, self.build_dir, self.clean, tree)?;
         for step in steps {
             let args: Vec<&str> = step.args.iter().map(String::as_str).collect();
-            run(self.lang, self.build_dir, tree, &step.program, &args).await?;
+            run_with_env(
+                self.lang,
+                self.build_dir,
+                tree,
+                &step.program,
+                &args,
+                &step.env,
+            )
+            .await
+            .map_err(|mut err| {
+                if let Some(hint) = &step.hint {
+                    err.message = format!("{hint}\n{}", err.message);
+                }
+                err
+            })?;
         }
         if !self.artifact.exists() {
             return Err(error(

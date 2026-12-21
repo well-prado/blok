@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use blok_domain::BlokError;
+use blok_triggers::polyglot::deps::lock_dir;
 use blok_triggers::{PolyLang, PolyglotWorkers, poly_build_dir};
 
 use crate::commands::engine_loader::{discover_polyglot_handlers, polyglot_failure};
@@ -120,6 +121,11 @@ fn export_prebuilt(project_dir: &Path, langs: &[PolyLang], out: &Path) -> Result
             for rel in lang.runtime_files() {
                 copy_tree(&src.join(rel), &dst.join(rel))?;
             }
+        }
+        // A lock this build wrote (none was committed) goes with the worker it fingerprints.
+        let locks = lock_dir(project_dir, *lang);
+        if locks.is_dir() {
+            copy_tree(&locks, &lock_dir(out, *lang))?;
         }
     }
     Ok(())

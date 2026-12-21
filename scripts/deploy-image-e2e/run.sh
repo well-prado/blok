@@ -48,12 +48,20 @@ ext_of() {
   esac
 }
 
-# Contract: { lang } in, { lang, db } out, reads the database.
+# Contract: { lang } in, { lang, db } out, reads the database. Some languages also import a
+# third-party package (ADR 0042), installed from the lock committed in locks/<lang>/ here.
 write_contract() {
-  python3 - "$1" <<'PY'
+  python3 - "$1" "$2" <<'PY'
 import json, sys
-path = sys.argv[1]
+path, lang = sys.argv[1], sys.argv[2]
+packages = {
+    "csharp": {"Humanizer.Core": "2.14.1"},
+    "dart": {"collection": "^1.19.0"},
+    "swift": {"https://github.com/apple/swift-collections": "1.1.4 Collections"},
+}
 c = json.load(open(path))
+if lang in packages:
+    c["uses"] = {"packages": packages[lang]}
 c["effects"] = ["db.read"]
 c["input"] = {"type": "object", "properties": {"lang": {"type": "string"}}, "required": ["lang"]}
 c["output"] = {
@@ -81,7 +89,11 @@ make_app() {
     cls="$(tr '[:lower:]' '[:upper:]' <<<"${lang:0:1}")${lang:1}"
     find "$dir" -type f ! -name '*.contract.json' -delete
     sed "s/__CLASS__/$cls/" "$HERE/handlers/$lang.$ext" >"$dir/$lang.$ext"
-    write_contract "$dir/$lang.contract.json"
+    write_contract "$dir/$lang.contract.json" "$lang"
+    if [ -d "$HERE/locks/$lang" ]; then
+      mkdir -p "locks/$lang"
+      cp "$HERE/locks/$lang"/* "locks/$lang/"
+    fi
     "$BLOKCTL" new workflow "$lang" --method POST --path "/$lang" --node "e2e/$lang@1" >/dev/null
     python3 - "workflows/v1/$lang/$lang.json" "$lang" <<'PY'
 import json, sys

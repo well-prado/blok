@@ -9,6 +9,7 @@
 mod build;
 mod coerce;
 mod compiled;
+pub mod deps;
 mod jvm;
 mod scripted;
 mod types;

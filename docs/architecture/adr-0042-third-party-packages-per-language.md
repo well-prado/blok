@@ -182,3 +182,34 @@ without relocking fails `blokctl check`.
    stage acceptable?
 3. Should `blokctl check` refuse packages whose license is not on an allow-list (as `cargo-deny`
    does for BLOK itself), or only report them in `doctor`?
+
+## Implementation notes: C#, Dart and Swift (BLOK-158)
+
+- **C#.** `uses.packages` entries are `PackageReference` items of the generated
+  `BlokWorker.csproj`, which sets `RestorePackagesWithLockFile`. The build runs `dotnet restore
+  --locked-mode` (`NUGET_PACKAGES=~/.cache/blok/deps/csharp/packages`) and then `dotnet build
+  --no-restore`. The worker targets the framework recorded in `packages.lock.json` (the SDK's own
+  when there is no lock) and sets `RollForward=LatestMajor`, so a lock made with .NET 9 builds with
+  the image's .NET 10 SDK and runs on its runtime; relock to move the framework.
+- **Dart.** Without packages the worker keeps its written `package_config.json` and never runs
+  `pub`. With packages, the build writes `pubspec.yaml` (the worker's `blok` package as a path
+  dependency, then each package with its constraint) and runs `dart pub get --enforce-lockfile`
+  (`PUB_CACHE=~/.cache/blok/deps/dart`) before `dart compile exe`.
+- **Swift.** The contract value is `"<exact version> <product> [<product>...]"`. Each URL becomes
+  `.package(url:exact:)`; each handler's target depends on the products its own node names (by the
+  package identity, the URL's last segment without `.git`), so a handler cannot import a package
+  its contract leaves out. The build runs `swift package resolve --force-resolved-versions`, then
+  `swift build --force-resolved-versions` with `--cache-path ~/.cache/blok/deps/swift`. The
+  executable links `libm` on Linux when packages are present (swift-collections calls `ceil`
+  without linking it). SwiftPM links package products statically, so the image still copies only
+  the binary and the Swift runtime libraries.
+- **No lock yet.** The first build of a language whose nodes declare packages and that has no
+  `locks/<lang>/` resolves once (as `blokctl deps lock`) and writes the lock there; commit it.
+  A stale lock fails the frozen install with the native tool's message, after "run `blokctl deps
+  lock --lang <lang>`". `blokctl build --out` copies `locks/<lang>/` with the worker, so an image
+  stage that resolved still serves with the lock that fingerprints its build.
+- **Tests.** `crates/blok-triggers/tests/polyglot_deps_{csharp,dart,swift}.rs` (with
+  `BLOK_POLYGLOT_E2E=1`) build a handler that imports `Humanizer.Core`, `collection` and
+  `swift-collections`, call it, check the second build is cached, and check a contract edited to
+  another version fails until relocked. The deploy image test (`scripts/deploy-image-e2e`) gives
+  the C#, Dart and Swift nodes those packages with committed locks (the C# one made with .NET 9).

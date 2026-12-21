@@ -7,6 +7,7 @@ use std::path::Path;
 use blok_domain::BlokError;
 
 use super::build::{self, Job, Step, Tree};
+use super::deps::{self, BuildDeps, dart as dart_deps};
 use super::{PolyHandler, PolyLang, tool};
 use crate::local_worker::WorkerLaunch;
 
@@ -15,7 +16,7 @@ const PHP_WORKER: &str = include_str!("shims/php_worker.php");
 const ELIXIR_WORKER: &str = include_str!("shims/elixir_worker.exs");
 const DART_MAIN: &str = include_str!("shims/dart_main.dart");
 /// `package:blok/blok.dart`, which handlers import: `sql`, `sqlBatch`, `Ctx`, `BlokError`.
-const DART_BLOK: &str = include_str!("shims/dart_blok.dart");
+pub(crate) const DART_BLOK: &str = include_str!("shims/dart_blok.dart");
 /// Resolves `package:blok` for the worker and every handler it imports.
 const DART_PACKAGES: &str = r#"{"configVersion":2,"packages":[{"name":"blok","rootUri":"../blok","packageUri":"lib/","languageVersion":"3.0"}]}"#;
 
@@ -67,9 +68,9 @@ pub(super) async fn dart(
             build::quoted_no_interp(&path)
         );
     }
+    let deps = deps::for_build(lang, build_dir, handlers).await?;
     let mut tree = Tree::default();
     tree.file("blok/lib/blok.dart", DART_BLOK);
-    tree.file(".dart_tool/package_config.json", DART_PACKAGES);
     write_dart_types(build_dir, handlers, &mut tree)?;
     for handler in handlers {
         // `dart compile` names a handler by its path from the build dir: point it at the user's file.
@@ -83,22 +84,46 @@ pub(super) async fn dart(
             .replace("//{{IMPORTS}}", &imports)
             .replace("//{{REGISTRY}}", &registry),
     );
+    let mut steps = dart_deps_steps(build_dir, deps.as_ref(), &mut tree);
+    steps.push(Step::new(
+        tool("dart"),
+        ["compile", "exe", "main.dart", "-o", "worker"],
+    ));
     let job = Job {
         lang,
         build_dir,
         clean: &[],
         artifact: build_dir.join("worker"),
     };
-    let steps = [Step::new(
-        tool("dart"),
-        ["compile", "exe", "main.dart", "-o", "worker"],
-    )];
     job.ensure(&tree, handlers, &steps).await?;
     Ok(WorkerLaunch::new(
         lang.runtime_id(),
         job.path("worker")?,
         Vec::<String>::new(),
     ))
+}
+
+/// Without packages the worker resolves `package:blok` from a written package config, with no
+/// `pub` run at all; with packages (ADR 0042) a `pubspec.yaml` lists them beside `blok`, and
+/// `dart pub get --enforce-lockfile` installs them from `locks/dart/pubspec.lock`.
+fn dart_deps_steps(build_dir: &Path, deps: Option<&BuildDeps>, tree: &mut Tree) -> Vec<Step> {
+    let Some(deps) = deps else {
+        for stale in [dart_deps::PUBSPEC, dart_deps::LOCK] {
+            let _ = std::fs::remove_file(build_dir.join(stale));
+        }
+        tree.file(".dart_tool/package_config.json", DART_PACKAGES);
+        return Vec::new();
+    };
+    tree.file("blok/pubspec.yaml", dart_deps::BLOK_PUBSPEC);
+    tree.file(dart_deps::PUBSPEC, dart_deps::pubspec(&deps.wanted));
+    for (name, text) in &deps.locks {
+        tree.file(name.clone(), text.clone());
+    }
+    vec![
+        Step::new(tool("dart"), dart_deps::GET_LOCKED.iter().copied())
+            .env(dart_deps::env())
+            .hint(deps.relock_hint()),
+    ]
 }
 
 /// Each handler's types go to `.blok/types/dart/<node>/types.dart`, which the handler imports by

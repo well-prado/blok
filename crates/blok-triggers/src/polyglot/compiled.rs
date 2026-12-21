@@ -7,6 +7,7 @@ use std::path::Path;
 use blok_domain::BlokError;
 
 use super::build::{self, Job, Step, Tree, path_str, quoted, read_handler};
+use super::deps::{self, BuildDeps};
 use super::{PolyHandler, PolyLang, set_package, tool, types};
 use crate::local_worker::WorkerLaunch;
 
@@ -147,9 +148,11 @@ pub(super) async fn swift(
     handlers: &[&PolyHandler],
 ) -> Result<WorkerLaunch, BlokError> {
     let lang = PolyLang::Swift;
+    let deps = deps::for_build(lang, build_dir, handlers).await?;
+    let wanted = deps.as_ref().map_or(&[][..], |d| d.wanted.as_slice());
     let mut tree = Tree::default();
     let mut targets = String::new();
-    let mut deps = Vec::new();
+    let mut exe_deps = Vec::new();
     let mut imports = String::new();
     let mut registry = String::new();
     for (i, handler) in handlers.iter().enumerate() {
@@ -169,11 +172,8 @@ pub(super) async fn swift(
             source,
             &handler.path,
         );
-        let _ = writeln!(
-            targets,
-            "        .target(name: \"H{i}\", dependencies: [\"Blok\"], path: \"Handlers/H{i}\"),"
-        );
-        deps.push(format!("\"H{i}\""));
+        targets.push_str(&swift_target(i, &handler.node_id, wanted));
+        exe_deps.push(format!("\"H{i}\""));
         let _ = writeln!(imports, "import H{i}");
         let _ = writeln!(
             registry,
@@ -181,8 +181,11 @@ pub(super) async fn swift(
             quoted(&path_str(lang, &handler.path)?)
         );
     }
-    deps.push("\"Blok\"".to_owned());
-    tree.file("Package.swift", swift_manifest(&targets, &deps.join(", ")));
+    exe_deps.push("\"Blok\"".to_owned());
+    tree.file(
+        "Package.swift",
+        swift_manifest(&targets, &exe_deps.join(", "), wanted),
+    );
     tree.file("Blok/Blok.swift", SWIFT_BLOK);
     tree.file(
         "Sources/BlokWorker/main.swift",
@@ -196,10 +199,7 @@ pub(super) async fn swift(
         clean: &["Handlers", "Sources"],
         artifact: build_dir.join(".build/release/BlokWorker"),
     };
-    let steps = [Step::new(
-        tool("swift"),
-        ["build", "-c", "release", "--product", "BlokWorker"],
-    )];
+    let steps = swift_steps(deps.as_ref(), &mut tree);
     job.ensure(&tree, handlers, &steps).await?;
     Ok(WorkerLaunch::new(
         lang.runtime_id(),
@@ -208,24 +208,72 @@ pub(super) async fn swift(
     ))
 }
 
-fn swift_manifest(targets: &str, deps: &str) -> String {
+/// The target of handler `i`: the `Blok` module plus the products its node declares.
+fn swift_target(i: usize, node_id: &str, wanted: &[deps::Wanted]) -> String {
+    let target_deps: Vec<String> = std::iter::once("\"Blok\"".to_owned())
+        .chain(deps::swift::products_of(wanted, node_id))
+        .collect();
     format!(
-        "// swift-tools-version:5.9\nimport PackageDescription\n\nlet package = Package(\n    name: \"BlokWorker\",\n    platforms: [.macOS(.v13)],\n    targets: [\n        .target(name: \"Blok\", path: \"Blok\"),\n{targets}        .executableTarget(name: \"BlokWorker\", dependencies: [{deps}], path: \"Sources/BlokWorker\"),\n    ]\n)\n"
+        "        .target(name: \"H{i}\", dependencies: [{}], path: \"Handlers/H{i}\"),\n",
+        target_deps.join(", ")
+    )
+}
+
+/// `swift build`; with packages (ADR 0042) a resolve first, only from
+/// `locks/swift/Package.resolved` (which joins the tree), downloads in the per-user cache.
+fn swift_steps(deps: Option<&BuildDeps>, tree: &mut Tree) -> Vec<Step> {
+    let mut build: Vec<String> = ["build", "-c", "release", "--product", "BlokWorker"]
+        .map(str::to_owned)
+        .into();
+    let Some(deps) = deps else {
+        return vec![Step::new(tool("swift"), build)];
+    };
+    for (name, text) in &deps.locks {
+        tree.file(name.clone(), text.clone());
+    }
+    let cache = deps::swift::cache_args();
+    let resolve = ["package".to_owned()]
+        .into_iter()
+        .chain(cache.iter().cloned())
+        .chain(["resolve".to_owned(), deps::swift::FROZEN.to_owned()])
+        .collect::<Vec<_>>();
+    build.push(deps::swift::FROZEN.to_owned());
+    build.extend(cache.iter().cloned());
+    vec![
+        Step::new(tool("swift"), resolve).hint(deps.relock_hint()),
+        Step::new(tool("swift"), build),
+    ]
+}
+
+fn swift_manifest(targets: &str, exe_deps: &str, wanted: &[deps::Wanted]) -> String {
+    // Some packages (swift-collections) call libm without linking it on Linux.
+    let (packages, link) = if wanted.is_empty() {
+        (String::new(), String::new())
+    } else {
+        (
+            format!(
+                "    dependencies: [\n{}    ],\n",
+                deps::swift::package_lines(wanted)
+            ),
+            ", linkerSettings: [.linkedLibrary(\"m\", .when(platforms: [.linux]))]".to_owned(),
+        )
+    };
+    format!(
+        "// swift-tools-version:5.9\nimport PackageDescription\n\nlet package = Package(\n    name: \"BlokWorker\",\n    platforms: [.macOS(.v13)],\n{packages}    targets: [\n        .target(name: \"Blok\", path: \"Blok\"),\n{targets}        .executableTarget(name: \"BlokWorker\", dependencies: [{exe_deps}], path: \"Sources/BlokWorker\"{link}),\n    ]\n)\n"
     )
 }
 
 /// C# handlers get a file-scoped `namespace H<i>;` after their `using` lines; the worker finds the
-/// static `Execute(input, ctx)` in that namespace by reflection.
+/// static `Execute(input, ctx)` in that namespace by reflection. Packages (ADR 0042) are restored
+/// in locked mode from `locks/csharp/packages.lock.json` before the build.
 pub(super) async fn csharp(
     build_dir: &Path,
     handlers: &[&PolyHandler],
 ) -> Result<WorkerLaunch, BlokError> {
     let lang = PolyLang::CSharp;
     let dotnet = tool("dotnet");
-    let tfm = match dotnet_tfm(lang, build_dir, &dotnet).await {
-        Ok(tfm) => tfm,
-        Err(err) => recorded_tfm(build_dir).ok_or(err)?,
-    };
+    let deps = deps::for_build(lang, build_dir, handlers).await?;
+    let tfm = csharp_tfm(build_dir, &dotnet, deps.as_ref()).await?;
     let mut tree = Tree::default();
     let mut registry = String::new();
     for (i, handler) in handlers.iter().enumerate() {
@@ -243,7 +291,12 @@ pub(super) async fn csharp(
             quoted(&path_str(lang, &handler.path)?)
         );
     }
-    tree.file("BlokWorker.csproj", csharp_project(&tfm));
+    let wanted = deps.as_ref().map_or(&[][..], |d| d.wanted.as_slice());
+    let (props, items) = deps::csharp::project_items(wanted);
+    tree.file(
+        deps::csharp::PROJECT,
+        deps::csharp::project(&tfm, &props, &items),
+    );
     tree.file(
         "Program.cs",
         CSHARP_MAIN.replace("//{{REGISTRY}}", &registry),
@@ -254,16 +307,55 @@ pub(super) async fn csharp(
         clean: &["Handlers"],
         artifact: build_dir.join("out/BlokWorker.dll"),
     };
-    let steps = [Step::new(
-        dotnet.clone(),
-        ["build", "-c", "Release", "-o", "out", "--nologo", "-v", "q"],
-    )];
+    let steps = csharp_steps(&dotnet, deps.as_ref(), &mut tree);
     job.ensure(&tree, handlers, &steps).await?;
     Ok(WorkerLaunch::new(
         lang.runtime_id(),
         dotnet,
         [job.path("out/BlokWorker.dll")?],
     ))
+}
+
+/// The framework of the lock when there is one (a lock written with one SDK keeps building with
+/// a newer one), else the installed SDK's, else the previous build's (a host with no SDK).
+async fn csharp_tfm(
+    build_dir: &Path,
+    dotnet: &str,
+    deps: Option<&BuildDeps>,
+) -> Result<String, BlokError> {
+    let locked = deps.and_then(|d| {
+        d.locks
+            .iter()
+            .find_map(|(_, text)| deps::csharp::lock_tfm(text))
+    });
+    if let Some(tfm) = locked {
+        return Ok(tfm);
+    }
+    match dotnet_tfm(PolyLang::CSharp, build_dir, dotnet).await {
+        Ok(tfm) => Ok(tfm),
+        Err(err) => recorded_tfm(build_dir).ok_or(err),
+    }
+}
+
+/// `dotnet build`, after a locked restore when there are packages (their lock joins the tree).
+fn csharp_steps(dotnet: &str, deps: Option<&BuildDeps>, tree: &mut Tree) -> Vec<Step> {
+    let build = ["build", "-c", "Release", "-o", "out", "--nologo", "-v", "q"];
+    let Some(deps) = deps else {
+        return vec![Step::new(dotnet.to_owned(), build)];
+    };
+    for (name, text) in &deps.locks {
+        tree.file(name.clone(), text.clone());
+    }
+    let env = deps::csharp::env();
+    vec![
+        Step::new(
+            dotnet.to_owned(),
+            deps::csharp::RESTORE_LOCKED.iter().copied(),
+        )
+        .env(env.clone())
+        .hint(deps.relock_hint()),
+        Step::new(dotnet.to_owned(), build.into_iter().chain(["--no-restore"])).env(env),
+    ]
 }
 
 /// `net<major>.<minor>` of the installed SDK, so the build never needs another targeting pack.
@@ -294,12 +386,6 @@ fn recorded_tfm(build_dir: &Path) -> Option<String> {
     (!tfm.is_empty()).then(|| tfm.to_owned())
 }
 
-fn csharp_project(tfm: &str) -> String {
-    format!(
-        "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <OutputType>Exe</OutputType>\n    <TargetFramework>{tfm}</TargetFramework>\n    <ImplicitUsings>enable</ImplicitUsings>\n    <Nullable>enable</Nullable>\n    <AssemblyName>BlokWorker</AssemblyName>\n    <InvariantGlobalization>true</InvariantGlobalization>\n    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>\n  </PropertyGroup>\n  <ItemGroup>\n    <Compile Include=\"Program.cs\" />\n    <Compile Include=\"Handlers/**/*.cs\" />\n  </ItemGroup>\n</Project>\n"
-    )
-}
-
 /// Inserts `namespace <ns>;` after the leading `using` directives (comments and blank lines allowed).
 fn csharp_namespace(source: &str, ns: &str) -> String {
     let lines: Vec<&str> = source.lines().collect();
@@ -324,14 +410,15 @@ fn csharp_namespace(source: &str, ns: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{csharp_project, recorded_tfm};
+    use super::recorded_tfm;
+    use crate::polyglot::deps::csharp::project;
 
     #[test]
     fn recorded_tfm_reads_the_framework_of_the_previous_build() {
         let dir = std::env::temp_dir().join(format!("blok-tfm-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(recorded_tfm(&dir), None);
-        std::fs::write(dir.join("BlokWorker.csproj"), csharp_project("net10.0")).unwrap();
+        std::fs::write(dir.join("BlokWorker.csproj"), project("net10.0", "", "")).unwrap();
         assert_eq!(recorded_tfm(&dir).as_deref(), Some("net10.0"));
         let _ = std::fs::remove_dir_all(&dir);
     }
