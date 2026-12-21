@@ -1,0 +1,43 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "PrivacyExportSubject",
+  "description": "Exports every row the app's privacy map ties to a subject, for a data-protection officer answering a request on the subject's behalf (admins only), and records the export in the audit trail (@blok/privacy; needs @blok/audit).",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/privacy/subjects/:subject/export",
+      "auth": { "mode": "required", "roles": ["admin"] },
+      "rateLimit": { "limit": 10, "per": "1m" },
+      "errors": { "invalid_input": 400, "missing_identifier": 400, "map_invalid": 500, "append_conflict": 409 },
+      "body": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "reason": { "type": "string", "maxLength": 500 },
+          "identifiers": { "type": "object", "additionalProperties": { "type": "string", "maxLength": 320 } }
+        }
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "exported",
+      "node": "privacy/export@1",
+      "inputs": { "subject": "${request.params.subject}", "identifiers": "${request.body.identifiers}" }
+    },
+    {
+      "name": "audited",
+      "node": "audit/append@1",
+      "inputs": {
+        "stream": "privacy",
+        "actor": "${auth.subject}",
+        "action": "privacy.exported",
+        "entityType": "privacy.subject",
+        "entityId": "${exported.subjectHash}",
+        "meta": { "rows": "${exported.total}", "reason": "${request.body.reason}" }
+      }
+    }
+  ],
+  "result": "${exported}"
+}

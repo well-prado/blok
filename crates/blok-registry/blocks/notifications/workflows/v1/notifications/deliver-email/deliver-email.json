@@ -1,0 +1,27 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "NotificationsDeliverEmail",
+  "description": "Delivers one notification as an e-mail (called by workflows/notifications/notify@1 with {deliveryId, to, userId, type, title, body, data} when the user accepted email and has an address). As ejected it only renders templates/notifications/email.txt, so in dev the message shows in the Studio trace of this step and the delivery stays `pending`. Add a step named `send` that sends `${message.text}` with subject `${request.body.title}` to `${request.body.to}` with the @blok/mail block (mail/send@1), a mail connector (`blokctl catalog search mail`) or http/request@1 to your provider, then a step `recorded` with node notifications/record-delivery@1 and inputs { \"deliveryId\": \"${request.body.deliveryId}\", \"status\": \"sent\", \"providerId\": \"${send.id}\" } ; give the send step `\"onError\": [{ \"name\": \"failed\", \"node\": \"notifications/record-delivery@1\", \"inputs\": { \"deliveryId\": \"${request.body.deliveryId}\", \"status\": \"failed\", \"error\": \"${error.message}\" } }]` so a refusal is recorded (a retryable error retries the run first). Pass `${request.body.deliveryId}` as the provider's idempotency key when it takes one.",
+  "version": "1.0.0",
+  "steps": [
+    {
+      "name": "message",
+      "node": "render/template@1",
+      "inputs": {
+        "template": "notifications/email.txt",
+        "data": {
+          "to": "${request.body.to}",
+          "userId": "${request.body.userId}",
+          "type": "${request.body.type}",
+          "title": "${request.body.title}",
+          "body": "${request.body.body}",
+          "data": "${request.body.data}"
+        }
+      }
+    }
+  ],
+  "result": {
+    "deliveryId": "${request.body.deliveryId}",
+    "rendered": true
+  }
+}

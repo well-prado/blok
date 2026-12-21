@@ -1045,3 +1045,47 @@ mod tests {
         ));
     }
 }
+
+/// Kani proofs (BLOK-101): `scripts/verify-kani.sh`.
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    /// Integer `+` and `-` in a property are exact on every pair of JSON integers (`i64`): the
+    /// result is the mathematical one, never a wrapped number, an error or a panic. (`*` of two
+    /// `i64` is below 2^126 and fits `i128` by arithmetic; a 128-bit multiplier is beyond what the
+    /// solver finishes here.)
+    #[kani::proof]
+    fn integer_arithmetic_is_exact_or_refused() {
+        let a: i64 = kani::any();
+        let b: i64 = kani::any();
+        let add: bool = kani::any();
+        let (op, exact) = if add {
+            (BinOp::Add, i128::from(a) + i128::from(b))
+        } else {
+            (BinOp::Sub, i128::from(a) - i128::from(b))
+        };
+        match int_arith(op, i128::from(a), i128::from(b)) {
+            Ok(result) => assert!(result == exact),
+            Err(_) => unreachable!("i64 operands never overflow i128"),
+        }
+    }
+
+    /// Division and remainder never panic, by zero or at `i128::MIN / -1`, for every dividend
+    /// and the divisors where they could (a 128-bit divider for every divisor is beyond what the
+    /// solver finishes in minutes).
+    #[kani::proof]
+    fn division_never_panics() {
+        let x: i128 = kani::any();
+        let y: i128 = kani::any();
+        kani::assume((-2..=2).contains(&y));
+        let rem: bool = kani::any();
+        let op = if rem { BinOp::Rem } else { BinOp::Div };
+        if let Ok(q) = int_arith(op, x, y) {
+            assert!(y != 0);
+            if !rem {
+                assert!(q.checked_mul(y).is_some());
+            }
+        }
+    }
+}

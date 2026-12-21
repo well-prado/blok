@@ -1,0 +1,34 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "LedgerEntries",
+  "description": "Pages any account's statement, newest first (admin).",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/ledger/accounts/:account/entries",
+      "auth": { "mode": "required", "roles": ["admin"] },
+      "query": {
+        "type": "object",
+        "properties": {
+          "currency": { "type": "string", "minLength": 1 },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 200 },
+          "cursor": { "type": "string" }
+        }
+      },
+      "errors": { "invalid_input": 400 }
+    }
+  },
+  "steps": [
+    {
+      "name": "statement",
+      "node": "ledger/entries@1",
+      "inputs": {
+        "account": "${request.params.account}",
+        "currency": "${request.query.currency}",
+        "limit": "${request.query.limit}",
+        "cursor": "${request.query.cursor}"
+      }
+    }
+  ]
+}

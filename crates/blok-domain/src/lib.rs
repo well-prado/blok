@@ -19,6 +19,7 @@ pub mod property_gen;
 pub mod response;
 pub mod runtime;
 pub mod schema;
+pub mod shape;
 pub mod verify;
 
 pub use capability::{
@@ -28,8 +29,8 @@ pub use capability::{
 };
 pub use checker::{CheckResult, NodeShape, WorkflowShape, check_workflow, check_workflows};
 pub use contract::{
-    AuthMode, AuthPolicy, ConnectionRequirement, DB_READ, NodeContract, NodeUses, Principal, Span,
-    UnitKind,
+    AuthMode, AuthPolicy, ConnectionRequirement, DB_READ, NodeContract, NodeProof, NodeUses,
+    PROVERS, Principal, Span, UnitKind,
 };
 pub use cron::{Schedule, ScheduleError, next_run, parse_schedule, parse_time_zone};
 pub use error::{
@@ -65,10 +66,11 @@ pub use runtime::{
     builtin_runtime_catalog, extract_semver_triple, normalize_runtime_id, version_meets_min,
 };
 pub use schema::{
-    JsonSchema, coerce_request, coerce_text_fields, dig_json, format_json_value,
-    normalize_json_in_place, normalize_json_value, required_paths, unchecked_keywords,
-    validate_and_apply_defaults,
+    JsonSchema, coerce_form_fields, coerce_request, coerce_text_fields, dig_json,
+    format_json_value, normalize_json_in_place, normalize_json_value, required_paths,
+    unchecked_keywords, validate_and_apply_defaults, validate_fields,
 };
+pub use shape::{ConnectionShape, FieldShape, NodeTypes, ObjectShape, Shape};
 pub use verify::{
     Finding, RULE_MONEY_GUARD, RULE_NO_UNDO, RULE_UNREACHABLE, RULE_WAIT_FOREVER, verify_workflows,
 };

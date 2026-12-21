@@ -1,0 +1,66 @@
+{
+  "id": "privacy/erase@1",
+  "description": "Erases a subject as the app's privacy map (blok_privacy_map) says, for an erasure request (LGPD art. 18 VI, GDPR art. 17) (@blok/privacy): deletes, anonymizes or keeps (a legal hold) every mapped row, and writes a receipt with the rows each table lost, all in one transaction. Idempotent: once erased the map matches no row of the subject, and the same step answers its first receipt. The subject is kept only as its SHA-256 (subjectHash); pass it to audit/append@1 so the erasure is provable.",
+  "input": {
+    "type": "object",
+    "required": ["subject"],
+    "properties": {
+      "subject": { "type": "string", "minLength": 1, "maxLength": 200, "description": "The subject's id; map rows whose subject_key is 'subject' match it." },
+      "identifiers": {
+        "type": ["object", "null"],
+        "additionalProperties": { "type": "string", "maxLength": 320 },
+        "description": "The subject's other identifiers, by the map's subject_key: { \"email\": \"ana@example.com\" }."
+      },
+      "reason": { "type": ["string", "null"], "maxLength": 500, "description": "Why: \"data subject request #123\". Stored on the receipt." },
+      "requestedBy": { "type": ["string", "null"], "maxLength": 200, "description": "Who ordered it (${auth.subject}). Stored on the receipt." }
+    },
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "required": ["requestId", "subjectHash", "at", "tables", "deleted", "anonymized", "retained"],
+    "properties": {
+      "requestId": { "type": "string" },
+      "subjectHash": { "type": "string", "description": "SHA-256 (hex) of the subject: how the receipt and the audit trail name it." },
+      "at": { "type": "string" },
+      "tables": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["table", "column", "action", "rows"],
+          "properties": {
+            "table": { "type": "string" },
+            "column": { "type": "string" },
+            "action": { "type": "string", "enum": ["delete", "anonymize", "keep"] },
+            "rows": { "type": "integer", "minimum": 0, "description": "Rows deleted, anonymized or kept." }
+          },
+          "additionalProperties": false
+        }
+      },
+      "deleted": { "type": "integer", "minimum": 0 },
+      "anonymized": { "type": "integer", "minimum": 0 },
+      "retained": { "type": "integer", "minimum": 0 }
+    },
+    "additionalProperties": false
+  },
+  "errors": ["invalid_input", "map_invalid", "missing_identifier", "erase_conflict"],
+  "errorMeanings": {
+    "invalid_input": "subject is blank; nothing was changed.",
+    "map_invalid": "A row of blok_privacy_map is not valid (an identifier outside [a-z_][a-z0-9_]*, an unknown action, an anonymize that leaves the subject column, a protected or missing table or column); fix it with a migration. Nothing was changed.",
+    "missing_identifier": "A map row matches the subject by an identifier (subject_key) the step did not pass in identifiers; nothing was changed.",
+    "erase_conflict": "The subject's rows kept changing between the count and the erasure; the transaction rolled back and nothing was changed. Retried by a durable run."
+  },
+  "retryable": ["erase_conflict"],
+  "retries": 5,
+  "effects": ["db"],
+  "uses": { "modules": ["privacy/map@1"] },
+  "properties": [
+    { "name": "names the subject by its SHA-256", "holds": "len(output.subjectHash) == 64" },
+    { "name": "the totals add up to the rows of every table", "holds": "output.deleted + output.anonymized + output.retained == sum(output.tables[*].rows)" },
+    { "name": "a table never loses a negative number of rows", "holds": "all(output.tables, it.rows >= 0)" }
+  ],
+  "reuse": {
+    "checked": ["db/write@1", "db/query@1", "audit/append@1", "node search: erase anonymize"],
+    "why": "The tables to erase are the app's privacy map, a table the app fills with migrations; db/write@1 runs one fixed query file and cannot take a table name from data. Erasing every mapped table, guarded by the counts it read, plus the receipt, must be one transaction. audit/append@1 runs after it in the workflow."
+  }
+}

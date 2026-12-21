@@ -202,6 +202,44 @@ pub async fn security_headers(req: Request, next: Next) -> Response {
     res
 }
 
+/// Middleware for `blokctl dev`: drops `Secure` from every `Set-Cookie` (but a `SameSite=None`
+/// one, which a browser refuses without it), so the session and flash cookies work on
+/// `http://localhost` in every browser.
+pub async fn plain_http_cookies(req: Request, next: Next) -> Response {
+    let mut res = next.run(req).await;
+    let lines: Vec<AxumHeaderValue> = res
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .map(|line| match line.to_str() {
+            Ok(text) => AxumHeaderValue::from_str(&without_secure(text)).unwrap_or(line.clone()),
+            Err(_) => line.clone(),
+        })
+        .collect();
+    let headers = res.headers_mut();
+    headers.remove(header::SET_COOKIE);
+    for line in lines {
+        headers.append(header::SET_COOKIE, line);
+    }
+    res
+}
+
+/// A `Set-Cookie` line with no `Secure` attribute, unless it is `SameSite=None`.
+fn without_secure(line: &str) -> String {
+    let parts: Vec<&str> = line.split(';').collect();
+    let same_site_none = parts
+        .iter()
+        .any(|p| p.trim().eq_ignore_ascii_case("samesite=none"));
+    if same_site_none {
+        return line.to_owned();
+    }
+    parts
+        .into_iter()
+        .filter(|p| !p.trim().eq_ignore_ascii_case("secure"))
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Secret, trust_edge_client};
@@ -226,6 +264,20 @@ mod tests {
         junk.insert("cf-connecting-ip", HeaderValue::from_static("not-an-ip"));
         trust_edge_client(&mut junk);
         assert_eq!(junk["x-forwarded-for"], "172.70.1.1");
+    }
+
+    #[test]
+    fn dev_cookies_drop_secure_but_a_samesite_none_one() {
+        assert_eq!(
+            super::without_secure("sid=1; Max-Age=60; Path=/; HttpOnly; Secure; SameSite=Lax"),
+            "sid=1; Max-Age=60; Path=/; HttpOnly; SameSite=Lax"
+        );
+        let none = "sid=1; Secure; SameSite=None";
+        assert_eq!(super::without_secure(none), none);
+        assert_eq!(
+            super::without_secure("secure=1; Path=/"),
+            "secure=1; Path=/"
+        );
     }
 
     #[test]

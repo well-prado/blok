@@ -1,0 +1,39 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "AuthApiKeyCreate",
+  "description": "Makes an API key for the signed-in user. The answer carries the whole key once (apiKey); only its hash is kept. Check keys in your own routes with auth/api-key-verify@1.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/auth/api-keys",
+      "status": 201,
+      "auth": { "mode": "required" },
+      "rateLimit": { "limit": 10, "per": "1m" },
+      "body": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+          "scopes": { "type": "array", "maxItems": 50, "items": { "type": "string", "maxLength": 64 } },
+          "expiresInDays": { "type": "integer", "minimum": 1, "maximum": 3650 }
+        },
+        "required": ["name"],
+        "additionalProperties": false
+      },
+      "errors": { "invalid_input": 400, "unknown_user": 401 }
+    }
+  },
+  "steps": [
+    {
+      "name": "key",
+      "node": "auth/api-key-create@1",
+      "inputs": {
+        "userId": "${auth.subject}",
+        "name": "${request.body.name}",
+        "scopes": "${request.body.scopes}",
+        "expiresInDays": "${request.body.expiresInDays}"
+      }
+    }
+  ],
+  "result": "${key}"
+}
