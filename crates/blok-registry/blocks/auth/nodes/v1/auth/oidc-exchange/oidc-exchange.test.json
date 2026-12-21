@@ -3,9 +3,19 @@
   "now": "2026-01-01T00:00:00Z",
   "connections": {
     "oidc": {
-      "issuer": "http://127.0.0.1:9",
+      "issuer": "{{http}}",
       "clientId": "client-1",
-      "redirectUri": "https://app.example/auth/oidc/callback"
+      "redirectUri": "https://app.example/auth/oidc/callback",
+      "authorizationEndpoint": "{{http}}/authorize",
+      "tokenEndpoint": "{{http}}/token",
+      "jwksUri": "{{http}}/jwks",
+      "google.issuer": "{{http}}/google",
+      "google.clientId": "client-g",
+      "google.clientSecret": "secret-g",
+      "google.redirectUri": "https://app.example/auth/oidc/callback",
+      "google.authorizationEndpoint": "{{http}}/google/authorize",
+      "google.tokenEndpoint": "{{http}}/google/token",
+      "google.jwksUri": "{{http}}/google/jwks"
     }
   },
   "setup": [
@@ -22,6 +32,90 @@
       "sql": "INSERT INTO blok_auth_oidc_states (state_hash, issuer, provider, code_verifier, nonce, expires_at, created_at) VALUES ($1, 'https://gone.example', 'gone', 'v', 'n', 1767226000, 1767225000)",
       "params": [
         "cf2cddc40789821bb18e79f5c16c8d9a72c50baaca9fa03a6bf34100e0e43ac1"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_oidc_states (state_hash, issuer, provider, code_verifier, nonce, return_to, expires_at, created_at, used_at) VALUES ($1, $2, $3, 'v', $4, $5, $6, 1767225000, $7)",
+      "params": [
+        "95226bca7604f816265ca148fea8c2c043ae26cb3096072993a35784a08ce98a",
+        "{{http}}",
+        null,
+        "live-o1",
+        "/after/live-o1",
+        1767226000,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_oidc_states (state_hash, issuer, provider, code_verifier, nonce, return_to, expires_at, created_at, used_at) VALUES ($1, $2, $3, 'v', $4, $5, $6, 1767225000, $7)",
+      "params": [
+        "8a3b0a59ba0b27a8d7fbdea0aa96dadad51da6b6d359ffe751b283c70b938ce2",
+        "{{http}}",
+        "oidc",
+        "live-o2",
+        "/after/live-o2",
+        1767226000,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_oidc_states (state_hash, issuer, provider, code_verifier, nonce, return_to, expires_at, created_at, used_at) VALUES ($1, $2, $3, 'v', $4, $5, $6, 1767225000, $7)",
+      "params": [
+        "98408e98d184cc4466543e900118a232031109eb1ff10646f3adde1d2e3f6c87",
+        "{{http}}",
+        null,
+        "live-o3",
+        "/after/live-o3",
+        1767226000,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_oidc_states (state_hash, issuer, provider, code_verifier, nonce, return_to, expires_at, created_at, used_at) VALUES ($1, $2, $3, 'v', $4, $5, $6, 1767225000, $7)",
+      "params": [
+        "9904bbd96c8e76395f54a131c31d03251769d35da82ab96580f34565350550ab",
+        "{{http}}/google",
+        "google",
+        "live-g1",
+        "/after/live-g1",
+        1767226000,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_oidc_states (state_hash, issuer, provider, code_verifier, nonce, return_to, expires_at, created_at, used_at) VALUES ($1, $2, $3, 'v', $4, $5, $6, 1767225000, $7)",
+      "params": [
+        "190c9ebc6663e03050b2616226ec65a35c46aa8bde0764c78a873b9b8fadbecd",
+        "{{http}}/google",
+        "google",
+        "live-g2",
+        "/after/live-g2",
+        1767226000,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_oidc_states (state_hash, issuer, provider, code_verifier, nonce, return_to, expires_at, created_at, used_at) VALUES ($1, $2, $3, 'v', $4, $5, $6, 1767225000, $7)",
+      "params": [
+        "2705d83fa7bc32e9d64fba9ace3e0be62e01af4cd2227ed00e538c8d944b75d6",
+        "{{http}}",
+        null,
+        "spent",
+        "/after/spent",
+        1767226000,
+        1767225500
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_oidc_states (state_hash, issuer, provider, code_verifier, nonce, return_to, expires_at, created_at, used_at) VALUES ($1, $2, $3, 'v', $4, $5, $6, 1767225000, $7)",
+      "params": [
+        "fa64ea1e82e1206f828ab2a02917c7e92accb98e3b95881a1b4ad52b914b66e3",
+        "{{http}}",
+        null,
+        "expired",
+        "/after/expired",
+        1767225000,
+        null
       ]
     }
   ],
@@ -64,6 +158,13 @@
             ]
           }
         ]
+      },
+      "connections": {
+        "oidc": {
+          "issuer": "http://127.0.0.1:9",
+          "clientId": "client-1",
+          "redirectUri": "https://app.example/auth/oidc/callback"
+        }
       }
     },
     {
@@ -118,6 +219,265 @@
           }
         ]
       }
+    },
+    {
+      "name": "a live state trades the code and is spent: the provider's id_token, keys, the state's nonce and returnTo",
+      "input": {
+        "code": "c",
+        "state": "live-o1"
+      },
+      "expect": {
+        "output": {
+          "idToken": "oidc-id-token",
+          "jwks": {
+            "keys": [
+              {
+                "kid": "oidc-key"
+              }
+            ]
+          },
+          "issuer": "{{http}}",
+          "clientId": "client-1",
+          "provider": "oidc",
+          "nonce": "live-o1",
+          "returnTo": "/after/live-o1"
+        },
+        "sql": [
+          {
+            "sql": "SELECT used_at FROM blok_auth_oidc_states WHERE state_hash = $1",
+            "params": [
+              "95226bca7604f816265ca148fea8c2c043ae26cb3096072993a35784a08ce98a"
+            ],
+            "rows": [
+              {
+                "used_at": 1767225600
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "the same state a second time answers invalid_state",
+      "input": {
+        "code": "c",
+        "state": "live-o1"
+      },
+      "expect": {
+        "error": "invalid_state"
+      }
+    },
+    {
+      "name": "a state another provider's sign-in kept goes to that provider's token endpoint, with its client",
+      "input": {
+        "code": "c",
+        "state": "live-g1"
+      },
+      "expect": {
+        "output": {
+          "idToken": "google-id-token",
+          "jwks": {
+            "keys": [
+              {
+                "kid": "google-key"
+              }
+            ]
+          },
+          "issuer": "{{http}}/google",
+          "clientId": "client-g",
+          "provider": "google",
+          "nonce": "live-g1"
+        },
+        "sql": [
+          {
+            "sql": "SELECT used_at FROM blok_auth_oidc_states WHERE state_hash = $1",
+            "params": [
+              "9904bbd96c8e76395f54a131c31d03251769d35da82ab96580f34565350550ab"
+            ],
+            "rows": [
+              {
+                "used_at": 1767225600
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a spent state answers invalid_state",
+      "input": {
+        "code": "c",
+        "state": "spent"
+      },
+      "expect": {
+        "error": "invalid_state"
+      }
+    },
+    {
+      "name": "an expired state answers invalid_state and is not spent",
+      "input": {
+        "code": "c",
+        "state": "expired"
+      },
+      "expect": {
+        "error": "invalid_state",
+        "sql": [
+          {
+            "sql": "SELECT used_at FROM blok_auth_oidc_states WHERE state_hash = $1",
+            "params": [
+              "fa64ea1e82e1206f828ab2a02917c7e92accb98e3b95881a1b4ad52b914b66e3"
+            ],
+            "rows": [
+              {
+                "used_at": null
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a missing code answers invalid_state and the state stays live",
+      "input": {
+        "state": "live-o2"
+      },
+      "expect": {
+        "error": "invalid_state",
+        "sql": [
+          {
+            "sql": "SELECT used_at FROM blok_auth_oidc_states WHERE state_hash = $1",
+            "params": [
+              "8a3b0a59ba0b27a8d7fbdea0aa96dadad51da6b6d359ffe751b283c70b938ce2"
+            ],
+            "rows": [
+              {
+                "used_at": null
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a token endpoint that refuses the code answers oidc_refused and the state stays live",
+      "input": {
+        "code": "c",
+        "state": "live-o3"
+      },
+      "connections": {
+        "oidc": {
+          "issuer": "{{http}}",
+          "clientId": "client-1",
+          "redirectUri": "https://app.example/auth/oidc/callback",
+          "authorizationEndpoint": "{{http}}/authorize",
+          "tokenEndpoint": "{{http}}/refused/token",
+          "jwksUri": "{{http}}/jwks"
+        }
+      },
+      "expect": {
+        "error": "oidc_refused",
+        "sql": [
+          {
+            "sql": "SELECT used_at FROM blok_auth_oidc_states WHERE state_hash = $1",
+            "params": [
+              "98408e98d184cc4466543e900118a232031109eb1ff10646f3adde1d2e3f6c87"
+            ],
+            "rows": [
+              {
+                "used_at": null
+              }
+            ]
+          }
+        ]
+      }
     }
-  ]
+  ],
+  "http": [
+    {
+      "method": "POST",
+      "path": "/token",
+      "body": {
+        "id_token": "oidc-id-token",
+        "access_token": "a",
+        "token_type": "Bearer"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/jwks",
+      "body": {
+        "keys": [
+          {
+            "kty": "oct",
+            "kid": "oidc-key"
+          }
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/google/token",
+      "body": {
+        "id_token": "google-id-token",
+        "access_token": "a",
+        "token_type": "Bearer"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/google/jwks",
+      "body": {
+        "keys": [
+          {
+            "kty": "oct",
+            "kid": "google-key"
+          }
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/refused/token",
+      "status": 400,
+      "body": {
+        "error": "invalid_grant"
+      }
+    }
+  ],
+  "generate": {
+    "description": "Property inputs: live sign-ins of the default provider (live-o*) and of google (live-g*), each spent by its first output; one already spent, one expired, an unknown state; a code or none; the user saying no or not.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "state"
+    ],
+    "properties": {
+      "state": {
+        "enum": [
+          "live-o1",
+          "live-o2",
+          "live-o3",
+          "live-g1",
+          "live-g2",
+          "spent",
+          "expired",
+          "nope"
+        ]
+      },
+      "code": {
+        "enum": [
+          "c",
+          null
+        ]
+      },
+      "error": {
+        "enum": [
+          null,
+          null,
+          null,
+          "access_denied"
+        ]
+      }
+    }
+  }
 }

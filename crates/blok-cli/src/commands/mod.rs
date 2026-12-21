@@ -33,6 +33,7 @@ pub mod node_catalog;
 pub mod node_properties;
 pub mod node_publish;
 pub mod node_test;
+pub mod node_test_http;
 pub mod obs;
 pub mod obs_templates;
 pub mod prove;
