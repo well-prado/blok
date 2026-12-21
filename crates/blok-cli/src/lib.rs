@@ -978,7 +978,9 @@ async fn dispatch_cloud(dir: &Path, action: CloudAction) -> Result<String, BlokE
         CloudAction::Logout => crate::commands::cloud_api::cmd_cloud_logout().await,
         CloudAction::Whoami => crate::commands::cloud_api::cmd_cloud_whoami().await,
         CloudAction::Logs { follow, name } => cmd_cloud_logs(dir, name.as_deref(), follow),
-        CloudAction::Verify { json } => crate::commands::cloud_verify::cmd_cloud_verify(dir, json),
+        CloudAction::Verify { json } => {
+            crate::commands::cloud_verify::cmd_cloud_verify(dir, json).await
+        }
         CloudAction::Run { name, argv } => {
             let app = crate::commands::cloud::app_name(dir, name.as_deref())?;
             crate::commands::cloud_api::cmd_cloud_run(&app, &argv).await

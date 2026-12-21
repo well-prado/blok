@@ -1041,6 +1041,16 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `secretAccessKey`, `bucket` and `region` (or `endpoint`; `accountId` for R2), for example
   `blokctl connection add s3 --name storage --field accessKeyId=.. --field secretAccessKey=.. --field bucket=.. --field region=..`.
 
+### Fixed
+
+- **`blokctl cloud verify` and `cloud deploy` run `blokctl check` (BLOK-193).** A folder shaped
+  like a BLOK app that fails the check is refused with the check's problems, before the cloud
+  build would break on it.
+- **`blokctl run <workflow>` checks the request like its route (BLOK-194).** The http trigger's
+  `query` and `body` schemas type the values and fill their `default`s, as under `dev`/`serve`.
+- **Per-step `retries` in TypeScript and Rust workflows (BLOK-178).** `step(node, input, {
+  retries: 0 })` and `step(node, Input { .. }).retries(0)` lower to the step's `"retries"`.
+
 ## [3.0.0-beta.10] — 2026-12-20
 
 Security hardening for apps on the open internet (SSRF, CSRF on cookie writes, guarded block routes, realtime channel authorization, deployment protection, replayed webhooks refused), the caller's address kept out of runs that never read it, `onError` that waits for a durable step's last attempt, page apps that work end to end, `"body"` schemas on http triggers, 55 more standard library nodes with `blokctl test --builtin`, and `blokctl cloud domains` / `cloud verify` for BLOK Cloud.

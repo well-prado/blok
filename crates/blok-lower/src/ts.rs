@@ -604,18 +604,24 @@ impl Lower<'_> {
         let Some(options) = options else {
             return Ok(step);
         };
-        let usage = "a step's options are `{ undo: (out) => step(..) }`";
+        let usage = "a step's options are `{ undo: (out) => step(..), retries: 0 }`";
         let Expression::ObjectExpression(object) = options.get_inner_expression() else {
             return refuse(options.span(), usage);
         };
         for (key, value) in properties(object)? {
-            let Expression::ArrowFunctionExpression(arrow) = value.get_inner_expression() else {
-                return refuse(value.span(), usage);
-            };
-            if key != "undo" {
-                return refuse(value.span(), usage);
+            match (key.as_str(), value.get_inner_expression()) {
+                ("undo", Expression::ArrowFunctionExpression(arrow)) => {
+                    step["undo"] = Value::Array(self.closure(arrow, &step_name)?);
+                }
+                // BLOK-178: the step's `"retries"`, a whole number.
+                ("retries", Expression::NumericLiteral(n)) => {
+                    let Ok(times) = n.value.to_string().parse::<u32>() else {
+                        return refuse(value.span(), usage);
+                    };
+                    step["retries"] = json!(times);
+                }
+                _ => return refuse(value.span(), usage),
             }
-            step["undo"] = Value::Array(self.closure(arrow, &step_name)?);
         }
         Ok(step)
     }
@@ -1046,7 +1052,7 @@ mod tests {
             }
             let (stock, hold) = parallel!(
                 step(inventory::reserve, Reserve { order: order.id }).undo(|s| step(inventory::release, Release { id: s.id })),
-                step(payments::hold, Hold { order: order.id, cents: order.total }),
+                step(payments::hold, Hold { order: order.id, cents: order.total }).retries(0),
             ).await?;
             let paid: Signal<Paid> = wait_for("paid").timeout("15m").await?;
             let capture = step(payments::capture_v2, Capture { hold: hold.id, tx: paid.payload.tx })
@@ -1076,7 +1082,7 @@ mod tests {
           } else if (order.total === 0) fail("empty_order");
           const [stock, hold] = await Promise.all([
             step(inventory.reserve, { order: order.id }, { undo: (s) => step(inventory.release, { id: s.id }) }),
-            step(payments.hold, { order: order.id, cents: order.total }),
+            step(payments.hold, { order: order.id, cents: order.total }, { retries: 0 }),
           ]);
           const paid = await waitFor("paid", { timeout: "15m" });
           try {
@@ -1113,6 +1119,12 @@ mod tests {
         assert_eq!(
             condition,
             "${order.total} > 1000 && (${order.express} || ${order.gift} == false)"
+        );
+        // BLOK-178: `.retries(0)` and `{ retries: 0 }` give the step its `"retries"`.
+        assert!(
+            rust.ir.to_string().contains(r#""retries":0"#),
+            "{}",
+            rust.ir
         );
 
         let typed = TS.replace(
