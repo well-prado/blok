@@ -32,6 +32,17 @@ struct Deferred {
     last_seq: u64,
     /// `(seq, step_key, output)`, oldest first.
     steps: Vec<(u64, String, Value)>,
+    /// Step key to the seq of its oldest entry in `steps`, so a lookup is not a scan: an `each`
+    /// asks for every item's step, which made a long one quadratic (BLOK-171).
+    first: HashMap<String, u64>,
+}
+
+impl Deferred {
+    fn get(&self, step_key: &str) -> Option<&Value> {
+        let seq = *self.first.get(step_key)?;
+        let at = self.steps.binary_search_by_key(&seq, |step| step.0).ok()?;
+        self.steps.get(at).map(|(_, _, output)| output)
+    }
 }
 
 /// `RunJournal` in front of the store: holds effect-free steps of the runs it tracks.
@@ -119,6 +130,7 @@ impl DeferredJournal {
     ) -> Result<(), BlokError> {
         if let Some(run) = lock(&self.pending).get_mut(&fence.run_id) {
             run.last_seq += 1;
+            run.first.entry(step_key.to_owned()).or_insert(run.last_seq);
             run.steps
                 .push((run.last_seq, step_key.to_owned(), output.clone()));
             return Ok(());
@@ -144,7 +156,9 @@ impl DeferredJournal {
     /// Forgets the deferred steps a commit wrote; steps deferred while it ran stay.
     fn written(&self, run_id: &str, upto: u64) {
         if let Some(run) = lock(&self.pending).get_mut(run_id) {
+            // A later entry of a written key is not looked up here: the store holds the first.
             run.steps.retain(|step| step.0 > upto);
+            run.first.retain(|_, seq| *seq > upto);
         }
     }
 
@@ -208,12 +222,9 @@ impl RunJournal for DeferredJournal {
     }
 
     async fn get_step(&self, run_id: &str, step_key: &str) -> Result<Option<Value>, BlokError> {
-        let deferred = lock(&self.pending).get(run_id).and_then(|run| {
-            run.steps
-                .iter()
-                .find(|(_, key, _)| key == step_key)
-                .map(|(_, _, output)| output.clone())
-        });
+        let deferred = lock(&self.pending)
+            .get(run_id)
+            .and_then(|run| run.get(step_key).cloned());
         match deferred {
             Some(output) => Ok(Some(output)),
             None => self.inner.get_step(run_id, step_key).await,

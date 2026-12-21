@@ -98,8 +98,13 @@ where
     checker.finish()
 }
 
+/// How many sub-workflow calls may nest in one run (ADR 0035): the engine fails a deeper call
+/// with `workflow_too_deep`, and `blokctl check` refuses a chain that goes past it (BLOK-172).
+pub const MAX_NESTED_WORKFLOW_CALLS: usize = 16;
+
 /// Checks every workflow in topological order (supporting workflow-calling-workflow),
-/// detecting cycles and duplicate HTTP routes, queue names, or MCP tool names.
+/// detecting cycles, chains of sub-workflow calls nested past `MAX_NESTED_WORKFLOW_CALLS`, and
+/// duplicate HTTP routes, queue names, or MCP tool names.
 pub fn check_workflows(
     workflows: &[(String, Workflow)],
     contracts: &BTreeMap<String, NodeContract>,
@@ -107,6 +112,8 @@ pub fn check_workflows(
     let own: BTreeMap<&str, &Workflow> =
         workflows.iter().map(|(id, wf)| (id.as_str(), wf)).collect();
     let mut done: BTreeMap<String, WorkflowShape> = BTreeMap::new();
+    // How many sub-workflow calls nest under each checked workflow at most.
+    let mut nesting: BTreeMap<String, usize> = BTreeMap::new();
     let mut problems = Vec::new();
     let mut remaining: Vec<usize> = (0..workflows.len()).collect();
 
@@ -132,6 +139,7 @@ pub fn check_workflows(
 
         for idx in &ready {
             let (id, wf) = &workflows[*idx];
+            note_nesting(id, wf, &mut nesting, &mut problems);
             let result = check_workflow(wf, &|target| {
                 if let Some(shape) = done.get(target) {
                     return Some(NodeShape {
@@ -169,6 +177,28 @@ pub fn check_workflows(
 
     check_duplicate_triggers(workflows, &mut problems);
     (problems, done)
+}
+
+/// Records how many sub-workflow calls nest under `id` (its callees are checked first), and
+/// names it when its chain is the first to go one call past the limit: every longer chain holds
+/// such a workflow, so each is reported once.
+fn note_nesting(
+    id: &str,
+    wf: &Workflow,
+    nesting: &mut BTreeMap<String, usize>,
+    problems: &mut Vec<String>,
+) {
+    let deepest = referenced_units(&wf.steps)
+        .iter()
+        .filter_map(|dep| nesting.get(dep.as_str()))
+        .max()
+        .map_or(0, |calls| calls + 1);
+    nesting.insert(id.to_owned(), deepest);
+    if deepest == MAX_NESTED_WORKFLOW_CALLS + 1 {
+        problems.push(format!(
+            "{id}: its steps start a chain of {deepest} nested sub-workflow calls; at most {MAX_NESTED_WORKFLOW_CALLS} nest (a deeper run fails with workflow_too_deep). Flatten the chain."
+        ));
+    }
 }
 
 fn check_duplicate_triggers(workflows: &[(String, Workflow)], problems: &mut Vec<String>) {

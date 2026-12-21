@@ -52,6 +52,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   hop, checking each (credentials dropped when a hop changes host).
 - **A `redirect` off the site answers 400 `invalid_redirect` (BLOK-176)**, not 500
   `invalid_output`: it is most often a `next` the request carried.
+- **A long `each` is linear again (BLOK-171).** A durable run looked up each item's step in its
+  deferred steps by scanning them all, so 50 000 items took 2.5 times longer per item than 5 000;
+  the lookup is now by key (`crates/blok-store-sql/tests/each_scale.rs`, `--ignored`).
+- **`blokctl check` refuses sub-workflow chains past 16 nested calls (BLOK-172)**, naming the
+  workflow where the chain goes past the limit, instead of the run failing later.
 
 ### Added
 
