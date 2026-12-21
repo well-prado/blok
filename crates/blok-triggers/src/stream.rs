@@ -13,8 +13,9 @@ use std::sync::Arc;
 
 use blok_domain::{BlokError, CODE_LEASE_LOST, StreamStart, StreamTrigger};
 use blok_engine::streams::{
-    Held, Holder, StreamRecord, claim, commit, fetch, join_group, record_failure, register, release,
+    Held, Holder, StreamRecord, claim, commit, join_group, record_failure, register, release,
 };
+use blok_engine::streams_tier::{SegmentTier, fetch_spanning};
 use blok_engine::{CODE_RUN_RETRYING, CallOptions, Clock, Engine, SqlGateway, jitter_permille};
 use serde_json::{Value, json};
 
@@ -56,6 +57,8 @@ pub struct StreamWorker {
     workflow_id: String,
     worker_id: String,
     lease_ms: u64,
+    /// The file-segment tier (CLOUD-9): reads span it and the database.
+    tier: Option<Arc<dyn SegmentTier>>,
 }
 
 impl std::fmt::Debug for StreamWorker {
@@ -92,12 +95,20 @@ impl StreamWorker {
             workflow_id: workflow_id.into(),
             worker_id: worker_id.into(),
             lease_ms: STREAM_LEASE_MS,
+            tier: None,
         }
     }
 
     #[must_use]
     pub fn with_lease_ms(mut self, lease_ms: u64) -> Self {
         self.lease_ms = lease_ms.max(30);
+        self
+    }
+
+    /// Reads the stream's older records from the file-segment tier too (CLOUD-9).
+    #[must_use]
+    pub fn with_tier(mut self, tier: Option<Arc<dyn SegmentTier>>) -> Self {
+        self.tier = tier;
         self
     }
 
@@ -133,8 +144,9 @@ impl StreamWorker {
         let Some(held) = claim(self.db.as_ref(), &h, self.lease_ms, now).await? else {
             return Ok(PartitionPoll::NotHeld);
         };
-        let records = fetch(
+        let records = fetch_spanning(
             self.db.as_ref(),
+            self.tier.as_deref(),
             (h.stream, partition),
             held.next_offset,
             BATCH,

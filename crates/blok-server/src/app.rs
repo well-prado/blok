@@ -57,6 +57,9 @@ pub struct ServerConfig {
     pub security_headers: bool,
     /// Behind an edge (`BLOK_ORIGIN_SECRET`): only requests with the edge's secret header pass.
     pub origin_secret: Option<Secret>,
+    /// The secret the edge is about to send instead (`BLOK_ORIGIN_SECRET_NEXT`), taken as well while
+    /// `origin_secret` is rotated. Alone it locks nothing.
+    pub origin_secret_next: Option<Secret>,
     /// `blokctl dev`: cookies drop `Secure`, which a browser that does not count
     /// `http://localhost` as secure (Safari) would refuse, losing the session and flash.
     pub plain_http_cookies: bool,
@@ -81,9 +84,23 @@ impl Default for ServerConfig {
             otlp_ingest_token: None,
             security_headers: false,
             origin_secret: None,
+            origin_secret_next: None,
             plain_http_cookies: false,
             protection: None,
         }
+    }
+}
+
+impl ServerConfig {
+    /// The secrets the origin lock takes: none without `origin_secret`, else it and the next one.
+    fn origin_secrets(&self) -> Vec<Secret> {
+        let filled = |s: &Option<Secret>| s.clone().filter(|s| !s.0.is_empty());
+        let Some(current) = filled(&self.origin_secret) else {
+            return Vec::new();
+        };
+        std::iter::once(current)
+            .chain(filled(&self.origin_secret_next))
+            .collect()
     }
 }
 
@@ -422,7 +439,7 @@ impl BlokServerBuilder {
     /// What [`with_edge`] needs from the config, taken before `build` gives `self` to Studio.
     fn edge(&self) -> Edge {
         Edge {
-            origin_secret: self.config.origin_secret.clone(),
+            origin_secrets: self.config.origin_secrets(),
             security_headers: self.config.security_headers,
             protection: self.config.protection.clone(),
             plain_http_cookies: self.config.plain_http_cookies,
@@ -624,7 +641,8 @@ fn is_reserved_path(path: &str) -> bool {
 
 /// What [`with_edge`] puts around the routes.
 struct Edge {
-    origin_secret: Option<Secret>,
+    /// What the edge may send; empty when the app is not behind one.
+    origin_secrets: Vec<Secret>,
     security_headers: bool,
     protection: Option<crate::protection::Protection>,
     /// `blokctl dev`: drop `Secure` from the cookies set (see `operator::plain_http_cookies`).
@@ -642,7 +660,7 @@ fn with_edge(router: Router, edge: Edge) -> Router {
         None => router,
     };
     let router = with_security_headers(
-        with_origin_lock(protected, edge.origin_secret),
+        with_origin_lock(protected, edge.origin_secrets),
         edge.security_headers,
     );
     let router = if edge.plain_http_cookies {
@@ -684,14 +702,14 @@ fn compression()
 }
 
 /// Behind an edge: [`operator::require_origin`] on every route the server built.
-fn with_origin_lock(router: Router, secret: Option<Secret>) -> Router {
-    match secret.filter(|s| !s.0.is_empty()) {
-        Some(secret) => router.layer(middleware::from_fn_with_state(
-            Arc::new(secret),
-            operator::require_origin,
-        )),
-        None => router,
+fn with_origin_lock(router: Router, secrets: Vec<Secret>) -> Router {
+    if secrets.is_empty() {
+        return router;
     }
+    router.layer(middleware::from_fn_with_state(
+        Arc::new(secrets),
+        operator::require_origin,
+    ))
 }
 
 /// Production: [`operator::security_headers`] on every response.

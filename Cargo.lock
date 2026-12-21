@@ -792,6 +792,7 @@ dependencies = [
  "blok-http",
  "blok-objects",
  "blok-store-memory",
+ "crc32fast",
  "futures",
  "serde",
  "serde_json",
