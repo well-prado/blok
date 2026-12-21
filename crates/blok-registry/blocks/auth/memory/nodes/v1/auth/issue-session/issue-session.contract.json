@@ -87,8 +87,7 @@
     },
     {
       "name": "it opens the session of the user it was given",
-      "when": "input.userId != null",
-      "holds": "output.userId == input.userId"
+      "holds": "input.userId == null || output.userId == input.userId"
     }
   ]
 }

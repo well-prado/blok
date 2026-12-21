@@ -60,7 +60,8 @@ impl NodeHandler for DbNode {
     }
 
     async fn run(&self, input: Value, ctx: &NodeContext) -> Result<Value, BlokError> {
-        (self.run)(&input, ctx, now(self.clock.now_ms())).await
+        let now_ms = ctx.now_ms.unwrap_or_else(|| self.clock.now_ms());
+        (self.run)(&input, ctx, now(now_ms)).await
     }
 }
 

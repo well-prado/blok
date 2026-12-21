@@ -10,7 +10,7 @@ export default async function execute(input, ctx) {
   const ttl = Number(input.ttlSeconds ?? 900);
   if (!Number.isInteger(ttl) || ttl < 60 || ttl > 86400) fail("invalid_input", "ttlSeconds 60-86400.");
   const token = newSecret("ml_");
-  const now = nowSeconds();
+  const now = nowSeconds(ctx);
   await ctx.sql(
     "INSERT INTO blok_auth_magic_links (token_hash, email, expires_at, created_at) VALUES ($1, $2, $3, $4)",
     [sha256(token), email, now + ttl, now],

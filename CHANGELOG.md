@@ -401,6 +401,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   route answers the error now (an OIDC callback that sets cookies) instead of
   `202 {"status": "retrying"}`. Typed in `.blok/project-workflow.schema.json` (ADR 0028 addendum).
 
+- **`doctor --reuse` no longer calls a block's own `blok_*` tables the queue (BLOK-164).**
+  `@blok/ledger`'s post, hold and release nodes were flagged `builtin_queue` because they insert
+  into `blok_ledger_*`; only `blok_dispatch` (the queue's table) counts now.
 - **`scripts/acr-build.sh` builds the repository's images in ACR from a `git archive` (CLOUD-78).**
   `az acr build` at the repository root walks every folder before it applies `.dockerignore`, so it
   opened `target/` (24 GB) and failed with `[Errno 2] No such file or directory: ./target/release/deps/...`
@@ -447,6 +450,30 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `.blok-vite.json` and SSR URL when its Vite took over `public/`; stopping it now puts them back.
 
 
+- **A fixed clock for node tests and properties (BLOK-162, ADR 0040).** A test file's (or a
+  case's) `"now": "2026-01-01T00:00:00Z"` fixes the time every handler reads as `ctx.now`
+  (milliseconds; the host clock otherwise) and built-in time nodes use, in `blokctl test` and
+  `test --properties`. `auth/totp-challenge@1` gets its properties back on known codes, and
+  `auth/issue-session@1`'s memory property now sees outputs.
+- **Balanced property inputs (BLOK-164).** A test file's `"balance": { "list": "entries",
+  "amount": "amount", "by": "currency" }` makes generated lines sum to zero per group (one input in
+  five left as generated), and the shrinker keeps them balanced.
+- **`@blok/ledger` 1.1.0 (BLOK-164).** A cron workflow (`workflows/ledger/expire-holds@1`, every
+  five minutes) releases holds past their expiry with `time/now@1` + `db/write@1`.
+- **`@blok/audit` 1.1.0 (BLOK-163).** Feature `ship` (`--with ship`): `audit/ship@1` sends each
+  unsent seal out of the database, to an HTTP store (`Idempotency-Key`) or an S3 bucket (SigV4,
+  Object Lock COMPLIANCE) from the `seal-store` connection, on a cron. On Postgres the app role
+  loses UPDATE, DELETE and TRUNCATE on `blok_audit_events` (a superuser still bypasses it).
+- **Database-only migrations (ADR 0029).** `migrations/NNNN_name.postgres.sql` runs only on
+  Postgres and `.sqlite.sql` only on SQLite; on the other database it is recorded as applied.
+- **`@blok/auth` 3.1.0 (BLOK-161).** TOTP recovery codes (ten, single use, sign in in place of
+  `totpCode`), `POST /auth/totp/recovery-codes`, `POST /auth/totp/disable`, the TOTP secret
+  encrypted at rest with the optional `totp-key` connection, `GET /auth/api-keys`, and OpenID
+  Connect sign-in (`--with oidc`: `GET /auth/oidc/start`, `GET /auth/oidc/callback`; authorization
+  code with PKCE, discovery, id_token checked by `jwt/verify@1` against the provider's JWKS).
+  `jwt/verify@1` takes a `jwks` input, and its `key` connection is optional when it is given.
+- **`add block --with <feature>` on an ejected block (BLOK-161).** Adds that feature's files by the
+  3-way merge of `upgrade block`, with no `--force`, keeping the app's edits and features.
 - **`blokctl cloud` drives the panel's API (CLOUD-75).** Signed in (`blokctl cloud login`, or
   `BLOK_CLOUD_TOKEN` + `BLOK_CLOUD_URL`), the CLI now does from the terminal what the panel does:
   `cloud ls` (projects), `cloud deploys [app] [--env <name>]`, `cloud rollback <app> <n>`,

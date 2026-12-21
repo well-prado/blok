@@ -8,6 +8,29 @@
       "description": "The schema this file follows, for editors: the published URL of this schema or a path to a copy (a workflow uses .blok/project-workflow.schema.json, which blokctl writes). BLOK ignores the value.",
       "type": "string"
     },
+    "balance": {
+      "additionalProperties": false,
+      "description": "Makes the generated lines of a list add up to zero per group (a posting's entries per currency), so a double-entry node's properties are checked on postings (ADR 0040).",
+      "properties": {
+        "amount": {
+          "description": "The integer field of each line that must add up to zero.",
+          "type": "string"
+        },
+        "by": {
+          "description": "The field that groups the lines; each group adds up to zero on its own (none: one group).",
+          "type": "string"
+        },
+        "list": {
+          "description": "The input field holding the lines.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "list",
+        "amount"
+      ],
+      "type": "object"
+    },
     "cases": {
       "description": "The cases, run in order on the same database.",
       "items": {
@@ -73,6 +96,10 @@
             "description": "The case's name, shown when it fails.",
             "type": "string"
           },
+          "now": {
+            "description": "Replaces the file's now for this case.",
+            "type": "string"
+          },
           "setup": {
             "description": "Statements run just before this case, after the cases above it.",
             "items": {
@@ -134,6 +161,10 @@
     },
     "node": {
       "description": "The node under test (domain/name@1); the contract beside the file when absent.",
+      "type": "string"
+    },
+    "now": {
+      "description": "The instant every call takes as now (ctx.now, the standard library's clock), an RFC 3339 time: a node that reads the time gets the same answer every run.",
       "type": "string"
     },
     "setup": {

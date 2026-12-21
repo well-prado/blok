@@ -1,0 +1,31 @@
+{
+  "node": "audit/ship@1",
+  "now": "2026-12-01T00:10:00Z",
+  "connections": { "seal-store": { "url": "http://127.0.0.1:9/seals", "token": "test-token" } },
+  "setup": [
+    { "sql": "INSERT INTO blok_audit_seals (stream, seq, hash, sealed_at) VALUES ('a', 2, 'cdce7d71e9f6630c860b9941b7c0817b68da8b4a553794ee7a75213679b422ef', '2026-12-01T00:05:00.000Z')" },
+    { "sql": "INSERT INTO blok_audit_seals (stream, seq, hash, sealed_at, sent_at) VALUES ('a', 1, '9152c01bb22dffd3dd84c126c133b0a82eb3120dea99e63521c337b8fdfaf49e', '2026-12-01T00:00:00.000Z', '2026-12-01T00:01:00.000Z')" }
+  ],
+  "cases": [
+    {
+      "name": "a store that does not answer keeps the seal unsent with its error",
+      "input": {},
+      "expect": {
+        "output": { "sent": [], "failedCount": 1, "failed": [{ "stream": "a", "seq": 2 }] },
+        "sql": [{ "sql": "SELECT seq, sent_at FROM blok_audit_seals WHERE stream = 'a' ORDER BY seq", "rows": [{ "seq": 1, "sent_at": "2026-12-01T00:01:00.000Z" }, { "seq": 2, "sent_at": null }] }]
+      }
+    },
+    {
+      "name": "a connection without a url answers store_not_configured",
+      "input": {},
+      "connections": { "seal-store": { "token": "x" } },
+      "expect": { "error": "store_not_configured" }
+    },
+    {
+      "name": "an S3 store missing its keys answers store_not_configured",
+      "input": {},
+      "connections": { "seal-store": { "url": "https://bucket.s3.us-east-1.amazonaws.com", "region": "us-east-1" } },
+      "expect": { "error": "store_not_configured" }
+    }
+  ]
+}
