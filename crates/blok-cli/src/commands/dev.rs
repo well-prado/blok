@@ -39,12 +39,12 @@ use crate::project::{BlokProjectConfig, cli_io};
 /// Fail-closed local dev authenticator, never used in `serve`: `Authorization: Bearer dev:<subject>`,
 /// or `dev:<subject>` in the session cookie a page app's login sets (`blok_session` or
 /// `session-id`), and, when `BLOK_JWT_SECRET` is set, the real tokens `serve` takes.
-struct DevBearerAuthenticator {
+pub(crate) struct DevBearerAuthenticator {
     jwt: Option<Arc<dyn Authenticator>>,
 }
 
 impl DevBearerAuthenticator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let secret = std::env::var("BLOK_JWT_SECRET").ok();
         let jwt = super::auth_config::production_authenticator(secret.as_deref(), &|name| {
             std::env::var(name).ok()
@@ -1124,7 +1124,7 @@ fn env_flag(name: &str) -> bool {
 /// default) and serves its client build from `public/`, where the BLOK Vite plugin writes it.
 /// Its flash cookie is signed with the JWT secret, so every replica reads it (none: a key of
 /// this process's own); blok.json `inertia.errorPage` renders its failed pages.
-fn with_inertia(
+pub(crate) fn with_inertia(
     builder: BlokServerBuilder,
     project_dir: &Path,
     workflows: &[(String, Workflow)],

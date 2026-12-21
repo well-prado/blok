@@ -37,6 +37,8 @@ pub async fn cmd_check(project_dir: &Path) -> Result<String, BlokError> {
         &loaded.templates,
     ));
     let schema_path = write_dynamic_workflow_schema(project_dir, &loaded.contracts)?;
+    let all_contracts = with_system_contracts(&loaded.contracts);
+    crate::workflow_types::write_workflow_types_with(project_dir, &all_contracts, &shapes)?;
     crate::workflow_types::write_page_types(project_dir, &loaded.workflows, &shapes)?;
     crate::node_types::write_polyglot_types(project_dir, &loaded)?;
     problems.extend(crate::commands::deps::check_problems(project_dir));
@@ -48,6 +50,8 @@ pub async fn cmd_check(project_dir: &Path) -> Result<String, BlokError> {
         &loaded,
         &mut problems,
     ));
+    isolation.push_str(&migration_report(project_dir, &mut problems).await);
+    isolation.push_str(&profile_report(project_dir, &loaded)?);
     if !problems.is_empty() {
         return Err(BlokError::new(
             "workflow_check_failed",
@@ -132,6 +136,52 @@ fn verify_report(
     let mut out = format!(
         "\nVerify: {} warning(s) on the workflows' paths (ADR 0041). Accept one on purpose in \
          blok.json \"verifyAllow\": {{ \"<workflow id>\": [\"<rule>\"] }}; \"verify\": \"strict\" makes them errors.\n",
+        found.len()
+    );
+    for line in found {
+        let _ = writeln!(out, "  warning: {line}");
+    }
+    out
+}
+
+/// Writes `.blok/runtime-profile.json` and warns about synchronous routes that call out.
+fn profile_report(
+    project_dir: &Path,
+    loaded: &crate::project::LoadedProject,
+) -> Result<String, BlokError> {
+    let found = crate::commands::runtime_profile::write(project_dir, loaded)?;
+    if found.is_empty() {
+        return Ok(String::new());
+    }
+    let mut out = format!(
+        "\nRuntime profile: {} warning(s) (.blok/runtime-profile.json).\n",
+        found.len()
+    );
+    for line in found {
+        let _ = writeln!(out, "  warning: {line}");
+    }
+    Ok(out)
+}
+
+/// Destructive migrations not applied yet: warnings, or errors under blok.json `"verify": "strict"`.
+async fn migration_report(project_dir: &Path, problems: &mut Vec<String>) -> String {
+    let mode = BlokProjectConfig::load(project_dir)
+        .ok()
+        .and_then(|p| p.verify)
+        .unwrap_or_default();
+    if mode == IsolationMode::Off {
+        return String::new();
+    }
+    let found = crate::commands::migration_lint::destructive_warnings(project_dir).await;
+    if found.is_empty() {
+        return String::new();
+    }
+    if mode == IsolationMode::Strict {
+        problems.extend(found);
+        return String::new();
+    }
+    let mut out = format!(
+        "\nMigrations: {} warning(s); \"verify\": \"strict\" makes them errors.\n",
         found.len()
     );
     for line in found {

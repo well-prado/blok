@@ -1,0 +1,409 @@
+//! Workflow tests over HTTP (`<name>.test.json` beside a workflow): each case sends a request
+//! through the app's own router (auth, body schema, idempotency, status map, cookies) on a fresh
+//! database with the test's connections, and checks the status, headers, body and rows.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::Request;
+use blok_domain::BlokError;
+use blok_engine::SqlStatement;
+use blok_server::{BlokServerBuilder, ServerConfig};
+use blok_store_memory::MemoryStore;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tower::ServiceExt as _;
+
+use crate::commands::dev::{DevBearerAuthenticator, with_inertia};
+use crate::commands::node_test::{
+    BenchSite, CaseReport, FileReport, NodeTestFile, SqlCheck, TestBench, subset_mismatch,
+};
+use crate::project::{LoadedProject, cli_io};
+
+/// One workflow's `<name>.test.json`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowTestFile {
+    #[serde(default, rename = "$schema", skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
+    /// The workflow under test; defaults to the one in the file beside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<String>,
+    /// Fake connections, by handle, for every node the route runs.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub connections: BTreeMap<String, BTreeMap<String, String>>,
+    /// Statements run once on the file's fresh database, after the migrations.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub setup: Vec<SqlStatement>,
+    #[serde(default)]
+    pub cases: Vec<WorkflowTestCase>,
+}
+
+/// One request and what the app must answer.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowTestCase {
+    pub name: String,
+    #[serde(default)]
+    pub request: TestRequest,
+    /// Statements run just before this case.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub setup: Vec<SqlStatement>,
+    #[serde(default)]
+    pub expect: HttpExpectation,
+}
+
+/// The request a case sends. The method and path default to the route's own (a path with
+/// `:params` must be given).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TestRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub query: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    /// Sent as JSON.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<Value>,
+    /// Signs in as this subject (the `dev:<subject>` token `blokctl dev` takes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<String>,
+}
+
+/// What a case expects: the status, headers (exact values, names in any case), the body as a
+/// subset (or the exact text when the answer is not JSON), and rows read afterwards.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HttpExpectation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sql: Vec<SqlCheck>,
+}
+
+/// The test file beside a workflow file: `orders.json` (or `.ts`, `.rs`) -> `orders.test.json`.
+#[must_use]
+pub fn workflow_test_path(workflow_path: &Path) -> Option<PathBuf> {
+    let stem = workflow_path.file_stem()?.to_str()?;
+    Some(workflow_path.with_file_name(format!("{stem}.test.json")))
+}
+
+/// Every workflow with a test file, as `(workflow id, test path)`.
+pub(crate) fn workflow_tests(loaded: &LoadedProject) -> Vec<(String, PathBuf)> {
+    loaded
+        .workflow_paths
+        .iter()
+        .filter_map(|(id, path)| {
+            let test = workflow_test_path(path).filter(|p| p.is_file())?;
+            Some((id.clone(), test))
+        })
+        .collect()
+}
+
+pub(crate) fn read_workflow_test(path: &Path) -> Result<WorkflowTestFile, BlokError> {
+    let raw = std::fs::read_to_string(path).map_err(|e| cli_io("read workflow test", &e))?;
+    serde_json::from_str(&raw).map_err(|e| {
+        BlokError::invalid_input(
+            format!("Invalid workflow test {}: {e}", path.display()),
+            "cli.test",
+        )
+    })
+}
+
+/// Runs one workflow test file on a fresh bench behind the app's router.
+pub(crate) async fn run_workflow_test(
+    site: &BenchSite<'_>,
+    workflow_id: &str,
+    file: &WorkflowTestFile,
+    path: String,
+) -> FileReport {
+    let id = file
+        .workflow
+        .clone()
+        .unwrap_or_else(|| workflow_id.to_owned());
+    let started = Instant::now();
+    let bench_file = NodeTestFile {
+        connections: file.connections.clone(),
+        setup: file.setup.clone(),
+        ..NodeTestFile::default()
+    };
+    let cases = match TestBench::start(site, &bench_file, true).await {
+        Ok(bench) => {
+            let cases = match http_bench(site.dir, &bench, &id) {
+                Ok((router, route)) => run_cases(&bench, &router, &route, file).await,
+                Err(err) => vec![failed(started, &err)],
+            };
+            bench.close().await;
+            cases
+        }
+        Err(err) => vec![failed(started, &err)],
+    };
+    FileReport {
+        path,
+        node: id,
+        cases,
+    }
+}
+
+async fn run_cases(
+    bench: &TestBench,
+    router: &Router,
+    route: &(String, String),
+    file: &WorkflowTestFile,
+) -> Vec<CaseReport> {
+    let mut reports = Vec::new();
+    for case in &file.cases {
+        let started = Instant::now();
+        let message = run_case(bench, router, route, case).await.err();
+        reports.push(CaseReport {
+            name: case.name.clone(),
+            ok: message.is_none(),
+            ms: started.elapsed().as_millis(),
+            message,
+            seed: None,
+            counterexample: None,
+        });
+    }
+    reports
+}
+
+fn failed(started: Instant, err: &BlokError) -> CaseReport {
+    CaseReport {
+        name: "(setup)".to_owned(),
+        ok: false,
+        ms: started.elapsed().as_millis(),
+        message: Some(format!("[{}] {}", err.code, err.message)),
+        seed: None,
+        counterexample: None,
+    }
+}
+
+/// The app's router around the bench's engine (dev tokens, no Studio), and the route of the
+/// workflow under test as `(method, path)`.
+fn http_bench(
+    project_dir: &Path,
+    bench: &TestBench,
+    workflow_id: &str,
+) -> Result<(Router, (String, String)), BlokError> {
+    let route = bench
+        .workflows
+        .iter()
+        .find(|(id, _)| id == workflow_id)
+        .and_then(|(_, wf)| wf.trigger.as_ref()?.http.as_ref())
+        .map(|http| {
+            (
+                format!("{:?}", http.method).to_ascii_uppercase(),
+                http.path.clone(),
+            )
+        })
+        .ok_or_else(|| {
+            BlokError::invalid_input(
+                format!("{workflow_id} is not a workflow with an http trigger"),
+                "cli.test",
+            )
+        })?;
+    let (engine, database) = bench.parts();
+    let memory = Arc::new(MemoryStore::new());
+    let config = ServerConfig {
+        enable_studio: false,
+        enable_realtime: false,
+        enforce_runtime_readiness: false,
+        plain_http_cookies: true,
+        ..ServerConfig::default()
+    };
+    let builder = BlokServerBuilder::new(engine, bench.workflows.clone(), bench.shapes.clone())
+        .config(config)
+        .authenticator(Arc::new(DevBearerAuthenticator::new()))
+        .journal(Arc::clone(&memory) as Arc<dyn blok_engine::RunJournal>)
+        .trace_store(memory as Arc<dyn blok_engine::TraceStore>)
+        .http_idempotency(database as Arc<dyn blok_http::IdempotencyKeys>);
+    let builder = with_inertia(builder, project_dir, &bench.workflows, None)?;
+    Ok((builder.build()?.into_router(), route))
+}
+
+async fn run_case(
+    bench: &TestBench,
+    router: &Router,
+    route: &(String, String),
+    case: &WorkflowTestCase,
+) -> Result<(), String> {
+    bench
+        .setup(&case.setup)
+        .await
+        .map_err(|e| format!("setup failed: [{}] {}", e.code, e.message))?;
+    let request = build_request(route, &case.request)?;
+    let answer = router
+        .clone()
+        .oneshot(request)
+        .await
+        .map_err(|e| format!("the router failed: {e}"))?;
+    let status = answer.status().as_u16();
+    let headers: Vec<(String, String)> = answer
+        .headers()
+        .iter()
+        .map(|(k, v)| (k.as_str().to_owned(), v.to_str().unwrap_or("").to_owned()))
+        .collect();
+    let bytes = axum::body::to_bytes(answer.into_body(), 16 * 1024 * 1024)
+        .await
+        .map_err(|e| format!("reading the answer failed: {e}"))?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let body = serde_json::from_slice(&bytes).unwrap_or_else(|_| Value::String(text.clone()));
+    check_answer(&case.expect, status, &headers, &body)
+        .map_err(|why| format!("{why}\n  got {status}: {}", shorten(&text)))?;
+    for check in &case.expect.sql {
+        bench.expect_rows(check).await?;
+    }
+    Ok(())
+}
+
+fn build_request(route: &(String, String), req: &TestRequest) -> Result<Request<Body>, String> {
+    let method = req.method.clone().unwrap_or_else(|| route.0.clone());
+    let path = match &req.path {
+        Some(path) => path.clone(),
+        None if route.1.contains(':') || route.1.contains('{') => {
+            return Err(format!(
+                "the route {} has parameters: give the case a \"request\": {{ \"path\" }}",
+                route.1
+            ));
+        }
+        None => route.1.clone(),
+    };
+    let mut uri = path;
+    if !req.query.is_empty() {
+        let pairs: Vec<String> = req
+            .query
+            .iter()
+            .map(|(k, v)| format!("{}={}", encode(k), encode(v)))
+            .collect();
+        uri.push(if uri.contains('?') { '&' } else { '?' });
+        uri.push_str(&pairs.join("&"));
+    }
+    let mut builder = Request::builder()
+        .method(method.to_ascii_uppercase().as_str())
+        .uri(uri);
+    if let Some(subject) = &req.auth {
+        builder = builder.header("authorization", format!("Bearer dev:{subject}"));
+    }
+    let named = |name: &str| req.headers.keys().any(|k| k.eq_ignore_ascii_case(name));
+    if req.body.is_some() && !named("content-type") {
+        builder = builder.header("content-type", "application/json");
+    }
+    for (name, value) in &req.headers {
+        builder = builder.header(name.as_str(), value.as_str());
+    }
+    let body = req
+        .body
+        .as_ref()
+        .map_or_else(Body::empty, |b| Body::from(b.to_string()));
+    builder.body(body).map_err(|e| format!("bad request: {e}"))
+}
+
+/// Percent-encodes a query key or value.
+fn encode(raw: &str) -> String {
+    raw.bytes().fold(String::new(), |mut out, b| {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+        out
+    })
+}
+
+fn check_answer(
+    expect: &HttpExpectation,
+    status: u16,
+    headers: &[(String, String)],
+    body: &Value,
+) -> Result<(), String> {
+    if let Some(want) = expect.status
+        && want != status
+    {
+        return Err(format!("expected status {want}"));
+    }
+    for (name, want) in &expect.headers {
+        let got = headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str());
+        if got != Some(want.as_str()) {
+            return Err(format!(
+                "expected header {name}: {want}, got {}",
+                got.unwrap_or("(none)")
+            ));
+        }
+    }
+    if let Some(want) = &expect.body
+        && let Some(why) = subset_mismatch(want, body, "body")
+    {
+        return Err(why);
+    }
+    Ok(())
+}
+
+fn shorten(text: &str) -> String {
+    let mut out: String = text.chars().take(400).collect();
+    if out.len() < text.len() {
+        out.push_str("...");
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::collections::BTreeMap;
+
+    use serde_json::json;
+
+    use super::{HttpExpectation, TestRequest, build_request, check_answer, encode};
+
+    #[test]
+    fn requests_default_to_the_route_and_sign_in_by_subject() {
+        let route = ("POST".to_owned(), "/orders".to_owned());
+        let req = TestRequest {
+            body: Some(json!({ "sku": "a" })),
+            auth: Some("alice".to_owned()),
+            query: BTreeMap::from([("q".to_owned(), "a b&c".to_owned())]),
+            ..TestRequest::default()
+        };
+        let built = build_request(&route, &req).unwrap();
+        assert_eq!(built.method(), "POST");
+        assert_eq!(built.uri(), "/orders?q=a%20b%26c");
+        assert_eq!(built.headers()["authorization"], "Bearer dev:alice");
+        assert_eq!(built.headers()["content-type"], "application/json");
+        let params = ("GET".to_owned(), "/orders/:id".to_owned());
+        assert!(build_request(&params, &TestRequest::default()).is_err());
+        assert_eq!(encode("é"), "%C3%A9");
+    }
+
+    #[test]
+    fn answers_match_status_headers_and_a_body_subset() {
+        let expect = HttpExpectation {
+            status: Some(201),
+            headers: BTreeMap::from([("Location".to_owned(), "/orders/1".to_owned())]),
+            body: Some(json!({ "id": 1 })),
+            sql: Vec::new(),
+        };
+        let headers = [("location".to_owned(), "/orders/1".to_owned())];
+        let body = json!({ "id": 1, "sku": "a" });
+        assert!(check_answer(&expect, 201, &headers, &body).is_ok());
+        assert!(check_answer(&expect, 200, &headers, &body).is_err());
+        assert!(check_answer(&expect, 201, &[], &body).is_err());
+        assert!(check_answer(&expect, 201, &headers, &json!({ "id": 2 })).is_err());
+    }
+}
