@@ -45,6 +45,11 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@v4
+      # The debug builds of every test, then Lean, fill the runner's disk. .NET stays: tests use it.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
