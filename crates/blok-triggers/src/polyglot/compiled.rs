@@ -19,31 +19,29 @@ const SWIFT_MAIN: &str = include_str!("shims/swift_main.swift");
 const SWIFT_BLOK: &str = include_str!("shims/swift_blok.swift");
 const CSHARP_MAIN: &str = include_str!("shims/Program.cs");
 
-const GO_MOD: &str = "module blokworker\n\ngo 1.21\n";
-// The comment line is part of the build's fingerprint: it also retires caches marked fresh by a
-// build whose binary went to CARGO_TARGET_DIR.
-const RUST_MANIFEST: &str = r#"# Built with `cargo build --target-dir target`, whatever CARGO_TARGET_DIR says.
-[package]
-name = "blok-worker"
-version = "0.0.0"
-edition = "2021"
-publish = false
-
-[[bin]]
-name = "worker"
-path = "src/main.rs"
-
-[dependencies]
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["raw_value"] }
-
-[workspace]
-"#;
-
 pub(super) async fn go(
     build_dir: &Path,
     handlers: &[&PolyHandler],
 ) -> Result<WorkerLaunch, BlokError> {
+    let lang = PolyLang::Go;
+    let tree = go_tree(handlers)?;
+    let job = Job {
+        lang,
+        build_dir,
+        clean: &["handlers"],
+        artifact: build_dir.join("worker"),
+    };
+    let steps = [Step::new(tool("go"), ["build", "-o", "worker", "."])];
+    job.ensure(&tree, handlers, &steps).await?;
+    Ok(WorkerLaunch::new(
+        lang.runtime_id(),
+        job.path("worker")?,
+        Vec::<String>::new(),
+    ))
+}
+
+/// The generated Go worker: one package per handler, the `blok` package and `main.go`.
+pub(super) fn go_tree(handlers: &[&PolyHandler]) -> Result<Tree, BlokError> {
     let lang = PolyLang::Go;
     let mut tree = Tree::default();
     let mut imports = String::new();
@@ -73,7 +71,7 @@ pub(super) async fn go(
             quoted(&path_str(lang, &handler.path)?)
         );
     }
-    tree.file("go.mod", GO_MOD);
+    tree.file("go.mod", super::deps::go::GO_MOD);
     tree.file("blok/blok.go", GO_BLOK);
     tree.file(
         "main.go",
@@ -81,19 +79,7 @@ pub(super) async fn go(
             .replace("//{{IMPORTS}}", &imports)
             .replace("//{{REGISTRY}}", &registry),
     );
-    let job = Job {
-        lang,
-        build_dir,
-        clean: &["handlers"],
-        artifact: build_dir.join("worker"),
-    };
-    let steps = [Step::new(tool("go"), ["build", "-o", "worker", "."])];
-    job.ensure(&tree, handlers, &steps).await?;
-    Ok(WorkerLaunch::new(
-        lang.runtime_id(),
-        job.path("worker")?,
-        Vec::<String>::new(),
-    ))
+    Ok(tree)
 }
 
 /// Handlers are spliced in with `include!` inside one module each, so compiler errors point at the
@@ -115,7 +101,11 @@ pub(super) async fn rust(
         let _ = writeln!(registry, "    map.insert({path}, h{i}::blok_handler());");
     }
     let mut tree = Tree::default();
-    tree.file("Cargo.toml", RUST_MANIFEST);
+    tree.file(
+        "Cargo.toml",
+        super::deps::rust::manifest(&[])
+            .map_err(|why| build::error(lang, "node_build_failed", why))?,
+    );
     tree.file(
         "src/main.rs",
         RUST_MAIN
@@ -129,7 +119,7 @@ pub(super) async fn rust(
         artifact: build_dir.join("target/release/worker"),
     };
     // An explicit target dir: a CARGO_TARGET_DIR in the environment would put the fresh binary
-    // elsewhere, and the launch would run a stale one (see RUST_MANIFEST).
+    // elsewhere, and the launch would run a stale one (see deps::rust::manifest).
     let args = ["build", "--release", "--quiet", "--target-dir", "target"];
     let steps = [Step::new(tool("cargo"), args)];
     job.ensure(&tree, handlers, &steps).await?;

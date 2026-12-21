@@ -182,3 +182,73 @@ without relocking fails `blokctl check`.
    stage acceptable?
 3. Should `blokctl check` refuse packages whose license is not on an allow-list (as `cargo-deny`
    does for BLOK itself), or only report them in `doctor`?
+
+## Implementation notes: shared core (BLOK-156)
+
+- `crates/blok-triggers/src/polyglot/deps/mod.rs` holds the `DepsBackend` trait each language
+  implements and `backend(lang)`, its registry. `uses_of` reads `uses.packages` from the contract
+  beside each handler (so a build sees a contract edit), `wanted` merges them per language and
+  refuses one package at two versions, naming both nodes.
+- `locks/<slug>/` holds the tool's own lock files plus `packages.json`, the packages that lock was
+  resolved for. A lock is fresh when `packages.json` equals the contracts' packages and every lock
+  file is there (Java and Kotlin share `locks/jvm/`, so for them a superset is fresh).
+  `blokctl check` reports any other state, and a leftover `locks/<slug>/` with no packages.
+- `blokctl deps lock` resolves in `.blok/deps/<slug>/`, never in the build directory a running
+  worker uses. `Job::ensure` (compiled languages) asks `deps::Plan::for_build` first: no packages,
+  no change; otherwise the stale-lock check (relock under `blokctl dev`, `deps_not_locked`
+  elsewhere), the lock digest mixed into the build fingerprint, then after writing the tree:
+  `write_manifest`, the lock files copied over it (the lock wins), `install_frozen`, and every
+  build step run with the backend's `cache_env`. A language with no build step calls
+  `Plan::for_build`/`apply` itself.
+- Dev hot reload: a language's generation also keeps the contracts' `uses.packages`, so a contract
+  edit that changes them rebuilds (and relocks) that language only.
+- `deploy init`: each compiled language's build stage runs `ENV BLOK_DEPS_CACHE=/root/.cache/blok/deps`,
+  `COPY blok.json locks* /app/locks/` (always valid; `blok.json` is removed again) and, when
+  `locks/<slug>/` exists, the backend's `docker_install`, all before `COPY . .`.
+- `blokctl deps add` without a version asks the backend's `latest` (a default trait method that
+  answers "give the version" until a language implements it).
+- `scripts/deploy-image-e2e`: `handlers/<lang>.packages.json` goes into that node's
+  `uses.packages`, the script runs `blokctl deps lock`, and `handlers/<lang>.expect` is the
+  `package` value the route must answer.
+
+## Implementation notes: Go
+
+- Names are module paths (a dot in the first element), versions exact (`1.6.0` or `v1.6.0`).
+- The generated `go.mod` requires each module at its version; `deps lock` writes the whole Go
+  worker tree, runs `go mod tidy` and refuses a module the handlers import that no contract
+  declares. The lock is the tidied `go.mod` and `go.sum`; builds run `go mod download` and then
+  `go build` (read-only module mode), with `GOMODCACHE=~/.cache/blok/deps/go`.
+
+## Implementation notes: Rust
+
+- Names are crate names; the version is a Cargo requirement, optionally followed by
+  `features=a,b`. `serde` and `serde_json` are always there for the shim; declaring them adds
+  features or changes the requirement.
+- The lock is the generated `Cargo.toml` and `Cargo.lock` (`cargo generate-lockfile`); builds run
+  `cargo fetch --locked`, with `CARGO_HOME=~/.cache/blok/deps/rust` (a registry configured in
+  `~/.cargo/config.toml` is not read there; set it in the cache's own `config.toml`).
+
+## Implementation notes: Ruby and PHP (BLOK-157)
+
+- Ruby names are gem names, versions RubyGems requirements (`"~> 3.0"`, `">= 1.2, < 2"`, each
+  comma part its own `gem` argument). PHP names are `vendor/package`, versions any Composer
+  constraint.
+- Lock: `bundle lock` on the generated `Gemfile`; `composer update --no-install --no-scripts
+  --no-plugins` on the generated `composer.json`.
+- Install (`Plan::apply`, run only when the lock digest differs from `.blok-hash` in the build
+  dir, so `serve` in an image installs nothing): Ruby writes `.bundle/config` (`BUNDLE_PATH:
+  vendor/bundle`, `BUNDLE_FROZEN`) and runs `bundle install --standalone`; PHP checks every `ext-*`
+  the lock requires against `php -m` (naming the package that needs it), then `composer install
+  --no-dev --no-scripts --no-plugins --optimize-autoloader`.
+- Load: the Ruby worker requires the standalone `vendor/bundle/bundler/setup.rb` instead of
+  `bundler/setup` (exactly the locked gems on the load path, no Bundler at run time); the PHP
+  worker requires `vendor/autoload.php`. Each gets the path as its first argument, and runs as
+  before when its nodes declare no packages.
+- Cache: `BUNDLE_USER_CACHE` with the global gem cache, `COMPOSER_CACHE_DIR`, both under
+  `cache_root`.
+- Image: `build-ruby` / `build-php` stages from `debian:trixie-slim` (the final image's own Ruby
+  and PHP) with `ruby ruby-dev ruby-bundler build-essential`, or `php-cli unzip git` and Composer
+  copied from `composer:2`. `docker_install` downloads the locked packages from `locks/<lang>/`
+  alone (a manifest made from `packages.json`); `blokctl build --out` then installs offline and
+  the final stage copies only `.blok/build/<lang>/` (`.blok-hash`, manifest, lock, `vendor`). With
+  no packages the stage copies nothing.
