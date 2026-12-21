@@ -31,6 +31,10 @@ const STARTER_CONTRACT: &str = r#"{
     "properties": { "greeting": { "type": "string" } },
     "required": ["greeting"],
     "additionalProperties": false
+  },
+  "reuse": {
+    "checked": ["data/map@1", "text/template@1"],
+    "why": "The starter example of a node in your own language: replace it with one of yours."
   }
 }
 "#;
