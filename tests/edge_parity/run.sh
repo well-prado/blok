@@ -275,6 +275,13 @@ check etag_304 t_etag_304
 check websocket_echo t_websocket
 check sse_unbuffered t_sse
 check acme_renewal t_renewal
+if [[ "$TARGET" == edge ]]; then
+  # shellcheck source=lib/ops.sh
+  source "$HERE/lib/ops.sh"
+  check upgrade_no_downtime t_upgrade_no_downtime
+  check kill9_keeps_certs t_kill9_keeps_certificates
+  check backup_restore t_backup_restore
+fi
 
 echo
 echo "Edge parity: $TARGET ($("$HERE/targets/$TARGET.sh" version 2>/dev/null | head -n1))"

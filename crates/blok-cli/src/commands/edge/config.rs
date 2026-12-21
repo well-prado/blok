@@ -61,6 +61,8 @@ pub struct RouteSpec {
     pub static_files: Option<StaticSpec>,
     #[serde(default)]
     pub max_request_body: Option<u64>,
+    #[serde(default)]
+    pub compress: Option<bool>,
 }
 
 /// Files served from a folder before the upstreams.
@@ -112,6 +114,8 @@ pub struct ProjectEdge {
     pub static_files: Option<StaticSpec>,
     #[serde(default)]
     pub max_request_body: Option<u64>,
+    #[serde(default)]
+    pub compress: Option<bool>,
     #[serde(default)]
     pub drain_timeout: Option<String>,
 }
@@ -275,6 +279,7 @@ pub fn plan_project_edge(
         upstreams: vec![upstream.to_owned()],
         static_files: edge.static_files.clone(),
         max_request_body: edge.max_request_body,
+        compress: edge.compress,
     };
     let plan = EdgePlan {
         https: Some(at(edge.https_port.unwrap_or(443))?),
@@ -321,6 +326,7 @@ fn plan_route(spec: &RouteSpec, base: &Path) -> Result<RoutePlan, String> {
         options: RouteOptions {
             max_request_body: spec.max_request_body,
             static_dir,
+            compress: spec.compress.unwrap_or(true),
         },
     })
 }

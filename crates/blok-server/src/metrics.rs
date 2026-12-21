@@ -265,6 +265,17 @@ fn write_guards(out: &mut String, svc: &str) {
     }
 }
 
+/// Every declared error at 0, then the ones that happened, so an alert sees the first one.
+fn node_errors(state: &MetricsState) -> BTreeMap<Key<2>, u64> {
+    let mut errors: BTreeMap<Key<2>, u64> = state
+        .declared_errors
+        .iter()
+        .map(|key| (key.clone(), 0))
+        .collect();
+    errors.extend(state.node_errors.iter().map(|(k, n)| (k.clone(), *n)));
+    errors
+}
+
 fn write_state(out: &mut String, svc: &str, state: &MetricsState) {
     write_counter(
         out,
@@ -313,18 +324,12 @@ fn write_state(out: &mut String, svc: &str, state: &MetricsState) {
         ["node", "status"],
         &state.node_calls,
     );
-    let mut errors: BTreeMap<Key<2>, u64> = state
-        .declared_errors
-        .iter()
-        .map(|key| (key.clone(), 0))
-        .collect();
-    errors.extend(state.node_errors.iter().map(|(k, n)| (k.clone(), *n)));
     write_counter(
         out,
         svc,
         ("blok_node_errors_total", "Node errors by error code."),
         ["node", "code"],
-        &errors,
+        &node_errors(state),
     );
     write_histogram(
         out,

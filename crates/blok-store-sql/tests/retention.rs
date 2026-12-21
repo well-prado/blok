@@ -156,6 +156,9 @@ async fn seed(store: &SqlStore) {
     idem(store, "expired", Some(NOW - 1)).await;
     idem(store, "live", Some(NOW + DAY)).await;
     idem(store, "forever", None).await;
+}
+
+async fn seed_jobs_and_leases(store: &SqlStore) {
     job(store, "ran-old", "completed", OLD).await;
     job(store, "ran-new", "completed", RECENT).await;
     job(store, "pending-old", "pending", OLD).await;
@@ -164,8 +167,16 @@ async fn seed(store: &SqlStore) {
     lease(store, "live", NOW + 1).await;
 }
 
+async fn keeps_live_jobs_and_leases(store: &SqlStore) {
+    let jobs = "SELECT id FROM blok_dispatch ORDER BY id";
+    assert_eq!(ids(store, jobs).await, ["pending-old", "ran-new"]);
+    let leases = "SELECT owner_id AS id FROM blok_leases";
+    assert_eq!(ids(store, leases).await, ["live"]);
+}
+
 async fn deletes_only_what_it_should(store: &SqlStore) {
     seed(store).await;
+    seed_jobs_and_leases(store).await;
     let report = store.retention_pass(CUTOFF, NOW).await.unwrap();
     assert_eq!(
         report,
@@ -187,10 +198,7 @@ async fn deletes_only_what_it_should(store: &SqlStore) {
     ] {
         assert_eq!(ids(store, &kept(table)).await, KEPT_RUNS, "{table}");
     }
-    let jobs = "SELECT id FROM blok_dispatch ORDER BY id";
-    assert_eq!(ids(store, jobs).await, ["pending-old", "ran-new"]);
-    let leases = "SELECT owner_id AS id FROM blok_leases";
-    assert_eq!(ids(store, leases).await, ["live"]);
+    keeps_live_jobs_and_leases(store).await;
     let mut traced: Vec<&str> = KEPT_RUNS.to_vec();
     traced.push("trace-new");
     traced.sort_unstable();
