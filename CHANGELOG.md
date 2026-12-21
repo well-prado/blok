@@ -18,9 +18,16 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   the requests per second of each instance. The `edge.json` that agent writes is now one `blokctl edge`
   accepts. New in `edge.json`: `listen.admin` on a Unix socket (`unix:<path>`), `challenges` (HTTP-01
   answers for certificates issued elsewhere), a route's `redirectHttp`, and an empty `routes` list.
+- **The edge in front of `serve` behind a proxy with TLS (CLOUD-50).** `blok.json`
+  `"edge": { "behindProxy": true }` puts it on `serve`'s own port, for every host, for an app on BLOK
+  Cloud or behind a load balancer.
 
 ### Fixed
 
+- **An edge on the same machine no longer opens the origin lock (CLOUD-50).** With `BLOK_ORIGIN_SECRET`
+  and an `"edge"` section, every request reached the app from loopback and passed without the secret.
+- **`serve` answers its edge until the edge has drained (CLOUD-50)**, so a request that arrives with
+  SIGTERM is not refused.
 - **`blokctl agent` on real servers (CLOUD-198), tested on Ubuntu 24.04 and Debian 13.** A host keeps its
   `WireGuard` key and gets a route when another joins the mesh; Caddy's admin API is on a Unix socket no app
   reaches; an image built on one host is copied to the others from the mesh; an app or an image build no

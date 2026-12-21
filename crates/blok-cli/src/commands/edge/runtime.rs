@@ -51,13 +51,7 @@ impl Edge {
         mode: EdgeMode,
         source: Option<PathBuf>,
     ) -> Result<Arc<Self>, String> {
-        let proxy = Proxy::new(
-            plan.route_table()?,
-            ProxyConfig {
-                trusted_proxies: plan.trusted_proxies.clone(),
-                ..ProxyConfig::default()
-            },
-        );
+        let proxy = Proxy::new(plan.route_table()?, proxy_config(&plan));
         let certs = TlsCerts::new(plan.cert_table()?);
         serve_challenges(&plan, &proxy)?;
         let (acme, handle) = acme_for(&plan, &certs, &proxy);
@@ -164,6 +158,21 @@ impl Edge {
         }
         Ok(tasks)
     }
+}
+
+/// With a proxy in front, which has its own limit, a slow answer is not cut at the edge's.
+const BEHIND_PROXY_RESPONSE_TIMEOUT: Duration = Duration::from_hours(1);
+
+fn proxy_config(plan: &EdgePlan) -> ProxyConfig {
+    let mut config = ProxyConfig {
+        trusted_proxies: plan.trusted_proxies.clone(),
+        behind_proxy: plan.behind_proxy,
+        ..ProxyConfig::default()
+    };
+    if plan.behind_proxy {
+        config.response_timeout = BEHIND_PROXY_RESPONSE_TIMEOUT;
+    }
+    config
 }
 
 /// Answers the file's own HTTP-01 challenges; with `acme` the manager answers its own.

@@ -477,3 +477,28 @@ fn an_edge_answers_its_challenges_or_the_files_not_both() -> BoxResult<()> {
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn behind_a_proxy_the_edge_serves_every_host_and_takes_no_domains_or_certs() -> BoxResult<()> {
+    let dir = temp_dir("behind");
+    let plan = |edge: Value| plan_project_edge(&edge, &dir, "127.0.0.1:1");
+    let good = plan(json!({ "behindProxy": true, "drainTimeout": "20s" }))?;
+    assert!(good.behind_proxy && good.https.is_none());
+    assert!(good.route_table()?.lookup("any.host").is_some());
+    for extra in [
+        json!({ "domains": ["a.test"] }),
+        json!({ "acme": { "email": "ops@example.com" } }),
+        json!({ "httpPort": 80 }),
+    ] {
+        let mut edge = json!({ "behindProxy": true });
+        for (key, value) in extra.as_object().into_iter().flatten() {
+            edge[key] = value.clone();
+        }
+        let err = plan(edge).err().unwrap_or_default();
+        assert!(err.contains("behindProxy: the proxy in front"), "{err}");
+    }
+    let none = plan(json!({})).err().unwrap_or_default();
+    assert!(none.contains("edge.domains"), "{none}");
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}

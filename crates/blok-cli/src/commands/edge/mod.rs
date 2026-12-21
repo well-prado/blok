@@ -94,7 +94,11 @@ fn describe(plan: &EdgePlan, source: &Path) -> String {
         let _ = writeln!(
             out,
             "  Route:   {} -> {}{statics}",
-            route.hosts.join(", "),
+            if plan.behind_proxy {
+                "every host".to_owned()
+            } else {
+                route.hosts.join(", ")
+            },
             ups.join(", ")
         );
     }
@@ -123,6 +127,8 @@ fn describe(plan: &EdgePlan, source: &Path) -> String {
 #[derive(Debug)]
 pub struct ServeEdge {
     pub edge: Arc<Edge>,
+    /// Where the app must listen when the edge took its address (`"behindProxy"`).
+    pub app: Option<SocketAddr>,
     stop: watch::Sender<bool>,
     tasks: Vec<JoinHandle<()>>,
 }
@@ -157,9 +163,20 @@ pub fn start_for_serve(
     let Some(raw) = raw else {
         return Ok(None);
     };
-    let upstream = loopback_upstream(host, port);
-    let plan = plan_project_edge(raw, project_dir, &upstream)
-        .map_err(|why| edge_error("edge_config_invalid", why))?;
+    let invalid = |why: String| edge_error("edge_config_invalid", why);
+    let mut plan =
+        plan_project_edge(raw, project_dir, &loopback_upstream(host, port)).map_err(invalid)?;
+    let mut app = None;
+    if plan.behind_proxy {
+        let address = format!("{host}:{port}");
+        let taken = address
+            .parse()
+            .map_err(|_| invalid(format!("behindProxy: --host {host:?} is not an IP address")))?;
+        let free = free_loopback().map_err(|e| edge_error("edge_bind_failed", e.to_string()))?;
+        plan = plan_project_edge(raw, project_dir, &free.to_string()).map_err(invalid)?;
+        plan.http = Some(taken);
+        app = Some(free);
+    }
     let edge = Edge::new(
         plan.clone(),
         EdgeMode::Serve,
@@ -171,7 +188,17 @@ pub fn start_for_serve(
         .listen(&rx)
         .map_err(|why| edge_error("edge_bind_failed", why))?;
     eprint!("{}", describe(&plan, &project_dir.join("blok.json")));
-    Ok(Some(ServeEdge { edge, stop, tasks }))
+    Ok(Some(ServeEdge {
+        edge,
+        app,
+        stop,
+        tasks,
+    }))
+}
+
+/// A loopback port nothing listens on now.
+fn free_loopback() -> std::io::Result<SocketAddr> {
+    std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr()
 }
 
 #[async_trait::async_trait]

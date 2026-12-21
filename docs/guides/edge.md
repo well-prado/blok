@@ -30,7 +30,7 @@ backup and restore, a renewal that fails) is in the [runbook](../runbooks/edge.m
 
 | Key | Meaning |
 | --- | --- |
-| `domains` | The hostnames the app answers (exact names). Required. |
+| `domains` | The hostnames the app answers (exact names). Required, except [behind a proxy](#behind-a-proxy-that-terminates-tls). |
 | `certs` | Certificates from files, paths relative to `blok.json`. Each is served for its own DNS names (subjectAltName) unless it lists `hosts`. |
 | `acme` | `{ "email", "directory"?, "storage"?, "caRoots"? }`: certificates from an ACME CA (see [ACME](#acme)). |
 | `static` | `{ "dir" }`: files a `GET`/`HEAD` gets from the edge before the app is asked. |
@@ -57,6 +57,23 @@ Studio has an **Edge** page (`/__blok/api/edge`): the routes, whether each upstr
 (and whether the proxy is resting it after a refused connection), each certificate's hosts and
 expiry (flagged under 21 days), ACME, and the last configuration it refused. Without an `edge`
 section the page says the edge is off.
+
+### Behind a proxy that terminates TLS
+
+On BLOK Cloud, or behind any load balancer that has the certificates, the edge needs no domains:
+
+```json
+{ "edge": { "behindProxy": true, "drainTimeout": "20s" } }
+```
+
+It listens on `serve`'s own `--host` and `--port` over plain HTTP, answers every host (a platform's
+health checks use the container's address), and the app moves to a free port on loopback. The
+`X-Forwarded-*` headers the proxy sent reach the app as they came, so make sure only that proxy can
+reach the port: `BLOK_ORIGIN_SECRET` still refuses a request without the secret. `static`,
+`maxRequestBody`, `compress` and `drainTimeout` work as above; `domains`, `certs`, `acme` and the ports
+belong to the proxy in front, and `blokctl check` refuses them here.
+
+On SIGTERM the edge drains first and the app keeps answering it until then, in both forms.
 
 ## Several apps: `blokctl edge`
 

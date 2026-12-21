@@ -282,6 +282,10 @@
               ],
               "type": "object"
             },
+            "behindProxy": {
+              "description": "The app runs behind a proxy that terminates TLS and sets X-Forwarded-* (BLOK Cloud, a load balancer): the edge listens on serve's own host and port, over plain HTTP, for every host, and the app moves to a free loopback port. Only static, maxRequestBody, compress and drainTimeout go with it.",
+              "type": "boolean"
+            },
             "certs": {
               "description": "Certificates from files; the edge reloads them when they change.",
               "items": {
@@ -317,7 +321,7 @@
               "type": "boolean"
             },
             "domains": {
-              "description": "The hostnames the app answers.",
+              "description": "The hostnames the app answers. Required unless behindProxy is true.",
               "items": {
                 "type": "string"
               },
@@ -364,9 +368,6 @@
               "type": "object"
             }
           },
-          "required": [
-            "domains"
-          ],
           "type": "object"
         },
         "env": {
