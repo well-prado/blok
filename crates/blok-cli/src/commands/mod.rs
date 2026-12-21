@@ -30,6 +30,8 @@ pub mod node_test;
 pub mod obs;
 pub mod obs_templates;
 pub mod prove;
+pub mod reference;
+pub mod reference_schema;
 pub(crate) mod release_notes;
 pub(crate) mod retention;
 pub mod reuse;
