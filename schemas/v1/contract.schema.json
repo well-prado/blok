@@ -75,6 +75,11 @@
       "description": "false marks a contract whose handler is not written yet (true when absent).",
       "type": "boolean"
     },
+    "implements": {
+      "description": "The family interface this node provides (email/send@1; ADR 0045): blokctl check checks the node fits it, and blok.json providers can point a step naming the interface at this node.",
+      "pattern": "^[a-z0-9-]+/[a-z0-9-]+@[0-9]+$",
+      "type": "string"
+    },
     "input": {
       "description": "What the node takes; a call with an input it refuses fails with invalid_input before the handler runs. A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder.",
       "type": "object"

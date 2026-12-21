@@ -37,6 +37,7 @@ fn contract_basics() -> Value {
         "errorMeanings": map_of(json!({ "type": "string" }), "An error code to what it means; a code here counts as declared."),
         "effects": strings("What the node changes outside its output: db (the project database), db.read (reads it only), http, http.read, network, network.read, email, payment, money, ... A node with no effect may run again when a crashed run is replayed; a step whose node has an effect other than db.read makes its run durable."),
         "retryable": strings("Declared errors that mean nothing was done (an outage, a rate limit): a durable run retries the step on them with backoff; every other declared error fails it at once."),
+        "implements": { "type": "string", "pattern": "^[a-z0-9-]+/[a-z0-9-]+@[0-9]+$", "description": "The family interface this node provides (email/send@1; ADR 0045): blokctl check checks the node fits it, and blok.json providers can point a step naming the interface at this node." },
         "retries": { "type": "integer", "minimum": 0, "description": "A durable run tries a step that fails with a retryable error up to retries + 1 times (5 when 0)." },
         "idempotent": boolean("Calling the node again with the same input changes nothing more."),
         "timeoutMs": { "type": "integer", "minimum": 0, "description": "How long a call may take, in milliseconds, before it fails with timeout." },
