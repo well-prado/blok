@@ -140,6 +140,8 @@ pub(crate) struct ServeApp {
     pub streams: Arc<dyn SqlGateway>,
     /// The rules BLOK evaluates (`obs add alerting --backend blok`).
     pub alerting: Option<Alerting>,
+    /// Turns true once the edge in front has drained: the app takes its requests until then.
+    pub front_drained: Option<tokio::sync::watch::Receiver<bool>>,
 }
 
 impl From<BuiltServerBundle> for ServeApp {
@@ -153,6 +155,7 @@ impl From<BuiltServerBundle> for ServeApp {
             marks: bundle.marks,
             streams: bundle.streams,
             alerting: None,
+            front_drained: None,
         }
     }
 }
@@ -532,9 +535,14 @@ pub async fn cmd_serve(
     if ssr.is_some() {
         super::client::wait_ssr(&project_dir.join("public")).await;
     }
+    let (host, port) = edge.as_ref().and_then(|e| e.app).map_or_else(
+        || (opts.host.clone(), opts.port),
+        |app| (app.ip().to_string(), app.port()),
+    );
+    app.front_drained = edge.as_ref().map(|e| e.drained.clone());
     let out = run_http_server(
-        &opts.host,
-        opts.port,
+        &host,
+        port,
         "production",
         &store_label,
         opts.enable_studio,
@@ -568,7 +576,7 @@ fn serve_parts(
     opts: &ServeOptions,
     stores: ServerStores,
     surface: Surface,
-) -> Result<(ServerParts, Option<tokio::task::JoinHandle<()>>), BlokError> {
+) -> Result<(ServerParts, Option<Front>), BlokError> {
     let edge =
         super::edge::start_for_serve(project_dir, project.edge.as_ref(), &opts.host, opts.port)?;
     let mut parts = ServerParts::new(
@@ -583,17 +591,31 @@ fn serve_parts(
     Ok((parts, edge.map(stop_edge_on_signal)))
 }
 
-/// The edge in front of `serve` stops accepting on the same signal as the app, then drains.
-fn stop_edge_on_signal(edge: super::edge::ServeEdge) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        shutdown_signal().await;
-        edge.stop().await;
-    })
+/// The edge running in front of `serve`.
+struct Front {
+    /// Where the app listens instead of `--host` and `--port`, which the edge took.
+    app: Option<std::net::SocketAddr>,
+    drained: tokio::sync::watch::Receiver<bool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+/// On the stop signal the edge stops accepting and drains; the app serves until it has.
+fn stop_edge_on_signal(edge: super::edge::ServeEdge) -> Front {
+    let (tx, drained) = tokio::sync::watch::channel(false);
+    Front {
+        app: edge.app,
+        drained,
+        task: tokio::spawn(async move {
+            shutdown_signal().await;
+            edge.stop().await;
+            let _ = tx.send(true);
+        }),
+    }
 }
 
 /// Waits for the edge's drain after a clean stop; stops it at once when the app failed.
-async fn finish_edge(edge: Option<tokio::task::JoinHandle<()>>, clean: bool) {
-    match edge {
+async fn finish_edge(edge: Option<Front>, clean: bool) {
+    match edge.map(|e| e.task) {
         Some(task) if clean => {
             let _ = task.await;
         }
@@ -999,6 +1021,7 @@ async fn run_http_server(
     .with_graceful_shutdown(async move {
         shutdown_signal().await;
         let _ = shutdown_tx.send(true);
+        wait_drained(app.front_drained).await;
     })
     .await
     .map_err(|e| BlokError::unexpected(format!("server exited: {e}"), "cli.serve"))?;
@@ -1043,6 +1066,13 @@ fn alert_loop(alerting: Alerting, app: &ServeApp) -> Result<AlertLoop, BlokError
         engine: Arc::clone(&app.engine),
         owner: worker_id("blok-alerts"),
     })
+}
+
+/// Waits until the edge in front has drained, when there is one.
+async fn wait_drained(front: Option<tokio::sync::watch::Receiver<bool>>) {
+    if let Some(mut drained) = front {
+        let _ = drained.wait_for(|done| *done).await;
+    }
 }
 
 pub(crate) async fn shutdown_signal() {

@@ -115,7 +115,8 @@ pub(crate) fn project_edge() -> Value {
     closed(
         "BLOK's edge in front of this app (plan P1-7): blokctl serve listens on :443 and :80 for these domains, terminates TLS and proxies to the app's own listener on loopback; :80 redirects to https except /.well-known/acme-challenge/. Studio shows it at /__blok/api/edge.",
         json!({
-            "domains": strings("The hostnames the app answers."),
+            "domains": strings("The hostnames the app answers. Required unless behindProxy is true."),
+            "behindProxy": { "type": "boolean", "description": "The app runs behind a proxy that terminates TLS and sets X-Forwarded-* (BLOK Cloud, a load balancer): the edge listens on serve's own host and port, over plain HTTP, for every host, and the app moves to a free loopback port. Only static, maxRequestBody, compress and drainTimeout go with it." },
             "listen": string("The address the edge listens on (0.0.0.0 when absent)."),
             "httpsPort": { "type": "integer", "minimum": 0, "maximum": 65535, "description": "The TLS port (443 when absent)." },
             "httpPort": { "type": "integer", "minimum": 0, "maximum": 65535, "description": "The plain port that redirects to https (80 when absent)." },
@@ -126,6 +127,6 @@ pub(crate) fn project_edge() -> Value {
             "compress": compress(),
             "drainTimeout": duration("How long a stopping edge lets requests in flight finish: 30s when absent.")
         }),
-        &["domains"],
+        &[],
     )
 }

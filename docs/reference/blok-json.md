@@ -27,12 +27,13 @@ The project's manifest at its root: its name, the BLOK release it is on, its run
 | `edge.acme.directory` | string |  | The CA's directory URL: Let's Encrypt's production one when absent. |
 | `edge.acme.email` | string | yes | The account's contact email. |
 | `edge.acme.storage` | string |  | Where the account key and issued certificates are kept (written and fsynced before use, keys 0600): .blok/edge/acme when absent, relative to the working directory. |
+| `edge.behindProxy` | boolean |  | The app runs behind a proxy that terminates TLS and sets X-Forwarded-* (BLOK Cloud, a load balancer): the edge listens on serve's own host and port, over plain HTTP, for every host, and the app moves to a free loopback port. Only static, maxRequestBody, compress and drainTimeout go with it. |
 | `edge.certs` | array of object |  | Certificates from files; the edge reloads them when they change. |
 | `edge.certs[].cert` | string | yes | The PEM chain, leaf first (fullchain.pem), relative to the file that names it. |
 | `edge.certs[].hosts` | array of string |  | The hostnames it is served for: the certificate's own DNS names when absent. |
 | `edge.certs[].key` | string | yes | The PEM private key; readable by its owner only (0600). |
 | `edge.compress` | boolean |  | gzip or brotli by Accept-Encoding for text-like responses of 512 bytes or more, from the folder and from the upstreams (true when absent). Never one already encoded, text/event-stream, a 206 or Cache-Control: no-transform. |
-| `edge.domains` | array of string | yes | The hostnames the app answers. |
+| `edge.domains` | array of string |  | The hostnames the app answers. Required unless behindProxy is true. |
 | `edge.drainTimeout` | string |  | How long a stopping edge lets requests in flight finish: 30s when absent. Pattern: `^\s*[0-9]+\s*(ms\|s\|m\|h\|d)\s*$`. |
 | `edge.httpPort` | integer |  | The plain port that redirects to https (80 when absent). |
 | `edge.httpsPort` | integer |  | The TLS port (443 when absent). |

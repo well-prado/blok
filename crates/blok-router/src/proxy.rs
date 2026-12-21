@@ -48,6 +48,9 @@ pub struct ProxyConfig {
     /// Peers whose `X-Forwarded-For` chain is kept (a load balancer in front); every other
     /// peer's is replaced by its own address.
     pub trusted_proxies: Vec<IpAddr>,
+    /// Every request comes through a proxy that terminates TLS and sets `X-Forwarded-*` (a cloud's
+    /// ingress): what it sent goes upstream unchanged. Off, a caller could forge its address.
+    pub behind_proxy: bool,
 }
 
 impl Default for ProxyConfig {
@@ -59,6 +62,7 @@ impl Default for ProxyConfig {
             response_timeout: Duration::from_mins(1),
             unhealthy_for: Duration::from_secs(5),
             trusted_proxies: Vec::new(),
+            behind_proxy: false,
         }
     }
 }
@@ -242,6 +246,7 @@ impl Proxy {
         let fwd = Forwarded {
             peer: peer.ip(),
             trusted: self.inner.config.trusted_proxies.contains(&peer.ip()),
+            keep: self.inner.config.behind_proxy,
             proto: match scheme {
                 Scheme::Plain => &self.inner.config.scheme,
                 Scheme::Tls => "https",

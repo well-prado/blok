@@ -55,6 +55,7 @@ impl Edge {
                 "http": plan.http.map(|a| a.to_string()),
                 "admin": plan.admin.as_ref().map(ToString::to_string),
             },
+            "behindProxy": plan.behind_proxy,
             "drainTimeoutMs": u64::try_from(plan.drain.as_millis()).unwrap_or(u64::MAX),
             "routes": routes,
             "certificates": certificates,
