@@ -14,6 +14,8 @@ use tokio::sync::watch;
 pub struct Wakeups {
     runs: watch::Sender<u64>,
     queues: watch::Sender<u64>,
+    /// A record was appended to a stream (CLOUD-8).
+    streams: watch::Sender<u64>,
     /// `BLOK_PUSH_WAKE=0` turns wake-ups off (the loops only poll), to measure the difference.
     on: bool,
 }
@@ -23,6 +25,7 @@ impl Wakeups {
         Self {
             runs: watch::Sender::new(0),
             queues: watch::Sender::new(0),
+            streams: watch::Sender::new(0),
             on: std::env::var("BLOK_PUSH_WAKE").map_or(true, |v| v.trim() != "0"),
         }
     }
@@ -46,14 +49,24 @@ impl Wakeups {
         }
     }
 
-    /// What a `NOTIFY blok_wake` payload names: `runs` or `queue` (anything else wakes both).
+    /// A record may be waiting on a stream.
+    pub fn wake_streams(&self) {
+        if self.on {
+            self.streams.send_modify(|n| *n = n.wrapping_add(1));
+        }
+    }
+
+    /// What a `NOTIFY blok_wake` payload names: `runs`, `queue` or `streams` (anything else
+    /// wakes all of them).
     pub fn wake(&self, topic: &str) {
         match topic {
             "runs" => self.wake_runs(),
             "queue" => self.wake_queues(),
+            "streams" => self.wake_streams(),
             _ => {
                 self.wake_runs();
                 self.wake_queues();
+                self.wake_streams();
             }
         }
     }
@@ -66,6 +79,11 @@ impl Wakeups {
     /// Changes each time a job may be waiting.
     pub fn queues(&self) -> watch::Receiver<u64> {
         self.queues.subscribe()
+    }
+
+    /// Changes each time a record may be waiting on a stream.
+    pub fn streams(&self) -> watch::Receiver<u64> {
+        self.streams.subscribe()
     }
 }
 

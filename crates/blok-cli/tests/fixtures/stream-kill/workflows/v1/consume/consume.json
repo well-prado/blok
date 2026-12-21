@@ -1,0 +1,11 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "consume",
+  "version": "1.0.0",
+  "description": "Runs the slow node once per record of the stream events, as the group counter.",
+  "trigger": { "stream": { "name": "events", "group": "counter" } },
+  "steps": [
+    { "name": "slow", "node": "stream/slow@1", "inputs": { "offset": "${request.params.offset}", "n": "${request.body.n}" } }
+  ],
+  "result": { "ok": "${slow.ok}" }
+}

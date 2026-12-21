@@ -34,6 +34,7 @@ blok-server (Rust Axum) → /__blok/health          → Studio health & engine m
                         → /__blok/runs/:id        → useRunDetail(id) + /__blok/runs/:id/spans + /replay
                         → /__blok/metrics         → Aggregated run metrics
                         → /__blok/runtimes        → Pluggable host runtime readiness
+                        → /__blok/api/queues      → Queues page: depth, in flight, rate (traces), dead letters + retry (DispatchStore)
                         → /__blok/{saved-filters,webhooks,dashboards} → StudioMetadataStore CRUD
 ```
                  → /__blok/runs/:id/stream → useGlobalStream() (SSE)

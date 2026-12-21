@@ -38,6 +38,8 @@ pub struct RuntimeProfile {
     /// The shortest gap between two runs of any cron, in seconds (none without crons).
     pub min_cron_interval_seconds: Option<i64>,
     pub queues: Vec<String>,
+    /// The streams a `stream` trigger reads (CLOUD-8): their workers poll, like a queue's.
+    pub streams: Vec<String>,
     /// Some workflow waits for a signal or a timer (durable `wait`).
     pub waits: bool,
     /// The app publishes or subscribes to realtime channels (`/__blok/realtime`).
@@ -55,6 +57,7 @@ pub struct Triggers {
     pub http: usize,
     pub cron: usize,
     pub queue: usize,
+    pub stream: usize,
     pub mcp: usize,
 }
 
@@ -74,6 +77,7 @@ pub fn profile(project_dir: &Path, loaded: &LoadedProject) -> RuntimeProfile {
         ..RuntimeProfile::default()
     };
     let mut queues = BTreeSet::new();
+    let mut streams = BTreeSet::new();
     for (id, wf) in &loaded.workflows {
         let mut nodes = BTreeSet::new();
         let waits = walk(&wf.steps, &mut nodes);
@@ -94,6 +98,10 @@ pub fn profile(project_dir: &Path, loaded: &LoadedProject) -> RuntimeProfile {
             out.triggers.queue += 1;
             queues.insert(queue.name.clone());
         }
+        if let Some(stream) = &trigger.stream {
+            out.triggers.stream += 1;
+            streams.insert(stream.name.clone());
+        }
         out.triggers.mcp += usize::from(trigger.mcp.is_some());
         if let Some(http) = &trigger.http {
             out.triggers.http += 1;
@@ -109,6 +117,7 @@ pub fn profile(project_dir: &Path, loaded: &LoadedProject) -> RuntimeProfile {
         }
     }
     out.queues = queues.into_iter().collect();
+    out.streams = streams.into_iter().collect();
     out.runtimes = BlokProjectConfig::load(project_dir)
         .map(|p| p.runtimes.enabled.into_keys().collect())
         .unwrap_or_default();
