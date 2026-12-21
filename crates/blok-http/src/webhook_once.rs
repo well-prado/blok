@@ -40,6 +40,7 @@ pub(crate) fn delivery<'a>(
         SignatureScheme::Standard => first("webhook-id").map(|id| format!("id:{id}")),
         SignatureScheme::Github => first("x-github-delivery").map(|id| format!("id:{id}")),
         SignatureScheme::Stripe => first("stripe-signature").map(digest),
+        SignatureScheme::Blok => first("x-blok-delivery").map(|id| format!("id:{id}")),
         SignatureScheme::Hmac => sig
             .header
             .as_deref()

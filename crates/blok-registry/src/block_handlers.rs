@@ -492,35 +492,6 @@ export default async function execute(input, ctx) {
 }
 "#;
 
-pub(crate) const STORAGE_PRESIGN_HANDLER: &str = r#"// Official @blok/storage presigned upload URL generator (adapter: {{ADAPTER}}).
-// Prevents path traversal and signs short-lived URLs with HMAC-SHA256 using the `storage` connection.
-import { createHmac } from "node:crypto";
-
-export default async function execute(input, ctx) {
-  const rawKey = String(input.key || "").trim();
-  if (!rawKey || rawKey.startsWith("/") || rawKey.includes("..") || rawKey.includes("\0")) {
-    const err = new Error("Invalid object storage key.");
-    err.code = "invalid_input";
-    throw err;
-  }
-  const expiresInSec = 900;
-  const expiresAt = Math.floor(Date.now() / 1000) + expiresInSec;
-  const contentType = String(input.contentType || "application/octet-stream");
-  const endpoint = (ctx?.connections?.storage?.endpoint || "https://storage.local/{{ADAPTER}}").replace(/\/+$/, "");
-  const secret = ctx?.connections?.storage?.secret;
-  if (!secret) {
-    throw new Error("The storage connection has no `secret` field. Run: blokctl connection add {{ADAPTER}} --name storage --field secret=<signing key>");
-  }
-  const canonical = `PUT\n${rawKey}\n${contentType}\n${expiresAt}`;
-  const sig = createHmac("sha256", secret).update(canonical).digest("hex");
-  const encodedKey = rawKey.split("/").map(encodeURIComponent).join("/");
-  return {
-    uploadUrl: `${endpoint}/${encodedKey}?expires=${expiresAt}&contentType=${encodeURIComponent(contentType)}&sig=${sig}`,
-    expiresInSec,
-  };
-}
-"#;
-
 pub(crate) const QUEUE_ENQUEUE_HANDLER: &str = r#"// Official @blok/queue durable job producer (adapter: {{ADAPTER}}).
 // Inserts jobs directly into Blok 3's canonical `blok_dispatch` table so `blokctl serve --workers`
 // claims and executes them durably with retries and concurrency leases.
