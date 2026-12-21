@@ -20,6 +20,28 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `BLOK_DB_POOL_MAX` instead of a quarter, so a replica opens up to 2.5 times that number (3 with
   busy queues, as before).
 
+### Fixed
+
+- **A list field sent as `null` stays `null` (BLOK-221).** A body or query field whose schema is
+  `["array", "null"]` became `[null]` and the request was refused with 422.
+
+### Added
+
+- **An app keeps its own metrics, logs and alerts (CLOUD-200, ADR 0031 addendum).** `blokctl obs add
+  metrics --backend blok` makes `blokctl serve` and `dev` scrape themselves every 15 s into
+  `blok-tsdb`, and `obs add logging --backend blok` keeps the server's lines and what handlers print
+  in `blok-logs`, both in `.blok/observability/` (`BLOK_OBSERVABILITY_DIR` puts them on a volume), so
+  Studio's dashboards and log panels work with no Prometheus or Loki. Under `--workers` the replica
+  holding a lease evaluates `alerts/rules.json` over its metrics and starts the notify workflow for
+  each alert. New Studio API: `GET /__blok/api/metrics/query[_range]`, `/logs/search`, `/alerts` and
+  `/alerts/silences` (list, create, end). Without `--backend` nothing changes. Each replica keeps its
+  own series and lines ([guide](docs/guides/own-observability.md)).
+- **`and`, `or` and `unless` in `blok-promql` (CLOUD-200)**, equal to Prometheus 3.5.0's on 1,961
+  evaluations; the default `BlokWorkflowErrorRate` rule needs `and`.
+- **Revoke a JWT before it expires (BLOK-222).** `jwt/revoke@1` takes a token's `jti`, or the token itself,
+  and every route with `auth` refuses it from then on, on every replica. Apps that do not use the node
+  look nothing up.
+
 ## [3.0.0-beta.12] — 2026-12-21
 
 BLOK's own edge (`blokctl edge`, `blok.json` `"edge"`: TLS, ACME, routes by host), `ctx.kv`, streams and
@@ -87,9 +109,6 @@ refuses mistakes it used to miss.
 
 ### Added
 
-- **Revoke a JWT before it expires (BLOK-222).** `jwt/revoke@1` takes a token's `jti`, or the token itself,
-  and every route with `auth` refuses it from then on, on every replica. Apps that do not use the node
-  look nothing up.
 - **Guide: one Linux server (BLOK-43).** `docs/guides/vps.md` takes an app from a clean Ubuntu or
   Debian to HTTPS with Postgres, a `systemd` service that restarts it, and a nightly backup that is
   restored; CI runs every step on a fresh Ubuntu. The docs site now also serves the edge, OpenID
