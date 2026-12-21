@@ -141,6 +141,9 @@ const AUTH_FILES: &[(&str, &str)] = auth_files![
     "nodes/v1/auth/verify-credentials/verify-credentials.contract.json",
     "nodes/v1/auth/verify-credentials/verify-credentials.mjs",
     "nodes/v1/auth/verify-credentials/verify-credentials.test.json",
+    "nodes/v2/auth/verify-credentials/verify-credentials.contract.json",
+    "nodes/v2/auth/verify-credentials/verify-credentials.mjs",
+    "nodes/v2/auth/verify-credentials/verify-credentials.test.json",
     "nodes/v1/auth/refresh/refresh.contract.json",
     "nodes/v1/auth/refresh/refresh.mjs",
     "nodes/v1/auth/refresh/refresh.test.json",
@@ -287,12 +290,6 @@ fn auth_memory_files() -> Vec<(&'static str, &'static str)> {
             AUTH_REFRESH_WORKFLOW,
         ),
         ("workflows/v1/auth/me/me.json", AUTH_ME_WORKFLOW),
-        // `memory` keeps its own SQLite file: no migration.
-        ("migrations/blok_auth.sql", ""),
-        ("migrations/blok_auth_3.sql", ""),
-        ("migrations/blok_auth_3_1.sql", ""),
-        ("migrations/blok_auth_3_2.sql", ""),
-        ("migrations/blok_auth_3_3.sql", ""),
     ];
     let memory: &[(&str, &str)] = auth_files![
         "memory/nodes/v1/auth/issue-session/issue-session.contract.json",
@@ -304,8 +301,22 @@ fn auth_memory_files() -> Vec<(&'static str, &'static str)> {
             .iter()
             .map(|(p, c)| (p.trim_start_matches("memory/"), *c)),
     );
+    files.extend(AUTH_MEMORY_EMPTY.iter().map(|p| (*p, "")));
     files
 }
+
+/// Files the `sql` adapter ejects that `memory` leaves empty: it has no two-factor sign-in (its
+/// login calls auth/verify-credentials@1) and keeps its own SQLite file (no migration).
+const AUTH_MEMORY_EMPTY: &[&str] = &[
+    "nodes/v2/auth/verify-credentials/verify-credentials.contract.json",
+    "nodes/v2/auth/verify-credentials/verify-credentials.mjs",
+    "nodes/v2/auth/verify-credentials/verify-credentials.test.json",
+    "migrations/blok_auth.sql",
+    "migrations/blok_auth_3.sql",
+    "migrations/blok_auth_3_1.sql",
+    "migrations/blok_auth_3_2.sql",
+    "migrations/blok_auth_3_3.sql",
+];
 
 fn auth_block_template(version: &str) -> BlockTemplate {
     data_block(
@@ -1437,14 +1448,25 @@ mod tests {
     fn auth_login_refuses_unknown_users_unless_signup_is_enabled() {
         let auth = find_builtin_block("@blok/auth").unwrap();
         for adapter in &auth.supported_adapters {
+            // Sign-in asks for the second factor (@2) where there is one; `memory` has none.
+            let login_node = if adapter == "memory" {
+                "auth/verify-credentials@1"
+            } else {
+                "auth/verify-credentials@2"
+            };
             let login_step = workflow_steps(&auth, adapter)
                 .into_iter()
-                .find(|s| s["node"] == "auth/verify-credentials@1")
+                .find(|s| s["node"] == login_node)
                 .unwrap();
             assert_eq!(login_step["inputs"]["allowSignup"], Value::Bool(false));
-            let handler = file(&auth, adapter, "verify-credentials.mjs");
-            assert!(handler.contains("if (!row && input.allowSignup === true)"));
+            let handler = file(
+                &auth,
+                adapter,
+                "v1/auth/verify-credentials/verify-credentials.mjs",
+            );
             let lib = file(&auth, adapter, "lib/lib.mjs");
+            let signs_up = "if (!row && input.allowSignup === true)";
+            assert!(handler.contains(signs_up) || lib.contains(signs_up));
             let inserts = |code: &str| code.matches("INSERT INTO blok_auth_users").count();
             // `memory` inserts itself; the project-database adapters through the module's createUser.
             assert_eq!(
