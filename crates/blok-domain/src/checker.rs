@@ -474,6 +474,34 @@ impl<'a> WorkflowChecker<'a> {
 
         self.check_http_trigger();
         self.check_non_http_triggers();
+        self.check_verify(lookup);
+    }
+
+    /// `auth.verify` names a node that takes a credential, only reads, and names the caller.
+    fn check_verify<F: Fn(&str) -> Option<NodeShape>>(&mut self, lookup: &F) {
+        let trigger = self.workflow.trigger.as_ref();
+        let policies = [
+            trigger.and_then(|t| t.http.as_ref()?.auth.as_ref()),
+            trigger.and_then(|t| t.mcp.as_ref()?.auth.as_ref()),
+        ];
+        for policy in policies.into_iter().flatten() {
+            let Some(node) = &policy.verify else {
+                continue;
+            };
+            if policy.mode == AuthMode::Public {
+                self.problems.push(format!(
+                    "auth.verify \"{node}\" never runs: auth.mode is public. Set it to \"required\" or \"optional\"."
+                ));
+            }
+            let why = lookup(node).map_or_else(
+                || Some("is not a known node".to_owned()),
+                |shape| unfit_verifier(&shape),
+            );
+            if let Some(why) = why {
+                self.problems
+                    .push(format!("auth.verify: \"{node}\" {why}."));
+            }
+        }
     }
 
     fn auth_mode(&self) -> AuthMode {
@@ -498,12 +526,18 @@ impl<'a> WorkflowChecker<'a> {
         for entry in entries {
             match entry {
                 Entry::Conditions { conditions } => {
+                    // One branch runs, so two of them may use the same name (CORE-28).
+                    let before = self.names.clone();
+                    let mut all = before.clone();
                     for branch in conditions {
                         let steps = match branch {
                             Branch::If { steps, .. } | Branch::Else { steps } => steps,
                         };
+                        self.names.clone_from(&before);
                         self.collect_names(steps);
+                        all.append(&mut self.names);
                     }
+                    self.names = all;
                 }
                 Entry::Parallel { parallel } => self.collect_names(parallel),
                 Entry::Transaction(tx) => self.collect_names(&tx.steps),
@@ -686,7 +720,11 @@ impl<'a> WorkflowChecker<'a> {
             let depth = self.context.len();
             self.context.extend(failed.iter().cloned());
             self.assume(guard);
+            // A branch's steps are read only inside it, so are their guards: another branch may
+            // use the same names.
+            let guards = self.guards.clone();
             ends.push(self.walk(steps, visible.clone(), false, counts, in_tx, lookup));
+            self.guards = guards;
             self.context.truncate(depth);
             if let Some(parsed) = guard.and_then(|c| parse_condition(c).ok()) {
                 failed.push(ConditionExpr::Not(Box::new(parsed)));
@@ -1075,6 +1113,9 @@ impl<'a> WorkflowChecker<'a> {
             let path = refs[0];
             let shape = self.shape_of(path, visible, at);
             self.note_request(path, expected, use_ctx.certain && use_ctx.required, at);
+            if use_ctx.certain {
+                self.close_request(path, expected);
+            }
             if !fits(shape.as_ref(), expected) {
                 let want = expected
                     .and_then(JsonSchema::single_type)
@@ -1278,6 +1319,25 @@ impl<'a> WorkflowChecker<'a> {
             cursor.schema_type = Some(SchemaType::Single(t.to_owned()));
         }
         merge_schema_details(cursor, &from);
+    }
+
+    /// A part of the request handed whole to a closed input takes that input's fields only: a
+    /// caller that knows it sends another one (a parent workflow, CORE-46) is told so by the
+    /// check, not by a failed run.
+    fn close_request(&mut self, target: &[String], expected: Option<&JsonSchema>) {
+        if target.first().map(String::as_str) != Some("request")
+            || !expected.is_some_and(JsonSchema::is_closed)
+        {
+            return;
+        }
+        let mut cursor = &mut self.request;
+        for field in target.iter().skip(1) {
+            let Some(next) = cursor.properties.as_mut().and_then(|p| p.get_mut(field)) else {
+                return;
+            };
+            cursor = next;
+        }
+        cursor.additional_properties = Some(crate::schema::AdditionalProperties::Bool(false));
     }
 
     /// `${request.ip}` is the caller's address as text (an http route's peer, or the entry a
@@ -1723,38 +1783,9 @@ fn misfit(
         });
     }
     if let (Some(src), Some(dst)) = (from.as_kind("object"), into.as_kind("object"))
-        && let (Some(s_props), Some(d_props)) = (&src.properties, &dst.properties)
+        && let Some(why) = misfit_fields(src, dst, where_path)
     {
-        for (key, wanted) in d_props {
-            let path = if where_path.is_empty() {
-                key.clone()
-            } else {
-                format!("{where_path}.{key}")
-            };
-            let needed = dst.required.as_ref().is_some_and(|r| r.contains(key));
-            let Some(src_field) = s_props.get(key) else {
-                if needed
-                    && matches!(
-                        src.additional_properties,
-                        Some(crate::schema::AdditionalProperties::Bool(false))
-                    )
-                {
-                    let it = if where_path.is_empty() {
-                        "it"
-                    } else {
-                        where_path
-                    };
-                    return Some(format!("{it} has no \"{key}\""));
-                }
-                continue;
-            };
-            if needed && !src.required.as_ref().is_some_and(|r| r.contains(key)) {
-                return Some(format!("{path} may be missing"));
-            }
-            if let Some(deeper) = misfit(Some(src_field), Some(wanted), &path) {
-                return Some(deeper);
-            }
-        }
+        return Some(why);
     }
     if let (Some(src), Some(dst)) = (from.as_kind("array"), into.as_kind("array"))
         && let (Some(s_items), Some(d_items)) = (&src.items, &dst.items)
@@ -1762,6 +1793,102 @@ fn misfit(
         return misfit(Some(s_items), Some(d_items), &format!("{where_path}[]"));
     }
     None
+}
+
+/// Effects a credential check may have: it runs on every call, before the run and outside its
+/// journal, so it changes nothing that must not be lost or repeated.
+const VERIFY_EFFECTS: [&str; 5] = [
+    crate::DB_READ,
+    crate::DB_TOUCH,
+    crate::KV_READ,
+    "http.read",
+    "network.read",
+];
+
+/// Why a node cannot be an `auth.verify`, if it cannot.
+fn unfit_verifier(shape: &NodeShape) -> Option<String> {
+    let text = JsonSchema::kind("string");
+    let given = JsonSchema::object(
+        BTreeMap::from([("credential".to_owned(), text.clone())]),
+        vec!["credential".to_owned()],
+    )
+    .closed();
+    if let Some(why) = misfit(Some(&given), shape.input.as_ref(), "") {
+        return Some(format!(
+            "is called with {{ credential }}, and its input does not take that: {why}"
+        ));
+    }
+    let subject = shape.output.as_ref().is_some_and(|out| {
+        out.required.iter().flatten().any(|key| key == "subject")
+            && out
+                .properties
+                .as_ref()
+                .and_then(|p| p.get("subject"))
+                .and_then(JsonSchema::single_type)
+                == Some("string")
+    });
+    if !subject {
+        return Some("must return a required \"subject\" (string), the caller it found".to_owned());
+    }
+    if let Some(handle) = shape.connections.iter().find(|(_, c)| !c.optional) {
+        return Some(format!(
+            "needs the connection \"{}\", which a trigger cannot bind",
+            handle.0
+        ));
+    }
+    shape
+        .effects
+        .iter()
+        .find(|effect| !VERIFY_EFFECTS.contains(&effect.as_str()))
+        .map(|effect| {
+            format!(
+                "declares the effect \"{effect}\"; a credential check may only read ({})",
+                VERIFY_EFFECTS.join(", ")
+            )
+        })
+}
+
+/// The first field of `src` that does not fit `dst`'s, is missing from it or is not taken by it.
+fn misfit_fields(src: &JsonSchema, dst: &JsonSchema, where_path: &str) -> Option<String> {
+    let (s_props, d_props) = (src.properties.as_ref()?, dst.properties.as_ref()?);
+    let it = if where_path.is_empty() {
+        "it"
+    } else {
+        where_path
+    };
+    for (key, wanted) in d_props {
+        let path = if where_path.is_empty() {
+            key.clone()
+        } else {
+            format!("{where_path}.{key}")
+        };
+        let needed = dst.required.as_ref().is_some_and(|r| r.contains(key));
+        let Some(src_field) = s_props.get(key) else {
+            if needed && src.is_closed() {
+                return Some(format!("{it} has no \"{key}\""));
+            }
+            continue;
+        };
+        if needed && !src.required.as_ref().is_some_and(|r| r.contains(key)) {
+            return Some(format!("{path} may be missing"));
+        }
+        if let Some(deeper) = misfit(Some(src_field), Some(wanted), &path) {
+            return Some(deeper);
+        }
+    }
+    refused_field(src, dst).map(|extra| format!("{it} has \"{extra}\", which is not taken there"))
+}
+
+/// A field `src` always has and the closed `dst` does not take: the call would fail each time.
+fn refused_field<'a>(src: &'a JsonSchema, dst: &JsonSchema) -> Option<&'a String> {
+    let known = dst.properties.as_ref()?;
+    if !dst.is_closed() || dst.any_of.is_some() || dst.one_of.is_some() || dst.all_of.is_some() {
+        return None;
+    }
+    src.required
+        .iter()
+        .flatten()
+        .find(|key| !known.contains_key(*key))
 }
 
 fn literal_shape(value: &Value) -> JsonSchema {

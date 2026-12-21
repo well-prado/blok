@@ -279,6 +279,12 @@ pub struct AuthPolicy {
     pub roles: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scopes: Vec<String>,
+    /// The app's own credential check (API keys): a node called with `{ credential }`, the
+    /// request's Bearer token, when the host's sign-in does not know it. Its output is the
+    /// principal (`subject`, and `tenantId`, `roles`, `scopes`, `claims`), set before the run and
+    /// before `rateLimit` and `idempotency`; an error it declares answers 401 with no run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify: Option<String>,
 }
 
 /// Execution telemetry span emitted for every node or workflow call (`PATTERN.md` step 8).

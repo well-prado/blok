@@ -53,7 +53,8 @@ pub(crate) fn auth() -> Value {
         json!({
             "mode": { "enum": ["required", "optional", "public"], "description": "public when absent." },
             "roles": strings("The caller needs one of these roles, else 403."),
-            "scopes": strings("The caller needs all of these scopes, else 403.")
+            "scopes": strings("The caller needs all of these scopes, else 403."),
+            "verify": string("A node that checks the app's own credentials (API keys): called with { credential }, the request's Bearer token, when the host's sign-in does not know it. Its output { subject, tenantId?, roles?, scopes?, claims? } is ${auth}, and rateLimit and idempotency count by that subject; an error it declares answers 401 before any run. Its effects may only read (db.read, db.touch, kv.read, http.read, network.read).")
         }),
         &[],
     )
@@ -62,11 +63,12 @@ pub(crate) fn auth() -> Value {
 /// At most so many calls per caller.
 pub(crate) fn rate_limit() -> Value {
     closed(
-        "At most limit calls per caller in each per window, on each replica (a burst of limit, refilled evenly); the next call gets 429 (ADR 0028).",
+        "At most limit calls per caller in each per window, on each replica unless shared (a burst of limit, refilled evenly); the next call gets 429 (ADR 0028).",
         json!({
             "limit": { "type": "integer", "minimum": 1, "description": "Calls per window." },
             "per": duration("The window (1m, 1h)."),
-            "by": { "enum": ["subject", "ip"], "description": "Whose calls count: the signed-in subject, or the caller's IP when anonymous (subject, the default), or always the IP." }
+            "by": { "enum": ["subject", "ip"], "description": "Whose calls count: the signed-in subject, or the caller's IP when anonymous (subject, the default), or always the IP." },
+            "shared": boolean("Count in the project database, so every replica shares one limit (a sliding window; one round trip per call). While the database does not answer, each replica counts alone.")
         }),
         &["limit", "per"],
     )

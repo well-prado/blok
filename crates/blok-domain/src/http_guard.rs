@@ -57,7 +57,14 @@ pub struct HttpRateLimit {
     pub per: String,
     #[serde(default)]
     pub by: RateLimitBy,
+    /// Count in the project database, so the limit holds for all replicas together, in a sliding
+    /// window; one database round trip per request.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
 }
+
+/// The longest window `limit/check@1` counts.
+const MAX_SHARED_MS: u64 = 31 * 24 * 3_600 * 1_000;
 
 impl HttpRateLimit {
     /// The window in milliseconds; an error for a zero limit or window.
@@ -65,7 +72,11 @@ impl HttpRateLimit {
         if self.limit == 0 {
             return Err("rateLimit.limit must be at least 1.".to_owned());
         }
-        positive(&self.per, "rateLimit.per")
+        let per = positive(&self.per, "rateLimit.per")?;
+        if self.shared && per > MAX_SHARED_MS {
+            return Err("rateLimit.per is at most 31d when the limit is shared.".to_owned());
+        }
+        Ok(per)
     }
 }
 

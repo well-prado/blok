@@ -221,3 +221,14 @@ those microseconds go is not located yet; a profile of the `on` server is the ne
 exporting only the traces the caller marks sampled (the `traceparent` flag) or a sampling ratio
 would cut the cost in proportion. p99 moved by under 0.3 ms in every window with the hand-written
 exporter.
+
+## Addendum: the app's own gauges (CORE-7, December 2026)
+
+`blok.json` `"observability": { "metrics": [{ "name": "payments_unknown", "query":
+"ops/unknown-payments", "help": ".." }] }` makes a gauge of `queries/ops/unknown-payments.sql`. It is one
+more collector: each scrape runs the queries on the read-only side of the project database, off the request
+path. The column `value` is the gauge and every other column a label; a query takes no parameters, gives at
+most 100 series and has 1.5 s. One that fails is left out of the scrape, logged when it starts failing, and
+shows as `blok_app_metric_up{metric=".."} 0`. Every replica exports the same numbers: aggregate them with
+`max`, never `sum`. `blokctl check` and the boot refuse an unknown query, a parameter, a repeated name and a
+name starting with `blok_`.

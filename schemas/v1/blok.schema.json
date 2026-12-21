@@ -238,6 +238,34 @@
             "blok"
           ]
         },
+        "metrics": {
+          "description": "The app's own gauges on GET /metrics (with the metrics module), read at each scrape.",
+          "items": {
+            "additionalProperties": false,
+            "description": "One gauge: the query runs read-only, its column value is the gauge, every other column a label (at most 100 rows, 1.5 s).",
+            "properties": {
+              "help": {
+                "description": "What the metric counts.",
+                "type": "string"
+              },
+              "name": {
+                "description": "The metric's name (payments_unknown), never starting with blok_.",
+                "pattern": "^[a-z_][a-z0-9_]*$",
+                "type": "string"
+              },
+              "query": {
+                "description": "The file in queries/ without .sql (ops/unknown-payments); it takes no :parameter.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "query"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
         "modules": {
           "description": "The modules added: metrics, logging, tracing, alerting, dashboards.",
           "items": {

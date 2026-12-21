@@ -659,6 +659,69 @@ async fn mail_tests_write_nothing_and_run_takes_the_body() {
     assert!(dir.join(format!(".blok/mail-outbox/{id}.eml")).is_file());
 }
 
+type Mails = std::sync::Arc<std::sync::Mutex<Vec<(Option<String>, Value)>>>;
+
+/// Resend as the block sees it: keeps each mail with its `Idempotency-Key`.
+async fn fake_resend() -> (String, Mails) {
+    let mails = Mails::default();
+    let seen = std::sync::Arc::clone(&mails);
+    let app = axum::Router::new().route(
+        "/emails",
+        axum::routing::post(
+            move |headers: axum::http::HeaderMap, axum::Json(mail): axum::Json<Value>| async move {
+                let key = headers
+                    .get("idempotency-key")
+                    .map(|k| k.to_str().unwrap().to_owned());
+                seen.lock().unwrap().push((key, mail));
+                axum::Json(serde_json::json!({ "id": "re_1" }))
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (url, mails)
+}
+
+/// CORE-31: the caller's own body, a text part, a reply address, and one key per step, so a run
+/// that sends again after a crash mails nobody twice.
+#[tokio::test]
+async fn mail_sends_the_callers_body_once_per_step() {
+    let (url, mails) = fake_resend().await;
+    let dir = app_with("mail-resend", &["@blok/mail", "--db", "resend"]).await;
+    let base = format!("baseUrl={url}/");
+    let connection = ["connection", "add", "resend", "--name", "mail"];
+    let fields = ["--field", "apiKey=re_test", "--field", base.as_str()];
+    cli(&dir, &[&connection[..], &fields[..]].concat())
+        .await
+        .unwrap();
+    cli(&dir, &["check"]).await.unwrap();
+
+    let input = r#"{"to":"ana@example.com","template":"receipt","subject":"Oi","html":"<b>Pago</b>","text":"Pago","replyTo":"loja@example.com"}"#;
+    let out = cli(
+        &dir,
+        &[
+            "run",
+            "workflows/mail/send@1",
+            "--input",
+            input,
+            "--run-id",
+            "run-7",
+        ],
+    )
+    .await
+    .unwrap();
+    assert!(out.contains("re_1"), "{out}");
+    let mails = mails.lock().unwrap().clone();
+    let (key, mail) = &mails[0];
+    assert_eq!(key.as_deref(), Some("run-7:mail"));
+    assert_eq!(mail["html"], "<b>Pago</b>");
+    assert_eq!(mail["text"], "Pago");
+    assert_eq!(mail["reply_to"], "loja@example.com");
+}
+
 /// Adds the `oidc` connection with `fields` and serves the app as `blokctl dev` does.
 async fn oidc_dev_app(dir: &Path, fields: &[String]) -> axum::Router {
     let mut args = vec!["connection", "add", "oidc", "--name", "oidc"];

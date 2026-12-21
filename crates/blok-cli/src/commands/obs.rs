@@ -4,6 +4,7 @@
 //! only the observability layers their app needs via `blokctl obs add <module>`.
 
 pub mod alerting;
+pub mod app_metrics;
 pub mod grafana_import;
 pub mod wire;
 

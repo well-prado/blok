@@ -25,6 +25,21 @@ pub struct ProjectObservabilityConfig {
     /// How this app's alert rules differ from BLOK's.
     #[serde(default, skip_serializing_if = "AlertTuning::is_empty")]
     pub alerts: AlertTuning,
+    /// The app's own gauges, each a query of `queries/` read when `/metrics` is scraped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub metrics: Vec<AppMetric>,
+}
+
+/// `{ "name": "payments_unknown", "query": "ops/unknown-payments", "help"?: ".." }`: the query's
+/// column `value` is the gauge, its other columns are labels.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AppMetric {
+    pub name: String,
+    /// `queries/<query>.sql`, with no `:parameter`.
+    pub query: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub help: Option<String>,
 }
 
 /// `"alerts": { "ignoreCodes": ["card_declined"], "severity": { "BlokStepRetries": "critical" } }`:
@@ -98,6 +113,7 @@ impl ProjectObservabilityConfig {
             && self.otlp_endpoint.is_none()
             && self.dashboards_backend.is_none()
             && self.alerts.is_empty()
+            && self.metrics.is_empty()
     }
 
     pub fn has(&self, module_id: &str) -> bool {
@@ -524,7 +540,7 @@ pub fn load_project_units(project_dir: &Path) -> Result<LoadedProject, BlokError
 
     loaded.interfaces = load_interfaces(project_dir)?;
     load_workflows(project_dir, &mut loaded)?;
-    loaded.queries = load_named_files(&project_dir.join("queries"), ".sql")?;
+    loaded.queries = load_queries(project_dir)?;
     loaded.templates = load_named_files(&project_dir.join("templates"), "")?;
     Ok(loaded)
 }
@@ -582,6 +598,11 @@ pub fn unchecked_keywords_note(loaded: &LoadedProject) -> String {
         out.push('\n');
     }
     out
+}
+
+/// `queries/**/*.sql` by name (`portal/sales` for `queries/portal/sales.sql`).
+pub fn load_queries(project_dir: &Path) -> Result<BTreeMap<String, String>, BlokError> {
+    load_named_files(&project_dir.join("queries"), ".sql")
 }
 
 /// The files under `root` ending in `suffix`, by path without that suffix:

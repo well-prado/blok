@@ -189,7 +189,7 @@ SQLite file (WAL) and Postgres on localhost.
   `#[workflow(http = "POST /pay", idempotency(required = true), rate_limit(limit = 10, per = "1m"))]`
   and `mcp(rate_limit(..), idempotent = true)` (TypeScript: `mcp({ rateLimit: { .. }, idempotent: true })`).
 - What a guard answers without a new run is counted in `blok_http_guards_total{route, outcome}`
-  (`replayed`, `key_in_use`, `key_reused`, `key_missing`, `rate_limited`, `invalid_signature`); it is not
+  (`replayed`, `key_in_use`, `key_reused`, `key_missing`, `rate_limited`, `invalid_signature`, `credential_refused`); it is not
   logged, so an attack does not flood the log.
 - The 202 of an open run holds its key until the run ends, however long that takes: `ttl` counts from the
   end. Before, a run open for longer than `ttl` lost its key and a retry started a second one.
@@ -198,4 +198,16 @@ SQLite file (WAL) and Postgres on localhost.
   whoever sends the same key and body.
 - `idempotency.retryOn: ["refund_unavailable"]` frees the key when the run fails with one of those codes, so
   "try again later" does not need a new key. Only for errors that mean nothing was done.
-- Not done: a cluster-wide rate limit and `RateLimit-*` headers.
+- `rateLimit.shared: true` counts over every replica (CORE-10): one `limit/check@1` call per request on
+  `blok_limits`, in a sliding window instead of an evenly refilled burst, under a hash of the caller, so no
+  address or subject is stored. While the database does not answer, each replica counts alone and logs it
+  once: a limit never takes its route down. It costs a database round trip, so it stays opt-in.
+- `auth.verify: "<node>"` (http and mcp) makes the app's own credential a principal before the guards
+  (CORE-48, CORE-49). A Bearer token the host's sign-in does not know goes to the node as
+  `{ "credential": ".." }`; the `subject` it returns is `${auth.subject}`, and `rateLimit` and
+  `idempotency` count by it, so sellers behind one address no longer share an allowance. An error the node
+  declares answers 401 (JSON-RPC `-32001`), in `optional` mode too, and a check that could not run answers
+  503 (`auth_unavailable`, `-32004`); neither starts a run nor leaves a trace. `blokctl check` refuses a
+  verifier that writes (`db.read`, `db.touch`, `kv.read`, `http.read` and `network.read` are allowed),
+  returns no `subject` or needs a connection.
+- Not done: `RateLimit-*` headers; `verify` in the TypeScript and Rust workflow syntax.

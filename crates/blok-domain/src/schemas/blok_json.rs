@@ -44,7 +44,16 @@ fn manifest_basics() -> Value {
                 "alerts": closed("How this app's alert rules differ from BLOK's (blokctl obs add alerting).", json!({
                     "ignoreCodes": strings("Error codes that are answers of the business (card_declined), left out of the error rate."),
                     "severity": map_of(string("The severity it alerts with."), "Another severity for a rule, by its name (BlokStepRetries).")
-                }), &[])
+                }), &[]),
+                "metrics": { "type": "array", "description": "The app's own gauges on GET /metrics (with the metrics module), read at each scrape.", "items": closed(
+                    "One gauge: the query runs read-only, its column value is the gauge, every other column a label (at most 100 rows, 1.5 s).",
+                    json!({
+                        "name": { "type": "string", "pattern": "^[a-z_][a-z0-9_]*$", "description": "The metric's name (payments_unknown), never starting with blok_." },
+                        "query": string("The file in queries/ without .sql (ops/unknown-payments); it takes no :parameter."),
+                        "help": string("What the metric counts.")
+                    }),
+                    &["name", "query"],
+                ) }
             }),
             &[],
         ),

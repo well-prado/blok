@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::Router;
-use blok_domain::NodeContract;
+use blok_domain::{BlokError, NodeContract};
 use blok_engine::{Logger, SpanSink, SqlGateway, TraceStore};
 use blok_server::metrics::{Collector, Family};
 use blok_server::otlp::OtlpStats;
@@ -17,6 +17,7 @@ use blok_store_sql::SqlStore;
 use blok_triggers::polyglot::PolyglotWorkers;
 use blok_triggers::{LocalWorkerPool, WorkerLaunch};
 
+use super::app_metrics;
 use crate::project::BlokProjectConfig;
 
 /// What a server mounts for the project's observability modules.
@@ -115,6 +116,33 @@ impl Observability {
         });
         self.readiness.set("database", check);
         self.collect(store_collector(Arc::clone(store), self.service.clone()));
+    }
+
+    /// `/metrics` runs the queries blok.json `observability.metrics` names, read-only on `db`.
+    /// Read at boot, as the rest of `observability` is.
+    pub fn watch_app_metrics(
+        &self,
+        project_dir: &std::path::Path,
+        project: &BlokProjectConfig,
+        db: &Arc<SqlStore>,
+    ) -> Result<(), BlokError> {
+        let metrics = &project.observability.metrics;
+        if metrics.is_empty() || self.metrics.is_none() {
+            return Ok(());
+        }
+        let queries = crate::project::load_queries(project_dir)?;
+        let problems = app_metrics::problems(metrics, &queries);
+        if !problems.is_empty() {
+            return Err(BlokError::invalid_input(problems.join("\n"), "cli.obs"));
+        }
+        self.collect(app_metrics::collector(
+            metrics,
+            &queries,
+            Arc::clone(db) as Arc<dyn SqlGateway>,
+            Arc::clone(&self.logger),
+            self.service.clone(),
+        ));
+        Ok(())
     }
 
     /// `/ready` requires a live worker for every polyglot language the project uses.

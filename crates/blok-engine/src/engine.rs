@@ -571,6 +571,18 @@ impl Engine {
             .await
     }
 
+    /// Calls a registered node outside any run, as a trigger's guard does: no trace row, no run
+    /// id and no journal. Its contract, timeout and connections hold as in a step.
+    pub async fn call_guard(&self, node: &str, input: Value) -> Result<Value, BlokError> {
+        if !self.nodes.contains_key(node) {
+            return Err(BlokError::workflow_node(
+                format!("Nothing is called \"{node}\"."),
+                node,
+            ));
+        }
+        self.dispatch(node, input, CallOptions::default()).await
+    }
+
     /// Calls a registered node or workflow with explicit call metadata (`parent`, `key`, `connect`, `auth`).
     pub fn call_with_options<'a>(
         &'a self,

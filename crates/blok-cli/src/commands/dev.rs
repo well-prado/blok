@@ -210,12 +210,13 @@ impl ServerParts {
         probe: Arc<dyn HostBinaryProbe>,
         stores: ServerStores,
         surface: Surface,
-    ) -> Self {
+    ) -> Result<Self, BlokError> {
         let obs = Observability::from_project(project);
         // `--memory` keeps runs in memory: the SQLite beside them holds no journal to watch.
         if !surface.is_memory {
             obs.watch_database(&stores.sql);
         }
+        obs.watch_app_metrics(project_dir, project, &stores.sql)?;
         let stores = ServerStores {
             trace: obs.trace_store(stores.trace),
             ..stores
@@ -233,7 +234,7 @@ impl ServerParts {
             SqlKv::cache_entries_from(std::env::var("BLOK_KV_CACHE_ENTRIES").ok().as_deref()),
         ));
         kv.start(stores.postgres_dsn.as_deref());
-        Self {
+        Ok(Self {
             project_dir: project_dir.to_path_buf(),
             studio_dir: studio_dir.map(Path::to_path_buf),
             probe,
@@ -243,7 +244,7 @@ impl ServerParts {
             realtime_hub,
             kv,
             edge: None,
-        }
+        })
     }
 
     /// Stores, observability, auth, Studio and web options, the same for every generation.
@@ -316,7 +317,7 @@ pub async fn build_project_dev_server(
         probe,
         memory_stores(project_dir).await?,
         surface,
-    );
+    )?;
     Ok(first_generation(&parts, &SharedWorkers::default())
         .await?
         .server)
@@ -341,7 +342,7 @@ pub async fn build_project_prod_server(
         probe,
         memory_stores(project_dir).await?,
         surface,
-    );
+    )?;
     Ok(serving_generation(&parts).await?.server)
 }
 
@@ -403,7 +404,7 @@ pub async fn cmd_dev(
         Arc::new(SystemBinaryProbe::new()),
         stores,
         surface,
-    );
+    )?;
     // The OTLP-wrapped store, so a shutdown flush also sends what the exporter holds.
     let trace = Arc::clone(&parts.stores.trace);
     let readiness = parts.obs.readiness();
@@ -519,7 +520,7 @@ fn serve_parts(
         Arc::new(SystemBinaryProbe::new()),
         stores,
         surface,
-    );
+    )?;
     parts.edge = edge.as_ref().map(|e| Arc::clone(&e.edge));
     Ok((parts, edge.map(stop_edge_on_signal)))
 }

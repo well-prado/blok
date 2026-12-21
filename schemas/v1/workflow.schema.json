@@ -420,6 +420,10 @@
                     "type": "string"
                   },
                   "type": "array"
+                },
+                "verify": {
+                  "description": "A node that checks the app's own credentials (API keys): called with { credential }, the request's Bearer token, when the host's sign-in does not know it. Its output { subject, tenantId?, roles?, scopes?, claims? } is ${auth}, and rateLimit and idempotency count by that subject; an error it declares answers 401 before any run. Its effects may only read (db.read, db.touch, kv.read, http.read, network.read).",
+                  "type": "string"
                 }
               },
               "type": "object"
@@ -485,7 +489,7 @@
             },
             "rateLimit": {
               "additionalProperties": false,
-              "description": "At most limit calls per caller in each per window, on each replica (a burst of limit, refilled evenly); the next call gets 429 (ADR 0028).",
+              "description": "At most limit calls per caller in each per window, on each replica unless shared (a burst of limit, refilled evenly); the next call gets 429 (ADR 0028).",
               "properties": {
                 "by": {
                   "description": "Whose calls count: the signed-in subject, or the caller's IP when anonymous (subject, the default), or always the IP.",
@@ -503,6 +507,10 @@
                   "description": "The window (1m, 1h).",
                   "pattern": "^\\s*[0-9]+\\s*(ms|s|m|h|d)\\s*$",
                   "type": "string"
+                },
+                "shared": {
+                  "description": "Count in the project database, so every replica shares one limit (a sliding window; one round trip per call). While the database does not answer, each replica counts alone.",
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -594,6 +602,10 @@
                     "type": "string"
                   },
                   "type": "array"
+                },
+                "verify": {
+                  "description": "A node that checks the app's own credentials (API keys): called with { credential }, the request's Bearer token, when the host's sign-in does not know it. Its output { subject, tenantId?, roles?, scopes?, claims? } is ${auth}, and rateLimit and idempotency count by that subject; an error it declares answers 401 before any run. Its effects may only read (db.read, db.touch, kv.read, http.read, network.read).",
+                  "type": "string"
                 }
               },
               "type": "object"
@@ -608,7 +620,7 @@
             },
             "rateLimit": {
               "additionalProperties": false,
-              "description": "At most limit calls per caller in each per window, on each replica (a burst of limit, refilled evenly); the next call gets 429 (ADR 0028).",
+              "description": "At most limit calls per caller in each per window, on each replica unless shared (a burst of limit, refilled evenly); the next call gets 429 (ADR 0028).",
               "properties": {
                 "by": {
                   "description": "Whose calls count: the signed-in subject, or the caller's IP when anonymous (subject, the default), or always the IP.",
@@ -626,6 +638,10 @@
                   "description": "The window (1m, 1h).",
                   "pattern": "^\\s*[0-9]+\\s*(ms|s|m|h|d)\\s*$",
                   "type": "string"
+                },
+                "shared": {
+                  "description": "Count in the project database, so every replica shares one limit (a sliding window; one round trip per call). While the database does not answer, each replica counts alone.",
+                  "type": "boolean"
                 }
               },
               "required": [

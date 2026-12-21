@@ -859,6 +859,7 @@ async fn bench_cost_per_request() {
         limit: u32::MAX,
         per: "1s".to_owned(),
         by: RateLimitBy::Ip,
+        shared: false,
     })
     .unwrap();
     let callers: Vec<String> = (0..1_000)

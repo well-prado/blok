@@ -17,6 +17,7 @@ use blok_engine::{CallOptions, Clock, Engine, Logger, NoopLogger, RunJournal, Sy
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::credential::{CredentialError, verify_credential};
 use crate::idempotency::{IdempotencyKeys, IdempotencyPolicy, answer_once};
 use crate::inertia::{self, Inertia};
 use crate::rate_limit::{RateLimiter, limit};
@@ -253,7 +254,7 @@ pub fn validate_auth_bindings(
         if binding
             .auth
             .as_ref()
-            .is_some_and(|policy| policy.mode == AuthMode::Required)
+            .is_some_and(|policy| policy.mode == AuthMode::Required && policy.verify.is_none())
         {
             return Err(format!(
                 "{} ({} {}) requires authentication, but no Authenticator was configured on the HTTP adapter.",
@@ -331,11 +332,11 @@ async fn answer_verified(
     request: &HttpRequest,
     options: &AnswerOptions,
 ) -> HttpAnswer {
-    let principal = match check_auth(binding, request, options).await {
+    let principal = match check_auth(binding, engine, request, options).await {
         Ok(p) => p,
         Err(auth_err) => return refused(auth_err, binding, request, options).await,
     };
-    if let Some(limited) = limit(binding, principal.as_ref(), options) {
+    if let Some(limited) = limit(binding, engine, principal.as_ref(), options).await {
         crate::guard_metrics::count(binding, "rate_limited");
         return limited;
     }
@@ -929,8 +930,28 @@ fn check_signature(
     None
 }
 
+/// The answer to a credential the route's `auth.verify` did not accept; no run starts.
+fn unverified(binding: &HttpBinding, why: CredentialError) -> HttpAnswer {
+    let (status, code, message) = match why {
+        CredentialError::Refused => {
+            crate::guard_metrics::count(binding, "credential_refused");
+            (401, "unauthenticated", "The credential was refused.")
+        }
+        CredentialError::Unavailable => (
+            503,
+            "auth_unavailable",
+            "The credential could not be checked. Try again.",
+        ),
+    };
+    HttpAnswer::json(
+        status,
+        json!({ "error": code, "message": message, "node": binding.workflow_id }),
+    )
+}
+
 async fn check_auth(
     binding: &HttpBinding,
+    engine: &Engine,
     request: &HttpRequest,
     options: &AnswerOptions,
 ) -> Result<Option<Principal>, HttpAnswer> {
@@ -940,11 +961,15 @@ async fn check_auth(
     if policy.mode == AuthMode::Public {
         return Ok(None);
     }
-    let principal = if let Some(authenticator) = &options.authenticate {
-        authenticator.authenticate(request).await
-    } else {
-        None
+    let mut principal = match &options.authenticate {
+        Some(authenticator) => authenticator.authenticate(request).await,
+        None => None,
     };
+    if principal.is_none() {
+        principal = verify_credential(policy, engine, request)
+            .await
+            .map_err(|why| unverified(binding, why))?;
+    }
 
     let Some(principal) = principal else {
         if policy.mode == AuthMode::Required {

@@ -257,7 +257,7 @@ fn write_guards(out: &mut String, svc: &str) {
         svc,
         "blok_http_guards_total",
         "counter",
-        "Requests a route's guard answered: replayed, key_in_use, key_reused, key_missing, rate_limited, invalid_signature.",
+        "Requests a route's guard answered: replayed, key_in_use, key_reused, key_missing, rate_limited, invalid_signature, credential_refused.",
     );
     for (route, outcome, count) in &counts {
         #[allow(clippy::cast_precision_loss)]

@@ -440,6 +440,7 @@ dependencies = [
  "chrono",
  "clap",
  "flate2",
+ "futures",
  "http-body-util",
  "hyper",
  "hyper-util",

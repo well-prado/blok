@@ -13,6 +13,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **`blokctl check` names a field a closed input does not take (CORE-46).** A step's output that always
+  carries an extra field, handed whole to an input with `additionalProperties: false`, directly or through a
+  sub-workflow's `request.body`, passed the check and failed every run with `invalid_input`.
+
 - **A queued job that ends in failure is logged (CORE-30)** with its queue, id, code and message, or that
   it went to the dead letters; before, `serve --workers` said nothing.
 - **An open run keeps its `Idempotency-Key` past `ttl` (CORE-3).** The interim 202 expired with the
@@ -49,6 +53,18 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   workflow where the chain goes past the limit, instead of the run failing later.
 
 ### Added
+
+- **An app's own API keys as the caller: `auth.verify` (CORE-48, CORE-49).** `"auth": { "mode": "optional",
+  "verify": "keys/verify@1" }`, on an http route or an MCP tool, gives the Bearer token the host does not know
+  to a node of the app. The `subject` it returns is `${auth.subject}`, and `rateLimit` and `idempotency` count
+  by it; a refused key answers 401 before any run.
+- **`rateLimit.shared` (CORE-10).** Counts a caller over every replica, in the project database.
+- **The app's own gauges (CORE-7).** `blok.json` `observability.metrics` turns a query of `queries/` into a
+  gauge read at each `/metrics` scrape, read-only.
+- **`@blok/mail` 1.3 (CORE-31)** sends the caller's `html`, `text` and `replyTo`, and passes the step's key (or
+  `idempotencyKey`) to Resend, so a step that runs again mails nobody twice. The connection takes a `baseUrl`.
+- **Exclusive branches may name their steps alike (CORE-28).** Two branches of one `conditions` can both have
+  a step `charge`; each reads its own.
 
 - **Webhooks that send the secret itself: `"scheme": "token"` (CORE-16).** `"signature": { "scheme":
   "token", "secret": "ASAAS_WEBHOOK_TOKEN", "header": "asaas-access-token" }` compares the header (after
@@ -288,6 +304,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   the end 416, an `If-Range` of another version the whole file).
 
 ### Upgrade
+
+- `blokctl check` may now refuse a step that hands an object with an extra field to a closed input. That step
+  failed at run time: pass the fields the input takes, or let `data/pick@1` choose them.
 
 - `blokctl run` now uses `DATABASE_URL` when it is set, as `serve` and `migrate` do; unset it (or pass
   `--db .blok/dev.sqlite`) to run on the dev database.
