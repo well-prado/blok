@@ -67,7 +67,7 @@ the `whsec_` secret.
 
 ```bash guide-test
 blokctl check
-export PARTNER_WEBHOOK_SECRET=whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw
+export PARTNER_WEBHOOK_SECRET="whsec_$(openssl rand -base64 24)"  # a fresh test secret
 blokctl dev --port 3000 > dev.log 2>&1 &
 curl -s --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:3000/health
 
