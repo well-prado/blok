@@ -1,7 +1,8 @@
 //! Distributed Cron scheduler powered by `blok_domain::cron` + `ConcurrencyLeaseStore`.
 //!
 //! Uses a distributed lease keyed by `(cron, "<workflow_id>:<fire_ms>")` with `limit = 1`
-//! so multi-replica clusters never double-fire the same scheduled tick. With a mark store, each
+//! so multi-replica clusters never double-fire the same scheduled tick; the key is in
+//! milliseconds, so a six-field schedule (`*/15 * * * * *`) gets one lease per second it names. With a mark store, each
 //! job keeps the last tick it handled (`blok.cron/<workflow_id>`): a tick due while every replica
 //! was down fires once when one comes back, and a job seen for the first time fires nothing past.
 
@@ -16,7 +17,7 @@ use chrono::{DateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use serde_json::{Value, json};
 
-/// Registered cron job binding a 5-field schedule to a workflow.
+/// Registered cron job binding a schedule (five fields, or six with seconds) to a workflow.
 #[derive(Debug, Clone)]
 pub struct CronJob {
     pub workflow_id: String,
@@ -255,9 +256,27 @@ impl CronScheduler {
     }
 }
 
+/// How far back [`latest_fire`] looks, widening only while it finds no tick: a schedule that
+/// fires every second walks an hour at most, not the year a long downtime may span.
+const LOOK_BACK_MS: [u64; 4] = [3_600_000, 86_400_000, 32 * 86_400_000, CATCH_UP_MS];
+
 /// The last tick of `job` in `(since, now_ms]`, if any.
 fn latest_fire(job: &CronJob, since: u64, now_ms: u64) -> Option<u64> {
-    let mut after = ms_to_utc(since.max(now_ms.saturating_sub(CATCH_UP_MS)));
+    for back in LOOK_BACK_MS {
+        let from = since.max(now_ms.saturating_sub(back));
+        if let Some(found) = last_between(job, from, now_ms) {
+            return Some(found);
+        }
+        if from == since {
+            return None;
+        }
+    }
+    None
+}
+
+/// The last tick of `job` in `(from, now_ms]`, walking each one.
+fn last_between(job: &CronJob, from: u64, now_ms: u64) -> Option<u64> {
+    let mut after = ms_to_utc(from);
     let mut last = None;
     while let Ok(next) = next_run(&job.schedule, after, job.timezone.name()) {
         let fire_ms = u64::try_from(next.timestamp_millis()).ok()?;

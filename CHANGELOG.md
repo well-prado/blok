@@ -42,6 +42,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **Cron schedules with seconds (CLOUD-39).** A cron trigger's `"schedule"` takes six fields, the
+  second first, so a reconciler can run every 10 to 30 s: `"*/15 * * * * *"` fires four times a
+  minute. Five-field schedules keep their meaning (second 0). Each tick still runs once across
+  replicas, since its lease is keyed by the tick's time in milliseconds, and a replica back from a
+  long downtime finds the latest missed tick without walking every second of the gap.
+
 - **`blokctl cloud` drives the panel's API (CLOUD-75).** Signed in (`blokctl cloud login`, or
   `BLOK_CLOUD_TOKEN` + `BLOK_CLOUD_URL`), the CLI now does from the terminal what the panel does:
   `cloud ls` (projects), `cloud deploys [app] [--env <name>]`, `cloud rollback <app> <n>`,
