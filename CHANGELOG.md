@@ -1041,6 +1041,16 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `secretAccessKey`, `bucket` and `region` (or `endpoint`; `accountId` for R2), for example
   `blokctl connection add s3 --name storage --field accessKeyId=.. --field secretAccessKey=.. --field bucket=.. --field region=..`.
 
+### Fixed
+
+- **`blokctl cloud verify` and `cloud deploy` run `blokctl check` (BLOK-193).** A folder shaped
+  like a BLOK app that fails the check is refused with the check's problems, before the cloud
+  build would break on it.
+- **`blokctl run <workflow>` checks the request like its route (BLOK-194).** The http trigger's
+  `query` and `body` schemas type the values and fill their `default`s, as under `dev`/`serve`.
+- **Per-step `retries` in TypeScript and Rust workflows (BLOK-178).** `step(node, input, {
+  retries: 0 })` and `step(node, Input { .. }).retries(0)` lower to the step's `"retries"`.
+
 ### Added
 
 - **`@blok/auth` 3.2.0: OpenID Connect sign-in stops at the second factor (BLOK-190).** The

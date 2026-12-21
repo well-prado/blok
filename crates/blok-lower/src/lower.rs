@@ -226,6 +226,18 @@ impl Lower {
     }
 }
 
+/// `.retries(n)`: a whole number the step's retries are capped at (BLOK-178).
+fn retries_arg(link: &syn::ExprMethodCall) -> syn::Result<u32> {
+    let usage = "`.retries(n)` takes a whole number: `.retries(0)`";
+    match link.args.first().map(peel) {
+        Some(Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Int(n),
+            ..
+        })) if link.args.len() == 1 => n.base10_parse::<u32>(),
+        _ => error(link, usage),
+    }
+}
+
 /// The name a `let` gives: `let order = ..` names the step `order`; `let _ = ..` leaves it free.
 fn binding(pat: &Pat) -> syn::Result<Option<&Ident>> {
     match pat {
@@ -266,6 +278,10 @@ impl Lower {
             step["inputs"] = Value::Object(inputs);
         }
         for link in chain.iter().rev() {
+            if link.method == "retries" {
+                step["retries"] = json!(retries_arg(link)?);
+                continue;
+            }
             let Some(Expr::Closure(closure)) = link.args.first().filter(|_| link.args.len() == 1)
             else {
                 return error(
@@ -276,7 +292,12 @@ impl Lower {
             let (field, scope) = match link.method.to_string().as_str() {
                 "undo" => ("undo", step_name.clone()),
                 "on_error" => ("onError", "error".to_owned()),
-                _ => return error(&link.method, "a step takes `.undo(..)` and `.on_error(..)`"),
+                _ => {
+                    return error(
+                        &link.method,
+                        "a step takes `.undo(..)`, `.on_error(..)` and `.retries(n)`",
+                    );
+                }
             };
             step[field] = Value::Array(self.closure(closure, &scope)?);
         }
