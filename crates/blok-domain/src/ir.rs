@@ -170,8 +170,9 @@ pub struct HttpTrigger {
     /// workflow runs, and its `default`s fill the parameters the request left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query: Option<JsonSchema>,
-    /// The JSON body's schema: a body it refuses answers 400 `invalid_request`, naming the fields,
-    /// before the workflow runs, and its `default`s fill the fields the request left out.
+    /// The request body's schema: a body it refuses answers 422 `invalid_request` with an error
+    /// per field before the workflow runs (a page app's form goes back with them as
+    /// `errors.<field>`), and its `default`s fill the fields the body left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<JsonSchema>,
 }
@@ -240,6 +241,11 @@ pub struct Step {
     pub each: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub concurrency: Option<usize>,
+    /// How many times a durable run retries this step's retryable error, at most: its node's
+    /// contract allows `retries` + 1 attempts (else 5), and this lowers that. `0` fails the run
+    /// on the step's first error, so an http route answers that error at once, not 202.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retries: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on_error: Option<Vec<Entry>>,
     #[serde(skip_serializing_if = "Option::is_none")]

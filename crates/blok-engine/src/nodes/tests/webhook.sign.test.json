@@ -25,6 +25,52 @@
       }
     },
     {
+      "name": "an endpoint's own secret, with an empty key connection",
+      "input": {
+        "payload": "{\"test\": 1}",
+        "id": "msg_1",
+        "timestamp": 1614265330,
+        "secret": "whsec_Hh8gISIjJCUmJygpKissLS4vMDEyMzQ1"
+      },
+      "connections": {
+        "key": {}
+      },
+      "expect": {
+        "output": {
+          "signature": "v1,24FS9GLcsRdlrTOAQXiAnzeKMTH35yJNgt1LQB4ISPc=",
+          "headers": {
+            "webhook-signature": "v1,24FS9GLcsRdlrTOAQXiAnzeKMTH35yJNgt1LQB4ISPc="
+          }
+        }
+      }
+    },
+    {
+      "name": "a secret derived from the key for an endpoint",
+      "input": {
+        "payload": "{\"test\": 1}",
+        "id": "msg_1",
+        "timestamp": 1614265330,
+        "derive": "ep_1"
+      },
+      "expect": {
+        "output": {
+          "signature": "v1,ZmNRHqJYdJhHDzH178gnRHlGArq+P98aP08yqwep83s=",
+          "secret": "whsec_3QKKvWS/kfZbBwnQEiBMkOp/I6sNI6UUiz+V+9jYlKo="
+        }
+      }
+    },
+    {
+      "name": "secret and derive together",
+      "input": {
+        "payload": "{\"test\": 1}",
+        "secret": "s",
+        "derive": "ep_1"
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    },
+    {
       "name": "a fresh id and the current time",
       "input": {
         "payload": "{}"

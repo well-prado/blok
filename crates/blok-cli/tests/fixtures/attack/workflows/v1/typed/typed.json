@@ -1,0 +1,8 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "Typed",
+  "version": "1.0.0",
+  "trigger": { "http": { "method": "POST", "path": "/typed", "body": { "type": "object", "properties": { "name": { "type": "string", "maxLength": 64 } }, "required": ["name"], "additionalProperties": false } } },
+  "steps": [{ "name": "m", "node": "data/map@1", "inputs": { "ok": true } }],
+  "result": { "name": "${request.body.name}" }
+}

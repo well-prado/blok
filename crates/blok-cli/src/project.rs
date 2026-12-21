@@ -78,6 +78,9 @@ pub struct ProjectInertiaConfig {
     /// Where a page route sends a visitor who is not signed in (`/login`), instead of a 401.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login: Option<String>,
+    /// Every page is encrypted in the browser's history (a route's `encryptHistory` wins).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub encrypt_history: bool,
 }
 
 impl ProjectInertiaConfig {
@@ -301,10 +304,13 @@ pub struct LoadedProject {
     pub queries: BTreeMap<String, String>,
     /// `templates/**/*` by path (`emails/welcome.html`).
     pub templates: BTreeMap<String, String>,
+    /// Keywords of a contract's `input`/`output` schema that the host does not check
+    /// (`not`, `if`, ...), one line each, for `blokctl check` to warn about (BLOK-141).
+    pub unchecked_keywords: Vec<String>,
 }
 
 /// Loads all `nodes/**/*.contract.json`, `.blok/packages/**/contract.json`, and the workflows.
-/// A contract's `"proof"` (ADR 0042) must name a known prover, a theorem and a spec in the node's
+/// A contract's `"proof"` (ADR 0043) must name a known prover, a theorem and a spec in the node's
 /// `proofs/` folder, and come with `"properties"`, which tie the proof's model to the handler.
 fn check_proof(contract: &NodeContract, path: &Path) -> Result<(), BlokError> {
     let Some(proof) = &contract.proof else {
@@ -314,7 +320,7 @@ fn check_proof(contract: &NodeContract, path: &Path) -> Result<(), BlokError> {
     if contract.properties.is_empty() {
         problems.push(
             "a proved node also declares \"properties\", which tie the proof's model to the \
-             handler (ADR 0042)"
+             handler (ADR 0043)"
                 .to_owned(),
         );
     }
@@ -355,7 +361,21 @@ pub fn load_project_units(project_dir: &Path) -> Result<LoadedProject, BlokError
         };
         let mut doc: Value = serde_json::from_str(&raw).map_err(invalid)?;
         crate::contract_refs::resolve_refs(&mut doc, &path, project_dir)?;
+        for side in ["input", "output"] {
+            for found in blok_domain::unchecked_keywords(&doc[side]) {
+                loaded.unchecked_keywords.push(format!(
+                    "{}: {side} {found} is not checked by the host; values it would refuse pass.",
+                    path.display()
+                ));
+            }
+        }
         let contract: NodeContract = serde_json::from_value(doc).map_err(invalid)?;
+        check_error_inputs(&contract).map_err(|e| {
+            BlokError::invalid_input(
+                format!("Invalid contract {}: {e}", path.display()),
+                "cli.project",
+            )
+        })?;
         if let Some(code) = contract
             .retryable
             .iter()
@@ -384,6 +404,44 @@ pub fn load_project_units(project_dir: &Path) -> Result<LoadedProject, BlokError
     loaded.queries = load_named_files(&project_dir.join("queries"), ".sql")?;
     loaded.templates = load_named_files(&project_dir.join("templates"), "")?;
     Ok(loaded)
+}
+
+/// A contract's `errorInputs` names its own errors and inputs.
+fn check_error_inputs(contract: &NodeContract) -> Result<(), String> {
+    let accepted = contract.input.properties.as_ref();
+    for (code, inputs) in &contract.error_inputs {
+        if !contract.declares_error(code) {
+            return Err(format!("errorInputs \"{code}\" is not one of its errors"));
+        }
+        if let Some(input) = inputs
+            .iter()
+            .find(|i| accepted.is_some_and(|p| !p.contains_key(*i)))
+        {
+            return Err(format!(
+                "errorInputs \"{code}\" names input \"{input}\", which its input does not have"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The warning block `blokctl check` prints for contract schema keywords the host does not
+/// check (empty when there are none).
+pub fn unchecked_keywords_note(loaded: &LoadedProject) -> String {
+    if loaded.unchecked_keywords.is_empty() {
+        return String::new();
+    }
+    let mut out = format!(
+        "\nSchemas: {} warning(s). Contracts use JSON Schema keywords the host does not check; \
+         express them with the keywords it does (type, enum, const, ...) or check them in the node.\n",
+        loaded.unchecked_keywords.len()
+    );
+    for line in &loaded.unchecked_keywords {
+        out.push_str("  warning: ");
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
 }
 
 /// The files under `root` ending in `suffix`, by path without that suffix:
@@ -587,6 +645,8 @@ fn response_schema() -> Value {
                 "type": "string",
                 "description": "A path on this site to send the browser to instead (\"/orders/${order.id}\"): 302, or 303 after PUT, PATCH or DELETE."
             },
+            "encryptHistory": { "type": "boolean", "description": "Inertia encrypts this page in the browser's history (over blok.json inertia.encryptHistory)." },
+            "clearHistory": { "type": "boolean", "description": "The client drops its encrypted history (a logout): on this page, or with redirect or location, on the next one." },
             "location": {
                 "type": "string",
                 "description": "A URL to load as a full page, off this site too (a payment page, an OAuth provider): an Inertia visit gets 409 with X-Inertia-Location, anything else 302 (303 after PUT, PATCH or DELETE). Never fill it from the request."
@@ -671,6 +731,11 @@ pub fn write_dynamic_workflow_schema(
                         },
                         "inputs": { "type": "object" },
                         "connect": { "type": "object" },
+                        "retries": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "description": "How many times a durable run retries this step's retryable error, at most (its node's contract allows retries + 1 attempts, else 5). 0 fails the run on the first error: an http route answers it at once instead of 202 retrying."
+                        },
                         "output": {
                             "type": "object",
                             "description": "What the node returns at this step, narrower than its contract (a query's rows): later steps are checked against it, and the output is validated against it."
@@ -1163,6 +1228,11 @@ export default workflow({ trigger: http.get("/quote") }, async ({ request, step 
             .collect();
         assert!(ids.contains(&"workflows/charge@1"), "{ids:?}");
         assert!(ids.contains(&"db/query@1"), "{ids:?}");
+        let retries = &schema["properties"]["steps"]["items"]["properties"]["retries"];
+        assert_eq!(
+            (&retries["type"], &retries["minimum"]),
+            (&json!("integer"), &json!(0))
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

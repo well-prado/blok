@@ -1,4 +1,4 @@
-//! `blokctl prove` (ADR 0042): a node's Lean proof is checked in a fresh folder, a hole, an extra
+//! `blokctl prove` (ADR 0043): a node's Lean proof is checked in a fresh folder, a hole, an extra
 //! axiom, a forbidden command or an unreviewed spec change is refused, the receipt goes to
 //! blok.lock, and `blokctl check` warns once the node changes after it. Runs when `lean` (or
 //! `$BLOK_LEAN`) is installed; `BLOK_PROVE_REQUIRE=1` (CI) fails it when Lean is missing.

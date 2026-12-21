@@ -1,0 +1,53 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "LedgerPostTransaction",
+  "description": "Posts a balanced double-entry transaction (admin). The Idempotency-Key header makes the route replay its answer; the posting itself is idempotent by the step's key, or by idempotencyKey in the body.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/ledger/transactions",
+      "status": 201,
+      "auth": { "mode": "required", "roles": ["admin"] },
+      "idempotency": { "required": true },
+      "rateLimit": { "limit": 10, "per": "1m" },
+      "body": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["entries"],
+        "properties": {
+          "idempotencyKey": { "type": "string", "minLength": 1, "maxLength": 255 },
+          "entries": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 500,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["account", "currency", "amount"],
+              "properties": {
+                "account": { "type": "string", "minLength": 1 },
+                "currency": { "type": "string", "minLength": 1 },
+                "amount": { "type": "integer" },
+                "floor": { "type": "integer" }
+              }
+            }
+          },
+          "metadata": { "type": "object" }
+        }
+      },
+      "errors": { "invalid_input": 400, "unbalanced": 422, "insufficient_funds": 422, "idempotency_conflict": 409 }
+    }
+  },
+  "steps": [
+    {
+      "name": "post",
+      "node": "ledger/post@1",
+      "inputs": {
+        "idempotencyKey": "${request.body.idempotencyKey}",
+        "entries": "${request.body.entries}",
+        "metadata": "${request.body.metadata}"
+      }
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "Ping tool",
+  "version": "1.0.0",
+  "trigger": { "mcp": { "description": "Answers pong.", "auth": { "mode": "optional" } } },
+  "steps": [{ "name": "m", "node": "data/map@1", "inputs": { "ok": true } }],
+  "result": { "pong": true }
+}

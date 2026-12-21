@@ -1,0 +1,94 @@
+{
+  "id": "auth/issue-session@1",
+  "description": "Opens a session (in the {{ADAPTER}} adapter's own SQLite file) for a user the workflow has already verified (login by code, magic link, OAuth, passkey): a 15-minute access token and a single-use refresh token (auth/refresh@1) for a 30-day session, the same token format, claims and kid as auth/verify-credentials@1. It never checks a credential itself, so never make it a route on its own: put the step that proves who the caller is before it. Finds the user by userId or email; with createIfMissing (and an email) makes a passwordless user. Bind the jwt connection (secret = BLOK_JWT_SECRET) to issue HS256 tokens; without it only `blokctl dev` accepts the returned dev: token.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "userId": {
+        "type": "string",
+        "description": "The verified user's id (blok_auth_users.id)."
+      },
+      "email": {
+        "type": "string",
+        "format": "email",
+        "description": "Or the verified e-mail."
+      },
+      "createIfMissing": {
+        "type": "boolean",
+        "description": "With email: make a passwordless user when none has it."
+      }
+    },
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "userId": {
+        "type": "string"
+      },
+      "token": {
+        "type": "string"
+      },
+      "expiresIn": {
+        "type": "integer"
+      },
+      "refreshToken": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "userId",
+      "token",
+      "expiresIn",
+      "refreshToken"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_input",
+    "unknown_user"
+  ],
+  "errorMeanings": {
+    "invalid_input": "Neither userId nor a valid email was given, or userId is empty.",
+    "unknown_user": "No user has that id or e-mail (and createIfMissing was not set), or the id and e-mail name different users."
+  },
+  "effects": [
+    "db"
+  ],
+  "connections": {
+    "jwt": {
+      "provider": "jwt",
+      "optional": true
+    },
+    "db": {
+      "provider": "sqlite",
+      "optional": true
+    }
+  },
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "jwt/sign@1",
+      "crypto/random@1",
+      "crypto/hash@1",
+      "db/write@1",
+      "auth/verify-credentials@1"
+    ],
+    "why": "The one place @blok/auth opens a session for an identity proved elsewhere: the user row, the refresh-token family and the access token in the block's format, which jwt/sign@1 plus db/write@1 could only copy step by step in every login workflow."
+  },
+  "properties": [
+    {
+      "name": "a session starts with a 15-minute access token",
+      "holds": "output.expiresIn == 900 && contains(output.refreshToken, \"rt_\")"
+    },
+    {
+      "name": "it opens the session of the user it was given",
+      "when": "input.userId != null",
+      "holds": "output.userId == input.userId"
+    }
+  ]
+}

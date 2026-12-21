@@ -12,10 +12,11 @@ use serde_json::Value;
 
 pub(crate) use crate::commands::engine_loader::{SharedWorkers, build_project_engine};
 pub use crate::commands::engine_loader::{
-    cmd_run, merge_connections_from_env, merge_connections_from_json,
+    cmd_run, merge_connections_from_env, merge_connections_from_json, stray_connection_env,
 };
 pub use crate::commands::marketplace::{
-    cmd_add_block, cmd_blocks_list, cmd_install, cmd_publish, cmd_remove_block, cmd_upgrade_block,
+    cmd_add_block, cmd_add_block_with, cmd_blocks_list, cmd_install, cmd_publish, cmd_remove_block,
+    cmd_upgrade_block,
 };
 use crate::project::{
     BlokProjectConfig, ConnectionSecretsFile, IsolationMode, StoredConnection, cli_io,
@@ -49,7 +50,8 @@ pub async fn cmd_check(project_dir: &Path) -> Result<String, BlokError> {
             ErrorCategory::Validation,
         ));
     }
-    let note = stale_runs_note(project_dir, &loaded.workflows).await;
+    let note = stale_runs_note(project_dir, &loaded.workflows).await
+        + &crate::project::unchecked_keywords_note(&loaded);
     Ok(format!(
         "Check OK: {} workflow(s) validated against {} contract(s). Schema written to {}.\n{note}{isolation}",
         shapes.len(),
@@ -132,14 +134,14 @@ fn verify_report(
     out
 }
 
-/// Proved nodes (ADR 0042) whose receipt in blok.lock is missing or stale, as warnings.
+/// Proved nodes (ADR 0043) whose receipt in blok.lock is missing or stale, as warnings.
 fn prove_report(project_dir: &Path, loaded: &crate::project::LoadedProject) -> String {
     let found = crate::commands::prove::proof_warnings(project_dir, loaded);
     if found.is_empty() {
         return String::new();
     }
     let mut out = format!(
-        "\nProve: {} warning(s) (ADR 0042); run `blokctl prove`.\n",
+        "\nProve: {} warning(s) (ADR 0043); run `blokctl prove`.\n",
         found.len()
     );
     for line in found {

@@ -1,0 +1,22 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "TeamsCreate",
+  "description": "Creates a team for the authenticated user ({{ADAPTER}}).",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/teams",
+      "status": 201,
+      "auth": { "mode": "required" },
+      "errors": { "invalid_input": 400 }
+    }
+  },
+  "steps": [
+    {
+      "name": "team",
+      "node": "teams/create@1",
+      "inputs": { "ownerId": "${auth.subject}", "name": "${request.body.name}" }
+    }
+  ]
+}

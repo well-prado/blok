@@ -1,0 +1,46 @@
+{
+  "id": "flags/list@1",
+  "description": "Lists the feature flags in the project database ({{ADAPTER}} adapter), by key, a page at a time: pass the previous page's `next` as `after` for the next one (null when there is none).",
+  "input": {
+    "type": "object",
+    "properties": {
+      "after": { "type": ["string", "null"] },
+      "limit": { "type": ["integer", "null"], "minimum": 1, "maximum": 500 }
+    },
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "flags": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "key": { "type": "string" },
+            "description": { "type": "string" },
+            "enabled": { "type": "boolean" },
+            "value": {},
+            "default": {},
+            "rules": { "type": "array" },
+            "rollout": { "type": "number", "minimum": 0, "maximum": 100 },
+            "createdAt": { "type": "string" },
+            "updatedAt": { "type": "string" },
+            "updatedBy": { "type": ["string", "null"] }
+          },
+          "required": ["key", "description", "enabled", "value", "default", "rules", "rollout", "createdAt", "updatedAt", "updatedBy"],
+          "additionalProperties": false
+        }
+      },
+      "next": { "type": ["string", "null"] }
+    },
+    "required": ["flags", "next"],
+    "additionalProperties": false
+  },
+  "errors": [],
+  "reuse": {
+    "checked": ["db/query@1", "data/cursor@1", "data/page@1"],
+    "why": "Each row's value, default and rules are JSON text and the rollout is kept in basis points; this node decodes them into the same flag shape flags/set@1 answers, which a query step alone would leave as text."
+  },
+  "effects": ["db.read"]
+}

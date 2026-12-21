@@ -3,12 +3,13 @@
 //! - **Layer 1 (`layer1` + `http_client`)**: immutable versioned packages (WASI 0.2 `.wasm`
 //!   components / nodes) fetched over HTTPS/HTTP CDN or local mirror, verified by SRI SHA-256 +
 //!   optional Sigstore provenance, pinned in `blok.lock`, and publishable via `HttpRegistryClient`.
-//! - **Layer 2 (`layer2` + `blocks`)**: 8 official ejectable modular blocks
+//! - **Layer 2 (`layer2` + `blocks`)**: 12 official ejectable modular blocks
 //!   (`@blok/auth`, `@blok/billing`, `@blok/notifications`, `@blok/storage`, `@blok/queue`,
 //!   `@blok/mail`, `@blok/webhooks`, `@blok/teams`) tracked in `blocks/<slug>.block.json` with
 //!   lossless 3-way merge upgrades and safe removal.
 #![forbid(unsafe_code)]
 
+pub mod block_features;
 mod block_handlers;
 mod block_sql;
 pub mod blocks;
@@ -19,6 +20,7 @@ pub mod layer2;
 pub mod lockfile;
 pub mod merge;
 
+pub use block_features::{BlockFeature, block_features, installed_features, with_features};
 pub use blocks::{builtin_block_catalog, find_builtin_block};
 pub use http_client::{
     HttpRegistryClient, HttpRegistryConfig, PublishPackageRequest, PublishReport,

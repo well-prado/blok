@@ -1,0 +1,50 @@
+{
+  "node": "notifications/send@1",
+  "setup": [
+    { "sql": "INSERT INTO blok_notification_preferences (user_id, type, channel, enabled, updated_at) VALUES ('usr_2', 'billing', 'email', 0, '2026-12-01T00:00:00Z'), ('usr_2', '*', 'sms', 1, '2026-12-01T00:00:00Z'), ('usr_4', '*', 'in_app', 0, '2026-12-01T00:00:00Z')" }
+  ],
+  "cases": [
+    { "name": "with no choices made, in-app is delivered and e-mail is handed on; sms, push and chat stay off",
+      "input": { "userId": "usr_1", "type": "welcome", "title": "Bem-vindo", "body": "Sua conta está pronta.", "data": { "url": "/start" },
+        "to": { "email": "ana@example.com", "phone": "+5511999990000", "push": "tok_1" } },
+      "expect": { "output": { "replayed": false, "channels": {
+          "in_app": { "status": "delivered", "address": null }, "email": { "status": "pending", "address": "ana@example.com" },
+          "sms": { "status": "opted_out", "address": null }, "push": { "status": "opted_out" }, "chat": { "status": "opted_out" } } },
+        "sql": [
+          { "sql": "SELECT user_id, type, title, body, data_json, in_app, read_at FROM blok_notification_messages", "rows": [{ "user_id": "usr_1", "type": "welcome", "title": "Bem-vindo", "body": "Sua conta está pronta.", "data_json": "{\"url\":\"/start\"}", "in_app": 1, "read_at": null }] },
+          { "sql": "SELECT channel, status, address FROM blok_notification_deliveries ORDER BY channel", "rows": [
+            { "channel": "chat", "status": "opted_out", "address": null }, { "channel": "email", "status": "pending", "address": "ana@example.com" },
+            { "channel": "in_app", "status": "delivered", "address": null }, { "channel": "push", "status": "opted_out", "address": null },
+            { "channel": "sms", "status": "opted_out", "address": null }] }] } },
+    { "name": "the user's choice for the type beats their choice for every type",
+      "input": { "userId": "usr_2", "type": "billing", "title": "Fatura", "to": { "email": "bia@example.com", "phone": "+5511988880000" } },
+      "expect": { "output": { "channels": { "email": { "status": "opted_out" }, "sms": { "status": "pending", "address": "+5511988880000" }, "in_app": { "status": "delivered" } } } } },
+    { "name": "an accepted channel with no address is not handed on",
+      "input": { "userId": "usr_2", "type": "billing", "title": "Fatura", "to": { "phone": "  " } },
+      "expect": { "output": { "channels": { "sms": { "status": "no_address", "address": null } } } } },
+    { "name": "a user who turned in-app off gets nothing in the inbox",
+      "input": { "userId": "usr_4", "type": "welcome", "title": "Oi" },
+      "expect": { "output": { "channels": { "in_app": { "status": "opted_out" }, "email": { "status": "no_address" } } },
+        "sql": [{ "sql": "SELECT in_app FROM blok_notification_messages WHERE user_id = 'usr_4'", "rows": [{ "in_app": 0 }] }] } },
+    { "name": "only the channels asked for are used",
+      "input": { "userId": "usr_5", "type": "digest", "title": "Resumo", "channels": ["in_app"], "to": { "email": "c@example.com" } },
+      "expect": { "output": { "channels": { "in_app": { "status": "delivered" }, "email": { "status": "not_requested" }, "sms": { "status": "not_requested" } } } } },
+    { "name": "the app's default turns a channel on for everyone",
+      "setup": [{ "sql": "INSERT INTO blok_notification_preferences (user_id, type, channel, enabled, updated_at) VALUES ('*', 'security', 'push', 1, '2026-12-01T00:00:00Z')" }],
+      "input": { "userId": "usr_6", "type": "security", "title": "Novo login", "to": { "push": "tok_6" } },
+      "expect": { "output": { "channels": { "push": { "status": "pending", "address": "tok_6" } } } } },
+    { "name": "a first send with a key records the notification",
+      "input": { "userId": "usr_7", "type": "welcome", "title": "Oi", "idempotencyKey": "signup:usr_7", "to": { "email": "d@example.com" } },
+      "expect": { "output": { "replayed": false, "channels": { "email": { "status": "pending" } } } } },
+    { "name": "the same key answers the first notification and records nothing more",
+      "input": { "userId": "usr_7", "type": "welcome", "title": "Oi", "idempotencyKey": "signup:usr_7", "to": { "email": "d@example.com" } },
+      "expect": { "output": { "replayed": true, "channels": { "email": { "status": "pending", "address": "d@example.com" } } },
+        "sql": [
+          { "sql": "SELECT COUNT(*) AS n FROM blok_notification_messages WHERE user_id = 'usr_7'", "rows": [{ "n": 1 }] },
+          { "sql": "SELECT COUNT(*) AS n FROM blok_notification_deliveries d JOIN blok_notification_messages m ON m.id = d.notification_id WHERE m.user_id = 'usr_7'", "rows": [{ "n": 5 }] }] } },
+    { "name": "\"*\" is not a user", "input": { "userId": "*", "type": "welcome", "title": "Oi" },
+      "expect": { "error": "invalid_input", "sql": [{ "sql": "SELECT COUNT(*) AS n FROM blok_notification_messages WHERE user_id = '*'", "rows": [{ "n": 0 }] }] } },
+    { "name": "a blank type is refused", "input": { "userId": "usr_1", "type": "  ", "title": "Oi" },
+      "expect": { "error": "invalid_input" } }
+  ]
+}

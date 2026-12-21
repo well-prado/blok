@@ -1,0 +1,40 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "PrivacyConsent",
+  "description": "Records the signed-in user's consent decision (granted or revoked) for a purpose under a terms version; the history is kept (@blok/privacy).",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/privacy/consents",
+      "auth": { "mode": "required" },
+      "rateLimit": { "limit": 30, "per": "1m" },
+      "errors": { "invalid_input": 400 },
+      "body": {
+        "type": "object",
+        "required": ["purpose", "termsVersion", "granted"],
+        "additionalProperties": false,
+        "properties": {
+          "purpose": { "type": "string", "minLength": 1, "maxLength": 100 },
+          "termsVersion": { "type": "string", "minLength": 1, "maxLength": 50 },
+          "granted": { "type": "boolean" },
+          "source": { "type": "string", "maxLength": 200 }
+        }
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "consent",
+      "node": "privacy/consent-record@1",
+      "inputs": {
+        "subject": "${auth.subject}",
+        "purpose": "${request.body.purpose}",
+        "termsVersion": "${request.body.termsVersion}",
+        "granted": "${request.body.granted}",
+        "source": "${request.body.source}"
+      }
+    }
+  ],
+  "result": "${consent}"
+}

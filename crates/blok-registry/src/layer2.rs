@@ -33,7 +33,8 @@ pub struct BlockTemplate {
     /// Runtimes able to execute the block's handlers; the project needs at least one of them.
     pub required_runtimes: Vec<String>,
     pub files: Vec<BlockFile>,
-    /// Per adapter, files that replace the entry of `files` with the same path.
+    /// Per adapter, files that replace the entry of `files` with the same path; an empty one
+    /// leaves that file out (the `memory` adapter ejects no migration: it keeps its own files).
     pub adapter_files: BTreeMap<String, Vec<BlockFile>>,
 }
 
@@ -51,8 +52,9 @@ impl BlockTemplate {
                     .iter()
                     .find(|o| o.relative_path == file.relative_path)
                     .unwrap_or(file)
-                    .clone()
             })
+            .filter(|file| !file.content.is_empty())
+            .cloned()
             .collect()
     }
 }
@@ -136,7 +138,7 @@ pub fn add_block(
     }
 
     let slug = validate_path_segment(&template.slug, "registry.layer2")?;
-    let files = template.files_for(adapter);
+    let files = place_migrations(project_dir, template.files_for(adapter))?;
     if !force {
         for file in &files {
             let rel = safe_rel_path(&file.relative_path, "registry.layer2")?;
@@ -237,9 +239,13 @@ pub fn upgrade_block(
         gone: Vec::new(),
     };
     let base_root = project_dir.join(".blok/blocks-base").join(slug);
-    for file in &new_template.files_for(&manifest.adapter) {
+    for file in &place_migrations(project_dir, new_template.files_for(&manifest.adapter))? {
         let upstream = file.content.replace("{{ADAPTER}}", &manifest.adapter);
         let rel = &file.relative_path;
+        // An ejected migration may already be applied: it is never edited (ADR 0029, 0044).
+        if is_migration(rel) && project_dir.join(safe_rel_path(rel, "registry.layer2")?).exists() {
+            continue;
+        }
         let outcome = upgrade_file(project_dir, &base_root, &manifest, rel, &upstream)?;
         manifest
             .files
@@ -317,6 +323,10 @@ pub fn remove_block(
     let mut kept_modified = Vec::new();
 
     for (rel, original_digest) in &manifest.files {
+        // The block's tables stay: its migrations are part of the project's history (ADR 0044).
+        if is_migration(rel) {
+            continue;
+        }
         let safe_rel = safe_rel_path(rel, "registry.layer2")?;
         let dest = project_dir.join(&safe_rel);
         if !dest.exists() {
@@ -341,6 +351,59 @@ pub fn remove_block(
         removed_files,
         kept_modified,
     })
+}
+
+/// Whether a block file is one of the project's migrations (`migrations/NNNN_name.sql`).
+fn is_migration(relative_path: &str) -> bool {
+    relative_path.starts_with("migrations/")
+}
+
+/// The number of a project migration file name (`0007_blok_auth.sql` is 7 and `blok_auth`).
+fn numbered(file_name: &str) -> Option<(u32, &str)> {
+    let (number, rest) = file_name.split_once('_')?;
+    let name = rest.strip_suffix(".sql")?;
+    let all_digits = !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit());
+    all_digits.then(|| number.parse().ok().map(|n| (n, name)))?
+}
+
+/// A block ships its tables as unnumbered `migrations/<name>.sql` (ADR 0044). Each takes the number
+/// it already has in the project (`migrations/0007_<name>.sql`, from an earlier add or upgrade), or
+/// else the next free one, in the block's order, so it runs after the app's own migrations.
+fn place_migrations(
+    project_dir: &Path,
+    files: Vec<BlockFile>,
+) -> Result<Vec<BlockFile>, BlokError> {
+    let mut existing = BTreeMap::new();
+    let mut next = 1;
+    if let Ok(entries) = std::fs::read_dir(project_dir.join("migrations")) {
+        for entry in entries {
+            let file_name = entry
+                .map_err(|e| io_err("read migrations/", &e))?
+                .file_name();
+            if let Some((number, name)) = numbered(&file_name.to_string_lossy()) {
+                next = next.max(number + 1);
+                existing.insert(name.to_owned(), number);
+            }
+        }
+    }
+    let mut placed = Vec::with_capacity(files.len());
+    for mut file in files {
+        let unnumbered = file
+            .relative_path
+            .strip_prefix("migrations/")
+            .and_then(|rest| rest.strip_suffix(".sql"))
+            .filter(|name| !name.contains('/') && numbered(&format!("{name}.sql")).is_none())
+            .map(str::to_owned);
+        if let Some(name) = unnumbered {
+            let number = *existing.entry(name.clone()).or_insert_with(|| {
+                next += 1;
+                next - 1
+            });
+            file.relative_path = format!("migrations/{number:04}_{name}.sql");
+        }
+        placed.push(file);
+    }
+    Ok(placed)
 }
 
 fn write_with_parents(path: &Path, content: &str) -> Result<(), BlokError> {

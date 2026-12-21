@@ -1,0 +1,37 @@
+{
+  "id": "ledger/balance@1",
+  "description": "Reads an account's balance in one currency from the project database: balance is the sum of its entries, held what its open holds reserve, available = balance - held (signed integer minor units). With asOf (ISO-8601), the same at that instant. Unknown accounts read as zero.",
+  "input": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["account", "currency"],
+    "properties": {
+      "account": { "type": "string", "minLength": 1, "maxLength": 200 },
+      "currency": { "type": "string", "minLength": 1, "maxLength": 32 },
+      "asOf": { "type": ["string", "null"], "format": "date-time" }
+    }
+  },
+  "output": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["account", "currency", "balance", "held", "available", "asOf"],
+    "properties": {
+      "account": { "type": "string" },
+      "currency": { "type": "string" },
+      "balance": { "type": "integer" },
+      "held": { "type": "integer" },
+      "available": { "type": "integer" },
+      "asOf": { "type": "string" }
+    }
+  },
+  "errors": ["invalid_input"],
+  "effects": ["db.read"],
+  "properties": [
+    { "name": "available is the balance minus what holds reserve", "holds": "output.available == output.balance - output.held" },
+    { "name": "holds never reserve a negative amount", "holds": "output.held >= 0" }
+  ],
+  "reuse": {
+    "checked": ["db/query@1"],
+    "why": "@blok/ledger's own node: the balance and the holds open at an instant are one derived read shared by every ledger workflow; db/query@1 could run the SQL but each app would copy the holds-at-an-instant rule."
+  }
+}

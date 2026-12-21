@@ -416,11 +416,18 @@ pub fn cmd_doctor(project_dir: &Path, probe: &dyn HostBinaryProbe) -> Result<Str
         ));
     }
 
+    let mut warnings =
+        crate::commands::engine_loader::stray_connection_env(project_dir, std::env::vars())
+            .join("\n");
+    if !warnings.is_empty() {
+        warnings.push('\n');
+    }
     Ok(format!(
-        "Doctor OK: {} runtime(s) ready, {} contract(s), {} workflow(s), lockfile verified.\n{}",
+        "Doctor OK: {} runtime(s) ready, {} contract(s), {} workflow(s), lockfile verified.\n{}{}",
         readiness.runtimes.len(),
         loaded.contracts.len(),
         loaded.workflows.len(),
+        warnings,
         version_note(&project)
     ))
 }
