@@ -2,6 +2,7 @@
 //! the committed files are what `blokctl reference` writes, and the schemas accept every file
 //! BLOK ships or scaffolds (blocks, the standard library's tests, a blueprint app) while refusing
 //! a misspelled key.
+#![allow(unknown_lints, clippy::assert_is_empty)]
 #![allow(clippy::unwrap_used)]
 
 use std::path::{Path, PathBuf};

@@ -467,6 +467,7 @@ pub fn render_docker_compose(full: bool) -> String {
     doc
 }
 
+#[allow(unknown_lints, clippy::assert_is_empty)]
 #[cfg(test)]
 mod tests {
     use super::*;
