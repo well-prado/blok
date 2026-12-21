@@ -9,7 +9,7 @@
   "steps": [
     {
       "name": "session",
-      "node": "auth/verify-credentials@1",
+      "node": "auth/verify-credentials@2",
       "inputs": {
         "totpCode": "${request.body.totpCode}",
         "email": "${request.body.email}",

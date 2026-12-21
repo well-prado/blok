@@ -129,3 +129,49 @@ fn a_package_version_is_set_in_place() {
     );
     assert!(set_string_value(text, "@blokjs/y", "1").is_none());
 }
+
+/// BLOK-208: a block node that keeps its version but gains an error breaks the app's own
+/// workflow that calls it; the upgrade names both and exits non-zero.
+#[tokio::test]
+async fn a_block_node_that_gains_an_error_fails_the_upgrade_and_names_the_caller() {
+    let dir = project("upgrade-grown-errors");
+    cmd_add_block(&dir, "@blok/queue", "sql", false).unwrap();
+    let rel = "nodes/v1/queue/enqueue/enqueue.contract.json";
+    // As an older release ejected it: the same id, without its error.
+    let mut contract: Value = serde_json::from_str(&read(&dir, rel)).unwrap();
+    contract["errors"] = serde_json::json!([]);
+    let older = serde_json::to_string_pretty(&contract).unwrap();
+    std::fs::write(dir.join(rel), &older).unwrap();
+    std::fs::write(dir.join(".blok/blocks-base/queue").join(rel), &older).unwrap();
+    let path = dir.join("blocks/queue.block.json");
+    let mut manifest = BlockInstallManifest::load(&path).unwrap();
+    manifest
+        .files
+        .insert(rel.to_owned(), compute_digest(older.as_bytes()));
+    manifest.save(&path).unwrap();
+    let mine = "workflows/v1/jobs/push/push.json";
+    std::fs::create_dir_all(dir.join("workflows/v1/jobs/push")).unwrap();
+    std::fs::write(
+        dir.join(mine),
+        r#"{ "name": "Push", "version": "1.0.0",
+  "trigger": { "http": { "method": "POST", "path": "/push" } },
+  "steps": [{ "name": "job", "node": "queue/enqueue-job@1",
+    "inputs": { "queue": "mail", "payload": { "to": "a@b.c" } } }] }"#,
+    )
+    .unwrap();
+    assert!(cmd_check(&dir).await.is_ok(), "the app passes before");
+
+    let err = upgrade_project(&dir, &opts(false)).await.unwrap_err();
+    assert_eq!(err.code, "upgrade_broke_check", "{}", err.message);
+    assert!(
+        err.message
+            .contains("BREAKING queue/enqueue-job@1 can now fail with invalid_input"),
+        "{}",
+        err.message
+    );
+    assert!(
+        err.message.contains(&format!("called by your {mine}")),
+        "{}",
+        err.message
+    );
+}

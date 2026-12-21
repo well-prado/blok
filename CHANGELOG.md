@@ -11,9 +11,33 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.11] — 2026-12-21
+
+A large beta: workflow tests and JUnit, `blokctl db seed|reset`, queue model 2 behind `"deadLetter"`
+(priority, TTL, backoff, dead letters, `blokctl queue`), Postgres `NOTIFY` wake-ups, `ctx.now` in
+every language, `@blok/auth` passkeys, a CI attack suite and many hardening fixes. Read `### Upgrade`
+before taking it: it adds host migrations 9 and 10, which run at boot.
+
 ### Fixed
 
 - **`blokctl dev` reloads an edited workflow without rebuilding the engine** (BLOK-181). At 3000 workflows a workflow edit rebuilt everything (about 600 ms here); now only the edited files are read again, and only those workflows and the ones that call them (ADR 0035) are checked and get a new plan, so the reload takes about 60 ms at 3000 workflows and 6 ms at 300. Route, queue and tool conflicts are still checked across every workflow, a deleted or renamed file loses its route, and a run already going keeps the plan it started with (ADR 0022). Contract, handler, `schemas/`, `queries/`, `templates/`, `blok.json`, `blok.lock` and connection changes still rebuild the whole engine. `/openapi.json` is written on its first request instead of on every server build. Numbers in [docs/architecture/dev-hot-reload-at-scale.md](docs/architecture/dev-hot-reload-at-scale.md).
+
+- **`blokctl upgrade` no longer breaks a project's own signup route (BLOK-208).** On an app made
+  by `blokctl new <app> --blueprint api` with beta.9, the upgrade moved `@blok/auth` to 3.x, whose
+  `auth/verify-credentials@1` had gained `totp_required` and `invalid_totp`; the app's
+  `workflows/v1/auth/signup/signup.json` (the app's, so the upgrade leaves it) mapped neither, and
+  `blokctl check` and `blokctl test` failed. A released contract never gains an error under its
+  id now: `@blok/auth` 3.4.0 gives `auth/verify-credentials@1` back its one error
+  `invalid_credentials` (a user with two-factor sign-in on is refused there, never let in
+  without the code) and adds `auth/verify-credentials@2` (`nodes/v2/auth/verify-credentials/`)
+  with `totpCode`, `totp_required` and `invalid_totp`, which the block's `POST /auth/login` and
+  a blueprint's sign-in page use. A blueprint's `signup` keeps `@1` (a new user has no second
+  factor). A test in `blok-registry` (`released_contracts`) fails when any block node gains an
+  error under the same id (`blocks/released-errors.json` records them), and `blokctl upgrade`
+  exits non-zero with `upgrade_broke_check` when `blokctl check` passed before it and fails
+  after, naming each block node that gained an error and the app's workflows that call it.
+  The old-projects e2e test (beta.1 and beta.9 fixtures, BLOK-19) passes with it.
+
 - **An off-site `redirect` answers 400 `invalid_input`, not 500 (BLOK-176).** The target usually
   comes from the request (`?next=//evil.example`), so it is the caller's fault; it is still refused.
 
@@ -276,8 +300,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `scripts/acr-build.sh <registry> blokctl:<tag> [dockerfile] [ref]`.
 - **A blueprint's sign-in page asks for the TOTP code (BLOK-168).** A user with @blok/auth's
   two-factor sign-in on could not sign in through `/login`: the form had no code field and the
-  error came back as `errors.totp_required`, which the page never showed. The sign-in and sign-up
-  workflows now pass `totpCode` and send `totp_required`/`invalid_totp` back as `errors.totpCode`,
+  error came back as `errors.totp_required`, which the page never showed. The sign-in workflow
+  now passes `totpCode` and sends `totp_required`/`invalid_totp` back as `errors.totpCode`,
   and the page then shows the authenticator code field (email and password kept).
 - **An edit page clears an optional field left empty (BLOK-169).** A blueprint's edit form saved
   through the API's `update` query (`COALESCE(:field, field)`), and an empty number or yes/no input
@@ -614,6 +638,13 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   and one partial index. It runs at boot like the others. Every `INSERT` into `blok_dispatch`
   written before still works. Nothing changes for a queue until its trigger sets `"deadLetter": true`.
 
+- **`@blok/auth` sign-in with two-factor codes is `auth/verify-credentials@2` (BLOK-208).**
+  `blokctl upgrade` moves the block's own `POST /auth/login` to it. A workflow of your own on
+  `@1` keeps working unchanged; it refuses a user who turned TOTP on (`invalid_credentials`),
+  so a sign-in route of your own for such users moves to `@2` and maps `totp_required` and
+  `invalid_totp`. `blokctl upgrade` now exits non-zero (`upgrade_broke_check`) when it leaves
+  `blokctl check` failing on a project it passed.
+
 - **`@blok/webhooks` and `@blok/notifications` 2.3.1 refuse IPv4-mapped IPv6 URLs.** URL parsing
   writes `http://[::ffff:169.254.169.254]/` as `[::ffff:a9fe:a9fe]`, which their guard read as a
   public IPv6 address, so the metadata service, loopback and private ranges were reachable from
@@ -689,9 +720,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   migration; the next `dev`/`serve` boot (or `blokctl migrate up`) applies it. It creates the tables
   `IF NOT EXISTS`, so tables a 2.x handler already made keep every row.
 - `blokctl upgrade block @blok/auth` adds the two migrations (`CREATE TABLE IF NOT EXISTS`: users
-  and sessions stay), `auth/issue-session@1` and the `auth/lib@1` module, and no new route. A
-  workflow of your own that calls `auth/verify-credentials@1` maps its new errors
-  `totp_required` and `invalid_totp` (401) on its trigger, or `blokctl check` refuses it.
+  and sessions stay), `auth/issue-session@1`, `auth/verify-credentials@2` and the `auth/lib@1`
+  module, and no new route. A workflow of your own that calls `auth/verify-credentials@1` (a
+  blueprint's `signup`) needs no edit: `@1` keeps its one error `invalid_credentials` (BLOK-208).
+  To let users with two-factor sign-in on through a route of your own, move its step to
+  `auth/verify-credentials@2`, pass `totpCode` and map `totp_required` and `invalid_totp` (401).
 
 - `@blok/storage` 1.2.0 on `s3` or `r2`: give the `storage` connection `accessKeyId`,
   `secretAccessKey`, `bucket` and `region` (or `endpoint`; `accountId` for R2), for example
@@ -1528,7 +1561,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.10...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.11...HEAD
+[3.0.0-beta.11]: https://github.com/well-prado/blok/compare/v3.0.0-beta.10...v3.0.0-beta.11
 [3.0.0-beta.10]: https://github.com/well-prado/blok/compare/v3.0.0-beta.9...v3.0.0-beta.10
 [3.0.0-beta.9]: https://github.com/well-prado/blok/compare/v3.0.0-beta.8...v3.0.0-beta.9
 [3.0.0-beta.8]: https://github.com/well-prado/blok/compare/v3.0.0-beta.7...v3.0.0-beta.8
