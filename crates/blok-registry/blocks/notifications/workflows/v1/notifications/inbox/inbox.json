@@ -1,0 +1,48 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "NotificationsInbox",
+  "description": "The signed-in caller's in-app notifications, newest first, a page at a time ({{ADAPTER}}): pass `next` as `after` for the next page; `unread=true` lists only unread ones.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/notifications",
+      "auth": {
+        "mode": "required"
+      },
+      "errors": {
+        "invalid_input": 400
+      },
+      "query": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "unread": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "inbox",
+      "node": "notifications/inbox@1",
+      "inputs": {
+        "userId": "${auth.subject}",
+        "after": "${request.query.after}",
+        "limit": "${request.query.limit}",
+        "unreadOnly": "${request.query.unread}"
+      }
+    }
+  ]
+}

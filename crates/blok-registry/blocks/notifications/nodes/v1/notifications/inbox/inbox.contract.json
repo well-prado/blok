@@ -1,0 +1,159 @@
+{
+  "id": "notifications/inbox@1",
+  "description": "The in-app inbox of one user ({{ADAPTER}} adapter): first marks read the notifications whose ids are in `read` (or every one with readAll: true), only ever that user's own, then pages their in-app notifications newest first (`limit`, default 20; unreadOnly lists only unread ones). Pass the previous page's `next` as `after` for the next page (null when there is none). `unread` counts what is still unread, `marked` how many this call marked read.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "userId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      },
+      "after": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 100
+      },
+      "limit": {
+        "type": [
+          "integer",
+          "null"
+        ],
+        "minimum": 1,
+        "maximum": 100
+      },
+      "unreadOnly": {
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "read": {
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "maxItems": 500
+      },
+      "readAll": {
+        "type": [
+          "boolean",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "userId"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "notifications": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "body": {
+              "type": "string"
+            },
+            "data": {
+              "type": "object"
+            },
+            "readAt": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "createdAt": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "type",
+            "title",
+            "body",
+            "data",
+            "readAt",
+            "createdAt"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "next": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "unread": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "marked": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "required": [
+      "notifications",
+      "next",
+      "unread",
+      "marked"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_input"
+  ],
+  "errorMeanings": {
+    "invalid_input": "userId is blank or \"*\", or `after` is not one of this user's notifications."
+  },
+  "effects": [
+    "db"
+  ],
+  "reuse": {
+    "checked": [
+      "db/query@1",
+      "db/write@1",
+      "data/cursor@1",
+      "data/page@1"
+    ],
+    "why": "Marks read and pages in one call, both scoped to the caller's own rows, with a keyset cursor over (created_at, id) and the unread count, and decodes each notification's data: a query step and a write step would split the ownership check and leave data as JSON text."
+  },
+  "properties": [
+    {
+      "name": "a page is never longer than asked",
+      "when": "input.limit != null",
+      "holds": "len(output.notifications) <= input.limit"
+    },
+    {
+      "name": "unread only lists unread notifications",
+      "when": "input.unreadOnly == true",
+      "holds": "all(output.notifications, it.readAt == null)"
+    },
+    {
+      "name": "read all leaves nothing unread",
+      "when": "input.readAll == true",
+      "holds": "output.unread == 0 && all(output.notifications, it.readAt != null)"
+    }
+  ]
+}

@@ -1,7 +1,7 @@
 # ADR 0042: Blocks v2 (own migrations, sessions for verified users, ledger, audit, flags)
 
 - Status: Accepted (2026-12-20)
-- Issues: BLOK-58, BLOK-81, BLOK-82, BLOK-83, BLOK-84 (Plane, project BLOK)
+- Issues: BLOK-58, BLOK-81, BLOK-82, BLOK-83, BLOK-84, BLOK-85 (Plane, project BLOK)
 - Builds on: ADR 0020 (block SQL on the host database), ADR 0027 (transaction block), ADR 0029 (app
   migrations), ADR 0030 (JWT), ADR 0040 (node properties)
 
@@ -110,6 +110,66 @@ once real apps used them:
 - `@blok/flags`: flags in the project database; `flags/evaluate@1` answers per subject with rules and a
   stable percentage (`sha256(flag + ":" + subject)` mod 10000, rollout kept in hundredths of a percent),
   `flags/set@1`, `flags/list@1`. An unknown flag fails `not_found` unless the step passes `fallback`.
+
+### 5. `@blok/privacy`: data-subject rights from a privacy map
+
+- **The privacy map is a table the app fills with its own migrations**, `blok_privacy_map`
+  (`table_name`, `subject_column`, `subject_key`, `action` = `delete` | `anonymize` | `keep`,
+  `anonymize_json`, `export_columns_json`, `position`). BLOK-85 asked for the map in `blok.json`, but
+  a node cannot read `blok.json` at run time, and a file the block ejects would be overwritten or
+  3-way merged by `upgrade block`. A migration is versioned with the schema it describes: the
+  migration that renames a column updates its map row in the same file, and every environment gets
+  the same map at boot. No route writes the map, so a request never names a table or a column.
+- `privacy/export@1` (`db.read`) and `privacy/erase@1` load the whole map through the module
+  `privacy/map@1` and refuse it all (`map_invalid`) if one row is wrong: identifiers must match
+  `^[a-z_][a-z0-9_]{0,62}$` and are double-quoted, the action must be known, an `anonymize` must set
+  the subject column to `"$pseudonym"` (`erased_<random hex>`, one per erasure, never derived from
+  the subject) or null, and the map may not name `blok_privacy_map`, `blok_privacy_requests`,
+  `blok_audit_*` or `blok_ledger_*` (append-only or hash-chained rows). A table or column the
+  database lacks is `map_invalid` too. Values (the subject, identifiers such as an e-mail matched by
+  `subject_key`, replacements) are always bound parameters.
+- **Erase is one transaction and idempotent.** It counts the subject's rows per map row, then runs
+  the receipt `INSERT` and every `DELETE`/`UPDATE` in one `ctx.sql` list, each with `expect` equal
+  to its count, so the receipt (`blok_privacy_requests.summary_json`) states exactly what changed;
+  a row added or removed in between rolls it back and it counts again (then `erase_conflict`,
+  retryable). Once erased the map matches nothing (rows deleted, or unlinked by the anonymization),
+  so a second erasure changes nothing; the same `ctx.stepKey` answers its first receipt.
+- **Provable through `@blok/audit`.** The erase and export workflows append `privacy.erased` /
+  `privacy.exported` to the `privacy` stream with `audit/append@1`, naming the subject only by its
+  SHA-256 (`subjectHash`), never in clear: the audit trail is append-only and must outlive the
+  erasure. A block has no dependency field yet: `blokctl add block` prints `Needs @blok/audit` for
+  any official block whose nodes the ejected workflows call and the app lacks, and `blokctl check`
+  fails on the missing node until it is added.
+- Consents (`blok_privacy_consents`) are insert-only: a revocation is a new row, the latest per
+  subject and purpose is the state. The migration maps that table itself (`delete`); an app that
+  must keep consent proofs after an erasure sets it to `keep` in its own migration.
+
+### 6. `@blok/notifications` 4: channels by preference, delivery wired by the app (BLOK-86)
+
+- Tables in a second migration, `blok_notifications_2.sql` (the 3.x `blok_notifications` and
+  `notifications/dispatch@1` with `POST /notifications/send` stay as they were):
+  `blok_notification_messages` (one per notification; `in_app` puts it in the inbox, `read_at`),
+  `blok_notification_deliveries` (one per channel: `delivered`, `pending`, `opted_out`,
+  `no_address`, `not_requested`, then `sent`/`failed` with the provider id or error and attempts)
+  and `blok_notification_preferences` (user or `*` for the app, type or `*` for every type,
+  channel, enabled).
+- `notifications/send@1` decides every channel (in-app, e-mail, SMS, push, chat) from the most
+  specific choice: the user's for the type, the user's for every type, the app's for the type, the
+  app's for every type, then the block's (in-app and e-mail on; SMS, push and chat opt-in). The
+  resolution lives in the module `notifications/lib@1`, which `notifications/preferences@1` uses
+  too, so what a user sees in their preferences is what send does. It writes the notification and
+  all five delivery rows in one transaction; the same idempotency key (by default `ctx.stepKey`)
+  answers the first notification. Addresses come in `to` from the app's own steps: the block
+  stores no contact data.
+- **Delivery is the app's.** The BLOK-73 interfaces (`email/send@1` resolved by blok.json
+  `providers`) are not in the core yet, so, like `@blok/auth`'s deliver-code, `notify@1` calls
+  `workflows/notifications/deliver-<channel>@1` for each `pending` channel; as ejected it renders
+  `templates/notifications/<channel>.txt`, and the app adds the step that sends it (@blok/mail, a
+  catalog connector, `http/request@1`) and `notifications/record-delivery@1`. Once interfaces
+  ship, each deliver workflow's send step becomes the interface id and the app only picks a
+  provider. In-app needs no provider: send@1 delivers it and `notifications/inbox@1` pages and marks
+  it read, always scoped to the caller.
+- `memory` keeps the 3.x dispatcher only.
 
 ## Consequences
 

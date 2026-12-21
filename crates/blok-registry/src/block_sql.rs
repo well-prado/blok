@@ -10,8 +10,6 @@
 
 pub(crate) const BILLING_MIGRATION: &str =
     include_str!("../blocks/billing/migrations/blok_billing.sql");
-pub(crate) const NOTIF_MIGRATION: &str =
-    include_str!("../blocks/notifications/migrations/blok_notifications.sql");
 pub(crate) const WEBHOOK_MIGRATION: &str =
     include_str!("../blocks/webhooks/migrations/blok_webhooks.sql");
 pub(crate) const TEAMS_MIGRATION: &str = include_str!("../blocks/teams/migrations/blok_teams.sql");
@@ -21,12 +19,6 @@ pub(crate) const BILLING_INVOICE_CONTRACT: &str =
     include_str!("../blocks/billing/nodes/v1/billing/record-invoice/record-invoice.contract.json");
 pub(crate) const BILLING_CHECKOUT_WORKFLOW: &str =
     include_str!("../blocks/billing/workflows/v1/billing/checkout/checkout.json");
-pub(crate) const NOTIF_DISPATCH_HANDLER: &str =
-    include_str!("../blocks/notifications/nodes/v1/notifications/dispatch/dispatch.mjs");
-pub(crate) const NOTIF_DISPATCH_CONTRACT: &str =
-    include_str!("../blocks/notifications/nodes/v1/notifications/dispatch/dispatch.contract.json");
-pub(crate) const NOTIF_SEND_WORKFLOW: &str =
-    include_str!("../blocks/notifications/workflows/v1/notifications/send/send.json");
 pub(crate) const QUEUE_ENQUEUE_HANDLER: &str =
     include_str!("../blocks/queue/nodes/v1/queue/enqueue/enqueue.mjs");
 pub(crate) const QUEUE_ENQUEUE_CONTRACT: &str =
