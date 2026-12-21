@@ -32,6 +32,13 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **Workflow tests over HTTP and JUnit reports (BLOK-12, BLOK-14).** A `<wf>.test.json` beside a
+  workflow file holds requests (`auth` subject, `body`, `query`, `headers`, `path`) and what the
+  app answers (`status`, `headers`, a `body` subset, `sql` rows). `blokctl test` sends each one
+  through the app's own router (auth, body schema, idempotency, status map) on a fresh database
+  with the file's connections, next to the node tests; `--junit <file>` writes the whole report
+  as JUnit XML for CI.
+
 - **`blokctl check` warns about destructive migrations (BLOK-135).** A migration not applied yet
   (not in `.blok/dev.sqlite`, else the newest file) that drops or renames a table or column, changes
   a column type or truncates is a warning (an error under `"verify": "strict"`): the release still

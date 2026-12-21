@@ -47,7 +47,7 @@ use crate::commands::node_catalog::{
 };
 use crate::commands::node_properties::PropertyRun;
 use crate::commands::node_publish::{PublishOptions, cmd_node_publish};
-use crate::commands::node_test::{cmd_test, cmd_test_builtin};
+use crate::commands::node_test::cmd_test_builtin;
 use crate::commands::obs::{cmd_obs_add, cmd_obs_list, cmd_obs_remove, cmd_obs_status};
 use crate::commands::runtime::{
     cmd_doctor, cmd_init, cmd_runtime_add, cmd_runtime_list, cmd_runtime_remove,
@@ -226,6 +226,9 @@ pub enum Command {
         /// needs CREATEDB). Defaults to `BLOK_TEST_DATABASE_URL`, else a fresh SQLite file each.
         #[arg(long)]
         db: Option<String>,
+        /// Also write the report as `JUnit` XML to this file (CI), passed or failed.
+        #[arg(long)]
+        junit: Option<PathBuf>,
     },
     /// Check every proved node (contract "proof", ADR 0043): run its prover on its spec in a fresh
     /// folder, accept only theorems resting on the prover's own axioms, check its properties on
@@ -1212,9 +1215,23 @@ async fn dispatch_run(
             seed,
             cases,
             db,
+            junit,
         } => {
             let run = properties.then_some(PropertyRun { seed, cases });
-            cmd_test(dir, &filters, json, run, test_database(db).as_deref()).await
+            let extras = commands::node_test::TestExtras {
+                workflows: true,
+                junit,
+            };
+            let database = test_database(db);
+            commands::node_test::cmd_test_with(
+                dir,
+                &filters,
+                json,
+                run,
+                database.as_deref(),
+                &extras,
+            )
+            .await
         }
         Command::Run { id, input, run_id } => cmd_run(dir, &id, &input, run_id, probe).await,
         Command::Prove {

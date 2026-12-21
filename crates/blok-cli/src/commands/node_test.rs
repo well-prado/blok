@@ -165,6 +165,28 @@ pub async fn cmd_test(
     properties: Option<PropertyRun>,
     database: Option<&str>,
 ) -> Result<String, BlokError> {
+    let extras = TestExtras::default();
+    cmd_test_with(project_dir, filters, as_json, properties, database, &extras).await
+}
+
+/// What `blokctl test` adds to the node tests: the workflows' HTTP tests, and a `JUnit` report.
+#[derive(Debug, Clone, Default)]
+pub struct TestExtras {
+    /// Also run every workflow's `<name>.test.json` through the app's router.
+    pub workflows: bool,
+    /// Write the report as `JUnit` XML here (CI), passed or not.
+    pub junit: Option<PathBuf>,
+}
+
+/// [`cmd_test`] with the workflow tests and the `JUnit` report of [`TestExtras`].
+pub async fn cmd_test_with(
+    project_dir: &Path,
+    filters: &[String],
+    as_json: bool,
+    properties: Option<PropertyRun>,
+    database: Option<&str>,
+    extras: &TestExtras,
+) -> Result<String, BlokError> {
     let project = BlokProjectConfig::load(project_dir)?;
     let loaded = load_project_units(project_dir)?;
     let mut report = TestReport::default();
@@ -202,6 +224,24 @@ pub async fn cmd_test(
         workers: &workers,
         database,
     };
+    run_node_files(&site, &loaded, targets, properties, &mut report).await?;
+    if extras.workflows {
+        run_workflow_files(&site, &loaded, filters, &mut report).await?;
+    }
+    if let Some(path) = &extras.junit {
+        crate::commands::junit::write(path, &report)?;
+    }
+    finish(&report, as_json)
+}
+
+/// Runs each node's test file (and, with `properties`, its property checks).
+async fn run_node_files(
+    site: &BenchSite<'_>,
+    loaded: &crate::project::LoadedProject,
+    targets: Vec<(String, Option<PathBuf>, String)>,
+    properties: Option<PropertyRun>,
+    report: &mut TestReport,
+) -> Result<(), BlokError> {
     for (id, test_path, shown) in targets {
         let file = match &test_path {
             Some(path) => read_test_file(path)?,
@@ -211,7 +251,7 @@ pub async fn cmd_test(
             let migrate = loaded.contracts.get(&id).is_none_or(touches_database)
                 || !file.setup.is_empty()
                 || file.cases.iter().any(|case| !case.setup.is_empty());
-            run_test_file(&site, &id, &file, shown, migrate).await
+            run_test_file(site, &id, &file, shown, migrate).await
         } else {
             FileReport {
                 path: shown,
@@ -222,12 +262,31 @@ pub async fn cmd_test(
         if let (Some(run), Some(contract)) = (properties, loaded.contracts.get(&id))
             && !contract.properties.is_empty()
         {
-            let checked = run_properties(&site, contract, &file, run);
+            let checked = run_properties(site, contract, &file, run);
             file_report.cases.extend(checked.await);
         }
         report.add(file_report);
     }
-    finish(&report, as_json)
+    Ok(())
+}
+
+/// Each workflow's HTTP test file whose workflow id or path matches a filter (all when none).
+async fn run_workflow_files(
+    site: &BenchSite<'_>,
+    loaded: &crate::project::LoadedProject,
+    filters: &[String],
+    report: &mut TestReport,
+) -> Result<(), BlokError> {
+    use crate::commands::workflow_test::{read_workflow_test, run_workflow_test, workflow_tests};
+    for (id, path) in workflow_tests(loaded) {
+        let shown = display_path(site.dir, &path);
+        if !(filters.is_empty() || filters.iter().any(|f| id.contains(f) || shown.contains(f))) {
+            continue;
+        }
+        let file = read_workflow_test(&path)?;
+        report.add(run_workflow_test(site, &id, &file, shown).await);
+    }
+    Ok(())
 }
 
 /// Checks a contract's properties on a bench of their own (the test file's connections and
@@ -320,7 +379,7 @@ pub fn parse_test_file(raw: &str, origin: &str) -> Result<NodeTestFile, BlokErro
 }
 
 impl TestReport {
-    fn add(&mut self, file: FileReport) {
+    pub(crate) fn add(&mut self, file: FileReport) {
         for case in &file.cases {
             if case.ok {
                 self.passed += 1;
@@ -388,7 +447,7 @@ fn finish(report: &TestReport, as_json: bool) -> Result<String, BlokError> {
     Err(BlokError::new(
         "node_tests_failed",
         format!(
-            "{} of {} node test cases failed.\n{text}",
+            "{} of {} test cases failed.\n{text}",
             report.failed,
             report.passed + report.failed
         ),
@@ -466,7 +525,10 @@ enum BenchDb {
 
 /// One file's engine and its throwaway database.
 pub(crate) struct TestBench {
-    engine: blok_engine::Engine,
+    engine: Arc<blok_engine::Engine>,
+    /// The project's workflows and their shapes, which an HTTP bench serves.
+    pub(crate) workflows: Vec<(String, blok_domain::Workflow)>,
+    pub(crate) shapes: BTreeMap<String, blok_domain::WorkflowShape>,
     database: Arc<SqlStore>,
     db: BenchDb,
 }
@@ -489,8 +551,10 @@ impl TestBench {
         };
         let bench = Self::assemble(site, file, migrate, &database).await;
         match bench {
-            Ok(engine) => Ok(Self {
-                engine,
+            Ok(assembled) => Ok(Self {
+                engine: Arc::new(assembled.engine),
+                workflows: assembled.workflows,
+                shapes: assembled.shapes,
                 database,
                 db,
             }),
@@ -524,13 +588,13 @@ impl TestBench {
         file: &NodeTestFile,
         migrate: bool,
         database: &Arc<SqlStore>,
-    ) -> Result<blok_engine::Engine, BlokError> {
+    ) -> Result<crate::commands::engine_loader::AssembledProjectEngine, BlokError> {
         if migrate {
             crate::commands::migrate::apply(database, site.dir).await?;
         }
         run_setup(database.as_ref(), &file.setup).await?;
         let builder = EngineBuilder::new().sql(Arc::clone(database) as Arc<dyn SqlGateway>);
-        let assembled = assemble_engine(
+        assemble_engine(
             site.dir,
             site.project,
             builder,
@@ -538,8 +602,7 @@ impl TestBench {
             site.workers,
             crate::commands::engine_loader::Outbound::Open,
         )
-        .await?;
-        Ok(assembled.engine)
+        .await
     }
 
     async fn run_case(
@@ -625,6 +688,21 @@ impl TestBench {
         options: CallOptions,
     ) -> Result<Value, BlokError> {
         self.engine.call_with_options(node, input, options).await
+    }
+
+    /// The bench's engine and database, for an HTTP bench around them.
+    pub(crate) fn parts(&self) -> (Arc<blok_engine::Engine>, Arc<SqlStore>) {
+        (Arc::clone(&self.engine), Arc::clone(&self.database))
+    }
+
+    /// Runs a case's or a file's setup statements on the bench's database.
+    pub(crate) async fn setup(&self, statements: &[SqlStatement]) -> Result<(), BlokError> {
+        run_setup(self.database.as_ref(), statements).await
+    }
+
+    /// Checks the rows a query reads, as a node case's `expect.sql` does.
+    pub(crate) async fn expect_rows(&self, check: &SqlCheck) -> Result<(), String> {
+        self.check_rows(check).await
     }
 
     pub(crate) async fn close(self) {

@@ -300,6 +300,8 @@ pub struct LoadedProject {
     pub contracts: BTreeMap<String, NodeContract>,
     pub contract_paths: BTreeMap<String, PathBuf>,
     pub workflows: Vec<(String, Workflow)>,
+    /// The file each workflow was read from, by id.
+    pub workflow_paths: BTreeMap<String, PathBuf>,
     /// `queries/**/*.sql` by name (`portal/sales` for `queries/portal/sales.sql`).
     pub queries: BTreeMap<String, String>,
     /// `templates/**/*` by path (`emails/welcome.html`).
@@ -435,6 +437,10 @@ fn load_workflows(project_dir: &Path, loaded: &mut LoadedProject) -> Result<(), 
         collect_files_with_suffix(&wf_root, suffix, &mut wf_files)?;
     }
     for path in wf_files {
+        // `<name>.test.json` beside a workflow is its HTTP test file (`blokctl test`).
+        if path.to_string_lossy().ends_with(".test.json") {
+            continue;
+        }
         let raw = std::fs::read_to_string(&path).map_err(|e| cli_io("read workflow", &e))?;
         let Some((given_id, mut wf)) = read_workflow(&path, &raw, &node_paths, project_dir)? else {
             continue;
@@ -466,6 +472,7 @@ fn load_workflows(project_dir: &Path, loaded: &mut LoadedProject) -> Result<(), 
             let message = format!("{}: another workflow file is {id}", path.display());
             return Err(BlokError::invalid_input(message, "cli.project"));
         }
+        loaded.workflow_paths.insert(id.clone(), path);
         loaded.workflows.push((id, wf));
     }
     Ok(())
