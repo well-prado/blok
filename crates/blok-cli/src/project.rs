@@ -671,49 +671,7 @@ pub fn write_dynamic_workflow_schema(
         .chain(workflows.iter().map(|(id, _)| id))
         .map(|id| Value::String(id.clone()))
         .collect();
-    let schema = json!({
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "Blok Project Workflow Schema",
-        "type": "object",
-        "required": ["name", "steps"],
-        "properties": {
-            "$schema": { "type": "string" },
-            "name": { "type": "string" },
-            "description": { "type": "string" },
-            "version": { "type": "string" },
-            "trigger": {
-                "type": "object",
-                "properties": { "http": blok_domain::http_trigger_schema() }
-            },
-            "steps": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "name": { "type": "string" },
-                        "node": {
-                            "type": "string",
-                            "enum": node_ids,
-                            "description": "A node, or a workflow of this project (workflows/<name>@1): its steps run in this run, keyed under this step, and its `result` is the step's output."
-                        },
-                        "inputs": { "type": "object" },
-                        "connect": { "type": "object" },
-                        "retries": {
-                            "type": "integer",
-                            "minimum": 0,
-                            "description": "How many times a durable run retries this step's retryable error, at most (its node's contract allows retries + 1 attempts, else 5). 0 fails the run on the first error: an http route answers it at once instead of 202 retrying."
-                        },
-                        "output": {
-                            "type": "object",
-                            "description": "What the node returns at this step, narrower than its contract (a query's rows): later steps are checked against it, and the output is validated against it."
-                        }
-                    }
-                }
-            },
-            "result": {},
-            "response": response_schema()
-        }
-    });
+    let schema = project_workflow_schema(node_ids);
     let out_dir = project_dir.join(".blok");
     std::fs::create_dir_all(&out_dir).map_err(|e| cli_io("mkdir .blok", &e))?;
     let out_path = out_dir.join("project-workflow.schema.json");

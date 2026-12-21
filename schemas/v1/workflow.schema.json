@@ -324,6 +324,11 @@
           "description": "What the node returns at this step, narrower than its contract (a query's rows): later steps are checked against it, and the output is validated against it. A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder.",
           "type": "object"
         },
+        "retries": {
+          "description": "How many times a durable run retries this step's retryable error, at most (its node's contract allows retries + 1 attempts, else 5). 0 fails the run on the first error: an http route answers it at once instead of 202 retrying.",
+          "minimum": 0,
+          "type": "integer"
+        },
         "undo": {
           "$ref": "#/$defs/entries",
           "description": "Entries that undo the step's effect when a later step fails the run for good, last done first undone."
