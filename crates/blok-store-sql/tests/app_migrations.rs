@@ -198,7 +198,8 @@ async fn a_dialect_file_runs_on_its_database_only(url: &str, postgres: bool) {
         rows(&store, &format!("SELECT db FROM {table}")).await,
         json!([{ "db": db }])
     );
-    assert!(store.apply_app_migrations(&files).await.unwrap().is_empty());
+    let again = store.apply_app_migrations(&files).await.unwrap();
+    assert_eq!(again.len(), 0, "a second boot applied {again:?}");
     store.close().await;
 }
 
