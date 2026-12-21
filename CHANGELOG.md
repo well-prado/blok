@@ -128,6 +128,16 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   Dockerfile downloads the locked packages in each build stage before copying the project, so a
   code change reuses that layer. Other languages follow in their own slices.
 
+- **Elixir handlers use Hex packages (ADR 0042, BLOK-160).** A node declares them in its contract,
+  `"uses": { "packages": { "jason": "~> 1.4" } }` (Hex name, Mix requirement), and
+  `blokctl deps lock` resolves them with `Mix.install` into `locks/elixir/mix.lock`. The Elixir
+  build installs from that lock alone into `.blok/build/elixir/mix` (Hex in `archives/`, downloads
+  in `~/.cache/blok/deps/elixir`), and each worker calls `Mix.install(deps, lockfile: ...)` before
+  loading handlers, offline. `blokctl build --out` ships the install; the `deploy init` image gets
+  a `build-elixir` stage on `debian:trixie-slim` with Debian's Elixir, the same as the final image,
+  so the compiled packages load there. With no package declared the worker starts exactly as
+  before and the stage builds nothing.
+
 - **Formal checks of the core (BLOK-101).** `scripts/verify-tla.sh` model-checks durable runs
   (leases, `started` events, `ctx.stepStarts`, first-write-wins steps) with mutations that must
   fail; `scripts/verify-kani.sh` runs exhaustive cron checks and Kani proofs of property
