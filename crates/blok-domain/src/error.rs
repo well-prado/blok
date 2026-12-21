@@ -101,6 +101,12 @@ pub const CODE_LEASE_LOST: &str = "lease_lost";
 /// A request whose worker process died, hung or broke the protocol under it (ADR 0019). Retryable:
 /// a fresh worker takes the next attempt.
 pub const CODE_WORKER_LOST: &str = "worker_lost";
+/// A step whose output, as the worker's response line, is over the worker protocol's line limit
+/// (ADR 0019). Not retryable: the same input returns the same output again.
+pub const CODE_OUTPUT_TOO_LARGE: &str = "output_too_large";
+/// A step whose input, as the worker's request line, is over the worker protocol's line limit
+/// (ADR 0019). Not retryable, and never sent to the worker.
+pub const CODE_INPUT_TOO_LARGE: &str = "input_too_large";
 
 impl BlokError {
     /// Constructs a canonical error with category-derived retryability.

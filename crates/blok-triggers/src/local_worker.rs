@@ -27,7 +27,9 @@ use serde_json::Value;
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
-pub use pool::{CODE_WORKER_LOST, PersistentLocalWorker};
+pub use pool::{
+    CODE_INPUT_TOO_LARGE, CODE_OUTPUT_TOO_LARGE, CODE_WORKER_LOST, PersistentLocalWorker,
+};
 use scripts::{JS_WORKER_SCRIPT, PYTHON_WORKER_SCRIPT};
 
 use crate::syntax_check::check_handler_syntax;
@@ -285,5 +287,7 @@ pub fn discover_local_handler(
 
 #[cfg(test)]
 mod faults;
+#[cfg(test)]
+mod oversized;
 #[cfg(test)]
 mod tests;
