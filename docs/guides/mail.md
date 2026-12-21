@@ -53,7 +53,7 @@ public, so it validates the body and is rate limited:
         "required": ["email", "topic"],
         "additionalProperties": false
       },
-      "errors": { "invalid_input": 400 }
+      "errors": { "invalid_input": 400, "mail_not_configured": 503 }
     }
   },
   "steps": [
@@ -108,20 +108,21 @@ it picks channels (in-app, e-mail, SMS, push) by each user's preferences.
 
 ## Pitfalls
 
-- **The outbox is for development.** A server whose `mail` connection has no
-  `apiKey` writes `.eml` files instead of sending; make sure production has the
-  connection, and do not rely on files inside a container.
+- **The outbox is for development.** `blokctl dev` and `run` write `.eml` files
+  when the `mail` connection has no `apiKey`; `blokctl serve` refuses instead,
+  failing the step with `mail_not_configured` (give it a status in the trigger's
+  `errors`, as above), and `blokctl test` writes nothing.
 - **The block's node puts `subject` and `template` in a simple HTML body.** For a
   real layout, render one with `render/template@1` (`templates/<name>.html`,
   escaped) and change the ejected handler to send it; the code is yours.
 - **Never build an address or subject from unchecked input.** Validate the body
-  with a `body` schema, as above. BLOK checks `pattern`, lengths and types, but
-  not `"format": "email"`; use a `pattern` or the `validate/email@1` node.
+  with a `body` schema, as above. BLOK checks `pattern`, lengths, types and
+  `"format"` (`email`, `uuid`, `date`, `date-time`, `time`, `uri`).
 - **Rate-limit public routes that send mail**, or they become a spam relay.
 
 ## Reference
 
 - [ADR 0044: blocks v2](../architecture/adr-0044-blocks-v2.md),
-  [security model](../architecture/security-model.md)
+  [security model](../history/architecture/security-model.md)
 - [CLI reference](../reference/cli.md), [workflow reference](../reference/workflow.md),
-  [node test files](../reference/node-test.md), [versioning](../versioning.md)
+  [node test files](../reference/node-test.md), [versioning](../releases/versioning.md)

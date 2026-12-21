@@ -110,14 +110,14 @@ Connections go from `.blok/connections.cloud.secret.json`, sealed into the panel
   applied migration.
 - **Pin the base image.** The Dockerfile uses `ghcr.io/well-prado/blokctl:<version>`
   of the `blokctl` that wrote it; `blokctl upgrade` moves it (see
-  [versioning](../versioning.md)).
+  [versioning](../releases/versioning.md)).
 
 ## Reference
 
-- [ADR 0018: serverless HTTP lifecycle](../architecture/adr-0018-serverless-http-lifecycle.md),
+- [ADR 0018: serverless HTTP lifecycle](../history/architecture/adr-0018-serverless-http-lifecycle.md),
   [ADR 0029: migrations and retention](../architecture/adr-0029-app-migrations-and-retention.md),
   [ADR 0030: JWT](../architecture/adr-0030-jwt-for-a-payment-gateway.md),
   [ADR 0033: blokctl upgrade](../architecture/adr-0033-blokctl-upgrade.md),
   [ADR 0039: what is a BLOK app](../architecture/adr-0039-what-is-a-blok-app.md)
 - [CLI reference](../reference/cli.md), [blok.json reference](../reference/blok-json.md),
-  [versioning](../versioning.md)
+  [versioning](../releases/versioning.md)

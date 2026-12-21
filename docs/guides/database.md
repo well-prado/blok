@@ -286,4 +286,4 @@ is queued only if the block commits (see the [queues guide](queues.md)).
   [ADR 0032: other databases](../architecture/adr-0032-other-databases-through-db-query.md)
 - [CLI reference](../reference/cli.md), [workflow reference](../reference/workflow.md),
   [contract reference](../reference/contract.md), [node test files](../reference/node-test.md),
-  [versioning](../versioning.md)
+  [versioning](../releases/versioning.md)

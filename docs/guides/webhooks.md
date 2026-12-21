@@ -132,7 +132,9 @@ kill %1
 Each delivery carries `x-blok-event`, `x-blok-delivery` and
 `x-blok-signature: t=<unix>,v1=<hex>`, where `<hex>` is HMAC-SHA256 of
 `<t>.<body>` under the connection's `secret`. Give your receivers that secret
-and that rule to check it.
+and that rule to check it; another BLOK app checks it with a webhook trigger
+whose signature `"scheme"` is `"blok"` (five minutes of clock skew, idempotency
+keyed on `x-blok-delivery`).
 
 ## Pitfalls
 
@@ -151,7 +153,7 @@ and that rule to check it.
 
 - [ADR 0028: idempotency and rate limits](../architecture/adr-0028-http-idempotency-and-rate-limits.md),
   [ADR 0044: blocks v2](../architecture/adr-0044-blocks-v2.md),
-  [security model](../architecture/security-model.md),
-  [trigger system](../architecture/trigger-system.md)
+  [security model](../history/architecture/security-model.md),
+  [trigger system](../history/architecture/trigger-system.md)
 - [CLI reference](../reference/cli.md), [workflow reference](../reference/workflow.md),
-  [versioning](../versioning.md)
+  [versioning](../releases/versioning.md)

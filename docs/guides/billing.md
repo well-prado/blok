@@ -139,4 +139,4 @@ contract's `"retryable"`; any other error fails the run at once.
   [ADR 0043: proved nodes](../architecture/adr-0043-proved-nodes.md),
   [ADR 0022: durable runs](../architecture/adr-0022-durable-runs-v2.md)
 - [CLI reference](../reference/cli.md), [workflow reference](../reference/workflow.md),
-  [contract reference](../reference/contract.md), [versioning](../versioning.md)
+  [contract reference](../reference/contract.md), [versioning](../releases/versioning.md)

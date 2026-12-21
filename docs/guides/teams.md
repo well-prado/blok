@@ -165,7 +165,7 @@ customer from reading another's rows.
 
 - [ADR 0044: blocks v2](../architecture/adr-0044-blocks-v2.md),
   [ADR 0020: SQL on the host database](../architecture/adr-0020-block-sql-on-host-database.md),
-  [security model](../architecture/security-model.md)
+  [security model](../history/architecture/security-model.md)
 - [auth guide](auth.md), [database guide](database.md)
 - [CLI reference](../reference/cli.md), [workflow reference](../reference/workflow.md),
-  [versioning](../versioning.md)
+  [versioning](../releases/versioning.md)

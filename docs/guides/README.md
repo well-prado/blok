@@ -52,5 +52,5 @@ the test file and to the table above.
 - Reference: [CLI](../reference/cli.md), [blok.json](../reference/blok-json.md),
   [workflows](../reference/workflow.md), [node contracts](../reference/contract.md),
   [node test files](../reference/node-test.md), [JSON schemas](../reference/schemas.md)
-- [Versioning and upgrades](../versioning.md)
+- [Versioning and upgrades](../releases/versioning.md)
 - [Architecture decisions](../architecture/README.md)

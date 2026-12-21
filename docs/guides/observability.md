@@ -131,6 +131,6 @@ docker compose -f observability/docker-compose.yml up -d   # Grafana on :3001, P
 - [ADR 0031: observability off the request path](../architecture/adr-0031-observability-off-the-request-path.md),
   [ADR 0038: services and distributed traces](../architecture/adr-0038-services-and-distributed-traces.md),
   [ADR 0030 and addendum: redaction](../architecture/adr-0030-jwt-for-a-payment-gateway.md),
-  [observability architecture](../architecture/observability.md)
+  [observability architecture](../history/architecture/observability.md)
 - [CLI reference](../reference/cli.md), [blok.json reference](../reference/blok-json.md),
-  [versioning](../versioning.md)
+  [versioning](../releases/versioning.md)

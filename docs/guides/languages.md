@@ -235,8 +235,8 @@ blokctl test greet/name@1
   [ADR 0025: one worker, many requests](../architecture/adr-0025-one-worker-many-requests.md),
   [ADR 0024: one tree per crossing (Rust types)](../architecture/adr-0024-one-tree-per-crossing.md),
   [ADR 0042: third-party packages](../architecture/adr-0042-third-party-packages-per-language.md),
-  [ADR 0016: JavaScript runtimes](../architecture/adr-0016-javascript-runtimes.md),
-  [ADR 0017: Elixir](../architecture/adr-0017-elixir-beam-runtime.md),
+  [ADR 0016: JavaScript runtimes](../history/architecture/adr-0016-javascript-runtimes.md),
+  [ADR 0017: Elixir](../history/architecture/adr-0017-elixir-beam-runtime.md),
   [node isolation](../architecture/node-isolation.md)
 - [contract reference](../reference/contract.md), [node test files](../reference/node-test.md),
-  [CLI reference](../reference/cli.md), [versioning](../versioning.md)
+  [CLI reference](../reference/cli.md), [versioning](../releases/versioning.md)

@@ -185,6 +185,6 @@ the jobs are queued only if the claim commits (see the
 
 - [ADR 0022: durable runs](../architecture/adr-0022-durable-runs-v2.md),
   [ADR 0029: retention](../architecture/adr-0029-app-migrations-and-retention.md),
-  [trigger system](../architecture/trigger-system.md)
+  [trigger system](../history/architecture/trigger-system.md)
 - [CLI reference](../reference/cli.md), [workflow reference](../reference/workflow.md),
-  [blok.json reference](../reference/blok-json.md), [versioning](../versioning.md)
+  [blok.json reference](../reference/blok-json.md), [versioning](../releases/versioning.md)

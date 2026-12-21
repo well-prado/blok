@@ -2,7 +2,7 @@
 
 The files a BLOK app is written in have published JSON Schemas. Version 1 is frozen: this page
 says what a release may change in them. For how BLOK versions its releases as a whole, see
-[versioning](../versioning.md).
+[versioning](../releases/versioning.md).
 
 | File | Schema (`$id`) | Reference |
 | --- | --- | --- |

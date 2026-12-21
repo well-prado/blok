@@ -167,4 +167,4 @@ Connections live in `.blok/connections.secret.json`, which `blokctl init` puts i
   [ADR 0044: blocks v2](../architecture/adr-0044-blocks-v2.md),
   [ADR 0028: idempotency and rate limits](../architecture/adr-0028-http-idempotency-and-rate-limits.md)
 - [CLI reference](../reference/cli.md), [workflow reference](../reference/workflow.md),
-  [node test files](../reference/node-test.md), [versioning](../versioning.md)
+  [node test files](../reference/node-test.md), [versioning](../releases/versioning.md)

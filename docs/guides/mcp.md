@@ -178,8 +178,8 @@ agents; these guides are for you.
 ## Reference
 
 - [ADR 0028: idempotency and rate limits](../architecture/adr-0028-http-idempotency-and-rate-limits.md),
-  [trigger system](../architecture/trigger-system.md),
-  [security model](../architecture/security-model.md),
-  [agent harness](../architecture/agent-harness/README.md)
+  [trigger system](../history/architecture/trigger-system.md),
+  [security model](../history/architecture/security-model.md),
+  [agent harness](../history/architecture/agent-harness/README.md)
 - [workflow reference](../reference/workflow.md), [CLI reference](../reference/cli.md),
-  [versioning](../versioning.md)
+  [versioning](../releases/versioning.md)

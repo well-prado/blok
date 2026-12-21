@@ -92,18 +92,14 @@ test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3000/me/
 kill %1
 ```
 
-## What the URL is, and what to check before production
+## What the URL is
 
-The URL the block signs is `<endpoint>/<key>?expires=<unix>&contentType=<type>&sig=<hex>`,
-where `sig` is an HMAC-SHA256 of `PUT\n<key>\n<contentType>\n<expires>` under
-the connection's `secret`. That is BLOK's own format, the same for the `s3`, `r2`
-and `local` adapters: **S3 and R2 do not accept it**, since they expect AWS
-Signature V4. Today you need one of:
-
-- an upload endpoint of your own (a small proxy or worker in front of the
-  bucket) that recomputes the HMAC, checks `expires`, and stores the body; or
-- the ejected handler changed to sign with your provider's SDK (for S3 and R2,
-  `@aws-sdk/s3-request-presigner`), declared in the contract's `"uses": { "packages": {..} }`.
+On `s3` and `r2` the block signs an AWS Signature V4 query-presigned `PUT`
+(path-style `<endpoint>/<bucket>/<key>`) from the `storage` connection's
+`accessKeyId`, `secretAccessKey`, `bucket` and `region` or `endpoint` (`accountId`
+for R2), so the browser uploads straight to the bucket. `storage/delete-object@1`
+and `POST /storage/delete` remove an object with a signed `DELETE`. The `local`
+adapter only signs a URL for tests: no server accepts uploads on it.
 
 The handler is ejected into your project, so either change is yours to make and
 `blokctl upgrade` three-way merges later block versions with it. For signed
@@ -116,7 +112,7 @@ nodes do the same job without a block.
   adapter: replicas and redeploys lose them.
 - **Derive the key on the server** (`avatars/${auth.subject}`), and accept only the
   content types you expect.
-- **Keep the signing `secret` in the connection**, never in a workflow or in
+- **Keep the bucket keys in the connection**, never in a workflow or in
   `blok.json`; node tests use the fake one in `presign.test.json`.
 - **The URL expires in 15 minutes**; ask for a new one when an upload is retried later.
 
@@ -124,6 +120,6 @@ nodes do the same job without a block.
 
 - [ADR 0044: blocks v2](../architecture/adr-0044-blocks-v2.md),
   [ADR 0042: third-party packages per language](../architecture/adr-0042-third-party-packages-per-language.md),
-  [security model](../architecture/security-model.md)
+  [security model](../history/architecture/security-model.md)
 - [CLI reference](../reference/cli.md), [workflow reference](../reference/workflow.md),
-  [contract reference](../reference/contract.md), [versioning](../versioning.md)
+  [contract reference](../reference/contract.md), [versioning](../releases/versioning.md)
