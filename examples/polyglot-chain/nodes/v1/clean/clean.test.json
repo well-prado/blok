@@ -1,0 +1,30 @@
+{
+  "node": "order/clean@1",
+  "cases": [
+    {
+      "name": "spaces go",
+      "input": {
+        "customer": "  ana   silva ",
+        "lines": [
+          {
+            "name": " Coffee ",
+            "quantity": 2,
+            "unitCents": 1990
+          }
+        ]
+      },
+      "expect": {
+        "output": {
+          "customer": "Ana Silva",
+          "lines": [
+            {
+              "name": "Coffee",
+              "quantity": 2,
+              "unitCents": 1990
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

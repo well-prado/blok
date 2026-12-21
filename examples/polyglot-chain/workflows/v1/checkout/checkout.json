@@ -1,0 +1,151 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "Checkout",
+  "version": "1.0.0",
+  "description": "Prices an order and writes its receipt, one step per language.",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/checkout",
+      "status": 200,
+      "body": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "customer",
+          "state",
+          "lines"
+        ],
+        "properties": {
+          "customer": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "state": {
+            "type": "string"
+          },
+          "lines": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "name",
+                "quantity",
+                "unitCents"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "quantity": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "unitCents": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          }
+        }
+      },
+      "errors": {
+        "unknown_state": 422
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "order",
+      "node": "order/clean@1",
+      "inputs": {
+        "customer": "${request.body.customer}",
+        "lines": "${request.body.lines}"
+      }
+    },
+    {
+      "name": "subtotal",
+      "node": "order/subtotal@1",
+      "inputs": {
+        "lines": "${order.lines}"
+      }
+    },
+    {
+      "name": "discount",
+      "node": "order/discount@1",
+      "inputs": {
+        "subtotalCents": "${subtotal.cents}"
+      }
+    },
+    {
+      "name": "tax",
+      "node": "order/tax@1",
+      "inputs": {
+        "state": "${request.body.state}",
+        "amountCents": "${discount.netCents}"
+      }
+    },
+    {
+      "name": "shipping",
+      "node": "order/shipping@1",
+      "inputs": {
+        "amountCents": "${tax.totalCents}"
+      }
+    },
+    {
+      "name": "reference",
+      "node": "order/reference@1",
+      "inputs": {
+        "customer": "${order.customer}",
+        "totalCents": "${shipping.totalCents}"
+      }
+    },
+    {
+      "name": "points",
+      "node": "order/points@1",
+      "inputs": {
+        "totalCents": "${shipping.totalCents}"
+      }
+    },
+    {
+      "name": "greeting",
+      "node": "order/greeting@1",
+      "inputs": {
+        "customer": "${order.customer}",
+        "points": "${points.points}"
+      }
+    },
+    {
+      "name": "money",
+      "node": "order/money@1",
+      "inputs": {
+        "amounts": [
+          "${subtotal.cents}",
+          "${discount.cents}",
+          "${tax.cents}",
+          "${shipping.cents}",
+          "${shipping.totalCents}"
+        ]
+      }
+    },
+    {
+      "name": "receipt",
+      "node": "order/receipt@1",
+      "inputs": {
+        "reference": "${reference.reference}",
+        "lines": "${order.lines}",
+        "texts": "${money.texts}",
+        "greeting": "${greeting.text}"
+      }
+    }
+  ],
+  "result": {
+    "reference": "${reference.reference}",
+    "totalCents": "${shipping.totalCents}",
+    "text": "${receipt.text}"
+  }
+}

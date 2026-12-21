@@ -1,0 +1,26 @@
+{
+  "$schema": "https://raw.githubusercontent.com/well-prado/blok/main/schemas/v1/blok.schema.json",
+  "name": "saas-pilot",
+  "version": "0.1.0",
+  "blok": "3.0.0-beta.11",
+  "runtimes": {
+    "enabled": {
+      "runtime.bun": {},
+      "runtime.nodejs": {}
+    }
+  },
+  "observability": {
+    "modules": [
+      "dashboards",
+      "logging",
+      "metrics",
+      "stack",
+      "tracing"
+    ],
+    "stackTier": "lite",
+    "otlpEndpoint": "http://127.0.0.1:4318"
+  },
+  "inertia": {
+    "login": "/login"
+  }
+}

@@ -1,0 +1,86 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "NotificationsDefaultsSet",
+  "description": "Saves the app's notification defaults, which decide for every user who made no choice (sql); admins only. Each is a type (\"*\": every type), a channel and enabled true, false or null (back to the block's: in_app and email on; sms, push and chat off). An empty `set` only reads them.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "PUT",
+      "path": "/notifications/defaults",
+      "auth": {
+        "mode": "required",
+        "roles": [
+          "admin"
+        ]
+      },
+      "errors": {
+        "invalid_input": 400
+      },
+      "body": {
+        "type": "object",
+        "required": [
+          "set"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "set": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "type": "object",
+              "required": [
+                "type",
+                "channel",
+                "enabled"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "channel": {
+                  "type": "string",
+                  "enum": [
+                    "in_app",
+                    "email",
+                    "sms",
+                    "push",
+                    "chat"
+                  ]
+                },
+                "enabled": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "types": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          }
+        }
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "preferences",
+      "node": "notifications/preferences@1",
+      "inputs": {
+        "userId": null,
+        "set": "${request.body.set}",
+        "types": "${request.body.types}"
+      }
+    }
+  ]
+}

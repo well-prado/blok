@@ -1,0 +1,174 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "NotificationsNotify",
+  "description": "Sends one notification to one user through the channels they accepted for its type (sql): notifications/send@1 records it (in-app lands in their inbox) and each accepted channel with an address goes to workflows/notifications/deliver-<channel>@1, where the app sends it with its provider. Admins only over HTTP; call it from your own workflows as a step (`\"node\": \"workflows/notifications/notify@1\"`), with the addresses (`to`) your own steps looked up. The same idempotencyKey (or, as a step, the same step of the same run) sends once. The http_* and not_pending/not_found statuses are there for the send and record steps the app adds to the deliver workflows (http/request@1 and notifications/record-delivery@1); a provider node of another kind adds its own codes here.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/notifications",
+      "status": 201,
+      "auth": {
+        "mode": "required",
+        "roles": [
+          "admin"
+        ]
+      },
+      "errors": {
+        "invalid_input": 400,
+        "http_refused": 502,
+        "http_unreachable": 502,
+        "http_lost": 502,
+        "http_busy": 503,
+        "not_pending": 409,
+        "not_found": 500
+      },
+      "body": {
+        "type": "object",
+        "required": [
+          "userId",
+          "type",
+          "title"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "userId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "type": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "body": {
+            "type": "string",
+            "maxLength": 10000
+          },
+          "data": {
+            "type": "object"
+          },
+          "to": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "email": {
+                "type": "string"
+              },
+              "phone": {
+                "type": "string"
+              },
+              "push": {
+                "type": "string"
+              },
+              "chat": {
+                "type": "string"
+              }
+            }
+          },
+          "channels": {
+            "type": "array",
+            "maxItems": 5,
+            "items": {
+              "type": "string",
+              "enum": [
+                "in_app",
+                "email",
+                "sms",
+                "push",
+                "chat"
+              ]
+            }
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          }
+        }
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "sent",
+      "node": "notifications/send@1",
+      "inputs": {
+        "userId": "${request.body.userId}",
+        "type": "${request.body.type}",
+        "title": "${request.body.title}",
+        "body": "${request.body.body}",
+        "data": "${request.body.data}",
+        "to": "${request.body.to}",
+        "channels": "${request.body.channels}",
+        "idempotencyKey": "${request.body.idempotencyKey}"
+      }
+    },
+    {
+      "name": "email",
+      "node": "workflows/notifications/deliver-email@1",
+      "if": "${sent.replayed} == false && ${sent.channels.email.status} == 'pending'",
+      "inputs": {
+        "deliveryId": "${sent.channels.email.deliveryId}",
+        "to": "${sent.channels.email.address}",
+        "userId": "${request.body.userId}",
+        "type": "${request.body.type}",
+        "title": "${request.body.title}",
+        "body": "${request.body.body}",
+        "data": "${request.body.data}"
+      }
+    },
+    {
+      "name": "sms",
+      "node": "workflows/notifications/deliver-sms@1",
+      "if": "${sent.replayed} == false && ${sent.channels.sms.status} == 'pending'",
+      "inputs": {
+        "deliveryId": "${sent.channels.sms.deliveryId}",
+        "to": "${sent.channels.sms.address}",
+        "userId": "${request.body.userId}",
+        "type": "${request.body.type}",
+        "title": "${request.body.title}",
+        "body": "${request.body.body}",
+        "data": "${request.body.data}"
+      }
+    },
+    {
+      "name": "push",
+      "node": "workflows/notifications/deliver-push@1",
+      "if": "${sent.replayed} == false && ${sent.channels.push.status} == 'pending'",
+      "inputs": {
+        "deliveryId": "${sent.channels.push.deliveryId}",
+        "to": "${sent.channels.push.address}",
+        "userId": "${request.body.userId}",
+        "type": "${request.body.type}",
+        "title": "${request.body.title}",
+        "body": "${request.body.body}",
+        "data": "${request.body.data}"
+      }
+    },
+    {
+      "name": "chat",
+      "node": "workflows/notifications/deliver-chat@1",
+      "if": "${sent.replayed} == false && ${sent.channels.chat.status} == 'pending'",
+      "inputs": {
+        "deliveryId": "${sent.channels.chat.deliveryId}",
+        "to": "${sent.channels.chat.address}",
+        "userId": "${request.body.userId}",
+        "type": "${request.body.type}",
+        "title": "${request.body.title}",
+        "body": "${request.body.body}",
+        "data": "${request.body.data}"
+      }
+    }
+  ],
+  "result": {
+    "notificationId": "${sent.notificationId}",
+    "replayed": "${sent.replayed}",
+    "channels": "${sent.channels}"
+  }
+}
