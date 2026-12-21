@@ -244,7 +244,7 @@ pub enum Command {
         /// Optional path to built `apps/studio/dist` static SPA directory.
         #[arg(long)]
         studio_dir: Option<PathBuf>,
-        /// Run the Node.js and Bun workers in a microVM built like the production image (ADR 0026;
+        /// Run the Node.js, Bun and Python workers in a microVM built like the production image (ADR 0026;
         /// macOS on Apple Silicon and Linux; libkrun is downloaded once).
         #[arg(long)]
         vm: bool,
