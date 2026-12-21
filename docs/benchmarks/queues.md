@@ -26,10 +26,11 @@ quorum queues. The bar is at least 50% of RabbitMQ's throughput, with a p99 at m
   pip install pika && python3 scripts/bench/rabbitmq_queue_bench.py
   ```
 
-Both read `BENCH_MESSAGES`, `BENCH_PRODUCERS`, `BENCH_CONSUMERS` and `BENCH_PAYLOAD`. Each prints
-one JSON line.
+Both read `BENCH_MESSAGES`, `BENCH_PRODUCERS`, `BENCH_CONSUMERS`, `BENCH_PAYLOAD` and `BENCH_RATE`
+(0 floods the queue; N paces the producers to N messages per second in total). Each prints one
+JSON line.
 
-## Results, 2026-12-21
+## Results at full speed (closed loop), 2026-12-21
 
 The machine was a 4-vCPU cloud container. Postgres, RabbitMQ and the clients all ran on it. The
 load was 10,000 messages of 256 bytes, 4 producers and 8 consumers. Each system ran on a fresh
@@ -49,11 +50,28 @@ database or queue.
 - **The real worker is slower to react:** `blokctl serve --workers` polls an empty queue every
   50 ms, not every 1 ms. Its latency would be worse than this table shows until the next step lands.
 
+## Results at a fixed rate (open loop), 2026-12-21
+
+The flood above measures how long a message waits in a backlog. A queue in production runs below
+its capacity, so the p99 bar is better read at a fixed rate. Same machine and load (10,000
+messages, 4 producers, 8 consumers), with `BENCH_RATE` set and two runs per system and rate:
+
+| Rate (msg/s) | RabbitMQ p50 / p99 (ms) | BLOK p50 / p99 (ms) | BLOK p99 ÷ RabbitMQ p99 |
+|---|---|---|---|
+| 500 | 1.7–1.8 / 3.6–4.0 | 1.4–1.6 / 4.5–4.7 | 1.2× to 1.3× |
+| 1,000 | 1.6 / 3.2–3.4 | 1.7 / 4.3 | 1.3× to 1.4× |
+| 2,000 | 1.5 / 3.6–3.8 | 3.1–4.0 / 7.0–7.9 | 1.9× to 2.2× |
+
+- **p99 at a fixed rate: passes up to 1,000 msg/s, and is at the bar at 2,000 msg/s.** At 2,000
+  msg/s BLOK runs near the capacity measured above, so its backlog starts to show again.
+- Both systems kept up with every rate (throughput equal to the rate).
+- The consumers here poll an empty queue every 1 ms. `blokctl serve --workers` instead wakes on
+  `NOTIFY blok_wake` (host migration 9, CLOUD-36), with a slower poll as the fallback. The Forge
+  dogfood (FORGE-23) measures that real path.
+
 ## Next steps toward the p99 bar
 
-1. Push wake-ups: host migration 9 (CLOUD-36, landed after these runs) sends `NOTIFY blok_wake`
-   when jobs are queued and the workers `LISTEN`, so a consumer claims at once instead of after
-   its poll period. The benchmark above polls on its own; rerun it with the wake-ups wired in.
+1. Measure `serve --workers` itself, with `NOTIFY` wake-ups (CLOUD-36), at the same fixed rates.
 2. Claim several messages in one statement (`LIMIT n`) when the backlog is deep.
 3. Delete or archive acknowledged rows in batches. Every claim and ack updates a row, and dead
    index entries slow the ranked claim until autovacuum runs.

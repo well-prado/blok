@@ -25,6 +25,8 @@ PRODUCERS = int(os.environ.get("BENCH_PRODUCERS", "8"))
 CONSUMERS = int(os.environ.get("BENCH_CONSUMERS", "8"))
 PAYLOAD = "x" * int(os.environ.get("BENCH_PAYLOAD", "256"))
 PREFETCH = int(os.environ.get("BENCH_PREFETCH", "1"))
+# 0 floods (closed loop); N paces the producers to N messages per second in total (open loop).
+RATE = int(os.environ.get("BENCH_RATE", "0"))
 
 
 def channel():
@@ -32,11 +34,15 @@ def channel():
     return conn, conn.channel()
 
 
-def produce(queue, start, count):
+def produce(queue, start, count, t0):
     conn, ch = channel()
     ch.confirm_delivery()
     props = pika.BasicProperties(delivery_mode=2)
     for i in range(start, start + count):
+        if RATE > 0:
+            wait = t0 + (i - start) * PRODUCERS / RATE - time.time()
+            if wait > 0:
+                time.sleep(wait)
         body = json.dumps({"i": i, "body": PAYLOAD, "sent": time.time()})
         ch.basic_publish("", queue, body, properties=props, mandatory=True)
     conn.close()
@@ -70,7 +76,7 @@ def main():
     consumers = [mp.Process(target=consume, args=(queue, s, out)) for s in shares]
     per = [MESSAGES // PRODUCERS + (1 if p < MESSAGES % PRODUCERS else 0) for p in range(PRODUCERS)]
     starts = [sum(per[:p]) for p in range(PRODUCERS)]
-    producers = [mp.Process(target=produce, args=(queue, starts[p], per[p])) for p in range(PRODUCERS)]
+    producers = [mp.Process(target=produce, args=(queue, starts[p], per[p], started)) for p in range(PRODUCERS)]
     for p in consumers + producers:
         p.start()
     latencies = []
@@ -89,6 +95,7 @@ def main():
         "messages": len(latencies),
         "producers": PRODUCERS,
         "consumers": CONSUMERS,
+        "rate_per_s": RATE,
         "prefetch": PREFETCH,
         "seconds": elapsed,
         "throughput_per_s": len(latencies) / elapsed,
