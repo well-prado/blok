@@ -375,11 +375,7 @@ const fn toolchain(lang: PolyLang) -> Toolchain {
     let (args, image, setup): (&'static [&'static str], &'static str, &'static str) = match lang {
         PolyLang::Go => (&["ARG GO_IMAGE=golang:1-trixie"], "${GO_IMAGE}", ""),
         PolyLang::Rust => (&["ARG RUST_IMAGE=rust:1-trixie"], "${RUST_IMAGE}", ""),
-        PolyLang::Swift => (
-            &["ARG SWIFT_IMAGE=swift:6.2-bookworm"],
-            "${SWIFT_IMAGE}",
-            "",
-        ),
+        PolyLang::Swift => (&["ARG SWIFT_IMAGE=swift:6.4-trixie"], "${SWIFT_IMAGE}", ""),
         PolyLang::Java => (&[JDK_ARG], "${JDK_IMAGE}", ""),
         PolyLang::Kotlin => (
             &[JDK_ARG, "ARG KOTLIN_VERSION=2.5.0"],
@@ -465,6 +461,10 @@ pub(crate) fn runtime_steps(runtimes: &ProjectRuntimeConfig) -> Vec<String> {
     }
     steps
 }
+
+/// Installs `requirements.txt` with the image's own pip; `blokctl dev --vm` adds `--target`.
+pub(crate) const PIP_INSTALL: &str =
+    "pip3 install --no-cache-dir --break-system-packages -r requirements.txt";
 
 /// The step that installs the project's JavaScript packages, run in the project's folder.
 /// `node_modules` never enters the image (.dockerignore): Linux builds of native addons come from here.
@@ -624,10 +624,14 @@ fn render_app_layers(
 ) -> String {
     let (_, client_copy) = super::client::docker_stage(client);
     let prebuilt = render_prebuilt_copies(plan);
-    let py = plan.python.then_some(
-        "if [ -f requirements.txt ]; then pip3 install --no-cache-dir --break-system-packages -r requirements.txt; fi",
-    );
-    let steps: Vec<&str> = js_deps_step(runtimes).into_iter().chain(py).collect();
+    let py = plan
+        .python
+        .then(|| format!("if [ -f requirements.txt ]; then {PIP_INSTALL}; fi"));
+    let steps: Vec<String> = js_deps_step(runtimes)
+        .map(str::to_owned)
+        .into_iter()
+        .chain(py)
+        .collect();
     if deps_first && !steps.is_empty() {
         // What lands in /app belongs to `blok`; the SSR's bun in /usr/local/bin stays root's.
         let chowned = |copies: &str| {
@@ -1147,6 +1151,18 @@ mod tests {
     }
 
     #[test]
+    fn the_dev_vm_installs_python_as_the_image_does() {
+        let ids = ["runtime.python3", "runtime.nodejs"];
+        let df = dockerfile(&ids);
+        let steps = runtime_steps(&runtimes(&ids));
+        assert!(steps[0].contains("python3 python3-pip"), "{steps:?}");
+        for step in &steps {
+            assert!(df.contains(&format!("RUN {step}\n")), "{step}\n{df}");
+        }
+        assert!(df.contains(&format!("then {PIP_INSTALL}; fi")), "{df}");
+    }
+
+    #[test]
     fn kotlin_and_java_share_one_jdk_and_one_jre() {
         let df = dockerfile(&["runtime.java", "runtime.kotlin"]);
         assert_eq!(df.matches("ARG JDK_IMAGE=").count(), 1, "{df}");
@@ -1183,7 +1199,7 @@ mod tests {
     #[test]
     fn swift_copies_the_runtime_libraries_of_its_build_stage() {
         let df = dockerfile(&["runtime.swift"]);
-        assert!(df.contains("ARG SWIFT_IMAGE=swift:6.2-bookworm\n"));
+        assert!(df.contains("ARG SWIFT_IMAGE=swift:6.4-trixie\n"));
         assert!(
             final_stage(&df).contains(
                 "COPY --from=build-swift /usr/lib/swift/linux/*.so /usr/lib/swift/linux/"
