@@ -1,6 +1,6 @@
 {
   "id": "auth/oidc-start@1",
-  "description": "Starts an OpenID Connect sign-in (Google, Microsoft, Auth0, Keycloak, any provider with discovery): answers the provider's authorization URL for the authorization code flow with PKCE (S256), a state and a nonce, and keeps them ten minutes for auth/oidc-exchange@1. The oidc connection names the provider: issuer, clientId, clientSecret (optional), redirectUri (this app's callback route), scopes (openid email profile), and authorizationEndpoint, tokenEndpoint, jwksUri for a provider without discovery. Send the browser to url.",
+  "description": "Starts an OpenID Connect sign-in (Google, Microsoft, Auth0, Keycloak, any provider with discovery): answers the provider's authorization URL for the authorization code flow with PKCE (S256), a state and a nonce, and keeps them ten minutes for auth/oidc-exchange@1. The oidc connection names the provider: issuer, clientId, clientSecret (optional), redirectUri (this app's callback route), scopes (openid email profile), and authorizationEndpoint, tokenEndpoint, jwksUri for a provider without discovery. Other providers sit in the same connection under a name (google.issuer, google.clientId, ...), picked by the provider input; the state row keeps it for the callback. Send the browser to url.",
   "input": {
     "type": "object",
     "properties": {
@@ -11,6 +11,14 @@
         ],
         "maxLength": 512,
         "description": "A path of this site to land on after sign-in (/app); never another origin."
+      },
+      "provider": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 32,
+        "description": "The provider: a name whose fields the oidc connection holds as <name>.issuer, <name>.clientId, ...; null or oidc for its plain fields."
       }
     },
     "additionalProperties": false
@@ -39,7 +47,8 @@
     "invalid_input",
     "oidc_not_configured",
     "oidc_unreachable",
-    "oidc_refused"
+    "oidc_refused",
+    "unknown_provider"
   ],
   "retryable": [
     "oidc_unreachable"
@@ -47,7 +56,8 @@
   "errorMeanings": {
     "oidc_not_configured": "The oidc connection lacks issuer, clientId or redirectUri; nothing was kept.",
     "oidc_unreachable": "The provider's discovery document did not come; nothing was kept.",
-    "oidc_refused": "The provider's discovery document names another issuer or lacks its endpoints."
+    "oidc_refused": "The provider's discovery document names another issuer or lacks its endpoints.",
+    "unknown_provider": "The oidc connection has no fields for that provider; nothing was kept."
   },
   "effects": [
     "db",

@@ -45,6 +45,9 @@ type Ctx struct {
 	Connections map[string]map[string]any
 	// Traceparent is the run's W3C traceparent, for a call to another service.
 	Traceparent string
+	// Now is the time in unix ms: read it instead of time.Now() (`time.UnixMilli(c.Now)`), so a
+	// test file's "now" fixes it.
+	Now int64
 }
 
 // CtxOf reads the ctx map a handler receives.
@@ -56,6 +59,9 @@ func CtxOf(ctx map[string]any) Ctx {
 	c.Traceparent, _ = ctx["traceparent"].(string)
 	c.Attempt = number(ctx["attempt"])
 	c.StepStarts = number(ctx["stepStarts"])
+	if now, ok := ctx["now"].(float64); ok {
+		c.Now = int64(now)
+	}
 	if conns, ok := ctx["connections"].(map[string]any); ok {
 		for handle, fields := range conns {
 			if f, ok := fields.(map[string]any); ok {

@@ -1,0 +1,73 @@
+{
+  "id": "auth/mfa-pending@1",
+  "description": "Holds a sign-in for the second factor: for a user with a confirmed TOTP, answers required and a pending token (five minutes, five tries, single use; only its SHA-256 is kept in blok_auth_mfa_pending) instead of a session; auth/mfa-verify@1 opens the session from the pending token and the user's authenticator or recovery code (POST /auth/mfa/verify). Any other user answers required false: open the session at once (an auth/issue-session@1 step whose if reads required == false). For a first factor that comes where no code can come with it, like an OpenID Connect callback. Reads the time as ctx.now.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "userId": {
+        "type": "string",
+        "description": "The user the step before verified."
+      }
+    },
+    "required": [
+      "userId"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "required": {
+        "type": "boolean",
+        "description": "true: the user has TOTP on, so no session until the pending token comes back with a code."
+      },
+      "pendingToken": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "With required: the token (mfa_...) to send back with the code; shown once. null otherwise."
+      },
+      "expiresIn": {
+        "type": "integer",
+        "description": "Seconds the pending token lives (0 without one)."
+      }
+    },
+    "required": [
+      "required",
+      "pendingToken",
+      "expiresIn"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_input"
+  ],
+  "errorMeanings": {
+    "invalid_input": "userId is empty; nothing was kept."
+  },
+  "effects": [
+    "db"
+  ],
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "auth/issue-session@1",
+      "auth/totp-challenge@1",
+      "crypto/random@1",
+      "once/claim@1",
+      "db/write@1"
+    ],
+    "why": "Owns the start of blok_auth_mfa_pending, the hold auth/mfa-verify@1 finishes: it reads whether the user's TOTP is confirmed and keeps a token's hash bound to that user in one step; auth/issue-session@1's totpCode needs the code in the same request, which an identity provider's redirect cannot carry."
+  },
+  "properties": [
+    {
+      "name": "a token comes exactly when the second factor is required",
+      "holds": "(output.required && output.expiresIn == 300 && contains(output.pendingToken, \"mfa_\")) || (!output.required && output.pendingToken == null && output.expiresIn == 0)"
+    }
+  ]
+}
