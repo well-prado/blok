@@ -475,7 +475,10 @@ fn load_workflows(project_dir: &Path, loaded: &mut LoadedProject) -> Result<(), 
             return Ok(());
         }
         if loaded.workflows.len() == before {
-            let message = errors.iter().map(|e| e.message.as_str()).collect::<Vec<_>>();
+            let message = errors
+                .iter()
+                .map(|e| e.message.as_str())
+                .collect::<Vec<_>>();
             return Err(BlokError::invalid_input(message.join("\n"), "cli.project"));
         }
         pending = waiting;
