@@ -816,12 +816,13 @@ async fn assert_runs_and_outside_spans_are_found_by_trace<S: TraceStore>(store: 
     assert_eq!(names, ["early", "late"]);
     assert_eq!(kept[0], first[1]);
     assert_eq!(store.external_spans(trace, 1).await.unwrap().len(), 1);
-    assert!(
+    assert_eq!(
         store
             .external_spans("0af7651916cd43dd8448eb211c80319c", 10)
             .await
             .unwrap()
-            .is_empty()
+            .len(),
+        0
     );
 }
 
