@@ -991,8 +991,9 @@ mod tests {
     }
 
     /// The final stage's package install line.
+    /// The Debian packages of the final stage (a build stage may install its own).
     fn packages(dockerfile: &str) -> &str {
-        let line = dockerfile
+        let line = final_stage(dockerfile)
             .lines()
             .find(|l| l.starts_with("RUN apt-get update") && l.contains("ca-certificates"))
             .unwrap();
@@ -1008,7 +1009,7 @@ mod tests {
     }
 
     fn final_stage(dockerfile: &str) -> &str {
-        &dockerfile[dockerfile.find("FROM debian:trixie-slim").unwrap()..]
+        &dockerfile[dockerfile.rfind("FROM debian:trixie-slim").unwrap()..]
     }
 
     #[test]
