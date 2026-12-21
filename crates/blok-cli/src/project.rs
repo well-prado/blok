@@ -78,6 +78,9 @@ pub struct ProjectInertiaConfig {
     /// Where a page route sends a visitor who is not signed in (`/login`), instead of a 401.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login: Option<String>,
+    /// Every page is encrypted in the browser's history (a route's `encryptHistory` wins).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub encrypt_history: bool,
 }
 
 impl ProjectInertiaConfig {
@@ -304,6 +307,33 @@ pub struct LoadedProject {
 }
 
 /// Loads all `nodes/**/*.contract.json`, `.blok/packages/**/contract.json`, and the workflows.
+/// A contract's `"proof"` (ADR 0043) must name a known prover, a theorem and a spec in the node's
+/// `proofs/` folder, and come with `"properties"`, which tie the proof's model to the handler.
+fn check_proof(contract: &NodeContract, path: &Path) -> Result<(), BlokError> {
+    let Some(proof) = &contract.proof else {
+        return Ok(());
+    };
+    let mut problems = proof.problems();
+    if contract.properties.is_empty() {
+        problems.push(
+            "a proved node also declares \"properties\", which tie the proof's model to the \
+             handler (ADR 0043)"
+                .to_owned(),
+        );
+    }
+    if problems.is_empty() {
+        return Ok(());
+    }
+    Err(BlokError::invalid_input(
+        format!(
+            "Invalid contract {}: proof: {}",
+            path.display(),
+            problems.join("; ")
+        ),
+        "cli.project",
+    ))
+}
+
 pub fn load_project_units(project_dir: &Path) -> Result<LoadedProject, BlokError> {
     let mut loaded = LoadedProject::default();
     let mut contract_files = Vec::new();
@@ -348,6 +378,7 @@ pub fn load_project_units(project_dir: &Path) -> Result<LoadedProject, BlokError
                 "cli.project",
             )
         })?;
+        check_proof(&contract, &path)?;
         loaded.contract_paths.insert(contract.id.clone(), path);
         loaded.contracts.insert(contract.id.clone(), contract);
     }
@@ -559,6 +590,8 @@ fn response_schema() -> Value {
                 "type": "string",
                 "description": "A path on this site to send the browser to instead (\"/orders/${order.id}\"): 302, or 303 after PUT, PATCH or DELETE."
             },
+            "encryptHistory": { "type": "boolean", "description": "Inertia encrypts this page in the browser's history (over blok.json inertia.encryptHistory)." },
+            "clearHistory": { "type": "boolean", "description": "The client drops its encrypted history (a logout): on this page, or with redirect or location, on the next one." },
             "location": {
                 "type": "string",
                 "description": "A URL to load as a full page, off this site too (a payment page, an OAuth provider): an Inertia visit gets 409 with X-Inertia-Location, anything else 302 (303 after PUT, PATCH or DELETE). Never fill it from the request."

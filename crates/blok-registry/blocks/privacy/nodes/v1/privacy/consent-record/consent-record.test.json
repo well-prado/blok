@@ -1,0 +1,57 @@
+{
+  "node": "privacy/consent-record@1",
+  "cases": [
+    {
+      "name": "a first consent is recorded as a change with no previous decision",
+      "input": { "subject": "usr_1", "purpose": "marketing.email", "termsVersion": "2026-01", "granted": true, "source": "signup-form" },
+      "expect": {
+        "output": { "subject": "usr_1", "purpose": "marketing.email", "termsVersion": "2026-01", "granted": true, "changed": true, "previous": null },
+        "sql": [
+          {
+            "sql": "SELECT subject, purpose, terms_version, granted, source FROM blok_privacy_consents",
+            "rows": [ { "subject": "usr_1", "purpose": "marketing.email", "terms_version": "2026-01", "granted": 1, "source": "signup-form" } ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a revocation is a new row and keeps the history",
+      "input": { "subject": "usr_1", "purpose": "marketing.email", "termsVersion": "2026-01", "granted": false },
+      "expect": {
+        "output": { "granted": false, "changed": true, "previous": { "granted": true, "termsVersion": "2026-01" } },
+        "sql": [
+          {
+            "sql": "SELECT granted FROM blok_privacy_consents WHERE subject = 'usr_1' ORDER BY at",
+            "rows": [ { "granted": 1 }, { "granted": 0 } ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "repeating the current decision is recorded but is not a change",
+      "input": { "subject": "usr_1", "purpose": "marketing.email", "termsVersion": "2026-01", "granted": false },
+      "expect": {
+        "output": { "granted": false, "changed": false, "previous": { "granted": false, "termsVersion": "2026-01" } },
+        "sql": [ { "sql": "SELECT COUNT(*) AS n FROM blok_privacy_consents", "rows": [ { "n": 3 } ] } ]
+      }
+    },
+    {
+      "name": "the same answer under new terms is a change",
+      "input": { "subject": "usr_1", "purpose": "marketing.email", "termsVersion": "2026-07", "granted": false },
+      "expect": { "output": { "changed": true, "previous": { "termsVersion": "2026-01" } } }
+    },
+    {
+      "name": "each purpose has its own history",
+      "input": { "subject": "usr_1", "purpose": "analytics", "termsVersion": "2026-07", "granted": true },
+      "expect": { "output": { "purpose": "analytics", "changed": true, "previous": null } }
+    },
+    {
+      "name": "a blank purpose is invalid_input and writes nothing",
+      "input": { "subject": "usr_1", "purpose": "  ", "termsVersion": "2026-07", "granted": true },
+      "expect": {
+        "error": "invalid_input",
+        "sql": [ { "sql": "SELECT COUNT(*) AS n FROM blok_privacy_consents", "rows": [ { "n": 5 } ] } ]
+      }
+    }
+  ]
+}

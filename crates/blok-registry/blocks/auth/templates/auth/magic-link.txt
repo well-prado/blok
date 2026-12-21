@@ -1,0 +1,5 @@
+Sign in with this link:
+
+{{{link}}}
+
+It works once, for {{minutes}} seconds. If you did not ask for it, ignore this message.

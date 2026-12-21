@@ -694,6 +694,42 @@ pub fn coerce_request(given: &Value, request_shape: Option<&JsonSchema>) -> Map<
 
 /// Turns the text values of an object (a query string) into the integer, number or boolean its
 /// schema's properties declare; a value that does not parse stays text, for validation to refuse.
+/// [`validate_and_apply_defaults`] with each problem as a field path (`address.city`, `""` for
+/// the value itself) and its message.
+pub fn validate_fields(schema: &JsonSchema, value: Value) -> Result<Value, Vec<(String, String)>> {
+    let mut normalized = value;
+    normalize_json_in_place(&mut normalized);
+    let mut errors = Vec::new();
+    validate_node(schema, &mut normalized, "", &mut errors);
+    if errors.is_empty() {
+        return Ok(normalized);
+    }
+    Err(errors
+        .into_iter()
+        .map(|line| match line.split_once(": ") {
+            Some((path, msg)) if !path.is_empty() && !path.contains(' ') => {
+                (path.to_owned(), msg.to_owned())
+            }
+            _ => (String::new(), line),
+        })
+        .collect())
+}
+
+/// A form's text fields as its body schema types them: `"3"` for an integer is 3, and an empty
+/// input (`""`) for a field that is not text is left out, as if the form never sent it.
+pub fn coerce_form_fields(values: &mut Value, schema: &JsonSchema) {
+    if let (Value::Object(map), Some(wanted)) = (&mut *values, &schema.properties) {
+        map.retain(|key, val| {
+            let text = wanted
+                .get(key)
+                .and_then(|s| s.schema_type.as_ref())
+                .is_none_or(|t| t.kinds().contains(&"string"));
+            text || val.as_str() != Some("")
+        });
+    }
+    coerce_text_fields(values, schema);
+}
+
 pub fn coerce_text_fields(values: &mut Value, schema: &JsonSchema) {
     let (Value::Object(values), Some(wanted)) = (values, &schema.properties) else {
         return;

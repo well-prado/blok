@@ -2,6 +2,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+
+import 'package:blok/blok.dart' show BlokError;
 //{{IMPORTS}}
 
 typedef BlokHandler = FutureOr<Object?> Function(Map<String, dynamic>, Map<String, dynamic>);
@@ -28,14 +30,6 @@ String _messageOf(Object error) {
   return error.toString();
 }
 
-class BlokSqlError implements Exception {
-  final String code;
-  final String message;
-  BlokSqlError(this.code, this.message);
-  @override
-  String toString() => '$code: $message';
-}
-
 final _lines = StreamIterator(stdin.transform(utf8.decoder).transform(const LineSplitter()));
 Future<void> _pending = Future.value();
 
@@ -56,7 +50,8 @@ void _frame(Map<String, Object?> payload) {
 /// ctx['sql'] (ADR 0020): a call frame out, one reply line in, while this request holds the worker.
 /// `await sql('SELECT ... \$1', [v])` returns {rows, rowsAffected}; a list of {'sql': ..., 'params': [...]}
 /// runs in one transaction and returns one result each. Calls run one at a time, in call order.
-Future<Object?> sql(Object query, [List<Object?> params = const []]) {
+/// `sql(ctx, ...)` and `sqlBatch` of `package:blok/blok.dart` call it.
+Future<Object?> _sql(Object query, [List<Object?> params = const []]) {
   final batch = query is List;
   final call = _pending.then((_) async {
     // Encoded here, not by _frame: its fallback failure frame would read as this request's answer.
@@ -64,11 +59,11 @@ Future<Object?> sql(Object query, [List<Object?> params = const []]) {
     stdout.write('\x1e$call\n');
     await stdout.flush();
     if (!await _lines.moveNext()) {
-      throw BlokSqlError('sql_error', "the Blok host closed the worker during ctx['sql']");
+      throw BlokError('sql_error', "the Blok host closed the worker during ctx['sql']");
     }
     final reply = jsonDecode(_lines.current) as Map<String, dynamic>;
     if (reply['ok'] != true) {
-      throw BlokSqlError(reply['code'] as String? ?? 'sql_error', reply['message'] as String? ?? '');
+      throw BlokError(reply['code'] as String? ?? 'sql_error', reply['message'] as String? ?? '');
     }
     final results = reply['results'] as List;
     return batch ? results : results.first;
@@ -87,7 +82,7 @@ Future<Map<String, Object?>> _handle(String line) async {
     if (handler == null) {
       return {'ok': false, 'code': 'invalid_handler', 'message': 'No Dart handler for ${req['module']}'};
     }
-    final ctx = _asMap(req['ctx'])..['sql'] = sql;
+    final ctx = _asMap(req['ctx'])..['sql'] = _sql;
     final out = await runZoned(
       () async => await handler(_asMap(req['input']), ctx),
       zoneSpecification: ZoneSpecification(print: (self, parent, zone, text) => stderr.writeln(text)),

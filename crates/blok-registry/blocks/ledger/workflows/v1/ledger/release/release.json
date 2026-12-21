@@ -1,0 +1,23 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "LedgerRelease",
+  "description": "Releases an open hold: the reserved amount is available again, no money moves (admin).",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/ledger/holds/:holdId/release",
+      "auth": { "mode": "required", "roles": ["admin"] },
+      "idempotency": { "required": true },
+      "rateLimit": { "limit": 10, "per": "1m" },
+      "errors": { "invalid_input": 400, "hold_not_found": 404, "hold_settled": 409, "hold_expired": 409, "idempotency_conflict": 409 }
+    }
+  },
+  "steps": [
+    {
+      "name": "release",
+      "node": "ledger/release@1",
+      "inputs": { "holdId": "${request.params.holdId}", "action": "release" }
+    }
+  ]
+}

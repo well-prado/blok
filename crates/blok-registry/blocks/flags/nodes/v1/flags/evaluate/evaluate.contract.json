@@ -1,0 +1,68 @@
+{
+  "id": "flags/evaluate@1",
+  "description": "Answers a feature flag for one subject from the project database ({{ADAPTER}} adapter): a disabled flag answers its default; else the first rule matching the subject, one of its teams or its attributes answers that rule's value; else a subject whose stable bucket (sha256(key + \":\" + subject) mod 10000) is below rollout x 100 answers the flag's value; everyone else its default. `reason` says which. An unknown key fails not_found unless the step passes a fallback. Pass `flag` to preview a definition without saving it.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "key": { "type": "string", "minLength": 1, "maxLength": 100 },
+      "subject": { "type": "string", "minLength": 1 },
+      "teams": { "type": "array", "items": { "type": "string" } },
+      "attributes": { "type": "object" },
+      "fallback": {},
+      "flag": {
+        "type": "object",
+        "properties": {
+          "enabled": { "type": "boolean" },
+          "value": {},
+          "default": {},
+          "rollout": { "type": "number", "minimum": 0, "maximum": 100 },
+          "rules": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "type": "object",
+              "properties": {
+                "subjects": { "type": "array", "items": { "type": "string" } },
+                "teams": { "type": "array", "items": { "type": "string" } },
+                "attributes": { "type": "object" },
+                "value": {}
+              },
+              "required": ["value"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["enabled", "rollout"],
+        "additionalProperties": false
+      }
+    },
+    "required": ["key", "subject"],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "key": { "type": "string" },
+      "value": {},
+      "reason": { "type": "string", "enum": ["disabled", "rule", "rollout", "default", "unknown"] },
+      "rule": { "type": "integer", "minimum": 0 },
+      "bucket": { "type": "integer", "minimum": 0, "maximum": 9999 }
+    },
+    "required": ["key", "value", "reason", "bucket"],
+    "additionalProperties": false
+  },
+  "errors": ["not_found", "invalid_rules"],
+  "reuse": {
+    "checked": ["db/query@1", "data/filter@1", "crypto/hash@1", "blokctl node search flag"],
+    "why": "Rules are matched in order (first match wins, any of the caller's teams, an attribute against a list) and the rollout bucket is sha256(key:subject) read as a 256-bit integer mod 10000; neither is a SQL query or a chain of data/* steps, and a query would hand back rows, not the answer."
+  },
+  "effects": ["db.read"],
+  "properties": [
+    { "name": "rollout 0 turns no one on by percentage", "when": "input.flag != null && input.flag.rollout == 0", "holds": "output.reason != \"rollout\"" },
+    { "name": "rollout 100 turns on everyone no rule matched", "when": "input.flag != null && input.flag.enabled == true && input.flag.rollout == 100", "holds": "output.reason == \"rule\" || output.reason == \"rollout\"" },
+    { "name": "a disabled flag answers its default", "when": "input.flag != null && input.flag.enabled == false", "holds": "output.reason == \"disabled\"" },
+    { "name": "only subjects below the rollout are on by percentage", "when": "input.flag != null", "holds": "output.reason == \"rollout\" => output.bucket < input.flag.rollout * 100" },
+    { "name": "a matched rule is one of the flag's rules", "when": "input.flag != null", "holds": "output.reason == \"rule\" => output.rule < len(input.flag.rules)" },
+    { "name": "a flag preview never reads as unknown", "when": "input.flag != null", "holds": "output.reason != \"unknown\"" }
+  ]
+}
