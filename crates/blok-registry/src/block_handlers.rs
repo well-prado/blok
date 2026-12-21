@@ -587,8 +587,10 @@ export default async function execute(input, ctx) {
 "#;
 
 pub(crate) const MAIL_SEND_HANDLER: &str = r#"// Official @blok/mail transactional sender (adapter: {{ADAPTER}}).
-// Sends via Resend API when `ctx.connections.mail.apiKey` is bound; otherwise writes durable `.eml`
-// outbox files under `.blok/mail-outbox/` for local dev inspection.
+// Sends via Resend API when `ctx.connections.mail.apiKey` is bound; otherwise, in dev, writes
+// `.eml` outbox files under `.blok/mail-outbox/` for inspection. Under `blokctl serve` (BLOK_MODE
+// "serve") a missing apiKey fails with `mail_not_configured`, so production mail never vanishes
+// into a file; under `blokctl test` (BLOK_MODE "test") nothing is written to the project.
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -637,7 +639,14 @@ export default async function execute(input, ctx) {
     return { messageId: body.id || `msg_${randomUUID().slice(0, 12)}` };
   }
 
+  const mode = process.env.BLOK_MODE;
+  if (mode === "serve") {
+    const err = new Error("@blok/mail has no apiKey in its `mail` connection: set it (blokctl connection add) so mail is sent.");
+    err.code = "mail_not_configured";
+    throw err;
+  }
   const messageId = `msg_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+  if (mode === "test") return { messageId };
   const outboxDir = resolve(PROJECT_ROOT, ".blok/mail-outbox");
   mkdirSync(outboxDir, { recursive: true });
   const eml = `Message-ID: <${messageId}@blok.local>\r\nFrom: ${from}\r\nTo: ${to}\r\nSubject: ${subject}\r\nContent-Type: text/html; charset=utf-8\r\n\r\n${html}\r\n`;

@@ -246,6 +246,8 @@ pub enum Command {
     /// Execute a node or workflow locally after verifying host runtime readiness.
     Run {
         id: String,
+        /// The node's input; for a workflow, its request body (`${request.body.*}`), or the whole
+        /// request when every key is one of `body`, `query`, `params`, `headers`, `cookies`.
         #[arg(long, default_value = "{}")]
         input: String,
         #[arg(long)]
