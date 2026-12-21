@@ -3,6 +3,7 @@
   client.py cert      <host> <port> <cafile>             -> prints "serial=<hex> notAfter=<...> san=<...>"
   client.py websocket <host> <port> <cafile>             -> 3 text messages and 1 binary echoed over wss
   client.py sse       <host> <port> <cafile> <path>      -> first event must arrive before the stream ends
+  client.py load      <host> <port> <cafile> <seconds>   -> 16 clients send all the time; no request may fail
 
 Every check connects to 127.0.0.1:<port> with SNI and Host set to <host>, verifying the
 certificate against <cafile> (the Pebble root, or the bench's self-signed one). Exit 0 = pass.
@@ -10,10 +11,12 @@ certificate against <cafile> (the Pebble root, or the bench's self-signed one). 
 
 import base64
 import hashlib
+import http.client
 import os
 import socket
 import ssl
 import sys
+import threading
 import time
 
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -155,10 +158,60 @@ def cmd_sse(host, port, cafile, path):
     return 0
 
 
+class Pinned(http.client.HTTPSConnection):
+    """HTTPS to 127.0.0.1 for whatever host is asked."""
+
+    def __init__(self, host, port, cafile):
+        super().__init__(host, int(port), timeout=10)
+        self.cafile = cafile
+
+    def connect(self):
+        self.sock = tls_connect(self.host, self.port, self.cafile, ["http/1.1"])
+
+
+def cmd_load(host, port, cafile, seconds):
+    until = time.monotonic() + float(seconds)
+    counts, failures, lock = {"sent": 0, "connections": 0}, [], threading.Lock()
+
+    def client(keep_alive):
+        conn, sent, opened = None, 0, 0
+        while time.monotonic() < until:
+            try:
+                if conn is None:
+                    conn, opened = Pinned(host, port, cafile), opened + 1
+                conn.request("GET", "/hello")
+                response = conn.getresponse()
+                body = response.read()
+                if response.status != 200 or not body:
+                    raise RuntimeError(f"status {response.status}")
+                sent += 1
+                # A draining edge says `Connection: close`; the next request opens a new one.
+                if response.will_close or not keep_alive:
+                    conn.close()
+                    conn = None
+            except Exception as exc:  # noqa: BLE001 - every error is a request a user lost
+                with lock:
+                    failures.append(f"{type(exc).__name__}: {exc}")
+                conn = None
+        with lock:
+            counts["sent"] += sent
+            counts["connections"] += opened
+
+    # Half keep their connection, half open one per request.
+    clients = [threading.Thread(target=client, args=(i % 2 == 0,)) for i in range(16)]
+    for thread in clients:
+        thread.start()
+    for thread in clients:
+        thread.join()
+    failed = f", first: {failures[0]}" if failures else ""
+    print(f"{counts['sent']} requests on {counts['connections']} connections, {len(failures)} failed{failed}")
+    return 0 if counts["sent"] and not failures else 1
+
+
 def main(argv):
     cmd, args = argv[1], argv[2:]
     try:
-        return {"cert": cmd_cert, "websocket": cmd_websocket, "sse": cmd_sse}[cmd](*args)
+        return {"cert": cmd_cert, "websocket": cmd_websocket, "sse": cmd_sse, "load": cmd_load}[cmd](*args)
     except Exception as exc:  # noqa: BLE001 - every failure is a failed check with its reason
         print(f"{type(exc).__name__}: {exc}")
         return 1

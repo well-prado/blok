@@ -103,6 +103,10 @@
           },
           "type": "array"
         },
+        "compress": {
+          "description": "gzip or brotli by Accept-Encoding for text-like responses of 512 bytes or more, from the folder and from the upstreams (true when absent). Never one already encoded, text/event-stream, a 206 or Cache-Control: no-transform.",
+          "type": "boolean"
+        },
         "domains": {
           "description": "The hostnames the app answers.",
           "items": {
