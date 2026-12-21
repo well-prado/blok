@@ -16,6 +16,7 @@ macro_rules! eprintln {
 }
 
 mod admin;
+mod alerts;
 mod app_migrations;
 mod describe;
 mod dispatch;

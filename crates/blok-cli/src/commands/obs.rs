@@ -3,6 +3,7 @@
 //! New Blok projects start minimal (zero Prometheus/Grafana/Loki/Tempo bloat). Developers opt into
 //! only the observability layers their app needs via `blokctl obs add <module>`.
 
+pub mod alerting;
 pub mod wire;
 
 use std::fmt::Write as _;
@@ -46,8 +47,8 @@ pub const OBS_MODULES: &[ObsModuleSpec] = &[
     },
     ObsModuleSpec {
         id: "alerting",
-        label: "Prometheus Alert Rules",
-        description: "Payment-gateway alert rules (errors, p99, retries, stuck runs, journal lag, lost telemetry).",
+        label: "Alert Rules",
+        description: "Payment-gateway alert rules (errors, p99, retries, stuck runs, journal lag, lost telemetry): Prometheus rules, or with --backend blok evaluated by BLOK and delivered through the mail, notifications or webhooks blocks.",
         deps: &["metrics"],
     },
     ObsModuleSpec {
@@ -98,9 +99,58 @@ pub fn cmd_obs_add(
     otlp_endpoint: Option<&str>,
     scrape_port: u16,
 ) -> Result<String, BlokError> {
+    let alerts = AlertsOptions {
+        backend: "prometheus",
+        notify: &[],
+    };
+    cmd_obs_add_with(
+        project_dir,
+        module_id,
+        tier,
+        otlp_endpoint,
+        scrape_port,
+        &alerts,
+    )
+}
+
+/// Where `alerting` rules run: `prometheus` (rules for a Prometheus server) or `blok` (BLOK
+/// evaluates `alerts/rules.json`; `notify` as `mail:<address>`, `notifications:<user>`,
+/// `webhooks:<url>`).
+#[derive(Debug, Clone, Copy)]
+pub struct AlertsOptions<'a> {
+    pub backend: &'a str,
+    pub notify: &'a [String],
+}
+
+/// `blokctl obs add ... [--backend prometheus|blok] [--notify <via>:<target>]...`.
+pub fn cmd_obs_add_with(
+    project_dir: &Path,
+    module_id: &str,
+    tier: &str,
+    otlp_endpoint: Option<&str>,
+    scrape_port: u16,
+    alerts: &AlertsOptions<'_>,
+) -> Result<String, BlokError> {
     let spec = find_module(module_id)?;
     let full_tier = parse_tier(tier)?;
+    let blok_alerts = parse_backend(spec.id, alerts)?;
+    let mut written = Vec::new();
+    let mut notes = String::new();
+    if let Some(targets) = &blok_alerts {
+        let name = BlokProjectConfig::load(project_dir)?.name;
+        notes = alerting::scaffold_blok_alerting(project_dir, &name, targets, &mut written)?;
+    }
     let mut project = BlokProjectConfig::load(project_dir)?;
+    if blok_alerts.is_some() && vias_exclusive(project_dir) {
+        // Its steps each run for one `via` only: none follows another's effect.
+        let allow = project
+            .verify_allow
+            .entry(blok_alerting::DEFAULT_NOTIFY_WORKFLOW.to_owned())
+            .or_default();
+        if !allow.iter().any(|r| r == "no-undo") {
+            allow.push("no-undo".to_owned());
+        }
+    }
 
     let mut to_enable: Vec<&str> = spec.deps.to_vec();
     to_enable.push(spec.id);
@@ -119,7 +169,6 @@ pub fn cmd_obs_add(
         project.observability.otlp_endpoint = Some("http://127.0.0.1:4318".to_owned());
     }
 
-    let mut written = Vec::new();
     scaffold_enabled_obs_files(project_dir, &project, scrape_port, &mut written)?;
     project.save(project_dir)?;
 
@@ -136,6 +185,12 @@ pub fn cmd_obs_add(
     );
     for rel in &written {
         let _ = writeln!(&mut out, "  - {rel}");
+    }
+    out.push_str(&notes);
+    if blok_alerts.is_some() {
+        out.push_str(
+            "\nBLOK evaluates alerts/rules.json under `blokctl serve` and starts workflows/alerts/notify@1 for each notification.\n",
+        );
     }
     if spec.id == "stack" {
         out.push_str(
@@ -212,7 +267,10 @@ fn scaffold_enabled_obs_files(
     written: &mut Vec<String>,
 ) -> Result<(), BlokError> {
     let full = project.observability.stack_tier.as_deref() == Some("full");
-    if project.observability.has("alerting") {
+    // An app with alerts/rules.json has BLOK evaluate its rules (`--backend blok`).
+    let prometheus_alerts = project.observability.has("alerting")
+        && !project_dir.join(blok_alerting::RULES_FILE).is_file();
+    if prometheus_alerts {
         write_project_file(
             project_dir,
             "observability/alerts/blok-alerts.yml",
@@ -246,11 +304,7 @@ fn scaffold_enabled_obs_files(
         write_project_file(
             project_dir,
             "observability/prometheus.yml",
-            &render_prometheus_yml(
-                &project.name,
-                scrape_port,
-                project.observability.has("alerting"),
-            ),
+            &render_prometheus_yml(&project.name, scrape_port, prometheus_alerts),
             written,
         )?;
         write_project_file(
@@ -264,6 +318,37 @@ fn scaffold_enabled_obs_files(
         }
     }
     Ok(())
+}
+
+/// Whether the notify workflow has more than one step (its steps exclude each other by `via`).
+fn vias_exclusive(project_dir: &Path) -> bool {
+    std::fs::read_to_string(project_dir.join(alerting::NOTIFY_WORKFLOW_FILE))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|wf| wf["steps"].as_array().map(Vec::len))
+        .is_some_and(|n| n > 1)
+}
+
+/// The targets for `--backend blok` (`None`: Prometheus), refusing options that do not apply.
+fn parse_backend(
+    module: &str,
+    alerts: &AlertsOptions<'_>,
+) -> Result<Option<Vec<blok_alerting::NotifyTarget>>, BlokError> {
+    let err = |m: &str| Err(BlokError::invalid_input(m, "cli.obs"));
+    match alerts.backend.trim().to_ascii_lowercase().as_str() {
+        "prometheus" if alerts.notify.is_empty() => Ok(None),
+        "prometheus" => err("--notify needs --backend blok"),
+        "blok" if module == "alerting" => alerts
+            .notify
+            .iter()
+            .map(|raw| alerting::parse_notify(raw))
+            .collect::<Result<Vec<_>, _>>()
+            .map(Some),
+        "blok" => err("--backend blok is for `blokctl obs add alerting`"),
+        other => err(&format!(
+            "Invalid --backend \"{other}\": expected `prometheus` or `blok`."
+        )),
+    }
 }
 
 fn find_module(raw: &str) -> Result<&'static ObsModuleSpec, BlokError> {

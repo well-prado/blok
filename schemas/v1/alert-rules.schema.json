@@ -1,0 +1,203 @@
+{
+  "$defs": {
+    "notifyTarget": {
+      "additionalProperties": false,
+      "properties": {
+        "channels": {
+          "description": "via notifications: the channels to try (the user's preferences still apply).",
+          "items": {
+            "enum": [
+              "in_app",
+              "email",
+              "sms",
+              "push",
+              "chat"
+            ]
+          },
+          "type": "array"
+        },
+        "sendResolved": {
+          "description": "Whether the alert's end is notified too (default true).",
+          "type": "boolean"
+        },
+        "to": {
+          "description": "via mail: the e-mail address; via notifications: the user id.",
+          "type": "string"
+        },
+        "url": {
+          "description": "via webhooks: the endpoint the signed POST goes to.",
+          "type": "string"
+        },
+        "via": {
+          "description": "The block that delivers it: @blok/mail, @blok/notifications or @blok/webhooks.",
+          "enum": [
+            "mail",
+            "notifications",
+            "webhooks"
+          ]
+        },
+        "workflow": {
+          "description": "The workflow that delivers it (default workflows/alerts/notify@1).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "via"
+      ],
+      "type": "object"
+    },
+    "rule": {
+      "additionalProperties": false,
+      "properties": {
+        "alert": {
+          "description": "The alert's name (its alertname label).",
+          "pattern": "^[a-zA-Z_][a-zA-Z0-9_]*$",
+          "type": "string"
+        },
+        "annotations": {
+          "allOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            }
+          ],
+          "description": "summary, description, runbook_url...; templated with {{ $labels.x }}, {{ $value | humanize }}."
+        },
+        "expr": {
+          "description": "PromQL: every sample it returns is an alert.",
+          "type": "string"
+        },
+        "for": {
+          "description": "How long a sample must keep showing before the alert fires (pending until then).",
+          "pattern": "^(0|([0-9]+(ms|s|m|h|d|w|y))+)$",
+          "type": "string"
+        },
+        "keepFiringFor": {
+          "description": "How long a firing alert keeps firing after its sample stops showing.",
+          "pattern": "^(0|([0-9]+(ms|s|m|h|d|w|y))+)$",
+          "type": "string"
+        },
+        "labels": {
+          "allOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            }
+          ],
+          "description": "Labels added to the alert; values may use {{ $labels.x }} and {{ $value }}."
+        },
+        "notify": {
+          "description": "Where it is delivered (default: the group's, else defaults.notify).",
+          "items": {
+            "$ref": "#/$defs/notifyTarget"
+          },
+          "type": "array"
+        },
+        "repeatInterval": {
+          "description": "How often a firing alert is notified again (default 4h).",
+          "pattern": "^(0|([0-9]+(ms|s|m|h|d|w|y))+)$",
+          "type": "string"
+        },
+        "severity": {
+          "description": "Its severity label.",
+          "enum": [
+            "critical",
+            "warning",
+            "info"
+          ]
+        }
+      },
+      "required": [
+        "alert",
+        "expr"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://raw.githubusercontent.com/well-prado/blok/main/schemas/v1/alert-rules.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "alerts/rules.json: alert rules evaluated inside BLOK and delivered through the app's @blok/mail, @blok/notifications or @blok/webhooks blocks (ADR 0047).",
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "defaults": {
+      "additionalProperties": false,
+      "properties": {
+        "externalLabels": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Labels every alert gets ({{ $externalLabels.x }}).",
+          "type": "object"
+        },
+        "interval": {
+          "description": "How often each group is evaluated (default 1m).",
+          "pattern": "^(0|([0-9]+(ms|s|m|h|d|w|y))+)$",
+          "type": "string"
+        },
+        "notify": {
+          "items": {
+            "$ref": "#/$defs/notifyTarget"
+          },
+          "type": "array"
+        },
+        "repeatInterval": {
+          "description": "How often a firing alert is notified again (default 4h).",
+          "pattern": "^(0|([0-9]+(ms|s|m|h|d|w|y))+)$",
+          "type": "string"
+        },
+        "workflow": {
+          "description": "The notify workflow (default workflows/alerts/notify@1).",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "groups": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "interval": {
+            "description": "How often this group is evaluated.",
+            "pattern": "^(0|([0-9]+(ms|s|m|h|d|w|y))+)$",
+            "type": "string"
+          },
+          "name": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "notify": {
+            "items": {
+              "$ref": "#/$defs/notifyTarget"
+            },
+            "type": "array"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/$defs/rule"
+            },
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "rules"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "groups"
+  ],
+  "title": "BLOK alert rules",
+  "type": "object"
+}
