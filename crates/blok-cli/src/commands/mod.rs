@@ -10,6 +10,7 @@ pub mod client;
 pub mod cloud;
 pub mod cloud_api;
 pub mod cloud_domains;
+pub mod cloud_manage;
 pub mod cloud_pack;
 pub mod cloud_verify;
 pub mod deploy;
