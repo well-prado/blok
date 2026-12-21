@@ -142,7 +142,7 @@ mod tests {
         assert_eq!(first.made, ["root-key", "jwt"]);
         first.keep(&dir, true)?;
         let again = Secrets::complete(ConnectionSecretsFile::load_or_default(&dir)?, None)?;
-        assert!(again.made.is_empty());
+        assert_eq!(again.made, [""; 0]);
         assert_eq!(again.env(), first.env());
         let key = field(&again.file, "root-key", "key").unwrap_or_default();
         assert_eq!(STANDARD.decode(key)?.len(), 32);
