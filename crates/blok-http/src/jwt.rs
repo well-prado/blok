@@ -318,12 +318,11 @@ fn principal(claims: Map<String, Value>) -> Option<Principal> {
 #[async_trait]
 impl Authenticator for JwtAuthenticator {
     async fn authenticate(&self, req: &HttpRequest) -> Option<Principal> {
-        if let Some(header) = header_first(&req.headers, "authorization")
-            && let Some((scheme, rest)) = header.split_once(' ')
-            && scheme.eq_ignore_ascii_case("bearer")
-            && let Some(p) = self.verify(rest.trim()).await
-        {
-            return Some(p);
+        // A bearer token decides alone: one that fails never falls back to the cookie, so a
+        // request carrying one is never signed in by the browser's ambient credential (the
+        // cross-site write guard leaves such a request alone).
+        if let Some(token) = crate::handler::bearer_token(req) {
+            return self.verify(token).await;
         }
         if let Some(api_key) = header_first(&req.headers, "x-api-key")
             && let Some(p) = self.verify(api_key.trim()).await

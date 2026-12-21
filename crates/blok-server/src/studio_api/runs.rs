@@ -178,7 +178,9 @@ async fn get_run(
             Err(err) => Err(err),
         };
         match found {
-            Ok(Some((run, events))) => {
+            Ok(Some((mut run, events))) => {
+                // An open run keeps the cookies and credential headers its workflow reads.
+                run.input = blok_engine::redact_run_input(&run.input);
                 return shown(&state, json!({ "run": run, "events": events }));
             }
             Ok(None) => {}

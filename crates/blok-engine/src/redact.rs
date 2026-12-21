@@ -1,8 +1,9 @@
 //! Credential redaction, at two points.
 //!
-//! Before storage (`redact_run_input`): a run header keeps the trigger input so `resume_run` can
-//! replay it, so credential headers and cookies never land there: the authenticated `Principal`
-//! is stored on its own, and secrets reach nodes only through `connections` (S10).
+//! Before storage (`open_run_input`): a run header keeps the trigger input so `resume_run` can
+//! replay it. Credential headers and cookies land there only when the workflow reads them (an
+//! OIDC callback compares `${request.cookies.state}`), and only until the run ends: the
+//! authenticated `Principal` is stored on its own, and secrets reach nodes through `connections`.
 //!
 //! Before people and tools read (`Redactor`, ADR 0030): the Studio run API and the logs hide
 //! sensitive keys at any depth. The journal keeps the real values while a run can still resume
@@ -32,6 +33,8 @@ pub const DEFAULT_REDACT_KEYS: &[&str] = &[
     "pan",
     "cvv",
     "cvc",
+    // `${request.rawBody}` holds the body's fields as text, `password` included.
+    "rawBody",
 ];
 
 /// Names of five letters or more also match as a suffix (`clientSecret`, `x-api-key`); shorter
@@ -105,8 +108,9 @@ impl Redactor {
 
     /// What a run that has ended keeps of its stored input (ADR 0030, addendum): a copy with
     /// every hidden key's value replaced, or `None` when it hides nothing (most runs).
+    /// Credential headers and cookies go too, whether or not the open run kept them.
     pub fn finished_input(&self, stored: &Value) -> Option<Value> {
-        let mut copy = stored.clone();
+        let mut copy = redact_run_input(stored);
         self.redact(&mut copy);
         (copy != *stored).then_some(copy)
     }
@@ -175,22 +179,29 @@ const SENSITIVE_HEADER_FRAGMENTS: &[&str] = &[
     "session",
 ];
 
-/// Returns a copy of `input` that is safe to persist: every credential-bearing header under
-/// `headers` and every value under `cookies` is replaced by [`REDACTED`]. Everything else is
-/// kept verbatim.
+/// Returns a copy of `input` that is safe to keep once its run has ended: every credential-bearing
+/// header under `headers` and every value under `cookies` is replaced by [`REDACTED`]. Everything
+/// else is kept verbatim.
 pub fn redact_run_input(input: &Value) -> Value {
+    open_run_input(input, false, false)
+}
+
+/// What a run header stores while its run is open, so a retry or a resume replays it (ADR 0030
+/// addendum): the input as given, with credential headers and cookies kept only when the
+/// workflow reads them (`keep_headers`, `keep_cookies`), [`REDACTED`] otherwise.
+pub fn open_run_input(input: &Value, keep_headers: bool, keep_cookies: bool) -> Value {
     let mut out = input.clone();
     let Value::Object(map) = &mut out else {
         return out;
     };
-    if let Some(Value::Object(headers)) = map.get_mut("headers") {
+    if !keep_headers && let Some(Value::Object(headers)) = map.get_mut("headers") {
         for (name, value) in headers.iter_mut() {
             if is_sensitive_header(name) {
                 *value = Value::String(REDACTED.to_owned());
             }
         }
     }
-    if let Some(Value::Object(cookies)) = map.get_mut("cookies") {
+    if !keep_cookies && let Some(Value::Object(cookies)) = map.get_mut("cookies") {
         for value in cookies.values_mut() {
             *value = Value::String(REDACTED.to_owned());
         }

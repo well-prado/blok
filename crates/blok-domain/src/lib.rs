@@ -10,6 +10,7 @@ pub mod contract;
 pub mod cron;
 pub mod error;
 pub mod expr;
+mod guard;
 pub mod http_guard;
 pub mod ids;
 pub mod ir;
@@ -65,7 +66,8 @@ pub use runtime::{
 };
 pub use schema::{
     JsonSchema, coerce_request, coerce_text_fields, dig_json, format_json_value,
-    normalize_json_in_place, normalize_json_value, required_paths, validate_and_apply_defaults,
+    normalize_json_in_place, normalize_json_value, required_paths, unchecked_keywords,
+    validate_and_apply_defaults,
 };
 pub use verify::{
     Finding, RULE_MONEY_GUARD, RULE_NO_UNDO, RULE_UNREACHABLE, RULE_WAIT_FOREVER, verify_workflows,

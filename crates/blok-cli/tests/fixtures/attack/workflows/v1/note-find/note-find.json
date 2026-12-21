@@ -1,0 +1,10 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "Note find",
+  "version": "1.0.0",
+  "trigger": { "http": { "method": "GET", "path": "/notes/find" } },
+  "steps": [
+    { "name": "get", "node": "db/query@1", "inputs": { "query": "note_get", "params": { "id": "${request.query.id}" } } }
+  ],
+  "result": { "rows": "${get.rows}" }
+}

@@ -665,6 +665,7 @@ async fn production_s10_env_secrets_and_background_queue_workers_work_end_to_end
             condition: None,
             each: None,
             concurrency: None,
+            retries: None,
             on_error: None,
             undo: None,
             output: None,
@@ -2051,5 +2052,63 @@ async fn check_knows_the_engines_own_nodes() {
         err.message.contains("there is no queries/shop/lst.sql"),
         "{}",
         err.message
+    );
+}
+
+/// BLOK-59: `BLOK_CONN_<ALIAS>__<FIELD>` is written in upper case by every deploy tool; it fills
+/// connection `admin`, field `email`, and joins the fields the connections file already holds.
+#[test]
+fn upper_case_blok_conn_env_fills_the_lower_case_connection() {
+    use blok_cli::commands::workflow::{merge_connections_from_env, stray_connection_env};
+    use blok_engine::{MemorySecretStore, SecretStore};
+
+    let mut store = MemorySecretStore::new();
+    store.insert(
+        "my-db",
+        BTreeMap::from([("url".to_owned(), "postgres://file".to_owned())]),
+    );
+    let vars = vec![
+        ("BLOK_CONN_ADMIN__EMAIL".to_owned(), "a@b.c".to_owned()),
+        ("BLOK_CONN_ADMIN__API_KEY".to_owned(), "k".to_owned()),
+        ("BLOK_CONN_MY_DB__TOKEN".to_owned(), "t".to_owned()),
+        ("BLOK_CONN_resend__apiKey".to_owned(), "re".to_owned()),
+    ];
+    merge_connections_from_env(&mut store, vars);
+    let admin = store.resolve_connection("admin").unwrap();
+    assert_eq!(admin.get("email").map(String::as_str), Some("a@b.c"));
+    assert_eq!(admin.get("apiKey").map(String::as_str), Some("k"));
+    let db = store.resolve_connection("my-db").unwrap();
+    assert_eq!(db.get("url").map(String::as_str), Some("postgres://file"));
+    assert_eq!(db.get("token").map(String::as_str), Some("t"));
+    let resend = store.resolve_connection("resend").unwrap();
+    assert_eq!(resend.get("apiKey").map(String::as_str), Some("re"));
+
+    // `doctor` names a BLOK_CONN_* variable no workflow binds and no connection file holds.
+    let dir = fresh_dir("blok59");
+    std::fs::create_dir_all(dir.join("workflows/v1/hello")).unwrap();
+    std::fs::write(
+        dir.join("workflows/v1/hello/hello.json"),
+        json!({
+            "name": "hello", "version": "1",
+            "trigger": { "http": { "method": "POST", "path": "/hello" } },
+            "steps": [{ "name": "say", "node": "http/request@1", "connect": { "auth": "admin" },
+                        "inputs": { "url": "https://example.com" } }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let warnings = stray_connection_env(
+        &dir,
+        vec![
+            ("BLOK_CONN_ADMIN__EMAIL".to_owned(), "x".to_owned()),
+            ("BLOK_CONN_ADMNI__EMAIL".to_owned(), "x".to_owned()),
+            ("BLOK_CONN_JWT__SECRET".to_owned(), "x".to_owned()),
+            ("PATH".to_owned(), "/bin".to_owned()),
+        ],
+    );
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].contains("BLOK_CONN_ADMNI__EMAIL"),
+        "{warnings:?}"
     );
 }

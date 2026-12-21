@@ -103,6 +103,23 @@ What is left:
 - On a public route all anonymous callers share one scope: keys must be unguessable (a UUID v4). A guessed
   key with a different body gets 422; with the same body, the same answer.
 
+### A step that must not retry: `"retries"` on the step (addendum, 2026-12, BLOK-149)
+
+A route whose answer is only useful now, such as an OIDC callback that sets the session cookie and
+clears the `state` one, cannot use the 202: the browser is left without cookies and a retry later
+cannot reach it. The node's contract `retries` cannot say so (`0` there means "not set", so 5
+attempts), and it belongs to the node, which other workflows run with retries.
+
+Decision: a workflow step takes `"retries": n` (an integer, 0 or more, typed in the editor schema).
+When that step fails with a retryable error and the run has already made `n` + 1 attempts, the
+engine makes the error final (not retryable) before `onError` and `will_retry` look at it: the
+run ends (undos run, the run is failed) and the caller gets the error with its `errors` status.
+`"retries": 0` therefore answers at once, never 202. The count is the run's attempt, the same one
+a contract's `retries` is checked against, and a step's `retries` only lowers the limit: a
+retryable error with attempts left is still checked against the contract's `retries` + 1 (else 5).
+A trigger-level switch was not taken: it would stop retries of every step of the route, including
+an outbox step that must finish.
+
 ### Rate limits: GCRA in memory, per replica
 
 Each route keeps, per caller, one integer: the time its allowance is full again (GCRA, the generic cell
