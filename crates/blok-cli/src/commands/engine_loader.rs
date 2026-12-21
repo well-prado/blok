@@ -468,11 +468,10 @@ pub async fn cmd_run(
     .await?;
     let input: Value = serde_json::from_str(input_json)
         .map_err(|e| BlokError::invalid_input(format!("Invalid --input JSON: {e}"), "cli.run"))?;
-    let is_workflow = assembled.workflows.iter().any(|(id, _)| id == target_id);
-    let input = if is_workflow {
-        workflow_request(input)
-    } else {
-        input
+    let workflow = assembled.workflows.iter().find(|(id, _)| id == target_id);
+    let input = match workflow {
+        Some((_, wf)) => checked_request(wf, workflow_request(input))?,
+        None => input,
     };
     let out = assembled
         .engine
@@ -503,6 +502,30 @@ fn workflow_request(input: Value) -> Value {
         }
         _ => json!({ "body": input }),
     }
+}
+
+/// The request as its http route would hand it to the run (BLOK-194): the query string and the
+/// body typed and checked by the trigger's `query` and `body` schemas, their defaults filled in.
+fn checked_request(wf: &Workflow, mut request: Value) -> Result<Value, BlokError> {
+    let Some(http) = wf.trigger.as_ref().and_then(|t| t.http.as_ref()) else {
+        return Ok(request);
+    };
+    let parts = [("query", http.query.as_ref()), ("body", http.body.as_ref())];
+    for (part, schema) in parts {
+        let Some(schema) = schema else { continue };
+        let mut value = match request.get(part) {
+            None | Some(Value::Null) => json!({}),
+            Some(v) => v.clone(),
+        };
+        if part == "query" {
+            blok_domain::coerce_text_fields(&mut value, schema);
+        }
+        let value = blok_domain::validate_and_apply_defaults(schema, value).map_err(|why| {
+            BlokError::invalid_input(format!("The request {part} {why}"), "cli.run")
+        })?;
+        request[part] = value;
+    }
+    Ok(request)
 }
 
 fn load_secret_store(
@@ -728,6 +751,25 @@ fn register_locked_wasi_nodes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_fills_the_query_and_body_defaults_like_the_route() {
+        let wf: Workflow = serde_json::from_value(json!({
+            "name": "List", "version": "1.0.0",
+            "trigger": { "http": { "method": "GET", "path": "/items",
+                "query": { "type": "object", "properties": {
+                    "page": { "type": "integer", "default": 1 },
+                    "size": { "type": "integer", "default": 50 } } },
+                "body": { "type": "object", "properties": { "sort": { "type": "string", "default": "new" } } } } },
+            "steps": []
+        }))
+        .unwrap();
+        let out = checked_request(&wf, json!({ "query": { "size": "10" } })).unwrap();
+        assert_eq!(out["query"], json!({ "page": 1, "size": 10 }));
+        assert_eq!(out["body"], json!({ "sort": "new" }));
+        let bad = checked_request(&wf, json!({ "query": { "page": "x" } })).unwrap_err();
+        assert_eq!(bad.code, "invalid_input");
+    }
 
     #[test]
     fn run_hands_a_workflow_its_input_as_the_request_body() {
