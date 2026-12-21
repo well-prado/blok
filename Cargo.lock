@@ -649,9 +649,11 @@ version = "3.0.0-beta.11"
 dependencies = [
  "arc-swap",
  "bytes",
+ "flate2",
  "futures",
  "http",
  "http-body-util",
+ "httpdate",
  "hyper",
  "hyper-rustls",
  "hyper-util",
@@ -666,6 +668,9 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
+ "tokio-util",
+ "tower 0.4.13",
+ "tower-http",
  "tracing",
  "webpki-roots",
 ]
