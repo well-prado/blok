@@ -146,7 +146,7 @@ What starts the workflow. A workflow without one runs only as a step of another 
 | --- | --- | --- | --- |
 | `cron` | object |  | Runs on a schedule. |
 | `cron.body` | any |  | The request.body every scheduled run gets. |
-| `cron.schedule` | string | yes | A five-field cron expression (minute hour day-of-month month day-of-week). |
+| `cron.schedule` | string | yes | A cron expression: five fields (minute hour day-of-month month day-of-week), or six with the second first ("*/15 * * * * *" runs every 15 seconds); @hourly, @daily, @weekly, @monthly and @yearly too. |
 | `cron.timezone` | string |  | An IANA time zone (America/Sao_Paulo) the schedule reads in; UTC when absent. |
 | `http` | object |  | Serves the workflow as an http route. |
 | `http.accept` | string |  | Reserved: the content type the route expects. BLOK parses it and does not act on it yet. |

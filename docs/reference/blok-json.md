@@ -30,6 +30,7 @@ The project's manifest at its root: its name, the BLOK release it is on, its run
 | `observability.modules` | array of string |  | The modules added: metrics, logging, tracing, alerting, dashboards. |
 | `observability.otlpEndpoint` | string |  | Where traces go (OTEL_EXPORTER_OTLP_ENDPOINT wins). |
 | `observability.stackTier` | `"lite"` \| `"full"` |  | The tier of the stack module. |
+| `providers` | map of string |  | Which node runs each family interface a step names (ADR 0045): { "email/send@1": "resend/send-email@1" }. |
 | `redact` | array of string |  | Key names the logs and the Studio run API hide, besides password, token, cardNumber and the other defaults (ADR 0030); matched at any depth, ignoring case, _ and -. |
 | `retention` | object |  | How long serve --workers keeps finished runs, their traces and unused plans (ADR 0029); BLOK_RETENTION_AGE wins. |
 | `retention.age` | string | yes | &lt;n&gt;d or &lt;n&gt;h, at least 1h (30d when absent), or off to keep everything. Pattern: `^\s*([0-9]+[dh]\|off)\s*$`. |
@@ -52,6 +53,7 @@ The project's manifest at its root: its name, the BLOK release it is on, its run
 | `services.<key>.port` | integer |  | The port blokctl dev runs it on (the next free one after the root's when absent). |
 | `services.<key>.public` | boolean |  | The service gets a public URL on BLOK Cloud; the others are reachable only by the project's own services. |
 | `services.<key>.url` | string |  | Where the service answers when no BLOK_SERVICE_&lt;NAME&gt;_URL says otherwise. |
+| `standard` | `"warn"` \| `"strict"` \| `"off"` |  | What blokctl check does with a node with a service connection whose errors stray from the common codes (ADR 0045): warn (the default), strict (fails the check) or off. |
 | `verify` | `"warn"` \| `"strict"` \| `"off"` |  | What blokctl check does with the workflow verifier's findings (ADR 0041): warn (the default), strict (fails the check) or off. |
 | `verifyAllow` | map of array of `"no-undo"` \| `"money-guard"` \| `"wait-forever"` \| `"unreachable"` |  | Verifier rules a workflow accepts on purpose, by workflow id: { "workflows/notify@1": ["no-undo"] }. |
 | `version` | string | yes | The app's own version. |
