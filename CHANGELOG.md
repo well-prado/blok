@@ -81,6 +81,55 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   one tree: BLOK runs, their steps and the outside spans between them. Under `serve` the routes
   answer a `BLOK_OTLP_INGEST_TOKEN` bearer or a `blok:studio` token (ADR 0038 addendum).
 
+- **`@blok/auth` as an OpenID Connect provider: one sign-in for all your apps (CLOUD-20, ADR 0054).**
+  `blokctl add block @blok/auth --db sql --with provider` serves discovery, JWKS, `/oauth/authorize`
+  (code flow, PKCE `S256` required), `/oauth/token` (code, rotating single-use refresh tokens, device
+  code), the device grant, userinfo, RP-initiated logout and revocation, with ES256 keys a daily
+  cron rotates without signing anyone out. Other BLOK apps sign in through it with `--with oidc`,
+  each keeping its own `BLOK_JWT_SECRET`; the provider never makes an account. Clients are added
+  with `blokctl run workflows/auth/oauth-client-add@1`; the `oauth` connection holds the issuer and
+  the key that seals the private keys. Guide: `docs/guides/oidc-provider.md`; end to end:
+  `scripts/oidc-sso/run.sh`.
+
+- **Queues in Studio (CLOUD-6).** Studio's Queues page lists every queue the app holds or consumes,
+  with its ready, delayed, in-flight and dead jobs, the age of the oldest ready one and its rate
+  (runs of the consuming workflows per minute over the last 5 minutes, from the traces). Selecting
+  a queue lists its newest dead letters with the error, attempts and a payload preview (redacted
+  like the run API, ADR 0030), and Retry one, Retry selected or Retry all put them back after a
+  confirmation, as `blokctl queue retry` does. The server serves `GET /__blok/api/queues`,
+  `GET /__blok/api/queues/:queue/dead?limit=N` and `POST /__blok/api/queues/:queue/retry`
+  (`{"ids": [..]}` or `{"all": true}`; an id that is not a dead letter of that queue is listed as
+  `missing`, never moved), behind Studio's `blok:studio` scope under `serve`.
+- **Streams on the host database (CLOUD-8, preview).** `stream/append@1` appends a record to a
+  stream at the next offset of its partition (`key` keeps one key in one partition and in order,
+  `partition` picks one, `id` defaults to the step so a replay appends nothing; inside a
+  `transaction` block it commits with the block). A workflow with `"trigger": { "stream": { "name",
+  "group", "partitions"?, "from"?: "earliest" | "latest", "retention"?: { "maxAge", "maxBytes" },
+  "compact"? } }` runs once per record under `serve --workers` / `dev --workers`, in offset order
+  per partition, one worker per partition across replicas (a lease on the group's offset row);
+  the group's offset moves past a record only once its run succeeded, so a failing record runs
+  again (backoff up to 10 s) before any later one, and after `kill -9` the record in flight runs
+  again as the same run and nothing is lost (`tests/stream_kill_e2e.rs`, SQLite and Postgres).
+  Retention by age and by bytes per partition, and compaction by key, are swept every minute.
+  `blokctl stream ls` (offset, head, lag, holder and failing record per group and partition),
+  `stream tail <stream>` and `stream reset <stream> <group> --earliest | --latest | --to-offset N
+  | --to-time T` (replay or skip). Host migration 14 adds `blok_streams`, `blok_stream_heads`,
+  `blok_stream_records` and `blok_stream_offsets`, and on Postgres a `NOTIFY blok_wake 'streams'`
+  at each append. `.blok/runtime-profile.json` lists the streams.
+- **`blok-router` terminates TLS, choosing the certificate by SNI (CLOUD-42, plan P1-3).**
+  `serve_tls` serves the proxy over `rustls` (TLS 1.3 and 1.2, ring provider) with ALPN `h2` then
+  `http/1.1`, and requests go upstream with `X-Forwarded-Proto: https`. Many hostnames share one
+  port: `TlsCerts` resolves each handshake's SNI name from a `CertTable` (exact name, then
+  `*.parent`, then an optional fallback) behind an `ArcSwap`, so `TlsCerts::replace` swaps the
+  whole table at once; new handshakes get the new certificates and open connections keep theirs.
+  A certificate enters a table only when its PEM parses, its key matches the leaf, its names cover
+  every host it is given for, it is valid now, its extended key usage allows server authentication
+  and its chain reaches the leaf's issuer (upload the full chain); otherwise building the table
+  fails with the reason (`CertError`) and the table in use stays. `CertEntry::from_files` refuses a
+  key file others can read (it must be `0600`). `serve_redirect` answers the plain port with `308`
+  to the same host and path on `https`, except ACME HTTP-01 challenges
+  (`/.well-known/acme-challenge/`), which go through the proxy. No new crates: `rustls`,
+  `tokio-rustls` and `rustls-webpki` were already in the lock file.
 - **`blok-router`: the edge's proxy by host (CLOUD-41, plan P1-2).** A new crate,
   `crates/blok-router`, the first piece of BLOK's own edge (ADR 0021 piece 1). It routes each
   request by `Host` (HTTP/2 `:authority`; case, port and a trailing dot ignored) to one of the
@@ -127,6 +176,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   the end 416, an `If-Range` of another version the whole file).
 
 ### Upgrade
+
+- Apps with `@blok/auth` get migration `blok_auth_3_4.sql` (the provider's tables) on
+  `blokctl upgrade`; it only adds tables. `--with provider` is opt-in.
 
 - A node contract with `"retries": 0` used to get 5 attempts; it now gets one. Remove the key to
   keep the old behaviour. A handler that matched `sql_error` to catch a busy database matches

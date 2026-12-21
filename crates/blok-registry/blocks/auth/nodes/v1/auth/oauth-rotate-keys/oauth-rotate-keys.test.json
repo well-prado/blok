@@ -1,0 +1,146 @@
+{
+  "node": "auth/oauth-rotate-keys@1",
+  "now": "2026-01-01T00:00:00Z",
+  "connections": {
+    "oauth": {
+      "issuer": "https://id.example",
+      "secret": "0000000000000000000000000000000000000000000000000000000000000000",
+      "devicePage": "/device"
+    }
+  },
+  "cases": [
+    {
+      "name": "the first run makes the current key and nothing else",
+      "input": {},
+      "expect": {
+        "output": {
+          "next": null,
+          "retired": []
+        },
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_oauth_keys WHERE state = 'current'",
+            "rows": [
+              {
+                "n": 1
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "force publishes the next key, which does not sign yet",
+      "input": {
+        "force": true
+      },
+      "expect": {
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_oauth_keys WHERE state = 'next'",
+            "rows": [
+              {
+                "n": 1
+              }
+            ]
+          },
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_oauth_keys WHERE state = 'current'",
+            "rows": [
+              {
+                "n": 1
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a day later the next key signs and the old one stays published as retired",
+      "setup": [
+        {
+          "sql": "UPDATE blok_oauth_keys SET created_at = created_at - 90000",
+          "params": []
+        }
+      ],
+      "input": {
+        "force": true
+      },
+      "expect": {
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_oauth_keys WHERE state = 'retired' AND retire_after = 1767312900",
+            "rows": [
+              {
+                "n": 1
+              }
+            ]
+          },
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_oauth_keys WHERE state = 'current'",
+            "rows": [
+              {
+                "n": 1
+              }
+            ]
+          },
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_oauth_keys WHERE state = 'next'",
+            "rows": [
+              {
+                "n": 0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a retired key past its margin leaves the JWKS",
+      "setup": [
+        {
+          "sql": "UPDATE blok_oauth_keys SET retire_after = 1 WHERE state = 'retired'",
+          "params": []
+        }
+      ],
+      "input": {},
+      "expect": {
+        "output": {
+          "retired": []
+        },
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_oauth_keys",
+            "rows": [
+              {
+                "n": 1
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a current key 89 days old gets its successor published",
+      "setup": [
+        {
+          "sql": "UPDATE blok_oauth_keys SET activated_at = activated_at - 89 * 86400",
+          "params": []
+        }
+      ],
+      "input": {},
+      "expect": {
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_oauth_keys WHERE state = 'next'",
+            "rows": [
+              {
+                "n": 1
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

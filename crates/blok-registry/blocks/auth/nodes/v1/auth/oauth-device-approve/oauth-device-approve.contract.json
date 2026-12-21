@@ -1,0 +1,118 @@
+{
+  "id": "auth/oauth-device-approve@1",
+  "description": "A person signed in to the provider app looks up a device's user code (decision null: status pending, the client's name, scope, otherNetwork) and approves or denies it. Approving a code asked for from another network fails with other_network until confirmOtherNetwork is true.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "userCode": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 32
+      },
+      "subject": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 128,
+        "description": "${auth.subject}"
+      },
+      "ip": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 64
+      },
+      "decision": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "enum": [
+          "approve",
+          "deny",
+          "",
+          null
+        ]
+      },
+      "confirmOtherNetwork": {
+        "type": [
+          "boolean",
+          "null"
+        ]
+      }
+    },
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "status": {
+        "type": "string"
+      },
+      "userCode": {
+        "type": "string"
+      },
+      "clientId": {
+        "type": "string"
+      },
+      "clientName": {
+        "type": "string"
+      },
+      "scope": {
+        "type": "string"
+      },
+      "otherNetwork": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "status",
+      "userCode",
+      "clientId",
+      "clientName",
+      "scope",
+      "otherNetwork"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_input",
+    "unauthenticated",
+    "invalid_user_code",
+    "other_network",
+    "oauth_not_configured"
+  ],
+  "errorMeanings": {
+    "oauth_not_configured": "The oauth connection lacks issuer or a 32-byte secret, or a key was sealed with another secret; nothing was done."
+  },
+  "effects": [
+    "db"
+  ],
+  "connections": {
+    "oauth": {
+      "provider": "oauth"
+    }
+  },
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "db/query@1",
+      "db/write@1"
+    ],
+    "why": "The approval is a guarded state change (pending to approved once) with the other-network rule beside it; two db steps and an if would let two approvals race."
+  },
+  "properties": [
+    {
+      "name": "a decision is recorded as asked",
+      "holds": "input.decision != \"approve\" || output.status == \"approved\""
+    }
+  ]
+}

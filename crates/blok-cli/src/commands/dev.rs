@@ -118,6 +118,8 @@ pub(crate) struct BuiltServerBundle {
     pub dispatch: Arc<dyn DispatchStore>,
     pub leases: Arc<dyn ConcurrencyLeaseStore>,
     pub marks: Arc<dyn StudioMetadataStore>,
+    /// The host database, where streams live (CLOUD-8).
+    pub streams: Arc<dyn SqlGateway>,
     pub polyglot: Option<Arc<PolyglotWorkers>>,
 }
 
@@ -130,6 +132,8 @@ pub(crate) struct ServeApp {
     pub leases: Arc<dyn ConcurrencyLeaseStore>,
     /// Where each cron keeps the last tick it handled.
     pub marks: Arc<dyn StudioMetadataStore>,
+    /// The host database, where streams live (CLOUD-8).
+    pub streams: Arc<dyn SqlGateway>,
 }
 
 impl From<BuiltServerBundle> for ServeApp {
@@ -141,6 +145,7 @@ impl From<BuiltServerBundle> for ServeApp {
             dispatch: bundle.dispatch,
             leases: bundle.leases,
             marks: bundle.marks,
+            streams: bundle.streams,
         }
     }
 }
@@ -234,6 +239,7 @@ impl ServerParts {
             .trace_store(Arc::clone(&self.stores.trace))
             .metadata_store(Arc::clone(&self.stores.metadata))
             .journal(Arc::clone(&self.stores.journal))
+            .dispatch_store(Arc::clone(&self.stores.dispatch))
             .http_idempotency(Arc::clone(&self.stores.sql) as Arc<dyn blok_http::IdempotencyKeys>)
             .realtime_hub(Arc::clone(&self.realtime_hub));
         builder = builder.logger(Arc::clone(&self.obs.logger));
@@ -597,7 +603,7 @@ fn idle_workers_line(workflows: &[(String, Workflow)]) -> String {
         .filter(|(_, wf)| {
             wf.trigger
                 .as_ref()
-                .is_some_and(|t| t.cron.is_some() || t.queue.is_some())
+                .is_some_and(|t| t.cron.is_some() || t.queue.is_some() || t.stream.is_some())
         })
         .map(|(id, _)| id.as_str())
         .collect();
@@ -800,6 +806,15 @@ async fn run_http_server(
         )
     })?;
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let stream_handle = workers_enabled.then(|| {
+        super::stream_workers::spawn_stream_workers(
+            &app.engine,
+            Arc::clone(&app.streams),
+            &app.workflows,
+            poll_ms,
+            shutdown_rx.clone(),
+        )
+    });
     let worker_handle = workers_enabled.then(|| {
         spawn_background_workers(
             Arc::clone(&app.engine),
@@ -839,6 +854,9 @@ async fn run_http_server(
     .map_err(|e| BlokError::unexpected(format!("server exited: {e}"), "cli.serve"))?;
 
     if let Some(handle) = worker_handle {
+        let _ = handle.await;
+    }
+    if let Some(handle) = stream_handle {
         let _ = handle.await;
     }
     Ok(format!("Blok 3 server ({mode}) stopped gracefully.\n"))
@@ -1103,6 +1121,7 @@ pub(crate) fn serve_generation(
         dispatch: Arc::clone(&parts.stores.dispatch),
         leases: Arc::clone(&parts.stores.leases),
         marks: Arc::clone(&parts.stores.metadata),
+        streams: Arc::clone(&parts.stores.sql) as Arc<dyn SqlGateway>,
         polyglot,
     })
 }

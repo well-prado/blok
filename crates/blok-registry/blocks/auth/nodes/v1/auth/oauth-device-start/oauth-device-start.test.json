@@ -1,0 +1,84 @@
+{
+  "node": "auth/oauth-device-start@1",
+  "now": "2026-01-01T00:00:00Z",
+  "connections": {
+    "oauth": {
+      "issuer": "https://id.example",
+      "secret": "0000000000000000000000000000000000000000000000000000000000000000",
+      "devicePage": "/device"
+    }
+  },
+  "setup": [
+    {
+      "sql": "INSERT INTO blok_oauth_clients (client_id, name, secret_hash, auth_method, redirect_uris, post_logout_redirect_uris, grant_types, first_party, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8)",
+      "params": [
+        "cli",
+        "App cli",
+        null,
+        "none",
+        "[]",
+        "[\"https://app.example/bye\"]",
+        "[\"urn:ietf:params:oauth:grant-type:device_code\"]",
+        1767225600
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_oauth_clients (client_id, name, secret_hash, auth_method, redirect_uris, post_logout_redirect_uris, grant_types, first_party, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8)",
+      "params": [
+        "web",
+        "App web",
+        null,
+        "none",
+        "[\"https://app.example/cb\"]",
+        "[\"https://app.example/bye\"]",
+        "[\"authorization_code\", \"refresh_token\"]",
+        1767225600
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "name": "a CLI gets a device code, a user code and the approval page",
+      "input": {
+        "clientId": "cli",
+        "scope": "openid email",
+        "ip": "10.0.0.1"
+      },
+      "expect": {
+        "output": {
+          "verification_uri": "https://id.example/device",
+          "expires_in": 600,
+          "interval": 2
+        },
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_oauth_devices WHERE client_id = 'cli' AND status = 'pending' AND requester_ip = '10.0.0.1' AND scope = 'openid email'",
+            "rows": [
+              {
+                "n": 1
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a client without the device grant is refused",
+      "input": {
+        "clientId": "web"
+      },
+      "expect": {
+        "error": "unauthorized_client"
+      }
+    },
+    {
+      "name": "an unknown client is refused",
+      "input": {
+        "clientId": "nope"
+      },
+      "expect": {
+        "error": "invalid_client"
+      }
+    }
+  ]
+}

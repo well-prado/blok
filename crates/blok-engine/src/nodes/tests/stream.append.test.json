@@ -1,0 +1,29 @@
+{
+  "node": "stream/append@1",
+  "cases": [
+    { "name": "the first record of a stream gets offset 0", "input": { "stream": "orders", "value": { "n": 1 }, "id": "r1" },
+      "expect": { "output": { "stream": "orders", "partition": 0, "offset": 0, "recordId": "r1", "appended": true } } },
+    { "name": "the next one gets the next offset", "input": { "stream": "orders", "value": { "n": 2 }, "id": "r2", "key": "c1" },
+      "expect": { "output": { "partition": 0, "offset": 1, "appended": true } } },
+    {
+      "name": "an id already in the stream appends nothing and says where it is",
+      "input": { "stream": "orders", "value": { "n": 9 }, "id": "r1" },
+      "expect": {
+        "output": { "offset": 0, "appended": false },
+        "sql": [{ "sql": "SELECT COUNT(*) AS n FROM blok_stream_records WHERE stream = 'orders'", "rows": [{ "n": 2 }] }]
+      }
+    },
+    {
+      "name": "a partition of the stream is chosen by number",
+      "setup": [{ "sql": "UPDATE blok_streams SET partitions = 4 WHERE name = 'orders'" }],
+      "input": { "stream": "orders", "value": "hi", "id": "r3", "partition": 3 },
+      "expect": {
+        "output": { "partition": 3, "offset": 0, "appended": true },
+        "sql": [{ "sql": "SELECT value_json, record_key FROM blok_stream_records WHERE record_id = 'r2'", "rows": [{ "value_json": "{\"n\":2}", "record_key": "c1" }] }]
+      }
+    },
+    { "name": "a partition the stream does not have is refused", "input": { "stream": "solo", "value": 1, "partition": 2 }, "expect": { "error": "invalid_input" } },
+    { "name": "a stream name with a space is refused", "input": { "stream": "a b", "value": 1 }, "expect": { "error": "invalid_input" } },
+    { "name": "a blank key is refused", "input": { "stream": "orders", "value": 1, "key": " " }, "expect": { "error": "invalid_input" } }
+  ]
+}

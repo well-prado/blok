@@ -36,6 +36,7 @@ blok-server (Rust Axum) → /__blok/health          → Studio health & engine m
                                                      other BLOK runs and outside OTLP spans; lib/spanTree buildTraceTree)
                         → /__blok/metrics         → Aggregated run metrics
                         → /__blok/runtimes        → Pluggable host runtime readiness
+                        → /__blok/api/queues      → Queues page: depth, in flight, rate (traces), dead letters + retry (DispatchStore)
                         → /__blok/{saved-filters,webhooks,dashboards} → StudioMetadataStore CRUD
                         → /__blok/api/dashboards[/:name] → the app's dashboards/*.json (routes/dashboards_.$name.tsx, docs/guides/studio-dashboards.md)
                         → /__blok/api/metrics/query[_range], /__blok/api/logs/search → dashboard panels (lib/dashboard/api.ts)

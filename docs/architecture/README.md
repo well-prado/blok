@@ -21,6 +21,7 @@ they must not silently contradict it.
 - [blok-tsdb — BLOK's embedded metric store (CLOUD-10)](blok-tsdb.md)
 - [Security model](security-model.md)
 - [Trigger system](trigger-system.md)
+- [Streams on the host database](streams.md)
 - [WASI Component Model runtime](runtime/adr/0001-wasi-component-runtime.md)
 - [ADR 0016 — Selectable JavaScript execution runtimes](adr-0016-javascript-runtimes.md)
 - [ADR 0016 conformance evidence](adr-0016-javascript-runtimes-conformance.md)

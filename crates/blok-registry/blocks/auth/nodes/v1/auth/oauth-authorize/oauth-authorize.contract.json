@@ -1,0 +1,149 @@
+{
+  "id": "auth/oauth-authorize@1",
+  "description": "The provider's authorization endpoint (GET /oauth/authorize): checks the client and its exact redirect URI (invalid_client and invalid_redirect_uri are shown, never redirected), requires PKCE S256, and answers location: the redirect URI with a single-use 60-second code, the redirect URI with an OAuth error (unsupported_response_type, unauthorized_client, invalid_request, login_required for prompt=none), or loginPath?returnTo=<this request> when no one is signed in. It never makes a user.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "responseType": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 64
+      },
+      "clientId": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 128
+      },
+      "redirectUri": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 2048
+      },
+      "scope": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 512
+      },
+      "state": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 512
+      },
+      "nonce": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 512
+      },
+      "codeChallenge": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 128
+      },
+      "codeChallengeMethod": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 16
+      },
+      "prompt": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 64
+      },
+      "subject": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 128,
+        "description": "${auth.subject}: the person signed in to this app, or null."
+      },
+      "authTime": {
+        "type": [
+          "integer",
+          "null"
+        ],
+        "description": "When they signed in (unix seconds; ${auth.iat}); now when unknown."
+      },
+      "loginPath": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 256,
+        "description": "This app's sign-in page, which must honour ?returnTo= (default /login)."
+      }
+    },
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "location": {
+        "type": "string"
+      },
+      "outcome": {
+        "type": "string",
+        "description": "code, login, or the OAuth error sent to the client."
+      }
+    },
+    "required": [
+      "location",
+      "outcome"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_input",
+    "invalid_client",
+    "invalid_redirect_uri",
+    "oauth_not_configured"
+  ],
+  "errorMeanings": {
+    "oauth_not_configured": "The oauth connection lacks issuer or a 32-byte secret, or a key was sealed with another secret; nothing was done."
+  },
+  "effects": [
+    "db"
+  ],
+  "connections": {
+    "oauth": {
+      "provider": "oauth"
+    }
+  },
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "db/write@1",
+      "url/build@1",
+      "crypto/random@1"
+    ],
+    "why": "One protocol decision: which errors may go to the redirect URI and which may not depends on the client row, and the code row must hold the PKCE challenge and nonce of that same check; split over steps it would let a workflow redirect before the URI is checked."
+  },
+  "properties": [
+    {
+      "name": "a code goes only to a redirect URI the request named",
+      "holds": "output.outcome != \"code\" || contains(output.location, \"code=ac_\")"
+    }
+  ]
+}

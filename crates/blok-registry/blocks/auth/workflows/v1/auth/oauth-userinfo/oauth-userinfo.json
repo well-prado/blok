@@ -1,0 +1,36 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "AuthOauthUserinfo",
+  "description": "OpenID Connect userinfo: Authorization: Bearer <access token from /oauth/token>; answers sub, and email with the email scope.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/oauth/userinfo",
+      "errors": {
+        "invalid_token": 401,
+        "insufficient_scope": 403,
+        "oauth_not_configured": 500
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "info",
+      "node": "auth/oauth-userinfo@1",
+      "inputs": {
+        "authorization": "${request.headers.authorization}"
+      },
+      "connect": {
+        "oauth": "oauth"
+      }
+    }
+  ],
+  "result": "${info}",
+  "response": {
+    "headers": {
+      "Cache-Control": "no-store",
+      "Pragma": "no-cache"
+    }
+  }
+}

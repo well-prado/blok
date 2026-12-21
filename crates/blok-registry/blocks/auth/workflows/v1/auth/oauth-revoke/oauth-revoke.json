@@ -1,0 +1,45 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "AuthOauthRevoke",
+  "description": "Token revocation (RFC 7009): a client revokes one of its refresh tokens and its family. Always 200 for an authenticated client.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/oauth/revoke",
+      "rateLimit": {
+        "limit": 60,
+        "per": "1m",
+        "by": "ip"
+      },
+      "errors": {
+        "invalid_request": 400,
+        "invalid_client": 401,
+        "oauth_not_configured": 500
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "revoke",
+      "node": "auth/oauth-revoke@1",
+      "inputs": {
+        "token": "${request.body.token}",
+        "tokenTypeHint": "${request.body.token_type_hint}",
+        "clientId": "${request.body.client_id}",
+        "clientSecret": "${request.body.client_secret}",
+        "authorization": "${request.headers.authorization}"
+      },
+      "connect": {
+        "oauth": "oauth"
+      }
+    }
+  ],
+  "result": "${revoke}",
+  "response": {
+    "headers": {
+      "Cache-Control": "no-store",
+      "Pragma": "no-cache"
+    }
+  }
+}

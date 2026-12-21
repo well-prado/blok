@@ -350,6 +350,12 @@ pub enum Command {
         #[command(subcommand)]
         action: QueueAction,
     },
+    /// The app's streams (CLOUD-8): `ls` (each consumer group's offset and lag), `tail <stream>`,
+    /// `reset <stream> <group> --earliest | --latest | --to-offset N | --to-time T` (replay or skip).
+    Stream {
+        #[command(subcommand)]
+        action: StreamAction,
+    },
     /// Compile the polyglot workers (Go, Rust, Swift, Java, Kotlin, C#, Dart) into `.blok/build/` without serving.
     Build {
         /// Only these languages (`go`, `runtime.java`, ...; comma-separated). Default: every language with handlers.
@@ -508,6 +514,57 @@ pub enum QueueAction {
         /// Every dead letter of this queue.
         #[arg(long)]
         all: Option<String>,
+        /// PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
+        #[arg(long)]
+        db: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum StreamAction {
+    /// Each stream's partitions, records and bytes, and each consumer group's offset, lag,
+    /// holder and failing record per partition.
+    Ls {
+        /// PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
+        #[arg(long)]
+        db: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// The newest records of a stream, oldest first.
+    Tail {
+        stream: String,
+        /// Only this partition.
+        #[arg(long)]
+        partition: Option<u32>,
+        #[arg(long, default_value_t = commands::stream::TAIL_LIMIT)]
+        limit: u32,
+        /// PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
+        #[arg(long)]
+        db: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Move a consumer group: replay from the oldest record kept, an offset or a time, or skip
+    /// to the end (a record that keeps failing is skipped with `--to-offset <its offset + 1>`).
+    Reset {
+        stream: String,
+        group: String,
+        /// Every record kept runs again.
+        #[arg(long)]
+        earliest: bool,
+        /// Skip every record there is: only those appended from now on run.
+        #[arg(long)]
+        latest: bool,
+        /// The first offset to run (in each partition reset).
+        #[arg(long = "to-offset")]
+        to_offset: Option<u64>,
+        /// The first record appended at or after this RFC 3339 time.
+        #[arg(long = "to-time")]
+        to_time: Option<String>,
+        /// Only this partition.
+        #[arg(long)]
+        partition: Option<u32>,
         /// PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
         #[arg(long)]
         db: Option<String>,
@@ -853,7 +910,7 @@ pub enum BlockAddTarget {
         /// the block has it, `drizzle`.
         #[arg(long = "db", default_value = "memory")]
         adapter: String,
-        /// Optional parts of the block, e.g. `--with code,magic-link,api-keys,totp,oidc,passkeys` for @blok/auth.
+        /// Optional parts of the block, e.g. `--with code,magic-link,api-keys,totp,oidc,passkeys,provider` for @blok/auth.
         #[arg(long = "with", value_delimiter = ',')]
         with: Vec<String>,
         /// Overwrite files that already exist.
@@ -1020,9 +1077,10 @@ pub async fn execute_cli(
         Command::Dev { .. } | Command::Serve { .. } => {
             dispatch_server(dir, cli.command, probe).await
         }
-        Command::Migrate { .. } | Command::Db { .. } | Command::Queue { .. } => {
-            dispatch_migrate(dir, cli.command).await
-        }
+        Command::Migrate { .. }
+        | Command::Db { .. }
+        | Command::Queue { .. }
+        | Command::Stream { .. } => dispatch_migrate(dir, cli.command).await,
         Command::Build { .. } | Command::Deps { .. } => dispatch_build(dir, cli.command).await,
         Command::Deploy {
             action:
@@ -1130,6 +1188,7 @@ async fn dispatch_migrate(dir: &Path, command: Command) -> Result<String, BlokEr
             };
         }
         Command::Queue { action } => return dispatch_queue(dir, action).await,
+        Command::Stream { action } => return dispatch_stream(dir, action).await,
         Command::Migrate { action } => action,
         _ => return Err(BlokError::unexpected("not a database command", "cli")),
     };
@@ -1152,6 +1211,38 @@ async fn dispatch_queue(dir: &Path, action: QueueAction) -> Result<String, BlokE
         } => cmd_queue_dead(dir, queue.as_deref(), (limit, db.as_deref(), json)).await,
         QueueAction::Retry { ids, all, db } => {
             cmd_queue_retry(dir, &ids, all.as_deref(), db.as_deref()).await
+        }
+    }
+}
+
+async fn dispatch_stream(dir: &Path, action: StreamAction) -> Result<String, BlokError> {
+    use commands::stream::{ResetTarget, cmd_stream_ls, cmd_stream_reset, cmd_stream_tail};
+    match action {
+        StreamAction::Ls { db, json } => cmd_stream_ls(dir, db.as_deref(), json).await,
+        StreamAction::Tail {
+            stream,
+            partition,
+            limit,
+            db,
+            json,
+        } => cmd_stream_tail(dir, &stream, (partition, limit), (db.as_deref(), json)).await,
+        StreamAction::Reset {
+            stream,
+            group,
+            earliest,
+            latest,
+            to_offset,
+            to_time,
+            partition,
+            db,
+        } => {
+            let target = ResetTarget {
+                earliest,
+                latest,
+                offset: to_offset,
+                time: to_time,
+            };
+            cmd_stream_reset(dir, (&stream, &group), &target, (partition, db.as_deref())).await
         }
     }
 }

@@ -1,0 +1,205 @@
+{
+  "id": "auth/oauth-discovery@1",
+  "description": "The OpenID Connect provider's discovery document (OIDC Discovery 1.0) for GET /.well-known/openid-configuration: every endpoint under the oauth connection's issuer, ES256, PKCE S256, the code, refresh and device grants.",
+  "input": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "issuer": {
+        "type": [
+          "string",
+          "array",
+          "boolean"
+        ]
+      },
+      "authorization_endpoint": {
+        "type": [
+          "string",
+          "array",
+          "boolean"
+        ]
+      },
+      "token_endpoint": {
+        "type": [
+          "string",
+          "array",
+          "boolean"
+        ]
+      },
+      "userinfo_endpoint": {
+        "type": [
+          "string",
+          "array",
+          "boolean"
+        ]
+      },
+      "jwks_uri": {
+        "type": [
+          "string",
+          "array",
+          "boolean"
+        ]
+      },
+      "end_session_endpoint": {
+        "type": [
+          "string",
+          "array",
+          "boolean"
+        ]
+      },
+      "revocation_endpoint": {
+        "type": [
+          "string",
+          "array",
+          "boolean"
+        ]
+      },
+      "device_authorization_endpoint": {
+        "type": [
+          "string",
+          "array",
+          "boolean"
+        ]
+      },
+      "scopes_supported": {
+        "type": [
+          "string",
+          "array",
+          "boolean"
+        ]
+      },
+      "response_types_supported": {
+        "type": [
+          "string",
+          "array",
+          "boolean"
+        ]
+      },
+      "response_modes_supported": {
+        "type": [
+          "string",
+          "array",
+          "boolean"
+        ]
+      },
+      "grant_types_supported": {
+        "type": [
+          "string",
+          "array",
+          "boolean"
+        ]
+      },
+      "subject_types_supported": {
+        "type": [
+          "string",
+          "array",
+          "boolean"
+        ]
+      },
+      "id_token_signing_alg_values_supported": {
+        "type": [
+          "string",
+          "array",
+          "boolean"
+        ]
+      },
+      "token_endpoint_auth_methods_supported": {
+        "type": [
+          "string",
+          "array",
+          "boolean"
+        ]
+      },
+      "revocation_endpoint_auth_methods_supported": {
+        "type": [
+          "string",
+          "array",
+          "boolean"
+        ]
+      },
+      "code_challenge_methods_supported": {
+        "type": [
+          "string",
+          "array",
+          "boolean"
+        ]
+      },
+      "claims_supported": {
+        "type": [
+          "string",
+          "array",
+          "boolean"
+        ]
+      },
+      "authorization_response_iss_parameter_supported": {
+        "type": [
+          "string",
+          "array",
+          "boolean"
+        ]
+      },
+      "claims_parameter_supported": {
+        "type": [
+          "string",
+          "array",
+          "boolean"
+        ]
+      },
+      "request_parameter_supported": {
+        "type": [
+          "string",
+          "array",
+          "boolean"
+        ]
+      },
+      "request_uri_parameter_supported": {
+        "type": [
+          "string",
+          "array",
+          "boolean"
+        ]
+      }
+    },
+    "required": [
+      "issuer",
+      "authorization_endpoint",
+      "token_endpoint",
+      "jwks_uri"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "oauth_not_configured"
+  ],
+  "errorMeanings": {
+    "oauth_not_configured": "The oauth connection lacks issuer or a 32-byte secret, or a key was sealed with another secret; nothing was done."
+  },
+  "effects": [],
+  "connections": {
+    "oauth": {
+      "provider": "oauth"
+    }
+  },
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "data/map@1",
+      "render/template@1"
+    ],
+    "why": "The document is built from the oauth connection's issuer, which a workflow cannot read (connections reach nodes only); data/map@1 would have to repeat the issuer from an env variable and drift from the endpoints the other provider nodes use."
+  },
+  "properties": [
+    {
+      "name": "every endpoint is under the issuer",
+      "holds": "contains(output.token_endpoint, output.issuer) && contains(output.jwks_uri, output.issuer)"
+    }
+  ]
+}
