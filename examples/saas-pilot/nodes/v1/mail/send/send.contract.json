@@ -1,0 +1,19 @@
+{
+  "id": "mail/send-template@1",
+  "description": "Renders and sends a transactional email via resend.",
+  "input": {
+    "type": "object",
+    "properties": { "to": { "type": "string" }, "template": { "type": "string" }, "subject": { "type": "string" } },
+    "required": ["to", "template", "subject"]
+  },
+  "output": {
+    "type": "object",
+    "properties": { "messageId": { "type": "string" } },
+    "required": ["messageId"],
+    "additionalProperties": false
+  },
+  "errors": ["invalid_input", "mail_not_configured"],
+  "errorMeanings": { "mail_not_configured": "Under serve the mail connection has no apiKey: nothing was sent." },
+  "effects": ["network"],
+  "connections": { "mail": { "provider": "resend", "optional": true } }
+}

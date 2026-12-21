@@ -529,9 +529,10 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_and_openapi()
     assert!(dockerignore.contains(".blok/*.sqlite*"));
     let keda_http =
         std::fs::read_to_string(dir.join("deploy/keda/http-scaled-object.yaml")).unwrap();
-    assert!(keda_http.contains("kind: HTTPScaledObject"));
-    assert!(keda_http.contains("min: 0"));
-    assert!(dir.join("deploy/keda/queue-scaled-object.yaml").is_file());
+    assert!(keda_http.contains("kind: InterceptorRoute"));
+    let scaler = std::fs::read_to_string(dir.join("deploy/keda/queue-scaled-object.yaml")).unwrap();
+    assert!(scaler.contains("minReplicaCount: 0"));
+    assert!(scaler.contains("type: external-push") && scaler.contains("type: postgresql"));
     assert!(dir.join("deploy/cloudrun/service.yaml").is_file());
     let fly = std::fs::read_to_string(dir.join("fly.toml")).unwrap();
     assert!(fly.contains("auto_stop_machines = \"stop\""));

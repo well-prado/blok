@@ -1,0 +1,17 @@
+{
+  "node": "order/reference@1",
+  "cases": [
+    {
+      "name": "initials and total",
+      "input": {
+        "customer": "Ana Silva",
+        "totalCents": 7299
+      },
+      "expect": {
+        "output": {
+          "reference": "AS-7299"
+        }
+      }
+    }
+  ]
+}

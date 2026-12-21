@@ -1,0 +1,12 @@
+.blok/connections.secret.json
+.blok/packages/
+.blok/build/
+.blok/vm/
+.blok/*.sqlite*
+target/
+client/node_modules/
+public/index.html
+public/assets/
+public/.vite/
+public/.blok-*
+public/pages.json

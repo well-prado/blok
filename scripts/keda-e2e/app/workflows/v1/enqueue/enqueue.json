@@ -1,0 +1,16 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "Enqueue",
+  "description": "Queues one job per id.",
+  "version": "1.0.0",
+  "trigger": { "http": { "method": "POST", "path": "/jobs", "status": 202, "body": { "type": "object", "additionalProperties": false, "required": ["jobs", "ms", "delay"], "properties": { "jobs": { "type": "array", "items": { "type": "string" } }, "ms": { "type": "integer" }, "delay": { "type": "string" } } } } },
+  "steps": [
+    {
+      "name": "queued",
+      "node": "queue/enqueue@1",
+      "each": "${request.body.jobs}",
+      "inputs": { "queue": "work", "delay": "${request.body.delay}", "id": "work:${item}", "payload": { "job": "${item}", "ms": "${request.body.ms}" } }
+    }
+  ],
+  "result": { "queued": true }
+}

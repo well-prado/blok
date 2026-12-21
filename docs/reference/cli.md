@@ -1001,7 +1001,7 @@ blokctl deploy init [OPTIONS]
 | `--target <TARGET>` | Deployment target: `keda`, `cloudrun`, `fly`, `aws-lambda`, or `azure` (Azure Container Apps ARM body for `az rest`) Default: `keda`. |
 | `--image <IMAGE>` | Container image reference (e.g. `ghcr.io/org/app:latest`) |
 | `--base-image <BASE_IMAGE>` | Base `blokctl` binary image (defaults to `ghcr.io/well-prado/blokctl:<this blokctl's version>`) |
-| `--domain <DOMAIN>` | Public host domain for KEDA `HTTPScaledObject` routing. |
+| `--domain <DOMAIN>` | Public host domain for the KEDA HTTP Add-on's `InterceptorRoute`. |
 
 ## blokctl agent
 

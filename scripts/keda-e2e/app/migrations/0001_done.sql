@@ -1,0 +1,5 @@
+CREATE TABLE done (
+  job TEXT NOT NULL,
+  pod TEXT NOT NULL,
+  at_ms BIGINT NOT NULL
+);
