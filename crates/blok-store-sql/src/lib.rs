@@ -40,7 +40,7 @@ mod wake;
 
 pub use admin::PgAdmin;
 pub use app_migrations::{APP_SCOPE, AppMigration, AppliedMigration};
-pub use describe::{DescribedColumn, describe_queries};
+pub use describe::{DescribedColumn, DescribedQueries, describe_queries, describe_queries_report};
 pub use external::ExternalDatabases;
 pub use kv::{KV_CACHE_ENTRIES, KV_CHANNEL, SqlKv};
 pub use realtime::{REALTIME_CHANNEL, REALTIME_MAX_BYTES, realtime_listen, wake_listen};
