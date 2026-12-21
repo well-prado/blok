@@ -1546,6 +1546,12 @@ impl<'a> WorkflowChecker<'a> {
         let Some(http) = self.workflow.trigger.as_ref().and_then(|t| t.http.as_ref()) else {
             return;
         };
+        if !http.path.starts_with('/') {
+            self.problems.push(format!(
+                "The trigger's path is \"{}\". A path starts with \"/\", like \"/orders\".",
+                http.path
+            ));
+        }
         for (code, who) in &self.fails {
             if !http.errors.contains_key(code) {
                 self.problems.push(format!(

@@ -4,37 +4,44 @@ This directory is the canonical home for repository-wide architecture.
 Implementation issues and pull requests may refine an accepted decision, but
 they must not silently contradict it.
 
-> **Blok 3 status.** Since `d82cf306` this repository holds only the Rust core
-> (`crates/`) and Studio (`apps/studio`). Documents here that cite `core/`,
-> `packages/`, `triggers/`, `sdks/` or `apps/desktop` describe the removed Blok 1/2
-> TypeScript implementation; they stay as history (rule 5 below), not as a map of
-> the code. Local handlers in every language run on the persistent workers of
-> [ADR 0019](adr-0019-polyglot-local-workers.md), not on the per-language SDK
-> sidecars of ADR 0017 and runtime ADR 0002 (a remote gRPC sidecar stays
-> optional). Handlers reach the project database through
-> [ADR 0020](adr-0020-block-sql-on-host-database.md).
+Every document here describes BLOK 3: the Rust core (`crates/`) and Studio (`apps/studio`).
+The decisions and designs of the Blok 1/2 TypeScript implementation (`core/`, `packages/`,
+`triggers/`, `sdks/`, `apps/desktop`), among them ADRs 0016 to 0018, the runtime sidecar ADRs and
+the agent harness program, moved to [docs/history/architecture](../history/architecture/README.md)
+unchanged (rule 5 below).
 
-## Architecture programs
+## BLOK 3 decisions
 
-- [Coding harness and enforced agent workflows](agent-harness/README.md)
-- [Observability](observability.md)
-- [blok-tsdb — BLOK's embedded metric store (CLOUD-10)](blok-tsdb.md)
-- [Security model](security-model.md)
-- [Trigger system](trigger-system.md)
-- [Streams on the host database](streams.md)
-- [WASI Component Model runtime](runtime/adr/0001-wasi-component-runtime.md)
-- [ADR 0016 — Selectable JavaScript execution runtimes](adr-0016-javascript-runtimes.md)
-- [ADR 0016 conformance evidence](adr-0016-javascript-runtimes-conformance.md)
-- [ADR 0002 — Dart runtime sidecar](runtime/adr/0002-dart-runtime.md)
-- [Dart runtime conformance](runtime/dart-conformance.md)
-- [ADR 0003 — Zig runtime: transport decision (deferred)](runtime/adr/0003-zig-transport-decision.md)
-- [ADR 0017 — Elixir/BEAM runtime sidecar](adr-0017-elixir-beam-runtime.md)
-- [ADR 0018 — Serverless HTTP lifecycle and capability contract](adr-0018-serverless-http-lifecycle.md)
-- [ADR 0019 — Polyglot local workers](adr-0019-polyglot-local-workers.md)
-- [ADR 0020 — Official blocks keep their rows in the project database](adr-0020-block-sql-on-host-database.md)
-- ADR 0021 — BLOK Cloud: what to replace first, and when a replacement counts (proposed; moved with BLOK Cloud to its private repository, `docs/adr-0021-blok-cloud-order-and-bar.md`)
-- [ADR 0022 — Durable runs v2: runs schedule themselves, every write is fenced](adr-0022-durable-runs-v2.md) (proposed)
-- [ADR 0035 — A workflow as a step of another workflow](adr-0035-a-workflow-as-a-step.md)
+- [ADR 0019: Polyglot local workers](adr-0019-polyglot-local-workers.md)
+- [ADR 0020: Official blocks keep their data in the project database](adr-0020-block-sql-on-host-database.md)
+- ADR 0021: BLOK Cloud, what to replace first, and when a replacement counts (proposed; moved with BLOK Cloud to its private repository, `docs/adr-0021-blok-cloud-order-and-bar.md`)
+- [ADR 0022: Durable runs v2 — runs schedule themselves, every write is fenced](adr-0022-durable-runs-v2.md)
+- [ADR 0023: Workflows written as durable-looking code, compiled to the graph](adr-0023-workflows-as-code.md)
+- [ADR 0024: One tree per crossing — a step's payload is parsed once and written once](adr-0024-one-tree-per-crossing.md)
+- [ADR 0025: One worker, many requests — a worker waiting on the host holds no process](adr-0025-one-worker-many-requests.md)
+- [ADR 0026: `blokctl dev --vm` runs workers in a microVM built like the production image](adr-0026-dev-workers-in-a-microvm.md)
+- [ADR 0027: A `transaction` block is one database transaction](adr-0027-transaction-block-is-a-database-transaction.md)
+- [ADR 0028: `Idempotency-Key` and rate limits on http triggers](adr-0028-http-idempotency-and-rate-limits.md)
+- [ADR 0029: App migrations and retention in `blokctl serve`](adr-0029-app-migrations-and-retention.md)
+- [ADR 0030: JWT fit for a payment gateway — exp, key rotation, JWKS, short sessions](adr-0030-jwt-for-a-payment-gateway.md)
+- [ADR 0031: Observability for a payment gateway — every signal, off the request path](adr-0031-observability-off-the-request-path.md)
+- [ADR 0032: Other databases go through `db/query@1` and `db/write@1`](adr-0032-other-databases-through-db-query.md)
+- [ADR 0033: `blokctl upgrade` moves a project to a new release in one command](adr-0033-blokctl-upgrade.md)
+- [ADR 0034: Blueprints, a whole system in one command](adr-0034-blueprints.md)
+- [ADR 0035: A workflow as a step of another workflow](adr-0035-a-workflow-as-a-step.md)
+- [ADR 0038: A project of services, one trace across them](adr-0038-services-and-distributed-traces.md)
+- [ADR 0039: What a BLOK app is, and BLOK Cloud deploys nothing else](adr-0039-what-is-a-blok-app.md)
+- [ADR 0040: Node properties, checked on generated inputs](adr-0040-node-properties.md)
+- [ADR 0041: Workflow verification over every path of the IR](adr-0041-workflow-verification.md)
+- [ADR 0042: Third-party packages in every handler language](adr-0042-third-party-packages-per-language.md)
+- [ADR 0043: Proved nodes (`proof` in the contract, `blokctl prove`)](adr-0043-proved-nodes.md)
+- [ADR 0044: Blocks v2 (own migrations, sessions for verified users, ledger, audit, flags)](adr-0044-blocks-v2.md)
+- [ADR 0045: Catalog node standard and family interfaces](adr-0045-catalog-node-standard-and-interfaces.md)
+- [ADR 0046: Raw SQL stays the default; types come from the database, not a query builder](adr-0046-raw-sql-stays-the-default.md)
+- [Node isolation: `uses` and shared modules](node-isolation.md)
+- [blok-tsdb: BLOK's embedded metric store (CLOUD-10)](blok-tsdb.md)
+- [Streams on the host database (CLOUD-8)](streams.md)
+- [`blokctl dev` on a big project (BLOK-39)](dev-hot-reload-at-scale.md)
 
 ## Decision governance
 

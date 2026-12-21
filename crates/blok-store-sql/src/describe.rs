@@ -11,7 +11,7 @@ use sqlx::postgres::{PgConnection, PgTypeKind};
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{AssertSqlSafe, Column, Connection, Executor, SqlSafeStr, TypeInfo};
 
-use crate::store::map_sql_err;
+use crate::store::{map_sql_err, sqlite_file_url};
 
 /// One column a query returns.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,7 +63,9 @@ pub async fn describe_queries_report(
         }
         conn.close().await.ok();
     } else {
-        let mut conn = SqliteConnection::connect(url).await.map_err(err)?;
+        let mut conn = SqliteConnection::connect(&sqlite_file_url(url))
+            .await
+            .map_err(err)?;
         for (name, sql) in queries {
             match describe_sqlite(&mut conn, sql).await {
                 Ok(columns) => {
