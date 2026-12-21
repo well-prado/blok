@@ -177,7 +177,7 @@ mod tests {
         let products = products_of(&wanted, "a");
         assert_eq!(products.len(), 2);
         assert!(products[0].contains("package: \"swift-collections\""));
-        assert!(products_of(&wanted, "b").is_empty());
+        assert_eq!(products_of(&wanted, "b"), Vec::<String>::new());
     }
 
     #[test]
