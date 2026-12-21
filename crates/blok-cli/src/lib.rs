@@ -335,6 +335,12 @@ pub enum Command {
         #[command(subcommand)]
         action: DbAction,
     },
+    /// What the app's queues hold and their dead letters (`deadLetter` queues, ADR 0051): `ls`,
+    /// `dead [<queue>]`, `retry <id>... | --all <queue>`.
+    Queue {
+        #[command(subcommand)]
+        action: QueueAction,
+    },
     /// Compile the polyglot workers (Go, Rust, Swift, Java, Kotlin, C#, Dart) into `.blok/build/` without serving.
     Build {
         /// Only these languages (`go`, `runtime.java`, ...; comma-separated). Default: every language with handlers.
@@ -463,6 +469,39 @@ pub enum DbAction {
         /// Leave the recreated database empty.
         #[arg(long)]
         no_seed: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum QueueAction {
+    /// Each queue's ready, delayed, running and dead jobs, and the age of the oldest ready one.
+    Ls {
+        /// PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
+        #[arg(long)]
+        db: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// The newest dead letters, of one queue or of all, with why each died.
+    Dead {
+        queue: Option<String>,
+        #[arg(long, default_value_t = commands::queue::DEAD_LIMIT)]
+        limit: u32,
+        /// PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
+        #[arg(long)]
+        db: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Put dead letters back on their queue as new jobs (attempts 0, due now).
+    Retry {
+        ids: Vec<String>,
+        /// Every dead letter of this queue.
+        #[arg(long)]
+        all: Option<String>,
+        /// PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
+        #[arg(long)]
+        db: Option<String>,
     },
 }
 
@@ -937,7 +976,9 @@ pub async fn execute_cli(
         Command::Dev { .. } | Command::Serve { .. } => {
             dispatch_server(dir, cli.command, probe).await
         }
-        Command::Migrate { .. } | Command::Db { .. } => dispatch_migrate(dir, cli.command).await,
+        Command::Migrate { .. } | Command::Db { .. } | Command::Queue { .. } => {
+            dispatch_migrate(dir, cli.command).await
+        }
         Command::Build { .. } | Command::Deps { .. } => dispatch_build(dir, cli.command).await,
         Command::Deploy {
             action:
@@ -1043,6 +1084,7 @@ async fn dispatch_migrate(dir: &Path, command: Command) -> Result<String, BlokEr
                 DbAction::Reset { no_seed } => commands::db::cmd_db_reset(dir, no_seed).await,
             };
         }
+        Command::Queue { action } => return dispatch_queue(dir, action).await,
         Command::Migrate { action } => action,
         _ => return Err(BlokError::unexpected("not a database command", "cli")),
     };
@@ -1050,6 +1092,22 @@ async fn dispatch_migrate(dir: &Path, command: Command) -> Result<String, BlokEr
         MigrateAction::Status { db } => cmd_migrate_status(dir, db.as_deref()).await,
         MigrateAction::Up { db } => cmd_migrate_up(dir, db.as_deref()).await,
         MigrateAction::New { name } => cmd_migrate_new(dir, &name),
+    }
+}
+
+async fn dispatch_queue(dir: &Path, action: QueueAction) -> Result<String, BlokError> {
+    use commands::queue::{cmd_queue_dead, cmd_queue_ls, cmd_queue_retry};
+    match action {
+        QueueAction::Ls { db, json } => cmd_queue_ls(dir, db.as_deref(), json).await,
+        QueueAction::Dead {
+            queue,
+            limit,
+            db,
+            json,
+        } => cmd_queue_dead(dir, queue.as_deref(), (limit, db.as_deref(), json)).await,
+        QueueAction::Retry { ids, all, db } => {
+            cmd_queue_retry(dir, &ids, all.as_deref(), db.as_deref()).await
+        }
     }
 }
 

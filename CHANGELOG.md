@@ -388,6 +388,17 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **Queue model 2, behind `"deadLetter": true` on a queue trigger (CLOUD-4, ADR 0051, preview).**
+  Such a queue claims the highest `priority` first (0 to 9) with one `FOR UPDATE SKIP LOCKED`
+  statement on Postgres, skips a job past its `ttl` and moves it to the dead letters as `expired`,
+  retries a retryable failure after a backoff (`min(2^attempt × 1 s, 5 min)`, jittered) instead of
+  at once, and moves a job that fails for good (not retryable, or out of `maxAttempts`) to
+  `blok_dispatch_dead` with its error, where it no longer counts as completed. `queue/enqueue@1`
+  takes `priority`, `ttl` and `maxAttempts`, and the trigger `maxAttempts`. `blokctl queue ls`
+  shows each queue's ready, delayed, running and dead jobs, `blokctl queue dead [<queue>]` lists the
+  dead letters and why they died, and `blokctl queue retry <id>... | --all <queue>` puts them back.
+  A queue without the flag works exactly as before. Throughput against RabbitMQ quorum queues is
+  in `docs/benchmarks/queues.md`: about the same, but the p99 is not there yet.
 - **`ctx.now` in every language (BLOK-189).** The fixed clock of BLOK-162 reaches every handler,
   not only Node.js, Bun and Python: Ruby, PHP and Elixir read `ctx["now"]`, and the typed ctx of
   the compiled languages carries it (Go `blok.CtxOf(ctx).Now`, Rust `ctx.now`, Java/Kotlin
@@ -778,17 +789,17 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   that signal be lost. With `"wait": false` it answers `{ runId, status }` at once. A `key` an open
   run holds queues the child (`"onBusy": "queue"`, status `queued`, made `running` by the next
   claim once the key is free, oldest first), skips it (`"skip"`) or fails with `run_key_busy`
-  (`"fail"`). Host migration 10 adds `blok_runs.parent_run_id` and an index of queued runs.
+  (`"fail"`). Host migration 11 adds `blok_runs.parent_run_id` and an index of queued runs.
 
 - **Step deadlines** (CLOUD-34, ADR 0022 as built). A step's `"deadline": "15m"` records, when a
-  durable run first reaches the step, the time it is due (host migration 11,
+  durable run first reaches the step, the time it is due (host migration 12,
   `blok_run_deadlines`); its end clears it. The run claimer of `serve --workers` / `dev --workers`
   takes overdue deadlines of open runs once per poll, across replicas exactly once each, and logs
   `run.deadline_missed` with a `deadline_missed` run event; a step that ends after missing it
   records `deadline_resolved`. `blokctl check` refuses a deadline that is not a duration.
 
 - **Resumable unwinding, `stuck` runs and abandon** (CLOUD-35, ADR 0022 as built). A durable run
-  whose step failed for good is `unwinding` while its undo steps run (host migration 12): a crash
+  whose step failed for good is `unwinding` while its undo steps run (host migration 13): a crash
   among them leaves it claimable, and the claim resumes the undos (the finished ones are not run
   again) and never runs the failed step again. An undo that fails no longer ends the run
   `compensated`: the other undos still run, and the run ends `stuck`, its error naming the undo,
@@ -808,6 +819,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `SIGKILL` every 2.5 s: every run completes, none is doubled and every charge happens once.
 
 ### Upgrade
+
+- Host migration 10 (`queue_model_2`) adds nullable or defaulted columns to `blok_dispatch`
+  (`priority`, `expires_at_ms`, `max_attempts`, `last_error_json`), the table `blok_dispatch_dead`
+  and one partial index. It runs at boot like the others. Every `INSERT` into `blok_dispatch`
+  written before still works. Nothing changes for a queue until its trigger sets `"deadLetter": true`.
 
 - **A cross-site write that carries `Basic` credentials next to the cookie is refused.** The
   cookie guard left alone any request with `Authorization`, but a browser sends the `Basic`

@@ -188,6 +188,8 @@ What starts the workflow. A workflow without one runs only as a step of another 
 | `mcp.tool` | string |  | The tool's name (the workflow file's name with _ for - when absent). |
 | `queue` | object |  | Runs once for every job queued on this queue (queue/enqueue@1 or @blok/queue). |
 | `queue.concurrency` | integer |  | Jobs run at once per replica (1 when unset). |
+| `queue.deadLetter` | boolean |  | Queue model 2 (ADR 0051, preview): jobs are claimed by priority and dropped past their ttl, a retryable failure waits for a backoff, and a job that fails for good moves to the dead letters (blokctl queue dead, retry) instead of counting as done. |
+| `queue.maxAttempts` | integer |  | Runs a job gets before it fails for good (3 when unset); a job's own maxAttempts wins. |
 | `queue.name` | string | yes | The queue's name. |
 
 ## `wait`

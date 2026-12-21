@@ -668,6 +668,8 @@ async fn production_s10_env_secrets_and_background_queue_workers_work_end_to_end
             queue: Some(QueueTrigger {
                 name: "emails".to_owned(),
                 concurrency: None,
+                max_attempts: None,
+                dead_letter: false,
             }),
             ..Trigger::default()
         }),
@@ -709,6 +711,7 @@ async fn production_s10_env_secrets_and_background_queue_workers_work_end_to_end
         lease_until_ms: None,
         attempts: 0,
         created_at_ms: 0,
+        ..DispatchItem::default()
     })
     .await
     .unwrap();

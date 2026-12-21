@@ -17,16 +17,26 @@ use crate::run_trace::next_worker_id;
 
 pub const ID: &str = "queue/enqueue@1";
 
-// A null parameter binds as text on Postgres, so the nullable `run_after_ms` is cast.
+// A null parameter binds as text on Postgres, so the nullable columns are cast.
 const INSERT: &str = "INSERT INTO blok_dispatch
-    (id, queue, payload_json, status, claimed_by, lease_until_ms, attempts, created_at_ms, run_after_ms)
-    VALUES ($1, $2, $3, 'pending', NULL, NULL, 0, $4, CAST($5 AS BIGINT))
+    (id, queue, payload_json, status, claimed_by, lease_until_ms, attempts, created_at_ms, run_after_ms,
+     priority, expires_at_ms, max_attempts)
+    VALUES ($1, $2, $3, 'pending', NULL, NULL, 0, $4, CAST($5 AS BIGINT),
+     $6, CAST($7 AS BIGINT), CAST($8 AS BIGINT))
     ON CONFLICT (id) DO NOTHING";
 
-/// Input `{queue, payload?, id?, delay? | runAt?}`; output `{jobId, enqueued}`, `enqueued` false
-/// when a job with that id was already there.
+/// Input `{queue, payload?, id?, delay? | runAt?, priority?, ttl?, maxAttempts?}`; output
+/// `{jobId, enqueued}`, `enqueued` false when a job with that id was already there. `priority`
+/// (0 to 9, higher first), `ttl` and `maxAttempts` are read by a queue whose trigger sets
+/// `deadLetter` (ADR 0051).
 pub fn contract() -> NodeContract {
     let text = || JsonSchema::kind("string");
+    let bounded = |min: i32, max: i32| {
+        let mut schema = JsonSchema::kind("integer");
+        schema.minimum = Some(f64::from(min));
+        schema.maximum = Some(f64::from(max));
+        schema
+    };
     let input = JsonSchema::object(
         BTreeMap::from([
             ("queue".to_owned(), text()),
@@ -34,6 +44,9 @@ pub fn contract() -> NodeContract {
             ("id".to_owned(), text()),
             ("delay".to_owned(), text()),
             ("runAt".to_owned(), text()),
+            ("priority".to_owned(), bounded(0, 9)),
+            ("ttl".to_owned(), text()),
+            ("maxAttempts".to_owned(), bounded(1, 1_000)),
         ]),
         vec!["queue".to_owned()],
     )
@@ -87,6 +100,11 @@ impl NodeHandler for EnqueueNode {
             (None, Some(at)) => Some(parse_rfc3339_ms(at).map_err(bad)?),
             (None, None) => None,
         };
+        let expires_at = text("ttl")
+            .map(|ttl| parse_duration_ms(ttl).map(|ms| now.saturating_add(ms)))
+            .transpose()
+            .map_err(bad)?;
+        let number = |field: &str| input.get(field).and_then(Value::as_i64);
         let id = match (text("id"), &ctx.run_id, &ctx.step_key) {
             (Some(id), _, _) => id.to_owned(),
             (None, Some(run), Some(step)) => format!("{run}:{step}"),
@@ -105,6 +123,9 @@ impl NodeHandler for EnqueueNode {
                 json!(payload.to_string()),
                 json!(now),
                 run_after.map_or(Value::Null, |ms| json!(ms)),
+                json!(number("priority").unwrap_or(0)),
+                expires_at.map_or(Value::Null, |ms| json!(ms)),
+                number("maxAttempts").map_or(Value::Null, |n| json!(n)),
             ],
             expect: None,
         };

@@ -638,6 +638,15 @@
               "minimum": 0,
               "type": "integer"
             },
+            "deadLetter": {
+              "description": "Queue model 2 (ADR 0051, preview): jobs are claimed by priority and dropped past their ttl, a retryable failure waits for a backoff, and a job that fails for good moves to the dead letters (blokctl queue dead, retry) instead of counting as done.",
+              "type": "boolean"
+            },
+            "maxAttempts": {
+              "description": "Runs a job gets before it fails for good (3 when unset); a job's own maxAttempts wins.",
+              "minimum": 1,
+              "type": "integer"
+            },
             "name": {
               "description": "The queue's name.",
               "type": "string"
