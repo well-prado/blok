@@ -136,11 +136,11 @@ async fn operator_endpoints_need_an_operator_or_the_scrape_token() {
     }
 }
 
-#[tokio::test]
-async fn behind_an_edge_only_requests_with_its_secret_header_pass() {
+fn app_behind_an_edge(current: Option<&str>, next: Option<&str>) -> axum::Router {
+    let secret = |s: &str| blok_server::operator::Secret(s.to_owned());
     let store = Arc::new(MemoryStore::new());
     let (engine, shapes) = EngineBuilder::new().build().unwrap();
-    let app = BlokServerBuilder::new(Arc::new(engine), vec![], shapes)
+    BlokServerBuilder::new(Arc::new(engine), vec![], shapes)
         .journal(Arc::clone(&store) as Arc<dyn RunJournal>)
         .trace_store(store as Arc<dyn TraceStore>)
         .metrics_registry(Arc::new(
@@ -149,13 +149,50 @@ async fn behind_an_edge_only_requests_with_its_secret_header_pass() {
         .config(ServerConfig {
             enforce_runtime_readiness: false,
             public_openapi: true,
-            origin_secret: Some(blok_server::operator::Secret("edge-secret".to_owned())),
+            origin_secret: current.map(secret),
+            origin_secret_next: next.map(secret),
             security_headers: true,
             ..ServerConfig::default()
         })
         .build()
         .unwrap()
-        .into_router();
+        .into_router()
+}
+
+async fn origin_status(app: &axum::Router, header: Option<&str>) -> StatusCode {
+    let mut req = Request::builder().uri("/openapi.json");
+    if let Some(value) = header {
+        req = req.header(blok_server::operator::ORIGIN_HEADER, value);
+    }
+    let req = req.body(Body::empty()).unwrap();
+    app.clone().oneshot(req).await.unwrap().status()
+}
+
+#[tokio::test]
+async fn while_the_edge_secret_is_rotated_the_next_one_passes_too() {
+    let (ok, no) = (StatusCode::OK, StatusCode::FORBIDDEN);
+    let rotating = app_behind_an_edge(Some("old"), Some("new"));
+    let done = app_behind_an_edge(Some("new"), None);
+    for (header, during, after) in [
+        (Some("old"), ok, no),
+        (Some("new"), ok, ok),
+        (Some("other"), no, no),
+        (Some(""), no, no),
+        (None, no, no),
+    ] {
+        assert_eq!(origin_status(&rotating, header).await, during, "{header:?}");
+        assert_eq!(origin_status(&done, header).await, after, "{header:?}");
+    }
+    // An empty next secret is no secret, and a next one alone does not lock the app.
+    let empty = app_behind_an_edge(Some("old"), Some(""));
+    assert_eq!(origin_status(&empty, Some("")).await, no);
+    let alone = app_behind_an_edge(None, Some("new"));
+    assert_eq!(origin_status(&alone, None).await, ok);
+}
+
+#[tokio::test]
+async fn behind_an_edge_only_requests_with_its_secret_header_pass() {
+    let app = app_behind_an_edge(Some("edge-secret"), None);
     for (path, header, expected) in [
         ("/openapi.json", None, StatusCode::FORBIDDEN),
         ("/openapi.json", Some("edge-secreT"), StatusCode::FORBIDDEN),

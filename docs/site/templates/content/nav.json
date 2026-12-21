@@ -1,0 +1,142 @@
+[
+  {
+    "pages": [
+      {
+        "href": "/",
+        "slug": "index",
+        "title": "BLOK documentation"
+      },
+      {
+        "href": "/docs/getting-started",
+        "slug": "getting-started",
+        "title": "Getting started"
+      },
+      {
+        "href": "/docs/concepts",
+        "slug": "concepts",
+        "title": "Concepts"
+      }
+    ],
+    "section": "Start"
+  },
+  {
+    "pages": [
+      {
+        "href": "/docs/guides",
+        "slug": "guides",
+        "title": "BLOK guides"
+      },
+      {
+        "href": "/docs/guides-auth",
+        "slug": "guides-auth",
+        "title": "Auth: sign-up, login and protected routes"
+      },
+      {
+        "href": "/docs/guides-database",
+        "slug": "guides-database",
+        "title": "The project database: migrations, queries, `ctx.sql` and transactions"
+      },
+      {
+        "href": "/docs/guides-queues",
+        "slug": "guides-queues",
+        "title": "Queues, background jobs and crons"
+      },
+      {
+        "href": "/docs/guides-mail",
+        "slug": "guides-mail",
+        "title": "Sending e-mail"
+      },
+      {
+        "href": "/docs/guides-storage",
+        "slug": "guides-storage",
+        "title": "File uploads and storage"
+      },
+      {
+        "href": "/docs/guides-webhooks",
+        "slug": "guides-webhooks",
+        "title": "Webhooks: receiving and sending"
+      },
+      {
+        "href": "/docs/guides-teams",
+        "slug": "guides-teams",
+        "title": "Teams and roles (multi-tenant apps)"
+      },
+      {
+        "href": "/docs/guides-billing",
+        "slug": "guides-billing",
+        "title": "Billing and money"
+      },
+      {
+        "href": "/docs/guides-deploy",
+        "slug": "guides-deploy",
+        "title": "Deploying an app"
+      },
+      {
+        "href": "/docs/guides-observability",
+        "slug": "guides-observability",
+        "title": "Observability: metrics, logs, traces and alerts"
+      },
+      {
+        "href": "/docs/guides-languages",
+        "slug": "guides-languages",
+        "title": "Writing nodes in 13 languages"
+      },
+      {
+        "href": "/docs/guides-mcp",
+        "slug": "guides-mcp",
+        "title": "MCP: workflows as tools for AI agents"
+      }
+    ],
+    "section": "Guides"
+  },
+  {
+    "pages": [
+      {
+        "href": "/docs/reference-cli",
+        "slug": "reference-cli",
+        "title": "blokctl command reference"
+      },
+      {
+        "href": "/docs/reference-blok-json",
+        "slug": "reference-blok-json",
+        "title": "BLOK project manifest (blok.json), schema v1"
+      },
+      {
+        "href": "/docs/reference-workflow",
+        "slug": "reference-workflow",
+        "title": "BLOK workflow, schema v1"
+      },
+      {
+        "href": "/docs/reference-contract",
+        "slug": "reference-contract",
+        "title": "BLOK node contract, schema v1"
+      },
+      {
+        "href": "/docs/reference-node-test",
+        "slug": "reference-node-test",
+        "title": "BLOK node test (<name>.test.json), schema v1"
+      },
+      {
+        "href": "/docs/reference-schemas",
+        "slug": "reference-schemas",
+        "title": "BLOK file schemas, v1"
+      }
+    ],
+    "section": "Reference"
+  },
+  {
+    "pages": [
+      {
+        "href": "/docs/versioning",
+        "slug": "versioning",
+        "title": "Versioning and support policy"
+      },
+      {
+        "href": "/docs/upgrade-guide-template",
+        "slug": "upgrade-guide-template",
+        "title": "Upgrading to BLOK <X.Y.0>"
+      }
+    ],
+    "section": "Releases"
+  }
+]

@@ -18,7 +18,7 @@ and admission while Kotlin owns node dispatch and the JVM lifecycle.
 (readiness HTTP port `9011`). The Kotlin SDK is built under `sdks/kotlin` with
 a pinned Gradle wrapper and Kotlin DSL. Its generated protobuf and
 grpc-kotlin sources are derived from the canonical
-[`proto/blok/runtime/v1/runtime.proto`](../../../../proto/blok/runtime/v1/runtime.proto)
+[`proto/blok/runtime/v1/runtime.proto`](../../../../../proto/blok/runtime/v1/runtime.proto)
 copy maintained by `scripts/sync-proto.ts`.
 
 Nodes implement `NodeHandler` or the coroutine-first `TypedNode<I, O>` API.
@@ -48,7 +48,7 @@ payload path.
 
 ## Governing contracts
 
-- Runtime wire ABI: [`proto/blok/runtime/v1/runtime.proto`](../../../../proto/blok/runtime/v1/runtime.proto)
+- Runtime wire ABI: [`proto/blok/runtime/v1/runtime.proto`](../../../../../proto/blok/runtime/v1/runtime.proto)
 - Capability policy: [`docs/d/fundamentals/capability-manifests.mdx`](../../../d/fundamentals/capability-manifests.mdx) and ADR 0003
 - Runtime adapter lifecycle: [`docs/architecture/runtime-adapters.md`](../../runtime-adapters.md)
 - Claim-check boundary: [`docs/d/reliability/large-payloads.mdx`](../../../d/reliability/large-payloads.mdx) and ADR 0014

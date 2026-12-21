@@ -24,73 +24,106 @@ pub struct DescribedColumn {
     pub nullable: Option<bool>,
 }
 
+/// What the database reported when preparing each named query: columns for the ones that prepared,
+/// and the database error message for the ones it refused.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DescribedQueries {
+    pub columns: BTreeMap<String, Vec<DescribedColumn>>,
+    pub errors: BTreeMap<String, String>,
+}
+
 /// The columns of each query (already in `$1` form) on the database at `url` (`sqlite:` or
 /// `postgres:`); queries it cannot describe are left out.
 pub async fn describe_queries(
     url: &str,
     queries: &BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, Vec<DescribedColumn>>, BlokError> {
+    Ok(describe_queries_report(url, queries).await?.columns)
+}
+
+/// Prepares every query (already in `$1` form) on the database at `url` (`sqlite:` or `postgres:`),
+/// keeping both the columns of each valid query and the database error of each query it refused.
+pub async fn describe_queries_report(
+    url: &str,
+    queries: &BTreeMap<String, String>,
+) -> Result<DescribedQueries, BlokError> {
     let err = |e: sqlx::Error| map_sql_err("describe.connect", &e);
-    let mut described = BTreeMap::new();
+    let mut out = DescribedQueries::default();
     if url.starts_with("postgres") {
         let mut conn = PgConnection::connect(url).await.map_err(err)?;
         for (name, sql) in queries {
-            if let Some(columns) = describe_pg(&mut conn, sql).await {
-                described.insert(name.clone(), columns);
+            match describe_pg(&mut conn, sql).await {
+                Ok(columns) => {
+                    out.columns.insert(name.clone(), columns);
+                }
+                Err(msg) => {
+                    out.errors.insert(name.clone(), msg);
+                }
             }
         }
         conn.close().await.ok();
     } else {
         let mut conn = SqliteConnection::connect(url).await.map_err(err)?;
         for (name, sql) in queries {
-            if let Some(columns) = describe_sqlite(&mut conn, sql).await {
-                described.insert(name.clone(), columns);
+            match describe_sqlite(&mut conn, sql).await {
+                Ok(columns) => {
+                    out.columns.insert(name.clone(), columns);
+                }
+                Err(msg) => {
+                    out.errors.insert(name.clone(), msg);
+                }
             }
         }
         conn.close().await.ok();
     }
-    Ok(described)
+    Ok(out)
 }
 
-async fn describe_pg(conn: &mut PgConnection, sql: &str) -> Option<Vec<DescribedColumn>> {
+fn describe_err(err: &sqlx::Error) -> String {
+    match err {
+        sqlx::Error::Database(db) => db.message().to_owned(),
+        other => other.to_string(),
+    }
+}
+
+async fn describe_pg(conn: &mut PgConnection, sql: &str) -> Result<Vec<DescribedColumn>, String> {
     let described = conn
         .describe(AssertSqlSafe(sql.to_owned()).into_sql_str())
         .await
-        .ok()?;
+        .map_err(|e| describe_err(&e))?;
     let columns = described.columns();
-    Some(
-        (0..columns.len())
-            .map(|i| {
-                let ty = columns[i].type_info();
-                let kind = match ty.kind() {
-                    PgTypeKind::Array(_) => Some("array"),
-                    _ => pg_kind(ty.name()),
-                };
-                DescribedColumn {
-                    name: columns[i].name().to_owned(),
-                    kind,
-                    nullable: described.nullable(i),
-                }
-            })
-            .collect(),
-    )
-}
-
-async fn describe_sqlite(conn: &mut SqliteConnection, sql: &str) -> Option<Vec<DescribedColumn>> {
-    let described = conn
-        .describe(AssertSqlSafe(sql.to_owned()).into_sql_str())
-        .await
-        .ok()?;
-    let columns = described.columns();
-    Some(
-        (0..columns.len())
-            .map(|i| DescribedColumn {
+    Ok((0..columns.len())
+        .map(|i| {
+            let ty = columns[i].type_info();
+            let kind = match ty.kind() {
+                PgTypeKind::Array(_) => Some("array"),
+                _ => pg_kind(ty.name()),
+            };
+            DescribedColumn {
                 name: columns[i].name().to_owned(),
-                kind: sqlite_kind(columns[i].type_info().name()),
+                kind,
                 nullable: described.nullable(i),
-            })
-            .collect(),
-    )
+            }
+        })
+        .collect())
+}
+
+async fn describe_sqlite(
+    conn: &mut SqliteConnection,
+    sql: &str,
+) -> Result<Vec<DescribedColumn>, String> {
+    let described = conn
+        .describe(AssertSqlSafe(sql.to_owned()).into_sql_str())
+        .await
+        .map_err(|e| describe_err(&e))?;
+    let columns = described.columns();
+    Ok((0..columns.len())
+        .map(|i| DescribedColumn {
+            name: columns[i].name().to_owned(),
+            kind: sqlite_kind(columns[i].type_info().name()),
+            nullable: described.nullable(i),
+        })
+        .collect())
 }
 
 /// The JSON type a Postgres column reaches a workflow as: times, `numeric`, `uuid` and enums as
@@ -153,9 +186,19 @@ mod tests {
             ),
             ("broken".to_owned(), "SELECT nope FROM nowhere".to_owned()),
         ]);
-        let got = describe_queries(&url, &queries).await.unwrap_or_default();
-        assert!(!got.contains_key("broken"));
-        let get = &got["get"];
+        let report = describe_queries_report(&url, &queries)
+            .await
+            .unwrap_or_default();
+        assert!(!report.columns.contains_key("broken"));
+        assert!(
+            report
+                .errors
+                .get("broken")
+                .is_some_and(|e| e.contains("no such table")),
+            "{:?}",
+            report.errors
+        );
+        let get = &report.columns["get"];
         let names: Vec<&str> = get.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["id", "total", "note", "paid"]);
         assert_eq!(get[1].kind, Some("integer"));

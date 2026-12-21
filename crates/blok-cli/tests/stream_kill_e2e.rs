@@ -3,6 +3,8 @@
 //! slow Node.js node that writes one row per delivery; the server is killed with SIGKILL in the
 //! middle of the stream and started again. Every record must be delivered, in order, and at
 //! most one (the one in flight at the kill) twice. Skipped, with a line on stderr, without node.
+//! CLOUD-9 runs it again with the file-segment tier on (`BLOK_STREAM_SEGMENTS_DIR`), keeping only
+//! the newest 20 records in the database, so most records are read back from segment files.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod resilience_common;
@@ -91,7 +93,36 @@ async fn a_stream_consumer_killed_with_sigkill_resumes_from_its_committed_offset
     let db = SqlStore::connect(&format!("sqlite://{dsn}?mode=rwc"))
         .await
         .unwrap();
-    scenario(&dir, &dsn, &db, 3195).await;
+    scenario(&dir, &dsn, &db, (3195, &[])).await;
+}
+
+/// CLOUD-9: the same with the file-segment tier on, keeping 20 records in the database: the
+/// records the consumer has not reached move into small segment files, and it reads them there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stream_consumer_killed_with_sigkill_resumes_over_file_segments() {
+    if !on_path("node") {
+        eprintln!("skip: node is not on PATH");
+        return;
+    }
+    let dir = project("stream-kill-seg").await;
+    let file = dir.join(".blok/stream.sqlite");
+    let dsn = file.to_str().unwrap().to_owned();
+    let db = SqlStore::connect(&format!("sqlite://{dsn}?mode=rwc"))
+        .await
+        .unwrap();
+    let segments = dir.join(".blok/segments");
+    let env = [
+        ("BLOK_STREAM_SEGMENTS_DIR", segments.to_str().unwrap()),
+        ("BLOK_STREAM_TIER_KEEP_RECORDS", "20"),
+        ("BLOK_STREAM_SEGMENT_BYTES", "4096"),
+    ];
+    scenario(&dir, &dsn, &db, (3197, &env)).await;
+    let logs = std::fs::read_dir(segments.join("events/0"))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "log"))
+        .count();
+    assert!(logs > 1, "records moved into several segment files: {logs}");
 }
 
 /// The same on Postgres, when `BLOK_TEST_POSTGRES_URL` names a server (a fresh database on it).
@@ -111,13 +142,13 @@ async fn a_stream_consumer_killed_with_sigkill_resumes_on_postgres() {
     let dsn = scratch.url().to_owned();
     let dir = project("stream-kill-pg").await;
     let db = SqlStore::connect(&dsn).await.unwrap();
-    scenario(&dir, &dsn, &db, 3196).await;
+    scenario(&dir, &dsn, &db, (3196, &[])).await;
     db.close().await;
     let _ = scratch.drop_database().await;
 }
 
-async fn scenario(dir: &Path, dsn: &str, db: &SqlStore, port: u16) {
-    let mut replica = Replica::start(dir, dsn, port).await;
+async fn scenario(dir: &Path, dsn: &str, db: &SqlStore, (port, env): (u16, &[(&str, &str)])) {
+    let mut replica = Replica::start_with(dir, dsn, port, env).await;
     let items: Vec<u64> = (0..RECORDS).collect();
     let res = client()
         .post(format!("{}/produce", replica.base))
@@ -137,7 +168,7 @@ async fn scenario(dir: &Path, dsn: &str, db: &SqlStore, port: u16) {
     let at_kill = delivered(db).await;
     assert!(at_kill < RECORDS, "the stream finished before the kill");
 
-    let replica = Replica::start(dir, dsn, port).await;
+    let replica = Replica::start_with(dir, dsn, port, env).await;
     let after = wait_delivered(db, RECORDS, 120).await;
     assert_eq!(after, RECORDS, "records lost:\n{}", replica.log());
     let twice = check_deliveries(db).await;

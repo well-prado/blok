@@ -31,7 +31,7 @@ slice.
 
 ## Governing ADRs and contracts
 
-- [`proto/blok/runtime/v1/runtime.proto`](../../../../proto/blok/runtime/v1/runtime.proto)
+- [`proto/blok/runtime/v1/runtime.proto`](../../../../../proto/blok/runtime/v1/runtime.proto)
   is the wire source of truth; `scripts/sync-proto.ts` keeps the Swift copy in
   lock-step.
 - [`specs/blok-vision/adr/0014-runtime-boundary-bulk-data.md`](../../../../specs/blok-vision/adr/0014-runtime-boundary-bulk-data.md)
