@@ -291,6 +291,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Internal
 
+- **Plane on BLOK against the official Plane, in memory (BLOK-52).** `docs/benchmarks/plane-ram.md`: the
+  same web app and work in 184 MiB and 2 containers against 1278 MiB and 12 (`bench/plane-ram`).
 - **Releases check the supply chain and ship an SBOM (BLOK-8).** The `Rust Core Release` workflow
   runs `cargo deny check advisories bans licenses sources` before any build, so a known
   vulnerable dependency stops the release, and publishes CycloneDX SBOMs (`blok-cli.cdx.json`,
