@@ -75,6 +75,40 @@ async fn build(dir: &Path, handlers: &[PolyHandler], lang: PolyLang) -> Result<(
         .map_err(|err| err.code)
 }
 
+/// Builds the project's worker of the handler's language and calls the node once.
+async fn call(
+    dir: &Path,
+    handlers: &[PolyHandler],
+    path: std::path::PathBuf,
+    input: &str,
+) -> serde_json::Value {
+    let lang = handlers[0].lang;
+    let launch = PolyglotWorkers::new(dir, handlers.to_vec())
+        .launch(lang)
+        .await
+        .unwrap();
+    let mut output = BTreeMap::new();
+    output.insert("id".to_owned(), JsonSchema::kind("string"));
+    let contract = NodeContract::new(
+        NODE_ID,
+        JsonSchema::kind("object"),
+        JsonSchema::object(output, vec!["id".to_owned()]).closed(),
+    );
+    let (engine, _) = EngineBuilder::new()
+        .node(Arc::new(LocalScriptNodeHandler::new(
+            contract,
+            launch,
+            path,
+            Arc::new(LocalWorkerPool::new()),
+        )))
+        .build()
+        .unwrap();
+    engine
+        .call(NODE_ID, json!({ "name": input }))
+        .await
+        .unwrap()
+}
+
 pub async fn prove(case: Case) {
     if !ready(&case) {
         return;
@@ -118,28 +152,7 @@ pub async fn prove(case: Case) {
         deps::LockState::Fresh
     );
 
-    let workers = PolyglotWorkers::new(&dir, handlers.clone());
-    let launch = workers.launch(lang).await.unwrap();
-    let mut output = BTreeMap::new();
-    output.insert("id".to_owned(), JsonSchema::kind("string"));
-    let contract = NodeContract::new(
-        NODE_ID,
-        JsonSchema::kind("object"),
-        JsonSchema::object(output, vec!["id".to_owned()]).closed(),
-    );
-    let (engine, _) = EngineBuilder::new()
-        .node(Arc::new(LocalScriptNodeHandler::new(
-            contract,
-            launch,
-            path,
-            Arc::new(LocalWorkerPool::new()),
-        )))
-        .build()
-        .unwrap();
-    let out = engine
-        .call(NODE_ID, json!({ "name": case.input }))
-        .await
-        .unwrap();
+    let out = call(&dir, &handlers, path, case.input).await;
     assert_eq!(out["id"], case.expected, "{} output", lang.slug());
 
     write_contract(&node_dir, &case, other);

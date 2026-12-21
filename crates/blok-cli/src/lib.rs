@@ -792,6 +792,23 @@ fn dispatch_doctor(
     }
 }
 
+/// `build` and `deps`: the polyglot workers and their packages (ADR 0042).
+async fn dispatch_build(dir: &Path, command: Command) -> Result<String, BlokError> {
+    match command {
+        Command::Build { langs, out } => cmd_build(dir, &langs, out.as_deref()).await,
+        Command::Deps {
+            action: DepsAction::Add { node, package },
+        } => cmd_deps_add(dir, &node, &package).await,
+        Command::Deps {
+            action: DepsAction::Lock { langs },
+        } => cmd_deps_lock(dir, &langs).await,
+        Command::Deps {
+            action: DepsAction::Ls,
+        } => cmd_deps_ls(dir),
+        _ => Err(BlokError::unexpected("not a build command", "cli")),
+    }
+}
+
 /// Executes a parsed `Cli` command against `project_dir` and an injected `HostBinaryProbe`.
 pub async fn execute_cli(
     cli: Cli,
@@ -828,12 +845,7 @@ pub async fn execute_cli(
             dispatch_server(dir, cli.command, probe).await
         }
         Command::Migrate { action } => dispatch_migrate(dir, action).await,
-        Command::Build { langs, out } => cmd_build(dir, &langs, out.as_deref()).await,
-        Command::Deps { action } => match action {
-            DepsAction::Add { node, package } => cmd_deps_add(dir, &node, &package).await,
-            DepsAction::Lock { langs } => cmd_deps_lock(dir, &langs).await,
-            DepsAction::Ls => cmd_deps_ls(dir),
-        },
+        Command::Build { .. } | Command::Deps { .. } => dispatch_build(dir, cli.command).await,
         Command::Deploy {
             action:
                 DeployAction::Init {

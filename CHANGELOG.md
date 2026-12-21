@@ -24,6 +24,16 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **Test benches on Postgres (BLOK-155).** `blokctl test --db postgres://..` and `blokctl prove --db` (or `BLOK_TEST_DATABASE_URL`): each test file and property check gets a fresh Postgres database on that server, with the migrations applied, dropped afterwards even when a case fails, so a node of an app whose migrations are written for Postgres only (a ledger) can carry tests, properties and a proof. The login needs CREATEDB.
+
+- **Proved nodes (ADR 0043, BLOK-100).** A contract may declare `"proof": { "prover": "lean",
+  "spec": "proofs/Split.lean", "theorems": [..] }`. `blokctl prove` checks the Lean 4 spec in a
+  fresh folder, accepts each theorem only when it rests on Lean's own axioms (a `sorry` or an axiom
+  of the spec's own is refused, and so are `#eval`, `#print` and other commands that could fake the
+  verdict), runs the node's properties on its handler, and writes the receipt to `blok.lock`
+  `"proofs"`; a spec or theorem list that changed since the receipt needs `--update`. `blokctl
+  check` warns when a proved node has no receipt or changed after it.
+
 - **Ruby gems and PHP Composer packages in handlers (ADR 0042, BLOK-157).** A Ruby or PHP node
   lists what it imports in `uses.packages` (`"mustermann": "~> 3.0"`, `"nesbot/carbon": "^3.8"`,
   ranges in the ecosystem's own syntax); `blokctl deps lock` writes `locks/ruby/Gemfile.lock` or
@@ -49,15 +59,6 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   Go handler that imports a module no contract declares fails `deps lock`. The `deploy init`
   Dockerfile downloads the locked packages in each build stage before copying the project, so a
   code change reuses that layer. Other languages follow in their own slices.
-- **Test benches on Postgres (BLOK-155).** `blokctl test --db postgres://..` and `blokctl prove --db` (or `BLOK_TEST_DATABASE_URL`): each test file and property check gets a fresh Postgres database on that server, with the migrations applied, dropped afterwards even when a case fails, so a node of an app whose migrations are written for Postgres only (a ledger) can carry tests, properties and a proof. The login needs CREATEDB.
-
-- **Proved nodes (ADR 0043, BLOK-100).** A contract may declare `"proof": { "prover": "lean",
-  "spec": "proofs/Split.lean", "theorems": [..] }`. `blokctl prove` checks the Lean 4 spec in a
-  fresh folder, accepts each theorem only when it rests on Lean's own axioms (a `sorry` or an axiom
-  of the spec's own is refused, and so are `#eval`, `#print` and other commands that could fake the
-  verdict), runs the node's properties on its handler, and writes the receipt to `blok.lock`
-  `"proofs"`; a spec or theorem list that changed since the receipt needs `--update`. `blokctl
-  check` warns when a proved node has no receipt or changed after it.
 
 - **Formal checks of the core (BLOK-101).** `scripts/verify-tla.sh` model-checks durable runs
   (leases, `started` events, `ctx.stepStarts`, first-write-wins steps) with mutations that must
@@ -136,24 +137,6 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
-- **`@blok/notifications` 4.0.0 (ADR 0042, BLOK-86).** Notifications that reach each user on the
-  channels they accepted per type: `notifications/send@1` resolves in-app, e-mail, SMS, push and
-  chat from the user's choice for the type, then for every type, then the app's default, then the
-  block's (in-app and e-mail on), records the notification with one delivery row per channel and
-  answers each channel's outcome (idempotent by key, by default the step's `ctx.stepKey`);
-  `notifications/preferences@1` reads and writes choices (`GET`/`PUT /notifications/preferences`,
-  admins `PUT /notifications/defaults`); `notifications/inbox@1` pages the caller's in-app inbox
-  and marks it read (`GET /notifications`, `POST /notifications/read`). `POST /notifications`
-  (`workflows/notifications/notify@1`, also callable as a step) hands each accepted channel to
-  `workflows/notifications/deliver-<channel>@1`, which renders the message: the app adds the step
-  that sends it with its provider and `notifications/record-delivery@1`. No provider is built in.
-- **`@blok/privacy` 1.0.0 (ADR 0042, BLOK-85).** LGPD/GDPR data-subject rights:
-  `privacy/consent-record@1` (insert-only consent history per subject and purpose),
-  `privacy/export@1` (every mapped row of a subject in one JSON document) and `privacy/erase@1`
-  (delete, anonymize or keep per table in one transaction, with a receipt in
-  `blok_privacy_requests`; idempotent). The app lists its tables in `blok_privacy_map` with its
-  own migrations, never from a request; identifiers are checked and quoted, values bound. The erase
-  and export workflows append to `@blok/audit` by the subject's SHA-256: add both blocks.
 - **`@blok/ledger` 1.0.0 (ADR 0042, BLOK-84).** A double-entry ledger in the project database:
   `ledger/post@1` (lines summing to zero per currency, idempotent by key, optional per-line
   `floor` checked atomically against the available balance), `ledger/balance@1` (balance, held,
@@ -193,12 +176,6 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Upgrade
 
-- `blokctl upgrade block @blok/notifications` (3.0.0 to 4.0.0) adds
-  `migrations/NNNN_blok_notifications_2.sql` (new tables only: `blok_notifications` keeps every
-  row) and the new nodes, workflows and templates; `notifications/dispatch@1` and `POST
-  /notifications/send` are unchanged. Apply it (`blokctl migrate up` or the next boot), then add
-  each channel's send step in `workflows/v1/notifications/deliver-<channel>/`. The `memory`
-  adapter keeps the 3.x files only.
 - Run `blokctl upgrade block @blok/<billing|notifications|webhooks|teams>`: it adds the block's
   migration; the next `dev`/`serve` boot (or `blokctl migrate up`) applies it. It creates the tables
   `IF NOT EXISTS`, so tables a 2.x handler already made keep every row.

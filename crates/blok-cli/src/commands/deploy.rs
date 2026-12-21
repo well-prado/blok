@@ -1136,10 +1136,16 @@ mod tests {
                 build
                     .contains("COPY --from=blok-bin /usr/local/bin/blokctl /usr/local/bin/blokctl")
             );
-            assert!(build.contains("WORKDIR /app\n"), "{build}");
+            let layer = packages_layer(PolyLang::parse(lang).unwrap());
             assert!(build.contains(&format!(
-                "COPY . .\nRUN blokctl build --lang {lang} --out /blok-dist\n"
+                "WORKDIR /app\n{layer}COPY . .\nRUN blokctl build --lang {lang} --out /blok-dist\n"
             )));
+            // Go downloads its locked modules (ADR 0042) before the project is copied.
+            assert_eq!(
+                build.contains("COPY blok.json locks* /app/locks/\n"),
+                lang == "go",
+                "{build}"
+            );
         }
         let ruby = stage(&df, "build-ruby");
         assert!(
@@ -1291,11 +1297,8 @@ mod tests {
             let name = format!("build-{}", lang.slug());
             assert_eq!(df.contains(&format!(" AS {name}\n")), compiled, "{name}");
             if compiled {
-                let stage = stage(&df, &name);
-                assert!(
-                    stage.contains("WORKDIR /app\n") && stage.contains("\nCOPY . .\n"),
-                    "{name}"
-                );
+                let expected = format!("WORKDIR /app\n{}COPY . .\n", packages_layer(lang));
+                assert!(stage(&df, &name).contains(&expected), "{name}");
             }
         }
         assert_eq!(df.matches(" AS build-").count(), 9);
