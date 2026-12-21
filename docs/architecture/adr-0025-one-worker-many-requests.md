@@ -99,7 +99,8 @@ would change what they may assume about shared state.
 ## Addendum (2026-12-20): Go, Java, Kotlin, C# and Elixir (BLOK-93)
 
 These five workers answer the probe with `"id": 0` and no `"yields"`, so the host sends each up to 64
-requests at once, one worker per CPU. Their main thread (goroutine, BEAM process) only reads stdin: a
+requests at once, one worker per CPU (Elixir: one BEAM in all, whose schedulers already use every CPU;
+BLOK-41). Their main thread (goroutine, BEAM process) only reads stdin: a
 request goes to a goroutine (Go), a virtual thread (Java and Kotlin on Java 21+, else a cached pool of
 threads), a dedicated thread (C#, `TaskCreationOptions.LongRunning`, so a blocked handler never starves
 the thread pool) or a BEAM process (Elixir), and a reply goes to the request whose id it carries. A
