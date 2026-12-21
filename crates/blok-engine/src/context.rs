@@ -142,6 +142,9 @@ pub struct CallOptions {
     /// The run that started this run with `run/start@1` (CLOUD-33): the end of this run, at its
     /// top level, signals it.
     pub parent_run: Option<String>,
+    /// Set on a claimed `unwinding` run (CLOUD-35): the error that started its unwinding, which
+    /// every step with effects it has not finished fails with, so the run only resumes its undos.
+    pub unwinding: Option<String>,
 }
 
 #[cfg(test)]

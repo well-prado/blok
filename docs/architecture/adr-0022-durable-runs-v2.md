@@ -132,6 +132,15 @@ refuses the second, which the next claim retries).
     mid-unwind resumes), `stuck` (an undo failed; `error_text` names the step) and `abandoned`.
 - **Abandon:** `POST /__blok/api/runs/:id/abandon {reason}` moves a `stuck` or `failed` run to `abandoned`, and
   records the reason, the principal and the time.
+
+*As built (CLOUD-35, 2026-12-21):* before the first undo the run is set `unwinding` with its error
+(`RunJournal::begin_unwind`, fenced). A claim keeps that status and hands the error to the replay,
+which takes the stored steps as before and fails every step with effects it has not finished with
+that error, so the replay reaches the undos without running the failed step; undo steps are
+journaled under `undo:<step>`, so the ones done are not run again. A failing undo is recorded
+(`undo_failed`), the other undos still run (they may release money), and the run ends `stuck` with
+`<error> (undo of "<step>" failed: ...)`. `abandoned_by` is the Studio principal's subject when
+Studio requires a token, else empty. The claim index now covers `unwinding` (host migration 12).
 - **Deadlines:** `deadline` on a step records a row in `blok_run_deadlines` when the step is reached. If the row
   is overdue, the worker emits `run.deadline_missed` once; finishing the step clears it.
 

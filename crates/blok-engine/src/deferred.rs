@@ -180,6 +180,23 @@ impl RunJournal for DeferredJournal {
         self.inner.start_child(record).await
     }
 
+    async fn begin_unwind(
+        &self,
+        fence: &Fence,
+        error: &str,
+        updated_at_ms: u64,
+    ) -> Result<(), BlokError> {
+        self.inner.begin_unwind(fence, error, updated_at_ms).await
+    }
+
+    async fn abandon_run(
+        &self,
+        run_id: &str,
+        abandon: &crate::ports::RunAbandon,
+    ) -> Result<bool, BlokError> {
+        self.inner.abandon_run(run_id, abandon).await
+    }
+
     async fn open_deadline(
         &self,
         fence: &Fence,

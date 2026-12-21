@@ -147,6 +147,7 @@ impl StartNode {
             wakeup_at_ms: None,
             run_key: ask.key.clone(),
             parent_run_id: Some(parent.to_owned()),
+            abandoned: None,
             created_at_ms: now,
             updated_at_ms: now,
             lease: RunLease {
@@ -176,7 +177,10 @@ impl StartNode {
                 "status": "completed",
                 "output": child.output.unwrap_or(Value::Null),
             })),
-            RunStatus::Failed | RunStatus::Compensated => Err(BlokError::new(
+            RunStatus::Failed
+            | RunStatus::Compensated
+            | RunStatus::Stuck
+            | RunStatus::Abandoned => Err(BlokError::new(
                 CODE_CHILD_FAILED,
                 format!(
                     "Child run \"{}\" ended {}: {}",
@@ -189,7 +193,7 @@ impl StartNode {
             )
             .with_retryable(false)
             .with_details(json!({ "runId": child.run_id }))),
-            RunStatus::Running | RunStatus::Waiting | RunStatus::Queued => {
+            RunStatus::Running | RunStatus::Waiting | RunStatus::Queued | RunStatus::Unwinding => {
                 let at = self.clock.now_ms().saturating_add(SAFETY_WAKE_MS);
                 let event = ended_event(&child.run_id);
                 Err(crate::engine::suspension(

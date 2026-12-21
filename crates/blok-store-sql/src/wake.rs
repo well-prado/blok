@@ -12,7 +12,7 @@ use crate::store::{SqlStore, from_i64, map_sql_err};
 /// the platform computes them from the schedule.
 const NEXT_WAKE_SQL: &str = "SELECT MIN(t) AS next_at FROM (
         SELECT MIN(next_at_ms) AS t FROM blok_runs
-         WHERE status IN ('running', 'waiting') AND next_at_ms IS NOT NULL
+         WHERE status IN ('running', 'waiting', 'unwinding') AND next_at_ms IS NOT NULL
         UNION ALL
         SELECT MIN(CASE WHEN status = 'pending' THEN COALESCE(run_after_ms, created_at_ms)
                         ELSE lease_until_ms END) AS t

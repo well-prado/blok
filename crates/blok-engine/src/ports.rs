@@ -103,6 +103,12 @@ pub enum RunStatus {
     /// Waits its turn on a key an unfinished run holds (`run/start@1` with `onBusy: queue`); the
     /// claim makes it `running` once no open run holds the key (CLOUD-33).
     Queued,
+    /// Its undo steps run (CLOUD-35): a claim resumes the unwinding, never the failed step.
+    Unwinding,
+    /// An undo step failed: the run needs a person, who may abandon it (CLOUD-35).
+    Stuck,
+    /// A `stuck` or `failed` run a person gave up on, with their reason (CLOUD-35).
+    Abandoned,
 }
 
 impl RunStatus {
@@ -114,6 +120,9 @@ impl RunStatus {
             Self::Failed => "failed",
             Self::Compensated => "compensated",
             Self::Queued => "queued",
+            Self::Unwinding => "unwinding",
+            Self::Stuck => "stuck",
+            Self::Abandoned => "abandoned",
         }
     }
 
@@ -125,6 +134,9 @@ impl RunStatus {
             "failed" => Some(Self::Failed),
             "compensated" => Some(Self::Compensated),
             "queued" => Some(Self::Queued),
+            "unwinding" => Some(Self::Unwinding),
+            "stuck" => Some(Self::Stuck),
+            "abandoned" => Some(Self::Abandoned),
             _ => None,
         }
     }
@@ -155,10 +167,24 @@ pub struct RunRecord {
     /// The run whose `run/start@1` step started this one (CLOUD-33): its end signals that run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_run_id: Option<String>,
+    /// Who gave the run up and why, once it is `abandoned` (CLOUD-35).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abandoned: Option<RunAbandon>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
     #[serde(flatten)]
     pub lease: RunLease,
+}
+
+/// A person's giving up on a run (CLOUD-35).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunAbandon {
+    pub reason: String,
+    /// The principal's subject, when one was signed in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    pub at_ms: u64,
 }
 
 /// Who runs a run and until when (ADR 0022): a run is its own queue entry. A worker claims it
@@ -509,6 +535,21 @@ pub trait RunJournal: Send + Sync {
     }
     async fn get_plan(&self, _plan_hash: &str) -> Result<Option<String>, BlokError> {
         Ok(None)
+    }
+    /// Moves the run to `unwinding` with the error that started it (CLOUD-35): a claim of it
+    /// then resumes its undos instead of running the failed step again. A store without it
+    /// keeps the run `running`.
+    async fn begin_unwind(
+        &self,
+        _fence: &Fence,
+        _error: &str,
+        _updated_at_ms: u64,
+    ) -> Result<(), BlokError> {
+        Ok(())
+    }
+    /// Gives up on a `stuck` or `failed` run (CLOUD-35); `false` when the run is not one.
+    async fn abandon_run(&self, _run_id: &str, _abandon: &RunAbandon) -> Result<bool, BlokError> {
+        Ok(false)
     }
     /// Records that step `step_key` is due by `due_at_ms` (CLOUD-34), unless it already is: a
     /// replay keeps the time the run first reached the step. A store without it never alerts.

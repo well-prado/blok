@@ -4,7 +4,8 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
+use blok_domain::Principal;
 use blok_engine::{CODE_RUN_NOT_FOUND, SignalTarget, TraceQuery};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -30,7 +31,48 @@ pub fn router() -> Router<StudioState> {
         .route("/__blok/api/runs/:id/spans", get(get_spans))
         .route("/__blok/api/runs/:id/resume", post(resume_run))
         .route("/__blok/api/runs/:id/signals/:name", post(signal_run))
+        .route("/__blok/api/runs/:id/abandon", post(abandon_run))
         .route("/__blok/api/keys/:key/signals/:name", post(signal_key))
+}
+
+#[derive(Debug, Deserialize)]
+struct AbandonBody {
+    reason: String,
+}
+
+/// Gives up on a `stuck` or `failed` run (CLOUD-35): `{reason}`; the signed-in principal, when
+/// Studio requires one, is recorded as who did it.
+async fn abandon_run(
+    State(state): State<StudioState>,
+    Path(run_id): Path<String>,
+    principal: Option<Extension<Principal>>,
+    body: Bytes,
+) -> (StatusCode, Json<Value>) {
+    let reason = match serde_json::from_slice::<AbandonBody>(&body) {
+        Ok(body) if !body.reason.trim().is_empty() => body.reason,
+        _ => {
+            let message = "Send {\"reason\": \"...\"}: why the run is given up.";
+            let reply = json!({ "error": "invalid_request", "message": message });
+            return (StatusCode::BAD_REQUEST, Json(reply));
+        }
+    };
+    let by = principal.map(|Extension(p)| p.subject);
+    match state.engine.abandon_run(&run_id, &reason, by).await {
+        Ok(()) => (
+            StatusCode::OK,
+            Json(json!({ "run": run_id, "status": "abandoned" })),
+        ),
+        Err(err) => {
+            let status = err
+                .http_status
+                .and_then(|s| StatusCode::from_u16(s).ok())
+                .unwrap_or(StatusCode::CONFLICT);
+            (
+                status,
+                Json(json!({ "error": err.code, "message": err.message })),
+            )
+        }
+    }
 }
 
 /// Signals a run by id; the body is the payload, `Idempotency-Key` its dedupe key (ADR 0022).

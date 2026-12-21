@@ -25,7 +25,13 @@ export type WorkflowRunStatus =
 	/** Tier 2 quick-wins: runner crashed (uncaught exception / OOM / signal). */
 	| "crashed"
 	/** Tier 2 quick-wins: step's final retry attempt exceeded `maxDuration`. */
-	| "timedOut";
+	| "timedOut"
+	/** CLOUD-35: a durable run's undo steps are running; a crash resumes them. */
+	| "unwinding"
+	/** CLOUD-35: an undo step failed; the run waits for a person, who may abandon it. */
+	| "stuck"
+	/** CLOUD-35: a stuck or failed run a person gave up on, with a reason. */
+	| "abandoned";
 
 export interface WorkflowRun {
 	id: string;

@@ -501,6 +501,18 @@ export function cancelRun(runId: string): Promise<CancelRunResponse> {
 	});
 }
 
+/**
+ * Give up on a `stuck` or `failed` durable run (CLOUD-35), recording why.
+ * Backend: `POST /__blok/api/runs/:runId/abandon {reason}`; 409 for any other status.
+ */
+export function abandonRun(runId: string, reason: string): Promise<{ run: string; status: "abandoned" }> {
+	return fetchJson(`/api/runs/${encodeURIComponent(runId)}/abandon`, {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({ reason }),
+	});
+}
+
 // === Scheduled dispatches (E1) ===
 
 /**

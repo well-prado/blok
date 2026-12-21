@@ -14,9 +14,9 @@ use async_trait::async_trait;
 use blok_domain::BlokError;
 use blok_engine::{
     ConcurrencyLeaseStore, DispatchItem, DispatchStatus, DispatchStore, Fence, IdempotencyStore,
-    MetadataRecord, OverdueDeadline, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord,
-    RunStatus, Signal, SignalTarget, StudioMetadataStore, TraceQuery, TraceRun, TraceSpan,
-    TraceStore, UndoEntry, run_backoff_ms, run_key_busy,
+    MetadataRecord, OverdueDeadline, RunAbandon, RunEvent, RunEventKind, RunJournal, RunLease,
+    RunRecord, RunStatus, Signal, SignalTarget, StudioMetadataStore, TraceQuery, TraceRun,
+    TraceSpan, TraceStore, UndoEntry, run_backoff_ms, run_key_busy,
 };
 use serde_json::Value;
 
@@ -152,7 +152,9 @@ impl RunJournal for MemoryStore {
                 lease.generation += 1;
                 lease.attempt += 1;
             }
-            existing.status = RunStatus::Running;
+            if existing.status != RunStatus::Unwinding {
+                existing.status = RunStatus::Running;
+            }
             existing.wakeup_step_key = None;
             existing.wakeup_at_ms = None;
             existing.updated_at_ms = record.updated_at_ms;
@@ -173,6 +175,35 @@ impl RunJournal for MemoryStore {
 
     async fn get_run(&self, run_id: &str) -> Result<Option<RunRecord>, BlokError> {
         Ok(self.read()?.runs.get(run_id).cloned())
+    }
+
+    async fn begin_unwind(
+        &self,
+        fence: &Fence,
+        error: &str,
+        updated_at_ms: u64,
+    ) -> Result<(), BlokError> {
+        let mut st = self.write()?;
+        let run = st.fenced(fence)?;
+        run.status = RunStatus::Unwinding;
+        run.error = Some(error.to_owned());
+        run.updated_at_ms = updated_at_ms;
+        Ok(())
+    }
+
+    async fn abandon_run(&self, run_id: &str, abandon: &RunAbandon) -> Result<bool, BlokError> {
+        let mut st = self.write()?;
+        let Some(run) = st.runs.get_mut(run_id) else {
+            return Ok(false);
+        };
+        if !matches!(run.status, RunStatus::Stuck | RunStatus::Failed) {
+            return Ok(false);
+        }
+        run.status = RunStatus::Abandoned;
+        run.abandoned = Some(abandon.clone());
+        run.updated_at_ms = abandon.at_ms;
+        run.lease.next_at_ms = None;
+        Ok(true)
     }
 
     async fn open_deadline(
@@ -201,9 +232,9 @@ impl RunJournal for MemoryStore {
     ) -> Result<Vec<OverdueDeadline>, BlokError> {
         let mut st = self.write()?;
         let open = |run_id: &str, st: &MemoryState| {
-            st.runs
-                .get(run_id)
-                .is_some_and(|run| is_open(run) || run.status == RunStatus::Queued)
+            st.runs.get(run_id).is_some_and(|run| {
+                is_open(run) || matches!(run.status, RunStatus::Queued | RunStatus::Unwinding)
+            })
         };
         let mut due: Vec<(u64, (String, String))> = st
             .deadlines
@@ -439,7 +470,12 @@ impl RunJournal for MemoryStore {
         let mut due: Vec<(u64, String)> = st
             .runs
             .values()
-            .filter(|r| matches!(r.status, RunStatus::Running | RunStatus::Waiting))
+            .filter(|r| {
+                matches!(
+                    r.status,
+                    RunStatus::Running | RunStatus::Waiting | RunStatus::Unwinding
+                )
+            })
             .filter(|r| r.lease.lease_until_ms.is_none_or(|until| until <= now_ms))
             .filter_map(|r| {
                 let next = r.lease.next_at_ms.filter(|next| *next <= now_ms)?;
@@ -457,7 +493,9 @@ impl RunJournal for MemoryStore {
                 lease.generation += 1;
                 lease.attempt += 1;
                 lease.next_at_ms = Some(now_ms.saturating_add(run_backoff_ms(lease.attempt)));
-                run.status = RunStatus::Running;
+                if run.status != RunStatus::Unwinding {
+                    run.status = RunStatus::Running;
+                }
                 run.updated_at_ms = now_ms;
                 claimed.push(run.clone());
             }
@@ -470,7 +508,7 @@ impl RunJournal for MemoryStore {
         let Ok(run) = st.fenced(fence) else {
             return Ok(false);
         };
-        let held = run.status == RunStatus::Running;
+        let held = matches!(run.status, RunStatus::Running | RunStatus::Unwinding);
         if held {
             run.lease.lease_until_ms = Some(until_ms);
         }

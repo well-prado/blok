@@ -168,6 +168,21 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
         ],
         postgres: &[],
     },
+    Migration {
+        version: 12,
+        name: "run_abandon",
+        // CLOUD-35: who abandoned a stuck or failed run, why and when.
+        statements: &[
+            "ALTER TABLE blok_runs ADD COLUMN abandon_reason TEXT",
+            "ALTER TABLE blok_runs ADD COLUMN abandoned_by TEXT",
+            "ALTER TABLE blok_runs ADD COLUMN abandoned_at_ms BIGINT",
+            // An `unwinding` run is claimable too, so the claim's index covers it.
+            "DROP INDEX IF EXISTS blok_runs_claimable",
+            "CREATE INDEX blok_runs_claimable ON blok_runs (next_at_ms)
+             WHERE status IN ('running', 'waiting', 'unwinding')",
+        ],
+        postgres: &[],
+    },
 ];
 
 /// Version 9 (CLOUD-36): on Postgres, `NOTIFY blok_wake` when a run falls due within a second

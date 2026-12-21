@@ -789,6 +789,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `run.deadline_missed` with a `deadline_missed` run event; a step that ends after missing it
   records `deadline_resolved`. `blokctl check` refuses a deadline that is not a duration.
 
+- **Resumable unwinding, `stuck` runs and abandon** (CLOUD-35, ADR 0022 as built). A durable run
+  whose step failed for good is `unwinding` while its undo steps run (host migration 12): a crash
+  among them leaves it claimable, and the claim resumes the undos (the finished ones are not run
+  again) and never runs the failed step again. An undo that fails no longer ends the run
+  `compensated`: the other undos still run, and the run ends `stuck`, its error naming the undo,
+  with an `undo_failed` event. `POST /__blok/api/runs/:id/abandon {"reason"}` (and an Abandon
+  button on the Studio run page) moves a `stuck` or `failed` run to `abandoned`, recording the
+  reason, the Studio principal and the time; any other status answers 409 `run_not_abandonable`.
+
 ### Upgrade
 
 - **A cross-site write that carries `Basic` credentials next to the cookie is refused.** The

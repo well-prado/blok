@@ -63,6 +63,7 @@ pub async fn assert_run_journal_conformance<S: RunJournal>(store: &S) {
         wakeup_at_ms: None,
         run_key: None,
         parent_run_id: None,
+        abandoned: None,
         created_at_ms: 1_000,
         updated_at_ms: 1_000,
         lease: RunLease {
@@ -821,6 +822,8 @@ where
     assert_child_runs_fan_out_and_survive_a_crash(&open_store).await;
     assert_child_runs_queue_on_a_busy_key(&open_store).await;
     assert_a_late_step_alerts_once_and_resolves(&open_store).await;
+    assert_a_crash_mid_unwind_resumes_the_undos(&open_store).await;
+    assert_a_failed_undo_leaves_the_run_stuck_until_abandoned(&open_store).await;
 }
 
 async fn assert_crash_replay_skips_completed_steps<F, Fut, S>(open_store: &F)
@@ -1734,6 +1737,7 @@ where
         wakeup_at_ms: None,
         run_key: None,
         parent_run_id: None,
+        abandoned: None,
         created_at_ms: 1,
         updated_at_ms: 1,
         lease: RunLease::default(),
@@ -2393,6 +2397,7 @@ where
         wakeup_at_ms: None,
         run_key: None,
         parent_run_id: None,
+        abandoned: None,
         created_at_ms: 98_000,
         updated_at_ms: 98_000,
         lease: RunLease {
@@ -2785,4 +2790,175 @@ where
     on_time.await.unwrap();
     clock.advance_ms(5_000);
     assert_eq!(engine.alert_deadlines(10).await.unwrap(), 0);
+}
+
+/// A node with an effect that counts its calls, fails with `fail` when set, and on its first
+/// call waits until `open` (a step a test can crash in).
+struct UnwindNode {
+    contract: NodeContract,
+    calls: Arc<AtomicU32>,
+    fail: Option<&'static str>,
+    open: Option<Arc<AtomicBool>>,
+}
+
+#[async_trait]
+impl NodeHandler for UnwindNode {
+    fn contract(&self) -> &NodeContract {
+        &self.contract
+    }
+
+    async fn run(&self, _input: Value, ctx: &NodeContext) -> Result<Value, BlokError> {
+        let count = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Some(open) = &self.open
+            && count == 1
+        {
+            wait_until(|| open.load(Ordering::SeqCst)).await;
+        }
+        if let Some(code) = self.fail {
+            return Err(ctx.fail(code, "refused"));
+        }
+        Ok(json!({ "ok": true, "call": count }))
+    }
+}
+
+/// Three steps with undos, then `boom@1`, which declines; `undo-b@1` fails with `undo_b_fail`.
+fn unwind_engine<S: RunJournal + 'static>(
+    store: &Arc<S>,
+    clock: &Arc<FixedClock>,
+    calls: &BTreeMap<&'static str, Arc<AtomicU32>>,
+    undo_b: (Option<&'static str>, Option<Arc<AtomicBool>>),
+) -> blok_engine::Engine {
+    let node = |id: &'static str, fail, open| {
+        Arc::new(UnwindNode {
+            contract: effect_contract(&format!("unwind/{id}@1"), vec!["declined", "undo_b_fail"]),
+            calls: Arc::clone(&calls[id]),
+            fail,
+            open,
+        })
+    };
+    let step = |name: &str| {
+        json!({ "name": name, "node": format!("unwind/{name}@1"),
+            "undo": [{ "name": format!("undo-{name}"), "node": format!("unwind/undo-{name}@1") }] })
+    };
+    let mut builder = EngineBuilder::new();
+    for id in ["a", "b", "c", "undo-a", "undo-c"] {
+        builder = builder.node(node(id, None, None));
+    }
+    builder
+        .node(node("boom", Some("declined"), None))
+        .node(node("undo-b", undo_b.0, undo_b.1))
+        .workflow(
+            "workflows/unwind@1",
+            serde_json::from_value(json!({ "name": "Unwind", "steps": [
+                step("a"), step("b"), step("c"), { "name": "boom", "node": "unwind/boom@1" }
+            ] }))
+            .unwrap(),
+        )
+        .clock(Arc::clone(clock) as Arc<dyn Clock>)
+        .journal(Arc::clone(store) as Arc<dyn RunJournal>)
+        .build()
+        .unwrap()
+        .0
+}
+
+fn unwind_calls() -> BTreeMap<&'static str, Arc<AtomicU32>> {
+    ["a", "b", "c", "boom", "undo-a", "undo-b", "undo-c"]
+        .into_iter()
+        .map(|id| (id, Arc::new(AtomicU32::new(0))))
+        .collect()
+}
+
+/// CLOUD-35: the process dies during the second of three undos; once its lease is gone a resume
+/// finishes the unwinding (the done undo is not run again) and never runs the failed step again.
+async fn assert_a_crash_mid_unwind_resumes_the_undos<F, Fut, S>(open_store: &F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+    S: RunJournal + 'static,
+{
+    let (calls, open) = (unwind_calls(), Arc::new(AtomicBool::new(false)));
+    let clock = Arc::new(FixedClock::new(99_700));
+    let store = Arc::new(open_store().await);
+    let first = Arc::new(unwind_engine(
+        &store,
+        &clock,
+        &calls,
+        (None, Some(Arc::clone(&open))),
+    ));
+    let running = Arc::clone(&first);
+    let call = tokio::spawn(async move {
+        running
+            .call_with_options("workflows/unwind@1", json!({}), run_opts("run_unwind"))
+            .await
+    });
+    let undo_b = Arc::clone(&calls["undo-b"]);
+    wait_until(|| undo_b.load(Ordering::SeqCst) == 1).await;
+    call.abort();
+    drop(first);
+    let run = store.get_run("run_unwind").await.unwrap().unwrap();
+    assert_eq!(run.status, RunStatus::Unwinding);
+    assert!(run.error.unwrap_or_default().contains("declined"));
+
+    open.store(true, Ordering::SeqCst);
+    clock.advance_ms(RUN_LEASE_MS + 1);
+    let second = unwind_engine(&store, &clock, &calls, (None, None));
+    let err = second.resume_run("run_unwind").await.unwrap_err();
+    assert_eq!(err.code, "declined", "{err:?}");
+    let run = store.get_run("run_unwind").await.unwrap().unwrap();
+    assert_eq!(run.status, RunStatus::Compensated);
+    let count = |id: &str| calls[id].load(Ordering::SeqCst);
+    assert_eq!(count("boom"), 1, "the failed step never runs again");
+    assert_eq!(
+        (count("undo-c"), count("undo-b"), count("undo-a")),
+        (1, 2, 1)
+    );
+}
+
+/// CLOUD-35: an undo that fails leaves the run `stuck`, naming it; a person abandons it with a
+/// reason, which only a stuck or failed run takes.
+async fn assert_a_failed_undo_leaves_the_run_stuck_until_abandoned<F, Fut, S>(open_store: &F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+    S: RunJournal + 'static,
+{
+    let calls = unwind_calls();
+    let clock = Arc::new(FixedClock::new(99_800));
+    let store = Arc::new(open_store().await);
+    let engine = unwind_engine(&store, &clock, &calls, (Some("undo_b_fail"), None));
+    let call = engine.call_with_options("workflows/unwind@1", json!({}), run_opts("run_stuck"));
+    assert_eq!(call.await.unwrap_err().code, "declined");
+    let run = store.get_run("run_stuck").await.unwrap().unwrap();
+    assert_eq!(run.status, RunStatus::Stuck);
+    let error = run.error.unwrap_or_default();
+    assert!(error.contains("undo of \"b\" failed"), "{error}");
+    assert_eq!(
+        calls["undo-a"].load(Ordering::SeqCst),
+        1,
+        "the other undos still ran"
+    );
+    let kinds: Vec<RunEventKind> = store
+        .list_events("run_stuck")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| e.kind)
+        .collect();
+    assert!(kinds.contains(&RunEventKind::UndoFailed), "{kinds:?}");
+
+    engine
+        .abandon_run("run_stuck", "refunded by hand", Some("ops@acme".to_owned()))
+        .await
+        .unwrap();
+    let run = store.get_run("run_stuck").await.unwrap().unwrap();
+    assert_eq!(run.status, RunStatus::Abandoned);
+    let abandoned = run.abandoned.unwrap();
+    assert_eq!(abandoned.reason, "refunded by hand");
+    assert_eq!(abandoned.by.as_deref(), Some("ops@acme"));
+    assert_eq!(abandoned.at_ms, 99_800);
+    let again = engine
+        .abandon_run("run_stuck", "twice", None)
+        .await
+        .unwrap_err();
+    assert_eq!(again.code, "run_not_abandonable");
 }
