@@ -135,9 +135,38 @@ impl WorkerLaunch {
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .kill_on_drop(true);
+        die_with_host(&mut cmd);
         cmd
     }
 }
+
+/// A worker dies with the host, even one killed with SIGKILL, which runs no destructor (BLOK-182).
+/// Linux sends it SIGKILL when the thread that started it ends; workers start in tasks on the
+/// runtime's threads, which live as long as the runtime, and a runtime that ends kills its
+/// workers anyway (`kill_on_drop`). Elsewhere a worker exits when its stdin closes, which every
+/// worker loop reads between requests, so only one stuck in a handler outlives the host there.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn die_with_host(cmd: &mut Command) {
+    let host = std::process::id();
+    // SAFETY: the closure runs in the forked child before exec and only makes two syscalls, both
+    // async-signal-safe; it touches no lock and allocates nothing (its error is a raw OS code).
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // The host died before the signal was set: the child is already an orphan.
+            if u32::try_from(libc::getppid()).ok() != Some(host) {
+                return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+            }
+            Ok(())
+        });
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn die_with_host(_: &mut Command) {}
 
 /// The server's own secrets, kept out of every handler worker's environment.
 const SERVER_SECRETS: [&str; 8] = [
