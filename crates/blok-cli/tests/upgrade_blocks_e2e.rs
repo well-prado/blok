@@ -296,7 +296,7 @@ async fn an_edited_block_without_its_eject_copy_conflicts_instead_of_losing_the_
     for rel in &files {
         edits.everyday(&dir, "mail", rel);
     }
-    assert!(!edits.kept.is_empty());
+    assert_ne!(edits.kept.len(), 0, "no file kept an edit");
     // A clone of the app without `.blok/blocks-base/` (not committed, or deleted).
     std::fs::remove_dir_all(dir.join(".blok/blocks-base")).unwrap();
 
