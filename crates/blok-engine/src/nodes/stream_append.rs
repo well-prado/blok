@@ -20,7 +20,7 @@ use crate::streams::{Append, append};
 pub const ID: &str = "stream/append@1";
 
 /// The largest value one record holds, as JSON text: a record is an event, not a file.
-const MAX_VALUE_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_VALUE_BYTES: usize = 1024 * 1024;
 
 /// Input `{stream, value, key?, partition?, id?}`; output `{stream, partition, offset,
 /// recordId, appended}`.

@@ -199,6 +199,23 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   | --to-time T` (replay or skip). Host migration 14 adds `blok_streams`, `blok_stream_heads`,
   `blok_stream_records` and `blok_stream_offsets`, and on Postgres a `NOTIFY blok_wake 'streams'`
   at each append. `.blok/runtime-profile.json` lists the streams.
+- **File-segment tier for streams (CLOUD-9, preview).** With `BLOK_STREAM_SEGMENTS_DIR` set,
+  `serve --workers` moves each partition's records past `BLOK_STREAM_TIER_KEEP_RECORDS` (10000) or
+  older than `BLOK_STREAM_TIER_KEEP_AGE` from the database into append-only segment files
+  (`<dir>/<stream>/<partition>/<base offset>.log` + a sparse `.index`; `BLOK_STREAM_SEGMENT_BYTES`,
+  64 MiB, per file; a CRC-32 per record; `BLOK_STREAM_FSYNC=always|never|<interval>`). Consumers
+  read by offset across segments and database; a crash between the move's append and delete
+  leaves no duplicate, and opening a segment cuts it after its last record whose CRC holds.
+  Retention deletes whole segments (age, then bytes over both tiers). One process writes a
+  directory (lock file). `blokctl stream ls` shows the segments and `stream reset --to-time`
+  finds offsets in them. `docs/benchmarks/streams.md` and `scripts/bench/streams_vs_kafka.sh`
+  measure it against Kafka 3.9 and Redpanda 25.1.
+- **`stream/append-batch@1` (CLOUD-9, preview).** Appends up to 10,000 records to a stream in one
+  transaction, all or none, each partition in the batch's order: about 55,000 to 63,000 records/s from one
+  producer on Postgres, against about 900/s with one `stream/append@1` per record.
+- **Appends to a new stream stay fast (CLOUD-9).** On a stream created after Postgres last
+  gathered the table's statistics, the check for a repeated id could read the whole stream for each append; the
+  unique index now does it. A repeated id leaves its offset unused, as retention does.
 - **`blok-router` terminates TLS, choosing the certificate by SNI (CLOUD-42, plan P1-3).**
   `serve_tls` serves the proxy over `rustls` (TLS 1.3 and 1.2, ring provider) with ALPN `h2` then
   `http/1.1`, and requests go upstream with `X-Forwarded-Proto: https`. Many hostnames share one
