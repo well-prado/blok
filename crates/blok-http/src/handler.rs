@@ -101,6 +101,9 @@ pub struct HttpBinding {
     /// Whether the workflow reads `${request.ip}`: only then does the caller's address go into
     /// the run's input, which the journal stores (a route that never reads it keeps no IP).
     pub reads_ip: bool,
+    /// Whether the workflow reads `${request.rawBody}`: only then do the body's exact bytes go
+    /// into the run's input, as text (a body that is not UTF-8 is refused with 400).
+    pub reads_raw_body: bool,
 }
 
 /// Host-provided authentication port (JWT, session cookie, `BetterAuth`, Clerk, etc.).
@@ -215,13 +218,14 @@ pub fn http_binding(
             .response
             .as_ref()
             .and_then(|r| Some((r.page.clone()?, r.props.clone()))),
-        reads_ip: reads_request_ip(workflow),
+        reads_ip: reads_request(workflow, "request.ip"),
+        reads_raw_body: reads_request(workflow, "request.rawBody"),
     }))
 }
 
-/// True when any template or condition of the workflow names `request.ip`.
-fn reads_request_ip(workflow: &Workflow) -> bool {
-    serde_json::to_string(workflow).is_ok_and(|text| text.contains("request.ip"))
+/// True when any template or condition of the workflow names `field` (`request.ip`).
+fn reads_request(workflow: &Workflow, field: &str) -> bool {
+    serde_json::to_string(workflow).is_ok_and(|text| text.contains(field))
 }
 
 /// Fail-closed boot check: refuses startup if any HTTP route requires auth without an `Authenticator`.
@@ -321,10 +325,11 @@ async fn answer_verified(
     if let Some(limited) = limit(binding, principal.as_ref(), options) {
         return limited;
     }
-    let checked = match check_request(binding, request) {
-        Ok(checked) => checked,
-        Err(ans) => return refused_input(ans, binding, request, options).await,
-    };
+    let checked =
+        match check_raw_body(binding, options).and_then(|()| check_request(binding, request)) {
+            Ok(checked) => checked,
+            Err(ans) => return refused_input(ans, binding, request, options).await,
+        };
     let request = checked.as_ref().unwrap_or(request);
     if let Some(policy) = binding.idempotency
         && let Some(ans) = answer_once(
@@ -347,7 +352,7 @@ async fn answer_verified(
     let ans = match engine
         .call_with_options(
             &binding.workflow_id,
-            payload(binding, request, options.remote_ip.as_deref()),
+            payload(binding, request, options),
             call_opts,
         )
         .await
@@ -423,12 +428,25 @@ async fn refused_input(
     inertia::server_render(ans, setup, log).await
 }
 
-/// The run's `request`, with the caller's address as `ip` when it is known and the workflow reads
-/// it; a page route's also says which lazy props the visit asks for.
-pub(crate) fn payload(binding: &HttpBinding, request: &HttpRequest, ip: Option<&str>) -> Value {
+/// The run's `request`, with the caller's address as `ip` and the body's bytes as `rawBody` when
+/// they are known and the workflow reads them; a page route's also says which lazy props the
+/// visit asks for.
+pub(crate) fn payload(
+    binding: &HttpBinding,
+    request: &HttpRequest,
+    options: &AnswerOptions,
+) -> Value {
     let mut payload = build_request_payload(request);
-    if let (Some(ip), true, Value::Object(map)) = (ip, binding.reads_ip, &mut payload) {
-        map.insert("ip".to_owned(), Value::String(ip.to_owned()));
+    let Value::Object(map) = &mut payload else {
+        return payload;
+    };
+    if let (Some(ip), true) = (&options.remote_ip, binding.reads_ip) {
+        map.insert("ip".to_owned(), Value::String(ip.clone()));
+    }
+    // `check_raw_body` refused a body that is not UTF-8 before the run.
+    if let (Some(raw), true) = (&options.raw, binding.reads_raw_body) {
+        let text = String::from_utf8_lossy(raw).into_owned();
+        map.insert("rawBody".to_owned(), Value::String(text));
     }
     if let (Some((component, props)), Value::Object(map)) = (&binding.page, &mut payload) {
         map.insert(
@@ -712,6 +730,22 @@ fn check_query(
 
 /// The request with its query string and body as the route's schemas accepted them, `None` when
 /// the route declares neither; the first refusal answers 400 `invalid_request`.
+/// A route that reads `${request.rawBody}` gets the body's bytes as text, exactly: a body that is
+/// not UTF-8 (which a signature could not be checked over as text) answers 400 before the run.
+fn check_raw_body(binding: &HttpBinding, options: &AnswerOptions) -> Result<(), HttpAnswer> {
+    let Some(raw) = options.raw.as_deref().filter(|_| binding.reads_raw_body) else {
+        return Ok(());
+    };
+    if std::str::from_utf8(raw).is_ok() {
+        return Ok(());
+    }
+    let message = "The body is not UTF-8 text, and this route reads it as ${request.rawBody}.";
+    Err(HttpAnswer::json(
+        400,
+        json!({ "error": CODE_INVALID_REQUEST, "message": message }),
+    ))
+}
+
 fn check_request(
     binding: &HttpBinding,
     request: &HttpRequest,
@@ -856,6 +890,7 @@ mod tests {
             body: None,
             page: None,
             reads_ip: false,
+            reads_raw_body: false,
         }
     }
 
@@ -894,7 +929,7 @@ mod tests {
     }
 
     #[test]
-    fn the_callers_address_enters_the_run_only_where_the_workflow_reads_it() {
+    fn the_callers_address_and_raw_body_enter_the_run_only_where_the_workflow_reads_them() {
         let request = HttpRequest {
             method: "POST".to_owned(),
             body: json!({ "offer": "off_1" }),
@@ -902,8 +937,14 @@ mod tests {
             params: json!({}),
             headers: BTreeMap::new(),
         };
-        let quiet = payload(&binding(), &request, Some("198.51.100.7"));
+        let seen = AnswerOptions {
+            remote_ip: Some("198.51.100.7".to_owned()),
+            raw: Some(br#"{"offer":"off_1"}"#.to_vec()),
+            ..AnswerOptions::default()
+        };
+        let quiet = payload(&binding(), &request, &seen);
         assert!(quiet.get("ip").is_none(), "{quiet}");
+        assert!(quiet.get("rawBody").is_none(), "{quiet}");
         let wf = |inputs: Value| -> Workflow {
             serde_json::from_value(json!({
                 "name": "who",
@@ -917,14 +958,18 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(reads.reads_ip);
-        assert_eq!(
-            payload(&reads, &request, Some("198.51.100.7"))["ip"],
-            "198.51.100.7"
-        );
+        assert_eq!(payload(&reads, &request, &seen)["ip"], "198.51.100.7");
+        let raw = http_binding("w@1", &wf(json!({ "r": "${request.rawBody}" })), &none)
+            .unwrap()
+            .unwrap();
+        assert!(raw.reads_raw_body && !raw.reads_ip);
+        let with_raw = payload(&raw, &request, &seen);
+        assert_eq!(with_raw["rawBody"], r#"{"offer":"off_1"}"#);
+        assert!(with_raw.get("ip").is_none(), "{with_raw}");
         let skips = http_binding("w@1", &wf(json!({ "o": "${request.body.offer}" })), &none)
             .unwrap()
             .unwrap();
-        assert!(!skips.reads_ip);
+        assert!(!skips.reads_ip && !skips.reads_raw_body);
     }
 
     #[test]

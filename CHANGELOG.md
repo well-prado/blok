@@ -36,6 +36,18 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   headers, duplicate `Content-Length` and `Transfer-Encoding` smuggling; MCP batch limits. It
   boots one server and takes about 2 seconds.
 
+- **`${request.rawBody}` on http routes (BLOK-142).** A webhook route reads the body's exact bytes
+  as text, so a step can check the sender's signature over them (`webhook/verify@1`, the catalog's
+  `*/verify-webhook@1`); `${request.body}` still holds the parsed JSON or form fields (Twilio's
+  `application/x-www-form-urlencoded` included). It enters the run only when the workflow reads it,
+  like `${request.ip}`; a body that is not UTF-8 gets 400 `invalid_request` on such a route; `rawBody`
+  is a default redacted key, so Studio, the logs and an ended run's stored input hide it.
+  `blokctl check` refuses it where a number is needed or a field is read into it.
+- **A step's `"retries"` (BLOK-149).** `"retries": n` on a workflow step lets a durable run retry
+  that step's retryable error at most `n` times; `"retries": 0` fails the run at once, so an http
+  route answers the error now (an OIDC callback that sets cookies) instead of
+  `202 {"status": "retrying"}`. Typed in `.blok/project-workflow.schema.json` (ADR 0028 addendum).
+
 
 - **`blokctl dev --vm` runs the Python worker in the VM too** (BLOK-94), like Node.js and Bun: the
   VM's image already had the production image's `python3`, from the same steps, and
@@ -52,6 +64,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `blokctl deploy init` again) to get the trixie Swift stage.
 
 ### Fixed
+
+- **A retried durable run reads the real cookies (BLOK-148).** The run header stored cookies and
+  credential headers already redacted, so a retry or resume of a workflow reading
+  `${request.cookies.*}` or `${request.headers.*}` saw `"[REDACTED]"`. The journal now keeps the
+  ones the workflow reads while the run is open and redacts them when it ends, as ADR 0030's
+  addendum says for the rest of the input; the Studio shows an open run's ones redacted.
 
 - OTLP traces: each run execution is now a SERVER span, so trace backends list it as a request (Application Insights `requests`), also when no `traceparent` came in; before, such runs showed only as dependencies.
 

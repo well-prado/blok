@@ -104,7 +104,8 @@ pub struct RunRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_hash: Option<String>,
     pub status: RunStatus,
-    /// Trigger input with credential headers and cookies redacted (`redact_run_input`).
+    /// Trigger input: credential headers and cookies only while the run is open and only when its
+    /// workflow reads them (`open_run_input`); an ended run's input loses them and every hidden key.
     pub input: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<Principal>,

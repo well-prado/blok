@@ -34,7 +34,7 @@ use crate::ports::{
     TraceStore, run_backoff_ms,
 };
 use crate::queries::NamedQuery;
-use crate::redact::{RedactingLogger, Redactor, input_lost_secrets, redact_run_input};
+use crate::redact::{RedactingLogger, Redactor, input_lost_secrets, open_run_input};
 use crate::run_trace::{
     RunTraceSink, collect_spans, inside_traced_run, next_run_id, next_worker_id, persist_run,
 };
@@ -859,7 +859,7 @@ impl Engine {
         self.record_run_start(wf, given, &mut options).await?;
         let body = self.execute_workflow_body(wf, scope, &options);
         let outcome = self.keep_lease(&options, body).await;
-        self.forget_secrets(given, &options).await;
+        self.forget_secrets(wf, given, &options).await;
         outcome
     }
 
@@ -867,12 +867,12 @@ impl Engine {
     /// `token`, `cardNumber`, blok.json `"redact"`; ADR 0030 addendum). The store changes only an
     /// ended run, which nothing resumes; an open one keeps what its retry or resume replays.
     /// A failed write is logged, never the run's error.
-    async fn forget_secrets(&self, given: &Value, options: &CallOptions) {
+    async fn forget_secrets(&self, wf: &LoadedWorkflow, given: &Value, options: &CallOptions) {
         let (Some(journal), Some(fence), None) = (&self.journal, &options.fence, &options.parent)
         else {
             return;
         };
-        let Some(input) = self.redactor.finished_input(&redact_run_input(given)) else {
+        let Some(input) = self.redactor.finished_input(&stored_input(wf, given)) else {
             return;
         };
         if let Err(err) = journal.redact_finished_input(&fence.run_id, &input).await {
@@ -1175,7 +1175,7 @@ impl Engine {
                 workflow_id: wf.id.clone(),
                 plan_hash,
                 status: RunStatus::Running,
-                input: redact_run_input(given),
+                input: stored_input(wf, given),
                 auth: options.auth.clone(),
                 output: None,
                 error: None,
@@ -1558,6 +1558,7 @@ impl Engine {
         let output = match exec_res {
             Ok(out) => out,
             Err(err) => {
+                let err = out_of_step_retries(step, options, err);
                 self.run_on_error(wf_id, step, &err, scope, undos, options)
                     .await?;
                 return Err(err);
@@ -2068,6 +2069,26 @@ fn load_workflows(
             (id, loaded)
         })
         .collect()
+}
+
+/// A step's own `"retries": n` (BLOK-149): once the run has made `n` + 1 attempts, the step's
+/// error is no longer retryable, so the run fails now and its caller hears that error. It counts
+/// the run's attempts, as a contract's `retries` does.
+fn out_of_step_retries(step: &Step, options: &CallOptions, err: BlokError) -> BlokError {
+    match step.retries {
+        Some(n) if err.retryable && !err.stops_run() && options.attempt > n => {
+            err.with_retryable(false)
+        }
+        _ => err,
+    }
+}
+
+/// The input an open run stores: credential headers and cookies only when its workflow reads them,
+/// so a retry sees them (BLOK-148) and a run that never needs them never stores them.
+fn stored_input(wf: &LoadedWorkflow, given: &Value) -> Value {
+    let text = serde_json::to_string(&wf.workflow).unwrap_or_default();
+    let reads = |what: &str| text.contains(what);
+    open_run_input(given, reads("request.headers"), reads("request.cookies"))
 }
 
 /// The execution an untraced top-level call runs as: the run's own when it has an id (a durable
