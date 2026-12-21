@@ -8,7 +8,13 @@
       "redirectUri": "https://app.example/auth/oidc/callback",
       "authorizationEndpoint": "https://id.example/authorize",
       "tokenEndpoint": "https://id.example/token",
-      "jwksUri": "https://id.example/jwks"
+      "jwksUri": "https://id.example/jwks",
+      "google.issuer": "https://accounts.example",
+      "google.clientId": "client-g",
+      "google.redirectUri": "https://app.example/auth/oidc/callback",
+      "google.authorizationEndpoint": "https://accounts.example/authorize",
+      "google.tokenEndpoint": "https://accounts.example/token",
+      "google.jwksUri": "https://accounts.example/jwks"
     }
   },
   "generate": {
@@ -20,6 +26,14 @@
           "/app?tab=1",
           "//evil.example/x",
           "https://evil.example/"
+        ]
+      },
+      "provider": {
+        "enum": [
+          null,
+          "oidc",
+          "google",
+          "nope"
         ]
       }
     }
@@ -73,6 +87,28 @@
       }
     },
     {
+      "name": "a named provider takes its own fields, and the state keeps its name",
+      "input": {
+        "provider": "google"
+      },
+      "expect": {
+        "output": {
+          "expiresIn": 600
+        },
+        "sql": [
+          {
+            "sql": "SELECT issuer, provider FROM blok_auth_oidc_states WHERE provider = 'google'",
+            "rows": [
+              {
+                "issuer": "https://accounts.example",
+                "provider": "google"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "name": "a connection without redirectUri answers oidc_not_configured",
       "input": {},
       "connections": {
@@ -107,6 +143,25 @@
       },
       "expect": {
         "error": "invalid_input"
+      }
+    },
+    {
+      "name": "a provider the connection does not name answers unknown_provider and keeps nothing",
+      "input": {
+        "provider": "nope"
+      },
+      "expect": {
+        "error": "unknown_provider",
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_auth_oidc_states WHERE provider = 'nope'",
+            "rows": [
+              {
+                "n": 0
+              }
+            ]
+          }
+        ]
       }
     }
   ]

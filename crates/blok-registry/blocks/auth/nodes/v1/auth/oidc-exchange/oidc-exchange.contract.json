@@ -1,6 +1,6 @@
 {
   "id": "auth/oidc-exchange@1",
-  "description": "Finishes the provider's redirect back to the app (code, state): checks the state auth/oidc-start@1 kept is live, trades the code at the token endpoint with the PKCE verifier (client_secret_basic when the connection has clientSecret), spends the state once and answers the id_token, the provider's JWKS (public keys), issuer, clientId and the nonce. Check the token with jwt/verify@1 (jwks, issuer, audience = clientId), then auth/oidc-link@1. Its http is http.read: discovery, the JWKS and the token endpoint, whose one POST only redeems the single-use code, which no undo could give back.",
+  "description": "Finishes the provider's redirect back to the app (code, state): checks the state auth/oidc-start@1 kept is live, takes the provider that sign-in started with (the oidc connection's fields of that name), trades the code at the token endpoint with the PKCE verifier (client_secret_basic when the connection has clientSecret), spends the state once and answers the id_token, the provider's JWKS (public keys), issuer, clientId, provider and the nonce. Check the token with jwt/verify@1 (jwks, issuer, audience = clientId), then auth/oidc-link@1. Its http is http.read: discovery, the JWKS and the token endpoint, whose one POST only redeems the single-use code, which no undo could give back.",
   "input": {
     "type": "object",
     "properties": {
@@ -52,6 +52,10 @@
           "string",
           "null"
         ]
+      },
+      "provider": {
+        "type": "string",
+        "description": "The provider the sign-in went to (oidc for the connection's plain fields)."
       }
     },
     "required": [
@@ -59,6 +63,7 @@
       "jwks",
       "issuer",
       "clientId",
+      "provider",
       "nonce",
       "returnTo"
     ],
@@ -68,7 +73,8 @@
     "oidc_not_configured",
     "invalid_state",
     "oidc_refused",
-    "oidc_unreachable"
+    "oidc_unreachable",
+    "unknown_provider"
   ],
   "retryable": [
     "oidc_unreachable"
@@ -76,7 +82,8 @@
   "errorMeanings": {
     "invalid_state": "No live sign-in has this state (unknown, expired, already used or of another provider).",
     "oidc_refused": "The user or the provider said no (an error parameter, a 4xx from the token endpoint, no id_token).",
-    "oidc_unreachable": "The provider did not answer; the state stays live for another try."
+    "oidc_unreachable": "The provider did not answer; the state stays live for another try.",
+    "unknown_provider": "The oidc connection no longer has fields for the provider this sign-in started with; the state stays live."
   },
   "effects": [
     "db",

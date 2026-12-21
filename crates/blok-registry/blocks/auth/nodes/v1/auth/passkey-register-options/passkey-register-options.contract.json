@@ -1,0 +1,118 @@
+{
+  "id": "auth/passkey-register-options@1",
+  "description": "Passkey registration, step one, for a signed-in user: makes a single-use challenge (5 minutes, only its SHA-256 stored) bound to that user and answers the options for navigator.credentials.create() (ES256, EdDSA and RS256; attestation none; a discoverable credential; the user's passkeys excluded). Follow with auth/passkey-register@1.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "userId": {
+        "type": "string",
+        "description": "The signed-in user, ${auth.subject}."
+      },
+      "rpId": {
+        "type": "string",
+        "description": "The relying party id: the site's domain (BLOK_PUBLIC_WEBAUTHN_RP_ID), never taken from the request."
+      },
+      "rpName": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "The name the browser shows (BLOK_PUBLIC_WEBAUTHN_RP_NAME); rpId when empty."
+      }
+    },
+    "required": [
+      "userId",
+      "rpId"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "options": {
+        "type": "object",
+        "description": "PublicKeyCredentialCreationOptionsJSON. Answer it to the browser as is (challenge and ids are base64url).",
+        "properties": {
+          "challenge": {
+            "type": "string"
+          },
+          "rp": {
+            "type": "object"
+          },
+          "user": {
+            "type": "object"
+          },
+          "pubKeyCredParams": {
+            "type": "array"
+          },
+          "timeout": {
+            "type": "integer"
+          },
+          "attestation": {
+            "type": "string"
+          },
+          "authenticatorSelection": {
+            "type": "object"
+          },
+          "excludeCredentials": {
+            "type": "array"
+          }
+        },
+        "required": [
+          "challenge",
+          "rp",
+          "user",
+          "pubKeyCredParams",
+          "timeout",
+          "attestation",
+          "authenticatorSelection",
+          "excludeCredentials"
+        ],
+        "additionalProperties": false
+      },
+      "expiresAt": {
+        "type": "integer",
+        "description": "Unix seconds."
+      }
+    },
+    "required": [
+      "options",
+      "expiresAt"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "not_configured",
+    "unknown_user"
+  ],
+  "errorMeanings": {
+    "not_configured": "rpId is empty or not a domain: set BLOK_PUBLIC_WEBAUTHN_RP_ID.",
+    "unknown_user": "No user has that id."
+  },
+  "effects": [
+    "db"
+  ],
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "crypto/random@1",
+      "db/write@1",
+      "otp/code@1"
+    ],
+    "why": "Owns blok_auth_webauthn_challenges with auth/passkey-register@1: the challenge is stored hashed, bound to the user and spent by that node, and the options carry the user's existing passkeys and the algorithms the block's COSE parser accepts."
+  },
+  "properties": [
+    {
+      "name": "the options are for the configured site and ask for no attestation",
+      "holds": "output.options.rp.id == input.rpId && output.options.attestation == \"none\""
+    },
+    {
+      "name": "a challenge of 32 random bytes that lives 5 minutes",
+      "holds": "len(output.options.challenge) == 43 && output.options.timeout == 300000"
+    }
+  ]
+}
