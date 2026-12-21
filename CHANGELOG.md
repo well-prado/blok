@@ -25,6 +25,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   for each of them that a handler of the project uses, so a replica whose Bun is dead gets no traffic.
 - **Retention deletes finished queue jobs and dead leases (CORE-4).** A pass now removes completed
   `blok_dispatch` rows enqueued before the age and `blok_leases` rows past their end.
+- **`@blok/mail --db smtp` sends over SMTP (BLOK-220).** `@blok/mail` 1.4 ejects a client for it (STARTTLS or
+  TLS, login, no package); before, the adapter had no code of its own and never reached a server. SMTP
+  takes no idempotency key, so a step that started before in its run fails rather than mail twice.
 
 ### Added
 
