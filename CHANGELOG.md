@@ -38,6 +38,18 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **`blok-logs`: log ingest and search (CLOUD-14, BLOK Cloud ADR 0048).** A new crate,
+  `crates/blok-logs`, the storage and search library of BLOK's own log store. It ingests NDJSON
+  (the lines `blokctl serve` writes on stderr and the BLOK Cloud `http` log drain sends) and
+  OTLP/HTTP logs in JSON or protobuf; appends each batch to the team's raw log and `fsync`s it
+  before acknowledging; indexes it into one tantivy index per day and team (time, level, app,
+  environment, replica, source, trace and run ids, `key=value` labels, the message as full text,
+  the whole line stored), skipping on re-index the ingest sequence numbers a day already committed,
+  so a crash loses no acknowledged line and indexes none twice; and searches one team by filters,
+  time range and text (terms, phrases, `AND`/`OR`/`NOT`, `field:value` on the allowed fields only),
+  newest first. Retention in days and a disk cap per team delete the oldest closed day first and
+  record each deletion in the team's own logs. HTTP routes and Studio's views come next.
+
 - **`blok-router`: the edge's proxy by host (CLOUD-41, plan P1-2).** A new crate,
   `crates/blok-router`, the first piece of BLOK's own edge (ADR 0021 piece 1). It routes each
   request by `Host` (HTTP/2 `:authority`; case, port and a trailing dot ignored) to one of the
