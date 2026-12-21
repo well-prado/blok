@@ -243,11 +243,7 @@ impl TxStepLayer {
         let (Some(fence), Some(key)) = (req.options.fence.take(), step_key(&req.options)) else {
             return next.run(req).await;
         };
-        if let Some(output) = journal
-            .recorded_step(&fence, &key)
-            .await
-            .map_err(failure)?
-        {
+        if let Some(output) = journal.recorded_step(&fence, &key).await.map_err(failure)? {
             return Ok(StepOutcome {
                 output,
                 attempts: 0,
