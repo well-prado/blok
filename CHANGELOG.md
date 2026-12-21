@@ -338,6 +338,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **blok.json `observability.alerts` (CORE-32)**: `"ignoreCodes": ["card_declined"]` leaves business
   codes out of the error-rate alert and `"severity": { "BlokStepRetries": "critical" }` changes a rule's
   severity, kept when `blokctl obs add` writes the rules again.
+- **Fewer journal round trips (CORE-13).** A run's first execution no longer asks the journal for a step before
+  running it: only a resumed run can have one stored. A payment of six steps makes 13 journal statements, not 17.
 
 ### Upgrade
 
