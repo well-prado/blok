@@ -12,7 +12,8 @@
     clippy::too_many_lines,
     clippy::cognitive_complexity
 )]
-#![allow(unknown_lints, clippy::assert_is_empty)]
+// Bodies are megabytes: `assert!(a == b)`, so that a failure does not print them.
+#![allow(unknown_lints, clippy::assert_is_empty, clippy::manual_assert_eq)]
 
 use std::path::Path;
 use std::sync::Arc;

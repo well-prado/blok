@@ -13,6 +13,7 @@ the others can be read in any order.
 | [Queues and crons](queues.md) | `queue/enqueue@1`, queue and cron triggers, `@blok/queue`, `--workers`, retries. |
 | [Mail](mail.md) | `@blok/mail` (Resend or SMTP), the dev outbox, sending from your own workflow. |
 | [Storage](storage.md) | `@blok/storage`: signed upload URLs, keys derived from the caller. |
+| [Object storage](objects.md) | `blokctl objects`: BLOK's own S3 server, access keys, replicas, scrub, backup. |
 | [Webhooks](webhooks.md) | Receiving signed webhooks with a trigger `signature`; sending them with `@blok/webhooks`. |
 | [Teams](teams.md) | `@blok/teams`: teams, members, per-team roles checked in SQL. |
 | [Billing and money](billing.md) | `@blok/billing`, idempotency keys, rate limits, integer cents, `ctx.stepKey` for payment providers. |

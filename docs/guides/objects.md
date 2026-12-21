@@ -5,26 +5,38 @@ repository). Any S3 client works with it: `@blok/storage`, boto3, the AWS SDKs, 
 Every byte it answers was checked against its SHA-256 first, and an upload is acknowledged only
 once it is on disk.
 
-Use it where you own the machine and its disk. On a cloud with an object store of its own, that
-one costs less to run.
+It runs on Linux and macOS. Use it where you own the machine and its disk. On a cloud with an
+object store of its own, that one costs less to run.
 
 ## Start one
 
-```sh
-blokctl objects buckets add uploads --data /var/lib/blok-objects
-blokctl objects keys add --data /var/lib/blok-objects --bucket uploads --label shop
-blokctl objects serve --data /var/lib/blok-objects --listen 127.0.0.1:9000
+```bash guide-test
+blokctl objects buckets add uploads --data store
+blokctl objects keys add --data store --bucket uploads --label shop --json > key.json
+blokctl objects serve --data store --listen 127.0.0.1:3000 &
+until curl -fs http://127.0.0.1:3000/-/health; do sleep 0.2; done
 ```
 
-`keys add` prints the access key and its secret (`--json` for a script). Without `--bucket` a key
+Any S3 client can use it now; curl signs requests too:
+
+```bash guide-test
+KEY="$(jq -r '.accessKeyId + ":" + .secretAccessKey' key.json)"
+s3() { curl -fsS --aws-sigv4 "aws:amz:us-east-1:s3" --user "$KEY" "$@"; }
+echo "hello" > hello.txt
+s3 -T hello.txt http://127.0.0.1:3000/uploads/hello.txt
+s3 http://127.0.0.1:3000/uploads/hello.txt | grep -q hello
+```
+
+`keys add` prints the access key and its secret (as text without `--json`). Without `--bucket` a key
 reaches every bucket and may create and delete them; `--read-only` refuses writes. A key removed
 with `keys rm` stops working within 10 seconds on a running store.
 
-Keep `<data>/root.key` safe, or give it as `BLOK_OBJECTS_ROOT_KEY` (32 characters or more). Every
+In production, `--data` is a folder on a disk that stays, such as `/var/lib/blok-objects`. Keep
+`<data>/root.key` safe, or give it as `BLOK_OBJECTS_ROOT_KEY` (32 characters or more). Every
 secret is derived from it and none is stored, so losing it means issuing new keys. No object is
 lost with it.
 
-Put HTTPS in front: `blokctl edge` with a route to `127.0.0.1:9000`, and `--domain
+Put HTTPS in front: `blokctl edge` with a route to the store's address, and `--domain
 s3.example.com` if clients use `<bucket>.s3.example.com`. `/-/health` answers 200 without a key.
 
 ### From an app
@@ -96,9 +108,9 @@ left, and watch `blok_objects_corrupt_copies_total`, which says a disk is going.
 
 ## Backup
 
-```sh
-blokctl objects backup  --data /var/lib/blok-objects --out  /mnt/backup/objects
-blokctl objects restore --data /var/lib/blok-objects-new --from /mnt/backup/objects
+```bash guide-test
+blokctl objects backup --data store --out backup
+blokctl objects restore --data store-2 --from backup | grep "1 objects"
 ```
 
 A backup may be taken while the store serves. It is a folder: every blob, checked while it is

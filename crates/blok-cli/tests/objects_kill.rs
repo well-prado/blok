@@ -7,7 +7,8 @@
     clippy::expect_used,
     clippy::panic,
     clippy::too_many_lines,
-    clippy::cognitive_complexity
+    clippy::cognitive_complexity,
+    clippy::manual_assert_eq
 )]
 
 use std::collections::BTreeSet;
