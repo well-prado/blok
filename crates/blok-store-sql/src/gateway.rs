@@ -158,23 +158,54 @@ enum Slot {
 /// Takes a connection and begins. On SQLite the write lock comes up front: a lock upgrade
 /// mid-block could fail with "busy".
 async fn start(db: &Db) -> Result<Held, BlokError> {
-    let (mut conn, begin) = match db {
-        Db::Pool(pool) => {
-            let conn = pool
-                .acquire()
-                .await
-                .map_err(|e| map_sql_err("acquire", &e))?;
-            (Held::Pooled(conn), None)
-        }
-        Db::Sqlite(conn) => (
-            Held::Sqlite(Arc::clone(conn).lock_owned().await),
-            Some(SqlStr::from_static("BEGIN IMMEDIATE")),
-        ),
+    let conn = match db {
+        Db::Pool(pool) => return start_pooled(pool).await,
+        Db::Sqlite(conn) => Arc::clone(conn).lock_owned().await,
     };
-    Manager::begin(&mut conn, begin)
+    let mut conn = Held::Sqlite(conn);
+    Manager::begin(&mut conn, Some(SqlStr::from_static("BEGIN IMMEDIATE")))
         .await
         .map_err(|e| map_sql_err("transaction.begin", &e))?;
     Ok(conn)
+}
+
+/// Takes a pooled connection and begins. A connection the database closed while it sat in the
+/// pool (a restart, a failover, a proxy's idle timeout) fails at `BEGIN`, before any statement
+/// ran, so it is closed and the next one tried: up to every connection the pool holds plus a
+/// fresh one. Without this, each stale connection of the nodes' own pool (BLOK-56) failed one
+/// step with `sql_error` after a database restart.
+async fn start_pooled(pool: &sqlx::AnyPool) -> Result<Held, BlokError> {
+    let tries = pool.options().get_max_connections().saturating_add(1);
+    let mut lost = None;
+    for _ in 0..tries {
+        let mut conn = pool
+            .acquire()
+            .await
+            .map_err(|e| map_sql_err("acquire", &e))?;
+        match Manager::begin(&mut *conn, None).await {
+            Ok(()) => return Ok(Held::Pooled(conn)),
+            Err(err) if is_lost_connection(&err) => {
+                conn.close_on_drop();
+                lost = Some(err);
+            }
+            Err(err) => return Err(map_sql_err("transaction.begin", &err)),
+        }
+    }
+    let err = lost.unwrap_or(sqlx::Error::PoolTimedOut);
+    Err(map_sql_err("transaction.begin", &err))
+}
+
+/// True when the connection itself is gone, not the statement refused: a socket error, a broken
+/// protocol stream, or Postgres ending the session (`57P01` admin shutdown, `57P02` crash
+/// shutdown, `57P03` cannot connect now).
+fn is_lost_connection(err: &sqlx::Error) -> bool {
+    match err {
+        sqlx::Error::Io(_) | sqlx::Error::Protocol(_) => true,
+        sqlx::Error::Database(db) => db
+            .code()
+            .is_some_and(|code| matches!(code.as_ref(), "57P01" | "57P02" | "57P03")),
+        _ => false,
+    }
 }
 
 /// The transaction's connection, begun at its first use.
@@ -596,5 +627,17 @@ mod tests {
         assert!(!got.is_retryable_by_kernel(), "{got:?}");
         let outage = statement_err(&sqlx::Error::PoolTimedOut);
         assert!(outage.retryable, "an outage is still retried: {outage:?}");
+    }
+
+    #[test]
+    fn only_a_closed_connection_is_retried_at_begin() {
+        use super::is_lost_connection;
+        let eof = std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "expected 5 bytes");
+        assert!(is_lost_connection(&sqlx::Error::Io(eof)));
+        assert!(is_lost_connection(&sqlx::Error::Protocol(
+            "stream ended".into()
+        )));
+        assert!(!is_lost_connection(&sqlx::Error::RowNotFound));
+        assert!(!is_lost_connection(&sqlx::Error::PoolTimedOut));
     }
 }
