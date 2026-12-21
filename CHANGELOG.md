@@ -108,6 +108,17 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   image's Ruby (`ruby-dev`, `build-essential` for native extensions) or PHP (Composer from
   `composer:2`); a lock requiring an `ext-*` the PHP lacks fails naming the extension and package.
 
+- **Java and Kotlin handlers use Maven packages (ADR 0042, BLOK-159).** A node lists
+  `"uses": { "packages": { "org.apache.commons:commons-lang3": "3.17.0" } }` (`group:artifact`, an
+  exact version; ranges, `LATEST` and SNAPSHOTs are refused; `blokctl deps add` without a version
+  takes the newest release). `blokctl deps lock` resolves both languages' packages together with
+  Maven and writes `locks/jvm/jars.lock`, every jar of the closure with its SHA-256, so a Java and a
+  Kotlin node asking for two versions of one artifact are refused. A build fetches exactly those
+  jars from `~/.cache/blok/deps/jvm` or Maven Central (`BLOK_MAVEN_REPOSITORY` for a mirror),
+  refuses any whose hash differs, compiles with them on the classpath and keeps them in `deps/`
+  beside the classes, which `blokctl build --out` and the `deploy init` image carry. Maven is needed
+  only to lock; the image's build stage needs only `curl` and the lock.
+
 - **Third-party packages in Go and Rust handlers (ADR 0042, BLOK-156).** A node lists what it
   imports in its contract's `uses.packages` with the ecosystem's own name and version
   (`"github.com/google/uuid": "1.6.0"`, an exact version for Go; `"uuid": "1.11 features=v4"`, a
@@ -207,6 +218,34 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **`blokctl cloud deploy` uploads a context ACR can extract from a Mac (CLOUD-105).** The
+  upload archive was packed with the system `tar`, so on macOS it could still carry
+  `AppleDouble` `._*` files, `.DS_Store` and `LIBARCHIVE.xattr.*` pax records for
+  `com.apple.*` attributes, and the ACR build failed to download the context. blokctl now
+  writes the `.tar.gz` itself on every host: plain ustar headers (a pax `path` record only for
+  a path too long for ustar), no extended attributes, and never a `._*` or `.DS_Store` file.
+
+- **`blokctl cloud deploy --direct` reads older and hand-written install profiles (CLOUD-79,
+  CLOUD-80).** A profile written before blokctl read the install from it (only `postgres` and
+  `apps`) now fails with "the profile has no azure object" and says how to write it: in a
+  well-prado/blok-cloud checkout, `bun scripts/configure.ts azure <profile>`, which keeps the
+  stored logins. `azure.environments` takes `alwaysOn` as well as `always_on` (the form Terraform
+  writes, as the panel names plans), and the other keys of `azure` their `snake_case` spelling too.
+- **`ctx.stepStarts` is 1 for one execution only, on Postgres too (BLOK-101).** A worker that lost
+  its lease could append its `started` event after the new holder counted the step's starts (the
+  fenced insert read a snapshot under READ COMMITTED and locked nothing), so both sent the step's
+  effect with `ctx.stepStarts` 1. The fenced `started` and step writes now take a share lock on the
+  run's row: a claim waits for them, or they find the generation moved on and answer `lease_lost`.
+  Found by the new TLA+ model of durable runs (`verify/tla`, `scripts/verify-tla.sh`).
+
+- OTLP traces: each run execution is now a SERVER span, so trace backends list it as a request (Application Insights `requests`), also when no `traceparent` came in; before, such runs showed only as dependencies.
+- **`blokctl dev` and Safari.** Dev on plain `http://localhost` drops `Secure` from the cookies it
+  sets (Safari refuses a Secure cookie there, so a page app could not sign in); a
+  `SameSite=None` cookie keeps it, and `serve` is unchanged.
+- **`serve` after `dev` shows the built client.** `blokctl dev` set aside the client build's
+  `.blok-vite.json` and SSR URL when its Vite took over `public/`; stopping it now puts them back.
+
+
 - **`ctx.stepStarts` is 1 for one execution only, on Postgres too (BLOK-101).** A worker that lost
   its lease could append its `started` event after the new holder counted the step's starts (the
   fenced insert read a snapshot under READ COMMITTED and locked nothing), so both sent the step's
@@ -302,6 +341,77 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `invalid_request` and now carries `fields`, one message per field (`The name field is required.`),
   which a page app's form shows under each field.
 
+- **`@blok/notifications` 4.0.0 (ADR 0044, BLOK-86).** Notifications that reach each user on the
+  channels they accepted per type: `notifications/send@1` resolves in-app, e-mail, SMS, push and
+  chat from the user's choice for the type, then for every type, then the app's default, then the
+  block's (in-app and e-mail on), records the notification with one delivery row per channel and
+  answers each channel's outcome (idempotent by key, by default the step's `ctx.stepKey`);
+  `notifications/preferences@1` reads and writes choices (`GET`/`PUT /notifications/preferences`,
+  admins `PUT /notifications/defaults`); `notifications/inbox@1` pages the caller's in-app inbox
+  and marks it read (`GET /notifications`, `POST /notifications/read`). `POST /notifications`
+  (`workflows/notifications/notify@1`, also callable as a step) hands each accepted channel to
+  `workflows/notifications/deliver-<channel>@1`, which renders the message: the app adds the step
+  that sends it with its provider and `notifications/record-delivery@1`. No provider is built in.
+- **`@blok/privacy` 1.0.0 (ADR 0044, BLOK-85).** LGPD/GDPR data-subject rights:
+  `privacy/consent-record@1` (insert-only consent history per subject and purpose),
+  `privacy/export@1` (every mapped row of a subject in one JSON document) and `privacy/erase@1`
+  (delete, anonymize or keep per table in one transaction, with a receipt in
+  `blok_privacy_requests`; idempotent). The app lists its tables in `blok_privacy_map` with its
+  own migrations, never from a request; identifiers are checked and quoted, values bound. The erase
+  and export workflows append to `@blok/audit` by the subject's SHA-256: add both blocks.
+- **`@blok/ledger` 1.0.0 (ADR 0044, BLOK-84).** A double-entry ledger in the project database:
+  `ledger/post@1` (lines summing to zero per currency, idempotent by key, optional per-line
+  `floor` checked atomically against the available balance), `ledger/balance@1` (balance, held,
+  available, `asOf`), `ledger/hold@1`, `ledger/release@1` (release or capture, settles once) and
+  `ledger/entries@1` (keyset-paged statement). Balances are always `SUM` of entries. Admin routes
+  that move money require an `Idempotency-Key` and are rate limited.
+- **`@blok/audit` 1.0.0 (ADR 0044, BLOK-82).** An append-only, hash-chained audit trail:
+  `audit/append@1` (gap-free sequence per stream, one write per step), `audit/seal@1` (cron),
+  `audit/verify@1` (names the first altered, missing or truncated event) and `audit/query@1`.
+- **`@blok/flags` 1.0.0 (ADR 0044, BLOK-83).** Feature flags in the project database:
+  `flags/evaluate@1` (rules per subject, team or attribute, then a stable percentage rollout by
+  `sha256(key:subject)`), `flags/set@1`, `flags/list@1`.
+- **`@blok/auth` 3.0.0 (ADR 0044, BLOK-81, BLOK-58).** `auth/issue-session@1` opens a session (the
+  15-minute access token and single-use refresh token of `auth/verify-credentials@1`, same claims
+  and `kid`) for a user the workflow already verified, by `userId` or `email`, with
+  `createIfMissing` making a passwordless user (`password_hash` `!`). `blokctl add block @blok/auth
+  --db sql --with code,magic-link,api-keys,totp` adds sign-in modes as workflows over small nodes
+  that own their tables: login by code (`POST /auth/code`, `/auth/code/verify`), magic links
+  (`POST /auth/magic-link`, `/auth/magic-link/verify`), API keys (`POST /auth/api-keys`, `DELETE
+  /auth/api-keys/:keyId`, `auth/api-key-verify@1`) and TOTP two-factor sign-in (`POST
+  /auth/totp/enroll`, `/auth/totp/confirm`), enforced by every sign-in path once confirmed. Codes,
+  link tokens and keys are stored only as SHA-256. Delivery of a code or link is the ejected
+  `workflows/auth/deliver-code@1` / `deliver-link@1`, which renders the message: add the step
+  that sends it.
+
+
+- **GitHub CI runs a handler in all 13 languages.** A new `Polyglot Workers E2E` job of Rust Core
+  CI installs every toolchain (Node.js, Bun, Python 3, Ruby, PHP, Elixir, Go, Rust, Swift, Java,
+  Kotlin, C#, Dart) and runs the persistent-worker tests on each. Before, a missing toolchain
+  printed `skip <lang>` and passed, so a regression in nine of them reached `main` green.
+  `BLOK_POLYGLOT_REQUIRE=all` (or a comma list such as `go,java,ruby`) turns that skip into a
+  failure naming the language, in `polyglot_e2e`, the worker fault tests and
+  `dev_hot_reload_e2e`.
+- **`blokctl test --properties` counts outputs apart from declared errors, and a test file can narrow
+  the inputs.** A property held only on declared errors (every generated input refused by the node)
+  used to pass; it now fails as "never checked on an output", and the report reads "held on 79 outputs
+  (121 declared errors, 0 discarded)". A test file's `"generate"` JSON schema replaces the contract's
+  `input` schema for the generated inputs, and a test file may hold only `generate` (no `cases`).
+  A node whose effects never touch the project database gets no migrations on its test bench, so it
+  runs in apps whose migrations are written for Postgres only (ADR 0040, PAG-185).
+
+- **The Swift build stage of `deploy init` is `swift:6.4-trixie`** (was `swift:6.2-bookworm`), the
+  Debian release of the final image (`debian:trixie-slim`), so the Swift run-time libraries the image
+  copies were built against the same system. Override with `--build-arg SWIFT_IMAGE=...`.
+
+- **Go, Java, Kotlin, C# and Elixir workers take many requests at once (BLOK-93, ADR 0025).** Each
+  request runs on its own goroutine, thread (a virtual thread on Java 21+), or BEAM process, and its
+  frames carry its id, so a request waiting on `ctx.sql` no longer holds a worker process: one JVM or
+  .NET process serves what took a pool of them. Module-level state in those handlers must now be safe
+  to share between requests. Python, Ruby, PHP, Swift and Dart still take one at a time.
+- **A body its `"body"` schema refuses answers 422, not 400.** The answer stays
+  `invalid_request` and now carries `fields`, one message per field (`The name field is required.`),
+  which a page app's form shows under each field.
 
 - **Block tables come from migrations (BLOK-58, ADR 0044).** `@blok/billing`, `@blok/notifications`,
   `@blok/webhooks` and `@blok/teams` 3.0.0 eject `migrations/NNNN_blok_<slug>.sql` (numbered after
