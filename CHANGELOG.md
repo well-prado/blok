@@ -22,6 +22,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   for each of them that a handler of the project uses, so a replica whose Bun is dead gets no traffic.
 - **Retention deletes finished queue jobs and dead leases (CORE-4).** A pass now removes completed
   `blok_dispatch` rows enqueued before the age and `blok_leases` rows past their end.
+
+- **`blokctl cloud verify` accepts workflow tests (BLOK-217).** A `<wf>.test.json` beside its
+  workflow no longer makes the folder "not a BLOK app".
 - **A refused SQL statement is not retried (BLOK-173).** A syntax error, an unknown column or
   type (SQLSTATE 42), a value the database cannot read and other statement errors fail a durable
   run at once; only a passing failure (connection lost or refused, pool timeout, deadlock or
