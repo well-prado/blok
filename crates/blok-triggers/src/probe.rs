@@ -78,7 +78,24 @@ pub fn tool_binary(name: &str) -> String {
     if let Some(path) = routed.filter(|path| path.is_file()) {
         return path.display().to_string();
     }
-    tool_binary_with(name, |key| std::env::var(key).ok())
+    let binary = tool_binary_with(name, |key| std::env::var(key).ok());
+    if cfg!(windows) && !binary.contains(['/', '\\', '.']) {
+        let dirs = std::env::var_os("PATH").unwrap_or_default();
+        return windows_program(&binary, std::env::split_paths(&dirs));
+    }
+    binary
+}
+
+/// Windows starts `x.exe` for a bare `x`, but never the `x.bat` or `x.cmd` that `kotlinc`, `mix`,
+/// `composer` and `az` ship as, so those are started by their full path.
+fn windows_program(name: &str, mut dirs: impl Iterator<Item = PathBuf>) -> String {
+    dirs.find_map(|dir| {
+        ["exe", "cmd", "bat"]
+            .iter()
+            .map(|ext| dir.join(format!("{name}.{ext}")))
+            .find(|file| file.is_file())
+    })
+    .map_or_else(|| name.to_owned(), |file| file.display().to_string())
 }
 
 fn tool_binary_with(name: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
@@ -157,7 +174,30 @@ fn remember(key: String, output: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{route_tools, tool_binary, tool_binary_with};
+    use super::{route_tools, tool_binary, tool_binary_with, windows_program};
+
+    #[test]
+    fn windows_finds_the_batch_file_a_tool_ships_as() {
+        let dir = std::env::temp_dir().join(format!("blok-win-tools-{}", std::process::id()));
+        let (first, second) = (dir.join("a"), dir.join("b"));
+        for folder in [&first, &second] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(second.join("kotlinc"), "").unwrap();
+        std::fs::write(second.join("kotlinc.bat"), "").unwrap();
+        let find = |name: &str| windows_program(name, [first.clone(), second.clone()].into_iter());
+        assert_eq!(
+            find("kotlinc"),
+            second.join("kotlinc.bat").display().to_string()
+        );
+        assert_eq!(find("swift"), "swift");
+        std::fs::write(first.join("kotlinc.exe"), "").unwrap();
+        assert_eq!(
+            find("kotlinc"),
+            first.join("kotlinc.exe").display().to_string()
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn tool_binary_honors_override_and_ignores_blank() {

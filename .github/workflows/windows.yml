@@ -1,0 +1,53 @@
+name: Windows E2E
+
+# One polyglot app on a real Windows machine: init, check, doctor, test, dev and serve on SQLite and
+# Postgres, with the blokctl of this commit (BLOK-42). Pull requests run it when they touch what
+# differs between systems; every push to main runs it too.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/**"
+      - "Cargo.lock"
+      - "scripts/windows-smoke.sh"
+      - ".github/workflows/windows.yml"
+  pull_request:
+    paths:
+      - "crates/blok-triggers/**"
+      - "crates/blok-store-sql/**"
+      - "scripts/windows-smoke.sh"
+      - ".github/workflows/windows.yml"
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Polyglot app on Windows
+    runs-on: windows-latest
+    timeout-minutes: 75
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: Swatinem/rust-cache@v2
+      - name: Build blokctl
+        run: cargo build --locked -p blok-cli
+      - name: Start Postgres
+        shell: pwsh
+        run: Get-Service postgresql* | Set-Service -StartupType Manual -PassThru | Start-Service
+      - name: Smoke
+        shell: bash
+        env:
+          PGPASSWORD: root
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64" PATH="$(cygpath "$JAVA_HOME_21_X64")/bin:$PATH"
+          "$PGBIN/psql" -U postgres -h 127.0.0.1 -c 'create database smoke'
+          BLOKCTL="$PWD/target/debug/blokctl.exe" LANGS="nodejs bun python3 go rust ruby php java kotlin csharp" \
+            PG_URL=postgres://postgres:root@127.0.0.1:5432/smoke scripts/windows-smoke.sh
