@@ -20,6 +20,15 @@ scale on a real cluster, and the BLOK 3 documentation. Read `### Upgrade` before
 host migrations 14 to 17, which run at boot and only add tables and two columns, and `blokctl check`
 refuses mistakes it used to miss.
 
+### Changed
+
+- **Queues run about three times as many jobs per second (CLOUD-5).** `serve --workers` on default settings
+  went from about 850 to 2,500 jobs/s on the benchmark machine (`docs/benchmarks/queues.md`). BLOK's own
+  Postgres pool grows to one connection per queue slot and stream partition, up to
+  `BLOK_DB_POOL_MAX`, so a replica with busy queues opens up to 3 times that number instead of 2.25. A job's claim,
+  the start of its run and its acknowledgement no longer wait for the disk; the results of its steps and
+  the end of its run still do. A new database's queue table gets its statistics within 5 seconds.
+
 ### Fixed
 
 - **The KEDA manifests scale on a real cluster (BLOK-44).** `deploy init --target keda` now writes one
@@ -315,6 +324,8 @@ refuses mistakes it used to miss.
 
 ### Upgrade
 
+- A replica with busy queues opens up to 3 times `BLOK_DB_POOL_MAX` Postgres connections (2.25 before,
+  CLOUD-5). Near the server's `max_connections`, lower `BLOK_DB_POOL_MAX`.
 - `blokctl check` is stricter (BLOK-216, BLOK-172): a typo in a step's output, an undeclared query
   field or a missing SQL column that passed before now fails. Run it before you deploy and fix what
   it names; those paths read nothing or failed at run time.
