@@ -56,17 +56,13 @@ fn pool_options(max_connections: u32) -> AnyPoolOptions {
         })
 }
 
-/// How a project database's `max` read-write connections are shared out: `(nodes, BLOK)`. BLOK's
-/// own statements (journal, lease renewals, queues, traces) get a quarter, at least one, in a pool
-/// of their own: a node's step transaction holds its connection for as long as the node runs, and
-/// with one shared pool a burst of slow steps queued every run's lease renewal behind them until
-/// the leases ran out and no run finished (BLOK-56). `None`: one pool for both (`max` below 2).
-pub(crate) fn split_pool(max: u32) -> (u32, Option<u32>) {
-    if max < 2 {
-        return (max, None);
-    }
-    let host = (max / 4).max(1);
-    (max - host, Some(host))
+/// Connections of the pool for BLOK's own statements (journal, lease renewals, queues, traces)
+/// next to a project database's `max` for nodes: a quarter of it, at least one. A node's step
+/// transaction holds its connection for as long as the node runs, and with one shared pool a burst
+/// of slow steps queued every run's lease renewal behind them until the leases ran out and no run
+/// finished (BLOK-56). BLOK's statements each hold a connection for milliseconds.
+pub(crate) fn host_pool_size(max: u32) -> u32 {
+    (max / 4).max(1)
 }
 
 /// A lazy Postgres pool whose every transaction is read-only unless a statement turns that off:
@@ -175,8 +171,8 @@ impl SqlStore {
         Self::open(database_url, max_connections, false).await
     }
 
-    /// `split`: the project database, whose `max_connections` read-write connections are shared
-    /// out between nodes and BLOK's own statements ([`split_pool`]).
+    /// `split`: the project database, where BLOK's own statements get a pool of their own
+    /// ([`host_pool_size`]) beside the nodes' `max_connections`.
     async fn open(
         database_url: &str,
         max_connections: u32,
@@ -185,18 +181,14 @@ impl SqlStore {
         ensure_drivers();
         let is_postgres = database_url.starts_with("postgres");
         let (db, app, read_pool) = if is_postgres {
-            let (app_max, host_max) = if split {
-                split_pool(max_connections)
-            } else {
-                (max_connections, None)
-            };
-            let pool = pool_options(host_max.unwrap_or(app_max))
+            let host_max = split.then(|| host_pool_size(max_connections));
+            let pool = pool_options(host_max.unwrap_or(max_connections))
                 .connect(database_url)
                 .await
                 .map_err(|err| map_sql_err("connect", &err))?;
             let app = match host_max {
                 Some(_) => Some(Db::Pool(
-                    pool_options(app_max)
+                    pool_options(max_connections)
                         .connect_lazy(database_url)
                         .map_err(|err| map_sql_err("connect", &err))?,
                 )),

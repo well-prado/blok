@@ -25,7 +25,7 @@ async fn the_journal_answers_while_slow_steps_hold_every_node_connection() {
     );
     let select: SqlStatement =
         serde_json::from_value(json!({ "sql": "SELECT 1 AS n", "params": [] })).unwrap();
-    // As many open step transactions as the setting allows connections: each holds its own
+    // One open step transaction for each connection the setting gives nodes: each holds its own
     // until it is dropped, as a node still running would.
     let mut held = Vec::new();
     for _ in 0..max {
@@ -49,6 +49,6 @@ async fn the_journal_answers_while_slow_steps_hold_every_node_connection() {
     }
     let got = read.expect("the journal waited for a node's transaction");
     assert_eq!(got.unwrap(), None);
-    // BLOK_DB_POOL_MAX still caps the read-write connections of the two pools together.
-    assert_eq!(store.pool_stats().unwrap().max, max);
+    // The nodes keep every connection the setting gives; BLOK's own pool adds a quarter (one here).
+    assert_eq!(store.pool_stats().unwrap().max, max + 1);
 }

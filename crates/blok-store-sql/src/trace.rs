@@ -638,7 +638,8 @@ mod tests {
         // The orphaned rows would be claimed by the next test that recovers runs on this database.
         clear_gauge_rows(&store).await;
         let pool = store.pool_stats().unwrap();
-        assert!(pool.size >= 1 && pool.max == 10, "{pool:?}");
+        // The nodes' 10 connections and BLOK's own 2 (a quarter).
+        assert!(pool.size >= 1 && pool.max == 12, "{pool:?}");
     }
 
     async fn clear_gauge_rows(store: &SqlStore) {

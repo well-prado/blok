@@ -810,10 +810,9 @@ async fn memory_stores(project_dir: &Path) -> Result<ServerStores, BlokError> {
     })
 }
 
-/// Read-write Postgres connections (`BLOK_DB_POOL_MAX`, default 10), shared out between nodes and
-/// BLOK's own journal, leases and queues (a quarter, at least one, in a pool of their own), plus as
-/// many read-only ones for `db.read`: a replica opens up to twice this; small servers (Azure B1ms:
-/// 35) need it lower.
+/// Connections per Postgres pool of the nodes (`BLOK_DB_POOL_MAX`, default 10), read-write and
+/// read-only, plus a quarter of it (at least one) for BLOK's own journal, leases and queues: a
+/// replica opens up to 2.25 times this; small servers (Azure B1ms: 35) need it lower.
 fn db_pool_max() -> Result<u32, BlokError> {
     let Ok(raw) = std::env::var("BLOK_DB_POOL_MAX") else {
         return Ok(10);
