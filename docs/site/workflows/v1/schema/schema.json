@@ -1,0 +1,61 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "schema",
+  "description": "The v1 JSON Schemas, the same files as schemas/v1/ in the repository.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/schemas/v1/:name",
+      "errors": {
+        "not_found": 404,
+        "invalid_json": 500,
+        "too_large": 500,
+        "invalid_condition": 500,
+        "invalid_input": 500
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "file",
+      "node": "render/template@1",
+      "inputs": {
+        "template": "content/schemas.json",
+        "data": {
+          "lb": "{{"
+        }
+      }
+    },
+    {
+      "name": "schemas",
+      "node": "json/parse@1",
+      "inputs": {
+        "text": "${file.text}"
+      }
+    },
+    {
+      "name": "found",
+      "node": "data/filter@1",
+      "inputs": {
+        "items": "${schemas.value}",
+        "where": {
+          "field": "name",
+          "op": "eq",
+          "value": "${request.params.name}"
+        }
+      }
+    },
+    {
+      "fail": "not_found",
+      "message": "There is no such schema.",
+      "if": "${found.count} == 0"
+    }
+  ],
+  "result": "${found.items.0.schema}",
+  "response": {
+    "headers": {
+      "cache-control": "public, max-age=3600"
+    }
+  }
+}
