@@ -2,7 +2,7 @@
 FROM dunglas/frankenphp:1-php8.4-bookworm
 RUN install-php-extensions pdo_pgsql pcntl opcache zip
 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
-WORKDIR /app
+WORKDIR /srv/laravel
 RUN composer create-project --no-interaction --no-progress --prefer-dist laravel/laravel:^13 . \
  && composer require --no-interaction --no-progress laravel/octane \
  && composer install --no-interaction --no-progress --no-dev --optimize-autoloader \

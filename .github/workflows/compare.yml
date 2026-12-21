@@ -12,18 +12,19 @@ permissions:
 
 jobs:
   measure:
-    name: ${{ matrix.contender }}
+    name: Every contender, one after the other on the same machine
     runs-on: ubuntu-latest
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        contender: [blok, nest, laravel, temporal, inngest]
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq wrk jq
-      - run: lscpu | grep -E 'Model name|^CPU\(s\)' && ./bench/compare/run.sh ${{ matrix.contender }}
+      - run: lscpu | grep -E 'Model name|^CPU\(s\)'
+      - run: ./bench/compare/run.sh blok
+      - run: ./bench/compare/run.sh nest
+      - run: ./bench/compare/run.sh laravel
+      - run: ./bench/compare/run.sh temporal
+      - run: ./bench/compare/run.sh inngest
       - if: failure()
         run: cat bench/compare/*.log
