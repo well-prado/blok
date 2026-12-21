@@ -7,7 +7,7 @@ use std::path::Path;
 use blok_domain::BlokError;
 
 use super::build::{self, Job, Step, Tree};
-use super::{PolyHandler, PolyLang, tool};
+use super::{PolyHandler, PolyLang, deps, tool};
 use crate::local_worker::WorkerLaunch;
 
 const RUBY_WORKER: &str = include_str!("shims/ruby_worker.rb");
@@ -19,16 +19,67 @@ const DART_BLOK: &str = include_str!("shims/dart_blok.dart");
 /// Resolves `package:blok` for the worker and every handler it imports.
 const DART_PACKAGES: &str = r#"{"configVersion":2,"packages":[{"name":"blok","rootUri":"../blok","packageUri":"lib/","languageVersion":"3.0"}]}"#;
 
-/// Launch for a language whose worker needs no build step.
-pub(super) fn launch(lang: PolyLang) -> WorkerLaunch {
-    match lang {
-        PolyLang::Php => WorkerLaunch::new(
-            lang.runtime_id(),
-            tool("php"),
-            ["-d", "display_errors=stderr", "-r", PHP_WORKER],
-        ),
-        _ => WorkerLaunch::new(lang.runtime_id(), tool("ruby"), ["-e", RUBY_WORKER]),
+/// Launch for a language whose worker needs no build step. Elixir also receives the handler
+/// paths so every worker compiles them before it answers its first request.
+/// `packages` is the file the worker loads before any handler (Ruby's standalone bundler setup,
+/// PHP's Composer autoloader), when the handlers declare packages (ADR 0042).
+pub(super) fn launch(
+    lang: PolyLang,
+    handlers: &[&PolyHandler],
+    packages: Option<String>,
+) -> Result<WorkerLaunch, BlokError> {
+    if lang == PolyLang::Elixir {
+        // BEAM's default spinning schedulers burn CPU the host and the other workers need (numbers
+        // in ADR 0019); a worker runs each request in its own process (ADR 0025).
+        let mut args: Vec<String> = [
+            "--erl",
+            "+sbwt none +sbwtdcpu none +sbwtdio none",
+            "-e",
+            ELIXIR_WORKER,
+        ]
+        .map(str::to_owned)
+        .into();
+        for handler in handlers {
+            args.push(build::path_str(lang, &handler.path)?);
+        }
+        return Ok(WorkerLaunch::new(lang.runtime_id(), tool("elixir"), args));
     }
+    let mut args: Vec<String> = match lang {
+        PolyLang::Php => ["-d", "display_errors=stderr", "-r", PHP_WORKER, "--"]
+            .map(str::to_owned)
+            .into(),
+        _ => ["-e", RUBY_WORKER].map(str::to_owned).into(),
+    };
+    args.extend(packages);
+    let program = tool(if lang == PolyLang::Php { "php" } else { "ruby" });
+    Ok(WorkerLaunch::new(lang.runtime_id(), program, args))
+}
+
+/// Ruby and PHP: installs the packages the handlers declare from `locks/<slug>/` into
+/// `build_dir` (once per lock: the lock digest is the build's fingerprint, so `serve` in an image
+/// finds them installed and needs no Bundler or Composer), then launches the worker with their
+/// loader.
+pub(super) async fn with_packages(
+    lang: PolyLang,
+    build_dir: &Path,
+    handlers: &[&PolyHandler],
+) -> Result<WorkerLaunch, BlokError> {
+    let Some(plan) = deps::Plan::for_build(lang, build_dir, handlers).await? else {
+        return launch(lang, handlers, None);
+    };
+    let loader = build_dir.join(if lang == PolyLang::Php {
+        deps::php::AUTOLOAD
+    } else {
+        deps::ruby::SETUP
+    });
+    if !build::is_fresh(build_dir, &plan.digest, &loader) {
+        std::fs::create_dir_all(build_dir).map_err(|e| {
+            build::error(lang, "node_build_failed", format!("create build dir: {e}"))
+        })?;
+        plan.apply(build_dir).await?;
+        build::mark_fresh(lang, build_dir, &plan.digest)?;
+    }
+    launch(lang, handlers, Some(build::path_str(lang, &loader)?))
 }
 
 /// The Elixir worker receives the handler paths so it compiles them before it answers its first
