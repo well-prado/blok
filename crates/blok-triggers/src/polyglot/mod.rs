@@ -11,6 +11,7 @@ mod coerce;
 mod compiled;
 mod jvm;
 mod scripted;
+mod types;
 mod workers;
 
 use std::collections::BTreeMap;
@@ -19,7 +20,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use blok_domain::{
-    BlokError, NodeContract, RUNTIME_CSHARP, RUNTIME_DART, RUNTIME_ELIXIR, RUNTIME_GO,
+    BlokError, NodeContract, NodeTypes, RUNTIME_CSHARP, RUNTIME_DART, RUNTIME_ELIXIR, RUNTIME_GO,
     RUNTIME_JAVA, RUNTIME_KOTLIN, RUNTIME_PHP, RUNTIME_RUBY, RUNTIME_RUST, RUNTIME_SWIFT,
 };
 
@@ -27,6 +28,7 @@ use blok_engine::{NodeContext, NodeHandler};
 use serde_json::Value;
 
 use crate::local_worker::WorkerLaunch;
+pub use types::{type_files, types_dir_name};
 pub use workers::PolyglotWorkers;
 
 /// A language served by a polyglot worker.
@@ -148,6 +150,8 @@ pub struct PolyHandler {
     pub lang: PolyLang,
     pub node_id: String,
     pub path: PathBuf,
+    /// The contract's types: a compiled language builds them beside the handler (BLOK-91).
+    pub types: Option<Arc<NodeTypes>>,
 }
 
 /// Finds a polyglot handler file next to `<stem>.contract.json`.

@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use blok_domain::{BlokError, HttpResponse, NodeContract, Workflow, WorkflowShape};
+use blok_domain::{
+    BlokError, HttpResponse, NodeContract, ObjectShape, Shape, Workflow, WorkflowShape,
+};
 use serde_json::{Value, json};
 
 use crate::project::{BlokProjectConfig, cli_io};
@@ -211,25 +213,21 @@ fn page_props(output: Option<Value>, response: &HttpResponse) -> String {
 /// The TypeScript type of a JSON schema: a closed object is exact, so a typo in a field read
 /// is an error in the editor.
 pub(crate) fn ts_type(schema: &Value) -> String {
-    if let Some(values) = schema.get("enum").and_then(Value::as_array) {
-        return union(values.iter().map(Value::to_string));
-    }
-    if let Some(options) = schema
-        .get("anyOf")
-        .or_else(|| schema.get("oneOf"))
-        .and_then(Value::as_array)
-    {
-        return union(options.iter().map(ts_type));
-    }
-    match schema.get("type") {
-        Some(Value::Array(kinds)) => union(
-            kinds
-                .iter()
-                .map(|k| kind(schema, k.as_str().unwrap_or_default())),
-        ),
-        Some(Value::String(k)) => kind(schema, k),
-        _ if schema.get("properties").is_some() => kind(schema, "object"),
-        _ => "unknown".to_owned(),
+    ts_shape(&Shape::of(schema))
+}
+
+/// The TypeScript emitter over the one schema walk every language shares (`Shape`).
+pub(crate) fn ts_shape(shape: &Shape) -> String {
+    match shape {
+        Shape::Any => "unknown".to_owned(),
+        Shape::Null => "null".to_owned(),
+        Shape::Bool => "boolean".to_owned(),
+        Shape::Integer | Shape::Number => "number".to_owned(),
+        Shape::String => "string".to_owned(),
+        Shape::Literals(values) => union(values.iter().map(Value::to_string)),
+        Shape::Array(item) => format!("Array<{}>", ts_shape(item)),
+        Shape::Object(object) => ts_object(object),
+        Shape::Union(options) => union(options.iter().map(ts_shape)),
     }
 }
 
@@ -241,50 +239,21 @@ fn union(types: impl Iterator<Item = String>) -> String {
     types.into_iter().collect::<Vec<_>>().join(" | ")
 }
 
-fn kind(schema: &Value, kind: &str) -> String {
-    match kind {
-        "string" => "string".to_owned(),
-        "integer" | "number" => "number".to_owned(),
-        "boolean" => "boolean".to_owned(),
-        "null" => "null".to_owned(),
-        "array" => format!(
-            "Array<{}>",
-            schema.get("items").map_or("unknown".to_owned(), ts_type)
-        ),
-        "object" => object(schema),
-        _ => "unknown".to_owned(),
-    }
-}
-
-fn object(schema: &Value) -> String {
-    let required: BTreeSet<&str> = schema
-        .get("required")
-        .and_then(Value::as_array)
-        .map(|names| names.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
-    let mut fields: Vec<String> = schema
-        .get("properties")
-        .and_then(Value::as_object)
-        .map(|props| {
-            props
-                .iter()
-                .map(|(name, field)| {
-                    let key = if identifier(name) {
-                        name.clone()
-                    } else {
-                        Value::from(name.as_str()).to_string()
-                    };
-                    let optional = if required.contains(name.as_str()) {
-                        ""
-                    } else {
-                        "?"
-                    };
-                    format!("{key}{optional}: {}", ts_type(field))
-                })
-                .collect()
+fn ts_object(object: &ObjectShape) -> String {
+    let mut fields: Vec<String> = object
+        .fields
+        .iter()
+        .map(|field| {
+            let key = if identifier(&field.name) {
+                field.name.clone()
+            } else {
+                Value::from(field.name.as_str()).to_string()
+            };
+            let optional = if field.required { "" } else { "?" };
+            format!("{key}{optional}: {}", ts_shape(&field.shape))
         })
-        .unwrap_or_default();
-    if schema.get("additionalProperties") != Some(&Value::Bool(false)) {
+        .collect();
+    if object.open {
         fields.push("[key: string]: unknown".to_owned());
     }
     if fields.is_empty() {

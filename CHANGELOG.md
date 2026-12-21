@@ -47,6 +47,18 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   the worker, nothing to install; `blokctl new node` starters use it, and handlers written the older
   way keep working.
 
+- **Every polyglot handler is typed by its contract (BLOK-91).** From the same schema walk as
+  `.blok/node.d.ts`, `blokctl check` writes each node's input, output, error codes and connections
+  to `.blok/types/<lang>/<domain>/<name>_v<major>/`, and a compiled worker (`blokctl build`, `dev`,
+  the `deploy init` image stages) builds them beside the handler, so a handler that reads a field
+  its contract does not have fails the build with the compiler's message on its own file. Go
+  (`func Execute(input Input, ctx map[string]any) (Output, error)`, `Fail(ErrX, msg)`) and Java
+  (`static Output execute(Input input, Map<String, Object> ctx)`, `ErrorCode.X.fail(msg)`) take the
+  typed signature or the map one; Kotlin, C# and Swift decode with `Input.from(input)` and Dart with
+  `Input.fromJson(input)` (importing `.blok/types/dart/<node>/types.dart`); PHP, Ruby and Elixir get
+  PHPStan array shapes, RBS and typespecs. A handler that already declares an `Input` of its own
+  builds as before.
+
 ### Changed
 
 - **GitHub CI runs a handler in all 13 languages.** A new `Polyglot Workers E2E` job of Rust Core

@@ -7,7 +7,7 @@ use std::path::Path;
 use blok_domain::BlokError;
 
 use super::build::{self, Job, Step, Tree, path_str, quoted, read_handler};
-use super::{PolyHandler, PolyLang, set_package, tool};
+use super::{PolyHandler, PolyLang, set_package, tool, types};
 use crate::local_worker::WorkerLaunch;
 
 const GO_MAIN: &str = include_str!("shims/go_main.go");
@@ -49,12 +49,27 @@ pub(super) async fn go(
     let mut imports = String::new();
     let mut registry = String::new();
     for (i, handler) in handlers.iter().enumerate() {
-        let source = set_package(&read_handler(handler)?, &format!("package h{i}"));
-        tree.handler_copy(format!("handlers/h{i}/handler.go"), source, &handler.path);
-        let _ = writeln!(imports, "\th{i} \"blokworker/handlers/h{i}\"");
+        let source = read_handler(handler)?;
+        let package = format!("h{i}");
+        if let Some(types) = types::for_build(handler, &source) {
+            for (name, text) in types::type_files(lang, types, Some(&package)) {
+                tree.file(format!("handlers/{package}/{name}"), text);
+            }
+        }
+        tree.file(
+            format!("handlers/{package}/blok_entry.go"),
+            types::go_entry(&package),
+        );
+        let source = set_package(&source, &format!("package {package}"));
+        tree.handler_copy(
+            format!("handlers/{package}/handler.go"),
+            source,
+            &handler.path,
+        );
+        let _ = writeln!(imports, "\t{package} \"blokworker/handlers/{package}\"");
         let _ = writeln!(
             registry,
-            "\t{}: h{i}.Execute,",
+            "\t{}: {package}.BlokExecute,",
             quoted(&path_str(lang, &handler.path)?)
         );
     }
@@ -139,6 +154,11 @@ pub(super) async fn swift(
     let mut registry = String::new();
     for (i, handler) in handlers.iter().enumerate() {
         let source = read_handler(handler)?;
+        if let Some(types) = types::for_build(handler, &source) {
+            for (name, text) in types::type_files(lang, types, None) {
+                tree.file(format!("Handlers/H{i}/{name}"), text);
+            }
+        }
         let source = if source.contains("public func execute(") {
             source
         } else {
@@ -209,7 +229,13 @@ pub(super) async fn csharp(
     let mut tree = Tree::default();
     let mut registry = String::new();
     for (i, handler) in handlers.iter().enumerate() {
-        let source = csharp_namespace(&read_handler(handler)?, &format!("H{i}"));
+        let source = read_handler(handler)?;
+        if let Some(types) = types::for_build(handler, &source) {
+            for (name, text) in types::type_files(lang, types, Some(&format!("H{i}"))) {
+                tree.file(format!("Handlers/H{i}/{name}"), text);
+            }
+        }
+        let source = csharp_namespace(&source, &format!("H{i}"));
         tree.handler_copy(format!("Handlers/H{i}/Handler.cs"), source, &handler.path);
         let _ = writeln!(
             registry,

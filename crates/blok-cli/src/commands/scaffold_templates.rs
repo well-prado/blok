@@ -71,6 +71,9 @@ const GO: &str =
 // Standard library plus the worker's own `blok` package; the package clause is rewritten at build time.
 // Database (effects [\"db\"]): res, err := blok.Sql(ctx, \"SELECT ... $1\", v); res.Rows
 // Business errors: return nil, blok.NewError(\"declared_code\", \"message\")
+// Typed from the contract (BLOK-91): `func Execute(input Input, ctx map[string]any) (Output, error)`
+// with Input, Output, ErrorCode constants and Fail(code, message) built beside this file
+// (see .blok/types/go/ after `blokctl check`).
 package handler
 
 import \"blokworker/blok\"
@@ -99,6 +102,7 @@ const SWIFT: &str =
 import Blok
 import Foundation
 
+// Typed from the contract (BLOK-91): `try Input.from(input)` and `try Output(..).toMap()` (see .blok/types/swift/).
 func execute(_ input: [String: Any], _ ctx: [String: Any]) throws -> Any {
     _ = Ctx(ctx) // stepKey, attempt, stepStarts, connections, traceparent
     return [\"ok\": true, \"echo\": input]
@@ -114,6 +118,8 @@ import blok.BlokError;
 import java.util.Map;
 
 final class {CLS} {
+    // Typed from the contract (BLOK-91): `static Output execute(Input input, Map<String, Object> ctx)`,
+    // with the Input and Output records and ErrorCode.X.fail(message) (see .blok/types/java/).
     static Object execute(Map<String, Object> input, Map<String, Object> ctx) {
         Blok.ctx(ctx); // stepKey(), attempt(), stepStarts(), connections(), traceparent()
         return Map.of(\"ok\", true, \"echo\", input);
@@ -128,6 +134,7 @@ const KOTLIN: &str =
 import blok.Blok
 import blok.BlokError
 
+// Typed from the contract (BLOK-91): `Input.from(input)` and `Output(..).toMap()` (see .blok/types/kotlin/).
 fun execute(input: Map<String, Any?>, ctx: Map<String, Any?>): Any? {
     Blok.ctx(ctx) // stepKey(), attempt(), stepStarts(), connections(), traceparent()
     return mapOf(\"ok\" to true, \"echo\" to input)
@@ -143,6 +150,7 @@ using System.Text.Json.Nodes;
 
 public static class {CLS}
 {
+    // Typed from the contract (BLOK-91): `Input.From(input)`, and return an Output record (see .blok/types/csharp/).
     public static object Execute(JsonObject input, JsonObject ctx)
     {
         _ = BlokCtx.Of(ctx); // StepKey, Attempt, StepStarts, Connections, Traceparent
@@ -157,6 +165,8 @@ const DART: &str =
 // Business errors: throw BlokError('declared_code', 'message');
 import 'package:blok/blok.dart';
 
+// Typed from the contract (BLOK-91): import '<path to>/.blok/types/dart/<node>/types.dart', then
+// `Input.fromJson(input)` and `Output(..).toJson()`.
 Map<String, Object?> execute(Map<String, dynamic> input, Map<String, dynamic> ctx) {
   Ctx(ctx); // stepKey, attempt, stepStarts, connections, traceparent
   return {'ok': true, 'echo': input};
