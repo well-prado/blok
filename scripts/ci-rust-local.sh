@@ -130,5 +130,13 @@ if command -v java >/dev/null 2>&1; then
 fi
 scripts/verify-kani.sh
 
+# ACME against Pebble (CLOUD-43): opt in with BLOK_CI_PEBBLE=1 (needs Docker or Go, and the
+# ports 5001, 5002, 14000 and 15000 free).
+if [[ "${BLOK_CI_PEBBLE:-0}" == "1" ]]; then
+  BLOK_CI_OFFLINE_FLAG="$OFFLINE_FLAG" scripts/edge-pebble-test.sh
+else
+  echo "    ACME against Pebble skipped (BLOK_CI_PEBBLE=1 runs scripts/edge-pebble-test.sh)."
+fi
+
 echo ""
 echo "ALL BLOK 3 RUST CORE LOCAL CI GATES PASSED 100%!"

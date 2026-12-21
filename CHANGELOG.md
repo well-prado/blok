@@ -38,6 +38,25 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **`blok-router` issues and renews certificates with ACME (CLOUD-43, plan P1-4).**
+  `blok_router::acme::AcmeManager` keeps one certificate per configured hostname set from any
+  RFC 8555 CA (`AcmeConfig`: directory URL, contact, store directory, domains, challenge kind,
+  extra CA roots, backoff). HTTP-01 is answered by the proxy on the plain listener
+  (`/.well-known/acme-challenge/<token>`, before routing; other tokens still reach the app) and
+  TLS-ALPN-01 by the TLS resolver (ALPN `acme-tls/1` gets a self-signed certificate with the
+  `acmeIdentifier` extension and the connection is closed after the handshake), both through a
+  `ChallengeStore` trait (`MemoryChallenges` for one process). Certificates are renewed two thirds
+  into their lifetime (or now, with `force_renewal`), a failed order is retried with exponential
+  backoff and reported in `status()` (names, validity, renewal time, last error), and a new
+  certificate is checked, written to the `CertStore` and fsynced before `TlsCerts::replace` swaps it
+  in without a restart; open connections keep theirs. The store (`account.key.pem`, one
+  `certs/<name>.json` per certificate, `0600` files in `0700` directories) is written with a
+  temporary file, fsync, rename and a directory fsync, so `kill -9` loses nothing and a restart
+  serves from disk at once. Tested against Pebble with `scripts/edge-pebble-test.sh` (Docker, or Go
+  without it; `BLOK_CI_PEBBLE=1` runs it in `scripts/ci-rust-local.sh`). New crates:
+  `instant-acme` (Apache-2.0) and `rcgen` (MIT OR Apache-2.0) with their dependencies `pem`,
+  `yasna`, `time`, `async-trait` and `httpdate` (MIT, or MIT OR Apache-2.0), all on the `ring` provider;
+  `hyper-rustls` and `webpki-roots` were already in the lock file.
 - **`blok-router` terminates TLS, choosing the certificate by SNI (CLOUD-42, plan P1-3).**
   `serve_tls` serves the proxy over `rustls` (TLS 1.3 and 1.2, ring provider) with ALPN `h2` then
   `http/1.1`, and requests go upstream with `X-Forwarded-Proto: https`. Many hostnames share one

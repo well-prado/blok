@@ -16,6 +16,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
 
+use crate::acme::{ACME_CHALLENGE_PATH, ACME_TLS_ALPN};
 use crate::error::CertError;
 use crate::proxy::{BoxError, Proxy, ProxyBody, Scheme};
 use crate::table::normalize_host;
@@ -23,8 +24,6 @@ use crate::tls::TlsCerts;
 
 /// Longest wait for a client to finish its TLS handshake.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
-/// Where ACME HTTP-01 challenges are fetched; never redirected to `https`.
-const ACME_CHALLENGE: &str = "/.well-known/acme-challenge/";
 
 /// Serves `proxy` on `listener` until the task is dropped.
 pub async fn serve(listener: TcpListener, proxy: Proxy) {
@@ -120,6 +119,10 @@ pub async fn serve_tls_until(
 
 async fn handshake(acceptor: TlsAcceptor, stream: TcpStream, peer: SocketAddr, proxy: Proxy) {
     match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
+        // A TLS-ALPN-01 validator only checks the certificate, then closes (RFC 8737).
+        Ok(Ok(tls)) if tls.get_ref().1.alpn_protocol() == Some(ACME_TLS_ALPN) => {
+            tracing::debug!(%peer, "answered a TLS-ALPN-01 challenge");
+        }
         Ok(Ok(tls)) => serve_http(tls, peer, proxy, Scheme::Tls).await,
         Ok(Err(err)) => tracing::debug!(%peer, error = %err, "TLS handshake failed"),
         Err(_) => tracing::debug!(%peer, "TLS handshake timed out"),
@@ -167,7 +170,7 @@ pub async fn serve_redirect(listener: TcpListener, proxy: Proxy, https_port: u16
 /// which the proxy answers 400).
 fn https_target<B>(req: &Request<B>, https_port: u16) -> Option<String> {
     let path = req.uri().path_and_query().map_or("/", |p| p.as_str());
-    if path.starts_with(ACME_CHALLENGE) {
+    if path.starts_with(ACME_CHALLENGE_PATH) {
         return None;
     }
     let host = req
