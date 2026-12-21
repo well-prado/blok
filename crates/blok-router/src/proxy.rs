@@ -31,7 +31,8 @@ pub type ProxyBody = BoxBody<Bytes, BoxError>;
 /// How the proxy talks to clients and upstreams.
 #[derive(Debug, Clone)]
 pub struct ProxyConfig {
-    /// `X-Forwarded-Proto` sent upstream: `http` here, `https` once TLS terminates in front (P1-3).
+    /// `X-Forwarded-Proto` sent upstream for requests on a plain listener (`http`, or `https` when
+    /// TLS terminates in front of the router); the TLS listener always sends `https`.
     pub scheme: String,
     /// Longest wait to open a connection to an upstream.
     pub connect_timeout: Duration,
@@ -57,6 +58,15 @@ impl Default for ProxyConfig {
             trusted_proxies: Vec::new(),
         }
     }
+}
+
+/// The listener a request came in on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Scheme {
+    /// Plain HTTP: `X-Forwarded-Proto` is [`ProxyConfig::scheme`].
+    Plain,
+    /// Terminated TLS: `X-Forwarded-Proto: https`.
+    Tls,
 }
 
 /// The reverse proxy. Cheap to clone; every clone shares the table, the pool and health.
@@ -104,11 +114,17 @@ impl Proxy {
         self.inner.routes.load_full()
     }
 
-    /// Answers one request from `peer`.
-    pub async fn handle(
+    /// Answers one request from `peer` on a plain listener.
+    pub async fn handle(&self, req: Request<Incoming>, peer: SocketAddr) -> Response<ProxyBody> {
+        self.handle_as(req, peer, Scheme::Plain).await
+    }
+
+    /// Answers one request from `peer` that arrived on `scheme`'s listener.
+    pub(crate) async fn handle_as(
         &self,
         mut req: Request<Incoming>,
         peer: SocketAddr,
+        scheme: Scheme,
     ) -> Response<ProxyBody> {
         let Some(host) = request_host(&req) else {
             return plain(StatusCode::BAD_REQUEST, "missing Host");
@@ -135,7 +151,10 @@ impl Proxy {
         let fwd = Forwarded {
             peer: peer.ip(),
             trusted: self.inner.config.trusted_proxies.contains(&peer.ip()),
-            proto: &self.inner.config.scheme,
+            proto: match scheme {
+                Scheme::Plain => &self.inner.config.scheme,
+                Scheme::Tls => "https",
+            },
             host: &host,
         };
         let upgrade_value = upgrade.as_ref().map(|(value, _)| value.clone());
