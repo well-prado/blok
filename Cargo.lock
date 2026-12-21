@@ -306,6 +306,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "blok-cloud-core"
+version = "3.0.0-beta.10"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "blok-domain"
 version = "3.0.0-beta.10"
 dependencies = [

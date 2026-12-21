@@ -20,6 +20,7 @@ members = [
     "crates/blok-macros",
     "crates/blok-lower",
     "crates/blok",
+    "crates/blok-cloud-core",
 ]
 
 [workspace.package]
