@@ -2,8 +2,10 @@
 //!
 //! 1. Starts `blokctl serve --workers` of the control-plane folder on a free loopback port with
 //!    `DATABASE_URL=<db>`, and waits for its `/ready`.
-//! 2. Signs in to it with the operator's API token (`--token` or `BLOK_CLOUD_TOKEN`, made on the
-//!    Tokens page of a panel on that same database).
+//! 2. On an empty database (a new install), makes the owner's account (`--email`) and a one-day API
+//!    token; the install's `root-key` and `jwt` secrets are made too when the folder has none
+//!    ([`secrets`]). On a database in use, signs in with `--token` (or `BLOK_CLOUD_TOKEN`), or with
+//!    `--email` and `BLOK_CLOUD_OWNER_PASSWORD`.
 //! 3. Creates the first host (`POST /v1/hosts`, every role) and waits until it is `ready`.
 //! 4. Deploys the control plane itself there as a hosts app (`POST /v1/host-apps`, then
 //!    `POST /v1/host-apps/:app/deploys { image }`) and waits until `GET /v1/host-apps/:app`
@@ -20,9 +22,12 @@ use std::time::{Duration, Instant};
 use blok_domain::BlokError;
 use serde_json::{Value, json};
 
+use self::secrets::Secrets;
 use super::cloud_api::{Api, cloud_error};
 use super::cloud_hosts::{HostAdd, add_host, segment};
 use crate::project::cli_io;
+
+mod secrets;
 
 /// The control plane's image when `--image` is not given.
 pub const DEFAULT_IMAGE: &str = "ghcr.io/well-prado/blok-cloud:latest";
@@ -35,6 +40,17 @@ const POLL: Duration = Duration::from_secs(3);
 /// How long the local serve gets to drain after `SIGTERM` before it is killed.
 const DRAIN: Duration = Duration::from_secs(30);
 
+/// Who runs the bootstrap: an API token, or the owner's account (made on a new install).
+#[derive(Clone)]
+pub enum Operator {
+    Token(String),
+    Owner {
+        email: String,
+        /// `BLOK_CLOUD_OWNER_PASSWORD`; without it a new install's owner gets a random one.
+        password: Option<String>,
+    },
+}
+
 /// `blokctl cloud bootstrap`.
 #[derive(Clone)]
 pub struct Bootstrap {
@@ -44,7 +60,7 @@ pub struct Bootstrap {
     pub ssh_key: PathBuf,
     pub control_plane: PathBuf,
     pub image: String,
-    pub token: String,
+    pub operator: Operator,
     pub app: String,
 }
 
@@ -71,17 +87,50 @@ pub fn parse_target(target: &str) -> Result<(String, String), BlokError> {
     Ok((user.to_owned(), address.to_owned()))
 }
 
-/// The token: `--token`, else `BLOK_CLOUD_TOKEN`.
-pub fn token(explicit: Option<String>) -> Result<String, BlokError> {
-    explicit
-        .or_else(|| std::env::var("BLOK_CLOUD_TOKEN").ok())
-        .map(|t| t.trim().to_owned())
-        .filter(|t| !t.is_empty())
-        .ok_or_else(|| {
-            cloud_error("bootstrap needs an operator API token").with_remediation(
-                "make one on the Tokens page of a panel on the same database, then pass --token or set BLOK_CLOUD_TOKEN",
+/// `--token` (else `BLOK_CLOUD_TOKEN`), or the owner's `--email`.
+pub fn operator(token: Option<String>, email: Option<String>) -> Result<Operator, BlokError> {
+    let set = |v: String| Some(v.trim().to_owned()).filter(|v| !v.is_empty());
+    let var = |name: &str| std::env::var(name).ok();
+    if let Some(token) = token.or_else(|| var("BLOK_CLOUD_TOKEN")).and_then(set) {
+        return Ok(Operator::Token(token));
+    }
+    let Some(email) = email.and_then(set) else {
+        return Err(cloud_error("bootstrap needs an operator").with_remediation(
+            "a new install: pass --email, the owner's account to make. A database in use: pass --token (or set BLOK_CLOUD_TOKEN) with an API token from its panel",
+        ));
+    };
+    Ok(Operator::Owner {
+        email,
+        password: var("BLOK_CLOUD_OWNER_PASSWORD").filter(|p| !p.is_empty()),
+    })
+}
+
+/// The API token the bootstrap works with, on a control plane that `first_run` says is new or not.
+pub async fn sign_in(url: &str, operator: &Operator, first_run: bool) -> Result<String, BlokError> {
+    let (email, password) = match operator {
+        Operator::Token(token) => return Ok(token.clone()),
+        Operator::Owner { email, password } => (email, password),
+    };
+    if !first_run {
+        let password = password.as_ref().ok_or_else(|| {
+            cloud_error("this database already has an owner").with_remediation(
+                "set BLOK_CLOUD_OWNER_PASSWORD to sign in as --email, or pass --token",
             )
-        })
+        })?;
+        let owner = json!({ "email": email, "password": password });
+        return Api::operator_token(url, "/auth/login", &owner).await;
+    }
+    let made = match password {
+        Some(password) => password.clone(),
+        None => secrets::random()?,
+    };
+    let owner = json!({ "email": email, "password": made });
+    let token = Api::operator_token(url, "/auth/signup", &owner).await?;
+    eprintln!("Made the owner's account {email}.");
+    if password.is_none() {
+        eprintln!("Its password, shown only now: {made}");
+    }
+    Ok(token)
 }
 
 /// The database: `--db`, else `DATABASE_URL`; only Postgres (the instance on the host shares it).
@@ -112,15 +161,33 @@ pub fn first_host(opts: &Bootstrap) -> Result<HostAdd, BlokError> {
     })
 }
 
-/// The body of `POST /v1/host-apps` for the control plane itself: one instance, the shared
-/// database in its environment.
-pub fn self_app_body(app: &str, db: &str) -> Value {
-    json!({
-        "name": app,
-        "instances_min": 1,
-        "instances_max": 1,
-        "env": { "DATABASE_URL": db },
-    })
+/// Settings of the control plane the instance on the host gets too, when set here.
+const FORWARDED: [&str; 4] = [
+    "BLOK_PUBLIC_URL",
+    "BLOK_CLOUD_ACME_EMAIL",
+    "BLOK_CLOUD_ACME_DIRECTORY",
+    "BLOK_CLOUD_AGENT_RELEASE",
+];
+
+/// The body of `POST /v1/host-apps` for the control plane itself: one instance, with the shared
+/// database, the install's secrets and the settings `var` answers in its environment.
+pub fn self_app_body(
+    app: &str,
+    db: &str,
+    secrets: &Secrets,
+    var: impl Fn(&str) -> Option<String>,
+) -> Value {
+    let mut env = serde_json::Map::new();
+    env.insert("DATABASE_URL".into(), db.into());
+    for (name, value) in secrets.env() {
+        env.insert(name.into(), value.into());
+    }
+    for name in FORWARDED {
+        if let Some(value) = var(name).filter(|v| !v.is_empty()) {
+            env.insert(name.into(), value.into());
+        }
+    }
+    json!({ "name": app, "instances_min": 1, "instances_max": 1, "env": env })
 }
 
 /// A free loopback port.
@@ -134,13 +201,14 @@ pub fn free_port() -> Result<u16, BlokError> {
     Ok(port)
 }
 
-/// `blokctl serve --workers --port <port>` in the control-plane folder, with `DATABASE_URL`, in a
-/// process group of its own, its output in `log`.
+/// `blokctl serve --workers --port <port>` in the control-plane folder, with `DATABASE_URL` and the
+/// install's secrets, in a process group of its own, its output in `log`.
 pub fn serve_command(
     exe: &Path,
     dir: &Path,
     port: u16,
     db: &str,
+    secrets: &Secrets,
     log: &Path,
 ) -> Result<tokio::process::Command, BlokError> {
     let out =
@@ -152,6 +220,7 @@ pub fn serve_command(
     cmd.args(["serve", "--workers", "--port", &port.to_string()])
         .current_dir(dir)
         .env("DATABASE_URL", db)
+        .envs(secrets.env())
         .stdin(Stdio::null())
         .stdout(out)
         .stderr(err)
@@ -237,6 +306,7 @@ pub fn app_healthy(app: &Value) -> Result<Option<String>, BlokError> {
 pub async fn hand_over(
     api: &mut Api,
     opts: &Bootstrap,
+    secrets: &Secrets,
     timing: [(Duration, Duration); 2],
 ) -> Result<String, BlokError> {
     let host = add_host(api, &first_host(opts)?).await?;
@@ -250,7 +320,7 @@ pub async fn hand_over(
     let app = segment(&opts.app)?;
     api.post(
         "/v1/host-apps",
-        &self_app_body(app, &opts.db),
+        &self_app_body(app, &opts.db, secrets, |name| std::env::var(name).ok()),
         "create the control plane's app",
     )
     .await?;
@@ -281,18 +351,23 @@ pub async fn cmd_cloud_bootstrap(opts: &Bootstrap) -> Result<String, BlokError> 
         )));
     }
     let exe = std::env::current_exe().map_err(|e| cli_io("find blokctl", &e))?;
+    let secrets = Secrets::load_or_make(&opts.control_plane)?;
     let port = free_port()?;
     let log = std::env::temp_dir().join(format!("blok-cloud-bootstrap-{port}.log"));
-    let mut cmd = serve_command(&exe, &opts.control_plane, port, &opts.db, &log)?;
+    let mut cmd = serve_command(&exe, &opts.control_plane, port, &opts.db, &secrets, &log)?;
     let child = cmd.spawn().map_err(|e| cli_io("start blokctl serve", &e))?;
     let url = format!("http://127.0.0.1:{port}");
     eprintln!("Local control plane on {url} (log: {})", log.display());
     let result = async {
         wait_ready(&url, READY_TIMEOUT).await?;
-        let mut api = Api::with_token(&url, &opts.token).await?;
+        let first_run = Api::is_first_run(&url).await?;
+        secrets.keep(&opts.control_plane, first_run)?;
+        let token = sign_in(&url, &opts.operator, first_run).await?;
+        let mut api = Api::with_token(&url, &token).await?;
         hand_over(
             &mut api,
             opts,
+            &secrets,
             [(HOST_TIMEOUT, POLL), (HEALTHY_TIMEOUT, POLL)],
         )
         .await

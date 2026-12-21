@@ -385,6 +385,43 @@ impl Api {
         Ok(Self { http, session })
     }
 
+    /// A one-day API token of the person who signs in with `credentials` (`{ email, password }`) at
+    /// `path`: `/auth/signup` makes an install's owner, `/auth/login` signs in someone who exists.
+    pub async fn operator_token(
+        url: &str,
+        path: &str,
+        credentials: &Value,
+    ) -> Result<String, BlokError> {
+        let http = http_client()?;
+        let unreachable = |e: reqwest::Error| cloud_error(format!("reach {url}: {e}"));
+        let request = http.post(format!("{url}{path}")).json(credentials);
+        let session = request.send().await.map_err(unreachable)?;
+        let session = read_json(session, "sign the owner in").await?;
+        let made = http
+            .post(format!("{url}/v1/tokens"))
+            .bearer_auth(session["token"].as_str().unwrap_or_default())
+            .json(&json!({ "name": "blokctl cloud bootstrap", "expires_in_days": 1 }))
+            .send()
+            .await
+            .map_err(unreachable)?;
+        let made = read_json(made, "make the bootstrap's API token").await?;
+        made["token"]
+            .as_str()
+            .map(ToOwned::to_owned)
+            .ok_or_else(|| cloud_error("the control plane answered no API token"))
+    }
+
+    /// Whether the control plane at `url` has no account yet.
+    pub async fn is_first_run(url: &str) -> Result<bool, BlokError> {
+        let response = http_client()?
+            .get(format!("{url}/auth/signup"))
+            .send()
+            .await
+            .map_err(|e| cloud_error(format!("reach {url}: {e}")))?;
+        let status = read_json(response, "ask whether the install is new").await?;
+        Ok(status["first_run"].as_bool().unwrap_or(false))
+    }
+
     async fn fresh(&mut self) -> Result<(), BlokError> {
         if self.session.expires_at > now_secs() + REFRESH_MARGIN_SECS {
             return Ok(());

@@ -43,6 +43,9 @@ fn answer(method: &Method, path: &str, body: &Value, hit: usize) -> Value {
             json!({ "name": "blok-cloud", "url": "https://cloud.example.com",
             "instances": [{ "id": "ins_1", "state": if hit < 2 { "starting" } else { "healthy" } }] })
         }
+        ("GET", "/auth/signup") => json!({ "open": true, "first_run": true, "mode": "closed" }),
+        ("POST", "/auth/signup" | "/auth/login") => json!({ "token": "acc_owner" }),
+        ("POST", "/v1/tokens") => json!({ "token": "bkc_made" }),
         ("PATCH", _) => body.clone(),
         ("GET", "/ready") => json!({ "ready": true }),
         _ => json!({ "ok": true }),
