@@ -53,10 +53,12 @@ The project's manifest at its root: its name, the BLOK release it is on, its run
 | `observability.alerts.ignoreCodes` | array of string |  | Error codes that are answers of the business (card_declined), left out of the error rate. |
 | `observability.alerts.severity` | map of string |  | Another severity for a rule, by its name (BlokStepRetries). |
 | `observability.dashboardsBackend` | `"grafana"` \| `"blok"` |  | Where the dashboards module writes the BLOK overview: grafana (observability/grafana/, the default) or blok (dashboards/blok-overview.json, drawn by Studio). |
+| `observability.loggingBackend` | `"stderr"` \| `"blok"` |  | Where the logging module's lines go: stderr (the default) or blok (also kept and indexed in .blok/observability/logs, searched in Studio). |
 | `observability.metrics` | array of object |  | The app's own gauges on GET /metrics (with the metrics module), read at each scrape. |
 | `observability.metrics[].help` | string |  | What the metric counts. |
 | `observability.metrics[].name` | string | yes | The metric's name (payments_unknown), never starting with blok_. Pattern: `^[a-z_][a-z0-9_]*$`. |
 | `observability.metrics[].query` | string | yes | The file in queries/ without .sql (ops/unknown-payments); it takes no :parameter. |
+| `observability.metricsBackend` | `"prometheus"` \| `"blok"` |  | Who keeps the metrics module's series: prometheus (a scraper of /metrics, the default) or blok (the app scrapes itself into .blok/observability/metrics, for Studio's dashboards and BLOK's alert rules). |
 | `observability.modules` | array of string |  | The modules added: metrics, logging, tracing, alerting, dashboards. |
 | `observability.otlpEndpoint` | string |  | Where traces go (OTEL_EXPORTER_OTLP_ENDPOINT wins). |
 | `observability.stackTier` | `"lite"` \| `"full"` |  | The tier of the stack module. |
