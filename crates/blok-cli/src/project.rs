@@ -19,11 +19,17 @@ pub struct ProjectObservabilityConfig {
     pub stack_tier: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub otlp_endpoint: Option<String>,
+    /// Where the `dashboards` module's dashboards go: `grafana` (absent) or `blok` (Studio).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dashboards_backend: Option<String>,
 }
 
 impl ProjectObservabilityConfig {
     pub fn is_empty(&self) -> bool {
-        self.modules.is_empty() && self.stack_tier.is_none() && self.otlp_endpoint.is_none()
+        self.modules.is_empty()
+            && self.stack_tier.is_none()
+            && self.otlp_endpoint.is_none()
+            && self.dashboards_backend.is_none()
     }
 
     pub fn has(&self, module_id: &str) -> bool {
@@ -843,6 +849,14 @@ pub fn write_dynamic_workflow_schema(
     let text = serde_json::to_string_pretty(&schema)
         .map_err(|e| BlokError::unexpected(e.to_string(), "cli.schema"))?;
     std::fs::write(&out_path, format!("{text}\n")).map_err(|e| cli_io("write schema", &e))?;
+    // `dashboards/<name>.json` names it in `$schema` (Studio's dashboards, CLOUD-12).
+    let dashboard = serde_json::to_string_pretty(&blok_domain::schemas::dashboard_v1())
+        .map_err(|e| BlokError::unexpected(e.to_string(), "cli.schema"))?;
+    std::fs::write(
+        out_dir.join("dashboard.schema.json"),
+        format!("{dashboard}\n"),
+    )
+    .map_err(|e| cli_io("write dashboard schema", &e))?;
     crate::workflow_types::write_workflow_types(project_dir, contracts)?;
     crate::node_types::write_node_types(project_dir, contracts)?;
     Ok(out_path)

@@ -1,0 +1,291 @@
+{
+  "$id": "https://raw.githubusercontent.com/well-prado/blok/main/schemas/v1/dashboard.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A dashboard Studio draws without Grafana: panels on a 24-column grid, each with PromQL queries on the app's metrics (the Prometheus HTTP API under /__blok/api/metrics), a search of its logs or a list of its runs. blokctl obs add dashboards --backend blok writes the BLOK overview; blokctl obs import-grafana converts a Grafana dashboard.",
+  "properties": {
+    "$schema": {
+      "description": "The schema this file follows, for editors: the published URL of this schema or a path to a copy (a workflow uses .blok/project-workflow.schema.json, which blokctl writes). BLOK ignores the value.",
+      "type": "string"
+    },
+    "description": {
+      "description": "What the dashboard is for.",
+      "type": "string"
+    },
+    "panels": {
+      "description": "The panels.",
+      "items": {
+        "additionalProperties": false,
+        "description": "One panel.",
+        "properties": {
+          "content": {
+            "description": "A text panel's markdown.",
+            "type": "string"
+          },
+          "decimals": {
+            "description": "Decimals shown.",
+            "maximum": 10,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "description": {
+            "description": "Shown under the title.",
+            "type": "string"
+          },
+          "grid": {
+            "additionalProperties": false,
+            "description": "The panel's place on the 24-column grid; a row is 30px high.",
+            "properties": {
+              "h": {
+                "description": "Rows high.",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "w": {
+                "description": "Columns wide.",
+                "maximum": 24,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "x": {
+                "description": "First column.",
+                "maximum": 23,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "y": {
+                "description": "First row.",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "w",
+              "h"
+            ],
+            "type": "object"
+          },
+          "id": {
+            "description": "Unique in the dashboard.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "max": {
+            "description": "A gauge's highest value.",
+            "type": "number"
+          },
+          "min": {
+            "description": "A gauge's lowest value.",
+            "type": "number"
+          },
+          "noValue": {
+            "description": "Shown when a query returns no series (0 for a count).",
+            "type": "string"
+          },
+          "options": {
+            "additionalProperties": false,
+            "description": "Filters of a logs or runs panel.",
+            "properties": {
+              "app": {
+                "description": "Logs: only this app.",
+                "type": "string"
+              },
+              "level": {
+                "description": "Logs: only this level (error, warn, info, debug).",
+                "type": "string"
+              },
+              "limit": {
+                "description": "Lines or runs shown (50 when absent).",
+                "maximum": 1000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "status": {
+                "description": "Runs: only this status.",
+                "type": "string"
+              },
+              "workflow": {
+                "description": "Runs: only this workflow.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "queries": {
+            "description": "PromQL queries of a metric panel; a logs panel's first query is its search text.",
+            "items": {
+              "additionalProperties": false,
+              "description": "One query.",
+              "properties": {
+                "expr": {
+                  "description": "PromQL (the subset the metrics backend answers; anything else shows the backend's unsupported_query error in the panel), or a logs panel's search text.",
+                  "type": "string"
+                },
+                "legend": {
+                  "description": "Names each series from its labels: {{workflow}} {{status}}.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "expr"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "thresholds": {
+            "description": "Colors by value: a value takes the color of the highest step at or below it.",
+            "items": {
+              "additionalProperties": false,
+              "description": "One step.",
+              "properties": {
+                "color": {
+                  "description": "A CSS color or a Grafana color name (green, red, dark-red).",
+                  "type": "string"
+                },
+                "value": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Where the step starts; null for the base step."
+                }
+              },
+              "required": [
+                "value",
+                "color"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "title": {
+            "description": "The panel's title.",
+            "type": "string"
+          },
+          "type": {
+            "description": "timeseries: lines over the range; stat, gauge, bar and table: each series' value at the end of the range; logs: a search of the app's logs; runs: the app's latest runs; text: content alone.",
+            "enum": [
+              "timeseries",
+              "stat",
+              "gauge",
+              "table",
+              "bar",
+              "logs",
+              "runs",
+              "text"
+            ],
+            "type": "string"
+          },
+          "unit": {
+            "description": "The values' unit, as Grafana names them: short, none, percent, percentunit, ms, s, bytes, reqps, ops.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "type",
+          "grid"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "refresh": {
+      "description": "How often Studio reloads the panels (10s, 1m; off or absent: never).",
+      "type": "string"
+    },
+    "time": {
+      "additionalProperties": false,
+      "description": "The range shown when the dashboard opens.",
+      "properties": {
+        "from": {
+          "description": "Start: now-1h, now-24h, or an RFC 3339 time.",
+          "type": "string"
+        },
+        "to": {
+          "description": "End: now, or an RFC 3339 time.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
+    "title": {
+      "description": "The dashboard's title.",
+      "type": "string"
+    },
+    "variables": {
+      "description": "Values the user picks above the panels; a query reads one as $name, ${name} or [[name]].",
+      "items": {
+        "additionalProperties": false,
+        "description": "One variable.",
+        "properties": {
+          "default": {
+            "description": "The value picked when the dashboard opens.",
+            "type": "string"
+          },
+          "includeAll": {
+            "description": "An All option, read as .* by a query.",
+            "type": "boolean"
+          },
+          "label": {
+            "description": "The label shown instead of the name.",
+            "type": "string"
+          },
+          "multi": {
+            "description": "Several values may be picked; a query reads them as (a|b).",
+            "type": "boolean"
+          },
+          "name": {
+            "description": "The name queries read it by.",
+            "type": "string"
+          },
+          "options": {
+            "description": "The options of a custom, interval or constant variable.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "query": {
+            "description": "A query variable's PromQL, or label_values(metric, label).",
+            "type": "string"
+          },
+          "type": {
+            "description": "query: options from a PromQL query (or label_values(metric, label)); custom and interval: the listed options; constant: one fixed value.",
+            "enum": [
+              "query",
+              "custom",
+              "interval",
+              "constant"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "type"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "title",
+    "panels"
+  ],
+  "title": "BLOK dashboard (dashboards/<name>.json), schema v1",
+  "type": "object"
+}

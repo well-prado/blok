@@ -1,5 +1,6 @@
 import { AddWidgetDialog } from "@/components/dashboard/AddWidgetDialog";
 import { DashboardGrid } from "@/components/dashboard/DashboardGrid";
+import { FileDashboardsBar } from "@/components/obsboard/FileDashboardsBar";
 import { EmptyState } from "@/components/shared/EmptyState";
 import {
 	useCreateDashboard,
@@ -205,7 +206,9 @@ function DashboardsPage() {
 
 	if (!dashboards || dashboards.length === 0) {
 		return (
-			<div className="p-8">
+			<div className="h-full flex flex-col">
+				<FileDashboardsBar />
+				<div className="p-8">
 				<EmptyState
 					icon={<LayoutGrid className="w-10 h-10" />}
 					title="No dashboards yet"
@@ -222,12 +225,14 @@ function DashboardsPage() {
 					}
 					docLink={{ href: "https://docs.blok.io/studio/dashboards", label: "docs.blok.io/studio/dashboards" }}
 				/>
+				</div>
 			</div>
 		);
 	}
 
 	return (
 		<div className="h-full flex flex-col">
+			<FileDashboardsBar />
 			{/* Header bar */}
 			<div className="shrink-0 border-b border-zinc-800 bg-canvas/60 px-4 py-3">
 				<div className="flex items-center gap-3">

@@ -39,7 +39,8 @@ fn manifest_basics() -> Value {
             json!({
                 "modules": strings("The modules added: metrics, logging, tracing, alerting, dashboards."),
                 "stackTier": { "enum": ["lite", "full"], "description": "The tier of the stack module." },
-                "otlpEndpoint": string("Where traces go (OTEL_EXPORTER_OTLP_ENDPOINT wins).")
+                "otlpEndpoint": string("Where traces go (OTEL_EXPORTER_OTLP_ENDPOINT wins)."),
+                "dashboardsBackend": { "enum": ["grafana", "blok"], "description": "Where the dashboards module writes the BLOK overview: grafana (observability/grafana/, the default) or blok (dashboards/blok-overview.json, drawn by Studio)." }
             }),
             &[],
         ),

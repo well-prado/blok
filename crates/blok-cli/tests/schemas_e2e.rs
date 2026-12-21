@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use blok_cli::commands::reference::{REGENERATE, stale};
 use blok_cli::{Cli, execute_cli};
 use blok_domain::HostOs;
-use blok_domain::schemas::{blok_json_v1, contract_v1, node_test_v1, workflow_v1};
+use blok_domain::schemas::{blok_json_v1, contract_v1, dashboard_v1, node_test_v1, workflow_v1};
 use blok_engine::FakeBinaryProbe;
 use clap::Parser;
 use regex::Regex;
@@ -83,6 +83,7 @@ fn is_kind(kind: &str, value: &Value) -> bool {
         "boolean" => value.is_boolean(),
         "integer" => value.is_i64() || value.is_u64(),
         "number" => value.is_number(),
+        "null" => value.is_null(),
         _ => true,
     }
 }
@@ -161,6 +162,9 @@ fn blok_files(dir: &Path, found: &mut Vec<(PathBuf, &'static str)>) {
             continue;
         }
         let in_workflows = path.components().any(|c| c.as_os_str() == "workflows");
+        // An app's own dashboards/, not Grafana's under observability/.
+        let in_dashboards = path.parent().and_then(Path::file_name) == Some("dashboards".as_ref())
+            && !path.components().any(|c| c.as_os_str() == "observability");
         let kind = if name.ends_with(".contract.json") {
             "contract"
         } else if name.ends_with(".test.json") {
@@ -169,6 +173,8 @@ fn blok_files(dir: &Path, found: &mut Vec<(PathBuf, &'static str)>) {
             "blok"
         } else if in_workflows && path.extension().is_some_and(|ext| ext == "json") {
             "workflow"
+        } else if in_dashboards && path.extension().is_some_and(|ext| ext == "json") {
+            "dashboard"
         } else {
             continue;
         };
@@ -181,6 +187,7 @@ fn schema_for(kind: &str) -> Value {
         "contract" => contract_v1(),
         "node-test" => node_test_v1(),
         "blok" => blok_json_v1(),
+        "dashboard" => dashboard_v1(),
         _ => workflow_v1(),
     }
 }
@@ -279,6 +286,70 @@ async fn the_schemas_accept_a_scaffolded_app_and_its_project_schema() {
         !check(&project, &unknown).is_empty(),
         "a node the project lacks is refused"
     );
+}
+
+/// CLOUD-12/13: the BLOK overview `obs add dashboards --backend blok` writes, and what
+/// `obs import-grafana` writes, follow the dashboard schema `.blok/dashboard.schema.json` holds.
+#[tokio::test]
+async fn the_dashboards_blokctl_writes_follow_the_dashboard_schema() {
+    let base = std::env::temp_dir().join(format!(
+        "blok-dashboards-e2e-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&base).unwrap();
+    run(&["init", "app"], &base).await;
+    let app = base.join("app");
+    let out = run(&["obs", "add", "dashboards", "--backend", "blok"], &app).await;
+    assert!(out.contains("dashboards/blok-overview.json"), "{out}");
+    assert!(
+        !app.join("observability/grafana").exists(),
+        "blok backend writes no Grafana files"
+    );
+    let manifest: Value =
+        serde_json::from_str(&std::fs::read_to_string(app.join("blok.json")).unwrap()).unwrap();
+    assert_eq!(manifest["observability"]["dashboardsBackend"], "blok");
+
+    let fixtures = repo_root().join("crates/blok-cli/tests/fixtures/grafana-import");
+    std::fs::copy(
+        fixtures.join("node-host.grafana.json"),
+        app.join("host.json"),
+    )
+    .unwrap();
+    let out = run(&["obs", "import-grafana", "host.json"], &app).await;
+    assert!(out.contains("Wrote dashboards/host-overview.json"), "{out}");
+    assert!(out.contains("piechart"), "the warnings are listed: {out}");
+    run(&["check"], &app).await;
+    let schema: Value = serde_json::from_str(
+        &std::fs::read_to_string(app.join(".blok/dashboard.schema.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(schema, dashboard_v1());
+
+    let mut files = Vec::new();
+    blok_files(&app.join("dashboards"), &mut files);
+    assert_eq!(files.len(), 2, "{files:?}");
+    assert_all_valid(&files);
+    let overview: Value = serde_json::from_str(
+        &std::fs::read_to_string(app.join("dashboards/blok-overview.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(overview["$schema"], "../.blok/dashboard.schema.json");
+    for name in ["node-host", "legacy-rows", "blok-overview"] {
+        let expected: Value = serde_json::from_str(
+            &std::fs::read_to_string(fixtures.join(format!("{name}.blok.json"))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            check(&schema, &expected["dashboard"]),
+            Vec::<String>::new(),
+            "{name}"
+        );
+    }
+    assert!(!check(&schema, &json!({ "title": "x", "panels": [{ "id": 1, "title": "p", "type": "pie", "grid": { "x": 0, "y": 0, "w": 1, "h": 1 } }] })).is_empty());
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 #[test]

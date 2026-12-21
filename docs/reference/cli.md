@@ -112,6 +112,7 @@ Options every command takes:
 - [`blokctl obs`](#blokctl-obs): Manage opt-in modular observability packages (`metrics`, `logging`, `tracing`, `alerting`, `dashboards`, `stack`)
   - [`blokctl obs list`](#blokctl-obs-list): The observability modules and which of them the project has
   - [`blokctl obs add`](#blokctl-obs-add): Add a module to `blok.json` and write its files
+  - [`blokctl obs import-grafana`](#blokctl-obs-import-grafana): Convert a Grafana dashboard JSON into a BLOK dashboard Studio draws (`dashboards/<name>.json`)
   - [`blokctl obs remove`](#blokctl-obs-remove): Take a module out of `blok.json` and remove its generated files
   - [`blokctl obs status`](#blokctl-obs-status): The active modules and their configured endpoints
 - [`blokctl monitor`](#blokctl-monitor): Live terminal monitor connected to a running Blok server (`/__blok/metrics`, `/__blok/runs`, `/metrics`)
@@ -1299,6 +1300,23 @@ blokctl obs add [OPTIONS] <MODULE>
 | `--tier <TIER>` | Tier for `stack` (`lite`: Prometheus+Grafana, `full`: +Loki+Tempo+Alerts) Default: `lite`. |
 | `--otlp-endpoint <OTLP_ENDPOINT>` | Optional OTLP/HTTP collector endpoint (for `tracing`) |
 | `--port <PORT>` | App port scraped by Prometheus (for `stack`) Default: `3000`. |
+| `--backend <BACKEND>` | For `dashboards`: `grafana` (the default: Grafana JSON under `observability/grafana/`) or `blok` (`dashboards/blok-overview.json`, drawn by Studio without Grafana) |
+
+## blokctl obs import-grafana
+
+Convert a Grafana dashboard JSON into a BLOK dashboard Studio draws (`dashboards/<name>.json`).
+
+Panels (timeseries, graph, stat, singlestat, gauge, table, bargauge, barchart, logs, text), `PromQL` targets and legends, grid positions, units, decimals and thresholds, rows (collapsed ones too) and query/custom/interval variables convert; `$__rate_interval` and `$__interval` become a fixed 5m and datasources are dropped. Any other panel becomes a text placeholder, listed in the warnings.
+
+```text
+blokctl obs import-grafana [OPTIONS] <FILE>
+```
+
+| Argument | Description |
+| --- | --- |
+| `<FILE>` | The Grafana dashboard JSON (a file exported from Grafana, or its API's `{ "dashboard" }`) |
+| `--out <OUT>` | Where to write it, from the project root (default `dashboards/<title in kebab case>.json`) |
+| `--force` | Replace the file if it exists. |
 
 ## blokctl obs remove
 

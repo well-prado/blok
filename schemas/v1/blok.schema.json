@@ -92,6 +92,13 @@
       "additionalProperties": false,
       "description": "Opt-in observability modules (blokctl obs add).",
       "properties": {
+        "dashboardsBackend": {
+          "description": "Where the dashboards module writes the BLOK overview: grafana (observability/grafana/, the default) or blok (dashboards/blok-overview.json, drawn by Studio).",
+          "enum": [
+            "grafana",
+            "blok"
+          ]
+        },
         "modules": {
           "description": "The modules added: metrics, logging, tracing, alerting, dashboards.",
           "items": {
