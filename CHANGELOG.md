@@ -545,6 +545,44 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   listens on it. Signal to resume over two replicas: p50 118 ms to 8 ms, p99 920 ms to 14 ms
   (docs/benchmarks/engine-durable.md). `BLOK_PUSH_WAKE=0` goes back to polling only.
 
+- **`run/start@1`: child runs and one run per key** (CLOUD-33, ADR 0022 as built). A step starts
+  a workflow as a run of its own, a child of the calling run, with the id `<runId>:<step>`, so a
+  replay of the step never starts a second child; `each` with `concurrency` fans out. With
+  `"wait": true` (the default) the step suspends the parent until the child ends and answers
+  `{ runId, status: "completed", output }`, or fails with `child_failed`; the child's end signals
+  the parent (`run.ended:<child>`) and a safety wake-up a minute later reads the child again should
+  that signal be lost. With `"wait": false` it answers `{ runId, status }` at once. A `key` an open
+  run holds queues the child (`"onBusy": "queue"`, status `queued`, made `running` by the next
+  claim once the key is free, oldest first), skips it (`"skip"`) or fails with `run_key_busy`
+  (`"fail"`). Host migration 11 adds `blok_runs.parent_run_id` and an index of queued runs.
+
+- **Step deadlines** (CLOUD-34, ADR 0022 as built). A step's `"deadline": "15m"` records, when a
+  durable run first reaches the step, the time it is due (host migration 12,
+  `blok_run_deadlines`); its end clears it. The run claimer of `serve --workers` / `dev --workers`
+  takes overdue deadlines of open runs once per poll, across replicas exactly once each, and logs
+  `run.deadline_missed` with a `deadline_missed` run event; a step that ends after missing it
+  records `deadline_resolved`. `blokctl check` refuses a deadline that is not a duration.
+
+- **Resumable unwinding, `stuck` runs and abandon** (CLOUD-35, ADR 0022 as built). A durable run
+  whose step failed for good is `unwinding` while its undo steps run (host migration 13): a crash
+  among them leaves it claimable, and the claim resumes the undos (the finished ones are not run
+  again) and never runs the failed step again. An undo that fails no longer ends the run
+  `compensated`: the other undos still run, and the run ends `stuck`, its error naming the undo,
+  with an `undo_failed` event. `POST /__blok/api/runs/:id/abandon {"reason"}` (and an Abandon
+  button on the Studio run page) moves a `stuck` or `failed` run to `abandoned`, recording the
+  reason, the Studio principal and the time; any other status answers 409 `run_not_abandonable`.
+- **Fault kit: `blokctl test --faults`** (CLOUD-37, ADR 0022 as built). `blokctl test --faults
+  <workflow id> --input '{"body":{..}}' [--auth <subject>] [--json]` runs a workflow once cleanly,
+  then once per fault on its real nodes and a fresh test database: a crash before and after each
+  step with effects, the step delivered twice, the lease lost to another holder, the step failing
+  for good, and each undo delivered twice. Each run is resumed the way a claim would, and the
+  command fails when a run did not end, ended otherwise than the clean run (status and output
+  shape), was run again after it finished, ran a step with effects twice or failed an undo. The
+  kit is `blok_engine::testkit` (`FaultKit`, `run_with_faults`, `EngineBuilder::outer_layer`) for
+  tests in Rust. `scripts/resilience/run.sh chaos` (also in CI) runs three `serve --workers` on one
+  Postgres under timers, signals and fan-outs of child runs while killing one replica with
+  `SIGKILL` every 2.5 s: every run completes, none is doubled and every charge happens once.
+
 - **`blokctl test` serves a fake HTTP service for a test file (`"http"`).** A test file lists
   answers, `"http": [{ "method": "POST", "path": "/token", "status": 200, "body": {..} }]`, the
   bench serves them on a loopback port of its own for the file's cases and `--properties`, and

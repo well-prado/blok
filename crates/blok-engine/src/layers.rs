@@ -55,7 +55,7 @@ pub struct StepFailure {
 
 /// Continuation handle representing the remaining layers and terminal handler.
 pub struct Next<'a> {
-    layers: &'a [Arc<dyn StepLayer>],
+    pub(crate) layers: &'a [Arc<dyn StepLayer>],
 }
 
 impl std::fmt::Debug for Next<'_> {
@@ -414,6 +414,9 @@ impl StepLayer for JournalLayer {
         }
         let contract = req.handler.contract();
         let effect_free = contract.kind == UnitKind::Node && !contract.changes_state();
+        if !effect_free && let Some(stopped) = &req.options.unwinding {
+            return Err(fail(crate::engine::unwound_error(stopped)));
+        }
         if !effect_free {
             req.options.step_starts = self.earlier_starts(&fence, &step_key).await.map_err(fail)?;
             self.event(&fence, &step_key, RunEventKind::Started, None)

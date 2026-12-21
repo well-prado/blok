@@ -134,6 +134,7 @@ fn every_stdlib_node_has_a_test_file_and_a_closed_contract() {
         "http/request@1",
         "queue/enqueue@1",
         "run/signal@1",
+        "run/start@1",
     ];
     // Standard library nodes that keep state in BLOK's own tables (`blok_locks`, ...).
     let db_nodes = ["db/claim@1", "lock/", "limit/", "once/", "counter/"];

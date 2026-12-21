@@ -63,6 +63,8 @@ pub async fn assert_run_journal_conformance<S: RunJournal>(store: &S) {
         wakeup_step_key: None,
         wakeup_at_ms: None,
         run_key: None,
+        parent_run_id: None,
+        abandoned: None,
         created_at_ms: 1_000,
         updated_at_ms: 1_000,
         lease: RunLease {
@@ -966,6 +968,11 @@ where
     assert_signals_reach_waiting_runs(&open_store).await;
     assert_a_suspension_sees_a_signal_that_came_first(&open_store).await;
     assert_a_sub_workflow_step_resumes_and_undoes_with_its_run(&open_store).await;
+    assert_child_runs_fan_out_and_survive_a_crash(&open_store).await;
+    assert_child_runs_queue_on_a_busy_key(&open_store).await;
+    assert_a_late_step_alerts_once_and_resolves(&open_store).await;
+    assert_a_crash_mid_unwind_resumes_the_undos(&open_store).await;
+    assert_a_failed_undo_leaves_the_run_stuck_until_abandoned(&open_store).await;
 }
 
 async fn assert_crash_replay_skips_completed_steps<F, Fut, S>(open_store: &F)
@@ -995,6 +1002,7 @@ where
                 each: None,
                 concurrency: None,
                 retries: None,
+                deadline: None,
                 on_error: None,
                 undo: None,
                 output: None,
@@ -1008,6 +1016,7 @@ where
                 each: None,
                 concurrency: None,
                 retries: None,
+                deadline: None,
                 on_error: None,
                 undo: None,
                 output: None,
@@ -1021,6 +1030,7 @@ where
                 each: None,
                 concurrency: None,
                 retries: None,
+                deadline: None,
                 on_error: None,
                 undo: None,
                 output: None,
@@ -1147,6 +1157,7 @@ where
                 each: None,
                 concurrency: None,
                 retries: None,
+                deadline: None,
                 on_error: None,
                 undo: Some(vec![Entry::Step(Step {
                     name: "undo_before".to_owned(),
@@ -1157,6 +1168,7 @@ where
                     each: None,
                     concurrency: None,
                     retries: None,
+                    deadline: None,
                     on_error: None,
                     undo: None,
                     output: None,
@@ -1181,6 +1193,7 @@ where
                 each: None,
                 concurrency: None,
                 retries: None,
+                deadline: None,
                 on_error: None,
                 undo: None,
                 output: None,
@@ -1318,6 +1331,7 @@ where
                 each: None,
                 concurrency: None,
                 retries: None,
+                deadline: None,
                 on_error: None,
                 undo: Some(vec![Entry::Step(Step {
                     name: "release".to_owned(),
@@ -1328,6 +1342,7 @@ where
                     each: None,
                     concurrency: None,
                     retries: None,
+                    deadline: None,
                     on_error: None,
                     undo: None,
                     output: None,
@@ -1343,6 +1358,7 @@ where
                 each: None,
                 concurrency: None,
                 retries: None,
+                deadline: None,
                 on_error: None,
                 undo: Some(vec![Entry::Step(Step {
                     name: "unhold".to_owned(),
@@ -1353,6 +1369,7 @@ where
                     each: None,
                     concurrency: None,
                     retries: None,
+                    deadline: None,
                     on_error: None,
                     undo: None,
                     output: None,
@@ -1378,6 +1395,7 @@ where
                 each: None,
                 concurrency: None,
                 retries: None,
+                deadline: None,
                 on_error: None,
                 undo: None,
                 output: None,
@@ -1571,6 +1589,7 @@ fn plain_step(name: &str, node: &str) -> Entry {
         each: None,
         concurrency: None,
         retries: None,
+        deadline: None,
         on_error: None,
         undo: None,
         output: None,
@@ -1866,6 +1885,8 @@ where
         wakeup_step_key: None,
         wakeup_at_ms: None,
         run_key: None,
+        parent_run_id: None,
+        abandoned: None,
         created_at_ms: 1,
         updated_at_ms: 1,
         lease: RunLease::default(),
@@ -2524,6 +2545,8 @@ where
         wakeup_step_key: None,
         wakeup_at_ms: None,
         run_key: None,
+        parent_run_id: None,
+        abandoned: None,
         created_at_ms: 98_000,
         updated_at_ms: 98_000,
         lease: RunLease {
@@ -2700,4 +2723,391 @@ impl NodeHandler for Flaky {
         }
         Ok(json!({ "ok": true, "call": count }))
     }
+}
+
+/// CLOUD-33: a parent fans out to 10 child runs (`run/start@1` with `each`, concurrency 10) and
+/// its engine dies once they started. Another engine runs every child once, each child's end
+/// wakes the parent, and the parent ends with every child's output; a replay starts no child twice.
+async fn assert_child_runs_fan_out_and_survive_a_crash<F, Fut, S>(open_store: &F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+    S: RunJournal + 'static,
+{
+    let (calls, open) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicBool::new(true)));
+    let clock = Arc::new(FixedClock::new(99_000));
+    let store = Arc::new(open_store().await);
+    let engine = || {
+        EngineBuilder::new()
+            .node(gate("kid/work@1", &calls, &open, 0))
+            .workflow(
+                "workflows/fan@1",
+                serde_json::from_value(json!({ "name": "Fan", "result": "${kids}", "steps": [
+                    { "name": "kids", "node": "run/start@1", "each": "${request.body.items}",
+                      "concurrency": 10, "inputs": {
+                        "workflow": "workflows/kid@1", "input": { "n": "${item}" } } }
+                ] }))
+                .unwrap(),
+            )
+            .workflow(
+                "workflows/kid@1",
+                serde_json::from_value(json!({ "name": "Kid", "result": "${work}", "steps": [
+                    { "name": "work", "node": "kid/work@1" }
+                ] }))
+                .unwrap(),
+            )
+            .clock(Arc::clone(&clock) as Arc<dyn Clock>)
+            .journal(Arc::clone(&store) as Arc<dyn RunJournal>)
+            .build()
+            .unwrap()
+            .0
+    };
+    let items: Vec<u32> = (1..=10).collect();
+    let first = engine();
+    let call = first.call_with_options(
+        "workflows/fan@1",
+        json!({ "body": { "items": items } }),
+        run_opts("run_fan_parent"),
+    );
+    let err = call.await.unwrap_err();
+    assert_eq!(err.code, CODE_WORKFLOW_SUSPENDED, "{err:?}");
+    drop(first);
+    let kid = |i: u32| format!("run_fan_parent:kids[{}]", i - 1);
+    for i in &items {
+        let child = store.get_run(&kid(*i)).await.unwrap().unwrap();
+        assert_eq!(child.parent_run_id.as_deref(), Some("run_fan_parent"));
+        assert_eq!(child.input, json!({ "body": { "n": i } }));
+    }
+
+    let second = engine();
+    // A replay while the children still run starts none again.
+    let replay = second.resume_run("run_fan_parent").await.unwrap_err();
+    assert_eq!(replay.code, CODE_WORKFLOW_SUSPENDED);
+    let mut rounds = 0;
+    let parent = loop {
+        second.process_claimed(50).await.unwrap();
+        let parent = store.get_run("run_fan_parent").await.unwrap().unwrap();
+        rounds += 1;
+        if parent.status == RunStatus::Completed || rounds == 5 {
+            break parent;
+        }
+    };
+    assert_eq!(parent.status, RunStatus::Completed, "{parent:?}");
+    assert_eq!(calls.load(Ordering::SeqCst), 10, "each child ran once");
+    let outputs = parent.output.unwrap();
+    assert_eq!(outputs.as_array().map(Vec::len), Some(10));
+    assert_eq!(outputs[3]["runId"], json!(kid(4)));
+    assert_eq!(outputs[3]["status"], json!("completed"));
+    assert_eq!(outputs[3]["output"]["ok"], json!(true));
+}
+
+/// CLOUD-33: a second child on a key an open run holds waits as `queued` and runs once the
+/// first ends; `onBusy: skip` starts none.
+async fn assert_child_runs_queue_on_a_busy_key<F, Fut, S>(open_store: &F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+    S: RunJournal + 'static,
+{
+    let clock = Arc::new(FixedClock::new(99_500));
+    let store = Arc::new(open_store().await);
+    let start = |on_busy: &str| -> Workflow {
+        serde_json::from_value(json!({ "name": "Start", "result": "${child}", "steps": [
+            { "name": "child", "node": "run/start@1", "inputs": {
+                "workflow": "workflows/hold@1", "key": "acct-1", "wait": false,
+                "onBusy": on_busy } }
+        ] }))
+        .unwrap()
+    };
+    let engine = EngineBuilder::new()
+        .workflow("workflows/start@1", start("queue"))
+        .workflow("workflows/start-or-skip@1", start("skip"))
+        .workflow(
+            "workflows/hold@1",
+            serde_json::from_value(json!({ "name": "Hold", "result": "${go}", "steps": [
+                { "name": "go", "wait": { "event": "go" } }
+            ] }))
+            .unwrap(),
+        )
+        .clock(Arc::clone(&clock) as Arc<dyn Clock>)
+        .journal(Arc::clone(&store) as Arc<dyn RunJournal>)
+        .build()
+        .unwrap()
+        .0;
+    let started = |wf: &'static str, run: &'static str| {
+        engine.call_with_options(wf, json!({}), run_opts(run))
+    };
+    let first = started("workflows/start@1", "run_q1").await.unwrap();
+    assert_eq!(
+        first,
+        json!({ "runId": "run_q1:child", "status": "running" })
+    );
+    let second = started("workflows/start@1", "run_q2").await.unwrap();
+    assert_eq!(
+        second,
+        json!({ "runId": "run_q2:child", "status": "queued" })
+    );
+    let skipped = started("workflows/start-or-skip@1", "run_q3")
+        .await
+        .unwrap();
+    assert_eq!(skipped["status"], json!("skipped"));
+    assert!(store.get_run("run_q3:child").await.unwrap().is_none());
+
+    let status = |id: &'static str| {
+        let store = Arc::clone(&store);
+        async move { store.get_run(id).await.unwrap().unwrap().status }
+    };
+    engine.process_claimed(10).await.unwrap();
+    assert_eq!(status("run_q1:child").await, RunStatus::Waiting);
+    assert_eq!(
+        status("run_q2:child").await,
+        RunStatus::Queued,
+        "the key is still held"
+    );
+    let go = SignalTarget::Run("run_q1:child".to_owned());
+    engine.signal(&go, "go", &json!(1), None).await.unwrap();
+    engine.process_claimed(10).await.unwrap();
+    assert_eq!(status("run_q1:child").await, RunStatus::Completed);
+    engine.process_claimed(10).await.unwrap();
+    assert_eq!(
+        status("run_q2:child").await,
+        RunStatus::Waiting,
+        "its turn came"
+    );
+}
+
+/// CLOUD-34: a step still running past its `deadline` alerts once (`deadline_missed`), and its
+/// late end records `deadline_resolved`; a finished step's deadline never alerts.
+async fn assert_a_late_step_alerts_once_and_resolves<F, Fut, S>(open_store: &F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+    S: RunJournal + 'static,
+{
+    let (calls, open) = (
+        Arc::new(AtomicU32::new(0)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let clock = Arc::new(FixedClock::new(99_600));
+    let store = Arc::new(open_store().await);
+    let engine = Arc::new(
+        EngineBuilder::new()
+            .node(gate("late/slow@1", &calls, &open, 0))
+            .workflow(
+                "workflows/late@1",
+                serde_json::from_value(json!({ "name": "Late", "result": "${slow}", "steps": [
+                    { "name": "slow", "node": "late/slow@1", "deadline": "1s" }
+                ] }))
+                .unwrap(),
+            )
+            .clock(Arc::clone(&clock) as Arc<dyn Clock>)
+            .journal(Arc::clone(&store) as Arc<dyn RunJournal>)
+            .build()
+            .unwrap()
+            .0,
+    );
+    let running = Arc::clone(&engine);
+    let call = tokio::spawn(async move {
+        running
+            .call_with_options("workflows/late@1", json!({}), run_opts("run_late"))
+            .await
+    });
+    wait_until(|| calls.load(Ordering::SeqCst) == 1).await;
+    assert_eq!(engine.alert_deadlines(10).await.unwrap(), 0, "not due yet");
+    clock.advance_ms(1_500);
+    assert_eq!(engine.alert_deadlines(10).await.unwrap(), 1);
+    assert_eq!(
+        engine.alert_deadlines(10).await.unwrap(),
+        0,
+        "it alerts once"
+    );
+    open.store(true, Ordering::SeqCst);
+    call.await.unwrap().unwrap();
+    let kinds: Vec<RunEventKind> = store
+        .list_events("run_late")
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.step_key == "slow")
+        .map(|e| e.kind)
+        .collect();
+    assert!(kinds.contains(&RunEventKind::DeadlineMissed), "{kinds:?}");
+    assert!(kinds.contains(&RunEventKind::DeadlineResolved), "{kinds:?}");
+
+    // On time: the step's end clears its deadline before it is due.
+    let on_time = engine.call_with_options("workflows/late@1", json!({}), run_opts("run_late_2"));
+    on_time.await.unwrap();
+    clock.advance_ms(5_000);
+    assert_eq!(engine.alert_deadlines(10).await.unwrap(), 0);
+}
+
+/// A node with an effect that counts its calls, fails with `fail` when set, and on its first
+/// call waits until `open` (a step a test can crash in).
+struct UnwindNode {
+    contract: NodeContract,
+    calls: Arc<AtomicU32>,
+    fail: Option<&'static str>,
+    open: Option<Arc<AtomicBool>>,
+}
+
+#[async_trait]
+impl NodeHandler for UnwindNode {
+    fn contract(&self) -> &NodeContract {
+        &self.contract
+    }
+
+    async fn run(&self, _input: Value, ctx: &NodeContext) -> Result<Value, BlokError> {
+        let count = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Some(open) = &self.open
+            && count == 1
+        {
+            wait_until(|| open.load(Ordering::SeqCst)).await;
+        }
+        if let Some(code) = self.fail {
+            return Err(ctx.fail(code, "refused"));
+        }
+        Ok(json!({ "ok": true, "call": count }))
+    }
+}
+
+/// Three steps with undos, then `boom@1`, which declines; `undo-b@1` fails with `undo_b_fail`.
+fn unwind_engine<S: RunJournal + 'static>(
+    store: &Arc<S>,
+    clock: &Arc<FixedClock>,
+    calls: &BTreeMap<&'static str, Arc<AtomicU32>>,
+    undo_b: (Option<&'static str>, Option<Arc<AtomicBool>>),
+) -> blok_engine::Engine {
+    let node = |id: &'static str, fail, open| {
+        Arc::new(UnwindNode {
+            contract: effect_contract(&format!("unwind/{id}@1"), vec!["declined", "undo_b_fail"]),
+            calls: Arc::clone(&calls[id]),
+            fail,
+            open,
+        })
+    };
+    let step = |name: &str| {
+        json!({ "name": name, "node": format!("unwind/{name}@1"),
+            "undo": [{ "name": format!("undo-{name}"), "node": format!("unwind/undo-{name}@1") }] })
+    };
+    let mut builder = EngineBuilder::new();
+    for id in ["a", "b", "c", "undo-a", "undo-c"] {
+        builder = builder.node(node(id, None, None));
+    }
+    builder
+        .node(node("boom", Some("declined"), None))
+        .node(node("undo-b", undo_b.0, undo_b.1))
+        .workflow(
+            "workflows/unwind@1",
+            serde_json::from_value(json!({ "name": "Unwind", "steps": [
+                step("a"), step("b"), step("c"), { "name": "boom", "node": "unwind/boom@1" }
+            ] }))
+            .unwrap(),
+        )
+        .clock(Arc::clone(clock) as Arc<dyn Clock>)
+        .journal(Arc::clone(store) as Arc<dyn RunJournal>)
+        .build()
+        .unwrap()
+        .0
+}
+
+fn unwind_calls() -> BTreeMap<&'static str, Arc<AtomicU32>> {
+    ["a", "b", "c", "boom", "undo-a", "undo-b", "undo-c"]
+        .into_iter()
+        .map(|id| (id, Arc::new(AtomicU32::new(0))))
+        .collect()
+}
+
+/// CLOUD-35: the process dies during the second of three undos; once its lease is gone a resume
+/// finishes the unwinding (the done undo is not run again) and never runs the failed step again.
+async fn assert_a_crash_mid_unwind_resumes_the_undos<F, Fut, S>(open_store: &F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+    S: RunJournal + 'static,
+{
+    let (calls, open) = (unwind_calls(), Arc::new(AtomicBool::new(false)));
+    let clock = Arc::new(FixedClock::new(99_700));
+    let store = Arc::new(open_store().await);
+    let first = Arc::new(unwind_engine(
+        &store,
+        &clock,
+        &calls,
+        (None, Some(Arc::clone(&open))),
+    ));
+    let running = Arc::clone(&first);
+    let call = tokio::spawn(async move {
+        running
+            .call_with_options("workflows/unwind@1", json!({}), run_opts("run_unwind"))
+            .await
+    });
+    let undo_b = Arc::clone(&calls["undo-b"]);
+    wait_until(|| undo_b.load(Ordering::SeqCst) == 1).await;
+    call.abort();
+    drop(first);
+    let run = store.get_run("run_unwind").await.unwrap().unwrap();
+    assert_eq!(run.status, RunStatus::Unwinding);
+    assert!(run.error.unwrap_or_default().contains("declined"));
+
+    open.store(true, Ordering::SeqCst);
+    clock.advance_ms(RUN_LEASE_MS + 1);
+    let second = unwind_engine(&store, &clock, &calls, (None, None));
+    let err = second.resume_run("run_unwind").await.unwrap_err();
+    assert_eq!(err.code, "declined", "{err:?}");
+    let run = store.get_run("run_unwind").await.unwrap().unwrap();
+    assert_eq!(run.status, RunStatus::Compensated);
+    let count = |id: &str| calls[id].load(Ordering::SeqCst);
+    assert_eq!(count("boom"), 1, "the failed step never runs again");
+    assert_eq!(
+        (count("undo-c"), count("undo-b"), count("undo-a")),
+        (1, 2, 1)
+    );
+}
+
+/// CLOUD-35: an undo that fails leaves the run `stuck`, naming it; a person abandons it with a
+/// reason, which only a stuck or failed run takes.
+async fn assert_a_failed_undo_leaves_the_run_stuck_until_abandoned<F, Fut, S>(open_store: &F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+    S: RunJournal + 'static,
+{
+    let calls = unwind_calls();
+    let clock = Arc::new(FixedClock::new(99_800));
+    let store = Arc::new(open_store().await);
+    let engine = unwind_engine(&store, &clock, &calls, (Some("undo_b_fail"), None));
+    let call = engine.call_with_options("workflows/unwind@1", json!({}), run_opts("run_stuck"));
+    assert_eq!(call.await.unwrap_err().code, "declined");
+    let run = store.get_run("run_stuck").await.unwrap().unwrap();
+    assert_eq!(run.status, RunStatus::Stuck);
+    let error = run.error.unwrap_or_default();
+    assert!(error.contains("undo of \"b\" failed"), "{error}");
+    assert_eq!(
+        calls["undo-a"].load(Ordering::SeqCst),
+        1,
+        "the other undos still ran"
+    );
+    let kinds: Vec<RunEventKind> = store
+        .list_events("run_stuck")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| e.kind)
+        .collect();
+    assert!(kinds.contains(&RunEventKind::UndoFailed), "{kinds:?}");
+
+    engine
+        .abandon_run("run_stuck", "refunded by hand", Some("ops@acme".to_owned()))
+        .await
+        .unwrap();
+    let run = store.get_run("run_stuck").await.unwrap().unwrap();
+    assert_eq!(run.status, RunStatus::Abandoned);
+    let abandoned = run.abandoned.unwrap();
+    assert_eq!(abandoned.reason, "refunded by hand");
+    assert_eq!(abandoned.by.as_deref(), Some("ops@acme"));
+    assert_eq!(abandoned.at_ms, 99_800);
+    let again = engine
+        .abandon_run("run_stuck", "twice", None)
+        .await
+        .unwrap_err();
+    assert_eq!(again.code, "run_not_abandonable");
 }

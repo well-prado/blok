@@ -25,6 +25,9 @@ export const STATUS_COLORS: Record<WorkflowRunStatus | NodeRunStatus, string> = 
 	queued: "text-status-queued-ink bg-status-queued/10",
 	crashed: "text-status-crashed-ink bg-status-crashed/10",
 	timedOut: "text-status-timedOut-ink bg-status-timedOut/10",
+	unwinding: "text-status-unwinding-ink bg-status-unwinding/10",
+	stuck: "text-status-stuck-ink bg-status-stuck/10",
+	abandoned: "text-status-abandoned-ink bg-status-abandoned/10",
 };
 
 export const STATUS_DOT_COLORS: Record<WorkflowRunStatus | NodeRunStatus, string> = {
@@ -42,6 +45,9 @@ export const STATUS_DOT_COLORS: Record<WorkflowRunStatus | NodeRunStatus, string
 	queued: "bg-status-queued",
 	crashed: "bg-status-crashed",
 	timedOut: "bg-status-timedOut",
+	unwinding: "bg-status-unwinding",
+	stuck: "bg-status-stuck",
+	abandoned: "bg-status-abandoned",
 };
 
 export const STATUS_LABELS: Record<WorkflowRunStatus | NodeRunStatus, string> = {
@@ -59,6 +65,9 @@ export const STATUS_LABELS: Record<WorkflowRunStatus | NodeRunStatus, string> = 
 	queued: "Queued",
 	crashed: "Crashed",
 	timedOut: "Timed Out",
+	unwinding: "Unwinding",
+	stuck: "Stuck",
+	abandoned: "Abandoned",
 };
 
 export const TIMELINE_BAR_COLORS: Record<NodeRunStatus, string> = {

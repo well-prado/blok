@@ -30,6 +30,7 @@ const RUN_TABLES: &[&str] = &[
     "blok_run_events",
     "blok_run_undos",
     "blok_run_signals",
+    "blok_run_deadlines",
     "blok_trace_spans",
     "blok_trace_runs",
 ];

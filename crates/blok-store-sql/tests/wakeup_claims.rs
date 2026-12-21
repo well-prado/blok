@@ -38,6 +38,8 @@ async fn waiting_runs(store: &SqlStore, prefix: &str) -> Vec<String> {
             wakeup_step_key: None,
             wakeup_at_ms: None,
             run_key: None,
+            parent_run_id: None,
+            abandoned: None,
             created_at_ms: 1_000,
             updated_at_ms: 1_000,
             lease: RunLease {

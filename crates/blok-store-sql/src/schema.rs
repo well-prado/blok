@@ -146,6 +146,49 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
         statements: QUEUE_MODEL_2,
         postgres: &[],
     },
+    Migration {
+        version: 11,
+        name: "child_runs",
+        // CLOUD-33: the run a `run/start@1` step started, and runs queued on a busy key.
+        statements: &[
+            "ALTER TABLE blok_runs ADD COLUMN parent_run_id TEXT",
+            "CREATE INDEX IF NOT EXISTS blok_runs_queued ON blok_runs (run_key, created_at_ms)
+                WHERE status = 'queued'",
+        ],
+        postgres: &[],
+    },
+    Migration {
+        version: 12,
+        name: "run_deadlines",
+        // CLOUD-34: when a step with a `deadline` is due, and whether it alerted.
+        statements: &[
+            "CREATE TABLE IF NOT EXISTS blok_run_deadlines (
+                run_id TEXT NOT NULL,
+                step_key TEXT NOT NULL,
+                due_at_ms BIGINT NOT NULL,
+                alerted_at_ms BIGINT,
+                PRIMARY KEY (run_id, step_key)
+            )",
+            "CREATE INDEX IF NOT EXISTS blok_run_deadlines_due ON blok_run_deadlines (due_at_ms)
+                WHERE alerted_at_ms IS NULL",
+        ],
+        postgres: &[],
+    },
+    Migration {
+        version: 13,
+        name: "run_abandon",
+        // CLOUD-35: who abandoned a stuck or failed run, why and when.
+        statements: &[
+            "ALTER TABLE blok_runs ADD COLUMN abandon_reason TEXT",
+            "ALTER TABLE blok_runs ADD COLUMN abandoned_by TEXT",
+            "ALTER TABLE blok_runs ADD COLUMN abandoned_at_ms BIGINT",
+            // An `unwinding` run is claimable too, so the claim's index covers it.
+            "DROP INDEX IF EXISTS blok_runs_claimable",
+            "CREATE INDEX blok_runs_claimable ON blok_runs (next_at_ms)
+             WHERE status IN ('running', 'waiting', 'unwinding')",
+        ],
+        postgres: &[],
+    },
 ];
 
 /// Version 9 (CLOUD-36): on Postgres, `NOTIFY blok_wake` when a run falls due within a second

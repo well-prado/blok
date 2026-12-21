@@ -95,3 +95,42 @@ async fn workflow_tests_go_through_the_router_and_report_junit() {
         "{xml}"
     );
 }
+
+/// `blokctl test --faults` (CLOUD-37) runs a blueprint route under every fault of the kit on its
+/// real nodes: a crash around its insert, the insert delivered twice, a lost lease, and a failure.
+#[tokio::test]
+async fn faults_run_a_route_under_every_fault_of_the_kit() {
+    let root = fresh_dir("faults");
+    cli(&root, &["new", "app", "--blueprint", "api"])
+        .await
+        .unwrap();
+    let app = root.join("app");
+    let args = [
+        "test",
+        "--faults",
+        "workflows/notes/create@1",
+        "--input",
+        r#"{"body":{"title":"x"}}"#,
+        "--auth",
+        "alice",
+    ];
+    let out = cli(&app, &args).await.unwrap();
+    assert!(out.contains("clean run completed"), "{out}");
+    assert!(out.contains("5 fault plans, 0 broken"), "{out}");
+    assert!(
+        out.contains("ok   crash after step #1 -> completed"),
+        "{out}"
+    );
+
+    let mut as_json = args.to_vec();
+    as_json.push("--json");
+    let report: serde_json::Value =
+        serde_json::from_str(&cli(&app, &as_json).await.unwrap()).unwrap();
+    assert_eq!(report["steps"], 1);
+    assert_eq!(report["outcomes"].as_array().unwrap().len(), 5);
+
+    // Without a caller the route's own step fails, and the report says why.
+    let anonymous = cli(&app, &args[..5]).await.unwrap();
+    assert!(anonymous.contains("clean run failed"), "{anonymous}");
+    assert!(anonymous.contains("clean run error:"), "{anonymous}");
+}

@@ -18,11 +18,11 @@ import { SpanTree } from "@/components/trace/SpanTree";
 import { TraceGraph } from "@/components/trace/TraceGraph";
 import { useRunDetail, useSubRuns, useTraceStream } from "@/hooks/useRunDetail";
 import { useShortcut } from "@/hooks/useShortcuts";
-import { exportRunCsv, exportRunJson, fetchRuns, replayRun } from "@/lib/api";
+import { abandonRun, exportRunCsv, exportRunJson, fetchRuns, replayRun } from "@/lib/api";
 import { formatTimestamp } from "@/lib/formatters";
 import { cn } from "@/lib/utils";
 import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
-import { Activity, GitBranch, Loader2, RotateCcw, Send } from "lucide-react";
+import { Activity, Ban, GitBranch, Loader2, RotateCcw, Send } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 /**
@@ -48,7 +48,7 @@ type Mode = "step" | "graph" | "logs" | "events" | "spans" | "request";
 function RunTracePage() {
 	const { runId } = Route.useParams();
 	const navigate = useNavigate();
-	const { data, isLoading, error } = useRunDetail(runId);
+	const { data, isLoading, error, refetch } = useRunDetail(runId);
 	const [activeStepId, setActiveStepId] = useState<string | null>(null);
 	const [mode, setMode] = useState<Mode>("step");
 	const [replaying, setReplaying] = useState(false);
@@ -202,6 +202,19 @@ function RunTracePage() {
 		}
 	};
 
+	const handleAbandon = async () => {
+		const reason = window.prompt("Why is this run given up? (recorded with your name)");
+		if (!reason?.trim()) return;
+		setReplayError(null);
+		try {
+			await abandonRun(runId, reason.trim());
+			await refetch();
+		} catch (err) {
+			setReplayError(err instanceof Error ? err.message : "Abandon failed");
+		}
+	};
+	const canAbandon = data?.run.status === "stuck" || data?.run.status === "failed";
+
 	const isFinished =
 		data?.run.status === "completed" || data?.run.status === "failed" || data?.run.status === "cancelled";
 	const isHttpTrigger = data?.run.triggerType === "http";
@@ -288,6 +301,17 @@ function RunTracePage() {
 						)}
 					</div>
 					<PageAccessories className="ml-auto">
+						{canAbandon && (
+							<button
+								type="button"
+								onClick={handleAbandon}
+								className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors bg-raised text-zinc-300 hover:bg-hover hover:text-zinc-100"
+								title="Give up on this run, with a reason"
+							>
+								<Ban className="w-3 h-3" />
+								Abandon
+							</button>
+						)}
 						{isFinished && isHttpTrigger && (
 							<button
 								type="button"
