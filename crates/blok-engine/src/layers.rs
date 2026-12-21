@@ -406,7 +406,7 @@ impl StepLayer for JournalLayer {
         let fail = |error| StepFailure { error, attempts: 0 };
         if let Some(cached) = self
             .journal
-            .get_step(&fence.run_id, &step_key)
+            .recorded_step(&fence, &step_key)
             .await
             .map_err(fail)?
         {

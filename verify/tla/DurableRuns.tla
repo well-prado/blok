@@ -6,8 +6,9 @@
 (*  - a claim (claim_runs / start_run on an expired lease) bumps the run's *)
 (*    generation and hands the lease to one worker; a worker that lost the *)
 (*    lease may still be running (a paused VM, a slow database);           *)
-(*  - replay reads the stored step first (get_step): a stored step is      *)
-(*    never run again;                                                     *)
+(*  - replay reads the stored step first (recorded_step): a stored step    *)
+(*    is never run again. Generation 1 does not read: nothing can be       *)
+(*    stored for a step it never asked for (PAG-68);                       *)
 (*  - before the effect, JournalLayer counts the `started` events of the   *)
 (*    step (count_step_starts; 0 in generation 1) and appends its own      *)
 (*    `started`, fenced by the generation (insert_event);                  *)
@@ -22,8 +23,9 @@
 (* claim can commit between the check and the insert.                     *)
 (*                                                                         *)
 (* Mutation breaks the model on purpose, to show each property can fail:   *)
-(* "none", "unfenced_start" (append `started` without the fence) or       *)
-(* "unfenced_save" (save_step without the fence, last write wins).        *)
+(* "none", "unfenced_start" (append `started` without the fence),          *)
+(* "unfenced_save" (save_step without the fence, last write wins) or       *)
+(* "unread_replay" (no generation reads the stored step).                  *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
@@ -61,10 +63,10 @@ Claim(w) ==
     /\ pc' = [pc EXCEPT ![w] = "claimed"]
     /\ UNCHANGED <<seen, starts, effects, stored>>
 
-\* get_step, then count_step_starts (generation 1 reads nothing).
+\* recorded_step, then count_step_starts (generation 1 reads nothing for either).
 Replay(w) ==
     /\ pc[w] = "claimed"
-    /\ IF stored # 0
+    /\ IF stored # 0 /\ held[w] > 1 /\ Mutation # "unread_replay"
        THEN /\ pc' = [pc EXCEPT ![w] = "idle"]
             /\ UNCHANGED seen
        ELSE /\ seen' = [seen EXCEPT ![w] =
@@ -144,6 +146,9 @@ StartsCount == \A e \in effects : e[3] >= 1
 
 \* A stored step never changes: every replay reads the same result.
 StoredStable == [][stored # 0 => stored' = stored]_vars
+
+\* A stored step never starts again: only the generation that stored it, or an earlier one, did.
+NeverRerun == stored # 0 => \A g \in starts : g <= stored
 
 \* The run ends (its step stored) unless every generation was spent.
 Ends == <>(stored # 0 \/ gen = MaxGen)

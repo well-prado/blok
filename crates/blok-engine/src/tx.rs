@@ -244,7 +244,7 @@ impl TxStepLayer {
             return next.run(req).await;
         };
         if let Some(output) = journal
-            .get_step(&fence.run_id, &key)
+            .recorded_step(&fence, &key)
             .await
             .map_err(failure)?
         {

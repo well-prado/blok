@@ -29,6 +29,7 @@ scripts/verify-tla.sh durable-runs   # one config, full TLC output with any coun
 | `mutation-postgres-no-lock` | Postgres without the row lock (the code before BLOK-101) | fail `OneFirstStart` |
 | `mutation-unfenced-start` | `started` appended without the generation fence | fail `OneFirstStart` |
 | `mutation-unfenced-save` | `save_step` without the fence, last write wins | fail `StoredStable` |
+| `mutation-unread-replay` | a later generation does not read the stored step | fail `NeverRerun` |
 
 A mutation that stops failing means the model lost its teeth: fix the model, never the config.
 
