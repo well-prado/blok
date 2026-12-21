@@ -213,6 +213,7 @@ fn run_guide(name: &str) {
     if pgid > 1 {
         let _ = Command::new("kill")
             .args(["-s", "TERM", "--", &format!("-{pgid}")])
+            .stderr(Stdio::null())
             .status();
     }
     let _ = child.wait();
