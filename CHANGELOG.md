@@ -251,8 +251,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 ### Upgrade
 
 - Deployed with KEDA: `blokctl upgrade` rewrites `deploy/keda/`. Before applying it, delete the
-  objects it replaces: `kubectl delete httpscaledobject,scaledobject --all` in the app's namespace
-  (or by name), then `kubectl apply -f deploy/keda/`. The HTTP Add-on must be 0.14 or later.
+  objects it replaces (`kubectl delete httpscaledobject/<app>-http scaledobject/<app>-queue`), then
+  `kubectl apply -f deploy/keda/`. The HTTP Add-on must be 0.14 or later.
 - Apps with `@blok/auth` get migration `blok_auth_3_4.sql` (the provider's tables) on
   `blokctl upgrade`; it only adds tables. `--with provider` is opt-in.
 
