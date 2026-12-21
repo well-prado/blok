@@ -1168,6 +1168,43 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `BLOK_PUBLIC_WEBAUTHN_ORIGINS` (comma separated, e.g. `https://app.example.com`; optionally
   `BLOK_PUBLIC_WEBAUTHN_RP_NAME`). Without them the passkey routes answer 500 `not_configured`.
 
+### Changed
+
+- **`@blok/auth` 3.4.0: a sign-in code or magic link of a TOTP user is held, not refused
+  (BLOK-210).** `POST /auth/code/verify` and `POST /auth/magic-link/verify` used to spend the code
+  or link and then fail with `totp_required` when the user had TOTP on, so the user started over.
+  They now end like the OpenID Connect and passkey sign-ins: `auth/mfa-pending@1` holds a TOTP user
+  and the answer is `{ totpRequired: true, pendingToken }` for `POST /auth/mfa/verify`; any other
+  user gets the session at once, with the fields it always had plus `totpRequired: false` and
+  `pendingToken: null`. A client that already sends `totpCode` with the code still gets the session
+  in one request. `auth/mfa-pending@1` takes an `email` as well as a `userId` (an e-mail no user
+  has yet needs no second factor: the session step makes the user), and the `code` and
+  `magic-link` features now ship `auth/mfa-pending@1`, `auth/mfa-verify@1` and `POST
+  /auth/mfa/verify` too. `auth/issue-session@1`'s contract is unchanged.
+
+### Added
+
+- **`blokctl test` serves a fake HTTP service for a test file (`"http"`).** A test file lists
+  answers, `"http": [{ "method": "POST", "path": "/token", "status": 200, "body": {..} }]`, the
+  bench serves them on a loopback port of its own for the file's cases and `--properties`, and
+  every `{{http}}` in the file (connections, setup, inputs, the answers) becomes its base URL. A
+  node that calls an outside service now reaches an output in its own tests, so its properties
+  can be checked on outputs (ADR 0040). `auth/oidc-exchange@1` uses it: three properties (only a
+  live sign-in's state gives an output; the answer carries that state's nonce and returnTo; the
+  code goes to the provider the sign-in started with, as its client) and cases for a code traded
+  and the state spent, the same state twice, a second provider and a token endpoint that refuses
+  (BLOK-209), so `blokctl test --properties` no longer lists it as changing state with no property.
+
+### Upgrade
+
+- `@blok/auth` 3.4.0 changes `workflows/v1/auth/code-verify` and `magic-link-verify` (an `mfa`
+  step before the session, and an object `result`) and `auth/mfa-pending@1`; `blokctl upgrade`
+  merges them and adds `auth/mfa-pending@1`, `auth/mfa-verify@1` and `POST /auth/mfa/verify` to an
+  app with the `code` or `magic-link` feature. A login page that posts the code or the link's
+  token now shows the TOTP prompt when the answer has `totpRequired: true` and posts
+  `pendingToken` with the authenticator code to `POST /auth/mfa/verify`, as after an OpenID
+  Connect sign-in; it no longer needs to ask for the authenticator code before the sign-in code.
+
 ## [3.0.0-beta.10] — 2026-12-20
 
 Security hardening for apps on the open internet (SSRF, CSRF on cookie writes, guarded block routes, realtime channel authorization, deployment protection, replayed webhooks refused), the caller's address kept out of runs that never read it, `onError` that waits for a durable step's last attempt, page apps that work end to end, `"body"` schemas on http triggers, 55 more standard library nodes with `blokctl test --builtin`, and `blokctl cloud domains` / `cloud verify` for BLOK Cloud.

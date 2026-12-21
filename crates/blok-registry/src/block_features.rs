@@ -21,7 +21,7 @@ pub struct BlockFeature {
 const AUTH_FEATURES: &[BlockFeature] = &[
     BlockFeature {
         name: "code",
-        description: "login by a code sent by e-mail: POST /auth/code, POST /auth/code/verify",
+        description: "login by a code sent by e-mail: POST /auth/code, POST /auth/code/verify (POST /auth/mfa/verify for a user with TOTP on)",
         paths: &[
             "nodes/v1/auth/request-code/",
             "nodes/v1/auth/verify-code/",
@@ -29,11 +29,16 @@ const AUTH_FEATURES: &[BlockFeature] = &[
             "workflows/v1/auth/code-verify/",
             "workflows/v1/auth/deliver-code/",
             "templates/auth/login-code.txt",
+            // The second-factor hold, shared with magic-link, oidc and passkeys: a user with TOTP
+            // on finishes a code sign-in at POST /auth/mfa/verify.
+            "nodes/v1/auth/mfa-pending/",
+            "nodes/v1/auth/mfa-verify/",
+            "workflows/v1/auth/mfa-verify/",
         ],
     },
     BlockFeature {
         name: "magic-link",
-        description: "sign-in links: POST /auth/magic-link, POST /auth/magic-link/verify",
+        description: "sign-in links: POST /auth/magic-link, POST /auth/magic-link/verify (POST /auth/mfa/verify for a user with TOTP on)",
         paths: &[
             "nodes/v1/auth/magic-link/",
             "nodes/v1/auth/magic-link-verify/",
@@ -41,6 +46,10 @@ const AUTH_FEATURES: &[BlockFeature] = &[
             "workflows/v1/auth/magic-link-verify/",
             "workflows/v1/auth/deliver-link/",
             "templates/auth/magic-link.txt",
+            // The second-factor hold, shared with code, oidc and passkeys.
+            "nodes/v1/auth/mfa-pending/",
+            "nodes/v1/auth/mfa-verify/",
+            "workflows/v1/auth/mfa-verify/",
         ],
     },
     BlockFeature {
@@ -90,7 +99,7 @@ const AUTH_FEATURES: &[BlockFeature] = &[
         paths: &[
             "nodes/v1/auth/lib/webauthn.mjs",
             "nodes/v1/auth/passkey-",
-            // The second-factor hold, shared with oidc: a user with TOTP on signs in by passkey
+            // The second-factor hold, shared with code, magic-link and oidc: a user with TOTP on signs in by passkey
             // through POST /auth/mfa/verify.
             "nodes/v1/auth/mfa-pending/",
             "nodes/v1/auth/mfa-verify/",
@@ -119,7 +128,7 @@ pub fn block_features(slug: &str) -> &'static [BlockFeature] {
 }
 
 /// The features whose files include `path`: none for a file of the base, several for a file two
-/// features share (the second-factor hold of oidc and passkeys).
+/// features share (the second-factor hold of code, magic-link, oidc and passkeys).
 fn features_of(features: &[BlockFeature], path: &str) -> Vec<&'static str> {
     features
         .iter()
@@ -230,6 +239,21 @@ mod tests {
         );
         assert_eq!(installed_features("auth", &with), vec!["code", "totp"]);
         assert_eq!(installed_features("auth", &base), Vec::<String>::new());
+        // A code or a link of a user with TOTP on is held for POST /auth/mfa/verify (BLOK-210).
+        for feature in ["code", "magic-link"] {
+            let alone = paths(&[feature]);
+            assert!(
+                alone
+                    .iter()
+                    .any(|p| p.contains("workflows/v1/auth/mfa-verify/"))
+            );
+            assert!(
+                alone
+                    .iter()
+                    .any(|p| p.contains("nodes/v1/auth/mfa-pending/"))
+            );
+            assert_eq!(installed_features("auth", &alone), vec![feature]);
+        }
     }
 
     #[test]

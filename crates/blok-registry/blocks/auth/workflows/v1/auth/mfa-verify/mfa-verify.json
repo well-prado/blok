@@ -1,7 +1,7 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
   "name": "AuthMfaVerify",
-  "description": "Finishes a sign-in held for the second factor (the OpenID Connect callback of a user with two-factor on answers totpRequired and a pendingToken): the pendingToken and the authenticator code, or a recovery code, open the session (auth/mfa-verify@1, the session auth/issue-session@1 opens). Each try spends one of the token's five; it lives five minutes and opens one session (401 invalid_pending after: sign in again). Answers {userId, token, expiresIn, refreshToken}, the shape POST /auth/login answers.",
+  "description": "Finishes a sign-in held for the second factor (an OpenID Connect callback, passkey, sign-in code or magic link of a user with two-factor on answers totpRequired and a pendingToken): the pendingToken and the authenticator code, or a recovery code, open the session (auth/mfa-verify@1, the session auth/issue-session@1 opens). Each try spends one of the token's five; it lives five minutes and opens one session (401 invalid_pending after: sign in again). Answers {userId, token, expiresIn, refreshToken}, the shape POST /auth/login answers.",
   "version": "1.0.0",
   "trigger": {
     "http": {
