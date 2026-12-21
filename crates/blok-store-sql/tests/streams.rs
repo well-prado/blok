@@ -8,8 +8,8 @@ use std::sync::Arc;
 use blok_domain::StreamStart;
 use blok_engine::SqlGateway;
 use blok_engine::streams::{
-    Append, Appended, Retention, StreamReset, append, fetch, join_group, list, register, reset,
-    sweep, tail,
+    Append, Appended, Retention, StreamReset, append, append_batch, fetch, join_group, list,
+    register, reset, sweep, tail,
 };
 use blok_store_sql::SqlStore;
 use serde_json::{Value, json};
@@ -77,6 +77,76 @@ async fn concurrent_appends_take_every_offset_once(db: Arc<dyn SqlGateway>, s: &
     let found = fetch(db.as_ref(), (s, 0), 0, 1_000).await.unwrap();
     let offsets: Vec<u64> = found.iter().map(|r| r.offset).collect();
     assert_eq!(offsets, (0..160).collect::<Vec<u64>>());
+}
+
+fn records<'a>(s: &'a str, ids: &'a [String], value: &'a Value) -> Vec<Append<'a>> {
+    ids.iter()
+        .map(|id| Append {
+            stream: s,
+            id,
+            key: None,
+            partition: None,
+            value,
+            now_ms: 1,
+        })
+        .collect()
+}
+
+/// 8 producers append batches and 8 append single records to one partition at once: every offset
+/// once, no gap, and each batch in one run of offsets.
+async fn batches_race_single_appends(db: Arc<dyn SqlGateway>, s: &str) {
+    register(db.as_ref(), s, 1, 0).await.unwrap();
+    let tasks: Vec<_> = (0..16)
+        .map(|t| {
+            let (db, s) = (Arc::clone(&db), s.to_owned());
+            tokio::spawn(async move {
+                for i in 0..5 {
+                    if t % 2 == 0 {
+                        add(db.as_ref(), &s, &format!("one-{t}-{i}"), None, 1).await;
+                        continue;
+                    }
+                    let ids: Vec<String> = (0..20).map(|n| format!("b-{t}-{i}-{n:02}")).collect();
+                    let value = json!(1);
+                    let batch = records(&s, &ids, &value);
+                    let done = append_batch(db.as_ref(), &s, &batch, 1).await.unwrap();
+                    assert_eq!(done, 20);
+                }
+            })
+        })
+        .collect();
+    for t in tasks {
+        t.await.unwrap();
+    }
+    let found = fetch(db.as_ref(), (s, 0), 0, 5_000).await.unwrap();
+    let offsets: Vec<u64> = found.iter().map(|r| r.offset).collect();
+    assert_eq!(offsets, (0..840).collect::<Vec<u64>>());
+    for (n, first) in found.iter().enumerate() {
+        if first.id.starts_with("b-") && first.id.ends_with("-00") {
+            let run = &found[n..n + 20];
+            let batch = &first.id[..first.id.len() - 2];
+            assert!(run.iter().all(|r| r.id.starts_with(batch)), "{batch}");
+            assert!(run.is_sorted_by(|a, b| a.id < b.id), "{batch} in order");
+        }
+    }
+}
+
+/// A batch over several partitions and INSERTs, then the same batch again with new records in it.
+async fn a_batch_spans_partitions_and_skips_repeats(db: &dyn SqlGateway, s: &str) {
+    register(db, s, 4, 0).await.unwrap();
+    let ids: Vec<String> = (0..9_000).map(|n| format!("r{n:05}")).collect();
+    let value = json!({ "n": 1 });
+    let first = append_batch(db, s, &records(s, &ids[..5_000], &value), 1).await;
+    assert_eq!(first.unwrap(), 5_000);
+    let again = append_batch(db, s, &records(s, &ids, &value), 1).await;
+    assert_eq!(again.unwrap(), 4_000, "only the new ids");
+    let mut total = 0;
+    for part in 0..4 {
+        let found = fetch(db, (s, part), 0, 9_000).await.unwrap();
+        total += found.len();
+        assert!(found.is_sorted_by(|a, b| a.offset < b.offset));
+        assert!(found.is_sorted_by(|a, b| a.id < b.id), "the batch's order");
+    }
+    assert_eq!(total, 9_000);
 }
 
 async fn retention_by_age_and_size(db: &dyn SqlGateway, s: &str) {
@@ -222,6 +292,8 @@ async fn scenario(store: Arc<SqlStore>, tag: &str) {
     let db = Arc::clone(&store) as Arc<dyn SqlGateway>;
     appends_and_partitions(db.as_ref(), &format!("parts-{tag}")).await;
     concurrent_appends_take_every_offset_once(Arc::clone(&db), &format!("race-{tag}")).await;
+    batches_race_single_appends(Arc::clone(&db), &format!("batches-{tag}")).await;
+    a_batch_spans_partitions_and_skips_repeats(db.as_ref(), &format!("bulk-{tag}")).await;
     retention_by_age_and_size(db.as_ref(), &format!("ret-{tag}")).await;
     compaction_keeps_the_newest_of_each_key(db.as_ref(), &format!("compact-{tag}")).await;
     list_tail_and_reset(db.as_ref(), &format!("admin-{tag}")).await;

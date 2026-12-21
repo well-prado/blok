@@ -251,3 +251,115 @@ async fn a_go_handler_builds_against_its_query_row() {
     };
     assert!(text.contains("Totl undefined"), "{text}");
 }
+
+/// BLOK-216: `blokctl check` catches the 3 workflow/SQL mistakes found on a fresh
+/// `blokctl new shop --blueprint saas` app:
+/// 1. typo in a narrowed step output (`${list.row}` even when `step.output` omits `additionalProperties: false`);
+/// 2. reading a query-string (or body) field not declared in a closed `trigger.http.query`/`body` schema;
+/// 3. SQL naming an unknown column (`ORDER BY created`) or omitting/adding columns against the step's `$ref` row schema.
+async fn run_with_node(dir: &Path, args: &[&str]) -> Result<String, BlokError> {
+    let probe = FakeBinaryProbe::new(HostOs::MacOs)
+        .with_binary("node", "22.0.0")
+        .with_binary("bun", "1.4.5");
+    let mut full = vec!["blokctl"];
+    full.extend_from_slice(args);
+    execute_cli(Cli::parse_from(full), dir, &probe).await
+}
+
+async fn assert_check_fails(app: &Path, path: &Path, content: &str, needle: &str) {
+    std::fs::write(path, content).unwrap();
+    let err = run_with_node(app, &["check"]).await.unwrap_err();
+    assert!(err.message.contains(needle), "{}", err.message);
+}
+
+async fn assert_sql_mutations(app: &Path) {
+    let sql_path = app.join("queries/projects/list.sql");
+    let sql_orig = std::fs::read_to_string(&sql_path).unwrap();
+    assert_check_fails(
+        app,
+        &sql_path,
+        &sql_orig.replace("ORDER BY id DESC", "ORDER BY created DESC"),
+        "no such column: created",
+    )
+    .await;
+    let cols = "SELECT id, name, description, archived, created_at, updated_at";
+    let dropped = sql_orig.replace(cols, "SELECT id, description");
+    assert_ne!(dropped, sql_orig);
+    assert_check_fails(
+        app,
+        &sql_path,
+        &dropped,
+        "does not return required column(s): name, archived, created_at, updated_at",
+    )
+    .await;
+    assert_check_fails(
+        app,
+        &sql_path,
+        &sql_orig.replace(cols, &format!("{cols}, owner")),
+        "not allowed by its output schema: owner",
+    )
+    .await;
+    std::fs::write(&sql_path, &sql_orig).unwrap();
+}
+
+#[tokio::test]
+async fn check_catches_step_output_typo_unknown_query_field_and_sql_column_mistakes() {
+    let base = fresh_dir("blok-216");
+    run_with_node(&base, &["new", "shop", "--blueprint", "saas"])
+        .await
+        .unwrap();
+    let app = base.join("shop");
+    assert!(
+        run_with_node(&app, &["check"])
+            .await
+            .unwrap()
+            .starts_with("Check OK")
+    );
+    assert!(run_with_node(&app, &["doctor"]).await.is_ok());
+
+    let wf_path = app.join("workflows/v1/projects/list/list.json");
+    let wf_orig = std::fs::read_to_string(&wf_path).unwrap();
+    let list_json: Value = serde_json::from_str(&wf_orig).unwrap();
+    assert_eq!(
+        list_json["steps"][1]["output"]["additionalProperties"],
+        json!(false)
+    );
+    assert_check_fails(
+        &app,
+        &wf_path,
+        &wf_orig.replace("${list.rows}", "${list.row}"),
+        "has no field \"row\"",
+    )
+    .await;
+
+    let mut open_out = list_json;
+    open_out["steps"][1]["output"]
+        .as_object_mut()
+        .unwrap()
+        .remove("additionalProperties");
+    open_out["steps"][2]["inputs"]["rows"] = json!("${list.row}");
+    assert_check_fails(
+        &app,
+        &wf_path,
+        &serde_json::to_string_pretty(&open_out).unwrap(),
+        "has no field \"row\"",
+    )
+    .await;
+
+    assert_check_fails(
+        &app,
+        &wf_path,
+        &wf_orig.replace("${request.query.cursor}", "${request.query.curser}"),
+        "\"request.query\" has no field \"curser\"",
+    )
+    .await;
+    std::fs::write(&wf_path, &wf_orig).unwrap();
+
+    assert_sql_mutations(&app).await;
+    assert!(
+        run_with_node(&app, &["check"])
+            .await
+            .unwrap()
+            .starts_with("Check OK")
+    );
+}

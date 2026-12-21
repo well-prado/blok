@@ -333,6 +333,7 @@ pub(crate) fn rows_output(r: &str) -> Value {
     let row = format!("../../../../schemas/{r}.json");
     json!({
         "type": "object",
+        "additionalProperties": false,
         "required": ["rows"],
         "properties": { "rows": { "type": "array", "items": { "$ref": row } } }
     })
@@ -383,7 +384,12 @@ pub(crate) fn sql_step(
     }
     step["inputs"] = inputs;
     if query != "delete" {
-        step["output"] = rows_output(r);
+        let mut output = rows_output(r);
+        if node == "db/write@1" {
+            output["properties"]["rowsAffected"] = json!({ "type": "integer" });
+            output["required"] = json!(["rows", "rowsAffected"]);
+        }
+        step["output"] = output;
     }
     step
 }
