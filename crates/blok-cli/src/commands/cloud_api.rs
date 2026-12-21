@@ -439,6 +439,44 @@ impl Api {
         self.send(reqwest::Method::DELETE, path, None, what).await
     }
 
+    pub async fn patch(
+        &mut self,
+        path: &str,
+        body: &Value,
+        what: &str,
+    ) -> Result<Value, BlokError> {
+        self.send(reqwest::Method::PATCH, path, Some(body), what)
+            .await
+    }
+
+    /// A DELETE that carries a body (`{ confirm_name }`).
+    pub async fn delete_with(
+        &mut self,
+        path: &str,
+        body: &Value,
+        what: &str,
+    ) -> Result<Value, BlokError> {
+        self.send(reqwest::Method::DELETE, path, Some(body), what)
+            .await
+    }
+
+    /// A session on `url` that never needs renewing: the commands' tests, against a mock panel.
+    #[cfg(test)]
+    pub(crate) fn for_tests(url: &str) -> Result<Self, BlokError> {
+        let session = Session {
+            url: url.to_owned(),
+            email: "dev@example.com".to_owned(),
+            token: "t".to_owned(),
+            expires_at: now_secs() + 3600,
+            refresh_token: "r".to_owned(),
+            api_token: None,
+        };
+        Ok(Self {
+            http: http_client()?,
+            session,
+        })
+    }
+
     /// PUTs the packed context to the upload URL (a SAS: never printed).
     async fn upload(&self, upload_url: &str, bytes: Vec<u8>) -> Result<(), BlokError> {
         let response = self

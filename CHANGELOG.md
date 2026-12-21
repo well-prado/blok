@@ -430,6 +430,16 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `.blok-vite.json` and SSR URL when its Vite took over `public/`; stopping it now puts them back.
 
 
+- **`blokctl cloud` drives the panel's API (CLOUD-75).** Signed in (`blokctl cloud login`, or
+  `BLOK_CLOUD_TOKEN` + `BLOK_CLOUD_URL`), the CLI now does from the terminal what the panel does:
+  `cloud ls` (projects), `cloud deploys [app] [--env <name>]`, `cloud rollback <app> <n>`,
+  `cloud promote [app] --to <env> [--n N]`, `cloud env ls|add <name>|rm <name> --yes`,
+  `cloud vars ls|set KEY=VALUE..|unset KEY..` (staged like the Settings page and applied on the
+  next deploy, or now with `--apply`; `--secret` seals each value for the panel's CLI key before
+  it leaves, as `cloud deploy --connections` does), `cloud backups ls|create|restore <backup>|switch <restore>`
+  and `cloud open [app] [--env <name>]` (the app's URL and its panel page). Each prints a short
+  table, or the panel's JSON with `--json`.
+
 - **`serve` reports its next wake (BLOK-136).** When a scale-to-zero platform sets `BLOK_WAKE_URL`
   and `BLOK_WAKE_TOKEN` (BLOK Cloud does for Hibernate apps), `blokctl serve` sends `POST
   $BLOK_WAKE_URL` with `Authorization: Bearer $BLOK_WAKE_TOKEN` and `{"next_at": "<RFC 3339>"}`
