@@ -52,6 +52,7 @@ fn consumer() -> Workflow {
                 max_attempts: Some(4),
                 dead_letter: true,
             }),
+            stream: None,
             mcp: None,
             stream: None,
         }),

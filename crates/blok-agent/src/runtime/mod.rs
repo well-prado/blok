@@ -1,0 +1,84 @@
+//! Where instances run. [`PodmanRuntime`] drives Podman Quadlet units through systemd;
+//! [`ProcessRuntime`] runs a local command per instance (tests, hosts without Podman).
+
+mod podman;
+mod process;
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use async_trait::async_trait;
+use blok_cloud_core::types::InstanceSpec;
+use tokio::io::AsyncRead;
+
+pub use podman::PodmanRuntime;
+pub(crate) use podman::run as podman_run;
+pub use process::ProcessRuntime;
+
+use crate::Result;
+use crate::control::LogLine;
+
+/// CPU and memory of one running instance.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Stats {
+    pub cpu_pct: f64,
+    pub mem_mb: u64,
+}
+
+/// An image stream (`podman save` output).
+pub type ImageStream = Box<dyn AsyncRead + Send + Unpin>;
+
+/// What the reconciler asks of the place instances run.
+#[async_trait]
+pub trait Runtime: Send + Sync {
+    /// Starts (or restarts) the instance with its env file, listening on `bind:port`.
+    async fn start(&self, spec: &InstanceSpec, bind: &str, env_file: Option<&Path>) -> Result<()>;
+    /// Sends `SIGTERM` (a graceful stop), waits for the exit and removes the instance.
+    async fn stop(&self, instance: &str) -> Result<()>;
+    /// The instances this runtime holds (running or not), to stop the ones no config names.
+    async fn list(&self) -> Result<Vec<String>>;
+    /// Whether the instance is running now.
+    async fn is_running(&self, instance: &str) -> Result<bool>;
+    /// CPU and memory per running instance (best effort: missing ones are left out).
+    async fn stats(&self) -> HashMap<String, Stats>;
+    /// The last `tail` lines of the instance's output.
+    async fn logs(&self, instance: &str, tail: u32) -> Result<Vec<LogLine>>;
+    /// Builds the image of the context folder `dir` (with its `Dockerfile`) as `image`; the digest.
+    async fn build(&self, dir: &Path, image: &str) -> Result<String>;
+    /// The image of `digest` as a `podman save` archive, for a peer.
+    async fn save_image(&self, digest: &str) -> Result<ImageStream>;
+}
+
+/// `KEY=VALUE` lines of an env file (as `--env-file` reads them).
+pub fn parse_env_file(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, v)| (k.trim().to_owned(), v.to_owned()))
+        .collect()
+}
+
+/// An env file from a map. A value with a newline cannot be expressed: it is refused.
+pub fn render_env_file<'a>(
+    env: impl IntoIterator<Item = (&'a String, &'a String)>,
+) -> Result<String> {
+    let mut out = String::new();
+    for (k, v) in env {
+        let key_ok = !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        if !key_ok || v.contains(['\n', '\r']) {
+            return Err(crate::AgentError::Invalid(format!(
+                "env {k:?} cannot be written to an env file (name [A-Za-z0-9_], no newline in the value)"
+            )));
+        }
+        out.push_str(k);
+        out.push('=');
+        out.push_str(v);
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+/// The current time as RFC 3339 (`collectedAt`, log lines).
+pub fn now_rfc3339() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}

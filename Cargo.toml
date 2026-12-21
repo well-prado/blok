@@ -25,6 +25,8 @@ members = [
     "crates/blok-logs",
     "crates/blok-alerting",
     "crates/blok",
+    "crates/blok-cloud-core",
+    "crates/blok-agent",
 ]
 # Third-party crates patched in place (see crates/vendor/README.md); not ours to lint.
 exclude = ["crates/vendor/sqlx-sqlite"]
@@ -57,6 +59,8 @@ blok-promql = { path = "crates/blok-promql", version = "3.0.0-beta.11" }
 blok-logs = { path = "crates/blok-logs", version = "3.0.0-beta.11" }
 blok-alerting = { path = "crates/blok-alerting", version = "3.0.0-beta.11" }
 blok = { path = "crates/blok", version = "3.0.0-beta.11" }
+blok-cloud-core = { path = "crates/blok-cloud-core", version = "3.0.0-beta.11" }
+blok-agent = { path = "crates/blok-agent", version = "3.0.0-beta.11" }
 clap = { version = "4", features = ["derive"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 napi = { version = "2", default-features = false, features = ["napi8", "async", "tokio_rt", "serde-json"] }
@@ -119,6 +123,13 @@ axum = { version = "0.7.9", default-features = false, features = ["json", "query
 bytes = "1.12.2"
 http = "1.6.0"
 tower = { version = "0.4.13", default-features = false, features = ["util"] }
+# blok-agent (BLOK Cloud hosts): mTLS peer API, enrollment CSR, WireGuard keys, SIGTERM to instances.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio", "service"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring", "pem"] }
+nix = { version = "0.32", default-features = false, features = ["signal", "fs"] }
 # Native file events (inotify, FSEvents, kqueue, ReadDirectoryChangesW) for `blokctl dev` hot reload.
 notify = { version = "9.0.1", default-features = false, features = ["macos_fsevent"] }
 
