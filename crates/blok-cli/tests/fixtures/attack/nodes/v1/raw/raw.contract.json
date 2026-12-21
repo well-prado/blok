@@ -1,0 +1,19 @@
+{
+  "id": "notes/raw@1",
+  "description": "Writes a note through ctx.sql with bound parameters and reads it back.",
+  "effects": ["db"],
+  "errors": [],
+  "reuse": { "checked": ["db/write@1"], "why": "Proves ctx.sql binds what a handler passes." },
+  "input": {
+    "type": "object",
+    "properties": { "id": { "type": "string" }, "body": { "type": "string" } },
+    "required": ["id", "body"],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": { "rows": { "type": "array" }, "total": { "type": "integer" } },
+    "required": ["rows", "total"],
+    "additionalProperties": false
+  }
+}

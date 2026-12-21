@@ -60,9 +60,10 @@ impl Pg {
                 "--auth=trust",
                 "-E",
                 "UTF8",
+                "--locale=C",
                 "--no-instructions",
             ])
-            .env("LC_ALL", "en_US.UTF-8")
+            .env("LC_ALL", "C")
             .output()
             .expect("initdb is on PATH");
         assert!(out.status.success(), "initdb failed: {out:?}");
@@ -90,7 +91,7 @@ impl Pg {
             .arg(self.dir.join("server.log"))
             .args(["-o", &opts, "-w", "-t", "60"])
             .args(args)
-            .env("LC_ALL", "en_US.UTF-8")
+            .env("LC_ALL", "C")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
@@ -302,6 +303,8 @@ impl Replica {
             .args(["serve", "--host", "127.0.0.1", "--port", &port.to_string()])
             .args(["--db", dsn, "--workers", "--studio"])
             .env("BLOK_JWT_SECRET", SECRET)
+            // The payment provider some scenarios call runs on this machine.
+            .env("BLOK_HTTP_ALLOW_PRIVATE", "1")
             .env_remove("DATABASE_URL")
             .stdout(Stdio::null())
             .stderr(std::fs::File::create(&log).unwrap())

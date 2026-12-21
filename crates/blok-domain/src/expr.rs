@@ -416,6 +416,26 @@ const AUTH_ROOT: &str = "auth";
 
 /// Reads a path from `scope`, returning `Lookup::Absent` if a trailing object key does not exist.
 pub fn read_path(path: &[String], scope: &Scope, workflow_id: &str) -> Result<Lookup, BlokError> {
+    read_path_in(path, scope, workflow_id, false)
+}
+
+/// `read_path` for a condition: a path that reaches nothing on the way (a key that is not there,
+/// an item past a list's end, a null) is `Lookup::Absent`, which compares equal to null, so
+/// `${order.items.0.sku} != null` asks whether there is one.
+fn read_condition_path(
+    path: &[String],
+    scope: &Scope,
+    workflow_id: &str,
+) -> Result<Lookup, BlokError> {
+    read_path_in(path, scope, workflow_id, true)
+}
+
+fn read_path_in(
+    path: &[String],
+    scope: &Scope,
+    workflow_id: &str,
+    nothing_is_absent: bool,
+) -> Result<Lookup, BlokError> {
     let Some((root, rest)) = path.split_first() else {
         return Err(BlokError::workflow_ref(
             "Empty reference path.",
@@ -450,6 +470,7 @@ pub fn read_path(path: &[String], scope: &Scope, workflow_id: &str) -> Result<Lo
             }
             // An anonymous caller's `${auth}` is null; every field of it reads as null too.
             Value::Null if root == AUTH_ROOT => return Ok(Lookup::Present(Value::Null)),
+            Value::Null if nothing_is_absent => return Ok(Lookup::Absent),
             _ => {
                 return Err(BlokError::workflow_ref(
                     format!("\"${{{}}}\" has nothing at \"{field}\".", path.join(".")),
@@ -459,6 +480,8 @@ pub fn read_path(path: &[String], scope: &Scope, workflow_id: &str) -> Result<Lo
         };
         if let Some(found) = next {
             current = found;
+        } else if nothing_is_absent {
+            return Ok(Lookup::Absent);
         } else {
             return missing_or_absent(path, rest, idx, workflow_id);
         }
@@ -586,7 +609,7 @@ fn eval_comparison(
     scope: &Scope,
     workflow_id: &str,
 ) -> Result<bool, BlokError> {
-    let lhs = read_path(&parsed.left, scope, workflow_id)?;
+    let lhs = read_condition_path(&parsed.left, scope, workflow_id)?;
     let (Some(op), Some(rhs_spec)) = (parsed.op, parsed.right.as_ref()) else {
         return match lhs {
             Lookup::Present(Value::Bool(flag)) => Ok(flag),
@@ -597,7 +620,7 @@ fn eval_comparison(
         };
     };
     let rhs = match rhs_spec {
-        ConditionRhs::Path(path) => read_path(path, scope, workflow_id)?,
+        ConditionRhs::Path(path) => read_condition_path(path, scope, workflow_id)?,
         ConditionRhs::Value(val) => Lookup::Present(val.clone()),
     };
     match op {
@@ -620,9 +643,12 @@ fn eval_comparison(
     }
 }
 
+/// Strict equality where a path that reads nothing equals null (`${x.list.0} == null` on an
+/// empty list), as the docs' `${request.body.note} == null` guard expects.
 fn lookup_eq(a: &Lookup, b: &Lookup) -> bool {
     match (a, b) {
-        (Lookup::Absent, Lookup::Absent) => true,
+        (Lookup::Absent, Lookup::Absent | Lookup::Present(Value::Null))
+        | (Lookup::Present(Value::Null), Lookup::Absent) => true,
         (Lookup::Present(va), Lookup::Present(vb)) => json_strict_eq(va, vb),
         _ => false,
     }
@@ -696,5 +722,38 @@ mod tests {
             let message = parse_condition(text).err().unwrap_or_default();
             assert!(message.contains(error), "{text}: {message}");
         }
+    }
+
+    // BLOK-143: a path that reads nothing (an empty list's first item, a key that is not
+    // there, a field under either) compares equal to null in a condition, as a value set to null
+    // does; a field of a value that is not an object or a list is still a wrong reference.
+    #[test]
+    fn a_condition_reads_a_missing_path_as_null() {
+        let mut scope = Scope::new();
+        scope.set(
+            "x",
+            serde_json::json!({ "list": [], "name": "a", "none": null }),
+        );
+        scope.set("y", serde_json::json!({ "list": [{ "field": 1 }] }));
+        let holds = |text: &str| eval_condition(text, &scope, "wf").ok();
+        for (text, want) in [
+            ("${x.list.0} != null", false),
+            ("${x.list.0} == null", true),
+            ("${x.list.0.field} == null", true),
+            ("${x.list.0.field} != null", false),
+            ("${x.gone} == null", true),
+            ("${x.gone.deeper} == null", true),
+            ("${x.none.deeper} == null", true),
+            ("${x.none} == null", true),
+            ("${x.gone} == ${x.none}", true),
+            ("${x.gone} == 'a'", false),
+            ("${y.list.0} != null", true),
+            ("${y.list.0.field} == 1", true),
+            ("${y.list.0.field} == null", false),
+        ] {
+            assert_eq!(holds(text), Some(want), "{text}");
+        }
+        assert!(eval_condition("${x.name.field} == null", &scope, "wf").is_err());
+        assert!(eval_condition("${nowhere} == null", &scope, "wf").is_err());
     }
 }
