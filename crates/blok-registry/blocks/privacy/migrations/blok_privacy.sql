@@ -1,4 +1,4 @@
--- @blok/privacy 1.0.0 (ADR 0042, BLOK-85): LGPD/GDPR data-subject rights.
+-- @blok/privacy 1.0.0 (ADR 0044, BLOK-85): LGPD/GDPR data-subject rights.
 --
 -- blok_privacy_consents: every consent decision (granted or revoked) a subject made, one row per
 -- decision, never updated: the latest row per (subject, purpose) is the current state, the rows

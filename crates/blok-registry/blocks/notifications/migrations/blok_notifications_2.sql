@@ -1,4 +1,4 @@
--- @blok/notifications 4.0.0 (ADR 0042): notifications per user and type, per-channel deliveries,
+-- @blok/notifications 4.0.0 (ADR 0044): notifications per user and type, per-channel deliveries,
 -- preferences and the in-app inbox. Only new tables: blok_notifications (3.x, written by
 -- notifications/dispatch@1) keeps every row. A later schema change is a new migration.
 --

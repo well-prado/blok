@@ -1,4 +1,4 @@
-//! Optional parts of a block (`blokctl add block @blok/auth --with code,totp`, ADR 0042).
+//! Optional parts of a block (`blokctl add block @blok/auth --with code,totp`, ADR 0044).
 //!
 //! A feature names the files of a block that are ejected only when asked for: routes a fresh app
 //! should not expose before it wires them (a sign-in code needs a delivery step). The rest of the

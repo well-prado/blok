@@ -2,6 +2,7 @@
 
 pub(crate) mod auth_config;
 pub mod blueprint;
+pub mod blueprint_pages;
 pub mod blueprint_resources;
 pub mod build;
 pub mod catalog;

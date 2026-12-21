@@ -114,7 +114,7 @@ fn data_block(
     template
 }
 
-/// The `@blok/auth` sources as an app gets them (`blocks/auth/`, ADR 0042): `(path, content)`.
+/// The `@blok/auth` sources as an app gets them (`blocks/auth/`, ADR 0044): `(path, content)`.
 macro_rules! auth_files {
     ($($path:literal),* $(,)?) => {
         &[$(($path, include_str!(concat!("../blocks/auth/", $path)))),*]
@@ -588,7 +588,7 @@ fn teams_block_template(version: &str) -> BlockTemplate {
     )
 }
 
-/// `@blok/ledger` (ADR 0042 §3): its ejected tree lives as real files under `blocks/ledger/`.
+/// `@blok/ledger` (ADR 0044 §3): its ejected tree lives as real files under `blocks/ledger/`.
 macro_rules! ledger_files {
     ($($path:literal),* $(,)?) => {
         &[$(($path, include_str!(concat!("../blocks/ledger/", $path)))),*]
@@ -632,7 +632,7 @@ fn ledger_block_template(version: &str) -> BlockTemplate {
     )
 }
 
-/// `@blok/audit` (ADR 0042): an append-only, hash-chained audit trail. Its sources are the files
+/// `@blok/audit` (ADR 0044): an append-only, hash-chained audit trail. Its sources are the files
 /// under `blocks/audit/`, the tree the app gets; its table is a migration, never DDL in a handler.
 fn audit_block_template(version: &str) -> BlockTemplate {
     macro_rules! audit_files {
@@ -670,7 +670,7 @@ fn audit_block_template(version: &str) -> BlockTemplate {
     )
 }
 
-/// `@blok/flags` (ADR 0042): feature flags in the project database, per subject, team, attribute
+/// `@blok/flags` (ADR 0044): feature flags in the project database, per subject, team, attribute
 /// and stable percentage. Its sources are the files under `blocks/flags/`, the tree the app gets.
 fn flags_block_template(version: &str) -> BlockTemplate {
     macro_rules! flags_file {
@@ -1483,7 +1483,7 @@ mod tests {
         }
     }
 
-    /// The blocks whose `sql` handlers take their tables from an ejected migration (ADR 0042).
+    /// The blocks whose `sql` handlers take their tables from an ejected migration (ADR 0044).
     /// `@blok/auth` joins once its handlers stop creating their own.
     const MIGRATED: [(&str, &str); 4] = [
         ("billing", "blok_invoices"),
@@ -1681,7 +1681,7 @@ mod tests {
     }
 
     /// `@blok/ledger` ejects its tables as a numbered migration, every node with its test file and
-    /// properties, and no handler runs DDL (ADR 0042 §1, §3).
+    /// properties, and no handler runs DDL (ADR 0044 §1, §3).
     #[test]
     fn ledger_ejects_its_migration_nodes_tests_and_properties() {
         let dir = std::env::temp_dir().join(format!("blok-ledger-eject-{}", std::process::id()));
@@ -1755,7 +1755,7 @@ mod tests {
     }
 
     /// `@blok/flags` ejects its table as a numbered migration after the app's own, and no handler
-    /// runs DDL (ADR 0042); every node carries its test file and its workflow guards its routes.
+    /// runs DDL (ADR 0044); every node carries its test file and its workflow guards its routes.
     #[test]
     fn flags_block_ejects_with_its_migration_and_no_ddl_in_handlers() {
         let dir = std::env::temp_dir().join(format!("blok-flags-eject-{}", std::process::id()));
@@ -1869,7 +1869,7 @@ mod tests {
     }
 
     /// `@blok/audit` ejects its table as a numbered migration after the app's own, its shared chain
-    /// module, a test beside every contract, and handlers that never run DDL (ADR 0042).
+    /// module, a test beside every contract, and handlers that never run DDL (ADR 0044).
     #[test]
     fn audit_ejects_its_migration_module_and_tests() {
         let dir = std::env::temp_dir().join(format!("blok-audit-eject-{}", std::process::id()));

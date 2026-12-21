@@ -1,4 +1,4 @@
-// ledger/entries@1 (@blok/ledger, ADR 0042 §3): an account's statement, newest first, one page at
+// ledger/entries@1 (@blok/ledger, ADR 0044 §3): an account's statement, newest first, one page at
 // a time. The order (created_at, transaction_id, line) is total, so a cursor resumes exactly after
 // the last line it returned, whatever was posted since.
 

@@ -252,4 +252,3 @@ without relocking fails `blokctl check`.
   alone (a manifest made from `packages.json`); `blokctl build --out` then installs offline and
   the final stage copies only `.blok/build/<lang>/` (`.blok-hash`, manifest, lock, `vendor`). With
   no packages the stage copies nothing.
-

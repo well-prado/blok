@@ -37,7 +37,7 @@ if (adapter !== "memory") {
   const sql = async (text, params) =>
     Array.isArray(text) ? text.map((s) => run(s.sql, s.params)) : run(text, params);
   ctx = { connections: { jwt }, sql };
-  // The block's migrations, as `serve`/`dev` apply them at boot: handlers run no DDL (ADR 0042).
+  // The block's migrations, as `serve`/`dev` apply them at boot: handlers run no DDL (ADR 0044).
   for (const m of ["blok_auth", "blok_auth_3"]) raw().exec(readFileSync(`${dir}/migrations/${m}.sql`, "utf8"));
 }
 const outcome = async (p) => p.then(() => "ok", (e) => e.code ?? String(e));

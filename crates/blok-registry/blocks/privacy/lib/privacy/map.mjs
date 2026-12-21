@@ -1,4 +1,4 @@
-// The privacy map of @blok/privacy (ADR 0042, BLOK-85), shared by privacy/export@1 and
+// The privacy map of @blok/privacy (ADR 0044, BLOK-85), shared by privacy/export@1 and
 // privacy/erase@1 so both read and check it alike.
 //
 // The map is the app's table blok_privacy_map, filled by the app's own migrations; no route writes

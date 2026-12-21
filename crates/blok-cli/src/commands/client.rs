@@ -209,6 +209,7 @@ pub(crate) fn start_dev(project_dir: &Path, port: u16) -> Option<tokio::process:
         eprintln!("  Client:  not started; run `bun install` in client/ first");
         return None;
     }
+    save_build(project_dir);
     let mut bun = tokio::process::Command::new("bun");
     bun.args(["run", "dev"])
         .current_dir(&dir)
@@ -251,6 +252,43 @@ pub(crate) async fn stop_dev(child: Option<tokio::process::Child>, project_dir: 
     if std::fs::read_to_string(&ssr_url).is_ok_and(|t| t.contains("/__inertia_ssr")) {
         let _ = std::fs::remove_file(ssr_url);
     }
+    restore_build(project_dir);
+}
+
+/// The client build's files Vite's dev server writes over in `public/`, and where `dev` keeps
+/// them meanwhile, so `serve` after `dev` still finds the build.
+const BUILD_FILES: [&str; 2] = [".blok-vite.json", ".blok-ssr-url"];
+const SAVED_BUILD: &str = ".blok/build/client-saved";
+
+/// Keeps a copy of the build's descriptor and SSR URL before Vite's dev server replaces them.
+fn save_build(project_dir: &Path) {
+    let descriptor = project_dir.join("public/.blok-vite.json");
+    let built =
+        std::fs::read_to_string(&descriptor).is_ok_and(|t| !t.contains("\"mode\": \"dev\""));
+    if !built {
+        return;
+    }
+    let saved = project_dir.join(SAVED_BUILD);
+    if std::fs::create_dir_all(&saved).is_err() {
+        return;
+    }
+    for file in BUILD_FILES {
+        let _ = std::fs::remove_file(saved.join(file));
+        let _ = std::fs::copy(project_dir.join("public").join(file), saved.join(file));
+    }
+}
+
+/// Puts back the build files [`save_build`] kept, where nothing (a build run meanwhile) has
+/// taken their place.
+fn restore_build(project_dir: &Path) {
+    let saved = project_dir.join(SAVED_BUILD);
+    for file in BUILD_FILES {
+        let target = project_dir.join("public").join(file);
+        if saved.join(file).is_file() && !target.exists() {
+            let _ = std::fs::copy(saved.join(file), &target);
+        }
+    }
+    let _ = std::fs::remove_dir_all(saved);
 }
 
 /// SIGTERM to the whole group `child` leads, then a kill once 3 s have passed. Where there is
@@ -669,6 +707,33 @@ Bun.serve({
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         true
+    }
+
+    /// `serve` after `dev` finds the build again: `dev` kept its descriptor and SSR URL.
+    #[tokio::test]
+    async fn the_build_comes_back_after_dev() {
+        let dir = temp("restore");
+        std::fs::create_dir_all(dir.join("public")).unwrap();
+        let descriptor = dir.join("public/.blok-vite.json");
+        let ssr_url = dir.join("public/.blok-ssr-url");
+        std::fs::write(&descriptor, "{\n  \"mode\": \"build\"\n}").unwrap();
+        std::fs::write(&ssr_url, "http://127.0.0.1:13714/render").unwrap();
+        save_build(&dir);
+        // Vite's dev server writes over both.
+        std::fs::write(&descriptor, "{\n  \"mode\": \"dev\"\n}").unwrap();
+        std::fs::write(&ssr_url, "http://localhost:5173/__inertia_ssr").unwrap();
+        let child = spawn_group(&mut tokio::process::Command::new("true")).unwrap();
+        stop_dev(Some(child), &dir).await;
+        assert!(
+            std::fs::read_to_string(&descriptor)
+                .unwrap()
+                .contains("build")
+        );
+        assert_eq!(
+            std::fs::read_to_string(&ssr_url).unwrap(),
+            "http://127.0.0.1:13714/render"
+        );
+        assert!(!dir.join(SAVED_BUILD).exists());
     }
 
     /// `bun run dev` is a parent of Vite: stopping it stops Vite too, and no dev descriptor stays.

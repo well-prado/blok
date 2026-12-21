@@ -1,4 +1,4 @@
--- @blok/auth 3: the tables of the sign-in modes (ADR 0042). Codes, link nonces and API keys are
+-- @blok/auth 3: the tables of the sign-in modes (ADR 0044). Codes, link nonces and API keys are
 -- kept only as SHA-256 hashes; times are unix seconds.
 
 -- Login by code (auth/request-code@1, auth/verify-code@1): one row per code sent.

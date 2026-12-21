@@ -1,4 +1,4 @@
-// ledger/release@1 (@blok/ledger, ADR 0042 §3): settles an open hold, once.
+// ledger/release@1 (@blok/ledger, ADR 0044 §3): settles an open hold, once.
 // - release: the hold stops counting against the account; no money moves.
 // - capture: the held amount (or part of it, the rest freed) moves to `destination` as a posting
 //   (key `blok_ledger:hold:<holdId>`), in the same transaction that marks the hold captured.

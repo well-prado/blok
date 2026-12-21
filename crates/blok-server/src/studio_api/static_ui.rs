@@ -1,6 +1,7 @@
 //! Safe static asset server for `apps/studio/dist` mounted under `/__blok`.
 
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::{Path as AxumPath, State};
@@ -22,12 +23,12 @@ pub fn router() -> Router<StudioState> {
 /// Only a browser navigation (GET/HEAD accepting `text/html`) gets `index.html`: an API call to
 /// a route no workflow serves gets a JSON 404, so a client never parses the page as data.
 ///
-/// A page app (`spa` false) has no `index.html` fallback: its pages are workflow routes, and the
+/// A page app (`pages`, its Inertia setup) has no `index.html` fallback: its pages are workflow routes, and the
 /// `index.html` its Vite build leaves in `public/` is the client's dev entry, not a page. A path
 /// with a hidden segment (`.blok-ssr-url`, `.vite/`) is never served, but `.well-known/`.
 pub(crate) async fn serve_public_spa(
     dir: PathBuf,
-    spa: bool,
+    pages: Option<Arc<blok_http::Inertia>>,
     method: Method,
     headers: HeaderMap,
     uri: Uri,
@@ -53,8 +54,8 @@ pub(crate) async fn serve_public_spa(
     if !accepts_html(&headers) {
         return not_found(&method, raw_path);
     }
-    if !spa {
-        return not_found_html();
+    if let Some(setup) = pages {
+        return missing_page(&setup, &method, &headers, &uri).await;
     }
     match nearest_index(dir, safe_rel).await {
         Some(index) => serve_file(&index).await,
@@ -82,7 +83,54 @@ fn is_hidden(rel: &Path) -> bool {
     })
 }
 
-/// A browser's visit to a page app path no route serves.
+/// A browser's visit to a page app path no route serves: the app's error page with 404, else
+/// plain HTML.
+async fn missing_page(
+    setup: &blok_http::Inertia,
+    method: &Method,
+    headers: &HeaderMap,
+    uri: &Uri,
+) -> Response {
+    let request = blok_http::HttpRequest {
+        method: method.as_str().to_owned(),
+        headers: headers
+            .iter()
+            .filter_map(|(name, value)| {
+                let value = value.to_str().ok()?.to_owned();
+                Some((
+                    name.as_str().to_owned(),
+                    blok_http::HeaderValue::Single(value),
+                ))
+            })
+            .collect(),
+        ..blok_http::HttpRequest::default()
+    };
+    let url = uri.path_and_query().map_or("/", |p| p.as_str());
+    let log = blok_engine::NoopLogger;
+    match blok_http::inertia::not_found(setup, &request, url, &log).await {
+        Some(ans) => into_response(ans),
+        None => not_found_html(),
+    }
+}
+
+fn into_response(ans: blok_http::HttpAnswer) -> Response {
+    let status = StatusCode::from_u16(ans.status).unwrap_or(StatusCode::NOT_FOUND);
+    let mut out = HeaderMap::new();
+    for (name, value) in ans.headers {
+        if let (Ok(name), Ok(value)) = (
+            header::HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(&value),
+        ) {
+            out.append(name, value);
+        }
+    }
+    match ans.raw_body {
+        Some(raw) => (status, out, raw).into_response(),
+        None => (status, out, axum::Json(ans.body)).into_response(),
+    }
+}
+
+/// A browser's visit to a page app path no route serves, when the app has no error page.
 fn not_found_html() -> Response {
     let html = "<!DOCTYPE html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\" /><title>404</title></head>\n<body><h1>404</h1><p>This page does not exist.</p></body>\n</html>\n";
     (

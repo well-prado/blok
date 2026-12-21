@@ -105,7 +105,7 @@ pub fn cmd_add_block(
 }
 
 /// `blokctl add block <@blok/name> [--db ..] [--with code,totp] [--force]`: the block with the
-/// optional features named in `with` (ADR 0042).
+/// optional features named in `with` (ADR 0044).
 pub fn cmd_add_block_with(
     project_dir: &Path,
     block_name: &str,
@@ -225,7 +225,7 @@ pub fn cmd_upgrade_block(project_dir: &Path, block_name: &str) -> Result<String,
             ErrorCategory::NotFound,
         )
     })?;
-    // Only the optional features the project already has (ADR 0042): an upgrade adds no route.
+    // Only the optional features the project already has (ADR 0044): an upgrade adds no route.
     let installed = BlockInstallManifest::load(
         &project_dir.join(format!("blocks/{}.block.json", template.slug)),
     )?;
@@ -269,7 +269,7 @@ pub fn cmd_upgrade_block(project_dir: &Path, block_name: &str) -> Result<String,
     Ok(out)
 }
 
-/// Names the migrations a block just ejected (its tables, ADR 0042) and when they apply.
+/// Names the migrations a block just ejected (its tables, ADR 0044) and when they apply.
 fn migrations_note(written: &[String]) -> String {
     let migrations: Vec<&str> = written
         .iter()

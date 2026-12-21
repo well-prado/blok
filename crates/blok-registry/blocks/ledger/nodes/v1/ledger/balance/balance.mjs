@@ -1,4 +1,4 @@
-// ledger/balance@1 (@blok/ledger, ADR 0042 §3): an account's balance in one currency, derived from
+// ledger/balance@1 (@blok/ledger, ADR 0044 §3): an account's balance in one currency, derived from
 // its entries (never a stored column), what its open holds reserve, and what is left available.
 // With asOf, the same at that instant: entries written by then, and holds open then (created by
 // then, not settled and not expired by then).

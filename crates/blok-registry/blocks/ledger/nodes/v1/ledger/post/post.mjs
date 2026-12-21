@@ -1,4 +1,4 @@
-// ledger/post@1 (@blok/ledger, ADR 0042 §3): posts one balanced transaction as one ctx.sql list, so
+// ledger/post@1 (@blok/ledger, ADR 0044 §3): posts one balanced transaction as one ctx.sql list, so
 // it is written whole or not at all.
 //
 // 1. The transaction row, by its unique idempotency key (`expect` 1: a key already posted stops the
