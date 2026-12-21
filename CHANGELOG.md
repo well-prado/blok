@@ -38,6 +38,20 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **`blok-router` terminates TLS, choosing the certificate by SNI (CLOUD-42, plan P1-3).**
+  `serve_tls` serves the proxy over `rustls` (TLS 1.3 and 1.2, ring provider) with ALPN `h2` then
+  `http/1.1`, and requests go upstream with `X-Forwarded-Proto: https`. Many hostnames share one
+  port: `TlsCerts` resolves each handshake's SNI name from a `CertTable` (exact name, then
+  `*.parent`, then an optional fallback) behind an `ArcSwap`, so `TlsCerts::replace` swaps the
+  whole table at once; new handshakes get the new certificates and open connections keep theirs.
+  A certificate enters a table only when its PEM parses, its key matches the leaf, its names cover
+  every host it is given for, it is valid now, its extended key usage allows server authentication
+  and its chain reaches the leaf's issuer (upload the full chain); otherwise building the table
+  fails with the reason (`CertError`) and the table in use stays. `CertEntry::from_files` refuses a
+  key file others can read (it must be `0600`). `serve_redirect` answers the plain port with `308`
+  to the same host and path on `https`, except ACME HTTP-01 challenges
+  (`/.well-known/acme-challenge/`), which go through the proxy. No new crates: `rustls`,
+  `tokio-rustls` and `rustls-webpki` were already in the lock file.
 - **`blok-router`: the edge's proxy by host (CLOUD-41, plan P1-2).** A new crate,
   `crates/blok-router`, the first piece of BLOK's own edge (ADR 0021 piece 1). It routes each
   request by `Host` (HTTP/2 `:authority`; case, port and a trailing dot ignored) to one of the
