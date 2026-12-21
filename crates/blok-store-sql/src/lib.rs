@@ -17,21 +17,29 @@ macro_rules! eprintln {
 
 mod admin;
 mod app_migrations;
+mod describe;
 mod dispatch;
+mod dispatch_ranked;
 mod external;
 mod gateway;
 mod idempotency;
 mod journal;
 mod leases;
 mod metadata;
+mod realtime;
 mod retention;
 mod schema;
+mod scratch;
 mod shape;
 mod store;
 mod trace;
+mod wake;
 
 pub use admin::PgAdmin;
 pub use app_migrations::{APP_SCOPE, AppMigration, AppliedMigration};
+pub use describe::{DescribedColumn, describe_queries};
 pub use external::ExternalDatabases;
+pub use realtime::{REALTIME_CHANNEL, REALTIME_MAX_BYTES, realtime_listen, wake_listen};
 pub use retention::{RETENTION_BATCH, RetentionReport};
+pub use scratch::ScratchDatabase;
 pub use store::SqlStore;

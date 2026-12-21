@@ -132,6 +132,7 @@ where
             step_starts: ctx.step_starts,
             sql: ctx.sql.clone(),
             traceparent: ctx.traceparent.clone(),
+            now_ms: ctx.now_ms,
         };
         (self.func)(input, owned).await
     }
@@ -365,7 +366,7 @@ fn conformance_nodes(ports: &Arc<TestPorts>) -> Vec<Arc<dyn NodeHandler>> {
         contract.errors = vec!["refused".to_owned()];
         contract.effects = vec!["counter:write".to_owned()];
         contract.idempotent = idempotent;
-        contract.retries = 2;
+        contract.retries = Some(2);
         let p = Arc::clone(ports);
         list.push(FnNode::arc(contract, move |input, ctx| {
             let ports = Arc::clone(&p);
@@ -395,7 +396,7 @@ fn conformance_nodes(ports: &Arc<TestPorts>) -> Vec<Arc<dyn NodeHandler>> {
         obj(vec![("slept", JsonSchema::kind("integer"))], vec!["slept"]).closed(),
     );
     slow_contract.idempotent = true;
-    slow_contract.retries = 1;
+    slow_contract.retries = Some(1);
     slow_contract.timeout_ms = Some(40);
     list.push(FnNode::arc(slow_contract, |input, _| async move {
         let ms = input["ms"].as_u64().unwrap();

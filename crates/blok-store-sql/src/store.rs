@@ -56,6 +56,15 @@ fn pool_options(max_connections: u32) -> AnyPoolOptions {
         })
 }
 
+/// Connections of the pool for BLOK's own statements (journal, lease renewals, queues, traces)
+/// next to a project database's `max` for nodes: a quarter of it, at least one. A node's step
+/// transaction holds its connection for as long as the node runs, and with one shared pool a burst
+/// of slow steps queued every run's lease renewal behind them until the leases ran out and no run
+/// finished (BLOK-56). BLOK's statements each hold a connection for milliseconds.
+pub(crate) fn host_pool_size(max: u32) -> u32 {
+    (max / 4).max(1)
+}
+
 /// A lazy Postgres pool whose every transaction is read-only unless a statement turns that off:
 /// a guard against a `db.read` node writing by mistake, at no extra round trip per statement.
 fn read_only_pool(database_url: &str, max_connections: u32) -> Result<AnyPool, BlokError> {
@@ -111,7 +120,14 @@ impl DerefMut for Conn<'_> {
 /// Unified SQLite + PostgreSQL persistence store backed by `sqlx` (`Any` driver).
 #[derive(Debug, Clone)]
 pub struct SqlStore {
+    /// BLOK's own statements: the run journal, leases, queues, idempotency keys, traces. Each holds
+    /// its connection for one short statement or transaction.
     pub(crate) db: Db,
+    /// Nodes' `ctx.sql` writes and the transactions of steps and `transaction` blocks, which hold
+    /// their connection while the node runs. A pool of its own on a Postgres project database, so
+    /// a run's journal writes and lease renewals never queue behind a slow step's open
+    /// transaction; `None` shares `db`.
+    pub(crate) app: Option<Db>,
     pub(crate) is_postgres: bool,
     pub(crate) traces: Arc<TraceQueue>,
     /// Postgres connections that start read-only, for `db.read` nodes; opened on first use.
@@ -133,7 +149,7 @@ impl SqlStore {
         database_url: &str,
         max_connections: u32,
     ) -> Result<Self, BlokError> {
-        let store = Self::open(database_url, max_connections).await?;
+        let store = Self::open(database_url, max_connections, true).await?;
         store.migrate().await?;
         Ok(store)
     }
@@ -152,25 +168,45 @@ impl SqlStore {
                 ErrorCategory::Configuration,
             ));
         }
-        Self::open(database_url, max_connections).await
+        Self::open(database_url, max_connections, false).await
     }
 
-    async fn open(database_url: &str, max_connections: u32) -> Result<Self, BlokError> {
+    /// `split`: the project database, where BLOK's own statements get a pool of their own
+    /// ([`host_pool_size`]) beside the nodes' `max_connections`.
+    async fn open(
+        database_url: &str,
+        max_connections: u32,
+        split: bool,
+    ) -> Result<Self, BlokError> {
         ensure_drivers();
         let is_postgres = database_url.starts_with("postgres");
-        let (db, read_pool) = if is_postgres {
-            let pool = pool_options(max_connections)
+        let (db, app, read_pool) = if is_postgres {
+            let host_max = split.then(|| host_pool_size(max_connections));
+            let pool = pool_options(host_max.unwrap_or(max_connections))
                 .connect(database_url)
                 .await
                 .map_err(|err| map_sql_err("connect", &err))?;
+            let app = match host_max {
+                Some(_) => Some(Db::Pool(
+                    pool_options(max_connections)
+                        .connect_lazy(database_url)
+                        .map_err(|err| map_sql_err("connect", &err))?,
+                )),
+                None => None,
+            };
             let read_pool = read_only_pool(database_url, max_connections)?;
-            (Db::Pool(pool), Some(read_pool))
+            (Db::Pool(pool), app, Some(read_pool))
         } else {
             let conn = open_sqlite(database_url).await?;
-            (Db::Sqlite(Arc::new(tokio::sync::Mutex::new(conn))), None)
+            (
+                Db::Sqlite(Arc::new(tokio::sync::Mutex::new(conn))),
+                None,
+                None,
+            )
         };
         let store = Self {
             db,
+            app,
             is_postgres,
             traces: Arc::default(),
             read_pool,
@@ -188,6 +224,7 @@ impl SqlStore {
     pub fn from_pool(pool: AnyPool) -> Self {
         Self {
             db: Db::Pool(pool),
+            app: None,
             is_postgres: false,
             traces: Arc::default(),
             read_pool: None,
@@ -195,9 +232,24 @@ impl SqlStore {
         }
     }
 
-    /// Holds a connection for one statement or transaction (SQLite: waits for the previous one).
+    /// Holds a connection for one of BLOK's own statements or transactions (SQLite: waits for the
+    /// previous one).
     pub(crate) async fn conn(&self) -> Result<Conn<'_>, BlokError> {
-        match &self.db {
+        Self::conn_of(&self.db).await
+    }
+
+    /// Holds a connection of the nodes' pool for one `ctx.sql` statement or list.
+    pub(crate) async fn app_conn(&self) -> Result<Conn<'_>, BlokError> {
+        Self::conn_of(self.app_db()).await
+    }
+
+    /// Where nodes' statements run.
+    pub(crate) fn app_db(&self) -> &Db {
+        self.app.as_ref().unwrap_or(&self.db)
+    }
+
+    async fn conn_of(db: &Db) -> Result<Conn<'_>, BlokError> {
+        match db {
             Db::Pool(pool) => pool
                 .acquire()
                 .await
@@ -264,6 +316,11 @@ impl SqlStore {
         for stmt in migration.statements {
             sqlx::query(*stmt).execute(&mut **tx).await.map_err(err)?;
         }
+        if self.is_postgres {
+            for stmt in migration.postgres {
+                sqlx::query(*stmt).execute(&mut **tx).await.map_err(err)?;
+            }
+        }
         if migration.version == 1 {
             // Databases created before 2026-12-10 lack auth_json; SQLite has no ADD COLUMN IF NOT
             // EXISTS, and a failed statement there leaves the transaction usable.
@@ -295,6 +352,9 @@ impl SqlStore {
     /// Writes the queued traces, then closes the connection(s) gracefully.
     pub async fn close(self) {
         let _ = TraceStore::flush(&self).await;
+        if let Some(Db::Pool(app)) = &self.app {
+            app.close().await;
+        }
         match self.db {
             Db::Pool(pool) => pool.close().await,
             // A clone still alive (a trace write in flight) closes it when dropped.
@@ -368,6 +428,42 @@ pub(crate) fn map_sql_err(op: &str, err: &sqlx::Error) -> BlokError {
         "store.sql",
         ErrorCategory::Dependency,
     )
+    .with_retryable(is_passing(err))
+}
+
+/// Whether `err` may pass on another try: the database was unreachable, busy, out of resources,
+/// or chose this transaction as a deadlock or serialization victim. A statement the database
+/// refuses (bad syntax, an unknown column or type, a value it cannot read) fails the same way on
+/// every try, so a durable run must not repeat it (BLOK-173).
+pub(crate) fn is_passing(err: &sqlx::Error) -> bool {
+    use sqlx::Error as E;
+    match err {
+        E::Database(db) => db.code().is_none_or(|code| passing_code(&code)),
+        _ => matches!(
+            err,
+            E::Io(_)
+                | E::Tls(_)
+                | E::Protocol(_)
+                | E::PoolTimedOut
+                | E::PoolClosed
+                | E::WorkerCrashed
+                | E::BeginFailed
+        ),
+    }
+}
+
+/// A Postgres SQLSTATE in a passing class (08 connection, 40 transaction rollback, 53 resources,
+/// 57 operator intervention, 58 system), or a SQLite primary result code that is (BUSY, LOCKED,
+/// IOERR, FULL, CANTOPEN, PROTOCOL). A SQLSTATE has five characters; a SQLite code at most four.
+fn passing_code(code: &str) -> bool {
+    if code.len() != 5 {
+        return code
+            .parse::<u32>()
+            .is_ok_and(|sqlite| matches!(sqlite & 0xff, 5 | 6 | 10 | 13 | 14 | 15));
+    }
+    ["08", "40", "53", "57", "58"]
+        .iter()
+        .any(|class| code.starts_with(class))
 }
 
 pub(crate) fn map_json_err(op: &str, err: &serde_json::Error) -> BlokError {
@@ -381,7 +477,29 @@ pub(crate) fn map_json_err(op: &str, err: &serde_json::Error) -> BlokError {
 
 #[cfg(test)]
 mod tests {
-    use super::SqlStore;
+    use super::{SqlStore, is_passing, passing_code};
+
+    /// BLOK-173: a statement the database refuses fails every try alike, so it is not retried;
+    /// an outage, a busy database or a deadlock victim is.
+    #[tokio::test]
+    async fn only_passing_sql_failures_are_retryable() {
+        let store = SqlStore::connect("sqlite::memory:").await.unwrap();
+        let refused = sqlx::query("SELEC 1")
+            .execute(&mut *store.conn().await.unwrap())
+            .await
+            .unwrap_err();
+        assert!(!is_passing(&refused), "{refused}");
+        assert!(!super::map_sql_err("x", &refused).retryable);
+        assert!(is_passing(&sqlx::Error::PoolTimedOut));
+        assert!(super::map_sql_err("acquire", &sqlx::Error::PoolTimedOut).retryable);
+        assert!(!is_passing(&sqlx::Error::RowNotFound));
+        for code in ["08006", "40001", "40P01", "53300", "57P01", "5", "517", "6"] {
+            assert!(passing_code(code), "{code}");
+        }
+        for code in ["42601", "42P01", "42703", "22P02", "23505", "1", "19"] {
+            assert!(!passing_code(code), "{code}");
+        }
+    }
 
     async fn pragma(store: &SqlStore, name: &str) -> String {
         sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(

@@ -3,7 +3,7 @@
 //! Enforces the zero process-per-step rule: long-lived worker processes are spawned lazily per
 //! runtime and reused across all invocations. Every language speaks the same protocol:
 //!
-//! - request line (stdin): `{"ctx": {attempt, connections, nodeId, runId, stepKey, stepStarts, traceparent}, "id": n, "input": {..}, "module": "<abs path>"}`
+//! - request line (stdin): `{"ctx": {attempt, connections, nodeId, now, runId, stepKey, stepStarts, traceparent}, "id": n, "input": {..}, "module": "<abs path>"}`
 //! - response frame (stdout): `\x1e` + `{"ok": true, "output": ..}` or `{"ok": false, "code", "message"}` + `\n`
 //! - call frame (stdout): `\x1e` + `{"call": "sql", "statements": [..]}` + `\n`, answered on stdin
 //!
@@ -27,7 +27,9 @@ use serde_json::Value;
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
-pub use pool::{CODE_WORKER_LOST, PersistentLocalWorker};
+pub use pool::{
+    CODE_INPUT_TOO_LARGE, CODE_OUTPUT_TOO_LARGE, CODE_WORKER_LOST, PersistentLocalWorker,
+};
 use scripts::{JS_WORKER_SCRIPT, PYTHON_WORKER_SCRIPT};
 
 use crate::syntax_check::check_handler_syntax;
@@ -82,6 +84,8 @@ pub struct WorkerLaunch {
     pub cwd: Option<PathBuf>,
     /// At most this many processes, for a launch that costs more than a process (a VM, ADR 0026).
     pub max_processes: Option<usize>,
+    /// Variables set in the worker's environment, such as `BLOK_MODE` (`serve` or `test`).
+    pub env: Vec<(String, String)>,
 }
 
 impl WorkerLaunch {
@@ -96,7 +100,15 @@ impl WorkerLaunch {
             args: args.into_iter().map(Into::into).collect(),
             cwd: None,
             max_processes: None,
+            env: Vec::new(),
         }
+    }
+
+    /// The same launch with `name=value` in the worker's environment.
+    #[must_use]
+    pub fn with_env(mut self, name: &str, value: &str) -> Self {
+        self.env.push((name.to_owned(), value.to_owned()));
+        self
     }
 
     pub fn with_cwd(mut self, cwd: impl Into<PathBuf>) -> Self {
@@ -116,13 +128,45 @@ impl WorkerLaunch {
         for name in SERVER_SECRETS {
             cmd.env_remove(name);
         }
+        for (name, value) in &self.env {
+            cmd.env(name, value);
+        }
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .kill_on_drop(true);
+        die_with_host(&mut cmd);
         cmd
     }
 }
+
+/// A worker dies with the host, even one killed with SIGKILL, which runs no destructor (BLOK-182).
+/// Linux sends it SIGKILL when the thread that started it ends; workers start in tasks on the
+/// runtime's threads, which live as long as the runtime, and a runtime that ends kills its
+/// workers anyway (`kill_on_drop`). Elsewhere a worker exits when its stdin closes, which every
+/// worker loop reads between requests, so only one stuck in a handler outlives the host there.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn die_with_host(cmd: &mut Command) {
+    let host = std::process::id();
+    // SAFETY: the closure runs in the forked child before exec and only makes two syscalls, both
+    // async-signal-safe; it touches no lock and allocates nothing (its error is a raw OS code).
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // The host died before the signal was set: the child is already an orphan.
+            if u32::try_from(libc::getppid()).ok() != Some(host) {
+                return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+            }
+            Ok(())
+        });
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn die_with_host(_: &mut Command) {}
 
 /// The server's own secrets, kept out of every handler worker's environment.
 const SERVER_SECRETS: [&str; 8] = [
@@ -285,5 +329,7 @@ pub fn discover_local_handler(
 
 #[cfg(test)]
 mod faults;
+#[cfg(test)]
+mod oversized;
 #[cfg(test)]
 mod tests;

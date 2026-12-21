@@ -35,6 +35,9 @@ pub struct NodeContext {
     /// The W3C `traceparent` of the run's execution (ADR 0031): a call to another service sends
     /// it, so that service's run joins this trace as a child. None outside a run.
     pub traceparent: Option<String>,
+    /// The instant the handler takes as now (unix ms), when a test bench fixes the clock
+    /// (`"now"` in a `<name>.test.json`); None reads the host clock. Handlers see it as `ctx.now`.
+    pub now_ms: Option<u64>,
 }
 
 impl std::fmt::Debug for NodeContext {
@@ -62,6 +65,7 @@ impl NodeContext {
             step_starts: 1,
             sql: None,
             traceparent: None,
+            now_ms: None,
         }
     }
 
@@ -130,6 +134,17 @@ pub struct CallOptions {
     /// Set by the engine on a sub-workflow call: where its finished steps' undos go, for the
     /// calling step to take on (ADR 0035).
     pub sub_undos: Option<crate::engine::SubUndos>,
+    /// How many sub-workflow calls this call runs inside (0 at the run's top level).
+    pub depth: u32,
+    /// A fixed instant (unix ms) the handler reads as `ctx.now` instead of the host clock: set by
+    /// `blokctl test` from the test file's `"now"`, so a time-dependent node can be tested.
+    pub now_ms: Option<u64>,
+    /// The run that started this run with `run/start@1` (CLOUD-33): the end of this run, at its
+    /// top level, signals it.
+    pub parent_run: Option<String>,
+    /// Set on a claimed `unwinding` run (CLOUD-35): the error that started its unwinding, which
+    /// every step with effects it has not finished fails with, so the run only resumes its undos.
+    pub unwinding: Option<String>,
 }
 
 #[cfg(test)]

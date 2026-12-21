@@ -13,7 +13,7 @@ struct Options {
     id: Option<LitStr>,
     errors: Vec<LitStr>,
     effects: Vec<LitStr>,
-    retries: u32,
+    retries: Option<u32>,
 }
 
 fn texts(list: &ExprArray) -> syn::Result<Vec<LitStr>> {
@@ -38,7 +38,7 @@ fn options(attr: TokenStream) -> syn::Result<Options> {
         } else if meta.path.is_ident("effects") {
             o.effects = texts(&meta.value()?.parse()?)?;
         } else if meta.path.is_ident("retries") {
-            o.retries = meta.value()?.parse::<LitInt>()?.base10_parse()?;
+            o.retries = Some(meta.value()?.parse::<LitInt>()?.base10_parse()?);
         } else {
             return Err(meta.error("a node takes id, errors, effects and retries"));
         }
@@ -112,7 +112,11 @@ pub(crate) fn expand(attr: TokenStream, item: &ItemFn) -> syn::Result<TokenStrea
     let mut method = item.clone();
     method.sig.ident = format_ident!("call", span = ident.span());
     method.attrs.retain(|a| !a.path().is_ident("doc"));
-    let (errors, effects, retries) = (&o.errors, &o.effects, o.retries);
+    let (errors, effects) = (&o.errors, &o.effects);
+    let retries = o.retries.map_or_else(
+        || quote!(::core::option::Option::None),
+        |n| quote!(::core::option::Option::Some(#n)),
+    );
     Ok(quote! {
         #(#docs)*
         #[allow(non_camel_case_types)]

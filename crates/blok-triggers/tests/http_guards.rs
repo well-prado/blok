@@ -785,3 +785,81 @@ async fn bench_cost_per_request() {
         );
     }
 }
+
+/// A signed webhook route (`github` scheme) over `store`.
+fn hook_app(store: &Arc<SqlStore>, charge: &Arc<Charge>) -> Router {
+    let wf = pay_workflow(&json!({ "signature": { "scheme": "github", "secret": "HOOK_SECRET" } }));
+    let (engine, _) = EngineBuilder::new()
+        .node(Arc::clone(charge) as Arc<dyn NodeHandler>)
+        .workflow(PAY, wf.clone())
+        .journal(Arc::clone(store) as Arc<dyn RunJournal>)
+        .trace_store(Arc::clone(store) as Arc<dyn TraceStore>)
+        .build()
+        .unwrap();
+    let env = BTreeMap::from([("HOOK_SECRET".to_owned(), "s3cret".to_owned())]);
+    let binding = http_binding(PAY, &wf, &env).unwrap().unwrap();
+    build_http_router(
+        vec![binding],
+        &Arc::new(engine),
+        &AxumHttpConfig {
+            idempotency: Some(Arc::clone(store) as Arc<dyn IdempotencyKeys>),
+            runs: Some(Arc::clone(store) as Arc<dyn RunJournal>),
+            ..AxumHttpConfig::default()
+        },
+    )
+}
+
+async fn deliver(app: &Router, id: &str, body: &Value) -> (StatusCode, HeaderMap, Value) {
+    let sig = format!(
+        "sha256={}",
+        blok_http::sign_hmac_hex(b"s3cret", body.to_string().as_bytes())
+    );
+    send(
+        app,
+        &[("x-github-delivery", id), ("x-hub-signature-256", &sig)],
+        body,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_signed_delivery_runs_once_and_a_failed_one_runs_again() {
+    let path = std::env::temp_dir().join(format!("{}.sqlite", unique("blok-hook")));
+    let store = Arc::new(
+        SqlStore::connect(&format!("sqlite://{}?mode=rwc", path.display()))
+            .await
+            .unwrap(),
+    );
+    let charge = Charge::new(false);
+    let app = hook_app(&store, &charge);
+
+    let (status, _, _) = deliver(&app, "d-1", &json!({ "amount": 5 })).await;
+    assert_eq!(status, StatusCode::OK);
+    // The same signed delivery sent again (a captured copy) runs nothing.
+    let (status, headers, body) = deliver(&app, "d-1", &json!({ "amount": 5 })).await;
+    assert_eq!(
+        (status, body["status"].as_str()),
+        (StatusCode::OK, Some("duplicate"))
+    );
+    assert_eq!(headers[REPLAYED_HEADER], "true");
+    assert_eq!(charge.calls(), 1);
+
+    // A delivery that failed is not remembered: the provider's retry runs again.
+    let (status, _, _) = deliver(&app, "d-2", &json!({ "amount": -1 })).await;
+    assert_eq!(status, StatusCode::PAYMENT_REQUIRED);
+    let (status, _, _) = deliver(&app, "d-2", &json!({ "amount": -1 })).await;
+    assert_eq!(status, StatusCode::PAYMENT_REQUIRED);
+    assert_eq!(charge.calls(), 3);
+
+    // A bad signature is refused before any of this.
+    let forged = send(
+        &app,
+        &[
+            ("x-github-delivery", "d-3"),
+            ("x-hub-signature-256", "sha256=00"),
+        ],
+        &json!({ "amount": 1 }),
+    )
+    .await;
+    assert_eq!(forged.0, StatusCode::UNAUTHORIZED);
+}

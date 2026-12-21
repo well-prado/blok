@@ -17,8 +17,25 @@ use blok_cli::{Cli, execute_cli};
 use blok_triggers::SystemBinaryProbe;
 use clap::Parser;
 
-#[tokio::main]
-async fn main() -> ExitCode {
+/// Stack of each runtime thread. A chain of sub-workflow calls keeps every level's futures on it
+/// (BLOK-53); the engine stops a chain at `MAX_WORKFLOW_DEPTH`, and this leaves room to spare.
+const THREAD_STACK_BYTES: usize = 8 << 20;
+
+fn main() -> ExitCode {
+    match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(THREAD_STACK_BYTES)
+        .build()
+    {
+        Ok(runtime) => runtime.block_on(run()),
+        Err(err) => {
+            eprintln!("error [runtime]: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run() -> ExitCode {
     let cli = Cli::parse();
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let probe = SystemBinaryProbe::new();

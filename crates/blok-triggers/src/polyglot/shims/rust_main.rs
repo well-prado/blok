@@ -36,6 +36,26 @@ pub mod blok {
 
     impl std::error::Error for NodeError {}
 
+    /// The same business error under the name the other languages use.
+    pub type BlokError = NodeError;
+
+    /// The request's ctx, typed: a handler may take `ctx: Ctx` instead of `ctx: Value`.
+    /// `step_key` (`<runId>:<step path>`, `None` outside a run) is the idempotency key of an effect;
+    /// `step_starts` counts this step's starts in its run; `now` is the time in unix ms, read instead
+    /// of `SystemTime::now()` so a test file's `"now"` fixes it.
+    #[derive(Debug, Clone, Default, Deserialize)]
+    #[serde(rename_all = "camelCase", default)]
+    pub struct Ctx {
+        pub node_id: String,
+        pub run_id: Option<String>,
+        pub step_key: Option<String>,
+        pub attempt: u32,
+        pub step_starts: u32,
+        pub connections: Map<String, Value>,
+        pub traceparent: Option<String>,
+        pub now: u64,
+    }
+
     impl From<serde_json::Error> for NodeError {
         fn from(e: serde_json::Error) -> Self {
             Self::new("node_runtime_error", e.to_string())
@@ -116,20 +136,26 @@ use serde_json::value::RawValue;
 
 //{{MODULES}}
 
-/// A handler, whatever it reads and returns: `Value`, or any type serde reads or writes. It
+/// A handler, whatever it reads and returns: `Value`, or any type serde reads or writes (`Ctx` for
+/// its ctx). It
 /// decodes its input straight from the request and encodes its output straight into the reply.
 /// Each handler's module builds its own (`blok_handler`), where its private types are visible.
 type Handler = Box<dyn Fn(&str, Value) -> Vec<u8> + Send + Sync>;
 
-fn handler<I, O>(execute: fn(I, Value) -> Result<O, NodeError>) -> Handler
+fn handler<I, C, O>(execute: fn(I, C) -> Result<O, NodeError>) -> Handler
 where
     I: DeserializeOwned + 'static,
+    C: DeserializeOwned + 'static,
     O: Serialize + 'static,
 {
     Box::new(move |input: &str, ctx: Value| {
         let input: I = match serde_json::from_str(input) {
             Ok(input) => input,
             Err(e) => return failure("node_runtime_error", &format!("input does not fit: {e}")),
+        };
+        let ctx: C = match serde_json::from_value(ctx) {
+            Ok(ctx) => ctx,
+            Err(e) => return failure("node_runtime_error", &format!("ctx does not fit: {e}")),
         };
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || execute(input, ctx))) {
             Ok(Ok(output)) => serde_json::to_vec(&Done { ok: true, output: &output })

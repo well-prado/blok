@@ -3,7 +3,9 @@
 //! All protocol rules stay in `blok-domain` / `blok-http` / `blok-engine`; this crate only adapts
 //! external transports: Axum HTTP, distributed Cron, Queue/Outbox worker, MCP JSON-RPC 2.0,
 //! and host OS binary probing for modular pluggable runtimes.
-#![forbid(unsafe_code)]
+// One audited `unsafe` block: a worker's parent-death signal, set between fork and exec
+// (`local_worker::die_with_host`).
+#![deny(unsafe_code)]
 
 pub mod cron;
 pub mod http_axum;
@@ -22,9 +24,10 @@ pub use local_worker::{
 };
 pub use mcp::{McpConfig, McpServer, McpToolDef, mcp_axum_router};
 pub use polyglot::{
-    PolyHandler, PolyLang, PolyWorkers, PolyglotNodeHandler, PolyglotWorkers,
-    discover_poly_handler, poly_build_dir, prepare_poly_workers,
+    POLYGLOT_REQUIRE_ENV, PolyHandler, PolyLang, PolyWorkers, PolyglotHost, PolyglotNodeHandler,
+    PolyglotWorkers, discover_poly_handler, poly_build_dir, polyglot_required,
+    prepare_poly_workers, type_files, types_dir_name,
 };
-pub use probe::{SystemBinaryProbe, tool_binary};
+pub use probe::{SystemBinaryProbe, route_tools, tool_binary};
 pub use queue::{QueueJobOutcome, QueueWorker};
 pub use syntax_check::{check_handler_syntax, syntax_check_command};

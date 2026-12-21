@@ -127,6 +127,9 @@
 	--color-status-queued: #84cc16;
 	--color-status-crashed: #dc2626;
 	--color-status-timedOut: #f97316;
+	--color-status-unwinding: #3b82f6;
+	--color-status-stuck: #dc2626;
+	--color-status-abandoned: #6b7280;
 	--color-status-warning: #f59e0b;
 
 	/* Text role. These are the legible -300/-400 shades `constants.ts`
@@ -147,6 +150,9 @@
 	--color-status-queued-ink: #bef264;
 	--color-status-crashed-ink: #fca5a5;
 	--color-status-timedOut-ink: #fb923c;
+	--color-status-unwinding-ink: #60a5fa;
+	--color-status-stuck-ink: #fca5a5;
+	--color-status-abandoned-ink: #9ca3af;
 	--color-status-warning-ink: #fcd34d;
 
 	--color-log-debug: #71717a;

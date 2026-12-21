@@ -198,6 +198,8 @@ async fn axum_http_and_mcp_routers_serve_workflows_and_enforce_auth() {
             condition: None,
             each: None,
             concurrency: None,
+            retries: None,
+            deadline: None,
             on_error: None,
             undo: None,
             output: None,
@@ -394,6 +396,8 @@ async fn distributed_cron_executes_once_across_competing_replicas_and_queue_work
             condition: None,
             each: None,
             concurrency: None,
+            retries: None,
+            deadline: None,
             on_error: None,
             undo: None,
             output: None,
@@ -415,6 +419,8 @@ async fn distributed_cron_executes_once_across_competing_replicas_and_queue_work
             condition: None,
             each: None,
             concurrency: None,
+            retries: None,
+            deadline: None,
             on_error: None,
             undo: None,
             output: None,
@@ -497,6 +503,7 @@ async fn distributed_cron_executes_once_across_competing_replicas_and_queue_work
             lease_until_ms: None,
             attempts: 0,
             created_at_ms: base_ms,
+            ..DispatchItem::default()
         })
         .await
         .unwrap();
@@ -534,6 +541,8 @@ async fn a_queue_job_longer_than_its_lease_is_not_claimed_twice() {
             condition: None,
             each: None,
             concurrency: None,
+            retries: None,
+            deadline: None,
             on_error: None,
             undo: None,
             output: None,
@@ -562,6 +571,7 @@ async fn a_queue_job_longer_than_its_lease_is_not_claimed_twice() {
             lease_until_ms: None,
             attempts: 0,
             created_at_ms: 0,
+            ..DispatchItem::default()
         })
         .await
         .unwrap();
@@ -612,6 +622,8 @@ async fn a_queue_job_whose_second_step_fails_once_runs_its_first_step_once() {
             condition: None,
             each: None,
             concurrency: None,
+            retries: None,
+            deadline: None,
             on_error: None,
             undo: None,
             output: None,
@@ -650,6 +662,7 @@ async fn a_queue_job_whose_second_step_fails_once_runs_its_first_step_once() {
             lease_until_ms: None,
             attempts: 0,
             created_at_ms: 0,
+            ..DispatchItem::default()
         })
         .await
         .unwrap();

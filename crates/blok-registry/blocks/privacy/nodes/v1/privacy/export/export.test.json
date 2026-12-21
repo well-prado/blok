@@ -1,0 +1,91 @@
+{
+  "node": "privacy/export@1",
+  "generate": {
+    "type": "object",
+    "required": ["subject"],
+    "properties": {
+      "subject": { "type": "string", "enum": ["usr_1", "usr_2", "usr_9"] },
+      "maxRowsPerTable": { "type": ["integer", "null"], "minimum": 1, "maximum": 3 }
+    },
+    "additionalProperties": false
+  },
+  "setup": [
+    { "sql": "DELETE FROM blok_privacy_map WHERE table_name <> 'blok_privacy_consents'", "params": [] },
+    { "sql": "INSERT INTO blok_privacy_map (table_name, subject_column, action) VALUES ('blok_privacy_consents', 'subject', 'delete') ON CONFLICT (table_name, subject_column) DO NOTHING", "params": [] },
+    { "sql": "UPDATE blok_privacy_map SET subject_key = 'subject', action = 'delete', anonymize_json = NULL, export_columns_json = NULL, position = 1000", "params": [] },
+    { "sql": "CREATE TABLE test_orders (id TEXT PRIMARY KEY, user_id TEXT, total INTEGER NOT NULL, card_token TEXT)", "params": [] },
+    { "sql": "INSERT INTO blok_privacy_map (table_name, subject_column, action, anonymize_json, export_columns_json, position) VALUES ('test_orders', 'user_id', 'anonymize', '{\"user_id\":\"$pseudonym\"}', '[\"id\",\"total\"]', 10)", "params": [] },
+    { "sql": "INSERT INTO test_orders (id, user_id, total, card_token) VALUES ('o1', 'usr_1', 1000, 'tok_secret'), ('o2', 'usr_1', 500, 'tok_secret'), ('o3', 'usr_2', 700, 'tok_other')", "params": [] },
+    { "sql": "INSERT INTO blok_privacy_consents (id, subject, purpose, terms_version, granted, at) VALUES ('c1', 'usr_1', 'marketing', 'v1', 1, '2026-01-01T00:00:00.000Z')", "params": [] }
+  ],
+  "cases": [
+    {
+      "name": "gathers the subject's rows of every mapped table, only the columns the map exports",
+      "input": { "subject": "usr_1" },
+      "expect": {
+        "output": {
+          "subject": "usr_1",
+          "total": 3,
+          "tables": [
+            { "table": "test_orders", "column": "user_id", "action": "anonymize", "count": 2, "truncated": false, "rows": [ { "id": "o1", "total": 1000 }, { "id": "o2", "total": 500 } ] },
+            { "table": "blok_privacy_consents", "column": "subject", "action": "delete", "count": 1, "truncated": false, "rows": [ { "subject": "usr_1", "purpose": "marketing", "granted": 1 } ] }
+          ]
+        }
+      }
+    },
+    {
+      "name": "a subject with no rows gets every table, empty",
+      "input": { "subject": "usr_9" },
+      "expect": { "output": { "total": 0, "tables": [ { "count": 0, "rows": [] }, { "count": 0, "rows": [] } ] } }
+    },
+    {
+      "name": "a table with more rows than asked for is marked truncated",
+      "input": { "subject": "usr_1", "maxRowsPerTable": 1 },
+      "expect": { "output": { "total": 2, "tables": [ { "count": 1, "truncated": true }, { "count": 1, "truncated": false } ] } }
+    },
+    {
+      "name": "a table keyed by another identifier matches the one the step passes",
+      "setup": [
+        { "sql": "CREATE TABLE test_newsletter (email TEXT PRIMARY KEY, since TEXT)", "params": [] },
+        { "sql": "INSERT INTO test_newsletter (email, since) VALUES ('ana@example.com', '2026-01-01'), ('bia@example.com', '2026-02-01')", "params": [] },
+        { "sql": "INSERT INTO blok_privacy_map (table_name, subject_column, subject_key, action, position) VALUES ('test_newsletter', 'email', 'email', 'delete', 20)", "params": [] }
+      ],
+      "input": { "subject": "usr_1", "identifiers": { "email": "ana@example.com" } },
+      "expect": { "output": { "total": 4, "tables": [ { "count": 2 }, { "table": "test_newsletter", "rows": [ { "email": "ana@example.com", "since": "2026-01-01" } ] }, { "count": 1 } ] } }
+    },
+    {
+      "name": "without that identifier it is missing_identifier",
+      "input": { "subject": "usr_1" },
+      "expect": { "error": "missing_identifier" }
+    },
+    {
+      "name": "with @blok/auth the signed-in user's e-mail fills that identifier (BLOK-166)",
+      "setup": [
+        { "sql": "CREATE TABLE IF NOT EXISTS blok_auth_users (id TEXT PRIMARY KEY, email TEXT NOT NULL, password_hash TEXT NOT NULL, adapter TEXT, created_at TEXT)", "params": [] },
+        { "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_1', 'ana@example.com', '!', 'sql', '2026-01-01T00:00:00Z')", "params": [] }
+      ],
+      "input": { "subject": "usr_1" },
+      "expect": { "output": { "total": 4, "tables": [ { "count": 2 }, { "table": "test_newsletter", "rows": [ { "email": "ana@example.com" } ] }, { "count": 1 } ] } }
+    },
+    {
+      "name": "a column name that is not a plain identifier is map_invalid",
+      "setup": [
+        { "sql": "DELETE FROM blok_privacy_map WHERE table_name = 'test_newsletter'", "params": [] },
+        { "sql": "UPDATE blok_privacy_map SET export_columns_json = '[\"id\",\"total FROM test_orders --\"]' WHERE table_name = 'test_orders'", "params": [] }
+      ],
+      "input": { "subject": "usr_1" },
+      "expect": { "error": "map_invalid" }
+    },
+    {
+      "name": "a column the table does not have is map_invalid",
+      "setup": [ { "sql": "UPDATE blok_privacy_map SET export_columns_json = '[\"id\",\"missing_column\"]' WHERE table_name = 'test_orders'", "params": [] } ],
+      "input": { "subject": "usr_1" },
+      "expect": { "error": "map_invalid" }
+    },
+    {
+      "name": "a blank subject is invalid_input",
+      "input": { "subject": " " },
+      "expect": { "error": "invalid_input" }
+    }
+  ]
+}

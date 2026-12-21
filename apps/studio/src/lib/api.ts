@@ -105,10 +105,37 @@ export interface NodeCatalogEntry {
 	capabilityManifestErrors?: string[];
 	agentEligible?: boolean;
 	agentEligibilityReason?: string;
+	/** The family interface the node provides, e.g. `email/send@1` (ADR 0045). */
+	implements?: string;
 }
 
-export function fetchNodeCatalog(): Promise<{ nodes: NodeCatalogEntry[]; count: number }> {
-	return fetchJson("/nodes");
+/** A BLOK 3 node contract as `GET /__blok/nodes` serves it. */
+interface NodeContractJson {
+	id: string;
+	description?: string;
+	input?: unknown;
+	output?: unknown;
+	implements?: string;
+}
+
+/** BLOK 3 serves the contracts themselves; the palette reads them as catalog entries. */
+export function toCatalogEntry(node: NodeCatalogEntry | NodeContractJson): NodeCatalogEntry {
+	if ("ref" in node && node.ref) return node;
+	const contract = node as NodeContractJson;
+	return {
+		name: contract.id,
+		ref: contract.id,
+		description: contract.description,
+		inputSchema: contract.input,
+		outputSchema: contract.output,
+		implements: contract.implements,
+	};
+}
+
+export async function fetchNodeCatalog(): Promise<{ nodes: NodeCatalogEntry[]; count: number }> {
+	const body = await fetchJson<{ nodes: Array<NodeCatalogEntry | NodeContractJson>; count?: number }>("/nodes");
+	const nodes = body.nodes.map(toCatalogEntry);
+	return { nodes, count: body.count ?? nodes.length };
 }
 
 // Phase 5.4 — the on-disk workflow definition with its etag, the authoring
@@ -471,6 +498,18 @@ export interface CancelRunResponse {
 export function cancelRun(runId: string): Promise<CancelRunResponse> {
 	return fetchJson(`/runs/${encodeURIComponent(runId)}/cancel`, {
 		method: "POST",
+	});
+}
+
+/**
+ * Give up on a `stuck` or `failed` durable run (CLOUD-35), recording why.
+ * Backend: `POST /__blok/api/runs/:runId/abandon {reason}`; 409 for any other status.
+ */
+export function abandonRun(runId: string, reason: string): Promise<{ run: string; status: "abandoned" }> {
+	return fetchJson(`/api/runs/${encodeURIComponent(runId)}/abandon`, {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({ reason }),
 	});
 }
 

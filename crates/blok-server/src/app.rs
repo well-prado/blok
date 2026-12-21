@@ -23,9 +23,8 @@ use blok_http::{
 };
 use blok_triggers::{
     AxumHttpConfig, McpConfig, McpServer, SystemBinaryProbe, build_http_router, mcp_axum_router,
-    openapi_router,
 };
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::metrics::{PrometheusMetricsRegistry, metrics_router};
 use crate::operator::{self, OperatorGuard, Secret};
@@ -55,6 +54,9 @@ pub struct ServerConfig {
     pub security_headers: bool,
     /// Behind an edge (`BLOK_ORIGIN_SECRET`): only requests with the edge's secret header pass.
     pub origin_secret: Option<Secret>,
+    /// `blokctl dev`: cookies drop `Secure`, which a browser that does not count
+    /// `http://localhost` as secure (Safari) would refuse, losing the session and flash.
+    pub plain_http_cookies: bool,
     /// Deployment protection (`BLOK_PROTECTED_HOSTS` + `BLOK_PROTECTION_SECRET`, see `protection.rs`).
     pub protection: Option<crate::protection::Protection>,
 }
@@ -75,15 +77,15 @@ impl Default for ServerConfig {
             metrics_token: None,
             security_headers: false,
             origin_secret: None,
+            plain_http_cookies: false,
             protection: None,
         }
     }
 }
 
-/// Assembled server holding the Axum `Router`, `OpenAPI` document, and realtime hub.
+/// Assembled server holding the Axum `Router` and realtime hub.
 pub struct BlokServer {
     router: Router,
-    openapi: Value,
     realtime_hub: Arc<RealtimeHub>,
     bindings_count: usize,
     mcp_tools_count: usize,
@@ -107,10 +109,6 @@ impl BlokServer {
         self.router
     }
 
-    pub fn openapi(&self) -> &Value {
-        &self.openapi
-    }
-
     /// Returns the server's live WebSocket/SSE presence and pub/sub hub.
     pub fn realtime_hub(&self) -> &Arc<RealtimeHub> {
         &self.realtime_hub
@@ -121,9 +119,9 @@ impl BlokServer {
 pub struct BlokServerBuilder {
     config: ServerConfig,
     engine: Arc<Engine>,
-    workflows: Vec<(String, Workflow)>,
-    contracts: Vec<NodeContract>,
-    shapes: BTreeMap<String, WorkflowShape>,
+    workflows: Arc<Vec<(String, Workflow)>>,
+    contracts: Arc<Vec<NodeContract>>,
+    shapes: Arc<BTreeMap<String, WorkflowShape>>,
     studio_dist_dir: Option<PathBuf>,
     public_dir: Option<PathBuf>,
     cors_origins: Vec<String>,
@@ -153,17 +151,19 @@ impl std::fmt::Debug for BlokServerBuilder {
 }
 
 impl BlokServerBuilder {
+    /// `workflows` and `shapes` as owned values or shared (`blokctl dev` shares them across
+    /// reloads).
     pub fn new(
         engine: Arc<Engine>,
-        workflows: Vec<(String, Workflow)>,
-        shapes: BTreeMap<String, WorkflowShape>,
+        workflows: impl Into<Arc<Vec<(String, Workflow)>>>,
+        shapes: impl Into<Arc<BTreeMap<String, WorkflowShape>>>,
     ) -> Self {
         Self {
             config: ServerConfig::default(),
             engine,
-            workflows,
-            contracts: Vec::new(),
-            shapes,
+            workflows: workflows.into(),
+            contracts: Arc::default(),
+            shapes: shapes.into(),
             studio_dist_dir: None,
             public_dir: None,
             cors_origins: Vec::new(),
@@ -189,8 +189,8 @@ impl BlokServerBuilder {
         self
     }
 
-    pub fn contracts(mut self, contracts: Vec<NodeContract>) -> Self {
-        self.contracts = contracts;
+    pub fn contracts(mut self, contracts: impl Into<Arc<Vec<NodeContract>>>) -> Self {
+        self.contracts = contracts.into();
         self
     }
 
@@ -303,12 +303,6 @@ impl BlokServerBuilder {
                 .assert_project_ready(&self.project_runtimes, self.binary_probe.as_ref())?;
         }
         let bindings = self.resolve_http_bindings()?;
-        let openapi = openapi_document(
-            &self.config.title,
-            &self.config.version,
-            &self.workflows,
-            &self.shapes,
-        );
         let bindings_count = bindings.len();
         let edge = self.edge();
         let wf_count = self.workflows.len();
@@ -323,11 +317,7 @@ impl BlokServerBuilder {
                 &self.engine,
                 &self.http_config(),
             ))
-            .merge(self.guarded(
-                openapi_router(openapi.clone()),
-                !self.config.public_openapi,
-                false,
-            ));
+            .merge(self.guarded(self.openapi_router(), !self.config.public_openapi, false));
 
         let mcp_tools_count = if self.config.enable_mcp {
             let (mcp_router, count) = self.build_mcp_router()?;
@@ -342,7 +332,7 @@ impl BlokServerBuilder {
         }
 
         let public_dir = self.public_dir.clone();
-        let spa = self.inertia.is_none();
+        let pages = self.inertia.clone();
         let cors_origins = self.cors_origins.clone();
         let realtime_hub = Arc::clone(&self.realtime_hub);
 
@@ -362,15 +352,36 @@ impl BlokServerBuilder {
             router = router.merge(studio_router(self.into_studio_state()));
         }
 
-        router = attach_public_and_cors(router, public_dir, spa, cors_origins);
+        router = attach_public_and_cors(router, public_dir, pages, cors_origins);
 
         Ok(BlokServer {
             router: with_edge(router, edge),
-            openapi,
             realtime_hub,
             bindings_count,
             mcp_tools_count,
         })
+    }
+
+    /// `GET /openapi.json`, its document written on the first request: on a big project that
+    /// takes a while, which `blokctl dev` would otherwise pay on every reload.
+    fn openapi_router(&self) -> Router {
+        let (title, version) = (self.config.title.clone(), self.config.version.clone());
+        let (workflows, shapes) = (Arc::clone(&self.workflows), Arc::clone(&self.shapes));
+        let doc = Arc::new(OnceLock::new());
+        Router::new().route(
+            "/openapi.json",
+            get(move || {
+                let doc = Arc::clone(&doc);
+                let (title, version) = (title.clone(), version.clone());
+                let (workflows, shapes) = (Arc::clone(&workflows), Arc::clone(&shapes));
+                async move {
+                    Json(
+                        doc.get_or_init(|| openapi_document(&title, &version, &workflows, &shapes))
+                            .clone(),
+                    )
+                }
+            }),
+        )
     }
 
     /// What [`with_edge`] needs from the config, taken before `build` gives `self` to Studio.
@@ -379,6 +390,7 @@ impl BlokServerBuilder {
             origin_secret: self.config.origin_secret.clone(),
             security_headers: self.config.security_headers,
             protection: self.config.protection.clone(),
+            plain_http_cookies: self.config.plain_http_cookies,
         }
     }
 
@@ -405,7 +417,7 @@ impl BlokServerBuilder {
     fn resolve_http_bindings(&self) -> Result<Vec<HttpBinding>, BlokError> {
         let mut bindings = Vec::new();
         let mut seen = BTreeSet::new();
-        for (wf_id, wf) in &self.workflows {
+        for (wf_id, wf) in self.workflows.iter() {
             if let Some(binding) = http_binding(wf_id, wf, &self.env).map_err(|msg| {
                 BlokError::new(
                     "invalid_http_binding",
@@ -485,7 +497,7 @@ impl BlokServerBuilder {
 
     fn build_mcp_router(&self) -> Result<(Router, usize), BlokError> {
         if self.authenticator.is_none() {
-            for (wf_id, wf) in &self.workflows {
+            for (wf_id, wf) in self.workflows.iter() {
                 let requires = wf
                     .trigger
                     .as_ref()
@@ -530,8 +542,8 @@ impl BlokServerBuilder {
     fn into_studio_state(self) -> StudioState {
         StudioState {
             engine: self.engine,
-            workflows: Arc::new(self.workflows),
-            contracts: Arc::new(self.contracts),
+            workflows: self.workflows,
+            contracts: self.contracts,
             studio_dist_dir: self.studio_dist_dir,
             clock: self.clock,
             trace_store: self.trace_store,
@@ -558,6 +570,8 @@ struct Edge {
     origin_secret: Option<Secret>,
     security_headers: bool,
     protection: Option<crate::protection::Protection>,
+    /// `blokctl dev`: drop `Secure` from the cookies set (see `operator::plain_http_cookies`).
+    plain_http_cookies: bool,
 }
 
 /// The deployment protection (inside), the origin lock, and the security headers (outside, so a
@@ -570,10 +584,46 @@ fn with_edge(router: Router, edge: Edge) -> Router {
         )),
         None => router,
     };
-    with_security_headers(
+    let router = with_security_headers(
         with_origin_lock(protected, edge.origin_secret),
         edge.security_headers,
-    )
+    );
+    let router = if edge.plain_http_cookies {
+        router.layer(middleware::from_fn(operator::plain_http_cookies))
+    } else {
+        router
+    };
+    router.layer(compression())
+}
+
+/// gzip or brotli by `Accept-Encoding` (CLOUD-44), as the edge router does (ADR 0053): never a
+/// body already encoded, under 32 bytes, an image, gRPC or SSE (`text/event-stream`), a part of
+/// a file (`206`), a `101` upgrade, a `204`/`304`, or one marked `Cache-Control: no-transform`.
+/// A streamed body stays streamed, compressed chunk by chunk.
+fn compression()
+-> tower_http::compression::CompressionLayer<impl tower_http::compression::Predicate> {
+    use tower_http::compression::predicate::{DefaultPredicate, Predicate as _};
+    let worth_it = |status: StatusCode,
+                    _: axum::http::Version,
+                    headers: &HeaderMap,
+                    _: &axum::http::Extensions| {
+        let no_transform = headers
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.to_ascii_lowercase().contains("no-transform"));
+        !no_transform
+            && !matches!(
+                status,
+                StatusCode::SWITCHING_PROTOCOLS
+                    | StatusCode::NO_CONTENT
+                    | StatusCode::NOT_MODIFIED
+                    | StatusCode::PARTIAL_CONTENT
+            )
+    };
+    tower_http::compression::CompressionLayer::new()
+        .gzip(true)
+        .br(true)
+        .compress_when(DefaultPredicate::new().and(worth_it))
 }
 
 /// Behind an edge: [`operator::require_origin`] on every route the server built.
@@ -599,12 +649,12 @@ fn with_security_headers(router: Router, on: bool) -> Router {
 fn attach_public_and_cors(
     mut router: Router,
     public_dir: Option<PathBuf>,
-    spa: bool,
+    pages: Option<Arc<blok_http::Inertia>>,
     cors_origins: Vec<String>,
 ) -> Router {
     if let Some(dir) = public_dir {
         router = router.fallback(move |method: Method, headers: HeaderMap, uri: Uri| {
-            serve_public_spa(dir.clone(), spa, method, headers, uri)
+            serve_public_spa(dir.clone(), pages.clone(), method, headers, uri)
         });
     }
     if !cors_origins.is_empty() {
@@ -712,6 +762,70 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// CLOUD-44/45: a public file is compressed when the client takes it, carries an `ETag` that
+    /// answers 304, and serves byte ranges (206, 416 past its end); a small body stays plain.
+    #[tokio::test]
+    async fn public_files_are_compressed_revalidated_and_ranged() {
+        let dir = std::env::temp_dir().join(format!("blok-edge-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let big = "<html>".to_string() + &"hello blok ".repeat(400) + "</html>";
+        std::fs::write(dir.join("index.html"), &big).unwrap();
+        std::fs::write(dir.join("tiny.txt"), "hi").unwrap();
+        let (engine, _) = EngineBuilder::new().build().unwrap();
+        let app = BlokServerBuilder::new(Arc::new(engine), vec![], BTreeMap::new())
+            .config(ServerConfig {
+                enable_studio: false,
+                enforce_runtime_readiness: false,
+                ..ServerConfig::default()
+            })
+            .public_dir(dir.clone())
+            .build()
+            .unwrap()
+            .into_router();
+        let send = |req: axum::http::request::Builder| {
+            let app = app.clone();
+            async move { app.oneshot(req.body(Body::empty()).unwrap()).await.unwrap() }
+        };
+        for enc in ["gzip", "br"] {
+            let r = send(Request::get("/index.html").header("accept-encoding", enc)).await;
+            assert_eq!(r.status(), StatusCode::OK);
+            assert_eq!(r.headers()["content-encoding"], enc);
+        }
+        let r = send(Request::get("/tiny.txt").header("accept-encoding", "gzip")).await;
+        assert!(r.headers().get("content-encoding").is_none());
+        let r = send(Request::get("/index.html")).await;
+        assert!(r.headers().get("content-encoding").is_none());
+        assert_eq!(r.headers()["accept-ranges"], "bytes");
+        let etag = r.headers()["etag"].clone();
+        let r = send(Request::get("/index.html").header("if-none-match", etag.clone())).await;
+        assert_eq!(r.status(), StatusCode::NOT_MODIFIED);
+        let r = send(Request::get("/index.html").header("range", "bytes=0-5")).await;
+        assert_eq!(r.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            r.headers()["content-range"],
+            format!("bytes 0-5/{}", big.len()).as_str()
+        );
+        let body = axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap();
+        assert_eq!(body, "<html>".as_bytes());
+        let r = send(Request::get("/index.html").header("range", "bytes=-6")).await;
+        let body = axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap();
+        assert_eq!(body, "/html>".as_bytes());
+        let r = send(Request::get("/index.html").header("range", "bytes=99999-")).await;
+        assert_eq!(r.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        let stale = Request::get("/index.html")
+            .header("range", "bytes=0-5")
+            .header("if-range", "\"stale\"");
+        assert_eq!(send(stale).await.status(), StatusCode::OK);
+        let r = send(
+            Request::get("/missing/page")
+                .header("accept", "application/json")
+                .header("accept-encoding", "gzip"),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A page app's routes are its pages: no `index.html` fallback (the one its Vite build leaves
     /// is the client's dev entry), and the build's hidden files are never served.
     #[tokio::test]
@@ -804,7 +918,7 @@ mod tests {
                 .unwrap();
             assert_eq!(r.status(), StatusCode::NOT_FOUND, "{method} {uri}");
             let body = axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap();
-            let json: Value = serde_json::from_slice(&body).unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(json["error"], "not_found", "{method} {uri}");
         }
         let _ = std::fs::remove_dir_all(&dir);

@@ -23,7 +23,7 @@ separately deployed services.
 ### Protocol (all languages)
 
 - Request, one line on stdin:
-  `{"ctx": {"attempt", "connections", "nodeId", "runId", "stepKey", "stepStarts"}, "id": n, "input": {...}, "module": "<absolute handler path>"}`.
+  `{"ctx": {"attempt", "connections", "nodeId", "now", "runId", "stepKey", "stepStarts", "traceparent"}, "id": n, "input": {...}, "module": "<absolute handler path>"}`.
   `stepKey` is `<runId>:<step path>`, the same on every retry and replay of that step in its run (null
   outside a run's step); `attempt` is 1 on the first try and higher on each retry, of the step or of
   its run (a queue job delivered again after a crash included). `stepStarts` counts the starts of
@@ -32,7 +32,9 @@ separately deployed services.
   every later one 2 or more. A handler passes `stepKey` to an outside service as the idempotency
   key of an effect, and sends an effect whose receiver takes no such key only when `stepStarts` is
   1. The engine reads the count from the run's `started` events only once the run is past its
-  first generation, so a first run pays no read for it.
+  first generation, so a first run pays no read for it. `now` is the time in unix ms: the instant a
+  test file's `"now"` fixes under `blokctl test`, the host clock otherwise. A handler reads it
+  instead of its language's clock, so a test of an expiry or a TOTP code answers the same every day.
   A worker that writes the request's `id` in its frames takes many requests at
   once (Node.js and Bun; Rust while its requests wait on `ctx.sql`); the others
   take one at a time (ADR 0025).
@@ -45,12 +47,42 @@ separately deployed services.
   with `worker_lost` (Dependency, retryable, 503 with `Retry-After: 1`; the
   message carries the pid and exit status or signal) and, if it died under
   requests, is replaced at once. An idempotent node retries it in-process like
-  `timeout`; a durable run retries the step. A request abandoned (step timeout,
-  client gone) whose worker gives no answer within 2 s gets the worker killed;
-  on a worker that runs one request per thread (Rust, ADR 0025) it is killed
-  even if other requests answered meanwhile. The Node/Bun bootstrap exits on an
+  `timeout`; a durable run retries the step. A worker holding an abandoned
+  request (step timeout, client gone) takes no new request until that request
+  answers: the next one goes to another worker, started at once if needed
+  (BLOK-183). If it has not answered within 2 s, the worker is killed with
+  SIGKILL. A worker that takes many requests at once is pinged first (the probe
+  under a fresh id): one that still answers (a Go goroutine or a Java thread
+  looping, a slow call) is killed once its other requests are done instead. On
+  a worker that runs one request per thread (Rust, ADR 0025) it is killed even
+  if other requests answered meanwhile. Every worker dies with its host, even
+  a host killed with SIGKILL: on Linux it is started with
+  `PR_SET_PDEATHSIG = SIGKILL`; elsewhere it exits when its stdin closes, which
+  a worker stuck in a handler never reads (BLOK-182). The Node/Bun bootstrap exits on an
   uncaught exception or unhandled rejection. A worker gets 60 s to answer its
   boot probe.
+- A line is at most 16 MiB either way (BLOK-184). A request line over it is
+  never sent: the step fails with `input_too_large`. A frame over it is skipped
+  up to its newline and its request fails with `output_too_large` (a call frame
+  is answered with that code too, so its handler ends); the worker keeps serving.
+  Both are Internal errors and not retryable (the same step writes the same
+  line again), with `details: {bytes, limitBytes}` and a remediation: write the
+  data to storage and pass a reference. The host finds the request in the
+  frame's top-level `"id"`, which every bootstrap writes before the output; a
+  frame that names none while two or more requests are in flight retires the
+  worker with `worker_lost`. A user line over 16 MiB with no marker is forwarded
+  to stderr in pieces.
+- A line is at most 16 MiB either way (BLOK-184). A request line over it is
+  never sent: the step fails with `input_too_large`. A frame over it is skipped
+  up to its newline and its request fails with `output_too_large` (a call frame
+  is answered with that code too, so its handler ends); the worker keeps serving.
+  Both are Internal errors and not retryable (the same step writes the same
+  line again), with `details: {bytes, limitBytes}` and a remediation: write the
+  data to storage and pass a reference. The host finds the request in the
+  frame's top-level `"id"`, which every bootstrap writes before the output; a
+  frame that names none while two or more requests are in flight retires the
+  worker with `worker_lost`. A user line over 16 MiB with no marker is forwarded
+  to stderr in pieces.
 - A request for an unknown module answers an `invalid_handler` frame; the pool
   uses this as its readiness probe, with `"id": 0`.
 
@@ -64,16 +96,49 @@ found by extension.
 | Ruby | `.rb` | `def execute(input, ctx)` | `raise BlokError.new("code", "msg")` |
 | PHP | `.php` | `return function (array $input, array $ctx) { ... };` | `throw new BlokError('code', 'msg')` |
 | Elixir | `.ex` / `.exs` | module with `def execute(input, ctx)` | `raise Blok.Error, code: "code", message: "msg"` |
-| Go | `.go` | `func Execute(input, ctx map[string]any) (any, error)` | an error with `Code() string` |
-| Rust | `.rs` | `pub fn execute(input: Value, ctx: Value) -> Result<Value, NodeError>`, or any serde types for input and output (ADR 0024) | `NodeError::new("code", "msg")` |
-| Swift | `.swift` | `func execute(_ input: [String: Any], _ ctx: [String: Any]) throws -> Any` | an `Error` with `code: String` |
-| Java | `.java` | a class with `static Object execute(Map<String, Object>, Map<String, Object>)` | an exception with `getCode()` |
-| Kotlin | `.kt` | top-level `fun execute(input: Map<String, Any?>, ctx: Map<String, Any?>): Any?` | an exception with `val code` |
-| C# | `.cs` | a class with `static object Execute(JsonObject input, JsonObject ctx)` | an exception with a `Code` property |
-| Dart | `.dart` | top-level `execute(Map<String, dynamic>, Map<String, dynamic>)` | an exception with a `code` field |
+| Go | `.go` | `func Execute(input, ctx map[string]any) (any, error)` | `blok.NewError("code", "msg")` (`import "blokworker/blok"`), or any error with `Code() string` |
+| Rust | `.rs` | `pub fn execute(input: Value, ctx: Value) -> Result<Value, NodeError>`, or any serde types for input and output (ADR 0024) and `ctx: Ctx` | `BlokError::new("code", "msg")` (`NodeError` is the same type) |
+| Swift | `.swift` | `func execute(_ input: [String: Any], _ ctx: [String: Any]) throws -> Any` | `BlokError("code", "msg")` (`import Blok`), or an `Error` with `code: String` |
+| Java | `.java` | a class with `static Object execute(Map<String, Object>, Map<String, Object>)` | `new BlokError("code", "msg")` (`import blok.BlokError;`), or an exception with `getCode()` |
+| Kotlin | `.kt` | top-level `fun execute(input: Map<String, Any?>, ctx: Map<String, Any?>): Any?` | `BlokError("code", "msg")` (`import blok.BlokError`), or an exception with `val code` |
+| C# | `.cs` | a class with `static object Execute(JsonObject input, JsonObject ctx)` | `new BlokError("code", "msg")`, or an exception with a `Code` property |
+| Dart | `.dart` | top-level `execute(Map<String, dynamic>, Map<String, dynamic>)` | `BlokError('code', 'msg')` (`import 'package:blok/blok.dart';`), or an exception with a `code` field |
 
 `blokctl new node <id> --runtime <lang>` writes these starters and records the
-runtime in `blok.json`.
+runtime in `blok.json`. Each compiled worker carries its own small API, generated with it (no package
+to install): `Sql` on the project database (ADR 0020), the shared `BlokError`, and the request's ctx
+typed (`stepKey`, `attempt`, `stepStarts`, `connections`, `traceparent`, `now`): Go `blok.CtxOf(ctx)`,
+Java/Kotlin `Blok.ctx(ctx)`, C# `BlokCtx.Of(ctx)`, Swift and Dart `Ctx(ctx)`, Rust `ctx: Ctx`.
+
+### Types from the contract (BLOK-91)
+
+Every handler can be typed by its contract, from the same schema walk as
+`.blok/node.d.ts` (`blok_domain::Shape`), with one small emitter per language
+(`crates/blok-triggers/src/polyglot/types/`). A compiled worker's build writes
+them beside each handler, in its package, so a handler that reads a field its
+contract does not have fails the build (`blokctl build`, `dev` and the
+`deploy init` image stages alike) with the compiler's message on the user's
+file. `blokctl check` and `new node` also write them to
+`.blok/types/<lang>/<domain>/<name>_v<major>/` for the editor.
+
+| Language | Generated | Handler |
+|---|---|---|
+| Go | a struct per object (`json` tags), `ErrorCode` constants, `Fail(code, msg)`, `DecodeInput`, `DecodeConnections` | `func Execute(input Input, ctx map[string]any) (Output, error)`, or the map signature |
+| Java | a record per object with `from(map)`/`toMap()`, `Connections.from(ctx.get("connections"))`, `ErrorCode.X.fail(msg)` | `static Output execute(Input input, Map<String, Object> ctx)`, or the map signature |
+| Kotlin | a data class per object with `from(map)`/`toMap()` | map signature; `Input.from(input)`, `Output(..).toMap()` |
+| C# | a record per object (System.Text.Json names), `From(node)`, `ErrorCode` constants, `NodeFailure` | `JsonObject` signature; `Input.From(input)`, return a record |
+| Swift | a `Codable` struct per object with `from(_:)`/`toMap()` | map signature; `try Input.from(input)` |
+| Dart | a class per object with `fromJson`/`toJson`, in `.blok/types/dart/<node>/types.dart` | imports that file by its relative path; `Input.fromJson(input)` |
+| PHP / Ruby / Elixir | PHPStan array shapes, RBS, typespecs with a field list | for the checker only; the worker does not read them |
+
+Go and Java pick the signature at build time: Go's entry is one generic
+adapter over `func(I, C) (O, error)` (a map input passes through, anything
+else is decoded from JSON); Java's is two overloads over the handler's
+`execute` method reference, so exactly one applies. Kotlin, C#, Swift and Dart
+keep the map signature in this slice and decode with the generated helper.
+A handler whose own source declares one of the generated names (an older
+handler with its own `Input`) builds without them. Rust handlers use their own
+serde types (ADR 0024).
 
 ### Interpreted versus compiled
 
@@ -121,9 +186,10 @@ runtime in `blok.json`.
 
 ### Hot reload in `blokctl dev`
 
-`blokctl dev` watches `nodes/` and `workflows/` (an mtime poller; no file
-notification crate is vendored) and acts once a burst of saves settles.
-`BLOK_DEV_WATCH=0` turns it off; `serve` never watches.
+`blokctl dev` watches `nodes/` and `workflows/` (the operating system's file
+events wake an mtime scan, which runs every 5 s anyway; an mtime poller where
+there are no events or with `BLOK_DEV_WATCH=poll`) and acts once a burst of
+saves settles. `BLOK_DEV_WATCH=0` turns it off; `serve` never watches.
 
 - A handler edit reloads only that language. Compiled languages rebuild (the
   fingerprint skips an unchanged tree); Ruby, PHP, Elixir, Node.js, Bun and
@@ -158,14 +224,23 @@ notification crate is vendored) and acts once a burst of saves settles.
   concurrent clients (Elixir 1.0-1.6k before the change below), and a workflow
   chaining ten languages in about 7 ms.
 - Elixir workers start the BEAM with busy-waiting schedulers off (`--erl "+sbwt
-  none +sbwtdcpu none +sbwtdio none"`): a worker serves one request at a time,
-  and the default spinning cost CPU the host and the other workers need.
+  none +sbwtdcpu none +sbwtdio none"`): the default spinning cost CPU the host
+  and the other workers need.
   `serve --memory`, echo node, 4 workers, 16 clients on the same laptop: 18.6k
   -> 22.3k requests/s, and the BEAM processes used 2.4 s -> 0.8 s of CPU for
   6,000 requests. In a 2-CPU Linux container the same load used 18% less CPU
   (p99 2.4 -> 1.9 ms, throughput unchanged); with Node.js loaded at the same
   time, Elixir went 16.5-19.1k -> 19.6-22.5k and Node.js 21.8-24.1k ->
   25.1-26.0k requests/s. A handler's own processes still get every scheduler.
+  In the 13-language deploy image (BLOK-41) the flags cut BEAM CPU per request
+  by 30% and p99 from 21 to 13 ms, with no CPU at idle.
+- An Elixir pool runs one BEAM (`max_processes` 1, BLOK-41). It runs each
+  request in its own Erlang process on every CPU (ADR 0025), so the pool's
+  second process, one per CPU, added only its memory (about 58 MiB each). In
+  the 13-language image at 2 and 4 CPUs, one BEAM served the same or more
+  requests than two or four, with p99 14 -> 9 ms and 12 -> 8 ms, and the
+  Elixir pool's memory went from 118 and 235 MiB to 60 MiB
+  ([docs/performance/elixir-full-image.md](../performance/elixir-full-image.md)).
 - First build of a language, toolchain caches cold: Go 0.4-0.6 s, Java 0.4 s,
   Rust 0.7-2.3 s, Dart 1.2 s, C# 1.9 s, Swift 2.7 s, Kotlin 2.7 s. With an
   unchanged project every language is ready about 0.4 s after boot (Elixir's
@@ -197,6 +272,9 @@ notification crate is vendored) and acts once a burst of saves settles.
 - The polyglot e2e suite (`BLOK_POLYGLOT_E2E=1 cargo test -p blok-triggers
   --test polyglot_e2e`, stage 6 of `scripts/ci-rust-local.sh`) builds and runs
   all ten languages wherever the toolchain exists, and reports the others as
-  skipped. On macOS every toolchain comes from homebrew/core without sudo
+  skipped. `BLOK_POLYGLOT_REQUIRE=all` (or a comma list of slugs such as
+  `go,java`) fails each named language that would be skipped instead; the
+  `Polyglot Workers E2E` job of `.github/workflows/rust-core.yml` installs every
+  toolchain and runs with it, so no language can regress green. On macOS every toolchain comes from homebrew/core without sudo
   (`brew install ruby php elixir go openjdk@21 kotlin dotnet dart-sdk`; Swift
   ships with the Xcode command line tools).

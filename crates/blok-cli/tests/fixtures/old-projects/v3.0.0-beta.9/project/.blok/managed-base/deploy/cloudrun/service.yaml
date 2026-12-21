@@ -1,0 +1,21 @@
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: app-v3-0-0-beta-9
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: "0"
+        # The workers (crons, queues, durable runs) run between requests too
+        run.googleapis.com/cpu-throttling: "false"
+        autoscaling.knative.dev/maxScale: "20"
+    spec:
+      containerConcurrency: 80
+      containers:
+        - image: ghcr.io/your-org/app-v3-0-0-beta-9:latest
+          ports:
+            - containerPort: 8080
+          startupProbe:
+            httpGet:
+              path: /health

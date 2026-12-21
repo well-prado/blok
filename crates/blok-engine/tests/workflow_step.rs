@@ -136,3 +136,53 @@ async fn a_sub_workflows_result_is_validated_against_the_steps_output() {
     assert_eq!(err.code, "invalid_output", "{err:?}");
     assert_eq!(err.node, "workflows/child@1");
 }
+
+/// `d0` calls `d1`, which calls `d2`, ... down to `d<depth>`, which runs the echo node.
+fn chain(depth: u32) -> Result<blok_engine::Engine, Vec<String>> {
+    let mut builder = EngineBuilder::new().node(echo());
+    for i in 0..=depth {
+        let step = if i == depth {
+            json!({ "name": "s", "node": "t/echo@1", "inputs": { "n": "${request.body.n}" } })
+        } else {
+            json!({ "name": "s", "node": format!("workflows/d{}@1", i + 1), "inputs": { "n": "${request.body.n}" } })
+        };
+        let wf = workflow(
+            json!({ "name": format!("d{i}"), "steps": [step], "result": { "n": "${s.n}" } }),
+        );
+        builder = builder.workflow(format!("workflows/d{i}@1"), wf);
+    }
+    builder.build().map(|(engine, _)| engine)
+}
+
+/// BLOK-53: 40 nested calls overflowed a tokio worker's 2 MiB stack and aborted the process. The
+/// deepest chain allowed runs; one more level is refused when the workflows load. On workers with
+/// `blokctl`'s 8 MiB stack: an unoptimized build takes several times the stack per level that a
+/// release build does (which ran 30 levels in 2 MiB).
+#[test]
+fn a_chain_of_sub_workflows_runs_to_its_limit_and_fails_past_it() {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_stack_size(8 << 20)
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(chain_to_the_limit());
+}
+
+async fn chain_to_the_limit() {
+    let max = blok_engine::MAX_WORKFLOW_DEPTH;
+    let deepest = chain(max).unwrap();
+    let out = tokio::spawn(async move {
+        deepest
+            .call("workflows/d0@1", json!({ "body": { "n": 7 } }))
+            .await
+    });
+    assert_eq!(out.await.unwrap().unwrap()["n"], 7);
+
+    // BLOK-172: one more level is refused before any run, naming the error a run would get.
+    let problems = chain(max + 1).err().unwrap_or_default();
+    assert!(
+        problems.iter().any(|p| p.contains("workflow_too_deep")),
+        "{problems:?}"
+    );
+}

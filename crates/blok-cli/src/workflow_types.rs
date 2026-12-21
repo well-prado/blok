@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use blok_domain::{BlokError, HttpResponse, NodeContract, Workflow, WorkflowShape};
+use blok_domain::{
+    BlokError, HttpResponse, NodeContract, ObjectShape, Shape, Workflow, WorkflowShape,
+};
 use serde_json::{Value, json};
 
 use crate::project::{BlokProjectConfig, cli_io};
@@ -29,13 +31,15 @@ export interface Request<Body> {
   body: Body; params: Record<string, string>; query: Record<string, string>; headers: Record<string, string>;
   /** The caller's address on an http route: the peer, or the entry a private-network proxy added to X-Forwarded-For. */
   ip: string;
+  /** The body's exact bytes as text on an http route, for a step that checks a webhook signature. */
+  rawBody: string;
 }
 export interface Auth { subject: string; roles: string[]; scopes: string[] }
 export interface Signal<T> { payload: T; at: number }
 export interface Flow<Body> {
   request: Request<Body>;
   auth: Auth;
-  step<I, O>(node: Node<I, O>, input: I, options?: { undo?: (output: O) => unknown }): Promise<O>;
+  step<I, O>(node: Node<I, O>, input: I, options?: { undo?: (output: O) => unknown; retries?: number }): Promise<O>;
   waitFor<T = any>(event: string, options?: { timeout?: string }): Promise<Signal<T>>;
   sleep(duration: string): Promise<void>;
   fail(code: string): never;
@@ -65,9 +69,34 @@ pub(crate) fn write_workflow_types(
     project_dir: &Path,
     contracts: &BTreeMap<String, NodeContract>,
 ) -> Result<PathBuf, BlokError> {
-    let all = contracts.values();
+    write_workflow_types_with(project_dir, contracts, &BTreeMap::new())
+}
+
+/// [`write_workflow_types`] plus a handle per checked workflow (`workflows.billing.charge`), so a
+/// TypeScript workflow runs another as a step (ADR 0035): its input is the child's request body,
+/// its output the child's result.
+pub(crate) fn write_workflow_types_with(
+    project_dir: &Path,
+    contracts: &BTreeMap<String, NodeContract>,
+    workflows: &BTreeMap<String, WorkflowShape>,
+) -> Result<PathBuf, BlokError> {
+    let nodes = contracts.values().map(|c| {
+        let input = serde_json::to_value(&c.input).unwrap_or_default();
+        let output = serde_json::to_value(&c.output).unwrap_or_default();
+        (c.id.as_str(), input, output)
+    });
+    let children = workflows.iter().map(|(id, shape)| {
+        let input = serde_json::to_value(&shape.input).unwrap_or_default();
+        let output = shape
+            .output
+            .as_ref()
+            .and_then(|o| serde_json::to_value(o).ok())
+            .unwrap_or_else(|| json!({}));
+        (id.as_str(), input, output)
+    });
     let path = project_dir.join(".blok/workflow.d.ts");
-    std::fs::write(&path, declarations(all)).map_err(|e| cli_io("write workflow.d.ts", &e))?;
+    let text = declarations(nodes.chain(children));
+    std::fs::write(&path, text).map_err(|e| cli_io("write workflow.d.ts", &e))?;
     Ok(path)
 }
 
@@ -78,10 +107,11 @@ struct Group {
     groups: BTreeMap<String, Group>,
 }
 
-fn declarations<'c>(contracts: impl Iterator<Item = &'c NodeContract>) -> String {
+/// The file's text: the API, then one handle per `(id, input schema, output schema)`.
+fn declarations<'c>(units: impl Iterator<Item = (&'c str, Value, Value)>) -> String {
     let mut root = Group::default();
-    for contract in contracts {
-        let path = blok_lower::ts_path(&contract.id);
+    for (id, input, output) in units {
+        let path = blok_lower::ts_path(id);
         let parts: Vec<&str> = path.split('.').collect();
         let (Some((leaf, groups)), true) =
             (parts.split_last(), parts.iter().all(|p| identifier(p)))
@@ -92,9 +122,7 @@ fn declarations<'c>(contracts: impl Iterator<Item = &'c NodeContract>) -> String
         for name in groups {
             group = group.groups.entry((*name).to_owned()).or_default();
         }
-        let input = ts_type(&serde_json::to_value(&contract.input).unwrap_or_default());
-        let output = ts_type(&serde_json::to_value(&contract.output).unwrap_or_default());
-        let kind = format!("Node<{input}, {output}>");
+        let kind = format!("Node<{}, {}>", ts_type(&input), ts_type(&output));
         group.nodes.insert((*leaf).to_owned(), kind);
     }
     let mut out = API.to_owned();
@@ -211,25 +239,21 @@ fn page_props(output: Option<Value>, response: &HttpResponse) -> String {
 /// The TypeScript type of a JSON schema: a closed object is exact, so a typo in a field read
 /// is an error in the editor.
 pub(crate) fn ts_type(schema: &Value) -> String {
-    if let Some(values) = schema.get("enum").and_then(Value::as_array) {
-        return union(values.iter().map(Value::to_string));
-    }
-    if let Some(options) = schema
-        .get("anyOf")
-        .or_else(|| schema.get("oneOf"))
-        .and_then(Value::as_array)
-    {
-        return union(options.iter().map(ts_type));
-    }
-    match schema.get("type") {
-        Some(Value::Array(kinds)) => union(
-            kinds
-                .iter()
-                .map(|k| kind(schema, k.as_str().unwrap_or_default())),
-        ),
-        Some(Value::String(k)) => kind(schema, k),
-        _ if schema.get("properties").is_some() => kind(schema, "object"),
-        _ => "unknown".to_owned(),
+    ts_shape(&Shape::of(schema))
+}
+
+/// The TypeScript emitter over the one schema walk every language shares (`Shape`).
+pub(crate) fn ts_shape(shape: &Shape) -> String {
+    match shape {
+        Shape::Any => "unknown".to_owned(),
+        Shape::Null => "null".to_owned(),
+        Shape::Bool => "boolean".to_owned(),
+        Shape::Integer | Shape::Number => "number".to_owned(),
+        Shape::String => "string".to_owned(),
+        Shape::Literals(values) => union(values.iter().map(Value::to_string)),
+        Shape::Array(item) => format!("Array<{}>", ts_shape(item)),
+        Shape::Object(object) => ts_object(object),
+        Shape::Union(options) => union(options.iter().map(ts_shape)),
     }
 }
 
@@ -241,50 +265,21 @@ fn union(types: impl Iterator<Item = String>) -> String {
     types.into_iter().collect::<Vec<_>>().join(" | ")
 }
 
-fn kind(schema: &Value, kind: &str) -> String {
-    match kind {
-        "string" => "string".to_owned(),
-        "integer" | "number" => "number".to_owned(),
-        "boolean" => "boolean".to_owned(),
-        "null" => "null".to_owned(),
-        "array" => format!(
-            "Array<{}>",
-            schema.get("items").map_or("unknown".to_owned(), ts_type)
-        ),
-        "object" => object(schema),
-        _ => "unknown".to_owned(),
-    }
-}
-
-fn object(schema: &Value) -> String {
-    let required: BTreeSet<&str> = schema
-        .get("required")
-        .and_then(Value::as_array)
-        .map(|names| names.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
-    let mut fields: Vec<String> = schema
-        .get("properties")
-        .and_then(Value::as_object)
-        .map(|props| {
-            props
-                .iter()
-                .map(|(name, field)| {
-                    let key = if identifier(name) {
-                        name.clone()
-                    } else {
-                        Value::from(name.as_str()).to_string()
-                    };
-                    let optional = if required.contains(name.as_str()) {
-                        ""
-                    } else {
-                        "?"
-                    };
-                    format!("{key}{optional}: {}", ts_type(field))
-                })
-                .collect()
+fn ts_object(object: &ObjectShape) -> String {
+    let mut fields: Vec<String> = object
+        .fields
+        .iter()
+        .map(|field| {
+            let key = if identifier(&field.name) {
+                field.name.clone()
+            } else {
+                Value::from(field.name.as_str()).to_string()
+            };
+            let optional = if field.required { "" } else { "?" };
+            format!("{key}{optional}: {}", ts_shape(&field.shape))
         })
-        .unwrap_or_default();
-    if schema.get("additionalProperties") != Some(&Value::Bool(false)) {
+        .collect();
+    if object.open {
         fields.push("[key: string]: unknown".to_owned());
     }
     if fields.is_empty() {
@@ -314,12 +309,12 @@ mod tests {
             "required": ["orders", "stats", "chart"],
             "properties": { "orders": { "type": "array", "items": { "type": "string" } },
                 "stats": { "type": "integer" }, "chart": { "type": "string" } } });
-        let shape = WorkflowShape {
+        let shape = WorkflowShape::from(blok_domain::ShapeParts {
             input: blok_domain::JsonSchema::default(),
             output: Some(serde_json::from_value(output).unwrap()),
             request: blok_domain::JsonSchema::default(),
             errors: Vec::new(),
-        };
+        });
         let workflows = vec![("workflows/orders@1".to_owned(), wf)];
         let shapes = BTreeMap::from([("workflows/orders@1".to_owned(), shape)]);
         write_page_types(&dir, &workflows, &shapes).unwrap();
@@ -340,9 +335,32 @@ mod tests {
                 "properties": { "order": { "type": "string" }, "lines": { "type": "array", "items": { "enum": ["a", "b"] } } } }
         }))
         .unwrap_or_else(|e| unreachable!("{e}"));
-        let text = declarations([contract].iter());
+        let text = declarations(std::iter::once((
+            contract.id.as_str(),
+            serde_json::to_value(&contract.input).unwrap_or_default(),
+            serde_json::to_value(&contract.output).unwrap_or_default(),
+        )));
         assert!(text.contains(
             "export declare const shop: { createOrderV2: Node<{ cents: number; note?: null | string; [key: string]: unknown }, { lines?: Array<\"a\" | \"b\">; order: string }> };"
         ), "{text}");
+    }
+
+    #[test]
+    fn workflows_become_handles_typed_by_their_body_and_result() {
+        let body = serde_json::json!({ "type": "object", "required": ["cents"],
+            "properties": { "cents": { "type": "integer" } }, "additionalProperties": false });
+        let result = serde_json::json!({ "type": "object", "required": ["fee"],
+            "properties": { "fee": { "type": "integer" } }, "additionalProperties": false });
+        let text = declarations(std::iter::once((
+            "workflows/billing/charge@1",
+            body,
+            result,
+        )));
+        assert!(
+            text.contains(
+                "export declare const workflows: { billing: { charge: Node<{ cents: number }, { fee: number }> } };"
+            ),
+            "{text}"
+        );
     }
 }

@@ -1,0 +1,21 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "AuthLogin",
+  "description": "Signs in a user using the sql auth block.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": { "method": "POST", "path": "/auth/login", "status": 200, "errors": { "invalid_credentials": 401 } }
+  },
+  "steps": [
+    {
+      "name": "session",
+      "node": "auth/verify-credentials@1",
+      "inputs": {
+        "email": "${request.body.email}",
+        "password": "${request.body.password}",
+        "allowSignup": false
+      },
+      "connect": { "jwt": "jwt" }
+    }
+  ]
+}

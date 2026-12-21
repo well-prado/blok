@@ -1,0 +1,42 @@
+{
+  "node": "notifications/record-delivery@1",
+  "generate": {
+    "type": "object",
+    "properties": {
+      "deliveryId": { "type": "string", "enum": ["d_email", "d_sms", "d_app", "d_push", "d_none"] },
+      "status": { "type": "string", "enum": ["sent", "failed"] },
+      "providerId": { "type": ["string", "null"], "maxLength": 500 },
+      "error": { "type": ["string", "null"], "maxLength": 2000 }
+    },
+    "required": ["deliveryId", "status"],
+    "additionalProperties": false
+  },
+  "setup": [
+    { "sql": "INSERT INTO blok_notification_deliveries (id, notification_id, channel, status, address, created_at, updated_at) VALUES ('d_email', 'ntf_1', 'email', 'pending', 'ana@example.com', 't', 't'), ('d_sms', 'ntf_1', 'sms', 'pending', '+5511999990000', 't', 't'), ('d_app', 'ntf_1', 'in_app', 'delivered', NULL, 't', 't'), ('d_push', 'ntf_1', 'push', 'opted_out', NULL, 't', 't')" }
+  ],
+  "cases": [
+    { "name": "a pending e-mail is recorded as sent with the provider's id",
+      "input": { "deliveryId": "d_email", "status": "sent", "providerId": "re_123" },
+      "expect": { "output": { "deliveryId": "d_email", "notificationId": "ntf_1", "channel": "email", "status": "sent", "attempts": 1 },
+        "sql": [{ "sql": "SELECT status, provider_id, error, attempts FROM blok_notification_deliveries WHERE id = 'd_email'", "rows": [{ "status": "sent", "provider_id": "re_123", "error": null, "attempts": 1 }] }] } },
+    { "name": "recording sent again answers the same delivery",
+      "input": { "deliveryId": "d_email", "status": "sent", "providerId": "re_123" },
+      "expect": { "output": { "status": "sent", "attempts": 1 } } },
+    { "name": "a failed sms keeps the error and can be sent later",
+      "input": { "deliveryId": "d_sms", "status": "failed", "error": "carrier rejected" },
+      "expect": { "output": { "status": "failed", "attempts": 1 },
+        "sql": [{ "sql": "SELECT status, error FROM blok_notification_deliveries WHERE id = 'd_sms'", "rows": [{ "status": "failed", "error": "carrier rejected" }] }] } },
+    { "name": "the retry that works records sent on the second attempt",
+      "input": { "deliveryId": "d_sms", "status": "sent", "providerId": "sm_9" },
+      "expect": { "output": { "status": "sent", "attempts": 2 },
+        "sql": [{ "sql": "SELECT error FROM blok_notification_deliveries WHERE id = 'd_sms'", "rows": [{ "error": null }] }] } },
+    { "name": "a sent delivery cannot become failed", "input": { "deliveryId": "d_email", "status": "failed", "error": "late bounce" },
+      "expect": { "error": "not_pending" } },
+    { "name": "in-app was never handed to a provider", "input": { "deliveryId": "d_app", "status": "sent" },
+      "expect": { "error": "not_pending" } },
+    { "name": "an opted-out channel is never sent", "input": { "deliveryId": "d_push", "status": "sent" },
+      "expect": { "error": "not_pending", "sql": [{ "sql": "SELECT status FROM blok_notification_deliveries WHERE id = 'd_push'", "rows": [{ "status": "opted_out" }] }] } },
+    { "name": "an unknown delivery", "input": { "deliveryId": "d_none", "status": "sent" },
+      "expect": { "error": "not_found" } }
+  ]
+}

@@ -1,4 +1,4 @@
-//! E2E tests for all 8 official modular blocks + live HTTP Registry `publish` & `install_remote`.
+//! E2E tests for all official modular blocks + live HTTP Registry `publish` & `install_remote`.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -18,7 +18,7 @@ use blok_domain::{NodeContract, Workflow, check_workflows, workflow_id};
 use blok_registry::{
     BuiltinCatalogFetcher, HttpRegistryClient, HttpRegistryConfig, PackageFetcher, PackageRef,
     PublishPackageRequest, RemotePackageManifest, add_block, builtin_block_catalog, decode_hex,
-    verify_lockfile_integrity,
+    verify_lockfile_integrity, with_features,
 };
 
 fn fresh_temp_dir(label: &str) -> PathBuf {
@@ -29,13 +29,15 @@ fn fresh_temp_dir(label: &str) -> PathBuf {
 }
 
 #[test]
-fn all_eight_official_modular_blocks_eject_and_pass_static_checker() {
+fn all_official_modular_blocks_eject_and_pass_static_checker() {
     let dir = fresh_temp_dir("all8");
     let catalog = builtin_block_catalog();
-    assert_eq!(catalog.len(), 8);
+    assert!(catalog.len() >= 9, "{}", catalog.len());
 
     for template in &catalog {
         let adapter = &template.supported_adapters[0];
+        // As `blokctl add block` does without `--with`: no optional feature.
+        let template = &with_features(template, adapter, &[]).unwrap();
         let report = add_block(&dir, template, adapter, false).unwrap();
         assert_ne!(report.written_files.len(), 0);
     }
@@ -68,12 +70,26 @@ fn all_eight_official_modular_blocks_eject_and_pass_static_checker() {
         workflows.push((workflow_id(&parts.join("/"), &wf), wf));
     }
 
-    // 8 blocks; @blok/auth brings 3 nodes (login, refresh, profile) and 3 workflows.
-    assert_eq!(contracts.len(), 10);
-    assert_eq!(workflows.len(), 10);
+    // Every contract and workflow each block ships (with its first adapter) was ejected.
+    let shipped = |suffix: &str, root: &str| {
+        catalog
+            .iter()
+            .flat_map(|b| {
+                let adapter = &b.supported_adapters[0];
+                with_features(b, adapter, &[]).unwrap().files_for(adapter)
+            })
+            .filter(|f| f.relative_path.starts_with(root) && f.relative_path.ends_with(suffix))
+            .count()
+    };
+    assert_eq!(contracts.len(), shipped(".contract.json", "nodes/"));
+    assert_eq!(workflows.len(), shipped(".json", "workflows/"));
+    // A block's workflow may use the built-in nodes (`db/write@1` in the ledger's hold sweep).
+    for contract in blok_engine::system_contracts() {
+        contracts.entry(contract.id.clone()).or_insert(contract);
+    }
     let (problems, shapes) = check_workflows(&workflows, &contracts);
     assert_eq!(problems.len(), 0, "checker problems: {problems:?}");
-    assert_eq!(shapes.len(), 10);
+    assert_eq!(shapes.len(), workflows.len());
 
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -68,12 +68,18 @@ const GO: &str = r#"package faults
 import (
 	"os"
 	"time"
+
+	"blokworker/blok"
 )
 
 func Execute(input map[string]any, ctx map[string]any) (any, error) {
 	switch input["mode"] {
 	case "sleep":
 		time.Sleep(time.Minute)
+	case "sql":
+		if _, err := blok.Sql(ctx, "SELECT 1"); err != nil {
+			return nil, err
+		}
 	case "loop":
 		for {
 		}
@@ -159,9 +165,15 @@ fn scripted(kind: LocalWorkerKind, holds: &'static [&'static str]) -> Lang {
     }
 }
 
-/// A compiled worker, or `None` (skipped) unless `BLOK_POLYGLOT_E2E=1`.
+/// A compiled worker, or `None` (skipped) unless `BLOK_POLYGLOT_E2E=1`; a language that
+/// `BLOK_POLYGLOT_REQUIRE` names fails instead of skipping.
 async fn compiled(lang: PolyLang, holds: &'static [&'static str]) -> Option<Lang> {
     if std::env::var("BLOK_POLYGLOT_E2E").as_deref() != Ok("1") {
+        assert!(
+            !crate::polyglot::polyglot_required(lang.slug()),
+            "{} is required by BLOK_POLYGLOT_REQUIRE but BLOK_POLYGLOT_E2E=1 is not set",
+            lang.slug()
+        );
         eprintln!("skip {}: set BLOK_POLYGLOT_E2E=1", lang.slug());
         return None;
     }
@@ -175,6 +187,7 @@ async fn compiled(lang: PolyLang, holds: &'static [&'static str]) -> Option<Lang
         lang,
         node_id: HOLD.to_owned(),
         path: path.clone(),
+        types: None,
     };
     let workers = prepare_poly_workers(&project, &[handler]).await;
     let Some(Ok(launch)) = workers.get(&lang) else {
@@ -315,10 +328,13 @@ async fn breaks(lang: &Lang, fault: Fault) {
 
     let t0 = Instant::now();
     let mut calls = JoinSet::new();
-    for mode in lang.holds {
+    for mode in holds(lang, fault) {
         start(&mut calls, &engine, HOLD, mode, t0);
     }
     if fault == Fault::Kill {
+        // A Rust worker takes the blocking `sleep` only beside requests already waiting on the
+        // host (ADR 0025): sent first, it would hold the worker's one free thread from them.
+        sent(&workers, calls.len(), lang.name).await;
         start(&mut calls, &engine, HOLD, "sleep", t0);
     }
     // A request still queued when the worker breaks would rightly go to the fresh one.
@@ -358,6 +374,16 @@ async fn breaks(lang: &Lang, fault: Fault) {
     );
 }
 
+/// The requests in flight beside the fault. A Go worker still answers beside a goroutine looping
+/// past its timeout: it is retired once the requests beside the loop are done, so here none are.
+fn holds(lang: &Lang, fault: Fault) -> &'static [&'static str] {
+    if fault == Fault::Loop && lang.name == "go" {
+        &[]
+    } else {
+        lang.holds
+    }
+}
+
 /// Waits until the worker was sent `want` requests.
 async fn sent(workers: &PersistentLocalWorker, want: usize, lang: &str) {
     let t = Instant::now();
@@ -387,6 +413,52 @@ async fn every_fault(lang: Option<Lang>) {
     for fault in [Fault::Kill, Fault::Loop, Fault::Crash] {
         breaks(&lang, fault).await;
     }
+    a_hung_worker_takes_no_new_request(&lang).await;
+}
+
+/// BLOK-183 and BLOK-182: the moment a request loops past its step timeout, its worker takes no
+/// new request: the next one is served by a fresh worker well before the hung one is killed, and
+/// the hung one is killed (no process left spinning) once its grace is over.
+async fn a_hung_worker_takes_no_new_request(lang: &Lang) {
+    let pool = Arc::new(LocalWorkerPool::new());
+    let engine = engine(lang, &pool);
+    let pid = engine.call(HOLD, json!({ "mode": "pid" })).await.unwrap()["pid"].clone();
+    let looped = engine.call(LOOP, json!({ "mode": "loop" })).await;
+    assert_eq!(looped.unwrap_err().code, "timeout", "{}", lang.name);
+    let t0 = Instant::now();
+    let next = tokio::time::timeout(
+        Duration::from_millis(1500),
+        engine.call(HOLD, json!({ "mode": "pid" })),
+    );
+    let next = next
+        .await
+        .unwrap_or_else(|_| panic!("{}: the next request waited on the hung worker", lang.name))
+        .unwrap();
+    assert_ne!(next["pid"], pid, "{}: a fresh worker serves", lang.name);
+    let served = t0.elapsed();
+    let hung = u32::try_from(pid.as_u64().unwrap()).unwrap();
+    while running(hung) {
+        assert!(
+            t0.elapsed() < DONE_WITHIN,
+            "{}: the hung worker pid {hung} is still running",
+            lang.name
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    eprintln!(
+        "{}: hung worker: next request served in {} ms, the worker gone after {} ms",
+        lang.name,
+        served.as_millis(),
+        t0.elapsed().as_millis()
+    );
+}
+
+/// Whether `pid` is a live process (a zombie is not), from `/proc`.
+pub(super) fn running(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rsplit_once(") ")
+            .is_some_and(|(_, rest)| !rest.starts_with('Z'))
+    })
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -406,7 +478,7 @@ async fn python_worker_faults() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn go_worker_faults() {
-    every_fault(compiled(PolyLang::Go, &[]).await).await;
+    every_fault(compiled(PolyLang::Go, &["sleep", "sql"]).await).await;
 }
 
 /// A Rust worker takes another request only while each of its own waits on a call (ADR 0025).
@@ -569,7 +641,7 @@ async fn an_in_process_retry_sees_the_next_attempt() {
     let lang = scripted(LocalWorkerKind::NodeJs, &[]);
     let open = || JsonSchema::object(BTreeMap::new(), vec![]);
     let mut contract = NodeContract::new("test/retry@1", open(), open());
-    (contract.idempotent, contract.retries) = (true, 1);
+    (contract.idempotent, contract.retries) = (true, Some(1));
     contract.timeout_ms = Some(STEP_TIMEOUT_MS);
     let pool = Arc::new(LocalWorkerPool::new());
     let retry = LocalScriptNodeHandler::new(contract, lang.launch, lang.path, pool);

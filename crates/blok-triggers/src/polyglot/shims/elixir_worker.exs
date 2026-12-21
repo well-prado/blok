@@ -1,18 +1,71 @@
 # Blok persistent Elixir worker: NDJSON requests on stdin, "\x1e"-framed responses on stdout.
 # A handler file defines a module with execute(input, ctx); raise Blok.Error, code: "...", message: "...".
+# Each request runs in its own process and writes its id in every frame (ADR 0025): the reader
+# hands each reply to the process whose call it answers.
 defmodule Blok.Error do
   defexception [:code, :message]
+end
+
+defmodule Blok do
+  @moduledoc """
+  `Blok.sql(ctx, "SELECT ... $1", [v])` returns `%{"rows" => ..., "rowsAffected" => ...}`;
+  `Blok.sql(ctx, [%{"sql" => ..., "params" => [...]}, ...])` runs the statements in one transaction
+  and returns one result each (ADR 0020). It raises `Blok.Error` with the host's code.
+  """
+  def sql(ctx, query, params \\ []), do: ctx["sql"].(query, params)
+end
+
+# Hex packages (ADR 0042): `dir` is .blok/build/elixir, holding deps.json ({"name": "requirement"})
+# and mix.lock. Packages install into dir/mix and Hex into dir/archives, so the build and the image
+# carry them and a worker loads them offline. Every mode builds the same deps list, so Mix.install
+# finds the build's install.
+defmodule Blok.Deps do
+  def resolve(dir) do
+    setup(dir)
+    Mix.install(deps(dir))
+    [lock] = Path.wildcard(Path.join([dir, "mix", "*", "*", "mix.lock"]), match_dot: true) |> newest()
+    File.cp!(lock, Path.join(dir, "mix.lock"))
+  end
+
+  def install(dir) do
+    setup(dir)
+    Mix.install(deps(dir), lockfile: Path.join(dir, "mix.lock"))
+    true
+  end
+
+  defp setup(dir) do
+    System.put_env("MIX_INSTALL_DIR", Path.join(dir, "mix"))
+    System.put_env("MIX_ARCHIVES", Path.join(dir, "archives"))
+  end
+
+  defp deps(dir) do
+    for {name, requirement} <- dir |> Path.join("deps.json") |> File.read!() |> JSON.decode!() |> Enum.sort(),
+        do: {String.to_atom(name), requirement}
+  end
+
+  defp newest(paths), do: paths |> Enum.sort_by(&File.stat!(&1, time: :posix).mtime, :desc) |> Enum.take(1)
 end
 
 defmodule Blok.Worker do
   def run do
     proto = Process.group_leader()
     :persistent_term.put(:blok_proto, proto)
+    :ets.new(:blok_waiting, [:named_table, :public, :set])
     # User output (IO.puts) goes to stderr; the protocol keeps the original stdio device.
+    # Request processes inherit this group leader.
     Process.group_leader(self(), Process.whereis(:standard_error))
+    case System.argv() do
+      ["--blok-resolve", dir] -> Blok.Deps.resolve(dir)
+      ["--blok-install", dir] -> Blok.Deps.install(dir)
+      ["--blok-deps", dir | handlers] -> Blok.Deps.install(dir) && serve(proto, handlers)
+      handlers -> serve(proto, handlers)
+    end
+  end
+
+  defp serve(proto, handlers) do
     # Compiling a handler loads the Elixir compiler (~250 ms), so the project's handlers are
     # compiled before the first frame; a broken one is reported again when it is called.
-    Enum.each(System.argv(), &preload/1)
+    Enum.each(handlers, &preload/1)
     loop(proto)
   end
 
@@ -24,51 +77,89 @@ defmodule Blok.Worker do
 
   defp loop(proto) do
     case IO.binread(proto, :line) do
-      :eof ->
-        :ok
-
-      {:error, _} ->
-        :ok
-
-      line ->
+      line when is_binary(line) ->
         case String.trim(line) do
           "" -> :ok
-          trimmed -> IO.binwrite(proto, [<<30>>, encode(handle(trimmed)), "\n"])
+          trimmed -> dispatch(trimmed)
         end
 
         loop(proto)
+
+      _ ->
+        # The host closed stdin: a call still waiting fails.
+        for {_id, pid} <- :ets.tab2list(:blok_waiting), do: send(pid, {:blok_reply, :eof})
+        :ok
     end
   end
 
-  defp handle(line) do
-    req = JSON.decode!(line)
-    mod = load(req["module"])
-    ctx = Map.put(req["ctx"] || %{}, "sql", &sql/2)
+  defp dispatch(line) do
+    case JSON.decode(line) do
+      {:ok, %{"module" => _} = req} -> start(req)
+      {:ok, %{} = reply} -> route(Map.get(reply, "id", 0), line)
+      _ -> frame(nil, %{"ok" => false, "code" => "node_runtime_error", "message" => "invalid request"})
+    end
+  end
+
+  defp route(id, line) do
+    case :ets.take(:blok_waiting, id) do
+      [{^id, pid}] -> send(pid, {:blok_reply, line})
+      _ -> :ok
+    end
+  end
+
+  # Modules load in the reader, so two requests never compile one file at once.
+  defp start(%{"module" => "", "id" => 0}) do
+    # The host's probe: each request runs in its own process, so this worker takes many at once.
+    frame(0, %{"ok" => false, "code" => "invalid_handler", "message" => "probe"})
+  end
+
+  defp start(req) do
+    id = req["id"]
+
+    try do
+      mod = load(req["module"])
+      spawn(fn -> frame(id, handle(id, mod, req)) end)
+    rescue
+      e -> frame(id, failure(e))
+    end
+  end
+
+  defp frame(id, payload) do
+    payload = if is_nil(id), do: payload, else: Map.put(payload, "id", id)
+    # One write per frame: the io server never interleaves two writes.
+    IO.binwrite(:persistent_term.get(:blok_proto), [<<30>>, encode(payload), "\n"])
+  end
+
+  defp handle(id, mod, req) do
+    ctx = Map.put(req["ctx"] || %{}, "sql", fn query, params -> sql(id, query, params) end)
     out = mod.execute(req["input"] || %{}, ctx)
     %{"ok" => true, "output" => if(is_nil(out), do: %{}, else: out)}
   rescue
-    e -> %{"ok" => false, "code" => code_of(e), "message" => Exception.message(e)}
+    e -> failure(e)
   catch
     kind, reason ->
       %{"ok" => false, "code" => "node_runtime_error", "message" => Exception.format_banner(kind, reason)}
   end
 
-  # ctx["sql"] (ADR 0020): a call frame out, one reply line in, while this request holds the worker.
-  # ctx["sql"].(text, params) -> %{"rows" => ..., "rowsAffected" => ...}; a list of
-  # %{"sql" => ..., "params" => [...]} (params ignored) is one transaction.
-  defp sql(query, params) do
-    proto = :persistent_term.get(:blok_proto)
-    statements = if is_list(query), do: query, else: [%{"sql" => query, "params" => params || []}]
-    IO.binwrite(proto, [<<30>>, JSON.encode!(%{"call" => "sql", "statements" => statements}), "\n"])
+  defp failure(e), do: %{"ok" => false, "code" => code_of(e), "message" => Exception.message(e)}
 
-    case IO.binread(proto, :line) do
-      line when is_binary(line) ->
+  # ctx["sql"] (ADR 0020): a call frame with the request's id out, the host's reply with that id in.
+  # ctx["sql"].(text, params) -> %{"rows" => ..., "rowsAffected" => ...}; a list of
+  # %{"sql" => ..., "params" => [...]} (params ignored) is one transaction. Blok.sql calls it.
+  defp sql(id, query, params) do
+    statements = if is_list(query), do: query, else: [%{"sql" => query, "params" => params || []}]
+    call = %{"call" => "sql", "statements" => statements}
+    :ets.insert(:blok_waiting, {id || 0, self()})
+    frame(id, call)
+
+    receive do
+      {:blok_reply, line} when is_binary(line) ->
         case JSON.decode!(line) do
           %{"ok" => true, "results" => results} -> if is_list(query), do: results, else: hd(results)
           reply -> raise Blok.Error, code: reply["code"] || "sql_error", message: reply["message"] || ""
         end
 
-      _ ->
+      {:blok_reply, :eof} ->
         raise Blok.Error, code: "sql_error", message: "the Blok host closed the worker during ctx[\"sql\"]"
     end
   end

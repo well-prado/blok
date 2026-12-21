@@ -80,7 +80,7 @@ pub fn studio_router(state: StudioState) -> Router {
 
 async fn require_studio_auth(
     State(state): State<StudioState>,
-    req: Request,
+    mut req: Request,
     next: Next,
 ) -> Response {
     let Some(auth) = &state.authenticator else {
@@ -128,5 +128,7 @@ async fn require_studio_auth(
         )
             .into_response();
     }
+    // Handlers that record who acted (abandon) read it.
+    req.extensions_mut().insert(principal);
     next.run(req).await
 }

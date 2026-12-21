@@ -1,0 +1,59 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "NotesCreate",
+  "description": "Creates one of the signed-in user's notes (blueprint api).",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "auth": {
+        "mode": "required"
+      },
+      "errors": {
+        "random_unavailable": 503,
+        "sql_constraint_failed": 400,
+        "sql_invalid_value": 400
+      },
+      "method": "POST",
+      "path": "/notes",
+      "status": 201
+    }
+  },
+  "steps": [
+    {
+      "inputs": {
+        "version": 7
+      },
+      "name": "id",
+      "node": "id/uuid@1"
+    },
+    {
+      "inputs": {
+        "params": {
+          "body": "${request.body.body}",
+          "id": "${id.id}",
+          "owner": "${auth.subject}",
+          "pinned": "${request.body.pinned}",
+          "title": "${request.body.title}"
+        },
+        "query": "notes/create"
+      },
+      "name": "row",
+      "node": "db/write@1",
+      "output": {
+        "properties": {
+          "rows": {
+            "items": {
+              "$ref": "../../../../schemas/notes.json"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "rows"
+        ],
+        "type": "object"
+      }
+    }
+  ],
+  "result": "${row.rows.0}"
+}

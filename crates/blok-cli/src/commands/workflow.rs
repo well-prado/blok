@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use blok_domain::{BlokError, ErrorCategory, Workflow, check_workflows};
+use blok_domain::{BlokError, ErrorCategory, Workflow, check_workflows, verify_workflows};
 use blok_engine::{SqlGateway, SqlStatement};
 use blok_http::openapi_document;
 use blok_store_sql::SqlStore;
@@ -12,10 +12,11 @@ use serde_json::Value;
 
 pub(crate) use crate::commands::engine_loader::{SharedWorkers, build_project_engine};
 pub use crate::commands::engine_loader::{
-    cmd_run, merge_connections_from_env, merge_connections_from_json,
+    cmd_run, merge_connections_from_env, merge_connections_from_json, stray_connection_env,
 };
 pub use crate::commands::marketplace::{
-    cmd_add_block, cmd_blocks_list, cmd_install, cmd_publish, cmd_remove_block, cmd_upgrade_block,
+    cmd_add_block, cmd_add_block_with, cmd_blocks_list, cmd_install, cmd_publish, cmd_remove_block,
+    cmd_upgrade_block,
 };
 use crate::project::{
     BlokProjectConfig, ConnectionSecretsFile, IsolationMode, StoredConnection, cli_io,
@@ -24,10 +25,16 @@ use crate::project::{
 
 /// `blokctl check` — statically checks all workflows and writes `.blok/project-workflow.schema.json`.
 pub async fn cmd_check(project_dir: &Path) -> Result<String, BlokError> {
+    cmd_check_with(project_dir, None).await
+}
+
+/// `blokctl check [--db <postgres server>]`: the database `queries/*.sql` are described on.
+pub async fn cmd_check_with(project_dir: &Path, db: Option<&str>) -> Result<String, BlokError> {
     if let Some(out) = crate::commands::services::check_services(project_dir).await? {
         return Ok(out);
     }
-    let loaded = load_project_units(project_dir)?;
+    let mut loaded = load_project_units(project_dir)?;
+    let mut isolation = query_types_report(project_dir, &mut loaded, db).await;
     let (mut problems, shapes) =
         check_workflows(&loaded.workflows, &with_system_contracts(&loaded.contracts));
     problems.extend(blok_engine::nodes::check_named_files(
@@ -36,8 +43,21 @@ pub async fn cmd_check(project_dir: &Path) -> Result<String, BlokError> {
         &loaded.templates,
     ));
     let schema_path = write_dynamic_workflow_schema(project_dir, &loaded.contracts)?;
+    let all_contracts = with_system_contracts(&loaded.contracts);
+    crate::workflow_types::write_workflow_types_with(project_dir, &all_contracts, &shapes)?;
     crate::workflow_types::write_page_types(project_dir, &loaded.workflows, &shapes)?;
-    let isolation = isolation_report(project_dir, &loaded, &mut problems)?;
+    crate::node_types::write_polyglot_types(project_dir, &loaded)?;
+    problems.extend(crate::commands::deps::check_problems(project_dir));
+    isolation.push_str(&isolation_report(project_dir, &loaded, &mut problems)?);
+    isolation.push_str(&verify_report(project_dir, &loaded, &mut problems));
+    isolation.push_str(&prove_report(project_dir, &loaded));
+    isolation.push_str(&crate::commands::family::family_report(
+        project_dir,
+        &loaded,
+        &mut problems,
+    ));
+    isolation.push_str(&migration_report(project_dir, &mut problems).await);
+    isolation.push_str(&profile_report(project_dir, &loaded)?);
     if !problems.is_empty() {
         return Err(BlokError::new(
             "workflow_check_failed",
@@ -46,13 +66,36 @@ pub async fn cmd_check(project_dir: &Path) -> Result<String, BlokError> {
             ErrorCategory::Validation,
         ));
     }
-    let note = stale_runs_note(project_dir, &loaded.workflows).await;
+    let note = stale_runs_note(project_dir, &loaded.workflows).await
+        + &crate::project::unchecked_keywords_note(&loaded);
     Ok(format!(
         "Check OK: {} workflow(s) validated against {} contract(s). Schema written to {}.\n{note}{isolation}",
         shapes.len(),
         loaded.contracts.len(),
         schema_path.display()
     ))
+}
+
+/// Types `db/query@1` / `db/write@1` rows from the migrated database and writes
+/// `.blok/queries.d.ts` (ADR 0046); a database that could not be migrated is a note, not a problem.
+async fn query_types_report(
+    project_dir: &Path,
+    loaded: &mut crate::project::LoadedProject,
+    db: Option<&str>,
+) -> String {
+    use crate::commands::query_types::{describe_project, type_query_steps, write_query_types};
+    match describe_project(project_dir, &loaded.queries, db).await {
+        Ok(described) => {
+            type_query_steps(&mut loaded.workflows, &described);
+            if !described.is_empty() {
+                write_query_types(project_dir, &described).ok();
+            }
+            String::new()
+        }
+        Err(why) => format!(
+            "\nQuery types: skipped, the migrations did not apply on a scratch database ({why}); rows stay untyped.\n"
+        ),
+    }
 }
 
 /// Node isolation (`blok.json` `isolation`): under `strict` each finding joins `problems`; under
@@ -86,6 +129,109 @@ fn isolation_report(
         let _ = writeln!(out, "  warning: {line}");
     }
     Ok(out)
+}
+
+/// Workflow verification (ADR 0041, blok.json `verify`): findings a workflow does not accept in
+/// `verifyAllow` join `problems` under `strict`, and come back as warnings under `warn`.
+fn verify_report(
+    project_dir: &Path,
+    loaded: &crate::project::LoadedProject,
+    problems: &mut Vec<String>,
+) -> String {
+    let project = BlokProjectConfig::load(project_dir).ok();
+    let mode = project.as_ref().and_then(|p| p.verify).unwrap_or_default();
+    if mode == IsolationMode::Off {
+        return String::new();
+    }
+    let allow = project.map(|p| p.verify_allow).unwrap_or_default();
+    let contracts = with_system_contracts(&loaded.contracts);
+    let found: Vec<String> = verify_workflows(&loaded.workflows, &contracts)
+        .into_iter()
+        .filter(|f| {
+            !allow
+                .get(&f.workflow)
+                .is_some_and(|rules| rules.iter().any(|r| r == f.rule))
+        })
+        .map(|f| f.to_string())
+        .collect();
+    if found.is_empty() {
+        return String::new();
+    }
+    if mode == IsolationMode::Strict {
+        problems.extend(found);
+        return String::new();
+    }
+    let mut out = format!(
+        "\nVerify: {} warning(s) on the workflows' paths (ADR 0041). Accept one on purpose in \
+         blok.json \"verifyAllow\": {{ \"<workflow id>\": [\"<rule>\"] }}; \"verify\": \"strict\" makes them errors.\n",
+        found.len()
+    );
+    for line in found {
+        let _ = writeln!(out, "  warning: {line}");
+    }
+    out
+}
+
+/// Writes `.blok/runtime-profile.json` and warns about synchronous routes that call out.
+fn profile_report(
+    project_dir: &Path,
+    loaded: &crate::project::LoadedProject,
+) -> Result<String, BlokError> {
+    let found = crate::commands::runtime_profile::write(project_dir, loaded)?;
+    if found.is_empty() {
+        return Ok(String::new());
+    }
+    let mut out = format!(
+        "\nRuntime profile: {} warning(s) (.blok/runtime-profile.json).\n",
+        found.len()
+    );
+    for line in found {
+        let _ = writeln!(out, "  warning: {line}");
+    }
+    Ok(out)
+}
+
+/// Destructive migrations not applied yet: warnings, or errors under blok.json `"verify": "strict"`.
+async fn migration_report(project_dir: &Path, problems: &mut Vec<String>) -> String {
+    let mode = BlokProjectConfig::load(project_dir)
+        .ok()
+        .and_then(|p| p.verify)
+        .unwrap_or_default();
+    if mode == IsolationMode::Off {
+        return String::new();
+    }
+    let found = crate::commands::migration_lint::destructive_warnings(project_dir).await;
+    if found.is_empty() {
+        return String::new();
+    }
+    if mode == IsolationMode::Strict {
+        problems.extend(found);
+        return String::new();
+    }
+    let mut out = format!(
+        "\nMigrations: {} warning(s); \"verify\": \"strict\" makes them errors.\n",
+        found.len()
+    );
+    for line in found {
+        let _ = writeln!(out, "  warning: {line}");
+    }
+    out
+}
+
+/// Proved nodes (ADR 0043) whose receipt in blok.lock is missing or stale, as warnings.
+fn prove_report(project_dir: &Path, loaded: &crate::project::LoadedProject) -> String {
+    let found = crate::commands::prove::proof_warnings(project_dir, loaded);
+    if found.is_empty() {
+        return String::new();
+    }
+    let mut out = format!(
+        "\nProve: {} warning(s) (ADR 0043); run `blokctl prove`.\n",
+        found.len()
+    );
+    for line in found {
+        let _ = writeln!(out, "  warning: {line}");
+    }
+    out
 }
 
 /// Unfinished runs in `.blok/dev.sqlite` whose stored plan differs from the workflows on disk:
@@ -214,6 +360,39 @@ pub fn cmd_connection_list(project_dir: &Path) -> Result<String, BlokError> {
         );
     }
     Ok(out)
+}
+
+/// `blokctl connection seal`: seals the connections under `BLOK_SECRETS_KEY`, else under a key
+/// file it makes in `~/.blok/keys/` (BLOK-7).
+pub fn cmd_connection_seal(project_dir: &Path) -> Result<String, BlokError> {
+    let (file, _) = ConnectionSecretsFile::load_sealed(project_dir)?;
+    let home = crate::project::home_dir();
+    let env = |name: &str| std::env::var(name).ok();
+    let found = crate::sealed::find_key(project_dir, &env, home.as_deref())?;
+    let (key, from) = if let Some(key) = found {
+        (key, "the key already set".to_owned())
+    } else {
+        let key = crate::sealed::create_key(project_dir, home.as_deref())?;
+        let path = crate::sealed::key_path(project_dir, home.as_deref());
+        let at = path.map_or_else(String::new, |p| p.display().to_string());
+        let from = format!("a new key in {at} (back it up: without it the file cannot be read)");
+        (key, from)
+    };
+    let path = file.save_with(project_dir, Some(&key))?;
+    Ok(format!("Sealed {} with {from}.\n", path.display()))
+}
+
+/// `blokctl connection unseal`: writes the connections back as plain JSON.
+pub fn cmd_connection_unseal(project_dir: &Path) -> Result<String, BlokError> {
+    let (file, sealed) = ConnectionSecretsFile::load_sealed(project_dir)?;
+    if !sealed {
+        return Ok("The connections file is not sealed.\n".to_owned());
+    }
+    let path = file.save_with(project_dir, None)?;
+    Ok(format!(
+        "Wrote {} as plain JSON. Remove the key file or unset BLOK_SECRETS_KEY, or the next save seals it again.\n",
+        path.display()
+    ))
 }
 
 /// `blokctl connection remove <name>` — removes a saved connection alias.

@@ -10,7 +10,9 @@ use blok_engine::NodeContext;
 use serde_json::Value;
 use tokio::sync::{Mutex, OnceCell};
 
-use super::{PolyHandler, PolyLang, PolyWorkers, build, poly_build_dir, prepare_lang};
+use super::{
+    PolyHandler, PolyLang, PolyWorkers, PolyglotHost, build, deps, poly_build_dir, prepare_lang,
+};
 use crate::local_worker::{PersistentLocalWorker, Reload, WorkerLaunch};
 use crate::syntax_check::check_handler_syntax;
 
@@ -27,12 +29,21 @@ type LiveCell = OnceCell<Result<Arc<Live>, BlokError>>;
 #[derive(Debug)]
 struct LangState {
     handlers: Vec<PolyHandler>,
+    /// The contracts' `uses.packages` when this generation was made: a change rebuilds (ADR 0042).
+    packages: Packages,
     live: LiveCell,
+}
+
+type Packages = Option<BTreeMap<String, BTreeMap<String, String>>>;
+
+fn packages_of(handlers: &[PolyHandler]) -> Packages {
+    deps::uses_of(handlers).ok()
 }
 
 impl LangState {
     fn unbuilt(handlers: Vec<PolyHandler>) -> Arc<Self> {
         Arc::new(Self {
+            packages: packages_of(&handlers),
             handlers,
             live: OnceCell::new(),
         })
@@ -40,6 +51,7 @@ impl LangState {
 
     fn built(handlers: Vec<PolyHandler>, live: Result<Arc<Live>, BlokError>) -> Arc<Self> {
         Arc::new(Self {
+            packages: packages_of(&handlers),
             handlers,
             live: OnceCell::new_with(Some(live)),
         })
@@ -59,6 +71,7 @@ impl LangState {
 #[derive(Debug)]
 pub struct PolyglotWorkers {
     project_dir: PathBuf,
+    host: Option<Arc<dyn PolyglotHost>>,
     langs: RwLock<BTreeMap<PolyLang, Arc<LangState>>>,
     reloading: Mutex<()>,
 }
@@ -69,12 +82,24 @@ impl PolyglotWorkers {
             .into_iter()
             .map(|(lang, list)| (lang, LangState::unbuilt(list)))
             .collect();
-        Self::with_langs(project_dir.into(), langs)
+        Self::with_langs(project_dir.into(), None, langs)
     }
 
-    fn with_langs(project_dir: PathBuf, langs: BTreeMap<PolyLang, Arc<LangState>>) -> Self {
+    /// These workers built and started by `host` (see [`PolyglotHost`]); kept by every next generation.
+    #[must_use]
+    pub fn hosted_by(mut self, host: Arc<dyn PolyglotHost>) -> Self {
+        self.host = Some(host);
+        self
+    }
+
+    fn with_langs(
+        project_dir: PathBuf,
+        host: Option<Arc<dyn PolyglotHost>>,
+        langs: BTreeMap<PolyLang, Arc<LangState>>,
+    ) -> Self {
         Self {
             project_dir,
+            host,
             langs: RwLock::new(langs),
             reloading: Mutex::new(()),
         }
@@ -89,12 +114,12 @@ impl PolyglotWorkers {
             .map(|(lang, list)| {
                 let state = current
                     .get(&lang)
-                    .filter(|state| state.handlers == list)
+                    .filter(|state| state.handlers == list && state.packages == packages_of(&list))
                     .map_or_else(|| LangState::unbuilt(list), Arc::clone);
                 (lang, state)
             })
             .collect();
-        Self::with_langs(self.project_dir.clone(), langs)
+        Self::with_langs(self.project_dir.clone(), self.host.clone(), langs)
     }
 
     /// Whether `lang` carries over `prev`'s build unchanged (see [`Self::next_generation`]).
@@ -190,7 +215,7 @@ impl PolyglotWorkers {
         for path in changed {
             check_handler_syntax(lang.runtime_id(), path).await?;
         }
-        let live = build_live(&self.project_dir, lang, handlers).await?;
+        let live = self.build_live(lang, handlers).await?;
         live.pool.prewarm().await?;
         Ok(live)
     }
@@ -205,9 +230,32 @@ impl PolyglotWorkers {
         };
         state
             .live
-            .get_or_init(|| build_live(&self.project_dir, lang, &state.handlers))
+            .get_or_init(|| self.build_live(lang, &state.handlers))
             .await
             .clone()
+    }
+
+    async fn build_live(
+        &self,
+        lang: PolyLang,
+        handlers: &[PolyHandler],
+    ) -> Result<Arc<Live>, BlokError> {
+        let build_dir = match &self.host {
+            Some(host) => host.build_dir(&self.project_dir, lang),
+            None => poly_build_dir(&self.project_dir, lang),
+        };
+        let refs: Vec<&PolyHandler> = handlers.iter().collect();
+        let lock = build_lock(&build_dir);
+        let launch = {
+            let _one_build_at_a_time = lock.lock().await;
+            prepare_lang(lang, &build_dir, &refs).await?
+        };
+        let launch = Arc::new(match &self.host {
+            Some(host) => host.launch(lang, launch),
+            None => launch,
+        });
+        let pool = Arc::new(PersistentLocalWorker::new(Arc::clone(&launch)));
+        Ok(Arc::new(Live { launch, pool }))
     }
 
     fn state(&self, lang: PolyLang) -> Option<Arc<LangState>> {
@@ -221,22 +269,6 @@ impl PolyglotWorkers {
     fn write(&self) -> RwLockWriteGuard<'_, BTreeMap<PolyLang, Arc<LangState>>> {
         self.langs.write().unwrap_or_else(PoisonError::into_inner)
     }
-}
-
-async fn build_live(
-    project_dir: &Path,
-    lang: PolyLang,
-    handlers: &[PolyHandler],
-) -> Result<Arc<Live>, BlokError> {
-    let build_dir = poly_build_dir(project_dir, lang);
-    let refs: Vec<&PolyHandler> = handlers.iter().collect();
-    let lock = build_lock(&build_dir);
-    let launch = {
-        let _one_build_at_a_time = lock.lock().await;
-        Arc::new(prepare_lang(lang, &build_dir, &refs).await?)
-    };
-    let pool = Arc::new(PersistentLocalWorker::new(Arc::clone(&launch)));
-    Ok(Arc::new(Live { launch, pool }))
 }
 
 /// One lock per build directory in this process: an edit can trigger a rebuild while the boot

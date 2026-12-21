@@ -1,0 +1,32 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "AuthOidcStart",
+  "description": "Sends the browser to the identity provider of the oidc connection (OpenID Connect, authorization code with PKCE). ?returnTo=/path comes back in the callback's answer. ?provider=google picks another provider the connection holds as google.issuer, google.clientId, google.redirectUri, ... (400 unknown_provider for one it does not); without it, its plain fields. The callback uses the provider the sign-in started with.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/auth/oidc/start",
+      "rateLimit": { "limit": 30, "per": "1m", "by": "ip" },
+      "query": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "returnTo": { "type": "string", "maxLength": 512 },
+          "provider": { "type": "string", "maxLength": 32 }
+        }
+      },
+      "errors": { "invalid_input": 400, "unknown_provider": 400, "oidc_not_configured": 500, "oidc_unreachable": 502, "oidc_refused": 502 }
+    }
+  },
+  "steps": [
+    {
+      "name": "start",
+      "node": "auth/oidc-start@1",
+      "inputs": { "returnTo": "${request.query.returnTo}", "provider": "${request.query.provider}" },
+      "connect": { "oidc": "oidc" }
+    }
+  ],
+  "result": "${start}",
+  "response": { "location": "${start.url}" }
+}

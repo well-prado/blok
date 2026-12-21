@@ -93,6 +93,9 @@ pub struct Inertia {
     key: Option<hmac::Key>,
     ssr: Option<Arc<dyn PageRenderer>>,
     login: Option<String>,
+    share: std::collections::BTreeMap<String, String>,
+    env: Value,
+    encrypt_history: bool,
 }
 
 impl Default for Inertia {
@@ -104,6 +107,9 @@ impl Default for Inertia {
             key: process_key(),
             ssr: None,
             login: None,
+            share: std::collections::BTreeMap::new(),
+            env: Value::Object(Map::new()),
+            encrypt_history: false,
         }
     }
 }
@@ -160,6 +166,45 @@ impl Inertia {
         }
         self.login = path;
         Ok(self)
+    }
+
+    /// blok.json `inertia.share` and the `${env.*}` a workflow sees, so the error page (a failed
+    /// or refused page, which no run of its own feeds) gets the shared props too.
+    #[must_use]
+    pub fn with_share(
+        mut self,
+        share: std::collections::BTreeMap<String, String>,
+        env: Map<String, Value>,
+    ) -> Self {
+        self.share = share;
+        self.env = Value::Object(env);
+        self
+    }
+
+    /// The shared props for a page no run fed: each template rendered from the request, the
+    /// signed-in user (`auth`, null when none) and the env; one that renders to nothing is left out.
+    fn shared_props(&self, request: &HttpRequest, auth: &Value) -> Map<String, Value> {
+        let mut scope = blok_domain::Scope::new();
+        scope.set("request", crate::handler::build_request_payload(request));
+        scope.set("auth", auth.clone());
+        scope.set("env", self.env.clone());
+        let mut out = Map::new();
+        for (name, template) in &self.share {
+            if let Ok(blok_domain::Lookup::Present(value)) =
+                blok_domain::render_string(template, &scope, "inertia.share")
+                && !value.is_null()
+            {
+                out.insert(name.clone(), value);
+            }
+        }
+        out
+    }
+
+    /// Every page is encrypted in the browser's history (blok.json `inertia.encryptHistory`).
+    #[must_use]
+    pub fn with_encrypt_history(mut self, on: bool) -> Self {
+        self.encrypt_history = on;
+        self
     }
 
     /// Renders first visits on the server with `renderer`.
@@ -410,6 +455,8 @@ pub(crate) struct Visit<'a> {
     except_once: Vec<String>,
     reset: Vec<String>,
     shared: Vec<String>,
+    encrypt_history: Option<bool>,
+    clear_history: bool,
 }
 
 impl<'a> Visit<'a> {
@@ -433,7 +480,17 @@ impl<'a> Visit<'a> {
             except_once: header_list(request, "x-inertia-except-once-props"),
             reset: list("x-inertia-reset"),
             shared: Vec::new(),
+            encrypt_history: None,
+            clear_history: false,
         }
+    }
+
+    /// The route's `encryptHistory` (over the app's) and `clearHistory`.
+    #[must_use]
+    pub(crate) fn with_history(mut self, encrypt: Option<bool>, clear: bool) -> Self {
+        self.encrypt_history = encrypt;
+        self.clear_history = clear;
+        self
     }
 
     /// The page's shared props (blok.json `inertia.share`), which the page object lists in
@@ -566,6 +623,31 @@ fn merge_labels(at: &Visit, rules: &PageProps) -> Map<String, Value> {
     out
 }
 
+/// The page object's history flags and the shared props it carries, each only when it applies.
+fn page_flags(
+    at: &Visit,
+    setup: &Inertia,
+    props: &Map<String, Value>,
+    cleared: bool,
+) -> Map<String, Value> {
+    let mut out = Map::new();
+    if at.encrypt_history.unwrap_or(setup.encrypt_history) {
+        out.insert("encryptHistory".to_owned(), Value::Bool(true));
+    }
+    if at.clear_history || cleared {
+        out.insert("clearHistory".to_owned(), Value::Bool(true));
+    }
+    let shared: Vec<&String> = at
+        .shared
+        .iter()
+        .filter(|k| props.contains_key(*k))
+        .collect();
+    if !shared.is_empty() {
+        out.insert("sharedProps".to_owned(), json!(shared));
+    }
+    out
+}
+
 /// A page route's answer, from the run's answer (its status, headers and `result`, the props).
 pub(crate) fn page(
     ans: HttpAnswer,
@@ -596,16 +678,9 @@ pub(crate) fn page(
             props.remove(&prop);
         }
     }
-    let flash = take_flash(at, setup, &mut props, &mut headers);
+    let (flash, cleared) = take_flash(at, setup, &mut props, &mut headers);
     let mut page = prop_fields(at, rules, &props);
-    let shared: Vec<&String> = at
-        .shared
-        .iter()
-        .filter(|k| props.contains_key(*k))
-        .collect();
-    if !shared.is_empty() {
-        page.insert("sharedProps".to_owned(), json!(shared));
-    }
+    page.extend(page_flags(at, setup, &props, cleared));
     if let Some(flash) = flash {
         page.insert("flash".to_owned(), flash);
     }
@@ -684,19 +759,21 @@ pub(crate) async fn server_render(
     }
 }
 
-/// What the flash cookie saved for this page: its messages (the page object's `flash`), and a
-/// failed form's errors as `errors`, under the form's error bag if it named one. The cookie is
-/// spent, unless this is a prefetch.
+/// What the flash cookie saved for this page: its messages (the page object's `flash`), a
+/// failed form's errors as `errors`, under the form's error bag if it named one, and whether the
+/// last page asked to clear the history. The cookie is spent, unless this is a prefetch.
 fn take_flash(
     at: &Visit,
     setup: &Inertia,
     props: &mut Map<String, Value>,
     headers: &mut Vec<(String, String)>,
-) -> Option<Value> {
+) -> (Option<Value>, bool) {
     if header(at.request, "purpose") == Some("prefetch") {
-        return None;
+        return (None, false);
     }
-    let mut saved = setup.read_flash(at.request)?;
+    let Some(mut saved) = setup.read_flash(at.request) else {
+        return (None, false);
+    };
     let spent = format!("{FLASH_COOKIE}=; Max-Age=0; {FLASH_ATTRS}");
     headers.push(("Set-Cookie".to_owned(), spent));
     if let Some(errors) = saved.remove("errors") {
@@ -706,9 +783,11 @@ fn take_flash(
         };
         props.insert("errors".to_owned(), errors);
     }
-    saved
+    let cleared = saved.remove("clearHistory") == Some(Value::Bool(true));
+    let flash = saved
         .remove("flash")
-        .filter(|f| f.as_object().is_some_and(|m| !m.is_empty()))
+        .filter(|f| f.as_object().is_some_and(|m| !m.is_empty()));
+    (flash, cleared)
 }
 
 /// A page app's failed run. A form an Inertia visit sent (not a GET) that failed with 400, 409
@@ -718,9 +797,9 @@ fn take_flash(
 pub(crate) fn failed(
     ans: HttpAnswer,
     err: &BlokError,
-    page_route: bool,
+    route_page: Option<&(String, PageProps)>,
     request: &HttpRequest,
-    (setup, url): (&Inertia, &str),
+    (setup, url, auth): (&Inertia, &str, &Value),
     log: &dyn Logger,
 ) -> HttpAnswer {
     let inertia = is_inertia(request);
@@ -728,10 +807,27 @@ pub(crate) fn failed(
     if inertia && !get && [400, 409, 422].contains(&ans.status) {
         return back_with_errors(ans, err, request, setup);
     }
+    if let Some((component, rules)) = route_page
+        && let Some(rescued) = rescued(request, component, rules)
+    {
+        log.error(&format!(
+            "Inertia: deferred props {} of page \"{component}\" failed ({}); the page keeps going without them",
+            rescued.join(", "),
+            err.code
+        ));
+        let at = Visit::of(request, component);
+        let ans = HttpAnswer::json(200, json!({}));
+        let mut ans = page(ans, &at, rules, url, setup, log);
+        if let Value::Object(page) = &mut ans.body {
+            page.insert("rescuedProps".to_owned(), json!(rescued));
+        }
+        return ans;
+    }
+    let page_route = route_page.is_some();
     if !(page_route || inertia) {
         return ans;
     }
-    error_page(ans, request, (setup, url), log)
+    error_page(ans, request, (setup, url, auth), log)
 }
 
 /// A page app's request refused before its run (not signed in, not allowed): a page route, or
@@ -741,7 +837,7 @@ pub(crate) fn refused(
     ans: HttpAnswer,
     page_route: bool,
     request: &HttpRequest,
-    (setup, url): (&Inertia, &str),
+    (setup, url, auth): (&Inertia, &str, &Value),
     log: &dyn Logger,
 ) -> HttpAnswer {
     if !(page_route || is_inertia(request)) {
@@ -753,7 +849,35 @@ pub(crate) fn refused(
     {
         return redirect(Vec::new(), login, request);
     }
-    error_page(ans, request, (setup, url), log)
+    error_page(ans, request, (setup, url, auth), log)
+}
+
+/// The deferred props a failed partial reload asked for, when it asked for nothing else: the
+/// run computed only them, so their failure leaves the page as it is (`rescuedProps`), as Inertia
+/// v3 rescues a deferred prop that throws.
+fn rescued(request: &HttpRequest, component: &str, rules: &PageProps) -> Option<Vec<String>> {
+    let at = Visit::of(request, component);
+    let deferred: Vec<&String> = rules.deferred.values().flatten().collect();
+    let only_deferred =
+        at.partial && !at.only.is_empty() && at.only.iter().all(|p| deferred.contains(&p));
+    only_deferred.then(|| at.only.clone())
+}
+
+/// A browser's visit to a path no route or file serves, in a page app with an error page: that
+/// page with status 404 (rendered on the server when the app has SSR); `None` without one.
+pub async fn not_found(
+    setup: &Inertia,
+    request: &HttpRequest,
+    url: &str,
+    log: &dyn Logger,
+) -> Option<HttpAnswer> {
+    setup.error_page.as_ref()?;
+    let ans = HttpAnswer::json(
+        404,
+        json!({ "error": "not_found", "message": "This page does not exist." }),
+    );
+    let ans = error_page(ans, request, (setup, url, &Value::Null), log);
+    Some(server_render(ans, setup, log).await)
 }
 
 /// A failed or refused page: the app's error page with `{ status, error, message }`, else plain
@@ -761,18 +885,25 @@ pub(crate) fn refused(
 fn error_page(
     ans: HttpAnswer,
     request: &HttpRequest,
-    (setup, url): (&Inertia, &str),
+    (setup, url, auth): (&Inertia, &str, &Value),
     log: &dyn Logger,
 ) -> HttpAnswer {
     let inertia = is_inertia(request);
     match &setup.error_page {
         Some(component) => {
-            let props = json!({
+            let mut props = json!({
                 "status": ans.status,
                 "error": ans.body.get("error"),
                 "message": ans.body.get("message"),
             });
-            let at = Visit::of(request, component);
+            let shared = setup.shared_props(request, auth);
+            let keys: Vec<String> = shared.keys().cloned().collect();
+            if let Value::Object(map) = &mut props {
+                for (name, value) in shared {
+                    map.entry(name).or_insert(value);
+                }
+            }
+            let at = Visit::of(request, component).with_shared(keys);
             let ans = HttpAnswer {
                 body: props,
                 raw_body: None,
@@ -785,17 +916,38 @@ fn error_page(
     }
 }
 
+/// A form an Inertia visit sent whose body the route's schema refused (422 with `fields`): back
+/// to the page that sent it, each field's problem as `errors.<field>`.
+pub(crate) fn refused_form(ans: HttpAnswer, request: &HttpRequest, setup: &Inertia) -> HttpAnswer {
+    let get = ["GET", "HEAD"].contains(&request.method.to_ascii_uppercase().as_str());
+    let fields = match ans.body.get("fields") {
+        Some(Value::Object(fields)) if is_inertia(request) && !get => fields.clone(),
+        _ => return ans,
+    };
+    back_with(ans.headers, fields, request, setup)
+}
+
 fn back_with_errors(
     ans: HttpAnswer,
     err: &BlokError,
     request: &HttpRequest,
     setup: &Inertia,
 ) -> HttpAnswer {
-    let mut saved = json!({ "errors": form_errors(&ans, err) });
+    let errors = form_errors(&ans, err);
+    back_with(ans.headers, errors, request, setup)
+}
+
+fn back_with(
+    headers: Vec<(String, String)>,
+    errors: Map<String, Value>,
+    request: &HttpRequest,
+    setup: &Inertia,
+) -> HttpAnswer {
+    let mut saved = json!({ "errors": Value::Object(errors) });
     if let Some(bag) = header(request, "x-inertia-error-bag") {
         saved["bag"] = json!(bag);
     }
-    let mut headers = ans.headers;
+    let mut headers = headers;
     if let Some(line) = setup.flash_cookie(&saved) {
         headers.push(("Set-Cookie".to_owned(), line));
     }

@@ -1,0 +1,201 @@
+//! The v1 schema of a JSON workflow (`workflows/v1/<name>/<name>.json`), built from the same
+//! shapes `crate::ir::Workflow` parses.
+
+use serde_json::{Map, Value, json};
+
+use super::workflow_parts::{http_trigger_props, mcp_trigger, response_props};
+use super::{closed, document, duration, map_of, schema_key, string, user_schema};
+
+/// A step's name, as the checker accepts it.
+const STEP_NAME: &str = "^[A-Za-z0-9_-]+$";
+
+/// The v1 workflow schema.
+pub fn workflow_v1() -> Value {
+    let mut doc = document(
+        "workflow",
+        "BLOK workflow, schema v1",
+        "A workflow: a trigger that starts it, the steps that run, and what it answers. Every \
+         string value may hold ${} templates over the request, auth, env and earlier steps.",
+    );
+    doc.insert("type".to_owned(), json!("object"));
+    doc.insert("required".to_owned(), json!(["name"]));
+    doc.insert("additionalProperties".to_owned(), json!(false));
+    doc.insert("properties".to_owned(), workflow_properties());
+    doc.insert("$defs".to_owned(), Value::Object(workflow_defs()));
+    Value::Object(doc)
+}
+
+fn workflow_properties() -> Value {
+    json!({
+        "$schema": schema_key(),
+        "name": string("The workflow's name, shown in Studio, OpenAPI and run lists."),
+        "description": string("What the workflow does: the OpenAPI description of an http route and the description of an MCP tool without its own."),
+        "version": string("Its version (\"1.0.0\"); the major is the @<major> of its id (workflows/<file>@1) and defaults to 1."),
+        "trigger": { "$ref": "#/$defs/trigger" },
+        "steps": { "$ref": "#/$defs/entries", "description": "What runs, in order: steps, conditions, parallel groups, fails, waits and transactions." },
+        "result": { "description": "What the run answers (the http body, the MCP result, a sub-workflow step's output): any JSON, its strings ${} templates. Without it the run answers the last step's output." },
+        "response": { "$ref": "#/$defs/response" }
+    })
+}
+
+fn workflow_defs() -> Map<String, Value> {
+    let mut defs = Map::new();
+    defs.insert("entries".to_owned(), json!({ "type": "array", "items": { "$ref": "#/$defs/entry" }, "description": "Entries that run in order." }));
+    defs.insert("entry".to_owned(), json!({
+        "description": "One entry of a list of steps: a step, conditions, a parallel group, a fail, a wait or a transaction.",
+        "anyOf": [
+            { "$ref": "#/$defs/step" }, { "$ref": "#/$defs/conditions" },
+            { "$ref": "#/$defs/parallel" }, { "$ref": "#/$defs/fail" },
+            { "$ref": "#/$defs/wait" }, { "$ref": "#/$defs/transaction" }
+        ]
+    }));
+    defs.insert("step".to_owned(), step());
+    defs.insert("conditions".to_owned(), conditions());
+    defs.insert("branch".to_owned(), branch());
+    defs.insert(
+        "parallel".to_owned(),
+        closed(
+            "Entries that run at the same time; the run goes on when all of them end.",
+            json!({ "parallel": { "$ref": "#/$defs/entries" } }),
+            &["parallel"],
+        ),
+    );
+    defs.insert("fail".to_owned(), fail());
+    defs.insert("wait".to_owned(), wait());
+    defs.insert("transaction".to_owned(), closed(
+        "Steps that run in one database transaction: only nodes whose effects are db or db.read, and no wait (a rollback cannot undo anything else).",
+        json!({
+            "transaction": string("The transaction's name, the key of its steps in the run."),
+            "steps": { "$ref": "#/$defs/entries" }
+        }),
+        &["transaction", "steps"],
+    ));
+    defs.insert("trigger".to_owned(), trigger());
+    defs.insert("response".to_owned(), http_response_schema());
+    defs
+}
+
+fn step() -> Value {
+    closed(
+        "A step: one call of a node, or of a workflow of the project.",
+        json!({
+            "name": { "type": "string", "pattern": STEP_NAME, "description": "The step's name, unique in the workflow: later steps read its output as ${<name>.<field>}." },
+            "node": string("The node to call (domain/name@1), or a workflow of this project (workflows/<name>@1): its steps run in this run, keyed under this step, and its result is the step's output."),
+            "inputs": { "type": "object", "description": "The node's input, field by field; values are JSON whose strings are ${} templates." },
+            "connect": map_of(json!({ "type": "string" }), "The node's connection handle to the name of a managed connection (blokctl connection add), when the two differ."),
+            "if": string("Runs the step only when this condition holds (${a.b} == 1, &&, ||, !); otherwise it is skipped."),
+            "each": string("Runs the step once for every item of this list (${request.body.items}), each reading ${item}; the output is the list of outputs."),
+            "concurrency": { "type": "integer", "minimum": 0, "description": "With each: how many items run at once." },
+            "deadline": string("How long after the run reaches this step it should have finished (\"15m\", \"2h\", \"1d\"). A durable run past it records deadline_missed once (a log line and a run event), and the step's late end deadline_resolved."),
+            "retries": { "type": "integer", "minimum": 0, "description": "How many times a durable run retries this step's retryable error, at most (its node's contract allows retries + 1 attempts, else 5). 0 fails the run on the first error: an http route answers it at once instead of 202 retrying." },
+            "onError": { "$ref": "#/$defs/entries", "description": "Entries that run when the step fails, instead of failing the run." },
+            "undo": { "$ref": "#/$defs/entries", "description": "Entries that undo the step's effect when a later step fails the run for good, last done first undone." },
+            "output": user_schema("What the node returns at this step, narrower than its contract (a query's rows): later steps are checked against it, and the output is validated against it.")
+        }),
+        &["name", "node"],
+    )
+}
+
+fn conditions() -> Value {
+    closed(
+        "Branches tried in order: the first whose if holds runs, else the else branch, if any.",
+        json!({ "conditions": { "type": "array", "items": { "$ref": "#/$defs/branch" } } }),
+        &["conditions"],
+    )
+}
+
+fn branch() -> Value {
+    let if_branch = closed(
+        "A branch that runs when its condition holds.",
+        json!({ "if": string("The condition."), "steps": { "$ref": "#/$defs/entries" } }),
+        &["if", "steps"],
+    );
+    let else_branch = closed(
+        "The branch that runs when no condition holds; its value is its entries.",
+        json!({ "else": { "$ref": "#/$defs/entries" } }),
+        &["else"],
+    );
+    json!({ "description": "One branch of conditions.", "anyOf": [if_branch, else_branch] })
+}
+
+fn fail() -> Value {
+    closed(
+        "Ends the run with an error.",
+        json!({
+            "fail": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$", "description": "The error code (snake_case); trigger.http.errors maps it to a status." },
+            "message": string("The error's message, a ${} template."),
+            "field": string("The form field the error belongs to: a page app's failed form shows the message under it (errors.<field>)."),
+            "if": string("Fails only when this condition holds.")
+        }),
+        &["fail"],
+    )
+}
+
+fn wait() -> Value {
+    let spec = closed(
+        "What the run waits for: a duration (for), a time (until) or a signal (event).",
+        json!({
+            "for": duration("How long to wait (500ms, 30s, 5m, 2h, 1d)."),
+            "until": string("An RFC 3339 time (a ${} template) to wait until."),
+            "event": string("A signal's name: the run waits until run/signal@1 or POST /__blok/api/runs/:id/signals/:name sends it, and reads it as ${<wait name>.payload}."),
+            "timeout": duration("How long an event wait waits before it fails with wait_timeout.")
+        }),
+        &[],
+    );
+    closed(
+        "Pauses a durable run.",
+        json!({
+            "name": { "type": "string", "pattern": STEP_NAME, "description": "The wait's key in the run's journal (unnamed waits use their position); an event wait's payload reads as ${<name>.payload}." },
+            "wait": spec
+        }),
+        &["wait"],
+    )
+}
+
+fn trigger() -> Value {
+    closed(
+        "What starts the workflow. A workflow without one runs only as a step of another or with blokctl run.",
+        json!({
+            "http": http_trigger_schema(),
+            "cron": closed(
+                "Runs on a schedule.",
+                json!({
+                    "schedule": string("A cron expression: five fields (minute hour day-of-month month day-of-week), or six with the second first (\"*/15 * * * * *\" runs every 15 seconds); @hourly, @daily, @weekly, @monthly and @yearly too."),
+                    "timezone": string("An IANA time zone (America/Sao_Paulo) the schedule reads in; UTC when absent."),
+                    "body": { "description": "The request.body every scheduled run gets." }
+                }),
+                &["schedule"],
+            ),
+            "queue": closed(
+                "Runs once for every job queued on this queue (queue/enqueue@1 or @blok/queue).",
+                json!({
+                    "name": string("The queue's name."),
+                    "concurrency": { "type": "integer", "minimum": 0, "description": "Jobs run at once per replica (1 when unset)." },
+                    "maxAttempts": { "type": "integer", "minimum": 1, "description": "Runs a job gets before it fails for good (3 when unset); a job's own maxAttempts wins." },
+                    "deadLetter": { "type": "boolean", "description": "Queue model 2 (ADR 0051, preview): jobs are claimed by priority and dropped past their ttl, a retryable failure waits for a backoff, and a job that fails for good moves to the dead letters (blokctl queue dead, retry) instead of counting as done." }
+                }),
+                &["name"],
+            ),
+            "mcp": mcp_trigger()
+        }),
+        &[],
+    )
+}
+
+/// The JSON Schema of `trigger.http` in a workflow file.
+pub fn http_trigger_schema() -> Value {
+    closed(
+        "Serves the workflow as an http route.",
+        http_trigger_props(),
+        &["method", "path"],
+    )
+}
+
+/// The JSON Schema of a workflow's `response`.
+pub fn http_response_schema() -> Value {
+    closed(
+        "What an http route answers besides result: headers and cookies, an Inertia page, or where to send the browser. Values are ${} templates.",
+        response_props(),
+        &[],
+    )
+}

@@ -116,11 +116,67 @@ fn cross_site() -> Response {
     (StatusCode::FORBIDDEN, axum::Json(body)).into_response()
 }
 
-async fn resolve_subject(
+/// Who is on the other end: the signed-in principal's subject and tenant, or an anonymous name.
+#[derive(Debug, Clone)]
+struct Caller {
+    subject: String,
+    tenant: Option<String>,
+    signed_in: bool,
+    operator: bool,
+}
+
+/// Private channels: `user:<subject>[:...]` is that user's alone, `tenant:<id>[:...]` that
+/// tenant's members' alone (an operator with `blok:studio` reaches both); any other name is open
+/// to every caller the realtime routes let in, as before.
+fn may_use(caller: &Caller, channel: &str) -> bool {
+    let owner = |prefix: &str| {
+        channel
+            .strip_prefix(prefix)
+            .map(|rest| rest.split(':').next().unwrap_or_default())
+    };
+    if caller.operator {
+        return true;
+    }
+    if let Some(user) = owner("user:") {
+        return caller.signed_in && !user.is_empty() && caller.subject == user;
+    }
+    if let Some(tenant) = owner("tenant:") {
+        return caller.signed_in && !tenant.is_empty() && caller.tenant.as_deref() == Some(tenant);
+    }
+    true
+}
+
+fn not_yours() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(json!({
+            "error": "forbidden_channel",
+            "message": "A user: or tenant: channel belongs to that user or tenant only.",
+        })),
+    )
+        .into_response()
+}
+
+/// [`resolve_caller`], then whether it may use `channel`.
+async fn caller_for(
     cfg: &RealtimeRouterConfig,
     headers: &HeaderMap,
     query: &JoinQuery,
-) -> Result<String, Response> {
+    channel: &str,
+) -> Result<Caller, Response> {
+    let caller = resolve_caller(cfg, headers, query).await?;
+    if may_use(&caller, channel) {
+        Ok(caller)
+    } else {
+        Err(not_yours())
+    }
+}
+
+async fn resolve_caller(
+    cfg: &RealtimeRouterConfig,
+    headers: &HeaderMap,
+    query: &JoinQuery,
+) -> Result<Caller, Response> {
     let mut map = BTreeMap::new();
     for (k, v) in headers {
         if let Ok(s) = v.to_str() {
@@ -151,14 +207,28 @@ async fn resolve_subject(
 
     if let Some(auth) = &cfg.authenticator {
         match auth.authenticate(&http_req).await {
-            Some(principal) => return Ok(principal.subject),
+            Some(principal) => {
+                let operator =
+                    principal.has_all_scopes(&[crate::studio_api::STUDIO_SCOPE.to_owned()]);
+                return Ok(Caller {
+                    subject: principal.subject,
+                    tenant: principal.tenant_id,
+                    signed_in: true,
+                    operator,
+                });
+            }
             None if cfg.require_auth => return Err(unauthorized()),
             None => {}
         }
     } else if cfg.require_auth {
         return Err(unauthorized());
     }
-    Ok(short_name(query).unwrap_or_else(|| "anonymous".to_owned()))
+    Ok(Caller {
+        subject: short_name(query).unwrap_or_else(|| "anonymous".to_owned()),
+        tenant: None,
+        signed_in: false,
+        operator: false,
+    })
 }
 
 fn unauthorized() -> Response {
@@ -179,8 +249,8 @@ async fn ws_handler(
     if !valid_channel(&channel) {
         return bad_channel();
     }
-    let subject = match resolve_subject(&cfg, &headers, &query).await {
-        Ok(s) => s,
+    let subject = match caller_for(&cfg, &headers, &query, &channel).await {
+        Ok(caller) => caller.subject,
         Err(resp) => return resp,
     };
     let meta = initial_meta(&query);
@@ -313,8 +383,8 @@ async fn sse_handler(
     if !valid_channel(&channel) {
         return bad_channel();
     }
-    let subject = match resolve_subject(&cfg, &headers, &query).await {
-        Ok(s) => s,
+    let subject = match caller_for(&cfg, &headers, &query, &channel).await {
+        Ok(caller) => caller.subject,
         Err(resp) => return resp,
     };
     let meta = initial_meta(&query);
@@ -365,8 +435,8 @@ async fn publish_handler(
     if !valid_channel(&channel) {
         return bad_channel();
     }
-    let subject = match resolve_subject(&cfg, &headers, &query).await {
-        Ok(s) => s,
+    let subject = match caller_for(&cfg, &headers, &query, &channel).await {
+        Ok(caller) => caller.subject,
         Err(resp) => return resp,
     };
     let delivered = cfg
@@ -385,7 +455,7 @@ async fn presence_handler(
     headers: HeaderMap,
     State(cfg): State<Arc<RealtimeRouterConfig>>,
 ) -> Response {
-    if let Err(resp) = resolve_subject(&cfg, &headers, &query).await {
+    if let Err(resp) = caller_for(&cfg, &headers, &query, &channel).await {
         return resp;
     }
     let members = cfg.hub.presence(&channel);
@@ -397,10 +467,12 @@ async fn channels_handler(
     headers: HeaderMap,
     State(cfg): State<Arc<RealtimeRouterConfig>>,
 ) -> Response {
-    if let Err(resp) = resolve_subject(&cfg, &headers, &query).await {
-        return resp;
-    }
-    let channels = cfg.hub.channels();
+    let caller = match resolve_caller(&cfg, &headers, &query).await {
+        Ok(caller) => caller,
+        Err(resp) => return resp,
+    };
+    let mut channels = cfg.hub.channels();
+    channels.retain(|c| may_use(&caller, &c.channel));
     Json(json!({ "channels": channels })).into_response()
 }
 

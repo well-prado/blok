@@ -203,3 +203,8 @@ research-notes/
 
 # Elixir/BEAM crash dumps
 erl_crash.dump
+
+# CycloneDX SBOMs (cargo cyclonedx; the release publishes them)
+*.cdx.json
+# Old projects the CI opens with the current blokctl keep their tracked .blok/ files (BLOK-19)
+!crates/blok-cli/tests/fixtures/old-projects/*/project/.blok/

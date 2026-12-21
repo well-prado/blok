@@ -4,6 +4,7 @@ import Glibc
 #elseif canImport(Darwin)
 import Darwin
 #endif
+import Blok
 import Foundation
 //{{IMPORTS}}
 
@@ -34,11 +35,6 @@ func failure(_ code: String, _ message: String) -> [String: Any] {
     return ["ok": false, "code": code, "message": message]
 }
 
-struct BlokSQLError: Error {
-    let code: String
-    let message: String
-}
-
 let proto = FileHandle.standardOutput
 
 func writeFrame(_ payload: [String: Any]) {
@@ -53,21 +49,22 @@ func writeFrame(_ payload: [String: Any]) {
 /// ctx["sql"] (ADR 0020): a call frame out, one reply line in, while this request holds the worker.
 /// `try sql("SELECT ... $1", [v])` returns ["rows", "rowsAffected"]; an array of
 /// ["sql": ..., "params": [...]] (second argument ignored) runs in one transaction, one result each.
-let sql: (Any, [Any]) throws -> Any = { query, params in
+/// `Blok.sql(ctx, ...)` and `Blok.sqlBatch` call it.
+let sqlCall: (Any, [Any]) throws -> Any = { query, params in
     let statements = query as? [[String: Any]] ?? [["sql": query, "params": params]]
     let call: [String: Any] = ["call": "sql", "statements": statements]
     // Checked here: writeFrame's fallback failure frame would read as this request's answer.
     guard JSONSerialization.isValidJSONObject(call) else {
-        throw BlokSQLError(code: "sql_error", message: "ctx[\"sql\"] params are not JSON-encodable")
+        throw BlokError("sql_error", "ctx[\"sql\"] params are not JSON-encodable")
     }
     writeFrame(call)
     guard let line = readLine(strippingNewline: true) else {
-        throw BlokSQLError(code: "sql_error", message: "the Blok host closed the worker during ctx[\"sql\"]")
+        throw BlokError("sql_error", "the Blok host closed the worker during ctx[\"sql\"]")
     }
     let reply = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] ?? [:]
     // A refused call carries a code and no results.
     guard let results = reply["results"] as? [Any], !results.isEmpty else {
-        throw BlokSQLError(code: reply["code"] as? String ?? "sql_error", message: reply["message"] as? String ?? "")
+        throw BlokError(reply["code"] as? String ?? "sql_error", reply["message"] as? String ?? "")
     }
     return query is [[String: Any]] ? results : results[0]
 }
@@ -83,7 +80,7 @@ func handle(_ line: String, _ handlers: [String: BlokHandler]) -> [String: Any] 
     }
     do {
         var ctx = req["ctx"] as? [String: Any] ?? [:]
-        ctx["sql"] = sql
+        ctx["sql"] = sqlCall
         let out = try handler(req["input"] as? [String: Any] ?? [:], ctx)
         if out is NSNull { return ["ok": true, "output": [String: Any]()] }
         return ["ok": true, "output": out]

@@ -7,26 +7,28 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use blok_domain::{
-    BlokError, EnabledRuntimeConfig, ErrorCategory, NodeContract, ProjectRuntimeConfig,
+    BlokError, EnabledRuntimeConfig, ErrorCategory, NodeContract, NodeTypes, ProjectRuntimeConfig,
     RUNTIME_BUN, RUNTIME_NODEJS, RUNTIME_PYTHON3, RuntimeTransport, WasiComponentManifestV1,
     Workflow, WorkflowShape,
 };
 use blok_engine::{
     CallOptions, Engine, EngineBuilder, HostBinaryProbe, Logger, MemorySecretStore, NodeContext,
-    NodeHandler, RunJournal, RuntimeManager, RuntimePlugin, SecretStore, SpanSink, SqlGateway,
-    TraceStore,
+    NodeHandler, RUN_LEASE_MS, RunJournal, RuntimeManager, RuntimePlugin, SecretStore, SpanSink,
+    SqlGateway, TraceStore, connection_key,
 };
 use blok_registry::{BlokLockfile, PackageKind, safe_rel_path, verify_sri};
 use blok_runtime_grpc::GrpcSidecarPlugin;
 use blok_runtime_wasm::{WasiNodeHandler, WasmHost, WasmHostConfig};
 use blok_triggers::{
-    LocalScriptNodeHandler, LocalWorkerPool, PolyHandler, PolyLang, PolyglotNodeHandler,
-    PolyglotWorkers, discover_local_handler, discover_poly_handler,
+    LocalScriptNodeHandler, LocalWorkerPool, PolyHandler, PolyLang, PolyglotHost,
+    PolyglotNodeHandler, PolyglotWorkers, discover_local_handler, discover_poly_handler,
 };
 use serde_json::{Value, json};
 
 use crate::commands::dev_vm::DevVm;
-use crate::project::{BlokProjectConfig, ConnectionSecretsFile, cli_io, load_project_units};
+use crate::project::{
+    BlokProjectConfig, ConnectionSecretsFile, WorkflowReader, cli_io, load_project_units,
+};
 
 struct ContractStubNode(NodeContract);
 
@@ -49,8 +51,11 @@ pub(crate) struct SharedWorkers {
     pub pool: Arc<LocalWorkerPool>,
     /// The polyglot workers of the engine being replaced, if any.
     pub polyglot: Option<Arc<PolyglotWorkers>>,
-    /// `dev --vm`: the VM the JavaScript workers run in (ADR 0026).
+    /// `dev --vm`: the VMs the workers run in (ADR 0026).
     pub vm: Option<Arc<DevVm>>,
+    /// `BLOK_MODE` in the Node.js, Bun and Python workers' environment: `serve` (production) or
+    /// `test` (`blokctl test`), so a block's dev fallback (the mail outbox) knows where it runs.
+    pub mode: Option<&'static str>,
 }
 
 /// Assembled project engine, workflows, contracts, and inferred shapes shared by `run`, `dev`, and `serve`.
@@ -59,6 +64,9 @@ pub(crate) struct AssembledProjectEngine {
     pub workflows: Vec<(String, Workflow)>,
     pub contracts: Vec<NodeContract>,
     pub shapes: BTreeMap<String, WorkflowShape>,
+    /// Each workflow file with its workflow's id, and what read them.
+    pub workflow_files: BTreeMap<PathBuf, String>,
+    pub workflow_reader: WorkflowReader,
     /// Lazily built polyglot workers, if the project has any non-JS/Python handlers.
     pub polyglot: Option<Arc<PolyglotWorkers>>,
 }
@@ -81,7 +89,9 @@ pub(crate) async fn build_project_engine(
     outbound: Outbound,
 ) -> Result<AssembledProjectEngine, BlokError> {
     let secret_store = load_secret_store(project_dir, jwt_secret)?;
-    let mut builder = EngineBuilder::new();
+    let mut builder = EngineBuilder::new().run_lease_ms(run_lease_ms(
+        std::env::var("BLOK_RUN_LEASE_MS").ok().as_deref(),
+    )?);
     if let Some(j) = journal {
         builder = builder.journal(j);
     }
@@ -106,6 +116,27 @@ pub(crate) async fn build_project_engine(
         outbound,
     )
     .await
+}
+
+/// The lease a replica keeps on the durable runs it holds (`BLOK_RUN_LEASE_MS`, default 30 s,
+/// renewed every third): once a replica dies, another resumes its runs after at most this long
+/// (BLOK-177). Below 3 s a busy replica could miss a renewal and lose runs it still holds.
+pub(crate) fn run_lease_ms(raw: Option<&str>) -> Result<u64, BlokError> {
+    const RANGE: std::ops::RangeInclusive<u64> = 3_000..=3_600_000;
+    let Some(raw) = raw.map(str::trim).filter(|raw| !raw.is_empty()) else {
+        return Ok(RUN_LEASE_MS);
+    };
+    raw.parse::<u64>()
+        .ok()
+        .filter(|ms| RANGE.contains(ms))
+        .ok_or_else(|| {
+            BlokError::invalid_input(
+                format!(
+                    "BLOK_RUN_LEASE_MS must be milliseconds from 3000 to 3600000, not \"{raw}\""
+                ),
+                "cli.serve",
+            )
+        })
 }
 
 /// Where `http/request@1` may send: anywhere (`dev`, `run`, `test`), or, under `serve`, nowhere
@@ -196,6 +227,8 @@ pub(crate) async fn assemble_engine(
         workflows: loaded.workflows,
         contracts,
         shapes,
+        workflow_files: loaded.workflow_files,
+        workflow_reader: loaded.workflow_reader,
         polyglot,
     })
 }
@@ -212,6 +245,7 @@ fn register_local_nodes(
     workers: &SharedWorkers,
 ) -> (EngineBuilder, Option<Arc<PolyglotWorkers>>) {
     let mut polyglot = Vec::new();
+    let rows = crate::commands::query_types::query_rows(project_dir);
     for (id, contract) in contracts {
         if registered_ids.contains(&id) {
             continue;
@@ -220,10 +254,13 @@ fn register_local_nodes(
         if let Some((kind, handler_path)) =
             contract_path.and_then(|p| discover_local_handler(p, prefer_bun))
         {
-            let launch = match &workers.vm {
+            let mut launch = match &workers.vm {
                 Some(vm) => vm.wrap(kind, kind.launch()),
                 None => kind.launch(),
             };
+            if let Some(mode) = workers.mode {
+                launch = launch.with_env("BLOK_MODE", mode);
+            }
             builder = builder.node(Arc::new(LocalScriptNodeHandler::new(
                 contract,
                 Arc::new(launch),
@@ -232,36 +269,43 @@ fn register_local_nodes(
             )));
         } else if let Some((lang, path)) = contract_path.and_then(|p| discover_poly_handler(p)) {
             let node_id = id;
+            let types = Some(Arc::new(
+                NodeTypes::of(&contract).with_rows(&contract, &rows),
+            ));
             polyglot.push((
                 contract,
                 PolyHandler {
                     lang,
                     node_id,
                     path,
+                    types,
                 },
             ));
         } else {
             builder = builder.node(Arc::new(ContractStubNode(contract)));
         }
     }
-    register_polyglot_nodes(project_dir, builder, polyglot, workers.polyglot.as_ref())
+    register_polyglot_nodes(project_dir, builder, polyglot, workers)
 }
 
 /// Registers every polyglot handler on its language's lazily built persistent worker. With the
-/// previous engine's workers, unchanged languages keep their build (see `next_generation`).
+/// previous engine's workers, unchanged languages keep their build (see `next_generation`); under
+/// `dev --vm` they are built and run in its VM.
 fn register_polyglot_nodes(
     project_dir: &Path,
     mut builder: EngineBuilder,
     pending: Vec<(NodeContract, PolyHandler)>,
-    previous: Option<&Arc<PolyglotWorkers>>,
+    shared: &SharedWorkers,
 ) -> (EngineBuilder, Option<Arc<PolyglotWorkers>>) {
     if pending.is_empty() {
         return (builder, None);
     }
     let handlers = pending.iter().map(|(_, h)| h.clone()).collect();
-    let workers = Arc::new(match previous {
-        Some(prev) => prev.next_generation(handlers),
-        None => PolyglotWorkers::new(project_dir, handlers),
+    let workers = Arc::new(match (&shared.polyglot, &shared.vm) {
+        (Some(prev), _) => prev.next_generation(handlers),
+        (None, Some(vm)) => PolyglotWorkers::new(project_dir, handlers)
+            .hosted_by(Arc::clone(vm) as Arc<dyn PolyglotHost>),
+        (None, None) => PolyglotWorkers::new(project_dir, handlers),
     });
     for (contract, handler) in pending {
         builder = builder.node(Arc::new(PolyglotNodeHandler::new(
@@ -356,6 +400,7 @@ pub(crate) fn discover_polyglot_handlers(
 ) -> Result<Vec<PolyHandler>, BlokError> {
     let loaded = load_project_units(project_dir)?;
     let prefer_bun = project.runtimes.enabled.contains_key(RUNTIME_BUN);
+    let rows = crate::commands::query_types::query_rows(project_dir);
     Ok(loaded
         .contract_paths
         .iter()
@@ -365,6 +410,10 @@ pub(crate) fn discover_polyglot_handlers(
                 lang,
                 node_id: node_id.clone(),
                 path,
+                types: loaded
+                    .contracts
+                    .get(node_id)
+                    .map(|c| Arc::new(NodeTypes::of(c).with_rows(c, &rows))),
             })
         })
         .collect())
@@ -436,6 +485,8 @@ pub async fn cmd_run(
 
     let (dsn, _) = crate::commands::dev::resolve_db_dsn(project_dir, None)?;
     let database = Arc::new(blok_store_sql::SqlStore::connect(&dsn).await?);
+    // Like `dev`/`serve`: the app's tables, and the ones its blocks eject, exist before a step runs.
+    crate::commands::migrate::apply_at_boot(&database, project_dir).await?;
     let assembled = build_project_engine(
         project_dir,
         &project,
@@ -451,6 +502,11 @@ pub async fn cmd_run(
     .await?;
     let input: Value = serde_json::from_str(input_json)
         .map_err(|e| BlokError::invalid_input(format!("Invalid --input JSON: {e}"), "cli.run"))?;
+    let workflow = assembled.workflows.iter().find(|(id, _)| id == target_id);
+    let input = match workflow {
+        Some((_, wf)) => checked_request(wf, workflow_request(input))?,
+        None => input,
+    };
     let out = assembled
         .engine
         .call_with_options(
@@ -465,6 +521,45 @@ pub async fn cmd_run(
     let pretty = serde_json::to_string_pretty(&json!(out))
         .map_err(|e| BlokError::unexpected(e.to_string(), "cli.run"))?;
     Ok(format!("{pretty}\n"))
+}
+
+/// What `blokctl run <workflow> --input` hands a workflow as its request (BLOK-203): an object
+/// whose keys are all request parts (`body`, `query`, `params`, `headers`, `cookies`) as it is,
+/// anything else as `request.body`, the way an HTTP call would send it.
+fn workflow_request(input: Value) -> Value {
+    const PARTS: [&str; 5] = ["body", "query", "params", "headers", "cookies"];
+    match &input {
+        Value::Object(map)
+            if !map.is_empty() && map.keys().all(|k| PARTS.contains(&k.as_str())) =>
+        {
+            input
+        }
+        _ => json!({ "body": input }),
+    }
+}
+
+/// The request as its http route would hand it to the run (BLOK-194): the query string and the
+/// body typed and checked by the trigger's `query` and `body` schemas, their defaults filled in.
+fn checked_request(wf: &Workflow, mut request: Value) -> Result<Value, BlokError> {
+    let Some(http) = wf.trigger.as_ref().and_then(|t| t.http.as_ref()) else {
+        return Ok(request);
+    };
+    let parts = [("query", http.query.as_ref()), ("body", http.body.as_ref())];
+    for (part, schema) in parts {
+        let Some(schema) = schema else { continue };
+        let mut value = match request.get(part) {
+            None | Some(Value::Null) => json!({}),
+            Some(v) => v.clone(),
+        };
+        if part == "query" {
+            blok_domain::coerce_text_fields(&mut value, schema);
+        }
+        let value = blok_domain::validate_and_apply_defaults(schema, value).map_err(|why| {
+            BlokError::invalid_input(format!("The request {part} {why}"), "cli.run")
+        })?;
+        request[part] = value;
+    }
+    Ok(request)
 }
 
 fn load_secret_store(
@@ -540,29 +635,113 @@ pub fn merge_connections_from_json(
     Ok(count)
 }
 
-/// Merges `BLOK_CONN_<ALIAS>__<FIELD>=value` environment variables into `store`.
+/// Merges `BLOK_CONN_<ALIAS>__<FIELD>=value` environment variables into `store` (BLOK-59): the
+/// alias fills the connection of that name in any case, `-` written `_` (`BLOK_CONN_MY_DB__URL`
+/// fills `my-db`), next to the fields it already holds; a field written all in upper case is read
+/// in lower camel case (`ADMIN__API_KEY` is `admin.apiKey`), any other exactly.
 pub fn merge_connections_from_env<I>(store: &mut MemorySecretStore, vars: I) -> usize
 where
     I: IntoIterator<Item = (String, String)>,
 {
     let mut grouped: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     for (key, val) in vars {
-        if let Some(rest) = key.strip_prefix("BLOK_CONN_")
-            && let Some((alias, field)) = rest.split_once("__")
-            && !alias.is_empty()
-            && !field.is_empty()
-        {
+        if let Some((alias, field)) = env_connection_name(&key) {
             grouped
-                .entry(alias.to_owned())
+                .entry(screaming_to_lower(alias))
                 .or_default()
-                .insert(field.to_owned(), val);
+                .insert(screaming_to_camel(field), val);
         }
     }
     let count = grouped.len();
     for (alias, fields) in grouped {
-        store.insert(alias, fields);
+        store.merge(&alias, fields);
     }
     count
+}
+
+/// `(alias, field)` of a `BLOK_CONN_<ALIAS>__<FIELD>` variable.
+fn env_connection_name(key: &str) -> Option<(&str, &str)> {
+    let (alias, field) = key.strip_prefix("BLOK_CONN_")?.split_once("__")?;
+    (!alias.is_empty() && !field.is_empty()).then_some((alias, field))
+}
+
+/// `MY_DB` → `my_db`; a name with a lower-case letter stays as written.
+fn screaming_to_lower(name: &str) -> String {
+    if name.chars().any(|c| c.is_ascii_lowercase()) {
+        return name.to_owned();
+    }
+    name.to_ascii_lowercase()
+}
+
+/// `API_KEY` → `apiKey`, `EMAIL` → `email`; a name with a lower-case letter stays as written.
+fn screaming_to_camel(name: &str) -> String {
+    if name.chars().any(|c| c.is_ascii_lowercase()) {
+        return name.to_owned();
+    }
+    let mut out = String::with_capacity(name.len());
+    for (at, word) in name.split('_').filter(|w| !w.is_empty()).enumerate() {
+        let lower = word.to_ascii_lowercase();
+        let mut chars = lower.chars();
+        match chars.next() {
+            Some(first) if at > 0 => {
+                out.push(first.to_ascii_uppercase());
+                out.extend(chars);
+            }
+            _ => out.push_str(&lower),
+        }
+    }
+    out
+}
+
+/// `blokctl doctor` warnings: each `BLOK_CONN_*` variable whose alias no workflow binds with
+/// `connect` and no connections file holds (a typo fills a connection nothing reads).
+pub fn stray_connection_env<I>(project_dir: &Path, vars: I) -> Vec<String>
+where
+    I: IntoIterator<Item = (String, String)>,
+{
+    let mut known: BTreeSet<String> = BTreeSet::from([connection_key("jwt")]);
+    if let Ok(file) = ConnectionSecretsFile::load_or_default(project_dir) {
+        known.extend(file.connections.keys().map(|k| connection_key(k)));
+    }
+    if let Ok(loaded) = load_project_units(project_dir) {
+        for (_, workflow) in &loaded.workflows {
+            if let Ok(doc) = serde_json::to_value(workflow) {
+                collect_bound_aliases(&doc, &mut known);
+            }
+        }
+    }
+    let mut warnings = Vec::new();
+    for (key, _) in vars {
+        let Some((alias, _)) = env_connection_name(&key) else {
+            continue;
+        };
+        if !known.contains(&connection_key(alias)) {
+            warnings.push(format!(
+                "Warning: {key} fills connection \"{}\", which no workflow binds with `connect` \
+                 and no connections file holds.",
+                screaming_to_lower(alias)
+            ));
+        }
+    }
+    warnings
+}
+
+/// Every alias a `"connect": { "<handle>": "<alias>" }` in `doc` names.
+fn collect_bound_aliases(doc: &Value, out: &mut BTreeSet<String>) {
+    match doc {
+        Value::Object(map) => {
+            for (key, value) in map {
+                if key == "connect"
+                    && let Some(bound) = value.as_object()
+                {
+                    out.extend(bound.values().filter_map(Value::as_str).map(connection_key));
+                }
+                collect_bound_aliases(value, out);
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|v| collect_bound_aliases(v, out)),
+        _ => {}
+    }
 }
 
 fn register_locked_wasi_nodes(
@@ -606,6 +785,47 @@ fn register_locked_wasi_nodes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_run_lease_comes_from_blok_run_lease_ms_within_its_range() {
+        assert_eq!(run_lease_ms(None).unwrap(), RUN_LEASE_MS);
+        assert_eq!(run_lease_ms(Some(" ")).unwrap(), RUN_LEASE_MS);
+        assert_eq!(run_lease_ms(Some("5000")).unwrap(), 5_000);
+        for bad in ["2999", "3600001", "-1", "5s"] {
+            let err = run_lease_ms(Some(bad)).unwrap_err();
+            assert!(err.message.contains("BLOK_RUN_LEASE_MS"), "{bad}: {err:?}");
+        }
+    }
+
+    #[test]
+    fn run_fills_the_query_and_body_defaults_like_the_route() {
+        let wf: Workflow = serde_json::from_value(json!({
+            "name": "List", "version": "1.0.0",
+            "trigger": { "http": { "method": "GET", "path": "/items",
+                "query": { "type": "object", "properties": {
+                    "page": { "type": "integer", "default": 1 },
+                    "size": { "type": "integer", "default": 50 } } },
+                "body": { "type": "object", "properties": { "sort": { "type": "string", "default": "new" } } } } },
+            "steps": []
+        }))
+        .unwrap();
+        let out = checked_request(&wf, json!({ "query": { "size": "10" } })).unwrap();
+        assert_eq!(out["query"], json!({ "page": 1, "size": 10 }));
+        assert_eq!(out["body"], json!({ "sort": "new" }));
+        let bad = checked_request(&wf, json!({ "query": { "page": "x" } })).unwrap_err();
+        assert_eq!(bad.code, "invalid_input");
+    }
+
+    #[test]
+    fn run_hands_a_workflow_its_input_as_the_request_body() {
+        let body = json!({ "name": "x" });
+        assert_eq!(workflow_request(body.clone()), json!({ "body": body }));
+        let whole = json!({ "body": { "name": "x" }, "query": { "page": 2 } });
+        assert_eq!(workflow_request(whole.clone()), whole);
+        let search = json!({ "query": "shoes", "limit": 5 });
+        assert_eq!(workflow_request(search.clone()), json!({ "body": search }));
+        assert_eq!(workflow_request(json!({})), json!({ "body": {} }));
+    }
 
     #[test]
     fn serve_guards_outbound_requests_unless_told_otherwise() {

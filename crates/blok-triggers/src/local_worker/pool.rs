@@ -17,20 +17,21 @@ use tokio::sync::{Notify, mpsc};
 
 use super::WorkerLaunch;
 use super::protocol::{
-    CallReply, Takes, WorkerCtx, WorkerRequest, WorkerResponse, answer_call, encode_line, outcome,
-    parse_frame, probe, read_frame,
+    CallReply, MAX_LINE_BYTES, Oversized, Read, Takes, WorkerCtx, WorkerRequest, WorkerResponse,
+    answer_call, encode_line, outcome, parse_frame, ping_request, probe, read_frame,
 };
 
 const MAX_POOL_SIZE: usize = 64;
 /// Requests a concurrent worker takes at once.
 const CONCURRENT_CAPACITY: usize = 64;
-/// How long a worker may take to answer a request that was cancelled before it is killed as stuck.
+/// How long a worker may take to answer a request that was cancelled before it is killed as stuck
+/// (or, when it still answers a ping, retired once nothing it runs is wanted).
 const ABANDON_GRACE: Duration = Duration::from_secs(2);
 /// How long a new worker may take to answer its probe (a JVM or a VM included).
 const BOOT_TIMEOUT: Duration = Duration::from_mins(1);
 const EXITED: &str = "persistent worker exited before returning a response";
 
-pub use blok_domain::error::CODE_WORKER_LOST;
+pub use blok_domain::error::{CODE_INPUT_TOO_LARGE, CODE_OUTPUT_TOO_LARGE, CODE_WORKER_LOST};
 
 fn worker_lost(why: String, node_id: &str) -> BlokError {
     BlokError::new(CODE_WORKER_LOST, why, node_id, ErrorCategory::Dependency)
@@ -41,8 +42,40 @@ fn worker_lost(why: String, node_id: &str) -> BlokError {
         )
 }
 
+/// A line over the protocol's limit (ADR 0019): not retryable, the same step writes it again.
+fn too_large(code: &str, line: &str, bytes: u64, node_id: &str) -> BlokError {
+    let message = format!(
+        "{node_id}: its {line} is {bytes} bytes of JSON, over the {MAX_LINE_BYTES} byte (16 MiB) line limit of the worker protocol."
+    );
+    BlokError::new(code, message, node_id, ErrorCategory::Internal)
+        .with_retryable(false)
+        .with_details(serde_json::json!({ "bytes": bytes, "limitBytes": MAX_LINE_BYTES }))
+        .with_remediation(
+            "Keep large data out of a step's input and output: write it to storage (@blok/storage, \
+             a table through ctx.sql) and pass a reference (a key, an id, a signed URL) instead.",
+        )
+}
+
+/// Why a request ends without a response frame it can use.
+#[derive(Debug)]
+enum Unanswered {
+    /// The worker died or broke the protocol: `worker_lost`.
+    Lost(String),
+    /// Its frame was over the line limit and skipped: `output_too_large`.
+    TooLarge(u64),
+}
+
+impl Unanswered {
+    fn into_error(self, node_id: &str) -> BlokError {
+        match self {
+            Self::Lost(why) => worker_lost(why, node_id),
+            Self::TooLarge(bytes) => too_large(CODE_OUTPUT_TOO_LARGE, "output", bytes, node_id),
+        }
+    }
+}
+
 /// Frames for one request; `None` once the request was cancelled and its answer is unwanted.
-type Route = Option<mpsc::UnboundedSender<Result<WorkerResponse, String>>>;
+type Route = Option<mpsc::UnboundedSender<Result<WorkerResponse, Unanswered>>>;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -56,8 +89,11 @@ struct Worker {
     in_flight: AtomicUsize,
     /// Requests the worker is running, that is not waiting on the host's answer to a call.
     running: AtomicUsize,
-    /// Responses read so far: a worker that gives none in `ABANDON_GRACE` is stuck.
-    answered: AtomicU64,
+    /// Requests it still runs whose answer nobody wants (a step timeout, a client gone): until
+    /// they answer, the worker takes no new request (BLOK-183).
+    abandoned: AtomicUsize,
+    /// It may be stuck on an abandoned request: it is killed once nothing it runs is wanted.
+    retiring: AtomicBool,
     capacity: usize,
     takes: Takes,
     alive: AtomicBool,
@@ -73,10 +109,17 @@ impl Worker {
         self.in_flight.load(Ordering::Acquire)
     }
 
+    /// Alive and not holding an abandoned request: it may take a new one.
+    fn usable(&self) -> bool {
+        self.alive.load(Ordering::Acquire)
+            && self.abandoned.load(Ordering::Acquire) == 0
+            && !self.retiring.load(Ordering::Acquire)
+    }
+
     /// Takes one unit of this worker's capacity, if it is alive and has one free. A worker whose
     /// requests hold their threads takes one only while each of its own waits on a call.
     fn reserve(&self) -> bool {
-        if !self.alive.load(Ordering::Acquire) {
+        if !self.usable() {
             return false;
         }
         let gated = self.takes == Takes::AtCalls;
@@ -123,11 +166,21 @@ impl Worker {
     /// Queues a line. Fails once the worker is dead: a request routed after `retire` drained the
     /// routes would wait forever (`kill` marks it dead before the drain).
     fn send(&self, value: &impl Serialize) -> Result<(), String> {
+        self.queue(encode_line(value)?)
+    }
+
+    fn queue(&self, line: Vec<u8>) -> Result<(), String> {
         if !self.alive.load(Ordering::Acquire) {
             return Err(EXITED.to_owned());
         }
-        let line = encode_line(value)?;
         self.lines.send(line).map_err(|_| EXITED.to_owned())
+    }
+
+    /// Gives back the capacity `reserve` took, for a request that was never sent.
+    fn release(&self, freed: &Notify) {
+        self.running.fetch_sub(1, Ordering::AcqRel);
+        self.in_flight.fetch_sub(1, Ordering::AcqRel);
+        freed.notify_one();
     }
 
     fn kill(&self) {
@@ -166,7 +219,7 @@ impl Worker {
     /// Hands a frame to its request. A frame without an id belongs to the one request a
     /// one-at-a-time worker holds. A call from a cancelled request is refused, so it can finish.
     fn deliver(&self, frame: WorkerResponse, freed: &Notify) {
-        let mut routes = lock(&self.routes);
+        let routes = lock(&self.routes);
         let only = if routes.len() == 1 {
             routes.keys().next().copied()
         } else {
@@ -188,17 +241,97 @@ impl Worker {
             }
             return;
         }
-        let Some(route) = routes.remove(&id) else {
-            return;
-        };
+        drop(routes);
+        if let Some(tx) = self.finish(id, freed) {
+            let _ = tx.send(Ok(frame));
+        }
+    }
+
+    /// Request `id` got its last frame: its capacity is free. Returns where its answer goes.
+    fn finish(&self, id: u64, freed: &Notify) -> Route {
+        let mut routes = lock(&self.routes);
+        let route = routes.remove(&id)?;
+        let idle = routes.values().all(Option::is_none);
         drop(routes);
         self.running.fetch_sub(1, Ordering::AcqRel);
         self.in_flight.fetch_sub(1, Ordering::AcqRel);
-        self.answered.fetch_add(1, Ordering::AcqRel);
-        freed.notify_one();
-        if let Some(tx) = route {
-            let _ = tx.send(Ok(frame));
+        let back = route.is_none() && self.abandoned.fetch_sub(1, Ordering::AcqRel) == 1;
+        if back {
+            // Its abandoned requests all answered: back in rotation.
+            self.retiring.store(false, Ordering::Release);
+            freed.notify_waiters();
+        } else if idle && self.retiring.load(Ordering::Acquire) {
+            self.stuck.store(true, Ordering::Release);
+            self.kill();
         }
+        freed.notify_one();
+        route
+    }
+
+    /// Sends a request for no module, which every worker answers at once with `invalid_handler`
+    /// unless something blocks it: one whose event loop is stuck in a handler never does.
+    fn ping(&self) -> Option<mpsc::UnboundedReceiver<Result<WorkerResponse, Unanswered>>> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = mpsc::unbounded_channel();
+        lock(&self.routes).insert(id, Some(tx));
+        self.in_flight.fetch_add(1, Ordering::AcqRel);
+        self.running.fetch_add(1, Ordering::AcqRel);
+        let ping = ping_request(id);
+        self.send(&ping).ok().map(|()| rx)
+    }
+
+    /// After `ABANDON_GRACE`, request `id` that nobody waits for is still running. A worker that
+    /// takes many requests and still answered a ping is alive with that request stuck in it (a
+    /// slow call, a goroutine looping): it takes no new request and is killed once the requests
+    /// still wanted are done. Any other is stuck and is killed now.
+    fn overdue(&self, pinged: Option<bool>) {
+        if pinged == Some(true) {
+            self.retiring.store(true, Ordering::Release);
+            if !lock(&self.routes).values().all(Option::is_none) {
+                return;
+            }
+        }
+        self.stuck.store(true, Ordering::Release);
+        self.kill();
+    }
+
+    /// A frame over the line limit, skipped on stdout: its request fails with `output_too_large`
+    /// and the worker keeps serving. A call is refused with that code, so its handler ends. False
+    /// when the frame names no request and more than one is in flight: the worker is retired.
+    fn oversized(&self, big: &Oversized, freed: &Notify) -> bool {
+        let mut routes = lock(&self.routes);
+        let only = if routes.len() == 1 {
+            routes.keys().next().copied()
+        } else {
+            None
+        };
+        let Some(id) = big.id.or(only) else {
+            return routes.is_empty();
+        };
+        let route = if big.call {
+            self.called(freed);
+            let route = routes.get_mut(&id).and_then(Option::take);
+            drop(routes);
+            if route.is_some() {
+                // Its handler still runs until it sees the refusal: nobody waits for it now.
+                self.abandoned.fetch_add(1, Ordering::AcqRel);
+            }
+            route
+        } else {
+            drop(routes);
+            self.finish(id, freed)
+        };
+        if let Some(tx) = route {
+            let _ = tx.send(Err(Unanswered::TooLarge(big.bytes)));
+        }
+        if big.call {
+            let message = format!(
+                "The ctx.sql call is {} bytes, over the {MAX_LINE_BYTES} byte line limit.",
+                big.bytes
+            );
+            let _ = self.answer(&CallReply::refused(id, CODE_OUTPUT_TOO_LARGE, message));
+        }
+        true
     }
 
     /// The process is gone or broke the protocol: every request still on it fails with `why`.
@@ -209,7 +342,7 @@ impl Worker {
         let lost = routes.len();
         for (_, route) in routes.drain() {
             if let Some(tx) = route {
-                let _ = tx.send(Err(why.to_owned()));
+                let _ = tx.send(Err(Unanswered::Lost(why.to_owned())));
             }
         }
         lost
@@ -250,7 +383,8 @@ async fn boot(shared: &Arc<Shared>) -> Result<Arc<Worker>, BlokError> {
         routes: Mutex::new(HashMap::new()),
         in_flight: AtomicUsize::new(0),
         running: AtomicUsize::new(0),
-        answered: AtomicU64::new(0),
+        abandoned: AtomicUsize::new(0),
+        retiring: AtomicBool::new(false),
         capacity: if takes == Takes::One {
             1
         } else {
@@ -287,12 +421,20 @@ async fn read_frames(mut stdout: BufReader<ChildStdout>, worker: Weak<Worker>, p
         return;
     };
     let why = loop {
-        let frame = match read_frame(&mut stdout).await {
-            Ok((line, start)) => parse_frame(&line[start..]),
-            Err(why) => break why,
-        };
+        let read = read_frame(&mut stdout).await;
         let Some(worker) = worker.upgrade() else {
             return;
+        };
+        let frame = match read {
+            Ok(Read::Frame(line, start)) => parse_frame(&line[start..]),
+            Ok(Read::Oversized(big)) if worker.oversized(&big, &freed) => continue,
+            Ok(Read::Oversized(big)) => {
+                break format!(
+                    "the worker wrote a frame of {} bytes, over the {MAX_LINE_BYTES} byte line limit, that names none of its requests",
+                    big.bytes
+                );
+            }
+            Err(why) => break why,
         };
         match frame {
             Ok(frame) => worker.deliver(frame, &freed),
@@ -325,8 +467,9 @@ fn replace(shared: &Arc<Shared>) {
 }
 
 /// A request on a worker: if it is dropped before the worker answered (a client gone, a timeout),
-/// the answer is discarded and a call it was answering is refused. A worker that `ABANDON_GRACE`
-/// later has neither given that answer nor any other is stuck, and is killed.
+/// the answer is discarded and a call it was answering is refused. The worker takes no new request
+/// until that answer comes; one that `ABANDON_GRACE` later has not given it is stuck, and is killed
+/// (see [`Worker::overdue`]).
 struct InFlight {
     worker: Arc<Worker>,
     id: u64,
@@ -337,7 +480,13 @@ struct InFlight {
 impl Drop for InFlight {
     fn drop(&mut self) {
         let abandoned = match lock(&self.worker.routes).get_mut(&self.id) {
-            Some(route) => route.take().is_some(),
+            Some(route) => {
+                let abandoned = route.take().is_some();
+                if abandoned {
+                    self.worker.abandoned.fetch_add(1, Ordering::AcqRel);
+                }
+                abandoned
+            }
             None => false,
         };
         if !abandoned {
@@ -349,21 +498,21 @@ impl Drop for InFlight {
             let _ = self.worker.answer(&reply);
         }
         let (worker, id) = (Arc::clone(&self.worker), self.id);
-        let answered = worker.answered.load(Ordering::Acquire);
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             worker.kill();
             return;
         };
         runtime.spawn(async move {
+            // A worker whose requests hold their thread would queue the ping behind the stuck one.
+            let mut ping = (worker.takes == Takes::Many)
+                .then(|| worker.ping())
+                .flatten();
             tokio::time::sleep(ABANDON_GRACE).await;
-            let silent = worker.answered.load(Ordering::Acquire) == answered;
-            // On a worker whose requests hold their thread, one still running holds it for good,
-            // however many others answer meanwhile.
-            let held = worker.takes == Takes::AtCalls;
-            if (silent || held) && lock(&worker.routes).contains_key(&id) {
-                worker.stuck.store(true, Ordering::Release);
-                worker.kill();
+            if !lock(&worker.routes).contains_key(&id) {
+                return;
             }
+            let pinged = ping.as_mut().map(|rx| matches!(rx.try_recv(), Ok(Ok(_))));
+            worker.overdue(pinged);
         });
     }
 }
@@ -465,6 +614,18 @@ impl PersistentLocalWorker {
             input,
             module,
         };
+        let line = match encode_line(&request) {
+            Ok(line) if line.len() <= MAX_LINE_BYTES => line,
+            refused => {
+                worker.release(&self.shared.freed);
+                return Err(match refused {
+                    Ok(line) => {
+                        too_large(CODE_INPUT_TOO_LARGE, "input", line.len() as u64, node_id)
+                    }
+                    Err(why) => BlokError::unexpected(why, node_id),
+                });
+            }
+        };
         let (tx, frames) = mpsc::unbounded_channel();
         lock(&worker.routes).insert(id, Some(tx));
         let in_flight = InFlight {
@@ -472,13 +633,13 @@ impl PersistentLocalWorker {
             id,
             answering: AtomicBool::new(false),
         };
-        if let Err(why) = in_flight.worker.send(&request) {
+        if let Err(why) = in_flight.worker.queue(line) {
             in_flight.worker.retire(&why);
             return Err(worker_lost(why, node_id));
         }
         serve(&in_flight, frames, ctx)
             .await
-            .map_err(|why| worker_lost(why, node_id))?
+            .map_err(|why| why.into_error(node_id))?
     }
 
     /// Starts the first worker ahead of traffic and waits for it to answer its probe.
@@ -539,7 +700,9 @@ fn pick(shared: &Arc<Shared>) -> Pick {
         return Pick::Got(Arc::clone(idle));
     }
     let booting = shared.booting.load(Ordering::Acquire);
-    let Some(first) = workers.first() else {
+    // A worker holding an abandoned request may be stuck: it neither counts nor takes more.
+    let usable: Vec<&Arc<Worker>> = workers.iter().filter(|w| w.usable()).collect();
+    let Some(first) = usable.first() else {
         if booting > 0 {
             return Pick::Wait;
         }
@@ -551,11 +714,11 @@ fn pick(shared: &Arc<Shared>) -> Pick {
     } else {
         shared.max_workers
     };
-    if workers.len() + booting < cap {
+    if usable.len() + booting < cap {
         shared.booting.fetch_add(1, Ordering::AcqRel);
         tokio::spawn(boot_into(Arc::clone(shared)));
     }
-    let roomiest = workers.iter().min_by_key(|w| w.load());
+    let roomiest = usable.iter().min_by_key(|w| w.load());
     match roomiest {
         Some(worker) if worker.reserve() => Pick::Got(Arc::clone(worker)),
         _ => Pick::Wait,
@@ -586,13 +749,14 @@ async fn start(shared: &Arc<Shared>) -> Result<Arc<Worker>, BlokError> {
 /// Answers the request's calls until its response comes in.
 async fn serve(
     in_flight: &InFlight,
-    mut frames: mpsc::UnboundedReceiver<Result<WorkerResponse, String>>,
+    mut frames: mpsc::UnboundedReceiver<Result<WorkerResponse, Unanswered>>,
     ctx: &NodeContext,
-) -> Result<Result<Value, BlokError>, String> {
+) -> Result<Result<Value, BlokError>, Unanswered> {
+    let exited = || Unanswered::Lost(EXITED.to_owned());
     loop {
         let frame = match frames.recv().await {
             Some(frame) => frame?,
-            None => return Err(EXITED.to_owned()),
+            None => return Err(exited()),
         };
         if frame.call.is_none() {
             return Ok(outcome(frame, ctx));
@@ -603,11 +767,11 @@ async fn serve(
             // The worker died meanwhile: fail now, not when a slow query ends.
             gone = frames.recv() => return Err(match gone {
                 Some(Err(why)) => why,
-                Some(Ok(_)) => "persistent worker answered while the host ran its call".to_owned(),
-                None => EXITED.to_owned(),
+                Some(Ok(_)) => Unanswered::Lost("persistent worker answered while the host ran its call".to_owned()),
+                None => exited(),
             }),
         };
-        in_flight.worker.answer(&reply)?;
+        in_flight.worker.answer(&reply).map_err(Unanswered::Lost)?;
         in_flight.answering.store(false, Ordering::Release);
     }
 }

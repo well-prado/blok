@@ -10,38 +10,42 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::Router;
-use blok_domain::{BlokError, ErrorCategory, Principal, RUNTIME_BUN, RUNTIME_NODEJS, Workflow};
+use blok_domain::{
+    BlokError, ErrorCategory, Principal, RUNTIME_BUN, RUNTIME_NODEJS, RUNTIME_PYTHON3, Workflow,
+};
 use blok_engine::{
     Clock, ConcurrencyLeaseStore, DispatchStore, Engine, HostBinaryProbe, RunJournal,
     RuntimeManager, SqlGateway, StudioMetadataStore, TraceStore,
 };
 use blok_http::{Authenticator, HttpRequest};
-use blok_server::{BlokServer, BlokServerBuilder, RealtimeHub, ServerConfig};
+use blok_server::{BlokServer, BlokServerBuilder, Readiness, RealtimeHub, ServerConfig};
 use blok_store_memory::MemoryStore;
 use blok_store_sql::SqlStore;
 use blok_triggers::{
     CronJob, CronScheduler, CronTickOutcome, PolyglotWorkers, QueueWorker, SystemBinaryProbe,
 };
 
+use crate::commands::dev_generation::{Generation, Settings};
 use crate::commands::dev_reload::{self, DevReloader};
 use crate::commands::dev_vm;
 use crate::commands::engine_loader::{
-    require_polyglot_workers, runtimes_probed_at_boot, warm_polyglot_workers,
+    is_local_polyglot, require_polyglot_workers, runtimes_probed_at_boot, warm_polyglot_workers,
 };
 use crate::commands::obs::wire::Observability;
+use crate::commands::realtime_backplane;
 use crate::commands::workflow::{SharedWorkers, build_project_engine};
-use crate::commands::{migrate, retention};
+use crate::commands::{migrate, retention, wake_listen};
 use crate::project::{BlokProjectConfig, cli_io};
 
 /// Fail-closed local dev authenticator, never used in `serve`: `Authorization: Bearer dev:<subject>`,
 /// or `dev:<subject>` in the session cookie a page app's login sets (`blok_session` or
 /// `session-id`), and, when `BLOK_JWT_SECRET` is set, the real tokens `serve` takes.
-struct DevBearerAuthenticator {
+pub(crate) struct DevBearerAuthenticator {
     jwt: Option<Arc<dyn Authenticator>>,
 }
 
 impl DevBearerAuthenticator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let secret = std::env::var("BLOK_JWT_SECRET").ok();
         let jwt = super::auth_config::production_authenticator(secret.as_deref(), &|name| {
             std::env::var(name).ok()
@@ -102,14 +106,15 @@ struct ServerStores {
     /// The project database lent to nodes that declare `effects: ["db"]` (`ctx.sql`, ADR 0020),
     /// with the app migrations applied (ADR 0029).
     sql: Arc<SqlStore>,
+    /// The project database's URL when it is Postgres (the realtime backplane listens on it).
+    postgres_dsn: Option<String>,
     label: String,
 }
 
 /// One assembled server generation: the HTTP surface, its engine and its polyglot workers.
 pub(crate) struct BuiltServerBundle {
     pub server: BlokServer,
-    pub engine: Arc<Engine>,
-    pub workflows: Vec<(String, Workflow)>,
+    pub generation: Generation,
     pub dispatch: Arc<dyn DispatchStore>,
     pub leases: Arc<dyn ConcurrencyLeaseStore>,
     pub marks: Arc<dyn StudioMetadataStore>,
@@ -131,8 +136,8 @@ impl From<BuiltServerBundle> for ServeApp {
     fn from(bundle: BuiltServerBundle) -> Self {
         Self {
             router: bundle.server.into_router(),
-            engine: bundle.engine,
-            workflows: bundle.workflows,
+            engine: bundle.generation.engine,
+            workflows: bundle.generation.workflows,
             dispatch: bundle.dispatch,
             leases: bundle.leases,
             marks: bundle.marks,
@@ -205,6 +210,13 @@ impl ServerParts {
             trace: obs.trace_store(stores.trace),
             ..stores
         };
+        let realtime_hub = Arc::new(RealtimeHub::new());
+        realtime_backplane::connect(
+            &realtime_hub,
+            project,
+            &stores.sql,
+            stores.postgres_dsn.as_deref(),
+        );
         Self {
             project_dir: project_dir.to_path_buf(),
             studio_dir: studio_dir.map(Path::to_path_buf),
@@ -212,7 +224,7 @@ impl ServerParts {
             stores,
             surface,
             obs,
-            realtime_hub: Arc::new(RealtimeHub::new()),
+            realtime_hub,
         }
     }
 
@@ -316,7 +328,7 @@ pub struct DevOptions {
     pub db: Option<String>,
     pub memory: bool,
     pub studio_dir: Option<PathBuf>,
-    /// Node.js and Bun workers in a microVM (ADR 0026).
+    /// Node.js, Bun and Python workers in a microVM (ADR 0026).
     pub vm: bool,
     /// Queue, cron and durable-retry workers, as `serve --workers`.
     // shortcut: they keep the engine dev booted with (a reload swaps only the router); restart dev
@@ -331,12 +343,15 @@ pub async fn cmd_dev(
     probe: &dyn HostBinaryProbe,
 ) -> Result<String, BlokError> {
     let project = BlokProjectConfig::load(project_dir)?;
+    // The edit loop: a contract whose packages changed relocks its language (ADR 0042).
+    blok_triggers::polyglot::deps::set_auto_lock(true);
     let mut probed = project.runtimes.clone();
     let vm = if opts.vm {
-        // Node.js and Bun come with the VM's image, not from the host.
-        probed
-            .enabled
-            .retain(|id, _| id != RUNTIME_NODEJS && id != RUNTIME_BUN);
+        // Every local runtime and compiler comes with the VM's images, not from the host.
+        probed.enabled.retain(|id, cfg| {
+            ![RUNTIME_NODEJS, RUNTIME_BUN, RUNTIME_PYTHON3].contains(&id.as_str())
+                && !is_local_polyglot(id, cfg)
+        });
         Some(Arc::new(
             dev_vm::prepare(project_dir, &project.runtimes).await?,
         ))
@@ -416,7 +431,7 @@ pub async fn cmd_serve(
         .clone()
         .or_else(|| std::env::var("BLOK_JWT_SECRET").ok());
     let stores = open_stores(project_dir, db.as_deref(), opts.memory).await?;
-    let store_label = stores.label.clone();
+    let store_label = serve_store_label(&stores, opts.memory);
     let surface = Surface::production(jwt_secret, opts.enable_studio, opts.memory)?;
     let parts = ServerParts::new(
         project_dir,
@@ -431,11 +446,9 @@ pub async fn cmd_serve(
     let mut app = ServeApp::from(bundle);
     let readiness = parts.obs.readiness();
     app.router = Observability::mount(app.router, readiness.clone());
-    // `/ready` answers 503 from the first SIGTERM while in-flight requests finish.
-    tokio::spawn(async move {
-        shutdown_signal().await;
-        readiness.drain();
-    });
+    let draining = drain_on_signal(readiness);
+    let wake = spawn_wake_hints(&parts.stores.sql, opts.memory, draining)?;
+    let _listen = wake_listen::start(parts.stores.postgres_dsn.as_deref(), opts.enable_workers);
     let retention = (opts.enable_workers && !opts.memory).then(|| {
         eprintln!("blok: {}", retention::describe(retention_age));
         retention_age.map(|age| parts.stores.sql.spawn_retention(age))
@@ -461,7 +474,50 @@ pub async fn cmd_serve(
         ssr.stop().await;
     }
     flush_traces(trace.as_ref()).await;
+    if let Some((task, store)) = wake
+        && let Ok(mut reporter) = task.await
+    {
+        reporter.report_idle(&store).await;
+    }
     out
+}
+
+/// `/ready` answers 503 from the first SIGTERM while in-flight requests finish; the receiver
+/// turns true then too.
+fn drain_on_signal(readiness: Readiness) -> tokio::sync::watch::Receiver<bool> {
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        readiness.drain();
+        let _ = tx.send(true);
+    });
+    rx
+}
+
+type WakeTask = (
+    tokio::task::JoinHandle<super::wake::WakeReporter>,
+    Arc<SqlStore>,
+);
+
+/// Wake hints (BLOK-136) when the platform set `BLOK_WAKE_URL` and `BLOK_WAKE_TOKEN`: checked
+/// until `draining`, then sent once more after the drain. `--memory` keeps no work to wake for.
+fn spawn_wake_hints(
+    sql: &Arc<SqlStore>,
+    memory: bool,
+    draining: tokio::sync::watch::Receiver<bool>,
+) -> Result<Option<WakeTask>, BlokError> {
+    let Some(target) = super::wake::WakeTarget::from_env().filter(|_| !memory) else {
+        return Ok(None);
+    };
+    eprintln!("blok: wake hints go to {}", target.url);
+    let reporter = super::wake::WakeReporter::new(target)?;
+    let task = super::wake::spawn_wake_reporter(
+        reporter,
+        Arc::clone(sql),
+        super::wake::WAKE_CHECK_EVERY,
+        draining,
+    );
+    Ok(Some((task, Arc::clone(sql))))
 }
 
 /// Writes the traces a store still queues in memory before the process exits.
@@ -577,6 +633,8 @@ fn spawn_queue(
     mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
     let worker = Arc::new(worker);
+    // Subscribed before the first claim, so a job queued from then on is never slept through.
+    let mut wake = blok_engine::wakeups().queues();
     tokio::spawn(async move {
         let mut running = tokio::task::JoinSet::new();
         loop {
@@ -600,6 +658,7 @@ fn spawn_queue(
             tokio::select! {
                 () = tokio::time::sleep(period) => {},
                 Some(_) = running.join_next(), if !running.is_empty() => {},
+                Ok(()) = wake.changed() => {},
                 _ = shutdown.changed() => break,
             }
         }
@@ -615,6 +674,7 @@ fn spawn_run_claimer(
     period: Duration,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
+    let mut wake = blok_engine::wakeups().runs();
     tokio::spawn(async move {
         let mut running = tokio::task::JoinSet::new();
         loop {
@@ -631,9 +691,14 @@ fn spawn_run_claimer(
                     Err(err) => eprintln!("[blok-worker] claim error: {}", err.message),
                 }
             }
+            // Steps past their `deadline` alert once, whichever replica sees them (CLOUD-34).
+            if let Err(err) = engine.alert_deadlines(100).await {
+                eprintln!("[blok-worker] deadline scan error: {}", err.message);
+            }
             tokio::select! {
                 () = tokio::time::sleep(period) => {},
                 Some(_) = running.join_next(), if !running.is_empty() => {},
+                Ok(()) = wake.changed() => {},
                 _ = shutdown.changed() => break,
             }
         }
@@ -659,7 +724,12 @@ fn build_queue_workers(
                 q.name.clone(),
                 wf_id.clone(),
                 worker_id.to_owned(),
-            );
+            )
+            .with_dead_letter(q.dead_letter);
+            let worker = match q.max_attempts {
+                Some(max) => worker.with_max_attempts(max),
+                None => worker,
+            };
             Some((worker, q.concurrency.unwrap_or(1).max(1)))
         })
         .collect()
@@ -791,6 +861,19 @@ async fn shutdown_signal() {
     }
 }
 
+/// What `serve` prints as its store; on SQLite, also when to move to Postgres (BLOK-54).
+fn serve_store_label(stores: &ServerStores, memory: bool) -> String {
+    if memory || stores.sql.pool_stats().is_some() {
+        return stores.label.clone();
+    }
+    format!(
+        "{} (SQLite: one connection, about 850 durable runs/s and 2,500 reads/s, and a step that writes \
+         holds it until it ends; use Postgres for more than one replica or slow steps that write: \
+         https://github.com/well-prado/blok/blob/main/docs/performance/hardening-2026-12.md)",
+        stores.label
+    )
+}
+
 /// `--memory`: nothing outlives the process. Blocks still get a database, an in-memory SQLite,
 /// with the app migrations applied.
 async fn memory_stores(project_dir: &Path) -> Result<ServerStores, BlokError> {
@@ -804,12 +887,14 @@ async fn memory_stores(project_dir: &Path) -> Result<ServerStores, BlokError> {
         dispatch: Arc::clone(&mem) as Arc<dyn DispatchStore>,
         leases: mem as Arc<dyn ConcurrencyLeaseStore>,
         sql,
+        postgres_dsn: None,
         label: "memory (ephemeral)".to_owned(),
     })
 }
 
-/// Connections per Postgres pool (`BLOK_DB_POOL_MAX`, default 10). A replica keeps two pools, read-write
-/// and read-only, so it opens up to twice this; small servers (Azure B1ms: 35) need it lower.
+/// Connections per Postgres pool of the nodes (`BLOK_DB_POOL_MAX`, default 10), read-write and
+/// read-only, plus a quarter of it (at least one) for BLOK's own journal, leases and queues: a
+/// replica opens up to 2.25 times this; small servers (Azure B1ms: 35) need it lower.
 fn db_pool_max() -> Result<u32, BlokError> {
     let Ok(raw) = std::env::var("BLOK_DB_POOL_MAX") else {
         return Ok(10);
@@ -843,6 +928,7 @@ async fn open_stores(
         metadata: Arc::clone(&sql) as Arc<dyn StudioMetadataStore>,
         dispatch: Arc::clone(&sql) as Arc<dyn DispatchStore>,
         leases: Arc::clone(&sql) as Arc<dyn ConcurrencyLeaseStore>,
+        postgres_dsn: sql.is_postgres().then_some(dsn),
         sql,
         label,
     })
@@ -853,11 +939,11 @@ pub(crate) fn resolve_db_dsn(
     explicit: Option<&str>,
 ) -> Result<(String, String), BlokError> {
     if let Some(raw) = explicit {
-        if raw.starts_with("postgres://")
-            || raw.starts_with("postgresql://")
-            || raw.starts_with("sqlite:")
-        {
+        if raw.starts_with("postgres://") || raw.starts_with("postgresql://") {
             return Ok((raw.to_owned(), "configured database".to_owned()));
+        }
+        if raw.starts_with("sqlite:") {
+            return Ok((sqlite_creating(raw)?, "configured database".to_owned()));
         }
         let path = PathBuf::from(raw);
         if let Some(parent) = path.parent()
@@ -879,6 +965,30 @@ pub(crate) fn resolve_db_dsn(
     ))
 }
 
+/// A `sqlite:` URL that creates its file (and folder) when missing, as a bare path does
+/// (BLOK-202): `mode=rwc` unless the URL sets a mode, or is in memory.
+fn sqlite_creating(raw: &str) -> Result<String, BlokError> {
+    let rest = raw
+        .strip_prefix("sqlite://")
+        .or_else(|| raw.strip_prefix("sqlite:"))
+        .unwrap_or(raw);
+    let (file, query) = rest.split_once('?').unwrap_or((rest, ""));
+    if file.is_empty() || file.contains(":memory:") || query.contains("mode=") {
+        return Ok(raw.to_owned());
+    }
+    if let Some(parent) = Path::new(file).parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| cli_io("mkdir db parent", &e))?;
+    }
+    let query = if query.is_empty() {
+        "mode=rwc".to_owned()
+    } else {
+        format!("{query}&mode=rwc")
+    };
+    Ok(format!("sqlite://{file}?{query}"))
+}
+
 /// Assembles the first server generation and starts warming its polyglot workers.
 async fn first_generation(
     parts: &ServerParts,
@@ -894,7 +1004,11 @@ async fn first_generation(
 /// Assembles the production server and starts every polyglot worker before it may bind: `serve`
 /// probes no compilers (a deploy image has none), so a worker that cannot run fails the boot here.
 async fn serving_generation(parts: &ServerParts) -> Result<BuiltServerBundle, BlokError> {
-    let bundle = assemble_server(parts, &SharedWorkers::default()).await?;
+    let workers = SharedWorkers {
+        mode: Some("serve"),
+        ..SharedWorkers::default()
+    };
+    let bundle = assemble_server(parts, &workers).await?;
     if let Some(polyglot) = &bundle.polyglot {
         require_polyglot_workers(polyglot).await?;
     }
@@ -907,6 +1021,7 @@ pub(crate) async fn assemble_server(
     parts: &ServerParts,
     workers: &SharedWorkers,
 ) -> Result<BuiltServerBundle, BlokError> {
+    let settings = Settings::read(&parts.project_dir);
     let project = BlokProjectConfig::load(&parts.project_dir)?;
     // Avoid unbounded in-memory run/step/trace accumulation in stateless production `--memory` mode.
     let attach_stateful = !parts.surface.is_memory || parts.surface.enable_studio;
@@ -933,39 +1048,59 @@ pub(crate) async fn assemble_server(
     if let Some(polyglot) = &assembled.polyglot {
         parts.obs.watch_workers(polyglot);
     }
+    let generation = Generation {
+        engine: Arc::new(assembled.engine),
+        workflows: assembled.workflows,
+        shapes: assembled.shapes,
+        contracts: Arc::new(assembled.contracts),
+        files: assembled.workflow_files,
+        reader: assembled.workflow_reader,
+        settings,
+    };
+    serve_generation(parts, &project, generation, assembled.polyglot)
+}
+
+/// The HTTP surface around `generation`'s engine. `blokctl dev` also builds it around a
+/// generation whose edited workflows alone were reloaded.
+pub(crate) fn serve_generation(
+    parts: &ServerParts,
+    project: &BlokProjectConfig,
+    generation: Generation,
+    polyglot: Option<Arc<PolyglotWorkers>>,
+) -> Result<BuiltServerBundle, BlokError> {
     if parts.surface.enable_studio {
         // dev: the page components' props follow each edit of a workflow.
-        let shapes = &assembled.shapes;
         let _ = crate::workflow_types::write_page_types(
             &parts.project_dir,
-            &assembled.workflows,
-            shapes,
+            &generation.workflows,
+            &generation.shapes,
         );
     }
-    let engine = Arc::new(assembled.engine);
-    let workflows = assembled.workflows;
-    let builder = BlokServerBuilder::new(Arc::clone(&engine), workflows.clone(), assembled.shapes)
-        .config(server_config(&project, &parts.surface))
-        .env(std::env::vars().collect())
-        .contracts(assembled.contracts)
-        .project_runtimes(project.runtimes)
-        .binary_probe(Arc::clone(&parts.probe));
+    let builder = BlokServerBuilder::new(
+        Arc::clone(&generation.engine),
+        generation.workflows.clone(),
+        generation.shapes.clone(),
+    )
+    .config(server_config(project, &parts.surface))
+    .env(std::env::vars().collect())
+    .contracts(Arc::clone(&generation.contracts))
+    .project_runtimes(project.runtimes.clone())
+    .binary_probe(Arc::clone(&parts.probe));
     let secret = parts.surface.jwt_secret.clone();
     let builder = with_inertia(
         parts.finish(builder),
         &parts.project_dir,
-        &workflows,
+        &generation.workflows,
         secret,
     )?;
     let server = builder.build()?;
     Ok(BuiltServerBundle {
         server,
-        engine,
-        workflows,
+        generation,
         dispatch: Arc::clone(&parts.stores.dispatch),
         leases: Arc::clone(&parts.stores.leases),
         marks: Arc::clone(&parts.stores.metadata),
-        polyglot: assembled.polyglot,
+        polyglot,
     })
 }
 
@@ -997,6 +1132,8 @@ fn server_config(project: &BlokProjectConfig, surface: &Surface) -> ServerConfig
             .ok()
             .filter(|t| !t.is_empty())
             .map(blok_server::operator::Secret),
+        // `blokctl dev` (no production Studio auth) runs on plain http.
+        plain_http_cookies: !surface.studio_require_auth,
         protection: blok_server::protection::Protection::from_values(
             std::env::var("BLOK_PROTECTED_HOSTS").ok(),
             std::env::var("BLOK_PROTECTION_SECRET").ok(),
@@ -1023,7 +1160,7 @@ fn env_flag(name: &str) -> bool {
 /// default) and serves its client build from `public/`, where the BLOK Vite plugin writes it.
 /// Its flash cookie is signed with the JWT secret, so every replica reads it (none: a key of
 /// this process's own); blok.json `inertia.errorPage` renders its failed pages.
-fn with_inertia(
+pub(crate) fn with_inertia(
     builder: BlokServerBuilder,
     project_dir: &Path,
     workflows: &[(String, Workflow)],
@@ -1037,14 +1174,21 @@ fn with_inertia(
     }
     let shell = std::fs::read_to_string(project_dir.join("templates/app.html")).ok();
     let public = project_dir.join("public");
-    let config = BlokProjectConfig::load(project_dir)
-        .ok()
-        .map(|p| p.inertia)
-        .unwrap_or_default();
+    let project = BlokProjectConfig::load(project_dir).ok();
+    let env: serde_json::Map<String, serde_json::Value> = project
+        .as_ref()
+        .map(|p| p.workflow_env(std::env::vars()))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(k, v)| (k, serde_json::Value::String(v)))
+        .collect();
+    let config = project.map(|p| p.inertia).unwrap_or_default();
     let mut setup = blok_http::Inertia::new(shell, Some(public.clone()))
         .and_then(|s| s.with_error_page(config.error_page))
         .and_then(|s| s.with_login(config.login))
-        .map_err(|msg| BlokError::invalid_input(msg, "cli.inertia"))?;
+        .map_err(|msg| BlokError::invalid_input(msg, "cli.inertia"))?
+        .with_share(config.share, env)
+        .with_encrypt_history(config.encrypt_history);
     if let Some(secret) = secret {
         setup = setup.with_secret(secret.as_bytes());
     }
@@ -1087,7 +1231,30 @@ fn resolve_studio_dist_dir(project_dir: &Path, explicit: Option<&Path>) -> Optio
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{Workflow, idle_workers_line, realtime_requires_auth};
+    use super::{Workflow, idle_workers_line, realtime_requires_auth, sqlite_creating};
+
+    #[test]
+    fn a_sqlite_url_creates_its_file_and_folder() {
+        let dir = std::env::temp_dir().join(format!("blok-202-{}", std::process::id()));
+        let file = dir.join("deep/prod.sqlite");
+        let url = sqlite_creating(&format!("sqlite://{}", file.display())).unwrap();
+        assert_eq!(url, format!("sqlite://{}?mode=rwc", file.display()));
+        assert!(dir.join("deep").is_dir());
+        let url = sqlite_creating(&format!("sqlite:{}?cache=shared", file.display())).unwrap();
+        assert_eq!(
+            url,
+            format!("sqlite://{}?cache=shared&mode=rwc", file.display())
+        );
+        assert_eq!(
+            sqlite_creating("sqlite::memory:").unwrap(),
+            "sqlite::memory:"
+        );
+        assert_eq!(
+            sqlite_creating("sqlite://x.db?mode=ro").unwrap(),
+            "sqlite://x.db?mode=ro"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn production_realtime_needs_a_token_unless_turned_off() {

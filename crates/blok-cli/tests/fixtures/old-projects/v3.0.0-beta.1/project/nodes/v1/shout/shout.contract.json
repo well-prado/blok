@@ -1,0 +1,23 @@
+{
+  "description": "Custom node demo/shout@1.",
+  "effects": [],
+  "errors": [],
+  "id": "demo/shout@1",
+  "input": {
+    "properties": {},
+    "type": "object"
+  },
+  "output": {
+    "additionalProperties": false,
+    "properties": {
+      "echo": {},
+      "ok": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "ok"
+    ],
+    "type": "object"
+  }
+}

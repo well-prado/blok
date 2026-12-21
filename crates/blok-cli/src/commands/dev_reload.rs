@@ -4,14 +4,23 @@
 //! - A handler edit restarts only that language's workers, after rebuilding it (compiled
 //!   languages) or checking the edited files (interpreted ones). Requests already running finish
 //!   on the old processes.
-//! - A contract or workflow edit, or a handler file added or removed, rebuilds the engine and
-//!   swaps the whole HTTP surface at once.
+//! - A workflow edit reloads only the edited workflows and the ones that call them: the rest of
+//!   the engine (nodes, checked shapes, plans) is kept, and the HTTP surface is swapped at once.
+//! - A contract edit, a handler file added or removed, or an edit in `schemas/`, `queries/` or
+//!   `templates/` rebuilds the engine (so does a workflow edit after `blok.json`, `blok.lock`
+//!   or the connections changed, or after a failed reload).
 //! - A failed build, check or `blokctl check` is printed and the previous version keeps serving.
 //!
-//! The watcher polls modification times (no OS file-notification crate is vendored) and waits for
-//! a burst of saves to settle before it acts. `BLOK_DEV_WATCH=0` turns it off.
+//! The operating system's file events (inotify, `FSEvents`, kqueue, `ReadDirectoryChangesW`, through
+//! `notify`) wake the watcher, which then scans modification times and waits for a burst of saves
+//! to settle before it acts; with nothing edited it scans once every 5 s, for events a file system
+//! never sends (some network and container mounts). Where events cannot be had, or with
+//! `BLOK_DEV_WATCH=poll`, it polls: a full scan costs a stat per file, so it runs at most every 50
+//! times its own duration (2% of a core: every 250 ms up to a few thousand files, then less often,
+//! at least every 2 s), while the files edited last are checked every 250 ms.
+//! `BLOK_DEV_WATCH=0` turns it off.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime};
@@ -24,17 +33,71 @@ use blok_triggers::{LocalWorkerKind, PolyLang, PolyglotWorkers, Reload};
 use tokio::task::JoinSet;
 use tower::ServiceExt;
 
-use crate::commands::dev::{BuiltServerBundle, ServeApp, ServerParts, assemble_server};
+use crate::commands::dev::{
+    BuiltServerBundle, ServeApp, ServerParts, assemble_server, serve_generation,
+};
+use crate::commands::dev_generation::{Generation, Settings, WorkflowEdit};
 use crate::commands::workflow::SharedWorkers;
+use crate::project::BlokProjectConfig;
 
 const POLL: Duration = Duration::from_millis(250);
 const SETTLE: Duration = Duration::from_millis(150);
+/// A full scan waits at least this many times its own duration after the last one.
+const SCAN_SPACING: u32 = 50;
+const MAX_FULL_SCAN_GAP: Duration = Duration::from_secs(2);
+/// How many of the files edited last are checked on every poll.
+const HOT_FILES: usize = 32;
+/// Contracts, handlers and workflows.
 const WATCHED_ROOTS: [&str; 2] = ["nodes", "workflows"];
+/// What contracts `$ref` (`schemas/`) and system nodes read (`queries/`, `templates/`): every file.
+const DATA_ROOTS: [&str; 3] = ["schemas", "queries", "templates"];
 const SKIPPED_DIRS: [&str; 4] = ["node_modules", "__pycache__", "target", "build"];
+/// With file events, how long the watcher waits for one before it scans anyway.
+const SAFETY_SCAN: Duration = Duration::from_secs(5);
 
 /// Whether `blokctl dev` watches the project (`BLOK_DEV_WATCH=0` turns it off).
 pub(crate) fn enabled() -> bool {
     !std::env::var("BLOK_DEV_WATCH").is_ok_and(|v| v.trim() == "0")
+}
+
+/// Whether `BLOK_DEV_WATCH=poll` asks for polling instead of the operating system's file events.
+fn polling_asked() -> bool {
+    std::env::var("BLOK_DEV_WATCH").is_ok_and(|v| v.trim().eq_ignore_ascii_case("poll"))
+}
+
+/// The operating system's file events for the watched folders: each one wakes `wake`. Dropping
+/// it stops them.
+struct FileEvents {
+    _watcher: notify::RecommendedWatcher,
+    wake: Arc<tokio::sync::Notify>,
+}
+
+/// Starts file events on every watched folder that exists and on the project folder itself (so
+/// a `schemas/` made later is seen), or `None` where the platform gives none.
+fn file_events(project_dir: &Path) -> Option<FileEvents> {
+    use notify::{EventKind, RecursiveMode, Watcher};
+    let wake = Arc::new(tokio::sync::Notify::new());
+    let signal = Arc::clone(&wake);
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        // A read changes nothing; an error may mean events were lost, so scan.
+        if !event.is_ok_and(|event| matches!(event.kind, EventKind::Access(_))) {
+            signal.notify_one();
+        }
+    })
+    .ok()?;
+    for root in WATCHED_ROOTS.iter().chain(DATA_ROOTS.iter()) {
+        let dir = project_dir.join(root);
+        if dir.is_dir() {
+            watcher.watch(&dir, RecursiveMode::Recursive).ok()?;
+        }
+    }
+    watcher
+        .watch(project_dir, RecursiveMode::NonRecursive)
+        .ok()?;
+    Some(FileEvents {
+        _watcher: watcher,
+        wake,
+    })
 }
 
 /// The router `dev` serves, replaced as a whole on every engine reload. A request runs on the
@@ -50,8 +113,14 @@ impl HotRouter {
             .clone()
     }
 
+    /// Serves `router` from now on and drops the previous one off the async workers: with
+    /// thousands of routes that takes a while.
     fn replace(&self, router: Router) {
-        *self.0.write().unwrap_or_else(PoisonError::into_inner) = router;
+        let old = std::mem::replace(
+            &mut *self.0.write().unwrap_or_else(PoisonError::into_inner),
+            router,
+        );
+        tokio::task::spawn_blocking(move || drop(old));
     }
 
     /// The service the listener runs: hands every request to the current router.
@@ -81,14 +150,18 @@ enum Change {
 fn scan(project_dir: &Path) -> Snapshot {
     let mut files = BTreeMap::new();
     for root in WATCHED_ROOTS {
-        walk(&project_dir.join(root), &mut files);
+        walk(&project_dir.join(root), false, &mut files);
+    }
+    for root in DATA_ROOTS {
+        walk(&project_dir.join(root), true, &mut files);
     }
     files
 }
 
-/// Collects contracts, workflows and handler sources; hidden entries (editor swap files, `.DS_Store`)
-/// and dependency or build folders are skipped, and symlinked folders are not followed.
-fn walk(dir: &Path, files: &mut Snapshot) {
+/// Collects contracts, workflows and handler sources (every file with `all`); hidden entries
+/// (editor swap files, `.DS_Store`) and dependency or build folders are skipped, and symlinked
+/// folders are not followed.
+fn walk(dir: &Path, all: bool, files: &mut Snapshot) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -101,10 +174,10 @@ fn walk(dir: &Path, files: &mut Snapshot) {
         let path = entry.path();
         if kind.is_dir() {
             if !SKIPPED_DIRS.contains(&name.as_ref()) {
-                walk(&path, files);
+                walk(&path, all, files);
             }
-        } else if is_watched_file(&path)
-            && let Ok(meta) = std::fs::metadata(&path)
+        } else if (all || is_watched_file(&path))
+            && let Ok(meta) = entry.metadata()
         {
             files.insert(path, (meta.modified().ok(), meta.len()));
         }
@@ -174,8 +247,11 @@ fn langs_for_extension(ext: &str) -> Vec<WorkerLang> {
 /// What one settled batch of edits needs.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct ReloadPlan {
-    /// A contract or workflow changed, or a handler file appeared or went away.
+    /// A contract or data file changed, or a handler file appeared or went away: the whole
+    /// engine is rebuilt.
     engine: bool,
+    /// Workflow files edited, added or removed.
+    workflows: Vec<WorkflowEdit>,
     /// Languages whose sources changed, with the edited (not deleted) files to check.
     langs: BTreeMap<WorkerLang, Vec<PathBuf>>,
 }
@@ -183,18 +259,27 @@ struct ReloadPlan {
 fn plan(project_dir: &Path, changes: &[(PathBuf, Change)]) -> ReloadPlan {
     let mut plan = ReloadPlan::default();
     for (path, change) in changes {
-        // `schemas/` holds what contracts `$ref`; `queries/` and `templates/` what system nodes run.
-        let in_workflows = path.strip_prefix(project_dir).is_ok_and(|rel| {
-            ["workflows", "schemas", "queries", "templates"]
-                .iter()
-                .any(|dir| rel.starts_with(dir))
-        });
+        let rel = path.strip_prefix(project_dir).unwrap_or(path);
+        if DATA_ROOTS.iter().any(|dir| rel.starts_with(dir)) {
+            plan.engine = true;
+            continue;
+        }
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy())
             .unwrap_or_default();
-        if in_workflows || name.ends_with(".contract.json") {
-            plan.engine |= [".json", ".rs", ".ts"].iter().any(|s| name.ends_with(s));
+        if name.ends_with(".contract.json") {
+            plan.engine = true;
+            continue;
+        }
+        if rel.starts_with("workflows") {
+            let test_file = crate::project::is_workflow_test_file(path);
+            if !test_file && [".json", ".rs", ".ts"].iter().any(|s| name.ends_with(s)) {
+                plan.workflows.push(match change {
+                    Change::Removed => WorkflowEdit::Removed(path.clone()),
+                    Change::Added | Change::Modified => WorkflowEdit::Written(path.clone()),
+                });
+            }
             continue;
         }
         let langs = langs_for_extension(extension(path));
@@ -209,12 +294,42 @@ fn plan(project_dir: &Path, changes: &[(PathBuf, Change)]) -> ReloadPlan {
     plan
 }
 
+/// The files edited last, newest first: checked on every poll, between full scans.
+#[derive(Debug, Default)]
+struct HotFiles(VecDeque<PathBuf>);
+
+impl HotFiles {
+    /// Whether one of them changed since `snapshot` (a full scan).
+    fn changed(&self, snapshot: &Snapshot) -> bool {
+        self.0.iter().any(|path| {
+            let now = std::fs::metadata(path)
+                .ok()
+                .map(|meta| (meta.modified().ok(), meta.len()));
+            now.as_ref() != snapshot.get(path)
+        })
+    }
+
+    fn remember(&mut self, changes: &[(PathBuf, Change)]) {
+        for (path, change) in changes {
+            self.0.retain(|hot| hot != path);
+            if *change != Change::Removed {
+                self.0.push_front(path.clone());
+            }
+        }
+        self.0.truncate(HOT_FILES);
+    }
+}
+
 /// Watches the project and applies each settled batch of edits to the running server.
 pub(crate) struct DevReloader {
     parts: ServerParts,
     workers: SharedWorkers,
     router: HotRouter,
     snapshot: Snapshot,
+    hot: HotFiles,
+    /// What is served now, when the last reload succeeded: a workflow edit reloads only itself
+    /// on it. `None` after a failed reload, so the next one reads everything again.
+    generation: Option<Generation>,
 }
 
 impl DevReloader {
@@ -226,6 +341,7 @@ impl DevReloader {
         bundle: BuiltServerBundle,
     ) -> ServeApp {
         workers.polyglot.clone_from(&bundle.polyglot);
+        let generation = Some(bundle.generation.clone());
         let mut app = ServeApp::from(bundle);
         let router = HotRouter(Arc::new(RwLock::new(std::mem::take(&mut app.router))));
         app.router = router.service();
@@ -238,25 +354,63 @@ impl DevReloader {
             workers,
             router,
             snapshot,
+            hot: HotFiles::default(),
+            generation,
         };
         tokio::spawn(reloader.watch());
         app
     }
 
-    async fn watch(mut self) {
+    async fn watch(self) {
+        let events = if polling_asked() {
+            None
+        } else {
+            file_events(&self.parts.project_dir)
+        };
+        match events {
+            Some(events) => self.watch_events(events).await,
+            None => self.poll().await,
+        }
+    }
+
+    /// Scans when the file system says something changed (events that come while a batch is
+    /// applied wake the next scan at once), and every `SAFETY_SCAN` regardless.
+    async fn watch_events(mut self, events: FileEvents) {
         loop {
-            tokio::time::sleep(POLL).await;
-            if let Some(changes) = self.settled_changes().await {
+            let _woken = tokio::time::timeout(SAFETY_SCAN, events.wake.notified()).await;
+            let latest = scan_off_thread(&self.parts.project_dir).await;
+            if let Some(changes) = self.settled_changes(latest).await {
                 let plan = plan(&self.parts.project_dir, &changes);
                 self.apply(plan).await;
             }
         }
     }
 
-    /// The edits since the last batch, once two scans in a row agree: editors save in bursts
+    async fn poll(mut self) {
+        let mut next_full_scan = Instant::now();
+        loop {
+            tokio::time::sleep(POLL).await;
+            if Instant::now() < next_full_scan && !self.hot.changed(&self.snapshot) {
+                continue;
+            }
+            let started = Instant::now();
+            let latest = scan_off_thread(&self.parts.project_dir).await;
+            next_full_scan = Instant::now() + full_scan_gap(started.elapsed());
+            if let Some(changes) = self.settled_changes(latest).await {
+                self.hot.remember(&changes);
+                let plan = plan(&self.parts.project_dir, &changes);
+                self.apply(plan).await;
+            }
+        }
+    }
+
+    /// The edits since the last batch, from the fresh scan `latest`, once two scans in a row agree: editors save in bursts
     /// (temporary file, rename, metadata), and a half-written file must not be built.
-    async fn settled_changes(&mut self) -> Option<Vec<(PathBuf, Change)>> {
-        let mut latest = scan_off_thread(&self.parts.project_dir).await?;
+    async fn settled_changes(
+        &mut self,
+        latest: Option<Snapshot>,
+    ) -> Option<Vec<(PathBuf, Change)>> {
+        let mut latest = latest?;
         if latest == self.snapshot {
             return None;
         }
@@ -275,14 +429,23 @@ impl DevReloader {
 
     async fn apply(&mut self, plan: ReloadPlan) {
         let mut langs = plan.langs;
-        if plan.engine {
-            match self.swap_engine().await {
-                Ok(fresh) => langs.retain(|lang, _| !fresh.contains(lang)),
-                Err(err) => eprintln!(
+        let outcome = if plan.engine {
+            Some(self.swap_engine().await)
+        } else if plan.workflows.is_empty() {
+            None
+        } else {
+            Some(self.swap_workflows(&plan.workflows).await)
+        };
+        match outcome {
+            Some(Ok(fresh)) => langs.retain(|lang, _| !fresh.contains(lang)),
+            Some(Err(err)) => {
+                self.generation = None;
+                eprintln!(
                     "blok: reload failed, still serving the previous version\nerror [{}]: {}",
                     err.code, err.message
-                ),
+                );
             }
+            None => {}
         }
         for (lang, changed) in langs {
             let started = Instant::now();
@@ -306,8 +469,9 @@ impl DevReloader {
             Some(next) => warm_fresh(next, self.workers.polyglot.as_deref()).await,
             None => BTreeSet::new(),
         };
-        let workflows = bundle.workflows.len();
+        let workflows = bundle.generation.workflows.len();
         self.workers.polyglot.clone_from(&bundle.polyglot);
+        self.generation = Some(bundle.generation);
         self.router.replace(bundle.server.into_router());
         eprintln!(
             "blok: reloaded {workflows} workflow(s) ({} ms)",
@@ -315,6 +479,39 @@ impl DevReloader {
         );
         Ok(fresh.into_iter().map(WorkerLang::Poly).collect())
     }
+
+    /// Reloads only the edited workflow files on the current generation and swaps the HTTP
+    /// surface; the whole engine when there is none or the settings changed since it was built.
+    async fn swap_workflows(
+        &mut self,
+        edits: &[WorkflowEdit],
+    ) -> Result<BTreeSet<WorkerLang>, BlokError> {
+        let settings = Settings::read(&self.parts.project_dir);
+        let Some(current) = self
+            .generation
+            .take()
+            .filter(|g| g.same_settings(&settings))
+        else {
+            return self.swap_engine().await;
+        };
+        let started = Instant::now();
+        let project = BlokProjectConfig::load(&self.parts.project_dir)?;
+        let next = current.edited(edits)?;
+        let bundle = serve_generation(&self.parts, &project, next, None)?;
+        self.generation = Some(bundle.generation);
+        self.router.replace(bundle.server.into_router());
+        eprintln!(
+            "blok: reloaded {} edited workflow file(s) ({} ms)",
+            edits.len(),
+            started.elapsed().as_millis()
+        );
+        Ok(BTreeSet::new())
+    }
+}
+
+/// How long to wait before the next full scan, given what the last one took.
+fn full_scan_gap(last_scan: Duration) -> Duration {
+    (last_scan * SCAN_SPACING).clamp(POLL, MAX_FULL_SCAN_GAP)
 }
 
 async fn scan_off_thread(project_dir: &Path) -> Option<Snapshot> {
@@ -412,12 +609,30 @@ mod tests {
             &[(dir.join("nodes/v1/a/a.contract.json"), Change::Modified)],
         );
         assert!(contract.engine && contract.langs.is_empty());
-        let workflow = plan(dir, &[(dir.join("workflows/v1/w/w.json"), Change::Added)]);
-        assert!(workflow.engine);
-        let rust = plan(dir, &[(dir.join("workflows/v1/w/w.rs"), Change::Modified)]);
-        assert!(rust.engine && rust.langs.is_empty(), "{rust:?}");
-        let ts = plan(dir, &[(dir.join("workflows/v1/w/w.ts"), Change::Modified)]);
-        assert!(ts.engine && ts.langs.is_empty(), "{ts:?}");
+        // A workflow file reloads only itself (BLOK-181), whatever language it is written in.
+        let json_wf = dir.join("workflows/v1/w/w.json");
+        let workflow = plan(dir, &[(json_wf.clone(), Change::Added)]);
+        assert!(
+            !workflow.engine && workflow.langs.is_empty(),
+            "{workflow:?}"
+        );
+        assert_eq!(workflow.workflows, [WorkflowEdit::Written(json_wf.clone())]);
+        let gone = plan(dir, &[(json_wf.clone(), Change::Removed)]);
+        assert_eq!(gone.workflows, [WorkflowEdit::Removed(json_wf)]);
+        for file in ["workflows/v1/w/w.rs", "workflows/v1/w/w.ts"] {
+            let edit = plan(dir, &[(dir.join(file), Change::Modified)]);
+            assert!(!edit.engine && edit.langs.is_empty(), "{edit:?}");
+            assert_eq!(edit.workflows.len(), 1, "{edit:?}");
+        }
+        // With a contract in the batch, the whole engine is rebuilt.
+        let both = plan(
+            dir,
+            &[
+                (dir.join("workflows/v1/w/w.json"), Change::Modified),
+                (dir.join("nodes/v1/a/a.contract.json"), Change::Modified),
+            ],
+        );
+        assert!(both.engine, "{both:?}");
         let removed = plan(dir, &[(go, Change::Removed)]);
         assert!(removed.engine);
         assert_eq!(
@@ -452,6 +667,80 @@ mod tests {
                 (dir.join("workflows/v1/w/w.json"), Change::Removed),
             ]
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn data_files_are_watched_and_rebuild_the_engine() {
+        let dir = std::env::temp_dir().join(format!("blok-dev-data-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        touch(&dir.join("queries/sales/top.sql"), "SELECT 1");
+        touch(&dir.join("templates/emails/hi.html"), "<p>hi</p>");
+        touch(&dir.join("schemas/order.json"), "{}");
+        touch(&dir.join("templates/.hi.html.swp"), "x");
+        let found: Vec<PathBuf> = scan(&dir).into_keys().collect();
+        assert_eq!(
+            found,
+            [
+                dir.join("queries/sales/top.sql"),
+                dir.join("schemas/order.json"),
+                dir.join("templates/emails/hi.html"),
+            ]
+        );
+        for path in found {
+            let edit = plan(&dir, &[(path.clone(), Change::Modified)]);
+            assert!(edit.engine && edit.langs.is_empty(), "{path:?}: {edit:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn file_events_wake_the_watcher_on_an_edit() {
+        let dir = std::env::temp_dir().join(format!("blok-dev-events-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("nodes/v1/greet")).unwrap();
+        let Some(events) = file_events(&dir) else {
+            return; // a platform without file events polls instead
+        };
+        touch(
+            &dir.join("nodes/v1/greet/greet.mjs"),
+            "export default () => ({});",
+        );
+        let woken = tokio::time::timeout(Duration::from_secs(5), events.wake.notified()).await;
+        assert!(woken.is_ok(), "no file event within 5 s");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_slow_scan_runs_less_often_but_at_least_every_two_seconds() {
+        assert_eq!(full_scan_gap(Duration::from_millis(2)), POLL);
+        assert_eq!(
+            full_scan_gap(Duration::from_millis(10)),
+            Duration::from_millis(500)
+        );
+        assert_eq!(full_scan_gap(Duration::from_secs(1)), MAX_FULL_SCAN_GAP);
+    }
+
+    #[test]
+    fn a_file_edited_last_is_seen_without_a_full_scan() {
+        let dir = std::env::temp_dir().join(format!("blok-dev-hot-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let wf = dir.join("workflows/v1/w/w.json");
+        touch(&wf, "{}");
+        let mut hot = HotFiles::default();
+        hot.remember(&[(wf.clone(), Change::Added)]);
+        let snapshot = scan(&dir);
+        assert!(!hot.changed(&snapshot));
+        touch(&wf, "{ \"name\": \"w\" }");
+        assert!(hot.changed(&snapshot));
+        hot.remember(&[(wf.clone(), Change::Removed)]);
+        assert!(!hot.changed(&snapshot));
+        let many: Vec<_> = (0..40)
+            .map(|i| (dir.join(format!("nodes/{i}.mjs")), Change::Modified))
+            .collect();
+        hot.remember(&many);
+        assert_eq!(hot.0.len(), HOT_FILES);
+        assert_eq!(hot.0[0], dir.join("nodes/39.mjs"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

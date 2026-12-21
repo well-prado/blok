@@ -21,6 +21,9 @@ const MAX_REDIRECTS: usize = 10;
 pub struct ReqwestHttpClient {
     client: reqwest::Client,
     guard: Option<OutboundGuard>,
+    /// An `HTTP(S)_PROXY` or `ALL_PROXY` sends the calls: the proxy resolves each name, so the
+    /// guard resolves it here first and follows redirects itself, hop by hop (BLOK-175).
+    proxied: bool,
 }
 
 impl ReqwestHttpClient {
@@ -32,16 +35,24 @@ impl ReqwestHttpClient {
     /// A client that refuses loopback, private, link-local and metadata addresses, in the URL,
     /// in what DNS answers and on every redirect, except for the hosts `guard` trusts.
     pub fn guarded(guard: OutboundGuard) -> Self {
+        Self::guarded_with(guard, proxy_configured(|name| std::env::var(name).ok()))
+    }
+
+    fn guarded_with(guard: OutboundGuard, proxied: bool) -> Self {
         let hop_guard = guard.clone();
-        let redirects = reqwest::redirect::Policy::custom(move |attempt| {
-            if attempt.previous().len() >= MAX_REDIRECTS {
-                return attempt.error("too many redirects");
-            }
-            match hop_guard.refuse_url(attempt.url()) {
-                Some(why) => attempt.error(why),
-                None => attempt.follow(),
-            }
-        });
+        let redirects = if proxied {
+            reqwest::redirect::Policy::none()
+        } else {
+            reqwest::redirect::Policy::custom(move |attempt| {
+                if attempt.previous().len() >= MAX_REDIRECTS {
+                    return attempt.error("too many redirects");
+                }
+                match hop_guard.refuse_url(attempt.url()) {
+                    Some(why) => attempt.error(why),
+                    None => attempt.follow(),
+                }
+            })
+        };
         let client = reqwest::Client::builder()
             .redirect(redirects)
             .dns_resolver(Arc::new(GuardedResolver {
@@ -52,8 +63,109 @@ impl ReqwestHttpClient {
         Self {
             client,
             guard: Some(guard),
+            proxied,
         }
     }
+
+    /// Refuses `url` when its host is internal: as written, and, behind a proxy, as DNS answers
+    /// it here (the proxy would resolve it out of the guard's sight).
+    async fn refuse(&self, url: &reqwest::Url) -> Option<String> {
+        let guard = self.guard.as_ref()?;
+        if let Some(why) = guard.refuse_url(url) {
+            return Some(why);
+        }
+        if self.proxied {
+            return guard.refuse_by_dns(url).await;
+        }
+        None
+    }
+
+    fn request(
+        &self,
+        method: reqwest::Method,
+        url: reqwest::Url,
+        call: &HttpCall,
+    ) -> RequestBuilder {
+        let mut req = self
+            .client
+            .request(method, url)
+            .timeout(Duration::from_millis(call.timeout_ms));
+        for (name, value) in &call.headers {
+            req = req.header(name, value);
+        }
+        req
+    }
+
+    /// Behind a proxy, a guarded call follows redirects here, checking each hop's name as DNS
+    /// answers it, as reqwest would: 303 (and 301/302 after a POST) turns into a GET without its
+    /// body, and a hop to another host drops the credentials.
+    async fn send_hops(
+        &self,
+        method: reqwest::Method,
+        mut url: reqwest::Url,
+        call: &HttpCall,
+    ) -> Result<reqwest::Response, HttpFault> {
+        let (mut method, mut body, mut call) = (method, call.body.clone(), call.clone());
+        for _ in 0..=MAX_REDIRECTS {
+            if let Some(why) = self.refuse(&url).await {
+                return Err(HttpFault::Refused(why));
+            }
+            let mut req = self.request(method.clone(), url.clone(), &call);
+            if let Some(body) = &body {
+                req = req.body(body.clone());
+            }
+            let res = req.send().await.map_err(|e| fault(&e))?;
+            let Some(next) = redirect_to(&res, &url) else {
+                return Ok(res);
+            };
+            let status = res.status().as_u16();
+            if status == 303 || (matches!(status, 301 | 302) && method == reqwest::Method::POST) {
+                (method, body) = (reqwest::Method::GET, None);
+            }
+            if next.host_str() != url.host_str()
+                || next.port_or_known_default() != url.port_or_known_default()
+            {
+                call.headers.retain(|(name, _)| !is_credential(name));
+            }
+            url = next;
+        }
+        Err(HttpFault::NotSent("too many redirects".to_owned()))
+    }
+}
+
+type RequestBuilder = reqwest::RequestBuilder;
+
+/// Whether the environment names a proxy reqwest sends through (it reads these names itself).
+fn proxy_configured(var: impl Fn(&str) -> Option<String>) -> bool {
+    [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ]
+    .iter()
+    .any(|name| var(name).is_some_and(|v| !v.trim().is_empty()))
+}
+
+/// The next hop of a redirect answer, resolved against `url`.
+fn redirect_to(res: &reqwest::Response, url: &reqwest::Url) -> Option<reqwest::Url> {
+    if !res.status().is_redirection() {
+        return None;
+    }
+    let location = res
+        .headers()
+        .get(reqwest::header::LOCATION)?
+        .to_str()
+        .ok()?;
+    url.join(location).ok()
+}
+
+fn is_credential(name: &str) -> bool {
+    ["authorization", "cookie", "proxy-authorization"]
+        .iter()
+        .any(|c| name.eq_ignore_ascii_case(c))
 }
 
 #[async_trait]
@@ -61,55 +173,57 @@ impl HttpClient for ReqwestHttpClient {
     async fn send(&self, call: HttpCall) -> Result<HttpReply, HttpFault> {
         let method = reqwest::Method::from_bytes(call.method.as_bytes())
             .map_err(|e| HttpFault::NotSent(e.to_string()))?;
-        if let (Some(guard), Ok(url)) = (&self.guard, reqwest::Url::parse(&call.url))
-            && let Some(why) = guard.refuse_url(&url)
-        {
-            return Err(HttpFault::Refused(why));
-        }
-        let mut req = self
-            .client
-            .request(method, &call.url)
-            .timeout(Duration::from_millis(call.timeout_ms));
+        let mut url =
+            reqwest::Url::parse(&call.url).map_err(|e| HttpFault::NotSent(e.to_string()))?;
         if !call.query.is_empty() {
-            req = req.query(&call.query);
+            url.query_pairs_mut().extend_pairs(&call.query);
         }
-        for (name, value) in &call.headers {
-            req = req.header(name, value);
-        }
-        if let Some(body) = call.body {
-            req = req.body(body);
-        }
-        let mut res = req.send().await.map_err(|e| fault(&e))?;
-        let status = res.status().as_u16();
-        let headers = res
-            .headers()
-            .iter()
-            .map(|(k, v)| {
-                (
-                    k.as_str().to_owned(),
-                    String::from_utf8_lossy(v.as_bytes()).into_owned(),
-                )
-            })
-            .collect();
-        let mut body = Vec::new();
-        while let Some(chunk) = res
-            .chunk()
-            .await
-            .map_err(|e| HttpFault::Lost(e.to_string()))?
-        {
-            if body.len() + chunk.len() > MAX_BODY_BYTES {
-                return Err(HttpFault::Lost(format!(
-                    "response body over {MAX_BODY_BYTES} bytes"
-                )));
+        let res = if self.guard.is_some() && self.proxied {
+            self.send_hops(method, url, &call).await?
+        } else {
+            if let Some(why) = self.refuse(&url).await {
+                return Err(HttpFault::Refused(why));
             }
-            body.extend_from_slice(&chunk);
-        }
-        Ok(HttpReply {
-            status,
-            headers,
-            body,
-        })
+            let mut req = self.request(method, url, &call);
+            if let Some(body) = call.body {
+                req = req.body(body);
+            }
+            req.send().await.map_err(|e| fault(&e))?
+        };
+        read(res).await
     }
+}
+
+async fn read(mut res: reqwest::Response) -> Result<HttpReply, HttpFault> {
+    let status = res.status().as_u16();
+    let headers = res
+        .headers()
+        .iter()
+        .map(|(k, v)| {
+            (
+                k.as_str().to_owned(),
+                String::from_utf8_lossy(v.as_bytes()).into_owned(),
+            )
+        })
+        .collect();
+    let mut body = Vec::new();
+    while let Some(chunk) = res
+        .chunk()
+        .await
+        .map_err(|e| HttpFault::Lost(e.to_string()))?
+    {
+        if body.len() + chunk.len() > MAX_BODY_BYTES {
+            return Err(HttpFault::Lost(format!(
+                "response body over {MAX_BODY_BYTES} bytes"
+            )));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(HttpReply {
+        status,
+        headers,
+        body,
+    })
 }
 
 /// A request that failed to build or to connect never reached the receiver; any later failure
@@ -138,4 +252,45 @@ fn chain(e: &dyn std::error::Error) -> String {
         source = inner.source();
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_proxy_in_the_environment_is_seen() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .map(|(_, v)| (*v).to_owned())
+            }
+        };
+        assert!(proxy_configured(env(&[(
+            "HTTPS_PROXY",
+            "http://proxy:3128"
+        )])));
+        assert!(proxy_configured(env(&[("all_proxy", "socks5://p:1080")])));
+        assert!(!proxy_configured(env(&[("HTTPS_PROXY", " ")])));
+        assert!(!proxy_configured(env(&[("NO_PROXY", "localhost")])));
+    }
+
+    /// BLOK-175: behind a proxy, a guarded call to a name that resolves inside is refused here,
+    /// before the proxy resolves it out of the guard's sight.
+    #[tokio::test]
+    async fn behind_a_proxy_a_name_resolving_inside_is_refused() {
+        let client = ReqwestHttpClient::guarded_with(OutboundGuard::default(), true);
+        let call = HttpCall {
+            method: "GET".to_owned(),
+            url: "http://localhost:9/metadata".to_owned(),
+            query: vec![],
+            headers: vec![],
+            body: None,
+            timeout_ms: 1_000,
+        };
+        let refused = client.send(call).await;
+        assert!(matches!(refused, Err(HttpFault::Refused(_))), "{refused:?}");
+    }
 }

@@ -1,0 +1,135 @@
+{
+  "node": "auth/totp-challenge@1",
+  "setup": [
+    {
+      "sql": "INSERT INTO blok_auth_totp (user_id, secret, created_at) VALUES ('usr_ana', 'JBSWY3DPEHPK3PXP', 1)"
+    }
+  ],
+  "cases": [
+    {
+      "name": "a wrong code answers invalid_totp and confirms nothing",
+      "input": {
+        "userId": "usr_ana",
+        "code": "12345x"
+      },
+      "expect": {
+        "error": "invalid_totp",
+        "sql": [
+          {
+            "sql": "SELECT confirmed_at, last_step FROM blok_auth_totp WHERE user_id = 'usr_ana'",
+            "rows": [
+              {
+                "confirmed_at": null,
+                "last_step": null
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a user without TOTP answers totp_not_enrolled",
+      "input": {
+        "userId": "usr_bob",
+        "code": "123456"
+      },
+      "expect": {
+        "error": "totp_not_enrolled"
+      }
+    },
+    {
+      "name": "a code five steps away answers invalid_totp",
+      "input": {
+        "userId": "usr_ana",
+        "code": "058036"
+      },
+      "expect": {
+        "error": "invalid_totp"
+      }
+    },
+    {
+      "name": "the code of now confirms the enrollment",
+      "input": {
+        "userId": "usr_ana",
+        "code": "260025"
+      },
+      "expect": {
+        "output": {
+          "userId": "usr_ana",
+          "enabled": true,
+          "confirmedNow": true
+        },
+        "sql": [
+          {
+            "sql": "SELECT confirmed_at, last_step FROM blok_auth_totp WHERE user_id = 'usr_ana'",
+            "rows": [
+              {
+                "confirmed_at": 1767225600,
+                "last_step": 58907520
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "the same code again answers invalid_totp",
+      "input": {
+        "userId": "usr_ana",
+        "code": "260025"
+      },
+      "expect": {
+        "error": "invalid_totp"
+      }
+    },
+    {
+      "name": "the code of the step before, now older than the last one used, answers invalid_totp",
+      "input": {
+        "userId": "usr_ana",
+        "code": "849280"
+      },
+      "expect": {
+        "error": "invalid_totp"
+      }
+    },
+    {
+      "name": "the next step's code still works, once, and confirms nothing new",
+      "input": {
+        "userId": "usr_ana",
+        "code": "307890"
+      },
+      "expect": {
+        "output": {
+          "confirmedNow": false
+        }
+      }
+    }
+  ],
+  "now": "2026-01-01T00:00:00Z",
+  "generate": {
+    "description": "Property inputs at the file's now (2026-01-01T00:00:00Z, step 58907520) for the seeded secret: the codes of the step before, the step and the step after, one five steps later, and a malformed one; an enrolled user and one without TOTP.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "userId",
+      "code"
+    ],
+    "properties": {
+      "userId": {
+        "enum": [
+          "usr_ana",
+          "usr_bob"
+        ]
+      },
+      "code": {
+        "enum": [
+          "849280",
+          "260025",
+          "307890",
+          "058036",
+          "12345x"
+        ]
+      }
+    }
+  }
+}

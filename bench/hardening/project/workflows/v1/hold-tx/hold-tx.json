@@ -1,0 +1,13 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "Hold in a transaction",
+  "version": "1.0.0",
+  "description": "The slow handler inside a transaction block: the block keeps its connection for the whole wait.",
+  "trigger": { "http": { "method": "POST", "path": "/hold-tx" } },
+  "steps": [
+    { "transaction": "tx", "steps": [
+      { "name": "a", "node": "perf/hold@1", "inputs": { "id": "${request.body.id}-a", "ms": "${request.body.ms}" } }
+    ] }
+  ],
+  "result": { "a": "${a.found}" }
+}

@@ -1,0 +1,15 @@
+{
+  "id": "demo/greet@1",
+  "description": "Greets a caller by name.",
+  "input": {
+    "type": "object",
+    "properties": { "name": { "type": "string" } },
+    "required": ["name"]
+  },
+  "output": {
+    "type": "object",
+    "properties": { "greeting": { "type": "string" } },
+    "required": ["greeting"],
+    "additionalProperties": false
+  }
+}

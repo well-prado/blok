@@ -48,36 +48,5 @@ fn run(input: &Value, _call: &Call<'_>) -> Result<Value, BlokError> {
 }
 
 pub(crate) fn check(email: &str) -> Result<&str, &'static str> {
-    if email.is_empty() {
-        return Err("empty");
-    }
-    if email.len() > 254 {
-        return Err("too_long");
-    }
-    let (local, domain) = email.rsplit_once('@').ok_or("no_at")?;
-    let local_char = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+/=?^_`{|}~.-".contains(c);
-    if local.is_empty()
-        || local.len() > 64
-        || !local.chars().all(local_char)
-        || local.starts_with('.')
-        || local.ends_with('.')
-        || local.contains("..")
-    {
-        return Err("local_part");
-    }
-    let labels: Vec<&str> = domain.split('.').collect();
-    let label_ok = |l: &&str| {
-        !l.is_empty()
-            && l.len() <= 63
-            && !l.starts_with('-')
-            && !l.ends_with('-')
-            && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-    };
-    let tld_ok = labels
-        .last()
-        .is_some_and(|t| t.len() >= 2 && t.chars().all(|c| c.is_ascii_alphabetic()));
-    if labels.len() < 2 || !labels.iter().all(label_ok) || !tld_ok {
-        return Err("domain");
-    }
-    Ok(domain)
+    blok_domain::schema_format::email(email)
 }

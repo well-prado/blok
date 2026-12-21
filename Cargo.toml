@@ -19,13 +19,16 @@ members = [
     "crates/blok-vm",
     "crates/blok-macros",
     "crates/blok-lower",
+    "crates/blok-router",
     "crates/blok",
     "crates/blok-cloud-core",
     "crates/blok-agent",
 ]
+# Third-party crates patched in place (see crates/vendor/README.md); not ours to lint.
+exclude = ["crates/vendor/sqlx-sqlite"]
 
 [workspace.package]
-version = "3.0.0-beta.10"
+version = "3.0.0-beta.11"
 edition = "2024"
 rust-version = "1.95"
 license = "Apache-2.0"
@@ -33,23 +36,23 @@ repository = "https://github.com/deskree-inc/blok"
 
 [workspace.dependencies]
 # Internal crates (Clean Architecture rings)
-blok-domain = { path = "crates/blok-domain", version = "3.0.0-beta.10" }
-blok-engine = { path = "crates/blok-engine", version = "3.0.0-beta.10" }
-blok-http = { path = "crates/blok-http", version = "3.0.0-beta.10" }
-blok-proto = { path = "crates/blok-proto", version = "3.0.0-beta.10" }
-blok-runtime-wasm = { path = "crates/blok-runtime-wasm", version = "3.0.0-beta.10" }
-blok-runtime-grpc = { path = "crates/blok-runtime-grpc", version = "3.0.0-beta.10" }
-blok-store-memory = { path = "crates/blok-store-memory", version = "3.0.0-beta.10" }
-blok-store-sql = { path = "crates/blok-store-sql", version = "3.0.0-beta.10" }
-blok-triggers = { path = "crates/blok-triggers", version = "3.0.0-beta.10" }
-blok-server = { path = "crates/blok-server", version = "3.0.0-beta.10" }
-blok-ffi = { path = "crates/blok-ffi", version = "3.0.0-beta.10" }
-blok-registry = { path = "crates/blok-registry", version = "3.0.0-beta.10" }
-blok-macros = { path = "crates/blok-macros", version = "3.0.0-beta.10" }
-blok-lower = { path = "crates/blok-lower", version = "3.0.0-beta.10" }
-blok = { path = "crates/blok", version = "3.0.0-beta.10" }
-blok-cloud-core = { path = "crates/blok-cloud-core", version = "3.0.0-beta.10" }
-blok-agent = { path = "crates/blok-agent", version = "3.0.0-beta.10" }
+blok-domain = { path = "crates/blok-domain", version = "3.0.0-beta.11" }
+blok-engine = { path = "crates/blok-engine", version = "3.0.0-beta.11" }
+blok-http = { path = "crates/blok-http", version = "3.0.0-beta.11" }
+blok-proto = { path = "crates/blok-proto", version = "3.0.0-beta.11" }
+blok-runtime-wasm = { path = "crates/blok-runtime-wasm", version = "3.0.0-beta.11" }
+blok-runtime-grpc = { path = "crates/blok-runtime-grpc", version = "3.0.0-beta.11" }
+blok-store-memory = { path = "crates/blok-store-memory", version = "3.0.0-beta.11" }
+blok-store-sql = { path = "crates/blok-store-sql", version = "3.0.0-beta.11" }
+blok-triggers = { path = "crates/blok-triggers", version = "3.0.0-beta.11" }
+blok-server = { path = "crates/blok-server", version = "3.0.0-beta.11" }
+blok-ffi = { path = "crates/blok-ffi", version = "3.0.0-beta.11" }
+blok-registry = { path = "crates/blok-registry", version = "3.0.0-beta.11" }
+blok-macros = { path = "crates/blok-macros", version = "3.0.0-beta.11" }
+blok-lower = { path = "crates/blok-lower", version = "3.0.0-beta.11" }
+blok = { path = "crates/blok", version = "3.0.0-beta.11" }
+blok-cloud-core = { path = "crates/blok-cloud-core", version = "3.0.0-beta.11" }
+blok-agent = { path = "crates/blok-agent", version = "3.0.0-beta.11" }
 clap = { version = "4", features = ["derive"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 napi = { version = "2", default-features = false, features = ["napi8", "async", "tokio_rt", "serde-json"] }
@@ -120,9 +123,12 @@ hyper-util = { version = "0.1", features = ["tokio", "service"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring", "pem"] }
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 nix = { version = "0.32", default-features = false, features = ["signal", "fs"] }
+# Native file events (inotify, FSEvents, kqueue, ReadDirectoryChangesW) for `blokctl dev` hot reload.
+notify = { version = "9.0.1", default-features = false, features = ["macos_fsevent"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 missing_debug_implementations = "warn"
 
 [workspace.lints.clippy]
@@ -147,3 +153,8 @@ lto = "thin"
 codegen-units = 1
 strip = "symbols"
 opt-level = 3
+
+# sqlx's `Any` driver refuses SQLite columns declared BOOLEAN, DATE, TIME, DATETIME or TIMESTAMP
+# after the statement ran (BLOK-71): crates/vendor/sqlx-sqlite is 0.9.1 with that mapping fixed.
+[patch.crates-io]
+sqlx-sqlite = { path = "crates/vendor/sqlx-sqlite" }

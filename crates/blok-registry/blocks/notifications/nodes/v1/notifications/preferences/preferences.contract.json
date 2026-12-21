@@ -1,0 +1,201 @@
+{
+  "id": "notifications/preferences@1",
+  "description": "Reads the notification preferences of one user, or the app's defaults when userId is null ({{ADAPTER}} adapter); with `set`, first writes those choices in one transaction. A choice is per type (\"*\": every type) and channel; enabled true opts in, false opts out, null removes the choice so the next level decides again (the user's type, the user's \"*\", the app's type, the app's \"*\", then the block's: in_app and email on; sms, push and chat off). Answers the choices stored for that scope and, for \"*\" plus every type in `types` or in the choices, what each channel resolves to and which level decided it (user, default, builtin): what notifications/send@1 would use.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "userId": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "minLength": 1,
+        "maxLength": 200
+      },
+      "types": {
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "maxItems": 50
+      },
+      "set": {
+        "type": [
+          "array",
+          "null"
+        ],
+        "maxItems": 100,
+        "items": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "channel": {
+              "type": "string",
+              "enum": [
+                "in_app",
+                "email",
+                "sms",
+                "push",
+                "chat"
+              ]
+            },
+            "enabled": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "channel",
+            "enabled"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "userId": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "choices": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string"
+            },
+            "channel": {
+              "type": "string",
+              "enum": [
+                "in_app",
+                "email",
+                "sms",
+                "push",
+                "chat"
+              ]
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "updatedAt": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "channel",
+            "enabled",
+            "updatedAt"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "effective": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string"
+            },
+            "channel": {
+              "type": "string",
+              "enum": [
+                "in_app",
+                "email",
+                "sms",
+                "push",
+                "chat"
+              ]
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "user",
+                "default",
+                "builtin"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "channel",
+            "enabled",
+            "source"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "required": [
+      "userId",
+      "choices",
+      "effective"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_input"
+  ],
+  "errorMeanings": {
+    "invalid_input": "userId is blank or \"*\", or a choice has a blank type."
+  },
+  "effects": [
+    "db"
+  ],
+  "uses": {
+    "modules": [
+      "notifications/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "db/query@1",
+      "db/write@1",
+      "flags/evaluate@1"
+    ],
+    "why": "Writes and removes choices in one transaction and answers each channel resolved through the same four levels notifications/send@1 uses (notifications/lib@1), which separate query and write steps would have to repeat in every workflow."
+  },
+  "properties": [
+    {
+      "name": "every type answered has all five channels",
+      "holds": "len(output.effective) % 5 == 0 && count(output.effective, it.type == \"*\") == 5"
+    },
+    {
+      "name": "every stored choice is answered",
+      "holds": "len(output.choices) <= len(output.effective)"
+    },
+    {
+      "name": "the app's defaults are never a user's choice",
+      "when": "input.userId == null",
+      "holds": "output.userId == null && all(output.effective, it.source != \"user\")"
+    },
+    {
+      "name": "a user's answer is for that user",
+      "when": "input.userId != null",
+      "holds": "output.userId == input.userId"
+    }
+  ]
+}

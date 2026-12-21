@@ -1,0 +1,88 @@
+name: Deploy Image E2E
+
+# Builds the image `blokctl deploy init` writes for an app with one node per language (13),
+# starts it against Postgres and calls every route (scripts/deploy-image-e2e/run.sh, BLOK-89).
+# BLOK Cloud builds apps with this Dockerfile, so a broken build stage or a run-time library
+# missing from the final image shows here first.
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  pull_request:
+    paths:
+      - "crates/blok-cli/src/commands/deploy.rs"
+      - "crates/blok-cli/src/commands/build.rs"
+      - "crates/blok-cli/src/commands/deps.rs"
+      - "crates/blok-triggers/src/polyglot/**"
+      - "scripts/deploy-image-e2e/**"
+      - ".github/workflows/deploy-image-e2e.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-image-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    name: Build and serve every language
+    # The script puts a blokctl built here into the build stages' images: its glibc (2.39)
+    # must be no newer than theirs (Debian trixie 2.41, Ubuntu 24.04 2.39).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      # The toolchain images (Swift, .NET SDK, JDK, Rust, Go, Dart) and their layers need
+      # about 25 GB; the runner starts with about 14 GB free.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune -af
+          df -h /
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Packages `blokctl deps lock` downloads (ADR 0042), kept between runs: Maven Central
+      # answers bursts from shared runners with HTTP 429.
+      - uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/blok/deps
+          key: blok-deps-image-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: blok-deps-image-${{ runner.os }}-
+      # `blokctl deps lock` resolves the test app's packages on the runner: Go, Rust, Elixir, C# (.NET SDK
+      # installed again after the disk cleanup), Dart and Swift (the runner image's own).
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      # ... and its Ruby gems (Bundler) and PHP packages (Composer).
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          coverage: none
+          tools: composer
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "28"
+          elixir-version: "1.19"
+      - uses: actions/setup-dotnet@v4
+        # Outside /usr/share/dotnet, which the disk cleanup removed and the runner user cannot recreate.
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          dotnet-version: '10.0.x'
+      - uses: dart-lang/setup-dart@v1
+      - name: Swift on the runner
+        run: swift --version
+      - name: Build blokctl
+        run: cargo build --release --locked -p blok-cli --bin blokctl
+      - name: Build the deploy image and call one route per language
+        run: scripts/deploy-image-e2e/run.sh
+      - uses: actions/cache/save@v6
+        if: always()
+        with:
+          path: ~/.cache/blok/deps
+          key: blok-deps-image-${{ runner.os }}-${{ github.run_id }}

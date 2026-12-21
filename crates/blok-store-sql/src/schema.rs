@@ -12,6 +12,8 @@ pub struct Migration {
     pub version: i64,
     pub name: &'static str,
     pub statements: &'static [&'static str],
+    /// Run after `statements` on Postgres only (triggers and functions SQLite has no form of).
+    pub postgres: &'static [&'static str],
 }
 
 /// The control table's scope for the tables this crate owns; apps use their own name (BETA-15).
@@ -30,6 +32,7 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
         version: 1,
         name: "initial",
         statements: INITIAL,
+        postgres: &[],
     },
     Migration {
         version: 2,
@@ -43,6 +46,7 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
             )",
             "ALTER TABLE blok_runs ADD COLUMN plan_hash TEXT",
         ],
+        postgres: &[],
     },
     Migration {
         version: 3,
@@ -58,6 +62,7 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
             "CREATE INDEX blok_runs_claimable ON blok_runs (next_at_ms)
              WHERE status IN ('running', 'waiting')",
         ],
+        postgres: &[],
     },
     Migration {
         version: 4,
@@ -76,6 +81,7 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
             "ALTER TABLE blok_run_steps ADD COLUMN generation BIGINT",
             "ALTER TABLE blok_run_steps ADD COLUMN at_ms BIGINT",
         ],
+        postgres: &[],
     },
     Migration {
         version: 5,
@@ -95,6 +101,7 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
                 PRIMARY KEY (run_id, dedupe_key)
             )",
         ],
+        postgres: &[],
     },
     Migration {
         version: 6,
@@ -110,6 +117,7 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
             "CREATE INDEX blok_workflow_plans_age
                 ON blok_workflow_plans (workflow_id, created_at_ms)",
         ],
+        postgres: &[],
     },
     Migration {
         version: 7,
@@ -118,12 +126,117 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
             // A job `queue/enqueue@1` put off (`delay`, `runAt`) is not claimed before then.
             "ALTER TABLE blok_dispatch ADD COLUMN run_after_ms BIGINT",
         ],
+        postgres: &[],
     },
     Migration {
         version: 8,
         name: "concurrency_nodes",
         statements: CONCURRENCY,
+        postgres: &[],
     },
+    Migration {
+        version: 9,
+        name: "wake_notify",
+        statements: &[],
+        postgres: WAKE_NOTIFY,
+    },
+    Migration {
+        version: 10,
+        name: "queue_model_2",
+        statements: QUEUE_MODEL_2,
+        postgres: &[],
+    },
+    Migration {
+        version: 11,
+        name: "child_runs",
+        // CLOUD-33: the run a `run/start@1` step started, and runs queued on a busy key.
+        statements: &[
+            "ALTER TABLE blok_runs ADD COLUMN parent_run_id TEXT",
+            "CREATE INDEX IF NOT EXISTS blok_runs_queued ON blok_runs (run_key, created_at_ms)
+                WHERE status = 'queued'",
+        ],
+        postgres: &[],
+    },
+    Migration {
+        version: 12,
+        name: "run_deadlines",
+        // CLOUD-34: when a step with a `deadline` is due, and whether it alerted.
+        statements: &[
+            "CREATE TABLE IF NOT EXISTS blok_run_deadlines (
+                run_id TEXT NOT NULL,
+                step_key TEXT NOT NULL,
+                due_at_ms BIGINT NOT NULL,
+                alerted_at_ms BIGINT,
+                PRIMARY KEY (run_id, step_key)
+            )",
+            "CREATE INDEX IF NOT EXISTS blok_run_deadlines_due ON blok_run_deadlines (due_at_ms)
+                WHERE alerted_at_ms IS NULL",
+        ],
+        postgres: &[],
+    },
+    Migration {
+        version: 13,
+        name: "run_abandon",
+        // CLOUD-35: who abandoned a stuck or failed run, why and when.
+        statements: &[
+            "ALTER TABLE blok_runs ADD COLUMN abandon_reason TEXT",
+            "ALTER TABLE blok_runs ADD COLUMN abandoned_by TEXT",
+            "ALTER TABLE blok_runs ADD COLUMN abandoned_at_ms BIGINT",
+            // An `unwinding` run is claimable too, so the claim's index covers it.
+            "DROP INDEX IF EXISTS blok_runs_claimable",
+            "CREATE INDEX blok_runs_claimable ON blok_runs (next_at_ms)
+             WHERE status IN ('running', 'waiting', 'unwinding')",
+        ],
+        postgres: &[],
+    },
+];
+
+/// Version 9 (CLOUD-36): on Postgres, `NOTIFY blok_wake` when a run falls due within a second
+/// with no holder (a signal, a suspension whose time is already past) and when jobs are queued,
+/// so every replica's workers wake at once instead of at their next poll. `NOTIFY` in a
+/// transaction is sent at commit, and Postgres folds identical ones of a transaction into one.
+const WAKE_NOTIFY: &[&str] = &[
+    "CREATE OR REPLACE FUNCTION blok_wake_runs() RETURNS trigger LANGUAGE plpgsql AS $$
+     BEGIN PERFORM pg_notify('blok_wake', 'runs'); RETURN NULL; END $$",
+    "CREATE OR REPLACE FUNCTION blok_wake_queue() RETURNS trigger LANGUAGE plpgsql AS $$
+     BEGIN PERFORM pg_notify('blok_wake', 'queue'); RETURN NULL; END $$",
+    // A database that went back to an older schema (the dispatch table kept) may hold them.
+    "DROP TRIGGER IF EXISTS blok_runs_wake ON blok_runs",
+    "CREATE TRIGGER blok_runs_wake AFTER INSERT OR UPDATE OF next_at_ms ON blok_runs
+     FOR EACH ROW WHEN (NEW.owner IS NULL AND NEW.next_at_ms IS NOT NULL
+         AND NEW.status IN ('running', 'waiting')
+         AND NEW.next_at_ms <= (EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT + 1000)
+     EXECUTE FUNCTION blok_wake_runs()",
+    "DROP TRIGGER IF EXISTS blok_dispatch_wake ON blok_dispatch",
+    "CREATE TRIGGER blok_dispatch_wake AFTER INSERT ON blok_dispatch
+     FOR EACH STATEMENT EXECUTE FUNCTION blok_wake_queue()",
+];
+
+/// Version 10 (ADR 0051): priority, per-message TTL and attempts, the last error, and the dead
+/// letters, all additive, so every `INSERT` written before keeps working. Only a queue whose
+/// trigger sets `deadLetter` reads them.
+const QUEUE_MODEL_2: &[&str] = &[
+    "ALTER TABLE blok_dispatch ADD COLUMN priority BIGINT NOT NULL DEFAULT 0",
+    "ALTER TABLE blok_dispatch ADD COLUMN expires_at_ms BIGINT",
+    "ALTER TABLE blok_dispatch ADD COLUMN max_attempts BIGINT",
+    "ALTER TABLE blok_dispatch ADD COLUMN last_error_json TEXT",
+    // The live work a ranked claim reads, highest priority first.
+    "CREATE INDEX blok_dispatch_ranked
+        ON blok_dispatch (queue, priority DESC, created_at_ms, id)
+        WHERE status <> 'completed'",
+    "CREATE TABLE blok_dispatch_dead (
+        id TEXT PRIMARY KEY,
+        queue TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        attempts BIGINT NOT NULL,
+        created_at_ms BIGINT NOT NULL,
+        priority BIGINT NOT NULL DEFAULT 0,
+        max_attempts BIGINT,
+        last_error_json TEXT,
+        reason TEXT NOT NULL,
+        dead_at_ms BIGINT NOT NULL
+    )",
+    "CREATE INDEX blok_dispatch_dead_queue ON blok_dispatch_dead (queue, dead_at_ms)",
 ];
 
 /// Version 8: the rows of `lock/acquire@1`, `limit/check@1`, `once/claim@1` and `counter/incr@1`

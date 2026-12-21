@@ -1,0 +1,59 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "PrivacyErase",
+  "description": "Erases a subject as the app's privacy map says (delete, anonymize or keep per table, one transaction, a receipt in blok_privacy_requests), then appends privacy.erased to the audit trail with what each table lost, naming the subject only by its SHA-256 (admins only; @blok/privacy, needs @blok/audit). A durable run: if the audit append fails, the retry answers the erasure's first receipt.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/privacy/subjects/:subject/erase",
+      "auth": { "mode": "required", "roles": ["admin"] },
+      "rateLimit": { "limit": 10, "per": "1m" },
+      "errors": { "invalid_input": 400, "missing_identifier": 400, "map_invalid": 500, "erase_conflict": 409, "append_conflict": 409 },
+      "body": {
+        "type": "object",
+        "required": ["reason"],
+        "additionalProperties": false,
+        "properties": {
+          "reason": { "type": "string", "minLength": 1, "maxLength": 500 },
+          "identifiers": { "type": "object", "additionalProperties": { "type": "string", "maxLength": 320 } }
+        }
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "erased",
+      "node": "privacy/erase@1",
+      "inputs": {
+        "subject": "${request.params.subject}",
+        "identifiers": "${request.body.identifiers}",
+        "reason": "${request.body.reason}",
+        "requestedBy": "${auth.subject}"
+      }
+    },
+    {
+      "name": "audited",
+      "node": "audit/append@1",
+      "inputs": {
+        "stream": "privacy",
+        "actor": "${auth.subject}",
+        "action": "privacy.erased",
+        "entityType": "privacy.subject",
+        "entityId": "${erased.subjectHash}",
+        "after": { "tables": "${erased.tables}", "deleted": "${erased.deleted}", "anonymized": "${erased.anonymized}", "retained": "${erased.retained}" },
+        "meta": { "requestId": "${erased.requestId}", "reason": "${request.body.reason}" }
+      }
+    }
+  ],
+  "result": {
+    "requestId": "${erased.requestId}",
+    "subjectHash": "${erased.subjectHash}",
+    "at": "${erased.at}",
+    "tables": "${erased.tables}",
+    "deleted": "${erased.deleted}",
+    "anonymized": "${erased.anonymized}",
+    "retained": "${erased.retained}",
+    "audit": { "stream": "${audited.stream}", "seq": "${audited.seq}", "hash": "${audited.hash}" }
+  }
+}

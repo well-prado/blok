@@ -1,0 +1,41 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "AuthTotpConfirm",
+  "description": "Checks a code from the signed-in user's authenticator app (5 tries per user in 15 minutes; 429 after). The first right code turns two-factor sign-in on and answers ten recovery codes, once (recoveryCodes): each signs in once in place of totpCode.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/auth/totp/confirm",
+      "status": 200,
+      "auth": { "mode": "required" },
+      "rateLimit": { "limit": 10, "per": "1m" },
+      "body": {
+        "type": "object",
+        "properties": { "code": { "type": "string", "minLength": 6, "maxLength": 6 } },
+        "required": ["code"],
+        "additionalProperties": false
+      },
+      "errors": { "invalid_input": 400, "totp_not_enrolled": 409, "invalid_totp": 400, "too_many_attempts": 429 }
+    }
+  },
+  "steps": [
+    {
+      "name": "tries",
+      "node": "limit/check@1",
+      "inputs": { "key": "auth-totp:${auth.subject}", "limit": 5, "windowMs": 900000 }
+    },
+    {
+      "fail": "too_many_attempts",
+      "message": "Too many tries; wait a few minutes.",
+      "if": "${tries.allowed} == false"
+    },
+    {
+      "name": "checked",
+      "node": "auth/totp-challenge@1",
+      "inputs": { "userId": "${auth.subject}", "code": "${request.body.code}" },
+      "connect": { "totp-key": "totp-key" }
+    }
+  ],
+  "result": "${checked}"
+}

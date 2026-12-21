@@ -1,0 +1,368 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "response": {
+      "additionalProperties": false,
+      "description": "Headers and cookies the http route answers with besides \"result\"; values are ${} templates.",
+      "properties": {
+        "cookies": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "properties": {
+              "domain": {
+                "type": "string"
+              },
+              "httpOnly": {
+                "default": true,
+                "type": "boolean"
+              },
+              "maxAge": {
+                "description": "Seconds; 0 deletes the cookie.",
+                "type": "integer"
+              },
+              "path": {
+                "type": "string"
+              },
+              "sameSite": {
+                "default": "Lax",
+                "enum": [
+                  "Strict",
+                  "Lax",
+                  "None"
+                ]
+              },
+              "secure": {
+                "default": true,
+                "type": "boolean"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "value"
+            ],
+            "type": "object"
+          },
+          "type": "object"
+        },
+        "flash": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "One-shot messages for the next page (${} templates), in its page object's flash.",
+          "type": "object"
+        },
+        "headers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Header name to a ${} template. blok.json defaults.response.headers adds the names a route does not set (in any case).",
+          "type": "object"
+        },
+        "page": {
+          "description": "The Inertia page component this route renders (\"Orders/Show\"); \"result\" is its props.",
+          "pattern": "^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$",
+          "type": "string"
+        },
+        "props": {
+          "additionalProperties": false,
+          "description": "deferred and optional props skip the first visit (a step reads ${request.wants.<prop>}); once props ship until the client holds them; merge, prepend, deepMerge and matchOn merge on a partial reload; a scroll prop is { data, previousPage, nextPage, currentPage }.",
+          "properties": {
+            "deepMerge": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "deferred": {
+              "additionalProperties": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "description": "Group (\"default\") to the props the client loads after the first visit.",
+              "type": "object"
+            },
+            "matchOn": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "merge": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "once": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "optional": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "prepend": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "scroll": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "redirect": {
+          "description": "A path on this site to send the browser to instead (\"/orders/${order.id}\"): 302, or 303 after PUT, PATCH or DELETE.",
+          "type": "string"
+        },
+        "share": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Props every page shares (${} templates); the result wins. blok.json inertia.share fills them in.",
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "result": {},
+    "steps": {
+      "items": {
+        "properties": {
+          "connect": {
+            "type": "object"
+          },
+          "inputs": {
+            "type": "object"
+          },
+          "name": {
+            "type": "string"
+          },
+          "node": {
+            "description": "A node, or a workflow of this project (workflows/<name>@1): its steps run in this run, keyed under this step, and its `result` is the step's output.",
+            "enum": [
+              "auth/profile@1",
+              "auth/refresh@1",
+              "auth/verify-credentials@1",
+              "crypto/hash@1",
+              "crypto/hmac-verify@1",
+              "crypto/hmac@1",
+              "crypto/random@1",
+              "data/cursor@1",
+              "data/map@1",
+              "data/page@1",
+              "db/query@1",
+              "db/write@1",
+              "encode/base64@1",
+              "http/request@1",
+              "id/uuid@1",
+              "password/hash@1",
+              "password/verify@1",
+              "queue/enqueue@1",
+              "render/template@1",
+              "run/signal@1",
+              "text/slug@1",
+              "time/add@1",
+              "time/diff@1",
+              "time/format@1",
+              "time/now@1",
+              "url/build@1",
+              "validate/br-document@1",
+              "validate/email@1",
+              "workflows/auth/login@1",
+              "workflows/auth/me@1",
+              "workflows/auth/refresh@1",
+              "workflows/auth/signup@1",
+              "workflows/notes/create@1",
+              "workflows/notes/delete@1",
+              "workflows/notes/get@1",
+              "workflows/notes/list@1",
+              "workflows/notes/update@1"
+            ],
+            "type": "string"
+          },
+          "output": {
+            "description": "What the node returns at this step, narrower than its contract (a query's rows): later steps are checked against it, and the output is validated against it.",
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "trigger": {
+      "properties": {
+        "http": {
+          "additionalProperties": false,
+          "properties": {
+            "accept": {
+              "type": "string"
+            },
+            "auth": {
+              "additionalProperties": false,
+              "properties": {
+                "mode": {
+                  "enum": [
+                    "required",
+                    "optional",
+                    "public"
+                  ]
+                },
+                "roles": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "scopes": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "type": "object"
+            },
+            "errors": {
+              "additionalProperties": {
+                "maximum": 599,
+                "minimum": 100,
+                "type": "integer"
+              },
+              "type": "object"
+            },
+            "idempotency": {
+              "additionalProperties": false,
+              "properties": {
+                "required": {
+                  "type": "boolean"
+                },
+                "ttl": {
+                  "pattern": "^\\s*[0-9]+\\s*(ms|s|m|h|d)\\s*$",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "method": {
+              "enum": [
+                "GET",
+                "POST",
+                "PUT",
+                "PATCH",
+                "DELETE"
+              ]
+            },
+            "path": {
+              "pattern": "^/",
+              "type": "string"
+            },
+            "query": {
+              "description": "The query string's JSON schema, or { \"$ref\": \"../../../schemas/<name>.json\" }: each value becomes the integer, number or boolean its property declares, and a query it refuses answers 400 invalid_request.",
+              "type": "object"
+            },
+            "rateLimit": {
+              "additionalProperties": false,
+              "properties": {
+                "by": {
+                  "enum": [
+                    "subject",
+                    "ip"
+                  ]
+                },
+                "limit": {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "per": {
+                  "pattern": "^\\s*[0-9]+\\s*(ms|s|m|h|d)\\s*$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "limit",
+                "per"
+              ],
+              "type": "object"
+            },
+            "signature": {
+              "additionalProperties": false,
+              "properties": {
+                "encoding": {
+                  "enum": [
+                    "hex",
+                    "base64"
+                  ]
+                },
+                "header": {
+                  "type": "string"
+                },
+                "prefix": {
+                  "type": "string"
+                },
+                "scheme": {
+                  "enum": [
+                    "standard",
+                    "stripe",
+                    "github",
+                    "hmac"
+                  ]
+                },
+                "secret": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "scheme",
+                "secret"
+              ],
+              "type": "object"
+            },
+            "status": {
+              "maximum": 599,
+              "minimum": 100,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "method",
+            "path"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "version": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "steps"
+  ],
+  "title": "Blok Project Workflow Schema",
+  "type": "object"
+}

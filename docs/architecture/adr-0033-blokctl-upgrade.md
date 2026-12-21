@@ -31,7 +31,11 @@ redoing each step by hand, so they drifted several releases behind and missed st
    that in a `### Upgrade` section.
 3. **Ejected code.** Every `@blok/*` block whose files differ from this release's goes through
    `upgrade block`; every connector in `blok.lock` whose catalog version moved goes through
-   `upgrade connector` (one catalog fetch; `--skip-connectors` leaves them).
+   `upgrade connector` (one catalog fetch; `--skip-connectors` leaves them). A file the app
+   deleted or moved is never brought back: when the release changed it, its new version goes
+   to `.blok/upgrade/<path>` and it is reported as a conflict; an edited file whose eject copy
+   (`.blok/blocks-base/`) is missing conflicts as a whole instead of being replaced. A conflict
+   in one block never stops the others (BLOK-38).
 4. **Generated files.** `AGENTS.md`, `CLAUDE.md` and the `deploy init` files are *managed*: when
    `blokctl` writes one it keeps a copy in `.blok/managed-base/<path>`, and `deploy init` keeps
    its flags in `.blok/deploy.json`. The upgrade renders each again and merges it like a block
@@ -40,7 +44,10 @@ redoing each step by hand, so they drifted several releases behind and missed st
    version is written to `.blok/upgrade/<path>` to merge by hand and the file is not touched.
 5. **Packages.** The `@blokjs/*` ranges this release's `add spa` writes are set in the app's
    `package.json` and `client/package.json` where they differ, in place (key order kept).
-6. **Record and check.** `blok.json` gets the new `"blok"`, then `blokctl check` runs.
+6. **Record and check.** `blok.json` gets the new `"blok"`, then `blokctl check` runs. When
+   files are left with conflict markers, or a block file the app removed has a new version in
+   `.blok/upgrade/`, the upgrade lists each as `CONFLICT <path>` and exits non-zero
+   (`upgrade_conflicts`), like `git merge`; everything else is already written.
 
 `--check` reports all of it (with the newer release's notes, read from its tag's changelog) and
 writes nothing. `blokctl doctor` notes a project whose `"blok"` differs from the binary.
@@ -56,3 +63,48 @@ writes nothing. `blokctl doctor` notes a project whose `"blok"` differs from the
   gets an error naming `install.sh` instead.
 - Migrations of the app's own tables stay the app's (`blokctl migrate`); BLOK's own tables are
   migrated by `serve` and `dev` at boot as before.
+
+## Old projects in CI (BLOK-19)
+
+Every CI run opens projects that older releases made with the `blokctl` built from the tree.
+`crates/blok-cli/tests/fixtures/old-projects/<tag>/` holds one per release: `project/` (the
+files git tracks in a project that release's own `blokctl` made, `.blok/blocks-base/` and
+`.blok/managed-base/` included) and `fixture.json` (the commands that made it, and the routes
+to call). `crates/blok-cli/tests/old_projects_e2e.rs`, part of `cargo test --workspace`, copies
+each project and requires, with the new `blokctl`:
+
+1. `check`, `test` and `upgrade --check` succeed on the project as it is, `upgrade --check`
+   leaves `blok.json` alone, and `serve` boots and answers every probe;
+2. `upgrade` lists no `CONFLICT`, writes this release in `blok.json`, and `check`, `test` and
+   `serve` with its probes succeed again on the upgraded project.
+
+The first fixtures are `v3.0.0-beta.1` (`init`, a Python node and workflow, `@blok/auth` on
+`sql`, before `blokctl test` and blueprints existed) and `v3.0.0-beta.9` (`new --blueprint api`).
+
+**Each release adds one**, after its tag is published:
+
+```sh
+scripts/old-project-fixture.sh v3.0.0-beta.N api      # or: <tag> init "<blokctl args>" ...
+```
+
+The script installs that release's `blokctl` with `install.sh` (SHA-256 checked), makes the
+app, runs any extra `blokctl` command lines inside it, and copies its tracked files. Add the
+routes to call to `"probes"` in its `fixture.json` (`{ "method", "path", "body"?, "status",
+"contains"? }`, no secrets: `serve` gets a throwaway `BLOK_JWT_SECRET` and a fresh SQLite) and
+run `cargo test -p blok-cli --test old_projects_e2e`. A fixture is never regenerated or edited:
+when the new `blokctl` breaks one, the release fixes `blokctl`, the block or the upgrade, or
+writes what the app must do under `### Upgrade` and teaches `upgrade` to do it; the test never
+gets weaker.
+
+## Addendum: an upgrade that breaks `blokctl check` fails (BLOK-208)
+
+The upgrade merges block files, but the app's own workflows stay as the app wrote them, so a block
+node that gains an error under the same id breaks them with nothing to merge. ADR 0044 now forbids
+that in the blocks; `blokctl upgrade` guards it too. Before it moves the blocks it notes whether
+`blokctl check` passes and the errors of every block-owned contract. When the check passed before
+and fails after, the upgrade exits non-zero with `upgrade_broke_check`, after writing everything
+(as with conflicts), and lists each block node whose errors grew under the same id
+(`BREAKING <id> can now fail with <errors>`) with the app's own workflows that call it. Keeping
+the older node behind the app's back was rejected: the block's own workflows, upgraded with it,
+may need the new node, and two versions of one file would leave the block half upgraded. The
+developer maps the new errors or restores the block from git, and reports the block.

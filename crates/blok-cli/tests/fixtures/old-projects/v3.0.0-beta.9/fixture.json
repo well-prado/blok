@@ -1,0 +1,8 @@
+{
+  "blokctl": "blokctl 3.0.0-beta.9",
+  "made": ["blokctl new app-v3-0-0-beta-9 --blueprint api"],
+  "probes": [
+    { "method": "POST", "path": "/auth/signup", "body": { "email": "ada@example.com", "password": "correct horse battery staple" }, "status": 201, "contains": "\"token\"" },
+    { "method": "GET", "path": "/notes", "status": 401 }
+  ]
+}

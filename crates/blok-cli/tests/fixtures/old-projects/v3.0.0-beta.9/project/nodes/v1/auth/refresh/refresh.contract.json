@@ -1,0 +1,25 @@
+{
+  "id": "auth/refresh@1",
+  "description": "Exchanges a refresh token for a new access token and a new refresh token, in the project database (sql adapter). Each refresh token works once; presenting a spent one ends its whole session. A session lasts 30 days from sign-in.",
+  "input": {
+    "type": "object",
+    "properties": { "refreshToken": { "type": "string" } },
+    "required": ["refreshToken"]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "userId": { "type": "string" },
+      "token": { "type": "string" },
+      "expiresIn": { "type": "integer" },
+      "refreshToken": { "type": "string" }
+    },
+    "required": ["userId", "token", "expiresIn", "refreshToken"],
+    "additionalProperties": false
+  },
+  "errors": ["invalid_refresh_token"],
+  "effects": ["db"],
+  "connections": {
+    "jwt": { "provider": "jwt", "optional": true }
+  }
+}

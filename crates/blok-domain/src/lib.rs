@@ -10,22 +10,34 @@ pub mod contract;
 pub mod cron;
 pub mod error;
 pub mod expr;
+pub mod family;
+mod guard;
 pub mod http_guard;
 pub mod ids;
 pub mod ir;
+pub mod property;
+pub mod property_balance;
+pub mod property_gen;
 pub mod response;
 pub mod runtime;
 pub mod schema;
+pub mod schema_format;
+pub mod schemas;
+pub mod shape;
+pub mod verify;
 
 pub use capability::{
     CapabilityAssessment, CapabilityClassification, CapabilityDeterminism, CapabilityEffect,
     CapabilityIdempotency, CapabilityManifestV1, CapabilityMaturity, CapabilityResourceBounds,
     WasiComponentArtifact, WasiComponentLimits, WasiComponentManifestV1, WasiComponentWorld,
 };
-pub use checker::{CheckResult, NodeShape, WorkflowShape, check_workflow, check_workflows};
+pub use checker::{
+    CheckResult, MAX_NESTED_WORKFLOW_CALLS, NodeShape, Recheck, ShapeParts, WorkflowShape,
+    check_workflow, check_workflows, recheck_workflows,
+};
 pub use contract::{
-    AuthMode, AuthPolicy, ConnectionRequirement, DB_READ, NodeContract, NodeUses, Principal, Span,
-    UnitKind,
+    AuthMode, AuthPolicy, ConnectionRequirement, DB_READ, NodeContract, NodeProof, NodeUses,
+    PROVERS, Principal, Span, UnitKind,
 };
 pub use cron::{Schedule, ScheduleError, next_run, parse_schedule, parse_time_zone};
 pub use error::{
@@ -36,9 +48,11 @@ pub use expr::{
     eval_condition, parse_condition, parse_path, parse_template, read_path, render_json,
     render_string,
 };
-pub use http_guard::{
-    HttpIdempotency, HttpRateLimit, IDEMPOTENCY_TTL_MS, RateLimitBy, http_trigger_schema,
+pub use family::{
+    COMMON_ERRORS, Interface, builtin_interfaces, implements_problems, resolve_providers,
+    standard_findings,
 };
+pub use http_guard::{HttpIdempotency, HttpRateLimit, IDEMPOTENCY_TTL_MS, RateLimitBy};
 pub use ids::{ErrorCode, Sha256Digest, StepName, UnitId};
 pub use ir::{
     Branch, CronTrigger, Entry, FailEntry, HttpMethod, HttpTrigger, McpTrigger, OrderedInputs,
@@ -46,6 +60,12 @@ pub use ir::{
     Trigger, WaitEntry, WaitSpec, Workflow, parse_duration_ms, parse_rfc3339_ms, tool_name,
     workflow_id,
 };
+pub use property::{
+    Answer, ErrorPolicy, NodeProperty, PropExpr, PropScope, Verdict, eval_bool, eval_property,
+    judge, parse_guard, parse_property, validate_properties,
+};
+pub use property_balance::{Balance, balance};
+pub use property_gen::{Rng, generate, shrink};
 pub use response::{Cookie, HttpResponse, PageProps, SameSite};
 pub use runtime::{
     BinaryCheckOutcome, EnabledRuntimeConfig, HostBinaryRequirement, HostOs, InstallHints,
@@ -56,6 +76,12 @@ pub use runtime::{
     builtin_runtime_catalog, extract_semver_triple, normalize_runtime_id, version_meets_min,
 };
 pub use schema::{
-    JsonSchema, coerce_request, coerce_text_fields, dig_json, format_json_value,
-    normalize_json_in_place, normalize_json_value, required_paths, validate_and_apply_defaults,
+    JsonSchema, coerce_form_fields, coerce_request, coerce_text_fields, dig_json,
+    format_json_value, normalize_json_in_place, normalize_json_value, required_paths,
+    unchecked_keywords, validate_and_apply_defaults, validate_fields,
+};
+pub use schemas::http_trigger_schema;
+pub use shape::{ConnectionShape, FieldShape, NodeTypes, ObjectShape, Shape};
+pub use verify::{
+    Finding, RULE_MONEY_GUARD, RULE_NO_UNDO, RULE_UNREACHABLE, RULE_WAIT_FOREVER, verify_workflows,
 };

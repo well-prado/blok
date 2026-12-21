@@ -1,0 +1,74 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "AuthPasskeyRegister",
+  "description": "Passkey registration, step two: the signed-in user posts what navigator.credentials.create() answered (credential.toJSON()) and a name for it. Checks it against the user's challenge, BLOK_PUBLIC_WEBAUTHN_RP_ID and BLOK_PUBLIC_WEBAUTHN_ORIGINS (comma separated) with auth/passkey-register@1 and stores the key; 400 for a malformed or foreign answer or an expired challenge, 409 when it is registered already.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/auth/passkeys/register",
+      "status": 201,
+      "auth": {
+        "mode": "required"
+      },
+      "rateLimit": {
+        "limit": 10,
+        "per": "1m"
+      },
+      "body": {
+        "type": "object",
+        "properties": {
+          "credential": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "maxLength": 1400
+              },
+              "type": {
+                "type": "string"
+              },
+              "response": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "response"
+            ]
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 100
+          }
+        },
+        "required": [
+          "credential"
+        ],
+        "additionalProperties": false
+      },
+      "errors": {
+        "not_configured": 500,
+        "invalid_credential": 400,
+        "invalid_challenge": 400,
+        "unsupported_algorithm": 400,
+        "credential_exists": 409
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "passkey",
+      "node": "auth/passkey-register@1",
+      "inputs": {
+        "userId": "${auth.subject}",
+        "rpId": "${env.BLOK_PUBLIC_WEBAUTHN_RP_ID}",
+        "origins": "${env.BLOK_PUBLIC_WEBAUTHN_ORIGINS}",
+        "credential": "${request.body.credential}",
+        "name": "${request.body.name}"
+      }
+    }
+  ],
+  "result": "${passkey}"
+}

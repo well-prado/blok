@@ -21,6 +21,7 @@ pub mod isolation;
 mod isolation_imports;
 mod node_types;
 pub mod project;
+pub mod sealed;
 mod workflow_types;
 
 use std::path::{Path, PathBuf};
@@ -38,14 +39,16 @@ use crate::commands::catalog::{
 use crate::commands::client::cmd_add_spa;
 use crate::commands::cloud::{CloudDeployOptions, Tier, cmd_cloud_deploy, cmd_cloud_logs};
 use crate::commands::deploy::cmd_deploy_init;
+use crate::commands::deps::{cmd_deps_add, cmd_deps_lock, cmd_deps_ls};
 use crate::commands::dev::{DevOptions, ServeOptions, cmd_dev, cmd_serve};
 use crate::commands::migrate::{cmd_migrate_new, cmd_migrate_status, cmd_migrate_up};
 use crate::commands::monitor::{MonitorOptions, cmd_monitor};
 use crate::commands::node_catalog::{
     cmd_node_add, cmd_node_remove, cmd_node_search, cmd_node_upgrade,
 };
+use crate::commands::node_properties::PropertyRun;
 use crate::commands::node_publish::{PublishOptions, cmd_node_publish};
-use crate::commands::node_test::{cmd_test, cmd_test_builtin};
+use crate::commands::node_test::cmd_test_builtin;
 use crate::commands::obs::{cmd_obs_add, cmd_obs_list, cmd_obs_remove, cmd_obs_status};
 use crate::commands::runtime::{
     cmd_doctor, cmd_init, cmd_runtime_add, cmd_runtime_list, cmd_runtime_remove,
@@ -53,7 +56,7 @@ use crate::commands::runtime::{
 use crate::commands::scaffold::{cmd_new_node, cmd_new_workflow};
 use crate::commands::upgrade::{UpgradeOptions, cmd_upgrade};
 use crate::commands::workflow::{
-    cmd_add_block, cmd_blocks_list, cmd_check, cmd_connection_add, cmd_connection_list,
+    cmd_add_block_with, cmd_blocks_list, cmd_check, cmd_connection_add, cmd_connection_list,
     cmd_connection_remove, cmd_install, cmd_openapi, cmd_publish, cmd_remove_block, cmd_run,
     cmd_upgrade_block,
 };
@@ -127,7 +130,12 @@ pub enum Command {
         json: bool,
     },
     /// Statically check all workflows and emit `.blok/project-workflow.schema.json`.
-    Check,
+    Check {
+        /// Describe `queries/*.sql` on a fresh database of this Postgres server (migrated, then
+        /// dropped) instead of a scratch SQLite file, to type `db/query@1` rows (ADR 0046).
+        #[arg(long, value_name = "POSTGRES_URL")]
+        db: Option<String>,
+    },
     /// Generate `OpenAPI` 3.1 JSON for all HTTP workflows.
     Openapi {
         #[arg(long)]
@@ -209,10 +217,57 @@ pub enum Command {
         /// of the project's; needs no project.
         #[arg(long)]
         builtin: bool,
+        /// Also check every contract `properties` entry against inputs generated from its input
+        /// schema, shrinking a breaking input to the smallest one (ADR 0040).
+        #[arg(long)]
+        properties: bool,
+        /// The seed generated inputs come from (`--properties`); the same seed gives the same inputs.
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// How many inputs each node's properties are checked on (`--properties`).
+        #[arg(long, default_value_t = 200)]
+        cases: u32,
+        /// A Postgres server (`postgres://user@host/db`) to run the benches on: each test file and
+        /// property check gets a fresh database there, migrated, and dropped afterwards (the login
+        /// needs CREATEDB). Defaults to `BLOK_TEST_DATABASE_URL`, else a fresh SQLite file each.
+        #[arg(long)]
+        db: Option<String>,
+        /// Also write the report as `JUnit` XML to this file (CI), passed or failed.
+        #[arg(long)]
+        junit: Option<PathBuf>,
+        /// Run this workflow under every fault of the fault kit instead (CLOUD-37): a crash before
+        /// and after each step with effects, a step or an undo delivered twice, a lost lease, a
+        /// step failing for good; fails when a run did not end once or ran a step twice.
+        #[arg(long, value_name = "WORKFLOW_ID")]
+        faults: Option<String>,
+        /// The workflow's input for `--faults` (JSON, its `request`: `{"body": {..}}`).
+        #[arg(long, requires = "faults")]
+        input: Option<String>,
+        /// Run `--faults` as this signed-in subject (`${auth.subject}`), as `dev:<subject>` would.
+        #[arg(long, requires = "faults", value_name = "SUBJECT")]
+        auth: Option<String>,
+    },
+    /// Check every proved node (contract "proof", ADR 0043): run its prover on its spec in a fresh
+    /// folder, accept only theorems resting on the prover's own axioms, check its properties on
+    /// the handler, and write the receipt to blok.lock.
+    Prove {
+        /// Only nodes whose id contains one of these (all proved nodes when none).
+        filters: Vec<String>,
+        /// Accept a spec or a theorem list that changed since the receipt (review the change first:
+        /// a weaker claim proves less).
+        #[arg(long)]
+        update: bool,
+        /// A Postgres server (`postgres://user@host/db`) to run the benches on: each test file and
+        /// property check gets a fresh database there, migrated, and dropped afterwards (the login
+        /// needs CREATEDB). Defaults to `BLOK_TEST_DATABASE_URL`, else a fresh SQLite file each.
+        #[arg(long)]
+        db: Option<String>,
     },
     /// Execute a node or workflow locally after verifying host runtime readiness.
     Run {
         id: String,
+        /// The node's input; for a workflow, its request body (`${request.body.*}`), or the whole
+        /// request when every key is one of `body`, `query`, `params`, `headers`, `cookies`.
         #[arg(long, default_value = "{}")]
         input: String,
         #[arg(long)]
@@ -233,8 +288,9 @@ pub enum Command {
         /// Optional path to built `apps/studio/dist` static SPA directory.
         #[arg(long)]
         studio_dir: Option<PathBuf>,
-        /// Run the Node.js and Bun workers in a microVM built like the production image (ADR 0026;
-        /// macOS on Apple Silicon and Linux; libkrun is downloaded once).
+        /// Run every language's workers in a microVM built like the production image, compiled ones
+        /// built on their production build image (ADR 0026; macOS on Apple Silicon and Linux;
+        /// libkrun is downloaded once).
         #[arg(long)]
         vm: bool,
         /// Run queued jobs, crons and durable retries, as `serve --workers` does. They run the
@@ -279,6 +335,18 @@ pub enum Command {
         #[command(subcommand)]
         action: MigrateAction,
     },
+    /// Fill or wipe the dev database (`.blok/dev.sqlite`) only: `seed` runs `seeds/*.sql` in name
+    /// order, `reset` deletes it and applies the migrations (and the seeds) again.
+    Db {
+        #[command(subcommand)]
+        action: DbAction,
+    },
+    /// What the app's queues hold and their dead letters (`deadLetter` queues, ADR 0051): `ls`,
+    /// `dead [<queue>]`, `retry <id>... | --all <queue>`.
+    Queue {
+        #[command(subcommand)]
+        action: QueueAction,
+    },
     /// Compile the polyglot workers (Go, Rust, Swift, Java, Kotlin, C#, Dart) into `.blok/build/` without serving.
     Build {
         /// Only these languages (`go`, `runtime.java`, ...; comma-separated). Default: every language with handlers.
@@ -288,7 +356,13 @@ pub enum Command {
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// Generate serverless scale-to-zero deployment files (`keda`, `cloudrun`, `fly`, `aws-lambda`).
+    /// Third-party packages of Go and Rust handlers (more languages as they land; ADR 0042): a
+    /// node lists them in its contract's `uses.packages`, the locks live in `locks/<lang>/`.
+    Deps {
+        #[command(subcommand)]
+        action: DepsAction,
+    },
+    /// Generate serverless scale-to-zero deployment files (`keda`, `cloudrun`, `fly`, `aws-lambda`, `azure`).
     Deploy {
         #[command(subcommand)]
         action: DeployAction,
@@ -323,6 +397,17 @@ pub enum Command {
         /// Print a single snapshot and exit (useful in scripts/CI).
         #[arg(long)]
         once: bool,
+    },
+    /// Write the generated reference of the BLOK repository: `schemas/v1/*.schema.json` and
+    /// `docs/reference/*.md` (this command reference from the CLI itself, one page per schema).
+    #[command(hide = true)]
+    Reference {
+        /// The repository's root, holding `schemas/` and `docs/` (default: `--cwd`).
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Write nothing; fail when a committed file differs from what this would write.
+        #[arg(long)]
+        check: bool,
     },
 }
 
@@ -363,6 +448,74 @@ impl From<UpgradeArgs> for UpgradeOptions {
     }
 }
 
+/// `blokctl deps` actions.
+#[derive(Debug, Subcommand)]
+pub enum DepsAction {
+    /// Add `<package>[@version]` to a node's `uses.packages` (newest version when none is given)
+    /// and lock its language.
+    Add {
+        /// The node's id (`orders/charge@1`).
+        node: String,
+        /// The package with the ecosystem's own name: `github.com/google/uuid@1.6.0`, `uuid@1.11`.
+        package: String,
+    },
+    /// Resolve every language's packages with its own tool and write `locks/<lang>/`.
+    Lock {
+        /// Only these languages (`go`, `rust`, ...; comma-separated).
+        #[arg(long = "lang", value_delimiter = ',')]
+        langs: Vec<String>,
+    },
+    /// List the packages per language, the nodes that use them and whether the lock is current.
+    Ls,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DbAction {
+    /// Apply pending migrations, then run every `seeds/*.sql` file in name order, each in one
+    /// transaction.
+    Seed,
+    /// Delete `.blok/dev.sqlite` (runs, queues and app tables), recreate it with the migrations,
+    /// then run the seeds.
+    Reset {
+        /// Leave the recreated database empty.
+        #[arg(long)]
+        no_seed: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum QueueAction {
+    /// Each queue's ready, delayed, running and dead jobs, and the age of the oldest ready one.
+    Ls {
+        /// PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
+        #[arg(long)]
+        db: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// The newest dead letters, of one queue or of all, with why each died.
+    Dead {
+        queue: Option<String>,
+        #[arg(long, default_value_t = commands::queue::DEAD_LIMIT)]
+        limit: u32,
+        /// PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
+        #[arg(long)]
+        db: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Put dead letters back on their queue as new jobs (attempts 0, due now).
+    Retry {
+        ids: Vec<String>,
+        /// Every dead letter of this queue.
+        #[arg(long)]
+        all: Option<String>,
+        /// PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`).
+        #[arg(long)]
+        db: Option<String>,
+    },
+}
+
 #[derive(Debug, Subcommand)]
 pub enum MigrateAction {
     /// List each migration: applied, pending, or changed since it was applied.
@@ -383,7 +536,9 @@ pub enum MigrateAction {
 
 #[derive(Debug, Subcommand)]
 pub enum ObsAction {
+    /// The observability modules and which of them the project has.
     List,
+    /// Add a module to `blok.json` and write its files.
     Add {
         /// Module id: `metrics`, `logging`, `tracing`, `alerting`, `dashboards`, or `stack`.
         module: String,
@@ -397,9 +552,12 @@ pub enum ObsAction {
         #[arg(long, default_value_t = 3000)]
         port: u16,
     },
+    /// Take a module out of `blok.json` and remove its generated files.
     Remove {
+        /// The module to remove.
         module: String,
     },
+    /// The active modules and their configured endpoints.
     Status,
 }
 
@@ -407,7 +565,7 @@ pub enum ObsAction {
 pub enum DeployAction {
     /// Generate a minimal runtime-aware `Dockerfile` and scale-to-zero serverless manifests.
     Init {
-        /// Deployment target: `keda`, `cloudrun`, `fly`, or `aws-lambda`.
+        /// Deployment target: `keda`, `cloudrun`, `fly`, `aws-lambda`, or `azure` (Azure Container Apps ARM body for `az rest`).
         #[arg(long, default_value = "keda")]
         target: String,
         /// Container image reference (e.g. `ghcr.io/org/app:latest`).
@@ -503,6 +661,10 @@ pub enum CloudAction {
         #[arg(long)]
         json: bool,
     },
+    /// The panel's API: `ls`, `deploys`, `rollback`, `promote`, `env`, `vars`, `backups`, `open`
+    /// (each with `--json`). Needs `blokctl cloud login` (or `BLOK_CLOUD_TOKEN`).
+    #[command(flatten)]
+    Manage(crate::commands::cloud_manage::ManageAction),
     /// Print the app's console logs.
     Logs {
         /// Keep streaming new lines.
@@ -657,14 +819,19 @@ pub enum BlueprintsAction {
 
 #[derive(Debug, Subcommand)]
 pub enum BlocksAction {
+    /// The official ejectable blocks (`@blok/auth`, `@blok/billing`, ...).
     List,
 }
 
 #[derive(Debug, Subcommand)]
 pub enum RuntimeAction {
+    /// Every pluggable runtime and whether this machine has its toolchain.
     List,
+    /// Enable a runtime in `blok.json`, after checking its toolchain on this machine.
     Add {
+        /// Runtime id or alias (`go`, `runtime.python3`, ...).
         runtime: String,
+        /// Enable it even when its toolchain is missing here.
         #[arg(long)]
         allow_missing: bool,
         /// Optional gRPC sidecar endpoint URL (e.g. `http://127.0.0.1:9001`).
@@ -674,7 +841,9 @@ pub enum RuntimeAction {
         #[arg(long)]
         port: Option<u16>,
     },
+    /// Disable a runtime in `blok.json`.
     Remove {
+        /// Runtime id or alias.
         runtime: String,
     },
 }
@@ -749,18 +918,30 @@ pub enum NodeAction {
 
 #[derive(Debug, Subcommand)]
 pub enum BlockAddTarget {
+    /// An official block (`@blok/auth`, ...): its nodes, workflows and migrations, pinned in
+    /// `blok.lock`.
     Block {
+        /// The block's name (`@blok/auth`).
         name: String,
+        /// The storage adapter its nodes use: `memory`, `sql` (the project database) or, where
+        /// the block has it, `drizzle`.
         #[arg(long = "db", default_value = "memory")]
         adapter: String,
+        /// Optional parts of the block, e.g. `--with code,magic-link,api-keys,totp,oidc,passkeys` for @blok/auth.
+        #[arg(long = "with", value_delimiter = ',')]
+        with: Vec<String>,
+        /// Overwrite files that already exist.
         #[arg(long)]
         force: bool,
     },
     /// A catalog connector, `name` or `name@version`.
     Connector {
+        /// The connector, `name` or `name@version`.
         spec: String,
+        /// A catalog folder or git URL instead of the official catalog.
         #[arg(long)]
         from: Option<String>,
+        /// Overwrite files that already exist.
         #[arg(long)]
         force: bool,
     },
@@ -783,11 +964,16 @@ pub enum BlockAddTarget {
 
 #[derive(Debug, Subcommand)]
 pub enum BlockTarget {
+    /// Upgrade one ejected block, 3-way merging the app's edits.
     Block {
+        /// The block's name (`@blok/auth`).
         name: String,
     },
+    /// Upgrade one connector, 3-way merging the app's edits.
     Connector {
+        /// The connector, `name` or `name@version`.
         spec: String,
+        /// A catalog folder or git URL instead of the official catalog.
         #[arg(long)]
         from: Option<String>,
     },
@@ -795,13 +981,19 @@ pub enum BlockTarget {
 
 #[derive(Debug, Subcommand)]
 pub enum BlockRemoveTarget {
+    /// Remove an ejected block; files the app edited are kept without `--force`.
     Block {
+        /// The block's name (`@blok/auth`).
         name: String,
+        /// Remove files the app edited too.
         #[arg(long)]
         force: bool,
     },
+    /// Remove a connector; files the app edited are kept without `--force`.
     Connector {
+        /// The connector's name.
         name: String,
+        /// Remove files the app edited too.
         #[arg(long)]
         force: bool,
     },
@@ -809,17 +1001,29 @@ pub enum BlockRemoveTarget {
 
 #[derive(Debug, Subcommand)]
 pub enum ConnectionAction {
+    /// Store a connection in `.blok/connections.secret.json` (gitignored).
     Add {
+        /// The provider (`stripe`, `slack`, `sql`, ...).
         provider: String,
+        /// The connection's name, which a step's `connect` or a node's handle refers to.
         #[arg(long)]
         name: String,
+        /// One field, `key=value`; repeat for more.
         #[arg(long = "field")]
         fields: Vec<String>,
     },
+    /// The stored connections, without their values.
     List,
+    /// Delete a stored connection.
     Remove {
+        /// The connection's name.
         name: String,
     },
+    /// Seals `.blok/connections.secret.json` with a key kept out of the project (BLOK-7):
+    /// `BLOK_SECRETS_KEY`, else a new key file in `~/.blok/keys/`. Later saves stay sealed.
+    Seal,
+    /// Writes `.blok/connections.secret.json` back as plain JSON and forgets nothing else.
+    Unseal,
 }
 
 /// `doctor`, or with `--reuse` only the reuse lint.
@@ -842,6 +1046,23 @@ async fn dispatch_agent(action: blok_agent::cli::AgentAction) -> Result<String, 
         .map_err(|e| BlokError::unexpected(e.to_string(), "blokctl agent"))
 }
 
+/// `build` and `deps`: the polyglot workers and their packages (ADR 0042).
+async fn dispatch_build(dir: &Path, command: Command) -> Result<String, BlokError> {
+    match command {
+        Command::Build { langs, out } => cmd_build(dir, &langs, out.as_deref()).await,
+        Command::Deps {
+            action: DepsAction::Add { node, package },
+        } => cmd_deps_add(dir, &node, &package).await,
+        Command::Deps {
+            action: DepsAction::Lock { langs },
+        } => cmd_deps_lock(dir, &langs).await,
+        Command::Deps {
+            action: DepsAction::Ls,
+        } => cmd_deps_ls(dir),
+        _ => Err(BlokError::unexpected("not a build command", "cli")),
+    }
+}
+
 /// Executes a parsed `Cli` command against `project_dir` and an injected `HostBinaryProbe`.
 pub async fn execute_cli(
     cli: Cli,
@@ -858,8 +1079,10 @@ pub async fn execute_cli(
         Command::New { .. } | Command::Blueprints { .. } => scaffold(dir, cli.command, probe).await,
         Command::Runtime { action } => dispatch_runtime(dir, action, probe),
         Command::Doctor { reuse, json } => dispatch_doctor(dir, reuse, json, probe),
-        Command::Check => cmd_check(dir).await,
-        Command::Openapi { out } => cmd_openapi(dir, out.as_deref()),
+        Command::Check { .. }
+        | Command::Openapi { .. }
+        | Command::Reference { .. }
+        | Command::Monitor { .. } => dispatch_tools(dir, cli.command).await,
         Command::Install { .. } | Command::Publish { .. } => {
             dispatch_registry(dir, cli.command).await
         }
@@ -871,12 +1094,16 @@ pub async fn execute_cli(
             dispatch_ejectable(dir, cli.command).await
         }
         Command::Connection { action } => dispatch_connection(dir, action),
-        Command::Test { .. } | Command::Run { .. } => dispatch_run(dir, cli.command, probe).await,
+        Command::Test { .. } | Command::Run { .. } | Command::Prove { .. } => {
+            dispatch_run(dir, cli.command, probe).await
+        }
         Command::Dev { .. } | Command::Serve { .. } => {
             dispatch_server(dir, cli.command, probe).await
         }
-        Command::Migrate { action } => dispatch_migrate(dir, action).await,
-        Command::Build { langs, out } => cmd_build(dir, &langs, out.as_deref()).await,
+        Command::Migrate { .. } | Command::Db { .. } | Command::Queue { .. } => {
+            dispatch_migrate(dir, cli.command).await
+        }
+        Command::Build { .. } | Command::Deps { .. } => dispatch_build(dir, cli.command).await,
         Command::Deploy {
             action:
                 DeployAction::Init {
@@ -895,6 +1122,16 @@ pub async fn execute_cli(
         Command::Cloud { action } => dispatch_cloud(dir, action).await,
         Command::Agent { action } => dispatch_agent(action).await,
         Command::Obs { action } => dispatch_obs(dir, action),
+    }
+}
+
+/// The commands that read the project (or a server) and write a report.
+async fn dispatch_tools(dir: &Path, command: Command) -> Result<String, BlokError> {
+    match command {
+        Command::Openapi { out } => cmd_openapi(dir, out.as_deref()),
+        Command::Reference { out, check } => {
+            commands::reference::cmd_reference(out.as_deref().unwrap_or(dir), check)
+        }
         Command::Monitor {
             host,
             token,
@@ -909,6 +1146,8 @@ pub async fn execute_cli(
             })
             .await
         }
+        Command::Check { db } => commands::workflow::cmd_check_with(dir, db.as_deref()).await,
+        _ => cmd_check(dir).await,
     }
 }
 
@@ -940,7 +1179,9 @@ async fn dispatch_cloud(dir: &Path, action: CloudAction) -> Result<String, BlokE
         CloudAction::Logout => crate::commands::cloud_api::cmd_cloud_logout().await,
         CloudAction::Whoami => crate::commands::cloud_api::cmd_cloud_whoami().await,
         CloudAction::Logs { follow, name } => cmd_cloud_logs(dir, name.as_deref(), follow),
-        CloudAction::Verify { json } => crate::commands::cloud_verify::cmd_cloud_verify(dir, json),
+        CloudAction::Verify { json } => {
+            crate::commands::cloud_verify::cmd_cloud_verify(dir, json).await
+        }
         CloudAction::Run { name, argv } => {
             let app = crate::commands::cloud::app_name(dir, name.as_deref())?;
             crate::commands::cloud_api::cmd_cloud_run(&app, &argv).await
@@ -955,6 +1196,7 @@ async fn dispatch_cloud(dir: &Path, action: CloudAction) -> Result<String, BlokE
             crate::commands::cloud_hosts::cmd_scale(&args.app, &scale, args.json).await
         }
         CloudAction::Bootstrap(args) => dispatch_bootstrap(args).await,
+        CloudAction::Manage(action) => crate::commands::cloud_manage::dispatch(dir, action).await,
         CloudAction::Domains { action, name } => {
             use crate::commands::cloud_domains as domains;
             let app = crate::commands::cloud::app_name(dir, name.as_deref())?;
@@ -1015,11 +1257,38 @@ async fn dispatch_hosts(action: HostsAction) -> Result<String, BlokError> {
     }
 }
 
-async fn dispatch_migrate(dir: &Path, action: MigrateAction) -> Result<String, BlokError> {
+async fn dispatch_migrate(dir: &Path, command: Command) -> Result<String, BlokError> {
+    let action = match command {
+        Command::Db { action } => {
+            return match action {
+                DbAction::Seed => commands::db::cmd_db_seed(dir).await,
+                DbAction::Reset { no_seed } => commands::db::cmd_db_reset(dir, no_seed).await,
+            };
+        }
+        Command::Queue { action } => return dispatch_queue(dir, action).await,
+        Command::Migrate { action } => action,
+        _ => return Err(BlokError::unexpected("not a database command", "cli")),
+    };
     match action {
         MigrateAction::Status { db } => cmd_migrate_status(dir, db.as_deref()).await,
         MigrateAction::Up { db } => cmd_migrate_up(dir, db.as_deref()).await,
         MigrateAction::New { name } => cmd_migrate_new(dir, &name),
+    }
+}
+
+async fn dispatch_queue(dir: &Path, action: QueueAction) -> Result<String, BlokError> {
+    use commands::queue::{cmd_queue_dead, cmd_queue_ls, cmd_queue_retry};
+    match action {
+        QueueAction::Ls { db, json } => cmd_queue_ls(dir, db.as_deref(), json).await,
+        QueueAction::Dead {
+            queue,
+            limit,
+            db,
+            json,
+        } => cmd_queue_dead(dir, queue.as_deref(), (limit, db.as_deref(), json)).await,
+        QueueAction::Retry { ids, all, db } => {
+            cmd_queue_retry(dir, &ids, all.as_deref(), db.as_deref()).await
+        }
     }
 }
 
@@ -1097,9 +1366,10 @@ fn dispatch_block_cmd(dir: &Path, command: Command) -> Result<String, BlokError>
                 BlockAddTarget::Block {
                     name,
                     adapter,
+                    with,
                     force,
                 },
-        } => cmd_add_block(dir, &name, &adapter, force),
+        } => cmd_add_block_with(dir, &name, &adapter, &with, force),
         Command::Add {
             target: BlockAddTarget::Connector { spec, from, force },
         } => cmd_add_connector(dir, &spec, from.as_deref(), force),
@@ -1242,6 +1512,12 @@ async fn dispatch_registry(dir: &Path, command: Command) -> Result<String, BlokE
 }
 
 /// `blokctl test` and `blokctl run`: call the project's nodes and workflows locally.
+/// `--db`, else `BLOK_TEST_DATABASE_URL`: the Postgres server test benches run on.
+fn test_database(flag: Option<String>) -> Option<String> {
+    flag.or_else(|| std::env::var("BLOK_TEST_DATABASE_URL").ok())
+        .filter(|url| !url.trim().is_empty())
+}
+
 async fn dispatch_run(
     dir: &Path,
     command: Command,
@@ -1252,13 +1528,60 @@ async fn dispatch_run(
             filters,
             json,
             builtin: true,
+            ..
         } => cmd_test_builtin(&filters, json).await,
+        Command::Test {
+            json,
+            faults: Some(workflow),
+            input,
+            auth,
+            db,
+            ..
+        } => {
+            let database = test_database(db);
+            commands::fault_test::cmd_test_faults(
+                dir,
+                &workflow,
+                input.as_deref(),
+                auth.as_deref(),
+                json,
+                database.as_deref(),
+            )
+            .await
+        }
         Command::Test {
             filters,
             json,
             builtin: false,
-        } => cmd_test(dir, &filters, json).await,
+            properties,
+            seed,
+            cases,
+            db,
+            junit,
+            ..
+        } => {
+            let run = properties.then_some(PropertyRun { seed, cases });
+            let extras = commands::node_test::TestExtras {
+                workflows: true,
+                junit,
+            };
+            let database = test_database(db);
+            commands::node_test::cmd_test_with(
+                dir,
+                &filters,
+                json,
+                run,
+                database.as_deref(),
+                &extras,
+            )
+            .await
+        }
         Command::Run { id, input, run_id } => cmd_run(dir, &id, &input, run_id, probe).await,
+        Command::Prove {
+            filters,
+            update,
+            db,
+        } => commands::prove::cmd_prove(dir, &filters, update, test_database(db).as_deref()).await,
         _ => Err(BlokError::unexpected("not a run command", "cli")),
     }
 }
@@ -1362,5 +1685,7 @@ fn dispatch_connection(dir: &Path, action: ConnectionAction) -> Result<String, B
         } => cmd_connection_add(dir, &provider, &name, &fields),
         ConnectionAction::List => cmd_connection_list(dir),
         ConnectionAction::Remove { name } => cmd_connection_remove(dir, &name),
+        ConnectionAction::Seal => commands::workflow::cmd_connection_seal(dir),
+        ConnectionAction::Unseal => commands::workflow::cmd_connection_unseal(dir),
     }
 }

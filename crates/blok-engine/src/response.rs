@@ -68,10 +68,19 @@ pub(crate) fn answer(
     };
     if let Some(to) = to {
         if !is_local_path(&to) {
+            // Most often the target comes from the request (`?next=`): an off-site value is the
+            // caller's, so it answers 400 `invalid_input`, not a server fault (an open redirect
+            // is refused either way).
             let msg = "\"redirect\" rendered a URL off this site; it must be a path from the root (`/orders/7`).";
-            return Err(BlokError::invalid_output(msg, wf_id));
+            return Err(BlokError::invalid_input(msg, wf_id));
         }
         http.insert("redirect".to_owned(), Value::String(to));
+    }
+    if let Some(encrypt) = response.encrypt_history {
+        http.insert("encryptHistory".to_owned(), Value::Bool(encrypt));
+    }
+    if response.clear_history {
+        http.insert("clearHistory".to_owned(), Value::Bool(true));
     }
     let location = match &response.location {
         Some(template) => rendered(template, scope, wf_id, "location")?,

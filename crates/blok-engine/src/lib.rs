@@ -24,11 +24,13 @@ mod stdlib_money;
 mod stdlib_text;
 mod stdlib_tokens;
 pub mod templates;
+pub mod testkit;
 pub mod trace_context;
 mod tx;
+pub mod wake;
 
 pub use context::{CallOptions, NodeContext, ResolvedConnections};
-pub use engine::{Engine, EngineBuilder, SubUndos};
+pub use engine::{Engine, EngineBuilder, MAX_WORKFLOW_DEPTH, SubUndos};
 pub use layers::{
     ConnectionInjectionLayer, IdempotencyLayer, JournalLayer, Next, RetryTimeoutLayer, SpanLayer,
     SqlCapabilityLayer, StepCall, StepLayer, StepOutcome, ValidationLayer,
@@ -37,15 +39,16 @@ pub use nodes::contracts as system_contracts;
 pub use nodes::system_node_tests;
 pub use plan::RunPlan;
 pub use ports::{
-    BlockJournal, CODE_RUN_KEY_BUSY, CODE_RUN_NOT_FOUND, CODE_RUN_RETRYING,
+    BlockJournal, CODE_RUN_KEY_BUSY, CODE_RUN_NOT_FOUND, CODE_RUN_RETRYING, CODE_SQL_BUSY,
     CODE_SQL_CONSTRAINT_FAILED, CODE_SQL_EXPECT_FAILED, CODE_SQL_INVALID_VALUE, CODE_WAIT_TIMEOUT,
-    Clock, ConcurrencyLeaseStore, DispatchItem, DispatchStatus, DispatchStore, ExternalSql, Fence,
-    FixedClock, HttpCall, HttpClient, HttpFault, HttpReply, IdempotencyStore, Logger,
-    MemorySecretStore, MetadataRecord, NodeHandler, NoopLogger, NoopSpanSink, RUN_LEASE_MS,
-    RUN_MAX_ATTEMPTS, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus,
-    SecretStore, Signal, SignalTarget, SpanSink, SqlExpect, SqlGateway, SqlResult, SqlStatement,
-    SqlTransaction, StudioMetadataStore, SystemClock, TraceQuery, TraceRun, TraceSpan, TraceStore,
-    UndoEntry, jitter_permille, run_backoff_base_ms, run_backoff_ms, run_key_busy,
+    Clock, ConcurrencyLeaseStore, DeadLetter, DeadReason, DispatchItem, DispatchStatus,
+    DispatchStore, ExternalSql, Fence, FixedClock, HttpCall, HttpClient, HttpFault, HttpReply,
+    IdempotencyStore, Logger, MemorySecretStore, MetadataRecord, NodeHandler, NoopLogger,
+    NoopSpanSink, OverdueDeadline, QueueStats, RUN_LEASE_MS, RUN_MAX_ATTEMPTS, RunAbandon,
+    RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus, SecretStore, Signal,
+    SignalTarget, SpanSink, SqlExpect, SqlGateway, SqlResult, SqlStatement, SqlTransaction,
+    StudioMetadataStore, SystemClock, TraceQuery, TraceRun, TraceSpan, TraceStore, UndoEntry,
+    connection_key, jitter_permille, run_backoff_base_ms, run_backoff_ms, run_key_busy,
 };
 pub use redact::{
     DEFAULT_REDACT_KEYS, REDACTED, Redactor, input_lost_secrets, is_sensitive_header,
@@ -54,3 +57,4 @@ pub use redact::{
 pub use runtime::{FakeBinaryProbe, HostBinaryProbe, RuntimeManager, RuntimePlugin};
 pub use trace_context::TraceContext;
 pub use tx::TxBlock;
+pub use wake::{WAKE_CHANNEL, Wakeups, wakeups};

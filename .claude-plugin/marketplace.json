@@ -1,0 +1,19 @@
+{
+  "name": "blok",
+  "owner": { "name": "Wellington Prado", "url": "https://github.com/well-prado" },
+  "description": "BLOK 3 for Claude Code: build apps from nodes and workflows with blokctl.",
+  "plugins": [
+    {
+      "name": "blok-3",
+      "source": "./plugins/blok-3",
+      "displayName": "Blok 3 Builder",
+      "description": "Build modular apps, nodes and declarative workflows on the BLOK 3 Rust core (blokctl), reusing built-in blocks, catalog nodes and the standard library.",
+      "version": "3.0.0",
+      "author": { "name": "Wellington Prado" },
+      "homepage": "https://github.com/well-prado/blok",
+      "repository": "https://github.com/well-prado/blok",
+      "license": "Apache-2.0",
+      "keywords": ["blok", "workflows", "nodes", "backend", "rust"]
+    }
+  ]
+}

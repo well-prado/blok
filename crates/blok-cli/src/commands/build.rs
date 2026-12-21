@@ -14,8 +14,7 @@ use blok_triggers::{PolyLang, PolyglotWorkers, poly_build_dir};
 use crate::commands::engine_loader::{discover_polyglot_handlers, polyglot_failure};
 use crate::project::{BlokProjectConfig, cli_io};
 
-const REMEDIATION: &str =
-    "Fix the handler or install the toolchain named above, then re-run `blokctl build`.";
+const REMEDIATION: &str = "Fix the handler, install the toolchain or run `blokctl deps lock`, as named above, then re-run `blokctl build`.";
 
 /// Builds the worker of every polyglot language with handlers (or only `langs`) and, with `out`,
 /// copies what each worker needs at run time to `<out>/.blok/build/<lang>/`. Fails, naming the
@@ -39,7 +38,7 @@ pub async fn cmd_build(
         let started = Instant::now();
         eprintln!("blok: building the {} worker", lang.runtime_id());
         match workers.launch(*lang).await {
-            Ok(_) if lang.runtime_files().is_empty() => {
+            Ok(_) if !builds(project_dir, *lang) => {
                 let _ = writeln!(
                     report,
                     "  ✓ {} (interpreted, no build step)",
@@ -80,6 +79,17 @@ pub async fn cmd_build(
     Ok(format!("{header}{report}"))
 }
 
+/// Whether `lang` built something: a compiled worker, or Ruby/PHP packages (ADR 0042).
+fn builds(project_dir: &Path, lang: PolyLang) -> bool {
+    match lang {
+        PolyLang::Ruby | PolyLang::Php | PolyLang::Elixir => lang
+            .runtime_files()
+            .first()
+            .is_some_and(|stamp| poly_build_dir(project_dir, lang).join(stamp).is_file()),
+        _ => !lang.runtime_files().is_empty(),
+    }
+}
+
 fn parse_langs(raw: &[String]) -> Result<BTreeSet<PolyLang>, BlokError> {
     raw.iter()
         .filter(|name| !name.trim().is_empty())
@@ -116,13 +126,27 @@ fn export_prebuilt(project_dir: &Path, langs: &[PolyLang], out: &Path) -> Result
     for lang in langs {
         let from = poly_build_dir(project_dir, *lang);
         let to = poly_build_dir(out, *lang);
+        if !has_build(project_dir, *lang) {
+            continue;
+        }
         for (src, dst) in worker_roots(*lang, &from, &to)? {
+            // Ruby and PHP have run-time files only when their handlers declare packages.
             for rel in lang.runtime_files() {
-                copy_tree(&src.join(rel), &dst.join(rel))?;
+                if src.join(rel).exists() || !matches!(lang, PolyLang::Ruby | PolyLang::Php) {
+                    copy_tree(&src.join(rel), &dst.join(rel))?;
+                }
             }
         }
     }
     Ok(())
+}
+
+/// Whether `lang` built something to export: Elixir builds only with Hex packages (ADR 0042).
+fn has_build(project_dir: &Path, lang: PolyLang) -> bool {
+    lang.builds_without_packages()
+        || poly_build_dir(project_dir, lang)
+            .join(".blok-hash")
+            .is_file()
 }
 
 /// The directories holding a built worker: the language's build dir itself, or each finished
@@ -248,12 +272,14 @@ mod tests {
         std::fs::create_dir_all(root.join("gen-unfinished/classes")).unwrap();
         std::fs::create_dir_all(build.join("classes/h0")).unwrap();
         std::fs::create_dir_all(build.join("src/h0")).unwrap();
+        std::fs::create_dir_all(build.join("deps")).unwrap();
         for (rel, body) in [
             (".blok-hash", "abc"),
             ("registry.tsv", "x\th0.Greet\n"),
             ("classes/BlokWorker.class", "cafe"),
             ("classes/h0/Greet.class", "babe"),
             ("src/h0/Greet.java", "class Greet {}"),
+            ("deps/org.example_lib-1.0.jar", "PK"),
         ] {
             std::fs::write(build.join(rel), body).unwrap();
         }
@@ -272,6 +298,10 @@ mod tests {
         );
         assert!(copied.join("registry.tsv").is_file());
         assert!(copied.join("classes/h0/Greet.class").is_file());
+        assert!(
+            copied.join("deps/org.example_lib-1.0.jar").is_file(),
+            "the locked jars (ADR 0042) go beside the classes"
+        );
         assert!(
             !copied.join("src").exists(),
             "build sources are not run-time files"

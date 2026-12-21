@@ -10,7 +10,7 @@
   <a href="https://discord.gg/uFs9bYwfM9"><img src="https://img.shields.io/discord/1317176082268426240?label=discord" alt="Discord"></a>
 </div>
 
-> **Beta.** BLOK 3 is in beta (`3.0.0-beta.10`). Until 1.0, contracts, workflows and commands may still change.
+> **Beta.** BLOK 3 is in beta (`3.0.0-beta.11`). Until 1.0, contracts, workflows and commands may still change.
 
 ## About BLOK
 
@@ -18,7 +18,7 @@ BLOK is a backend framework for teams that want to see what their application do
 
 You write the workflows in JSON, TypeScript or Rust, and the nodes in the language that suits the job:
 
-- **Nodes in [13 languages](docs/architecture/adr-0019-polyglot-local-workers.md)**: Node.js, Bun, Python, Ruby, PHP, Elixir, Go, Rust, Swift, Java, Kotlin, C# and Dart. Each language runs on a few persistent workers, never a process per step, and [Node.js, Bun and Rust workers take many requests at once](docs/architecture/adr-0025-one-worker-many-requests.md).
+- **Nodes in [13 languages](docs/architecture/adr-0019-polyglot-local-workers.md)**: Node.js, Bun, Python, Ruby, PHP, Elixir, Go, Rust, Swift, Java, Kotlin, C# and Dart. Each language runs on a few persistent workers, never a process per step, and [Node.js, Bun, Rust, Go, Java, Kotlin, C# and Elixir workers take many requests at once](docs/architecture/adr-0025-one-worker-many-requests.md).
 - **[Workflows as code](docs/architecture/adr-0023-workflows-as-code.md)**: write a workflow as a TypeScript or Rust function and it compiles to the same graph as the JSON file, so the checker, Studio and durable runs see no difference.
 - **[The database, from any node](docs/architecture/adr-0020-block-sql-on-host-database.md)**: a node calls `ctx.sql(text, params)` and the server runs it on the project's database, SQLite in development and Postgres in production. No driver, no credentials in your code.
 - **[Durable runs](docs/architecture/adr-0022-durable-runs-v2.md)**: a run that changes the world is journaled step by step. It survives a crash, waits for days or for a signal, retries with backoff, and a replay never repeats a step whose effects already happened.
@@ -35,7 +35,7 @@ On macOS and Linux (x64 and arm64), the install script picks the right binary an
 curl -fsSL https://raw.githubusercontent.com/well-prado/blok/main/install.sh | sh
 ```
 
-It installs `blokctl` in `~/.local/bin`. Set `BLOK_INSTALL_DIR` to pick another folder, or `BLOK_VERSION=v3.0.0-beta.10` to pin a release. You can also use Homebrew:
+It installs `blokctl` in `~/.local/bin`. Set `BLOK_INSTALL_DIR` to pick another folder, or `BLOK_VERSION=v3.0.0-beta.11` to pin a release. You can also use Homebrew:
 
 ```bash
 brew install well-prado/tap/blokctl
@@ -43,7 +43,18 @@ brew install well-prado/tap/blokctl
 
 On Windows, download `blokctl-x86_64-pc-windows-msvc.exe` from the [releases](https://github.com/well-prado/blok/releases). To build from source, run `cargo build --release -p blok-cli --bin blokctl`.
 
-`blokctl` itself needs nothing else. Each language you write nodes in needs its own toolchain on the machine (`node`, `bun`, `python3`, `cargo`, ...), except Node.js and Bun under `blokctl dev --vm` ([below](#first-run-after-clone)). `blokctl runtime list` shows which ones are ready.
+`blokctl` itself needs nothing else. Each language you write nodes in needs its own toolchain on the machine (`node`, `bun`, `python3`, `cargo`, ...), except under `blokctl dev --vm` ([below](#first-run-after-clone)). `blokctl runtime list` shows which ones are ready.
+
+### With Claude Code
+
+The `blok-3` plugin teaches Claude how to build a BLOK app (blueprints, blocks, catalog nodes, closed contracts, `blokctl check`):
+
+```bash
+claude plugin marketplace add well-prado/blok
+claude plugin install blok-3@blok
+```
+
+Then ask Claude for the app, for example: *"Use the blok-3 plugin to create a BLOK app for a bakery's orders, with sign-in, run `blokctl check` and start it with `blokctl dev`."*
 
 ## Quickstart
 
@@ -77,7 +88,7 @@ Open Studio at http://127.0.0.1:3000/__blok to see that run, step by step. Leave
 
 ## First run after clone
 
-A project you clone should run as its author ran it, without installing its runtimes and packages first. `blokctl dev --vm` runs the Node.js and Bun workers in a small Linux microVM built from the same steps as the production image, so a package with a native addon (a password hasher, an image library) gets the Linux build it will have in production, whatever your machine is:
+A project you clone should run as its author ran it, without installing its runtimes and packages first. `blokctl dev --vm` runs the workers of every language in a small Linux microVM built from the same steps as the production image (a compiled language's worker is built in a VM of its production build image), so a package with a native addon (a password hasher, an image library) gets the Linux build it will have in production, whatever your machine is:
 
 ```bash
 git clone https://github.com/you/your-app.git
@@ -85,7 +96,7 @@ cd your-app
 blokctl dev --vm
 ```
 
-The first run pulls `debian:trixie-slim`, installs the runtimes inside the VM and runs `npm ci --omit=dev` there: 70 s on an Apple Silicon Mac, once. After that, `dev --vm` starts like `dev`, and its first request waits about 0.3 s while the VM boots. The packages go in `.blok/vm/packages/` and are mounted over `node_modules` inside the VM only, so your own `node_modules` stays yours, for your editor and tests. Changing `package.json` or the lockfile installs them again on the next start. Python and the compiled languages still run on your machine's toolchains.
+The first run pulls `debian:trixie-slim`, installs the runtimes inside the VM and runs `npm ci --omit=dev` there: 70 s on an Apple Silicon Mac, once. After that, `dev --vm` starts like `dev`, and its first request waits about 0.3 s while the VM boots. The packages go in `.blok/vm/packages/` and are mounted over `node_modules` inside the VM only, so your own `node_modules` stays yours, for your editor and tests. Changing `package.json` or the lockfile installs them again on the next start. A Go, Rust, Swift, Java, Kotlin, C# or Dart project also pulls that language's build image (`golang:1-trixie`, `eclipse-temurin:21-jdk`, ...) once; its worker is built in `.blok/vm/build/`, apart from the native `.blok/build/`.
 
 `--vm` is a preview, on Apple Silicon Macs and Linux. The first `dev --vm` downloads libkrun and the `blok-vm` helper (about 15 MB) from BLOK's `blok-vm-v1` release into `~/.blok/vm/`, checked against a SHA-256 built into `blokctl`. Until that release is published, install libkrun yourself (on macOS, `brew tap slp/krun`, `brew trust --tap slp/krun`, then `brew install slp/krun/libkrun`; on Linux, your distribution's `libkrun` package) and build the `blok-vm` helper beside `blokctl`: `cargo build --release -p blok-cli -p blok-vm` builds both. [ADR 0026](docs/architecture/adr-0026-dev-workers-in-a-microvm.md) has the design and the numbers.
 
@@ -243,14 +254,14 @@ In production, `blokctl serve` runs the same project on Postgres:
 BLOK_JWT_SECRET=... blokctl serve --db postgres://user:pass@host/db --workers
 ```
 
-`serve` checks JWTs on routes that require auth: HS256 with `BLOK_JWT_SECRET` (rotate with `BLOK_JWT_PREVIOUS_SECRETS`), or RS256/ES256 through `BLOK_JWT_JWKS_URL`; every token must carry `exp`, and `BLOK_JWT_ISSUER`/`BLOK_JWT_AUDIENCE` add checks ([ADR 0030](docs/architecture/adr-0030-jwt-for-a-payment-gateway.md)). It applies the app's `migrations/NNNN_name.sql` (`blokctl migrate new <name>`) at boot, starts every language worker before it takes traffic, answers `/ready` once the database and workers are up, and drains on `SIGTERM`. `--workers` resumes durable runs whose wake-up is due or whose process died, and deletes finished runs after 30 days (`"retention"` in blok.json). Several replicas can share one Postgres. Studio stays off unless you pass `--studio`; then it takes only a token with the scope `blok:studio` (an app's own roles never reach it), and it hides passwords, tokens and card numbers in the runs it shows.
+`serve` checks JWTs on routes that require auth: HS256 with `BLOK_JWT_SECRET` (rotate with `BLOK_JWT_PREVIOUS_SECRETS`), or RS256/ES256 through `BLOK_JWT_JWKS_URL`; every token must carry `exp`, and `BLOK_JWT_ISSUER`/`BLOK_JWT_AUDIENCE` add checks ([ADR 0030](docs/architecture/adr-0030-jwt-for-a-payment-gateway.md)). It applies the app's `migrations/NNNN_name.sql` (`blokctl migrate new <name>`) at boot, starts every language worker before it takes traffic, answers `/ready` once the database and workers are up, and drains on `SIGTERM`. `--workers` resumes durable runs whose wake-up is due or whose process died, and deletes finished runs after 30 days (`"retention"` in blok.json). On a scale-to-zero platform that sets `BLOK_WAKE_URL` and `BLOK_WAKE_TOKEN` (BLOK Cloud Hibernate does), `serve` posts `{"next_at": "<RFC 3339>" | null}` there with that bearer token whenever the soonest durable run retry, resume or `wait` timeout or queued job changes (checked every 5 s), and once more after the `SIGTERM` drain, so the platform wakes the app in time; a failed hint is logged and retried, never stopping `serve`. Several replicas can share one Postgres. Studio stays off unless you pass `--studio`; then it takes only a token with the scope `blok:studio` (an app's own roles never reach it), and it hides passwords, tokens and card numbers in the runs it shows.
 
 A route that takes money sets `"idempotency": { "required": true }` and `"rateLimit"` on its `http` trigger: a repeated `Idempotency-Key` gets the stored answer instead of a second charge ([ADR 0028](docs/architecture/adr-0028-http-idempotency-and-rate-limits.md)).
 
 To ship it, generate a Dockerfile and the manifests for your platform:
 
 ```bash
-blokctl deploy init --target cloudrun   # or fly, aws-lambda, keda
+blokctl deploy init --target cloudrun   # or fly, aws-lambda, keda, azure
 ```
 
 The Dockerfile builds each compiled language in its own stage and ships only the workers. Observability is opt-in: `blokctl obs add metrics|tracing|logging|alerting|dashboards`. It adds Prometheus `/metrics` per workflow, step and node, including durable runs (waiting, due, orphaned, retrying), `ctx.sql` time and the trace writer. It also adds one OTLP trace per run that keeps the caller's `traceparent`, JSON logs with `trace_id`, `/ready` for load balancers, and Prometheus alerts with a Grafana dashboard ([ADR 0031](docs/architecture/adr-0031-observability-off-the-request-path.md)).

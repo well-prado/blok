@@ -111,6 +111,19 @@ rules the control plane needs, with `path:line` for each. About half are met. Th
     step, so a replay finds the same child.
   - A child's end wakes a waiting parent in the same transaction.
 
+*As built (CLOUD-33, 2026-12-21):* `run/start@1` takes `{workflow, input?, key?, wait? = true,
+onBusy? = queue}`. The child's id is `<parent run id>:<step path>` (an `each` item adds `[i]`), its
+input `{"body": input}`, its principal the parent's, and `blok_runs.parent_run_id` (host migration
+10) names the parent. `RunJournal::start_child` inserts it unless that id exists, so a replay finds
+the same child. The child's end wakes the parent with a signal (`run.ended:<child>`, dedupe
+`ended:<child>`) right after its end commits, not in the same transaction: a parent waiting on the
+child also holds a safety wake-up one minute out and reads the child's status itself when it wakes,
+so a signal lost to a crash only delays it. Waiting is a suspension on the step key + `.child`; an
+`each` fan-out suspends on every unfinished child's signal at once. The open-key index only covers
+`running`/`waiting`, so a `queued` child is inserted freely; each claim first promotes, per key with
+no open run, the oldest queued run to `running` (two replicas promoting one key at once: the index
+refuses the second, which the next claim retries).
+
 ### Statuses, unwinding and deadlines
 
 - **Statuses:**
@@ -119,8 +132,26 @@ rules the control plane needs, with `path:line` for each. About half are met. Th
     mid-unwind resumes), `stuck` (an undo failed; `error_text` names the step) and `abandoned`.
 - **Abandon:** `POST /__blok/api/runs/:id/abandon {reason}` moves a `stuck` or `failed` run to `abandoned`, and
   records the reason, the principal and the time.
+
+*As built (CLOUD-35, 2026-12-21):* before the first undo the run is set `unwinding` with its error
+(`RunJournal::begin_unwind`, fenced). A claim keeps that status and hands the error to the replay,
+which takes the stored steps as before and fails every step with effects it has not finished with
+that error, so the replay reaches the undos without running the failed step; undo steps are
+journaled under `undo:<step>`, so the ones done are not run again. A failing undo is recorded
+(`undo_failed`), the other undos still run (they may release money), and the run ends `stuck` with
+`<error> (undo of "<step>" failed: ...)`. `abandoned_by` is the Studio principal's subject when
+Studio requires a token, else empty. The claim index now covers `unwinding` (host migration 13).
 - **Deadlines:** `deadline` on a step records a row in `blok_run_deadlines` when the step is reached. If the row
   is overdue, the worker emits `run.deadline_missed` once; finishing the step clears it.
+
+*As built (CLOUD-34, 2026-12-21):* `Step.deadline` is a duration. Reaching the step inserts
+`(run_id, step_key, due_at_ms)` into `blok_run_deadlines` unless the row exists, so a replay keeps
+the first due time; the step's end deletes it and, when it had alerted, appends a
+`deadline_resolved` event. Each claimer poll calls `Engine::alert_deadlines`: one `UPDATE ...
+RETURNING` (`FOR UPDATE SKIP LOCKED` on Postgres) marks overdue rows of open runs as alerted and
+hands each to one worker, which logs `run.deadline_missed` and appends a `deadline_missed` event
+(detail: the due time). A notification through `@blok/notifications` is left for later. Rows go
+with their run in retention.
 
 ### Wake-ups are pushed
 
@@ -129,6 +160,18 @@ A `WakeSource` port in `blok-engine` delivers wake-ups:
 - **SQLite:** in process.
 
 The worker waits on the wake source or the poll period, whichever comes first.
+
+*As built (CLOUD-36, 2026-12-21):* instead of a port, one process-wide `blok_engine::wakeups()`
+(a `watch` per kind: `runs`, `queue`) that the run claimer and each queue worker select on next
+to the poll period. In process, `Engine::signal`, `queue/enqueue@1` and `DispatchStore::enqueue`
+wake it. Across replicas, host migration 9 adds Postgres-only triggers: `blok_runs` with no holder
+whose `next_at_ms` is within a second (a signal, a suspension already due, a created run) and any
+insert into `blok_dispatch` send `NOTIFY blok_wake`, so every path is covered, including a block
+or the BLOK Cloud control plane inserting jobs in SQL; `serve --workers` on Postgres listens and
+wakes everything once after a reconnect. Child ends are covered by the `blok_runs` trigger once
+child runs exist (CLOUD-33). `BLOK_PUSH_WAKE=0` turns it off. Signal to resume, 40 runs over two
+replicas: p50 118 ms / p99 920 ms polling only, p50 8 ms / p99 14 ms with wake-ups
+([docs/benchmarks/engine-durable.md](../benchmarks/engine-durable.md)).
 
 ### Schema changes are migrations
 
@@ -175,6 +218,19 @@ The worker waits on the wake source or the poll period, whichever comes first.
     (Plane CLOUD-23 to CLOUD-39), each one PR that passes the local CI.
   - The fault-injection kit of P0-14 (fail at every step, run every action and every undo twice, lose the
     lease) proves the whole.
+
+*As built (CLOUD-37, 2026-12-21):* `blok_engine::testkit` runs a workflow cleanly, then once per
+plan: crash before / after step *k* (the lease is lost, the run resumes once it runs out), step *k*
+delivered twice, the lease stolen before step *k*, step *k* failing for good, undo *k* delivered
+twice. A `FaultLayer` sits outside the journal (`EngineBuilder::outer_layer`) and a ledger layer
+inside it records each handler call of a step with effects; the run must end as the clean run did
+(status and output shape: fresh ids differ), refuse a resume once completed, call no handler twice
+for one step key and fail no undo. `blokctl test --faults <wf>` runs it on a project's real nodes;
+`crates/blok-store-memory/tests/fault_kit.rs` shows it catches a journal that forgets steps. The
+chaos test is `crates/blok-cli/tests/chaos_durable.rs` (`scripts/resilience/run.sh chaos`):
+three replicas, timers, signals sent while replicas die and fan-outs of three child runs each, one
+replica killed every 2.5 s; 60 runs of each kind and 8 kills: all 360 runs completed, no doubled
+run or charge (child runs taken over by another replica: 27 of 180).
 - **Cost:** about 15 more columns and 5 tables, one more statement per claim, a renewal per running run every
   10 s.
 

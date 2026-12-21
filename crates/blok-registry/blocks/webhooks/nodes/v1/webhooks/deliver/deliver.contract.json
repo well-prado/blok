@@ -1,0 +1,27 @@
+{
+  "id": "webhooks/deliver@1",
+  "description": "Signs and delivers an outbound webhook event, audited in the project database ({{ADAPTER}} adapter).",
+  "input": {
+    "type": "object",
+    "properties": {
+      "url": { "type": "string" },
+      "event": { "type": "string" },
+      "payload": {},
+      "secret": { "type": ["string", "null"], "description": "This endpoint's own signing secret, which its receiver verifies with (scheme \"blok\"); the webhooks connection's secret signs when it is null or absent." }
+    },
+    "required": ["url", "event", "payload"]
+  },
+  "output": {
+    "type": "object",
+    "properties": { "deliveryId": { "type": "string" }, "status": { "type": "integer" } },
+    "required": ["deliveryId", "status"],
+    "additionalProperties": false
+  },
+  "idempotent": true,
+  "retries": 3,
+  "errors": ["invalid_input"],
+  "effects": ["network", "db"],
+  "connections": {
+    "webhooks": { "provider": "webhooks" }
+  }
+}

@@ -5,9 +5,10 @@ use std::path::Path;
 
 use blok_domain::{BlokError, ErrorCategory};
 use blok_registry::{
-    BlockInstallManifest, BuiltinCatalogFetcher, HttpRegistryClient, HttpRegistryConfig,
-    LocalDirFetcher, PackageFetcher, PackageRef, add_block, builtin_block_catalog,
-    find_builtin_block, install_package, load_publishable_dir, remove_block, upgrade_block,
+    BlockInstallManifest, BlockTemplate, BuiltinCatalogFetcher, HttpRegistryClient,
+    HttpRegistryConfig, LocalDirFetcher, PackageFetcher, PackageRef, add_block, block_features,
+    builtin_block_catalog, find_builtin_block, install_package, installed_features,
+    load_publishable_dir, remove_block, upgrade_block, with_features,
 };
 
 use crate::commands::scaffold::enable_runtime;
@@ -82,6 +83,13 @@ pub fn cmd_blocks_list() -> String {
             block.supported_adapters.join(", "),
             block.description
         );
+        for feature in block_features(&block.slug) {
+            let _ = writeln!(
+                &mut out,
+                "      --with {}: {}",
+                feature.name, feature.description
+            );
+        }
     }
     out
 }
@@ -91,6 +99,18 @@ pub fn cmd_add_block(
     project_dir: &Path,
     block_name: &str,
     adapter: &str,
+    force: bool,
+) -> Result<String, BlokError> {
+    cmd_add_block_with(project_dir, block_name, adapter, &[], force)
+}
+
+/// `blokctl add block <@blok/name> [--db ..] [--with code,totp] [--force]`: the block with the
+/// optional features named in `with` (ADR 0044).
+pub fn cmd_add_block_with(
+    project_dir: &Path,
+    block_name: &str,
+    adapter: &str,
+    with: &[String],
     force: bool,
 ) -> Result<String, BlokError> {
     let template = find_builtin_block(block_name).ok_or_else(|| {
@@ -108,6 +128,12 @@ pub fn cmd_add_block(
             ErrorCategory::NotFound,
         )
     })?;
+    let all = template.clone();
+    let manifest = project_dir.join(format!("blocks/{}.block.json", all.slug));
+    if !force && !with.is_empty() && manifest.is_file() {
+        return add_features(project_dir, &all, adapter, with, &manifest);
+    }
+    let template = with_features(&all, adapter, with)?;
     let report = add_block(project_dir, &template, adapter, force)?;
     let loaded = load_project_units(project_dir)?;
     let _ = write_dynamic_workflow_schema(project_dir, &loaded.contracts);
@@ -118,6 +144,20 @@ pub fn cmd_add_block(
         report.written_files.len(),
         report.manifest_path.display()
     );
+    out.push_str(&migrations_note(&report.written_files));
+    out.push_str(&needed_blocks_note(&template, adapter, &loaded.contracts));
+    let left: Vec<&str> = block_features(&all.slug)
+        .iter()
+        .filter(|f| !with.iter().any(|w| w == f.name))
+        .map(|f| f.name)
+        .collect();
+    if !left.is_empty() && adapter != "memory" {
+        let _ = writeln!(
+            out,
+            "Optional: --with {} (`blokctl blocks list` describes them).",
+            left.join(",")
+        );
+    }
     if let Some(runtime) = enable_block_runtime(project_dir, &template.required_runtimes) {
         let _ = writeln!(
             out,
@@ -125,6 +165,106 @@ pub fn cmd_add_block(
         );
     }
     Ok(out)
+}
+
+/// `blokctl add block <@blok/name> --with <feature>` on a block the project already has: adds
+/// the feature's files beside the ones there (a 3-way merge like `upgrade block`, so edits stay),
+/// keeping the adapter and the features it has. No `--force` needed, nothing is overwritten.
+fn add_features(
+    project_dir: &Path,
+    all: &blok_registry::BlockTemplate,
+    adapter: &str,
+    with: &[String],
+    manifest: &Path,
+) -> Result<String, BlokError> {
+    let installed = BlockInstallManifest::load(manifest)?;
+    // `--db` defaults to memory: only another adapter named on purpose is refused.
+    if adapter != installed.adapter && adapter != "memory" {
+        return Err(BlokError::invalid_input(
+            format!(
+                "{} is already ejected with --db {}; add features with that adapter (or remove the block first).",
+                all.name, installed.adapter
+            ),
+            "cli.block",
+        ));
+    }
+    let mut features = installed_features(&all.slug, installed.files.keys());
+    let new: Vec<String> = with
+        .iter()
+        .filter(|w| !features.contains(w))
+        .cloned()
+        .collect();
+    if new.is_empty() {
+        return Ok(format!(
+            "{} already has --with {}: nothing to add.\n",
+            all.name,
+            with.join(",")
+        ));
+    }
+    features.extend(new.iter().cloned());
+    let template = with_features(all, &installed.adapter, &features)?;
+    let report = upgrade_block(project_dir, &all.slug, &template)?;
+    let loaded = load_project_units(project_dir)?;
+    let _ = write_dynamic_workflow_schema(project_dir, &loaded.contracts);
+    let mut out = format!(
+        "Added --with {} to {}@{}: {} file(s) written.\n",
+        new.join(","),
+        all.name,
+        report.to_version,
+        report.added.len()
+    );
+    if report.from_version != report.to_version {
+        let _ = writeln!(
+            out,
+            "Upgraded {} -> {} on the way: {} auto-merged, {} conflict(s).",
+            report.from_version,
+            report.to_version,
+            report.merged_auto.len(),
+            report.conflicts.len()
+        );
+    }
+    out.push_str(&migrations_note(&report.added));
+    out.push_str(&needed_blocks_note(
+        &template,
+        &installed.adapter,
+        &loaded.contracts,
+    ));
+    Ok(out)
+}
+
+/// The official blocks whose nodes the block's workflows call (`@blok/privacy` appends to
+/// `@blok/audit`) and that the project does not have yet: `blokctl check` fails until it does.
+fn needed_blocks_note(
+    template: &blok_registry::BlockTemplate,
+    adapter: &str,
+    contracts: &std::collections::BTreeMap<String, blok_domain::NodeContract>,
+) -> String {
+    let mut needed = std::collections::BTreeSet::new();
+    for file in template.files_for(adapter) {
+        if !file.relative_path.starts_with("workflows/") {
+            continue;
+        }
+        let Ok(wf) = serde_json::from_str::<serde_json::Value>(&file.content) else {
+            continue;
+        };
+        let steps = wf["steps"].as_array().map_or(&[][..], Vec::as_slice);
+        for node in steps.iter().filter_map(|s| s["node"].as_str()) {
+            let family = node.split('/').next().unwrap_or_default();
+            if family != template.slug
+                && !contracts.contains_key(node)
+                && find_builtin_block(family).is_some()
+            {
+                needed.insert(format!("@blok/{family}"));
+            }
+        }
+    }
+    needed.iter().fold(String::new(), |mut out, name| {
+        let _ = writeln!(
+            out,
+            "Needs {name}: its workflows call it. Run `blokctl add block {name} --db {adapter}`."
+        );
+        out
+    })
 }
 
 /// The block's handlers run on any one of `required` (e.g. Node.js or Bun). When the project
@@ -144,8 +284,35 @@ pub(crate) fn enable_block_runtime<'a>(
     enable_runtime(project_dir, first).then_some(first.as_str())
 }
 
-/// `blokctl upgrade block <@blok/name>` — Layer 2 3-way merge upgrade.
+/// `blokctl upgrade block <@blok/name>` — Layer 2 3-way merge upgrade. Fails with
+/// `upgrade_conflicts` (the report as its message) when files are left for the developer.
 pub fn cmd_upgrade_block(project_dir: &Path, block_name: &str) -> Result<String, BlokError> {
+    let (out, needs_you) = upgrade_one_block(project_dir, block_name)?;
+    if needs_you > 0 {
+        return Err(upgrade_conflicts(&out, needs_you));
+    }
+    Ok(out)
+}
+
+/// The error `blokctl upgrade` ends with when `count` files are left with conflicts.
+pub(crate) fn upgrade_conflicts(report: &str, count: usize) -> BlokError {
+    BlokError::new(
+        "upgrade_conflicts",
+        format!("{report}{count} file(s) left with a conflict (listed above as CONFLICT)."),
+        "cli.upgrade",
+        ErrorCategory::Conflict,
+    )
+    .with_remediation(
+        "Resolve the <<<<<<< markers, merge each new version in .blok/upgrade/ where you moved \
+         the file (then delete it), and run `blokctl check`.",
+    )
+}
+
+/// Upgrades one block: its report, and how many files are left for the developer.
+pub(crate) fn upgrade_one_block(
+    project_dir: &Path,
+    block_name: &str,
+) -> Result<(String, usize), BlokError> {
     let template = find_builtin_block(block_name).ok_or_else(|| {
         BlokError::new(
             "block_not_found",
@@ -154,41 +321,61 @@ pub fn cmd_upgrade_block(project_dir: &Path, block_name: &str) -> Result<String,
             ErrorCategory::NotFound,
         )
     })?;
+    // Only the optional features the project already has (ADR 0044): an upgrade adds no route.
+    let installed = BlockInstallManifest::load(
+        &project_dir.join(format!("blocks/{}.block.json", template.slug)),
+    )?;
+    let features = installed_features(&template.slug, installed.files.keys());
+    let template = with_features(&template, &installed.adapter, &features)?;
     let report = upgrade_block(project_dir, &template.slug, &template)?;
-    let loaded = load_project_units(project_dir)?;
-    let _ = write_dynamic_workflow_schema(project_dir, &loaded.contracts);
-    let mut out = format!(
-        "Upgraded {} ({} -> {}): {} clean, {} auto-merged, {} conflict(s), {} added.\n",
-        template.name,
-        report.from_version,
-        report.to_version,
-        report.updated_clean.len(),
-        report.merged_auto.len(),
-        report.conflicts.len(),
-        report.added.len()
-    );
+    // A file left with conflict markers does not parse: the schema waits for the next check.
+    if let Ok(loaded) = load_project_units(project_dir) {
+        let _ = write_dynamic_workflow_schema(project_dir, &loaded.contracts);
+    }
+    let mut out = report.summary(&template.name);
+    out.push_str(&migrations_note(&report.added));
     let manifest = BlockInstallManifest::load(
         &project_dir.join(format!("blocks/{}.block.json", template.slug)),
     )?;
-    // Blocks before 2.0.0 (ADR 0020) kept their rows in `.blok/blocks.sqlite`; from 2.x they move nothing.
-    let was_before_ctx_sql = report
-        .from_version
-        .split('.')
-        .next()
-        .and_then(|major| major.parse::<u32>().ok())
-        .is_some_and(|major| major < 2);
-    let moved_to_database = was_before_ctx_sql
-        && template
-            .files_for(&manifest.adapter)
-            .iter()
-            .any(|f| f.content.contains("ctx.sql("));
-    if moved_to_database && project_dir.join(".blok/blocks.sqlite").is_file() {
+    if moved_to_database(&report.from_version, &template, &manifest.adapter)
+        && project_dir.join(".blok/blocks.sqlite").is_file()
+    {
         out.push_str(
             "Note: this block now keeps its rows in the project database (blokctl dev: .blok/dev.sqlite, \
              blokctl serve: --db / DATABASE_URL). Rows already in .blok/blocks.sqlite are not copied.\n",
         );
     }
-    Ok(out)
+    Ok((out, report.needs_you()))
+}
+
+/// Blocks before 2.0.0 (ADR 0020) kept their rows in `.blok/blocks.sqlite`; from 2.x they move nothing.
+fn moved_to_database(from_version: &str, template: &BlockTemplate, adapter: &str) -> bool {
+    let was_before_ctx_sql = from_version
+        .split('.')
+        .next()
+        .and_then(|major| major.parse::<u32>().ok())
+        .is_some_and(|major| major < 2);
+    was_before_ctx_sql
+        && template
+            .files_for(adapter)
+            .iter()
+            .any(|f| f.content.contains("ctx.sql("))
+}
+
+/// Names the migrations a block just ejected (its tables, ADR 0044) and when they apply.
+fn migrations_note(written: &[String]) -> String {
+    let migrations: Vec<&str> = written
+        .iter()
+        .map(String::as_str)
+        .filter(|f| f.starts_with("migrations/"))
+        .collect();
+    if migrations.is_empty() {
+        return String::new();
+    }
+    format!(
+        "Added {}: the block's tables, applied at the next `blokctl dev`/`serve` boot or by `blokctl migrate up`.\n",
+        migrations.join(", ")
+    )
 }
 
 /// `blokctl remove block <@blok/name> [--force]` — safe removal protecting edited files.

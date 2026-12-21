@@ -1,0 +1,33 @@
+{
+  "id": "auth/totp-disable@1",
+  "description": "Turns a user's two-factor sign-in off: needs a right authenticator code or an unused recovery code (spent), then deletes the TOTP secret and every recovery code. A pending enrollment is dropped without a code. Rate limit the route (limit/check@1 per user).",
+  "input": {
+    "type": "object",
+    "properties": {
+      "userId": { "type": "string", "description": "Usually ${auth.subject}." },
+      "code": { "type": ["string", "null"], "description": "The 6 digits the app shows, or a recovery code (xxxxx-xxxxx)." }
+    },
+    "required": ["userId"],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "userId": { "type": "string" },
+      "enabled": { "type": "boolean" }
+    },
+    "required": ["userId", "enabled"],
+    "additionalProperties": false
+  },
+  "errors": ["totp_not_enrolled", "invalid_totp"],
+  "effects": ["db"],
+  "connections": { "totp-key": { "provider": "secret", "optional": true } },
+  "uses": { "modules": ["auth/lib@1"] },
+  "reuse": {
+    "checked": ["db/write@1", "otp/totp-verify@1"],
+    "why": "Checks the second factor the way sign-in does (TOTP step replay guard, recovery codes) before deleting blok_auth_totp and blok_auth_recovery_codes in one transaction; a write query cannot check the code."
+  },
+  "properties": [
+    { "name": "it only ever turns two-factor off, for the user given", "holds": "output.enabled == false && output.userId == input.userId" }
+  ]
+}

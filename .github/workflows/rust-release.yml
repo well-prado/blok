@@ -14,8 +14,37 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # BLOK-8: a release with a known vulnerable dependency, a banned crate or a license we do not
+  # accept never builds; every release publishes the SBOM of what it ships.
+  supply-chain:
+    name: Supply chain (cargo-deny + SBOM)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: cargo-deny (advisories, bans, licenses, sources)
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories bans licenses sources
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-cyclonedx
+      - name: CycloneDX SBOM of blokctl and the kernels
+        shell: bash
+        run: |
+          mkdir -p dist-sbom
+          for crate in blok-cli blok-napi blok-pyo3; do
+            cargo cyclonedx --format json --target all --manifest-path "crates/$crate/Cargo.toml"
+            cp "crates/$crate/$crate.cdx.json" "dist-sbom/$crate.cdx.json"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: dist-sbom/*
+
   build-blokctl:
     name: Build blokctl (${{ matrix.target }})
+    needs: supply-chain
     strategy:
       fail-fast: false
       matrix:
@@ -66,6 +95,7 @@ jobs:
 
   build-napi:
     name: Build @blokjs/kernel N-API (${{ matrix.target }})
+    needs: supply-chain
     strategy:
       fail-fast: false
       matrix:
@@ -99,6 +129,7 @@ jobs:
 
   build-pyo3-wheels:
     name: Build blok-kernel PyO3 wheels (${{ matrix.os }})
+    needs: supply-chain
     strategy:
       fail-fast: false
       matrix:
@@ -122,7 +153,7 @@ jobs:
 
   publish-github-release:
     name: Create GitHub Release (with SHA-256 Checksums)
-    needs: [build-blokctl, build-napi, build-pyo3-wheels]
+    needs: [supply-chain, build-blokctl, build-napi, build-pyo3-wheels]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:

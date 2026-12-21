@@ -22,6 +22,21 @@ pub struct AppMigration {
     pub checksum: String,
 }
 
+impl AppMigration {
+    /// Whether this file's SQL runs on the database: `NNNN_name.postgres.sql` only on Postgres,
+    /// `NNNN_name.sqlite.sql` only on SQLite, any other file on both. On the other database such
+    /// a file is recorded as applied with nothing run, so the numbers stay one sequence.
+    pub fn runs_on(&self, postgres: bool) -> bool {
+        if self.name.ends_with(".postgres.sql") {
+            postgres
+        } else if self.name.ends_with(".sqlite.sql") {
+            !postgres
+        } else {
+            true
+        }
+    }
+}
+
 /// A migration the database recorded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppliedMigration {
@@ -107,9 +122,11 @@ impl SqlStore {
         }
         // `raw_sql`: a file holds several statements; Postgres runs them as one simple query.
         // Through `Executor` itself: `RawSql::execute`'s future is not `Send`.
-        Executor::execute(&mut *tx, sqlx::raw_sql(AssertSqlSafe(file.sql.as_str())))
-            .await
-            .map_err(|e| failed(file, &e))?;
+        if file.runs_on(self.is_postgres) {
+            Executor::execute(&mut *tx, sqlx::raw_sql(AssertSqlSafe(file.sql.as_str())))
+                .await
+                .map_err(|e| failed(file, &e))?;
+        }
         sqlx::query(
             "INSERT INTO blok_schema_migrations (scope, version, name, applied_at_ms, checksum)
              VALUES ($1, $2, $3, $4, $5)",
@@ -124,6 +141,28 @@ impl SqlStore {
         .map_err(err)?;
         tx.commit().await.map_err(err)?;
         Ok(true)
+    }
+}
+
+impl SqlStore {
+    /// Runs a file of several statements (a seed) in one transaction: all of it or none.
+    pub async fn run_script(&self, origin: &str, sql: &str) -> Result<(), BlokError> {
+        let fail = |e: &sqlx::Error| {
+            BlokError::new(
+                "script_failed",
+                format!("{origin} failed and was rolled back: {e}"),
+                "store.sql.script",
+                ErrorCategory::Configuration,
+            )
+        };
+        let mut conn = self.conn().await?;
+        let mut tx = sqlx::Connection::begin(&mut *conn)
+            .await
+            .map_err(|e| fail(&e))?;
+        Executor::execute(&mut *tx, sqlx::raw_sql(AssertSqlSafe(sql)))
+            .await
+            .map_err(|e| fail(&e))?;
+        tx.commit().await.map_err(|e| fail(&e))
     }
 }
 

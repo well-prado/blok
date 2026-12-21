@@ -1,0 +1,22 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "AuthDeliverLink",
+  "description": "Delivers a magic link (called by workflows/auth/magic-link@1 with {email, token, expiresIn}). The link opens a page of the app at /auth/magic?token=..., which posts the token to POST /auth/magic-link/verify; set BLOK_PUBLIC_APP_URL to the app's address. As ejected it only renders templates/auth/magic-link.txt, so in dev the link shows in the Studio trace of this step: add the step that sends `${message.text}` to `${request.body.email}`, e.g. the @blok/mail block, a mail connector (`blokctl catalog search mail`) or http/request@1. Without it, no link reaches the user.",
+  "version": "1.0.0",
+  "steps": [
+    {
+      "name": "url",
+      "node": "url/build@1",
+      "inputs": { "base": "${env.BLOK_PUBLIC_APP_URL}/auth/magic", "query": { "token": "${request.body.token}" } }
+    },
+    {
+      "name": "message",
+      "node": "render/template@1",
+      "inputs": {
+        "template": "auth/magic-link.txt",
+        "data": { "email": "${request.body.email}", "link": "${url.url}", "minutes": "${request.body.expiresIn}" }
+      }
+    }
+  ],
+  "result": { "rendered": true }
+}
