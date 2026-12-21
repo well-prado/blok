@@ -38,6 +38,17 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **An app keeps its own metrics, logs and alerts (CLOUD-200, ADR 0031 addendum).** `blokctl obs add
+  metrics --backend blok` makes `blokctl serve` and `dev` scrape themselves every 15 s into
+  `blok-tsdb`, and `obs add logging --backend blok` keeps the server's lines and what handlers print
+  in `blok-logs`, both in `.blok/observability/` (`BLOK_OBSERVABILITY_DIR` puts them on a volume), so
+  Studio's dashboards and log panels work with no Prometheus or Loki. Under `--workers` the replica
+  holding a lease evaluates `alerts/rules.json` over its metrics and starts the notify workflow for
+  each alert. New Studio API: `GET /__blok/api/metrics/query[_range]`, `/logs/search`, `/alerts` and
+  `/alerts/silences` (list, create, end). Without `--backend` nothing changes. Each replica keeps its
+  own series and lines ([guide](docs/guides/observability.md)).
+- **`and`, `or` and `unless` in `blok-promql` (CLOUD-200)**, equal to Prometheus 3.5.0's on 1,961
+  evaluations; the default `BlokWorkflowErrorRate` rule needs `and`.
 - **`ctx.kv`: a key-value store with TTL, atomic counters and publish (CLOUD-17, ADR 0050 in the
   BLOK Cloud repository).** A node that declares `"effects": ["kv"]` (`["kv.read"]`: `get` only,
   and its runs need no journal) gets `ctx.kv` in Node.js, Bun and Python handlers: `get(key,

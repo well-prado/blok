@@ -11,6 +11,7 @@
 //! output and are forwarded to stderr, so a stray `print` can never corrupt the stream. A worker
 //! that echoes the request's `id` in its frames takes many requests at once (ADR 0025).
 
+mod output;
 mod pool;
 mod protocol;
 mod scripts;
@@ -27,6 +28,7 @@ use serde_json::Value;
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
+pub use output::{WorkerOutputSink, set_worker_output_sink};
 pub use pool::{
     CODE_INPUT_TOO_LARGE, CODE_OUTPUT_TOO_LARGE, CODE_WORKER_LOST, PersistentLocalWorker,
 };
@@ -133,7 +135,7 @@ impl WorkerLaunch {
         }
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stderr(output::stderr())
             .kill_on_drop(true);
         die_with_host(&mut cmd);
         cmd

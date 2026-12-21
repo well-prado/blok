@@ -624,9 +624,12 @@ pub enum ObsAction {
         /// App port scraped by Prometheus (for `stack`).
         #[arg(long, default_value_t = 3000)]
         port: u16,
-        /// Which backend the module writes for. `alerting`: `prometheus` (the default:
+        /// Which backend the module writes for. `metrics`: `prometheus` (the default: something
+        /// scrapes `/metrics`) or `blok` (the app keeps its own series in `.blok/observability`,
+        /// read by Studio and BLOK's alert rules). `logging`: `stderr` (the default) or `blok`
+        /// (the app also keeps and indexes its lines, searched in Studio). `alerting`: `prometheus` (the default:
         /// observability/alerts/*.yml for a Prometheus server) or `blok` (alerts/rules.json,
-        /// evaluated by `blokctl serve` and delivered by workflows/alerts/notify@1 through the
+        /// evaluated by `blokctl serve --workers` and delivered by workflows/alerts/notify@1 through the
         /// mail, notifications and webhooks blocks). `dashboards`: `grafana` (the default: Grafana
         /// JSON under `observability/grafana/`) or `blok` (`dashboards/blok-overview.json`, drawn
         /// by Studio without Grafana).

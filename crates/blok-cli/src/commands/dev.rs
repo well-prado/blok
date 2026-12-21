@@ -11,7 +11,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axum::Router;
 use blok_domain::{
-    BlokError, ErrorCategory, Principal, RUNTIME_BUN, RUNTIME_NODEJS, RUNTIME_PYTHON3, Workflow,
+    BlokError, ErrorCategory, Principal, ProjectRuntimeConfig, RUNTIME_BUN, RUNTIME_NODEJS,
+    RUNTIME_PYTHON3, Workflow,
 };
 use blok_engine::{
     Clock, ConcurrencyLeaseStore, DispatchStore, Engine, HostBinaryProbe, RunJournal,
@@ -31,6 +32,7 @@ use crate::commands::dev_vm;
 use crate::commands::engine_loader::{
     is_local_polyglot, require_polyglot_workers, runtimes_probed_at_boot, warm_polyglot_workers,
 };
+use crate::commands::obs::backend::{AlertLoop, AlertLoopParts, MetricStore};
 use crate::commands::obs::wire::Observability;
 use crate::commands::realtime_backplane;
 use crate::commands::workflow::{SharedWorkers, build_project_engine};
@@ -134,6 +136,8 @@ pub(crate) struct ServeApp {
     pub marks: Arc<dyn StudioMetadataStore>,
     /// The host database, where streams live (CLOUD-8).
     pub streams: Arc<dyn SqlGateway>,
+    /// The rules BLOK evaluates (`obs add alerting --backend blok`).
+    pub alerting: Option<Alerting>,
 }
 
 impl From<BuiltServerBundle> for ServeApp {
@@ -146,6 +150,7 @@ impl From<BuiltServerBundle> for ServeApp {
             leases: bundle.leases,
             marks: bundle.marks,
             streams: bundle.streams,
+            alerting: None,
         }
     }
 }
@@ -199,6 +204,23 @@ pub(crate) struct ServerParts {
     kv: Arc<SqlKv>,
     /// The edge `serve` runs in front of the app (`blok.json` `"edge"`), for Studio's panel.
     edge: Option<Arc<super::edge::Edge>>,
+    /// BLOK evaluates `alerts/rules.json` over the metrics the app keeps (CLOUD-16).
+    evaluates_alerts: bool,
+}
+
+/// What the alert loop needs beside the workers' engine and leases.
+pub(crate) struct Alerting {
+    project_dir: PathBuf,
+    metrics: Arc<MetricStore>,
+    store: Arc<dyn blok_alerting::AlertStore>,
+    journal: Arc<dyn RunJournal>,
+}
+
+fn evaluates_alerts(project_dir: &Path, project: &BlokProjectConfig) -> bool {
+    let obs = &project.observability;
+    obs.has("alerting")
+        && obs.keeps_metrics()
+        && project_dir.join(blok_alerting::RULES_FILE).is_file()
 }
 
 impl ServerParts {
@@ -210,7 +232,8 @@ impl ServerParts {
         stores: ServerStores,
         surface: Surface,
     ) -> Self {
-        let obs = Observability::from_project(project);
+        let obs = Observability::from_project(project, project_dir);
+        obs.start_stores();
         // `--memory` keeps runs in memory: the SQLite beside them holds no journal to watch.
         if !surface.is_memory {
             obs.watch_database(&stores.sql);
@@ -242,7 +265,24 @@ impl ServerParts {
             realtime_hub,
             kv,
             edge: None,
+            evaluates_alerts: evaluates_alerts(project_dir, project),
         }
+    }
+
+    /// Where the alerts BLOK evaluates live, when it does.
+    fn alert_store(&self) -> Option<Arc<dyn blok_alerting::AlertStore>> {
+        self.evaluates_alerts
+            .then(|| Arc::clone(&self.stores.sql) as Arc<dyn blok_alerting::AlertStore>)
+    }
+
+    /// What the alert loop runs on, given to it with the workers' engine.
+    fn alerting(&self) -> Option<Alerting> {
+        Some(Alerting {
+            project_dir: self.project_dir.clone(),
+            metrics: self.obs.stores().metrics?,
+            store: self.alert_store()?,
+            journal: Arc::clone(&self.stores.journal),
+        })
     }
 
     /// Stores, observability, auth, Studio and web options, the same for every generation.
@@ -271,7 +311,9 @@ impl ServerParts {
             builder = builder.studio_dist_dir(dir);
         }
         if self.surface.enable_studio {
-            builder = builder.dashboards_dir(self.project_dir.join("dashboards"));
+            builder = builder
+                .dashboards_dir(self.project_dir.join("dashboards"))
+                .observability(self.obs.stores().backends(self.alert_store()));
         }
         configure_web_options(builder, &self.project_dir)
     }
@@ -360,17 +402,14 @@ pub struct DevOptions {
     pub workers: bool,
 }
 
-/// `blokctl dev [--host 127.0.0.1] [--port 3000] [--db <url-or-path>] [--memory] [--studio-dir <path>] [--vm]`.
-pub async fn cmd_dev(
+/// The VM `dev --vm` runs workers in, and the runtimes the host itself must have.
+async fn dev_runtimes(
     project_dir: &Path,
-    opts: &DevOptions,
-    probe: &dyn HostBinaryProbe,
-) -> Result<String, BlokError> {
-    let project = BlokProjectConfig::load(project_dir)?;
-    // The edit loop: a contract whose packages changed relocks its language (ADR 0042).
-    blok_triggers::polyglot::deps::set_auto_lock(true);
+    project: &BlokProjectConfig,
+    in_vm: bool,
+) -> Result<(Option<Arc<dev_vm::DevVm>>, ProjectRuntimeConfig), BlokError> {
     let mut probed = project.runtimes.clone();
-    let vm = if opts.vm {
+    let vm = if in_vm {
         // Every local runtime and compiler comes with the VM's images, not from the host.
         probed.enabled.retain(|id, cfg| {
             ![RUNTIME_NODEJS, RUNTIME_BUN, RUNTIME_PYTHON3].contains(&id.as_str())
@@ -382,6 +421,19 @@ pub async fn cmd_dev(
     } else {
         None
     };
+    Ok((vm, probed))
+}
+
+/// `blokctl dev [--host 127.0.0.1] [--port 3000] [--db <url-or-path>] [--memory] [--studio-dir <path>] [--vm]`.
+pub async fn cmd_dev(
+    project_dir: &Path,
+    opts: &DevOptions,
+    probe: &dyn HostBinaryProbe,
+) -> Result<String, BlokError> {
+    let project = BlokProjectConfig::load(project_dir)?;
+    // The edit loop: a contract whose packages changed relocks its language (ADR 0042).
+    blok_triggers::polyglot::deps::set_auto_lock(true);
+    let (vm, probed) = dev_runtimes(project_dir, &project, opts.vm).await?;
     RuntimeManager::with_builtin_catalog().assert_project_ready(&probed, probe)?;
     let stores = open_stores(project_dir, opts.db.as_deref(), opts.memory).await?;
     let store_label = stores.label.clone();
@@ -406,6 +458,7 @@ pub async fn cmd_dev(
     // The OTLP-wrapped store, so a shutdown flush also sends what the exporter holds.
     let trace = Arc::clone(&parts.stores.trace);
     let readiness = parts.obs.readiness();
+    let (alerting, stores) = (parts.alerting(), parts.obs.stores());
     let workers = SharedWorkers {
         vm,
         ..SharedWorkers::default()
@@ -417,6 +470,7 @@ pub async fn cmd_dev(
         ServeApp::from(bundle)
     };
     app.router = Observability::mount(app.router, readiness);
+    app.alerting = alerting;
     let client = super::client::start_dev(project_dir, opts.port);
     let out = run_http_server(
         &opts.host,
@@ -431,6 +485,7 @@ pub async fn cmd_dev(
     .await;
     super::client::stop_dev(client, project_dir).await;
     flush_traces(trace.as_ref()).await;
+    Observability::close_stores(stores).await;
     out
 }
 
@@ -463,6 +518,7 @@ pub async fn cmd_serve(
     let mut app = ServeApp::from(bundle);
     let readiness = parts.obs.readiness();
     app.router = Observability::mount(app.router, readiness.clone());
+    app.alerting = parts.alerting();
     let draining = drain_on_signal(readiness);
     let wake = spawn_wake_hints(&parts.stores.sql, opts.memory, draining)?;
     let _listen = wake_listen::start(parts.stores.postgres_dsn.as_deref(), opts.enable_workers);
@@ -492,6 +548,7 @@ pub async fn cmd_serve(
         ssr.stop().await;
     }
     flush_traces(trace.as_ref()).await;
+    Observability::close_stores(parts.obs.stores()).await;
     if let Some((task, store)) = wake
         && let Ok(mut reporter) = task.await
     {
@@ -587,6 +644,18 @@ async fn flush_traces(trace: &dyn TraceStore) {
     }
 }
 
+/// A name for this process in a lease: container PIDs are commonly 1 across replicas, so a
+/// per-process random salt keeps it unique.
+fn worker_id(prefix: &str) -> String {
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u32(std::process::id());
+    format!(
+        "{prefix}-{:08x}-{}",
+        hasher.finish() & 0xffff_ffff,
+        std::process::id()
+    )
+}
+
 /// Spawns the background workers, each in its own task so none waits for another: the durable
 /// run claimer, one task per cron workflow (its last tick kept in `marks`), and one task per
 /// queue running up to its trigger's `concurrency` jobs at once (1 when unset). The handle ends
@@ -601,14 +670,7 @@ pub fn spawn_background_workers(
     shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
     let clock = Arc::clone(engine.clock());
-    // Container PIDs are commonly 1 across replicas; mix a per-process random salt to keep leases unique.
-    let mut hasher = RandomState::new().build_hasher();
-    hasher.write_u32(std::process::id());
-    let worker_id = format!(
-        "blok-worker-{:08x}-{}",
-        hasher.finish() & 0xffff_ffff,
-        std::process::id()
-    );
+    let worker_id = worker_id("blok-worker");
     let period = Duration::from_millis(poll_ms.max(50));
     let mut tasks: Vec<_> = build_queue_workers(&engine, dispatch, &clock, workflows, &worker_id)
         .into_iter()
@@ -845,7 +907,7 @@ async fn run_http_server(
     studio_enabled: bool,
     workers_enabled: bool,
     (poll_ms, max_runs): (u64, usize),
-    app: ServeApp,
+    mut app: ServeApp,
 ) -> Result<String, BlokError> {
     let addr = format!("{host}:{port}");
     let listener = tokio::net::TcpListener::bind(&addr).await.map_err(|e| {
@@ -857,6 +919,7 @@ async fn run_http_server(
         )
     })?;
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let (alerts_line, alert_handle) = start_alerts(&mut app, workers_enabled, &shutdown_rx)?;
     let stream_handle = workers_enabled.then(|| {
         super::stream_workers::spawn_stream_workers(
             &app.engine,
@@ -889,7 +952,7 @@ async fn run_http_server(
         idle_workers_line(&app.workflows)
     };
     eprintln!(
-        "Blok 3 server ({mode}) listening on http://{addr}\n  Store:   {store_label}{studio_line}{workers_line}\n  Health:  http://{addr}/health\n  OpenAPI: http://{addr}/openapi.json\n  MCP:     http://{addr}/mcp\n  Live:    ws://{addr}/__blok/realtime/ws/:channel (SSE: /__blok/realtime/sse/:channel)"
+        "Blok 3 server ({mode}) listening on http://{addr}\n  Store:   {store_label}{studio_line}{workers_line}{alerts_line}\n  Health:  http://{addr}/health\n  OpenAPI: http://{addr}/openapi.json\n  MCP:     http://{addr}/mcp\n  Live:    ws://{addr}/__blok/realtime/ws/:channel (SSE: /__blok/realtime/sse/:channel)"
     );
 
     axum::serve(
@@ -907,10 +970,43 @@ async fn run_http_server(
     if let Some(handle) = worker_handle {
         let _ = handle.await;
     }
-    if let Some(handle) = stream_handle {
+    for handle in [stream_handle, alert_handle].into_iter().flatten() {
         let _ = handle.await;
     }
     Ok(format!("Blok 3 server ({mode}) stopped gracefully.\n"))
+}
+
+/// Starts the alert loop with the workers, and the banner's line about it.
+#[allow(clippy::type_complexity)]
+fn start_alerts(
+    app: &mut ServeApp,
+    workers_enabled: bool,
+    shutdown: &tokio::sync::watch::Receiver<bool>,
+) -> Result<(&'static str, Option<tokio::task::JoinHandle<()>>), BlokError> {
+    match app.alerting.take() {
+        Some(alerting) if workers_enabled => {
+            let handle = alert_loop(alerting, app)?.spawn(shutdown.clone());
+            Ok(("\n  Alerts:  alerts/rules.json", Some(handle)))
+        }
+        Some(_) => Ok((
+            "\n  Alerts:  OFF, dev --workers or serve --workers evaluates alerts/rules.json",
+            None,
+        )),
+        None => Ok(("", None)),
+    }
+}
+
+/// The loop that evaluates `alerting` beside the workers of `app`.
+fn alert_loop(alerting: Alerting, app: &ServeApp) -> Result<AlertLoop, BlokError> {
+    AlertLoop::new(AlertLoopParts {
+        project_dir: alerting.project_dir,
+        metrics: alerting.metrics,
+        alerts: alerting.store,
+        leases: Arc::clone(&app.leases),
+        journal: alerting.journal,
+        engine: Arc::clone(&app.engine),
+        owner: worker_id("blok-alerts"),
+    })
 }
 
 pub(crate) async fn shutdown_signal() {

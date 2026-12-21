@@ -46,6 +46,8 @@ The project's manifest at its root: its name, the BLOK release it is on, its run
 | `name` | string | yes | The app's name (BLOK Cloud names the app after it). |
 | `observability` | object |  | Opt-in observability modules (blokctl obs add). |
 | `observability.dashboardsBackend` | `"grafana"` \| `"blok"` |  | Where the dashboards module writes the BLOK overview: grafana (observability/grafana/, the default) or blok (dashboards/blok-overview.json, drawn by Studio). |
+| `observability.loggingBackend` | `"stderr"` \| `"blok"` |  | Where the logging module's lines go: stderr (the default) or blok (also kept and indexed in .blok/observability/logs, searched in Studio). |
+| `observability.metricsBackend` | `"prometheus"` \| `"blok"` |  | Who keeps the metrics module's series: prometheus (a scraper of /metrics, the default) or blok (the app scrapes itself into .blok/observability/metrics, for Studio's dashboards and BLOK's alert rules). |
 | `observability.modules` | array of string |  | The modules added: metrics, logging, tracing, alerting, dashboards. |
 | `observability.otlpEndpoint` | string |  | Where traces go (OTEL_EXPORTER_OTLP_ENDPOINT wins). |
 | `observability.stackTier` | `"lite"` \| `"full"` |  | The tier of the stack module. |

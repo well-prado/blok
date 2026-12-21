@@ -11,6 +11,8 @@ use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout};
 
+use super::output::forward_user_output;
+
 /// The longest line either side writes: a request over it is refused with `input_too_large`, a
 /// frame over it is skipped and fails its request with `output_too_large` (ADR 0019).
 pub(super) const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
@@ -268,10 +270,10 @@ pub(super) async fn read_frame(stdout: &mut BufReader<ChildStdout>) -> Result<Re
             return Err("persistent worker exited before returning a response".to_owned());
         }
         let Some(marker) = line_buf.iter().position(|b| *b == FRAME_MARKER) else {
-            forward_user_output(&line_buf);
+            forward_user_output(&line_buf, "");
             continue;
         };
-        forward_user_output(&line_buf[..marker]);
+        forward_user_output(&line_buf[..marker], "");
         if line_buf.last() == Some(&b'\n') {
             return Ok(Read::Frame(line_buf, marker + 1));
         }
@@ -343,19 +345,6 @@ fn leading_u64(bytes: &[u8]) -> Option<u64> {
     let bytes = bytes.trim_ascii_start();
     let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
     std::str::from_utf8(&bytes[..digits]).ok()?.parse().ok()
-}
-
-fn forward_user_output(bytes: &[u8]) {
-    use std::io::Write as _;
-    if bytes.is_empty() {
-        return;
-    }
-    let mut err = std::io::stderr().lock();
-    let _ = err.write_all(bytes);
-    if bytes.last() != Some(&b'\n') {
-        let _ = err.write_all(b"\n");
-    }
-    let _ = err.flush();
 }
 
 /// What a response frame means for the step: its output, or the business error it carries.

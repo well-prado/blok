@@ -3,8 +3,8 @@
 BLOK's log store: ingest, an index per day and team, and search by label, time and text.
 Plane **CLOUD-14**; design in BLOK Cloud's ADR 0048 (*Logs and outside traces*, §`blok-logs`
 points 1, 2, 3, 5 and 6, and §The bar). This crate is the storage and search library; the HTTP
-routes (`POST /v1/logs`, `POST /ingest/ndjson`, a search API) and Studio's views are wired by
-`blokctl serve` separately. Outside OTLP **traces** (point 4, CLOUD-15) are not here.
+search route (`GET /__blok/api/logs/search`) and what feeds it are in `blokctl serve` (`blokctl obs
+add logging --backend blok`, [guide](../../docs/guides/observability.md)). Outside OTLP **traces** (point 4, CLOUD-15) are not here.
 
 ## Ingest
 
@@ -121,7 +121,7 @@ machine; that comparison is not part of this crate yet.
 
 - The comparison with Loki (same queries in LogQL, same line sets; ingest ≥ 50% of Loki's, query
   p99 ≤ 2× Loki's) and the numbers in `docs/benchmarks/`.
-- HTTP routes, the search API and Studio's views (wired in `blokctl serve`).
+- HTTP ingest routes for other services' logs (`POST /v1/logs`, `POST /ingest/ndjson`).
 - Outside OTLP traces (CLOUD-15).
 - Persisted per-team limits (the caller sets them at start), backup and restore of closed days,
   merging small teams' days.

@@ -23,7 +23,9 @@ blok-agent.workspace = true
 blok-domain.workspace = true
 blok-engine.workspace = true
 blok-http.workspace = true
+blok-logs.workspace = true
 blok-lower = { workspace = true, features = ["ts"] }
+blok-promql.workspace = true
 blok-registry.workspace = true
 blok-router.workspace = true
 blok-runtime-grpc.workspace = true
@@ -32,6 +34,7 @@ blok-server.workspace = true
 blok-store-memory.workspace = true
 blok-store-sql.workspace = true
 blok-triggers.workspace = true
+blok-tsdb.workspace = true
 async-trait.workspace = true
 axum.workspace = true
 clap.workspace = true
@@ -50,6 +53,7 @@ tokio.workspace = true
 tower.workspace = true
 
 [dev-dependencies]
+tempfile = "3"
 # The edge tests (P1-7) talk TLS and HTTP to it as a client would.
 bytes.workspace = true
 http-body-util = "0.1.5"

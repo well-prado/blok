@@ -40,7 +40,9 @@ fn manifest_basics() -> Value {
                 "modules": strings("The modules added: metrics, logging, tracing, alerting, dashboards."),
                 "stackTier": { "enum": ["lite", "full"], "description": "The tier of the stack module." },
                 "otlpEndpoint": string("Where traces go (OTEL_EXPORTER_OTLP_ENDPOINT wins)."),
-                "dashboardsBackend": { "enum": ["grafana", "blok"], "description": "Where the dashboards module writes the BLOK overview: grafana (observability/grafana/, the default) or blok (dashboards/blok-overview.json, drawn by Studio)." }
+                "dashboardsBackend": { "enum": ["grafana", "blok"], "description": "Where the dashboards module writes the BLOK overview: grafana (observability/grafana/, the default) or blok (dashboards/blok-overview.json, drawn by Studio)." },
+                "metricsBackend": { "enum": ["prometheus", "blok"], "description": "Who keeps the metrics module's series: prometheus (a scraper of /metrics, the default) or blok (the app scrapes itself into .blok/observability/metrics, for Studio's dashboards and BLOK's alert rules)." },
+                "loggingBackend": { "enum": ["stderr", "blok"], "description": "Where the logging module's lines go: stderr (the default) or blok (also kept and indexed in .blok/observability/logs, searched in Studio)." }
             }),
             &[],
         ),

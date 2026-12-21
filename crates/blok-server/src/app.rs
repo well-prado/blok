@@ -146,6 +146,7 @@ pub struct BlokServerBuilder {
     project_runtimes: ProjectRuntimeConfig,
     binary_probe: Arc<dyn HostBinaryProbe>,
     edge: Option<Arc<dyn crate::studio_api::edge::EdgeStatus>>,
+    observability: crate::studio_api::observability::Backends,
 }
 
 impl std::fmt::Debug for BlokServerBuilder {
@@ -191,6 +192,7 @@ impl BlokServerBuilder {
             project_runtimes: ProjectRuntimeConfig::default(),
             binary_probe: Arc::new(SystemBinaryProbe::new()),
             edge: None,
+            observability: crate::studio_api::observability::Backends::default(),
         }
     }
 
@@ -207,6 +209,13 @@ impl BlokServerBuilder {
     /// The edge in front of the app, shown by Studio's edge panel (`/__blok/api/edge`).
     pub fn edge_status(mut self, edge: Arc<dyn crate::studio_api::edge::EdgeStatus>) -> Self {
         self.edge = Some(edge);
+        self
+    }
+
+    /// The stores behind Studio's metrics, logs and alerts API (`blokctl obs add ..
+    /// --backend blok`); a missing one answers 404.
+    pub fn observability(mut self, backends: crate::studio_api::observability::Backends) -> Self {
+        self.observability = backends;
         self
     }
 
@@ -612,6 +621,7 @@ impl BlokServerBuilder {
             authenticator: self.authenticator,
             require_auth: self.config.studio_require_auth,
             edge: self.edge,
+            observability: self.observability,
         }
     }
 }

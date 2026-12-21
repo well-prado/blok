@@ -1,5 +1,6 @@
-//! Arithmetic and comparisons between scalars and vectors (one-to-one matching only), ported
-//! from Prometheus 3's `VectorBinop`, `VectorscalarBinop` and `scalarBinop`.
+//! Arithmetic, comparisons (one-to-one matching only) and set operators, ported from
+//! Prometheus 3's `VectorBinop`, `VectorscalarBinop`, `scalarBinop`, `VectorAnd`, `VectorOr` and
+//! `VectorUnless`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,6 +19,8 @@ fn arith(op: BinOp, l: f64, r: f64) -> f64 {
         BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
             if compare(op, l, r) { 1.0 } else { 0.0 }
         }
+        // Set operators never reach here: the parser keeps them between vectors.
+        BinOp::And | BinOp::Or | BinOp::Unless => l,
     }
 }
 
@@ -30,7 +33,14 @@ fn compare(op: BinOp, l: f64, r: f64) -> bool {
         BinOp::Le => l <= r,
         BinOp::Gt => l > r,
         BinOp::Ge => l >= r,
-        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => true,
+        BinOp::Add
+        | BinOp::Sub
+        | BinOp::Mul
+        | BinOp::Div
+        | BinOp::Mod
+        | BinOp::And
+        | BinOp::Or
+        | BinOp::Unless => true,
     }
 }
 
@@ -58,6 +68,9 @@ pub(super) fn eval(
         (Value::Scalar(a), Value::Scalar(b)) => Ok(Value::Scalar(arith(op, a, b))),
         (Value::Vector(v), Value::Scalar(s)) => vector_scalar(op, v, s, false, return_bool),
         (Value::Scalar(s), Value::Vector(v)) => vector_scalar(op, v, s, true, return_bool),
+        (Value::Vector(a), Value::Vector(b)) if op.is_set() => {
+            Ok(Value::Vector(set_operation(op, a, b, matching)))
+        }
         (Value::Vector(a), Value::Vector(b)) => vector_vector(op, a, &b, return_bool, matching),
         _ => Err(type_error("binary expression")),
     }
@@ -102,6 +115,25 @@ fn signature(labels: &Labels, m: &VectorMatching) -> Labels {
             }
         })
         .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+/// `and`, `or`, `unless`: elements chosen by whether their match group is on the other side, each
+/// kept whole (name and value), as Prometheus' `VectorAnd`, `VectorOr` and `VectorUnless`.
+fn set_operation(op: BinOp, lhs: Vec<Sample>, rhs: Vec<Sample>, m: &VectorMatching) -> Vec<Sample> {
+    let groups = |side: &[Sample]| -> BTreeSet<Labels> {
+        side.iter().map(|s| signature(&s.labels, m)).collect()
+    };
+    if op == BinOp::Or {
+        let left = groups(&lhs);
+        let added = rhs
+            .into_iter()
+            .filter(|s| !left.contains(&signature(&s.labels, m)));
+        return lhs.into_iter().chain(added).collect();
+    }
+    let right = groups(&rhs);
+    lhs.into_iter()
+        .filter(|s| right.contains(&signature(&s.labels, m)) == (op == BinOp::And))
         .collect()
 }
 
