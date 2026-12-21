@@ -181,13 +181,13 @@ async fn a_dialect_file_runs_on_its_database_only(url: &str, postgres: bool) {
         "lock",
         "DO $$ BEGIN EXECUTE 'CREATE TABLE ran_on (db TEXT)'; EXECUTE 'INSERT INTO ran_on VALUES (''postgres'')'; END $$;",
     );
-    pg.name = "0002_lock.postgres.sql".to_owned();
+    "0002_lock.postgres.sql".clone_into(&mut pg.name);
     let mut lite = file(
         3,
         "lock",
         "CREATE TABLE ran_on_lite (db TEXT); INSERT INTO ran_on_lite VALUES ('sqlite');",
     );
-    lite.name = "0003_lock.sqlite.sql".to_owned();
+    "0003_lock.sqlite.sql".clone_into(&mut lite.name);
     files.extend([pg, lite]);
     let ran = store.apply_app_migrations(&files).await.unwrap();
     assert_eq!(ran.len(), 3, "{ran:?}");

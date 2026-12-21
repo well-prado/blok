@@ -274,6 +274,7 @@ async fn a_test_file_narrows_the_inputs_and_a_db_free_node_skips_the_migrations(
 /// A test file's `now` fixes the clock a handler reads as `ctx.now` (unix ms), in every case and
 /// in every call of `--properties`; a case may move it, and a `now` that does not parse is refused.
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn a_test_file_fixes_the_clock_handlers_read_as_ctx_now() {
     let root = fresh_dir("clock");
     cli(
