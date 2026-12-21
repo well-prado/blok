@@ -11,6 +11,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Changed
+
+- **Queues run about three times as many jobs per second (CLOUD-5).** `serve --workers` on default settings
+  went from about 850 to 2,500 jobs/s on the benchmark machine (`docs/benchmarks/queues.md`). BLOK's own
+  Postgres pool grows to one connection per queue slot and stream partition, up to
+  `BLOK_DB_POOL_MAX`, so a replica with busy queues opens up to 3 times that number instead of 2.25. A job's claim,
+  the start of its run and its acknowledgement no longer wait for the disk; the results of its steps and
+  the end of its run still do. A new database's queue table gets its statistics within 5 seconds.
+
 ### Fixed
 
 - **BLOK runs on Windows (BLOK-42).** Projects open their SQLite files (`sqlite://C:\...` was read
@@ -61,6 +70,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   s3` works with it through the connection's `endpoint`. `scripts/s3-parity.sh` runs the same cases,
   boto3, `@blok/storage` and Bun's client on a MinIO fork and on BLOK
   ([guide](docs/guides/objects.md), [benchmark](docs/benchmarks/objects.md)).
+- **Guide: one Linux server (BLOK-43).** `docs/guides/vps.md` takes an app from a clean Ubuntu or
+  Debian to HTTPS with Postgres, a `systemd` service that restarts it, and a nightly backup that is
+  restored; CI runs every step on a fresh Ubuntu. The docs site now also serves the edge, OpenID
+  provider, query builder and Studio dashboard guides.
+
 - **The origin secret rotates without a refused request (CLOUD-115).** While
   `BLOK_ORIGIN_SECRET_NEXT` is set, `blokctl serve` takes that secret as well as
   `BLOK_ORIGIN_SECRET`: set it on every app, switch the edge to it, then make it the current one.
