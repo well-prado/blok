@@ -289,13 +289,13 @@ async fn write_journal(
     insert_block_marker(conn, fence, &held.marker).await?;
     let rows = step_rows(&held.steps)?;
     for chunk in rows.chunks(1000) {
-        insert_steps(conn, fence, chunk, None).await?;
+        insert_steps(conn, fence, chunk, None, false).await?;
     }
     for (key, payload) in &held.undos {
         insert_undo(conn, is_postgres, fence, key, payload).await?;
     }
     for event in &held.events {
-        insert_event(conn, event).await?;
+        insert_event(conn, event, false).await?;
     }
     Ok(())
 }
