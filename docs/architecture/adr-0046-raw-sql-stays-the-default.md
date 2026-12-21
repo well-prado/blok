@@ -69,3 +69,24 @@ What BLOK is matters here:
 - Follow-up issues (Plane BLOK-211, BLOK-212, BLOK-213): (a) describe `queries/*.sql` in `blokctl check` and type
   `db/query@1` `rows`; (b) emit per-query row types for TypeScript and the typed languages;
   (c) document "your own builder through `ctx.sql`" in the guides.
+
+## As built (BLOK-211/212, 2026-12-21)
+
+- `blok_store_sql::describe_queries` prepares each query (`:name` numbered to `$n`) through sqlx's
+  `describe` (the `offline` feature of sqlx-core/postgres/sqlite), giving column names, a JSON type
+  (Postgres times, `numeric`, `uuid` and enums as `string`, as `shape.rs` reads them; JSON and
+  SQLite expressions untyped) and nullability.
+- `blokctl check [--db <postgres server>]` applies the app migrations to a scratch SQLite file, or
+  to a fresh Postgres database dropped afterwards, describes `queries/`, and sets the `output` of
+  each `db/query@1` / `db/write@1` step that names a described query, runs on the project database
+  (no `connect`) and has no `output` of its own: `rows` items are a closed object of the columns;
+  a column is typed only when proved never null (a nullable type would refuse the typed inputs
+  those values fill today), else any value. Only the check sees it: runs are not validated against it.
+- `.blok/queries.d.ts`: `QueryRows` / `QueryRow<"name">`, nullable columns `T | null`, for
+  `ctx.sql<QueryRow<"orders/get">>(text, params)`.
+- Checked on HybridPay's gateway (357 workflows, Postgres migrations, `--db`): passes, 303 query
+  columns typed. Without `--db` its Postgres-only migrations do not apply on SQLite: check notes it
+  and leaves rows untyped.
+- Not yet: row types for the compiled languages' handlers (their types are built beside the
+  handler from the contract alone, with no database at build time): BLOK-215.
+

@@ -25,10 +25,16 @@ use crate::project::{
 
 /// `blokctl check` — statically checks all workflows and writes `.blok/project-workflow.schema.json`.
 pub async fn cmd_check(project_dir: &Path) -> Result<String, BlokError> {
+    cmd_check_with(project_dir, None).await
+}
+
+/// `blokctl check [--db <postgres server>]`: the database `queries/*.sql` are described on.
+pub async fn cmd_check_with(project_dir: &Path, db: Option<&str>) -> Result<String, BlokError> {
     if let Some(out) = crate::commands::services::check_services(project_dir).await? {
         return Ok(out);
     }
-    let loaded = load_project_units(project_dir)?;
+    let mut loaded = load_project_units(project_dir)?;
+    let mut isolation = query_types_report(project_dir, &mut loaded, db).await;
     let (mut problems, shapes) =
         check_workflows(&loaded.workflows, &with_system_contracts(&loaded.contracts));
     problems.extend(blok_engine::nodes::check_named_files(
@@ -42,7 +48,7 @@ pub async fn cmd_check(project_dir: &Path) -> Result<String, BlokError> {
     crate::workflow_types::write_page_types(project_dir, &loaded.workflows, &shapes)?;
     crate::node_types::write_polyglot_types(project_dir, &loaded)?;
     problems.extend(crate::commands::deps::check_problems(project_dir));
-    let mut isolation = isolation_report(project_dir, &loaded, &mut problems)?;
+    isolation.push_str(&isolation_report(project_dir, &loaded, &mut problems)?);
     isolation.push_str(&verify_report(project_dir, &loaded, &mut problems));
     isolation.push_str(&prove_report(project_dir, &loaded));
     isolation.push_str(&crate::commands::family::family_report(
@@ -68,6 +74,28 @@ pub async fn cmd_check(project_dir: &Path) -> Result<String, BlokError> {
         loaded.contracts.len(),
         schema_path.display()
     ))
+}
+
+/// Types `db/query@1` / `db/write@1` rows from the migrated database and writes
+/// `.blok/queries.d.ts` (ADR 0046); a database that could not be migrated is a note, not a problem.
+async fn query_types_report(
+    project_dir: &Path,
+    loaded: &mut crate::project::LoadedProject,
+    db: Option<&str>,
+) -> String {
+    use crate::commands::query_types::{describe_project, type_query_steps, write_query_types};
+    match describe_project(project_dir, &loaded.queries, db).await {
+        Ok(described) => {
+            type_query_steps(&mut loaded.workflows, &described);
+            if !described.is_empty() {
+                write_query_types(project_dir, &described).ok();
+            }
+            String::new()
+        }
+        Err(why) => format!(
+            "\nQuery types: skipped, the migrations did not apply on a scratch database ({why}); rows stay untyped.\n"
+        ),
+    }
 }
 
 /// Node isolation (`blok.json` `isolation`): under `strict` each finding joins `problems`; under
