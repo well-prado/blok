@@ -116,6 +116,27 @@
           },
           "type": "object"
         },
+        "providers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Which node runs each family interface a step names (ADR 0045): { \"email/send@1\": \"resend/send-email@1\" }.",
+          "type": "object"
+        },
+        "realtime": {
+          "additionalProperties": false,
+          "description": "The realtime rooms (/__blok/realtime/*).",
+          "properties": {
+            "backplane": {
+              "description": "How rooms reach other replicas: local (default) keeps each replica's events to itself; postgres sends them through the project database's LISTEN/NOTIFY (an event of 8000 bytes or more stays local), so a message published on one replica reaches every replica's subscribers (BLOK-137).",
+              "enum": [
+                "local",
+                "postgres"
+              ]
+            }
+          },
+          "type": "object"
+        },
         "redact": {
           "description": "Key names the logs and the Studio run API hide, besides password, token, cardNumber and the other defaults (ADR 0030); matched at any depth, ignoring case, _ and -.",
           "items": {
@@ -261,6 +282,14 @@
           "description": "The project's services (ADR 0038): at a project's root, each one a BLOK app in its own folder that blokctl check, dev and cloud deploy take in turn; in any app, the services its http/request@1 steps call by name.",
           "type": "object"
         },
+        "standard": {
+          "description": "What blokctl check does with a node with a service connection whose errors stray from the common codes (ADR 0045): warn (the default), strict (fails the check) or off.",
+          "enum": [
+            "warn",
+            "strict",
+            "off"
+          ]
+        },
         "verify": {
           "description": "What blokctl check does with the workflow verifier's findings (ADR 0041): warn (the default), strict (fails the check) or off.",
           "enum": [
@@ -350,6 +379,16 @@
           },
           "type": "array"
         },
+        "errorInputs": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": "A declared error the node raises only when a step gives it one of these inputs ({ \"unknown_timezone\": [\"timezone\"] }): blokctl check asks a route to map it only for a step that sets one of them.",
+          "type": "object"
+        },
         "errorMeanings": {
           "additionalProperties": {
             "type": "string"
@@ -375,6 +414,11 @@
         "implemented": {
           "description": "false marks a contract whose handler is not written yet (true when absent).",
           "type": "boolean"
+        },
+        "implements": {
+          "description": "The family interface this node provides (email/send@1; ADR 0045): blokctl check checks the node fits it, and blok.json providers can point a step naming the interface at this node.",
+          "pattern": "^[a-z0-9-]+/[a-z0-9-]+@[0-9]+$",
+          "type": "string"
         },
         "input": {
           "description": "What the node takes; a call with an input it refuses fails with invalid_input before the handler runs. A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder.",
@@ -540,6 +584,29 @@
           "description": "The schema this file follows, for editors: the published URL of this schema or a path to a copy (a workflow uses .blok/project-workflow.schema.json, which blokctl writes). BLOK ignores the value.",
           "type": "string"
         },
+        "balance": {
+          "additionalProperties": false,
+          "description": "Makes the generated lines of a list add up to zero per group (a posting's entries per currency), so a double-entry node's properties are checked on postings (ADR 0040).",
+          "properties": {
+            "amount": {
+              "description": "The integer field of each line that must add up to zero.",
+              "type": "string"
+            },
+            "by": {
+              "description": "The field that groups the lines; each group adds up to zero on its own (none: one group).",
+              "type": "string"
+            },
+            "list": {
+              "description": "The input field holding the lines.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "list",
+            "amount"
+          ],
+          "type": "object"
+        },
         "cases": {
           "description": "The cases, run in order on the same database.",
           "items": {
@@ -605,6 +672,10 @@
                 "description": "The case's name, shown when it fails.",
                 "type": "string"
               },
+              "now": {
+                "description": "Replaces the file's now for this case.",
+                "type": "string"
+              },
               "setup": {
                 "description": "Statements run just before this case, after the cases above it.",
                 "items": {
@@ -664,8 +735,43 @@
           "description": "The schema blokctl test --properties generates inputs from, narrower than the contract's input (realistic amounts, a few payees), so most calls reach an output (ADR 0040). A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder.",
           "type": "object"
         },
+        "http": {
+          "description": "Answers of a fake HTTP service blokctl test serves on a loopback port for this file's cases and properties; every {{lb}}http}} in the file (connections, setup, inputs, the answers) is its base URL, so a node that calls an outside service reaches an output. A request no entry matches gets 404.",
+          "items": {
+            "additionalProperties": false,
+            "description": "One answer: a request with this method and path gets this status and JSON body.",
+            "properties": {
+              "body": {
+                "description": "The JSON body."
+              },
+              "method": {
+                "description": "GET, POST, ...; any method when absent.",
+                "type": "string"
+              },
+              "path": {
+                "description": "The path, without the query string (/token).",
+                "type": "string"
+              },
+              "status": {
+                "description": "200 when absent.",
+                "maximum": 599,
+                "minimum": 100,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
         "node": {
           "description": "The node under test (domain/name@1); the contract beside the file when absent.",
+          "type": "string"
+        },
+        "now": {
+          "description": "The instant every call takes as now (ctx.now, the standard library's clock), an RFC 3339 time: a node that reads the time gets the same answer every run.",
           "type": "string"
         },
         "setup": {
@@ -1037,6 +1143,11 @@
               "description": "What the node returns at this step, narrower than its contract (a query's rows): later steps are checked against it, and the output is validated against it. A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder.",
               "type": "object"
             },
+            "retries": {
+              "description": "How many times a durable run retries this step's retryable error, at most (its node's contract allows retries + 1 attempts, else 5). 0 fails the run on the first error: an http route answers it at once instead of 202 retrying.",
+              "minimum": 0,
+              "type": "integer"
+            },
             "undo": {
               "$ref": "#/$defs/entries",
               "description": "Entries that undo the step's effect when a later step fails the run for good, last done first undone."
@@ -1078,7 +1189,7 @@
                   "description": "The request.body every scheduled run gets."
                 },
                 "schedule": {
-                  "description": "A five-field cron expression (minute hour day-of-month month day-of-week).",
+                  "description": "A cron expression: five fields (minute hour day-of-month month day-of-week), or six with the second first (\"*/15 * * * * *\" runs every 15 seconds); @hourly, @daily, @weekly, @monthly and @yearly too.",
                   "type": "string"
                 },
                 "timezone": {
@@ -1224,12 +1335,13 @@
                       "type": "string"
                     },
                     "scheme": {
-                      "description": "How the sender signs: Standard Webhooks, Stripe, GitHub, or a plain HMAC of the body.",
+                      "description": "How the sender signs: Standard Webhooks, Stripe, GitHub, a plain HMAC of the body, or another BLOK app's @blok/webhooks delivery (x-blok-signature).",
                       "enum": [
                         "standard",
                         "stripe",
                         "github",
-                        "hmac"
+                        "hmac",
+                        "blok"
                       ]
                     },
                     "secret": {
@@ -1339,6 +1451,15 @@
                 "concurrency": {
                   "description": "Jobs run at once per replica (1 when unset).",
                   "minimum": 0,
+                  "type": "integer"
+                },
+                "deadLetter": {
+                  "description": "Queue model 2 (ADR 0051, preview): jobs are claimed by priority and dropped past their ttl, a retryable failure waits for a backoff, and a job that fails for good moves to the dead letters (blokctl queue dead, retry) instead of counting as done.",
+                  "type": "boolean"
+                },
+                "maxAttempts": {
+                  "description": "Runs a job gets before it fails for good (3 when unset); a job's own maxAttempts wins.",
+                  "minimum": 1,
                   "type": "integer"
                 },
                 "name": {
