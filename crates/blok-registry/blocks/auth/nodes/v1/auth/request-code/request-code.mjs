@@ -21,7 +21,7 @@ export default async function execute(input, ctx) {
   let code = "";
   for (let i = 0; i < digits; i += 1) code += String(randomInt(10));
   const id = newId("lc_");
-  const now = nowSeconds();
+  const now = nowSeconds(ctx);
   await ctx.sql([
     { sql: "UPDATE blok_auth_codes SET used_at = $1 WHERE email = $2 AND used_at IS NULL", params: [now, email] },
     {

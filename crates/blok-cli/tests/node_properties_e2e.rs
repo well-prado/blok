@@ -270,3 +270,82 @@ async fn a_test_file_narrows_the_inputs_and_a_db_free_node_skips_the_migrations(
     );
     assert!(passed.contains("4 passed, 0 failed"), "{passed}");
 }
+
+/// A test file's `now` fixes the clock a handler reads as `ctx.now` (unix ms), in every case and
+/// in every call of `--properties`; a case may move it, and a `now` that does not parse is refused.
+#[tokio::test]
+async fn a_test_file_fixes_the_clock_handlers_read_as_ctx_now() {
+    let root = fresh_dir("clock");
+    cli(
+        &root,
+        &[
+            "init",
+            "clk",
+            "--runtimes",
+            "runtime.nodejs,runtime.python3",
+        ],
+    )
+    .await
+    .unwrap();
+    let dir = root.join("clk");
+    let contract = |id: &str| {
+        json!({
+            "id": id,
+            "input": { "type": "object", "properties": {}, "additionalProperties": false },
+            "output": { "type": "object", "required": ["at"], "additionalProperties": false,
+                        "properties": { "at": { "type": "integer" } } },
+            "errors": [], "effects": [],
+            "properties": [{ "name": "the clock is the bench's", "holds": "output.at == 1767225600000" }]
+        })
+        .to_string()
+    };
+    let test = |id: &str| {
+        json!({
+            "node": id,
+            "now": "2026-01-01T00:00:00Z",
+            "cases": [
+                { "name": "reads the file's now", "input": {}, "expect": { "output": { "at": 1_767_225_600_000_u64 } } },
+                { "name": "a case moves it", "now": "2026-01-01T00:00:30Z", "input": {},
+                  "expect": { "output": { "at": 1_767_225_630_000_u64 } } }
+            ]
+        })
+        .to_string()
+    };
+    write_node(
+        &dir,
+        "stamp-js",
+        &[
+            ("stamp-js.contract.json", &contract("clock/stamp-js@1")),
+            (
+                "stamp-js.mjs",
+                "export default async function execute(input, ctx) { return { at: ctx.now }; }\n",
+            ),
+            ("stamp-js.test.json", &test("clock/stamp-js@1")),
+        ],
+    );
+    write_node(
+        &dir,
+        "stamp-py",
+        &[
+            ("stamp-py.contract.json", &contract("clock/stamp-py@1")),
+            (
+                "stamp-py.py",
+                "def execute(input, ctx):\n    return {\"at\": ctx[\"now\"]}\n",
+            ),
+            ("stamp-py.test.json", &test("clock/stamp-py@1")),
+        ],
+    );
+    let out = cli(&dir, &["test", "--properties", "--cases", "5", "clock/"])
+        .await
+        .unwrap();
+    assert!(out.contains("6 passed, 0 failed"), "{out}");
+    assert!(out.contains("held on 5 outputs"), "{out}");
+
+    std::fs::write(
+        dir.join("nodes/v1/stamp-js/stamp-js.test.json"),
+        json!({ "now": "yesterday", "cases": [] }).to_string(),
+    )
+    .unwrap();
+    let err = cli(&dir, &["test", "clock/stamp-js"]).await.unwrap_err();
+    assert!(err.message.contains("RFC 3339"), "{}", err.message);
+}

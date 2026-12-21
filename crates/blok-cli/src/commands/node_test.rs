@@ -65,6 +65,11 @@ pub struct NodeTestFile {
     /// `input` (realistic amounts, a few payees), so most calls reach an output (ADR 0040).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generate: Option<blok_domain::JsonSchema>,
+    /// The instant every call takes as now (`ctx.now`, the standard library's clock), an RFC 3339
+    /// time: a node that reads the time (a TOTP code, an expiry) gets the same answer every run,
+    /// and `--properties` checks it at that instant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub now: Option<String>,
 }
 
 /// One case: the input, and what the node must answer.
@@ -80,6 +85,9 @@ pub struct NodeTestCase {
     /// Statements run just before this case, after the cases above it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub setup: Vec<SqlStatement>,
+    /// Replaces the file's `now` for this case.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub now: Option<String>,
     #[serde(default)]
     pub expect: Expectation,
 }
@@ -309,14 +317,39 @@ pub fn read_test_file(path: &Path) -> Result<NodeTestFile, BlokError> {
 
 /// Parses test file text; `origin` names it in errors.
 pub fn parse_test_file(raw: &str, origin: &str) -> Result<NodeTestFile, BlokError> {
-    serde_json::from_str(raw).map_err(|e| {
+    let invalid = |why: String| {
         BlokError::new(
             "invalid_node_test",
-            format!("Invalid node test {origin}: {e}"),
+            format!("Invalid node test {origin}: {why}"),
             SCOPE,
             ErrorCategory::Validation,
         )
-    })
+    };
+    let file: NodeTestFile = serde_json::from_str(raw).map_err(|e| invalid(e.to_string()))?;
+    let times = std::iter::once(&file.now).chain(file.cases.iter().map(|c| &c.now));
+    for now in times.flatten() {
+        now_ms(now).map_err(invalid)?;
+    }
+    Ok(file)
+}
+
+/// A test file's `now` (RFC 3339) in unix ms.
+pub(crate) fn now_ms(text: &str) -> Result<u64, String> {
+    chrono::DateTime::parse_from_rfc3339(text)
+        .ok()
+        .and_then(|t| u64::try_from(t.timestamp_millis()).ok())
+        .ok_or_else(|| {
+            format!(
+                "`now` must be an RFC 3339 time after 1970 (2026-01-01T00:00:00Z), not \"{text}\""
+            )
+        })
+}
+
+/// The fixed instant of a call: the case's `now`, else the file's (checked when the file parsed).
+pub(crate) fn fixed_now(file: &NodeTestFile, case: Option<&NodeTestCase>) -> Option<u64> {
+    case.and_then(|c| c.now.as_deref())
+        .or(file.now.as_deref())
+        .and_then(|text| now_ms(text).ok())
 }
 
 impl TestReport {
@@ -573,6 +606,7 @@ impl TestBench {
             .map_err(|e| format!("setup failed: [{}] {}", e.code, e.message))?;
         let options = CallOptions {
             connect: case_bindings(file, index, case),
+            now_ms: fixed_now(file, Some(case)),
             ..CallOptions::default()
         };
         let answer = self

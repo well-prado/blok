@@ -45,7 +45,7 @@ export default async function execute(input, ctx) {
   } else if (!created && !verifyPassword(password, row.password_hash)) {
     fail("invalid_credentials", "Invalid email or password.");
   }
-  const now = nowSeconds();
+  const now = nowSeconds(ctx);
   await requireSecondFactor(ctx, row.id, input.totpCode, now);
   return signIn(ctx, row, now);
 }

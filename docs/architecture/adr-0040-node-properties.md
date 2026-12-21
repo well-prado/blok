@@ -94,3 +94,15 @@ against the real handler on many inputs.
 - Not covered yet: `pattern` (inputs are discarded), `allOf` (only its first schema),
   `additionalProperties` objects without `properties` (generated empty), and stateful sequences of
   calls. These can come later without changing the contract format.
+
+## Addendum: a fixed clock (BLOK-162)
+
+A node whose answer depends on the time (a TOTP code, an expiry) could only declare properties
+that held on refusals, since the generated inputs could not know the code of the moment. The test
+file's `"now"` (an RFC 3339 time, or a case's own) fixes the instant of every call the bench
+makes, the property calls included: the host passes it to the handler as `ctx.now` (unix ms; the
+host clock when unset) and the standard library reads it instead of the engine clock. With it,
+`auth/totp-challenge@1` declares that a right code answers its user and that only a code of the
+current step (or one either side) passes, on generated codes that are right at that instant.
+Node.js, Bun and Python handlers read `ctx.now`; the compiled languages' typed `ctx` gains it
+with their SDKs.

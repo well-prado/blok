@@ -6,7 +6,7 @@ import { fail, nowSeconds, sha256 } from "../lib/lib.mjs";
 export default async function execute(input, ctx) {
   const apiKey = String(input.apiKey ?? "").replace(/^Bearer\s+/i, "").trim();
   if (!/^bk_[0-9a-f]{12}_[A-Za-z0-9_-]{20,}$/.test(apiKey)) fail("invalid_api_key", "Invalid API key.");
-  const now = nowSeconds();
+  const now = nowSeconds(ctx);
   const row = (
     await ctx.sql(
       "SELECT id, user_id, name, scopes, expires_at, revoked_at, last_used_at FROM blok_auth_api_keys WHERE key_hash = $1",

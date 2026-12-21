@@ -9,7 +9,7 @@ export default async function execute(input, ctx) {
   const email = normalizeEmail(input.email);
   const code = String(input.code ?? "").trim();
   if (!email || !/^[0-9]{4,10}$/.test(code)) fail("invalid_code", "The code is wrong or expired.");
-  const now = nowSeconds();
+  const now = nowSeconds(ctx);
   const live = (
     await ctx.sql(
       "SELECT id, code_hash FROM blok_auth_codes WHERE email = $1 AND used_at IS NULL AND expires_at > $2 ORDER BY created_at DESC LIMIT 1",

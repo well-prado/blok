@@ -1,30 +1,72 @@
 {
   "id": "auth/totp-challenge@1",
-  "description": "Checks a code from the user's authenticator app (auth/totp-enroll@1) and spends it: a code works once. The first right code turns two-factor sign-in on (confirmedNow). Sign-in itself checks codes through auth/verify-credentials@1 and auth/issue-session@1 (totpCode); use this to confirm an enrollment or to re-check a signed-in user before a sensitive action. Rate limit the route (limit/check@1 per user).",
+  "description": "Checks a code from the user's authenticator app (auth/totp-enroll@1) and spends it: a code works once. The first right code turns two-factor sign-in on (confirmedNow). Sign-in itself checks codes through auth/verify-credentials@1 and auth/issue-session@1 (totpCode); use this to confirm an enrollment or to re-check a signed-in user before a sensitive action. Reads the time as ctx.now. Rate limit the route (limit/check@1 per user).",
   "input": {
     "type": "object",
     "properties": {
-      "userId": { "type": "string", "description": "Usually ${auth.subject}." },
-      "code": { "type": "string", "description": "The 6 digits the app shows." }
+      "userId": {
+        "type": "string",
+        "description": "Usually ${auth.subject}."
+      },
+      "code": {
+        "type": "string",
+        "description": "The 6 digits the app shows."
+      }
     },
-    "required": ["userId", "code"],
+    "required": [
+      "userId",
+      "code"
+    ],
     "additionalProperties": false
   },
   "output": {
     "type": "object",
     "properties": {
-      "userId": { "type": "string" },
-      "enabled": { "type": "boolean" },
-      "confirmedNow": { "type": "boolean", "description": "true when this code turned two-factor sign-in on." }
+      "userId": {
+        "type": "string"
+      },
+      "enabled": {
+        "type": "boolean"
+      },
+      "confirmedNow": {
+        "type": "boolean",
+        "description": "true when this code turned two-factor sign-in on."
+      }
     },
-    "required": ["userId", "enabled", "confirmedNow"],
+    "required": [
+      "userId",
+      "enabled",
+      "confirmedNow"
+    ],
     "additionalProperties": false
   },
-  "errors": ["totp_not_enrolled", "invalid_totp"],
-  "effects": ["db"],
-  "uses": { "modules": ["auth/lib@1"] },
+  "errors": [
+    "totp_not_enrolled",
+    "invalid_totp"
+  ],
+  "effects": [
+    "db"
+  ],
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
   "reuse": {
-    "checked": ["otp/totp-verify@1", "db/write@1"],
+    "checked": [
+      "otp/totp-verify@1",
+      "db/write@1"
+    ],
     "why": "Owns blok_auth_totp: checks the code and records its step in one guarded update (replay-safe under parallel requests) and confirms a pending enrollment, the same check every sign-in path runs."
-  }
+  },
+  "properties": [
+    {
+      "name": "a right code answers the user it was given, two-factor on",
+      "holds": "output.userId == input.userId && output.enabled == true"
+    },
+    {
+      "name": "only a code of the current 30-second step, or one either side, is accepted",
+      "holds": "input.code == \"849280\" || input.code == \"260025\" || input.code == \"307890\""
+    }
+  ]
 }

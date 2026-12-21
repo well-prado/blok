@@ -10,7 +10,8 @@ export const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
 export const NO_PASSWORD = "!";
 
 export const sha256 = (text) => createHash("sha256").update(text).digest("hex");
-export const nowSeconds = () => Math.floor(Date.now() / 1000);
+// `ctx.now` is the host clock in unix ms, fixed by a test file's `now` (older hosts send none).
+export const nowSeconds = (ctx) => Math.floor((ctx?.now ?? Date.now()) / 1000);
 export const newId = (prefix) => `${prefix}${randomUUID().replace(/-/g, "").slice(0, 16)}`;
 export const newSecret = (prefix) => `${prefix}${randomBytes(32).toString("base64url")}`;
 
