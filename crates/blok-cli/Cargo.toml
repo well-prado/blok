@@ -21,7 +21,6 @@ workspace = true
 blok-domain.workspace = true
 blok-engine.workspace = true
 blok-http.workspace = true
-chrono.workspace = true
 blok-lower = { workspace = true, features = ["ts"] }
 blok-registry.workspace = true
 blok-runtime-grpc.workspace = true
@@ -30,6 +29,7 @@ blok-server.workspace = true
 blok-store-memory.workspace = true
 blok-store-sql.workspace = true
 blok-triggers.workspace = true
+chrono.workspace = true
 async-trait.workspace = true
 axum.workspace = true
 clap.workspace = true

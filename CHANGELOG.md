@@ -16,6 +16,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **An off-site `redirect` answers 400 `invalid_input`, not 500 (BLOK-176).** The target usually
   comes from the request (`?next=//evil.example`), so it is the caller's fault; it is still refused.
 
+- **`blokctl cloud deploy --direct` reads older and hand-written install profiles (CLOUD-79,
+  CLOUD-80).** A profile written before blokctl read the install from it (only `postgres` and
+  `apps`) now fails with "the profile has no azure object" and says how to write it: in a
+  well-prado/blok-cloud checkout, `bun scripts/configure.ts azure <profile>`, which keeps the
+  stored logins. `azure.environments` takes `alwaysOn` as well as `always_on` (the form Terraform
+  writes, as the panel names plans), and the other keys of `azure` their `snake_case` spelling too.
 - **`ctx.stepStarts` is 1 for one execution only, on Postgres too (BLOK-101).** A worker that lost
   its lease could append its `started` event after the new holder counted the step's starts (the
   fenced insert read a snapshot under READ COMMITTED and locked nothing), so both sent the step's
@@ -56,6 +62,16 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **`blokctl db seed` and `blokctl db reset [--no-seed]` (BLOK-16).** Seeds are `seeds/*.sql`, run
   in name order after the migrations, each in one transaction; `reset` recreates `.blok/dev.sqlite`.
   Both work on the dev database only and refuse to run while `DATABASE_URL` is set.
+- **`serve` reports its next wake (BLOK-136).** When a scale-to-zero platform sets `BLOK_WAKE_URL`
+  and `BLOK_WAKE_TOKEN` (BLOK Cloud does for Hibernate apps), `blokctl serve` sends `POST
+  $BLOK_WAKE_URL` with `Authorization: Bearer $BLOK_WAKE_TOKEN` and `{"next_at": "<RFC 3339>"}`
+  (or `null` when nothing is scheduled): the soonest durable run retry, resume or `wait` timeout
+  and queued job (a delayed job's `run_after_ms`, a pending one at once, a claimed one when its
+  lease runs out). It checks every 5 s and sends only when that time changes (always at boot), and
+  once more after the `SIGTERM` drain, so the platform wakes the app before the work falls due.
+  Crons are left to the platform, which knows the schedule. A hint has a 5 s timeout; a failed one
+  is logged as a warning and retried, never stopping a run or `serve`. Without both variables (or
+  with `--memory`) nothing changes.
 
 - **Test benches on Postgres (BLOK-155).** `blokctl test --db postgres://..` and `blokctl prove --db` (or `BLOK_TEST_DATABASE_URL`): each test file and property check gets a fresh Postgres database on that server, with the migrations applied, dropped afterwards even when a case fails, so a node of an app whose migrations are written for Postgres only (a ledger) can carry tests, properties and a proof. The login needs CREATEDB.
 
