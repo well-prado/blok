@@ -19,6 +19,7 @@ members = [
     "crates/blok-vm",
     "crates/blok-macros",
     "crates/blok-lower",
+    "crates/blok-router",
     "crates/blok",
 ]
 # Third-party crates patched in place (see crates/vendor/README.md); not ours to lint.
