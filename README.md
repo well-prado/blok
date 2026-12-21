@@ -287,6 +287,7 @@ The Dockerfile builds each compiled language in its own stage and ships only the
 
 ## Learning BLOK
 
+- The [documentation](docs/README.md): [getting started](docs/getting-started.md), [concepts](docs/concepts.md), [guides](docs/guides/README.md) whose examples run in CI, the generated [CLI reference](docs/reference/cli.md) and [file references](docs/reference/schemas.md) from the v1 schemas, and the [versioning policy](docs/releases/versioning.md). [docs/site](docs/site/README.md) serves them as a BLOK app.
 - [AGENTS.md](AGENTS.md) is the full authoring reference: folder layout, contracts, workflow expressions, auth, durable runs and blocks. `blokctl init` copies an `AGENTS.md` into every project, so coding agents follow the same rules you do.
 - The architecture decisions explain how BLOK works and why:
   - [ADR 0019](docs/architecture/adr-0019-polyglot-local-workers.md): persistent workers in 13 languages.
@@ -295,7 +296,7 @@ The Dockerfile builds each compiled language in its own stage and ships only the
   - [ADR 0023](docs/architecture/adr-0023-workflows-as-code.md): workflows written in TypeScript and Rust.
   - [ADR 0024](docs/architecture/adr-0024-one-tree-per-crossing.md): typed Rust nodes and the cost of a step.
   - [ADR 0025](docs/architecture/adr-0025-one-worker-many-requests.md): one worker, many requests.
-- [Security model](docs/architecture/security-model.md) and [observability](docs/architecture/observability.md) (and [ADR 0031](docs/architecture/adr-0031-observability-off-the-request-path.md)).
+- Security: [ADR 0028](docs/architecture/adr-0028-http-idempotency-and-rate-limits.md) and [ADR 0030](docs/architecture/adr-0030-jwt-for-a-payment-gateway.md); observability: [ADR 0031](docs/architecture/adr-0031-observability-off-the-request-path.md). The Blok 1/2 security and observability documents are in [docs/history](docs/history/README.md).
 
 ## Examples
 
