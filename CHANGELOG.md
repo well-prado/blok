@@ -13,6 +13,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **A list field sent as `null` stays `null` (BLOK-221).** A body or query field whose schema is
+  `["array", "null"]` became `[null]` and the request was refused with 422.
 - **`blokctl cloud verify` accepts workflow tests (BLOK-217).** A `<wf>.test.json` beside its
   workflow no longer makes the folder "not a BLOK app".
 - **A refused SQL statement is not retried (BLOK-173).** A syntax error, an unknown column or
