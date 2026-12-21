@@ -38,6 +38,13 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **Outside services in a run's trace (CLOUD-15).** `blokctl dev` and `serve` take OTLP/HTTP JSON
+  spans on `POST /v1/traces` (and `/__blok/otlp/v1/traces`; gzip allowed, protobuf answered 415,
+  4 MiB and 1,000 spans per request) and keep them by trace id in `blok_trace_external_spans`
+  (host migration 16, aged out with the traces); Studio's run view draws the run's whole trace as
+  one tree: BLOK runs, their steps and the outside spans between them. Under `serve` the routes
+  answer a `BLOK_OTLP_INGEST_TOKEN` bearer or a `blok:studio` token (ADR 0038 addendum).
+
 - **`blok-router`: the edge's proxy by host (CLOUD-41, plan P1-2).** A new crate,
   `crates/blok-router`, the first piece of BLOK's own edge (ADR 0021 piece 1). It routes each
   request by `Host` (HTTP/2 `:authority`; case, port and a trailing dot ignored) to one of the

@@ -806,7 +806,47 @@ pub struct TraceRun {
     pub error_code: Option<String>,
     pub duration_ms: f64,
     pub started_at_ms: u64,
+    /// The W3C trace the run belongs to (32 lowercase hex): the incoming `traceparent`'s, else
+    /// the one derived from its run id. `None` on runs saved before it was kept (CLOUD-15).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace_id: Option<String>,
+    /// The span the run's first execution was a child of (16 lowercase hex): the incoming
+    /// `traceparent`'s span, which may belong to an outside service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_span_id: Option<String>,
 }
+
+/// A span an outside (non-BLOK) service sent over OTLP (CLOUD-15), kept by trace id next to the
+/// runs' own spans so Studio draws one tree across both.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalSpan {
+    /// 32 lowercase hex.
+    pub trace_id: String,
+    /// 16 lowercase hex.
+    pub span_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_span_id: Option<String>,
+    /// The resource's `service.name`.
+    pub service: String,
+    pub name: String,
+    /// OTLP span kind: 0 unspecified, 1 internal, 2 server, 3 client, 4 producer, 5 consumer.
+    pub kind: u8,
+    pub start_unix_nano: u64,
+    pub end_unix_nano: u64,
+    /// OTLP status code: 0 unset, 1 ok, 2 error.
+    pub status_code: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_message: Option<String>,
+    /// The span's attributes, flattened to `key: value`.
+    #[serde(default)]
+    pub attributes: serde_json::Map<String, Value>,
+    /// When this host received it, which retention ages it by.
+    pub received_at_ms: u64,
+}
+
+/// The code `TraceStore::save_external_spans` answers on a store that keeps no outside spans.
+pub const CODE_EXTERNAL_SPANS_UNSUPPORTED: &str = "external_spans_unsupported";
 
 /// Persisted execution span linked to a `TraceRun`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -824,6 +864,8 @@ pub struct TraceQuery {
     pub ok: Option<bool>,
     /// One run by id: a run that needed no journal is found only here.
     pub run_id: Option<String>,
+    /// The runs of one W3C trace (`TraceRun::trace_id`).
+    pub trace_id: Option<String>,
     pub limit: u32,
 }
 
@@ -834,6 +876,26 @@ pub trait TraceStore: Send + Sync {
     async fn save_span(&self, span: &TraceSpan) -> Result<(), BlokError>;
     async fn query_runs(&self, query: &TraceQuery) -> Result<Vec<TraceRun>, BlokError>;
     async fn get_spans(&self, run_id: &str) -> Result<Vec<TraceSpan>, BlokError>;
+    /// Keeps spans an outside service sent (CLOUD-15); one already kept (same trace and span id)
+    /// stays as it was. A store that keeps none refuses with `external_spans_unsupported`.
+    async fn save_external_spans(&self, spans: &[ExternalSpan]) -> Result<(), BlokError> {
+        let _ = spans;
+        Err(BlokError::new(
+            CODE_EXTERNAL_SPANS_UNSUPPORTED,
+            "This trace store keeps no spans from outside services.",
+            "trace_store",
+            blok_domain::ErrorCategory::Configuration,
+        ))
+    }
+    /// The outside spans of one trace, oldest first, at most `limit`.
+    async fn external_spans(
+        &self,
+        trace_id: &str,
+        limit: u32,
+    ) -> Result<Vec<ExternalSpan>, BlokError> {
+        let _ = (trace_id, limit);
+        Ok(Vec::new())
+    }
     /// Writes what an adapter queued in memory (call before the process exits); a store that
     /// writes on every call has nothing to do.
     async fn flush(&self) -> Result<(), BlokError> {

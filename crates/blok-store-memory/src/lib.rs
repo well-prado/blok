@@ -14,8 +14,8 @@ use async_trait::async_trait;
 use blok_domain::BlokError;
 use blok_engine::{
     ConcurrencyLeaseStore, DeadLetter, DeadReason, DispatchItem, DispatchStatus, DispatchStore,
-    Fence, IdempotencyStore, MetadataRecord, OverdueDeadline, QueueStats, RunAbandon, RunEvent,
-    RunEventKind, RunJournal, RunLease, RunRecord, RunStatus, Signal, SignalTarget,
+    ExternalSpan, Fence, IdempotencyStore, MetadataRecord, OverdueDeadline, QueueStats, RunAbandon,
+    RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus, Signal, SignalTarget,
     StudioMetadataStore, TraceQuery, TraceRun, TraceSpan, TraceStore, UndoEntry, run_backoff_ms,
     run_key_busy,
 };
@@ -45,6 +45,8 @@ struct MemoryState {
     dead: Vec<DeadLetter>,
     trace_runs: BTreeMap<String, TraceRun>,
     trace_spans: BTreeMap<String, Vec<TraceSpan>>,
+    /// Outside spans by trace id, then span id (CLOUD-15).
+    external_spans: BTreeMap<String, BTreeMap<String, ExternalSpan>>,
     metadata: BTreeMap<MetaKey, MetadataRecord>,
 }
 
@@ -953,9 +955,14 @@ fn held_by(d: &DispatchItem, id: &str, worker_id: &str) -> bool {
 #[async_trait]
 impl TraceStore for MemoryStore {
     async fn save_run(&self, run: &TraceRun) -> Result<(), BlokError> {
-        self.write()?
-            .trace_runs
-            .insert(run.run_id.clone(), run.clone());
+        let mut st = self.write()?;
+        let mut run = run.clone();
+        // A resumed run keeps the trace of its first execution, as the SQL store does.
+        if let Some(old) = st.trace_runs.get(&run.run_id) {
+            run.trace_id = old.trace_id.clone().or(run.trace_id);
+            run.parent_span_id = old.parent_span_id.clone().or(run.parent_span_id);
+        }
+        st.trace_runs.insert(run.run_id.clone(), run);
         Ok(())
     }
 
@@ -980,6 +987,10 @@ impl TraceStore for MemoryStore {
                     .is_none_or(|wf| &r.workflow_id == wf)
                     && query.ok.is_none_or(|ok| r.ok == ok)
                     && query.run_id.as_ref().is_none_or(|id| &r.run_id == id)
+                    && query
+                        .trace_id
+                        .as_ref()
+                        .is_none_or(|t| r.trace_id.as_ref() == Some(t))
             })
             .cloned()
             .collect();
@@ -1001,6 +1012,34 @@ impl TraceStore for MemoryStore {
             .get(run_id)
             .cloned()
             .unwrap_or_default())
+    }
+
+    async fn save_external_spans(&self, spans: &[ExternalSpan]) -> Result<(), BlokError> {
+        let mut st = self.write()?;
+        for span in spans {
+            st.external_spans
+                .entry(span.trace_id.clone())
+                .or_default()
+                .entry(span.span_id.clone())
+                .or_insert_with(|| span.clone());
+        }
+        Ok(())
+    }
+
+    async fn external_spans(
+        &self,
+        trace_id: &str,
+        limit: u32,
+    ) -> Result<Vec<ExternalSpan>, BlokError> {
+        let st = self.read()?;
+        let mut out: Vec<ExternalSpan> = st
+            .external_spans
+            .get(trace_id)
+            .map(|spans| spans.values().cloned().collect())
+            .unwrap_or_default();
+        out.sort_by(|a, b| (a.start_unix_nano, &a.span_id).cmp(&(b.start_unix_nano, &b.span_id)));
+        out.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        Ok(out)
     }
 }
 

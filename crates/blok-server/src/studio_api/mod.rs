@@ -5,6 +5,7 @@ pub mod metadata;
 pub mod runs;
 pub mod runtimes;
 pub mod static_ui;
+pub mod trace_view;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

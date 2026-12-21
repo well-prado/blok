@@ -189,6 +189,39 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
         ],
         postgres: &[],
     },
+    // 14 and 15 are taken by branches in flight (CLOUD-17 `kv`, CLOUD-8 `streams`); a version
+    // missing between two applied ones is fine, since each is applied by version, not by order.
+    Migration {
+        version: 16,
+        name: "outside_spans",
+        statements: OUTSIDE_SPANS,
+        postgres: &[],
+    },
+];
+
+/// Version 16 (CLOUD-15): the W3C trace of each run and the spans outside services send over
+/// OTLP, so Studio draws one tree across a trace that leaves BLOK and comes back.
+const OUTSIDE_SPANS: &[&str] = &[
+    "ALTER TABLE blok_trace_runs ADD COLUMN trace_id TEXT",
+    "ALTER TABLE blok_trace_runs ADD COLUMN parent_span_id TEXT",
+    "CREATE INDEX blok_trace_runs_trace ON blok_trace_runs (trace_id)",
+    "CREATE TABLE blok_trace_external_spans (
+        trace_id TEXT NOT NULL,
+        span_id TEXT NOT NULL,
+        parent_span_id TEXT,
+        service TEXT NOT NULL,
+        name TEXT NOT NULL,
+        kind BIGINT NOT NULL,
+        start_unix_nano BIGINT NOT NULL,
+        end_unix_nano BIGINT NOT NULL,
+        status_code BIGINT NOT NULL,
+        status_message TEXT,
+        attributes_json TEXT NOT NULL,
+        received_at_ms BIGINT NOT NULL,
+        PRIMARY KEY (trace_id, span_id)
+    )",
+    // Retention ages them by arrival.
+    "CREATE INDEX blok_trace_external_spans_age ON blok_trace_external_spans (received_at_ms)",
 ];
 
 /// Version 9 (CLOUD-36): on Postgres, `NOTIFY blok_wake` when a run falls due within a second

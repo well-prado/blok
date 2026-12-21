@@ -26,6 +26,7 @@ mod idempotency;
 mod journal;
 mod leases;
 mod metadata;
+mod outside_spans;
 mod realtime;
 mod retention;
 mod schema;
