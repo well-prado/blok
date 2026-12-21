@@ -4,7 +4,8 @@
 //! edits both handlers and gets the new output from the same server process. A broken edit of
 //! each keeps the previous version serving, a broken workflow is reported without dropping the
 //! server, and a new workflow file adds its route. Runs when `go` and a Ruby >= 3.2 (what
-//! `blokctl dev` requires for `runtime.ruby`) are installed; skipped otherwise.
+//! `blokctl dev` requires for `runtime.ruby`) are installed; skipped otherwise, unless
+//! `BLOK_POLYGLOT_REQUIRE` names `go` or `ruby` (or says `all`).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -189,6 +190,13 @@ impl DevServer {
 #[tokio::test]
 async fn dev_server_hot_reloads_go_and_ruby_edits_without_restart() {
     let Some(path_env) = toolchain_path() else {
+        let required = ["go", "ruby"]
+            .into_iter()
+            .any(blok_triggers::polyglot_required);
+        assert!(
+            !required,
+            "go and ruby are required by BLOK_POLYGLOT_REQUIRE but `go` or a Ruby >= 3.2 is missing"
+        );
         eprintln!("skip: needs `go` and a Ruby >= 3.2");
         return;
     };
