@@ -36,17 +36,22 @@ async fn dead_letter_queue_jobs_are_delivered_exactly_once_while_replicas_are_ki
     delivered_exactly_once_under_kills("queue-kill-dlq", true).await;
 }
 
+/// Rewrites the `queue` trigger of the workflow that delivers the jobs.
+fn set_queue(dir: &std::path::Path, queue: &Value) {
+    let file = dir.join("workflows/v1/deliver/deliver.json");
+    let raw = std::fs::read_to_string(&file).unwrap();
+    let mut wf: Value = serde_json::from_str(&raw).unwrap();
+    wf["trigger"]["queue"] = queue.clone();
+    std::fs::write(&file, serde_json::to_string_pretty(&wf).unwrap()).unwrap();
+}
+
 async fn delivered_exactly_once_under_kills(label: &str, dead_letter: bool) {
     let pg = Pg::init(label);
     let db = Db::connect(&pg.url).await;
     db.create_charges().await;
     let dir = resilience_common::project(label, &["@blok/queue"]).await;
     if dead_letter {
-        let file = dir.join("workflows/v1/deliver/deliver.json");
-        let raw = std::fs::read_to_string(&file).unwrap();
-        let mut wf: Value = serde_json::from_str(&raw).unwrap();
-        wf["trigger"]["queue"]["deadLetter"] = json!(true);
-        std::fs::write(&file, serde_json::to_string_pretty(&wf).unwrap()).unwrap();
+        set_queue(&dir, &json!({ "name": "payments", "deadLetter": true }));
     }
     let mut replicas = Vec::new();
     for port in PORTS {
@@ -253,6 +258,45 @@ async fn report(
         audit.unfinished(),
         audit.errors.iter().take(5).collect::<Vec<_>>(),
     );
+}
+
+/// CLOUD-5: a job's claim, its run's row and its acknowledgement commit without waiting for the
+/// disk, so a crash of Postgres may lose the last of them. No job is lost or charged twice.
+#[tokio::test]
+#[ignore = "about 2 minutes: scripts/resilience/run.sh queue"]
+async fn jobs_are_delivered_exactly_once_while_postgres_crashes() {
+    let pg = Pg::init("queue-pg-crash");
+    let db = Db::connect(&pg.url).await;
+    db.create_charges().await;
+    let dir = resilience_common::project("queue-pg-crash", &["@blok/queue"]).await;
+    let queue = json!({ "name": "payments", "deadLetter": true, "concurrency": 4 });
+    set_queue(&dir, &queue);
+    let mut replicas = Vec::new();
+    for port in &PORTS[..2] {
+        replicas.push(Replica::start(&dir, &pg.url, *port).await);
+    }
+    let prefix = format!("crash-{}", now_ms());
+    let jobs = env_usize("BLOK_RES_JOBS", 300);
+    let bases: Vec<String> = replicas.iter().map(|r| r.base.clone()).collect();
+    assert_eq!(enqueue(&bases, &prefix, jobs).await, jobs);
+    let done = "SELECT COUNT(*) AS n FROM blok_dispatch WHERE payload_json LIKE $1 \
+                AND status = 'completed'";
+    let mine = vec![json!(format!("%{prefix}%"))];
+    let all = i64::try_from(jobs).unwrap();
+    let mut crashes = 0;
+    while crashes < 4 {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        if db.count(done, mine.clone()).await == all {
+            break;
+        }
+        pg.stop("immediate");
+        pg.start();
+        crashes += 1;
+    }
+    assert!(crashes > 0, "the jobs finished before the first crash");
+    db.wait_for(done, &mine, all, 240).await;
+    let audit = resilience_common::settle(&db, "deliver", &prefix, 120).await;
+    check(&db, &prefix, &audit, jobs).await;
 }
 
 /// The claim of a job (`blok_dispatch`, 30 s) is taken a moment before its run's lease (30 s),

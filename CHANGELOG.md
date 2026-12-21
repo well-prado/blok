@@ -11,8 +11,20 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Changed
+
+- **Queues run about three times as many jobs per second (CLOUD-5).** `serve --workers` on default settings
+  went from about 850 to 2,500 jobs/s on the benchmark machine (`docs/benchmarks/queues.md`). BLOK's own
+  Postgres pool grows to one connection per queue slot and stream partition, up to
+  `BLOK_DB_POOL_MAX`, so a replica with busy queues opens up to 3 times that number instead of 2.25. A job's claim,
+  the start of its run and its acknowledgement no longer wait for the disk; the results of its steps and
+  the end of its run still do. A new database's queue table gets its statistics within 5 seconds.
+
 ### Fixed
 
+- **Java and Kotlin apps without Maven packages build their image again (BLOK-219).** `blokctl build
+  --out`, which the generated Dockerfile runs, no longer asks for the `deps/` folder that only
+  handlers with `uses.packages` have.
 - **BLOK runs on Windows (BLOK-42).** Projects open their SQLite files (`sqlite://C:\...` was read
   as a host and a port), tools that ship as `.bat` or `.cmd` are found (`kotlinc`, `mix`,
   `composer`, `az`), and Java and Kotlin nodes get a `;` class path. A Windows job in CI builds
@@ -59,6 +71,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `blok_dispatch` rows enqueued before the age and `blok_leases` rows past their end.
 
 ### Added
+
+- **Guide: one Linux server (BLOK-43).** `docs/guides/vps.md` takes an app from a clean Ubuntu or
+  Debian to HTTPS with Postgres, a `systemd` service that restarts it, and a nightly backup that is
+  restored; CI runs every step on a fresh Ubuntu. The docs site now also serves the edge, OpenID
+  provider, query builder and Studio dashboard guides.
 
 - **The origin secret rotates without a refused request (CLOUD-115).** While
   `BLOK_ORIGIN_SECRET_NEXT` is set, `blokctl serve` takes that secret as well as
@@ -355,6 +372,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `--db .blok/dev.sqlite`) to run on the dev database.
 
 ### Internal
+
+- **BLOK against NestJS, Laravel, Temporal and Inngest (BLOK-51).** `docs/benchmarks/comparison.md`: the
+  same API and the same durable workflow, with throughput, latency, memory and lines of code
+  (`bench/compare`).
 
 - **Plane on BLOK against the official Plane, in memory (BLOK-52).** `docs/benchmarks/plane-ram.md`: the
   same web app and work in 184 MiB and 2 containers against 1278 MiB and 12 (`bench/plane-ram`).

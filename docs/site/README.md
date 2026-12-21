@@ -36,9 +36,9 @@ cd docs/site
 blokctl check && blokctl dev                   # http://127.0.0.1:3000
 ```
 
-## Deploying it (not done yet)
+## Deploying it
 
-To put it on BLOK Cloud: a Dockerfile (`blokctl deploy init`, `FROM ${BLOKCTL_IMAGE}`, building
-`client/` into `public/` in its build stage), `blokctl cloud deploy --tier always-on` from this
-folder, and `blokctl cloud domains add` for the docs domain. Serving `https://blok.dev/schemas/v1/*`
-needs `blok.dev` (or a path on it) pointed at this app.
+On BLOK Cloud: a project on this repository with `docs/site` as its folder and `main` as its branch.
+Every push to `main` then builds this folder's `Dockerfile` (written by `blokctl deploy init`) and
+releases it. `blokctl cloud verify` says whether the folder can be deployed. The app keeps no data, so
+it can hibernate; a domain of its own (`blokctl cloud domains add`) needs the always-on tier.

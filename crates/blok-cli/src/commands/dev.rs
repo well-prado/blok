@@ -11,7 +11,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axum::Router;
 use blok_domain::{
-    BlokError, ErrorCategory, Principal, RUNTIME_BUN, RUNTIME_NODEJS, RUNTIME_PYTHON3, Workflow,
+    BlokError, ErrorCategory, Principal, RUNTIME_BUN, RUNTIME_NODEJS, RUNTIME_PYTHON3,
+    StreamTrigger, Workflow,
 };
 use blok_engine::{
     Clock, ConcurrencyLeaseStore, DispatchStore, Engine, HostBinaryProbe, RunJournal,
@@ -36,7 +37,7 @@ use crate::commands::obs::wire::Observability;
 use crate::commands::realtime_backplane;
 use crate::commands::workflow::{SharedWorkers, build_project_engine};
 use crate::commands::{migrate, retention, wake_listen};
-use crate::project::{BlokProjectConfig, cli_io};
+use crate::project::{BlokProjectConfig, cli_io, load_project_units};
 
 /// Fail-closed local dev authenticator, never used in `serve`: `Authorization: Bearer dev:<subject>`,
 /// or `dev:<subject>` in the session cookie a page app's login sets (`blok_session` or
@@ -385,7 +386,7 @@ pub async fn cmd_dev(
         None
     };
     RuntimeManager::with_builtin_catalog().assert_project_ready(&probed, probe)?;
-    let stores = open_stores(project_dir, opts.db.as_deref(), opts.memory).await?;
+    let stores = open_stores(project_dir, opts.db.as_deref(), opts.memory, opts.workers).await?;
     let store_label = stores.label.clone();
     if dev_reload::enabled() {
         migrate::watch(Arc::clone(&stores.sql), project_dir.to_path_buf());
@@ -456,7 +457,7 @@ pub async fn cmd_serve(
         .jwt_secret
         .clone()
         .or_else(|| std::env::var("BLOK_JWT_SECRET").ok());
-    let stores = open_stores(project_dir, db.as_deref(), opts.memory).await?;
+    let stores = open_stores(project_dir, db.as_deref(), opts.memory, opts.enable_workers).await?;
     let store_label = serve_store_label(&stores, opts.memory);
     let surface = Surface::production(jwt_secret, opts.enable_studio, opts.memory)?;
     let (parts, edge) = serve_parts(project_dir, &project, opts, stores, surface)?;
@@ -1000,8 +1001,9 @@ async fn memory_stores(project_dir: &Path) -> Result<ServerStores, BlokError> {
 }
 
 /// Connections per Postgres pool of the nodes (`BLOK_DB_POOL_MAX`, default 10), read-write and
-/// read-only, plus a quarter of it (at least one) for BLOK's own journal, leases and queues: a
-/// replica opens up to 2.25 times this; small servers (Azure B1ms: 35) need it lower.
+/// read-only, plus a quarter of it (at least one) for BLOK's own journal, leases and queues, or one
+/// per worker slot ([`worker_slots`]) up to this number when that is more: a replica opens up to
+/// 2.25 times this, 3 times with busy queues; small servers (Azure B1ms: 35) need it lower.
 fn db_pool_max() -> Result<u32, BlokError> {
     let Ok(raw) = std::env::var("BLOK_DB_POOL_MAX") else {
         return Ok(10);
@@ -1018,16 +1020,35 @@ fn db_pool_max() -> Result<u32, BlokError> {
         })
 }
 
+/// How many of BLOK's own statements `--workers` may run at once: one per job a queue runs at a
+/// time and per stream partition, and one for the run claimer.
+fn worker_slots(workflows: &[(String, Workflow)]) -> u32 {
+    let slots = workflows.iter().filter_map(|(_, wf)| wf.trigger.as_ref());
+    slots.fold(1, |sum: u32, t| {
+        let queue = t.queue.as_ref().map_or(0, |q| {
+            u32::try_from(q.concurrency.unwrap_or(1).max(1)).unwrap_or(u32::MAX)
+        });
+        let stream = t.stream.as_ref().map_or(0, StreamTrigger::partition_count);
+        sum.saturating_add(queue).saturating_add(stream)
+    })
+}
+
 async fn open_stores(
     project_dir: &Path,
     db: Option<&str>,
     memory: bool,
+    workers: bool,
 ) -> Result<ServerStores, BlokError> {
     if memory {
         return memory_stores(project_dir).await;
     }
     let (dsn, label) = resolve_db_dsn(project_dir, db)?;
-    let store = SqlStore::connect_with_max_connections(&dsn, db_pool_max()?).await?;
+    let slots = if workers && dsn.starts_with("postgres") {
+        worker_slots(&load_project_units(project_dir)?.workflows)
+    } else {
+        0
+    };
+    let store = SqlStore::connect_for_workers(&dsn, db_pool_max()?, slots).await?;
     let sql = Arc::new(crate::journal_key::sealed(store).await?);
     migrate::apply_at_boot(&sql, project_dir).await?;
     Ok(ServerStores {
@@ -1357,7 +1378,7 @@ mod tests {
 
     use super::{
         BlokError, QueueJobOutcome, Workflow, crons_on, idle_workers_line, job_failure,
-        realtime_requires_auth, sqlite_creating,
+        realtime_requires_auth, sqlite_creating, worker_slots,
     };
 
     #[test]
@@ -1378,6 +1399,22 @@ mod tests {
         let (job_id, output) = ("j2".to_owned(), json!({}));
         let done = QueueJobOutcome::Completed { job_id, output };
         assert_eq!(job_failure("sync", &done), None);
+    }
+
+    #[test]
+    fn every_queue_slot_and_stream_partition_is_a_worker_slot() {
+        let wf = |trigger: Value| -> (String, Workflow) {
+            let raw = json!({ "name": "w", "version": "1.0.0", "trigger": trigger, "steps": [] });
+            ("w@1".to_owned(), serde_json::from_value(raw).unwrap())
+        };
+        assert_eq!(worker_slots(&[]), 1, "the run claimer");
+        let workflows = [
+            wf(json!({ "queue": { "name": "a", "concurrency": 8 } })),
+            wf(json!({ "queue": { "name": "b" } })),
+            wf(json!({ "stream": { "name": "s", "group": "g", "partitions": 3 } })),
+            wf(json!({ "http": { "method": "GET", "path": "/" } })),
+        ];
+        assert_eq!(worker_slots(&workflows), 1 + 8 + 1 + 3);
     }
 
     #[test]
