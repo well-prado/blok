@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::fsutil::write_atomic;
-use blok_cloud_core::render::caddy_json;
+use blok_cloud_core::render::{CADDY_ADMIN_ORIGIN, CADDY_CONFIG_ID, caddy_json};
 
 use crate::render::{EdgeCert, render_err};
 use crate::{AgentError, Result};
@@ -30,24 +30,48 @@ pub trait Edge: Send + Sync {
     async fn apply(&self, edge: &EdgeConfig, certs: &[EdgeCert]) -> Result<()>;
     /// Requests in flight (and per second, when the edge counts them) per upstream.
     async fn upstream_load(&self) -> HashMap<String, UpstreamLoad>;
+    /// Whether the edge still serves what [`Self::apply`] gave it. `false` (it restarted and came
+    /// back empty) makes the reconciler apply it again.
+    async fn holds_config(&self) -> bool {
+        true
+    }
 }
 
-/// Caddy through its admin API (`http://127.0.0.1:2019`).
+/// Caddy through its admin API, on a Unix socket (`unix//var/lib/caddy/admin.sock`) or a TCP
+/// address (`http://127.0.0.1:2019`: only where no app shares the host's network).
 #[derive(Debug, Clone)]
 pub struct CaddyEdge {
+    /// The admin address as Caddy writes it, kept in every config loaded.
+    listen: String,
+    /// The URL requests go to.
     admin: String,
     http: reqwest::Client,
 }
 
 impl CaddyEdge {
     pub fn new(admin: &str) -> Result<Self> {
-        let http = reqwest::Client::builder()
+        let admin = admin.trim_end_matches('/');
+        let builder = reqwest::Client::builder()
             .no_proxy()
-            .timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(10));
+        let (builder, listen, url) = match admin.strip_prefix("unix/") {
+            Some(path) => (
+                builder.unix_socket(PathBuf::from(path)),
+                admin.to_owned(),
+                format!("http://{CADDY_ADMIN_ORIGIN}"),
+            ),
+            None => (
+                builder,
+                admin.trim_start_matches("http://").to_owned(),
+                admin.to_owned(),
+            ),
+        };
+        let http = builder
             .build()
             .map_err(|e| AgentError::Edge(e.to_string()))?;
         Ok(Self {
-            admin: admin.trim_end_matches('/').to_owned(),
+            listen,
+            admin: url,
             http,
         })
     }
@@ -63,15 +87,15 @@ struct CaddyUpstream {
 #[async_trait]
 impl Edge for CaddyEdge {
     async fn apply(&self, edge: &EdgeConfig, certs: &[EdgeCert]) -> Result<()> {
-        let files = certs
+        let pems = certs
             .iter()
             .map(|c| {
-                let chain = c.chain_file.to_string_lossy().into_owned();
-                let key = c.key_file.to_string_lossy().into_owned();
-                (c.id.clone(), (chain, key))
+                let chain = std::fs::read_to_string(&c.chain_file)?;
+                let key = std::fs::read_to_string(&c.key_file)?;
+                Ok((c.id.clone(), (chain, key)))
             })
-            .collect();
-        let body = caddy_json(edge, &files).map_err(render_err)?;
+            .collect::<Result<_>>()?;
+        let body = caddy_json(edge, &pems, &self.listen).map_err(render_err)?;
         let resp = self
             .http
             .post(format!("{}/load", self.admin))
@@ -110,6 +134,14 @@ impl Edge for CaddyEdge {
             })
             .collect()
     }
+
+    async fn holds_config(&self) -> bool {
+        self.http
+            .get(format!("{}/id/{CADDY_CONFIG_ID}", self.admin))
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success())
+    }
 }
 
 /// Writes the edge config to a file (atomically) for `blokctl edge`, naming the `0600` certificate
@@ -147,6 +179,46 @@ impl Edge for FileEdge {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Caddy that answers every request 200 on a Unix socket and records what it was asked.
+    fn fake_caddy(path: &std::path::Path) -> Result<std::sync::Arc<std::sync::Mutex<String>>> {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::UnixListener::bind(path)?;
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let log = std::sync::Arc::clone(&seen);
+        tokio::spawn(async move {
+            while let Ok((mut conn, _)) = listener.accept().await {
+                let mut buf = vec![0; 65536];
+                let n = conn.read(&mut buf).await.unwrap_or(0);
+                if let Ok(mut seen) = log.lock() {
+                    seen.push_str(&String::from_utf8_lossy(&buf[..n]));
+                }
+                let _ = conn
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+            }
+        });
+        Ok(seen)
+    }
+
+    #[tokio::test]
+    async fn caddy_is_driven_over_its_socket() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("blok-agent-caddy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let sock = dir.join("admin.sock");
+        let _ = std::fs::remove_file(&sock);
+        let edge = CaddyEdge::new(&format!("unix/{}", sock.display()))?;
+        assert!(!edge.holds_config().await, "no Caddy yet");
+        let seen = fake_caddy(&sock)?;
+        edge.apply(&EdgeConfig::default(), &[]).await?;
+        assert!(edge.holds_config().await);
+        let asked = seen.lock().map(|s| s.clone()).unwrap_or_default();
+        assert!(asked.starts_with("POST /load HTTP/1.1\r\n"), "{asked}");
+        assert!(asked.contains("host: localhost\r\n"), "{asked}");
+        assert!(asked.contains("GET /id/blok HTTP/1.1\r\n"), "{asked}");
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn file_edge_writes_config_naming_cert_files() -> Result<()> {

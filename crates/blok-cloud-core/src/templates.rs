@@ -17,9 +17,21 @@ pub const AGENT_UNIT: &str = "blok-agent.service";
 /// Where [`Template::InstallBlokctl`] installs the binary.
 pub const BLOKCTL_PATH: &str = "/usr/local/bin/blokctl";
 /// What [`Template::InstallPackages`] installs.
-pub const PACKAGES: [&str; 5] = ["podman", "wireguard-tools", "nftables", "caddy", "curl"];
+pub const PACKAGES: [&str; 6] = [
+    "podman",
+    "wireguard-tools",
+    "nftables",
+    "caddy",
+    "curl",
+    "git",
+];
+/// Caddy's boot config: nothing served, the admin API on a socket only root and Caddy reach. The agent
+/// loads the rest.
+pub const CADDYFILE: &str =
+    "{\n\tadmin unix//var/lib/caddy/admin.sock {\n\t\torigins localhost\n\t}\n}\n";
 
-/// The Linux distributions bootstrap supports (Debian 12, 13, Ubuntu 24.04): all apt-based.
+/// The Linux distributions bootstrap supports (Debian 13, Ubuntu 24.04): all apt-based, with a Podman
+/// that has Quadlet (4.4 or newer; Debian 12 has 4.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Distro {
     Debian,
@@ -28,7 +40,7 @@ pub enum Distro {
 
 impl Distro {
     /// From `/etc/os-release` (the output of [`Template::ReadOsRelease`]): its `ID`, or an `ID_LIKE`
-    /// naming debian or ubuntu.
+    /// naming debian or ubuntu. Debian 12 is refused: its Podman has no Quadlet.
     pub fn from_os_release(text: &str) -> Option<Self> {
         let field = |key: &str| {
             text.lines()
@@ -38,6 +50,7 @@ impl Distro {
         let id = field("ID").unwrap_or_default();
         let like = field("ID_LIKE").unwrap_or_default();
         match id.as_str() {
+            "debian" if field("VERSION_ID").as_deref() == Some("12") => None,
             "debian" => Some(Self::Debian),
             "ubuntu" => Some(Self::Ubuntu),
             _ if like.split_whitespace().any(|w| w == "ubuntu") => Some(Self::Ubuntu),
@@ -182,8 +195,10 @@ fn install_packages(distro: Distro) -> String {
     };
     format!(
         "set -eu\nexport DEBIAN_FRONTEND=noninteractive\n{universe}apt-get update -q\n\
-         apt-get install -y -q --no-install-recommends {}\n",
-        PACKAGES.join(" ")
+         apt-get install -y -q --no-install-recommends {}\n\
+         printf '%s' {} > /etc/caddy/Caddyfile\nsystemctl restart caddy.service\n",
+        PACKAGES.join(" "),
+        quote(CADDYFILE)
     )
 }
 
@@ -341,7 +356,7 @@ mod tests {
         for distro in [Distro::Debian, Distro::Ubuntu] {
             let r = render(&Template::InstallPackages { distro });
             assert!(r.argv_script.contains(
-                "apt-get install -y -q --no-install-recommends podman wireguard-tools nftables caddy curl"
+                "apt-get install -y -q --no-install-recommends podman wireguard-tools nftables caddy curl git"
             ));
         }
     }
@@ -349,8 +364,12 @@ mod tests {
     #[test]
     fn reads_the_distribution() {
         assert_eq!(
-            Distro::from_os_release("PRETTY_NAME=\"Debian\"\nID=debian\nVERSION_ID=\"12\"\n"),
+            Distro::from_os_release("PRETTY_NAME=\"Debian\"\nID=debian\nVERSION_ID=\"13\"\n"),
             Some(Distro::Debian)
+        );
+        assert_eq!(
+            Distro::from_os_release("ID=debian\nVERSION_ID=\"12\"\n"),
+            None
         );
         assert_eq!(
             Distro::from_os_release("ID=ubuntu\nID_LIKE=debian\n"),

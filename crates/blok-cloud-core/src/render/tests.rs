@@ -174,22 +174,35 @@ fn proxy(host: &str, dials: &[&str]) -> Value {
     })
 }
 
+const CHAIN: &str = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+const KEY: &str = "-----BEGIN PRIVATE KEY-----\nBBBB\n-----END PRIVATE KEY-----\n";
+
+#[test]
+fn a_bad_certificate_is_refused_without_naming_its_text() {
+    let secret = "-----BEGIN PRIVATE KEY-----\n{env.SECRET}\n";
+    let pems = BTreeMap::from([("crt_1".to_owned(), (CHAIN.to_owned(), secret.to_owned()))]);
+    let err = caddy_json(&edge(), &pems, CADDY_ADMIN).err();
+    assert_eq!(
+        err.map(|e| e.to_string()).as_deref(),
+        Some("invalid certificate key: \"not PEM text\"")
+    );
+}
+
 #[test]
 fn caddy_golden() -> Result<(), RenderError> {
-    let files = BTreeMap::from([(
-        "crt_1".to_owned(),
-        (
-            "/run/blok-agent/certs/crt_1.pem".to_owned(),
-            "/run/blok-agent/certs/crt_1.key".to_owned(),
-        ),
-    )]);
+    let files = BTreeMap::from([("crt_1".to_owned(), (CHAIN.to_owned(), KEY.to_owned()))]);
     let shop = proxy("shop.example.com", &["10.90.0.1:20001", "10.90.0.2:20001"]);
     let api = proxy("api.example.com", &["10.90.0.2:20002"]);
     let expected = json!({
-        "admin": { "listen": "127.0.0.1:2019" },
+        "admin": {
+            "listen": "unix//var/lib/caddy/admin.sock",
+            "origins": ["localhost"],
+            "config": { "persist": false }
+        },
         "apps": {
             "http": { "servers": {
                 "blok_https": {
+                    "@id": "blok",
                     "listen": [":443"],
                     "routes": [shop, api],
                     "tls_connection_policies": [{}],
@@ -222,14 +235,14 @@ fn caddy_golden() -> Result<(), RenderError> {
                     "automatic_https": { "disable": true }
                 }
             }},
-            "tls": { "certificates": { "load_files": [{
-                "certificate": "/run/blok-agent/certs/crt_1.pem",
-                "key": "/run/blok-agent/certs/crt_1.key",
+            "tls": { "certificates": { "load_pem": [{
+                "certificate": CHAIN,
+                "key": KEY,
                 "tags": ["crt_1"]
             }]}}
         }
     });
-    assert_eq!(caddy_json(&edge(), &files)?, expected);
+    assert_eq!(caddy_json(&edge(), &files, CADDY_ADMIN)?, expected);
     Ok(())
 }
 
@@ -237,22 +250,22 @@ fn caddy_golden() -> Result<(), RenderError> {
 fn caddy_refuses_placeholders_and_bad_hosts() {
     let mut bad = edge();
     bad.challenges[0].key_authorization = "{env.SECRET}".into();
-    assert!(caddy_json(&bad, &BTreeMap::new()).is_err());
+    assert!(caddy_json(&bad, &BTreeMap::new(), CADDY_ADMIN).is_err());
     let mut bad = edge();
     bad.routes[0].upstreams[0] = "{http.request.host}:80".into();
-    assert!(caddy_json(&bad, &BTreeMap::new()).is_err());
+    assert!(caddy_json(&bad, &BTreeMap::new(), CADDY_ADMIN).is_err());
     let mut bad = edge();
     bad.routes[0].host = "a b".into();
-    assert!(caddy_json(&bad, &BTreeMap::new()).is_err());
+    assert!(caddy_json(&bad, &BTreeMap::new(), CADDY_ADMIN).is_err());
 }
 
 #[test]
 fn an_empty_edge_still_answers_on_both_ports() -> Result<(), RenderError> {
-    let v = caddy_json(&EdgeConfig::default(), &BTreeMap::new())?;
+    let v = caddy_json(&EdgeConfig::default(), &BTreeMap::new(), CADDY_ADMIN)?;
     assert_eq!(
         v["apps"]["http"]["servers"]["blok_http"]["routes"],
         json!([])
     );
-    assert_eq!(v["apps"]["tls"]["certificates"]["load_files"], json!([]));
+    assert_eq!(v["apps"]["tls"]["certificates"]["load_pem"], json!([]));
     Ok(())
 }

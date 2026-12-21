@@ -15,8 +15,13 @@ use crate::types::{Challenge, EdgeConfig, FirewallConfig, InstanceSpec, Route, W
 pub const WG_INTERFACE: &str = "blok0";
 /// The nftables table the agent owns; [`nftables`] replaces it whole.
 pub const NFT_TABLE: &str = "blok";
-/// Caddy's admin API, bound to loopback only.
-pub const CADDY_ADMIN: &str = "127.0.0.1:2019";
+/// Caddy's admin API: a socket in Caddy's home (`0750`), never a TCP port. Instances share the host's
+/// network, so a port on loopback would let any app read the certificates' keys and reroute the edge.
+pub const CADDY_ADMIN: &str = "unix//var/lib/caddy/admin.sock";
+/// The `Host` a request to [`CADDY_ADMIN`] carries (Caddy refuses any other).
+pub const CADDY_ADMIN_ORIGIN: &str = "localhost";
+/// The `@id` of the config the agent loads: `GET /id/blok` answers 200 while Caddy still holds it.
+pub const CADDY_CONFIG_ID: &str = "blok";
 /// Grace an instance's container gets between `SIGTERM` and `SIGKILL`.
 pub const STOP_TIMEOUT_SECS: u32 = 40;
 
@@ -159,17 +164,21 @@ pub fn quadlet(spec: &InstanceSpec, env_file_path: &str) -> Result<String, Rende
     ))
 }
 
-/// The JSON for Caddy's `POST /load`, from the edge config and the files of the certificates the
-/// agent fetched (`cert id -> (chain path, key path)`).
+/// The JSON for Caddy's `POST /load`, from the edge config and the certificates the agent fetched
+/// (`cert id -> (chain PEM, key PEM)`), with the admin API kept at `admin` (Caddy's own address syntax).
 ///
-/// Two servers: `:443` proxies every route by `Host` (TLS from the loaded files; automatic HTTPS
-/// off, since certificates come from the control plane), and `:80` answers the ACME HTTP-01
+/// The PEM text goes in the config, not the agent's `0600` files: Caddy runs as its own user and
+/// cannot read them. `persist: false` keeps Caddy from saving the config, and so the keys, to disk.
+///
+/// Two servers: `:443` proxies every route by `Host` (automatic HTTPS off, since certificates come
+/// from the control plane), and `:80` answers the ACME HTTP-01
 /// challenges first, then redirects to HTTPS a route with `redirectHttp` whose certificate is
 /// loaded, and proxies the others. A route's upstreams are tried round robin for up to 5 s, and an
 /// upstream that failed is skipped for 30 s.
 pub fn caddy_json(
     edge: &EdgeConfig,
-    cert_files: &BTreeMap<String, (String, String)>,
+    certs: &BTreeMap<String, (String, String)>,
+    admin: &str,
 ) -> Result<Value, RenderError> {
     let mut https = Vec::new();
     let mut http = edge
@@ -182,7 +191,7 @@ pub fn caddy_json(
         let has_cert = route
             .cert_id
             .as_ref()
-            .is_some_and(|id| cert_files.contains_key(id));
+            .is_some_and(|id| certs.contains_key(id));
         if route.redirect_http && has_cert {
             http.push(redirect_route(&route.host));
         } else {
@@ -190,21 +199,26 @@ pub fn caddy_json(
         }
         https.push(proxy);
     }
-    let load_files = cert_files
+    let load_pem = certs
         .iter()
         .map(|(id, (chain, key))| {
             Ok(json!({
-                "certificate": check("certificate path", chain, path_or_ref)?,
-                "key": check("key path", key, path_or_ref)?,
+                "certificate": check_pem("certificate", chain)?,
+                "key": check_pem("certificate key", key)?,
                 "tags": [check("cert id", id, ident)?],
             }))
         })
         .collect::<Result<Vec<_>, RenderError>>()?;
     Ok(json!({
-        "admin": { "listen": CADDY_ADMIN },
+        "admin": {
+            "listen": check("caddy admin address", admin, path_or_ref)?,
+            "origins": [if admin.starts_with("unix/") { CADDY_ADMIN_ORIGIN } else { admin }],
+            "config": { "persist": false }
+        },
         "apps": {
             "http": { "servers": {
                 "blok_https": {
+                    "@id": CADDY_CONFIG_ID,
                     "listen": [":443"],
                     "routes": https,
                     "tls_connection_policies": [{}],
@@ -216,9 +230,21 @@ pub fn caddy_json(
                     "automatic_https": { "disable": true }
                 }
             }},
-            "tls": { "certificates": { "load_files": load_files } }
+            "tls": { "certificates": { "load_pem": load_pem } }
         }
     }))
+}
+
+/// PEM text with nothing Caddy would expand (`{`); the value itself never enters the error.
+fn check_pem<'a>(what: &'static str, pem: &'a str) -> Result<&'a str, RenderError> {
+    let allowed = |c: char| c.is_ascii_alphanumeric() || "+/=- \r\n".contains(c);
+    if pem.starts_with("-----BEGIN ") && pem.chars().all(allowed) {
+        return Ok(pem);
+    }
+    Err(RenderError {
+        what,
+        value: "not PEM text".to_owned(),
+    })
 }
 
 fn challenge_route(c: &Challenge) -> Result<Value, RenderError> {

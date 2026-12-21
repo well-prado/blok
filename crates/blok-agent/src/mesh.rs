@@ -70,6 +70,11 @@ impl WgMesh {
         write_atomic(&plain, stripped.as_bytes(), 0o600)?;
         let plain_s = plain.to_string_lossy();
         run(&["wg", "syncconf", &self.iface, &plain_s]).await?;
+        // `wg-quick up` adds a route per peer, `wg syncconf` does not: a peer that joined later
+        // would have a session and no way to reach it.
+        for ip in wg.peers.iter().flat_map(|p| &p.allowed_ips) {
+            run(&["ip", "route", "replace", ip, "dev", &self.iface]).await?;
+        }
         Ok(())
     }
 }
