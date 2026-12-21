@@ -23,6 +23,8 @@ mod stdlib_html;
 mod stdlib_money;
 mod stdlib_text;
 mod stdlib_tokens;
+pub mod streams;
+mod streams_admin;
 pub mod templates;
 pub mod testkit;
 pub mod trace_context;

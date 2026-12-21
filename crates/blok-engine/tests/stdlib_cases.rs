@@ -137,7 +137,14 @@ fn every_stdlib_node_has_a_test_file_and_a_closed_contract() {
         "run/start@1",
     ];
     // Standard library nodes that keep state in BLOK's own tables (`blok_locks`, ...).
-    let db_nodes = ["db/claim@1", "lock/", "limit/", "once/", "counter/"];
+    let db_nodes = [
+        "db/claim@1",
+        "lock/",
+        "limit/",
+        "once/",
+        "counter/",
+        "stream/",
+    ];
     let mut checked = 0;
     for contract in system_contracts() {
         if core.contains(&contract.id.as_str()) {
@@ -164,8 +171,8 @@ fn every_stdlib_node_has_a_test_file_and_a_closed_contract() {
         }
     }
     // Batch 1 (18) and batches 2 to 8 (13 data, 9 text, 6 money, 11 tokens, 6 concurrency,
-    // 6 files, 4 Brazil).
-    assert_eq!(checked, 18 + 13 + 9 + 6 + 11 + 6 + 6 + 4);
+    // 6 files, 4 Brazil), and stream/append@1 (CLOUD-8).
+    assert_eq!(checked, 18 + 13 + 9 + 6 + 11 + 6 + 6 + 4 + 1);
 }
 
 /// The nodes compose in a workflow: the checker types each step's output from its contract, so

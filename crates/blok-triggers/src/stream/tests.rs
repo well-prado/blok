@@ -1,0 +1,289 @@
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+use async_trait::async_trait;
+use blok_domain::{ErrorCategory, JsonSchema, NodeContract};
+use blok_engine::streams::{Append, append, list};
+use blok_engine::{EngineBuilder, FixedClock, NodeContext, NodeHandler, RunJournal};
+use blok_store_sql::SqlStore;
+
+use super::*;
+
+/// Records every offset it runs; fails at `fail_at`, hangs once at `hang_at`.
+struct Count {
+    contract: NodeContract,
+    seen: Mutex<Vec<u64>>,
+    fail_at: Mutex<Option<u64>>,
+    hang_at: Mutex<Option<u64>>,
+}
+
+#[async_trait]
+impl NodeHandler for Count {
+    fn contract(&self) -> &NodeContract {
+        &self.contract
+    }
+
+    async fn run(&self, input: Value, _: &NodeContext) -> Result<Value, BlokError> {
+        let offset = input["offset"].as_u64().unwrap();
+        self.seen.lock().unwrap().push(offset);
+        if *self.fail_at.lock().unwrap() == Some(offset) {
+            return Err(BlokError::new(
+                "nope",
+                "no",
+                "t/count@1",
+                ErrorCategory::Validation,
+            ));
+        }
+        let hang = self
+            .hang_at
+            .lock()
+            .unwrap()
+            .take_if(|at| *at == offset)
+            .is_some();
+        if hang {
+            std::future::pending::<()>().await;
+        }
+        Ok(json!({ "ok": true }))
+    }
+}
+
+fn open() -> JsonSchema {
+    JsonSchema::object(BTreeMap::new(), vec![])
+}
+
+fn count() -> Arc<Count> {
+    let any = || JsonSchema::any();
+    let input = JsonSchema::object(
+        BTreeMap::from([("offset".to_owned(), any()), ("n".to_owned(), any())]),
+        vec![],
+    );
+    let mut contract = NodeContract::new("t/count@1", input, open());
+    contract.errors.push("nope".to_owned());
+    contract.effects.push("db".to_owned());
+    Arc::new(Count {
+        contract,
+        seen: Mutex::new(Vec::new()),
+        fail_at: Mutex::new(None),
+        hang_at: Mutex::new(None),
+    })
+}
+
+fn trigger(from: Option<StreamStart>) -> StreamTrigger {
+    serde_json::from_value(json!({ "name": "orders", "group": "billing", "from": from })).unwrap()
+}
+
+struct Setup {
+    store: Arc<SqlStore>,
+    clock: Arc<FixedClock>,
+    node: Arc<Count>,
+}
+
+impl Setup {
+    async fn new() -> Self {
+        Self {
+            store: Arc::new(SqlStore::in_memory_sqlite().await.unwrap()),
+            clock: Arc::new(FixedClock::new(1_000_000)),
+            node: count(),
+        }
+    }
+
+    fn worker(&self, id: &str, from: Option<StreamStart>) -> StreamWorker {
+        let workflow = serde_json::from_value(json!({
+            "name": "consume", "version": "1.0.0",
+            "steps": [{ "name": "count", "node": "t/count@1",
+                "inputs": { "offset": "${request.params.offset}", "n": "${request.body.n}" } }]
+        }))
+        .unwrap();
+        let (engine, _) = EngineBuilder::new()
+            .node(Arc::clone(&self.node) as Arc<dyn NodeHandler>)
+            .workflow("workflows/consume@1", workflow)
+            .clock(Arc::clone(&self.clock) as Arc<dyn Clock>)
+            .journal(Arc::clone(&self.store) as Arc<dyn RunJournal>)
+            .sql(Arc::clone(&self.store) as Arc<dyn SqlGateway>)
+            .build()
+            .unwrap();
+        StreamWorker::new(
+            Arc::new(engine),
+            Arc::clone(&self.store) as Arc<dyn SqlGateway>,
+            Arc::clone(&self.clock) as Arc<dyn Clock>,
+            trigger(from),
+            "workflows/consume@1",
+            id,
+        )
+    }
+
+    async fn append(&self, n: u64) {
+        let value = json!({ "n": n });
+        let a = Append {
+            stream: "orders",
+            id: &format!("r{n}"),
+            key: None,
+            partition: None,
+            value: &value,
+            now_ms: self.clock.now_ms(),
+        };
+        append(self.store.as_ref(), &a).await.unwrap();
+    }
+
+    fn seen(&self) -> Vec<u64> {
+        self.node.seen.lock().unwrap().clone()
+    }
+
+    async fn next_offset(&self) -> u64 {
+        let streams = list(self.store.as_ref()).await.unwrap();
+        streams[0].groups[0].next_offset
+    }
+}
+
+#[tokio::test]
+async fn records_run_in_order_and_the_offset_moves_after_each() {
+    let s = Setup::new().await;
+    let w = s.worker("w1", None);
+    assert_eq!(w.start().await.unwrap(), 1);
+    for n in 0..5 {
+        s.append(n).await;
+    }
+    let poll = w.poll(0).await.unwrap();
+    assert!(
+        matches!(poll, PartitionPoll::CaughtUp { delivered: 5 }),
+        "{poll:?}"
+    );
+    assert_eq!(s.seen(), vec![0, 1, 2, 3, 4]);
+    assert_eq!(s.next_offset().await, 5);
+    let again = w.poll(0).await.unwrap();
+    assert!(
+        matches!(again, PartitionPoll::CaughtUp { delivered: 0 }),
+        "{again:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_failing_record_holds_the_partition_until_it_succeeds() {
+    let s = Setup::new().await;
+    let w = s.worker("w1", None);
+    w.start().await.unwrap();
+    for n in 0..4 {
+        s.append(n).await;
+    }
+    *s.node.fail_at.lock().unwrap() = Some(2);
+    for attempt in 1..=2 {
+        let poll = w.poll(0).await.unwrap();
+        assert!(
+            matches!(poll, PartitionPoll::Failed { offset: 2, attempts, .. } if attempts == attempt),
+            "{poll:?}"
+        );
+    }
+    assert_eq!(
+        s.next_offset().await,
+        2,
+        "the offset stays at the failing record"
+    );
+    let state = list(s.store.as_ref()).await.unwrap();
+    assert_eq!(state[0].groups[0].attempts, 2);
+    assert_eq!(
+        state[0].groups[0].last_error.as_ref().unwrap()["code"],
+        "nope"
+    );
+    *s.node.fail_at.lock().unwrap() = None;
+    let poll = w.poll(0).await.unwrap();
+    assert!(
+        matches!(poll, PartitionPoll::CaughtUp { delivered: 2 }),
+        "{poll:?}"
+    );
+    assert_eq!(
+        s.seen(),
+        vec![0, 1, 2, 2, 2, 3],
+        "nothing after 2 ran before it"
+    );
+    assert_eq!(
+        list(s.store.as_ref()).await.unwrap()[0].groups[0].attempts,
+        0
+    );
+}
+
+#[tokio::test]
+async fn one_worker_holds_a_partition_until_its_lease_runs_out() {
+    let s = Setup::new().await;
+    let (a, b) = (s.worker("a", None), s.worker("b", None));
+    a.start().await.unwrap();
+    b.start().await.unwrap();
+    s.append(0).await;
+    assert!(matches!(
+        a.poll(0).await.unwrap(),
+        PartitionPoll::CaughtUp { delivered: 1 }
+    ));
+    assert!(matches!(b.poll(0).await.unwrap(), PartitionPoll::NotHeld));
+    s.clock.advance_ms(STREAM_LEASE_MS + 1);
+    s.append(1).await;
+    assert!(matches!(
+        b.poll(0).await.unwrap(),
+        PartitionPoll::CaughtUp { delivered: 1 }
+    ));
+    a.release(0).await.unwrap();
+    assert!(
+        matches!(a.poll(0).await.unwrap(), PartitionPoll::NotHeld),
+        "b holds it now"
+    );
+    b.release(0).await.unwrap();
+    assert!(matches!(
+        a.poll(0).await.unwrap(),
+        PartitionPoll::CaughtUp { delivered: 0 }
+    ));
+}
+
+#[tokio::test]
+async fn a_group_from_latest_skips_what_was_there() {
+    let s = Setup::new().await;
+    s.append(0).await;
+    s.append(1).await;
+    let w = s.worker("w1", Some(StreamStart::Latest));
+    w.start().await.unwrap();
+    s.append(2).await;
+    assert!(matches!(
+        w.poll(0).await.unwrap(),
+        PartitionPoll::CaughtUp { delivered: 1 }
+    ));
+    assert_eq!(s.seen(), vec![2]);
+}
+
+/// The worker dies in the middle of record 2 (its task is dropped, as by `kill -9`): once its
+/// lease runs out, another worker runs record 2 again and goes on. Nothing is lost, and only the
+/// record in flight runs twice.
+#[tokio::test]
+async fn a_worker_that_dies_mid_record_loses_nothing_and_repeats_only_that_record() {
+    let s = Setup::new().await;
+    let a = Arc::new(s.worker("a", None));
+    a.start().await.unwrap();
+    for n in 0..5 {
+        s.append(n).await;
+    }
+    *s.node.hang_at.lock().unwrap() = Some(2);
+    let dying = {
+        let a = Arc::clone(&a);
+        tokio::spawn(async move { a.poll(0).await })
+    };
+    while !s.seen().contains(&2) {
+        tokio::task::yield_now().await;
+    }
+    dying.abort();
+    assert_eq!(s.next_offset().await, 2, "0 and 1 were committed");
+    let b = s.worker("b", None);
+    b.start().await.unwrap();
+    assert!(matches!(b.poll(0).await.unwrap(), PartitionPoll::NotHeld));
+    s.clock.advance_ms(60_000);
+    let poll = b.poll(0).await.unwrap();
+    assert!(
+        matches!(poll, PartitionPoll::CaughtUp { delivered: 3 }),
+        "{poll:?}"
+    );
+    assert_eq!(s.seen(), vec![0, 1, 2, 2, 3, 4]);
+    assert_eq!(s.next_offset().await, 5);
+}
+
+#[test]
+fn a_retry_waits_longer_each_time_up_to_ten_seconds() {
+    for (attempts, base) in [(1, 500), (2, 1_000), (4, 4_000), (9, 10_000)] {
+        let ms = retry_after_ms(attempts);
+        assert!((base / 2..=base).contains(&ms), "{attempts}: {ms}");
+    }
+}
