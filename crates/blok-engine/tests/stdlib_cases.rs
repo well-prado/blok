@@ -163,8 +163,8 @@ fn every_stdlib_node_has_a_test_file_and_a_closed_contract() {
         }
     }
     // Batch 1 (18) and batches 2 to 8 (13 data, 9 text, 6 money, 11 tokens, 6 concurrency,
-    // 6 files, 4 Brazil), then webhook/endpoint-secret@1.
-    assert_eq!(checked, 18 + 13 + 9 + 6 + 11 + 6 + 6 + 4 + 1);
+    // 6 files, 4 Brazil).
+    assert_eq!(checked, 18 + 13 + 9 + 6 + 11 + 6 + 6 + 4);
 }
 
 /// The nodes compose in a workflow: the checker types each step's output from its contract, so

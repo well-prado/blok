@@ -228,23 +228,6 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   workflow of your own that calls `auth/verify-credentials@1` maps its new errors
   `totp_required` and `invalid_totp` (401) on its trigger, or `blokctl check` refuses it.
 
-### Added
-
-- **`${request.rawBody}` (BLOK-142).** An http route's body exactly as it arrived, as text, for a
-  node that checks a signature over it (`webhook/verify@1`, a connector's `*/verify-webhook@1`):
-  `${request.body}` is parsed, so its text no longer matches what the sender signed. It enters the
-  run only on a workflow that reads it; `blokctl check` types it as a string and refuses it on a
-  schedule, queue or agent trigger.
-- **A webhook secret per endpoint (BLOK-152).** `webhook/sign@1` and `webhook/verify@1` take
-  `derive: <endpoint id>`: the key is HMAC-SHA256 of `blok/webhook/<id>` under the connection's
-  secret, so each subscriber gets its own secret and a leaked one signs for no other endpoint.
-  The new `webhook/endpoint-secret@1` gives an endpoint its `whsec_` secret to show its owner.
-- **`"errorInputs"` in a contract (BLOK-144).** `{ "unknown_timezone": ["timezone"] }`: an error
-  the node raises only when a step gives one of those inputs. `blokctl check` then asks an http
-  trigger for its status only on such a step, so `time/now@1` or `time/add@1` without a
-  `timezone` no longer needs a status for `unknown_timezone` (`time/{now,add,diff,format}@1`
-  declare it).
-
 ## [3.0.0-beta.10] — 2026-12-20
 
 Security hardening for apps on the open internet (SSRF, CSRF on cookie writes, guarded block routes, realtime channel authorization, deployment protection, replayed webhooks refused), the caller's address kept out of runs that never read it, `onError` that waits for a durable step's last attempt, page apps that work end to end, `"body"` schemas on http triggers, 55 more standard library nodes with `blokctl test --builtin`, and `blokctl cloud domains` / `cloud verify` for BLOK Cloud.

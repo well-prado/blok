@@ -52,11 +52,6 @@ pub struct NodeContract {
     /// on them, with backoff, like `timeout`; every other declared error fails it at once.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub retryable: Vec<String>,
-    /// Declared errors the node can only raise when a step gives one of these inputs:
-    /// `{ "unknown_timezone": ["timezone"] }`. `blokctl check` then asks an http trigger for a
-    /// status for that error only on a step that sets one of them.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub error_inputs: BTreeMap<String, Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
     #[serde(default = "default_true")]
@@ -172,7 +167,6 @@ impl NodeContract {
             idempotent: false,
             retries: 0,
             retryable: Vec::new(),
-            error_inputs: BTreeMap::new(),
             timeout_ms: None,
             implemented: true,
             connections: BTreeMap::new(),

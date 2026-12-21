@@ -58,20 +58,6 @@
       "expect": {
         "error": "key_missing"
       }
-    },
-    {
-      "name": "an endpoint's own key",
-      "input": {
-        "payload": "{}",
-        "id": "msg_1",
-        "timestamp": 1614265330,
-        "derive": "ep_1"
-      },
-      "expect": {
-        "output": {
-          "signature": "v1,+bd33PstERdwAFUBOK6XCR0joUZTdhrlW5gxNjr5mnE="
-        }
-      }
     }
   ]
 }

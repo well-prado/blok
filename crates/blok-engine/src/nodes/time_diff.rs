@@ -29,7 +29,6 @@ pub fn contract() -> NodeContract {
                 "properties": { "ms": n, "seconds": n, "minutes": n, "hours": n, "days": n,
                     "calendarDays": { "type": "integer", "description": "Dates apart in the time zone, whatever the hour." } } },
             "errors": ["invalid_date", "unknown_timezone"],
-            "errorInputs": { "unknown_timezone": ["timezone"] },
             "errorMeanings": {
                 "invalid_date": "`from` or `to` is not a date.",
                 "unknown_timezone": "`timezone` is not an IANA time zone name."

@@ -9,9 +9,6 @@
 //!   `crypto/hmac-verify@1`) of `payload`, or of `<timestamp>.<payload>` when a `timestamp` is
 //!   given (Stripe-style), the secret used as its text.
 //!
-//! With `derive` (an endpoint's id), each secret is first turned into that endpoint's own key,
-//! as `webhook/sign@1` does.
-//!
 //! A `timestamp` further than `tolerance` seconds from now is refused either way. Answers
 //! `{valid, reason, id, timestamp}`, reasons `malformed`, `expired`, `not_yet_valid` and
 //! `invalid_signature`; signatures are compared in constant time.
@@ -23,7 +20,7 @@ use ring::hmac;
 use serde_json::{Value, json};
 
 use super::SystemDeps;
-use super::webhook_sign::{derive_schema, endpoint_key, key_bytes, sign};
+use super::webhook_sign::{key_bytes, sign};
 use crate::ports::NodeHandler;
 use crate::stdlib::{Call, contract as parse, decode, encodings, int, node, opt_text, text};
 use crate::stdlib_tokens::{b64_decode, now_s, now_schema, secrets};
@@ -31,7 +28,7 @@ use crate::stdlib_tokens::{b64_decode, now_s, now_schema, secrets};
 pub const ID: &str = "webhook/verify@1";
 
 /// Input `{payload, scheme?, headers?, id?, timestamp?, signature?, tolerance?, algorithm?,
-/// encoding?, prefix?, now?, derive?}` and connection `key`; output `{valid, reason, id, timestamp}`.
+/// encoding?, prefix?, now?}` and connection `key`; output `{valid, reason, id, timestamp}`.
 pub fn contract() -> NodeContract {
     parse(
         ID,
@@ -49,8 +46,7 @@ pub fn contract() -> NodeContract {
                     "algorithm": { "type": "string", "enum": ["sha256", "sha512"], "default": "sha256" },
                     "encoding": encodings(),
                     "prefix": { "type": "string", "default": "", "description": "hmac scheme: taken off the signature first, like \"sha256=\"." },
-                    "now": now_schema(),
-                    "derive": derive_schema()
+                    "now": now_schema()
                 } },
             "output": { "type": "object", "additionalProperties": false, "required": ["valid", "reason", "id", "timestamp"],
                 "properties": {
@@ -108,7 +104,7 @@ fn run(input: &Value, call: &Call<'_>) -> Result<Value, BlokError> {
         };
         let mut valid = false;
         for key in keys {
-            let expected = sign(&endpoint_key(key_bytes(key, call)?, input), id, at, payload);
+            let expected = sign(&key_bytes(key, call)?, id, at, payload);
             valid |= standard_match(&expected, signature);
         }
         valid
@@ -187,7 +183,7 @@ fn hmac_match(input: &Value, keys: &[&str], msg: &Message, signature: &str) -> b
     let mut valid = false;
     for key in keys {
         valid |= hmac::verify(
-            &hmac::Key::new(algorithm, &endpoint_key(key.as_bytes().to_vec(), input)),
+            &hmac::Key::new(algorithm, key.as_bytes()),
             content.as_bytes(),
             &given,
         )

@@ -147,56 +147,6 @@
       "expect": {
         "error": "key_missing"
       }
-    },
-    {
-      "name": "signed with an endpoint's own key",
-      "input": {
-        "payload": "{}",
-        "id": "msg_1",
-        "timestamp": 1614265330,
-        "signature": "v1,+bd33PstERdwAFUBOK6XCR0joUZTdhrlW5gxNjr5mnE=",
-        "now": 1614265330,
-        "derive": "ep_1"
-      },
-      "expect": {
-        "output": {
-          "valid": true,
-          "reason": null
-        }
-      }
-    },
-    {
-      "name": "an endpoint's signature under the master key",
-      "input": {
-        "payload": "{}",
-        "id": "msg_1",
-        "timestamp": 1614265330,
-        "signature": "v1,+bd33PstERdwAFUBOK6XCR0joUZTdhrlW5gxNjr5mnE=",
-        "now": 1614265330
-      },
-      "expect": {
-        "output": {
-          "valid": false,
-          "reason": "invalid_signature"
-        }
-      }
-    },
-    {
-      "name": "another endpoint's signature",
-      "input": {
-        "payload": "{}",
-        "id": "msg_1",
-        "timestamp": 1614265330,
-        "signature": "v1,+bd33PstERdwAFUBOK6XCR0joUZTdhrlW5gxNjr5mnE=",
-        "now": 1614265330,
-        "derive": "ep_2"
-      },
-      "expect": {
-        "output": {
-          "valid": false,
-          "reason": "invalid_signature"
-        }
-      }
     }
   ]
 }
