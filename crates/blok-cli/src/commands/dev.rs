@@ -495,6 +495,14 @@ pub async fn cmd_dev(
     out
 }
 
+/// Where the app listens: behind the edge when it is in front, else on `--host` and `--port`.
+fn app_address(opts: &ServeOptions, behind: Option<std::net::SocketAddr>) -> (String, u16) {
+    behind.map_or_else(
+        || (opts.host.clone(), opts.port),
+        |app| (app.ip().to_string(), app.port()),
+    )
+}
+
 /// `blokctl serve` — production serverless server (`PORT`, `DATABASE_URL`, `BLOK_JWT_SECRET`, `--workers`, `SIGTERM` drain).
 pub async fn cmd_serve(
     project_dir: &Path,
@@ -535,10 +543,7 @@ pub async fn cmd_serve(
     if ssr.is_some() {
         super::client::wait_ssr(&project_dir.join("public")).await;
     }
-    let (host, port) = edge.as_ref().and_then(|e| e.app).map_or_else(
-        || (opts.host.clone(), opts.port),
-        |app| (app.ip().to_string(), app.port()),
-    );
+    let (host, port) = app_address(opts, edge.as_ref().and_then(|e| e.app));
     app.front_drained = edge.as_ref().map(|e| e.drained.clone());
     let out = run_http_server(
         &host,
