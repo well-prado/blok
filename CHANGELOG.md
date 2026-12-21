@@ -36,6 +36,17 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   file changes). Python no longer has to be on the host for `dev --vm`. Ruby, PHP, Elixir and the
   compiled languages still run on the host's toolchains (ADR 0026 addendum).
 
+- **A ready API in every compiled worker (BLOK-92).** Handlers no longer cast `ctx["sql"]` or declare
+  their own error type: Go `blok.Sql(ctx, text, p1, p2)`, `blok.SqlBatch`, `blok.NewError`,
+  `blok.CtxOf(ctx)` (`import "blokworker/blok"`); Java and Kotlin `Blok.sql(ctx, text, p1, p2)`,
+  `Blok.sqlBatch`, `Blok.ctx(ctx)`, `BlokError` (`import blok.Blok;`); Swift `try sql(ctx, text, [p])`,
+  `sqlBatch`, `Ctx(ctx)`, `BlokError` (`import Blok`); Dart the same from `package:blok/blok.dart`;
+  C# `BlokError` and `BlokCtx.Of(ctx)` beside `Blok.Sql`; Rust `BlokError` (the same type as
+  `NodeError`) and a handler may take `ctx: Ctx`; Elixir `Blok.sql(ctx, text, params)`. The ctx types
+  carry `stepKey`, `attempt`, `stepStarts`, `connections` and `traceparent`. The API is generated with
+  the worker, nothing to install; `blokctl new node` starters use it, and handlers written the older
+  way keep working.
+
 ### Changed
 
 - **GitHub CI runs a handler in all 13 languages.** A new `Polyglot Workers E2E` job of Rust Core
@@ -56,6 +67,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **The Swift build stage of `deploy init` is `swift:6.4-trixie`** (was `swift:6.2-bookworm`), the
   Debian release of the final image (`debian:trixie-slim`), so the Swift run-time libraries the image
   copies were built against the same system. Override with `--build-arg SWIFT_IMAGE=...`.
+
+- **Go, Java, Kotlin, C# and Elixir workers take many requests at once (BLOK-93, ADR 0025).** Each
+  request runs on its own goroutine, thread (a virtual thread on Java 21+), or BEAM process, and its
+  frames carry its id, so a request waiting on `ctx.sql` no longer holds a worker process: one JVM or
+  .NET process serves what took a pool of them. Module-level state in those handlers must now be safe
+  to share between requests. Python, Ruby, PHP, Swift and Dart still take one at a time.
 
 ### Upgrade
 

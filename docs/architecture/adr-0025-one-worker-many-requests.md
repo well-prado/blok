@@ -61,7 +61,7 @@ A request alone therefore never changes threads; a first version that read stdin
 each request on another cost the worker 0.05–0.07 ms more CPU per request than one at a time, and this
 one 0.01 ms (see Consequences). A reply wakes only its own thread: waking every waiting thread, up to 64 a
 worker, cost the worker up to 1 ms per request under overload.
-Python and the other ten shims stay one at a time: their handlers were written for that, and threads
+Python and the other ten shims stay one at a time (Go, Java, Kotlin, C# and Elixir no longer: see the addendum): their handlers were written for that, and threads
 would change what they may assume about shared state.
 
 ## Consequences
@@ -96,7 +96,22 @@ would change what they may assume about shared state.
 - A handler that blocks its worker after its request was cancelled takes down the other requests of that
   worker 2 s later; they were stalled already.
 
+## Addendum (2026-12-20): Go, Java, Kotlin, C# and Elixir (BLOK-93)
+
+These five workers answer the probe with `"id": 0` and no `"yields"`, so the host sends each up to 64
+requests at once, one worker per CPU. Their main thread (goroutine, BEAM process) only reads stdin: a
+request goes to a goroutine (Go), a virtual thread (Java and Kotlin on Java 21+, else a cached pool of
+threads), a dedicated thread (C#, `TaskCreationOptions.LongRunning`, so a blocked handler never starves
+the thread pool) or a BEAM process (Elixir), and a reply goes to the request whose id it carries. A
+handler that blocks therefore holds only its own thread: unlike the Rust shim, the reader is never busy
+running a request. Every frame is one write under one lock (one `IO.binwrite` in Elixir), so frames
+from many requests never interleave. A request's calls run one at a time (its replies carry only its
+id). In Java the lock around them is a `ReentrantLock`: a virtual thread waiting inside `synchronized`
+pins its carrier thread, and eight such waits held every carrier of a 4-CPU machine.
+
+A request without an id (a host older than this ADR) still works: its frames carry none.
+
 ## Not decided here
 
-- Concurrency for Python (threads), Go, Java, Kotlin, C#, Swift, Dart, Ruby, PHP and Elixir.
+- Concurrency for Python (threads), Swift, Dart, Ruby and PHP.
 - Running nodes inside the server, per node, for those who accept losing isolation.
