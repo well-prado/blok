@@ -45,10 +45,18 @@ separately deployed services.
   with `worker_lost` (Dependency, retryable, 503 with `Retry-After: 1`; the
   message carries the pid and exit status or signal) and, if it died under
   requests, is replaced at once. An idempotent node retries it in-process like
-  `timeout`; a durable run retries the step. A request abandoned (step timeout,
-  client gone) whose worker gives no answer within 2 s gets the worker killed;
-  on a worker that runs one request per thread (Rust, ADR 0025) it is killed
-  even if other requests answered meanwhile. The Node/Bun bootstrap exits on an
+  `timeout`; a durable run retries the step. A worker holding an abandoned
+  request (step timeout, client gone) takes no new request until that request
+  answers: the next one goes to another worker, started at once if needed
+  (BLOK-183). If it has not answered within 2 s, the worker is killed with
+  SIGKILL. A worker that takes many requests at once is pinged first (the probe
+  under a fresh id): one that still answers (a Go goroutine or a Java thread
+  looping, a slow call) is killed once its other requests are done instead. On
+  a worker that runs one request per thread (Rust, ADR 0025) it is killed even
+  if other requests answered meanwhile. Every worker dies with its host, even
+  a host killed with SIGKILL: on Linux it is started with
+  `PR_SET_PDEATHSIG = SIGKILL`; elsewhere it exits when its stdin closes, which
+  a worker stuck in a handler never reads (BLOK-182). The Node/Bun bootstrap exits on an
   uncaught exception or unhandled rejection. A worker gets 60 s to answer its
   boot probe.
 - A request for an unknown module answers an `invalid_handler` frame; the pool

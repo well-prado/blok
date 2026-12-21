@@ -133,8 +133,14 @@ async fn every_fault(base: &str, route: &str, lang: &str) {
         reply.took
     );
     eprintln!("{lang} loop: 504 timeout in {:?}", reply.took);
-    // The looping worker is killed after its grace; until then a request may still land on it.
-    served_again(base, route, lang).await;
+    // The looping worker takes no new request (BLOK-183): another serves the next one at once.
+    let next = call(base, route, &json!({ "mode": "ok" })).await;
+    assert_eq!(next.status, 200, "{lang} after loop: {}", next.body);
+    assert!(
+        next.took < Duration::from_secs(1),
+        "{lang} after loop: served in {:?}",
+        next.took
+    );
 }
 
 /// A durable run whose worker dies answers 202 `retrying`, and `--workers` finishes it on a fresh
@@ -213,4 +219,75 @@ async fn bun_workers_that_break_answer_declared_errors() {
         return;
     }
     scenario("faults-bun", "runtime.bun", &[("fault", "bun")], 3192).await;
+}
+
+/// The processes `pid` started, from `/proc` (Linux).
+fn children(pid: u32) -> Vec<u32> {
+    let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+        return Vec::new();
+    };
+    tasks
+        .flatten()
+        .filter_map(|task| std::fs::read_to_string(task.path().join("children")).ok())
+        .flat_map(|list| {
+            list.split_whitespace()
+                .filter_map(|p| p.parse().ok())
+                .collect::<Vec<u32>>()
+        })
+        .collect()
+}
+
+/// Whether `pid` is a live process (a zombie is not).
+fn running(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rsplit_once(") ")
+            .is_some_and(|(_, rest)| !rest.starts_with('Z'))
+    })
+}
+
+/// BLOK-182: a `serve` killed with SIGKILL runs no destructor, yet its workers die with it, the
+/// idle ones and one stuck in a handler's endless loop alike, instead of spinning on as orphans.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn workers_die_with_a_serve_killed_with_sigkill() {
+    if !on_path("node") || !on_path("python3") {
+        eprintln!("skip: node or python3 is not on PATH");
+        return;
+    }
+    let dir = project("faults-orphans", "runtime.nodejs,runtime.python3").await;
+    let db = dir.join(".blok/faults.sqlite");
+    let mut replica = Replica::start(&dir, db.to_str().unwrap(), 3193).await;
+    served_again(&replica.base, "fault", "node").await;
+    served_again(&replica.base, "pyfault", "python").await;
+    // A request that loops in its handler, never answered: serve dies under it.
+    let url = format!("{}/fault", replica.base);
+    let looping = tokio::spawn(async move {
+        let _ = client()
+            .post(url)
+            .json(&json!({ "mode": "loop" }))
+            .send()
+            .await;
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let workers = children(replica.pid());
+    assert!(workers.len() >= 2, "serve started no workers: {workers:?}");
+    replica.kill9();
+    looping.abort();
+    let killed = Instant::now();
+    loop {
+        let left: Vec<u32> = workers.iter().copied().filter(|p| running(*p)).collect();
+        if left.is_empty() {
+            break;
+        }
+        assert!(
+            killed.elapsed() < Duration::from_secs(5),
+            "workers {left:?} outlived serve"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    eprintln!(
+        "{} workers gone {:?} after serve",
+        workers.len(),
+        killed.elapsed()
+    );
 }

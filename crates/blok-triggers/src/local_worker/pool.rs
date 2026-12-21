@@ -18,13 +18,14 @@ use tokio::sync::{Notify, mpsc};
 use super::WorkerLaunch;
 use super::protocol::{
     CallReply, Takes, WorkerCtx, WorkerRequest, WorkerResponse, answer_call, encode_line, outcome,
-    parse_frame, probe, read_frame,
+    parse_frame, ping_request, probe, read_frame,
 };
 
 const MAX_POOL_SIZE: usize = 64;
 /// Requests a concurrent worker takes at once.
 const CONCURRENT_CAPACITY: usize = 64;
-/// How long a worker may take to answer a request that was cancelled before it is killed as stuck.
+/// How long a worker may take to answer a request that was cancelled before it is killed as stuck
+/// (or, when it still answers a ping, retired once nothing it runs is wanted).
 const ABANDON_GRACE: Duration = Duration::from_secs(2);
 /// How long a new worker may take to answer its probe (a JVM or a VM included).
 const BOOT_TIMEOUT: Duration = Duration::from_mins(1);
@@ -56,8 +57,11 @@ struct Worker {
     in_flight: AtomicUsize,
     /// Requests the worker is running, that is not waiting on the host's answer to a call.
     running: AtomicUsize,
-    /// Responses read so far: a worker that gives none in `ABANDON_GRACE` is stuck.
-    answered: AtomicU64,
+    /// Requests it still runs whose answer nobody wants (a step timeout, a client gone): until
+    /// they answer, the worker takes no new request (BLOK-183).
+    abandoned: AtomicUsize,
+    /// It may be stuck on an abandoned request: it is killed once nothing it runs is wanted.
+    retiring: AtomicBool,
     capacity: usize,
     takes: Takes,
     alive: AtomicBool,
@@ -73,10 +77,17 @@ impl Worker {
         self.in_flight.load(Ordering::Acquire)
     }
 
+    /// Alive and not holding an abandoned request: it may take a new one.
+    fn usable(&self) -> bool {
+        self.alive.load(Ordering::Acquire)
+            && self.abandoned.load(Ordering::Acquire) == 0
+            && !self.retiring.load(Ordering::Acquire)
+    }
+
     /// Takes one unit of this worker's capacity, if it is alive and has one free. A worker whose
     /// requests hold their threads takes one only while each of its own waits on a call.
     fn reserve(&self) -> bool {
-        if !self.alive.load(Ordering::Acquire) {
+        if !self.usable() {
             return false;
         }
         let gated = self.takes == Takes::AtCalls;
@@ -191,14 +202,53 @@ impl Worker {
         let Some(route) = routes.remove(&id) else {
             return;
         };
+        let idle = routes.values().all(Option::is_none);
         drop(routes);
         self.running.fetch_sub(1, Ordering::AcqRel);
         self.in_flight.fetch_sub(1, Ordering::AcqRel);
-        self.answered.fetch_add(1, Ordering::AcqRel);
-        freed.notify_one();
-        if let Some(tx) = route {
-            let _ = tx.send(Ok(frame));
+        let back = match route {
+            Some(tx) => {
+                let _ = tx.send(Ok(frame));
+                false
+            }
+            None => self.abandoned.fetch_sub(1, Ordering::AcqRel) == 1,
+        };
+        if back {
+            // Its abandoned requests all answered: back in rotation.
+            self.retiring.store(false, Ordering::Release);
+            freed.notify_waiters();
+        } else if idle && self.retiring.load(Ordering::Acquire) {
+            self.stuck.store(true, Ordering::Release);
+            self.kill();
         }
+        freed.notify_one();
+    }
+
+    /// Sends a request for no module, which every worker answers at once with `invalid_handler`
+    /// unless something blocks it: one whose event loop is stuck in a handler never does.
+    fn ping(&self) -> Option<mpsc::UnboundedReceiver<Result<WorkerResponse, String>>> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = mpsc::unbounded_channel();
+        lock(&self.routes).insert(id, Some(tx));
+        self.in_flight.fetch_add(1, Ordering::AcqRel);
+        self.running.fetch_add(1, Ordering::AcqRel);
+        let ping = ping_request(id);
+        self.send(&ping).ok().map(|()| rx)
+    }
+
+    /// After `ABANDON_GRACE`, request `id` that nobody waits for is still running. A worker that
+    /// takes many requests and still answered a ping is alive with that request stuck in it (a
+    /// slow call, a goroutine looping): it takes no new request and is killed once the requests
+    /// still wanted are done. Any other is stuck and is killed now.
+    fn overdue(&self, pinged: Option<bool>) {
+        if pinged == Some(true) {
+            self.retiring.store(true, Ordering::Release);
+            if !lock(&self.routes).values().all(Option::is_none) {
+                return;
+            }
+        }
+        self.stuck.store(true, Ordering::Release);
+        self.kill();
     }
 
     /// The process is gone or broke the protocol: every request still on it fails with `why`.
@@ -250,7 +300,8 @@ async fn boot(shared: &Arc<Shared>) -> Result<Arc<Worker>, BlokError> {
         routes: Mutex::new(HashMap::new()),
         in_flight: AtomicUsize::new(0),
         running: AtomicUsize::new(0),
-        answered: AtomicU64::new(0),
+        abandoned: AtomicUsize::new(0),
+        retiring: AtomicBool::new(false),
         capacity: if takes == Takes::One {
             1
         } else {
@@ -325,8 +376,9 @@ fn replace(shared: &Arc<Shared>) {
 }
 
 /// A request on a worker: if it is dropped before the worker answered (a client gone, a timeout),
-/// the answer is discarded and a call it was answering is refused. A worker that `ABANDON_GRACE`
-/// later has neither given that answer nor any other is stuck, and is killed.
+/// the answer is discarded and a call it was answering is refused. The worker takes no new request
+/// until that answer comes; one that `ABANDON_GRACE` later has not given it is stuck, and is killed
+/// (see [`Worker::overdue`]).
 struct InFlight {
     worker: Arc<Worker>,
     id: u64,
@@ -337,7 +389,13 @@ struct InFlight {
 impl Drop for InFlight {
     fn drop(&mut self) {
         let abandoned = match lock(&self.worker.routes).get_mut(&self.id) {
-            Some(route) => route.take().is_some(),
+            Some(route) => {
+                let abandoned = route.take().is_some();
+                if abandoned {
+                    self.worker.abandoned.fetch_add(1, Ordering::AcqRel);
+                }
+                abandoned
+            }
             None => false,
         };
         if !abandoned {
@@ -349,21 +407,21 @@ impl Drop for InFlight {
             let _ = self.worker.answer(&reply);
         }
         let (worker, id) = (Arc::clone(&self.worker), self.id);
-        let answered = worker.answered.load(Ordering::Acquire);
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             worker.kill();
             return;
         };
         runtime.spawn(async move {
+            // A worker whose requests hold their thread would queue the ping behind the stuck one.
+            let mut ping = (worker.takes == Takes::Many)
+                .then(|| worker.ping())
+                .flatten();
             tokio::time::sleep(ABANDON_GRACE).await;
-            let silent = worker.answered.load(Ordering::Acquire) == answered;
-            // On a worker whose requests hold their thread, one still running holds it for good,
-            // however many others answer meanwhile.
-            let held = worker.takes == Takes::AtCalls;
-            if (silent || held) && lock(&worker.routes).contains_key(&id) {
-                worker.stuck.store(true, Ordering::Release);
-                worker.kill();
+            if !lock(&worker.routes).contains_key(&id) {
+                return;
             }
+            let pinged = ping.as_mut().map(|rx| matches!(rx.try_recv(), Ok(Ok(_))));
+            worker.overdue(pinged);
         });
     }
 }
@@ -539,7 +597,9 @@ fn pick(shared: &Arc<Shared>) -> Pick {
         return Pick::Got(Arc::clone(idle));
     }
     let booting = shared.booting.load(Ordering::Acquire);
-    let Some(first) = workers.first() else {
+    // A worker holding an abandoned request may be stuck: it neither counts nor takes more.
+    let usable: Vec<&Arc<Worker>> = workers.iter().filter(|w| w.usable()).collect();
+    let Some(first) = usable.first() else {
         if booting > 0 {
             return Pick::Wait;
         }
@@ -551,11 +611,11 @@ fn pick(shared: &Arc<Shared>) -> Pick {
     } else {
         shared.max_workers
     };
-    if workers.len() + booting < cap {
+    if usable.len() + booting < cap {
         shared.booting.fetch_add(1, Ordering::AcqRel);
         tokio::spawn(boot_into(Arc::clone(shared)));
     }
-    let roomiest = workers.iter().min_by_key(|w| w.load());
+    let roomiest = usable.iter().min_by_key(|w| w.load());
     match roomiest {
         Some(worker) if worker.reserve() => Pick::Got(Arc::clone(worker)),
         _ => Pick::Wait,
