@@ -13,6 +13,7 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- A step that runs past its contract's `timeoutMs` now answers **504 `timeout`** naming the node, like `worker_lost` answers 503, instead of a bare 500 "The server could not complete the request." (BLOK-49). `crates/blok-cli/tests/worker_faults_e2e.rs` kills, loops and crashes Node.js, Bun and Python workers behind a real `blokctl serve` and checks every answer is declared and the next request is served by a fresh worker; the numbers are in [docs/performance/hardening-2026-12.md](docs/performance/hardening-2026-12.md).
 - OTLP traces: each run execution is now a SERVER span, so trace backends list it as a request (Application Insights `requests`), also when no `traceparent` came in; before, such runs showed only as dependencies.
 
 ### Added
