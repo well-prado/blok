@@ -375,11 +375,7 @@ const fn toolchain(lang: PolyLang) -> Toolchain {
     let (args, image, setup): (&'static [&'static str], &'static str, &'static str) = match lang {
         PolyLang::Go => (&["ARG GO_IMAGE=golang:1-trixie"], "${GO_IMAGE}", ""),
         PolyLang::Rust => (&["ARG RUST_IMAGE=rust:1-trixie"], "${RUST_IMAGE}", ""),
-        PolyLang::Swift => (
-            &["ARG SWIFT_IMAGE=swift:6.2-bookworm"],
-            "${SWIFT_IMAGE}",
-            "",
-        ),
+        PolyLang::Swift => (&["ARG SWIFT_IMAGE=swift:6.4-trixie"], "${SWIFT_IMAGE}", ""),
         PolyLang::Java => (&[JDK_ARG], "${JDK_IMAGE}", ""),
         PolyLang::Kotlin => (
             &[JDK_ARG, "ARG KOTLIN_VERSION=2.5.0"],
@@ -1183,7 +1179,7 @@ mod tests {
     #[test]
     fn swift_copies_the_runtime_libraries_of_its_build_stage() {
         let df = dockerfile(&["runtime.swift"]);
-        assert!(df.contains("ARG SWIFT_IMAGE=swift:6.2-bookworm\n"));
+        assert!(df.contains("ARG SWIFT_IMAGE=swift:6.4-trixie\n"));
         assert!(
             final_stage(&df).contains(
                 "COPY --from=build-swift /usr/lib/swift/linux/*.so /usr/lib/swift/linux/"
