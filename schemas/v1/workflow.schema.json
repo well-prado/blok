@@ -370,7 +370,7 @@
               "description": "The request.body every scheduled run gets."
             },
             "schedule": {
-              "description": "A five-field cron expression (minute hour day-of-month month day-of-week).",
+              "description": "A cron expression: five fields (minute hour day-of-month month day-of-week), or six with the second first (\"*/15 * * * * *\" runs every 15 seconds); @hourly, @daily, @weekly, @monthly and @yearly too.",
               "type": "string"
             },
             "timezone": {

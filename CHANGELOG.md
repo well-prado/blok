@@ -454,6 +454,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `.blok-vite.json` and SSR URL when its Vite took over `public/`; stopping it now puts them back.
 
 
+- **Cron schedules with seconds (CLOUD-39).** A cron trigger's `"schedule"` takes six fields, the
+  second first, so a reconciler can run every 10 to 30 s: `"*/15 * * * * *"` fires four times a
+  minute. Five-field schedules keep their meaning (second 0). Each tick still runs once across
+  replicas, since its lease is keyed by the tick's time in milliseconds, and a replica back from a
+  long downtime finds the latest missed tick without walking every second of the gap.
+
 - **`blokctl deploy init --target azure` (CLOUD-71).** For a deploy to Azure Container Apps by
   hand, without BLOK Cloud: the Dockerfile as for the other targets, plus
   `deploy/azure/containerapp.json`, the ARM body of `Microsoft.App/containerApps` (api-version
@@ -968,6 +974,22 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   builds the image `deploy init` writes, serves it against a Postgres container and calls every
   route. The `Deploy Image E2E` workflow runs it weekly and on pull requests that touch
   `deploy.rs`, the worker shims or the script.
+
+### Added
+
+- **Catalog node standard in `blokctl check` (ADR 0045, BLOK-72).** A node with a connection
+  declares the common error codes (`invalid_input`, `unauthorized`, `forbidden`, `not_found`,
+  `conflict`, `provider_rejected`, `quota_exceeded`, `rate_limited`, `upstream_unavailable`,
+  `timeout`, `invalid_signature`) or ones prefixed with its provider (`asaas_*`), never a renamed
+  common one (`asaas_unreachable`), and keeps `rate_limited` / `upstream_unavailable` retryable.
+  `check` warns (`Standard:`); blok.json `"standard": "strict"` fails, `"off"` silences.
+- **Family interfaces (ADR 0045, BLOK-73).** The core ships the catalog's 36 interfaces
+  (`email/send@1`, `payment/charge@1`, `storage/put@1`, `llm/chat@1`, …); a project adds its own in
+  `interfaces/<family>/<verb>@1.json`. A contract's `"implements": "email/send@1"` is checked: the
+  node takes what the interface requires, requires nothing it lacks, and answers what it answers. A
+  step may name the interface (`"node": "email/send@1"`) and blok.json `"providers": {
+  "email/send@1": "resend/send-email@1" }` picks the node, so changing provider is one line; with
+  no provider `check` fails with `interface_without_provider` and lists the nodes that implement it.
 
 ## [3.0.0-beta.10] — 2026-12-20
 
