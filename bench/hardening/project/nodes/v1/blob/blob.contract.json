@@ -1,0 +1,18 @@
+{
+  "id": "perf/blob@1",
+  "description": "Returns a string of kb kilobytes (or echoes text), so a step's output is as big as a test needs.",
+  "effects": [],
+  "errors": [],
+  "reuse": { "checked": ["data/map@1"], "why": "A benchmark fixture: makes a payload of a given size." },
+  "input": {
+    "type": "object",
+    "properties": { "kb": { "type": "integer" }, "text": { "type": "string" } },
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": { "text": { "type": "string" }, "bytes": { "type": "integer" } },
+    "required": ["text", "bytes"],
+    "additionalProperties": false
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "id": "perf/items@1",
+  "description": "Returns n small items, the list an each step walks.",
+  "effects": [],
+  "errors": [],
+  "reuse": { "checked": ["data/chunk@1", "data/map@1"], "why": "A benchmark fixture: makes a list of n items." },
+  "input": {
+    "type": "object",
+    "properties": { "n": { "type": "integer" } },
+    "required": ["n"],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": { "items": { "type": "array", "items": { "type": "object" } } },
+    "required": ["items"],
+    "additionalProperties": false
+  }
+}

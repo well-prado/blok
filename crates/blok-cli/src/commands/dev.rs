@@ -418,7 +418,7 @@ pub async fn cmd_serve(
         .clone()
         .or_else(|| std::env::var("BLOK_JWT_SECRET").ok());
     let stores = open_stores(project_dir, db.as_deref(), opts.memory).await?;
-    let store_label = stores.label.clone();
+    let store_label = serve_store_label(&stores, opts.memory);
     let surface = Surface::production(jwt_secret, opts.enable_studio, opts.memory)?;
     let parts = ServerParts::new(
         project_dir,
@@ -791,6 +791,19 @@ async fn shutdown_signal() {
         () = ctrl_c => {},
         () = terminate => {},
     }
+}
+
+/// What `serve` prints as its store; on SQLite, also when to move to Postgres (BLOK-54).
+fn serve_store_label(stores: &ServerStores, memory: bool) -> String {
+    if memory || stores.sql.pool_stats().is_some() {
+        return stores.label.clone();
+    }
+    format!(
+        "{} (SQLite: one connection, about 850 durable runs/s and 2,500 reads/s, and a step that writes \
+         holds it until it ends; use Postgres for more than one replica or slow steps that write: \
+         https://github.com/well-prado/blok/blob/main/docs/performance/hardening-2026-12.md)",
+        stores.label
+    )
 }
 
 /// `--memory`: nothing outlives the process. Blocks still get a database, an in-memory SQLite,
