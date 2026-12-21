@@ -45,7 +45,8 @@ pub struct ConnectionShape {
     pub optional: bool,
 }
 
-/// Everything a handler's types come from: its input, output, error codes and connections.
+/// Everything a handler's types come from: its input, output, error codes and connections, and
+/// for a node that runs SQL the row each of the project's named queries returns (ADR 0046).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeTypes {
     pub id: String,
@@ -53,6 +54,8 @@ pub struct NodeTypes {
     pub output: Shape,
     pub errors: Vec<String>,
     pub connections: Vec<ConnectionShape>,
+    /// `(query name under queries/, row shape)`, from `.blok/queries.json`.
+    pub rows: Vec<(String, Shape)>,
 }
 
 impl NodeTypes {
@@ -71,7 +74,17 @@ impl NodeTypes {
                     optional: need.optional,
                 })
                 .collect(),
+            rows: Vec::new(),
         }
+    }
+
+    /// These types with the rows of the project's queries, when the contract runs SQL (its
+    /// `effects` name `db` or `db.read`); other nodes keep none.
+    pub fn with_rows(mut self, contract: &NodeContract, rows: &[(String, Shape)]) -> Self {
+        if contract.effects.iter().any(|e| e == "db" || e == "db.read") {
+            self.rows = rows.to_vec();
+        }
+        self
     }
 }
 

@@ -43,6 +43,22 @@ async fn project(label: &str) -> PathBuf {
     dir
 }
 
+/// An `orders` table and `queries/orders/get.sql` reading it.
+fn orders_query(dir: &Path) {
+    std::fs::create_dir_all(dir.join("migrations")).unwrap();
+    std::fs::write(
+        dir.join("migrations/0001_orders.sql"),
+        "CREATE TABLE orders (id TEXT PRIMARY KEY NOT NULL, total INTEGER NOT NULL, note TEXT);",
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("queries/orders")).unwrap();
+    std::fs::write(
+        dir.join("queries/orders/get.sql"),
+        "SELECT id, total, note FROM orders WHERE id = :id",
+    )
+    .unwrap();
+}
+
 fn route(steps: &Value) -> Value {
     json!({
         "name": "Clock",
@@ -149,18 +165,7 @@ async fn check_names_schema_keywords_the_host_does_not_check() {
 #[tokio::test]
 async fn query_rows_are_typed_from_the_migrated_database() {
     let dir = project("query-types").await;
-    std::fs::create_dir_all(dir.join("migrations")).unwrap();
-    std::fs::write(
-        dir.join("migrations/0001_orders.sql"),
-        "CREATE TABLE orders (id TEXT PRIMARY KEY NOT NULL, total INTEGER NOT NULL, note TEXT);",
-    )
-    .unwrap();
-    std::fs::create_dir_all(dir.join("queries/orders")).unwrap();
-    std::fs::write(
-        dir.join("queries/orders/get.sql"),
-        "SELECT id, total, note FROM orders WHERE id = :id",
-    )
-    .unwrap();
+    orders_query(&dir);
     let wf = "workflows/v1/order/order.json";
     let order = |field: &str| {
         json!({
@@ -182,4 +187,67 @@ async fn query_rows_are_typed_from_the_migrated_database() {
     write(&dir, wf, &order("totl"));
     let err = run(&dir, &["check"]).await.unwrap_err();
     assert!(err.message.contains("totl"), "{}", err.message);
+}
+
+/// BLOK-215: `check` keeps each query's row in `.blok/queries.json`, and a Go handler that runs
+/// SQL builds against `OrdersGetRow`: it reads the row typed, and a field the query does not
+/// return fails its build. Runs with `BLOK_POLYGLOT_E2E=1` and Go installed.
+#[tokio::test]
+async fn a_go_handler_builds_against_its_query_row() {
+    let go = std::process::Command::new("go").arg("version").output();
+    if std::env::var("BLOK_POLYGLOT_E2E").as_deref() != Ok("1") || go.is_err() {
+        eprintln!("skip: BLOK_POLYGLOT_E2E=1 and go needed");
+        return;
+    }
+    let dir = project("query-rows-go").await;
+    orders_query(&dir);
+    let node = "nodes/v1/order-total/order-total";
+    write(
+        &dir,
+        &format!("{node}.contract.json"),
+        &json!({
+            "id": "orders/total@1",
+            "input": { "type": "object", "required": ["id"], "additionalProperties": false,
+                "properties": { "id": { "type": "string" } } },
+            "output": { "type": "object", "required": ["total", "noted"], "additionalProperties": false,
+                "properties": { "total": { "type": "integer" }, "noted": { "type": "boolean" } } },
+            "errors": ["not_found"], "effects": ["db.read"]
+        }),
+    );
+    write(
+        &dir,
+        &format!("{node}.test.json"),
+        &json!({
+            "node": "orders/total@1",
+            "setup": [{ "sql": "INSERT INTO orders (id, total) VALUES ('o1', 1250)" }],
+            "cases": [
+                { "name": "reads the row", "input": { "id": "o1" },
+                  "expect": { "output": { "total": 1250, "noted": false } } },
+                { "name": "no row", "input": { "id": "nope" }, "expect": { "error": "not_found" } }
+            ]
+        }),
+    );
+    let handler = |field: &str| {
+        format!(
+            "package handler\n\nimport \"blokworker/blok\"\n\nfunc Execute(input Input, ctx map[string]any) (Output, error) {{\n\tres, err := blok.Sql(ctx, \"SELECT id, total, note FROM orders WHERE id = ?\", input.Id)\n\tif err != nil {{\n\t\treturn Output{{}}, err\n\t}}\n\trows, err := DecodeRows[OrdersGetRow](res.Rows)\n\tif err != nil {{\n\t\treturn Output{{}}, err\n\t}}\n\tif len(rows) == 0 {{\n\t\treturn Output{{}}, Fail(ErrNotFound, \"no order\")\n\t}}\n\treturn Output{{Total: rows[0].{field}, Noted: rows[0].Note != nil}}, nil\n}}\n"
+        )
+    };
+    std::fs::write(dir.join(format!("{node}.go")), handler("Total")).unwrap();
+    run(&dir, &["check"]).await.unwrap();
+    let rows = std::fs::read_to_string(dir.join(".blok/queries.json")).unwrap();
+    assert!(rows.contains("\"orders/get\""), "{rows}");
+    let types =
+        std::fs::read_to_string(dir.join(".blok/types/go/orders/total_v1/blok_types.go")).unwrap();
+    assert!(types.contains("type OrdersGetRow struct"), "{types}");
+    assert!(types.contains("Note *string"), "{types}");
+    let out = run(&dir, &["test", "orders/total"]).await.unwrap();
+    assert!(out.contains("2 passed, 0 failed"), "{out}");
+
+    std::fs::write(dir.join(format!("{node}.go")), handler("Totl")).unwrap();
+    let failed = run(&dir, &["test", "orders/total"]).await;
+    let text = match failed {
+        Ok(out) => out,
+        Err(err) => err.message,
+    };
+    assert!(text.contains("Totl undefined"), "{text}");
 }

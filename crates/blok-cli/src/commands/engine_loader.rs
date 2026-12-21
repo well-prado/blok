@@ -222,6 +222,7 @@ fn register_local_nodes(
     workers: &SharedWorkers,
 ) -> (EngineBuilder, Option<Arc<PolyglotWorkers>>) {
     let mut polyglot = Vec::new();
+    let rows = crate::commands::query_types::query_rows(project_dir);
     for (id, contract) in contracts {
         if registered_ids.contains(&id) {
             continue;
@@ -245,7 +246,9 @@ fn register_local_nodes(
             )));
         } else if let Some((lang, path)) = contract_path.and_then(|p| discover_poly_handler(p)) {
             let node_id = id;
-            let types = Some(Arc::new(NodeTypes::of(&contract)));
+            let types = Some(Arc::new(
+                NodeTypes::of(&contract).with_rows(&contract, &rows),
+            ));
             polyglot.push((
                 contract,
                 PolyHandler {
@@ -374,6 +377,7 @@ pub(crate) fn discover_polyglot_handlers(
 ) -> Result<Vec<PolyHandler>, BlokError> {
     let loaded = load_project_units(project_dir)?;
     let prefer_bun = project.runtimes.enabled.contains_key(RUNTIME_BUN);
+    let rows = crate::commands::query_types::query_rows(project_dir);
     Ok(loaded
         .contract_paths
         .iter()
@@ -386,7 +390,7 @@ pub(crate) fn discover_polyglot_handlers(
                 types: loaded
                     .contracts
                     .get(node_id)
-                    .map(|c| Arc::new(NodeTypes::of(c))),
+                    .map(|c| Arc::new(NodeTypes::of(c).with_rows(c, &rows))),
             })
         })
         .collect())

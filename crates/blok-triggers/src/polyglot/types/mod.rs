@@ -144,14 +144,16 @@ pub(super) struct Def {
     pub props: Vec<Prop>,
 }
 
-/// What every emitter writes: named object types (`Input` and `Output` first), the declared error
-/// codes and the connection handles (`(handle, optional)`).
+/// What every emitter writes: named object types (`Input` and `Output` first, then a row type per
+/// named query), the declared error codes and the connection handles (`(handle, optional)`).
 #[derive(Debug)]
 pub(super) struct Model {
     pub node: String,
     pub defs: Vec<Def>,
     pub errors: Vec<String>,
     pub connections: Vec<(String, bool)>,
+    /// `(query name, its row type)`: `orders/get` is `OrdersGetRow`.
+    pub rows: Vec<(String, String)>,
 }
 
 impl Model {
@@ -159,9 +161,19 @@ impl Model {
         let mut walk = Walk::default();
         walk.root("Input", &types.input);
         walk.root("Output", &types.output);
+        let rows = types
+            .rows
+            .iter()
+            .map(|(query, shape)| {
+                let name = walk.unique(&format!("{}Row", pascal(query)));
+                walk.root(&name, shape);
+                (query.clone(), name)
+            })
+            .collect();
         Self {
             node: types.id.clone(),
             defs: walk.defs,
+            rows,
             errors: types.errors.clone(),
             connections: types
                 .connections
@@ -397,5 +409,38 @@ mod tests {
                 assert!(text.contains("shop/create-order@1"), "{lang:?}: {text}");
             }
         }
+    }
+
+    #[test]
+    fn a_node_that_runs_sql_gets_a_row_type_per_query() {
+        let contract: blok_domain::NodeContract = serde_json::from_value(json!({
+            "id": "orders/total@1", "input": {"type": "object"}, "output": {"type": "object"},
+            "effects": ["db.read"]
+        }))
+        .unwrap();
+        let row = Shape::of(
+            &json!({"type": "object", "required": ["id", "note"], "properties": {
+            "id": {"type": "string"}, "note": {"type": ["string", "null"]}}}),
+        );
+        let rows = vec![("orders/get".to_owned(), row)];
+        let types = NodeTypes::of(&contract).with_rows(&contract, &rows);
+        let model = Model::of(&types);
+        assert_eq!(
+            model.rows,
+            [("orders/get".to_owned(), "OrdersGetRow".to_owned())]
+        );
+        for lang in PolyLang::ALL.into_iter().filter(|l| *l != PolyLang::Rust) {
+            let text: String = type_files(lang, &types, Some("h0"))
+                .into_iter()
+                .map(|(_, t)| t)
+                .collect();
+            let docs = matches!(lang, PolyLang::Php | PolyLang::Ruby | PolyLang::Elixir);
+            assert_eq!(text.contains("OrdersGetRow"), !docs, "{lang:?}: {text}");
+        }
+        let plain = blok_domain::NodeContract {
+            effects: Vec::new(),
+            ..contract
+        };
+        assert_eq!(NodeTypes::of(&plain).with_rows(&plain, &rows).rows, []);
     }
 }

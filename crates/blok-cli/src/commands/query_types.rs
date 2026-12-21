@@ -187,5 +187,50 @@ pub(crate) fn write_query_types(
     out.push_str("}\nexport type QueryRow<Q extends keyof QueryRows> = QueryRows[Q];\n");
     let dir = project_dir.join(".blok");
     std::fs::create_dir_all(&dir)?;
-    std::fs::write(dir.join("queries.d.ts"), out)
+    std::fs::write(dir.join("queries.d.ts"), out)?;
+    std::fs::write(dir.join(QUERIES_JSON), rows_json(described))
+}
+
+/// The file the compiled languages' row types come from (BLOK-215): written by `check`, read at
+/// build time, when there is no database. Commit it, so an image builds the same types.
+const QUERIES_JSON: &str = "queries.json";
+
+/// `.blok/queries.json`: each query's row as a JSON schema, every column present, a nullable one
+/// `[type, "null"]` and one the database cannot type any value.
+fn rows_json(described: &BTreeMap<String, Vec<DescribedColumn>>) -> String {
+    let rows: serde_json::Map<String, serde_json::Value> = described
+        .iter()
+        .map(|(name, columns)| {
+            let properties: serde_json::Map<String, serde_json::Value> = columns
+                .iter()
+                .map(|c| {
+                    let schema = match (c.kind, c.nullable) {
+                        (None, _) => json!({}),
+                        (Some(kind), Some(false)) => json!({ "type": kind }),
+                        (Some(kind), _) => json!({ "type": [kind, "null"] }),
+                    };
+                    (c.name.clone(), schema)
+                })
+                .collect();
+            let required: Vec<&str> = columns.iter().map(|c| c.name.as_str()).collect();
+            let row = json!({ "type": "object", "additionalProperties": false,
+                "required": required, "properties": properties });
+            (name.clone(), row)
+        })
+        .collect();
+    let text = serde_json::to_string_pretty(&serde_json::Value::Object(rows)).unwrap_or_default();
+    text + "\n"
+}
+
+/// The rows `.blok/queries.json` holds, for the types of nodes that run SQL; none without it.
+pub(crate) fn query_rows(project_dir: &Path) -> Vec<(String, blok_domain::Shape)> {
+    let Ok(text) = std::fs::read_to_string(project_dir.join(".blok").join(QUERIES_JSON)) else {
+        return Vec::new();
+    };
+    let Ok(serde_json::Value::Object(rows)) = serde_json::from_str(&text) else {
+        return Vec::new();
+    };
+    rows.iter()
+        .map(|(name, schema)| (name.clone(), blok_domain::Shape::of(schema)))
+        .collect()
 }
