@@ -2,6 +2,7 @@
 
 pub mod catalog;
 pub mod metadata;
+pub mod queues;
 pub mod runs;
 pub mod runtimes;
 pub mod static_ui;
@@ -17,7 +18,8 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use blok_domain::{NodeContract, ProjectRuntimeConfig, Workflow};
 use blok_engine::{
-    Clock, Engine, HostBinaryProbe, RunJournal, RuntimeManager, StudioMetadataStore, TraceStore,
+    Clock, DispatchStore, Engine, HostBinaryProbe, RunJournal, RuntimeManager, StudioMetadataStore,
+    TraceStore,
 };
 use blok_http::{Authenticator, HeaderValue, HttpRequest};
 use serde_json::{Value, json};
@@ -37,6 +39,8 @@ pub struct StudioState {
     pub trace_store: Option<Arc<dyn TraceStore>>,
     pub metadata_store: Option<Arc<dyn StudioMetadataStore>>,
     pub journal: Option<Arc<dyn RunJournal>>,
+    /// The app's queues (`/__blok/api/queues*`); none answers 501.
+    pub dispatch_store: Option<Arc<dyn DispatchStore>>,
     pub runtime_manager: Arc<RuntimeManager>,
     pub project_runtimes: Arc<ProjectRuntimeConfig>,
     pub binary_probe: Arc<dyn HostBinaryProbe>,
@@ -53,6 +57,7 @@ impl std::fmt::Debug for StudioState {
             .field("has_trace_store", &self.trace_store.is_some())
             .field("has_metadata_store", &self.metadata_store.is_some())
             .field("has_journal", &self.journal.is_some())
+            .field("has_dispatch_store", &self.dispatch_store.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -65,6 +70,7 @@ pub fn studio_router(state: StudioState) -> Router {
         .merge(catalog::router())
         .merge(runs::router())
         .merge(metadata::router())
+        .merge(queues::router())
         .merge(runtimes::router())
         .merge(static_ui::router())
         .with_state(state);

@@ -239,6 +239,7 @@ impl ServerParts {
             .trace_store(Arc::clone(&self.stores.trace))
             .metadata_store(Arc::clone(&self.stores.metadata))
             .journal(Arc::clone(&self.stores.journal))
+            .dispatch_store(Arc::clone(&self.stores.dispatch))
             .http_idempotency(Arc::clone(&self.stores.sql) as Arc<dyn blok_http::IdempotencyKeys>)
             .realtime_hub(Arc::clone(&self.realtime_hub));
         builder = builder.logger(Arc::clone(&self.obs.logger));
