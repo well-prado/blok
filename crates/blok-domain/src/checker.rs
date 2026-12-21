@@ -13,7 +13,7 @@ use crate::expr::{
     Condition, ConditionExpr, ConditionOp, ConditionRhs, TemplatePart, parse_condition,
     parse_template, whole_placeholder,
 };
-use crate::guard::{implies, proven_present, strip_null};
+use crate::guard::{add_null, implies, proven_present, strip_null};
 use crate::ids::{ErrorCode, StepName};
 use crate::ir::{
     Branch, Entry, HttpMethod, SignatureScheme, Step, Workflow, parse_duration_ms,
@@ -533,6 +533,9 @@ impl<'a> WorkflowChecker<'a> {
         let had_prev = visible.contains_key("prev");
         let mut ends = Vec::with_capacity(branches.len());
         let mut exhaustive = false;
+        // The first branch whose condition holds runs: a later one, `else` included, also knows
+        // that every earlier condition failed (BLOK-180).
+        let mut failed: Vec<ConditionExpr> = Vec::new();
         for branch in branches {
             let steps = match branch {
                 Branch::If { condition, steps } => {
@@ -546,9 +549,13 @@ impl<'a> WorkflowChecker<'a> {
             };
             let (steps, guard) = steps;
             let depth = self.context.len();
+            self.context.extend(failed.iter().cloned());
             self.assume(guard);
             ends.push(self.walk(steps, visible.clone(), false, counts, in_tx, lookup));
             self.context.truncate(depth);
+            if let Some(parsed) = guard.and_then(|c| parse_condition(c).ok()) {
+                failed.push(ConditionExpr::Not(Box::new(parsed)));
+            }
         }
         let covered = exhaustive && ends.iter().all(|end| end.contains_key("prev"));
         let first_prev = ends.first().and_then(|e| e.get("prev")).cloned().flatten();
@@ -1002,8 +1009,11 @@ impl<'a> WorkflowChecker<'a> {
         let mut current = visible.get(root)?.clone();
         narrow(0, &mut current);
         let mut walked = root.clone();
+        // A field read through an object that may be null reads null too (BLOK-180).
+        let mut through_null = false;
         for (depth, field) in rest.iter().enumerate() {
             let shape = current.as_ref()?;
+            through_null |= shape.kinds().is_some_and(|kinds| kinds.contains(&"null"));
             if shape.single_type() == Some("array") && field.bytes().all(|b| b.is_ascii_digit()) {
                 current = shape.items.as_deref().cloned();
             } else if shape.single_type() == Some("array") {
@@ -1033,6 +1043,9 @@ impl<'a> WorkflowChecker<'a> {
             narrow(depth + 1, &mut current);
             walked.push('.');
             walked.push_str(field);
+        }
+        if through_null && let Some(shape) = current.as_mut() {
+            add_null(shape);
         }
         current
     }

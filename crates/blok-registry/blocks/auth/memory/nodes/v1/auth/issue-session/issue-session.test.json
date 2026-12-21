@@ -84,6 +84,16 @@
       "expect": {
         "error": "invalid_input"
       }
+    },
+    {
+      "name": "a null userId goes by the e-mail",
+      "input": { "userId": null, "email": "nulls@example.com", "createIfMissing": true },
+      "expect": { "output": { "expiresIn": 900 } }
+    },
+    {
+      "name": "neither a userId nor an e-mail is refused",
+      "input": { "userId": null, "email": null },
+      "expect": { "error": "invalid_input" }
     }
   ]
 }

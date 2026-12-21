@@ -22,18 +22,18 @@ use crate::layer2::{BlockFile, BlockTemplate};
 /// Built-in modular block catalog (12 official blocks).
 pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
     vec![
-        auth_block_template("3.1.0"),
+        auth_block_template("3.1.1"),
         billing_block_template("3.0.0"),
         notifications_block_template("4.0.0"),
         storage_block_template("1.2.0"),
         queue_block_template("2.2.0"),
         mail_block_template("1.2.0"),
-        webhooks_block_template("3.0.0"),
+        webhooks_block_template("3.1.0"),
         teams_block_template("3.0.0"),
         ledger_block_template("1.1.0"),
         audit_block_template("1.1.0"),
         flags_block_template("1.0.0"),
-        privacy_block_template("1.0.0"),
+        privacy_block_template("1.1.0"),
     ]
 }
 
@@ -760,6 +760,8 @@ fn privacy_block_template(version: &str) -> BlockTemplate {
         "workflows/v1/privacy/export/export.json",
         "workflows/v1/privacy/export-subject/export-subject.json",
         "workflows/v1/privacy/erase/erase.json",
+        "workflows/v1/privacy/consents/consents.json",
+        "queries/privacy/current-consents.sql",
     ];
     block(
         "@blok/privacy",
@@ -1095,7 +1097,12 @@ const WEBHOOK_DELIVER_CONTRACT: &str = r#"{
   "description": "Signs and delivers an outbound webhook event ({{ADAPTER}}).",
   "input": {
     "type": "object",
-    "properties": { "url": { "type": "string" }, "event": { "type": "string" }, "payload": {} },
+    "properties": {
+      "url": { "type": "string" },
+      "event": { "type": "string" },
+      "payload": {},
+      "secret": { "type": ["string", "null"], "description": "This endpoint's own signing secret, which its receiver verifies with (scheme \"blok\"); the webhooks connection's secret signs when it is null or absent." }
+    },
     "required": ["url", "event", "payload"]
   },
   "output": {
@@ -1862,7 +1869,7 @@ mod tests {
         assert!(!report.added.iter().any(|p| p.contains("request-code")));
         assert_eq!(
             (report.from_version.as_str(), report.to_version.as_str()),
-            ("1.0.0", "3.1.0")
+            ("1.0.0", "3.1.1")
         );
         assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
         let merged = std::fs::read_to_string(&login).unwrap();
@@ -1943,7 +1950,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("migrations")).unwrap();
         std::fs::write(dir.join("migrations/0001_users.sql"), "SELECT 1;").unwrap();
         let privacy = find_builtin_block("@blok/privacy").unwrap();
-        assert_eq!(privacy.version, "1.0.0");
+        assert_eq!(privacy.version, "1.1.0");
         let report = add_block(&dir, &privacy, "sql", false).unwrap();
         let path = "migrations/0002_blok_privacy.sql";
         assert!(

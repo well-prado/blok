@@ -740,7 +740,10 @@ export default async function execute(input, ctx) {
   const event = String(input.event || "event");
   const rawBody = JSON.stringify({ id: deliveryId, event, data: input.payload ?? {} });
   const ts = Math.floor(Date.now() / 1000);
-  const secret = ctx?.connections?.webhooks?.secret;
+  // BLOK-174: an endpoint's own secret (stored by the app when the endpoint was registered) signs
+  // its deliveries; the connection's `secret` is the fallback shared by every endpoint.
+  const own = typeof input.secret === "string" && input.secret !== "" ? input.secret : null;
+  const secret = own ?? ctx?.connections?.webhooks?.secret;
   if (!secret) {
     throw new Error("The webhooks connection has no `secret` field. Run: blokctl connection add webhooks --name webhooks --field secret=<signing secret>");
   }
