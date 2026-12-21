@@ -1,0 +1,27 @@
+{
+  "id": "notes/add-note@1",
+  "description": "Adds a note with a title that is unique (case-insensitive), in one transaction.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "id": { "type": "string", "minLength": 1 },
+      "title": { "type": "string", "minLength": 1 },
+      "body": { "type": "string" }
+    },
+    "required": ["id", "title"],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": { "id": { "type": "string" }, "title": { "type": "string" } },
+    "required": ["id", "title"],
+    "additionalProperties": false
+  },
+  "errors": ["title_taken"],
+  "errorMeanings": { "title_taken": "Another note already has this title." },
+  "effects": ["db"],
+  "reuse": {
+    "checked": ["db/write@1", "blokctl node search note"],
+    "why": "It reads before it writes and answers its own error (title_taken); db/write@1 runs one statement."
+  }
+}

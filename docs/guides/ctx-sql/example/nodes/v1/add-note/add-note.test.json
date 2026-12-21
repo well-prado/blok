@@ -1,0 +1,19 @@
+{
+  "node": "notes/add-note@1",
+  "cases": [
+    {
+      "name": "adds a note",
+      "input": { "id": "n1", "title": "Groceries", "body": "milk" },
+      "expect": {
+        "output": { "id": "n1", "title": "Groceries" },
+        "sql": [{ "sql": "SELECT title, body FROM notes WHERE id = 'n1'", "rows": [{ "title": "Groceries", "body": "milk" }] }]
+      }
+    },
+    {
+      "name": "refuses a title already taken",
+      "setup": [{ "sql": "INSERT INTO notes (id, title, body, created_at) VALUES ('n0', 'groceries', '', '2026-01-01')" }],
+      "input": { "id": "n2", "title": "Groceries" },
+      "expect": { "error": "title_taken" }
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "requests": [
+    { "method": "POST", "path": "/notes", "body": { "title": "Groceries", "body": "milk" }, "status": 201, "json": { "title": "Groceries" } },
+    { "method": "POST", "path": "/notes", "body": { "title": "groceries" }, "status": 409, "json": { "error": "title_taken" } },
+    { "method": "POST", "path": "/notes", "body": {}, "status": 422 },
+    { "method": "GET", "path": "/notes?limit=5", "status": 200, "contains": "milk" }
+  ]
+}

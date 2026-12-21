@@ -1,0 +1,27 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "me",
+  "description": "Only a signed-in caller reaches it; ${auth.subject} is the token's subject.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/me",
+      "auth": {
+        "mode": "required"
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "me",
+      "node": "data/map@1",
+      "inputs": {
+        "subject": "${auth.subject}"
+      }
+    }
+  ],
+  "result": {
+    "subject": "${me.subject}"
+  }
+}

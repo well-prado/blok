@@ -1,0 +1,8 @@
+{
+  "workers": true,
+  "requests": [
+    { "method": "POST", "path": "/signups", "body": { "email": "ada@example.com" }, "status": 202, "json": { "queued": true } },
+    { "method": "GET", "path": "/signups/ada@example.com", "status": 200, "json": { "welcomed": 1 }, "eventually": true },
+    { "method": "POST", "path": "/signups", "body": { "email": "ada@example.com" }, "status": 409 }
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "env": { "BLOK_JWT_SECRET": "guide-secret-at-least-32-bytes-long!!" },
+  "connections": [{ "provider": "secret", "name": "jwt-key", "fields": { "secret": "guide-secret-at-least-32-bytes-long!!" } }],
+  "requests": [
+    { "method": "POST", "path": "/signup", "body": { "email": "Ada@example.com", "password": "correct horse" }, "status": 201 },
+    { "method": "POST", "path": "/signup", "body": { "email": "ada@example.com", "password": "correct horse" }, "status": 409 },
+    { "method": "POST", "path": "/login", "body": { "email": "ada@example.com", "password": "wrong password" }, "status": 401, "json": { "error": "invalid_credentials" } },
+    { "method": "POST", "path": "/login", "body": { "email": "ada@example.com", "password": "correct horse" }, "status": 200, "save": "token" },
+    { "method": "GET", "path": "/me", "status": 401 },
+    { "method": "GET", "path": "/me", "headers": { "authorization": "Bearer {{token}}" }, "status": 200, "contains": "usr_" },
+    { "method": "GET", "path": "/me", "headers": { "authorization": "Bearer dev:alice" }, "status": 200, "json": { "subject": "alice" } }
+  ]
+}

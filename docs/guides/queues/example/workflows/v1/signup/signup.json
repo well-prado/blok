@@ -1,0 +1,33 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "signup",
+  "description": "Stores a signup and queues its welcome job in the same database transaction.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/signups",
+      "status": 202,
+      "body": {
+        "type": "object",
+        "properties": { "email": { "type": "string", "minLength": 3 } },
+        "required": ["email"]
+      },
+      "errors": { "sql_constraint_failed": 409, "sql_expect_failed": 409, "invalid_input": 400 }
+    }
+  },
+  "steps": [
+    {
+      "transaction": "signup",
+      "steps": [
+        { "name": "saved", "node": "db/write@1", "inputs": { "query": "signups/add", "params": { "email": "${request.body.email}" }, "expect": 1 } },
+        {
+          "name": "job",
+          "node": "queue/enqueue@1",
+          "inputs": { "queue": "welcome", "payload": { "email": "${request.body.email}" }, "id": "welcome:${request.body.email}" }
+        }
+      ]
+    }
+  ],
+  "result": { "queued": "${job.enqueued}", "jobId": "${job.jobId}" }
+}

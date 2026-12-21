@@ -1,0 +1,32 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "hello",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/hello",
+      "query": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "default": "world"
+          }
+        }
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "greeting",
+      "node": "data/map@1",
+      "inputs": {
+        "message": "Hello, ${request.query.name}!"
+      }
+    }
+  ],
+  "result": {
+    "message": "${greeting.message}"
+  }
+}

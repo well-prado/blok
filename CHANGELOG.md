@@ -11,6 +11,34 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **Workflow, contract and blok.json schemas frozen at v1 (BLOK-21).** Each has a published id,
+  `https://blok.dev/schemas/v1/{workflow,contract,blok}.json`, generated from the code into
+  `docs/reference/schemas/v1/`; `blokctl check` also writes `.blok/contract.schema.json` and
+  `.blok/blok.schema.json` for editors, and the project's `.blok/project-workflow.schema.json` now
+  describes every trigger and block kind. A workflow or contract whose `"$schema"` names a newer
+  major is refused with `schema_version_unsupported` instead of being misread. What may change in
+  a minor or a patch is in `docs/reference/schema-policy.md`.
+- **Generated reference (BLOK-23).** `docs/reference/cli.md` (every command, from its clap
+  definition), `schemas.md` and `blok-json.md`, written by the hidden `blokctl reference`; the
+  `generated_docs` test fails while a committed file is stale.
+- **Guides with example apps run in CI (BLOK-24):** auth, the project database (`ctx.sql`), queues,
+  webhooks, deploy and observability under `docs/guides/`; `guides_e2e` runs `check`, `doctor`,
+  `doctor --reuse` and `test` on each example and calls a real `blokctl dev` with its `smoke.json`.
+- **A documentation site that is a BLOK app (BLOK-25):** `docs/site/` serves getting started,
+  concepts, the guides, the reference and the policies as an Inertia page app with built-in nodes
+  only, and the v1 schemas at `/schemas/v1/<name>`.
+- **Versioning and support policy, and an upgrade guide template (BLOK-20)** in `docs/releases/`
+  (proposed; the support windows need sign-off before 3.0.0).
+
+### Changed
+
+- **TypeScript-era architecture documents moved to `docs/history/architecture/` (BLOK-22):** ADRs
+  0016 to 0018, the runtime sidecar ADRs, the agent harness program and the observability,
+  security, trigger and runtime adapter documents of Blok 1/2. `docs/architecture/` now holds only
+  BLOK 3 decisions, indexed in its README.
+
 ### Fixed
 
 - **`ctx.stepStarts` is 1 for one execution only, on Postgres too (BLOK-101).** A worker that lost

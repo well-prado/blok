@@ -1,0 +1,27 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "add-note",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/notes",
+      "status": 201,
+      "errors": { "title_taken": 409, "random_unavailable": 503 },
+      "body": {
+        "type": "object",
+        "properties": { "title": { "type": "string", "minLength": 1 }, "body": { "type": "string" } },
+        "required": ["title"]
+      }
+    }
+  },
+  "steps": [
+    { "name": "id", "node": "id/uuid@1", "inputs": {} },
+    {
+      "name": "note",
+      "node": "notes/add-note@1",
+      "inputs": { "id": "${id.id}", "title": "${request.body.title}", "body": "${request.body.body}" }
+    }
+  ],
+  "result": "${note}"
+}

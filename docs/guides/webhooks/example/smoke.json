@@ -1,0 +1,8 @@
+{
+  "connections": [{ "provider": "secret", "name": "payments-webhook", "fields": { "secret": "whsec_c2VjcmV0LWZvci10aGUtZ3VpZGU=" } }],
+  "requests": [
+    { "method": "POST", "path": "/webhooks/payments", "rawBody": "{\"id\":\"evt_1\",\"type\":\"payment.succeeded\"}", "sign": { "secret": "whsec_c2VjcmV0LWZvci10aGUtZ3VpZGU=", "id": "msg_1" }, "status": 200, "json": { "first": true } },
+    { "method": "POST", "path": "/webhooks/payments", "rawBody": "{\"id\":\"evt_1\",\"type\":\"payment.succeeded\"}", "sign": { "secret": "whsec_c2VjcmV0LWZvci10aGUtZ3VpZGU=", "id": "msg_1" }, "status": 200, "json": { "first": false } },
+    { "method": "POST", "path": "/webhooks/payments", "rawBody": "{\"id\":\"evt_2\",\"type\":\"payment.succeeded\"}", "sign": { "secret": "whsec_d3Jvbmctc2VjcmV0", "id": "msg_2" }, "status": 401, "json": { "error": "invalid_signature" } }
+  ]
+}

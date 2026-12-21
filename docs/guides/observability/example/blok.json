@@ -1,0 +1,19 @@
+{
+  "name": "guide-observability",
+  "version": "0.1.0",
+  "blok": "3.0.0-beta.10",
+  "runtimes": {
+    "enabled": {
+      "runtime.nodejs": {}
+    }
+  },
+  "observability": {
+    "modules": [
+      "alerting",
+      "logging",
+      "metrics",
+      "tracing"
+    ],
+    "otlpEndpoint": "http://127.0.0.1:4318"
+  }
+}

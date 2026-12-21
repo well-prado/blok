@@ -1,0 +1,112 @@
+groups:
+  - name: blok-guide-observability-runs
+    rules:
+      - alert: BlokWorkflowErrorRate
+        # Suspended runs (a `wait`) are not failures; business codes can be excluded with code!~"...".
+        expr: |
+          sum by (workflow) (rate(blok_workflow_runs_total{status="error"}[5m]))
+            / sum by (workflow) (rate(blok_workflow_runs_total{status=~"ok|error"}[5m])) > 0.02
+          and sum by (workflow) (increase(blok_workflow_runs_total{status="error"}[5m])) >= 3
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.workflow }}: {{ $value | humanizePercentage }} of runs fail"
+      - alert: BlokWorkflowP99Latency
+        expr: |
+          histogram_quantile(0.99, sum by (le, workflow) (rate(blok_workflow_duration_ms_bucket[5m]))) > 2000
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.workflow }}: p99 {{ $value | humanize }} ms"
+      - alert: BlokStepP99Latency
+        # A PSP call that slows down shows here first.
+        expr: |
+          histogram_quantile(0.99, sum by (le, workflow, step) (rate(blok_step_duration_ms_bucket[5m]))) > 5000
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.workflow }}/{{ $labels.step }}: p99 {{ $value | humanize }} ms"
+      - alert: BlokStepRetries
+        expr: sum by (workflow, step) (rate(blok_step_retries_total[5m])) > 0.2
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.workflow }}/{{ $labels.step }} retries {{ $value | humanize }}/s"
+  - name: blok-guide-observability-durable
+    rules:
+      - alert: BlokJournalDown
+        expr: blok_journal_up == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "The durable journal does not answer"
+      - alert: BlokJournalLag
+        # Due runs nobody claims: workers are off (serve without --workers) or saturated.
+        expr: max by (workflow) (blok_durable_run_due_lag_seconds) > 60
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.workflow }}: a due run waits {{ $value | humanize }} s to be claimed"
+      - alert: BlokOrphanedRuns
+        # A process died holding runs and no other one took them over.
+        expr: sum by (workflow) (blok_durable_runs_orphaned) > 0
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.workflow }}: {{ $value }} runs held by a dead process"
+      - alert: BlokStuckRunningRun
+        expr: max by (workflow) (blok_durable_run_oldest_age_seconds{status="running"}) > 900
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.workflow }}: a run has been running for {{ $value | humanizeDuration }}"
+      - alert: BlokDurableRunsRetrying
+        expr: sum by (workflow) (blok_durable_runs_retrying) > 0
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.workflow }}: {{ $value }} runs keep retrying"
+  - name: blok-guide-observability-capacity
+    rules:
+      - alert: BlokTargetDown
+        expr: up{job="guide-observability"} == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.instance }} is not scraped"
+      - alert: BlokDbPoolSaturated
+        expr: |
+          sum by (instance) (blok_db_pool_connections{state="busy"})
+            / sum by (instance) (blok_db_pool_max_connections) > 0.9
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.instance }}: Postgres pool {{ $value | humanizePercentage }} busy"
+      - alert: BlokSqlP99Latency
+        expr: |
+          histogram_quantile(0.99, sum by (le) (rate(blok_sql_duration_ms_bucket[5m]))) > 250
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "ctx.sql p99 {{ $value | humanize }} ms (pool wait included)"
+  - name: blok-guide-observability-telemetry
+    rules:
+      - alert: BlokRunHistoryLost
+        expr: |
+          increase(blok_trace_writer_rows_dropped_total[5m])
+            + increase(blok_trace_writer_rows_failed_total[5m]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value }} run-history rows were lost in 5 min"
+      - alert: BlokTraceWriterBacklog
+        expr: blok_trace_writer_queued > 10000
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value }} run-history rows wait for the writer"
+      - alert: BlokOtlpSpansLost
+        expr: |
+          increase(blok_otlp_spans_dropped_total[5m]) + increase(blok_otlp_spans_failed_total[5m]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value }} trace spans did not reach the collector in 5 min"

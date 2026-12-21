@@ -1,0 +1,49 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "login",
+  "description": "Checks a password and answers a JWT that `serve` (and `dev` with BLOK_JWT_SECRET) accepts: the jwt-key connection holds the same secret.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/login",
+      "rateLimit": { "limit": 10, "per": "1m" },
+      "body": {
+        "type": "object",
+        "properties": { "email": { "type": "string" }, "password": { "type": "string" } },
+        "required": ["email", "password"]
+      },
+      "errors": { "invalid_credentials": 401, "sql_expect_failed": 401, "hash_unknown": 500, "key_missing": 500, "key_invalid": 500, "invalid_input": 400 }
+    }
+  },
+  "steps": [
+    {
+      "name": "user",
+      "node": "db/query@1",
+      "inputs": { "query": "users/by-email", "params": { "email": "${request.body.email}" }, "expect": 1 },
+      "output": {
+        "type": "object",
+        "properties": {
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": { "id": { "type": "string" }, "password_hash": { "type": "string" } },
+              "required": ["id", "password_hash"]
+            }
+          }
+        },
+        "required": ["rows"]
+      }
+    },
+    { "name": "check", "node": "password/verify@1", "inputs": { "password": "${request.body.password}", "hash": "${user.rows.0.password_hash}" } },
+    { "fail": "invalid_credentials", "message": "Wrong e-mail or password.", "if": "${check.valid} == false" },
+    {
+      "name": "session",
+      "node": "jwt/sign@1",
+      "connect": { "key": "jwt-key" },
+      "inputs": { "subject": "${user.rows.0.id}", "expiresIn": 3600 }
+    }
+  ],
+  "result": { "token": "${session.token}", "expiresAt": "${session.expiresAt}" }
+}

@@ -1,0 +1,7 @@
+{
+  "requests": [
+    { "method": "GET", "path": "/hello", "status": 200, "json": { "message": "Hello, world!" } },
+    { "method": "GET", "path": "/metrics", "status": 200, "contains": "blok_workflow_runs_total" },
+    { "method": "GET", "path": "/ready", "status": 200 }
+  ]
+}

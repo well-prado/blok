@@ -1,0 +1,7 @@
+{
+  "deploy": ["fly", "cloudrun", "keda", "aws-lambda"],
+  "requests": [
+    { "method": "GET", "path": "/hello?name=Ada", "status": 200, "json": { "message": "Hello, Ada!" } },
+    { "method": "GET", "path": "/health", "status": 200 }
+  ]
+}

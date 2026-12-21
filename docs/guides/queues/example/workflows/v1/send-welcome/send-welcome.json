@@ -1,0 +1,15 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "send-welcome",
+  "description": "Runs each job of the welcome queue under `serve --workers` (or `dev --workers`): the job's payload is request.body.",
+  "version": "1.0.0",
+  "trigger": { "queue": { "name": "welcome", "concurrency": 2 } },
+  "steps": [
+    { "name": "message", "node": "render/template@1", "inputs": { "template": "welcome.txt", "data": { "email": "${request.body.email}" } } },
+    {
+      "name": "marked",
+      "node": "db/write@1",
+      "inputs": { "query": "signups/welcomed", "params": { "email": "${request.body.email}", "message": "${message.text}" }, "expect": 1 }
+    }
+  ]
+}

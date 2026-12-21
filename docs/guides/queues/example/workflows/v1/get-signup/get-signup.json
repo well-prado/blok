@@ -1,0 +1,10 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "get-signup",
+  "version": "1.0.0",
+  "trigger": { "http": { "method": "GET", "path": "/signups/:email", "errors": { "sql_expect_failed": 404 } } },
+  "steps": [
+    { "name": "signup", "node": "db/query@1", "inputs": { "query": "signups/get", "params": { "email": "${request.params.email}" }, "expect": 1 } }
+  ],
+  "result": "${signup.rows.0}"
+}

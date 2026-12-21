@@ -1,0 +1,31 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "signup",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/signup",
+      "status": 201,
+      "rateLimit": { "limit": 10, "per": "1m" },
+      "body": {
+        "type": "object",
+        "properties": { "email": { "type": "string" }, "password": { "type": "string", "minLength": 8 } },
+        "required": ["email", "password"]
+      },
+      "errors": { "invalid_input": 400, "sql_constraint_failed": 409, "sql_expect_failed": 409, "random_unavailable": 503 }
+    }
+  },
+  "steps": [
+    { "name": "email", "node": "validate/email@1", "inputs": { "email": "${request.body.email}" } },
+    { "fail": "invalid_input", "message": "This is not a valid e-mail address.", "field": "email", "if": "${email.valid} == false" },
+    { "name": "id", "node": "id/uuid@1", "inputs": { "prefix": "usr_" } },
+    { "name": "hashed", "node": "password/hash@1", "inputs": { "password": "${request.body.password}" } },
+    {
+      "name": "saved",
+      "node": "db/write@1",
+      "inputs": { "query": "users/add", "params": { "id": "${id.id}", "email": "${email.email}", "hash": "${hashed.hash}" }, "expect": 1 }
+    }
+  ],
+  "result": { "id": "${id.id}" }
+}

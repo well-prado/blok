@@ -1,0 +1,73 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "receive",
+  "description": "Receives a signed Standard Webhooks delivery, refuses a bad signature, and records each event once.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/webhooks/payments",
+      "errors": {
+        "invalid_signature": 401,
+        "invalid_input": 400,
+        "sql_expect_failed": 409,
+        "key_missing": 500,
+        "key_invalid": 500
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "body",
+      "node": "json/stringify@1",
+      "inputs": {
+        "value": "${request.body}"
+      }
+    },
+    {
+      "name": "signed",
+      "node": "webhook/verify@1",
+      "connect": {
+        "key": "payments-webhook"
+      },
+      "inputs": {
+        "payload": "${body.text}",
+        "headers": "${request.headers}"
+      }
+    },
+    {
+      "fail": "invalid_signature",
+      "message": "The signature does not match.",
+      "if": "${signed.valid} == false"
+    },
+    {
+      "transaction": "record",
+      "steps": [
+        {
+          "name": "seen",
+          "node": "once/claim@1",
+          "inputs": {
+            "key": "payments:${signed.id}"
+          }
+        },
+        {
+          "name": "saved",
+          "node": "db/write@1",
+          "if": "${seen.first}",
+          "inputs": {
+            "query": "events/record",
+            "params": {
+              "id": "${signed.id}",
+              "type": "${request.body.type}"
+            },
+            "expect": 1
+          }
+        }
+      ]
+    }
+  ],
+  "result": {
+    "received": true,
+    "first": "${seen.first}"
+  }
+}
