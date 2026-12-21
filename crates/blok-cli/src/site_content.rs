@@ -28,7 +28,11 @@ const PAGES: &[(&str, &str, &str)] = &[
     ("guides-auth", "guides/auth.md", "Guides"),
     ("guides-oidc-provider", "guides/oidc-provider.md", "Guides"),
     ("guides-database", "guides/database.md", "Guides"),
-    ("guides-query-builders", "guides/query-builders.md", "Guides"),
+    (
+        "guides-query-builders",
+        "guides/query-builders.md",
+        "Guides",
+    ),
     ("guides-queues", "guides/queues.md", "Guides"),
     ("guides-mail", "guides/mail.md", "Guides"),
     ("guides-storage", "guides/storage.md", "Guides"),
