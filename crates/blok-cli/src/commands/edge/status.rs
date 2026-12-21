@@ -53,7 +53,7 @@ impl Edge {
             "listen": {
                 "https": plan.https.map(|a| a.to_string()),
                 "http": plan.http.map(|a| a.to_string()),
-                "admin": plan.admin.map(|a| a.to_string()),
+                "admin": plan.admin.as_ref().map(ToString::to_string),
             },
             "drainTimeoutMs": u64::try_from(plan.drain.as_millis()).unwrap_or(u64::MAX),
             "routes": routes,
@@ -66,6 +66,20 @@ impl Edge {
 }
 
 impl Edge {
+    /// What each upstream got: requests since the edge started and in flight now. Unlike
+    /// [`Self::status`] it opens no connection, so it can be asked often.
+    pub fn load(&self) -> Value {
+        let upstreams: Vec<Value> = self
+            .proxy
+            .upstream_load()
+            .into_iter()
+            .map(
+                |u| json!({ "address": u.address, "requests": u.requests, "inflight": u.inflight }),
+            )
+            .collect();
+        json!({ "upstreams": upstreams })
+    }
+
     /// Each route with its upstreams; every upstream address, to probe.
     fn routes_json(&self, plan: &EdgePlan) -> (Vec<Value>, Vec<String>) {
         let mut upstreams = Vec::new();
@@ -88,6 +102,7 @@ impl Edge {
                     "static": route.options.static_dir.as_ref().map(|d| d.display().to_string()),
                     "maxRequestBody": route.options.max_request_body,
                     "compress": route.options.compress,
+                    "redirectHttp": route.options.redirect_http,
                 })
             })
             .collect();

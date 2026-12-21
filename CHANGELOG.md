@@ -48,6 +48,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **The edge counts requests per upstream (CLOUD-209).** `blokctl edge`'s `GET /load` lists each
+  upstream's requests so far and in flight, and `blokctl agent run --edge file` sends the control plane
+  the requests per second of each instance. The `edge.json` that agent writes is now one `blokctl edge`
+  accepts. New in `edge.json`: `listen.admin` on a Unix socket (`unix:<path>`), `challenges` (HTTP-01
+  answers for certificates issued elsewhere), a route's `redirectHttp`, and an empty `routes` list.
 - **The origin secret rotates without a refused request (CLOUD-115).** While
   `BLOK_ORIGIN_SECRET_NEXT` is set, `blokctl serve` takes that secret as well as
   `BLOK_ORIGIN_SECRET`: set it on every app, switch the edge to it, then make it the current one.

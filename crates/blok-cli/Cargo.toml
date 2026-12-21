@@ -51,6 +51,9 @@ tower.workspace = true
 # The host agent runs Podman, WireGuard and nftables: it builds for Unix only.
 [target."cfg(unix)".dependencies]
 blok-agent.workspace = true
+# The edge's admin endpoint on a Unix socket, which axum 0.7 does not serve.
+hyper.workspace = true
+hyper-util.workspace = true
 
 [dev-dependencies]
 # The edge tests (P1-7) talk TLS and HTTP to it as a client would.

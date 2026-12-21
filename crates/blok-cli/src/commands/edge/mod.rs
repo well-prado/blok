@@ -21,7 +21,7 @@ use serde_json::Value;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-pub use config::{EdgePlan, load_edge_file, plan_project_edge};
+pub use config::{AdminAddr, EdgePlan, load_edge_file, plan_project_edge};
 pub use runtime::{Edge, EdgeMode, WATCH_EVERY, spawn_watch};
 
 fn edge_error(code: &str, message: impl Into<String>) -> BlokError {
@@ -45,7 +45,7 @@ pub async fn cmd_edge(config: &Path, check_only: bool) -> Result<String, BlokErr
     let mut tasks = edge
         .listen(&stop)
         .map_err(|why| edge_error("edge_bind_failed", why))?;
-    if let Some(addr) = plan.admin {
+    if let Some(addr) = &plan.admin {
         let token = std::env::var(admin::ADMIN_TOKEN_ENV).ok();
         let task = admin::spawn_admin(Arc::clone(&edge), addr, token, stop.clone())
             .map_err(|why| edge_error("edge_bind_failed", why))?;
@@ -75,7 +75,9 @@ fn describe(plan: &EdgePlan, source: &Path) -> String {
         "  Listen:  https {}, http {}, admin {}",
         addr(plan.https),
         addr(plan.http),
-        addr(plan.admin)
+        plan.admin
+            .as_ref()
+            .map_or_else(|| "off".to_owned(), ToString::to_string)
     );
     for route in &plan.routes {
         let ups: Vec<String> = route

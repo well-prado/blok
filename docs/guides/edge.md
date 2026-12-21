@@ -88,7 +88,11 @@ blokctl edge --config edge.json           # serve until SIGTERM or Ctrl-C, then 
 - `routes`: each with `hosts` and `upstreams` (`host:port`, round robin; one that refuses a
   connection is skipped for a few seconds), an optional `static` folder, `maxRequestBody` and
   `compress`. A route with only a `static` folder answers 404 for a path that names no file.
+  `"redirectHttp": false` proxies the route on the `http` listener instead of redirecting it, for a
+  host that has no certificate yet. An empty list is valid: every host gets 421.
 - `certs`, `acme`, `drainTimeout`: as in `blok.json`, paths relative to the file.
+- `challenges`: `[{ "token", "keyAuthorization" }]`, HTTP-01 answers for certificates something else
+  is issuing (BLOK Cloud's control plane does it for its hosts). Not together with `acme`.
 - `trustedProxies`: load balancers in front of the edge whose `X-Forwarded-For` chain is kept.
 
 The file is the schema [`schemas/v1/edge.schema.json`](../../schemas/v1/edge.schema.json)
@@ -150,13 +154,29 @@ apply on the next start.
 
 ### Status
 
-`listen.admin` serves `GET /status` (also `/__blok/api/edge`, the document Studio shows) and
-`GET /health`. It must listen on loopback, unless `BLOK_EDGE_ADMIN_TOKEN` is set: then every
-request needs `Authorization: Bearer <token>` and the endpoint may listen elsewhere.
+`listen.admin` serves `GET /status` (also `/__blok/api/edge`, the document Studio shows),
+`GET /load` and `GET /health`. It must listen on loopback, unless `BLOK_EDGE_ADMIN_TOKEN` is set:
+then every request needs `Authorization: Bearer <token>` and the endpoint may listen elsewhere.
+Where other users or apps of the machine can dial loopback, use a socket only the edge's own user
+opens: `"admin": "unix:/run/blok-edge/admin.sock"`
+(`curl --unix-socket /run/blok-edge/admin.sock http://localhost/status`).
 
 ```bash
 curl -s http://127.0.0.1:9180/status | jq '.routes[].upstreams'
 ```
+
+`GET /load` counts each upstream's requests: `requests` since the edge started and `inflight` now (a
+stream until it ends, a WebSocket until it closes). An upstream is listed after its first request.
+Two readings give the requests per second:
+
+```json
+{ "upstreams": [{ "address": "127.0.0.1:8081", "requests": 41230, "inflight": 3 }] }
+```
+
+On a BLOK Cloud host, `blokctl agent run --edge file` writes this edge's `edge.json` (in
+`/run/blok-agent`), reads `/load` from the socket beside it and sends each instance's `rps` and
+`inflight` to the control plane. With `--edge caddy`, the default, `rps` is 0: Caddy keeps no count of
+requests per upstream.
 
 ## Upgrading without downtime
 

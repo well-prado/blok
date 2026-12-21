@@ -25,14 +25,15 @@ pub fn edge_v1() -> Value {
                 "Where the edge listens (host:port each). Absent: https on 0.0.0.0:443 and http on 0.0.0.0:80. Listeners are shared with SO_REUSEPORT, so the next version of the edge starts on the same ports while this one drains.",
                 json!({
                     "https": string("The TLS listener, certificates chosen by SNI."),
-                    "http": string("The plain listener: redirects to https (308) when there is an https listener, except /.well-known/acme-challenge/; proxies when there is none."),
-                    "admin": string("The operator status endpoint (GET /status): loopback, unless BLOK_EDGE_ADMIN_TOKEN is set (then a bearer token is required).")
+                    "http": string("The plain listener: redirects to https (308) when there is an https listener, except /.well-known/acme-challenge/; proxies when there is none, and a route with redirectHttp false."),
+                    "admin": string("The operator endpoint (GET /status, GET /load): unix:<socket> (relative to this file, opened by its owner only), or host:port on loopback, unless BLOK_EDGE_ADMIN_TOKEN is set (then a bearer token is required).")
                 }),
                 &[],
             ),
-            "routes": { "type": "array", "items": route(), "description": "The apps the edge serves, each by its hostnames." },
+            "routes": { "type": "array", "items": route(), "description": "The apps the edge serves, each by its hostnames. An empty list answers 421 to every host." },
             "certs": certs(),
             "acme": acme(),
+            "challenges": challenges(),
             "drainTimeout": duration("How long a stopping edge (SIGTERM) lets requests in flight finish: 30s when absent."),
             "trustedProxies": strings("Addresses of load balancers in front of the edge whose X-Forwarded-For chain is kept.")
         }),
@@ -48,10 +49,23 @@ fn route() -> Value {
             "upstreams": strings("The app's listeners as host:port, used in round robin; one that refuses connections is skipped for a while."),
             "static": static_files(),
             "maxRequestBody": max_body(),
-            "compress": compress()
+            "compress": compress(),
+            "redirectHttp": { "type": "boolean", "description": "Whether the plain listener sends this app to https (true when absent). false proxies it, for a host that has no certificate yet." }
         }),
         &["hosts"],
     )
+}
+
+fn challenges() -> Value {
+    let challenge = closed(
+        "One pending challenge.",
+        json!({
+            "token": string("The token the CA asks for."),
+            "keyAuthorization": string("The answer: the token, a dot and the account key's thumbprint.")
+        }),
+        &["token", "keyAuthorization"],
+    );
+    json!({ "type": "array", "items": challenge, "description": "HTTP-01 answers for certificates something else is issuing (BLOK Cloud's control plane), given on the http listener before any route. Not together with acme, which answers its own." })
 }
 
 pub(crate) fn static_files() -> Value {

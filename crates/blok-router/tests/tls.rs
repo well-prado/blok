@@ -448,3 +448,34 @@ async fn the_plain_port_redirects_to_https_except_acme_challenges() -> TestResul
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn the_plain_port_proxies_a_route_that_does_not_redirect() -> TestResult {
+    let (a, b) = (Site::new("a", &["a.test"])?, Site::new("b", &["b.test"])?);
+    let edge = edge(&a, &b).await?;
+    let app = edge.proxy.routes().lookup("a.test").ok_or("a route")?;
+    let options = RouteOptions {
+        redirect_http: false,
+        ..RouteOptions::default()
+    };
+    edge.proxy.replace_routes(
+        RouteTable::new().with_route("a.test", Route::new(app.upstreams().to_vec(), options)?)?,
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    tokio::spawn(serve_redirect(listener, edge.proxy.clone(), 443));
+    let (mut send, conn) = http1::handshake(TokioIo::new(TcpStream::connect(addr).await?)).await?;
+    tokio::spawn(conn);
+    for (host, status) in [
+        ("a.test", StatusCode::OK),
+        ("nobody.test", StatusCode::PERMANENT_REDIRECT),
+    ] {
+        let req = Request::get("/")
+            .header("host", host)
+            .body(Empty::<Bytes>::new())?;
+        let response = send.send_request(req).await?;
+        assert_eq!(response.status(), status, "{host}");
+        response.into_body().collect().await?;
+    }
+    Ok(())
+}

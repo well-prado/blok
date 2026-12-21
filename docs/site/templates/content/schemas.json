@@ -1264,6 +1264,29 @@
           },
           "type": "array"
         },
+        "challenges": {
+          "description": "HTTP-01 answers for certificates something else is issuing (BLOK Cloud's control plane), given on the http listener before any route. Not together with acme, which answers its own.",
+          "items": {
+            "additionalProperties": false,
+            "description": "One pending challenge.",
+            "properties": {
+              "keyAuthorization": {
+                "description": "The answer: the token, a dot and the account key's thumbprint.",
+                "type": "string"
+              },
+              "token": {
+                "description": "The token the CA asks for.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "token",
+              "keyAuthorization"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
         "drainTimeout": {
           "description": "How long a stopping edge (SIGTERM) lets requests in flight finish: 30s when absent.",
           "pattern": "^\\s*[0-9]+\\s*(ms|s|m|h|d)\\s*$",
@@ -1274,11 +1297,11 @@
           "description": "Where the edge listens (host:port each). Absent: https on 0.0.0.0:443 and http on 0.0.0.0:80. Listeners are shared with SO_REUSEPORT, so the next version of the edge starts on the same ports while this one drains.",
           "properties": {
             "admin": {
-              "description": "The operator status endpoint (GET /status): loopback, unless BLOK_EDGE_ADMIN_TOKEN is set (then a bearer token is required).",
+              "description": "The operator endpoint (GET /status, GET /load): unix:<socket> (relative to this file, opened by its owner only), or host:port on loopback, unless BLOK_EDGE_ADMIN_TOKEN is set (then a bearer token is required).",
               "type": "string"
             },
             "http": {
-              "description": "The plain listener: redirects to https (308) when there is an https listener, except /.well-known/acme-challenge/; proxies when there is none.",
+              "description": "The plain listener: redirects to https (308) when there is an https listener, except /.well-known/acme-challenge/; proxies when there is none, and a route with redirectHttp false.",
               "type": "string"
             },
             "https": {
@@ -1289,7 +1312,7 @@
           "type": "object"
         },
         "routes": {
-          "description": "The apps the edge serves, each by its hostnames.",
+          "description": "The apps the edge serves, each by its hostnames. An empty list answers 421 to every host.",
           "items": {
             "additionalProperties": false,
             "description": "One app: the hostnames it answers and where its requests go.",
@@ -1309,6 +1332,10 @@
                 "description": "Largest request body in bytes: a larger one gets 413.",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "redirectHttp": {
+                "description": "Whether the plain listener sends this app to https (true when absent). false proxies it, for a host that has no certificate yet.",
+                "type": "boolean"
               },
               "static": {
                 "additionalProperties": false,

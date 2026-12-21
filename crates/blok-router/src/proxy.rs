@@ -23,6 +23,7 @@ use crate::headers::{
     Forwarded, restore_upgrade, set_forwarded, strip_hop_by_hop, upgrade_request,
 };
 use crate::health::Health;
+use crate::load::{CountedBody, InFlight, Load, UpstreamLoad};
 use crate::table::{Route, RouteOptions, RouteTable, Upstream};
 
 /// Any error a proxied body can end with.
@@ -82,6 +83,7 @@ struct Inner {
     routes: ArcSwap<RouteTable>,
     client: Client<HttpConnector, ProxyBody>,
     health: Health,
+    load: Load,
     config: ProxyConfig,
     /// HTTP-01 answers, served on plain listeners before routing (P1-4).
     challenges: RwLock<Option<Arc<dyn ChallengeStore>>>,
@@ -100,6 +102,7 @@ impl Proxy {
             routes: ArcSwap::from_pointee(table),
             client,
             health: Health::new(config.unhealthy_for),
+            load: Load::default(),
             config,
             challenges: RwLock::new(None),
         };
@@ -111,6 +114,7 @@ impl Proxy {
     /// Swaps in `table` atomically and returns the one it replaced. Requests already routed
     /// finish on their old route; open WebSocket tunnels are not touched.
     pub fn replace_routes(&self, table: RouteTable) -> Arc<RouteTable> {
+        self.inner.load.keep_routed(&table);
         self.inner.routes.swap(Arc::new(table))
     }
 
@@ -155,6 +159,20 @@ impl Proxy {
     /// Whether `upstream` refused a connection lately and is skipped (passive health).
     pub fn upstream_resting(&self, upstream: &Upstream) -> bool {
         self.inner.health.is_resting(upstream)
+    }
+
+    /// Requests sent to each upstream and in flight on it. Only upstreams that got one are listed.
+    pub fn upstream_load(&self) -> Vec<UpstreamLoad> {
+        self.inner.load.snapshot()
+    }
+
+    /// Whether the redirecting listener sends `host` to `https` (an unknown host included).
+    pub(crate) fn redirects(&self, host: &str) -> bool {
+        self.inner
+            .routes
+            .load()
+            .lookup(host)
+            .is_none_or(|route| route.options().redirect_http)
     }
 
     /// Answers one request from `peer` on a plain listener.
@@ -234,12 +252,13 @@ impl Proxy {
         let Ok(outbound) = outbound(req, &upstream, route.options(), &fwd, upgrade_value) else {
             return plain(StatusCode::BAD_REQUEST, "bad request target");
         };
+        let inflight = self.inner.load.begin(&upstream);
         let sent = tokio::time::timeout(
             self.inner.config.response_timeout,
             self.inner.client.request(outbound),
         );
         match sent.await {
-            Ok(Ok(response)) => respond(response, upgrade.map(|(_, on)| on)),
+            Ok(Ok(response)) => respond(response, upgrade.map(|(_, on)| on), inflight),
             Ok(Err(err)) => {
                 if err.is_connect() {
                     self.inner.health.mark_down(&upstream);
@@ -306,7 +325,11 @@ fn outbound(
 }
 
 /// The upstream's response as the client gets it; a `101` starts the tunnel.
-fn respond(mut response: Response<Incoming>, client: Option<OnUpgrade>) -> Response<ProxyBody> {
+fn respond(
+    mut response: Response<Incoming>,
+    client: Option<OnUpgrade>,
+    inflight: InFlight,
+) -> Response<ProxyBody> {
     if response.status() == StatusCode::SWITCHING_PROTOCOLS {
         let Some(client) = client else {
             return plain(
@@ -316,7 +339,10 @@ fn respond(mut response: Response<Incoming>, client: Option<OnUpgrade>) -> Respo
         };
         let upgrade = response.headers().get(http::header::UPGRADE).cloned();
         let upstream = hyper::upgrade::on(&mut response);
-        tokio::spawn(tunnel(client, upstream));
+        tokio::spawn(async move {
+            tunnel(client, upstream).await;
+            drop(inflight);
+        });
         strip_hop_by_hop(response.headers_mut());
         if let Some(value) = upgrade {
             restore_upgrade(response.headers_mut(), value);
@@ -324,7 +350,13 @@ fn respond(mut response: Response<Incoming>, client: Option<OnUpgrade>) -> Respo
         return response.map(|_| empty());
     }
     strip_hop_by_hop(response.headers_mut());
-    response.map(|body| body.map_err(BoxError::from).boxed())
+    response.map(|body| {
+        let body = CountedBody {
+            body,
+            _inflight: inflight,
+        };
+        body.map_err(BoxError::from).boxed()
+    })
 }
 
 /// Copies bytes both ways between the client and the upstream until either side closes.
