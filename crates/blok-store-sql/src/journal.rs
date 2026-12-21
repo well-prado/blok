@@ -162,10 +162,10 @@ impl RunJournal for SqlStore {
         let mut conn = self.conn().await?;
         // Postgres: the last steps and the run's end in one statement, one round trip.
         if self.is_postgres && !rows.is_empty() && rows.len() <= STEP_ROWS {
-            return insert_steps(&mut conn, fence, &rows, Some(&end)).await;
+            return insert_steps(&mut conn, fence, &rows, Some(&end), false).await;
         }
         for chunk in rows.chunks(STEP_ROWS) {
-            insert_steps(&mut conn, fence, chunk, None).await?;
+            insert_steps(&mut conn, fence, chunk, None, self.is_postgres).await?;
         }
         finish_run(&mut conn, fence, &end).await
     }
@@ -200,7 +200,14 @@ impl RunJournal for SqlStore {
         let output_json =
             serde_json::to_string(output).map_err(|e| map_json_err("save_step", &e))?;
         let rows = [(step_key, output_json)];
-        insert_steps(&mut *self.conn().await?, fence, &rows, None).await
+        insert_steps(
+            &mut *self.conn().await?,
+            fence,
+            &rows,
+            None,
+            self.is_postgres,
+        )
+        .await
     }
 
     async fn save_steps(&self, fence: &Fence, steps: &[(String, Value)]) -> Result<(), BlokError> {
@@ -209,7 +216,7 @@ impl RunJournal for SqlStore {
         // No transaction: rows go oldest first, so a step with effects is never stored before
         // the inputs it used, and a crash between statements only leaves results to reuse.
         for chunk in rows.chunks(STEP_ROWS) {
-            insert_steps(&mut conn, fence, chunk, None).await?;
+            insert_steps(&mut conn, fence, chunk, None, self.is_postgres).await?;
         }
         Ok(())
     }
@@ -512,7 +519,7 @@ impl RunJournal for SqlStore {
     }
 
     async fn append_event(&self, event: &RunEvent) -> Result<(), BlokError> {
-        insert_event(&mut *self.conn().await?, event).await
+        insert_event(&mut *self.conn().await?, event, self.is_postgres).await
     }
 
     async fn list_events(&self, run_id: &str) -> Result<Vec<RunEvent>, BlokError> {
@@ -750,12 +757,13 @@ pub(crate) fn step_rows(steps: &[(String, Value)]) -> Result<Vec<(&str, String)>
 
 /// One statement for the rows, first write wins, only while `fence` holds the run: `$1` is the
 /// run, `$2` the generation, `$3` the time, then key and output per row. With `end` (Postgres
-/// only) the same statement also records the run's end.
+/// only) the same statement also records the run's end. `lock_run`: see `FENCE_LOCK`.
 pub(crate) async fn insert_steps(
     conn: &mut AnyConnection,
     fence: &Fence,
     rows: &[(&str, String)],
     end: Option<&RunEnd<'_>>,
+    lock_run: bool,
 ) -> Result<(), BlokError> {
     let values: Vec<String> = (1..=rows.len())
         .map(|i| format!("(${}, ${})", 2 * i + 2, 2 * i + 3))
@@ -763,9 +771,10 @@ pub(crate) async fn insert_steps(
     let insert = format!(
         "INSERT INTO blok_run_steps (run_id, step_key, output_json, generation, at_ms)
          SELECT $1, column1, column2, $2, $3 FROM (VALUES {}) AS v
-         WHERE EXISTS (SELECT 1 FROM blok_runs WHERE run_id = $1 AND generation = $2)
+         WHERE EXISTS (SELECT 1 FROM blok_runs WHERE run_id = $1 AND generation = $2{})
          ON CONFLICT (run_id, step_key) DO NOTHING",
-        values.join(", ")
+        values.join(", "),
+        fence_lock(lock_run)
     );
     let p = 2 * rows.len() + 4;
     let sql = match end {
@@ -874,25 +883,29 @@ pub(crate) async fn insert_undo(
 }
 
 /// Appends a run event, fenced by its own generation.
+/// Appends `event` while its generation still holds the run. `lock_run`: see `FENCE_LOCK`.
 pub(crate) async fn insert_event(
     conn: &mut AnyConnection,
     event: &RunEvent,
+    lock_run: bool,
 ) -> Result<(), BlokError> {
-    let done = sqlx::query(
+    let sql = format!(
         "INSERT INTO blok_run_events (run_id, generation, step_key, kind, at_ms, detail)
          SELECT $1, $2, $3, $4, $5, $6
-         WHERE EXISTS (SELECT 1 FROM blok_runs WHERE run_id = $1 AND generation = $2)
+         WHERE EXISTS (SELECT 1 FROM blok_runs WHERE run_id = $1 AND generation = $2{})
          ON CONFLICT (run_id, generation, step_key, kind) DO NOTHING",
-    )
-    .bind(&event.run_id)
-    .bind(to_i64(event.generation))
-    .bind(&event.step_key)
-    .bind(event.kind.as_str())
-    .bind(to_i64(event.at_ms))
-    .bind(event.detail.as_deref())
-    .execute(&mut *conn)
-    .await
-    .map_err(|e| map_sql_err("append_event", &e))?;
+        fence_lock(lock_run)
+    );
+    let done = sqlx::query(AssertSqlSafe(sql))
+        .bind(&event.run_id)
+        .bind(to_i64(event.generation))
+        .bind(&event.step_key)
+        .bind(event.kind.as_str())
+        .bind(to_i64(event.at_ms))
+        .bind(event.detail.as_deref())
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| map_sql_err("append_event", &e))?;
     if done.rows_affected() == 0 {
         let fence = Fence {
             run_id: event.run_id.clone(),
@@ -901,6 +914,21 @@ pub(crate) async fn insert_event(
         check_fence(conn, &fence).await?;
     }
     Ok(())
+}
+
+/// On Postgres, a fenced write takes a share lock on the run's row (`FENCE_LOCK`). Under READ
+/// COMMITTED its `EXISTS` otherwise reads a snapshot and locks nothing, so a claim can commit
+/// between the check and the insert: the old holder's `started` event lands after the new holder
+/// counted the starts, and both send the step's effect with `ctx.stepStarts` 1 (BLOK-101, found
+/// by `verify/tla/DurableRuns.tla`, config `postgres`). With the lock, a claim waits for the
+/// insert, or the insert waits for the claim and then finds the generation moved on. SQLite runs
+/// one writer at a time and needs none. Writes inside a transaction block's transaction take
+/// none either: they would hold the lock until the block commits and stall the lease renewal,
+/// and the block's own marker already fences them.
+const FENCE_LOCK: &str = " FOR SHARE";
+
+fn fence_lock(lock_run: bool) -> &'static str {
+    if lock_run { FENCE_LOCK } else { "" }
 }
 
 /// Inside a transaction block's transaction (ADR 0027), the row that says the block committed, or

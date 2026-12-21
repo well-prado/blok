@@ -13,10 +13,22 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **`ctx.stepStarts` is 1 for one execution only, on Postgres too (BLOK-101).** A worker that lost
+  its lease could append its `started` event after the new holder counted the step's starts (the
+  fenced insert read a snapshot under READ COMMITTED and locked nothing), so both sent the step's
+  effect with `ctx.stepStarts` 1. The fenced `started` and step writes now take a share lock on the
+  run's row: a claim waits for them, or they find the generation moved on and answer `lease_lost`.
+  Found by the new TLA+ model of durable runs (`verify/tla`, `scripts/verify-tla.sh`).
+
 - OTLP traces: each run execution is now a SERVER span, so trace backends list it as a request (Application Insights `requests`), also when no `traceparent` came in; before, such runs showed only as dependencies.
 
 ### Added
 
+- **Formal checks of the core (BLOK-101).** `scripts/verify-tla.sh` model-checks durable runs
+  (leases, `started` events, `ctx.stepStarts`, first-write-wins steps) with mutations that must
+  fail; `scripts/verify-kani.sh` runs exhaustive cron checks and Kani proofs of property
+  arithmetic. Each has a project skill (`.claude/skills/verify-durable-runs`,
+  `verify-domain-bounds`).
 - **`blokctl dev --vm` runs the Python worker in the VM too** (BLOK-94), like Node.js and Bun: the
   VM's image already had the production image's `python3`, from the same steps, and
   `requirements.txt` now installs there with the image's own pip command into

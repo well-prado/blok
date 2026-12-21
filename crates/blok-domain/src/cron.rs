@@ -257,3 +257,92 @@ fn jump_to_next_day_start(at: i64, now: Wall, tz: Tz) -> i64 {
     }
     next
 }
+
+/// Exhaustive checks (BLOK-101, `scripts/verify-kani.sh` runs them with the Kani proofs): every
+/// field of up to four characters drawn from the characters that matter, and the next run of
+/// every such schedule, in UTC and across a daylight-saving change.
+#[cfg(test)]
+mod exhaustive {
+    use super::*;
+
+    const ALPHABET: &[u8] = b"0159*-/,";
+    const MAX_LEN: u32 = 4;
+
+    fn every_field() -> Vec<String> {
+        let mut out = vec![String::new()];
+        let base = ALPHABET.len();
+        for len in 1..=MAX_LEN {
+            for mut n in 0..base.pow(len) {
+                let mut text = String::new();
+                for _ in 0..len {
+                    text.push(char::from(ALPHABET[n % base]));
+                    n /= base;
+                }
+                out.push(text);
+            }
+        }
+        out
+    }
+
+    /// A field either fails with a syntax error or yields a non-empty set inside its bounds.
+    #[test]
+    fn every_short_field_stays_inside_its_bounds() {
+        let fields = [
+            ("minute", 0, 59, None),
+            ("hour", 0, 23, None),
+            ("day of the month", 1, 31, None),
+            ("month", 1, 12, Some(MONTHS)),
+            ("day of the week", 0, 7, Some(WEEKDAYS)),
+        ];
+        let mut accepted = 0;
+        for text in every_field() {
+            for (what, min, max, names) in fields {
+                if let Ok(set) = parse_field(&text, what, min, max, names) {
+                    accepted += 1;
+                    assert!(!set.is_empty(), "{what} {text:?} gave no value");
+                    assert!(
+                        set.iter().all(|v| (min..=max).contains(v)),
+                        "{what} {text:?} gave {set:?}"
+                    );
+                }
+            }
+        }
+        assert!(
+            accepted > 1000,
+            "only {accepted} fields parsed: the alphabet lost its point"
+        );
+    }
+
+    /// The next run is strictly later, at most a day after (every minute field has a minute in
+    /// each hour), and on a minute the schedule names, in UTC and across New York's spring and
+    /// autumn changes.
+    #[test]
+    fn every_short_minute_field_runs_next_on_a_named_minute() {
+        let starts = [
+            ("UTC", "2026-12-20T23:59:30Z"),
+            ("America/New_York", "2026-03-08T06:58:00Z"),
+            ("America/New_York", "2026-11-01T05:58:00Z"),
+        ];
+        for text in every_field() {
+            let Ok(schedule) = parse_schedule(&format!("{text} * * * *")) else {
+                continue;
+            };
+            for (zone, start) in starts {
+                let after = start.parse::<DateTime<Utc>>().unwrap_or_default();
+                let next = next_run(&schedule, after, zone);
+                let Ok(next) = next else {
+                    unreachable!("{text:?} in {zone} never runs: {next:?}");
+                };
+                assert!(
+                    next > after,
+                    "{text:?} in {zone}: {next} is not after {after}"
+                );
+                assert!(
+                    next - after <= chrono::Duration::hours(2),
+                    "{text:?}: {next}"
+                );
+                assert!(schedule.minute.contains(&next.minute()), "{text:?}: {next}");
+            }
+        }
+    }
+}

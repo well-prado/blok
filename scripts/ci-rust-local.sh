@@ -118,5 +118,12 @@ if command -v python3 >/dev/null 2>&1; then
     "import blok_kernel as b; assert 'BlokKernelBuilder' in b.__all__ and 'fastapi_adapter' in b.__all__; print('blok_kernel package OK')"
 fi
 
+# Formal checks of the core (BLOK-101): the TLA+ model of durable runs when Java is here, then the
+# exhaustive cron checks and, when Kani is installed, its proofs.
+if command -v java >/dev/null 2>&1; then
+  scripts/verify-tla.sh
+fi
+scripts/verify-kani.sh
+
 echo ""
 echo "ALL BLOK 3 RUST CORE LOCAL CI GATES PASSED 100%!"
