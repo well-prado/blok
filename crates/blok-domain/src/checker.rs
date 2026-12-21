@@ -581,6 +581,13 @@ impl<'a> WorkflowChecker<'a> {
         if let Some(cond) = &step.condition {
             self.check_if(cond, visible, &at);
         }
+        if let Some(deadline) = &step.deadline
+            && parse_duration_ms(deadline).is_err()
+        {
+            self.problems.push(format!(
+                "{at}: invalid \"deadline\" duration \"{deadline}\"."
+            ));
+        }
         let shape = lookup(&step.node);
         if let Some(found) = &shape {
             if counts {

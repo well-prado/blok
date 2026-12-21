@@ -782,6 +782,13 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   claim once the key is free, oldest first), skips it (`"skip"`) or fails with `run_key_busy`
   (`"fail"`). Host migration 10 adds `blok_runs.parent_run_id` and an index of queued runs.
 
+- **Step deadlines** (CLOUD-34, ADR 0022 as built). A step's `"deadline": "15m"` records, when a
+  durable run first reaches the step, the time it is due (host migration 11,
+  `blok_run_deadlines`); its end clears it. The run claimer of `serve --workers` / `dev --workers`
+  takes overdue deadlines of open runs once per poll, across replicas exactly once each, and logs
+  `run.deadline_missed` with a `deadline_missed` run event; a step that ends after missing it
+  records `deadline_resolved`. `blokctl check` refuses a deadline that is not a duration.
+
 ### Upgrade
 
 - **A cross-site write that carries `Basic` credentials next to the cookie is refused.** The

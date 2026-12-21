@@ -5,8 +5,8 @@ use std::collections::HashSet;
 use async_trait::async_trait;
 use blok_domain::BlokError;
 use blok_engine::{
-    Fence, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus, Signal,
-    SignalTarget, UndoEntry, jitter_permille, run_key_busy,
+    Fence, OverdueDeadline, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus,
+    Signal, SignalTarget, UndoEntry, jitter_permille, run_key_busy,
 };
 use serde_json::Value;
 use sqlx::AssertSqlSafe;
@@ -503,6 +503,76 @@ impl RunJournal for SqlStore {
         .await
         .map_err(|e| map_sql_err("list_events", &e))?;
         rows.iter().map(|row| decode_event(run_id, row)).collect()
+    }
+
+    async fn open_deadline(
+        &self,
+        fence: &Fence,
+        step_key: &str,
+        due_at_ms: u64,
+    ) -> Result<(), BlokError> {
+        sqlx::query(
+            "INSERT INTO blok_run_deadlines (run_id, step_key, due_at_ms) VALUES ($1, $2, $3)
+             ON CONFLICT (run_id, step_key) DO NOTHING",
+        )
+        .bind(&fence.run_id)
+        .bind(step_key)
+        .bind(to_i64(due_at_ms))
+        .execute(&mut *self.conn().await?)
+        .await
+        .map_err(|e| map_sql_err("open_deadline", &e))?;
+        Ok(())
+    }
+
+    async fn close_deadline(&self, fence: &Fence, step_key: &str) -> Result<bool, BlokError> {
+        let alerted: Option<Option<i64>> = sqlx::query_scalar(
+            "DELETE FROM blok_run_deadlines WHERE run_id = $1 AND step_key = $2
+             RETURNING alerted_at_ms",
+        )
+        .bind(&fence.run_id)
+        .bind(step_key)
+        .fetch_optional(&mut *self.conn().await?)
+        .await
+        .map_err(|e| map_sql_err("close_deadline", &e))?;
+        Ok(alerted.flatten().is_some())
+    }
+
+    async fn take_overdue_deadlines(
+        &self,
+        now_ms: u64,
+        limit: u32,
+    ) -> Result<Vec<OverdueDeadline>, BlokError> {
+        let lock = if self.is_postgres {
+            "FOR UPDATE OF d SKIP LOCKED"
+        } else {
+            ""
+        };
+        let sql = format!(
+            "UPDATE blok_run_deadlines SET alerted_at_ms = $1
+             WHERE (run_id, step_key) IN (
+                SELECT d.run_id, d.step_key FROM blok_run_deadlines d
+                JOIN blok_runs r ON r.run_id = d.run_id
+                WHERE d.alerted_at_ms IS NULL AND d.due_at_ms <= $1
+                  AND r.status IN ('running', 'waiting', 'queued')
+                ORDER BY d.due_at_ms LIMIT $2 {lock})
+             RETURNING run_id, step_key, due_at_ms"
+        );
+        let rows = sqlx::query(AssertSqlSafe(sql))
+            .bind(to_i64(now_ms))
+            .bind(i64::from(limit))
+            .fetch_all(&mut *self.conn().await?)
+            .await
+            .map_err(|e| map_sql_err("take_overdue_deadlines", &e))?;
+        rows.iter()
+            .map(|row| {
+                let err = |e: sqlx::Error| map_sql_err("take_overdue_deadlines", &e);
+                Ok(OverdueDeadline {
+                    run_id: row.try_get("run_id").map_err(err)?,
+                    step_key: row.try_get("step_key").map_err(err)?,
+                    due_at_ms: from_i64(row.try_get("due_at_ms").map_err(err)?),
+                })
+            })
+            .collect()
     }
 
     async fn count_step_starts(&self, run_id: &str, step_key: &str) -> Result<u32, BlokError> {

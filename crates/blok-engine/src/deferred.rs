@@ -180,6 +180,27 @@ impl RunJournal for DeferredJournal {
         self.inner.start_child(record).await
     }
 
+    async fn open_deadline(
+        &self,
+        fence: &Fence,
+        step_key: &str,
+        due_at_ms: u64,
+    ) -> Result<(), BlokError> {
+        self.inner.open_deadline(fence, step_key, due_at_ms).await
+    }
+
+    async fn close_deadline(&self, fence: &Fence, step_key: &str) -> Result<bool, BlokError> {
+        self.inner.close_deadline(fence, step_key).await
+    }
+
+    async fn take_overdue_deadlines(
+        &self,
+        now_ms: u64,
+        limit: u32,
+    ) -> Result<Vec<crate::ports::OverdueDeadline>, BlokError> {
+        self.inner.take_overdue_deadlines(now_ms, limit).await
+    }
+
     async fn complete_run(
         &self,
         fence: &Fence,
@@ -537,6 +558,7 @@ mod tests {
                 each: None,
                 concurrency: None,
                 retries: None,
+                deadline: None,
                 on_error: None,
                 undo: None,
                 output: None,

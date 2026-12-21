@@ -135,6 +135,15 @@ refuses the second, which the next claim retries).
 - **Deadlines:** `deadline` on a step records a row in `blok_run_deadlines` when the step is reached. If the row
   is overdue, the worker emits `run.deadline_missed` once; finishing the step clears it.
 
+*As built (CLOUD-34, 2026-12-21):* `Step.deadline` is a duration. Reaching the step inserts
+`(run_id, step_key, due_at_ms)` into `blok_run_deadlines` unless the row exists, so a replay keeps
+the first due time; the step's end deletes it and, when it had alerted, appends a
+`deadline_resolved` event. Each claimer poll calls `Engine::alert_deadlines`: one `UPDATE ...
+RETURNING` (`FOR UPDATE SKIP LOCKED` on Postgres) marks overdue rows of open runs as alerted and
+hands each to one worker, which logs `run.deadline_missed` and appends a `deadline_missed` event
+(detail: the due time). A notification through `@blok/notifications` is left for later. Rows go
+with their run in retention.
+
 ### Wake-ups are pushed
 
 A `WakeSource` port in `blok-engine` delivers wake-ups:

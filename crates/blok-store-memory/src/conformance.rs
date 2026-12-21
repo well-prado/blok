@@ -820,6 +820,7 @@ where
     assert_a_sub_workflow_step_resumes_and_undoes_with_its_run(&open_store).await;
     assert_child_runs_fan_out_and_survive_a_crash(&open_store).await;
     assert_child_runs_queue_on_a_busy_key(&open_store).await;
+    assert_a_late_step_alerts_once_and_resolves(&open_store).await;
 }
 
 async fn assert_crash_replay_skips_completed_steps<F, Fut, S>(open_store: &F)
@@ -849,6 +850,7 @@ where
                 each: None,
                 concurrency: None,
                 retries: None,
+                deadline: None,
                 on_error: None,
                 undo: None,
                 output: None,
@@ -862,6 +864,7 @@ where
                 each: None,
                 concurrency: None,
                 retries: None,
+                deadline: None,
                 on_error: None,
                 undo: None,
                 output: None,
@@ -875,6 +878,7 @@ where
                 each: None,
                 concurrency: None,
                 retries: None,
+                deadline: None,
                 on_error: None,
                 undo: None,
                 output: None,
@@ -1001,6 +1005,7 @@ where
                 each: None,
                 concurrency: None,
                 retries: None,
+                deadline: None,
                 on_error: None,
                 undo: Some(vec![Entry::Step(Step {
                     name: "undo_before".to_owned(),
@@ -1011,6 +1016,7 @@ where
                     each: None,
                     concurrency: None,
                     retries: None,
+                    deadline: None,
                     on_error: None,
                     undo: None,
                     output: None,
@@ -1035,6 +1041,7 @@ where
                 each: None,
                 concurrency: None,
                 retries: None,
+                deadline: None,
                 on_error: None,
                 undo: None,
                 output: None,
@@ -1172,6 +1179,7 @@ where
                 each: None,
                 concurrency: None,
                 retries: None,
+                deadline: None,
                 on_error: None,
                 undo: Some(vec![Entry::Step(Step {
                     name: "release".to_owned(),
@@ -1182,6 +1190,7 @@ where
                     each: None,
                     concurrency: None,
                     retries: None,
+                    deadline: None,
                     on_error: None,
                     undo: None,
                     output: None,
@@ -1197,6 +1206,7 @@ where
                 each: None,
                 concurrency: None,
                 retries: None,
+                deadline: None,
                 on_error: None,
                 undo: Some(vec![Entry::Step(Step {
                     name: "unhold".to_owned(),
@@ -1207,6 +1217,7 @@ where
                     each: None,
                     concurrency: None,
                     retries: None,
+                    deadline: None,
                     on_error: None,
                     undo: None,
                     output: None,
@@ -1232,6 +1243,7 @@ where
                 each: None,
                 concurrency: None,
                 retries: None,
+                deadline: None,
                 on_error: None,
                 undo: None,
                 output: None,
@@ -1425,6 +1437,7 @@ fn plain_step(name: &str, node: &str) -> Entry {
         each: None,
         concurrency: None,
         retries: None,
+        deadline: None,
         on_error: None,
         undo: None,
         output: None,
@@ -2707,4 +2720,69 @@ where
         RunStatus::Waiting,
         "its turn came"
     );
+}
+
+/// CLOUD-34: a step still running past its `deadline` alerts once (`deadline_missed`), and its
+/// late end records `deadline_resolved`; a finished step's deadline never alerts.
+async fn assert_a_late_step_alerts_once_and_resolves<F, Fut, S>(open_store: &F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+    S: RunJournal + 'static,
+{
+    let (calls, open) = (
+        Arc::new(AtomicU32::new(0)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let clock = Arc::new(FixedClock::new(99_600));
+    let store = Arc::new(open_store().await);
+    let engine = Arc::new(
+        EngineBuilder::new()
+            .node(gate("late/slow@1", &calls, &open, 0))
+            .workflow(
+                "workflows/late@1",
+                serde_json::from_value(json!({ "name": "Late", "result": "${slow}", "steps": [
+                    { "name": "slow", "node": "late/slow@1", "deadline": "1s" }
+                ] }))
+                .unwrap(),
+            )
+            .clock(Arc::clone(&clock) as Arc<dyn Clock>)
+            .journal(Arc::clone(&store) as Arc<dyn RunJournal>)
+            .build()
+            .unwrap()
+            .0,
+    );
+    let running = Arc::clone(&engine);
+    let call = tokio::spawn(async move {
+        running
+            .call_with_options("workflows/late@1", json!({}), run_opts("run_late"))
+            .await
+    });
+    wait_until(|| calls.load(Ordering::SeqCst) == 1).await;
+    assert_eq!(engine.alert_deadlines(10).await.unwrap(), 0, "not due yet");
+    clock.advance_ms(1_500);
+    assert_eq!(engine.alert_deadlines(10).await.unwrap(), 1);
+    assert_eq!(
+        engine.alert_deadlines(10).await.unwrap(),
+        0,
+        "it alerts once"
+    );
+    open.store(true, Ordering::SeqCst);
+    call.await.unwrap().unwrap();
+    let kinds: Vec<RunEventKind> = store
+        .list_events("run_late")
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.step_key == "slow")
+        .map(|e| e.kind)
+        .collect();
+    assert!(kinds.contains(&RunEventKind::DeadlineMissed), "{kinds:?}");
+    assert!(kinds.contains(&RunEventKind::DeadlineResolved), "{kinds:?}");
+
+    // On time: the step's end clears its deadline before it is due.
+    let on_time = engine.call_with_options("workflows/late@1", json!({}), run_opts("run_late_2"));
+    on_time.await.unwrap();
+    clock.advance_ms(5_000);
+    assert_eq!(engine.alert_deadlines(10).await.unwrap(), 0);
 }

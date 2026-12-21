@@ -249,6 +249,10 @@ pub struct Step {
     /// on the step's first error, so an http route answers that error at once, not 202.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retries: Option<u32>,
+    /// How long after the run reaches this step it should have finished (`"15m"`); a durable run
+    /// past it records `deadline_missed` once, and the step's late end `deadline_resolved`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on_error: Option<Vec<Entry>>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -808,6 +808,39 @@ impl Engine {
     }
 
     /// Claims up to `limit` runs and runs them concurrently.
+    /// Alerts once for each step of an open run past its `deadline` (CLOUD-34): an error log
+    /// line `run.deadline_missed` and a run event; returns how many. Workers call it as they poll.
+    pub async fn alert_deadlines(&self, limit: u32) -> Result<usize, BlokError> {
+        let Some(journal) = &self.journal else {
+            return Ok(0);
+        };
+        let now = self.clock.now_ms();
+        let overdue = journal.take_overdue_deadlines(now, limit).await?;
+        for late in &overdue {
+            self.log.error(&format!(
+                "run.deadline_missed: step \"{}\" of run \"{}\" was due at {} and has not finished.",
+                late.step_key, late.run_id, late.due_at_ms
+            ));
+            let Some(run) = journal.get_run(&late.run_id).await? else {
+                continue;
+            };
+            let event = RunEvent {
+                run_id: late.run_id.clone(),
+                generation: run.lease.generation,
+                step_key: late.step_key.clone(),
+                kind: RunEventKind::DeadlineMissed,
+                at_ms: now,
+                detail: Some(late.due_at_ms.to_string()),
+            };
+            match journal.append_event(&event).await {
+                // A claim moved the run on meanwhile: the log line stands.
+                Err(err) if err.code != CODE_LEASE_LOST => return Err(err),
+                _ => {}
+            }
+        }
+        Ok(overdue.len())
+    }
+
     pub async fn process_claimed(
         &self,
         limit: u32,
@@ -1585,6 +1618,7 @@ impl Engine {
             ));
         }
 
+        let deadline = self.open_step_deadline(wf_id, step, options).await?;
         // A sub-workflow step takes on the undos of the steps its workflow finished (ADR 0035).
         let sink = SubUndos::default();
         let exec_res = if let Some(each_expr) = &step.each {
@@ -1605,6 +1639,9 @@ impl Engine {
                 return Err(err);
             }
         };
+        if let Some(key) = deadline {
+            self.close_step_deadline(options, key).await?;
+        }
 
         if step.undo.is_some()
             && let (Some(journal), Some(fence)) = (&self.journal, &options.fence)
@@ -1628,6 +1665,41 @@ impl Engine {
             });
         }
         scope.alias("prev", &step.name);
+        Ok(())
+    }
+
+    /// Records when a step with a `deadline` is due (CLOUD-34); its journal key, if any.
+    async fn open_step_deadline(
+        &self,
+        wf_id: &str,
+        step: &Step,
+        options: &CallOptions,
+    ) -> Result<Option<String>, BlokError> {
+        let (Some(raw), Some(journal), Some(fence)) =
+            (&step.deadline, &self.journal, &options.fence)
+        else {
+            return Ok(None);
+        };
+        let ms = parse_duration_ms(raw).map_err(|msg| BlokError::invalid_input(msg, wf_id))?;
+        let key = undo_key(options, &step.name);
+        let due = self.clock.now_ms().saturating_add(ms);
+        journal.open_deadline(fence, &key, due).await?;
+        Ok(Some(key))
+    }
+
+    /// Clears a finished step's deadline; one that already alerted records `deadline_resolved`.
+    async fn close_step_deadline(
+        &self,
+        options: &CallOptions,
+        key: String,
+    ) -> Result<(), BlokError> {
+        let (Some(journal), Some(fence)) = (&self.journal, &options.fence) else {
+            return Ok(());
+        };
+        if journal.close_deadline(fence, &key).await? {
+            self.run_event(options, key, RunEventKind::DeadlineResolved, None)
+                .await?;
+        }
         Ok(())
     }
 

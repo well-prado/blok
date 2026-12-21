@@ -14,9 +14,9 @@ use async_trait::async_trait;
 use blok_domain::BlokError;
 use blok_engine::{
     ConcurrencyLeaseStore, DispatchItem, DispatchStatus, DispatchStore, Fence, IdempotencyStore,
-    MetadataRecord, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord, RunStatus, Signal,
-    SignalTarget, StudioMetadataStore, TraceQuery, TraceRun, TraceSpan, TraceStore, UndoEntry,
-    run_backoff_ms, run_key_busy,
+    MetadataRecord, OverdueDeadline, RunEvent, RunEventKind, RunJournal, RunLease, RunRecord,
+    RunStatus, Signal, SignalTarget, StudioMetadataStore, TraceQuery, TraceRun, TraceSpan,
+    TraceStore, UndoEntry, run_backoff_ms, run_key_busy,
 };
 use serde_json::Value;
 
@@ -34,6 +34,8 @@ struct MemoryState {
     events: BTreeMap<String, Vec<RunEvent>>,
     /// Signals by run and dedupe key.
     signals: BTreeMap<(String, String), StoredSignal>,
+    /// Step deadlines by run and step: due time, and when it alerted.
+    deadlines: BTreeMap<(String, String), (u64, Option<u64>)>,
     idempotency: BTreeMap<IdemKey, (Value, Option<u64>)>,
     leases: BTreeMap<LeaseBucketKey, BTreeMap<String, u64>>,
     dispatch: Vec<DispatchItem>,
@@ -171,6 +173,58 @@ impl RunJournal for MemoryStore {
 
     async fn get_run(&self, run_id: &str) -> Result<Option<RunRecord>, BlokError> {
         Ok(self.read()?.runs.get(run_id).cloned())
+    }
+
+    async fn open_deadline(
+        &self,
+        fence: &Fence,
+        step_key: &str,
+        due_at_ms: u64,
+    ) -> Result<(), BlokError> {
+        self.write()?
+            .deadlines
+            .entry((fence.run_id.clone(), step_key.to_owned()))
+            .or_insert((due_at_ms, None));
+        Ok(())
+    }
+
+    async fn close_deadline(&self, fence: &Fence, step_key: &str) -> Result<bool, BlokError> {
+        let key = (fence.run_id.clone(), step_key.to_owned());
+        let removed = self.write()?.deadlines.remove(&key);
+        Ok(removed.is_some_and(|(_, alerted)| alerted.is_some()))
+    }
+
+    async fn take_overdue_deadlines(
+        &self,
+        now_ms: u64,
+        limit: u32,
+    ) -> Result<Vec<OverdueDeadline>, BlokError> {
+        let mut st = self.write()?;
+        let open = |run_id: &str, st: &MemoryState| {
+            st.runs
+                .get(run_id)
+                .is_some_and(|run| is_open(run) || run.status == RunStatus::Queued)
+        };
+        let mut due: Vec<(u64, (String, String))> = st
+            .deadlines
+            .iter()
+            .filter(|(key, (at, alerted))| alerted.is_none() && *at <= now_ms && open(&key.0, &st))
+            .map(|(key, (at, _))| (*at, key.clone()))
+            .collect();
+        due.sort();
+        due.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        let mut taken = Vec::with_capacity(due.len());
+        for (at, key) in due {
+            if let Some(entry) = st.deadlines.get_mut(&key) {
+                entry.1 = Some(now_ms);
+            }
+            taken.push(OverdueDeadline {
+                run_id: key.0,
+                step_key: key.1,
+                due_at_ms: at,
+            });
+        }
+        Ok(taken)
     }
 
     async fn start_child(&self, record: &RunRecord) -> Result<bool, BlokError> {

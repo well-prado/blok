@@ -86,6 +86,7 @@ fn step() -> Value {
             "if": string("Runs the step only when this condition holds (${a.b} == 1, &&, ||, !); otherwise it is skipped."),
             "each": string("Runs the step once for every item of this list (${request.body.items}), each reading ${item}; the output is the list of outputs."),
             "concurrency": { "type": "integer", "minimum": 0, "description": "With each: how many items run at once." },
+            "deadline": string("How long after the run reaches this step it should have finished (\"15m\", \"2h\", \"1d\"). A durable run past it records deadline_missed once (a log line and a run event), and the step's late end deadline_resolved."),
             "retries": { "type": "integer", "minimum": 0, "description": "How many times a durable run retries this step's retryable error, at most (its node's contract allows retries + 1 attempts, else 5). 0 fails the run on the first error: an http route answers it at once instead of 202 retrying." },
             "onError": { "$ref": "#/$defs/entries", "description": "Entries that run when the step fails, instead of failing the run." },
             "undo": { "$ref": "#/$defs/entries", "description": "Entries that undo the step's effect when a later step fails the run for good, last done first undone." },

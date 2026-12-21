@@ -691,6 +691,10 @@ fn spawn_run_claimer(
                     Err(err) => eprintln!("[blok-worker] claim error: {}", err.message),
                 }
             }
+            // Steps past their `deadline` alert once, whichever replica sees them (CLOUD-34).
+            if let Err(err) = engine.alert_deadlines(100).await {
+                eprintln!("[blok-worker] deadline scan error: {}", err.message);
+            }
             tokio::select! {
                 () = tokio::time::sleep(period) => {},
                 Some(_) = running.join_next(), if !running.is_empty() => {},

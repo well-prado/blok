@@ -151,6 +151,23 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
         ],
         postgres: &[],
     },
+    Migration {
+        version: 11,
+        name: "run_deadlines",
+        // CLOUD-34: when a step with a `deadline` is due, and whether it alerted.
+        statements: &[
+            "CREATE TABLE IF NOT EXISTS blok_run_deadlines (
+                run_id TEXT NOT NULL,
+                step_key TEXT NOT NULL,
+                due_at_ms BIGINT NOT NULL,
+                alerted_at_ms BIGINT,
+                PRIMARY KEY (run_id, step_key)
+            )",
+            "CREATE INDEX IF NOT EXISTS blok_run_deadlines_due ON blok_run_deadlines (due_at_ms)
+                WHERE alerted_at_ms IS NULL",
+        ],
+        postgres: &[],
+    },
 ];
 
 /// Version 9 (CLOUD-36): on Postgres, `NOTIFY blok_wake` when a run falls due within a second

@@ -292,6 +292,10 @@ pub enum RunEventKind {
     UndoStarted,
     UndoFinished,
     UndoFailed,
+    /// A step was still unfinished past its `deadline` (CLOUD-34); detail: the due time (ms).
+    DeadlineMissed,
+    /// A step that missed its deadline finished after all.
+    DeadlineResolved,
 }
 
 impl RunEventKind {
@@ -303,6 +307,8 @@ impl RunEventKind {
             Self::UndoStarted => "undo_started",
             Self::UndoFinished => "undo_finished",
             Self::UndoFailed => "undo_failed",
+            Self::DeadlineMissed => "deadline_missed",
+            Self::DeadlineResolved => "deadline_resolved",
         }
     }
 
@@ -314,6 +320,8 @@ impl RunEventKind {
             "undo_started" => Self::UndoStarted,
             "undo_finished" => Self::UndoFinished,
             "undo_failed" => Self::UndoFailed,
+            "deadline_missed" => Self::DeadlineMissed,
+            "deadline_resolved" => Self::DeadlineResolved,
             _ => return None,
         })
     }
@@ -330,6 +338,15 @@ pub struct RunEvent {
     pub at_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+}
+
+/// A step of an open run past its `deadline`, as `take_overdue_deadlines` hands it out once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverdueDeadline {
+    pub run_id: String,
+    pub step_key: String,
+    pub due_at_ms: u64,
 }
 
 /// Segregated Port 1/6: DBOS-style durable workflow run & step memoization journal.
@@ -492,6 +509,29 @@ pub trait RunJournal: Send + Sync {
     }
     async fn get_plan(&self, _plan_hash: &str) -> Result<Option<String>, BlokError> {
         Ok(None)
+    }
+    /// Records that step `step_key` is due by `due_at_ms` (CLOUD-34), unless it already is: a
+    /// replay keeps the time the run first reached the step. A store without it never alerts.
+    async fn open_deadline(
+        &self,
+        _fence: &Fence,
+        _step_key: &str,
+        _due_at_ms: u64,
+    ) -> Result<(), BlokError> {
+        Ok(())
+    }
+    /// Clears the deadline of a step that finished; `true` when it had alerted already.
+    async fn close_deadline(&self, _fence: &Fence, _step_key: &str) -> Result<bool, BlokError> {
+        Ok(false)
+    }
+    /// Marks up to `limit` deadlines of open runs that passed `now_ms` and never alerted as
+    /// alerted, and returns them: each alerts once, whichever worker takes it.
+    async fn take_overdue_deadlines(
+        &self,
+        _now_ms: u64,
+        _limit: u32,
+    ) -> Result<Vec<OverdueDeadline>, BlokError> {
+        Ok(Vec::new())
     }
 }
 
