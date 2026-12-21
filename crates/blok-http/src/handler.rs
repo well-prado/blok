@@ -7,7 +7,8 @@ use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use blok_domain::error::{
-    CODE_INVALID_INPUT, CODE_INVALID_SIGNATURE, CODE_NOT_IMPLEMENTED, CODE_WORKER_LOST,
+    CODE_INVALID_INPUT, CODE_INVALID_SIGNATURE, CODE_NOT_IMPLEMENTED, CODE_TIMEOUT,
+    CODE_WORKER_LOST,
 };
 use blok_domain::{
     AuthMode, AuthPolicy, HttpMethod, JsonSchema, PageProps, Principal, SignatureConfig, Workflow,
@@ -959,6 +960,8 @@ fn default_http_status(code: &str) -> Option<u16> {
         CODE_INVALID_INPUT => Some(400),
         CODE_NOT_IMPLEMENTED => Some(501),
         CODE_WORKER_LOST => Some(503),
+        // A step past its contract's `timeoutMs`: the declared gateway timeout, never a bare 500.
+        CODE_TIMEOUT => Some(504),
         _ => None,
     }
 }
@@ -1230,10 +1233,14 @@ mod tests {
     }
 
     #[test]
-    fn other_failures_keep_their_status() {
+    fn a_step_timeout_is_504_and_other_failures_keep_their_status() {
         let timeout = BlokError::timeout("pay/charge@1");
+        let ans = error_to_answer(&binding(), &timeout, &AnswerOptions::default());
+        assert_eq!(ans.status, 504);
+        assert_eq!(ans.body["error"], "timeout");
+        let unexpected = BlokError::unexpected("boom", "pay/charge@1");
         assert_eq!(
-            error_to_answer(&binding(), &timeout, &AnswerOptions::default()).status,
+            error_to_answer(&binding(), &unexpected, &AnswerOptions::default()).status,
             500
         );
         let mut mapped = binding();

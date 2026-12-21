@@ -28,7 +28,7 @@ pub mod trace_context;
 mod tx;
 
 pub use context::{CallOptions, NodeContext, ResolvedConnections};
-pub use engine::{Engine, EngineBuilder, SubUndos};
+pub use engine::{Engine, EngineBuilder, MAX_WORKFLOW_DEPTH, SubUndos};
 pub use layers::{
     ConnectionInjectionLayer, IdempotencyLayer, JournalLayer, Next, RetryTimeoutLayer, SpanLayer,
     SqlCapabilityLayer, StepCall, StepLayer, StepOutcome, ValidationLayer,
