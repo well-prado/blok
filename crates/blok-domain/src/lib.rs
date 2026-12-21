@@ -19,6 +19,7 @@ pub mod property_gen;
 pub mod response;
 pub mod runtime;
 pub mod schema;
+pub mod schemas;
 pub mod shape;
 pub mod verify;
 
@@ -41,9 +42,7 @@ pub use expr::{
     eval_condition, parse_condition, parse_path, parse_template, read_path, render_json,
     render_string,
 };
-pub use http_guard::{
-    HttpIdempotency, HttpRateLimit, IDEMPOTENCY_TTL_MS, RateLimitBy, http_trigger_schema,
-};
+pub use http_guard::{HttpIdempotency, HttpRateLimit, IDEMPOTENCY_TTL_MS, RateLimitBy};
 pub use ids::{ErrorCode, Sha256Digest, StepName, UnitId};
 pub use ir::{
     Branch, CronTrigger, Entry, FailEntry, HttpMethod, HttpTrigger, McpTrigger, OrderedInputs,
@@ -71,6 +70,7 @@ pub use schema::{
     format_json_value, normalize_json_in_place, normalize_json_value, required_paths,
     validate_and_apply_defaults, validate_fields,
 };
+pub use schemas::http_trigger_schema;
 pub use shape::{ConnectionShape, FieldShape, NodeTypes, ObjectShape, Shape};
 pub use verify::{
     Finding, RULE_MONEY_GUARD, RULE_NO_UNDO, RULE_UNREACHABLE, RULE_WAIT_FOREVER, verify_workflows,
