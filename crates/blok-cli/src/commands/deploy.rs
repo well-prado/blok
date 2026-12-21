@@ -466,9 +466,10 @@ fn render_build_stages(plan: &ImagePlan) -> String {
 /// The packages of a language with locks (ADR 0042), downloaded from `locks/<lang>/` alone
 /// before the project is copied, so a change to the code reuses this layer. `blok.json` is always
 /// there, so the `COPY` never fails on a project without `locks/`; the stage's `blokctl build`
-/// then installs from the same cache.
+/// then installs from the same cache. Nothing for a backend with no `docker_install` (the JVM:
+/// the stage's `blokctl build` fetches the locked jars itself).
 fn packages_layer(lang: PolyLang) -> String {
-    let Some(backend) = deps::backend(lang) else {
+    let Some(backend) = deps::backend(lang).filter(|b| !b.docker_install().is_empty()) else {
         return String::new();
     };
     let slug = deps::locks_slug(lang);
