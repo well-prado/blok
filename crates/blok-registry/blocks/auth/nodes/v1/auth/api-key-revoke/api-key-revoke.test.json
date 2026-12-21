@@ -1,5 +1,13 @@
 {
   "node": "auth/api-key-revoke@1",
+  "generate": {
+    "description": "Property inputs: the seeded key and its owner, another user and an unknown key; revoking twice answers the same.",
+    "type": "object", "additionalProperties": false, "required": ["userId", "keyId"],
+    "properties": {
+      "userId": { "enum": ["usr_ana", "usr_bob"] },
+      "keyId": { "enum": ["key_live", "key_nope"] }
+    }
+  },
   "setup": [
     {
       "sql": "INSERT INTO blok_auth_api_keys (id, user_id, name, prefix, key_hash, scopes, created_at) VALUES ('key_live', 'usr_ana', 'key_live', 'bk_0123456789ab', '3b951a00b8ea5349a77dd1bfdedd12ccee093a72f2c4e62d8cfc337ab3b46dd7', '[\"deploy\"]', 1)"

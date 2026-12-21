@@ -1,5 +1,15 @@
 {
   "node": "ledger/release@1",
+  "generate": {
+    "description": "Property inputs: settle the holds the setup opens (and one that does not exist), so every outcome shows up, including replays.",
+    "type": "object", "additionalProperties": false, "required": ["holdId", "action"],
+    "properties": {
+      "holdId": { "enum": ["h-cap", "h-rel", "h-old", "h-part", "nope"] },
+      "action": { "enum": ["release", "capture"] },
+      "destination": { "enum": [null, "shop"] },
+      "amount": { "enum": [null, 1, 50, 100, 600, 601] }
+    }
+  },
   "setup": [
     { "sql": "INSERT INTO blok_ledger_transactions (id, idempotency_key, request_hash, created_at) VALUES ('t1', 'k1', 'x', '2026-01-01T00:00:00.000Z')" },
     { "sql": "INSERT INTO blok_ledger_entries (transaction_id, line, account, currency, amount, created_at) VALUES ('t1', 0, 'world', 'BRL', -1000, '2026-01-01T00:00:00.000Z'), ('t1', 1, 'wallet:ana', 'BRL', 1000, '2026-01-01T00:00:00.000Z')" },

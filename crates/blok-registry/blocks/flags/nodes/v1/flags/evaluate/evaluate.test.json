@@ -1,5 +1,31 @@
 {
   "node": "flags/evaluate@1",
+  "generate": {
+    "description": "Property inputs: the seeded keys (and one missing), a few subjects and teams, and flag previews whose rollout hits the edges 0 and 100 as often as the middle.",
+    "type": "object", "additionalProperties": false, "required": ["key", "subject"],
+    "properties": {
+      "key": { "enum": ["new-checkout", "off", "zero", "all", "ghost"] },
+      "subject": { "enum": ["usr_1", "usr_5", "usr_9", "usr_42"] },
+      "teams": { "type": "array", "maxItems": 2, "items": { "enum": ["team_beta", "team_x"] } },
+      "attributes": { "enum": [{}, { "plan": "pro" }, { "plan": "free" }] },
+      "flag": {
+        "type": "object", "additionalProperties": false, "required": ["enabled", "rollout"],
+        "properties": {
+          "enabled": { "type": "boolean" },
+          "value": { "enum": [true, "on"] },
+          "default": { "enum": [false, "off"] },
+          "rollout": { "enum": [0, 0.5, 50, 100] },
+          "rules": { "type": "array", "maxItems": 3, "items": {
+            "type": "object", "additionalProperties": false, "required": ["value"],
+            "properties": {
+              "subjects": { "type": "array", "maxItems": 2, "items": { "enum": ["usr_5", "usr_9"] } },
+              "teams": { "type": "array", "maxItems": 1, "items": { "enum": ["team_beta"] } },
+              "attributes": { "enum": [{ "plan": ["pro"] }] },
+              "value": { "enum": ["vip", true] } } } }
+        }
+      }
+    }
+  },
   "setup": [
     { "sql": "INSERT INTO blok_flags (key, enabled, value_json, default_json, rules_json, rollout_bp, created_at, updated_at) VALUES ('new-checkout', 1, 'true', 'false', '[{\"subjects\":[\"usr_5\"],\"value\":\"vip\"},{\"teams\":[\"team_beta\"],\"value\":\"beta\"},{\"attributes\":{\"plan\":[\"pro\",\"team\"]},\"value\":\"pro\"},{\"subjects\":[\"usr_5\"],\"value\":\"never\"}]', 5000, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')" },
     { "sql": "INSERT INTO blok_flags (key, enabled, value_json, default_json, rules_json, rollout_bp, created_at, updated_at) VALUES ('off', 0, 'true', 'false', '[{\"subjects\":[\"usr_1\"],\"value\":true}]', 10000, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')" },

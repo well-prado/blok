@@ -1,5 +1,17 @@
 {
   "node": "ledger/hold@1",
+  "generate": {
+    "description": "Property inputs: holds on the account the setup funds (1000), small amounts and a few floors, so holds both fit and run into the floor.",
+    "type": "object", "additionalProperties": false, "required": ["idempotencyKey", "account", "currency", "amount"],
+    "properties": {
+      "idempotencyKey": { "type": "string", "format": "uuid" },
+      "account": { "enum": ["wallet:ana"] },
+      "currency": { "enum": ["BRL"] },
+      "amount": { "enum": [1, 20, 75, 300] },
+      "floor": { "enum": [null, 0, -500] },
+      "ttlSeconds": { "enum": [null, 60] }
+    }
+  },
   "setup": [
     { "sql": "INSERT INTO blok_ledger_transactions (id, idempotency_key, request_hash, created_at) VALUES ('t1', 'k1', 'x', '2026-01-01T00:00:00.000Z')" },
     { "sql": "INSERT INTO blok_ledger_entries (transaction_id, line, account, currency, amount, created_at) VALUES ('t1', 0, 'world', 'BRL', -1000, '2026-01-01T00:00:00.000Z'), ('t1', 1, 'wallet:ana', 'BRL', 1000, '2026-01-01T00:00:00.000Z')" }

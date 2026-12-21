@@ -1,5 +1,15 @@
 {
   "node": "auth/issue-session@1",
+  "generate": {
+    "description": "Property inputs: the seeded users by id or e-mail (one with TOTP on), unknown ones, and createIfMissing both ways.",
+    "type": "object", "additionalProperties": false,
+    "properties": {
+      "userId": { "enum": ["usr_ana", "usr_dani", "usr_ghost"] },
+      "email": { "enum": ["ana@example.com", "ANA@example.com", "dani@example.com", "new@example.com"] },
+      "createIfMissing": { "type": "boolean" },
+      "totpCode": { "enum": [null, "000000"] }
+    }
+  },
   "setup": [
     {
       "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_ana', 'ana@example.com', 'scrypt$x$y', '{{ADAPTER}}', '2026-01-01T00:00:00Z')"

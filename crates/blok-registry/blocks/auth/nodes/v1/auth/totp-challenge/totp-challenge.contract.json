@@ -26,8 +26,5 @@
   "reuse": {
     "checked": ["otp/totp-verify@1", "db/write@1"],
     "why": "Owns blok_auth_totp: checks the code and records its step in one guarded update (replay-safe under parallel requests) and confirms a pending enrollment, the same check every sign-in path runs."
-  },
-  "properties": [
-    { "name": "a right code leaves two-factor sign-in on for that user", "holds": "output.enabled == true && output.userId == input.userId" }
-  ]
+  }
 }

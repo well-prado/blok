@@ -1,5 +1,15 @@
 {
   "node": "auth/api-key-create@1",
+  "generate": {
+    "description": "Property inputs: the seeded owner (and one unknown), short names, scopes that fit the pattern, with and without an expiry.",
+    "type": "object", "additionalProperties": false, "required": ["userId", "name"],
+    "properties": {
+      "userId": { "enum": ["usr_ana", "usr_ghost"] },
+      "name": { "type": "string", "minLength": 1, "maxLength": 20 },
+      "scopes": { "type": ["array", "null"], "maxItems": 3, "items": { "enum": ["deploy", "read:orders", "billing.write"] } },
+      "expiresInDays": { "type": ["integer", "null"], "minimum": 1, "maximum": 3650 }
+    }
+  },
   "setup": [
     { "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_ana', 'ana@example.com', '!', '{{ADAPTER}}', '2026-01-01T00:00:00Z')" }
   ],

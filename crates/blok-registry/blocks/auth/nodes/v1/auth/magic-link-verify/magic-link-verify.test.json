@@ -1,6 +1,12 @@
 {
   "node": "auth/magic-link-verify@1",
+  "generate": {
+    "description": "Property inputs: the seeded live links (each works once), the expired one, an unknown one and something that is not a token.",
+    "type": "object", "additionalProperties": false, "required": ["token"],
+    "properties": { "token": { "enum": ["ml_live", "ml_prop1", "ml_prop2", "ml_prop3", "ml_prop4", "ml_prop5", "ml_prop6", "ml_expired", "ml_unknown", "abc"] } }
+  },
   "setup": [
+    { "sql": "INSERT INTO blok_auth_magic_links (token_hash, email, expires_at, created_at) VALUES ('ad3452ef8719fb6da7949844ff614e88f29185139bc32ed7b67870af66ba045f', 'prop1@example.com', 4102444800, 1), ('d22ef833e9ad7756f0d38cd1806fcd41a20f1e12d3b94bce63e8f9a377943da1', 'prop2@example.com', 4102444800, 1), ('93050dc3d71b001a196b5f72af3d585efda74243815787bae2286653785136ce', 'prop3@example.com', 4102444800, 1), ('693e8e292627e98633733c575a76a384bd3051f5cb1bb03d7ad38e3c40b7173c', 'prop4@example.com', 4102444800, 1), ('a7d8f0dc610c91a9ce9e510741e4337adff949c7dc66ae0a1105939753946533', 'prop5@example.com', 4102444800, 1), ('394042a30a40406f1bb7487792b3952d8cc36ac479580d599a4c5e0f20617f61', 'prop6@example.com', 4102444800, 1)" },
     {
       "sql": "INSERT INTO blok_auth_magic_links (token_hash, email, expires_at, created_at) VALUES ('278c4f74a98986b67bf39db545b28173b3753bd4a9861baefa3c7cab729d2674', 'ana@example.com', 4102444800, 1)"
     },

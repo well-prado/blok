@@ -1,5 +1,13 @@
 {
   "node": "auth/totp-enroll@1",
+  "generate": {
+    "description": "Property inputs: a seeded user without TOTP (enrolling again replaces the pending secret), one with TOTP on and an unknown one, with and without an issuer.",
+    "type": "object", "additionalProperties": false, "required": ["userId"],
+    "properties": {
+      "userId": { "enum": ["usr_ana", "usr_dani", "usr_gone"] },
+      "issuer": { "type": "string", "maxLength": 20 }
+    }
+  },
   "setup": [
     { "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_ana', 'ana@example.com', '!', '{{ADAPTER}}', '2026-01-01T00:00:00Z')" },
     { "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_dani', 'dani@example.com', '!', '{{ADAPTER}}', '2026-01-01T00:00:00Z')" },
