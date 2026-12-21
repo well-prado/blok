@@ -20,7 +20,8 @@ What it serves:
 
 ## The provider app
 
-```bash
+```bash guide-test
+blokctl init id && cd id
 blokctl add block @blok/auth --db sql --with provider
 blokctl connection add oauth --name oauth --field issuer=https://id.example.com \
   --field secret="$(openssl rand -hex 32)"
@@ -43,12 +44,23 @@ invite-only app stays invite-only.
 
 Register each client app (the secret is shown once; only its SHA-256 is kept):
 
-```bash
+```bash guide-test
 blokctl run workflows/auth/oauth-client-add@1 --input \
   '{"name": "Forge", "clientId": "forge", "redirectUris": ["https://forge.example.com/auth/oidc/callback"],
     "postLogoutRedirectUris": ["https://forge.example.com/"]}'
 # a CLI: "public": true, "grantTypes": ["urn:ietf:params:oauth:grant-type:device_code", "refresh_token"]
 # on BLOK Cloud: blokctl cloud run <app> -- blokctl run workflows/auth/oauth-client-add@1 --input '..'
+```
+
+The provider then answers its discovery document and its public keys:
+
+```bash guide-test
+blokctl check && blokctl test
+blokctl dev --port 3000 > dev.log 2>&1 &
+curl -s --retry 30 --retry-all-errors --retry-delay 1 http://127.0.0.1:3000/health
+curl -fsS http://127.0.0.1:3000/.well-known/openid-configuration | jq -e '.issuer == "https://id.example.com"'
+curl -fsS http://127.0.0.1:3000/oauth/jwks.json | jq -e '.keys[0].alg == "ES256"'
+kill %1
 ```
 
 Redirect URIs match exactly, never by prefix; they are https, or http only on `localhost`.

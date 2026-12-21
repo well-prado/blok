@@ -69,7 +69,7 @@ call. Admission control and bounded queues belong to the host; readiness has
 
 ### Contract and version support
 
-The canonical WIT package is [`wit/blok-runtime/1.0/world.wit`](../../../../wit/blok-runtime/1.0/world.wit):
+The canonical WIT package is [`wit/blok-runtime/1.0/world.wit`](../../../../../wit/blok-runtime/1.0/world.wit):
 `blok:runtime@1.0.0`, world `blok-node`. WIT owns the typed envelope,
 structured error, logging, and mediated host imports. Arbitrary node data stays
 inside bounded JSON strings because node schemas are author-defined. Raw
