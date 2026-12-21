@@ -13,6 +13,7 @@ Every step runs on the server, in order.
 ```bash guide-test
 sudo apt-get update -qq
 sudo apt-get install -y -qq postgresql curl jq
+sudo systemctl enable --now postgresql
 sudo useradd --system --create-home --home-dir /srv/shop --shell /usr/sbin/nologin shop
 sudo -u postgres createuser shop
 sudo -u postgres createdb --owner shop shop
