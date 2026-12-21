@@ -861,24 +861,65 @@ pub struct StoredConnection {
     pub fields: BTreeMap<String, String>,
 }
 
+/// The user's home folder, where sealed connections keep their key (`~/.blok/keys/`).
+pub(crate) fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+}
+
+fn secrets_key(project_dir: &Path) -> Result<Option<[u8; 32]>, BlokError> {
+    let env = |name: &str| std::env::var(name).ok();
+    crate::sealed::find_key(project_dir, &env, home_dir().as_deref())
+}
+
 impl ConnectionSecretsFile {
     pub fn load_or_default(project_dir: &Path) -> Result<Self, BlokError> {
-        let path = project_dir.join(".blok/connections.secret.json");
-        if !path.exists() {
-            return Ok(Self::default());
-        }
-        let raw = std::fs::read_to_string(&path).map_err(|e| cli_io("read connections", &e))?;
-        serde_json::from_str(&raw).map_err(|e| {
-            BlokError::invalid_input(format!("Invalid connections.secret.json: {e}"), "cli.conn")
-        })
+        Ok(Self::load_sealed(project_dir)?.0)
     }
 
+    /// The file and whether it is sealed on disk (BLOK-7); a sealed file needs its key.
+    pub fn load_sealed(project_dir: &Path) -> Result<(Self, bool), BlokError> {
+        let path = project_dir.join(".blok/connections.secret.json");
+        if !path.exists() {
+            return Ok((Self::default(), false));
+        }
+        let invalid = |e: serde_json::Error| {
+            BlokError::invalid_input(format!("Invalid connections.secret.json: {e}"), "cli.conn")
+        };
+        let raw = std::fs::read_to_string(&path).map_err(|e| cli_io("read connections", &e))?;
+        let value: serde_json::Value = serde_json::from_str(&raw).map_err(invalid)?;
+        if !crate::sealed::is_sealed(&value) {
+            return serde_json::from_value(value)
+                .map(|f| (f, false))
+                .map_err(invalid);
+        }
+        let plain = crate::sealed::open(&value, secrets_key(project_dir)?.as_ref())?;
+        serde_json::from_str(&plain)
+            .map(|f| (f, true))
+            .map_err(invalid)
+    }
+
+    /// Writes the file, sealed when a key is set (`BLOK_SECRETS_KEY` or the project's key file).
     pub fn save(&self, project_dir: &Path) -> Result<PathBuf, BlokError> {
+        let key = secrets_key(project_dir)?;
+        self.save_with(project_dir, key.as_ref())
+    }
+
+    /// Writes the file, sealed under `key`, or plain without one.
+    pub fn save_with(
+        &self,
+        project_dir: &Path,
+        key: Option<&[u8; 32]>,
+    ) -> Result<PathBuf, BlokError> {
         let dir = project_dir.join(".blok");
         std::fs::create_dir_all(&dir).map_err(|e| cli_io("mkdir .blok", &e))?;
         let path = dir.join("connections.secret.json");
-        let text = serde_json::to_string_pretty(self)
+        let mut text = serde_json::to_string_pretty(self)
             .map_err(|e| BlokError::unexpected(e.to_string(), "cli.conn"))?;
+        if let Some(key) = key {
+            text = crate::sealed::seal(&text, key)?;
+        }
         std::fs::write(&path, format!("{text}\n")).map_err(|e| cli_io("write connections", &e))?;
         #[cfg(unix)]
         {

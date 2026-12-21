@@ -138,7 +138,7 @@ async fn a_sub_workflows_result_is_validated_against_the_steps_output() {
 }
 
 /// `d0` calls `d1`, which calls `d2`, ... down to `d<depth>`, which runs the echo node.
-fn chain(depth: u32) -> blok_engine::Engine {
+fn chain(depth: u32) -> Result<blok_engine::Engine, Vec<String>> {
     let mut builder = EngineBuilder::new().node(echo());
     for i in 0..=depth {
         let step = if i == depth {
@@ -151,11 +151,11 @@ fn chain(depth: u32) -> blok_engine::Engine {
         );
         builder = builder.workflow(format!("workflows/d{i}@1"), wf);
     }
-    builder.build().unwrap().0
+    builder.build().map(|(engine, _)| engine)
 }
 
 /// BLOK-53: 40 nested calls overflowed a tokio worker's 2 MiB stack and aborted the process. The
-/// deepest chain allowed runs; one more level fails its run with a declared error. On workers with
+/// deepest chain allowed runs; one more level is refused when the workflows load. On workers with
 /// `blokctl`'s 8 MiB stack: an unoptimized build takes several times the stack per level that a
 /// release build does (which ran 30 levels in 2 MiB).
 #[test]
@@ -171,7 +171,7 @@ fn a_chain_of_sub_workflows_runs_to_its_limit_and_fails_past_it() {
 
 async fn chain_to_the_limit() {
     let max = blok_engine::MAX_WORKFLOW_DEPTH;
-    let deepest = chain(max);
+    let deepest = chain(max).unwrap();
     let out = tokio::spawn(async move {
         deepest
             .call("workflows/d0@1", json!({ "body": { "n": 7 } }))
@@ -179,12 +179,10 @@ async fn chain_to_the_limit() {
     });
     assert_eq!(out.await.unwrap().unwrap()["n"], 7);
 
-    let too_deep = chain(max + 1);
-    let err = tokio::spawn(async move {
-        too_deep
-            .call("workflows/d0@1", json!({ "body": { "n": 7 } }))
-            .await
-    });
-    let err = err.await.unwrap().unwrap_err();
-    assert_eq!(err.code, "workflow_too_deep", "{err}");
+    // BLOK-172: one more level is refused before any run, naming the error a run would get.
+    let problems = chain(max + 1).err().unwrap_or_default();
+    assert!(
+        problems.iter().any(|p| p.contains("workflow_too_deep")),
+        "{problems:?}"
+    );
 }

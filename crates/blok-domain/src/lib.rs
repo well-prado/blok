@@ -32,8 +32,8 @@ pub use capability::{
     WasiComponentArtifact, WasiComponentLimits, WasiComponentManifestV1, WasiComponentWorld,
 };
 pub use checker::{
-    CheckResult, NodeShape, Recheck, ShapeParts, WorkflowShape, check_workflow, check_workflows,
-    recheck_workflows,
+    CheckResult, MAX_NESTED_WORKFLOW_CALLS, NodeShape, Recheck, ShapeParts, WorkflowShape,
+    check_workflow, check_workflows, recheck_workflows,
 };
 pub use contract::{
     AuthMode, AuthPolicy, ConnectionRequirement, DB_READ, NodeContract, NodeProof, NodeUses,

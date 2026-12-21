@@ -53,6 +53,8 @@ Options every command takes:
   - [`blokctl connection add`](#blokctl-connection-add): Store a connection in `.blok/connections.secret.json` (gitignored)
   - [`blokctl connection list`](#blokctl-connection-list): The stored connections, without their values
   - [`blokctl connection remove`](#blokctl-connection-remove): Delete a stored connection
+  - [`blokctl connection seal`](#blokctl-connection-seal): Seals `.blok/connections.secret.json` with a key kept out of the project (BLOK-7): `BLOK_SECRETS_KEY`, else a new key file in `~/.blok/keys/`. Later saves stay sealed
+  - [`blokctl connection unseal`](#blokctl-connection-unseal): Writes `.blok/connections.secret.json` back as plain JSON and forgets nothing else
 - [`blokctl test`](#blokctl-test): Run the tests each node carries beside its contract (`<name>.test.json`), in every language
 - [`blokctl prove`](#blokctl-prove): Check every proved node (contract "proof", ADR 0043): run its prover on its spec in a fresh folder, accept only theorems resting on the prover's own axioms, check its properties on the handler, and write the receipt to blok.lock
 - [`blokctl run`](#blokctl-run): Execute a node or workflow locally after verifying host runtime readiness
@@ -610,6 +612,22 @@ blokctl connection remove [OPTIONS] <NAME>
 | Argument | Description |
 | --- | --- |
 | `<NAME>` | The connection's name. |
+
+## blokctl connection seal
+
+Seals `.blok/connections.secret.json` with a key kept out of the project (BLOK-7): `BLOK_SECRETS_KEY`, else a new key file in `~/.blok/keys/`. Later saves stay sealed
+
+```text
+blokctl connection seal [OPTIONS]
+```
+
+## blokctl connection unseal
+
+Writes `.blok/connections.secret.json` back as plain JSON and forgets nothing else
+
+```text
+blokctl connection unseal [OPTIONS]
+```
 
 ## blokctl test
 

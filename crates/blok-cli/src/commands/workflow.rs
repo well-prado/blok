@@ -362,6 +362,39 @@ pub fn cmd_connection_list(project_dir: &Path) -> Result<String, BlokError> {
     Ok(out)
 }
 
+/// `blokctl connection seal`: seals the connections under `BLOK_SECRETS_KEY`, else under a key
+/// file it makes in `~/.blok/keys/` (BLOK-7).
+pub fn cmd_connection_seal(project_dir: &Path) -> Result<String, BlokError> {
+    let (file, _) = ConnectionSecretsFile::load_sealed(project_dir)?;
+    let home = crate::project::home_dir();
+    let env = |name: &str| std::env::var(name).ok();
+    let found = crate::sealed::find_key(project_dir, &env, home.as_deref())?;
+    let (key, from) = if let Some(key) = found {
+        (key, "the key already set".to_owned())
+    } else {
+        let key = crate::sealed::create_key(project_dir, home.as_deref())?;
+        let path = crate::sealed::key_path(project_dir, home.as_deref());
+        let at = path.map_or_else(String::new, |p| p.display().to_string());
+        let from = format!("a new key in {at} (back it up: without it the file cannot be read)");
+        (key, from)
+    };
+    let path = file.save_with(project_dir, Some(&key))?;
+    Ok(format!("Sealed {} with {from}.\n", path.display()))
+}
+
+/// `blokctl connection unseal`: writes the connections back as plain JSON.
+pub fn cmd_connection_unseal(project_dir: &Path) -> Result<String, BlokError> {
+    let (file, sealed) = ConnectionSecretsFile::load_sealed(project_dir)?;
+    if !sealed {
+        return Ok("The connections file is not sealed.\n".to_owned());
+    }
+    let path = file.save_with(project_dir, None)?;
+    Ok(format!(
+        "Wrote {} as plain JSON. Remove the key file or unset BLOK_SECRETS_KEY, or the next save seals it again.\n",
+        path.display()
+    ))
+}
+
 /// `blokctl connection remove <name>` — removes a saved connection alias.
 pub fn cmd_connection_remove(project_dir: &Path, name: &str) -> Result<String, BlokError> {
     let mut file = ConnectionSecretsFile::load_or_default(project_dir)?;

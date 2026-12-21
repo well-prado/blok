@@ -49,6 +49,21 @@ impl OutboundGuard {
         let ip: IpAddr = host.trim_matches(['[', ']']).parse().ok()?;
         is_internal(ip).then(|| refusal(host))
     }
+
+    /// Why `url` may not be sent to when its host name resolves, here, to an internal address
+    /// (any of them). For a call through a proxy, which resolves the name itself (BLOK-175): a
+    /// name this server cannot resolve is left to the proxy, which sits outside its network.
+    pub async fn refuse_by_dns(&self, url: &reqwest::Url) -> Option<String> {
+        let host = url.host_str()?;
+        if self.trusts(host) || host.trim_matches(['[', ']']).parse::<IpAddr>().is_ok() {
+            return None;
+        }
+        let found = tokio::net::lookup_host((host, 0)).await.ok()?;
+        found
+            .into_iter()
+            .any(|a| is_internal(a.ip()))
+            .then(|| refusal(host))
+    }
 }
 
 fn normal_host(host: &str) -> String {
@@ -192,6 +207,33 @@ mod tests {
         ] {
             assert!(!is_internal(ip(s)), "{s} should be public");
         }
+    }
+
+    /// BLOK-175: behind a proxy the guard resolves the name itself, so `localhost` (or a name an
+    /// attacker points at 127.0.0.1) is refused before the proxy ever sees it.
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn a_name_resolving_inside_is_refused_before_a_proxy_resolves_it() {
+        let guard = OutboundGuard::trusting(["http://api.localhost:8080"]);
+        let url = |s: &str| reqwest::Url::parse(s).unwrap();
+        assert!(
+            guard
+                .refuse_by_dns(&url("http://localhost:3000/"))
+                .await
+                .is_some()
+        );
+        assert!(
+            guard
+                .refuse_by_dns(&url("http://api.localhost:8080/x"))
+                .await
+                .is_none()
+        );
+        assert!(
+            guard
+                .refuse_by_dns(&url("http://does-not-resolve.invalid/"))
+                .await
+                .is_none()
+        );
     }
 
     #[test]

@@ -11,6 +11,31 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A refused SQL statement is not retried (BLOK-173).** A syntax error, an unknown column or
+  type (SQLSTATE 42), a value the database cannot read and other statement errors fail a durable
+  run at once; only a passing failure (connection lost or refused, pool timeout, deadlock or
+  serialization victim, SQLite busy or locked, SQLSTATE 08/40/53/57/58) is still retried.
+- **A busy database retries the step (BLOK-170).** A `ctx.sql` call that waited out the pool, lost
+  its connection or was a deadlock victim fails with `sql_busy`, which the host lets through as a
+  retryable error though no contract declares it, so a durable run retries the step instead of
+  failing it with an undeclared `sql_error`.
+- **`"retries": 0` means never retry (BLOK-179).** A node's contract `retries` of 0 fails the run
+  on its first retryable error; leaving `retries` out keeps the default of 5 attempts.
+- **`BLOK_RUN_LEASE_MS` (BLOK-177).** `serve`, `dev` and `run` take the lease a replica keeps on
+  its durable runs from it (3000 to 3600000 ms, default 30000), so another replica can resume the
+  runs of one killed with SIGKILL sooner.
+- **The outbound guard works behind a proxy (BLOK-175).** With `HTTP(S)_PROXY` or `ALL_PROXY` set,
+  the proxy resolves each name, so `serve` now resolves the host of every `http/request@1` call
+  itself first, refuses one that answers with an internal address, and follows redirects hop by
+  hop, checking each (credentials dropped when a hop changes host).
+- **A long `each` is linear again (BLOK-171).** A durable run looked up each item's step in its
+  deferred steps by scanning them all, so 50 000 items took 2.5 times longer per item than 5 000;
+  the lookup is now by key (`crates/blok-store-sql/tests/each_scale.rs`, `--ignored`).
+- **`blokctl check` refuses sub-workflow chains past 16 nested calls (BLOK-172)**, naming the
+  workflow where the chain goes past the limit, instead of the run failing later.
+
 ### Added
 
 - **Rows typed from the database** (BLOK-211/212, ADR 0046 as built). `blokctl check` applies the
@@ -32,6 +57,25 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **Guide: your own query builder through `ctx.sql`** (BLOK-213, `docs/guides/query-builders.md`):
   when a builder fits, how it renders text and parameters for `ctx.sql` and never connects, with a
   Kysely node and its test.
+- **Connections sealed at rest (BLOK-7).** `blokctl connection seal` encrypts
+  `.blok/connections.secret.json` with AES-256-GCM under `BLOK_SECRETS_KEY` (32 bytes, base64)
+  or a key file it makes in `~/.blok/keys/` (0600), outside the project; every later save stays
+  sealed and `dev`, `run`, `test` and `connection list` open it with that key. A sealed file
+  without its key fails to load and says where the key goes. `blokctl connection unseal` writes
+  it back as plain JSON.
+
+### Upgrade
+
+- A node contract with `"retries": 0` used to get 5 attempts; it now gets one. Remove the key to
+  keep the old behaviour. A handler that matched `sql_error` to catch a busy database matches
+  `sql_busy` too.
+
+### Internal
+
+- **Releases check the supply chain and ship an SBOM (BLOK-8).** The `Rust Core Release` workflow
+  runs `cargo deny check advisories bans licenses sources` before any build, so a known
+  vulnerable dependency stops the release, and publishes CycloneDX SBOMs (`blok-cli.cdx.json`,
+  `blok-napi.cdx.json`, `blok-pyo3.cdx.json`) with the binaries.
 
 ## [3.0.0-beta.11] — 2026-12-21
 

@@ -30,7 +30,7 @@ pub fn object(fields: Vec<(&str, JsonSchema, bool)>) -> JsonSchema {
     JsonSchema::object(properties, required).closed()
 }
 
-pub fn contract<N: Node>(errors: &[&str], effects: &[&str], retries: u32) -> NodeContract {
+pub fn contract<N: Node>(errors: &[&str], effects: &[&str], retries: Option<u32>) -> NodeContract {
     let mut contract = NodeContract::new(
         N::ID,
         <N::Input as crate::Shape>::schema(),
