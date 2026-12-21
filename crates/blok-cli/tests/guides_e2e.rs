@@ -197,7 +197,7 @@ fn run_guide(name: &str) {
         .process_group(0)
         .spawn()
         .unwrap();
-    let pgid = child.id().to_string();
+    let pgid = child.id();
     let deadline = Instant::now() + GUIDE_TIMEOUT;
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
@@ -208,10 +208,13 @@ fn run_guide(name: &str) {
         }
         std::thread::sleep(Duration::from_millis(100));
     };
-    // Whatever the guide left running (a server it backgrounded, its workers) goes too.
-    let _ = Command::new("kill")
-        .args(["-TERM", &format!("-{pgid}")])
-        .status();
+    // Whatever the guide left running (a server it backgrounded, its workers) goes too: the
+    // guide's own process group, named after `--` so `kill` never reads it as a signal.
+    if pgid > 1 {
+        let _ = Command::new("kill")
+            .args(["-s", "TERM", "--", &format!("-{pgid}")])
+            .status();
+    }
     let _ = child.wait();
     let output = std::fs::read_to_string(&log_path).unwrap_or_default();
     match status {
