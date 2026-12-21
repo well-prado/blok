@@ -1,0 +1,33 @@
+[package]
+name = "blok-router"
+description = "BLOK edge router: reverse proxy by Host with WebSocket and streamed (SSE) bodies over an atomically swapped route table (Ring 3, ADR 0021 piece 1)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The route table is read on every request and replaced whole (P1-7 file watch, P1-3 SNI resolver).
+arc-swap = "1"
+bytes.workspace = true
+http.workspace = true
+http-body-util = "0.1.5"
+hyper = { version = "1.13", features = ["client", "server", "http1", "http2"] }
+hyper-util = { version = "0.1.22", features = ["client-legacy", "server-auto", "http1", "http2", "tokio"] }
+# TLS termination (P1-3): the ring provider, as reqwest already builds rustls in this workspace.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+thiserror.workspace = true
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio = { workspace = true, features = ["net"] }
+tracing.workspace = true
+# Certificate checks before a certificate enters the SNI table: names, validity, EKU, chain.
+webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["ring", "std"] }
+
+[dev-dependencies]
+futures.workspace = true
+tokio-tungstenite = "0.24"
+# In-test certificates: Ed25519 keys and signatures for the X.509 the tests encode by hand.
+ring.workspace = true
