@@ -338,7 +338,7 @@ fn the_edge_schemas_accept_the_documented_files_and_refuse_a_misspelled_key() {
     assert_eq!(check(&edge, &file), Vec::<String>::new());
     let mut bad = file.clone();
     bad["routes"][0]["upstream"] = json!(["x:1"]);
-    assert!(!check(&edge, &bad).is_empty());
+    assert_ne!(check(&edge, &bad).len(), 0);
     let manifest = json!({
         "name": "shop", "version": "0.1.0",
         "edge": { "domains": ["shop.example.com"], "httpsPort": 8443, "httpPort": 8080,
@@ -349,5 +349,5 @@ fn the_edge_schemas_accept_the_documented_files_and_refuse_a_misspelled_key() {
     assert_eq!(check(&blok_json_v1(), &manifest), Vec::<String>::new());
     let mut bad = manifest.clone();
     bad["edge"]["domain"] = json!(["x"]);
-    assert!(!check(&blok_json_v1(), &bad).is_empty());
+    assert_ne!(check(&blok_json_v1(), &bad).len(), 0);
 }
