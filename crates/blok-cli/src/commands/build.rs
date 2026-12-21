@@ -130,9 +130,8 @@ fn export_prebuilt(project_dir: &Path, langs: &[PolyLang], out: &Path) -> Result
             continue;
         }
         for (src, dst) in worker_roots(*lang, &from, &to)? {
-            // Ruby and PHP have run-time files only when their handlers declare packages.
             for rel in lang.runtime_files() {
-                if src.join(rel).exists() || !matches!(lang, PolyLang::Ruby | PolyLang::Php) {
+                if src.join(rel).exists() || !lang.may_lack(rel) {
                     copy_tree(&src.join(rel), &dst.join(rel))?;
                 }
             }
@@ -313,5 +312,32 @@ mod tests {
             "abc"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_jvm_worker_without_packages_is_exported_without_its_jars() {
+        for (lang, files) in [
+            (PolyLang::Java, &["classes/BlokWorker.class"][..]),
+            (
+                PolyLang::Kotlin,
+                &["classes/BlokWorker.class", "handlers.jar"][..],
+            ),
+        ] {
+            let dir = project(&format!("no-jars-{}", lang.slug()));
+            let build = poly_build_dir(&dir, lang).join("gen-abc");
+            std::fs::create_dir_all(build.join("classes")).unwrap();
+            for rel in [".blok-hash", "registry.tsv"].iter().chain(files) {
+                std::fs::write(build.join(rel), "x").unwrap();
+            }
+            let out = dir.join("dist");
+            export_prebuilt(&dir, &[lang], &out).unwrap();
+            let copied = poly_build_dir(&out, lang).join("gen-abc");
+            assert!(copied.join("classes/BlokWorker.class").is_file());
+            assert!(!copied.join("deps").exists());
+            // Anything else missing is still an error, never an image that cannot start.
+            std::fs::remove_file(build.join("registry.tsv")).unwrap();
+            assert!(export_prebuilt(&dir, &[lang], &out).is_err());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

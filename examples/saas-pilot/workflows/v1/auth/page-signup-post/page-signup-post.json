@@ -1,0 +1,74 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "PageAuthSignupPost",
+  "description": "Creates an account from the sign-up form and signs it in: the session goes in the blok_session cookie (blueprint saas).",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "body": {
+        "properties": {
+          "email": {
+            "format": "email",
+            "type": "string"
+          },
+          "password": {
+            "minLength": 8,
+            "type": "string"
+          },
+          "totpCode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "email",
+          "password"
+        ],
+        "type": "object"
+      },
+      "errors": {
+        "invalid_credentials": 422
+      },
+      "method": "POST",
+      "path": "/signup",
+      "rateLimit": {
+        "by": "ip",
+        "limit": 10,
+        "per": "1m"
+      }
+    }
+  },
+  "steps": [
+    {
+      "connect": {
+        "jwt": "jwt"
+      },
+      "inputs": {
+        "allowSignup": true,
+        "email": "${request.body.email}",
+        "password": "${request.body.password}"
+      },
+      "name": "session",
+      "node": "auth/verify-credentials@1",
+      "onError": [
+        {
+          "fail": "invalid_credentials",
+          "field": "email",
+          "if": "${error.code} == 'invalid_credentials'",
+          "message": "This email is taken, or the password does not match it."
+        }
+      ]
+    }
+  ],
+  "response": {
+    "cookies": {
+      "blok_session": {
+        "maxAge": 900,
+        "value": "${session.token}"
+      }
+    },
+    "redirect": "/app/projects"
+  }
+}

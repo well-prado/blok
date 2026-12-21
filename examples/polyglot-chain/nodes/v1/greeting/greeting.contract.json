@@ -1,0 +1,40 @@
+{
+  "id": "order/greeting@1",
+  "description": "Thanks the customer by first name.",
+  "input": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "customer",
+      "points"
+    ],
+    "properties": {
+      "customer": {
+        "type": "string"
+      },
+      "points": {
+        "type": "integer"
+      }
+    }
+  },
+  "output": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "text"
+    ],
+    "properties": {
+      "text": {
+        "type": "string"
+      }
+    }
+  },
+  "reuse": {
+    "checked": [
+      "data/map@1",
+      "money/format@1",
+      "text/template@1"
+    ],
+    "why": "This example shows a step written in Elixir; the standard library would do much of the arithmetic and text."
+  }
+}

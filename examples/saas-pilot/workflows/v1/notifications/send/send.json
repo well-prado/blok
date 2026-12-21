@@ -1,0 +1,14 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "NotificationsSend",
+  "description": "Sends a notification (sql).",
+  "version": "1.0.0",
+  "trigger": { "http": { "method": "POST", "path": "/notifications/send", "status": 202, "errors": { "invalid_input": 400 }, "auth": { "mode": "required", "roles": ["admin"] } } },
+  "steps": [
+    {
+      "name": "send",
+      "node": "notifications/dispatch@1",
+      "inputs": { "recipient": "${request.body.recipient}", "message": "${request.body.message}" }
+    }
+  ]
+}

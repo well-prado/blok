@@ -83,38 +83,41 @@ job's run is journaled so a retry replays it), the trace and the acknowledgement
 BENCH_PG=postgres://user@127.0.0.1:5432 BENCH_RATE=1000 scripts/bench/serve_queue_bench.sh
 ```
 
-Same machine (4 vCPU), Postgres 16 (`fsync` and `synchronous_commit` on), 10,000 messages of 256
-bytes from 4 producers, a fresh database per run with a 2,000-message warm-up and an `ANALYZE`
-first, two runs per row. RabbitMQ is not installed on this machine (no `rabbitmq-server`, no image
-pulled), so its column repeats the numbers measured earlier the same day (tables above). The
-in-process ("library") column was run again in this session at 1,000 and 2,000 msg/s and flood
-(500 msg/s is from the table above); it is close to the earlier runs, a little slower at 1,000.
+A 4-vCPU cloud container, Postgres 16 (`fsync` and `synchronous_commit` on), RabbitMQ 4 in docker
+on the host network, 10,000 messages of 256 bytes from 4 producers, a fresh database per run with a
+2,000-message warm-up and an `ANALYZE` first. Default settings (`BLOK_DB_POOL_MAX=10`). Three runs
+of `serve` and two of RabbitMQ per rate, one system at a time:
 
-| Rate (msg/s) | RabbitMQ p99 (ms) | Library p99 (ms) | `serve`, `BLOK_DB_POOL_MAX=10` (default): msg/s, p50 / p99 (ms) | `serve`, `BLOK_DB_POOL_MAX=32`: msg/s, p50 / p99 (ms) |
-|---|---|---|---|---|
-| 500 | 3.6–4.0 | 4.5–4.7 | 500, 2.3–2.4 / 6.4–7.2 | 500, 2.1–2.2 / 5.3–5.9 |
-| 1,000 | 3.2–3.4 | 6.4–6.8 | 833–858 (falls behind), 750–920 / 1,680–1,970 | 1,000, 2.7–3.1 / 8.9–10.8 |
-| 2,000 | 3.6–3.8 | 7.5–10.8 | 871–907 (falls behind), seconds | 1,284–1,425 (falls behind), seconds |
-| flood | 3.5–3.8 (2,316–2,430 msg/s) | 17–19 (2,564–2,610 msg/s) | 846–855 msg/s | 1,445–1,497 msg/s |
+| Rate (msg/s) | RabbitMQ: msg/s, p50 / p99 (ms) | `serve`: msg/s, p50 / p99 (ms) | `serve` before this change |
+|---|---|---|---|
+| 500 | 500, 1.5–1.6 / 3.4–3.8 | 500, 1.4–1.6 / 3.3–5.2 | 500, 2.0 / 4.5 |
+| 1,000 | 1,000, 1.3–1.4 / 2.6–2.9 | 1,000, 1.4–1.5 / 3.4–8.8 | 1,000, 3.4–4.3 / 32 |
+| 2,000 | 2,000, 1.1 / 2.4–2.7 | 2,000, 2.1–2.3 / 7.9–20 | about 1,000 (falls behind), seconds |
+| flood | 3,590–3,650 | 2,510–2,580 | 810–990 |
 
-- **Throughput: fails by default, passes when tuned.** With the default pool, `serve` reaches
-  about 850 msg/s, 35% to 37% of RabbitMQ, under the 50% bar. With `BLOK_DB_POOL_MAX=32` it reaches
-  about 1,450 to 1,500 msg/s, 60% to 65%.
-- **p99 at a fixed rate: passes at 500 msg/s only.** 1.3× to 2.0× RabbitMQ's at 500 msg/s (the
-  default pool is at the edge), 2.6× to 3.4× at 1,000 msg/s with the larger pool, and `serve`
-  cannot keep up with 2,000 msg/s on this machine.
-- **Why the default pool caps it:** `serve` gives BLOK's own statements (claims, journal,
-  acknowledgements) a pool of a quarter of `BLOK_DB_POOL_MAX`, 2 connections by default (1 on BLOK
-  Cloud, where it is 4). A queue running 8 jobs at once queues their 5 statements each on those 2
-  connections. With 8 connections (`BLOK_DB_POOL_MAX=32`) the queue keeps up with 1,000 msg/s.
-- **Why `serve` stays below the library even with more connections:** each job commits 4
-  durable writes on the consumer side (claim, run row, step, acknowledgement) where the library
-  commits 2, and `BLOK_DB_POOL_MAX=128` (32 connections of its own) with `concurrency: 32`
-  measured the same 1,400 msg/s, so neither
-  the pool nor the queue's concurrency is the limit there. Postgres was not CPU-bound (about 60%
-  idle); its sessions waited mostly on WAL writes and flushes.
-- **The wake-up works:** at 500 msg/s the median is 2.1 to 2.4 ms with the 1 s poll as the only
-  fallback, so `NOTIFY blok_wake` is what wakes the workers.
+- **Throughput: passes by default.** `serve` reaches 69% to 72% of RabbitMQ on default
+  settings, over the 50% bar. It was under 30% before.
+- **p99 at a fixed rate: passes at 500 msg/s, not reliably at 1,000, fails at 2,000.** At most 1.5×
+  RabbitMQ's at 500 msg/s. At 1,000 the three runs gave 1.2× to 3.4× (four earlier runs of the same build gave
+  3.0, 4.9, 7.5 and 21.7 ms). At 2,000 it is 3× to 9×, though `serve` now keeps up with the rate.
+
+What changed (CLOUD-5):
+
+- **BLOK's own pool grows with the workers.** It was a quarter of `BLOK_DB_POOL_MAX` (2 connections by
+  default), so 8 jobs queued their statements on 2 connections. Under `--workers` it now has one connection per
+  job the queues run at a time and per stream partition, plus one for the run claimer, never more
+  than `BLOK_DB_POOL_MAX`.
+- **One disk flush per job instead of four.** The claim, the start of the job's run and the
+  acknowledgement commit with `synchronous_commit = off`. The commits that matter still wait for the disk: the
+  record that a step with effects started, a step's result and the end of the run. Postgres writes its
+  log in order, so each of those flushes everything before it. A crash of Postgres can
+  lose only the last instant of the other three: the job is delivered again, and a run that had finished
+  replays its result instead of running its steps again. `resilience_queue_kill` crashes Postgres four times under 300
+  jobs and checks that none is lost or charged twice.
+- **A new `blok_dispatch` gets its statistics within 5 seconds** of holding rows. Without any,
+  Postgres sorts the whole backlog on every claim: a burst on a fresh database ran at about 100 jobs per second
+  until autovacuum reached the table, and at about 2,000 per second from the `ANALYZE` on. This applies to
+  queues with `deadLetter`.
 
 What was tried and left out:
 
@@ -126,20 +129,9 @@ What was tried and left out:
 - **Deleting acknowledged rows** would make the same id queue again: `queue/enqueue@1` relies on
   the `completed` row to queue an id once. The ranked index already leaves completed rows out
   (`WHERE status <> 'completed'`), so they do not slow the claim.
-- **A fresh table's plan:** on a database whose `blok_dispatch` has no statistics yet (the first
-  minute, before autovacuum's first `ANALYZE`), Postgres sorts the whole backlog on every claim
-  instead of reading `blok_dispatch_ranked` in order, and a burst then takes seconds. With any
-  statistics, even taken while the queue was empty of pending rows, the claim reads the index in
-  order. The runs above warm up and `ANALYZE` first so they measure the steady state.
 
 ## Next steps toward the bars
 
-1. Size BLOK's own pool by the queues it serves (at least each queue's `concurrency` plus the run
-   claimer), not a quarter of `BLOK_DB_POOL_MAX`; on BLOK Cloud that needs the Postgres connection
-   budget per replica checked first.
-2. Cut the durable writes per job: journal a job's run only when its workflow is durable
-   (a `data/map@1` job needs no replay), or write the run row and its acknowledgement in one
-   transaction.
-3. `ANALYZE blok_dispatch` once a fresh table has a backlog, or plan the claim so it does not
-   depend on statistics.
-4. Run again on separate machines for the servers and the clients, then publish that table.
+1. The p99 at 1,000 msg/s and up: find what stalls the slowest jobs (checkpoints and autovacuum share
+   the disk here).
+2. Run again on separate machines for the servers and the clients, then publish that table.

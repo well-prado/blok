@@ -2,6 +2,8 @@
 //! locked rows, retries with backoff, and dead letters in `blok_dispatch_dead`. Only a queue whose
 //! trigger sets `deadLetter` uses it; every other queue keeps the FIFO claim of `dispatch.rs`.
 
+use std::sync::atomic::Ordering;
+
 use blok_domain::BlokError;
 use blok_engine::{DeadLetter, DeadReason, DispatchItem, QueueStats};
 use serde_json::Value;
@@ -49,7 +51,8 @@ pub(crate) async fn claim(
              SET status = 'claimed', claimed_by = $3, lease_until_ms = $4, attempts = attempts + 1
              WHERE id = (SELECT id FROM blok_dispatch WHERE {READY} {ORDER}
                          FOR UPDATE SKIP LOCKED LIMIT 1)
-             RETURNING {COLUMNS}"
+             RETURNING {COLUMNS}, {}",
+            store.no_flush()
         );
         let row = sqlx::query(AssertSqlSafe(sql))
             .bind(queue)
@@ -152,6 +155,9 @@ pub(crate) async fn dead_letter(
 }
 
 pub(crate) async fn expire(store: &SqlStore, queue: &str, now_ms: u64) -> Result<u64, BlokError> {
+    if store.is_postgres && !store.dispatch_analyzed.load(Ordering::Relaxed) {
+        analyze_new_table(store).await?;
+    }
     let filter = "queue = $1 AND status = 'pending' AND expires_at_ms <= CAST($2 AS BIGINT)";
     let now = now_ms.to_string();
     move_to_dead(
@@ -162,6 +168,35 @@ pub(crate) async fn expire(store: &SqlStore, queue: &str, now_ms: u64) -> Result
         now_ms,
     )
     .await
+}
+
+/// Gives `blok_dispatch` its first statistics as soon as it holds rows. Without any, Postgres sorts
+/// the whole backlog on every claim instead of reading `blok_dispatch_ranked` in order, until
+/// autovacuum gets to the table (a minute or more).
+async fn analyze_new_table(store: &SqlStore) -> Result<(), BlokError> {
+    let err = |e: sqlx::Error| map_sql_err("dispatch.analyze", &e);
+    let mut conn = store.conn().await?;
+    let row = sqlx::query(
+        "SELECT EXISTS (SELECT 1 FROM pg_stats WHERE schemaname = ANY (current_schemas(false))
+                          AND tablename = 'blok_dispatch') AS known,
+                EXISTS (SELECT 1 FROM blok_dispatch) AS filled",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(err)?;
+    let known: bool = row.try_get("known").map_err(err)?;
+    let filled: bool = row.try_get("filled").map_err(err)?;
+    if !known && !filled {
+        return Ok(());
+    }
+    // Once per process, whoever wins: a role that may not analyze gets a warning, not an error.
+    if !store.dispatch_analyzed.swap(true, Ordering::Relaxed) && !known {
+        sqlx::query("ANALYZE blok_dispatch")
+            .execute(&mut *conn)
+            .await
+            .map_err(err)?;
+    }
+    Ok(())
 }
 
 /// Moves the rows `filter` picks (over `$1`, `$2`) to the dead letters and deletes them, in one

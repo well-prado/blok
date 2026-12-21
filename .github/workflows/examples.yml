@@ -1,0 +1,60 @@
+name: Examples
+
+# The apps in examples/, checked, tested and started with their one command, on the blokctl of this
+# commit (BLOK-5).
+on:
+  push:
+    branches: [main]
+    paths: ["crates/**", "Cargo.lock", "examples/**", ".github/workflows/examples.yml"]
+  pull_request:
+    paths: ["crates/blok-cli/**", "crates/blok-triggers/**", "crates/blok-registry/**", "examples/**", ".github/workflows/examples.yml"]
+
+concurrency:
+  group: examples-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  blokctl:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p blok-cli --bin blokctl
+        env: { CARGO_PROFILE_DEV_DEBUG: "0", CARGO_INCREMENTAL: "0" }
+      - uses: actions/upload-artifact@v4
+        with: { name: blokctl, path: target/debug/blokctl, retention-days: 1 }
+  example:
+    name: ${{ matrix.app }}
+    needs: blokctl
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [taskhub, saas-pilot, polyglot-chain]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: blokctl, path: /tmp/blokctl }
+      - run: sudo install -m 755 /tmp/blokctl/blokctl /usr/local/bin/blokctl
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: oven-sh/setup-bun@v2
+      # polyglot-chain's own tests run with the machine's compilers; the image below has its own.
+      - if: matrix.app == 'polyglot-chain'
+        uses: dart-lang/setup-dart@v1
+      - if: matrix.app == 'polyglot-chain'
+        uses: erlef/setup-beam@v1
+        with: { otp-version: "28", elixir-version: "1.19" }
+      - run: blokctl check && blokctl test
+        working-directory: examples/${{ matrix.app }}
+      - name: blokctl image of this commit
+        run: |
+          printf 'FROM scratch\nCOPY --chmod=755 blokctl /usr/local/bin/blokctl\n' > /tmp/blokctl/Dockerfile
+          docker build -q -t blokctl:commit /tmp/blokctl
+      - run: BLOKCTL_IMAGE=blokctl:commit ./examples/smoke.sh ${{ matrix.app }}

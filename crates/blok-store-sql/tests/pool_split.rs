@@ -52,3 +52,22 @@ async fn the_journal_answers_while_slow_steps_hold_every_node_connection() {
     // The nodes keep every connection the setting gives; BLOK's own pool adds a quarter (one here).
     assert_eq!(store.pool_stats().unwrap().max, max + 1);
 }
+
+/// CLOUD-5: with workers BLOK's own pool grows to a connection per slot, never past the setting.
+#[tokio::test]
+async fn workers_raise_blok_s_own_pool_up_to_the_setting() {
+    let Ok(dsn) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    for (max, workers, own) in [(10, 0, 2), (10, 3, 3), (10, 50, 10), (4, 9, 4), (1, 9, 1)] {
+        let store = SqlStore::connect_for_workers(&dsn, max, workers)
+            .await
+            .unwrap();
+        assert_eq!(
+            store.pool_stats().unwrap().max,
+            max + own,
+            "BLOK_DB_POOL_MAX={max}, {workers} worker slots"
+        );
+        store.close().await;
+    }
+}

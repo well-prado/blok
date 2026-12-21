@@ -1,0 +1,28 @@
+{
+  "node": "order/tax@1",
+  "cases": [
+    {
+      "name": "São Paulo",
+      "input": {
+        "state": "SP",
+        "amountCents": 10000
+      },
+      "expect": {
+        "output": {
+          "cents": 1800,
+          "totalCents": 11800
+        }
+      }
+    },
+    {
+      "name": "an unknown state",
+      "input": {
+        "state": "XX",
+        "amountCents": 10000
+      },
+      "expect": {
+        "error": "unknown_state"
+      }
+    }
+  ]
+}

@@ -20,6 +20,13 @@ impl RunJournal for SqlStore {
     async fn start_run(&self, record: &RunRecord) -> Result<RunLease, BlokError> {
         // A resumed run takes the lease unless a live holder has it (the claim that resumed it).
         let free = "(blok_runs.lease_until_ms IS NULL OR blok_runs.lease_until_ms <= EXCLUDED.updated_at_ms)";
+        // A run its caller retries (a queue job, a stream record: no claim of its own) is started
+        // again by the next delivery, so its row need not reach the disk before its first step.
+        let flush = if record.lease.next_at_ms.is_none() {
+            self.no_flush()
+        } else {
+            "NULL"
+        };
         let suffix = "ON CONFLICT (run_id) DO UPDATE SET
                 plan_hash = COALESCE(blok_runs.plan_hash, EXCLUDED.plan_hash),
                 status = CASE WHEN blok_runs.status = 'unwinding' THEN 'unwinding'
@@ -34,8 +41,9 @@ impl RunJournal for SqlStore {
                 lease_until_ms = CASE WHEN {FREE} THEN EXCLUDED.lease_until_ms
                     ELSE blok_runs.lease_until_ms END,
                 next_at_ms = CASE WHEN {FREE} THEN EXCLUDED.next_at_ms ELSE blok_runs.next_at_ms END
-             RETURNING owner, generation, attempt, lease_until_ms, next_at_ms"
-            .replace("{FREE}", free);
+             RETURNING owner, generation, attempt, lease_until_ms, next_at_ms, {FLUSH}"
+            .replace("{FREE}", free)
+            .replace("{FLUSH}", flush);
         let row = self.insert_run(record, &suffix).await?;
         let row =
             row.ok_or_else(|| BlokError::unexpected("start_run wrote no row", "store.sql"))?;
