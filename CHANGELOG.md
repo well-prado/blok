@@ -38,6 +38,26 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **`ctx.kv`: a key-value store with TTL, atomic counters and publish (CLOUD-17, ADR 0050 in the
+  BLOK Cloud repository).** A node that declares `"effects": ["kv"]` (`["kv.read"]`: `get` only,
+  and its runs need no journal) gets `ctx.kv` in Node.js, Bun and Python handlers: `get(key,
+  { fresh })`, `set(key, value, { ttlMs })`, `del(key)`, `incr(key, by, { ttlMs })` (atomic; the
+  TTL starts with the counter, a fixed window) and `publish(channel, payload)` (Python
+  `ctx["kv"].get/set/delete/incr/publish`, `ttl_ms=`). It goes over the same worker call frame as
+  `ctx.sql` (`{"call": "kv", "op": ..}`), so the database credential stays in the host. Values
+  (JSON, up to 64 KiB) live in the project database's new `blok_kv` table (host migration 15):
+  Postgres under `serve`, `.blok/dev.sqlite` in `dev`, so every replica and restart sees them, and
+  a write is answered after its commit. Each process caches what `get` read
+  (`BLOK_KV_CACHE_ENTRIES`, default 10,000); on Postgres every write sends `NOTIFY blok_kv` in its
+  own statement and every replica `LISTEN`s and drops the key, and a replica that loses `LISTEN`
+  reads the table until it is back. Counters never come from the cache. `publish` reaches the
+  realtime subscribers of `/ws/<channel>` and `/sse/<channel>` on every replica (at most once,
+  stored nowhere). Expired keys are swept every minute. `blokctl check` refuses a JS, TS or Python
+  handler that calls `ctx.kv` without the effect, and `.blok/node.d.ts` types `ctx.kv`.
+  Benchmark against Redis in `docs/benchmarks/kv.md` (`scripts/bench/kv_bench.sh`): from a
+  Node.js handler, p99 `get` 0.15 to 0.19 ms from the cache and 0.6 to 0.9 ms from the Postgres
+  table, `set` 1.2 to 1.3 ms on Postgres with `synchronous_commit` on (the 1 ms bar is missed
+  there) and 0.31 ms on SQLite; Redis 0.07 to 0.08 ms.
 - **Dashboards in Studio, without Grafana (CLOUD-12).** `blokctl obs add dashboards --backend blok`
   writes the BLOK overview as `dashboards/blok-overview.json` (the same 16 panels as the Grafana
   one, which stays the default), and Studio draws every `dashboards/*.json` of the app: time

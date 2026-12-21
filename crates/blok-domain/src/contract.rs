@@ -159,11 +159,17 @@ const fn default_true() -> bool {
 /// The effect of a node that reads the project database and never writes it: its `ctx.sql` runs
 /// read-only, so running it again changes nothing, and a run that only reads needs no journal.
 pub const DB_READ: &str = "db.read";
+/// The effect of a node that reads the host's key-value store and never writes it (`ctx.kv` with
+/// `get` only, ADR 0050): like `db.read`, it changes nothing.
+pub const KV_READ: &str = "kv.read";
 
 impl NodeContract {
-    /// Whether running this node can change something outside its output: any effect but `db.read`.
+    /// Whether running this node can change something outside its output: any effect but
+    /// `db.read` and `kv.read`.
     pub fn changes_state(&self) -> bool {
-        self.effects.iter().any(|effect| effect != DB_READ)
+        self.effects
+            .iter()
+            .any(|effect| effect != DB_READ && effect != KV_READ)
     }
 
     /// Creates a minimal implemented node contract with sensible defaults.
@@ -290,7 +296,7 @@ pub struct Span {
 mod tests {
     use std::collections::BTreeMap;
 
-    use super::{DB_READ, JsonSchema, NodeContract};
+    use super::{DB_READ, JsonSchema, KV_READ, NodeContract};
 
     #[test]
     fn only_db_read_leaves_state_unchanged() {
@@ -302,6 +308,8 @@ mod tests {
         };
         assert!(!changes(&[]));
         assert!(!changes(&[DB_READ]));
+        assert!(!changes(&[DB_READ, KV_READ]));
+        assert!(changes(&["kv"]));
         assert!(changes(&["db"]));
         assert!(changes(&[DB_READ, "http"]));
     }

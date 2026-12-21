@@ -56,6 +56,7 @@ pub struct EngineBuilder {
     idempotency: Option<(Arc<dyn IdempotencyStore>, Option<u64>)>,
     trace_store: Option<Arc<dyn TraceStore>>,
     sql: Option<Arc<dyn SqlGateway>>,
+    kv: Option<Arc<dyn crate::kv::KvStore>>,
     queries: BTreeMap<String, String>,
     templates: BTreeMap<String, String>,
     http: Option<Arc<dyn HttpClient>>,
@@ -97,6 +98,7 @@ impl EngineBuilder {
             idempotency: None,
             trace_store: None,
             sql: None,
+            kv: None,
             queries: BTreeMap::new(),
             templates: BTreeMap::new(),
             http: None,
@@ -196,6 +198,13 @@ impl EngineBuilder {
     /// `transaction` block's journal writes commit with its database writes (ADR 0027).
     pub fn sql(mut self, gateway: Arc<dyn SqlGateway>) -> Self {
         self.sql = Some(gateway);
+        self
+    }
+
+    /// Lends the host's key-value store to nodes that declare `effects: ["kv"]` (`ctx.kv`;
+    /// `["kv.read"]` for `get` only; ADR 0050).
+    pub fn kv(mut self, store: Arc<dyn crate::kv::KvStore>) -> Self {
+        self.kv = Some(store);
         self
     }
 
@@ -316,6 +325,11 @@ impl EngineBuilder {
         if let Some(gateway) = &self.sql {
             layers.push(Arc::new(SqlCapabilityLayer::new(Arc::clone(gateway))));
             layers.push(Arc::new(TxSqlLayer));
+        }
+        if let Some(store) = &self.kv {
+            layers.push(Arc::new(crate::kv::KvCapabilityLayer::new(Arc::clone(
+                store,
+            ))));
         }
         layers.extend(std::mem::take(&mut self.extra_layers));
         layers.push(Arc::new(RetryTimeoutLayer));
@@ -635,6 +649,7 @@ impl Engine {
                 log: Arc::clone(&self.log),
                 connections: BTreeMap::new(),
                 sql: None,
+                kv: None,
             };
             return Next::new(&self.layers)
                 .run(req)

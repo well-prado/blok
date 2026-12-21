@@ -28,6 +28,8 @@ pub struct StepCall {
     pub connections: ResolvedConnections,
     /// Set by `SqlCapabilityLayer` for nodes that declare `effects: ["db"]`.
     pub sql: Option<Arc<dyn SqlGateway>>,
+    /// Set by `KvCapabilityLayer` for nodes that declare `effects: ["kv"]` or `["kv.read"]`.
+    pub kv: Option<Arc<dyn crate::kv::KvStore>>,
 }
 
 impl std::fmt::Debug for StepCall {
@@ -89,6 +91,7 @@ impl<'a> Next<'a> {
             ctx.attempt = call.options.attempt.max(1);
             ctx.step_starts = call.options.step_starts.max(1);
             ctx.sql = call.sql;
+            ctx.kv = call.kv;
             ctx.now_ms = call.options.now_ms;
             ctx.traceparent = crate::trace_context::current_segment().map(|seg| seg.header());
             match call.handler.run(call.input, &ctx).await {
@@ -569,6 +572,7 @@ impl StepLayer for RetryTimeoutLayer {
                 log: Arc::clone(&req.log),
                 connections: req.connections.clone(),
                 sql: req.sql.clone(),
+                kv: req.kv.clone(),
             };
             let run_future = Next::new(next.layers).run(attempt_call);
 

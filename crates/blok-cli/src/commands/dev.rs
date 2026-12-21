@@ -20,7 +20,7 @@ use blok_engine::{
 use blok_http::{Authenticator, HttpRequest};
 use blok_server::{BlokServer, BlokServerBuilder, Readiness, RealtimeHub, ServerConfig};
 use blok_store_memory::MemoryStore;
-use blok_store_sql::SqlStore;
+use blok_store_sql::{SqlKv, SqlStore};
 use blok_triggers::{
     CronJob, CronScheduler, CronTickOutcome, PolyglotWorkers, QueueWorker, SystemBinaryProbe,
 };
@@ -195,6 +195,8 @@ pub(crate) struct ServerParts {
     surface: Surface,
     obs: Observability,
     realtime_hub: Arc<RealtimeHub>,
+    /// `ctx.kv` on the project database (ADR 0050), publishing to `realtime_hub`.
+    kv: Arc<SqlKv>,
     /// The edge `serve` runs in front of the app (`blok.json` `"edge"`), for Studio's panel.
     edge: Option<Arc<super::edge::Edge>>,
 }
@@ -224,6 +226,12 @@ impl ServerParts {
             &stores.sql,
             stores.postgres_dsn.as_deref(),
         );
+        let kv = Arc::new(SqlKv::new(
+            Arc::clone(&stores.sql),
+            Some(Arc::clone(&realtime_hub) as Arc<dyn blok_engine::KvDeliver>),
+            SqlKv::cache_entries_from(std::env::var("BLOK_KV_CACHE_ENTRIES").ok().as_deref()),
+        ));
+        kv.start(stores.postgres_dsn.as_deref());
         Self {
             project_dir: project_dir.to_path_buf(),
             studio_dir: studio_dir.map(Path::to_path_buf),
@@ -232,6 +240,7 @@ impl ServerParts {
             surface,
             obs,
             realtime_hub,
+            kv,
             edge: None,
         }
     }
@@ -1098,6 +1107,7 @@ pub(crate) async fn assemble_server(
                 .obs
                 .sql_gateway(Arc::clone(&parts.stores.sql) as Arc<dyn SqlGateway>),
         ),
+        Some(Arc::clone(&parts.kv) as Arc<dyn blok_engine::KvStore>),
         parts.obs.span_sink.clone(),
         Some(Arc::clone(&parts.obs.logger)),
         workers,

@@ -48,6 +48,7 @@ pub async fn cmd_check_with(project_dir: &Path, db: Option<&str>) -> Result<Stri
     crate::workflow_types::write_page_types(project_dir, &loaded.workflows, &shapes)?;
     crate::node_types::write_polyglot_types(project_dir, &loaded)?;
     problems.extend(crate::commands::deps::check_problems(project_dir));
+    problems.extend(crate::capabilities::undeclared_kv(&loaded));
     isolation.push_str(&isolation_report(project_dir, &loaded, &mut problems)?);
     isolation.push_str(&verify_report(project_dir, &loaded, &mut problems));
     isolation.push_str(&prove_report(project_dir, &loaded));

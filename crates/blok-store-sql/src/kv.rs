@@ -1,0 +1,471 @@
+//! `ctx.kv` on the project database (ADR 0050, CLOUD-17): table `blok_kv`, a per-process cache of
+//! values read, and publish.
+//!
+//! - Every write goes to the table first and is answered after its commit; `incr` is one upsert,
+//!   so counters stay exact across replicas, and is never served from the cache.
+//! - The cache holds what `get` read. A write drops its key here at once; on Postgres it also
+//!   sends `NOTIFY blok_kv` in its own statement, and every other replica, which `LISTEN`s, drops
+//!   it too. A replica without its `LISTEN` connection reads the table until it is back, then
+//!   starts with an empty cache. A read that raced a write is not cached (see [`Cache::fill`]).
+//! - On SQLite the cache trusts this process: one server process per SQLite file.
+//! - `publish` reaches this replica's realtime subscribers at once and, on Postgres, every other
+//!   replica's through the same `NOTIFY` channel. Nothing is stored.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, RwLock, Weak};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use blok_domain::{BlokError, ErrorCategory};
+use blok_engine::{CODE_KV_NOT_A_NUMBER, CODE_KV_UNAVAILABLE, KvDeliver, KvOp, KvStore as KvPort};
+use serde_json::{Value, json};
+use sqlx::AssertSqlSafe;
+
+use crate::store::{SqlStore, now_ms, to_i64};
+
+/// The `LISTEN`/`NOTIFY` channel of `ctx.kv`: `k <origin> <key>` drops a key from every other
+/// replica's cache, `p <origin> {"c": channel, "m": payload}` publishes.
+pub const KV_CHANNEL: &str = "blok_kv";
+/// How many values a process keeps (`BLOK_KV_CACHE_ENTRIES`, 0 turns the cache off).
+pub const KV_CACHE_ENTRIES: usize = 10_000;
+/// How often expired rows are deleted.
+const SWEEP_EVERY: Duration = Duration::from_mins(1);
+/// The most expired rows one sweep statement deletes.
+const SWEEP_BATCH: i64 = 1_000;
+
+const GET: &str = "SELECT value_json, expires_at_ms FROM blok_kv WHERE kv_key = $1";
+
+const UPSERT: &str =
+    "INSERT INTO blok_kv (kv_key, value_json, version, expires_at_ms, updated_at_ms)
+    VALUES ($1, $2, 1, CAST($3 AS BIGINT), $4)
+    ON CONFLICT (kv_key) DO UPDATE SET value_json = excluded.value_json,
+        version = blok_kv.version + 1, expires_at_ms = excluded.expires_at_ms,
+        updated_at_ms = excluded.updated_at_ms";
+
+const DELETE: &str = "DELETE FROM blok_kv WHERE kv_key = $1";
+
+/// `incr`: starts at `by` (with its TTL) when the key is absent or expired, else adds `by`; a
+/// value that is not an integer matches no row, so nothing comes back.
+const INCR_HEAD: &str =
+    "INSERT INTO blok_kv (kv_key, value_json, version, expires_at_ms, updated_at_ms)
+    VALUES ($1, $2, 1, CAST($3 AS BIGINT), $4)
+    ON CONFLICT (kv_key) DO UPDATE SET
+        value_json = CASE WHEN blok_kv.expires_at_ms <= $4 THEN excluded.value_json
+            ELSE CAST(CAST(blok_kv.value_json AS BIGINT) + $5 AS TEXT) END,
+        expires_at_ms = CASE WHEN blok_kv.expires_at_ms <= $4 THEN excluded.expires_at_ms
+            ELSE blok_kv.expires_at_ms END,
+        version = blok_kv.version + 1, updated_at_ms = $4
+    WHERE blok_kv.expires_at_ms <= $4 OR ";
+const INCR_INTEGER_SQLITE: &str =
+    "CAST(CAST(blok_kv.value_json AS INTEGER) AS TEXT) = blok_kv.value_json";
+const INCR_INTEGER_POSTGRES: &str = "blok_kv.value_json ~ '^-?[0-9]{1,18}$'";
+
+const SWEEP: &str = "DELETE FROM blok_kv WHERE kv_key IN
+    (SELECT kv_key FROM blok_kv WHERE expires_at_ms <= $1 LIMIT $2)";
+
+/// What a process remembers of one key: its value (`None`: absent) and when it expires.
+#[derive(Debug, Clone)]
+struct Cached {
+    value: Option<Value>,
+    expires_at_ms: Option<i64>,
+}
+
+/// The values `get` read, bounded, with random eviction when full.
+#[derive(Debug)]
+struct Cache {
+    entries: RwLock<HashMap<String, Cached>>,
+    capacity: usize,
+    /// Grows on every drop: a read that began before a drop is not cached.
+    epoch: AtomicU64,
+    /// Whether the cache may serve and fill: on Postgres only while `LISTEN` holds.
+    live: AtomicBool,
+}
+
+impl Cache {
+    fn new(capacity: usize, live: bool) -> Self {
+        Self {
+            entries: RwLock::new(HashMap::new()),
+            capacity,
+            epoch: AtomicU64::new(0),
+            live: AtomicBool::new(live && capacity > 0),
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<Cached> {
+        if !self.live.load(Ordering::Acquire) {
+            return None;
+        }
+        self.entries.read().ok()?.get(key).cloned()
+    }
+
+    fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::Acquire)
+    }
+
+    /// Keeps what a read that started at `epoch` found, unless a key was dropped since: that
+    /// drop may be of a write the read did not see.
+    fn fill(&self, epoch: u64, key: &str, entry: Cached) {
+        if !self.live.load(Ordering::Acquire) {
+            return;
+        }
+        let Ok(mut entries) = self.entries.write() else {
+            return;
+        };
+        if self.epoch() != epoch {
+            return;
+        }
+        if entries.len() >= self.capacity && !entries.contains_key(key) {
+            let evict: Vec<String> = entries
+                .keys()
+                .take((self.capacity / 8).max(1))
+                .cloned()
+                .collect();
+            for old in evict {
+                entries.remove(&old);
+            }
+        }
+        entries.insert(key.to_owned(), entry);
+    }
+
+    fn drop_key(&self, key: &str) {
+        if let Ok(mut entries) = self.entries.write() {
+            self.epoch.fetch_add(1, Ordering::AcqRel);
+            entries.remove(key);
+        }
+    }
+
+    /// Empties the cache and serves from it again only when `live`.
+    fn reset(&self, live: bool) {
+        if let Ok(mut entries) = self.entries.write() {
+            self.epoch.fetch_add(1, Ordering::AcqRel);
+            entries.clear();
+        }
+        self.live
+            .store(live && self.capacity > 0, Ordering::Release);
+    }
+}
+
+/// The host's key-value store on the project database.
+pub struct SqlKv {
+    store: Arc<SqlStore>,
+    cache: Cache,
+    /// Tells this process's own `NOTIFY`s apart from other replicas'.
+    origin: String,
+    deliver: Option<Arc<dyn KvDeliver>>,
+}
+
+impl std::fmt::Debug for SqlKv {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SqlKv")
+            .field("origin", &self.origin)
+            .field("postgres", &self.store.is_postgres)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SqlKv {
+    /// A store on `store` that serves no cache until [`SqlKv::start`] (Postgres) or at once
+    /// (SQLite). `deliver` is this replica's realtime hub, for `publish`.
+    pub fn new(
+        store: Arc<SqlStore>,
+        deliver: Option<Arc<dyn KvDeliver>>,
+        cache_entries: usize,
+    ) -> Self {
+        let live = !store.is_postgres;
+        Self {
+            cache: Cache::new(cache_entries, live),
+            store,
+            origin: origin(),
+            deliver,
+        }
+    }
+
+    /// The cache size `BLOK_KV_CACHE_ENTRIES` asks for, else [`KV_CACHE_ENTRIES`].
+    pub fn cache_entries_from(raw: Option<&str>) -> usize {
+        raw.and_then(|raw| raw.trim().parse().ok())
+            .unwrap_or(KV_CACHE_ENTRIES)
+    }
+
+    /// Starts the background work: the expiry sweep and, with `postgres_dsn`, the `LISTEN` that
+    /// keeps the cache true and delivers other replicas' publishes. Both stop with the store.
+    pub fn start(self: &Arc<Self>, postgres_dsn: Option<&str>) {
+        tokio::spawn(sweep_loop(Arc::downgrade(self)));
+        if let Some(dsn) = postgres_dsn.filter(|_| self.store.is_postgres) {
+            tokio::spawn(listen_loop(Arc::downgrade(self), dsn.to_owned()));
+        }
+    }
+
+    /// Deletes expired rows (at most [`SWEEP_BATCH`] a statement); answers how many.
+    pub async fn sweep_expired(&self) -> Result<u64, BlokError> {
+        let mut total = 0;
+        loop {
+            let done = sqlx::query(SWEEP)
+                .bind(to_i64(now_ms()))
+                .bind(SWEEP_BATCH)
+                .execute(&mut *self.store.app_conn().await?)
+                .await
+                .map_err(|e| unavailable("sweep", &e))?
+                .rows_affected();
+            total += done;
+            if done < SWEEP_BATCH.unsigned_abs() {
+                return Ok(total);
+            }
+        }
+    }
+
+    async fn get(&self, key: &str, fresh: bool) -> Result<Value, BlokError> {
+        let now = to_i64(now_ms());
+        if !fresh && let Some(hit) = self.cache.get(key) {
+            return Ok(alive(hit, now));
+        }
+        let epoch = self.cache.epoch();
+        let row: Option<(String, Option<i64>)> = sqlx::query_as(GET)
+            .bind(key)
+            .fetch_optional(&mut *self.store.app_conn().await?)
+            .await
+            .map_err(|e| unavailable("get", &e))?;
+        let entry = match row {
+            Some((text, expires_at_ms)) => Cached {
+                value: Some(serde_json::from_str(&text).unwrap_or(Value::String(text))),
+                expires_at_ms,
+            },
+            None => Cached {
+                value: None,
+                expires_at_ms: None,
+            },
+        };
+        self.cache.fill(epoch, key, entry.clone());
+        Ok(alive(entry, now))
+    }
+
+    async fn set(&self, key: &str, value: &Value, ttl_ms: Option<u64>) -> Result<(), BlokError> {
+        let now = now_ms();
+        let expires = ttl_ms.map(|ttl| to_i64(now.saturating_add(ttl)));
+        let text = value.to_string();
+        let sql = self.notifying(UPSERT, 5);
+        let mut query = sqlx::query(AssertSqlSafe(sql))
+            .bind(key)
+            .bind(text)
+            .bind(expires)
+            .bind(to_i64(now));
+        if self.store.is_postgres {
+            query = query.bind(self.drop_note(key));
+        }
+        let result = query.execute(&mut *self.store.app_conn().await?).await;
+        self.cache.drop_key(key);
+        result.map_err(|e| unavailable("set", &e)).map(drop)
+    }
+
+    async fn del(&self, key: &str) -> Result<(), BlokError> {
+        let sql = self.notifying(DELETE, 2);
+        let mut query = sqlx::query(AssertSqlSafe(sql)).bind(key);
+        if self.store.is_postgres {
+            query = query.bind(self.drop_note(key));
+        }
+        let result = query.execute(&mut *self.store.app_conn().await?).await;
+        self.cache.drop_key(key);
+        result.map_err(|e| unavailable("del", &e)).map(drop)
+    }
+
+    async fn incr(&self, key: &str, by: i64, ttl_ms: Option<u64>) -> Result<Value, BlokError> {
+        let now = now_ms();
+        let expires = ttl_ms.map(|ttl| to_i64(now.saturating_add(ttl)));
+        let integer = if self.store.is_postgres {
+            INCR_INTEGER_POSTGRES
+        } else {
+            INCR_INTEGER_SQLITE
+        };
+        let upsert = format!("{INCR_HEAD}{integer} RETURNING value_json");
+        let sql = self.notifying(&upsert, 6);
+        let mut query = sqlx::query_scalar::<_, String>(AssertSqlSafe(sql))
+            .bind(key)
+            .bind(by.to_string())
+            .bind(expires)
+            .bind(to_i64(now))
+            .bind(by);
+        if self.store.is_postgres {
+            query = query.bind(self.drop_note(key));
+        }
+        let result = query
+            .fetch_optional(&mut *self.store.app_conn().await?)
+            .await;
+        self.cache.drop_key(key);
+        let total = result.map_err(|e| incr_failed(key, &e))?;
+        let total = total.and_then(|text| text.parse::<i64>().ok());
+        total.map(Value::from).ok_or_else(|| not_a_number(key))
+    }
+
+    async fn publish(&self, channel: &str, payload: Value) -> Result<Value, BlokError> {
+        if self.store.is_postgres {
+            let note = format!(
+                "p {} {}",
+                self.origin,
+                json!({ "c": channel, "m": payload })
+            );
+            sqlx::query("SELECT 1 FROM pg_notify($1, $2)")
+                .bind(KV_CHANNEL)
+                .bind(note)
+                .execute(&mut *self.store.app_conn().await?)
+                .await
+                .map_err(|e| unavailable("publish", &e))?;
+        }
+        let here = self
+            .deliver
+            .as_ref()
+            .map_or(0, |hub| hub.deliver(channel, payload));
+        Ok(Value::from(here))
+    }
+
+    /// Built from this file's constants only. On Postgres, `sql` (whose last parameter is `$<note>`) wrapped so the same statement
+    /// sends the note of its write: `NOTIFY` is sent at commit, with the write.
+    fn notifying(&self, sql: &str, note: usize) -> String {
+        if !self.store.is_postgres {
+            return sql.to_owned();
+        }
+        let returns = sql.contains("RETURNING");
+        if returns {
+            format!(
+                "WITH w AS ({sql}) SELECT w.value_json FROM w, pg_notify('{KV_CHANNEL}', ${note}) n"
+            )
+        } else {
+            format!("WITH w AS ({sql}) SELECT 1 FROM pg_notify('{KV_CHANNEL}', ${note}) n")
+        }
+    }
+
+    fn drop_note(&self, key: &str) -> String {
+        format!("k {} {key}", self.origin)
+    }
+
+    /// One note from [`KV_CHANNEL`]; this process's own are already applied.
+    fn heard(&self, note: &str) {
+        let mut parts = note.splitn(3, ' ');
+        let (Some(kind), Some(origin), Some(rest)) = (parts.next(), parts.next(), parts.next())
+        else {
+            return;
+        };
+        if origin == self.origin {
+            return;
+        }
+        match kind {
+            "k" => self.cache.drop_key(rest),
+            "p" => {
+                let Ok(note) = serde_json::from_str::<Value>(rest) else {
+                    return;
+                };
+                if let (Some(channel), Some(hub)) = (note["c"].as_str(), &self.deliver) {
+                    hub.deliver(channel, note["m"].clone());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[async_trait]
+impl KvPort for SqlKv {
+    async fn call(&self, op: KvOp) -> Result<Value, BlokError> {
+        op.check()?;
+        match op {
+            KvOp::Get { key, fresh } => self.get(&key, fresh).await,
+            KvOp::Set { key, value, ttl_ms } => {
+                self.set(&key, &value, ttl_ms).await.map(|()| Value::Null)
+            }
+            KvOp::Del { key } => self.del(&key).await.map(|()| Value::Null),
+            KvOp::Incr { key, by, ttl_ms } => self.incr(&key, by, ttl_ms).await,
+            KvOp::Publish { channel, payload } => self.publish(&channel, payload).await,
+        }
+    }
+}
+
+/// The value of `entry` at `now`: `null` once it expired.
+fn alive(entry: Cached, now: i64) -> Value {
+    match entry.expires_at_ms {
+        Some(at) if at <= now => Value::Null,
+        _ => entry.value.unwrap_or(Value::Null),
+    }
+}
+
+fn origin() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!(
+        "{:x}-{:x}-{}",
+        std::process::id(),
+        now_ms(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+fn unavailable(op: &str, err: &sqlx::Error) -> BlokError {
+    BlokError::new(
+        CODE_KV_UNAVAILABLE,
+        format!("ctx.kv {op} failed: {err}"),
+        "kv",
+        ErrorCategory::Dependency,
+    )
+}
+
+fn not_a_number(key: &str) -> BlokError {
+    BlokError::new(
+        CODE_KV_NOT_A_NUMBER,
+        format!("kv key \"{key}\" holds a value that is not an integer"),
+        "kv",
+        ErrorCategory::Validation,
+    )
+}
+
+/// Postgres refuses a sum past `bigint` (22003); any other failure is the store's.
+fn incr_failed(key: &str, err: &sqlx::Error) -> BlokError {
+    let code = err
+        .as_database_error()
+        .and_then(|db| db.code().map(std::borrow::Cow::into_owned));
+    if code.as_deref() == Some("22003") {
+        return not_a_number(key);
+    }
+    unavailable("incr", err)
+}
+
+async fn sweep_loop(kv: Weak<SqlKv>) {
+    loop {
+        tokio::time::sleep(SWEEP_EVERY).await;
+        let Some(kv) = kv.upgrade() else {
+            return;
+        };
+        if let Err(err) = kv.sweep_expired().await {
+            eprintln!("blok: kv sweep of expired keys failed: {err}");
+        }
+    }
+}
+
+/// Keeps `LISTEN blok_kv` open, reconnecting every 5 s: the cache serves only while it holds.
+async fn listen_loop(kv: Weak<SqlKv>, dsn: String) {
+    loop {
+        let listener = crate::realtime::listen(&dsn, KV_CHANNEL).await;
+        let Some(this) = kv.upgrade() else {
+            return;
+        };
+        let Ok(mut listener) = listener else {
+            drop(this);
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            continue;
+        };
+        this.cache.reset(true);
+        drop(this);
+        loop {
+            let note = listener.recv().await;
+            let Some(this) = kv.upgrade() else {
+                return;
+            };
+            match note {
+                Ok(note) => this.heard(note.payload()),
+                Err(err) => {
+                    eprintln!(
+                        "blok: LISTEN {KV_CHANNEL} lost its connection ({err}); the kv cache is off until it is back"
+                    );
+                    this.cache.reset(false);
+                    break;
+                }
+            }
+        }
+    }
+}

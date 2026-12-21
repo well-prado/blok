@@ -188,3 +188,20 @@ its tables with no retry.
   project database, the run journal included. Table names are the only
   namespace (`blok_auth_users`, `blok_teams`, …).
 - gRPC sidecars and WASI components do not get `ctx.sql` yet.
+
+## Addendum (2026-12-21): `ctx.kv` on the same call frame (CLOUD-17)
+
+ADR 0050 (BLOK Cloud repository) adds a second host capability on this protocol. A node whose
+contract declares `effects: ["kv"]` (`["kv.read"]`: `get` only) may write
+
+```
+\x1e{"id": 7, "call": "kv", "op": "get" | "set" | "del" | "incr" | "publish", "key": "…", "value": …, "ttlMs": 60000, "by": 1, "fresh": false, "channel": "…", "payload": …}\n
+```
+
+and the host answers `{"id": 7, "ok": true, "value": …}` or `{"ok": false, "code": "kv_invalid" |
+"kv_not_a_number" | "kv_unavailable" | "capability_denied", "message": "…"}`. The fields sit at
+the frame's top level, beside `statements`, so a response frame is still read in one pass.
+`EngineBuilder::kv` adds `KvCapabilityLayer`, which lends the store only to those nodes, as
+`SqlCapabilityLayer` does for `db`; `blok-store-sql`'s `SqlKv` keeps the values in `blok_kv`.
+Node.js, Bun and Python have the helper (`ctx.kv.get(..)`, `ctx["kv"].get(..)`); the other
+eleven languages do not yet.

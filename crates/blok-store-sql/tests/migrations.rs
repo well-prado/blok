@@ -117,6 +117,7 @@ async fn sqlite_records_each_host_migration_once() {
         { "scope": "host", "version": 12, "name": "run_deadlines" },
         { "scope": "host", "version": 13, "name": "run_abandon" },
         { "scope": "host", "version": 14, "name": "streams" },
+        { "scope": "host", "version": 15, "name": "kv" },
         { "scope": "host", "version": 16, "name": "outside_spans" },
         { "scope": "host", "version": 17, "name": "alerting" }
     ]);

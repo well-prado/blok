@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use blok_domain::{BlokError, JsonSchema, NodeContract, Principal};
 
+use crate::kv::KvStore;
 use crate::plan::RunPlan;
 use crate::ports::{Fence, Logger, SqlGateway};
 use crate::tx::TxBlock;
@@ -32,6 +33,9 @@ pub struct NodeContext {
     pub step_starts: u32,
     /// The project database, only for nodes whose contract declares `effects: ["db"]` (ADR 0020).
     pub sql: Option<Arc<dyn SqlGateway>>,
+    /// The host's key-value store, only for nodes whose contract declares `effects: ["kv"]`
+    /// (`["kv.read"]`: `get` only; ADR 0050).
+    pub kv: Option<Arc<dyn KvStore>>,
     /// The W3C `traceparent` of the run's execution (ADR 0031): a call to another service sends
     /// it, so that service's run joins this trace as a child. None outside a run.
     pub traceparent: Option<String>,
@@ -49,6 +53,7 @@ impl std::fmt::Debug for NodeContext {
             .field("run_id", &self.run_id)
             .field("connection_handles", &handles)
             .field("sql", &self.sql.is_some())
+            .field("kv", &self.kv.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -64,6 +69,7 @@ impl NodeContext {
             attempt: 1,
             step_starts: 1,
             sql: None,
+            kv: None,
             traceparent: None,
             now_ms: None,
         }

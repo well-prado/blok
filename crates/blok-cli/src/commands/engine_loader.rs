@@ -74,7 +74,8 @@ pub(crate) struct AssembledProjectEngine {
 /// Shared DRY builder uniting S10 secrets, SRI-verified WASI 0.2 nodes, gRPC sidecars (all 10 Blok 2
 /// languages), persistent local workers (Node/Bun/Python), and workflows. `jwt_secret` is the
 /// server's token secret, bound as the `jwt` connection when the project binds none; `sql` is
-/// the project database lent to nodes that declare `effects: ["db"]` (ADR 0020).
+/// the project database lent to nodes that declare `effects: ["db"]` (ADR 0020), `kv` the
+/// key-value store lent to those that declare `effects: ["kv"]` (ADR 0050).
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn build_project_engine(
     project_dir: &Path,
@@ -82,6 +83,7 @@ pub(crate) async fn build_project_engine(
     journal: Option<Arc<dyn RunJournal>>,
     trace_store: Option<Arc<dyn TraceStore>>,
     sql: Option<Arc<dyn SqlGateway>>,
+    kv: Option<Arc<dyn blok_engine::KvStore>>,
     span_sink: Option<Arc<dyn SpanSink>>,
     logger: Option<Arc<dyn Logger>>,
     workers: &SharedWorkers,
@@ -100,6 +102,9 @@ pub(crate) async fn build_project_engine(
     }
     if let Some(gateway) = sql {
         builder = builder.sql(gateway);
+    }
+    if let Some(store) = kv {
+        builder = builder.kv(store);
     }
     if let Some(sink) = span_sink {
         builder = builder.span_sink(sink);
@@ -487,12 +492,18 @@ pub async fn cmd_run(
     let database = Arc::new(blok_store_sql::SqlStore::connect(&dsn).await?);
     // Like `dev`/`serve`: the app's tables, and the ones its blocks eject, exist before a step runs.
     crate::commands::migrate::apply_at_boot(&database, project_dir).await?;
+    let kv = Arc::new(blok_store_sql::SqlKv::new(
+        Arc::clone(&database),
+        None,
+        blok_store_sql::KV_CACHE_ENTRIES,
+    ));
     let assembled = build_project_engine(
         project_dir,
         &project,
         None,
         None,
         Some(database as Arc<dyn SqlGateway>),
+        Some(kv as Arc<dyn blok_engine::KvStore>),
         None,
         None,
         &SharedWorkers::default(),
@@ -849,6 +860,7 @@ mod tests {
         let assembled = build_project_engine(
             &dir,
             &project,
+            None,
             None,
             None,
             None,
