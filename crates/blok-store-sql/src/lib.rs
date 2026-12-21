@@ -37,7 +37,7 @@ mod wake;
 pub use admin::PgAdmin;
 pub use app_migrations::{APP_SCOPE, AppMigration, AppliedMigration};
 pub use external::ExternalDatabases;
-pub use realtime::{REALTIME_CHANNEL, REALTIME_MAX_BYTES, realtime_listen};
+pub use realtime::{REALTIME_CHANNEL, REALTIME_MAX_BYTES, realtime_listen, wake_listen};
 pub use retention::{RETENTION_BATCH, RetentionReport};
 pub use scratch::ScratchDatabase;
 pub use store::SqlStore;

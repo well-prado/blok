@@ -51,5 +51,6 @@ pub(crate) mod self_update;
 pub mod services;
 pub mod upgrade;
 pub mod wake;
+pub(crate) mod wake_listen;
 pub mod workflow;
 pub mod workflow_test;

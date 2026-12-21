@@ -51,8 +51,9 @@ database or queue.
 
 ## Next steps toward the p99 bar
 
-1. Push wake-ups: `pg_notify('blok_queue', queue)` at publish, `LISTEN` in the workers (ADR 0051
-   point 9, CLOUD-36), so a consumer claims at once instead of after its poll period.
+1. Push wake-ups: host migration 9 (CLOUD-36, landed after these runs) sends `NOTIFY blok_wake`
+   when jobs are queued and the workers `LISTEN`, so a consumer claims at once instead of after
+   its poll period. The benchmark above polls on its own; rerun it with the wake-ups wired in.
 2. Claim several messages in one statement (`LIMIT n`) when the backlog is deep.
 3. Delete or archive acknowledged rows in batches. Every claim and ack updates a row, and dead
    index entries slow the ranked claim until autovacuum runs.

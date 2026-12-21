@@ -401,7 +401,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   dead letters and why they died, and `blokctl queue retry <id>... | --all <queue>` puts them back.
   A queue without the flag works exactly as before. Throughput against RabbitMQ quorum queues is
   in `docs/benchmarks/queues.md`: about the same, but the p99 is not there yet.
-
+- **`ctx.now` in every language (BLOK-189).** The fixed clock of BLOK-162 reaches every handler,
+  not only Node.js, Bun and Python: Ruby, PHP and Elixir read `ctx["now"]`, and the typed ctx of
+  the compiled languages carries it (Go `blok.CtxOf(ctx).Now`, Rust `ctx.now`, Java/Kotlin
+  `Blok.ctx(ctx).now()`, C# `BlokCtx.Of(ctx).Now`, Swift and Dart `Ctx(ctx).now`), so a test
+  file's `"now"` fixes the time of a node and its properties in any language.
 - **An attack suite runs against a real `blokctl serve` in CI** (`crates/blok-cli/tests/attack_e2e.rs`,
   BLOK-37): forged, expired, unsigned, `crit`, `kid`-confused and HS/ES-confused JWTs; SQL
   injection through `db/query@1`, `db/write@1` and `ctx.sql`; path traversal on `public/`, the
@@ -769,9 +773,18 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   file changes). Python no longer has to be on the host for `dev --vm`. Ruby, PHP, Elixir and the
   compiled languages still run on the host's toolchains (ADR 0026 addendum).
 
+- **Durable runs and queued jobs wake their workers at once** (CLOUD-36, ADR 0022 as built). The
+  run claimer and the queue workers of `serve --workers` / `dev --workers` still poll every
+  `--poll-ms`, but now also wake when a signal arrives or a job is queued: in process through
+  `Engine::signal`, `queue/enqueue@1` and the dispatch store, and across replicas on Postgres
+  through host migration 9, whose triggers `NOTIFY blok_wake` when a run with no holder falls due
+  or a row enters `blok_dispatch` (so jobs inserted in plain SQL count too); `serve --workers`
+  listens on it. Signal to resume over two replicas: p50 118 ms to 8 ms, p99 920 ms to 14 ms
+  (docs/benchmarks/engine-durable.md). `BLOK_PUSH_WAKE=0` goes back to polling only.
+
 ### Upgrade
 
-- Host migration 9 (`queue_model_2`) adds nullable or defaulted columns to `blok_dispatch`
+- Host migration 10 (`queue_model_2`) adds nullable or defaulted columns to `blok_dispatch`
   (`priority`, `expires_at_ms`, `max_attempts`, `last_error_json`), the table `blok_dispatch_dead`
   and one partial index. It runs at boot like the others. Every `INSERT` into `blok_dispatch`
   written before still works. Nothing changes for a queue until its trigger sets `"deadLetter": true`.
@@ -919,6 +932,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `blokctl deploy init` again) to get the trixie Swift stage.
 
 ### Changed
+
+- **An Elixir pool runs one BEAM instead of one per CPU** (BLOK-41). A BEAM already runs each request in its own Erlang process on every CPU, so the extra processes cost about 58 MiB each and served nothing more. In the 13-language deploy image the Elixir pool used 118 → 60 MiB at 2 CPUs and 235 → 62 MiB at 4, with the same or higher throughput, p99 14 → 9 ms and 12 → 8 ms, and Node.js loaded beside it served 20-27% more requests. A crash or a stuck handler that gets the BEAM killed now fails every in-flight Elixir request with the retryable `worker_lost`. The busy-wait flags Elixir workers already pass (`+sbwt none`, …) hold in that image too: BEAM CPU per request −30%, p99 21 → 13 ms, no CPU at idle. Method, tables and `bench/elixir-image/` in [docs/performance/elixir-full-image.md](docs/performance/elixir-full-image.md).
 
 - **GitHub CI runs a handler in all 13 languages.** A new `Polyglot Workers E2E` job of Rust Core
   CI installs every toolchain (Node.js, Bun, Python 3, Ruby, PHP, Elixir, Go, Rust, Swift, Java,

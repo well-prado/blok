@@ -1,5 +1,6 @@
 //! End-to-end proof that every polyglot language runs node handlers on one persistent worker:
-//! output, `ctx.nodeId`, `ctx.stepKey` (`<runId>:<step>`, PAG-5) and `ctx.attempt` round-trip, `ctx.sql` (ADR 0020) reaches the host database and its
+//! output, `ctx.nodeId`, `ctx.stepKey` (`<runId>:<step>`, PAG-5), `ctx.attempt` and `ctx.now` (the
+//! fixed instant of the call, BLOK-189) round-trip, `ctx.sql` (ADR 0020) reaches the host database and its
 //! failure keeps the `sql_error` code, a declared business error keeps its code, user stdout never
 //! corrupts the protocol, and the worker PID survives the errors.
 //!
@@ -32,6 +33,8 @@ use blok_triggers::{
 use serde_json::json;
 
 const NODE_ID: &str = "demo/greet@1";
+/// The instant every call fixes (2026-01-01T00:00:00Z): each handler answers it as `now`.
+const NOW_MS: u64 = 1_767_225_600_000;
 
 fn toolchain_ready(probes: &[(&str, &str)]) -> bool {
     probes.iter().all(|(name, arg)| {
@@ -79,6 +82,7 @@ fn contract(id: &str) -> NodeContract {
     output.insert("pid".to_owned(), JsonSchema::kind("integer"));
     output.insert("stepKey".to_owned(), JsonSchema::kind("string"));
     output.insert("attempt".to_owned(), JsonSchema::kind("integer"));
+    output.insert("now".to_owned(), JsonSchema::kind("integer"));
     let mut contract = NodeContract::new(
         id,
         JsonSchema::object(input, vec!["name".to_owned()]),
@@ -175,6 +179,7 @@ async fn step(engine: &Engine, name: &str) -> Result<serde_json::Value, BlokErro
     let options = CallOptions {
         run_id: Some("run_e2e".to_owned()),
         key: Some("greet".to_owned()),
+        now_ms: Some(NOW_MS),
         ..CallOptions::default()
     };
     engine
@@ -195,6 +200,7 @@ async fn prove_calls(engine: &Engine, lang: PolyLang) {
         lang.slug()
     );
     assert_eq!(first["attempt"], 1, "{} ctx.attempt", lang.slug());
+    assert_eq!(first["now"], NOW_MS, "{} ctx.now", lang.slug());
     let err = step(engine, "bad").await.unwrap_err();
     assert_eq!(
         err.code,
@@ -242,7 +248,7 @@ def execute(input, ctx)
   ctx["sql"].call([{ "sql" => "SELECT 1" }, { "sql" => "SELECT nope FROM missing_table" }]) if input["name"] == "sql"
   ctx["sql"].call([{ "sql" => "SELECT 1", "expect" => { "rows" => 2 } }]) if input["name"] == "expect"
   greeting = ctx["sql"].call("SELECT 'Hello, ' || $1 || '!' AS greeting", [input["name"]])["rows"][0]["greeting"]
-  { "greeting" => greeting, "node" => ctx["nodeId"], "pid" => Process.pid, "stepKey" => ctx["stepKey"], "attempt" => ctx["attempt"] }
+  { "greeting" => greeting, "node" => ctx["nodeId"], "pid" => Process.pid, "stepKey" => ctx["stepKey"], "attempt" => ctx["attempt"], "now" => ctx["now"] }
 end
 "#;
     exercise(
@@ -270,7 +276,7 @@ return function (array $input, array $ctx) {
         $ctx['sql']([['sql' => 'SELECT 1', 'expect' => ['rows' => 2]]]);
     }
     $greeting = $ctx['sql']("SELECT 'Hello, ' || \$1 || '!' AS greeting", [$input['name']])['rows'][0]['greeting'];
-    return ['greeting' => $greeting, 'node' => $ctx['nodeId'], 'pid' => getmypid(), 'stepKey' => $ctx['stepKey'], 'attempt' => $ctx['attempt']];
+    return ['greeting' => $greeting, 'node' => $ctx['nodeId'], 'pid' => getmypid(), 'stepKey' => $ctx['stepKey'], 'attempt' => $ctx['attempt'], 'now' => $ctx['now']];
 };
 "#;
     exercise(
@@ -293,7 +299,7 @@ defmodule Greet do
     if input["name"] == "sql", do: ctx["sql"].([%{"sql" => "SELECT 1"}, %{"sql" => "SELECT nope FROM missing_table"}], [])
     if input["name"] == "expect", do: ctx["sql"].([%{"sql" => "SELECT 1", "expect" => %{"rows" => 2}}], [])
     [row] = ctx["sql"].("SELECT 'Hello, ' || $1 || '!' AS greeting", [input["name"]])["rows"]
-    %{"greeting" => row["greeting"], "node" => ctx["nodeId"], "pid" => String.to_integer(System.pid()), "stepKey" => ctx["stepKey"], "attempt" => ctx["attempt"]}
+    %{"greeting" => row["greeting"], "node" => ctx["nodeId"], "pid" => String.to_integer(System.pid()), "stepKey" => ctx["stepKey"], "attempt" => ctx["attempt"], "now" => ctx["now"]}
   end
 end
 "#;
@@ -341,7 +347,7 @@ func Execute(input map[string]any, ctx map[string]any) (any, error) {
 		return nil, err
 	}
 	greeting := res.(map[string]any)["rows"].([]any)[0].(map[string]any)["greeting"]
-	return map[string]any{"greeting": greeting, "node": ctx["nodeId"], "pid": os.Getpid(), "stepKey": ctx["stepKey"], "attempt": ctx["attempt"]}, nil
+	return map[string]any{"greeting": greeting, "node": ctx["nodeId"], "pid": os.Getpid(), "stepKey": ctx["stepKey"], "attempt": ctx["attempt"], "now": ctx["now"]}, nil
 }
 "#;
     exercise(PolyLang::Go, "greet.go", src, &[("go", "version")], true).await;
@@ -364,7 +370,7 @@ pub fn execute(input: Value, ctx: Value) -> Result<Value, NodeError> {
         sql(json!([{ "sql": "SELECT 1", "expect": { "rows": 2 } }]), Value::Null)?;
     }
     let res = sql("SELECT 'Hello, ' || $1 || '!' AS greeting", json!([name]))?;
-    Ok(json!({ "greeting": res["rows"][0]["greeting"], "node": ctx["nodeId"], "pid": std::process::id(), "stepKey": ctx["stepKey"], "attempt": ctx["attempt"] }))
+    Ok(json!({ "greeting": res["rows"][0]["greeting"], "node": ctx["nodeId"], "pid": std::process::id(), "stepKey": ctx["stepKey"], "attempt": ctx["attempt"], "now": ctx["now"] }))
 }
 "#;
     exercise(
@@ -773,7 +779,7 @@ func execute(_ input: [String: Any], _ ctx: [String: Any]) throws -> Any {
     if name == "expect" { _ = try sql([["sql": "SELECT 1", "expect": ["rows": 2]]], []) }
     let res = try sql("SELECT 'Hello, ' || $1 || '!' AS greeting", [name]) as! [String: Any]
     let greeting = (res["rows"] as! [[String: Any]])[0]["greeting"] as! String
-    return ["greeting": greeting, "node": ctx["nodeId"] as? String ?? "", "pid": Int(ProcessInfo.processInfo.processIdentifier), "stepKey": ctx["stepKey"] as? String ?? "", "attempt": ctx["attempt"] as? Int ?? 0]
+    return ["greeting": greeting, "node": ctx["nodeId"] as? String ?? "", "pid": Int(ProcessInfo.processInfo.processIdentifier), "stepKey": ctx["stepKey"] as? String ?? "", "attempt": ctx["attempt"] as? Int ?? 0, "now": ctx["now"] as? Int ?? 0]
 }
 "#;
     exercise(
@@ -816,7 +822,7 @@ public final class Greet {
         if (name.equals("expect")) sql.apply(List.of(Map.of("sql", "SELECT 1", "expect", Map.of("rows", 2))), null);
         Map<String, Object> res = (Map<String, Object>) sql.apply("SELECT 'Hello, ' || $1 || '!' AS greeting", List.of(name));
         Object greeting = ((List<Map<String, Object>>) res.get("rows")).get(0).get("greeting");
-        return Map.of("greeting", greeting, "node", ctx.get("nodeId"), "pid", ProcessHandle.current().pid(), "stepKey", ctx.get("stepKey"), "attempt", ctx.get("attempt"));
+        return Map.of("greeting", greeting, "node", ctx.get("nodeId"), "pid", ProcessHandle.current().pid(), "stepKey", ctx.get("stepKey"), "attempt", ctx.get("attempt"), "now", ctx.get("now"));
     }
 }
 "#;
@@ -840,7 +846,7 @@ fun execute(input: Map<String, Any?>, ctx: Map<String, Any?>): Any? {
     val res = sql.apply("SELECT 'Hello, ' || \$1 || '!' AS greeting", listOf(name)) as Map<String, Any?>
     @Suppress("UNCHECKED_CAST")
     val greeting = (res["rows"] as List<Map<String, Any?>>)[0]["greeting"]
-    return mapOf("greeting" to greeting, "node" to ctx["nodeId"], "pid" to ProcessHandle.current().pid(), "stepKey" to ctx["stepKey"], "attempt" to ctx["attempt"])
+    return mapOf("greeting" to greeting, "node" to ctx["nodeId"], "pid" to ProcessHandle.current().pid(), "stepKey" to ctx["stepKey"], "attempt" to ctx["attempt"], "now" to ctx["now"])
 }
 "#;
     let probes = [
@@ -879,6 +885,7 @@ public static class Greet
             ["pid"] = Environment.ProcessId,
             ["stepKey"] = ctx["stepKey"]?.GetValue<string>(),
             ["attempt"] = ctx["attempt"]?.GetValue<int>(),
+            ["now"] = ctx["now"]?.GetValue<long>(),
         };
     }
 }
@@ -912,7 +919,7 @@ Future<Map<String, Object?>> execute(Map<String, dynamic> input, Map<String, dyn
   if (name == 'sql') await sql([{'sql': 'SELECT 1'}, {'sql': 'SELECT nope FROM missing_table'}]);
   if (name == 'expect') await sql([{'sql': 'SELECT 1', 'expect': {'rows': 2}}]);
   final res = await sql("SELECT 'Hello, ' || \$1 || '!' AS greeting", [name]) as Map;
-  return {'greeting': res['rows'][0]['greeting'], 'node': ctx['nodeId'], 'pid': pid, 'stepKey': ctx['stepKey'], 'attempt': ctx['attempt']};
+  return {'greeting': res['rows'][0]['greeting'], 'node': ctx['nodeId'], 'pid': pid, 'stepKey': ctx['stepKey'], 'attempt': ctx['attempt'], 'now': ctx['now']};
 }
 "#;
     exercise(
@@ -951,7 +958,7 @@ func Execute(input map[string]any, ctx map[string]any) (any, error) {
 		return nil, err
 	}
 	c := blok.CtxOf(ctx)
-	return map[string]any{"greeting": res.Rows[0]["greeting"], "node": c.NodeID, "pid": res.Rows[0]["pid"], "stepKey": c.StepKey, "attempt": c.Attempt}, nil
+	return map[string]any{"greeting": res.Rows[0]["greeting"], "node": c.NodeID, "pid": res.Rows[0]["pid"], "stepKey": c.StepKey, "attempt": c.Attempt, "now": c.Now}, nil
 }
 "#;
     exercise(PolyLang::Go, "greet.go", src, &[("go", "version")], true).await;
@@ -971,7 +978,7 @@ async fn rust_handler_uses_the_blok_api() {
         sql(json!([{ "sql": "SELECT 1", "expect": { "rows": 2 } }]), Value::Null)?;
     }
     let res = sql("SELECT 'Hello, ' || $1 || '!' AS greeting", json!([name]))?;
-    Ok(json!({ "greeting": res["rows"][0]["greeting"], "node": ctx.node_id, "pid": std::process::id(), "stepKey": ctx.step_key, "attempt": ctx.attempt }))
+    Ok(json!({ "greeting": res["rows"][0]["greeting"], "node": ctx.node_id, "pid": std::process::id(), "stepKey": ctx.step_key, "attempt": ctx.attempt, "now": ctx.now }))
 }
 "#;
     exercise(
@@ -999,7 +1006,7 @@ public final class Greet {
         if (name.equals("expect")) Blok.sqlBatch(ctx, List.of(Map.of("sql", "SELECT 1", "expect", Map.of("rows", 2))));
         Object greeting = Blok.sql(ctx, "SELECT 'Hello, ' || $1 || '!' AS greeting", name).rows().get(0).get("greeting");
         Blok.Ctx c = Blok.ctx(ctx);
-        return Map.of("greeting", greeting, "node", c.nodeId(), "pid", ProcessHandle.current().pid(), "stepKey", c.stepKey(), "attempt", c.attempt());
+        return Map.of("greeting", greeting, "node", c.nodeId(), "pid", ProcessHandle.current().pid(), "stepKey", c.stepKey(), "attempt", c.attempt(), "now", c.now());
     }
 }
 "#;
@@ -1019,7 +1026,7 @@ fun execute(input: Map<String, Any?>, ctx: Map<String, Any?>): Any? {
     if (name == "expect") Blok.sqlBatch(ctx, listOf(mapOf("sql" to "SELECT 1", "expect" to mapOf("rows" to 2))))
     val greeting = Blok.sql(ctx, "SELECT 'Hello, ' || \$1 || '!' AS greeting", name).rows()[0]["greeting"]
     val c = Blok.ctx(ctx)
-    return mapOf("greeting" to greeting, "node" to c.nodeId(), "pid" to ProcessHandle.current().pid(), "stepKey" to c.stepKey(), "attempt" to c.attempt())
+    return mapOf("greeting" to greeting, "node" to c.nodeId(), "pid" to ProcessHandle.current().pid(), "stepKey" to c.stepKey(), "attempt" to c.attempt(), "now" to c.now())
 }
 "#;
     let probes = [
@@ -1051,6 +1058,7 @@ public static class Greet
             ["pid"] = Environment.ProcessId,
             ["stepKey"] = c.StepKey,
             ["attempt"] = c.Attempt,
+            ["now"] = c.Now,
         };
     }
 }
@@ -1077,7 +1085,7 @@ func execute(_ input: [String: Any], _ ctx: [String: Any]) throws -> Any {
     if name == "expect" { _ = try sqlBatch(ctx, [["sql": "SELECT 1", "expect": ["rows": 2]]]) }
     let res = try sql(ctx, "SELECT 'Hello, ' || $1 || '!' AS greeting", [name])
     let c = Ctx(ctx)
-    return ["greeting": res.rows[0]["greeting"] as? String ?? "", "node": c.nodeId, "pid": Int(ProcessInfo.processInfo.processIdentifier), "stepKey": c.stepKey ?? "", "attempt": c.attempt]
+    return ["greeting": res.rows[0]["greeting"] as? String ?? "", "node": c.nodeId, "pid": Int(ProcessInfo.processInfo.processIdentifier), "stepKey": c.stepKey ?? "", "attempt": c.attempt, "now": c.now]
 }
 "#;
     exercise(
@@ -1103,7 +1111,7 @@ Future<Map<String, Object?>> execute(Map<String, dynamic> input, Map<String, dyn
   if (name == 'expect') await sqlBatch(ctx, [{'sql': 'SELECT 1', 'expect': {'rows': 2}}]);
   final res = await sql(ctx, "SELECT 'Hello, ' || \$1 || '!' AS greeting", [name]);
   final c = Ctx(ctx);
-  return {'greeting': res.rows.first['greeting'], 'node': c.nodeId, 'pid': pid, 'stepKey': c.stepKey, 'attempt': c.attempt};
+  return {'greeting': res.rows.first['greeting'], 'node': c.nodeId, 'pid': pid, 'stepKey': c.stepKey, 'attempt': c.attempt, 'now': c.now};
 }
 "#;
     exercise(
@@ -1125,7 +1133,7 @@ defmodule GreetApi do
     if input["name"] == "sql", do: Blok.sql(ctx, [%{"sql" => "SELECT 1"}, %{"sql" => "SELECT nope FROM missing_table"}])
     if input["name"] == "expect", do: Blok.sql(ctx, [%{"sql" => "SELECT 1", "expect" => %{"rows" => 2}}])
     [row] = Blok.sql(ctx, "SELECT 'Hello, ' || $1 || '!' AS greeting", [input["name"]])["rows"]
-    %{"greeting" => row["greeting"], "node" => ctx["nodeId"], "pid" => String.to_integer(System.pid()), "stepKey" => ctx["stepKey"], "attempt" => ctx["attempt"]}
+    %{"greeting" => row["greeting"], "node" => ctx["nodeId"], "pid" => String.to_integer(System.pid()), "stepKey" => ctx["stepKey"], "attempt" => ctx["attempt"], "now" => ctx["now"]}
   end
 end
 "#;

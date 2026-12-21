@@ -26,6 +26,7 @@ mod stdlib_tokens;
 pub mod templates;
 pub mod trace_context;
 mod tx;
+pub mod wake;
 
 pub use context::{CallOptions, NodeContext, ResolvedConnections};
 pub use engine::{Engine, EngineBuilder, MAX_WORKFLOW_DEPTH, SubUndos};
@@ -55,3 +56,4 @@ pub use redact::{
 pub use runtime::{FakeBinaryProbe, HostBinaryProbe, RuntimeManager, RuntimePlugin};
 pub use trace_context::TraceContext;
 pub use tx::TxBlock;
+pub use wake::{WAKE_CHANNEL, Wakeups, wakeups};

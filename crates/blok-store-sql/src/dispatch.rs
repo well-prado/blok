@@ -53,6 +53,7 @@ impl DispatchStore for SqlStore {
         .execute(&mut *self.conn().await?)
         .await
         .map_err(|e| map_sql_err("dispatch.enqueue", &e))?;
+        blok_engine::wakeups().wake_queues();
         Ok(())
     }
 

@@ -627,9 +627,12 @@ impl Engine {
             return Err(target.not_found());
         };
         let dedupe = dedupe_key.map_or_else(fresh_dedupe_key, ToOwned::to_owned);
-        journal
+        let run_id = journal
             .signal(target, name, payload, &dedupe, self.clock.now_ms())
-            .await
+            .await?;
+        // The run may be due now: this process's claimer looks at once (CLOUD-36).
+        crate::wake::wakeups().wake_runs();
+        Ok(run_id)
     }
 
     pub async fn resume_run(&self, run_id: &str) -> Result<Value, BlokError> {
