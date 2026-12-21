@@ -38,6 +38,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **The origin secret rotates without a refused request (CLOUD-115).** While
+  `BLOK_ORIGIN_SECRET_NEXT` is set, `blokctl serve` takes that secret as well as
+  `BLOK_ORIGIN_SECRET`: set it on every app, switch the edge to it, then make it the current one.
+
 - **`ctx.kv`: a key-value store with TTL, atomic counters and publish (CLOUD-17, ADR 0050 in the
   BLOK Cloud repository).** A node that declares `"effects": ["kv"]` (`["kv.read"]`: `get` only,
   and its runs need no journal) gets `ctx.kv` in Node.js, Bun and Python handlers: `get(key,
