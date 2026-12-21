@@ -11,6 +11,13 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Changed
+
+- **A queue with `deadLetter` is no longer limited to one claim per round trip to Postgres (CLOUD-221).** A claim
+  takes a message for every free slot, and during a backlog each slot claims its own next one. With Postgres
+  2.6 ms away, a queue of `concurrency: 16` went from about 340 to 630 jobs/s; on one machine it saves a few percent of
+  CPU per job (`docs/benchmarks/queues.md`).
+
 ## [3.0.0-beta.12] — 2026-12-21
 
 BLOK's own edge (`blokctl edge`, `blok.json` `"edge"`: TLS, ACME, routes by host), `ctx.kv`, streams and
