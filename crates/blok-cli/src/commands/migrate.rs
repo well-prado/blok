@@ -164,7 +164,10 @@ pub(crate) fn watch(store: Arc<SqlStore>, project_dir: PathBuf) -> tokio::task::
 
 /// The database `migrate` works on: `--db`, else `DATABASE_URL`, else `.blok/dev.sqlite`, as
 /// `serve` picks it.
-async fn open(project_dir: &Path, db: Option<&str>) -> Result<(SqlStore, String), BlokError> {
+pub(crate) async fn open(
+    project_dir: &Path,
+    db: Option<&str>,
+) -> Result<(SqlStore, String), BlokError> {
     let env = std::env::var("DATABASE_URL").ok();
     let (dsn, label) = resolve_db_dsn(project_dir, db.or(env.as_deref()))?;
     Ok((SqlStore::connect(&dsn).await?, label))

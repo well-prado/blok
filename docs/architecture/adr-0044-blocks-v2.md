@@ -118,8 +118,28 @@ once real apps used them:
   second factor depend on a flag the user's device chooses, so the hold applies to every passkey
   sign-in of a TOTP user; an app that wants passkeys alone to suffice sets
   `requireUserVerification: true` on `auth/passkey-verify@1` and drops the `mfa` step. The hold's
-  nodes and `POST /auth/mfa/verify` are shared by the `oidc` and `passkeys` features (either brings
-  them; `upgrade block` counts a feature installed only by a file of its own).
+  nodes and `POST /auth/mfa/verify` are shared by the `code`, `magic-link`, `oidc` and `passkeys`
+  features (any of them brings them; `upgrade block` counts a feature installed only by a file of
+  its own).
+- Sign-in codes and magic links hold a TOTP user too (auth 3.4, BLOK-210). Until 3.3 `POST
+  /auth/code/verify` and `POST /auth/magic-link/verify` spent the code or link and then failed with
+  `totp_required` when no `totpCode` came with it, so the user had to ask for a new code. Now the
+  verify step is followed by `auth/mfa-pending@1` (which takes the verified `email` as well as a
+  `userId`; an e-mail no user has yet needs no second factor, since `auth/issue-session@1` makes
+  that user without TOTP) and the session step runs only when `${mfa.required} == false`: a TOTP
+  user gets `totpRequired: true` and a `pendingToken` for `POST /auth/mfa/verify`, every other user
+  the session at once with `totpRequired: false`. A request that already carries `totpCode` skips
+  the hold and opens the session through `auth/issue-session@1`, which checks the code as before,
+  so clients written for 3.3 keep working; `issue-session`'s contract is unchanged. Every sign-in
+  path of the block now ends the same way: a first factor, then the hold or the session.
+- `auth/oidc-exchange@1` declares properties (auth 3.4, BLOK-209): only a live sign-in's state
+  gives an output; the output carries that state's nonce and returnTo; the code goes to the
+  provider the state names, as its client. Its test file reaches outputs through the fake HTTP
+  service `blokctl test` serves from the file's `"http"` answers (ADR 0040): a token endpoint and
+  JWKS on loopback, two providers, live, spent and expired states. That a state is spent at most
+  once is a fact across calls, which a property over one call's input and output cannot state; a
+  case calls the same state twice and expects `invalid_state` the second time, and the guarded
+  `UPDATE ... WHERE used_at IS NULL` is what makes it hold under concurrent callbacks.
 - Codes, link tokens and API keys are generated and hashed inside the block nodes (codes salted with
   their row id), not by `otp/code@1` / `url/sign@1`, so the modes need no extra key connection and
   single use is a guarded `UPDATE` with `expect`. Workflows still compose `limit/check@1` (per e-mail
@@ -128,8 +148,8 @@ once real apps used them:
 - Delivery: the block ejects internal workflows `workflows/auth/deliver-code@1` and `deliver-link@1`
   that render `templates/auth/*.txt`; the app adds the step that sends the message (e-mail, SMS) with
   the provider it uses. In dev the code shows in the step journal.
-- OpenID Connect and passkeys both end in `auth/issue-session@1` (behind `auth/mfa-pending@1`), so
-  they add workflows, not token code.
+- OpenID Connect, passkeys, sign-in codes and magic links all end in `auth/issue-session@1`
+  (behind `auth/mfa-pending@1`), so they add workflows, not token code.
 - Upgrade from 2.x keeps every user and refresh token: the new migration only adds tables and the
   2.x tables are created `IF NOT EXISTS`.
 

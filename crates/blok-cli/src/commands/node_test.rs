@@ -83,6 +83,10 @@ pub struct NodeTestFile {
     /// and `--properties` checks it at that instant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub now: Option<String>,
+    /// Answers of a fake HTTP service the bench serves on a loopback port for this file; every
+    /// `{{http}}` in the file is its base URL (`node_test_http`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub http: Vec<crate::commands::node_test_http::FakeResponse>,
 }
 
 /// One case: the input, and what the node must answer.
@@ -268,6 +272,8 @@ async fn run_node_files(
             Some(path) => read_test_file(path)?,
             None => NodeTestFile::default(),
         };
+        // Lives until the file's cases and properties are done.
+        let (file, _fake_http) = crate::commands::node_test_http::with_fake_http(file).await?;
         let mut file_report = if test_path.is_some() {
             let migrate = loaded.contracts.get(&id).is_none_or(touches_database)
                 || !file.setup.is_empty()

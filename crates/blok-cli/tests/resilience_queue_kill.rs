@@ -25,10 +25,29 @@ fn env_usize(name: &str, default: usize) -> usize {
 #[tokio::test]
 #[ignore = "about 4 minutes: scripts/resilience/run.sh queue"]
 async fn queue_jobs_are_delivered_exactly_once_while_replicas_are_killed() {
-    let pg = Pg::init("queue-kill");
+    delivered_exactly_once_under_kills("queue-kill", false).await;
+}
+
+/// CLOUD-4: the same under queue model 2 (ADR 0051): the ranked `SKIP LOCKED` claim, backoff and
+/// dead letters lose and double nothing, and no job that succeeds ends among the dead letters.
+#[tokio::test]
+#[ignore = "about 4 minutes: scripts/resilience/run.sh queue"]
+async fn dead_letter_queue_jobs_are_delivered_exactly_once_while_replicas_are_killed() {
+    delivered_exactly_once_under_kills("queue-kill-dlq", true).await;
+}
+
+async fn delivered_exactly_once_under_kills(label: &str, dead_letter: bool) {
+    let pg = Pg::init(label);
     let db = Db::connect(&pg.url).await;
     db.create_charges().await;
-    let dir = resilience_common::project("queue-kill", &["@blok/queue"]).await;
+    let dir = resilience_common::project(label, &["@blok/queue"]).await;
+    if dead_letter {
+        let file = dir.join("workflows/v1/deliver/deliver.json");
+        let raw = std::fs::read_to_string(&file).unwrap();
+        let mut wf: Value = serde_json::from_str(&raw).unwrap();
+        wf["trigger"]["queue"]["deadLetter"] = json!(true);
+        std::fs::write(&file, serde_json::to_string_pretty(&wf).unwrap()).unwrap();
+    }
     let mut replicas = Vec::new();
     for port in PORTS {
         replicas.push(Replica::start(&dir, &pg.url, port).await);
@@ -60,6 +79,15 @@ async fn queue_jobs_are_delivered_exactly_once_while_replicas_are_killed() {
     report(&db, &prefix, &audit, (jobs, &kills, drained_s, steady)).await;
 
     check(&db, &prefix, &audit, jobs).await;
+    if dead_letter {
+        let dead = db
+            .count(
+                "SELECT COUNT(*) AS n FROM blok_dispatch_dead WHERE payload_json LIKE $1",
+                vec![json!(format!("%{prefix}%"))],
+            )
+            .await;
+        assert_eq!(dead, 0, "jobs that succeeded went to the dead letters");
+    }
 }
 
 /// Every job once: one dispatch row, completed; one completed run; one row per charge.

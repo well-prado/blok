@@ -316,7 +316,8 @@ export async function requireSecondFactor(ctx, userId, code, now) {
 }
 
 // ---- A sign-in held for the second factor (auth/mfa-pending@1, auth/mfa-verify@1): the first
-// factor passed where the user could not type a code (an OpenID Connect callback), so the block keeps SHA-256 of a random token bound to the user for five minutes;
+// factor passed with no second one beside it (an OpenID Connect callback, a passkey, a sign-in
+// code or magic link), so the block keeps SHA-256 of a random token bound to the user for five minutes;
 // each try spends one of five attempts first, and the session opens once. ----
 
 export const PENDING_TTL_SECONDS = 5 * 60;

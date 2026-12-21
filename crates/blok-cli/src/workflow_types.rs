@@ -309,12 +309,12 @@ mod tests {
             "required": ["orders", "stats", "chart"],
             "properties": { "orders": { "type": "array", "items": { "type": "string" } },
                 "stats": { "type": "integer" }, "chart": { "type": "string" } } });
-        let shape = WorkflowShape {
+        let shape = WorkflowShape::from(blok_domain::ShapeParts {
             input: blok_domain::JsonSchema::default(),
             output: Some(serde_json::from_value(output).unwrap()),
             request: blok_domain::JsonSchema::default(),
             errors: Vec::new(),
-        };
+        });
         let workflows = vec![("workflows/orders@1".to_owned(), wf)];
         let shapes = BTreeMap::from([("workflows/orders@1".to_owned(), shape)]);
         write_page_types(&dir, &workflows, &shapes).unwrap();

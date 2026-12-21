@@ -316,6 +316,11 @@ impl SqlStore {
         for stmt in migration.statements {
             sqlx::query(*stmt).execute(&mut **tx).await.map_err(err)?;
         }
+        if self.is_postgres {
+            for stmt in migration.postgres {
+                sqlx::query(*stmt).execute(&mut **tx).await.map_err(err)?;
+            }
+        }
         if migration.version == 1 {
             // Databases created before 2026-12-10 lack auth_json; SQLite has no ADD COLUMN IF NOT
             // EXISTS, and a failed statement there leaves the transaction usable.
