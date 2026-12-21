@@ -221,6 +221,17 @@ pub enum Command {
         #[arg(long, default_value_t = 200)]
         cases: u32,
     },
+    /// Check every proved node (contract "proof", ADR 0042): run its prover on its spec in a fresh
+    /// folder, accept only theorems resting on the prover's own axioms, check its properties on
+    /// the handler, and write the receipt to blok.lock.
+    Prove {
+        /// Only nodes whose id contains one of these (all proved nodes when none).
+        filters: Vec<String>,
+        /// Accept a spec or a theorem list that changed since the receipt (review the change first:
+        /// a weaker claim proves less).
+        #[arg(long)]
+        update: bool,
+    },
     /// Execute a node or workflow locally after verifying host runtime readiness.
     Run {
         id: String,
@@ -769,7 +780,9 @@ pub async fn execute_cli(
             dispatch_ejectable(dir, cli.command).await
         }
         Command::Connection { action } => dispatch_connection(dir, action),
-        Command::Test { .. } | Command::Run { .. } => dispatch_run(dir, cli.command, probe).await,
+        Command::Test { .. } | Command::Run { .. } | Command::Prove { .. } => {
+            dispatch_run(dir, cli.command, probe).await
+        }
         Command::Dev { .. } | Command::Serve { .. } => {
             dispatch_server(dir, cli.command, probe).await
         }
@@ -1108,6 +1121,9 @@ async fn dispatch_run(
             cmd_test(dir, &filters, json, run).await
         }
         Command::Run { id, input, run_id } => cmd_run(dir, &id, &input, run_id, probe).await,
+        Command::Prove { filters, update } => {
+            commands::prove::cmd_prove(dir, &filters, update).await
+        }
         _ => Err(BlokError::unexpected("not a run command", "cli")),
     }
 }
