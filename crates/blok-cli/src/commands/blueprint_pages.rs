@@ -186,7 +186,8 @@ fn auth_files(home: &str, blueprint: &str) -> Vec<(String, String)> {
 
 fn credentials_post(path: &str, signup: bool, home: &str, page: &str, blueprint: &str) -> Page {
     let min = if signup { 8 } else { 1 };
-    let mut trigger = page_http("POST", path, false, json!({ "invalid_credentials": 422 }));
+    let errors = json!({ "invalid_credentials": 422, "totp_required": 422, "invalid_totp": 422 });
+    let mut trigger = page_http("POST", path, false, errors);
     trigger["body"] = json!({
         "type": "object",
         "required": ["email", "password"],
