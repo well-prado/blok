@@ -71,13 +71,18 @@ async fn values(kv: &SqlKv, p: &str) {
     assert_eq!(kv.call(get(&k("a"))).await.unwrap(), Value::Null);
 }
 
+/// Long enough for the calls made inside it on a busy Postgres: at 30 ms a slow commit let the
+/// value expire before the first read.
+const TTL_MS: u64 = 1_500;
+const PAST_TTL: Duration = Duration::from_millis(TTL_MS + 100);
+
 async fn ttls(kv: &SqlKv, p: &str) {
     let k = |name: &str| format!("{p}:{name}");
-    kv.call(set(&k("short"), json!("x"), Some(30)))
+    kv.call(set(&k("short"), json!("x"), Some(TTL_MS)))
         .await
         .unwrap();
     assert_eq!(kv.call(get(&k("short"))).await.unwrap(), json!("x"));
-    tokio::time::sleep(Duration::from_millis(60)).await;
+    tokio::time::sleep(PAST_TTL).await;
     assert_eq!(kv.call(get(&k("short"))).await.unwrap(), Value::Null);
     let fresh = KvOp::Get {
         key: k("short"),
@@ -95,10 +100,19 @@ async fn counters(kv: &SqlKv, p: &str) {
     assert_eq!(kv.call(incr(&k("c"), -10, None)).await.unwrap(), json!(-4));
     assert_eq!(kv.call(get(&k("c"))).await.unwrap(), json!(-4));
     // A window: the TTL is set when the counter starts and kept by later increments.
-    assert_eq!(kv.call(incr(&k("w"), 1, Some(40))).await.unwrap(), json!(1));
-    assert_eq!(kv.call(incr(&k("w"), 1, Some(40))).await.unwrap(), json!(2));
-    tokio::time::sleep(Duration::from_millis(70)).await;
-    assert_eq!(kv.call(incr(&k("w"), 1, Some(40))).await.unwrap(), json!(1));
+    assert_eq!(
+        kv.call(incr(&k("w"), 1, Some(TTL_MS))).await.unwrap(),
+        json!(1)
+    );
+    assert_eq!(
+        kv.call(incr(&k("w"), 1, Some(TTL_MS))).await.unwrap(),
+        json!(2)
+    );
+    tokio::time::sleep(PAST_TTL).await;
+    assert_eq!(
+        kv.call(incr(&k("w"), 1, Some(TTL_MS))).await.unwrap(),
+        json!(1)
+    );
 }
 
 async fn not_numbers(kv: &SqlKv, p: &str) {
