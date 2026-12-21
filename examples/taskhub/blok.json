@@ -1,0 +1,17 @@
+{
+  "$schema": "https://raw.githubusercontent.com/well-prado/blok/main/schemas/v1/blok.schema.json",
+  "name": "taskhub",
+  "version": "0.1.0",
+  "blok": "3.0.0-beta.11",
+  "runtimes": {
+    "enabled": {
+      "runtime.nodejs": {}
+    }
+  },
+  "observability": {
+    "modules": [
+      "logging",
+      "metrics"
+    ]
+  }
+}

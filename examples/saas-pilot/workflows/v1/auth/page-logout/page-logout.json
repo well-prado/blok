@@ -1,0 +1,31 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "PageAuthLogout",
+  "description": "Signs out: drops the session cookie and the history (blueprint saas).",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/logout"
+    }
+  },
+  "steps": [
+    {
+      "inputs": {
+        "signedOut": true
+      },
+      "name": "props",
+      "node": "data/map@1"
+    }
+  ],
+  "response": {
+    "clearHistory": true,
+    "cookies": {
+      "blok_session": {
+        "maxAge": 0,
+        "value": "signed-out"
+      }
+    },
+    "redirect": "/login"
+  }
+}

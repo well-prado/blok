@@ -1,0 +1,12 @@
+{
+  "name": "@blok/queue",
+  "slug": "queue",
+  "version": "2.2.0",
+  "adapter": "sql",
+  "files": {
+    "nodes/v1/queue/enqueue/enqueue.contract.json": "sha256:41f22cb75718b5749376de33063ec495844dea826bb45f2a0ab0791aaad52203",
+    "nodes/v1/queue/enqueue/enqueue.mjs": "sha256:6f9d5953bfa77cc9b5aad61b5bd1872558ecc716425ae31b80d1293c2b7b70f3",
+    "nodes/v1/queue/enqueue/enqueue.test.json": "sha256:52279366d5c6e004ee4f70f3015f1dce3092df8957274cb2e545d7a96b2e5dd9",
+    "workflows/v1/queue/enqueue/enqueue.json": "sha256:d0a525d43d16ec7a36d9e5c86aee498bbae80503922cd729ab6db8837bcf1bbb"
+  }
+}

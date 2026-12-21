@@ -685,7 +685,7 @@ pub enum DeployAction {
         /// Base `blokctl` binary image (defaults to `ghcr.io/well-prado/blokctl:<this blokctl's version>`).
         #[arg(long)]
         base_image: Option<String>,
-        /// Public host domain for KEDA `HTTPScaledObject` routing.
+        /// Public host domain for the KEDA HTTP Add-on's `InterceptorRoute`.
         #[arg(long)]
         domain: Option<String>,
     },

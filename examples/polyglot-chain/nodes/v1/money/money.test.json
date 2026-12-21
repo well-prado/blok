@@ -1,0 +1,22 @@
+{
+  "node": "order/money@1",
+  "cases": [
+    {
+      "name": "thousands",
+      "input": {
+        "amounts": [
+          123456,
+          0
+        ]
+      },
+      "expect": {
+        "output": {
+          "texts": [
+            "R$ 1.234,56",
+            "R$ 0,00"
+          ]
+        }
+      }
+    }
+  ]
+}

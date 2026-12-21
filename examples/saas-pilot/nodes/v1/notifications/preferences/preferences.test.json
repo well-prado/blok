@@ -1,0 +1,55 @@
+{
+  "node": "notifications/preferences@1",
+  "setup": [
+    { "sql": "INSERT INTO blok_notification_preferences (user_id, type, channel, enabled, updated_at) VALUES ('*', 'security', 'push', 1, '2026-12-01T00:00:00Z')" }
+  ],
+  "cases": [
+    { "name": "with no choices, each channel answers the block's default or the app's",
+      "input": { "userId": "usr_1", "types": ["security"] },
+      "expect": { "output": { "userId": "usr_1", "choices": [], "effective": [
+        { "type": "*", "channel": "in_app", "enabled": true, "source": "builtin" },
+        { "type": "*", "channel": "email", "enabled": true, "source": "builtin" },
+        { "type": "*", "channel": "sms", "enabled": false, "source": "builtin" },
+        { "type": "*", "channel": "push", "enabled": false, "source": "builtin" },
+        { "type": "*", "channel": "chat", "enabled": false, "source": "builtin" },
+        { "type": "security", "channel": "in_app", "source": "builtin" },
+        { "type": "security", "channel": "email", "source": "builtin" },
+        { "type": "security", "channel": "sms", "source": "builtin" },
+        { "type": "security", "channel": "push", "enabled": true, "source": "default" },
+        { "type": "security", "channel": "chat", "source": "builtin" } ] } } },
+    { "name": "a user opts out of e-mail for one type and into sms for every type",
+      "input": { "userId": "usr_1", "set": [
+        { "type": "billing", "channel": "email", "enabled": false },
+        { "type": "*", "channel": "sms", "enabled": true } ] },
+      "expect": { "output": {
+        "choices": [ { "type": "*", "channel": "sms", "enabled": true }, { "type": "billing", "channel": "email", "enabled": false } ],
+        "effective": [
+          { "type": "*", "channel": "in_app" }, { "type": "*", "channel": "email", "enabled": true }, { "type": "*", "channel": "sms", "enabled": true, "source": "user" },
+          { "type": "*", "channel": "push" }, { "type": "*", "channel": "chat" },
+          { "type": "billing", "channel": "in_app" }, { "type": "billing", "channel": "email", "enabled": false, "source": "user" },
+          { "type": "billing", "channel": "sms", "enabled": true, "source": "user" }, { "type": "billing", "channel": "push" }, { "type": "billing", "channel": "chat" } ] },
+        "sql": [{ "sql": "SELECT type, channel, enabled FROM blok_notification_preferences WHERE user_id = 'usr_1' ORDER BY type", "rows": [
+          { "type": "*", "channel": "sms", "enabled": 1 }, { "type": "billing", "channel": "email", "enabled": 0 } ] }] } },
+    { "name": "a choice set again is replaced, and null removes it",
+      "input": { "userId": "usr_1", "set": [
+        { "type": "billing", "channel": "email", "enabled": true },
+        { "type": "*", "channel": "sms", "enabled": null } ] },
+      "expect": { "output": { "choices": [ { "type": "billing", "channel": "email", "enabled": true } ] },
+        "sql": [{ "sql": "SELECT type, channel, enabled FROM blok_notification_preferences WHERE user_id = 'usr_1'", "rows": [
+          { "type": "billing", "channel": "email", "enabled": 1 } ] }] } },
+    { "name": "null userId reads and writes the app's defaults",
+      "input": { "userId": null, "set": [{ "type": "*", "channel": "email", "enabled": false }] },
+      "expect": { "output": { "userId": null,
+        "choices": [ { "type": "*", "channel": "email", "enabled": false }, { "type": "security", "channel": "push", "enabled": true } ],
+        "effective": [ { "type": "*", "channel": "in_app", "source": "builtin" }, { "type": "*", "channel": "email", "enabled": false, "source": "default" },
+          { "type": "*", "channel": "sms" }, { "type": "*", "channel": "push" }, { "type": "*", "channel": "chat" },
+          { "type": "security", "channel": "in_app" }, { "type": "security", "channel": "email", "enabled": false, "source": "default" },
+          { "type": "security", "channel": "sms" }, { "type": "security", "channel": "push", "enabled": true, "source": "default" }, { "type": "security", "channel": "chat" } ] },
+        "sql": [{ "sql": "SELECT channel, enabled FROM blok_notification_preferences WHERE user_id = '*' AND type = '*'", "rows": [{ "channel": "email", "enabled": 0 }] }] } },
+    { "name": "\"*\" is not a user", "input": { "userId": "*", "set": [{ "type": "*", "channel": "email", "enabled": true }] },
+      "expect": { "error": "invalid_input" } },
+    { "name": "a blank type is refused and nothing is written",
+      "input": { "userId": "usr_9", "set": [{ "type": "ok", "channel": "email", "enabled": true }, { "type": "  ", "channel": "sms", "enabled": true }] },
+      "expect": { "error": "invalid_input", "sql": [{ "sql": "SELECT COUNT(*) AS n FROM blok_notification_preferences WHERE user_id = 'usr_9'", "rows": [{ "n": 0 }] }] } }
+  ]
+}

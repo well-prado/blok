@@ -1,0 +1,54 @@
+{
+  "setup": [
+    {
+      "sql": "INSERT INTO projects (id, owner, name) VALUES ('p1', 'ana', 'Launch'), ('p2', 'bob', 'Other')"
+    },
+    {
+      "sql": "INSERT INTO tasks (id, owner, project_id, title) VALUES ('t1', 'ana', 'p1', 'Announce'), ('t2', 'bob', 'p2', 'Hire')"
+    }
+  ],
+  "cases": [
+    {
+      "name": "finishes a task",
+      "request": {
+        "auth": "ana",
+        "path": "/tasks/t1",
+        "body": {
+          "done": true
+        }
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "done": 1
+        }
+      }
+    },
+    {
+      "name": "never moves it into another user's project",
+      "request": {
+        "auth": "ana",
+        "path": "/tasks/t1",
+        "body": {
+          "project_id": "p2"
+        }
+      },
+      "expect": {
+        "status": 404
+      }
+    },
+    {
+      "name": "another user's task is not found",
+      "request": {
+        "auth": "ana",
+        "path": "/tasks/t2",
+        "body": {
+          "done": true
+        }
+      },
+      "expect": {
+        "status": 404
+      }
+    }
+  ]
+}
