@@ -100,6 +100,9 @@ pub struct HttpBinding {
     /// Whether the workflow reads `${request.ip}`: only then does the caller's address go into
     /// the run's input, which the journal stores (a route that never reads it keeps no IP).
     pub reads_ip: bool,
+    /// Whether the workflow reads `${request.rawBody}` (the body exactly as it arrived, for a node
+    /// that checks a signature over it): only then does that text go into the run's input.
+    pub reads_raw_body: bool,
 }
 
 /// Host-provided authentication port (JWT, session cookie, `BetterAuth`, Clerk, etc.).
@@ -215,12 +218,18 @@ pub fn http_binding(
             .as_ref()
             .and_then(|r| Some((r.page.clone()?, r.props.clone()))),
         reads_ip: reads_request_ip(workflow),
+        reads_raw_body: reads_request_field(workflow, "request.rawBody"),
     }))
 }
 
 /// True when any template or condition of the workflow names `request.ip`.
 fn reads_request_ip(workflow: &Workflow) -> bool {
-    serde_json::to_string(workflow).is_ok_and(|text| text.contains("request.ip"))
+    reads_request_field(workflow, "request.ip")
+}
+
+/// True when any template or condition of the workflow names `field`.
+fn reads_request_field(workflow: &Workflow, field: &str) -> bool {
+    serde_json::to_string(workflow).is_ok_and(|text| text.contains(field))
 }
 
 /// Fail-closed boot check: refuses startup if any HTTP route requires auth without an `Authenticator`.
@@ -344,7 +353,7 @@ async fn answer_verified(
     let ans = match engine
         .call_with_options(
             &binding.workflow_id,
-            payload(binding, request, options.remote_ip.as_deref()),
+            payload(binding, request, options),
             call_opts,
         )
         .await
@@ -405,11 +414,24 @@ async fn refused(
 }
 
 /// The run's `request`, with the caller's address as `ip` when it is known and the workflow reads
-/// it; a page route's also says which lazy props the visit asks for.
-pub(crate) fn payload(binding: &HttpBinding, request: &HttpRequest, ip: Option<&str>) -> Value {
+/// it, and the body as it arrived as `rawBody` when the workflow reads that; a page route's also
+/// says which lazy props the visit asks for.
+pub(crate) fn payload(
+    binding: &HttpBinding,
+    request: &HttpRequest,
+    options: &AnswerOptions,
+) -> Value {
     let mut payload = build_request_payload(request);
+    let ip = options.remote_ip.as_deref();
     if let (Some(ip), true, Value::Object(map)) = (ip, binding.reads_ip, &mut payload) {
         map.insert("ip".to_owned(), Value::String(ip.to_owned()));
+    }
+    if let (true, Value::Object(map)) = (binding.reads_raw_body, &mut payload) {
+        let raw = options.raw.as_deref().unwrap_or_default();
+        map.insert(
+            "rawBody".to_owned(),
+            Value::String(String::from_utf8_lossy(raw).into_owned()),
+        );
     }
     if let (Some((component, props)), Value::Object(map)) = (&binding.page, &mut payload) {
         map.insert(
@@ -940,6 +962,7 @@ mod tests {
             body: None,
             page: None,
             reads_ip: false,
+            reads_raw_body: false,
         }
     }
 
@@ -952,7 +975,11 @@ mod tests {
             params: json!({}),
             headers: BTreeMap::new(),
         };
-        let quiet = payload(&binding(), &request, Some("198.51.100.7"));
+        let from = AnswerOptions {
+            remote_ip: Some("198.51.100.7".to_owned()),
+            ..AnswerOptions::default()
+        };
+        let quiet = payload(&binding(), &request, &from);
         assert!(quiet.get("ip").is_none(), "{quiet}");
         let wf = |inputs: Value| -> Workflow {
             serde_json::from_value(json!({
@@ -967,14 +994,36 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(reads.reads_ip);
-        assert_eq!(
-            payload(&reads, &request, Some("198.51.100.7"))["ip"],
-            "198.51.100.7"
-        );
+        assert_eq!(payload(&reads, &request, &from)["ip"], "198.51.100.7");
         let skips = http_binding("w@1", &wf(json!({ "o": "${request.body.offer}" })), &none)
             .unwrap()
             .unwrap();
         assert!(!skips.reads_ip);
+    }
+
+    #[test]
+    fn the_raw_body_enters_the_run_only_where_the_workflow_reads_it() {
+        let request = HttpRequest {
+            method: "POST".to_owned(),
+            body: json!({ "a": 1 }),
+            query: json!({}),
+            params: json!({}),
+            headers: BTreeMap::new(),
+        };
+        let raw = AnswerOptions {
+            raw: Some(br#"{"a":  1}"#.to_vec()),
+            ..AnswerOptions::default()
+        };
+        assert!(payload(&binding(), &request, &raw).get("rawBody").is_none());
+        let wf: Workflow = serde_json::from_value(json!({
+            "name": "hook",
+            "trigger": { "http": { "method": "POST", "path": "/hook" } },
+            "steps": [{ "name": "check", "node": "test/echo@1", "inputs": { "payload": "${request.rawBody}" } }]
+        }))
+        .unwrap();
+        let reads = http_binding("w@1", &wf, &BTreeMap::new()).unwrap().unwrap();
+        assert!(reads.reads_raw_body);
+        assert_eq!(payload(&reads, &request, &raw)["rawBody"], r#"{"a":  1}"#);
     }
 
     #[test]

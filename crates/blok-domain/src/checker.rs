@@ -40,6 +40,8 @@ pub struct NodeShape {
     pub errors: Vec<String>,
     pub effects: Vec<String>,
     pub connections: BTreeMap<String, ConnectionRequirement>,
+    /// Errors raised only when a step gives one of these inputs (contract `errorInputs`).
+    pub error_inputs: BTreeMap<String, Vec<String>>,
 }
 
 impl From<&NodeContract> for NodeShape {
@@ -50,6 +52,7 @@ impl From<&NodeContract> for NodeShape {
             errors: contract.all_error_codes(),
             effects: contract.effects.clone(),
             connections: contract.connections.clone(),
+            error_inputs: contract.error_inputs.clone(),
         }
     }
 }
@@ -140,6 +143,7 @@ pub fn check_workflows(
                         errors: shape.errors.clone(),
                         effects: Vec::new(),
                         connections: BTreeMap::new(),
+                        error_inputs: BTreeMap::new(),
                     });
                 }
                 contracts.get(target).map(NodeShape::from)
@@ -563,6 +567,11 @@ impl<'a> WorkflowChecker<'a> {
                 for code in &found.errors {
                     // Only a step that sets `expect` can fail with it (ADR 0027).
                     if code == "sql_expect_failed" && !step.inputs.contains_key("expect") {
+                        continue;
+                    }
+                    if let Some(needs) = found.error_inputs.get(code)
+                        && !needs.iter().any(|input| step.inputs.contains_key(input))
+                    {
                         continue;
                     }
                     self.fails.entry(code.clone()).or_insert_with(|| at.clone());
@@ -1022,7 +1031,8 @@ impl<'a> WorkflowChecker<'a> {
     }
 
     /// `${request.ip}` is the caller's address as text (an http route's peer, or the entry a
-    /// private-network proxy added to `X-Forwarded-For`): it has no fields and is no number.
+    /// private-network proxy added to `X-Forwarded-For`), and `${request.rawBody}` the body as it
+    /// arrived: both have no fields and are no number.
     fn check_request_ip(
         &mut self,
         target: &[String],
@@ -1030,18 +1040,23 @@ impl<'a> WorkflowChecker<'a> {
         shown: &str,
         at: &str,
     ) {
-        if target.get(1).map(String::as_str) != Some("ip") {
+        let Some(field) = target.get(1) else {
             return;
-        }
+        };
+        let what = match field.as_str() {
+            "ip" => "the caller's address",
+            "rawBody" => "the body as it arrived",
+            _ => return,
+        };
         if target.len() > 2 {
             self.problems.push(format!(
-                "{at}: {shown} reads into ${{request.ip}}, which is the caller's address as text."
+                "{at}: {shown} reads into ${{request.{field}}}, which is {what} as text."
             ));
         } else if let Some(kind) = expected.and_then(JsonSchema::single_type)
             && kind != "string"
         {
             self.problems.push(format!(
-                "{at}: ${{request.ip}} is the caller's address as text, and {kind} is needed."
+                "{at}: ${{request.{field}}} is {what} as text, and {kind} is needed."
             ));
         }
     }
@@ -1525,5 +1540,38 @@ fn merge_schema_details(target: &mut JsonSchema, from: &JsonSchema) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod error_input_tests {
+    use super::*;
+
+    fn problems(inputs: &serde_json::Value) -> Vec<String> {
+        let wf: Workflow = serde_json::from_value(serde_json::json!({
+            "name": "clock", "version": "1.0.0",
+            "trigger": { "http": { "method": "GET", "path": "/now" } },
+            "steps": [{ "name": "now", "node": "time/now@1", "inputs": inputs }]
+        }))
+        .unwrap_or_else(|e| panic!("{e}"));
+        let shape = NodeShape {
+            errors: vec!["unknown_timezone".to_owned()],
+            error_inputs: BTreeMap::from([(
+                "unknown_timezone".to_owned(),
+                vec!["timezone".to_owned()],
+            )]),
+            ..NodeShape::default()
+        };
+        check_workflow(&wf, &|_| Some(shape.clone())).problems
+    }
+
+    #[test]
+    fn an_error_tied_to_an_input_needs_a_status_only_when_the_step_gives_it() {
+        assert!(problems(&serde_json::json!({})).is_empty());
+        let given = problems(&serde_json::json!({ "timezone": "America/Sao_Paulo" }));
+        assert!(
+            given.iter().any(|p| p.contains("\"unknown_timezone\"")),
+            "{given:?}"
+        );
     }
 }
