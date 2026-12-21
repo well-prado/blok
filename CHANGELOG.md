@@ -39,6 +39,22 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `"proofs"`; a spec or theorem list that changed since the receipt needs `--update`. `blokctl
   check` warns when a proved node has no receipt or changed after it.
 
+- **Third-party packages in Go and Rust handlers (ADR 0042, BLOK-156).** A node lists what it
+  imports in its contract's `uses.packages` with the ecosystem's own name and version
+  (`"github.com/google/uuid": "1.6.0"`, an exact version for Go; `"uuid": "1.11 features=v4"`, a
+  Cargo requirement for Rust). `blokctl deps add <node id> <package>[@version]` writes the entry
+  (the newest version when none is given) and locks it; `blokctl deps lock [--lang ..]` merges every
+  node's packages into the generated worker's manifest, resolves them once with the language's own
+  tool (`go mod tidy`, `cargo generate-lockfile`) and writes `locks/<lang>/` (`go.mod` + `go.sum`,
+  `Cargo.toml` + `Cargo.lock`, and `packages.json`); `blokctl deps ls` lists them. Every build
+  (`dev`, `build`, `test`, `serve`) installs from the lock alone (`go mod download`, `cargo fetch
+  --locked`) into `~/.cache/blok/deps/<lang>/` (`BLOK_DEPS_CACHE`), and the lock's bytes enter the
+  worker's fingerprint. `blokctl check` fails while a contract and its lock differ ("run `blokctl
+  deps lock`"), `serve` refuses to build from a stale lock, and `blokctl dev` relocks by itself; a
+  Go handler that imports a module no contract declares fails `deps lock`. The `deploy init`
+  Dockerfile downloads the locked packages in each build stage before copying the project, so a
+  code change reuses that layer. Other languages follow in their own slices.
+
 - **Formal checks of the core (BLOK-101).** `scripts/verify-tla.sh` model-checks durable runs
   (leases, `started` events, `ctx.stepStarts`, first-write-wins steps) with mutations that must
   fail; `scripts/verify-kani.sh` runs exhaustive cron checks and Kani proofs of property
