@@ -62,6 +62,9 @@ Options every command takes:
   - [`blokctl migrate status`](#blokctl-migrate-status): List each migration: applied, pending, or changed since it was applied
   - [`blokctl migrate up`](#blokctl-migrate-up): Apply the pending migrations in name order, each in its own transaction
   - [`blokctl migrate new`](#blokctl-migrate-new): Create `migrations/NNNN_<name>.sql` with the next number
+- [`blokctl db`](#blokctl-db): Fill or wipe the dev database (`.blok/dev.sqlite`) only: `seed` runs `seeds/*.sql` in name order, `reset` deletes it and applies the migrations (and the seeds) again
+  - [`blokctl db seed`](#blokctl-db-seed): Apply pending migrations, then run every `seeds/*.sql` file in name order, each in one transaction
+  - [`blokctl db reset`](#blokctl-db-reset): Delete `.blok/dev.sqlite` (runs, queues and app tables), recreate it with the migrations, then run the seeds
 - [`blokctl build`](#blokctl-build): Compile the polyglot workers (Go, Rust, Swift, Java, Kotlin, C#, Dart) into `.blok/build/` without serving
 - [`blokctl deps`](#blokctl-deps): Third-party packages of Go and Rust handlers (more languages as they land; ADR 0042): a node lists them in its contract's `uses.packages`, the locks live in `locks/<lang>/`
   - [`blokctl deps add`](#blokctl-deps-add): Add `<package>[@version]` to a node's `uses.packages` (newest version when none is given) and lock its language
@@ -617,6 +620,7 @@ blokctl test [OPTIONS] [FILTERS]...
 | `--seed <SEED>` | The seed generated inputs come from (`--properties`); the same seed gives the same inputs. Default: `1`. |
 | `--cases <CASES>` | How many inputs each node's properties are checked on (`--properties`) Default: `200`. |
 | `--db <DB>` | A Postgres server (`postgres://user@host/db`) to run the benches on: each test file and property check gets a fresh database there, migrated, and dropped afterwards (the login needs CREATEDB). Defaults to `BLOK_TEST_DATABASE_URL`, else a fresh SQLite file each. |
+| `--junit <JUNIT>` | Also write the report as `JUnit` XML to this file (CI), passed or failed. |
 
 ## blokctl prove
 
@@ -728,6 +732,34 @@ blokctl migrate new [OPTIONS] <NAME>
 | Argument | Description |
 | --- | --- |
 | `<NAME>` |  |
+
+## blokctl db
+
+Fill or wipe the dev database (`.blok/dev.sqlite`) only: `seed` runs `seeds/*.sql` in name order, `reset` deletes it and applies the migrations (and the seeds) again
+
+```text
+blokctl db [OPTIONS] <COMMAND>
+```
+
+## blokctl db seed
+
+Apply pending migrations, then run every `seeds/*.sql` file in name order, each in one transaction
+
+```text
+blokctl db seed [OPTIONS]
+```
+
+## blokctl db reset
+
+Delete `.blok/dev.sqlite` (runs, queues and app tables), recreate it with the migrations, then run the seeds
+
+```text
+blokctl db reset [OPTIONS]
+```
+
+| Argument | Description |
+| --- | --- |
+| `--no-seed` | Leave the recreated database empty. |
 
 ## blokctl build
 

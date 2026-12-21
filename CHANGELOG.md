@@ -13,6 +13,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **An off-site `redirect` answers 400 `invalid_input`, not 500 (BLOK-176).** The target usually
+  comes from the request (`?next=//evil.example`), so it is the caller's fault; it is still refused.
+
+
+
 - **A step whose output is over the worker protocol's 16 MiB line fails once with `output_too_large`** (BLOK-184), instead of `worker_lost`, which killed the worker and made a durable run retry the step 5 times. The error is not retryable, names the size and the limit in `details` (`bytes`, `limitBytes`) and says to return a reference to stored data instead; the host skips the oversized frame, so the worker and the requests beside it keep running, in every language (Node.js, Bun, Python, Ruby, PHP, Elixir, Go, Rust, Java, Kotlin, C#, Swift, Dart). An input over 16 MiB fails with `input_too_large` before it is sent. The Java and C# workers now write a frame's `id` first, so the host finds it in a frame cut short.
 - `serve` on SQLite now says on its `Store:` line what SQLite holds (one connection: about 850 durable runs/s and 2,500 reads/s here, and a durable step that writes holds the connection until it ends, so slow ones run one at a time) and when to move to Postgres (BLOK-54). The trace writer's 10 ms window stays: 0 and 50 ms measured the same; writing run history costs 10-20% on SQLite (BLOK-55). Numbers and the rerunnable `bench/hardening/run.sh` in [docs/performance/hardening-2026-12.md](docs/performance/hardening-2026-12.md).
 - **A chain of about 40 nested sub-workflow calls no longer aborts the whole server** with a stack overflow (BLOK-53): the engine stops a chain past 16 nested calls with `workflow_too_deep`, failing that run only, and `blokctl` runs its tokio threads on 8 MiB stacks. `each` over 10,000 items, 5 MB step outputs and 16-deep chains run without errors; the times, memory and journal sizes are in [docs/performance/hardening-2026-12.md](docs/performance/hardening-2026-12.md).
@@ -469,6 +474,38 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   placeholders for the location, environment, registry and every secret, never a real value; and
   `deploy/azure/README.md` with the `az rest --method put --body @...` command. It is JSON because
   `az containerapp create --yaml` fails with the current API versions.
+
+- **TypeScript and Rust workflows call a workflow as a step (BLOK-96, ADR 0035).**
+  `step(workflows.billing.charge, { cents })` in a `.ts` workflow and `workflows::billing::charge`
+  in a `.rs` one lower to `workflows/billing/charge@1`, checked against the child's body and result
+  like a JSON step. `.blok/workflow.d.ts` gets a typed handle per workflow, and workflow files load
+  in rounds, so one may name another whatever their order.
+
+- **Studio draws a run's spans as a tree (BLOK-97).** A Spans tab on the run page nests each
+  span under the sub-workflow call it ran inside (`within` = its parent's `path`), so a child
+  called twice shows two subtrees that open and close; older spans without them stay at the top.
+
+- **`blokctl check` writes `.blok/runtime-profile.json` (BLOK-138).** Version 1: the triggers the
+  app uses, its shortest cron interval, queues, durable waits, realtime, runtimes, pages and SSR,
+  for a platform (BLOK Cloud) to pick on-demand, always-on or split. It also warns about a
+  synchronous http route (no `wait`) that calls `http/request@1` or an AI node.
+
+- **Workflow tests over HTTP and JUnit reports (BLOK-12, BLOK-14).** A `<wf>.test.json` beside a
+  workflow file holds requests (`auth` subject, `body`, `query`, `headers`, `path`) and what the
+  app answers (`status`, `headers`, a `body` subset, `sql` rows). `blokctl test` sends each one
+  through the app's own router (auth, body schema, idempotency, status map) on a fresh database
+  with the file's connections, next to the node tests; `--junit <file>` writes the whole report
+  as JUnit XML for CI.
+
+- **`blokctl check` warns about destructive migrations (BLOK-135).** A migration not applied yet
+  (not in `.blok/dev.sqlite`, else the newest file) that drops or renames a table or column, changes
+  a column type or truncates is a warning (an error under `"verify": "strict"`): the release still
+  serving breaks while the new one migrates. Expand/contract instead, or mark the file
+  `-- blok:allow-destructive`.
+- **`blokctl db seed` and `blokctl db reset [--no-seed]` (BLOK-16).** Seeds are `seeds/*.sql`, run
+  in name order after the migrations, each in one transaction; `reset` recreates `.blok/dev.sqlite`.
+  Both work on the dev database only and refuse to run while `DATABASE_URL` is set.
+
 
 - **A fixed clock for node tests and properties (BLOK-162, ADR 0040).** A test file's (or a
   case's) `"now": "2026-01-01T00:00:00Z"` fixes the time every handler reads as `ctx.now`

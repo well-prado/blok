@@ -47,7 +47,7 @@ use crate::commands::node_catalog::{
 };
 use crate::commands::node_properties::PropertyRun;
 use crate::commands::node_publish::{PublishOptions, cmd_node_publish};
-use crate::commands::node_test::{cmd_test, cmd_test_builtin};
+use crate::commands::node_test::cmd_test_builtin;
 use crate::commands::obs::{cmd_obs_add, cmd_obs_list, cmd_obs_remove, cmd_obs_status};
 use crate::commands::runtime::{
     cmd_doctor, cmd_init, cmd_runtime_add, cmd_runtime_list, cmd_runtime_remove,
@@ -226,6 +226,9 @@ pub enum Command {
         /// needs CREATEDB). Defaults to `BLOK_TEST_DATABASE_URL`, else a fresh SQLite file each.
         #[arg(long)]
         db: Option<String>,
+        /// Also write the report as `JUnit` XML to this file (CI), passed or failed.
+        #[arg(long)]
+        junit: Option<PathBuf>,
     },
     /// Check every proved node (contract "proof", ADR 0043): run its prover on its spec in a fresh
     /// folder, accept only theorems resting on the prover's own axioms, check its properties on
@@ -314,6 +317,12 @@ pub enum Command {
     Migrate {
         #[command(subcommand)]
         action: MigrateAction,
+    },
+    /// Fill or wipe the dev database (`.blok/dev.sqlite`) only: `seed` runs `seeds/*.sql` in name
+    /// order, `reset` deletes it and applies the migrations (and the seeds) again.
+    Db {
+        #[command(subcommand)]
+        action: DbAction,
     },
     /// Compile the polyglot workers (Go, Rust, Swift, Java, Kotlin, C#, Dart) into `.blok/build/` without serving.
     Build {
@@ -430,6 +439,20 @@ pub enum DepsAction {
     },
     /// List the packages per language, the nodes that use them and whether the lock is current.
     Ls,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DbAction {
+    /// Apply pending migrations, then run every `seeds/*.sql` file in name order, each in one
+    /// transaction.
+    Seed,
+    /// Delete `.blok/dev.sqlite` (runs, queues and app tables), recreate it with the migrations,
+    /// then run the seeds.
+    Reset {
+        /// Leave the recreated database empty.
+        #[arg(long)]
+        no_seed: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -903,7 +926,7 @@ pub async fn execute_cli(
         Command::Dev { .. } | Command::Serve { .. } => {
             dispatch_server(dir, cli.command, probe).await
         }
-        Command::Migrate { action } => dispatch_migrate(dir, action).await,
+        Command::Migrate { .. } | Command::Db { .. } => dispatch_migrate(dir, cli.command).await,
         Command::Build { .. } | Command::Deps { .. } => dispatch_build(dir, cli.command).await,
         Command::Deploy {
             action:
@@ -1001,7 +1024,17 @@ async fn dispatch_cloud(dir: &Path, action: CloudAction) -> Result<String, BlokE
     }
 }
 
-async fn dispatch_migrate(dir: &Path, action: MigrateAction) -> Result<String, BlokError> {
+async fn dispatch_migrate(dir: &Path, command: Command) -> Result<String, BlokError> {
+    let action = match command {
+        Command::Db { action } => {
+            return match action {
+                DbAction::Seed => commands::db::cmd_db_seed(dir).await,
+                DbAction::Reset { no_seed } => commands::db::cmd_db_reset(dir, no_seed).await,
+            };
+        }
+        Command::Migrate { action } => action,
+        _ => return Err(BlokError::unexpected("not a database command", "cli")),
+    };
     match action {
         MigrateAction::Status { db } => cmd_migrate_status(dir, db.as_deref()).await,
         MigrateAction::Up { db } => cmd_migrate_up(dir, db.as_deref()).await,
@@ -1255,9 +1288,23 @@ async fn dispatch_run(
             seed,
             cases,
             db,
+            junit,
         } => {
             let run = properties.then_some(PropertyRun { seed, cases });
-            cmd_test(dir, &filters, json, run, test_database(db).as_deref()).await
+            let extras = commands::node_test::TestExtras {
+                workflows: true,
+                junit,
+            };
+            let database = test_database(db);
+            commands::node_test::cmd_test_with(
+                dir,
+                &filters,
+                json,
+                run,
+                database.as_deref(),
+                &extras,
+            )
+            .await
         }
         Command::Run { id, input, run_id } => cmd_run(dir, &id, &input, run_id, probe).await,
         Command::Prove {

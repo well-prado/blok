@@ -144,6 +144,28 @@ impl SqlStore {
     }
 }
 
+impl SqlStore {
+    /// Runs a file of several statements (a seed) in one transaction: all of it or none.
+    pub async fn run_script(&self, origin: &str, sql: &str) -> Result<(), BlokError> {
+        let fail = |e: &sqlx::Error| {
+            BlokError::new(
+                "script_failed",
+                format!("{origin} failed and was rolled back: {e}"),
+                "store.sql.script",
+                ErrorCategory::Configuration,
+            )
+        };
+        let mut conn = self.conn().await?;
+        let mut tx = sqlx::Connection::begin(&mut *conn)
+            .await
+            .map_err(|e| fail(&e))?;
+        Executor::execute(&mut *tx, sqlx::raw_sql(AssertSqlSafe(sql)))
+            .await
+            .map_err(|e| fail(&e))?;
+        tx.commit().await.map_err(|e| fail(&e))
+    }
+}
+
 fn check_unchanged(file: &AppMigration, recorded: Option<&str>) -> Result<(), BlokError> {
     if recorded == Some(file.checksum.as_str()) {
         return Ok(());
