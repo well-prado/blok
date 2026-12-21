@@ -1,0 +1,197 @@
+{
+  "$id": "https://blok.dev/schemas/v1/blok.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "blok": {
+      "description": "The BLOK release the project was created or last upgraded with; blokctl upgrade reads and writes it.",
+      "type": "string"
+    },
+    "defaults": {
+      "properties": {
+        "httpErrors": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "description": "Error code to the HTTP status every route answers it with.",
+          "type": "object"
+        },
+        "response": {
+          "additionalProperties": false,
+          "properties": {
+            "headers": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "env": {
+      "description": "Process variables workflows may read as ${env.NAME}, besides BLOK_PUBLIC_*. Never secrets.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "inertia": {
+      "additionalProperties": false,
+      "properties": {
+        "encryptHistory": {
+          "type": "boolean"
+        },
+        "errorPage": {
+          "type": "string"
+        },
+        "login": {
+          "type": "string"
+        },
+        "share": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "isolation": {
+      "default": "warn",
+      "enum": [
+        "warn",
+        "strict",
+        "off"
+      ]
+    },
+    "name": {
+      "description": "The app's name (BLOK Cloud names the app after it).",
+      "type": "string"
+    },
+    "observability": {
+      "description": "Modules blokctl obs add turned on.",
+      "properties": {
+        "modules": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "otlpEndpoint": {
+          "type": "string"
+        },
+        "stackTier": {
+          "enum": [
+            "lite",
+            "full"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "redact": {
+      "description": "Key names hidden from logs and the Studio run API, besides the defaults.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "retention": {
+      "description": "How long serve --workers keeps finished runs (ADR 0029).",
+      "properties": {
+        "age": {
+          "pattern": "^([0-9]+[dh]|off)$",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "runtimes": {
+      "description": "The runtimes the project's handlers use.",
+      "properties": {
+        "customPlugins": {
+          "items": {
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "enabled": {
+          "additionalProperties": {
+            "properties": {
+              "endpoint": {
+                "description": "A remote gRPC sidecar; unset runs local workers.",
+                "type": "string"
+              },
+              "options": {
+                "type": "object"
+              },
+              "port": {
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "description": "Runtime id (runtime.nodejs, runtime.python3, ...) to its settings.",
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "services": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "port": {
+            "maximum": 65535,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "public": {
+            "type": "boolean"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "description": "The project's services (ADR 0038).",
+      "type": "object"
+    },
+    "verify": {
+      "default": "warn",
+      "enum": [
+        "warn",
+        "strict",
+        "off"
+      ]
+    },
+    "verifyAllow": {
+      "additionalProperties": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "type": "object"
+    },
+    "version": {
+      "description": "The app's own version.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "version"
+  ],
+  "title": "BLOK project manifest, blok.json (schema v1)",
+  "type": "object"
+}

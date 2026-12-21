@@ -7,7 +7,7 @@ use blok_domain::{
     BlokError, ErrorCategory, NodeContract, ProjectRuntimeConfig, Workflow, workflow_id,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 /// Opt-in modular observability configuration stored under `blok.json` (`observability`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -357,6 +357,7 @@ pub fn load_project_units(project_dir: &Path) -> Result<LoadedProject, BlokError
             )
         };
         let mut doc: Value = serde_json::from_str(&raw).map_err(invalid)?;
+        crate::schemas::refuse_newer(&doc, &path)?;
         crate::contract_refs::resolve_refs(&mut doc, &path, project_dir)?;
         let contract: NodeContract = serde_json::from_value(doc).map_err(invalid)?;
         if let Some(code) = contract
@@ -520,6 +521,7 @@ fn read_workflow(
                 )
             };
             let mut doc: Value = serde_json::from_str(raw).map_err(bad)?;
+            crate::schemas::refuse_newer(&doc, path)?;
             resolve_output_refs(&mut doc, path, project_dir)?;
             for part in ["/trigger/http/query", "/trigger/http/body"] {
                 if let Some(schema) = doc.pointer_mut(part) {
@@ -570,69 +572,6 @@ pub fn with_system_contracts(
     all
 }
 
-/// The generated schema of a workflow's `response`: headers, cookies, the Inertia page and the
-/// redirect besides its `result`.
-fn response_schema() -> Value {
-    json!({
-        "type": "object",
-        "description": "Headers and cookies the http route answers with besides \"result\"; values are ${} templates.",
-        "additionalProperties": false,
-        "properties": {
-            "page": {
-                "type": "string",
-                "pattern": "^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$",
-                "description": "The Inertia page component this route renders (\"Orders/Show\"); \"result\" is its props."
-            },
-            "props": page_props_schema(),
-            "share": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Props every page shares (${} templates); the result wins. blok.json inertia.share fills them in." },
-            "flash": { "type": "object", "additionalProperties": { "type": "string" }, "description": "One-shot messages for the next page (${} templates), in its page object's flash." },
-            "redirect": {
-                "type": "string",
-                "description": "A path on this site to send the browser to instead (\"/orders/${order.id}\"): 302, or 303 after PUT, PATCH or DELETE."
-            },
-            "encryptHistory": { "type": "boolean", "description": "Inertia encrypts this page in the browser's history (over blok.json inertia.encryptHistory)." },
-            "clearHistory": { "type": "boolean", "description": "The client drops its encrypted history (a logout): on this page, or with redirect or location, on the next one." },
-            "location": {
-                "type": "string",
-                "description": "A URL to load as a full page, off this site too (a payment page, an OAuth provider): an Inertia visit gets 409 with X-Inertia-Location, anything else 302 (303 after PUT, PATCH or DELETE). Never fill it from the request."
-            },
-            "headers": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Header name to a ${} template. blok.json defaults.response.headers adds the names a route does not set (in any case)." },
-            "cookies": {
-                "type": "object",
-                "additionalProperties": {
-                    "type": "object",
-                    "required": ["value"],
-                    "additionalProperties": false,
-                    "properties": {
-                        "value": { "type": "string" },
-                        "maxAge": { "type": "integer", "description": "Seconds; 0 deletes the cookie." },
-                        "path": { "type": "string" },
-                        "domain": { "type": "string" },
-                        "httpOnly": { "type": "boolean", "default": true },
-                        "secure": { "type": "boolean", "default": true },
-                        "sameSite": { "enum": ["Strict", "Lax", "None"], "default": "Lax" }
-                    }
-                }
-            }
-        }
-    })
-}
-
-/// How a page's props load (`"props"` next to `"page"`), in the protocol's own names.
-fn page_props_schema() -> Value {
-    let names = json!({ "type": "array", "items": { "type": "string" } });
-    json!({
-        "type": "object",
-        "additionalProperties": false,
-        "description": "deferred and optional props skip the first visit (a step reads ${request.wants.<prop>}); once props ship until the client holds them; merge, prepend, deepMerge and matchOn merge on a partial reload; a scroll prop is { data, previousPage, nextPage, currentPage }.",
-        "properties": {
-            "deferred": { "type": "object", "additionalProperties": names, "description": "Group (\"default\") to the props the client loads after the first visit." },
-            "optional": names, "once": names, "merge": names, "prepend": names,
-            "deepMerge": names, "matchOn": names, "scroll": names
-        }
-    })
-}
-
 /// Generates a zero-Java JSON Schema (`project-workflow.schema.json`) listing every loaded node id,
 /// and `workflow.d.ts`, the types a TypeScript workflow imports.
 pub fn write_dynamic_workflow_schema(
@@ -649,50 +588,14 @@ pub fn write_dynamic_workflow_schema(
         .chain(workflows.iter().map(|(id, _)| id))
         .map(|id| Value::String(id.clone()))
         .collect();
-    let schema = json!({
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "Blok Project Workflow Schema",
-        "type": "object",
-        "required": ["name", "steps"],
-        "properties": {
-            "$schema": { "type": "string" },
-            "name": { "type": "string" },
-            "description": { "type": "string" },
-            "version": { "type": "string" },
-            "trigger": {
-                "type": "object",
-                "properties": { "http": blok_domain::http_trigger_schema() }
-            },
-            "steps": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "name": { "type": "string" },
-                        "node": {
-                            "type": "string",
-                            "enum": node_ids,
-                            "description": "A node, or a workflow of this project (workflows/<name>@1): its steps run in this run, keyed under this step, and its `result` is the step's output."
-                        },
-                        "inputs": { "type": "object" },
-                        "connect": { "type": "object" },
-                        "output": {
-                            "type": "object",
-                            "description": "What the node returns at this step, narrower than its contract (a query's rows): later steps are checked against it, and the output is validated against it."
-                        }
-                    }
-                }
-            },
-            "result": {},
-            "response": response_schema()
-        }
-    });
+    let schema = crate::schemas::project_workflow_schema(node_ids);
     let out_dir = project_dir.join(".blok");
     std::fs::create_dir_all(&out_dir).map_err(|e| cli_io("mkdir .blok", &e))?;
     let out_path = out_dir.join("project-workflow.schema.json");
     let text = serde_json::to_string_pretty(&schema)
         .map_err(|e| BlokError::unexpected(e.to_string(), "cli.schema"))?;
     std::fs::write(&out_path, format!("{text}\n")).map_err(|e| cli_io("write schema", &e))?;
+    crate::schemas::write_project_schemas(&out_dir)?;
     crate::workflow_types::write_workflow_types(project_dir, contracts)?;
     crate::node_types::write_node_types(project_dir, contracts)?;
     Ok(out_path)
@@ -846,6 +749,7 @@ pub(crate) fn cli_io(op: &str, err: &std::io::Error) -> BlokError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn a_retryable_code_must_be_one_of_the_contract_errors() {
@@ -1144,6 +1048,35 @@ export default workflow({ trigger: http.get("/quote") }, async ({ request, step 
             error.contains("orders.rs:6:22: `shop::create_ordr` is not a node of this project"),
             "{error}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_workflow_or_contract_for_a_newer_schema_is_refused_and_v1_loads() {
+        let dir = std::env::temp_dir().join(format!("blok-schema-v-{}", std::process::id()));
+        let wf = dir.join("workflows/v1/hello");
+        std::fs::create_dir_all(&wf).unwrap();
+        let file = wf.join("hello.json");
+        let body = |schema: &str| {
+            format!(r#"{{"$schema":"{schema}","name":"hello","version":"1.0.0","steps":[]}}"#)
+        };
+        std::fs::write(&file, body("https://blok.dev/schemas/v1/workflow.json")).unwrap();
+        assert_eq!(load_project_units(&dir).unwrap().workflows.len(), 1);
+        std::fs::write(&file, body("../../../.blok/project-workflow.schema.json")).unwrap();
+        assert_eq!(load_project_units(&dir).unwrap().workflows.len(), 1);
+        std::fs::write(&file, body("https://blok.dev/schemas/v2/workflow.json")).unwrap();
+        let err = load_project_units(&dir).unwrap_err();
+        assert_eq!(err.code, "schema_version_unsupported", "{}", err.message);
+        std::fs::remove_file(&file).unwrap();
+        let node = dir.join("nodes/v1/echo");
+        std::fs::create_dir_all(&node).unwrap();
+        std::fs::write(
+            node.join("echo.contract.json"),
+            r#"{"$schema":"https://blok.dev/schemas/v2/contract.json","id":"demo/echo@1","input":{"type":"object"},"output":{"type":"object"}}"#,
+        )
+        .unwrap();
+        let err = load_project_units(&dir).unwrap_err();
+        assert_eq!(err.code, "schema_version_unsupported", "{}", err.message);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

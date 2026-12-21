@@ -1,0 +1,204 @@
+{
+  "$id": "https://blok.dev/schemas/v1/contract.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "description": "This schema: .blok/contract.schema.json (relative path) or the published URL.",
+      "type": "string"
+    },
+    "capabilityManifest": {
+      "type": "object"
+    },
+    "connections": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "properties": {
+          "optional": {
+            "type": "boolean"
+          },
+          "provider": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider"
+        ],
+        "type": "object"
+      },
+      "description": "Connection handles (ctx.connections.<handle>) the node reads its secrets from.",
+      "type": "object"
+    },
+    "description": {
+      "type": "string"
+    },
+    "effects": {
+      "description": "What the node changes outside its output: db, db.read, http, mail, ...; none for a pure node.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "errorMeanings": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "What each error code means, for the docs and the agent.",
+      "type": "object"
+    },
+    "errors": {
+      "description": "Every business error code the handler may throw.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "id": {
+      "description": "<family>/<name>@<major>, unique in the project.",
+      "pattern": "^[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)+@[0-9]+$",
+      "type": "string"
+    },
+    "idempotent": {
+      "default": false,
+      "type": "boolean"
+    },
+    "implemented": {
+      "default": true,
+      "type": "boolean"
+    },
+    "input": {
+      "description": "JSON Schema of the input.",
+      "type": "object"
+    },
+    "kind": {
+      "default": "node",
+      "enum": [
+        "node",
+        "workflow"
+      ]
+    },
+    "output": {
+      "description": "JSON Schema of the output; closed (\"additionalProperties\": false).",
+      "type": "object"
+    },
+    "proof": {
+      "additionalProperties": false,
+      "description": "A machine-checked proof (ADR 0043), checked by blokctl prove.",
+      "properties": {
+        "axioms": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "prover": {
+          "enum": [
+            "lean"
+          ]
+        },
+        "spec": {
+          "pattern": "^proofs/",
+          "type": "string"
+        },
+        "theorems": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "prover",
+        "spec",
+        "theorems"
+      ],
+      "type": "object"
+    },
+    "properties": {
+      "description": "Claims checked by blokctl test --properties (ADR 0040).",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "errors": {
+            "enum": [
+              "allowed",
+              "forbidden"
+            ]
+          },
+          "holds": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "when": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "holds"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "retries": {
+      "description": "Attempts after the first on a retryable error; a durable run makes 5 attempts in all when unset.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "retryable": {
+      "description": "Declared errors that mean nothing was done (an outage, a rate limit): a durable run retries them.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "reuse": {
+      "description": "Why this node exists although a built-in, block or catalog node is close (blokctl doctor --reuse).",
+      "properties": {
+        "checked": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "why": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "timeoutMs": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "uses": {
+      "additionalProperties": false,
+      "description": "What the code imports outside its folder.",
+      "properties": {
+        "modules": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "packages": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "required": [
+    "id",
+    "input",
+    "output"
+  ],
+  "title": "BLOK node contract (schema v1)",
+  "type": "object"
+}

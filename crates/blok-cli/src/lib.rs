@@ -21,6 +21,9 @@ pub mod isolation;
 mod isolation_imports;
 mod node_types;
 pub mod project;
+pub mod reference;
+pub mod schemas;
+mod site_content;
 mod workflow_types;
 
 use std::path::{Path, PathBuf};
@@ -134,6 +137,17 @@ pub enum Command {
     Openapi {
         #[arg(long)]
         out: Option<PathBuf>,
+    },
+    /// Write BLOK's generated reference (CLI, schemas, blok.json) into `docs/reference/` of a
+    /// BLOK checkout, and the documentation site's pages into `docs/site/`; `--check` only says
+    /// whether the files there are up to date.
+    #[command(hide = true)]
+    Reference {
+        /// The checkout's `docs` folder.
+        #[arg(long, default_value = "docs")]
+        docs: PathBuf,
+        #[arg(long)]
+        check: bool,
     },
     /// Install a Layer 1 SRI-verified WASI/node package into `blok.lock`.
     Install {
@@ -778,6 +792,15 @@ pub enum ConnectionAction {
     },
 }
 
+/// `openapi` and the hidden `reference`: generated documents.
+fn dispatch_docs(dir: &Path, command: Command) -> Result<String, BlokError> {
+    match command {
+        Command::Openapi { out } => cmd_openapi(dir, out.as_deref()),
+        Command::Reference { docs, check } => reference::cmd_reference(&dir.join(docs), check),
+        _ => Err(BlokError::unexpected("not a docs command", "cli")),
+    }
+}
+
 /// `doctor`, or with `--reuse` only the reuse lint.
 fn dispatch_doctor(
     dir: &Path,
@@ -826,7 +849,7 @@ pub async fn execute_cli(
         Command::Runtime { action } => dispatch_runtime(dir, action, probe),
         Command::Doctor { reuse, json } => dispatch_doctor(dir, reuse, json, probe),
         Command::Check => cmd_check(dir).await,
-        Command::Openapi { out } => cmd_openapi(dir, out.as_deref()),
+        Command::Openapi { .. } | Command::Reference { .. } => dispatch_docs(dir, cli.command),
         Command::Install { .. } | Command::Publish { .. } => {
             dispatch_registry(dir, cli.command).await
         }
