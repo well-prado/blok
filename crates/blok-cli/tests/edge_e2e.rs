@@ -157,7 +157,7 @@ fn a_good_edge_file_parses_and_bad_ones_say_why() {
     // The certificate's own DNS names, read from its subjectAltName, are its hosts.
     assert_eq!(plan.certs[0].entry.hosts, vec!["a.test", "*.b.test"]);
     assert!(plan.certs[0].not_after.is_some());
-    assert!(plan.uncovered_hosts().is_empty());
+    assert_eq!(plan.uncovered_hosts(), Vec::<String>::new());
 
     let refused = |patch: Value, want: &str| {
         let mut file = good.clone();
@@ -336,7 +336,7 @@ fn check_catches_a_bad_edge_section() {
     let (problems, note) = check(
         json!({ "domains": ["shop.example.com", "www.shop.example.com"], "certs": [{ "cert": "cert.pem", "key": "key.pem" }] }),
     );
-    assert!(problems.is_empty());
+    assert_eq!(problems.len(), 0, "{problems:?}");
     assert!(note.contains("www.shop.example.com"), "{note}");
     for (bad, want) in [
         (json!({ "domains": [] }), "edge.domains"),
