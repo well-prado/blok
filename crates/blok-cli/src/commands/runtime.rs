@@ -33,8 +33,8 @@ const STARTER_CONTRACT: &str = r#"{
     "additionalProperties": false
   },
   "reuse": {
-    "checked": ["data/map@1", "text/template@1"],
-    "why": "The starter example of a node in your own language: replace it with one of yours."
+    "checked": ["data/map@1"],
+    "why": "The starter that shows how a handler is written; data/map@1 makes this greeting without a node, so replace or delete it."
   }
 }
 "#;
