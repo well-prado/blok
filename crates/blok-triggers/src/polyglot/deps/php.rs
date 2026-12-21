@@ -11,14 +11,14 @@ use crate::polyglot::{PolyLang, tool};
 /// The autoloader the PHP worker requires, relative to the build dir.
 pub const AUTOLOAD: &str = "vendor/autoload.php";
 
-/// Composer's own `content-hash` of the manifest (Locker::getContentHash: the relevant keys,
+/// Composer's own `content-hash` of the manifest (`Locker::getContentHash`: the relevant keys,
 /// sorted, `json_encode`d with default flags): equal to the lock's when the lock covers it.
-const CONTENT_HASH: &str = r#"$c = json_decode(file_get_contents('composer.json'), true);
+const CONTENT_HASH: &str = r"$c = json_decode(file_get_contents('composer.json'), true);
 $keys = ['name','version','require','require-dev','conflict','replace','provide','minimum-stability','prefer-stable','repositories','extra'];
 $r = array_intersect_key($c, array_flip($keys));
 if (isset($c['config']['platform'])) { $r['config']['platform'] = $c['config']['platform']; }
 ksort($r);
-echo md5(json_encode($r, 0));"#;
+echo md5(json_encode($r, 0));";
 
 /// Build-stage setup lines of the `deploy init` image (see [`DepsBackend::docker_install`]).
 pub const PHP_DOCKER_INSTALL: &str = "RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates php-cli unzip git \\\n\

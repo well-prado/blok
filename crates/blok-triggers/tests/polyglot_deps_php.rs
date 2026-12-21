@@ -9,13 +9,13 @@ mod deps;
 use blok_triggers::PolyLang;
 use serde_json::json;
 
-const HANDLER: &str = r#"<?php
+const HANDLER: &str = r"<?php
 use Carbon\Carbon;
 
 return function (array $input, array $ctx) {
     return ['value' => Carbon::parse($input['date'])->addDays(3)->toDateString()];
 };
-"#;
+";
 
 #[tokio::test]
 async fn a_php_handler_uses_a_locked_composer_package() {
