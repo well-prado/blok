@@ -50,11 +50,15 @@ BLOK_TEST_HTTP_REGISTRY=1 cargo test $OFFLINE_FLAG -p blok-registry --test http_
 
 echo "==> [6/8] Building and running persistent polyglot workers (Ruby, PHP, Elixir, Go, Rust, Swift, Java, Kotlin, C#, Dart)"
 # Each language whose toolchain is installed builds its worker and proves output, ctx, declared
-# errors and worker reuse; missing toolchains are reported as skipped.
+# errors and worker reuse; missing toolchains are reported as skipped (set
+# BLOK_POLYGLOT_REQUIRE=all, or e.g. go,java, to make them fail instead).
 # pipefail keeps a failing test fatal while the filter only trims handler debug output.
 # The Rust worker build is itself a cargo build: keep it offline when this run is offline.
 CARGO_NET_OFFLINE="$([[ -n "$OFFLINE_FLAG" ]] && echo true || echo false)" \
 BLOK_POLYGLOT_E2E=1 cargo test $OFFLINE_FLAG -p blok-triggers --test polyglot_e2e -- --nocapture --test-threads=2 2>&1 \
+  | { grep -E "^(test |skip |test result|thread .* panicked)" || true; }
+# Types from the contract (BLOK-91): typed handlers build and run, a wrong field fails the build.
+BLOK_POLYGLOT_E2E=1 cargo test $OFFLINE_FLAG -p blok-triggers --test polyglot_types -- --nocapture --test-threads=2 2>&1 \
   | { grep -E "^(test |skip |test result|thread .* panicked)" || true; }
 
 echo "==> [7/8] Running live PostgreSQL conformance, crash-replay & serve replicas (if Postgres installed)"
@@ -113,6 +117,13 @@ if command -v python3 >/dev/null 2>&1; then
   PYTHONPATH="$TMPBIND:$ROOT/crates/blok-pyo3/python" python3 -W ignore -c \
     "import blok_kernel as b; assert 'BlokKernelBuilder' in b.__all__ and 'fastapi_adapter' in b.__all__; print('blok_kernel package OK')"
 fi
+
+# Formal checks of the core (BLOK-101): the TLA+ model of durable runs when Java is here, then the
+# exhaustive cron checks and, when Kani is installed, its proofs.
+if command -v java >/dev/null 2>&1; then
+  scripts/verify-tla.sh
+fi
+scripts/verify-kani.sh
 
 echo ""
 echo "ALL BLOK 3 RUST CORE LOCAL CI GATES PASSED 100%!"

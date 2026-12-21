@@ -102,16 +102,16 @@ The host answers with one line on the worker's stdin:
 | Python 3 (`.py`) | `ctx["sql"](text, params)` / `ctx["sql"]([{"sql": …, "params": […]}, …])` |
 | Ruby (`.rb`) | `ctx["sql"].call(text, params)` / `ctx["sql"].call([{ "sql" => …, "params" => […] }, …])` |
 | PHP (`.php`) | `$ctx['sql']($text, $params)` / `$ctx['sql']([['sql' => …, 'params' => […]], …])` |
-| Elixir (`.ex`, `.exs`) | `ctx["sql"].(text, params)` / `ctx["sql"].([%{"sql" => …, "params" => […]}, …], [])` |
-| Go (`.go`) | `sql := ctx["sql"].(func(any, ...any) (any, error))`; `sql(text, p1, p2)` / `sql([]map[string]any{{"sql": …, "params": []any{…}}, …})` |
+| Elixir (`.ex`, `.exs`) | `Blok.sql(ctx, text, params)` / `Blok.sql(ctx, [%{"sql" => …, "params" => […]}, …])` (the older `ctx["sql"].(text, params)` works too) |
+| Go (`.go`) | `blok.Sql(ctx, text, p1, p2)` → `blok.Result{Rows, RowsAffected}` / `blok.SqlBatch(ctx, []blok.Statement{{Sql: …, Params: []any{…}, Expect: …}, …})`, from `import "blokworker/blok"` (the older `ctx["sql"].(func(any, ...any) (any, error))` works too) |
 | Rust (`.rs`) | `sql(text, json!([…]))` / `sql(json!([{"sql": …, "params": […]}, …]), Value::Null)`, or `sql_rows::<Row>(text, json!([…]))` for rows decoded into a serde struct (ADR 0024), from `crate::blok` |
-| Swift (`.swift`) | `let sql = ctx["sql"] as! (Any, [Any]) throws -> Any`; `try sql(text, [p])` / `try sql([["sql": …, "params": […]], …], [])` |
-| Java / Kotlin (`.java`, `.kt`) | `ctx.get("sql")` is a `java.util.function.BiFunction<Object, Object, Object>`: `apply(text, List.of(p))` / `apply(List.of(Map.of("sql", …, "params", List.of(…)), …), null)` |
+| Swift (`.swift`) | `try sql(ctx, text, [p])` → `SqlResult` (`rows`, `rowsAffected`) / `try sqlBatch(ctx, [["sql": …, "params": […]], …])`, from `import Blok` (the older `ctx["sql"] as! (Any, [Any]) throws -> Any` works too) |
+| Java / Kotlin (`.java`, `.kt`) | `Blok.sql(ctx, text, p1, p2)` → `Blok.Result` (`rows()`, `rowsAffected()`) / `Blok.sqlBatch(ctx, List.of(Blok.statement(text, p), …))`, from `import blok.Blok;` (`ctx.get("sql")`, a `BiFunction<Object, Object, Object>`, works too) |
 | C# (`.cs`) | `Blok.Sql(text, p1, p2)` → `JsonNode`; `Blok.Sql(new JsonArray(new JsonObject { ["sql"] = …, ["params"] = … }, …))` → one result per statement |
-| Dart (`.dart`) | `await ctx['sql'](text, [p])` / `await ctx['sql']([{'sql': …, 'params': […]}, …])` |
+| Dart (`.dart`) | `await sql(ctx, text, [p])` → `SqlResult` (`rows`, `rowsAffected`) / `await sqlBatch(ctx, [{'sql': …, 'params': […]}, …])`, from `import 'package:blok/blok.dart';` (`await ctx['sql'](text, [p])` works too) |
 
 A failed call throws/raises the language's coded error (`BlokError`,
-`Blok.Error`, `NodeError`, `BlokSqlException`, or an error whose `code` /
+`Blok.Error`, `NodeError`, `BlokSqlException`, `*blok.Error`, or an error whose `code` /
 `Code()` / `getCode()` is the reply's code). Left uncaught it fails the node as
 an unexpected error (HTTP 500, with the database's message in the server log),
 like the official blocks do; a handler that wants a business answer (a unique
@@ -160,7 +160,8 @@ its tables with no retry.
   `webhooks` and `teams` ejects handlers that use `ctx.sql`, contracts with
   `effects` including `db` and no `db` connection, and workflows that bind
   none. Each handler creates its tables (`CREATE TABLE IF NOT EXISTS`, portable
-  `TEXT`/`BIGINT`) once per worker. `@blok/queue` writes
+  `TEXT`/`BIGINT`) once per worker (superseded by ADR 0042: blocks eject their tables as
+  migrations and handlers run no DDL). `@blok/queue` writes
   to the host's own `blok_dispatch` table, so `serve --workers` claims the jobs.
   Signup uses `INSERT … ON CONFLICT (email) DO NOTHING` and reads the row back,
   so two replicas signing up one email agree on one user.

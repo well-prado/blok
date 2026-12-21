@@ -1,0 +1,29 @@
+{
+  "node": "auth/totp-enroll@1",
+  "generate": {
+    "description": "Property inputs: a seeded user without TOTP (enrolling again replaces the pending secret), one with TOTP on and an unknown one, with and without an issuer.",
+    "type": "object", "additionalProperties": false, "required": ["userId"],
+    "properties": {
+      "userId": { "enum": ["usr_ana", "usr_dani", "usr_gone"] },
+      "issuer": { "type": "string", "maxLength": 20 }
+    }
+  },
+  "setup": [
+    { "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_ana', 'ana@example.com', '!', '{{ADAPTER}}', '2026-01-01T00:00:00Z')" },
+    { "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_dani', 'dani@example.com', '!', '{{ADAPTER}}', '2026-01-01T00:00:00Z')" },
+    { "sql": "INSERT INTO blok_auth_totp (user_id, secret, confirmed_at, created_at) VALUES ('usr_dani', 'JBSWY3DPEHPK3PXP', 1, 1)" }
+  ],
+  "cases": [
+    { "name": "makes a pending secret and its otpauth URI", "input": { "userId": "usr_ana", "issuer": "Acme" },
+      "expect": { "output": {},
+        "sql": [{ "sql": "SELECT user_id, confirmed_at, length(secret) AS secret_len FROM blok_auth_totp WHERE user_id = 'usr_ana'", "rows": [{ "user_id": "usr_ana", "confirmed_at": null, "secret_len": 32 }] }] } },
+    { "name": "enrolling again while pending replaces the secret", "input": { "userId": "usr_ana" },
+      "expect": { "output": {},
+        "sql": [{ "sql": "SELECT COUNT(*) AS n FROM blok_auth_totp WHERE user_id = 'usr_ana'", "rows": [{ "n": 1 }] }] } },
+    { "name": "a user with TOTP on answers totp_already_enabled and keeps the secret", "input": { "userId": "usr_dani" },
+      "expect": { "error": "totp_already_enabled",
+        "sql": [{ "sql": "SELECT secret FROM blok_auth_totp WHERE user_id = 'usr_dani'", "rows": [{ "secret": "JBSWY3DPEHPK3PXP" }] }] } },
+    { "name": "an unknown user answers unknown_user", "input": { "userId": "usr_gone" },
+      "expect": { "error": "unknown_user" } }
+  ]
+}

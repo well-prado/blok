@@ -287,6 +287,23 @@ pub async fn answer(
     if let Some(sig_err) = check_signature(binding, request, options) {
         return sig_err;
     }
+    match crate::webhook_once::delivery(binding, request, options) {
+        Some(delivery) => {
+            delivery
+                .once(|| answer_verified(binding, engine, request, options))
+                .await
+        }
+        None => answer_verified(binding, engine, request, options).await,
+    }
+}
+
+/// [`answer`] once the request came from a page allowed to send it and its signature checks out.
+async fn answer_verified(
+    binding: &HttpBinding,
+    engine: &Engine,
+    request: &HttpRequest,
+    options: &AnswerOptions,
+) -> HttpAnswer {
     let principal = match check_auth(binding, request, options).await {
         Ok(p) => p,
         Err(auth_err) => return refused(auth_err, binding, request, options).await,

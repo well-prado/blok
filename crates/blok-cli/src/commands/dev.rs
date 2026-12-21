@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::Router;
-use blok_domain::{BlokError, ErrorCategory, Principal, RUNTIME_BUN, RUNTIME_NODEJS, Workflow};
+use blok_domain::{
+    BlokError, ErrorCategory, Principal, RUNTIME_BUN, RUNTIME_NODEJS, RUNTIME_PYTHON3, Workflow,
+};
 use blok_engine::{
     Clock, ConcurrencyLeaseStore, DispatchStore, Engine, HostBinaryProbe, RunJournal,
     RuntimeManager, SqlGateway, StudioMetadataStore, TraceStore,
@@ -316,7 +318,7 @@ pub struct DevOptions {
     pub db: Option<String>,
     pub memory: bool,
     pub studio_dir: Option<PathBuf>,
-    /// Node.js and Bun workers in a microVM (ADR 0026).
+    /// Node.js, Bun and Python workers in a microVM (ADR 0026).
     pub vm: bool,
     /// Queue, cron and durable-retry workers, as `serve --workers`.
     // shortcut: they keep the engine dev booted with (a reload swaps only the router); restart dev
@@ -333,10 +335,10 @@ pub async fn cmd_dev(
     let project = BlokProjectConfig::load(project_dir)?;
     let mut probed = project.runtimes.clone();
     let vm = if opts.vm {
-        // Node.js and Bun come with the VM's image, not from the host.
+        // Node.js, Bun and Python come with the VM's image, not from the host.
         probed
             .enabled
-            .retain(|id, _| id != RUNTIME_NODEJS && id != RUNTIME_BUN);
+            .retain(|id, _| ![RUNTIME_NODEJS, RUNTIME_BUN, RUNTIME_PYTHON3].contains(&id.as_str()));
         Some(Arc::new(
             dev_vm::prepare(project_dir, &project.runtimes).await?,
         ))

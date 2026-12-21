@@ -123,6 +123,14 @@ pub struct BlokProjectConfig {
     /// declared in `uses`: `warn` (unset), `strict` (fails the check) or `off`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isolation: Option<IsolationMode>,
+    /// What `blokctl check` does with the workflow verifier's findings (ADR 0041): `warn`
+    /// (unset), `strict` (fails the check) or `off`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify: Option<IsolationMode>,
+    /// Verifier rules a workflow accepts on purpose, by workflow id:
+    /// `{ "workflows/notify@1": ["no-undo"] }`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub verify_allow: BTreeMap<String, Vec<String>>,
     /// The project's services (ADR 0038): at a project's root, each one a BLOK app in its own
     /// folder (`path`) that `blokctl check`, `dev` and `cloud deploy` take in turn; in any app, the
     /// services its `http/request@1` steps call by name (`url`, unless `BLOK_SERVICE_<NAME>_URL`).
@@ -158,7 +166,8 @@ pub fn service_url_var(name: &str) -> String {
     )
 }
 
-/// How `blokctl check` treats a node that reaches outside its folder (`blok.json` `isolation`).
+/// How `blokctl check` treats a node that reaches outside its folder (`blok.json` `isolation`),
+/// and the workflow verifier's findings (`verify`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum IsolationMode {
@@ -298,6 +307,33 @@ pub struct LoadedProject {
 }
 
 /// Loads all `nodes/**/*.contract.json`, `.blok/packages/**/contract.json`, and the workflows.
+/// A contract's `"proof"` (ADR 0043) must name a known prover, a theorem and a spec in the node's
+/// `proofs/` folder, and come with `"properties"`, which tie the proof's model to the handler.
+fn check_proof(contract: &NodeContract, path: &Path) -> Result<(), BlokError> {
+    let Some(proof) = &contract.proof else {
+        return Ok(());
+    };
+    let mut problems = proof.problems();
+    if contract.properties.is_empty() {
+        problems.push(
+            "a proved node also declares \"properties\", which tie the proof's model to the \
+             handler (ADR 0043)"
+                .to_owned(),
+        );
+    }
+    if problems.is_empty() {
+        return Ok(());
+    }
+    Err(BlokError::invalid_input(
+        format!(
+            "Invalid contract {}: proof: {}",
+            path.display(),
+            problems.join("; ")
+        ),
+        "cli.project",
+    ))
+}
+
 pub fn load_project_units(project_dir: &Path) -> Result<LoadedProject, BlokError> {
     let mut loaded = LoadedProject::default();
     let mut contract_files = Vec::new();
@@ -336,6 +372,13 @@ pub fn load_project_units(project_dir: &Path) -> Result<LoadedProject, BlokError
                 "cli.project",
             ));
         }
+        blok_domain::validate_properties(&contract.properties).map_err(|e| {
+            BlokError::invalid_input(
+                format!("Invalid contract {}: {e}", path.display()),
+                "cli.project",
+            )
+        })?;
+        check_proof(&contract, &path)?;
         loaded.contract_paths.insert(contract.id.clone(), path);
         loaded.contracts.insert(contract.id.clone(), contract);
     }

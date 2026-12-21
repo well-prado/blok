@@ -5,7 +5,8 @@
 //!
 //! Interpreted languages (Ruby, PHP, Elixir) run whenever their toolchain is installed. Compiled
 //! ones (Go, Rust, Swift, Java, Kotlin, C#, Dart) build a worker first and run only with
-//! `BLOK_POLYGLOT_E2E=1`.
+//! `BLOK_POLYGLOT_E2E=1`. A skipped language prints `skip <lang>`; with
+//! `BLOK_POLYGLOT_REQUIRE=all` (or a comma list such as `go,java`) it fails instead.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -25,8 +26,8 @@ use blok_engine::{
 };
 use blok_store_sql::SqlStore;
 use blok_triggers::{
-    LocalScriptNodeHandler, LocalWorkerPool, PersistentLocalWorker, PolyHandler, PolyLang,
-    discover_poly_handler, prepare_poly_workers,
+    LocalScriptNodeHandler, LocalWorkerPool, POLYGLOT_REQUIRE_ENV, PersistentLocalWorker,
+    PolyHandler, PolyLang, discover_poly_handler, polyglot_required, prepare_poly_workers,
 };
 use serde_json::json;
 
@@ -41,6 +42,32 @@ fn toolchain_ready(probes: &[(&str, &str)]) -> bool {
             .output()
             .is_ok_and(|out| out.status.success())
     })
+}
+
+/// Reports `lang` as skipped, or fails when `BLOK_POLYGLOT_REQUIRE` names it.
+fn skip(lang: &str, why: &str) {
+    assert!(
+        !polyglot_required(lang),
+        "{lang} is required by {POLYGLOT_REQUIRE_ENV} but {why}"
+    );
+    eprintln!("skip {lang}: {why}");
+}
+
+const COMPILED_OFF: &str = "compiled workers are off (set BLOK_POLYGLOT_E2E=1)";
+
+fn compiled_on() -> bool {
+    std::env::var("BLOK_POLYGLOT_E2E").as_deref() == Ok("1")
+}
+
+#[test]
+fn polyglot_require_names_only_known_languages() {
+    let list = std::env::var(POLYGLOT_REQUIRE_ENV).unwrap_or_default();
+    for entry in list.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+        assert!(
+            entry == "all" || PolyLang::parse(entry).is_some(),
+            "{POLYGLOT_REQUIRE_ENV}: unknown language `{entry}` (use `all` or slugs such as go,java)"
+        );
+    }
 }
 
 fn contract(id: &str) -> NodeContract {
@@ -68,6 +95,8 @@ fn contract(id: &str) -> NodeContract {
     contract
 }
 
+static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 async fn exercise(
     lang: PolyLang,
     file: &str,
@@ -75,19 +104,25 @@ async fn exercise(
     probes: &[(&str, &str)],
     compiled: bool,
 ) {
-    if compiled && std::env::var("BLOK_POLYGLOT_E2E").as_deref() != Ok("1") {
-        eprintln!(
-            "skip {}: set BLOK_POLYGLOT_E2E=1 to build compiled workers",
-            lang.slug()
-        );
+    if compiled && !compiled_on() {
+        skip(lang.slug(), COMPILED_OFF);
         return;
     }
     if !toolchain_ready(probes) {
-        eprintln!("skip {}: toolchain not installed", lang.slug());
+        let tools: Vec<&str> = probes.iter().map(|(name, _)| *name).collect();
+        skip(
+            lang.slug(),
+            &format!("its toolchain is not installed ({})", tools.join(", ")),
+        );
         return;
     }
-    let dir =
-        std::env::temp_dir().join(format!("blok-poly-{}-{}", lang.slug(), std::process::id()));
+    // Each call its own folder: a language's old-style and API handlers build side by side.
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "blok-poly-{}-{}-{call}",
+        lang.slug(),
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     let node_dir = dir.join("nodes/v1/greet");
     std::fs::create_dir_all(&node_dir).unwrap();
@@ -100,6 +135,7 @@ async fn exercise(
         lang,
         node_id: NODE_ID.to_owned(),
         path: path.clone(),
+        types: None,
     }];
     let workers = prepare_poly_workers(&dir, &handlers).await;
     let launch = match workers.get(&lang) {
@@ -356,8 +392,68 @@ impl SqlGateway for AllAtOnce {
     }
 }
 
-/// A pool of Rust workers for one handler (`demo/wait@1`), or `None` when compiled workers are
-/// not built here (set `BLOK_POLYGLOT_E2E=1`).
+/// Whether the Rust worker can be built here; when it cannot, a required `rust` fails.
+fn rust_ready() -> bool {
+    if !compiled_on() {
+        skip("rust", COMPILED_OFF);
+        return false;
+    }
+    if !toolchain_ready(&[("cargo", "--version")]) {
+        skip("rust", "its toolchain is not installed (cargo)");
+        return false;
+    }
+    true
+}
+
+/// A pool of `lang` workers for one handler (`demo/wait@1`), or `None` when its toolchain is
+/// missing or compiled workers are not built here (set `BLOK_POLYGLOT_E2E=1`).
+async fn lang_pool(
+    lang: PolyLang,
+    file: &str,
+    probes: &[(&str, &str)],
+    label: &str,
+    src: &str,
+    pool_size: usize,
+) -> Option<(
+    Arc<PersistentLocalWorker>,
+    std::path::PathBuf,
+    std::path::PathBuf,
+)> {
+    let slug = lang.slug();
+    if lang != PolyLang::Elixir && !compiled_on() {
+        skip(slug, COMPILED_OFF);
+        return None;
+    }
+    if !toolchain_ready(probes) {
+        let tools: Vec<&str> = probes.iter().map(|(name, _)| *name).collect();
+        skip(
+            slug,
+            &format!("its toolchain is not installed ({})", tools.join(", ")),
+        );
+        return None;
+    }
+    let dir = std::env::temp_dir().join(format!("blok-poly-{slug}-{label}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let node_dir = dir.join("nodes/v1/wait");
+    std::fs::create_dir_all(&node_dir).unwrap();
+    std::fs::write(node_dir.join("wait.contract.json"), "{}").unwrap();
+    std::fs::write(node_dir.join(file), src).unwrap();
+    let (found, path) = discover_poly_handler(&node_dir.join("wait.contract.json")).unwrap();
+    assert_eq!(found, lang);
+    let handlers = [PolyHandler {
+        lang,
+        node_id: "demo/wait@1".to_owned(),
+        path: path.clone(),
+        types: None,
+    }];
+    let workers = prepare_poly_workers(&dir, &handlers).await;
+    let Some(Ok(launch)) = workers.get(&lang) else {
+        panic!("{slug} worker failed to prepare: {:?}", workers.get(&lang));
+    };
+    let pool = PersistentLocalWorker::with_pool_size(Arc::clone(launch), pool_size);
+    Some((Arc::new(pool), path, dir))
+}
+
 async fn rust_pool(
     label: &str,
     src: &str,
@@ -367,32 +463,8 @@ async fn rust_pool(
     std::path::PathBuf,
     std::path::PathBuf,
 )> {
-    if std::env::var("BLOK_POLYGLOT_E2E").as_deref() != Ok("1")
-        || !toolchain_ready(&[("cargo", "--version")])
-    {
-        eprintln!("skip rust {label}: set BLOK_POLYGLOT_E2E=1 to build compiled workers");
-        return None;
-    }
-    let dir = std::env::temp_dir().join(format!("blok-poly-rust-{label}-{}", std::process::id()));
-    let node_dir = dir.join("nodes/v1/wait");
-    std::fs::create_dir_all(&node_dir).unwrap();
-    std::fs::write(node_dir.join("wait.contract.json"), "{}").unwrap();
-    std::fs::write(node_dir.join("wait.rs"), src).unwrap();
-    let (lang, path) = discover_poly_handler(&node_dir.join("wait.contract.json")).unwrap();
-    let handlers = [PolyHandler {
-        lang,
-        node_id: "demo/wait@1".to_owned(),
-        path: path.clone(),
-    }];
-    let workers = prepare_poly_workers(&dir, &handlers).await;
-    let Some(Ok(launch)) = workers.get(&PolyLang::Rust) else {
-        panic!(
-            "rust worker failed to prepare: {:?}",
-            workers.get(&PolyLang::Rust)
-        );
-    };
-    let pool = PersistentLocalWorker::with_pool_size(Arc::clone(launch), pool_size);
-    Some((Arc::new(pool), path, dir))
+    let probes = [("cargo", "--version")];
+    lang_pool(PolyLang::Rust, "wait.rs", &probes, label, src, pool_size).await
 }
 
 /// Runs `n` requests at once and returns the pid each ran on, in the order they finished.
@@ -420,11 +492,29 @@ async fn pids_of(
         pids
     })
     .await
-    .expect("the Rust requests never finished")
+    .expect("the requests never finished: the worker serves them one at a time")
 }
 
-/// A Rust worker takes many requests at once (ADR 0025): eight handlers wait on the host's
-/// `ctx.sql` together, on one process.
+/// Eight requests wait on the host's `ctx.sql` together, on one worker process (ADR 0025): a host
+/// that answers only once all eight are waiting proves the worker took them at once.
+async fn serves_eight_at_once(lang: PolyLang, file: &str, probes: &[(&str, &str)], src: &str) {
+    let Some((pool, path, dir)) = lang_pool(lang, file, probes, "many", src, 1).await else {
+        return;
+    };
+    let host: Arc<dyn SqlGateway> = Arc::new(AllAtOnce(tokio::sync::Barrier::new(8)));
+    let pids: std::collections::BTreeSet<u64> = pids_of(&pool, &path, 8, Some(host))
+        .await
+        .into_iter()
+        .collect();
+    assert_eq!(
+        pids.len(),
+        1,
+        "eight requests on one {} worker",
+        lang.slug()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rust_worker_serves_eight_requests_waiting_on_the_host_at_once() {
     let src = r#"use serde_json::{json, Value};
@@ -434,16 +524,89 @@ pub fn execute(_input: Value, _ctx: Value) -> Result<Value, NodeError> {
     Ok(json!({ "pid": std::process::id() }))
 }
 "#;
-    let Some((pool, path, dir)) = rust_pool("many", src, 1).await else {
-        return;
-    };
-    let host: Arc<dyn SqlGateway> = Arc::new(AllAtOnce(tokio::sync::Barrier::new(8)));
-    let pids: std::collections::BTreeSet<u64> = pids_of(&pool, &path, 8, Some(host))
-        .await
-        .into_iter()
-        .collect();
-    assert_eq!(pids.len(), 1, "eight requests on one Rust worker");
-    let _ = std::fs::remove_dir_all(&dir);
+    serves_eight_at_once(PolyLang::Rust, "wait.rs", &[("cargo", "--version")], src).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn go_worker_serves_eight_requests_waiting_on_the_host_at_once() {
+    let src = r#"package wait
+
+import (
+	"os"
+
+	"blokworker/blok"
+)
+
+func Execute(input map[string]any, ctx map[string]any) (any, error) {
+	if _, err := blok.Sql(ctx, "SELECT 1"); err != nil {
+		return nil, err
+	}
+	return map[string]any{"pid": os.Getpid()}, nil
+}
+"#;
+    serves_eight_at_once(PolyLang::Go, "wait.go", &[("go", "version")], src).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn java_worker_serves_eight_requests_waiting_on_the_host_at_once() {
+    let src = r#"import blok.Blok;
+import java.util.Map;
+
+public final class Wait {
+    public static Object execute(Map<String, Object> input, Map<String, Object> ctx) {
+        Blok.sql(ctx, "SELECT 1");
+        return Map.of("pid", ProcessHandle.current().pid());
+    }
+}
+"#;
+    let probes = [("java", "-version"), ("javac", "-version")];
+    serves_eight_at_once(PolyLang::Java, "wait.java", &probes, src).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kotlin_worker_serves_eight_requests_waiting_on_the_host_at_once() {
+    let src = r#"import blok.Blok
+
+fun execute(input: Map<String, Any?>, ctx: Map<String, Any?>): Any? {
+    Blok.sql(ctx, "SELECT 1")
+    return mapOf("pid" to ProcessHandle.current().pid())
+}
+"#;
+    let probes = [
+        ("kotlinc", "-version"),
+        ("java", "-version"),
+        ("javac", "-version"),
+    ];
+    serves_eight_at_once(PolyLang::Kotlin, "wait.kt", &probes, src).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn csharp_worker_serves_eight_requests_waiting_on_the_host_at_once() {
+    let src = r#"using System.Text.Json.Nodes;
+
+public static class Wait
+{
+    public static object Execute(JsonObject input, JsonObject ctx)
+    {
+        Blok.Sql("SELECT 1");
+        return new Dictionary<string, object?> { ["pid"] = Environment.ProcessId };
+    }
+}
+"#;
+    serves_eight_at_once(PolyLang::CSharp, "wait.cs", &[("dotnet", "--version")], src).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn elixir_worker_serves_eight_requests_waiting_on_the_host_at_once() {
+    let src = r#"
+defmodule Wait do
+  def execute(_input, ctx) do
+    Blok.sql(ctx, "SELECT 1")
+    %{"pid" => String.to_integer(System.pid())}
+  end
+end
+"#;
+    serves_eight_at_once(PolyLang::Elixir, "wait.ex", &[("elixir", "--version")], src).await;
 }
 
 /// A Rust handler that blocks its thread (a synchronous HTTP call, a sleep) holds its worker, so
@@ -477,10 +640,7 @@ pub fn execute(_input: Value, _ctx: Value) -> Result<Value, NodeError> {
 /// what it returns.
 #[tokio::test]
 async fn rust_typed_handlers_share_a_worker_with_value_handlers() {
-    if std::env::var("BLOK_POLYGLOT_E2E").as_deref() != Ok("1")
-        || !toolchain_ready(&[("cargo", "--version")])
-    {
-        eprintln!("skip rust typed handlers: set BLOK_POLYGLOT_E2E=1 to build compiled workers");
+    if !rust_ready() {
         return;
     }
     let typed = r#"#[derive(Deserialize)]
@@ -536,6 +696,7 @@ pub fn execute(input: Ask, ctx: Value) -> Result<Answer, NodeError> {
             lang,
             node_id: id.to_owned(),
             path,
+            types: None,
         });
     }
     let workers = prepare_poly_workers(&dir, &handlers).await;
@@ -760,6 +921,220 @@ Future<Map<String, Object?>> execute(Map<String, dynamic> input, Map<String, dyn
         src,
         &[("dart", "--version")],
         true,
+    )
+    .await;
+}
+
+// The `blok` API of each worker (BLOK-92): `Sql`, a shared `BlokError` and a typed `Ctx`, with no
+// cast of `ctx["sql"]`. The handlers above keep the older map-and-cast style, which still works.
+
+#[tokio::test]
+async fn go_handler_uses_the_blok_api() {
+    let src = r#"package greet
+
+import "blokworker/blok"
+
+func Execute(input map[string]any, ctx map[string]any) (any, error) {
+	name, _ := input["name"].(string)
+	switch name {
+	case "bad":
+		return nil, blok.NewError("forbidden_name", "forbidden name")
+	case "sql":
+		_, err := blok.SqlBatch(ctx, []blok.Statement{{Sql: "SELECT 1"}, {Sql: "SELECT nope FROM missing_table"}})
+		return nil, err
+	case "expect":
+		_, err := blok.SqlBatch(ctx, []blok.Statement{{Sql: "SELECT 1", Expect: map[string]any{"rows": 2}}})
+		return nil, err
+	}
+	res, err := blok.Sql(ctx, `SELECT 'Hello, ' || $1 || '!' AS greeting, 7 AS pid`, name)
+	if err != nil {
+		return nil, err
+	}
+	c := blok.CtxOf(ctx)
+	return map[string]any{"greeting": res.Rows[0]["greeting"], "node": c.NodeID, "pid": res.Rows[0]["pid"], "stepKey": c.StepKey, "attempt": c.Attempt}, nil
+}
+"#;
+    exercise(PolyLang::Go, "greet.go", src, &[("go", "version")], true).await;
+}
+
+#[tokio::test]
+async fn rust_handler_uses_the_blok_api() {
+    let src = r#"pub fn execute(input: Value, ctx: Ctx) -> Result<Value, BlokError> {
+    let name = input["name"].as_str().unwrap_or_default();
+    if name == "bad" {
+        return Err(BlokError::new("forbidden_name", "forbidden name"));
+    }
+    if name == "sql" {
+        sql(json!([{ "sql": "SELECT 1" }, { "sql": "SELECT nope FROM missing_table" }]), Value::Null)?;
+    }
+    if name == "expect" {
+        sql(json!([{ "sql": "SELECT 1", "expect": { "rows": 2 } }]), Value::Null)?;
+    }
+    let res = sql("SELECT 'Hello, ' || $1 || '!' AS greeting", json!([name]))?;
+    Ok(json!({ "greeting": res["rows"][0]["greeting"], "node": ctx.node_id, "pid": std::process::id(), "stepKey": ctx.step_key, "attempt": ctx.attempt }))
+}
+"#;
+    exercise(
+        PolyLang::Rust,
+        "greet.rs",
+        src,
+        &[("cargo", "--version")],
+        true,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn java_handler_uses_the_blok_api() {
+    let src = r#"import blok.Blok;
+import blok.BlokError;
+import java.util.List;
+import java.util.Map;
+
+public final class Greet {
+    public static Object execute(Map<String, Object> input, Map<String, Object> ctx) {
+        String name = String.valueOf(input.get("name"));
+        if (name.equals("bad")) throw new BlokError("forbidden_name", "forbidden name");
+        if (name.equals("sql")) Blok.sqlBatch(ctx, List.of(Blok.statement("SELECT 1"), Blok.statement("SELECT nope FROM missing_table")));
+        if (name.equals("expect")) Blok.sqlBatch(ctx, List.of(Map.of("sql", "SELECT 1", "expect", Map.of("rows", 2))));
+        Object greeting = Blok.sql(ctx, "SELECT 'Hello, ' || $1 || '!' AS greeting", name).rows().get(0).get("greeting");
+        Blok.Ctx c = Blok.ctx(ctx);
+        return Map.of("greeting", greeting, "node", c.nodeId(), "pid", ProcessHandle.current().pid(), "stepKey", c.stepKey(), "attempt", c.attempt());
+    }
+}
+"#;
+    let probes = [("java", "-version"), ("javac", "-version")];
+    exercise(PolyLang::Java, "greet.java", src, &probes, true).await;
+}
+
+#[tokio::test]
+async fn kotlin_handler_uses_the_blok_api() {
+    let src = r#"import blok.Blok
+import blok.BlokError
+
+fun execute(input: Map<String, Any?>, ctx: Map<String, Any?>): Any? {
+    val name = input["name"] as? String ?: ""
+    if (name == "bad") throw BlokError("forbidden_name", "forbidden name")
+    if (name == "sql") Blok.sqlBatch(ctx, listOf(Blok.statement("SELECT 1"), Blok.statement("SELECT nope FROM missing_table")))
+    if (name == "expect") Blok.sqlBatch(ctx, listOf(mapOf("sql" to "SELECT 1", "expect" to mapOf("rows" to 2))))
+    val greeting = Blok.sql(ctx, "SELECT 'Hello, ' || \$1 || '!' AS greeting", name).rows()[0]["greeting"]
+    val c = Blok.ctx(ctx)
+    return mapOf("greeting" to greeting, "node" to c.nodeId(), "pid" to ProcessHandle.current().pid(), "stepKey" to c.stepKey(), "attempt" to c.attempt())
+}
+"#;
+    let probes = [
+        ("kotlinc", "-version"),
+        ("java", "-version"),
+        ("javac", "-version"),
+    ];
+    exercise(PolyLang::Kotlin, "greet.kt", src, &probes, true).await;
+}
+
+#[tokio::test]
+async fn csharp_handler_uses_the_blok_api() {
+    let src = r#"using System.Text.Json.Nodes;
+
+public static class Greet
+{
+    public static object Execute(JsonObject input, JsonObject ctx)
+    {
+        var name = input["name"]?.GetValue<string>() ?? "";
+        if (name == "bad") throw new BlokError("forbidden_name", "forbidden name");
+        if (name == "sql") Blok.Sql(new JsonArray(new JsonObject { ["sql"] = "SELECT 1" }, new JsonObject { ["sql"] = "SELECT nope FROM missing_table" }));
+        if (name == "expect") Blok.Sql(new JsonArray(new JsonObject { ["sql"] = "SELECT 1", ["expect"] = new JsonObject { ["rows"] = 2 } }));
+        var greeting = Blok.Sql("SELECT 'Hello, ' || $1 || '!' AS greeting", name)["rows"]![0]!["greeting"]!.GetValue<string>();
+        var c = BlokCtx.Of(ctx);
+        return new Dictionary<string, object?>
+        {
+            ["greeting"] = greeting,
+            ["node"] = c.NodeId,
+            ["pid"] = Environment.ProcessId,
+            ["stepKey"] = c.StepKey,
+            ["attempt"] = c.Attempt,
+        };
+    }
+}
+"#;
+    exercise(
+        PolyLang::CSharp,
+        "greet.cs",
+        src,
+        &[("dotnet", "--version")],
+        true,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn swift_handler_uses_the_blok_api() {
+    let src = r#"import Blok
+import Foundation
+
+func execute(_ input: [String: Any], _ ctx: [String: Any]) throws -> Any {
+    let name = input["name"] as? String ?? ""
+    if name == "bad" { throw BlokError("forbidden_name", "forbidden name") }
+    if name == "sql" { _ = try sqlBatch(ctx, [["sql": "SELECT 1"], ["sql": "SELECT nope FROM missing_table"]]) }
+    if name == "expect" { _ = try sqlBatch(ctx, [["sql": "SELECT 1", "expect": ["rows": 2]]]) }
+    let res = try sql(ctx, "SELECT 'Hello, ' || $1 || '!' AS greeting", [name])
+    let c = Ctx(ctx)
+    return ["greeting": res.rows[0]["greeting"] as? String ?? "", "node": c.nodeId, "pid": Int(ProcessInfo.processInfo.processIdentifier), "stepKey": c.stepKey ?? "", "attempt": c.attempt]
+}
+"#;
+    exercise(
+        PolyLang::Swift,
+        "greet.swift",
+        src,
+        &[("swift", "--version")],
+        true,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn dart_handler_uses_the_blok_api() {
+    let src = r#"import 'dart:io';
+
+import 'package:blok/blok.dart';
+
+Future<Map<String, Object?>> execute(Map<String, dynamic> input, Map<String, dynamic> ctx) async {
+  final name = input['name'] as String? ?? '';
+  if (name == 'bad') throw BlokError('forbidden_name', 'forbidden name');
+  if (name == 'sql') await sqlBatch(ctx, [{'sql': 'SELECT 1'}, {'sql': 'SELECT nope FROM missing_table'}]);
+  if (name == 'expect') await sqlBatch(ctx, [{'sql': 'SELECT 1', 'expect': {'rows': 2}}]);
+  final res = await sql(ctx, "SELECT 'Hello, ' || \$1 || '!' AS greeting", [name]);
+  final c = Ctx(ctx);
+  return {'greeting': res.rows.first['greeting'], 'node': c.nodeId, 'pid': pid, 'stepKey': c.stepKey, 'attempt': c.attempt};
+}
+"#;
+    exercise(
+        PolyLang::Dart,
+        "greet.dart",
+        src,
+        &[("dart", "--version")],
+        true,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn elixir_handler_uses_the_blok_api() {
+    let src = r#"
+defmodule GreetApi do
+  def execute(input, ctx) do
+    if input["name"] == "bad", do: raise(Blok.Error, code: "forbidden_name", message: "forbidden name")
+    if input["name"] == "sql", do: Blok.sql(ctx, [%{"sql" => "SELECT 1"}, %{"sql" => "SELECT nope FROM missing_table"}])
+    if input["name"] == "expect", do: Blok.sql(ctx, [%{"sql" => "SELECT 1", "expect" => %{"rows" => 2}}])
+    [row] = Blok.sql(ctx, "SELECT 'Hello, ' || $1 || '!' AS greeting", [input["name"]])["rows"]
+    %{"greeting" => row["greeting"], "node" => ctx["nodeId"], "pid" => String.to_integer(System.pid()), "stepKey" => ctx["stepKey"], "attempt" => ctx["attempt"]}
+  end
+end
+"#;
+    exercise(
+        PolyLang::Elixir,
+        "greet.ex",
+        src,
+        &[("elixir", "--version")],
+        false,
     )
     .await;
 }

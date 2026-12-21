@@ -1,0 +1,47 @@
+name: Deploy Image E2E
+
+# Builds the image `blokctl deploy init` writes for an app with one node per language (13),
+# starts it against Postgres and calls every route (scripts/deploy-image-e2e/run.sh, BLOK-89).
+# BLOK Cloud builds apps with this Dockerfile, so a broken build stage or a run-time library
+# missing from the final image shows here first.
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  pull_request:
+    paths:
+      - "crates/blok-cli/src/commands/deploy.rs"
+      - "crates/blok-cli/src/commands/build.rs"
+      - "crates/blok-triggers/src/polyglot/**"
+      - "scripts/deploy-image-e2e/**"
+      - ".github/workflows/deploy-image-e2e.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-image-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    name: Build and serve every language
+    # The script puts a blokctl built here into the build stages' images: its glibc (2.39)
+    # must be no newer than theirs (Debian trixie 2.41, Ubuntu 24.04 2.39).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      # The toolchain images (Swift, .NET SDK, JDK, Rust, Go, Dart) and their layers need
+      # about 25 GB; the runner starts with about 14 GB free.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune -af
+          df -h /
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build blokctl
+        run: cargo build --release --locked -p blok-cli --bin blokctl
+      - name: Build the deploy image and call one route per language
+        run: scripts/deploy-image-e2e/run.sh

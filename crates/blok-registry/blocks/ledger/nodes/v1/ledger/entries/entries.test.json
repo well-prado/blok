@@ -1,0 +1,27 @@
+{
+  "node": "ledger/entries@1",
+  "setup": [
+    { "sql": "INSERT INTO blok_ledger_transactions (id, idempotency_key, request_hash, metadata, created_at) VALUES ('t1', 'k1', 'x', '{\"reason\":\"top-up\"}', '2026-01-01T00:00:00.000Z'), ('t2', 'k2', 'x', NULL, '2026-01-02T00:00:00.000Z'), ('t3', 'k3', 'x', NULL, '2026-01-03T00:00:00.000Z')" },
+    { "sql": "INSERT INTO blok_ledger_entries (transaction_id, line, account, currency, amount, created_at) VALUES ('t1', 0, 'world', 'BRL', -1000, '2026-01-01T00:00:00.000Z'), ('t1', 1, 'wallet:ana', 'BRL', 1000, '2026-01-01T00:00:00.000Z'), ('t2', 0, 'wallet:ana', 'BRL', -300, '2026-01-02T00:00:00.000Z'), ('t2', 1, 'shop', 'BRL', 300, '2026-01-02T00:00:00.000Z'), ('t3', 0, 'wallet:ana', 'USD', 50, '2026-01-03T00:00:00.000Z'), ('t3', 1, 'world', 'USD', -50, '2026-01-03T00:00:00.000Z')" }
+  ],
+  "cases": [
+    { "name": "lists the account's entries newest first with the transaction's metadata",
+      "input": { "account": "wallet:ana" },
+      "expect": { "output": { "nextCursor": null, "entries": [
+        { "transactionId": "t3", "currency": "USD", "amount": 50, "metadata": null },
+        { "transactionId": "t2", "amount": -300 },
+        { "transactionId": "t1", "amount": 1000, "metadata": { "reason": "top-up" } } ] } } },
+    { "name": "narrows to one currency",
+      "input": { "account": "wallet:ana", "currency": "BRL" },
+      "expect": { "output": { "entries": [{ "transactionId": "t2" }, { "transactionId": "t1" }] } } },
+    { "name": "pages with a cursor",
+      "input": { "account": "wallet:ana", "limit": 2, "cursor": "WyIyMDI2LTAxLTAyVDAwOjAwOjAwLjAwMFoiLCJ0MiIsMF0" },
+      "expect": { "output": { "entries": [{ "transactionId": "t1", "amount": 1000 }], "nextCursor": null } } },
+    { "name": "a full page gives the cursor of its last line",
+      "input": { "account": "wallet:ana", "limit": 2 },
+      "expect": { "output": { "entries": [{ "transactionId": "t3" }, { "transactionId": "t2" }], "nextCursor": "WyIyMDI2LTAxLTAyVDAwOjAwOjAwLjAwMFoiLCJ0MiIsMF0" } } },
+    { "name": "a cursor it did not make is refused",
+      "input": { "account": "wallet:ana", "cursor": "not-a-cursor" },
+      "expect": { "error": "invalid_input" } }
+  ]
+}

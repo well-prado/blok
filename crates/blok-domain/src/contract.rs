@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::capability::CapabilityManifestV1;
+use crate::property::NodeProperty;
 use crate::schema::JsonSchema;
 
 /// Distinguishes a leaf node from a workflow acting as a composable unit.
@@ -64,6 +65,59 @@ pub struct NodeContract {
     /// node folder can be copied into another project with exactly what it lists.
     #[serde(default, skip_serializing_if = "NodeUses::is_empty")]
     pub uses: NodeUses,
+    /// Claims about every call (ADR 0040), checked by `blokctl test --properties` against
+    /// generated inputs: `{ "name", "holds": "sum(output.parts[*]) == input.total" }`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub properties: Vec<NodeProperty>,
+    /// A machine-checked proof of a model of the node (ADR 0043), checked by `blokctl prove`:
+    /// `{ "prover": "lean", "spec": "proofs/Split.lean", "theorems": ["Split.postings_add_up"] }`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<NodeProof>,
+}
+
+/// A node's proof (ADR 0043): the prover, the spec file in the node's folder, the theorems it
+/// must prove, and the axioms beyond the prover's standard ones it may rest on (none by default).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NodeProof {
+    pub prover: String,
+    pub spec: String,
+    pub theorems: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub axioms: Vec<String>,
+}
+
+/// The provers `blokctl prove` runs.
+pub const PROVERS: &[&str] = &["lean"];
+
+impl NodeProof {
+    /// What is wrong with the declaration itself, before any prover runs: an unknown prover, no
+    /// theorem, or a spec outside the node's `proofs/` folder.
+    pub fn problems(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if !PROVERS.contains(&self.prover.as_str()) {
+            out.push(format!(
+                "prover \"{}\" is not one of {}",
+                self.prover,
+                PROVERS.join(", ")
+            ));
+        }
+        if self.theorems.is_empty() {
+            out.push("it names no theorem".to_owned());
+        }
+        let inside = self.spec.starts_with("proofs/")
+            && !self
+                .spec
+                .split('/')
+                .any(|part| part == ".." || part.is_empty());
+        if !inside {
+            out.push(format!(
+                "spec \"{}\" is not a file under the node's proofs/ folder",
+                self.spec
+            ));
+        }
+        out
+    }
 }
 
 /// The dependencies a node (or a shared module) declares in `"uses"`.
@@ -118,6 +172,8 @@ impl NodeContract {
             connections: BTreeMap::new(),
             capability_manifest: None,
             uses: NodeUses::default(),
+            properties: Vec::new(),
+            proof: None,
         }
     }
 

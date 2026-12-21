@@ -11,6 +11,7 @@ mod coerce;
 mod compiled;
 mod jvm;
 mod scripted;
+mod types;
 mod workers;
 
 use std::collections::BTreeMap;
@@ -19,7 +20,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use blok_domain::{
-    BlokError, NodeContract, RUNTIME_CSHARP, RUNTIME_DART, RUNTIME_ELIXIR, RUNTIME_GO,
+    BlokError, NodeContract, NodeTypes, RUNTIME_CSHARP, RUNTIME_DART, RUNTIME_ELIXIR, RUNTIME_GO,
     RUNTIME_JAVA, RUNTIME_KOTLIN, RUNTIME_PHP, RUNTIME_RUBY, RUNTIME_RUST, RUNTIME_SWIFT,
 };
 
@@ -27,6 +28,7 @@ use blok_engine::{NodeContext, NodeHandler};
 use serde_json::Value;
 
 use crate::local_worker::WorkerLaunch;
+pub use types::{type_files, types_dir_name};
 pub use workers::PolyglotWorkers;
 
 /// A language served by a polyglot worker.
@@ -148,6 +150,8 @@ pub struct PolyHandler {
     pub lang: PolyLang,
     pub node_id: String,
     pub path: PathBuf,
+    /// The contract's types: a compiled language builds them beside the handler (BLOK-91).
+    pub types: Option<Arc<NodeTypes>>,
 }
 
 /// Finds a polyglot handler file next to `<stem>.contract.json`.
@@ -232,6 +236,20 @@ async fn prepare_lang(
         PolyLang::Java => jvm::java(build_dir, handlers).await,
         PolyLang::Kotlin => jvm::kotlin(build_dir, handlers).await,
     }
+}
+
+/// Names the languages whose polyglot tests must run: `all`, or a comma list of slugs
+/// (`go,java,ruby`). A test that would skip a named language (toolchain missing, compiled workers
+/// not enabled) fails instead, so a CI job cannot pass without running it.
+pub const POLYGLOT_REQUIRE_ENV: &str = "BLOK_POLYGLOT_REQUIRE";
+
+/// Whether [`POLYGLOT_REQUIRE_ENV`] names the language with this slug (or says `all`).
+pub fn polyglot_required(slug: &str) -> bool {
+    std::env::var(POLYGLOT_REQUIRE_ENV).is_ok_and(|list| {
+        list.split(',')
+            .map(str::trim)
+            .any(|entry| entry == "all" || entry == slug)
+    })
 }
 
 /// Toolchain program for `name`, overridable with `BLOK_<NAME>_BIN` (e.g. `BLOK_RUBY_BIN`) when the
