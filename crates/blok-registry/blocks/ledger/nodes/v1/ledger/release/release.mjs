@@ -140,7 +140,7 @@ export default async function execute(input, ctx) {
   const hold = await loadHold(ctx, req.holdId);
   if (!hold) throw fail("hold_not_found", `No hold ${req.holdId}.`);
   if (hold.status !== "open") return settled(hold, req);
-  const now = new Date().toISOString();
+  const now = new Date(ctx?.now ?? Date.now()).toISOString();
   if (req.action === "capture") {
     req.amount ??= Number(hold.amount);
     if (!Number.isSafeInteger(req.amount) || req.amount < 1 || req.amount > Number(hold.amount)) {
@@ -156,7 +156,7 @@ export default async function execute(input, ctx) {
     if (err?.code !== "sql_expect_failed") throw err;
     const current = await loadHold(ctx, req.holdId);
     if (current.status !== "open") return settled(current, req);
-    if (expired(current, new Date().toISOString())) throw fail("hold_expired", `Hold ${hold.id} expired.`);
+    if (expired(current, new Date(ctx?.now ?? Date.now()).toISOString())) throw fail("hold_expired", `Hold ${hold.id} expired.`);
     throw fail("idempotency_conflict", `Another transaction already uses the key of hold ${hold.id}.`);
   }
   return answer(await loadHold(ctx, req.holdId), false);

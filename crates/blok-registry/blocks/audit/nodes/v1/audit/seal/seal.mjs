@@ -35,7 +35,7 @@ async function sealOne(ctx, stream, sealedSeq) {
   if (chain.first) return { refused: { stream, seq: chain.first.seq, reason: chain.first.reason } };
   await ctx.sql(
     "INSERT INTO blok_audit_seals (stream, seq, hash, sealed_at) VALUES ($1, $2, $3, $4) ON CONFLICT (stream, seq) DO NOTHING",
-    [stream, chain.head.seq, chain.head.hash, new Date().toISOString()],
+    [stream, chain.head.seq, chain.head.hash, new Date(ctx?.now ?? Date.now()).toISOString()],
   );
   return { sealed: { stream, seq: chain.head.seq, hash: chain.head.hash } };
 }

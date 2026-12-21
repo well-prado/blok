@@ -31,7 +31,7 @@ function event(input, head, ctx) {
     before_json: canonicalJson(input.before),
     after_json: canonicalJson(input.after),
     meta_json: canonicalJson(input.meta),
-    at: new Date().toISOString(),
+    at: new Date(ctx?.now ?? Date.now()).toISOString(),
     prev_hash: head ? head.hash : GENESIS,
     step_key: ctx?.stepKey ?? null,
   };

@@ -13,7 +13,7 @@ export default async function execute(input, ctx) {
   const flowToken = randomBytes(32).toString("base64url");
   const nonce = oidcNonce(flowToken, state);
   const url = authorizeUrl(cfg, state, pkceVerifier(flowToken, state), nonce, input.prompt ?? null);
-  const now = nowSeconds();
+  const now = nowSeconds(ctx);
   await ctx.sql("DELETE FROM blok_auth_oauth_flows WHERE expires_at < $1", [now - 3600]);
   await ctx.sql(
     "INSERT INTO blok_auth_oauth_flows (state_hash, flow_hash, nonce_hash, provider, expires_at, created_at) VALUES ($1, $2, $3, $4, $5, $6)",

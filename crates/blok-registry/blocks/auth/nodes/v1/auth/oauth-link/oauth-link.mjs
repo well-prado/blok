@@ -18,7 +18,7 @@ export default async function execute(input, ctx) {
   const provider = String(input.provider ?? "").trim();
   const subject = String(input.subject ?? "").trim();
   if (!provider || !subject || provider.length > 200 || subject.length > 255) fail("invalid_input", "provider and subject are required.");
-  const now = nowSeconds();
+  const now = nowSeconds(ctx);
   const known = await linked(ctx, provider, subject, now);
   if (known) return { userId: known, created: false, linked: false };
   const email = input.email == null ? null : normalizeEmail(input.email);

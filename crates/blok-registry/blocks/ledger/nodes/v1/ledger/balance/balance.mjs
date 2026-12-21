@@ -16,8 +16,8 @@ function text(value, field, max) {
   return value;
 }
 
-function instant(asOf) {
-  if (asOf == null) return new Date().toISOString();
+function instant(asOf, ctx) {
+  if (asOf == null) return new Date(ctx?.now ?? Date.now()).toISOString();
   const at = new Date(asOf);
   if (typeof asOf !== "string" || Number.isNaN(at.getTime())) {
     throw fail("invalid_input", "asOf must be an ISO-8601 date-time.");
@@ -28,7 +28,7 @@ function instant(asOf) {
 export default async function execute(input, ctx) {
   const account = text(input?.account, "account", 200);
   const currency = text(input?.currency, "currency", 32);
-  const at = instant(input?.asOf);
+  const at = instant(input?.asOf, ctx);
   const { rows } = await ctx.sql(
     `SELECT
        (SELECT CAST(COALESCE(SUM(e.amount), 0) AS BIGINT) FROM blok_ledger_entries e

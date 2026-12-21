@@ -45,7 +45,7 @@ export default async function execute(input, ctx) {
   const clientData = checkClientData(response.clientDataJSON, "webauthn.get", origins);
   const authData = bytesOf(response.authenticatorData, "authenticatorData");
   const signature = bytesOf(response.signature, "signature");
-  const now = nowSeconds();
+  const now = nowSeconds(ctx);
   await spendChallenge(ctx, clientData.challenge, now);
   const credentialId = b64url(bytesOf(credential.id, "id"));
   const row = (

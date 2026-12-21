@@ -36,7 +36,7 @@ export default async function execute(input, ctx) {
   const response = credential.response ?? {};
   if (credential.type !== "public-key" || typeof credential.id !== "string") fail("invalid_credential", "Not a public-key credential.");
   const clientData = checkClientData(response.clientDataJSON, "webauthn.create", origins);
-  const now = nowSeconds();
+  const now = nowSeconds(ctx);
   await spendChallenge(ctx, clientData.challenge, userId, now);
   const auth = readAttestation(response.attestationObject);
   checkAuthenticator(auth, rpId, input.requireUserVerification === true);

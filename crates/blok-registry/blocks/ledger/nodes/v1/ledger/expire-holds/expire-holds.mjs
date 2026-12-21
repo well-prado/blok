@@ -28,7 +28,7 @@ const order = (a, b) => (a.expires_at < b.expires_at ? -1 : a.expires_at > b.exp
 
 export default async function execute(input, ctx) {
   const { limit, account } = readInput(input);
-  const now = new Date().toISOString();
+  const now = new Date(ctx?.now ?? Date.now()).toISOString();
   const { rows } = await ctx.sql(
     `UPDATE blok_ledger_holds SET status = 'released', settled_at = expires_at, release_reason = 'expired'
       WHERE id IN (SELECT id FROM blok_ledger_holds

@@ -88,7 +88,7 @@ const RECORD = `INSERT INTO blok_audit_anchors (stream, seq, hash, attempts, acc
     updated_at = excluded.updated_at`;
 
 async function record(ctx, head, out) {
-  const now = new Date().toISOString();
+  const now = new Date(ctx?.now ?? Date.now()).toISOString();
   await ctx.sql(RECORD, [head.stream, head.seq, head.hash, out.ok ? now : null, out.status, out.ok ? null : out.error, out.ok ? out.receipt : null, now]);
 }
 

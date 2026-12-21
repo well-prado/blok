@@ -25,7 +25,7 @@ export default async function execute(input, ctx) {
   if (code === "" || code.length > 4096) fail("invalid_input", "The provider sent no code.");
   const state = String(input.state ?? "");
   const flowToken = String(input.flowToken ?? "");
-  const now = nowSeconds();
+  const now = nowSeconds(ctx);
   await spendFlow(ctx, cfg, state, flowToken, now);
   const provider = await endpoints(cfg);
   const tokens = await exchangeCode(provider, code, pkceVerifier(flowToken, state));

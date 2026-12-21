@@ -13,7 +13,7 @@ export default async function execute(input, ctx) {
   if (!/^[a-z0-9.-]{1,253}$/.test(rpId)) fail("not_configured", "Passkeys need BLOK_PUBLIC_WEBAUTHN_RP_ID (the site's domain).");
   const user = await userById(ctx, String(input.userId ?? ""));
   if (!user) fail("unknown_user", "No such user.");
-  const now = nowSeconds();
+  const now = nowSeconds(ctx);
   const challenge = b64url(randomBytes(32));
   await ctx.sql("DELETE FROM blok_auth_webauthn_challenges WHERE expires_at < $1", [now - 3600]);
   await ctx.sql(
