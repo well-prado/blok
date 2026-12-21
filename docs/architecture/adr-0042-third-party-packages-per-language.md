@@ -227,3 +227,28 @@ without relocking fails `blokctl check`.
 - The lock is the generated `Cargo.toml` and `Cargo.lock` (`cargo generate-lockfile`); builds run
   `cargo fetch --locked`, with `CARGO_HOME=~/.cache/blok/deps/rust` (a registry configured in
   `~/.cargo/config.toml` is not read there; set it in the cache's own `config.toml`).
+
+## Implementation notes: Ruby and PHP (BLOK-157)
+
+- Ruby names are gem names, versions RubyGems requirements (`"~> 3.0"`, `">= 1.2, < 2"`, each
+  comma part its own `gem` argument). PHP names are `vendor/package`, versions any Composer
+  constraint.
+- Lock: `bundle lock` on the generated `Gemfile`; `composer update --no-install --no-scripts
+  --no-plugins` on the generated `composer.json`.
+- Install (`Plan::apply`, run only when the lock digest differs from `.blok-hash` in the build
+  dir, so `serve` in an image installs nothing): Ruby writes `.bundle/config` (`BUNDLE_PATH:
+  vendor/bundle`, `BUNDLE_FROZEN`) and runs `bundle install --standalone`; PHP checks every `ext-*`
+  the lock requires against `php -m` (naming the package that needs it), then `composer install
+  --no-dev --no-scripts --no-plugins --optimize-autoloader`.
+- Load: the Ruby worker requires the standalone `vendor/bundle/bundler/setup.rb` instead of
+  `bundler/setup` (exactly the locked gems on the load path, no Bundler at run time); the PHP
+  worker requires `vendor/autoload.php`. Each gets the path as its first argument, and runs as
+  before when its nodes declare no packages.
+- Cache: `BUNDLE_USER_CACHE` with the global gem cache, `COMPOSER_CACHE_DIR`, both under
+  `cache_root`.
+- Image: `build-ruby` / `build-php` stages from `debian:trixie-slim` (the final image's own Ruby
+  and PHP) with `ruby ruby-dev ruby-bundler build-essential`, or `php-cli unzip git` and Composer
+  copied from `composer:2`. `docker_install` downloads the locked packages from `locks/<lang>/`
+  alone (a manifest made from `packages.json`); `blokctl build --out` then installs offline and
+  the final stage copies only `.blok/build/<lang>/` (`.blok-hash`, manifest, lock, `vendor`). With
+  no packages the stage copies nothing.
