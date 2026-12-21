@@ -30,8 +30,8 @@ pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
         mail_block_template("1.1.0"),
         webhooks_block_template("3.0.0"),
         teams_block_template("3.0.0"),
-        ledger_block_template("1.0.0"),
-        audit_block_template("1.0.0"),
+        ledger_block_template("1.1.0"),
+        audit_block_template("1.1.0"),
         flags_block_template("1.0.0"),
         privacy_block_template("1.0.0"),
     ]
@@ -599,6 +599,7 @@ macro_rules! ledger_files {
 fn ledger_block_template(version: &str) -> BlockTemplate {
     const FILES: &[(&str, &str)] = ledger_files![
         "migrations/blok_ledger.sql",
+        "migrations/blok_ledger_2.sql",
         "nodes/v1/ledger/post/post.contract.json",
         "nodes/v1/ledger/post/post.mjs",
         "nodes/v1/ledger/post/post.test.json",
@@ -614,6 +615,9 @@ fn ledger_block_template(version: &str) -> BlockTemplate {
         "nodes/v1/ledger/entries/entries.contract.json",
         "nodes/v1/ledger/entries/entries.mjs",
         "nodes/v1/ledger/entries/entries.test.json",
+        "nodes/v1/ledger/expire-holds/expire-holds.contract.json",
+        "nodes/v1/ledger/expire-holds/expire-holds.mjs",
+        "nodes/v1/ledger/expire-holds/expire-holds.test.json",
         "workflows/v1/ledger/post-transaction/post-transaction.json",
         "workflows/v1/ledger/balance/balance.json",
         "workflows/v1/ledger/my-balance/my-balance.json",
@@ -621,12 +625,13 @@ fn ledger_block_template(version: &str) -> BlockTemplate {
         "workflows/v1/ledger/hold/hold.json",
         "workflows/v1/ledger/release/release.json",
         "workflows/v1/ledger/capture/capture.json",
+        "workflows/v1/ledger/expire-holds/expire-holds.json",
     ];
     block(
         "@blok/ledger",
         "ledger",
         version,
-        "Double-entry ledger modular block: balanced idempotent postings, derived balances, holds (wallets, credits, marketplaces).",
+        "Double-entry ledger modular block: balanced idempotent postings, derived balances, holds that expire (wallets, credits, marketplaces).",
         &["sql", "drizzle"],
         FILES,
     )
@@ -642,6 +647,8 @@ fn audit_block_template(version: &str) -> BlockTemplate {
     }
     let files = audit_files![
         "migrations/blok_audit.sql",
+        "migrations/blok_audit_2.sql",
+        "ops/audit/append-only.postgres.sql",
         "lib/audit/module.json",
         "lib/audit/chain.mjs",
         "nodes/v1/audit/append/append.contract.json",
@@ -656,15 +663,19 @@ fn audit_block_template(version: &str) -> BlockTemplate {
         "nodes/v1/audit/query/query.contract.json",
         "nodes/v1/audit/query/query.mjs",
         "nodes/v1/audit/query/query.test.json",
+        "nodes/v1/audit/anchor/anchor.contract.json",
+        "nodes/v1/audit/anchor/anchor.mjs",
+        "nodes/v1/audit/anchor/anchor.test.json",
         "workflows/v1/audit/events/events.json",
         "workflows/v1/audit/verify/verify.json",
         "workflows/v1/audit/seal/seal.json",
+        "workflows/v1/audit/verify-anchors/verify-anchors.json",
     ];
     block(
         "@blok/audit",
         "audit",
         version,
-        "Append-only, hash-chained audit trail: who changed what, sealed by cron, verified on demand.",
+        "Append-only, hash-chained audit trail: who changed what, sealed by cron, seals anchored outside the database, verified on demand.",
         &["sql", "drizzle"],
         &files,
     )
@@ -1348,9 +1359,9 @@ mod tests {
             }
         }
         // sql + drizzle: auth 13 nodes x2; sql: billing, webhooks; notifications 5 nodes;
-        // sql + nats: queue x2; sql + drizzle: teams x2; ledger 5 nodes x2; audit 4 nodes x2;
+        // sql + nats: queue x2; sql + drizzle: teams x2; ledger 6 nodes x2; audit 5 nodes x2;
         // flags 3 nodes x2; privacy 3 nodes x2.
-        assert_eq!(host_sql_variants, 26 + 2 + 5 + 2 + 2 + 10 + 8 + 6 + 6);
+        assert_eq!(host_sql_variants, 26 + 2 + 5 + 2 + 2 + 12 + 10 + 6 + 6);
     }
 
     #[test]
@@ -1693,7 +1704,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("migrations")).unwrap();
         std::fs::write(dir.join("migrations/0003_orders.sql"), "SELECT 1;").unwrap();
         let ledger = find_builtin_block("@blok/ledger").unwrap();
-        assert_eq!(ledger.version, "1.0.0");
+        assert_eq!(ledger.version, "1.1.0");
         let report = add_block(&dir, &ledger, "sql", false).unwrap();
         assert!(
             report
@@ -1707,8 +1718,13 @@ mod tests {
         for table in ["transactions", "entries", "accounts", "holds"] {
             assert!(migration.contains(&format!("CREATE TABLE IF NOT EXISTS blok_ledger_{table}")));
         }
+        // 1.1.0's column for the expiry sweep is a new migration after the first (ADR 0044 §1).
+        let second =
+            std::fs::read_to_string(dir.join("migrations/0005_blok_ledger_2.sql")).unwrap();
+        assert!(second.contains("ADD COLUMN release_reason"), "{second}");
+        assert!(!migration.contains("release_reason"));
         let contracts = rendered(&ledger, "sql", ".contract.json");
-        assert_eq!(contracts.len(), 5);
+        assert_eq!(contracts.len(), 6);
         for (path, raw) in contracts {
             let contract: Value = serde_json::from_str(&raw).unwrap();
             assert_eq!(
@@ -1731,6 +1747,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// `upgrade block` from 1.0.0 keeps the applied migrations and adds 1.1.0's as new numbers:
+    /// the ledger's expiry sweep, the audit anchors (BLOK-163, BLOK-164; ADR 0044 §1).
+    #[test]
+    fn upgrading_ledger_and_audit_from_1_0_adds_new_migrations_only() {
+        let cases = [
+            ("ledger", "blok_ledger_2.sql", "expire-holds"),
+            ("audit", "blok_audit_2.sql", "anchor"),
+        ];
+        for (slug, added, node) in cases {
+            let dir = std::env::temp_dir().join(format!("blok-{slug}-up-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let current = find_builtin_block(&format!("@blok/{slug}")).unwrap();
+            let mut legacy = current.clone();
+            legacy.version = "1.0.0".to_owned();
+            legacy.files.retain(|f| {
+                !f.relative_path.ends_with(added)
+                    && !f.relative_path.contains(&format!("/{node}/"))
+                    && !f.relative_path.starts_with("ops/")
+            });
+            add_block(&dir, &legacy, "sql", false).unwrap();
+            let first = format!("migrations/0001_blok_{slug}.sql");
+            let before = std::fs::read_to_string(dir.join(&first)).unwrap();
+            let report = upgrade_block(&dir, slug, &current).unwrap();
+            let expected = format!("migrations/0002_{added}");
+            assert!(report.added.contains(&expected), "{:?}", report.added);
+            assert!(
+                report
+                    .added
+                    .iter()
+                    .any(|p| p.contains(&format!("/{node}/"))),
+                "{:?}",
+                report.added
+            );
+            assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
+            assert_eq!(std::fs::read_to_string(dir.join(&first)).unwrap(), before);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
     /// Every ledger route that moves money is admin-only, idempotent and rate limited (ADR 0028).
     #[test]
     fn ledger_money_routes_require_an_idempotency_key_and_a_rate_limit() {
@@ -1741,6 +1796,9 @@ mod tests {
                 continue;
             }
             let wf: Value = serde_json::from_str(&raw).unwrap();
+            if wf["trigger"]["cron"].is_object() {
+                continue; // the expiry sweep: no route
+            }
             let http = &wf["trigger"]["http"];
             assert_eq!(http["auth"]["mode"], "required", "{path}");
             if http["method"] == "GET" {
@@ -1885,7 +1943,7 @@ mod tests {
         )
         .unwrap();
         let audit = find_builtin_block("@blok/audit").unwrap();
-        assert_eq!(audit.version, "1.0.0");
+        assert_eq!(audit.version, "1.1.0");
         let report = add_block(&dir, &audit, "sql", false).unwrap();
         let written = &report.written_files;
         assert!(
@@ -1898,8 +1956,23 @@ mod tests {
             assert!(migration.contains(&format!("CREATE TABLE IF NOT EXISTS {table}")));
         }
         assert!(migration.contains("ON blok_audit_events (stream, seq)"));
+        // 1.1.0: the anchors table is a new migration; the Postgres-only append-only triggers are
+        // ejected outside migrations/, so SQLite apps never run them (BLOK-163).
+        let anchors =
+            std::fs::read_to_string(dir.join("migrations/0003_blok_audit_2.sql")).unwrap();
+        assert!(anchors.contains("CREATE TABLE IF NOT EXISTS blok_audit_anchors"));
+        let postgres =
+            std::fs::read_to_string(dir.join("ops/audit/append-only.postgres.sql")).unwrap();
+        assert!(postgres.contains("BEFORE UPDATE OR DELETE ON blok_audit_events"));
+        for name in written.iter().filter(|w| w.starts_with("migrations/")) {
+            let sql = std::fs::read_to_string(dir.join(name)).unwrap();
+            assert!(
+                !sql.contains("plpgsql") && !sql.contains("REVOKE"),
+                "{name}"
+            );
+        }
         assert!(dir.join("lib/audit/chain.mjs").is_file());
-        for node in ["append", "seal", "verify", "query"] {
+        for node in ["append", "seal", "verify", "query", "anchor"] {
             let folder = dir.join(format!("nodes/v1/audit/{node}"));
             assert!(folder.join(format!("{node}.test.json")).is_file(), "{node}");
             let handler = std::fs::read_to_string(folder.join(format!("{node}.mjs"))).unwrap();

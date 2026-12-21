@@ -53,8 +53,10 @@ const HTTP_SIGNS: [&str; 14] = [
     "req.get(",
 ];
 
-/// Text in a handler that means it queues a job by hand.
-const QUEUE_SIGNS: [&str; 2] = ["blok_dispatch", "insert into blok_"];
+/// Text in a handler that means it queues a job by hand: the queue's own table (`blok_dispatch`,
+/// what `queue/enqueue@1` writes). Not any `blok_` table: an official block's nodes write their
+/// own (`blok_ledger_entries`, `blok_audit_events`), which no built-in replaces.
+const QUEUE_SIGNS: [&str; 1] = ["blok_dispatch"];
 
 /// Text in a handler that means it renders a template.
 const TEMPLATE_SIGNS: [&str; 8] = [
@@ -818,6 +820,23 @@ mod tests {
             .unwrap();
         assert!(save.suggestion.contains("db/write@1"));
         assert_eq!(codes(&report, "shop/later@1"), vec!["builtin_queue"]);
+    }
+
+    /// A block's tables share the `blok_` prefix with the queue's; only `blok_dispatch` is the
+    /// queue (BLOK-164: ledger post/hold/release were tagged `builtin_queue`).
+    #[test]
+    fn writing_a_block_table_is_not_queueing_a_job() {
+        let dir = project("blocktables");
+        let ledger = "export default async function execute(i, ctx) { await ctx.sql([{ sql: 'INSERT INTO blok_ledger_entries (account) VALUES ($1)', params: [i.a] }, { sql: 'INSERT INTO blok_ledger_accounts (account) VALUES ($1)', params: [i.a] }]); return { ok: true }; }";
+        node(&dir, "ledger/post@1", r#","effects":["db"]"#, ledger);
+        node(&dir, "wallet/credit@1", r#","effects":["db"]"#, ledger);
+        workflow(&dir, &["ledger/post@1", "wallet/credit@1"]);
+        let report = reuse_report(&dir).unwrap();
+        for id in ["ledger/post@1", "wallet/credit@1"] {
+            let found = codes(&report, id);
+            assert!(!found.contains(&"builtin_queue"), "{id}: {found:?}");
+            assert!(found.contains(&"builtin_sql"), "{id}: {found:?}");
+        }
     }
 
     #[test]

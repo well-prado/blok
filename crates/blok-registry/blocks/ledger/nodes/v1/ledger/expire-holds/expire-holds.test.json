@@ -1,0 +1,44 @@
+{
+  "node": "ledger/expire-holds@1",
+  "generate": {
+    "description": "Property inputs: sweep the holds the setup opens, by batch size and account, so full and partial batches both show up.",
+    "type": "object", "additionalProperties": false,
+    "properties": {
+      "limit": { "enum": [null, 1, 2, 1000] },
+      "account": { "enum": [null, "wallet:ana", "wallet:bob", "wallet:none"] }
+    }
+  },
+  "setup": [
+    { "sql": "INSERT INTO blok_ledger_transactions (id, idempotency_key, request_hash, created_at) VALUES ('t1', 'k1', 'x', '2026-01-01T00:00:00.000Z')" },
+    { "sql": "INSERT INTO blok_ledger_entries (transaction_id, line, account, currency, amount, created_at) VALUES ('t1', 0, 'world', 'BRL', -1000, '2026-01-01T00:00:00.000Z'), ('t1', 1, 'wallet:ana', 'BRL', 1000, '2026-01-01T00:00:00.000Z')" },
+    { "sql": "INSERT INTO blok_ledger_holds (id, idempotency_key, request_hash, account, currency, amount, status, created_at, expires_at) VALUES ('h-old', 'hk1', 'x', 'wallet:ana', 'BRL', 200, 'open', '2026-01-02T00:00:00.000Z', '2026-01-03T00:00:00.000Z'), ('h-older', 'hk2', 'x', 'wallet:ana', 'BRL', 100, 'open', '2026-01-02T00:00:00.000Z', '2026-01-02T12:00:00.000Z'), ('h-bob', 'hk3', 'x', 'wallet:bob', 'BRL', 50, 'open', '2026-01-02T00:00:00.000Z', '2026-01-04T00:00:00.000Z'), ('h-live', 'hk4', 'x', 'wallet:ana', 'BRL', 300, 'open', '2026-01-02T00:00:00.000Z', '2999-01-01T00:00:00.000Z'), ('h-forever', 'hk5', 'x', 'wallet:ana', 'BRL', 10, 'open', '2026-01-02T00:00:00.000Z', NULL)" },
+    { "sql": "INSERT INTO blok_ledger_holds (id, idempotency_key, request_hash, account, currency, amount, status, created_at, expires_at, settled_at) VALUES ('h-done', 'hk6', 'x', 'wallet:ana', 'BRL', 70, 'released', '2026-01-02T00:00:00.000Z', '2026-01-03T00:00:00.000Z', '2026-01-02T06:00:00.000Z')" }
+  ],
+  "cases": [
+    { "name": "a batch frees the oldest expired hold first and says more may wait",
+      "input": { "limit": 1, "account": "wallet:ana" },
+      "expect": { "output": { "expired": 1, "holds": [{ "holdId": "h-older", "account": "wallet:ana", "amount": 100, "expiresAt": "2026-01-02T12:00:00.000Z" }], "more": true },
+        "sql": [
+          { "sql": "SELECT status, release_reason, settled_at FROM blok_ledger_holds WHERE id = 'h-older'", "rows": [{ "status": "released", "release_reason": "expired", "settled_at": "2026-01-02T12:00:00.000Z" }] },
+          { "sql": "SELECT status FROM blok_ledger_holds WHERE id = 'h-old'", "rows": [{ "status": "open" }] }
+        ] } },
+    { "name": "the next batch frees the rest of every account, and moves no money",
+      "input": {},
+      "expect": { "output": { "expired": 2, "holds": [{ "holdId": "h-old" }, { "holdId": "h-bob", "account": "wallet:bob" }], "more": false },
+        "sql": [
+          { "sql": "SELECT id FROM blok_ledger_holds WHERE status = 'open' ORDER BY id", "rows": [{ "id": "h-forever" }, { "id": "h-live" }] },
+          { "sql": "SELECT release_reason, settled_at FROM blok_ledger_holds WHERE id = 'h-done'", "rows": [{ "release_reason": null, "settled_at": "2026-01-02T06:00:00.000Z" }] },
+          { "sql": "SELECT COUNT(*) AS n FROM blok_ledger_entries", "rows": [{ "n": 2 }] }
+        ] } },
+    { "name": "running it again frees nothing (idempotent)",
+      "input": { "limit": 1000 },
+      "expect": { "output": { "expired": 0, "holds": [], "more": false } } },
+    { "name": "a hold that has not expired, or never expires, stays open",
+      "input": { "account": "wallet:ana" },
+      "expect": { "output": { "expired": 0 },
+        "sql": [{ "sql": "SELECT COUNT(*) AS n FROM blok_ledger_holds WHERE status = 'open'", "rows": [{ "n": 2 }] }] } },
+    { "name": "a blank account is invalid_input",
+      "input": { "account": "  " },
+      "expect": { "error": "invalid_input" } }
+  ]
+}

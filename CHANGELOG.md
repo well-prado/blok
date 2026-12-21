@@ -222,6 +222,37 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   workflow of your own that calls `auth/verify-credentials@1` maps its new errors
   `totp_required` and `invalid_totp` (401) on its trigger, or `blokctl check` refuses it.
 
+### Added
+
+- **`@blok/audit` 1.1.0: seals leave the database (BLOK-163).** The cron workflow `audit/seal` now
+  runs the new `audit/anchor@1`: every seal no anchor accepted yet is POSTed as `{hash, sealedAt,
+  seq, stream}` to the `url` of the connection `audit-anchor` (optional `token`, optional `secret`
+  for an `X-Blok-Signature` HMAC; `Idempotency-Key: blok-audit:<stream>:<seq>`) and recorded in the
+  new table `blok_audit_anchors` once it answers 2xx; no answer, 408, 429 or 5xx fails the run
+  `anchor_unreachable` (retried), another 4xx `anchor_refused`; without the connection nothing is
+  sent. `audit/verify@1` counts `unanchored` seals and takes the anchor's copies back (`POST
+  /audit/verify` with `anchors`), so a chain rewritten together with its seals is caught as
+  `seal_mismatch`. The block also ejects `ops/audit/append-only.postgres.sql` (not a migration):
+  triggers refusing UPDATE, DELETE and TRUNCATE on the chain and its seals, plus the `REVOKE` for an
+  app role that does not own the tables.
+- **`@blok/ledger` 1.1.0: expired holds are released (BLOK-164).** `ledger/expire-holds@1` and the
+  cron workflow `ledger/expire-holds` (every 5 minutes) mark open holds past `expires_at` as
+  `released` with `release_reason` `expired` and `settled_at` = the expiry, idempotent and safe beside
+  `ledger/release@1`; balances read the same before and after. A capture of a swept hold still
+  fails `hold_expired`.
+
+### Fixed
+
+- `blokctl doctor --reuse` no longer tags a node `builtin_queue` for writing any `blok_` table
+  (ledger post/hold/release did); only the queue's `blok_dispatch` counts.
+
+### Upgrade
+
+- `blokctl upgrade block @blok/audit` and `@blok/ledger` (1.1.0) add `migrations/NNNN_blok_audit_2.sql`
+  (a new table) and `NNNN_blok_ledger_2.sql` (a new column `release_reason` and an index), the new
+  nodes and workflows; nothing applied is rewritten. To anchor seals, `blokctl connection add http
+  --name audit-anchor --field url=https://.. --field token=..` and run under `serve --workers`.
+
 ## [3.0.0-beta.10] — 2026-12-20
 
 Security hardening for apps on the open internet (SSRF, CSRF on cookie writes, guarded block routes, realtime channel authorization, deployment protection, replayed webhooks refused), the caller's address kept out of runs that never read it, `onError` that waits for a durable step's last attempt, page apps that work end to end, `"body"` schemas on http triggers, 55 more standard library nodes with `blokctl test --builtin`, and `blokctl cloud domains` / `cloud verify` for BLOK Cloud.

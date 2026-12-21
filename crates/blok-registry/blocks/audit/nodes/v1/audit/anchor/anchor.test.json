@@ -1,0 +1,82 @@
+{
+  "node": "audit/anchor@1",
+  "generate": {
+    "description": "Property inputs: the streams the setup sealed, and one it did not.",
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "stream": { "enum": [null, "a", "b", "none"] },
+      "limit": { "enum": [null, 1, 2, 500] }
+    }
+  },
+  "setup": [
+    {
+      "sql": "INSERT INTO blok_audit_seals (stream, seq, hash, sealed_at) VALUES ('a', 1, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '2026-12-01T00:00:00.000Z'), ('a', 2, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', '2026-12-01T00:05:00.000Z'), ('b', 1, 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc', '2026-12-01T00:10:00.000Z')",
+      "params": []
+    },
+    {
+      "sql": "INSERT INTO blok_audit_anchors (stream, seq, hash, attempts, accepted_at, status, receipt, updated_at) VALUES ('a', 1, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 1, '2026-12-01T00:00:01.000Z', 201, 'v1', '2026-12-01T00:00:01.000Z')",
+      "params": []
+    }
+  ],
+  "cases": [
+    {
+      "name": "without the audit-anchor connection nothing is sent and the seals stay pending",
+      "input": {},
+      "expect": {
+        "output": { "configured": false, "anchored": [], "pending": 2 },
+        "sql": [
+          { "sql": "SELECT COUNT(*) AS n FROM blok_audit_anchors", "rows": [{ "n": 1 }] }
+        ]
+      }
+    },
+    {
+      "name": "pending counts only the stream asked for",
+      "input": { "stream": "a" },
+      "expect": { "output": { "configured": false, "anchored": [], "pending": 1 } }
+    },
+    {
+      "name": "a connection without a url is not configured",
+      "connections": { "anchor": { "token": "t" } },
+      "input": {},
+      "expect": { "output": { "configured": false, "anchored": [] } }
+    },
+    {
+      "name": "an anchor that does not answer is anchor_unreachable and the oldest pending seal records the try",
+      "connections": { "anchor": { "url": "http://127.0.0.1:9/anchors", "token": "t" } },
+      "input": {},
+      "expect": {
+        "error": "anchor_unreachable",
+        "sql": [
+          {
+            "sql": "SELECT stream, seq, attempts, accepted_at, status FROM blok_audit_anchors WHERE accepted_at IS NULL",
+            "rows": [{ "stream": "a", "seq": 2, "attempts": 1, "accepted_at": null, "status": null }]
+          },
+          { "sql": "SELECT COUNT(*) AS n FROM blok_audit_anchors WHERE last_error IS NOT NULL", "rows": [{ "n": 1 }] }
+        ]
+      }
+    },
+    {
+      "name": "a second try counts as another attempt on the same seal",
+      "connections": { "anchor": { "url": "http://127.0.0.1:9/anchors" } },
+      "input": { "stream": "a" },
+      "expect": {
+        "error": "anchor_unreachable",
+        "sql": [
+          { "sql": "SELECT attempts FROM blok_audit_anchors WHERE stream = 'a' AND seq = 2", "rows": [{ "attempts": 2 }] }
+        ]
+      }
+    },
+    {
+      "name": "a url that is not http(s) is anchor_refused and sends nothing",
+      "connections": { "anchor": { "url": "ftp://anchors.example.com/heads" } },
+      "input": {},
+      "expect": {
+        "error": "anchor_refused",
+        "sql": [
+          { "sql": "SELECT COUNT(*) AS n FROM blok_audit_anchors", "rows": [{ "n": 2 }] }
+        ]
+      }
+    }
+  ]
+}

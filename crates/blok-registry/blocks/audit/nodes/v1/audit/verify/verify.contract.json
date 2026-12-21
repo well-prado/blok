@@ -1,6 +1,6 @@
 {
   "id": "audit/verify@1",
-  "description": "Recomputes the audit hash chain of a stream (or every stream) and checks it against its seals and the anchors given; answers ok or the first broken event (@blok/audit).",
+  "description": "Recomputes the audit hash chain of a stream (or every stream) and checks it against its seals and the anchors given (seals kept outside the database by audit/anchor@1); answers ok or the first broken event, and how many seals no anchor accepted yet (@blok/audit).",
   "input": {
     "type": "object",
     "properties": {
@@ -16,7 +16,7 @@
       "anchors": {
         "type": "array",
         "maxItems": 1000,
-        "description": "Heads kept outside the database (audit/seal@1 output sent elsewhere): each must still match its event.",
+        "description": "Seals kept outside the database (what audit/anchor@1 sent: {stream, seq, hash, sealedAt}, as the anchor gives them back): each must still match its event, and one past the end means the chain was cut.",
         "items": {
           "type": "object",
           "required": [
@@ -37,6 +37,10 @@
               "type": "string",
               "minLength": 64,
               "maxLength": 64
+            },
+            "sealedAt": {
+              "type": "string",
+              "description": "Kept as sent; not compared."
             }
           },
           "additionalProperties": false
@@ -53,7 +57,8 @@
       "checked",
       "breaks",
       "broken",
-      "heads"
+      "heads",
+      "unanchored"
     ],
     "properties": {
       "ok": {
@@ -134,6 +139,11 @@
           },
           "additionalProperties": false
         }
+      },
+      "unanchored": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "Seals of the streams checked that no anchor accepted yet (audit/anchor@1): a chain is only as safe as its last anchored seal."
       }
     },
     "additionalProperties": false

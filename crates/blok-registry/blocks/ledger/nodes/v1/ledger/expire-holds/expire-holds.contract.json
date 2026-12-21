@@ -1,0 +1,50 @@
+{
+  "id": "ledger/expire-holds@1",
+  "description": "Releases open holds of ledger/hold@1 whose expires_at has passed, up to limit a call, oldest first: each becomes released with release_reason expired and settled_at = expires_at, so balances read the same before and after (reads already ignore an expired hold) and no money moves. Idempotent and safe beside ledger/release@1 and another sweep: a hold changes only while it is still open and expired. more: true when the batch was full (run it again).",
+  "input": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "limit": { "type": ["integer", "null"], "minimum": 1, "maximum": 1000, "default": 500 },
+      "account": { "type": ["string", "null"], "minLength": 1, "maxLength": 200, "description": "Only this account's holds (default: every account)." }
+    }
+  },
+  "output": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["expired", "holds", "more"],
+    "properties": {
+      "expired": { "type": "integer", "minimum": 0 },
+      "holds": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["holdId", "account", "currency", "amount", "expiresAt"],
+          "properties": {
+            "holdId": { "type": "string" },
+            "account": { "type": "string" },
+            "currency": { "type": "string" },
+            "amount": { "type": "integer", "description": "What the hold reserved; available again." },
+            "expiresAt": { "type": "string" }
+          }
+        }
+      },
+      "more": { "type": "boolean", "description": "The batch was full: more expired holds may wait." }
+    }
+  },
+  "errors": ["invalid_input"],
+  "errorMeanings": {
+    "invalid_input": "limit is not an integer from 1 to 1000, or account is blank; nothing changed."
+  },
+  "effects": ["db"],
+  "properties": [
+    { "name": "expired counts the holds it freed", "holds": "output.expired == len(output.holds) && all(output.holds, it.amount >= 1)" },
+    { "name": "a batch never passes its limit, and more only when it is full", "when": "input.limit != null", "holds": "output.expired <= input.limit && (!output.more || output.expired == input.limit)" },
+    { "name": "only the account asked for is swept", "when": "input.account != null", "holds": "all(output.holds, it.account == input.account)" }
+  ],
+  "reuse": {
+    "checked": ["db/write@1", "db/claim@1", "lock/acquire@1"],
+    "why": "@blok/ledger's own node over its own blok_ledger_holds: one guarded UPDATE ... RETURNING that frees a batch of expired holds and answers them; db/claim@1 leases rows for later work rather than settling them, and a db/write@1 query in the app would split the hold's rules (what settled_at and release_reason mean, how release@1 answers afterwards) from the block that owns them."
+  }
+}

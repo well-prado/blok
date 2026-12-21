@@ -96,7 +96,18 @@ once real apps used them:
 - Contracts declare ADR 0040 properties, tested with `blokctl test --properties`. The generator
   cannot yet build balanced lines in one currency, so on `ledger/post@1` they mostly prove refusals;
   the balanced cases are in its test file.
-- Expired holds stay `open` in the table and are ignored when reading; there is no sweep.
+- Expired holds are ignored when reading. **1.1.0 (BLOK-164)** adds `ledger/expire-holds@1` and the
+  cron workflow `ledger/expire-holds` (every 5 minutes, 500 a run): one guarded `UPDATE ...
+  RETURNING` marks each open hold whose `expires_at` passed as `released` with `release_reason`
+  `'expired'` (a column of the new migration `blok_ledger_2.sql`; the 1.0 `status` CHECK stays) and
+  `settled_at = expires_at`, the instant it stopped counting, so `ledger/balance@1` at any instant
+  answers the same before and after the sweep and no money moves. It changes a hold only while it is
+  still open and expired, so a rerun or two replicas free each hold once, and against
+  `ledger/release@1` one of the two wins the row: a release after the sweep answers it as a replay,
+  a capture fails `hold_expired` as before the sweep. The sweep takes no turn on
+  `blok_ledger_accounts`: freeing an expired hold changes no available balance.
+- `blokctl doctor --reuse` tagged post/hold/release `builtin_queue` because their SQL contains
+  `INSERT INTO blok_`; the queue sign is now the queue's table, `blok_dispatch`, only.
 
 ### 4. `@blok/audit` and `@blok/flags`
 
@@ -105,9 +116,32 @@ once real apps used them:
   one), `audit/query@1`. Generalised from HybridPay's ledger chain without payment rules. Shared code
   is the module `audit/chain@1` under `lib/audit/`. An append takes the next `seq` with a guarded
   insert and retries on the new head (then `append_conflict`, retryable); the same `ctx.stepKey`
-  writes once. Seals stay in the database for now: someone who can rewrite both tables can rewrite the
-  chain, so shipping seals out (object store, `http/request@1`) is a follow-up, as is `REVOKE UPDATE,
-  DELETE` on Postgres.
+  writes once.
+- **Seals leave the database (1.1.0, BLOK-163).** Someone who can rewrite both tables can rewrite the
+  chain and its seals so that they agree. The cron workflow `audit/seal` now runs `audit/anchor@1`
+  after `audit/seal@1`: each seal no anchor accepted yet, oldest first, is POSTed as
+  `{"hash","sealedAt","seq","stream"}` to the `url` of the connection `audit-anchor` (optional
+  `token` as a bearer, optional `secret` signs the body: `X-Blok-Signature: sha256=<HMAC>`), with
+  `Idempotency-Key: blok-audit:<stream>:<seq>`, and a 2xx is recorded in `blok_audit_anchors` (new
+  migration `blok_audit_2.sql`). The anchor is what the app trusts and the database's operator cannot
+  write: as HybridPay's ledger head (`ops/ledger-head-bucket`), a small receiver that puts each seal
+  in an object store under a COMPLIANCE retention lock, or a log service. No answer, 408, 429 or 5xx
+  fails the step `anchor_unreachable` (retryable; resent under the same key), another 4xx
+  `anchor_refused`; without the connection nothing is sent (`configured: false`). It is a block node,
+  not `http/request@1`, because the url of such a receiver is itself a secret (pre-signed, tokened)
+  and `http/request@1` takes its url as a step input the journal keeps. `audit/verify@1` takes the
+  anchors back (`anchors`, `sealedAt` allowed so the stored body is pasted as is; `POST
+  /audit/verify`, admins), reports a seal the anchor holds with another hash as `seal_mismatch` and
+  one past the end as `truncated`, and counts `unanchored` seals. `blok_audit_anchors` only says what
+  was sent; the proof is the anchor's copy.
+- **Append-only on Postgres.** Block migrations run on SQLite and Postgres alike, so the block ejects
+  `ops/audit/append-only.postgres.sql` outside `migrations/` and never applies it: triggers that
+  refuse `UPDATE`, `DELETE` and `TRUNCATE` on `blok_audit_events` and `blok_audit_seals` for every
+  role (the block only inserts there; seals `ON CONFLICT DO NOTHING`). An app on Postgres everywhere
+  (`dev --db`, `test --db`) copies it into a migration of its own; any other runs it once with the
+  tool that creates its production database. It does not stop the tables' owner, who can drop the
+  triggers: run `serve` as a role that does not own them and `REVOKE UPDATE, DELETE, TRUNCATE` from
+  it (the file says how). Only the anchors catch whoever owns the database.
 - `@blok/flags`: flags in the project database; `flags/evaluate@1` answers per subject with rules and a
   stable percentage (`sha256(flag + ":" + subject)` mod 10000, rollout kept in hundredths of a percent),
   `flags/set@1`, `flags/list@1`. An unknown flag fails `not_found` unless the step passes `fallback`.
