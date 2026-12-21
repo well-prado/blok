@@ -63,6 +63,11 @@ impl PodmanRuntime {
                 return Ok(id.to_owned());
             }
         }
+        if !names_registry(image) {
+            return Err(AgentError::Runtime(format!(
+                "{image} was built on another host and no mesh peer gave it"
+            )));
+        }
         run(&["podman", "pull", "--quiet", image]).await?;
         Ok(image.to_owned())
     }
@@ -101,6 +106,14 @@ pub(crate) async fn run(args: &[&str]) -> Result<String> {
         out.status,
         tail.trim()
     )))
+}
+
+/// Whether the reference starts with a registry's host; an image a builder host made
+/// (`apps/shop@sha256:<id>`) does not, so there is nowhere to pull it from.
+fn names_registry(image: &str) -> bool {
+    image
+        .split_once('/')
+        .is_some_and(|(host, _)| host.contains(['.', ':']) || host == "localhost")
 }
 
 async fn exists(image: &str) -> bool {
@@ -355,6 +368,14 @@ mod tests {
         assert_eq!(digest_of(&format!("apps/shop@{id}")), Some(id.as_str()));
         assert_eq!(digest_of("apps/shop:rel_1"), None);
         assert_eq!(digest_of("apps/shop@sha256:short"), None);
+    }
+
+    #[test]
+    fn only_an_image_of_a_registry_is_pulled() {
+        assert!(names_registry("registry.example/apps/shop@sha256:4f"));
+        assert!(names_registry("localhost:5000/shop:1"));
+        assert!(!names_registry("apps/shop@sha256:4f"));
+        assert!(!names_registry("shop:1"));
     }
 
     #[test]

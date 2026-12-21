@@ -169,8 +169,12 @@ impl PeerImages {
     pub async fn fetch(&self, digest: &str) -> Result<Option<ImageStream>> {
         for address in self.addresses() {
             let url = format!("https://{address}:{}/v1/images/{digest}", self.port);
-            let Ok(resp) = self.http.get(url).send().await else {
-                continue;
+            let resp = match self.http.get(url).send().await {
+                Ok(resp) => resp,
+                Err(e) => {
+                    note(&format!("peer {address} did not answer for {digest}: {e}"));
+                    continue;
+                }
             };
             if resp.status().is_success() {
                 note(&format!("copying {digest} from {address}"));
