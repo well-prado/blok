@@ -113,7 +113,14 @@ impl PolyLang {
     /// there without the toolchain. Empty for languages with no build step.
     pub const fn runtime_files(self) -> &'static [&'static str] {
         match self {
-            Self::Elixir => &[],
+            // Only with Hex packages declared (ADR 0042); see [`Self::builds_without_packages`].
+            Self::Elixir => &[
+                build::HASH_FILE,
+                "deps.json",
+                "mix.lock",
+                "archives",
+                deps::elixir::INSTALL_DIR,
+            ],
             // Present only when the handlers declare packages (ADR 0042).
             Self::Ruby => &[
                 build::HASH_FILE,
@@ -141,6 +148,13 @@ impl PolyLang {
                 deps::jvm::DEPS_DIR,
             ],
         }
+    }
+
+    /// Whether a built worker always has its [`Self::runtime_files`]. Elixir builds only when its
+    /// handlers declare packages; without them its build dir holds no fingerprint and nothing is
+    /// exported.
+    pub const fn builds_without_packages(self) -> bool {
+        !matches!(self, Self::Elixir)
     }
 
     /// Short lowercase name, used for build directories and messages.
@@ -249,7 +263,7 @@ async fn prepare_lang(
 ) -> Result<WorkerLaunch, BlokError> {
     match lang {
         PolyLang::Ruby | PolyLang::Php => scripted::with_packages(lang, build_dir, handlers).await,
-        PolyLang::Elixir => scripted::launch(lang, handlers, None),
+        PolyLang::Elixir => scripted::elixir(build_dir, handlers).await,
         PolyLang::Dart => scripted::dart(build_dir, handlers).await,
         PolyLang::Go => compiled::go(build_dir, handlers).await,
         PolyLang::Rust => compiled::rust(build_dir, handlers).await,
