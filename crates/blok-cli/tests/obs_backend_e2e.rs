@@ -3,7 +3,12 @@
 //! alone, a rule that holds delivers its alert through the app's notify workflow, a silence mutes
 //! it, and a restart keeps all of it.
 #![cfg(unix)]
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::too_many_lines
+)]
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -146,7 +151,7 @@ impl App {
         answer.status()
     }
 
-    async fn stop(mut self) {
+    fn stop(mut self) {
         let pid = self.child.id().to_string();
         let sent = Command::new("kill").args(["-TERM", &pid]).status().unwrap();
         assert!(sent.success());
@@ -221,7 +226,7 @@ async fn an_app_keeps_its_metrics_and_logs_and_delivers_its_alerts() {
     assert_eq!(made["createdBy"], "ops", "{made}");
     let (_, listed) = app.get("/alerts").await;
     assert_eq!(listed["alerts"][0]["silencedBy"][0], made["id"], "{listed}");
-    app.stop().await;
+    app.stop();
 
     // Another process on the same folder and database: the lines, the alert and its silence are
     // there, and the alert already sent is not sent again.
@@ -238,5 +243,5 @@ async fn an_app_keeps_its_metrics_and_logs_and_delivers_its_alerts() {
     let (_, now) = app.get("/alerts").await;
     assert_eq!(now["alerts"][0]["silencedBy"][0], made["id"], "{now}");
     assert_eq!(seen.lock().unwrap().len(), 1);
-    app.stop().await;
+    app.stop();
 }
