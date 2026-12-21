@@ -90,5 +90,7 @@ watcher: a 250 ms poll, a 150 ms settle, and up to 2 s for the first edit of a f
 
 ## Left for later
 
-- Native file notifications (inotify, FSEvents) would make idle CPU zero and the first edit as
-  fast as the others; the `notify` crate is CC0-1.0, which `deny.toml` does not allow yet.
+- ~~Native file notifications~~ Done (BLOK-195): `notify` (CC0-1.0, now allowed in `deny.toml`)
+  wakes the scan on an edit, so an idle `dev` scans once every 5 s and the first edit of any file
+  is seen as fast as the others; the poller above stays for platforms and mounts without events
+  and for `BLOK_DEV_WATCH=poll`.

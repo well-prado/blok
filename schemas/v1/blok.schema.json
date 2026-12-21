@@ -120,6 +120,20 @@
       "description": "Which node runs each family interface a step names (ADR 0045): { \"email/send@1\": \"resend/send-email@1\" }.",
       "type": "object"
     },
+    "realtime": {
+      "additionalProperties": false,
+      "description": "The realtime rooms (/__blok/realtime/*).",
+      "properties": {
+        "backplane": {
+          "description": "How rooms reach other replicas: local (default) keeps each replica's events to itself; postgres sends them through the project database's LISTEN/NOTIFY (an event of 8000 bytes or more stays local), so a message published on one replica reaches every replica's subscribers (BLOK-137).",
+          "enum": [
+            "local",
+            "postgres"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "redact": {
       "description": "Key names the logs and the Studio run API hide, besides password, token, cardNumber and the other defaults (ADR 0030); matched at any depth, ignoring case, _ and -.",
       "items": {

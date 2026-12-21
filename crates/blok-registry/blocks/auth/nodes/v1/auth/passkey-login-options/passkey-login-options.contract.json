@@ -1,0 +1,91 @@
+{
+  "id": "auth/passkey-login-options@1",
+  "description": "Passkey sign-in, step one: makes a single-use challenge (5 minutes, only its SHA-256 stored) and answers the options for navigator.credentials.get(). It asks for no e-mail and lists no credential (discoverable passkeys), so it never says whether an account exists. Follow with auth/passkey-verify@1.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "rpId": {
+        "type": "string",
+        "description": "The relying party id: the site's domain (BLOK_PUBLIC_WEBAUTHN_RP_ID), never taken from the request."
+      }
+    },
+    "required": [
+      "rpId"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "options": {
+        "type": "object",
+        "description": "PublicKeyCredentialRequestOptionsJSON. Answer it to the browser as is (challenge and ids are base64url).",
+        "properties": {
+          "challenge": {
+            "type": "string"
+          },
+          "rpId": {
+            "type": "string"
+          },
+          "timeout": {
+            "type": "integer"
+          },
+          "userVerification": {
+            "type": "string"
+          },
+          "allowCredentials": {
+            "type": "array"
+          }
+        },
+        "required": [
+          "challenge",
+          "rpId",
+          "timeout",
+          "userVerification",
+          "allowCredentials"
+        ],
+        "additionalProperties": false
+      },
+      "expiresAt": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "options",
+      "expiresAt"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "not_configured"
+  ],
+  "errorMeanings": {
+    "not_configured": "rpId is empty or not a domain: set BLOK_PUBLIC_WEBAUTHN_RP_ID."
+  },
+  "effects": [
+    "db"
+  ],
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "crypto/random@1",
+      "db/write@1",
+      "once/claim@1"
+    ],
+    "why": "Owns the sign-in rows of blok_auth_webauthn_challenges with auth/passkey-verify@1, which spends them: the challenge is stored hashed with its purpose and expiry."
+  },
+  "properties": [
+    {
+      "name": "the options are for the configured site",
+      "holds": "output.options.rpId == input.rpId && len(output.options.allowCredentials) == 0"
+    },
+    {
+      "name": "a challenge of 32 random bytes",
+      "holds": "len(output.options.challenge) == 43"
+    }
+  ]
+}

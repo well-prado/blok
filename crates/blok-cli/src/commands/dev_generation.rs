@@ -117,6 +117,7 @@ impl Generation {
             return Err(BlokError::invalid_input(message, "cli.project"));
         }
         changed.insert(id.clone());
+        self.reader.add_workflow(&id);
         self.files.insert(path.clone(), id.clone());
         match slot {
             Some(i) => self.workflows[i] = (id, wf),

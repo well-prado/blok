@@ -1,7 +1,8 @@
 // privacy/consent-record@1 (@blok/privacy, BLOK-85): records one consent decision.
 // Insert-only: a revocation is a new row with granted = 0, so the history of every purpose stays
-// (LGPD art. 8 §2, GDPR art. 7(1): the controller proves the consent it relies on). The decision
-// before it is read in the same transaction, so `changed` and `previous` describe this insert.
+// (LGPD art. 8 §2, GDPR art. 7(1): the controller proves the consent it relies on). `previous` is
+// read after the insert, as the row just before it in the purpose's history (BLOK-166), so two
+// decisions recorded at once each name the one really before them.
 import { randomUUID } from "node:crypto";
 
 const COLUMNS = "id, subject, purpose, terms_version, granted, at";
@@ -79,5 +80,6 @@ export default async function execute(input, ctx) {
     params: [row.id, subject, purpose, termsVersion, row.granted, input.source ?? null, row.at, ctx?.stepKey ?? null],
     expect: { rows: 1 },
   }]);
-  return answer(row, rows[0]);
+  const prev = await ctx.sql(BEFORE, [subject, purpose, row.at, row.id]);
+  return answer(row, prev.rows[0]);
 }

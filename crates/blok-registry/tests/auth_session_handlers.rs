@@ -38,7 +38,7 @@ if (adapter !== "memory") {
     Array.isArray(text) ? text.map((s) => run(s.sql, s.params)) : run(text, params);
   ctx = { connections: { jwt }, sql };
   // The block's migrations, as `serve`/`dev` apply them at boot: handlers run no DDL (ADR 0044).
-  for (const m of ["blok_auth", "blok_auth_3", "blok_auth_3_1"]) raw().exec(readFileSync(`${dir}/migrations/${m}.sql`, "utf8"));
+  for (const m of ["blok_auth", "blok_auth_3", "blok_auth_3_1", "blok_auth_3_2", "blok_auth_3_3"]) raw().exec(readFileSync(`${dir}/migrations/${m}.sql`, "utf8"));
 }
 const outcome = async (p) => p.then(() => "ok", (e) => e.code ?? String(e));
 const creds = { email: "a@b.dev", password: "pw-pw-pw-pw" };
@@ -166,7 +166,7 @@ const [, , adapter, dir] = process.argv;
 const node = async (name) => (await import(`${dir}/nodes/v1/auth/${name}/${name}.mjs`)).default;
 const lib = await import(`${dir}/nodes/v1/auth/lib/lib.mjs`);
 const db = new DatabaseSync(`${dir}/modes.sqlite`);
-for (const m of ["blok_auth", "blok_auth_3", "blok_auth_3_1"]) db.exec(readFileSync(`${dir}/migrations/${m}.sql`, "utf8"));
+for (const m of ["blok_auth", "blok_auth_3", "blok_auth_3_1", "blok_auth_3_2", "blok_auth_3_3"]) db.exec(readFileSync(`${dir}/migrations/${m}.sql`, "utf8"));
 const run = (text, params = []) => {
   const stmt = db.prepare(text.replace(/\$(\d+)/g, "?$1"));
   if (/^\s*select/i.test(text)) return { rows: stmt.all(...params), rowsAffected: 0 };

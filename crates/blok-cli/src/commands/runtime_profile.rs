@@ -1,0 +1,309 @@
+//! `.blok/runtime-profile.json`, written by every `blokctl check`: what the app needs from the
+//! platform that runs it (BLOK Cloud picks on-demand, always-on or split from it). Version 1:
+//! the triggers it uses, its shortest cron interval, queues, realtime, runtimes, pages and SSR,
+//! and the synchronous http routes that call out (`http/request@1`, AI nodes) and may run long.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use blok_domain::{Branch, Entry};
+use chrono::{TimeZone, Utc};
+use serde::Serialize;
+
+use crate::project::{BlokProjectConfig, LoadedProject, cli_io};
+
+/// The profile's schema version; a change that removes or renames a field raises it.
+pub const VERSION: u32 = 1;
+
+/// Families whose nodes call a model: a route that waits on one can take many seconds.
+const AI_FAMILIES: &[&str] = &[
+    "ai",
+    "anthropic",
+    "openai",
+    "llm",
+    "gemini",
+    "mistral",
+    "groq",
+    "cohere",
+    "ollama",
+];
+
+/// A record the platform reads, one flag per feature, not a state machine.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeProfile {
+    pub version: u32,
+    pub triggers: Triggers,
+    /// The shortest gap between two runs of any cron, in seconds (none without crons).
+    pub min_cron_interval_seconds: Option<i64>,
+    pub queues: Vec<String>,
+    /// Some workflow waits for a signal or a timer (durable `wait`).
+    pub waits: bool,
+    /// The app publishes or subscribes to realtime channels (`/__blok/realtime`).
+    pub realtime: bool,
+    pub runtimes: Vec<String>,
+    /// Some route renders an Inertia page.
+    pub pages: bool,
+    /// The page app renders on the server (`client/src/ssr.tsx`).
+    pub ssr: bool,
+    pub long_sync_routes: Vec<LongSyncRoute>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Triggers {
+    pub http: usize,
+    pub cron: usize,
+    pub queue: usize,
+    pub mcp: usize,
+}
+
+/// A synchronous http route (no `wait`) that calls out and so may hold its request long.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LongSyncRoute {
+    pub workflow: String,
+    pub method: String,
+    pub path: String,
+    pub calls: Vec<String>,
+}
+
+/// Builds the profile of a loaded project.
+pub fn profile(project_dir: &Path, loaded: &LoadedProject) -> RuntimeProfile {
+    let mut out = RuntimeProfile {
+        version: VERSION,
+        ..RuntimeProfile::default()
+    };
+    let mut queues = BTreeSet::new();
+    for (id, wf) in &loaded.workflows {
+        let mut nodes = BTreeSet::new();
+        let waits = walk(&wf.steps, &mut nodes);
+        out.waits |= waits;
+        out.pages |= wf.response.as_ref().is_some_and(|r| r.page.is_some());
+        let Some(trigger) = &wf.trigger else {
+            continue;
+        };
+        if let Some(cron) = &trigger.cron {
+            out.triggers.cron += 1;
+            let tz = cron.timezone.as_deref().unwrap_or("UTC");
+            if let Some(gap) = min_interval(&cron.schedule, tz) {
+                out.min_cron_interval_seconds =
+                    Some(out.min_cron_interval_seconds.map_or(gap, |m| m.min(gap)));
+            }
+        }
+        if let Some(queue) = &trigger.queue {
+            out.triggers.queue += 1;
+            queues.insert(queue.name.clone());
+        }
+        out.triggers.mcp += usize::from(trigger.mcp.is_some());
+        if let Some(http) = &trigger.http {
+            out.triggers.http += 1;
+            let calls: Vec<String> = nodes.into_iter().filter(|n| calls_out(n)).collect();
+            if !waits && !calls.is_empty() {
+                out.long_sync_routes.push(LongSyncRoute {
+                    workflow: id.clone(),
+                    method: format!("{:?}", http.method).to_ascii_uppercase(),
+                    path: http.path.clone(),
+                    calls,
+                });
+            }
+        }
+    }
+    out.queues = queues.into_iter().collect();
+    out.runtimes = BlokProjectConfig::load(project_dir)
+        .map(|p| p.runtimes.enabled.into_keys().collect())
+        .unwrap_or_default();
+    out.ssr = project_dir.join("client/src/ssr.tsx").is_file();
+    out.realtime = uses_realtime(project_dir);
+    out
+}
+
+/// Writes `.blok/runtime-profile.json` and returns the warnings for the check's output.
+pub(crate) fn write(
+    project_dir: &Path,
+    loaded: &LoadedProject,
+) -> Result<Vec<String>, blok_domain::BlokError> {
+    let profile = profile(project_dir, loaded);
+    let dir = project_dir.join(".blok");
+    std::fs::create_dir_all(&dir).map_err(|e| cli_io("mkdir .blok", &e))?;
+    let text = serde_json::to_string_pretty(&profile).unwrap_or_default() + "\n";
+    std::fs::write(dir.join("runtime-profile.json"), text)
+        .map_err(|e| cli_io("write .blok/runtime-profile.json", &e))?;
+    Ok(profile
+        .long_sync_routes
+        .iter()
+        .map(|r| {
+            format!(
+                "{} {} ({}) waits on {} inside the request: a slow answer holds it open and \
+                 counts against the platform's request timeout. Answer first and do the call \
+                 from @blok/queue, or give the workflow a `wait`.",
+                r.method,
+                r.path,
+                r.workflow,
+                r.calls.join(", ")
+            )
+        })
+        .collect())
+}
+
+/// Collects every node the entries name; true when one of them is a `wait`.
+fn walk(entries: &[Entry], nodes: &mut BTreeSet<String>) -> bool {
+    let mut waits = false;
+    for entry in entries {
+        waits |= match entry {
+            Entry::Step(step) => {
+                nodes.insert(step.node.clone());
+                let on_error = step.on_error.as_deref().unwrap_or_default();
+                walk(on_error, nodes)
+            }
+            Entry::Wait(_) => true,
+            Entry::Parallel { parallel } => walk(parallel, nodes),
+            Entry::Transaction(tx) => walk(&tx.steps, nodes),
+            Entry::Conditions { conditions } => conditions.iter().fold(false, |w, branch| {
+                let steps = match branch {
+                    Branch::If { steps, .. } | Branch::Else { steps } => steps,
+                };
+                walk(steps, nodes) || w
+            }),
+            Entry::Fail(_) => false,
+        };
+    }
+    waits
+}
+
+fn calls_out(node: &str) -> bool {
+    let family = node.split('/').next().unwrap_or_default();
+    node.starts_with("http/request@") || AI_FAMILIES.contains(&family)
+}
+
+/// The shortest gap between two of the next runs of a schedule, over the next 400 of them.
+fn min_interval(schedule: &str, tz: &str) -> Option<i64> {
+    let parsed = blok_domain::cron::parse_schedule(schedule).ok()?;
+    let mut at = Utc.with_ymd_and_hms(2027, 1, 4, 0, 0, 0).single()?;
+    let mut best: Option<i64> = None;
+    for _ in 0..400 {
+        let next = blok_domain::cron::next_run(&parsed, at, tz).ok()?;
+        let gap = (next - at).num_seconds();
+        if best.is_some() {
+            best = Some(best.map_or(gap, |b| b.min(gap)));
+        } else {
+            best = Some(i64::MAX);
+        }
+        at = next;
+    }
+    best.filter(|b| *b != i64::MAX)
+}
+
+/// Whether the app's workflows or client name the realtime endpoints.
+fn uses_realtime(project_dir: &Path) -> bool {
+    ["workflows", "client/src", "nodes"]
+        .iter()
+        .any(|dir| mentions(&project_dir.join(dir), "__blok/realtime", 0))
+}
+
+fn mentions(dir: &Path, needle: &str, depth: usize) -> bool {
+    if depth > 8 {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let path = entry.path();
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with('.') || name == "node_modules" {
+            return false;
+        }
+        if path.is_dir() {
+            return mentions(&path, needle, depth + 1);
+        }
+        std::fs::read_to_string(&path).is_ok_and(|text| text.contains(needle))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use serde_json::json;
+
+    use super::{min_interval, profile};
+    use crate::project::LoadedProject;
+
+    fn wf(value: &serde_json::Value) -> blok_domain::Workflow {
+        serde_json::from_value(value.clone()).unwrap()
+    }
+
+    #[test]
+    fn cron_intervals_are_the_shortest_gap() {
+        assert_eq!(min_interval("* * * * *", "UTC"), Some(60));
+        assert_eq!(min_interval("*/15 * * * *", "UTC"), Some(900));
+        assert_eq!(min_interval("0 9,17 * * *", "UTC"), Some(8 * 3600));
+        assert_eq!(min_interval("not a cron", "UTC"), None);
+    }
+
+    #[test]
+    fn http_only_minute_cron_and_long_routes_are_profiled() {
+        let dir = std::env::temp_dir().join(format!("blok-profile-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("client/src")).unwrap();
+        let mut loaded = LoadedProject::default();
+        let only_http = profile(&dir, &loaded);
+        assert_eq!(only_http.version, 1);
+        assert_eq!(only_http.min_cron_interval_seconds, None);
+        assert!(!only_http.realtime && !only_http.ssr);
+
+        loaded.workflows = vec![
+            (
+                "workflows/fetch@1".to_owned(),
+                wf(&json!({
+                    "name": "Fetch", "trigger": { "http": { "method": "POST", "path": "/fetch" } },
+                    "steps": [{ "name": "call", "node": "http/request@1", "inputs": {} },
+                              { "name": "ask", "node": "openai/chat@1", "inputs": {} }]
+                })),
+            ),
+            (
+                "workflows/approve@1".to_owned(),
+                wf(&json!({
+                    "name": "Approve", "trigger": { "http": { "method": "POST", "path": "/approve" } },
+                    "steps": [{ "name": "call", "node": "http/request@1", "inputs": {} },
+                              { "name": "w", "wait": { "event": "ok", "timeout": "1h" } }]
+                })),
+            ),
+            (
+                "workflows/tick@1".to_owned(),
+                wf(&json!({
+                    "name": "Tick", "trigger": { "cron": { "schedule": "* * * * *" } }, "steps": []
+                })),
+            ),
+            (
+                "workflows/mail@1".to_owned(),
+                wf(&json!({
+                    "name": "Mail", "trigger": { "queue": { "name": "emails" } }, "steps": []
+                })),
+            ),
+        ];
+        std::fs::write(dir.join("client/src/ssr.tsx"), "export {}").unwrap();
+        std::fs::write(
+            dir.join("client/src/live.ts"),
+            "new WebSocket('/__blok/realtime')",
+        )
+        .unwrap();
+        let p = profile(&dir, &loaded);
+        assert_eq!(
+            (p.triggers.http, p.triggers.cron, p.triggers.queue),
+            (2, 1, 1)
+        );
+        assert_eq!(p.min_cron_interval_seconds, Some(60));
+        assert_eq!(p.queues, ["emails"]);
+        assert!(p.waits && p.realtime && p.ssr);
+        assert_eq!(
+            p.long_sync_routes.len(),
+            1,
+            "the route with a wait is not synchronous"
+        );
+        assert_eq!(p.long_sync_routes[0].path, "/fetch");
+        assert_eq!(
+            p.long_sync_routes[0].calls,
+            ["http/request@1", "openai/chat@1"]
+        );
+    }
+}
