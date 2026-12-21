@@ -18,6 +18,7 @@ they must not silently contradict it.
 
 - [Coding harness and enforced agent workflows](agent-harness/README.md)
 - [Observability](observability.md)
+- [blok-tsdb — BLOK's embedded metric store (CLOUD-10)](blok-tsdb.md)
 - [Security model](security-model.md)
 - [Trigger system](trigger-system.md)
 - [WASI Component Model runtime](runtime/adr/0001-wasi-component-runtime.md)

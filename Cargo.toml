@@ -20,6 +20,7 @@ members = [
     "crates/blok-macros",
     "crates/blok-lower",
     "crates/blok-router",
+    "crates/blok-tsdb",
     "crates/blok",
 ]
 # Third-party crates patched in place (see crates/vendor/README.md); not ours to lint.
@@ -48,6 +49,7 @@ blok-ffi = { path = "crates/blok-ffi", version = "3.0.0-beta.11" }
 blok-registry = { path = "crates/blok-registry", version = "3.0.0-beta.11" }
 blok-macros = { path = "crates/blok-macros", version = "3.0.0-beta.11" }
 blok-lower = { path = "crates/blok-lower", version = "3.0.0-beta.11" }
+blok-tsdb = { path = "crates/blok-tsdb", version = "3.0.0-beta.11" }
 blok = { path = "crates/blok", version = "3.0.0-beta.11" }
 clap = { version = "4", features = ["derive"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
