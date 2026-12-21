@@ -1,0 +1,11 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "Note list",
+  "version": "1.0.0",
+  "description": "The 20 newest notes through db/query@1: read-only, no journal.",
+  "trigger": { "http": { "method": "GET", "path": "/notes" } },
+  "steps": [
+    { "name": "list", "node": "db/query@1", "inputs": { "query": "note_list", "params": {} } }
+  ],
+  "result": { "rows": "${list.rows}" }
+}

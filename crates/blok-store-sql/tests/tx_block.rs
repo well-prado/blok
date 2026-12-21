@@ -194,6 +194,32 @@ fn inputs() -> JsonSchema {
     JsonSchema::object(props, vec![])
 }
 
+/// The lease of the runs the crash scenarios kill. Long enough that a slow renewal on a busy
+/// machine never stops a run before its "death" (a third of it between renewals); short enough
+/// that the replay can take the run over soon after.
+const LEASE_MS: u64 = 1_500;
+
+/// The run is still held by the execution that "died": `lease_lost` when the replay finds it
+/// so, `run_retrying` when it lost the lease to it on the way.
+fn still_held(err: &BlokError) -> bool {
+    err.code == "lease_lost" || err.code == "run_retrying"
+}
+
+/// Resumes `run` once the lease of the execution that "died" has run out. A renewal it had in
+/// flight can still land after the death, so the replay retries while the run is held, instead
+/// of trusting a fixed sleep (BLOK-207).
+async fn resume(engine: &Engine, run: &str) -> Value {
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(LEASE_MS * 6);
+    loop {
+        match engine.resume_run(run).await {
+            Err(err) if still_held(&err) && tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(LEASE_MS / 10)).await;
+            }
+            out => return out.unwrap(),
+        }
+    }
+}
+
 fn run_opts(run_id: &str) -> CallOptions {
     CallOptions {
         run_id: Some(run_id.to_owned()),
@@ -360,7 +386,7 @@ where
             };
             accounts(&db, table).await;
             nodes.hang.store(true, Ordering::SeqCst);
-            let engine = nodes.engine_apart(&journal, &db, &wf, 300);
+            let engine = nodes.engine_apart(&journal, &db, &wf, LEASE_MS);
             let call = engine.call_with_options("workflows/pay@1", json!({}), run_opts(&run));
             let died = tokio::time::timeout(Duration::from_millis(500), call).await;
             assert!(!matches!(died, Ok(Ok(_))), "{died:?}");
@@ -373,12 +399,7 @@ where
             "apart: {apart}"
         );
         nodes.hang.store(false, Ordering::SeqCst);
-        tokio::time::sleep(Duration::from_millis(400)).await;
-        nodes
-            .engine(&store, &wf, 300)
-            .resume_run(&run)
-            .await
-            .unwrap();
+        resume(&nodes.engine(&store, &wf, LEASE_MS), &run).await;
         assert_eq!(
             balances(&store, table).await,
             (100, after_replay),
@@ -404,10 +425,10 @@ where
         let store = open().await;
         accounts(&store, table).await;
         nodes.hang.store(true, Ordering::SeqCst);
-        let engine = nodes.engine(&store, &wf, 300);
+        let engine = nodes.engine(&store, &wf, LEASE_MS);
         let call = engine.call_with_options("workflows/pay@1", json!({}), run_opts(&run));
         // The process dies inside the block, after two writes. On SQLite the block holds the
-        // one connection, so the lease cannot renew and the run stops first: a death too.
+        // one connection, so the lease cannot renew: a run that stops on it is a death too.
         let died = tokio::time::timeout(Duration::from_millis(500), call).await;
         assert!(!matches!(died, Ok(Ok(_))), "{died:?}");
         assert_eq!(nodes.calls("t/credit@1"), 1);
@@ -419,9 +440,7 @@ where
         "nothing half-applied"
     );
     nodes.hang.store(false, Ordering::SeqCst);
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    let engine = nodes.engine(&store, &wf, 300);
-    engine.resume_run(&run).await.unwrap();
+    resume(&nodes.engine(&store, &wf, LEASE_MS), &run).await;
     assert_eq!(balances(&store, table).await, (90, 10), "applied once");
     assert_eq!(nodes.calls("t/debit@1"), 2, "the block ran again whole");
     let status = store.get_run(&run).await.unwrap().unwrap().status;
@@ -443,13 +462,10 @@ where
         let store = open().await;
         accounts(&store, table).await;
         nodes.hang.store(true, Ordering::SeqCst);
-        let engine = nodes.engine(&store, &wf, 300);
+        let engine = nodes.engine(&store, &wf, LEASE_MS);
         let call = engine.call_with_options("workflows/pay@1", json!({}), run_opts(&run));
-        assert!(
-            tokio::time::timeout(Duration::from_millis(500), call)
-                .await
-                .is_err()
-        );
+        let died = tokio::time::timeout(Duration::from_millis(500), call).await;
+        assert!(!matches!(died, Ok(Ok(_))), "{died:?}");
     }
     let store = open().await;
     assert_eq!(
@@ -458,9 +474,7 @@ where
         "the block committed"
     );
     nodes.hang.store(false, Ordering::SeqCst);
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    let engine = nodes.engine(&store, &wf, 300);
-    let out = engine.resume_run(&run).await.unwrap();
+    let out = resume(&nodes.engine(&store, &wf, LEASE_MS), &run).await;
     assert_eq!(out, json!({ "touched": 0 }));
     assert_eq!(balances(&store, table).await, (90, 10), "never twice");
     assert_eq!(nodes.calls("t/debit@1"), 1, "replayed from the journal");

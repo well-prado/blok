@@ -1,0 +1,10 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "Note raw",
+  "version": "1.0.0",
+  "trigger": { "http": { "method": "POST", "path": "/notes/raw" } },
+  "steps": [
+    { "name": "raw", "node": "notes/raw@1", "inputs": { "id": "${request.body.id}", "body": "${request.body.body}" } }
+  ],
+  "result": { "rows": "${raw.rows}", "total": "${raw.total}" }
+}

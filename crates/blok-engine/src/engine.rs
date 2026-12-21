@@ -1,16 +1,16 @@
 //! Workflow execution engine composing `NodeHandler`s, `Workflow` IR, and `StepLayer` middleware.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use blok_domain::{
     BlokError, Branch, CODE_LEASE_LOST, CODE_WORKFLOW_SUSPENDED, Entry, ErrorCategory, Lookup,
-    NodeContract, Principal, Scope, Span, Step, UnitKind, WaitEntry, Workflow, WorkflowShape,
-    check_workflows, coerce_request, dig_json, eval_condition, normalize_json_in_place,
-    parse_duration_ms, parse_rfc3339_ms, render_json, render_string, required_paths,
-    validate_and_apply_defaults,
+    NodeContract, NodeShape, Principal, Scope, Span, Step, UnitKind, WaitEntry, Workflow,
+    WorkflowShape, check_workflows, coerce_request, dig_json, eval_condition,
+    normalize_json_in_place, parse_duration_ms, parse_rfc3339_ms, recheck_workflows, render_json,
+    render_string, required_paths, validate_and_apply_defaults,
 };
 use futures::future::join_all;
 use serde_json::{Map, Value, json};
@@ -25,7 +25,7 @@ use crate::layers::{
 use crate::nodes::SystemDeps;
 use crate::nodes::parse_named_files;
 use crate::nodes::signal::fresh_dedupe_key;
-use crate::plan::{LoadedWorkflow, RunPlan, seal_plans};
+use crate::plan::{LoadedWorkflow, RunPlan, reached, seal_plans};
 use crate::ports::{
     BlockJournal, CODE_RUN_RETRYING, CODE_WAIT_TIMEOUT, Clock, Fence, HttpClient, IdempotencyStore,
     Logger, MemorySecretStore, NodeHandler, NoopLogger, NoopSpanSink, RUN_LEASE_MS,
@@ -33,12 +33,12 @@ use crate::ports::{
     SecretStore, SignalTarget, SpanSink, SqlGateway, SqlTransaction, SystemClock, TraceRun,
     TraceStore, run_backoff_ms,
 };
-use crate::queries::NamedQuery;
-use crate::redact::{RedactingLogger, Redactor, input_lost_secrets, redact_run_input};
+use crate::queries::{NamedQuery, check_queries};
+use crate::redact::{RedactingLogger, Redactor, input_lost_secrets, open_run_input};
 use crate::run_trace::{
     RunTraceSink, collect_spans, inside_traced_run, next_run_id, next_worker_id, persist_run,
 };
-use crate::templates::Template;
+use crate::templates::{Template, check_templates};
 use crate::trace_context::{TraceContext, current_segment, in_segment, incoming_trace};
 use crate::tx::{COMMITTED, TxBlock, TxSqlLayer, TxStepLayer};
 
@@ -252,15 +252,15 @@ impl EngineBuilder {
     /// An engine with a journal signals runs through `run/signal@1`, unless the project has one.
     fn register_system_nodes(
         &mut self,
-        queries: BTreeMap<String, NamedQuery>,
-        templates: BTreeMap<String, Template>,
+        queries: Arc<BTreeMap<String, NamedQuery>>,
+        templates: Arc<BTreeMap<String, Template>>,
     ) {
         let deps = SystemDeps {
             journal: self.journal.clone(),
             sql: self.sql.clone(),
             clock: Arc::clone(&self.clock),
-            queries: Arc::new(queries),
-            templates: Arc::new(templates),
+            queries,
+            templates,
             http: self.http.clone(),
             external_sql: self.external_sql.clone(),
             services: Arc::new(self.services.clone()),
@@ -318,7 +318,8 @@ impl EngineBuilder {
         self.log = Arc::new(RedactingLogger::new(self.log, Arc::clone(&self.redactor)));
         let (queries, templates, mut problems) =
             parse_named_files(&self.workflows, &self.queries, &self.templates);
-        self.register_system_nodes(queries, templates);
+        let (queries, templates) = (Arc::new(queries), Arc::new(templates));
+        self.register_system_nodes(Arc::clone(&queries), Arc::clone(&templates));
         let contracts: BTreeMap<String, NodeContract> = self
             .nodes
             .iter()
@@ -349,7 +350,8 @@ impl EngineBuilder {
             .take()
             .map(|j| Arc::new(DeferredJournal::new(j, patience)));
         let layers = self.step_layers(&spans, journal.as_ref(), journal_in_tx);
-        let loaded = load_workflows(self.workflows, &self.built_requests, &shapes);
+        let built_requests = Arc::new(std::mem::take(&mut self.built_requests));
+        let loaded = load_workflows(self.workflows, &built_requests, &shapes);
 
         let effects = |id: &str| {
             let node = self.nodes.get(id)?;
@@ -373,6 +375,9 @@ impl EngineBuilder {
             worker: next_worker_id(),
             run_lease_ms: self.run_lease_ms,
             redactor: self.redactor,
+            queries,
+            templates,
+            built_requests,
         };
         Ok((engine, shapes))
     }
@@ -401,6 +406,11 @@ pub struct Engine {
     worker: String,
     run_lease_ms: u64,
     redactor: Arc<Redactor>,
+    /// The project's parsed queries and templates, and the request shapes a build declared:
+    /// what [`Engine::with_workflows`] checks and seals edited workflows with.
+    queries: Arc<BTreeMap<String, NamedQuery>>,
+    templates: Arc<BTreeMap<String, Template>>,
+    built_requests: Arc<BTreeMap<String, blok_domain::JsonSchema>>,
 }
 
 impl std::fmt::Debug for Engine {
@@ -459,6 +469,80 @@ impl SubUndos {
 }
 
 impl Engine {
+    /// This engine with `workflows` as its workflows, after the `changed` ones (by id) were
+    /// edited, added or removed: only those and the workflows that call them are checked again
+    /// (against `shapes`, what this engine's workflows were checked into) and get a new plan;
+    /// nodes, layers and every other plan stay as they are. A run that started on an older
+    /// plan keeps it (ADR 0022). `blokctl dev` reloads an edited workflow with it.
+    pub fn with_workflows(
+        &self,
+        workflows: Vec<(String, Workflow)>,
+        changed: &BTreeSet<String>,
+        shapes: &BTreeMap<String, WorkflowShape>,
+    ) -> Result<(Self, BTreeMap<String, WorkflowShape>), Vec<String>> {
+        let node = |id: &str| self.nodes.get(id).map(|n| NodeShape::from(n.contract()));
+        let recheck = recheck_workflows(&workflows, &node, changed, shapes);
+        let edited: Vec<(String, Workflow)> = workflows
+            .iter()
+            .filter(|(id, _)| recheck.rechecked.contains(id))
+            .cloned()
+            .collect();
+        let mut problems = check_queries(&edited, &self.queries);
+        problems.extend(check_templates(&edited, &self.templates));
+        problems.extend(recheck.problems);
+        if !problems.is_empty() {
+            return Err(problems);
+        }
+        let plans = self.plans_after(workflows, &recheck.rechecked, &recheck.shapes);
+        let engine = Self {
+            nodes: self.nodes.clone(),
+            plans,
+            stored_plans: std::sync::Mutex::default(),
+            plans_stored_at: std::sync::Mutex::default(),
+            env: self.env.clone(),
+            spans: Arc::clone(&self.spans),
+            log: Arc::clone(&self.log),
+            clock: Arc::clone(&self.clock),
+            journal: self.journal.clone(),
+            journal_in_tx: self.journal_in_tx,
+            sql: self.sql.clone(),
+            trace_store: self.trace_store.clone(),
+            layers: self.layers.clone(),
+            worker: next_worker_id(),
+            run_lease_ms: self.run_lease_ms,
+            redactor: Arc::clone(&self.redactor),
+            queries: Arc::clone(&self.queries),
+            templates: Arc::clone(&self.templates),
+            built_requests: Arc::clone(&self.built_requests),
+        };
+        Ok((engine, recheck.shapes))
+    }
+
+    /// This engine's plans for `workflows`: the `resealed` ones sealed again, the others kept.
+    fn plans_after(
+        &self,
+        workflows: Vec<(String, Workflow)>,
+        resealed: &BTreeSet<String>,
+        shapes: &BTreeMap<String, WorkflowShape>,
+    ) -> BTreeMap<String, Arc<RunPlan>> {
+        let mut plans: BTreeMap<String, Arc<RunPlan>> = workflows
+            .iter()
+            .filter(|(id, _)| !resealed.contains(id))
+            .filter_map(|(id, _)| Some((id.clone(), Arc::clone(self.plans.get(id)?))))
+            .collect();
+        let reach = reached(resealed, &workflows);
+        let needed = workflows
+            .into_iter()
+            .filter(|(id, _)| reach.contains(id))
+            .collect();
+        let loaded = load_workflows(needed, &self.built_requests, shapes);
+        let effects = |id: &str| Some(self.nodes.get(id)?.contract().changes_state());
+        for id in resealed {
+            plans.insert(id.clone(), Arc::new(RunPlan::seal(id, &loaded, &effects)));
+        }
+        plans
+    }
+
     /// Calls a registered node or workflow by id with default call options.
     pub async fn call(&self, id: &str, input: Value) -> Result<Value, BlokError> {
         self.call_with_options(id, input, CallOptions::default())
@@ -627,9 +711,12 @@ impl Engine {
             return Err(target.not_found());
         };
         let dedupe = dedupe_key.map_or_else(fresh_dedupe_key, ToOwned::to_owned);
-        journal
+        let run_id = journal
             .signal(target, name, payload, &dedupe, self.clock.now_ms())
-            .await
+            .await?;
+        // The run may be due now: this process's claimer looks at once (CLOUD-36).
+        crate::wake::wakeups().wake_runs();
+        Ok(run_id)
     }
 
     pub async fn resume_run(&self, run_id: &str) -> Result<Value, BlokError> {
@@ -822,6 +909,12 @@ impl Engine {
         given: Value,
         mut options: CallOptions,
     ) -> Result<Value, BlokError> {
+        if options.parent.is_some() {
+            options.depth = options.depth.saturating_add(1);
+            if options.depth > MAX_WORKFLOW_DEPTH {
+                return Err(too_deep(&wf.id));
+            }
+        }
         let start = std::time::Instant::now();
         let (parent, key) = (options.parent.clone(), options.key.clone());
         // A sub-workflow step's path is the prefix its steps' keys carry (ADR 0035).
@@ -859,7 +952,7 @@ impl Engine {
         self.record_run_start(wf, given, &mut options).await?;
         let body = self.execute_workflow_body(wf, scope, &options);
         let outcome = self.keep_lease(&options, body).await;
-        self.forget_secrets(given, &options).await;
+        self.forget_secrets(wf, given, &options).await;
         outcome
     }
 
@@ -867,12 +960,12 @@ impl Engine {
     /// `token`, `cardNumber`, blok.json `"redact"`; ADR 0030 addendum). The store changes only an
     /// ended run, which nothing resumes; an open one keeps what its retry or resume replays.
     /// A failed write is logged, never the run's error.
-    async fn forget_secrets(&self, given: &Value, options: &CallOptions) {
+    async fn forget_secrets(&self, wf: &LoadedWorkflow, given: &Value, options: &CallOptions) {
         let (Some(journal), Some(fence), None) = (&self.journal, &options.fence, &options.parent)
         else {
             return;
         };
-        let Some(input) = self.redactor.finished_input(&redact_run_input(given)) else {
+        let Some(input) = self.redactor.finished_input(&stored_input(wf, given)) else {
             return;
         };
         if let Err(err) = journal.redact_finished_input(&fence.run_id, &input).await {
@@ -1175,7 +1268,7 @@ impl Engine {
                 workflow_id: wf.id.clone(),
                 plan_hash,
                 status: RunStatus::Running,
-                input: redact_run_input(given),
+                input: stored_input(wf, given),
                 auth: options.auth.clone(),
                 output: None,
                 error: None,
@@ -1558,6 +1651,7 @@ impl Engine {
         let output = match exec_res {
             Ok(out) => out,
             Err(err) => {
+                let err = out_of_step_retries(step, options, err);
                 self.run_on_error(wf_id, step, &err, scope, undos, options)
                     .await?;
                 return Err(err);
@@ -1719,6 +1813,8 @@ impl Engine {
             output: step.output.clone(),
             within: parent_options.within.clone(),
             sub_undos: is_subworkflow.then(|| sink.clone()),
+            depth: parent_options.depth,
+            now_ms: parent_options.now_ms,
         };
         let output = self
             .call_with_options(&step.node, payload, child_opts)
@@ -2017,6 +2113,24 @@ fn resolve_wait_target(
 }
 
 /// The journal key of a step's undo record: the step's path in its run (ADR 0035).
+/// Most sub-workflow calls nested in one another. Each level keeps its caller's futures on the
+/// thread's stack: about 40 levels overflowed a 2 MiB tokio worker and aborted the whole process
+/// (BLOK-53), so a deeper call fails its run instead.
+pub const MAX_WORKFLOW_DEPTH: u32 = 16;
+
+fn too_deep(id: &str) -> BlokError {
+    BlokError::new(
+        "workflow_too_deep",
+        format!(
+            "{id} would run {} sub-workflow calls deep; at most {MAX_WORKFLOW_DEPTH} nest.",
+            MAX_WORKFLOW_DEPTH + 1
+        ),
+        id,
+        ErrorCategory::Configuration,
+    )
+    .with_remediation("Flatten the chain: call the deepest workflows from a shallower one.")
+}
+
 fn undo_key(options: &CallOptions, step_name: &str) -> String {
     match &options.step_key_prefix {
         Some(prefix) => format!("{prefix}:{step_name}"),
@@ -2068,6 +2182,26 @@ fn load_workflows(
             (id, loaded)
         })
         .collect()
+}
+
+/// A step's own `"retries": n` (BLOK-149): once the run has made `n` + 1 attempts, the step's
+/// error is no longer retryable, so the run fails now and its caller hears that error. It counts
+/// the run's attempts, as a contract's `retries` does.
+fn out_of_step_retries(step: &Step, options: &CallOptions, err: BlokError) -> BlokError {
+    match step.retries {
+        Some(n) if err.retryable && !err.stops_run() && options.attempt > n => {
+            err.with_retryable(false)
+        }
+        _ => err,
+    }
+}
+
+/// The input an open run stores: credential headers and cookies only when its workflow reads them,
+/// so a retry sees them (BLOK-148) and a run that never needs them never stores them.
+fn stored_input(wf: &LoadedWorkflow, given: &Value) -> Value {
+    let text = serde_json::to_string(&wf.workflow).unwrap_or_default();
+    let reads = |what: &str| text.contains(what);
+    open_run_input(given, reads("request.headers"), reads("request.cookies"))
 }
 
 /// The execution an untraced top-level call runs as: the run's own when it has an id (a durable

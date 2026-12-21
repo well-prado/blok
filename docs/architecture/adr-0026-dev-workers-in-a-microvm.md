@@ -88,8 +88,8 @@ inside the guest, and installed again when a package file or the image changes. 
 
 **Workers.** One VM per language. A Node.js or Bun worker takes many requests at once (ADR 0025), so a
 VM launch caps its pool at one process (`WorkerLaunch::max_processes`). Hot reload boots a new VM and
-swaps it in like any worker. Python runs in the VM too (addendum below); Ruby, PHP, Elixir and the
-compiled languages run natively.
+swaps it in like any worker. Python, Ruby, PHP, Elixir and the compiled languages run in the VM too
+(addenda below).
 
 **Default.** `--vm` stays opt-in until the first bundle release is out, its hashes are in `blokctl`, and
 a clean Apple Silicon Mac and a Linux host with KVM run `dev --vm` from it with nothing else installed.
@@ -128,7 +128,7 @@ VM ran Node.js 26, the native worker the host's Node.js 24.
 - A bundle for musl Linux (Alpine): `blokctl` has no musl build either.
 - Refreshing an image when the base tag moves: today it is rebuilt only when its steps change.
 - Running the worker as the production image's `blok` user rather than root.
-- Python and the other languages in the VM (several workers in one VM).
+- Several workers in one VM (each language has its own).
 - Windows.
 - An x86-64 production image built on an Apple Silicon Mac: the VM runs Linux arm64. The image runs
   `npm ci` itself, so its native addons are right, but dev and production are not the same machine.
@@ -148,3 +148,48 @@ VM ran Node.js 26, the native worker the host's Node.js 24.
   wrap yet), and the compiled languages, whose toolchains the production image keeps in build
   stages of their own images (`golang`, `rust`, `swift`, `eclipse-temurin`, `dotnet/sdk`, `dart`),
   not in the base the VM boots.
+
+## Addendum (2026-12-21, BLOK-154): every language in the VM
+
+`dev --vm` now runs the worker of every language `blok.json` runs locally (a language reached over
+gRPC is left to its sidecar), and the host needs none of their runtimes or compilers.
+
+- **Ruby, PHP and Elixir.** The polyglot workers take a host (`PolyglotHost` in `blok-triggers`):
+  where a language builds and how its launch starts. `DevVm` is that host. It runs each launch in
+  a VM on the production base, the interpreter named by its file name, so a `BLOK_RUBY_BIN` that
+  points into the host never reaches the guest. Their interpreters were already in that image
+  (`apt_packages`).
+- **The compiled languages are built where production builds them.** `deploy.rs` keeps one table
+  of build images (`toolchain`: the `ARG` defaults, the `FROM` image and the setup, such as
+  Kotlin's `kotlinc`); `build_image` reads the same table for `dev --vm`, and a test checks each
+  against the Dockerfile's `FROM` with its `ARG`s substituted. `dev --vm` pulls that image (Docker
+  Hub or `mcr.microsoft.com`, signing in as the registry's `WWW-Authenticate` asks, whiteouts
+  applied layer by layer), keeps its `ENV` in `/.blok-image.env` (unpacked layers lose it), and runs
+  the setup in the VM, once per image.
+- **Only the compiler runs in the VM, not `blokctl`.** The host writes the worker's sources and
+  checks its fingerprint as it does natively; each compiler call goes to a VM of its build image.
+  `blok_triggers::route_tools` points `tool_binary` at `.blok/vm/bin/`, where `dev --vm` writes one
+  script per compiler (`go`, `cargo`, `swift`, `javac`, `kotlinc`, `dotnet`, `dart`) that runs it
+  in that VM, in the same folder, with the image's `ENV` first. Kotlin's image has `javac` too and
+  serves Java's. Packages (ADR 0042) install there with the build's own commands from the same
+  `locks/<lang>/`; their cache is `.blok/vm/deps/<lang>`, since the VM sees only the project. A
+  relock (`deps lock` under `dev`) runs its resolver there too.
+- **The Linux build stays apart.** The workers build in `.blok/vm/build/<lang>/`; `.blok/build/`
+  stays the host's native build, so `dev` without `--vm` never runs a Linux binary.
+- **Where a worker runs.** Go, Rust and Dart binaries, and Java and Kotlin on the image's
+  `openjdk-21-jre-headless`, run on the production base, as deployed. The C# and Swift workers run
+  on their build image: the final image copies the .NET runtime and Swift's libraries from those
+  images, which the base the VM boots does not have.
+- **Hot reload** rebuilds a language as before; its compiler calls go to the VM, and the new worker
+  starts in a new VM.
+- The toolchains' own caches (Go's build cache, NuGet, the pub cache) live in the build image's
+  folder in `~/.blok/vm/images/`, shared by every project on the machine: dev only.
+
+Verified without a VM (the machine that wrote this has no KVM): unit tests cover the launches, the
+compiler scripts, each build image against its Dockerfile stage, registry references and
+challenges, the image `ENV` file and whiteouts. Under Docker, with a clean environment as the guest
+has: Kotlin's setup on `eclipse-temurin:21-jdk`, then `kotlinc` and `javac` found through
+`/.blok-image.env`; the production base's packages for Ruby, PHP, Elixir and the JRE on
+`debian:trixie-slim`, which parse the three worker shims and run the Kotlin-built jar. Not yet run:
+a real `dev --vm` with these languages, the pull from `mcr.microsoft.com`, and the Go, Rust,
+Swift, C# and Dart build images.

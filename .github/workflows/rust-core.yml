@@ -85,12 +85,31 @@ jobs:
           BLOK_TEST_HTTP_REGISTRY: "1"
         run: cargo test -p blok-registry --test http_registry_e2e -- --nocapture
 
-      - name: Live PostgreSQL 16 Conformance & Crash-Replay
+      # Every blok-store-sql test that takes a Postgres DSN: conformance, crash replay, claims of
+      # jobs and wake-ups raced for by several replicas (BLOK-47), locks, retention.
+      - name: Live PostgreSQL 16 Conformance, Crash-Replay & Replica Races
         env:
           BLOK_TEST_POSTGRES_URL: postgres://blok:blok_ci_password@127.0.0.1:5432/blok_test
         run: |
-          cargo test -p blok-store-sql --test sql_conformance -- --nocapture
+          cargo test -p blok-store-sql -- --nocapture
           cargo test -p blok-cli --test node_test_postgres_e2e -- --nocapture
+
+      # Real `blokctl serve --workers` replicas on a private Postgres the tests stop, start and
+      # outlive (initdb/pg_ctl of the runner's PostgreSQL), with replicas killed by SIGKILL:
+      # BLOK-50 (replica killed mid-run), BLOK-46 (@blok/queue), BLOK-47 (wake-ups and signals),
+      # BLOK-48 (Postgres restarted under load, and kept down past the 30 s run lease), BLOK-137
+      # (realtime rooms across replicas through LISTEN/NOTIFY). About
+      # 5 minutes; the 2 h soak stays in scripts/resilience/run.sh.
+      - name: Resilience (SIGKILL replicas, Postgres restart)
+        env:
+          BLOK_RES_JOBS: "80"
+          BLOK_RES_KILLS: "2"
+          BLOK_RES_RUNS: "40"
+          BLOK_RES_LONG_OUTAGE_S: "35"
+        run: |
+          export PATH="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -n 1):$PATH"
+          cargo test -p blok-cli --test resilience_replica_kill --test resilience_queue_kill \
+            --test resilience_wait_signals --test resilience_postgres_restart --test resilience_realtime_replicas --test resilience_push_wake -- --ignored --nocapture --test-threads=1
 
       - name: Proved nodes with Lean 4 (ADR 0043)
         env:
@@ -118,6 +137,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: polyglot-e2e
+      # Packages the deps tests download (ADR 0042): Maven Central answers bursts from shared
+      # runners with HTTP 429, so keep them between runs.
+      - uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/blok/deps
+          key: blok-deps-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: blok-deps-${{ runner.os }}-
       - uses: actions/setup-node@v7
         with:
           node-version: "24"
@@ -175,6 +201,13 @@ jobs:
 
       - name: Languages guide (docs/guides/languages.md, every language step for real)
         run: cargo test -p blok-cli --test guides_e2e guide_languages -- --nocapture
+
+      # Saved even when a test failed, so a run that got some packages before a 429 keeps them.
+      - uses: actions/cache/save@v6
+        if: always()
+        with:
+          path: ~/.cache/blok/deps
+          key: blok-deps-${{ runner.os }}-${{ github.run_id }}
 
   cargo-deny:
     name: Dependency Ring & License Guard (cargo-deny)

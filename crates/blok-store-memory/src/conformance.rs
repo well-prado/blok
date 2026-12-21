@@ -22,11 +22,11 @@ use blok_domain::{
     OrderedInputs, Span, Step, UnitKind, WaitEntry, WaitSpec, Workflow,
 };
 use blok_engine::{
-    CODE_RUN_KEY_BUSY, CODE_RUN_RETRYING, CallOptions, Clock, ConcurrencyLeaseStore, DispatchItem,
-    DispatchStatus, DispatchStore, EngineBuilder, Fence, FixedClock, IdempotencyStore,
-    MetadataRecord, NodeContext, NodeHandler, RUN_LEASE_MS, RunEvent, RunEventKind, RunJournal,
-    RunLease, RunRecord, RunStatus, SignalTarget, StudioMetadataStore, TraceQuery, TraceRun,
-    TraceSpan, TraceStore,
+    CODE_RUN_KEY_BUSY, CODE_RUN_RETRYING, CallOptions, Clock, ConcurrencyLeaseStore, DeadReason,
+    DispatchItem, DispatchStatus, DispatchStore, EngineBuilder, Fence, FixedClock,
+    IdempotencyStore, MetadataRecord, NodeContext, NodeHandler, RUN_LEASE_MS, RunEvent,
+    RunEventKind, RunJournal, RunLease, RunRecord, RunStatus, SignalTarget, StudioMetadataStore,
+    TraceQuery, TraceRun, TraceSpan, TraceStore,
 };
 use serde_json::{Value, json};
 
@@ -44,6 +44,7 @@ where
     assert_idempotency_conformance(store).await;
     assert_lease_conformance(store).await;
     assert_dispatch_conformance(store).await;
+    assert_queue_model_2_conformance(store).await;
     assert_trace_conformance(store).await;
     assert_metadata_conformance(store).await;
 }
@@ -464,6 +465,7 @@ pub async fn assert_dispatch_conformance<S: DispatchStore>(store: &S) {
         lease_until_ms: None,
         attempts: 0,
         created_at_ms: 100,
+        ..DispatchItem::default()
     };
     let item2 = DispatchItem {
         id: "job_2".to_owned(),
@@ -474,6 +476,7 @@ pub async fn assert_dispatch_conformance<S: DispatchStore>(store: &S) {
         lease_until_ms: None,
         attempts: 0,
         created_at_ms: 200,
+        ..DispatchItem::default()
     };
     store.enqueue(&item1).await.unwrap();
     store.enqueue(&item2).await.unwrap();
@@ -525,6 +528,152 @@ pub async fn assert_dispatch_conformance<S: DispatchStore>(store: &S) {
         store.claim_next("emails", "w3", 500, 2_300).await.unwrap(),
         None
     );
+}
+
+/// Queue model 2 (ADR 0051): a ranked claim takes the highest priority first and skips expired
+/// and delayed messages, `retry_later` holds a message until its backoff, dead letters keep the
+/// error and leave the live table, `expire` moves what timed out, and `redrive` puts one back.
+pub async fn assert_queue_model_2_conformance<S: DispatchStore>(store: &S) {
+    // Unique names: a Postgres database keeps the rows of earlier runs.
+    let tag = format!(
+        "{:x}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    );
+    let queue = format!("q2-{tag}");
+    let msg = |id: &str, priority: i16, created: u64| DispatchItem {
+        id: format!("{id}-{tag}"),
+        queue: queue.clone(),
+        payload: json!({ "n": id }),
+        priority,
+        created_at_ms: created,
+        ..DispatchItem::default()
+    };
+    let id = |name: &str| format!("{name}-{tag}");
+    store.enqueue(&msg("low", 0, 100)).await.unwrap();
+    store.enqueue(&msg("high", 9, 300)).await.unwrap();
+    store
+        .enqueue(&DispatchItem {
+            expires_at_ms: Some(500),
+            ..msg("stale", 9, 50)
+        })
+        .await
+        .unwrap();
+    store
+        .enqueue(&DispatchItem {
+            run_after_ms: Some(5_000),
+            ..msg("later", 9, 10)
+        })
+        .await
+        .unwrap();
+
+    let first = store
+        .claim_ranked(&queue, "w1", 1_000, 1_000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        first.id,
+        id("high"),
+        "highest priority first; expired and delayed skipped"
+    );
+    assert_eq!(first.attempts, 1);
+    let second = store
+        .claim_ranked(&queue, "w2", 10_000, 1_000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(second.id, id("low"));
+    assert_eq!(
+        store
+            .claim_ranked(&queue, "w3", 1_000, 1_000)
+            .await
+            .unwrap(),
+        None
+    );
+
+    // A retry waits for its backoff, then comes back with its attempts counted.
+    let error = json!({ "code": "psp_timeout", "message": "no answer" });
+    assert!(
+        !store
+            .retry_later(&id("high"), "w2", 3_000, &error)
+            .await
+            .unwrap(),
+        "only its holder"
+    );
+    assert!(
+        store
+            .retry_later(&id("high"), "w1", 3_000, &error)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        store
+            .claim_ranked(&queue, "w3", 1_000, 2_000)
+            .await
+            .unwrap(),
+        None
+    );
+    let again = store
+        .claim_ranked(&queue, "w3", 10_000, 3_000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (again.id.as_str(), again.attempts),
+        (id("high").as_str(), 2)
+    );
+
+    // A dead letter leaves the live table with its error and reason.
+    let failed = json!({ "code": "card_declined", "message": "declined" });
+    assert!(
+        store
+            .dead_letter(&id("low"), "w2", DeadReason::Failed, &failed, 3_100)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .dead_letter(&id("low"), "w2", DeadReason::Failed, &failed, 3_100)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        store.expire(&queue, 3_200).await.unwrap(),
+        1,
+        "the stale message expired"
+    );
+    let dead = store.dead_letters(Some(&queue), 10).await.unwrap();
+    let reasons: Vec<(String, DeadReason)> =
+        dead.iter().map(|d| (d.item.id.clone(), d.reason)).collect();
+    assert_eq!(
+        reasons,
+        vec![
+            (id("stale"), DeadReason::Expired),
+            (id("low"), DeadReason::Failed)
+        ]
+    );
+    assert_eq!(dead[1].error.as_ref().unwrap()["code"], "card_declined");
+    assert_eq!(dead[1].item.payload, json!({ "n": "low" }));
+
+    let stats = store.queue_stats(3_300).await.unwrap();
+    let mine = stats.iter().find(|q| q.queue == queue).unwrap();
+    assert_eq!(
+        (mine.ready, mine.delayed, mine.running, mine.dead),
+        (0, 1, 1, 2)
+    );
+
+    // Redrive: back as a new message, due now, attempts 0; a second redrive finds nothing.
+    assert!(store.redrive(&id("low"), 4_000).await.unwrap());
+    assert!(!store.redrive(&id("low"), 4_000).await.unwrap());
+    let back = store
+        .claim_ranked(&queue, "w4", 1_000, 4_000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((back.id.as_str(), back.attempts), (id("low").as_str(), 1));
+    assert_eq!(store.dead_letters(Some(&queue), 10).await.unwrap().len(), 1);
 }
 
 /// Port 5/6: `TraceStore` records runs + spans and supports filtered queries.
@@ -845,6 +994,7 @@ where
                 condition: None,
                 each: None,
                 concurrency: None,
+                retries: None,
                 on_error: None,
                 undo: None,
                 output: None,
@@ -857,6 +1007,7 @@ where
                 condition: None,
                 each: None,
                 concurrency: None,
+                retries: None,
                 on_error: None,
                 undo: None,
                 output: None,
@@ -869,6 +1020,7 @@ where
                 condition: None,
                 each: None,
                 concurrency: None,
+                retries: None,
                 on_error: None,
                 undo: None,
                 output: None,
@@ -994,6 +1146,7 @@ where
                 condition: None,
                 each: None,
                 concurrency: None,
+                retries: None,
                 on_error: None,
                 undo: Some(vec![Entry::Step(Step {
                     name: "undo_before".to_owned(),
@@ -1003,6 +1156,7 @@ where
                     condition: None,
                     each: None,
                     concurrency: None,
+                    retries: None,
                     on_error: None,
                     undo: None,
                     output: None,
@@ -1026,6 +1180,7 @@ where
                 condition: None,
                 each: None,
                 concurrency: None,
+                retries: None,
                 on_error: None,
                 undo: None,
                 output: None,
@@ -1162,6 +1317,7 @@ where
                 condition: None,
                 each: None,
                 concurrency: None,
+                retries: None,
                 on_error: None,
                 undo: Some(vec![Entry::Step(Step {
                     name: "release".to_owned(),
@@ -1171,6 +1327,7 @@ where
                     condition: None,
                     each: None,
                     concurrency: None,
+                    retries: None,
                     on_error: None,
                     undo: None,
                     output: None,
@@ -1185,6 +1342,7 @@ where
                 condition: None,
                 each: None,
                 concurrency: None,
+                retries: None,
                 on_error: None,
                 undo: Some(vec![Entry::Step(Step {
                     name: "unhold".to_owned(),
@@ -1194,6 +1352,7 @@ where
                     condition: None,
                     each: None,
                     concurrency: None,
+                    retries: None,
                     on_error: None,
                     undo: None,
                     output: None,
@@ -1218,6 +1377,7 @@ where
                 condition: None,
                 each: None,
                 concurrency: None,
+                retries: None,
                 on_error: None,
                 undo: None,
                 output: None,
@@ -1410,6 +1570,7 @@ fn plain_step(name: &str, node: &str) -> Entry {
         condition: None,
         each: None,
         concurrency: None,
+        retries: None,
         on_error: None,
         undo: None,
         output: None,

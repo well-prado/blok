@@ -70,7 +70,7 @@ export function NodeLibraryDialog({ open, insertHint, pending, error, onAdd, onC
 		return nodes.filter((entry) => {
 			if (group && groupOf(entry) !== group) return false;
 			if (!q) return true;
-			return `${entry.ref} ${entry.name} ${entry.description ?? ""}`.toLowerCase().includes(q);
+			return `${entry.ref} ${entry.name} ${entry.description ?? ""} ${entry.implements ?? ""}`.toLowerCase().includes(q);
 		});
 	}, [nodes, search, group]);
 	const selected = useMemo(
@@ -184,6 +184,11 @@ export function NodeLibraryDialog({ open, insertHint, pending, error, onAdd, onC
 								<div className="min-h-0 flex-1 overflow-y-auto p-4">
 									<h3 className="font-mono text-sm font-semibold text-zinc-100">{selected.name}</h3>
 									<p className="mt-0.5 font-mono text-[10px] text-zinc-500">{selected.ref}</p>
+									{selected.implements && (
+										<p className="mt-2 text-[11px] text-zinc-400">
+											implements <span className="font-mono text-blok-green-300">{selected.implements}</span>
+										</p>
+									)}
 									{selected.description && <p className="mt-3 text-xs text-zinc-300">{selected.description}</p>}
 									<div className="mt-4 rounded-md border border-zinc-800 bg-zinc-900/50 p-3">
 										<h4 className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500">Capabilities</h4>

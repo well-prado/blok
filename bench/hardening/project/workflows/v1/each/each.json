@@ -1,0 +1,13 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "Each",
+  "version": "1.0.0",
+  "description": "Walks n items with an each step on data/map@1 (one step per item); durable when durable is true.",
+  "trigger": { "http": { "method": "POST", "path": "/each" } },
+  "steps": [
+    { "name": "list", "node": "perf/items@1", "inputs": { "n": "${request.body.n}" } },
+    { "name": "line", "node": "data/map@1", "each": "${list.items}", "concurrency": 16, "inputs": { "sku": "${item.sku}", "total": "${item.cents}" } },
+    { "name": "mark", "node": "db/write@1", "inputs": { "query": "note_add", "params": { "id": "${request.body.id}", "body": "each", "at": 0 } } }
+  ],
+  "result": { "count": "${request.body.n}" }
+}

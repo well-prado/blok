@@ -94,3 +94,39 @@ against the real handler on many inputs.
 - Not covered yet: `pattern` (inputs are discarded), `allOf` (only its first schema),
   `additionalProperties` objects without `properties` (generated empty), and stateful sequences of
   calls. These can come later without changing the contract format.
+
+## Addendum: a fixed clock (BLOK-162)
+
+A node whose answer depends on the time (a TOTP code, an expiry) could only declare properties
+that held on refusals, since the generated inputs could not know the code of the moment. The test
+file's `"now"` (an RFC 3339 time, or a case's own) fixes the instant of every call the bench
+makes, the property calls included: the host passes it to the handler as `ctx.now` (unix ms; the
+host clock when unset) and the standard library reads it instead of the engine clock. With it,
+`auth/totp-challenge@1` declares that a right code answers its user and that only a code of the
+current step (or one either side) passes, on generated codes that are right at that instant.
+Every handler reads it: `ctx.now` in Node.js and Bun, `ctx["now"]` in Python, Ruby, PHP and
+Elixir, and the typed ctx of the compiled languages (BLOK-189): Go `blok.CtxOf(ctx).Now`, Rust
+`ctx.now`, Java/Kotlin `Blok.ctx(ctx).now()`, C# `BlokCtx.Of(ctx).Now`, Swift and Dart
+`Ctx(ctx).now`.
+
+## Addendum: balanced lines (BLOK-164)
+
+A double-entry node refuses lines that do not add up to zero, so inputs generated field by field
+almost never reached a posting. A test file's `"balance": { "list": "entries", "amount": "amount",
+"by": "currency" }` rewrites four generated inputs in five so each group's lines add up to zero
+(the last line of a group takes minus the sum of the others, never zero); a line alone in its
+group stays as generated, and so does the fifth input, so refusals are still checked. The shrinker
+keeps each group's sum, so a shrunk counterexample is still balanced.
+
+## Addendum: a fake HTTP service (BLOK-209)
+
+A node that calls an outside service (an identity provider's token endpoint, a PSP) only reached
+an output in its tests when that service answered, so its properties could only hold on
+refusals. A test file's `"http": [{ "method": "POST", "path": "/token", "status": 200, "body":
+{..} }]` lists answers that the bench serves on a loopback port of its own, for the file's cases
+and its property calls (one service per file, stopped when the file is done). Every `{{http}}` in
+the file, in its connections, setup, inputs, expectations and the answers themselves, becomes the
+service's base URL, so a connection points the node at it the way a real one points it at the
+provider. The node makes real HTTP calls through its own code; a request no entry matches gets 404
+`{"error": "not_found"}`. The answers are fixed: a property that needs the service to change its
+answer between calls stays a case. `auth/oidc-exchange@1` (`@blok/auth` 3.4) is the first user.

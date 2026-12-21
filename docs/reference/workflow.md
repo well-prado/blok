@@ -126,6 +126,7 @@ A step: one call of a node, or of a workflow of the project.
 | `node` | string | yes | The node to call (domain/name@1), or a workflow of this project (workflows/&lt;name&gt;@1): its steps run in this run, keyed under this step, and its result is the step's output. |
 | `onError` | [entries](#entries) |  | Entries that run when the step fails, instead of failing the run. |
 | `output` | object |  | What the node returns at this step, narrower than its contract (a query's rows): later steps are checked against it, and the output is validated against it. A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder. |
+| `retries` | integer |  | How many times a durable run retries this step's retryable error, at most (its node's contract allows retries + 1 attempts, else 5). 0 fails the run on the first error: an http route answers it at once instead of 202 retrying. |
 | `undo` | [entries](#entries) |  | Entries that undo the step's effect when a later step fails the run for good, last done first undone. |
 
 ## `transaction`
@@ -145,7 +146,7 @@ What starts the workflow. A workflow without one runs only as a step of another 
 | --- | --- | --- | --- |
 | `cron` | object |  | Runs on a schedule. |
 | `cron.body` | any |  | The request.body every scheduled run gets. |
-| `cron.schedule` | string | yes | A five-field cron expression (minute hour day-of-month month day-of-week). |
+| `cron.schedule` | string | yes | A cron expression: five fields (minute hour day-of-month month day-of-week), or six with the second first ("*/15 * * * * *" runs every 15 seconds); @hourly, @daily, @weekly, @monthly and @yearly too. |
 | `cron.timezone` | string |  | An IANA time zone (America/Sao_Paulo) the schedule reads in; UTC when absent. |
 | `http` | object |  | Serves the workflow as an http route. |
 | `http.accept` | string |  | Reserved: the content type the route expects. BLOK parses it and does not act on it yet. |
@@ -169,7 +170,7 @@ What starts the workflow. A workflow without one runs only as a step of another 
 | `http.signature.encoding` | `"hex"` \| `"base64"` |  | With the hmac scheme: how the signature is encoded (hex when absent). |
 | `http.signature.header` | string |  | With the hmac scheme: the header carrying the signature. |
 | `http.signature.prefix` | string |  | With the hmac scheme: a prefix before the signature in its header (sha256=). |
-| `http.signature.scheme` | `"standard"` \| `"stripe"` \| `"github"` \| `"hmac"` | yes | How the sender signs: Standard Webhooks, Stripe, GitHub, or a plain HMAC of the body. |
+| `http.signature.scheme` | `"standard"` \| `"stripe"` \| `"github"` \| `"hmac"` \| `"blok"` | yes | How the sender signs: Standard Webhooks, Stripe, GitHub, a plain HMAC of the body, or another BLOK app's @blok/webhooks delivery (x-blok-signature). |
 | `http.signature.secret` | string | yes | The name of the environment variable holding the signing secret (never the secret itself). |
 | `http.status` | integer |  | The status of a successful answer (200 when absent). |
 | `mcp` | object |  | Serves the workflow as a tool for agents on POST /mcp; the tool's arguments are ${request.body.*}. |
@@ -186,6 +187,8 @@ What starts the workflow. A workflow without one runs only as a step of another 
 | `mcp.tool` | string |  | The tool's name (the workflow file's name with _ for - when absent). |
 | `queue` | object |  | Runs once for every job queued on this queue (queue/enqueue@1 or @blok/queue). |
 | `queue.concurrency` | integer |  | Jobs run at once per replica (1 when unset). |
+| `queue.deadLetter` | boolean |  | Queue model 2 (ADR 0051, preview): jobs are claimed by priority and dropped past their ttl, a retryable failure waits for a backoff, and a job that fails for good moves to the dead letters (blokctl queue dead, retry) instead of counting as done. |
+| `queue.maxAttempts` | integer |  | Runs a job gets before it fails for good (3 when unset); a job's own maxAttempts wins. |
 | `queue.name` | string | yes | The queue's name. |
 
 ## `wait`

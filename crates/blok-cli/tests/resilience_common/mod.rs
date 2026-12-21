@@ -60,9 +60,10 @@ impl Pg {
                 "--auth=trust",
                 "-E",
                 "UTF8",
+                "--locale=C",
                 "--no-instructions",
             ])
-            .env("LC_ALL", "en_US.UTF-8")
+            .env("LC_ALL", "C")
             .output()
             .expect("initdb is on PATH");
         assert!(out.status.success(), "initdb failed: {out:?}");
@@ -90,7 +91,7 @@ impl Pg {
             .arg(self.dir.join("server.log"))
             .args(["-o", &opts, "-w", "-t", "60"])
             .args(args)
-            .env("LC_ALL", "en_US.UTF-8")
+            .env("LC_ALL", "C")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
@@ -295,13 +296,21 @@ impl Drop for Replica {
 
 impl Replica {
     pub async fn start(dir: &Path, dsn: &str, port: u16) -> Self {
+        Self::start_with(dir, dsn, port, &[]).await
+    }
+
+    /// [`Replica::start`] with more environment variables.
+    pub async fn start_with(dir: &Path, dsn: &str, port: u16, env: &[(&str, &str)]) -> Self {
         let log = dir.join(format!("serve-{port}-{}.log", now_ms()));
         let child = Command::new(blokctl_bin())
+            .envs(env.iter().copied())
             .arg("--cwd")
             .arg(dir)
             .args(["serve", "--host", "127.0.0.1", "--port", &port.to_string()])
             .args(["--db", dsn, "--workers", "--studio"])
             .env("BLOK_JWT_SECRET", SECRET)
+            // The payment provider some scenarios call runs on this machine.
+            .env("BLOK_HTTP_ALLOW_PRIVATE", "1")
             .env_remove("DATABASE_URL")
             .stdout(Stdio::null())
             .stderr(std::fs::File::create(&log).unwrap())

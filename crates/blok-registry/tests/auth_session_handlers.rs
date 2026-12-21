@@ -38,7 +38,7 @@ if (adapter !== "memory") {
     Array.isArray(text) ? text.map((s) => run(s.sql, s.params)) : run(text, params);
   ctx = { connections: { jwt }, sql };
   // The block's migrations, as `serve`/`dev` apply them at boot: handlers run no DDL (ADR 0044).
-  for (const m of ["blok_auth", "blok_auth_3"]) raw().exec(readFileSync(`${dir}/migrations/${m}.sql`, "utf8"));
+  for (const m of ["blok_auth", "blok_auth_3", "blok_auth_3_1", "blok_auth_3_2", "blok_auth_3_3"]) raw().exec(readFileSync(`${dir}/migrations/${m}.sql`, "utf8"));
 }
 const outcome = async (p) => p.then(() => "ok", (e) => e.code ?? String(e));
 const creds = { email: "a@b.dev", password: "pw-pw-pw-pw" };
@@ -166,18 +166,22 @@ const [, , adapter, dir] = process.argv;
 const node = async (name) => (await import(`${dir}/nodes/v1/auth/${name}/${name}.mjs`)).default;
 const lib = await import(`${dir}/nodes/v1/auth/lib/lib.mjs`);
 const db = new DatabaseSync(`${dir}/modes.sqlite`);
-for (const m of ["blok_auth", "blok_auth_3"]) db.exec(readFileSync(`${dir}/migrations/${m}.sql`, "utf8"));
+for (const m of ["blok_auth", "blok_auth_3", "blok_auth_3_1", "blok_auth_3_2", "blok_auth_3_3"]) db.exec(readFileSync(`${dir}/migrations/${m}.sql`, "utf8"));
 const run = (text, params = []) => {
   const stmt = db.prepare(text.replace(/\$(\d+)/g, "?$1"));
   if (/^\s*select/i.test(text)) return { rows: stmt.all(...params), rowsAffected: 0 };
   return { rows: [], rowsAffected: Number(stmt.run(...params).changes) };
 };
 const sql = async (text, params) => (Array.isArray(text) ? text.map((s) => run(s.sql, s.params)) : run(text, params));
-const ctx = { connections: { jwt: { secret: "SECRET" } }, sql };
+// The TOTP secret is kept encrypted under totp-key (crypto/encrypt@1's format).
+const totpKey = { secret: "ab".repeat(32), kid: "t1" };
+const ctx = { connections: { jwt: { secret: "SECRET" }, "totp-key": totpKey }, sql };
 const outcome = async (p) => p.then((v) => v, (e) => e.code ?? String(e));
-const [issue, login, refresh, requestCode, verifyCode, magicLink, magicVerify, keyCreate, keyVerify, keyRevoke, enroll, challenge] =
+const [issue, login, refresh, requestCode, verifyCode, magicLink, magicVerify, keyCreate, keyVerify, keyRevoke, enroll, challenge,
+  disable, recoveryCodes] =
   await Promise.all(["issue-session", "verify-credentials", "refresh", "request-code", "verify-code", "magic-link",
-    "magic-link-verify", "api-key-create", "api-key-verify", "api-key-revoke", "totp-enroll", "totp-challenge"].map(node));
+    "magic-link-verify", "api-key-create", "api-key-verify", "api-key-revoke", "totp-enroll", "totp-challenge",
+    "totp-disable", "totp-recovery-codes"].map(node));
 
 // Login by code: a wrong try, the right code, then it is spent.
 const sent = await requestCode({ email: "Ana@Example.com" }, ctx);
@@ -210,6 +214,18 @@ const needsCode = await outcome(issue({ userId: linkSession.userId }, ctx));
 const reused = await outcome(issue({ userId: linkSession.userId, totpCode: code0 }, ctx));
 const twoFactor = await outcome(issue({ userId: linkSession.userId, totpCode: code1 }, ctx));
 const enrollAgain = await outcome(enroll({ userId: linkSession.userId }, ctx));
+const storedSecret = db.prepare("SELECT secret FROM blok_auth_totp").get().secret;
+const noKey = await outcome(issue({ userId: linkSession.userId, totpCode: "123456" }, { ...ctx, connections: { jwt: ctx.connections.jwt } }));
+
+// Recovery codes: one signs in once in place of a code; new ones replace the old; one turns TOTP off.
+const [rc0, rc1] = confirmed.recoveryCodes;
+const byRecovery = await outcome(issue({ userId: linkSession.userId, totpCode: rc0.toUpperCase() }, ctx));
+const recoveryAgain = await outcome(issue({ userId: linkSession.userId, totpCode: rc0 }, ctx));
+const fresh = await recoveryCodes({ userId: linkSession.userId, code: rc1 }, ctx);
+const oldCode = await outcome(issue({ userId: linkSession.userId, totpCode: confirmed.recoveryCodes[2] }, ctx));
+const off = await disable({ userId: linkSession.userId, code: fresh.recoveryCodes[0] }, ctx);
+const afterOff = await outcome(issue({ userId: linkSession.userId }, ctx));
+const leftovers = db.prepare("SELECT COUNT(*) AS n FROM blok_auth_recovery_codes").get().n;
 
 const stored = JSON.stringify(db.prepare("SELECT * FROM blok_auth_codes").all()) +
   JSON.stringify(db.prepare("SELECT * FROM blok_auth_magic_links").all()) +
@@ -220,6 +236,9 @@ console.log(JSON.stringify({
   sent: { ...sent, secret: sent.secret.length }, wrong, verified, replayed, codeSession, renewed, noPassword,
   linkAgain, linkSession, key: { ...key, apiKey: undefined }, keyShape: /^bk_[0-9a-f]{12}_/.test(key.apiKey), owner, revoked,
   confirmed, needsCode, reused, twoFactor: typeof twoFactor === "string" ? twoFactor : twoFactor.expiresIn, enrollAgain,
+  secretAtRest: { kid: storedSecret.split(".")[0], plain: storedSecret.includes(totp.secret) }, noKey,
+  byRecovery: typeof byRecovery === "string" ? byRecovery : byRecovery.expiresIn, recoveryAgain, fresh: fresh.recoveryCodes.length,
+  oldCode, off, afterOff: typeof afterOff === "string" ? afterOff : afterOff.expiresIn, leftovers,
   storesSecrets: [sent.secret, link.token, key.apiKey].some((s) => stored.includes(s)), users,
   header: part(codeSession.token, 0), claims: part(codeSession.token, 1),
 }));
@@ -274,4 +293,29 @@ fn check_keys_and_totp(out: &Value) {
     assert_eq!(out["twoFactor"], 900);
     assert_eq!(out["enrollAgain"], "totp_already_enabled");
     assert_eq!(out["storesSecrets"], false);
+    check_recovery_and_secret(out);
+}
+
+/// Auth 3.1: recovery codes, the secret sealed at rest, and turning TOTP off.
+fn check_recovery_and_secret(out: &Value) {
+    assert_eq!(
+        out["confirmed"]["recoveryCodes"].as_array().unwrap().len(),
+        10
+    );
+    assert_eq!(
+        out["secretAtRest"],
+        serde_json::json!({ "kid": "t1", "plain": false })
+    );
+    assert!(
+        out["noKey"].as_str().unwrap().contains("totp-key"),
+        "{}",
+        out["noKey"]
+    );
+    assert_eq!(out["byRecovery"], 900);
+    assert_eq!(out["recoveryAgain"], "invalid_totp");
+    assert_eq!(out["fresh"], 10);
+    assert_eq!(out["oldCode"], "invalid_totp");
+    assert_eq!(out["off"]["enabled"], false);
+    assert_eq!(out["afterOff"], 900, "two-factor off: no code needed");
+    assert_eq!(out["leftovers"], 0);
 }

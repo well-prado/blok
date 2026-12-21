@@ -1,0 +1,94 @@
+{
+  "id": "auth/mfa-verify@1",
+  "description": "Finishes a sign-in auth/mfa-pending@1 held for the second factor (an OpenID Connect callback, passkey, sign-in code or magic link of a user with TOTP on): the pendingToken and the user's authenticator code or one of their recovery codes open the session auth/issue-session@1 opens (a 15-minute access token, a single-use refresh token, the same format and claims). Each try spends one of the token's five; it lives five minutes and opens one session. Reads the time as ctx.now. Bind the jwt connection as for auth/issue-session@1.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "pendingToken": {
+        "type": "string",
+        "maxLength": 200,
+        "description": "The token auth/mfa-pending@1 answered."
+      },
+      "totpCode": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 11,
+        "description": "The authenticator code, or one of the user's recovery codes."
+      }
+    },
+    "required": [
+      "pendingToken"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "userId": {
+        "type": "string"
+      },
+      "token": {
+        "type": "string"
+      },
+      "expiresIn": {
+        "type": "integer"
+      },
+      "refreshToken": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "userId",
+      "token",
+      "expiresIn",
+      "refreshToken"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_pending",
+    "unknown_user",
+    "totp_required",
+    "invalid_totp"
+  ],
+  "errorMeanings": {
+    "invalid_pending": "The pendingToken is unknown, expired (5 minutes), already used or out of tries (5), or the user turned TOTP off since: sign in again.",
+    "unknown_user": "The user of the pendingToken is gone.",
+    "totp_required": "No totpCode was given (a try is spent).",
+    "invalid_totp": "The totpCode is wrong or was already used (a try is spent); the token stays live for its other tries."
+  },
+  "effects": [
+    "db"
+  ],
+  "connections": {
+    "jwt": {
+      "provider": "jwt",
+      "optional": true
+    },
+    "totp-key": {
+      "provider": "secret",
+      "optional": true
+    }
+  },
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "auth/issue-session@1",
+      "auth/totp-challenge@1",
+      "db/write@1"
+    ],
+    "why": "Owns the end of blok_auth_mfa_pending: spends a try, checks the second factor and spends the token before it opens the session, in that order, so a wrong code keeps the hold and the hold opens one session; auth/issue-session@1 takes a userId the step before proved, which a pending token alone is not until its code is checked, and keeps its own errors for every workflow that already uses it."
+  },
+  "properties": [
+    {
+      "name": "a held sign-in opens a 15-minute session only with a second factor",
+      "holds": "input.totpCode != null && output.expiresIn == 900 && contains(output.refreshToken, \"rt_\")"
+    }
+  ]
+}

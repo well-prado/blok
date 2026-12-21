@@ -1,0 +1,29 @@
+{
+  "id": "storage/delete-object@1",
+  "description": "Deletes one object ({{ADAPTER}}): a signed DELETE (AWS Signature V4) to the bucket for s3 and r2; the local adapter keeps no objects and answers deleted false.",
+  "input": {
+    "type": "object",
+    "properties": { "key": { "type": "string", "minLength": 1 } },
+    "required": ["key"],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": { "deleted": { "type": "boolean" } },
+    "required": ["deleted"],
+    "additionalProperties": false
+  },
+  "errors": ["invalid_input", "forbidden", "provider_rejected", "rate_limited", "upstream_unavailable", "timeout"],
+  "retryable": ["rate_limited", "upstream_unavailable", "timeout"],
+  "errorMeanings": {
+    "forbidden": "The bucket refused the connection's keys: nothing was deleted.",
+    "provider_rejected": "The bucket refused the request: nothing was deleted."
+  },
+  "effects": ["network"],
+  "connections": { "storage": { "provider": "{{ADAPTER}}" } },
+  "uses": { "modules": ["storage/lib@1"] },
+  "reuse": {
+    "checked": ["http/request@1"],
+    "why": "S3 and R2 need each request signed with AWS Signature V4, which http/request@1 does not do."
+  }
+}

@@ -430,9 +430,8 @@ async function assertPublicUrl(raw, allowPrivate = false) {
 }
 
 function addressKind(address) {
-  let a = address.toLowerCase();
-  const mapped = a.match(/^::(?:ffff:)?(\d+\.\d+\.\d+\.\d+)$/);
-  if (mapped) a = mapped[1];
+  let a = address.toLowerCase().replace(/%.*$/, "");
+  a = embeddedIpv4(a) ?? a;
   if (isIP(a) === 4) {
     const [p, q, r] = a.split(".").map(Number);
     if (p === 0 || p === 169 && q === 254 || p === 100 && q >= 64 && q < 128 || a === "168.63.129.16" || p >= 224) return "metadata";
@@ -442,6 +441,29 @@ function addressKind(address) {
   if (a === "::" || /^fe[89ab]/.test(a) || /^ff/.test(a)) return "metadata";
   if (a === "::1" || /^f[cd]/.test(a) || /^fec/.test(a)) return "private";
   return "public";
+}
+
+// The IPv4 address an IPv6 one carries, which a dual-stack socket or a NAT64 gateway reaches:
+// mapped (::ffff:a.b.c.d, which URL parsing writes ::ffff:7f00:1), compatible (::a.b.c.d) and
+// NAT64 (64:ff9b::/96, 64:ff9b:1::/48).
+function embeddedIpv4(a) {
+  if (isIP(a) !== 6) return null;
+  const dotted = a.match(/^(.*:)(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (dotted) {
+    const [p, q, r, t] = dotted.slice(2).map(Number);
+    a = `${dotted[1]}${((p << 8) | q).toString(16)}:${((r << 8) | t).toString(16)}`;
+  }
+  const [left, right] = a.includes("::") ? a.split("::") : [a, null];
+  const head = left ? left.split(":") : [];
+  const tail = right ? right.split(":") : [];
+  const fill = right === null ? [] : Array(8 - head.length - tail.length).fill("0");
+  const h = [...head, ...fill, ...tail].map((x) => parseInt(x, 16));
+  const zeros = (from, to) => h.slice(from, to).every((x) => x === 0);
+  const mapped = zeros(0, 5) && h[5] === 0xffff;
+  const compatible = zeros(0, 6) && (h[6] !== 0 || h[7] > 1);
+  const nat64 = h[0] === 0x64 && h[1] === 0xff9b && (zeros(2, 6) || h[2] === 1);
+  if (!mapped && !compatible && !nat64) return null;
+  return [h[6] >> 8, h[6] & 255, h[7] >> 8, h[7] & 255].join(".");
 }
 
 export default async function execute(input, ctx) {
@@ -467,35 +489,6 @@ export default async function execute(input, ctx) {
     "INSERT INTO blok_notifications (id, recipient, message, channel, delivered, created_at) VALUES (?, ?, ?, ?, ?, ?)",
   ).run(randomUUID(), recipient, message, isWebhook ? "webhook" : "{{ADAPTER}}", delivered ? 1 : 0, new Date().toISOString());
   return { delivered };
-}
-"#;
-
-pub(crate) const STORAGE_PRESIGN_HANDLER: &str = r#"// Official @blok/storage presigned upload URL generator (adapter: {{ADAPTER}}).
-// Prevents path traversal and signs short-lived URLs with HMAC-SHA256 using the `storage` connection.
-import { createHmac } from "node:crypto";
-
-export default async function execute(input, ctx) {
-  const rawKey = String(input.key || "").trim();
-  if (!rawKey || rawKey.startsWith("/") || rawKey.includes("..") || rawKey.includes("\0")) {
-    const err = new Error("Invalid object storage key.");
-    err.code = "invalid_input";
-    throw err;
-  }
-  const expiresInSec = 900;
-  const expiresAt = Math.floor(Date.now() / 1000) + expiresInSec;
-  const contentType = String(input.contentType || "application/octet-stream");
-  const endpoint = (ctx?.connections?.storage?.endpoint || "https://storage.local/{{ADAPTER}}").replace(/\/+$/, "");
-  const secret = ctx?.connections?.storage?.secret;
-  if (!secret) {
-    throw new Error("The storage connection has no `secret` field. Run: blokctl connection add {{ADAPTER}} --name storage --field secret=<signing key>");
-  }
-  const canonical = `PUT\n${rawKey}\n${contentType}\n${expiresAt}`;
-  const sig = createHmac("sha256", secret).update(canonical).digest("hex");
-  const encodedKey = rawKey.split("/").map(encodeURIComponent).join("/");
-  return {
-    uploadUrl: `${endpoint}/${encodedKey}?expires=${expiresAt}&contentType=${encodeURIComponent(contentType)}&sig=${sig}`,
-    expiresInSec,
-  };
 }
 "#;
 
@@ -565,8 +558,10 @@ export default async function execute(input, ctx) {
 "#;
 
 pub(crate) const MAIL_SEND_HANDLER: &str = r#"// Official @blok/mail transactional sender (adapter: {{ADAPTER}}).
-// Sends via Resend API when `ctx.connections.mail.apiKey` is bound; otherwise writes durable `.eml`
-// outbox files under `.blok/mail-outbox/` for local dev inspection.
+// Sends via Resend API when `ctx.connections.mail.apiKey` is bound; otherwise, in dev, writes
+// `.eml` outbox files under `.blok/mail-outbox/` for inspection. Under `blokctl serve` (BLOK_MODE
+// "serve") a missing apiKey fails with `mail_not_configured`, so production mail never vanishes
+// into a file; under `blokctl test` (BLOK_MODE "test") nothing is written to the project.
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -615,7 +610,14 @@ export default async function execute(input, ctx) {
     return { messageId: body.id || `msg_${randomUUID().slice(0, 12)}` };
   }
 
+  const mode = process.env.BLOK_MODE;
+  if (mode === "serve") {
+    const err = new Error("@blok/mail has no apiKey in its `mail` connection: set it (blokctl connection add) so mail is sent.");
+    err.code = "mail_not_configured";
+    throw err;
+  }
   const messageId = `msg_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+  if (mode === "test") return { messageId };
   const outboxDir = resolve(PROJECT_ROOT, ".blok/mail-outbox");
   mkdirSync(outboxDir, { recursive: true });
   const eml = `Message-ID: <${messageId}@blok.local>\r\nFrom: ${from}\r\nTo: ${to}\r\nSubject: ${subject}\r\nContent-Type: text/html; charset=utf-8\r\n\r\n${html}\r\n`;
@@ -690,9 +692,8 @@ async function assertPublicUrl(raw, allowPrivate = false) {
 }
 
 function addressKind(address) {
-  let a = address.toLowerCase();
-  const mapped = a.match(/^::(?:ffff:)?(\d+\.\d+\.\d+\.\d+)$/);
-  if (mapped) a = mapped[1];
+  let a = address.toLowerCase().replace(/%.*$/, "");
+  a = embeddedIpv4(a) ?? a;
   if (isIP(a) === 4) {
     const [p, q, r] = a.split(".").map(Number);
     if (p === 0 || p === 169 && q === 254 || p === 100 && q >= 64 && q < 128 || a === "168.63.129.16" || p >= 224) return "metadata";
@@ -702,6 +703,29 @@ function addressKind(address) {
   if (a === "::" || /^fe[89ab]/.test(a) || /^ff/.test(a)) return "metadata";
   if (a === "::1" || /^f[cd]/.test(a) || /^fec/.test(a)) return "private";
   return "public";
+}
+
+// The IPv4 address an IPv6 one carries, which a dual-stack socket or a NAT64 gateway reaches:
+// mapped (::ffff:a.b.c.d, which URL parsing writes ::ffff:7f00:1), compatible (::a.b.c.d) and
+// NAT64 (64:ff9b::/96, 64:ff9b:1::/48).
+function embeddedIpv4(a) {
+  if (isIP(a) !== 6) return null;
+  const dotted = a.match(/^(.*:)(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (dotted) {
+    const [p, q, r, t] = dotted.slice(2).map(Number);
+    a = `${dotted[1]}${((p << 8) | q).toString(16)}:${((r << 8) | t).toString(16)}`;
+  }
+  const [left, right] = a.includes("::") ? a.split("::") : [a, null];
+  const head = left ? left.split(":") : [];
+  const tail = right ? right.split(":") : [];
+  const fill = right === null ? [] : Array(8 - head.length - tail.length).fill("0");
+  const h = [...head, ...fill, ...tail].map((x) => parseInt(x, 16));
+  const zeros = (from, to) => h.slice(from, to).every((x) => x === 0);
+  const mapped = zeros(0, 5) && h[5] === 0xffff;
+  const compatible = zeros(0, 6) && (h[6] !== 0 || h[7] > 1);
+  const nat64 = h[0] === 0x64 && h[1] === 0xff9b && (zeros(2, 6) || h[2] === 1);
+  if (!mapped && !compatible && !nat64) return null;
+  return [h[6] >> 8, h[6] & 255, h[7] >> 8, h[7] & 255].join(".");
 }
 
 export default async function execute(input, ctx) {
@@ -716,7 +740,10 @@ export default async function execute(input, ctx) {
   const event = String(input.event || "event");
   const rawBody = JSON.stringify({ id: deliveryId, event, data: input.payload ?? {} });
   const ts = Math.floor(Date.now() / 1000);
-  const secret = ctx?.connections?.webhooks?.secret;
+  // BLOK-174: an endpoint's own secret (stored by the app when the endpoint was registered) signs
+  // its deliveries; the connection's `secret` is the fallback shared by every endpoint.
+  const own = typeof input.secret === "string" && input.secret !== "" ? input.secret : null;
+  const secret = own ?? ctx?.connections?.webhooks?.secret;
   if (!secret) {
     throw new Error("The webhooks connection has no `secret` field. Run: blokctl connection add webhooks --name webhooks --field secret=<signing secret>");
   }

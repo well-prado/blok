@@ -34,7 +34,7 @@ fn signature() -> Value {
     closed(
         "Checks a webhook's signature before the run; a request that fails it answers 401.",
         json!({
-            "scheme": { "enum": ["standard", "stripe", "github", "hmac"], "description": "How the sender signs: Standard Webhooks, Stripe, GitHub, or a plain HMAC of the body." },
+            "scheme": { "enum": ["standard", "stripe", "github", "hmac", "blok"], "description": "How the sender signs: Standard Webhooks, Stripe, GitHub, a plain HMAC of the body, or another BLOK app's @blok/webhooks delivery (x-blok-signature)." },
             "secret": string("The name of the environment variable holding the signing secret (never the secret itself)."),
             "header": string("With the hmac scheme: the header carrying the signature."),
             "encoding": { "enum": ["hex", "base64"], "description": "With the hmac scheme: how the signature is encoded (hex when absent)." },

@@ -270,3 +270,263 @@ async fn a_test_file_narrows_the_inputs_and_a_db_free_node_skips_the_migrations(
     );
     assert!(passed.contains("4 passed, 0 failed"), "{passed}");
 }
+
+/// A test file's `now` fixes the clock a handler reads as `ctx.now` (unix ms), in every case and
+/// in every call of `--properties`; a case may move it, and a `now` that does not parse is refused.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_test_file_fixes_the_clock_handlers_read_as_ctx_now() {
+    let root = fresh_dir("clock");
+    cli(
+        &root,
+        &[
+            "init",
+            "clk",
+            "--runtimes",
+            "runtime.nodejs,runtime.python3",
+        ],
+    )
+    .await
+    .unwrap();
+    let dir = root.join("clk");
+    let contract = |id: &str| {
+        json!({
+            "id": id,
+            "input": { "type": "object", "properties": {}, "additionalProperties": false },
+            "output": { "type": "object", "required": ["at"], "additionalProperties": false,
+                        "properties": { "at": { "type": "integer" } } },
+            "errors": [], "effects": [],
+            "properties": [{ "name": "the clock is the bench's", "holds": "output.at == 1767225600000" }]
+        })
+        .to_string()
+    };
+    let test = |id: &str| {
+        json!({
+            "node": id,
+            "now": "2026-01-01T00:00:00Z",
+            "cases": [
+                { "name": "reads the file's now", "input": {}, "expect": { "output": { "at": 1_767_225_600_000_u64 } } },
+                { "name": "a case moves it", "now": "2026-01-01T00:00:30Z", "input": {},
+                  "expect": { "output": { "at": 1_767_225_630_000_u64 } } }
+            ]
+        })
+        .to_string()
+    };
+    write_node(
+        &dir,
+        "stamp-js",
+        &[
+            ("stamp-js.contract.json", &contract("clock/stamp-js@1")),
+            (
+                "stamp-js.mjs",
+                "export default async function execute(input, ctx) { return { at: ctx.now }; }\n",
+            ),
+            ("stamp-js.test.json", &test("clock/stamp-js@1")),
+        ],
+    );
+    write_node(
+        &dir,
+        "stamp-py",
+        &[
+            ("stamp-py.contract.json", &contract("clock/stamp-py@1")),
+            (
+                "stamp-py.py",
+                "def execute(input, ctx):\n    return {\"at\": ctx[\"now\"]}\n",
+            ),
+            ("stamp-py.test.json", &test("clock/stamp-py@1")),
+        ],
+    );
+    let out = cli(&dir, &["test", "--properties", "--cases", "5", "clock/"])
+        .await
+        .unwrap();
+    assert!(out.contains("6 passed, 0 failed"), "{out}");
+    assert!(out.contains("held on 5 outputs"), "{out}");
+
+    std::fs::write(
+        dir.join("nodes/v1/stamp-js/stamp-js.test.json"),
+        json!({ "now": "yesterday", "cases": [] }).to_string(),
+    )
+    .unwrap();
+    let err = cli(&dir, &["test", "clock/stamp-js"]).await.unwrap_err();
+    assert!(err.message.contains("RFC 3339"), "{}", err.message);
+}
+
+/// Whether `program arg` runs here (a language's toolchain is installed).
+fn runs(program: &str, arg: &str) -> bool {
+    std::process::Command::new(program)
+        .arg(arg)
+        .output()
+        .is_ok_and(|out| out.status.success())
+}
+
+/// (folder, file, toolchain probe, compiled, source).
+type ClockHandler = (
+    &'static str,
+    &'static str,
+    (&'static str, &'static str),
+    bool,
+    &'static str,
+);
+
+/// One handler per language reading the clock its own way. Each answers `{ "at": <ctx.now> }`.
+const CLOCK_HANDLERS: [ClockHandler; 11] = [
+    (
+        "stamp-ts",
+        "stamp-ts.ts",
+        ("node", "--version"),
+        false,
+        "export default async function execute(_input: unknown, ctx: { now: number }) {\n  return { at: ctx.now };\n}\n",
+    ),
+    (
+        "stamp-rb",
+        "stamp-rb.rb",
+        ("ruby", "--version"),
+        false,
+        "def execute(input, ctx)\n  { \"at\" => ctx[\"now\"] }\nend\n",
+    ),
+    (
+        "stamp-php",
+        "stamp-php.php",
+        ("php", "--version"),
+        false,
+        "<?php\nreturn function (array $input, array $ctx): array {\n    return ['at' => $ctx['now']];\n};\n",
+    ),
+    (
+        "stamp-ex",
+        "stamp-ex.ex",
+        ("elixir", "--version"),
+        false,
+        "defmodule Nodes.Clock.StampEx do\n  def execute(_input, ctx), do: %{\"at\" => ctx[\"now\"]}\nend\n",
+    ),
+    (
+        "stamp-go",
+        "stamp-go.go",
+        ("go", "version"),
+        true,
+        "package handler\n\nimport \"blokworker/blok\"\n\nfunc Execute(input map[string]any, ctx map[string]any) (any, error) {\n\treturn map[string]any{\"at\": blok.CtxOf(ctx).Now}, nil\n}\n",
+    ),
+    (
+        "stamp-rs",
+        "stamp-rs.rs",
+        ("cargo", "--version"),
+        true,
+        "use serde_json::{Value, json};\n\npub fn execute(_input: Value, ctx: Ctx) -> Result<Value, BlokError> {\n    Ok(json!({ \"at\": ctx.now }))\n}\n",
+    ),
+    (
+        "stamp-java",
+        "stamp-java.java",
+        ("javac", "-version"),
+        true,
+        "import blok.Blok;\nimport java.util.Map;\n\nfinal class StampJava {\n    static Object execute(Map<String, Object> input, Map<String, Object> ctx) {\n        return Map.of(\"at\", Blok.ctx(ctx).now());\n    }\n}\n",
+    ),
+    (
+        "stamp-kt",
+        "stamp-kt.kt",
+        ("kotlinc", "-version"),
+        true,
+        "import blok.Blok\n\nfun execute(input: Map<String, Any?>, ctx: Map<String, Any?>): Any? {\n    return mapOf(\"at\" to Blok.ctx(ctx).now())\n}\n",
+    ),
+    (
+        "stamp-cs",
+        "stamp-cs.cs",
+        ("dotnet", "--version"),
+        true,
+        "using System.Text.Json.Nodes;\n\npublic static class StampCs\n{\n    public static object Execute(JsonObject input, JsonObject ctx)\n    {\n        return new Dictionary<string, object?> { [\"at\"] = BlokCtx.Of(ctx).Now };\n    }\n}\n",
+    ),
+    (
+        "stamp-swift",
+        "stamp-swift.swift",
+        ("swift", "--version"),
+        true,
+        "import Blok\nimport Foundation\n\nfunc execute(_ input: [String: Any], _ ctx: [String: Any]) throws -> Any {\n    return [\"at\": Ctx(ctx).now]\n}\n",
+    ),
+    (
+        "stamp-dart",
+        "stamp-dart.dart",
+        ("dart", "--version"),
+        true,
+        "import 'package:blok/blok.dart';\n\nMap<String, Object?> execute(Map<String, dynamic> input, Map<String, dynamic> ctx) {\n  return {'at': Ctx(ctx).now};\n}\n",
+    ),
+];
+
+/// BLOK-189: every language reads the bench's clock (`ctx.now`, or its typed ctx's `now`), so a
+/// test file's `now` and a property over it hold in any of them. Interpreted languages run when
+/// their toolchain is installed, compiled ones with `BLOK_POLYGLOT_E2E=1` too; a language named
+/// by `BLOK_POLYGLOT_REQUIRE` fails instead of being skipped.
+#[tokio::test]
+async fn every_language_reads_the_clock_a_test_file_fixes() {
+    let root = fresh_dir("clock-langs");
+    cli(&root, &["init", "clk", "--runtimes", "runtime.nodejs"])
+        .await
+        .unwrap();
+    let dir = root.join("clk");
+    let compiled_on = std::env::var("BLOK_POLYGLOT_E2E").as_deref() == Ok("1");
+    let mut ran = Vec::new();
+    for (folder, file, (program, arg), compiled, source) in CLOCK_HANDLERS {
+        let lang = folder.trim_start_matches("stamp-");
+        if (compiled && !compiled_on) || !runs(program, arg) {
+            assert!(
+                lang == "ts" || !blok_triggers::polyglot_required(lang_slug(lang)),
+                "{lang} is required but {program} is not installed or compiled workers are off"
+            );
+            eprintln!("skip {lang}");
+            continue;
+        }
+        let id = format!("clock/{folder}@1");
+        write_node(
+            &dir,
+            folder,
+            &[
+                (&format!("{folder}.contract.json"), &clock_contract(&id)),
+                (file, source),
+                (&format!("{folder}.test.json"), &clock_test(&id)),
+            ],
+        );
+        ran.push(lang);
+    }
+    if ran.is_empty() {
+        return;
+    }
+    let out = cli(&dir, &["test", "--properties", "--cases", "3", "clock/"])
+        .await
+        .unwrap();
+    // Two cases and one property per node.
+    let want = format!("{} passed, 0 failed", ran.len() * 3);
+    assert!(out.contains(&want), "{ran:?}: {out}");
+}
+
+fn lang_slug(short: &str) -> &str {
+    match short {
+        "rb" => "ruby",
+        "ex" => "elixir",
+        "rs" => "rust",
+        "kt" => "kotlin",
+        "cs" => "csharp",
+        other => other,
+    }
+}
+
+fn clock_contract(id: &str) -> String {
+    json!({
+        "id": id,
+        "input": { "type": "object", "properties": {}, "additionalProperties": false },
+        "output": { "type": "object", "required": ["at"], "additionalProperties": false,
+                    "properties": { "at": { "type": "integer" } } },
+        "errors": [], "effects": [],
+        "properties": [{ "name": "the clock is the bench's", "holds": "output.at == 1767225600000" }]
+    })
+    .to_string()
+}
+
+fn clock_test(id: &str) -> String {
+    json!({
+        "node": id,
+        "now": "2026-01-01T00:00:00Z",
+        "cases": [
+            { "name": "reads the file's now", "input": {}, "expect": { "output": { "at": 1_767_225_600_000_u64 } } },
+            { "name": "a case moves it", "now": "2026-01-01T00:00:30Z", "input": {},
+              "expect": { "output": { "at": 1_767_225_630_000_u64 } } }
+        ]
+    })
+    .to_string()
+}

@@ -1,0 +1,3 @@
+CREATE TABLE notes (id TEXT PRIMARY KEY, body TEXT NOT NULL, at_ms BIGINT NOT NULL);
+CREATE TABLE holds (id TEXT PRIMARY KEY, at_ms BIGINT NOT NULL);
+CREATE INDEX notes_at ON notes (at_ms);

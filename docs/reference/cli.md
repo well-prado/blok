@@ -62,12 +62,19 @@ Options every command takes:
   - [`blokctl migrate status`](#blokctl-migrate-status): List each migration: applied, pending, or changed since it was applied
   - [`blokctl migrate up`](#blokctl-migrate-up): Apply the pending migrations in name order, each in its own transaction
   - [`blokctl migrate new`](#blokctl-migrate-new): Create `migrations/NNNN_<name>.sql` with the next number
+- [`blokctl db`](#blokctl-db): Fill or wipe the dev database (`.blok/dev.sqlite`) only: `seed` runs `seeds/*.sql` in name order, `reset` deletes it and applies the migrations (and the seeds) again
+  - [`blokctl db seed`](#blokctl-db-seed): Apply pending migrations, then run every `seeds/*.sql` file in name order, each in one transaction
+  - [`blokctl db reset`](#blokctl-db-reset): Delete `.blok/dev.sqlite` (runs, queues and app tables), recreate it with the migrations, then run the seeds
+- [`blokctl queue`](#blokctl-queue): What the app's queues hold and their dead letters (`deadLetter` queues, ADR 0051): `ls`, `dead [<queue>]`, `retry <id>... | --all <queue>`
+  - [`blokctl queue ls`](#blokctl-queue-ls): Each queue's ready, delayed, running and dead jobs, and the age of the oldest ready one
+  - [`blokctl queue dead`](#blokctl-queue-dead): The newest dead letters, of one queue or of all, with why each died
+  - [`blokctl queue retry`](#blokctl-queue-retry): Put dead letters back on their queue as new jobs (attempts 0, due now)
 - [`blokctl build`](#blokctl-build): Compile the polyglot workers (Go, Rust, Swift, Java, Kotlin, C#, Dart) into `.blok/build/` without serving
 - [`blokctl deps`](#blokctl-deps): Third-party packages of Go and Rust handlers (more languages as they land; ADR 0042): a node lists them in its contract's `uses.packages`, the locks live in `locks/<lang>/`
   - [`blokctl deps add`](#blokctl-deps-add): Add `<package>[@version]` to a node's `uses.packages` (newest version when none is given) and lock its language
   - [`blokctl deps lock`](#blokctl-deps-lock): Resolve every language's packages with its own tool and write `locks/<lang>/`
   - [`blokctl deps ls`](#blokctl-deps-ls): List the packages per language, the nodes that use them and whether the lock is current
-- [`blokctl deploy`](#blokctl-deploy): Generate serverless scale-to-zero deployment files (`keda`, `cloudrun`, `fly`, `aws-lambda`)
+- [`blokctl deploy`](#blokctl-deploy): Generate serverless scale-to-zero deployment files (`keda`, `cloudrun`, `fly`, `aws-lambda`, `azure`)
   - [`blokctl deploy init`](#blokctl-deploy-init): Generate a minimal runtime-aware `Dockerfile` and scale-to-zero serverless manifests
 - [`blokctl cloud`](#blokctl-cloud): BLOK Cloud: deploy this project to a live URL. Signed in (`blokctl cloud login`), the panel builds and releases it under your account; else (or with `--direct`) it uses `az login` and the install profile `~/.blokcloud/<BLOK_CLOUD_PROFILE>.secret.json`
   - [`blokctl cloud deploy`](#blokctl-cloud-deploy): Build the image in ACR, give the app its database, and create or update its container app
@@ -438,7 +445,7 @@ blokctl add block [OPTIONS] <NAME>
 | --- | --- |
 | `<NAME>` | The block's name (`@blok/auth`) |
 | `--db <ADAPTER>` | The storage adapter its nodes use: `memory`, `sql` (the project database) or, where the block has it, `drizzle`. Default: `memory`. |
-| `--with <WITH>` | Optional parts of the block, e.g. `--with code,magic-link,api-keys,totp` for @blok/auth. |
+| `--with <WITH>` | Optional parts of the block, e.g. `--with code,magic-link,api-keys,totp,oidc,passkeys` for @blok/auth. |
 | `--force` | Overwrite files that already exist. |
 
 ## blokctl add connector
@@ -617,6 +624,7 @@ blokctl test [OPTIONS] [FILTERS]...
 | `--seed <SEED>` | The seed generated inputs come from (`--properties`); the same seed gives the same inputs. Default: `1`. |
 | `--cases <CASES>` | How many inputs each node's properties are checked on (`--properties`) Default: `200`. |
 | `--db <DB>` | A Postgres server (`postgres://user@host/db`) to run the benches on: each test file and property check gets a fresh database there, migrated, and dropped afterwards (the login needs CREATEDB). Defaults to `BLOK_TEST_DATABASE_URL`, else a fresh SQLite file each. |
+| `--junit <JUNIT>` | Also write the report as `JUnit` XML to this file (CI), passed or failed. |
 
 ## blokctl prove
 
@@ -643,7 +651,7 @@ blokctl run [OPTIONS] <ID>
 | Argument | Description |
 | --- | --- |
 | `<ID>` |  |
-| `--input <INPUT>` | Default: `{}`. |
+| `--input <INPUT>` | The node's input; for a workflow, its request body (`${request.body.*}`), or the whole request when every key is one of `body`, `query`, `params`, `headers`, `cookies`. Default: `{}`. |
 | `--run-id <RUN_ID>` |  |
 
 ## blokctl dev
@@ -661,7 +669,7 @@ blokctl dev [OPTIONS]
 | `--db <DB>` | SQLite path or PostgreSQL URL (defaults to `.blok/dev.sqlite`) |
 | `--memory` | Use ephemeral in-memory storage instead of SQLite. |
 | `--studio-dir <STUDIO_DIR>` | Optional path to built `apps/studio/dist` static SPA directory. |
-| `--vm` | Run the Node.js, Bun and Python workers in a microVM built like the production image (ADR 0026; macOS on Apple Silicon and Linux; libkrun is downloaded once) |
+| `--vm` | Run every language's workers in a microVM built like the production image, compiled ones built on their production build image (ADR 0026; macOS on Apple Silicon and Linux; libkrun is downloaded once) |
 | `--workers` | Run queued jobs, crons and durable retries, as `serve --workers` does. They run the workflows dev booted with: restart dev after editing a queue or cron workflow. |
 
 ## blokctl serve
@@ -729,6 +737,84 @@ blokctl migrate new [OPTIONS] <NAME>
 | --- | --- |
 | `<NAME>` |  |
 
+## blokctl db
+
+Fill or wipe the dev database (`.blok/dev.sqlite`) only: `seed` runs `seeds/*.sql` in name order, `reset` deletes it and applies the migrations (and the seeds) again
+
+```text
+blokctl db [OPTIONS] <COMMAND>
+```
+
+## blokctl db seed
+
+Apply pending migrations, then run every `seeds/*.sql` file in name order, each in one transaction
+
+```text
+blokctl db seed [OPTIONS]
+```
+
+## blokctl db reset
+
+Delete `.blok/dev.sqlite` (runs, queues and app tables), recreate it with the migrations, then run the seeds
+
+```text
+blokctl db reset [OPTIONS]
+```
+
+| Argument | Description |
+| --- | --- |
+| `--no-seed` | Leave the recreated database empty. |
+
+## blokctl queue
+
+What the app's queues hold and their dead letters (`deadLetter` queues, ADR 0051): `ls`, `dead [<queue>]`, `retry <id>... | --all <queue>`
+
+```text
+blokctl queue [OPTIONS] <COMMAND>
+```
+
+## blokctl queue ls
+
+Each queue's ready, delayed, running and dead jobs, and the age of the oldest ready one
+
+```text
+blokctl queue ls [OPTIONS]
+```
+
+| Argument | Description |
+| --- | --- |
+| `--db <DB>` | PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
+| `--json` |  |
+
+## blokctl queue dead
+
+The newest dead letters, of one queue or of all, with why each died
+
+```text
+blokctl queue dead [OPTIONS] [QUEUE]
+```
+
+| Argument | Description |
+| --- | --- |
+| `[QUEUE]` |  |
+| `--limit <LIMIT>` | Default: `50`. |
+| `--db <DB>` | PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
+| `--json` |  |
+
+## blokctl queue retry
+
+Put dead letters back on their queue as new jobs (attempts 0, due now)
+
+```text
+blokctl queue retry [OPTIONS] [IDS]...
+```
+
+| Argument | Description |
+| --- | --- |
+| `[IDS]` |  |
+| `--all <ALL>` | Every dead letter of this queue. |
+| `--db <DB>` | PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
+
 ## blokctl build
 
 Compile the polyglot workers (Go, Rust, Swift, Java, Kotlin, C#, Dart) into `.blok/build/` without serving
@@ -785,7 +871,7 @@ blokctl deps ls [OPTIONS]
 
 ## blokctl deploy
 
-Generate serverless scale-to-zero deployment files (`keda`, `cloudrun`, `fly`, `aws-lambda`)
+Generate serverless scale-to-zero deployment files (`keda`, `cloudrun`, `fly`, `aws-lambda`, `azure`)
 
 ```text
 blokctl deploy [OPTIONS] <COMMAND>
@@ -801,7 +887,7 @@ blokctl deploy init [OPTIONS]
 
 | Argument | Description |
 | --- | --- |
-| `--target <TARGET>` | Deployment target: `keda`, `cloudrun`, `fly`, or `aws-lambda`. Default: `keda`. |
+| `--target <TARGET>` | Deployment target: `keda`, `cloudrun`, `fly`, `aws-lambda`, or `azure` (Azure Container Apps ARM body for `az rest`) Default: `keda`. |
 | `--image <IMAGE>` | Container image reference (e.g. `ghcr.io/org/app:latest`) |
 | `--base-image <BASE_IMAGE>` | Base `blokctl` binary image (defaults to `ghcr.io/well-prado/blokctl:<this blokctl's version>`) |
 | `--domain <DOMAIN>` | Public host domain for KEDA `HTTPScaledObject` routing. |

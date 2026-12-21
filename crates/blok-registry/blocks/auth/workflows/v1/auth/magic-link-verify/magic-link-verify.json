@@ -1,7 +1,7 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
   "name": "AuthMagicLinkVerify",
-  "description": "Magic link, step two: the page the link opens posts its token here (a POST, so a mail scanner that prefetches the link does not spend it). Spends the token (401 invalid_link for a wrong, expired or spent one) and opens the session with auth/issue-session@1, making a passwordless user for a new e-mail (set createIfMissing to false to let only existing users in). A user with two-factor sign-in on also sends totpCode. Answers {userId, token, expiresIn, refreshToken}.",
+  "description": "Magic link, step two: the page the link opens posts its token here (a POST, so a mail scanner that prefetches the link does not spend it). Spends the token (401 invalid_link for a wrong, expired or spent one) and opens the session with auth/issue-session@1, making a passwordless user for a new e-mail (set createIfMissing to false to let only existing users in). A user with two-factor sign-in on gets no session here (auth/mfa-pending@1): the answer is totpRequired true and a pendingToken (five minutes, five tries, single use) that POST /auth/mfa/verify trades, with the authenticator or a recovery code, for the session, so the spent link never has to be sent again; a page that already has the authenticator code may still send it as totpCode with the token, for the session at once. Answers {userId, token, expiresIn, refreshToken, totpRequired, pendingToken}.",
   "version": "1.0.0",
   "trigger": {
     "http": {
@@ -13,7 +13,7 @@
         "type": "object",
         "properties": {
           "token": { "type": "string", "minLength": 1, "maxLength": 200 },
-          "totpCode": { "type": "string", "maxLength": 10 }
+          "totpCode": { "type": "string", "maxLength": 11 }
         },
         "required": ["token"],
         "additionalProperties": false
@@ -28,11 +28,25 @@
       "inputs": { "token": "${request.body.token}" }
     },
     {
+      "name": "mfa",
+      "node": "auth/mfa-pending@1",
+      "if": "${request.body.totpCode} == null",
+      "inputs": { "email": "${verified.email}" }
+    },
+    {
       "name": "session",
       "node": "auth/issue-session@1",
+      "if": "${request.body.totpCode} != null || ${mfa.required} == false",
       "inputs": { "email": "${verified.email}", "createIfMissing": true, "totpCode": "${request.body.totpCode}" },
-      "connect": { "jwt": "jwt" }
+      "connect": { "jwt": "jwt", "totp-key": "totp-key" }
     }
   ],
-  "result": "${session}"
+  "result": {
+    "userId": "${session.userId}",
+    "token": "${session.token}",
+    "expiresIn": "${session.expiresIn}",
+    "refreshToken": "${session.refreshToken}",
+    "totpRequired": "${mfa.required}",
+    "pendingToken": "${mfa.pendingToken}"
+  }
 }

@@ -94,12 +94,17 @@ public final class BlokWorker {
         }
     }
 
-    /** Writes one whole frame, whichever thread writes it; the id is the request's. */
+    /**
+     * Writes one whole frame, whichever thread writes it; the id is the request's, written first so
+     * the host still finds it in a frame over its line limit.
+     */
     private static void frame(Long id, Map<String, Object> payload) {
         String encoded;
         try {
-            if (id != null) payload.put("id", id);
-            encoded = Json.write(payload);
+            Map<String, Object> framed = new LinkedHashMap<>();
+            if (id != null) framed.put("id", id);
+            framed.putAll(payload);
+            encoded = Json.write(framed);
         } catch (RuntimeException e) {
             Map<String, Object> fallback = failure("node_runtime_error", "handler output is not JSON-encodable: " + e.getMessage());
             if (id != null) fallback.put("id", id);

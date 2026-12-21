@@ -12,8 +12,7 @@ fn tmp() -> PathBuf {
 }
 use serde_json::json;
 
-const WF: &str =
-    r#"{ "name": "Hello", "trigger": { "http": { "method": "GET", "path": "/" } }, "steps": [] }"#;
+const WF: &str = r#"{ "name": "Hello", "trigger": { "http": { "method": "GET", "path": "/" } }, "steps": [{ "name": "now", "node": "time/now@1" }] }"#;
 const GENERATED: &str = "# syntax=docker/dockerfile:1\nARG BLOKCTL_IMAGE=ghcr.io/well-prado/blokctl:3.0.0-beta.9\nFROM ${BLOKCTL_IMAGE} AS blok-bin\n\nFROM debian:trixie-slim\nCOPY --from=blok-bin /usr/local/bin/blokctl /usr/local/bin/blokctl\nENTRYPOINT [\"blokctl\", \"serve\", \"--host\", \"0.0.0.0\", \\\n  \"--workers\"]\n";
 
 fn app(blok_json: &Value) -> PathBuf {
@@ -33,8 +32,8 @@ fn good() -> Value {
     json!({ "name": "shop", "version": "0.1.0", "blok": "3.0.0-beta.10", "runtimes": { "enabled": { "runtime.bun": {} } } })
 }
 
-#[test]
-fn a_blokctl_init_app_is_a_blok_app() {
+#[tokio::test]
+async fn a_blokctl_init_app_is_a_blok_app() {
     let dir = app(&good());
     let v = verify_app(&dir);
     assert_eq!(
@@ -51,13 +50,14 @@ fn a_blokctl_init_app_is_a_blok_app() {
     );
     assert!(
         cmd_cloud_verify(&dir, false)
+            .await
             .unwrap()
             .contains("BLOK Cloud can deploy it")
     );
 }
 
-#[test]
-fn no_blok_json_or_no_blok_3_release_is_refused() {
+#[tokio::test]
+async fn no_blok_json_or_no_blok_3_release_is_refused() {
     let empty = tmp();
     assert!(verify_app(&empty).problems[0].contains("blok.json is missing"));
     let mut cfg = good();
@@ -79,7 +79,7 @@ fn no_blok_json_or_no_blok_3_release_is_refused() {
             "{v:?}"
         );
     }
-    let err = cmd_cloud_verify(&empty, false).unwrap_err();
+    let err = cmd_cloud_verify(&empty, false).await.unwrap_err();
     assert!(
         err.to_string()
             .contains("BLOK Cloud deploys only BLOK apps")
@@ -222,4 +222,21 @@ fn the_app_s_own_dockerfile_is_read_from_the_folder() {
     assert_eq!((v.ok, v.dockerfile), (false, "foreign"));
     write(&dir, "Dockerfile", GENERATED);
     assert_eq!(verify_app(&dir).dockerfile, "blok");
+}
+
+/// BLOK-193: a folder shaped like a BLOK app that fails `blokctl check` is refused too.
+#[tokio::test]
+async fn an_app_that_fails_check_is_refused() {
+    let dir = app(&good());
+    write(
+        &dir,
+        "workflows/v1/broken/broken.json",
+        r#"{ "name": "Broken", "trigger": { "http": { "method": "GET", "path": "/b" } }, "steps": [{ "name": "x", "node": "no/such-node@1" }] }"#,
+    );
+    assert!(verify_app(&dir).ok, "the shape alone passes");
+    let v = verify_and_check(&dir).await;
+    assert!(!v.ok);
+    assert!(v.problems[0].starts_with("blokctl check fails"), "{v:?}");
+    let err = cmd_cloud_verify(&dir, false).await.unwrap_err();
+    assert!(err.to_string().contains("no/such-node@1"), "{err}");
 }

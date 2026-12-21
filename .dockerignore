@@ -1,4 +1,5 @@
 # Build context for the images built from the repository root (dockerfiles/*).
+# `az acr build` walks excluded folders anyway (CLOUD-78): build in ACR with scripts/acr-build.sh.
 # Only build output and caches are excluded: every Dockerfile here compiles or installs its own.
 target/
 **/target/

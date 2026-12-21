@@ -30,6 +30,7 @@ async fn each_job_is_claimed_once(stores: Vec<Arc<SqlStore>>) {
             lease_until_ms: None,
             attempts: 0,
             created_at_ms: i,
+            ..DispatchItem::default()
         };
         stores[0].enqueue(&job).await.unwrap();
     }

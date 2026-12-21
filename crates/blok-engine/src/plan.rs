@@ -2,7 +2,7 @@
 //! now. A plan is a workflow plus every workflow its steps reach, content-addressed by the
 //! SHA-256 of its JSON, so editing a sub-workflow is a new plan too.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -76,7 +76,11 @@ impl RunPlan {
         Ok(plan)
     }
 
-    fn seal(root: &str, loaded: &BTreeMap<String, LoadedWorkflow>, effects: &Effects<'_>) -> Self {
+    pub(crate) fn seal(
+        root: &str,
+        loaded: &BTreeMap<String, LoadedWorkflow>,
+        effects: &Effects<'_>,
+    ) -> Self {
         let mut workflows = BTreeMap::new();
         let mut todo = vec![root.to_owned()];
         while let Some(id) = todo.pop() {
@@ -124,6 +128,25 @@ pub(crate) fn seal_plans(
         .keys()
         .map(|id| (id.clone(), Arc::new(RunPlan::seal(id, loaded, effects))))
         .collect()
+}
+
+/// The ids of `workflows` the `roots` reach: themselves and every workflow their steps call,
+/// directly or through others (what their plans hold).
+pub(crate) fn reached(
+    roots: &BTreeSet<String>,
+    workflows: &[(String, Workflow)],
+) -> BTreeSet<String> {
+    let by_id: BTreeMap<&str, &Workflow> =
+        workflows.iter().map(|(id, wf)| (id.as_str(), wf)).collect();
+    let mut found = BTreeSet::new();
+    let mut todo: Vec<&str> = roots.iter().map(String::as_str).collect();
+    while let Some(id) = todo.pop() {
+        let Some(wf) = by_id.get(id) else { continue };
+        if found.insert(id.to_owned()) {
+            step_nodes(&wf.steps, &mut todo);
+        }
+    }
+    found
 }
 
 /// Whether the entries can do something that must not be lost or repeated: a wait, an undo, or

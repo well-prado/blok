@@ -13,6 +13,10 @@ A node's own tests, beside its contract: blokctl test calls the node in its lang
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `$schema` | string |  | The schema this file follows, for editors: the published URL of this schema or a path to a copy (a workflow uses .blok/project-workflow.schema.json, which blokctl writes). BLOK ignores the value. |
+| `balance` | object |  | Makes the generated lines of a list add up to zero per group (a posting's entries per currency), so a double-entry node's properties are checked on postings (ADR 0040). |
+| `balance.amount` | string | yes | The integer field of each line that must add up to zero. |
+| `balance.by` | string |  | The field that groups the lines; each group adds up to zero on its own (none: one group). |
+| `balance.list` | string | yes | The input field holding the lines. |
 | `cases` | array of object |  | The cases, run in order on the same database. |
 | `cases[].connections` | map of map of string |  | Replaces the file's connection of the same handle for this case. |
 | `cases[].expect` | object |  | What the case expects: an output or a declared error, and the rows queries read afterwards. |
@@ -24,6 +28,7 @@ A node's own tests, beside its contract: blokctl test calls the node in its lang
 | `cases[].expect.sql[].sql` | string | yes | The query. |
 | `cases[].input` | any |  | The node's input. |
 | `cases[].name` | string | yes | The case's name, shown when it fails. |
+| `cases[].now` | string |  | Replaces the file's now for this case. |
 | `cases[].setup` | array of object |  | Statements run just before this case, after the cases above it. |
 | `cases[].setup[].expect` | object |  | The rows the statement must touch, or the setup fails. |
 | `cases[].setup[].expect.rows` | integer | yes |  |
@@ -31,7 +36,13 @@ A node's own tests, beside its contract: blokctl test calls the node in its lang
 | `cases[].setup[].sql` | string | yes | The statement. |
 | `connections` | map of map of string |  | Fake connections, by the handle the contract's connections names: handle to its fields. |
 | `generate` | object |  | The schema blokctl test --properties generates inputs from, narrower than the contract's input (realistic amounts, a few payees), so most calls reach an output (ADR 0040). A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder. |
+| `http` | array of object |  | Answers of a fake HTTP service blokctl test serves on a loopback port for this file's cases and properties; every {{http}} in the file (connections, setup, inputs, the answers) is its base URL, so a node that calls an outside service reaches an output. A request no entry matches gets 404. |
+| `http[].body` | any |  | The JSON body. |
+| `http[].method` | string |  | GET, POST, ...; any method when absent. |
+| `http[].path` | string | yes | The path, without the query string (/token). |
+| `http[].status` | integer |  | 200 when absent. |
 | `node` | string |  | The node under test (domain/name@1); the contract beside the file when absent. |
+| `now` | string |  | The instant every call takes as now (ctx.now, the standard library's clock), an RFC 3339 time: a node that reads the time gets the same answer every run. |
 | `setup` | array of object |  | Statements run once on the file's fresh database, after the migrations. |
 | `setup[].expect` | object |  | The rows the statement must touch, or the setup fails. |
 | `setup[].expect.rows` | integer | yes |  |

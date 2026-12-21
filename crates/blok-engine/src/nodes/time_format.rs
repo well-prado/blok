@@ -29,6 +29,7 @@ pub fn contract() -> NodeContract {
             "output": { "type": "object", "additionalProperties": false, "required": ["text"],
                 "properties": { "text": { "type": "string" } } },
             "errors": ["invalid_date", "unknown_timezone", "invalid_format"],
+            "errorInputs": { "unknown_timezone": ["timezone"] },
             "errorMeanings": {
                 "invalid_date": "`date` is not a date.",
                 "unknown_timezone": "`timezone` is not an IANA time zone name.",

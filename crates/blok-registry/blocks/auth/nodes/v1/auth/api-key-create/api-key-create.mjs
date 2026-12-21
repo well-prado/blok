@@ -20,7 +20,7 @@ export default async function execute(input, ctx) {
   const prefix = `bk_${randomBytes(6).toString("hex")}`;
   const apiKey = `${prefix}_${randomBytes(32).toString("base64url")}`;
   const id = newId("key_");
-  const now = nowSeconds();
+  const now = nowSeconds(ctx);
   const expiresAt = days == null ? null : now + days * 86400;
   await ctx.sql(
     "INSERT INTO blok_auth_api_keys (id, user_id, name, prefix, key_hash, scopes, expires_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, CAST($7 AS BIGINT), $8)",

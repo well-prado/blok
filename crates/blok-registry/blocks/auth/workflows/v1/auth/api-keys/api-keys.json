@@ -1,0 +1,46 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "AuthApiKeys",
+  "description": "Lists the signed-in user's API keys, newest first: id, name, public prefix, scopes (JSON text) and times (unix seconds; revokedAt set once revoked). The key itself is never shown again.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/auth/api-keys",
+      "auth": { "mode": "required" },
+      "rateLimit": { "limit": 60, "per": "1m" }
+    }
+  },
+  "steps": [
+    {
+      "name": "keys",
+      "node": "db/query@1",
+      "inputs": { "query": "auth/api-keys", "params": { "userId": "${auth.subject}" } },
+      "output": {
+        "type": "object",
+        "required": ["rows"],
+        "properties": {
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["keyId", "name", "prefix", "scopes", "createdAt"],
+              "properties": {
+                "keyId": { "type": "string" },
+                "name": { "type": "string" },
+                "prefix": { "type": "string" },
+                "scopes": { "type": "string" },
+                "expiresAt": { "type": ["integer", "null"] },
+                "lastUsedAt": { "type": ["integer", "null"] },
+                "revokedAt": { "type": ["integer", "null"] },
+                "createdAt": { "type": "integer" }
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "result": { "keys": "${keys.rows}" }
+}

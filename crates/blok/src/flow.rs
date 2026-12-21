@@ -80,6 +80,13 @@ impl<T> Step<T> {
     pub fn on_error<R>(self, _steps: impl FnOnce(StepError) -> R) -> Self {
         self
     }
+
+    /// At most this many retries of the step's retryable errors in a durable run (the step's
+    /// `"retries"`): `.retries(0)` fails the run on its first error.
+    #[must_use]
+    pub fn retries(self, _times: u32) -> Self {
+        self
+    }
 }
 
 /// Runs `node` with `input`.

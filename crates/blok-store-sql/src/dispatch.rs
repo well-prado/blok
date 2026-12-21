@@ -1,12 +1,20 @@
-//! Port 4/6: `DispatchStore` implementation over `SqlStore` (atomic FIFO claim + heartbeat).
+//! Port 4/6: `DispatchStore` implementation over `SqlStore` (atomic FIFO claim + heartbeat), and
+//! queue model 2 (ADR 0051) in `dispatch_ranked`.
 
 use async_trait::async_trait;
 use blok_domain::BlokError;
-use blok_engine::{DispatchItem, DispatchStatus, DispatchStore};
+use blok_engine::{
+    DeadLetter, DeadReason, DispatchItem, DispatchStatus, DispatchStore, QueueStats,
+};
+use serde_json::Value;
 use sqlx::any::AnyRow;
-use sqlx::{Connection, Row};
+use sqlx::{AssertSqlSafe, Connection, Row};
 
 use crate::store::{SqlStore, from_i64, map_json_err, map_sql_err, to_i64, u32_from_i64};
+
+/// Every column a message is decoded from.
+pub(crate) const COLUMNS: &str = "id, queue, payload_json, status, claimed_by, lease_until_ms, \
+     attempts, created_at_ms, run_after_ms, priority, expires_at_ms, max_attempts";
 
 #[async_trait]
 impl DispatchStore for SqlStore {
@@ -15,15 +23,20 @@ impl DispatchStore for SqlStore {
             .map_err(|e| map_json_err("dispatch.enqueue", &e))?;
         sqlx::query(
             "INSERT INTO blok_dispatch
-                (id, queue, payload_json, status, claimed_by, lease_until_ms, attempts, created_at_ms)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                (id, queue, payload_json, status, claimed_by, lease_until_ms, attempts, created_at_ms,
+                 run_after_ms, priority, expires_at_ms, max_attempts)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
              ON CONFLICT (id) DO UPDATE SET
                 queue = EXCLUDED.queue,
                 payload_json = EXCLUDED.payload_json,
                 status = EXCLUDED.status,
                 claimed_by = EXCLUDED.claimed_by,
                 lease_until_ms = EXCLUDED.lease_until_ms,
-                attempts = EXCLUDED.attempts",
+                attempts = EXCLUDED.attempts,
+                run_after_ms = EXCLUDED.run_after_ms,
+                priority = EXCLUDED.priority,
+                expires_at_ms = EXCLUDED.expires_at_ms,
+                max_attempts = EXCLUDED.max_attempts",
         )
         .bind(&item.id)
         .bind(&item.queue)
@@ -33,9 +46,14 @@ impl DispatchStore for SqlStore {
         .bind(item.lease_until_ms.map(to_i64))
         .bind(i64::from(item.attempts))
         .bind(to_i64(item.created_at_ms))
+        .bind(item.run_after_ms.map(to_i64))
+        .bind(i64::from(item.priority))
+        .bind(item.expires_at_ms.map(to_i64))
+        .bind(item.max_attempts.map(i64::from))
         .execute(&mut *self.conn().await?)
         .await
         .map_err(|e| map_sql_err("dispatch.enqueue", &e))?;
+        blok_engine::wakeups().wake_queues();
         Ok(())
     }
 
@@ -52,8 +70,8 @@ impl DispatchStore for SqlStore {
                 .begin()
                 .await
                 .map_err(|e| map_sql_err("dispatch.claim.begin", &e))?;
-            let row = sqlx::query(
-                "SELECT id, queue, payload_json, status, claimed_by, lease_until_ms, attempts, created_at_ms
+            let row = sqlx::query(AssertSqlSafe(format!(
+                "SELECT {COLUMNS}
                  FROM blok_dispatch
                  WHERE queue = $1
                    AND (status = 'pending' OR (status = 'claimed' AND lease_until_ms <= $2))
@@ -61,8 +79,8 @@ impl DispatchStore for SqlStore {
                  -- shortcut: jobs not yet due are skipped row by row; index run_after_ms when
                  -- queues hold many delayed jobs.
                  ORDER BY created_at_ms ASC, id ASC
-                 LIMIT 1",
-            )
+                 LIMIT 1"
+            )))
             .bind(queue)
             .bind(to_i64(now_ms))
             .fetch_optional(&mut *tx)
@@ -152,9 +170,60 @@ impl DispatchStore for SqlStore {
         .map_err(|e| map_sql_err("dispatch.complete", &e))?;
         Ok(res.rows_affected() > 0)
     }
+
+    async fn claim_ranked(
+        &self,
+        queue: &str,
+        worker_id: &str,
+        lease_ms: u64,
+        now_ms: u64,
+    ) -> Result<Option<DispatchItem>, BlokError> {
+        crate::dispatch_ranked::claim(self, queue, worker_id, lease_ms, now_ms).await
+    }
+
+    async fn retry_later(
+        &self,
+        id: &str,
+        worker_id: &str,
+        run_after_ms: u64,
+        error: &Value,
+    ) -> Result<bool, BlokError> {
+        crate::dispatch_ranked::retry_later(self, id, worker_id, run_after_ms, error).await
+    }
+
+    async fn dead_letter(
+        &self,
+        id: &str,
+        worker_id: &str,
+        reason: DeadReason,
+        error: &Value,
+        now_ms: u64,
+    ) -> Result<bool, BlokError> {
+        crate::dispatch_ranked::dead_letter(self, (id, worker_id), reason, error, now_ms).await
+    }
+
+    async fn expire(&self, queue: &str, now_ms: u64) -> Result<u64, BlokError> {
+        crate::dispatch_ranked::expire(self, queue, now_ms).await
+    }
+
+    async fn dead_letters(
+        &self,
+        queue: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<DeadLetter>, BlokError> {
+        crate::dispatch_ranked::dead_letters(self, queue, limit).await
+    }
+
+    async fn redrive(&self, id: &str, now_ms: u64) -> Result<bool, BlokError> {
+        crate::dispatch_ranked::redrive(self, id, now_ms).await
+    }
+
+    async fn queue_stats(&self, now_ms: u64) -> Result<Vec<QueueStats>, BlokError> {
+        crate::dispatch_ranked::stats(self, now_ms).await
+    }
 }
 
-fn decode_dispatch_row(row: &AnyRow) -> Result<DispatchItem, BlokError> {
+pub(crate) fn decode_dispatch_row(row: &AnyRow) -> Result<DispatchItem, BlokError> {
     let status_raw: String = row
         .try_get("status")
         .map_err(|e| map_sql_err("dispatch.row.status", &e))?;
@@ -193,5 +262,21 @@ fn decode_dispatch_row(row: &AnyRow) -> Result<DispatchItem, BlokError> {
             row.try_get("created_at_ms")
                 .map_err(|e| map_sql_err("dispatch.row.created", &e))?,
         ),
+        run_after_ms: optional_ms(row, "run_after_ms")?,
+        priority: i16::try_from(
+            row.try_get::<i64, _>("priority")
+                .map_err(|e| map_sql_err("dispatch.row.priority", &e))?,
+        )
+        .unwrap_or_default(),
+        expires_at_ms: optional_ms(row, "expires_at_ms")?,
+        max_attempts: optional_ms(row, "max_attempts")?
+            .map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
     })
+}
+
+fn optional_ms(row: &AnyRow, column: &str) -> Result<Option<u64>, BlokError> {
+    Ok(row
+        .try_get::<Option<i64>, _>(column)
+        .map_err(|e| map_sql_err("dispatch.row", &e))?
+        .map(from_i64))
 }

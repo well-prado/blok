@@ -14,6 +14,7 @@ import { Inspector } from "@/components/trace/Inspector";
 import { LogViewer } from "@/components/trace/LogViewer";
 import { RequestBuilder } from "@/components/trace/RequestBuilder";
 import { StepRail } from "@/components/trace/StepRail";
+import { SpanTree } from "@/components/trace/SpanTree";
 import { TraceGraph } from "@/components/trace/TraceGraph";
 import { useRunDetail, useSubRuns, useTraceStream } from "@/hooks/useRunDetail";
 import { useShortcut } from "@/hooks/useShortcuts";
@@ -42,7 +43,7 @@ export const Route = createFileRoute("/runs/$runId")({
 	component: RunTracePage,
 });
 
-type Mode = "step" | "graph" | "logs" | "events" | "request";
+type Mode = "step" | "graph" | "logs" | "events" | "spans" | "request";
 
 function RunTracePage() {
 	const { runId } = Route.useParams();
@@ -74,8 +75,9 @@ function RunTracePage() {
 	useShortcut("alt+2", () => setMode("graph"), { description: "Graph pane" });
 	useShortcut("alt+3", () => setMode("logs"), { description: "Logs pane" });
 	useShortcut("alt+4", () => setMode("events"), { description: "Events pane" });
+	useShortcut("alt+5", () => setMode("spans"), { description: "Spans pane" });
 	useShortcut(
-		"alt+5",
+		"alt+6",
 		() => {
 			if (data?.run.triggerType === "http") setMode("request");
 		},
@@ -241,6 +243,7 @@ function RunTracePage() {
 		{ key: "graph", label: "Graph", show: true },
 		{ key: "logs", label: "Logs", show: true },
 		{ key: "events", label: "Events", show: true },
+		{ key: "spans", label: "Spans", show: true },
 		{ key: "request", label: "Replay", show: isHttpTrigger },
 	];
 
@@ -428,6 +431,7 @@ function RunTracePage() {
 								<EventLog runId={runId} />
 							</div>
 						)}
+						{mode === "spans" && <SpanTree runId={runId} />}
 						{mode === "request" && (
 							<RequestBuilder
 								defaultMethod={triggerParts.method}

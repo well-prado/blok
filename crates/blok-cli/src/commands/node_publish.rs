@@ -85,7 +85,7 @@ pub fn cmd_node_publish(
     }
     update_index(&options.to, &entry)?;
     Ok(format!(
-        "Published {}@{version} to {}: {} file(s) in nodes/{}/{}/, listed in index.json and NODES.md.\n\
+        "Published {} version {version} to {}: {} file(s) in nodes/{}/{}/, listed in index.json and NODES.md.\n\
          Next: commit it and tag it `{}/{}@{version}`, then push; `blokctl node add {}` adds it to any app.\n",
         node.id(),
         options.to.display(),

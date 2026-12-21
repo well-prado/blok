@@ -53,15 +53,92 @@ once real apps used them:
   (`password_hash` = `!`, which no password verifies). It never decides *whether* the caller may sign
   in: the step before it does (a code, a link, a provider, a passkey). It is not a route by itself, and
   `blokctl check` users should see it only behind such a step.
-- Sign-in modes are opt-in at eject: `blokctl add block @blok/auth --with code,magic-link,api-keys,totp`
+- Sign-in modes are opt-in at eject: `blokctl add block @blok/auth --with code,magic-link,api-keys,totp,oidc,passkeys`
   (`upgrade block` keeps the features the app already has, so an upgrade adds no route; `memory`
-  refuses features). Each mode is workflows plus small block nodes that own its tables:
+  refuses features). On a block already ejected, `add block --with <feature>` adds that feature's
+  files by the same 3-way merge as `upgrade block`, keeping the adapter, the features and the edits
+  the app has, with no `--force` (auth 3.1). Each mode is workflows plus small block nodes that own its tables:
   **login by code** (`auth/request-code@1`, `auth/verify-code@1`), **magic link**
   (`auth/magic-link@1`, `auth/magic-link-verify@1`, a POST so mail scanners that prefetch links do not
   spend them), **API keys** (`auth/api-key-create@1`, `auth/api-key-verify@1`, `auth/api-key-revoke@1`:
   prefix shown, SHA-256 stored), **TOTP 2FA** (`auth/totp-enroll@1`, `auth/totp-challenge@1`; once a
   user confirms TOTP every sign-in path, `issue-session` included, needs `totpCode`, else
   `totp_required` / `invalid_totp`).
+- Auth 3.1 (BLOK-161): confirming TOTP answers ten single-use recovery codes (`xxxxx-xxxxx`, only
+  `SHA-256(userId:code)` kept in `blok_auth_recovery_codes`), which sign in once in place of
+  `totpCode`; `auth/totp-recovery-codes@1` replaces them and `auth/totp-disable@1` turns TOTP off,
+  each after a code (`POST /auth/totp/recovery-codes`, `POST /auth/totp/disable`). The secret is kept
+  encrypted at rest when the optional `totp-key` connection is bound (AES-256-GCM in
+  `crypto/encrypt@1`'s format `<kid>.<base64url>`, aad `blok-auth-totp:<userId>`, old keys in
+  `previous`; a plain secret is sealed on its next use). `GET /auth/api-keys` lists the caller's
+  keys with `db/query@1` (`queries/auth/api-keys.sql`), never their hashes.
+- OpenID Connect (auth 3.1, `--with oidc`): `GET /auth/oidc/start` (`auth/oidc-start@1`) sends the
+  browser to the provider of the `oidc` connection (`issuer`, `clientId`, `clientSecret?`,
+  `redirectUri`, `scopes?`; endpoints from discovery, or `authorizationEndpoint`, `tokenEndpoint`,
+  `jwksUri` for a provider without it) with the authorization code flow, PKCE S256, a state and a
+  nonce kept ten minutes in `blok_auth_oidc_states` (only the state's hash). `GET
+  /auth/oidc/callback` trades the code (`auth/oidc-exchange@1`, which spends the state once), checks
+  the id_token with the built-in `jwt/verify@1` (its new `jwks` input: the provider's public keys,
+  issuer and audience = `clientId`), maps it to a user (`auth/oidc-link@1`: the identity linked in
+  `blok_auth_identities`, else the user of an e-mail the provider marks verified, else a new
+  passwordless user) and ends in `auth/issue-session@1`. A redirect cannot carry a TOTP code, so
+  (auth 3.2) a user with TOTP on gets no session there: `auth/mfa-pending@1` answers a pending
+  token (five minutes, five tries, single use, bound to the user, SHA-256 kept in
+  `blok_auth_mfa_pending`), and `POST /auth/mfa/verify` (`auth/mfa-verify@1`: the token with the
+  authenticator or a recovery code; each try spends one, the token is spent before the session
+  opens) opens the session `auth/issue-session@1` opens. issue-session keeps its inputs and errors,
+  so the workflows that already call it need no new error status. Several
+  providers (auth 3.2) sit in the one `oidc` connection under a name (`google.issuer`,
+  `google.clientId`, ...; the plain fields are the default): `?provider=google` picks one, the
+  state row keeps it so the callback trades with the same one, and an unknown name answers
+  `unknown_provider`. One connection rather than one per provider, because a step binds its
+  connections statically: a request never chooses which secret a node gets.
+- Passkeys (auth 3.3, BLOK-188, `--with passkeys`, WebAuthn Level 2): `auth/passkey-register-options@1`
+  and `auth/passkey-register@1` (the signed-in user: `POST /auth/passkeys/register/options`, `POST
+  /auth/passkeys/register`), `auth/passkey-login-options@1` and `auth/passkey-verify@1` (`POST
+  /auth/passkeys/login/options`, `POST /auth/passkeys/login`), and `GET /auth/passkeys`, `DELETE
+  /auth/passkeys/:credentialId` with `db/query@1` / `db/write@1`. The relying party id and origins
+  come from `BLOK_PUBLIC_WEBAUTHN_RP_ID`, `BLOK_PUBLIC_WEBAUTHN_ORIGINS` (and
+  `BLOK_PUBLIC_WEBAUTHN_RP_NAME`), never from the request. Challenges are 32 random bytes, single
+  use, five minutes, only their SHA-256 kept (`blok_auth_webauthn_challenges`; a registration's is
+  bound to its user); a sign-in asks for no e-mail and lists no credential (discoverable
+  passkeys), so it never says whether an account exists. Attestation is `none`: the statement is
+  never trusted, only the COSE key (ES256, EdDSA, RS256 of 2048 bits or more) is kept in
+  `blok_auth_passkeys` with the sign count, which must grow (both 0 is an authenticator without a
+  counter; anything else is refused as `possible_clone`). CBOR, authenticator data and COSE are
+  parsed in `nodes/v1/auth/lib/webauthn.mjs` (part of `auth/lib@1`) on `node:crypto` alone, no
+  package. The tables come in a new migration, `blok_auth_3_3.sql`.
+  **Second factor:** a passkey sign-in ends like the OpenID Connect callback: `auth/mfa-pending@1`
+  holds a user with TOTP on at a pending token for `POST /auth/mfa/verify`, and only a user
+  without TOTP gets the session at once. A passkey whose authenticator verified the user (the UV
+  flag: PIN or biometrics) is itself two factors, but the block does not require UV: many
+  security keys have no PIN and give only user presence, which is one factor (something held), and
+  requiring UV would lock those users out. Skipping the hold only when UV is set would make the
+  second factor depend on a flag the user's device chooses, so the hold applies to every passkey
+  sign-in of a TOTP user; an app that wants passkeys alone to suffice sets
+  `requireUserVerification: true` on `auth/passkey-verify@1` and drops the `mfa` step. The hold's
+  nodes and `POST /auth/mfa/verify` are shared by the `code`, `magic-link`, `oidc` and `passkeys`
+  features (any of them brings them; `upgrade block` counts a feature installed only by a file of
+  its own).
+- Sign-in codes and magic links hold a TOTP user too (auth 3.4, BLOK-210). Until 3.3 `POST
+  /auth/code/verify` and `POST /auth/magic-link/verify` spent the code or link and then failed with
+  `totp_required` when no `totpCode` came with it, so the user had to ask for a new code. Now the
+  verify step is followed by `auth/mfa-pending@1` (which takes the verified `email` as well as a
+  `userId`; an e-mail no user has yet needs no second factor, since `auth/issue-session@1` makes
+  that user without TOTP) and the session step runs only when `${mfa.required} == false`: a TOTP
+  user gets `totpRequired: true` and a `pendingToken` for `POST /auth/mfa/verify`, every other user
+  the session at once with `totpRequired: false`. A request that already carries `totpCode` skips
+  the hold and opens the session through `auth/issue-session@1`, which checks the code as before,
+  so clients written for 3.3 keep working; `issue-session`'s contract is unchanged. Every sign-in
+  path of the block now ends the same way: a first factor, then the hold or the session.
+- `auth/oidc-exchange@1` declares properties (auth 3.4, BLOK-209): only a live sign-in's state
+  gives an output; the output carries that state's nonce and returnTo; the code goes to the
+  provider the state names, as its client. Its test file reaches outputs through the fake HTTP
+  service `blokctl test` serves from the file's `"http"` answers (ADR 0040): a token endpoint and
+  JWKS on loopback, two providers, live, spent and expired states. That a state is spent at most
+  once is a fact across calls, which a property over one call's input and output cannot state; a
+  case calls the same state twice and expects `invalid_state` the second time, and the guarded
+  `UPDATE ... WHERE used_at IS NULL` is what makes it hold under concurrent callbacks.
 - Codes, link tokens and API keys are generated and hashed inside the block nodes (codes salted with
   their row id), not by `otp/code@1` / `url/sign@1`, so the modes need no extra key connection and
   single use is a guarded `UPDATE` with `expect`. Workflows still compose `limit/check@1` (per e-mail
@@ -70,8 +147,8 @@ once real apps used them:
 - Delivery: the block ejects internal workflows `workflows/auth/deliver-code@1` and `deliver-link@1`
   that render `templates/auth/*.txt`; the app adds the step that sends the message (e-mail, SMS) with
   the provider it uses. In dev the code shows in the step journal.
-- OAuth/OIDC (needs the `identity/*` interfaces of BLOK-73) and passkeys (WebAuthn attestation
-  parsing) are follow-ups; both end in `auth/issue-session@1`, so they add workflows, not token code.
+- OpenID Connect, passkeys, sign-in codes and magic links all end in `auth/issue-session@1`
+  (behind `auth/mfa-pending@1`), so they add workflows, not token code.
 - Upgrade from 2.x keeps every user and refresh token: the new migration only adds tables and the
   2.x tables are created `IF NOT EXISTS`.
 
@@ -93,10 +170,13 @@ once real apps used them:
 - `ledger/hold@1` reserves an amount against the available balance (balance minus open holds),
   `ledger/release@1` releases or captures it (capture posts a transaction), `ledger/balance@1` reads
   balance and available at an instant, `ledger/entries@1` pages a statement.
-- Contracts declare ADR 0040 properties, tested with `blokctl test --properties`. The generator
-  cannot yet build balanced lines in one currency, so on `ledger/post@1` they mostly prove refusals;
-  the balanced cases are in its test file.
-- Expired holds stay `open` in the table and are ignored when reading; there is no sweep.
+- Contracts declare ADR 0040 properties, tested with `blokctl test --properties`. `ledger/post@1`'s
+  test file sets `"balance": { "list": "entries", "amount": "amount", "by": "currency" }`, so four
+  generated postings in five add up to zero per currency and its properties hold on postings, not
+  only on refusals (ledger 1.1.0, BLOK-164).
+- Expired holds are ignored when reading; the cron workflow `workflows/ledger/expire-holds@1`
+  (every 5 minutes, `db/write@1` on `queries/ledger/expire-holds.sql`) releases them, guarded by
+  `status = 'open'` so a release or capture racing with it wins cleanly (ledger 1.1.0).
 
 ### 4. `@blok/audit` and `@blok/flags`
 
@@ -105,9 +185,14 @@ once real apps used them:
   one), `audit/query@1`. Generalised from HybridPay's ledger chain without payment rules. Shared code
   is the module `audit/chain@1` under `lib/audit/`. An append takes the next `seq` with a guarded
   insert and retries on the new head (then `append_conflict`, retryable); the same `ctx.stepKey`
-  writes once. Seals stay in the database for now: someone who can rewrite both tables can rewrite the
-  chain, so shipping seals out (object store, `http/request@1`) is a follow-up, as is `REVOKE UPDATE,
-  DELETE` on Postgres.
+  writes once. Someone who can rewrite both tables can rewrite the chain, so audit 1.1.0 (BLOK-163)
+  sends seals out: `--with ship` ejects `audit/ship@1` and a cron workflow that POST each seal to an
+  HTTP store (`Idempotency-Key: blok-audit:<stream>:<seq>`) or PUT it to an S3 bucket (Signature V4,
+  Object Lock COMPLIANCE for `retainDays`) from the `seal-store` connection, recording `sent_at` and
+  sending a refused one again; `audit/verify@1` takes the copies back as anchors. On Postgres the
+  migration `blok_audit_append_only.postgres.sql` revokes `UPDATE, DELETE, TRUNCATE` on
+  `blok_audit_events` from `PUBLIC` and the app's own role (a superuser bypasses it: run the app as a
+  role of its own).
 - `@blok/flags`: flags in the project database; `flags/evaluate@1` answers per subject with rules and a
   stable percentage (`sha256(flag + ":" + subject)` mod 10000, rollout kept in hundredths of a percent),
   `flags/set@1`, `flags/list@1`. An unknown flag fails `not_found` unless the step passes `fallback`.
