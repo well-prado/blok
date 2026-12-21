@@ -42,12 +42,25 @@ jobs:
           df -h /
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      # `blokctl deps lock` resolves the test app's packages on the runner: Go, Rust, C# (.NET SDK
+      # `blokctl deps lock` resolves the test app's packages on the runner: Go, Rust, Elixir, C# (.NET SDK
       # installed again after the disk cleanup), Dart and Swift (the runner image's own).
       - uses: actions/setup-go@v5
         with:
           go-version: stable
           cache: false
+      # ... and its Ruby gems (Bundler) and PHP packages (Composer).
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          coverage: none
+          tools: composer
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "28"
+          elixir-version: "1.19"
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'

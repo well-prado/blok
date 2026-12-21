@@ -345,8 +345,9 @@ impl ImagePlan {
         self.has(PolyLang::Java) || self.has(PolyLang::Kotlin)
     }
 
-    /// Languages whose worker is compiled, each in a build stage of its own (all but Ruby, PHP
-    /// and Elixir, which run their handlers straight from the project).
+    /// Languages whose worker is built, each in a build stage of its own (all but Ruby and PHP,
+    /// which run their handlers straight from the project; Elixir's stage installs its Hex
+    /// packages).
     fn compiled(&self) -> impl Iterator<Item = PolyLang> + '_ {
         self.langs
             .iter()
@@ -370,6 +371,10 @@ const KOTLINC_SETUP: &str = "ARG KOTLIN_VERSION\n\
     \t&& unzip -q /tmp/kotlinc.zip -d /opt && rm /tmp/kotlinc.zip\n\
     ENV PATH=/opt/kotlinc/bin:$PATH\n";
 
+/// The Elixir build stage installs the Hex packages its handlers declare (none: it builds nothing).
+const ELIXIR_SETUP: &str = "RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates elixir \\\n\
+    \t&& rm -rf /var/lib/apt/lists/*\n";
+
 const JDK_ARG: &str = "ARG JDK_IMAGE=eclipse-temurin:21-jdk";
 
 const fn toolchain(lang: PolyLang) -> Toolchain {
@@ -389,9 +394,30 @@ const fn toolchain(lang: PolyLang) -> Toolchain {
             "",
         ),
         PolyLang::Dart => (&["ARG DART_IMAGE=dart:3"], "${DART_IMAGE}", ""),
-        PolyLang::Ruby | PolyLang::Php | PolyLang::Elixir => (&[], "", ""),
+        // The final image's own base and Elixir: Mix.install keys a build by Elixir and ERTS
+        // versions, so packages compiled here load there (ADR 0042).
+        PolyLang::Elixir => (&[], BASE_IMAGE, ELIXIR_SETUP),
+        // Ruby and PHP install the packages their handlers declare (ADR 0042) in a stage with the
+        // final image's own interpreter; the stage builds nothing when they declare none.
+        PolyLang::Ruby | PolyLang::Php => (&[], BASE_IMAGE, deps_setup(lang)),
     };
     Toolchain { args, image, setup }
+}
+
+/// Setup of the Ruby and PHP package stages: the final image's own interpreter (Debian's), plus
+/// what installs gems with native extensions, or Composer from its official image.
+const fn deps_setup(lang: PolyLang) -> &'static str {
+    match lang {
+        PolyLang::Ruby => {
+            "RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates ruby ruby-dev ruby-bundler build-essential \\\n\
+             \t&& rm -rf /var/lib/apt/lists/*\n"
+        }
+        _ => {
+            "RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates php-cli unzip git \\\n\
+             \t&& rm -rf /var/lib/apt/lists/*\n\
+             COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer\n"
+        }
+    }
 }
 
 /// The C# build stage (SDK) and run-time stage (runtime only) share one .NET version, so the
@@ -447,9 +473,10 @@ fn render_build_stages(plan: &ImagePlan) -> String {
 /// The packages of a language with locks (ADR 0042), downloaded from `locks/<lang>/` alone
 /// before the project is copied, so a change to the code reuses this layer. `blok.json` is always
 /// there, so the `COPY` never fails on a project without `locks/`; the stage's `blokctl build`
-/// then installs from the same cache.
+/// then installs from the same cache. Nothing for a backend with no `docker_install` (the JVM:
+/// the stage's `blokctl build` fetches the locked jars itself).
 fn packages_layer(lang: PolyLang) -> String {
-    let Some(backend) = deps::backend(lang) else {
+    let Some(backend) = deps::backend(lang).filter(|b| !b.docker_install().is_empty()) else {
         return String::new();
     };
     let slug = deps::locks_slug(lang);
@@ -1003,8 +1030,9 @@ mod tests {
     }
 
     /// The final stage's package install line.
+    /// The Debian packages of the final stage (a build stage may install its own).
     fn packages(dockerfile: &str) -> &str {
-        let line = dockerfile
+        let line = final_stage(dockerfile)
             .lines()
             .find(|l| l.starts_with("RUN apt-get update") && l.contains("ca-certificates"))
             .unwrap();
@@ -1020,7 +1048,7 @@ mod tests {
     }
 
     fn final_stage(dockerfile: &str) -> &str {
-        &dockerfile[dockerfile.find("FROM debian:trixie-slim").unwrap()..]
+        &dockerfile[dockerfile.find("FROM debian:trixie-slim\n").unwrap()..]
     }
 
     #[test]
@@ -1044,7 +1072,7 @@ mod tests {
     fn a_page_app_client_is_built_in_a_stage_and_copied_into_public() {
         let df = render_dockerfile(&runtimes(&[]), "blokctl:test", true);
         let stage = df.find("FROM oven/bun:1 AS client").unwrap();
-        let base = df.find(&format!("FROM {BASE_IMAGE}")).unwrap();
+        let base = df.find(&format!("FROM {BASE_IMAGE}\n")).unwrap();
         let copy = df
             .find("COPY --from=client /app/public/ /app/public/")
             .unwrap();
@@ -1128,9 +1156,10 @@ mod tests {
                 "{build}"
             );
         }
+        let ruby = stage(&df, "build-ruby");
         assert!(
-            !df.contains("build-ruby"),
-            "Ruby runs its handlers from source"
+            df.contains("FROM debian:trixie-slim AS build-ruby\n") && ruby.contains("ruby-dev"),
+            "Ruby gems build against the final image's Ruby: {df}"
         );
         assert_eq!(
             packages(&df),
@@ -1167,14 +1196,40 @@ mod tests {
     }
 
     #[test]
-    fn scripted_languages_install_their_interpreter_and_build_nothing() {
+    fn scripted_languages_install_their_interpreter_and_only_packages_build() {
         let df = dockerfile(&["runtime.ruby", "runtime.php", "runtime.elixir"]);
         assert_eq!(
             packages(&df),
             "ca-certificates curl unzip ruby php-cli elixir"
         );
-        assert!(!df.contains(" AS build-"), "{df}");
-        assert!(!df.contains("/blok-dist"), "{df}");
+        assert!(
+            stage(&df, "build-php").contains("COPY --from=composer:2 /usr/bin/composer"),
+            "{df}"
+        );
+        for lang in ["ruby", "php", "elixir"] {
+            assert!(df.contains(&format!(
+                "RUN blokctl build --lang {lang} --out /blok-dist\n"
+            )));
+        }
+        let runtime = final_stage(&df);
+        assert!(
+            !runtime.contains("ruby-dev") && !runtime.contains("composer"),
+            "no compiler or package manager in the final image: {runtime}"
+        );
+    }
+
+    #[test]
+    fn elixir_installs_its_packages_on_the_final_images_base() {
+        let df = dockerfile(&["runtime.elixir"]);
+        let build = stage(&df, "build-elixir");
+        assert!(
+            df.contains("FROM debian:trixie-slim AS build-elixir\n"),
+            "{df}"
+        );
+        assert!(build.contains("install -y --no-install-recommends ca-certificates elixir"));
+        assert!(build.contains("RUN blokctl build --lang elixir --out /blok-dist"));
+        assert!(final_stage(&df).contains("COPY --from=build-elixir /blok-dist/ /app/"));
+        assert_eq!(packages(&df), "ca-certificates curl unzip elixir");
     }
 
     #[test]
@@ -1248,7 +1303,10 @@ mod tests {
             .with_runtime("runtime.go", sidecar)
             .with_runtime("runtime.java", port_only);
         let df = render_dockerfile(&cfg, "blokctl:test", false);
-        assert!(!df.contains(" AS build-"), "{df}");
+        assert!(
+            !df.contains("AS build-go") && !df.contains("AS build-java"),
+            "{df}"
+        );
         assert_eq!(packages(&df), "ca-certificates curl unzip ruby");
     }
 
@@ -1265,8 +1323,8 @@ mod tests {
                 assert!(stage(&df, &name).contains(&expected), "{name}");
             }
         }
-        assert_eq!(df.matches(" AS build-").count(), 7);
-        assert_eq!(df.matches("FROM debian:trixie-slim").count(), 1);
+        assert_eq!(df.matches(" AS build-").count(), 10);
+        assert_eq!(df.matches("FROM debian:trixie-slim\n").count(), 1);
         assert_eq!(
             packages(&df),
             "ca-certificates curl unzip ruby php-cli elixir openjdk-21-jre-headless"

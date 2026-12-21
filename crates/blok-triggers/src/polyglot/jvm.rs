@@ -9,6 +9,8 @@ use std::path::Path;
 use blok_domain::BlokError;
 
 use super::build::{self, Job, Step, Tree, path_str, read_handler};
+use super::deps::Plan;
+use super::deps::jvm::{self as jvm_deps, JARS_LOCK, Jar};
 use super::{PolyHandler, PolyLang, set_package, tool, types};
 use crate::local_worker::WorkerLaunch;
 
@@ -31,16 +33,19 @@ pub(super) async fn java(
     let lang = PolyLang::Java;
     let mut tree = Tree::default();
     let mut registry = String::new();
-    let mut javac_args: Vec<String> = [
-        "-encoding",
-        "UTF-8",
-        "--release",
-        JAVA_RELEASE,
-        "-d",
-        "classes",
-    ]
-    .map(String::from)
-    .to_vec();
+    let jars = locked_jars(lang, build_dir, handlers, &mut tree).await?;
+    let mut javac_args = compile_classpath(&jars);
+    javac_args.extend(
+        [
+            "-encoding",
+            "UTF-8",
+            "--release",
+            JAVA_RELEASE,
+            "-d",
+            "classes",
+        ]
+        .map(String::from),
+    );
     javac_args.push("BlokWorker.java".to_owned());
     javac_args.extend(JVM_BLOK.map(|(path, _)| path.to_owned()));
     for (i, handler) in handlers.iter().enumerate() {
@@ -62,7 +67,7 @@ pub(super) async fn java(
     let steps = [Step::new(tool("javac"), javac_args)];
     job.ensure(&tree, handlers, &steps).await?;
     build::prune_generations(build_dir, &gen_dir);
-    jvm_launch(&job, &job.path("classes")?)
+    jvm_launch(&job, &[job.path("classes")?], &jars)
 }
 
 /// Adds handler `i` to the tree with its generated types and entry (`h<i>.BlokEntry`, which runs
@@ -116,6 +121,7 @@ pub(super) async fn kotlin(
     let lang = PolyLang::Kotlin;
     let mut tree = Tree::default();
     let mut registry = String::new();
+    let jars = locked_jars(lang, build_dir, handlers, &mut tree).await?;
     for (i, handler) in handlers.iter().enumerate() {
         let source = read_handler(handler)?;
         if let Some(types) = types::for_build(handler, &source) {
@@ -139,19 +145,21 @@ pub(super) async fn kotlin(
         clean: &["src", "classes"],
         artifact: gen_dir.join("classes/BlokWorker.class"),
     };
+    // The `blok` sources are read for the handlers' references; javac compiles them.
+    let mut kotlinc_args = compile_classpath(&jars);
+    kotlinc_args.extend(
+        [
+            "src",
+            "lib",
+            "-include-runtime",
+            "-nowarn",
+            "-d",
+            "handlers.jar",
+        ]
+        .map(String::from),
+    );
     let steps = [
-        Step::new(
-            tool("kotlinc"),
-            // The `blok` sources are read for the handlers' references; javac compiles them.
-            [
-                "src",
-                "lib",
-                "-include-runtime",
-                "-nowarn",
-                "-d",
-                "handlers.jar",
-            ],
-        ),
+        Step::new(tool("kotlinc"), kotlinc_args),
         Step::new(
             tool("javac"),
             [
@@ -169,8 +177,42 @@ pub(super) async fn kotlin(
     ];
     job.ensure(&tree, handlers, &steps).await?;
     build::prune_generations(build_dir, &gen_dir);
-    let classpath = format!("{}:{}", job.path("classes")?, job.path("handlers.jar")?);
-    jvm_launch(&job, &classpath)
+    let own = [job.path("classes")?, job.path("handlers.jar")?];
+    jvm_launch(&job, &own, &jars)
+}
+
+/// The jars of the project's `locks/jvm/jars.lock` (ADR 0042), empty when the handlers declare no
+/// packages. The lock enters the tree, so a relock gives a new generation; `Job::ensure` installs
+/// the jars into its `deps/` (`deps::Plan::apply`).
+async fn locked_jars(
+    lang: PolyLang,
+    build_dir: &Path,
+    handlers: &[&PolyHandler],
+    tree: &mut Tree,
+) -> Result<Vec<Jar>, BlokError> {
+    let Some(plan) = Plan::for_build(lang, build_dir, handlers).await? else {
+        return Ok(Vec::new());
+    };
+    let path = plan.locks().join(JARS_LOCK);
+    let text = std::fs::read_to_string(&path).map_err(|e| {
+        build::error(
+            lang,
+            "deps_not_locked",
+            format!("read {}: {e}", path.display()),
+        )
+    })?;
+    let jars = jvm_deps::parse_lock(&text)
+        .map_err(|e| build::error(lang, "node_build_failed", format!("locks/jvm/{e}")))?;
+    tree.file(JARS_LOCK, text);
+    Ok(jars)
+}
+
+/// `-cp deps/a.jar:deps/b.jar` for javac and kotlinc, nothing without locked jars.
+fn compile_classpath(jars: &[Jar]) -> Vec<String> {
+    if jars.is_empty() {
+        return Vec::new();
+    }
+    vec!["-cp".to_owned(), jvm_deps::classpath(jars).join(":")]
 }
 
 /// The bootstrap, the `blok` package and the registry, the same for Java and Kotlin.
@@ -182,14 +224,19 @@ fn jvm_files(tree: &mut Tree, registry: String) {
     tree.file("registry.tsv", registry);
 }
 
-fn jvm_launch(job: &Job<'_>, classpath: &str) -> Result<WorkerLaunch, BlokError> {
+fn jvm_launch(job: &Job<'_>, own: &[String], jars: &[Jar]) -> Result<WorkerLaunch, BlokError> {
+    let mut entries = own.to_vec();
+    for rel in jvm_deps::classpath(jars) {
+        entries.push(job.path(&rel)?);
+    }
+    let classpath = entries.join(":");
     Ok(WorkerLaunch::new(
         job.lang.runtime_id(),
         tool("java"),
         [
             "-XX:+UseSerialGC".to_owned(),
             "-cp".to_owned(),
-            classpath.to_owned(),
+            classpath,
             "BlokWorker".to_owned(),
             job.path("registry.tsv")?,
         ],
