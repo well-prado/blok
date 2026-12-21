@@ -364,12 +364,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "blok-agent"
+version = "3.0.0-beta.11"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "blok-cloud-core",
+ "chrono",
+ "clap",
+ "futures",
+ "hyper",
+ "hyper-util",
+ "nix",
+ "rcgen",
+ "reqwest",
+ "ring",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "tower 0.4.13",
+ "tracing",
+]
+
+[[package]]
 name = "blok-cli"
 version = "3.0.0-beta.11"
 dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
+ "blok-agent",
  "blok-domain",
  "blok-engine",
  "blok-http",
@@ -404,6 +435,15 @@ dependencies = [
  "tokio-stream",
  "tonic",
  "tower 0.4.13",
+]
+
+[[package]]
+name = "blok-cloud-core"
+version = "3.0.0-beta.11"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3573,6 +3613,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "futures-core",
+ "futures-util",
  "http",
  "http-body",
  "http-body-util",
@@ -3592,12 +3633,14 @@ dependencies = [
  "sync_wrapper",
  "tokio",
  "tokio-rustls",
+ "tokio-util",
  "tower 0.5.3",
  "tower-http",
  "tower-service",
  "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wasm-streams",
  "web-sys",
  "webpki-roots",
 ]
@@ -3675,6 +3718,7 @@ version = "0.23.48"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "86c8de8f13bac4bb046743409c751e2343621c0293a805c143ede57c5c95c3f8"
 dependencies = [
+ "log",
  "once_cell",
  "ring",
  "rustls-pki-types",
@@ -4935,6 +4979,19 @@ dependencies = [
  "indexmap 2.14.2",
  "wasm-encoder 0.254.2",
  "wasmparser 0.254.2",
+]
+
+[[package]]
+name = "wasm-streams"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "15053d8d85c7eccdbefef60f06769760a563c7f0a9d6902a13d35c7800b0ad65"
+dependencies = [
+ "futures-util",
+ "js-sys",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

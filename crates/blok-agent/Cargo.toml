@@ -1,0 +1,39 @@
+[package]
+name = "blok-agent"
+description = "`blokctl agent`: the BLOK Cloud host agent. Keeps the HostConfig ledger, reconciles instances (Podman Quadlet or local processes), drives the edge, WireGuard and nftables, sends the heartbeat and serves the mTLS peer API."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+blok-cloud-core.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+base64.workspace = true
+chrono.workspace = true
+clap.workspace = true
+futures.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+nix.workspace = true
+rcgen.workspace = true
+reqwest = { workspace = true, features = ["stream"] }
+ring.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "net"] }
+tokio-rustls.workspace = true
+tokio-util = { version = "0.7", features = ["io"] }
+tower.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+rcgen = { workspace = true, features = ["x509-parser"] }

@@ -375,6 +375,16 @@ impl Api {
         Ok(api)
     }
 
+    /// A session on the panel at `url` from the API token `api_token` (exchanged at
+    /// `POST /v1/tokens/exchange`), whatever the saved session says: `cloud bootstrap` talks to
+    /// the control plane it just started on loopback.
+    pub async fn with_token(url: &str, api_token: &str) -> Result<Self, BlokError> {
+        let http = http_client()?;
+        let url = url.trim_end_matches('/');
+        let session = exchange_token(&http, url, api_token).await?;
+        Ok(Self { http, session })
+    }
+
     async fn fresh(&mut self) -> Result<(), BlokError> {
         if self.session.expires_at > now_secs() + REFRESH_MARGIN_SECS {
             return Ok(());
@@ -435,10 +445,6 @@ impl Api {
             .await
     }
 
-    pub async fn delete(&mut self, path: &str, what: &str) -> Result<Value, BlokError> {
-        self.send(reqwest::Method::DELETE, path, None, what).await
-    }
-
     pub async fn patch(
         &mut self,
         path: &str,
@@ -447,6 +453,10 @@ impl Api {
     ) -> Result<Value, BlokError> {
         self.send(reqwest::Method::PATCH, path, Some(body), what)
             .await
+    }
+
+    pub async fn delete(&mut self, path: &str, what: &str) -> Result<Value, BlokError> {
+        self.send(reqwest::Method::DELETE, path, None, what).await
     }
 
     /// A DELETE that carries a body (`{ confirm_name }`).

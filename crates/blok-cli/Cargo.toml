@@ -18,6 +18,7 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
+blok-agent.workspace = true
 blok-domain.workspace = true
 blok-engine.workspace = true
 blok-http.workspace = true

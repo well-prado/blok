@@ -83,6 +83,9 @@ Options every command takes:
   - [`blokctl deps ls`](#blokctl-deps-ls): List the packages per language, the nodes that use them and whether the lock is current
 - [`blokctl deploy`](#blokctl-deploy): Generate serverless scale-to-zero deployment files (`keda`, `cloudrun`, `fly`, `aws-lambda`, `azure`)
   - [`blokctl deploy init`](#blokctl-deploy-init): Generate a minimal runtime-aware `Dockerfile` and scale-to-zero serverless manifests
+- [`blokctl agent`](#blokctl-agent): BLOK Cloud host agent (`agent enroll` with the token on stdin, `agent run`): keeps this machine's config and runs its instances, edge and mesh
+  - [`blokctl agent enroll`](#blokctl-agent-enroll): Enroll this host with the control plane. Reads the one-time enrollment token (`bke_…`) from stdin
+  - [`blokctl agent run`](#blokctl-agent-run): Run the agent: heartbeat, ledger, reconciler, edge, mesh and the mTLS peer API
 - [`blokctl cloud`](#blokctl-cloud): BLOK Cloud: deploy this project to a live URL. Signed in (`blokctl cloud login`), the panel builds and releases it under your account; else (or with `--direct`) it uses `az login` and the install profile `~/.blokcloud/<BLOK_CLOUD_PROFILE>.secret.json`
   - [`blokctl cloud deploy`](#blokctl-cloud-deploy): Build the image in ACR, give the app its database, and create or update its container app
   - [`blokctl cloud login`](#blokctl-cloud-login): Sign the CLI in to a BLOK Cloud panel (opens the browser to approve a code, like `vercel login`); deploys then go through your account
@@ -94,6 +97,13 @@ Options every command takes:
     - [`blokctl cloud domains add`](#blokctl-cloud-domains-add): Add a domain (`app.example.com`, or an apex such as `example.com`) and print its DNS records
     - [`blokctl cloud domains verify`](#blokctl-cloud-domains-verify): Check the domain's DNS records now (the panel also checks them every few minutes)
     - [`blokctl cloud domains rm`](#blokctl-cloud-domains-rm): Remove the domain from the app and delete its certificate
+  - [`blokctl cloud hosts`](#blokctl-cloud-hosts): Machines you own that run BLOK apps (the `hosts` provider): `add` has the control plane install Podman, `WireGuard`, nftables, Caddy and `blokctl agent` over SSH; `ls`, `drain`, `rm`. Needs `blokctl cloud login` (or `BLOK_CLOUD_TOKEN`)
+    - [`blokctl cloud hosts add`](#blokctl-cloud-hosts-add): Add a host: the control plane pins its SSH host key and installs it
+    - [`blokctl cloud hosts ls`](#blokctl-cloud-hosts-ls): List the hosts and their state
+    - [`blokctl cloud hosts drain`](#blokctl-cloud-hosts-drain): Stop placing instances on the host and move its instances away
+    - [`blokctl cloud hosts rm`](#blokctl-cloud-hosts-rm): Remove the host (revokes its agent)
+  - [`blokctl cloud scale`](#blokctl-cloud-scale): Instance bounds of an app on hosts: the control plane adds an instance when the mean requests in flight per instance passes the target by 20 %, removes one below half of it
+  - [`blokctl cloud bootstrap`](#blokctl-cloud-bootstrap): BLOK Cloud hosting itself (CLOUD-56): runs the control-plane folder locally on `--db`, installs the first host through it, deploys the control plane there from `--image`, waits until it is healthy, then stops the local one (the host resumes its runs)
   - [`blokctl cloud verify`](#blokctl-cloud-verify): Check that this folder is a BLOK app, the only kind BLOK Cloud deploys: blok.json names its BLOK 3 release (`"blok": "3.x.y"`), the app and a runtime; it serves a workflow; and its own Dockerfile, if any, builds on the BLOK base image and starts `blokctl serve` (ADR 0039)
   - [`blokctl cloud ls`](#blokctl-cloud-ls): List your projects (production; `cloud env ls` lists a project's environments)
   - [`blokctl cloud deploys`](#blokctl-cloud-deploys): List a project's last 100 deploys, newest first
@@ -991,6 +1001,51 @@ blokctl deploy init [OPTIONS]
 | `--base-image <BASE_IMAGE>` | Base `blokctl` binary image (defaults to `ghcr.io/well-prado/blokctl:<this blokctl's version>`) |
 | `--domain <DOMAIN>` | Public host domain for KEDA `HTTPScaledObject` routing. |
 
+## blokctl agent
+
+BLOK Cloud host agent (`agent enroll` with the token on stdin, `agent run`): keeps this machine's config and runs its instances, edge and mesh
+
+```text
+blokctl agent [OPTIONS] <COMMAND>
+```
+
+## blokctl agent enroll
+
+Enroll this host with the control plane. Reads the one-time enrollment token (`bke_…`) from stdin
+
+```text
+blokctl agent enroll [OPTIONS] --control <CONTROL>
+```
+
+| Argument | Description |
+| --- | --- |
+| `--control <CONTROL>` | The control plane's URL (`https://cloud.example.com`) Required. |
+| `--data <DATA>` | The agent's data folder (identity, token, keys, ledger) Default: `/var/lib/blok-agent`. |
+
+## blokctl agent run
+
+Run the agent: heartbeat, ledger, reconciler, edge, mesh and the mTLS peer API
+
+```text
+blokctl agent run [OPTIONS]
+```
+
+| Argument | Description |
+| --- | --- |
+| `--control <CONTROL>` | The control plane's URL (default: the one enrollment stored) |
+| `--data <DATA>` | The agent's data folder. Default: `/var/lib/blok-agent`. |
+| `--run-dir <RUN_DIR>` | Where env files and certificates go (tmpfs) Default: `/run/blok-agent`. |
+| `--runtime <RUNTIME>` | Where instances run. One of: `podman`, `process`. Default: `podman`. |
+| `--exec <EXEC>` | The command of `--runtime process`, split on spaces; `{port}`, `{id}`, `{app}`, `{release}`, `{image}`, `{bind}` are replaced. Default: `blokctl serve --port {port}`. |
+| `--edge <EDGE>` | The edge to drive. One of: `caddy`, `file`. Default: `caddy`. |
+| `--caddy-admin <CADDY_ADMIN>` | Caddy's admin API. Default: `http://127.0.0.1:2019`. |
+| `--edge-file <EDGE_FILE>` | The file `--edge file` writes (default `<run-dir>/edge.json`) |
+| `--no-mesh` | Leave `WireGuard` and `nftables` alone (a single host, or tests) |
+| `--drain-seconds <DRAIN_SECONDS>` | Seconds a draining instance keeps running before SIGTERM. Default: `30`. |
+| `--reconcile-seconds <RECONCILE_SECONDS>` | Seconds between reconciler passes. Default: `5`. |
+| `--bind <BIND>` | The address instances listen on (default: the mesh address) |
+| `--no-peer` | Do not serve the mTLS peer API. |
+
 ## blokctl cloud
 
 BLOK Cloud: deploy this project to a live URL. Signed in (`blokctl cloud login`), the panel builds and releases it under your account; else (or with `--direct`) it uses `az login` and the install profile `~/.blokcloud/<BLOK_CLOUD_PROFILE>.secret.json`
@@ -1111,6 +1166,106 @@ blokctl cloud domains rm [OPTIONS] <HOST>
 | Argument | Description |
 | --- | --- |
 | `<HOST>` |  |
+
+## blokctl cloud hosts
+
+Machines you own that run BLOK apps (the `hosts` provider): `add` has the control plane install Podman, `WireGuard`, nftables, Caddy and `blokctl agent` over SSH; `ls`, `drain`, `rm`. Needs `blokctl cloud login` (or `BLOK_CLOUD_TOKEN`)
+
+```text
+blokctl cloud hosts [OPTIONS] <COMMAND>
+```
+
+## blokctl cloud hosts add
+
+Add a host: the control plane pins its SSH host key and installs it
+
+```text
+blokctl cloud hosts add [OPTIONS] --address <ADDRESS> <NAME>
+```
+
+| Argument | Description |
+| --- | --- |
+| `<NAME>` |  |
+| `--address <ADDRESS>` | Its public IP address (or DNS name) Required. |
+| `--ssh-user <SSH_USER>` | Default: `root`. |
+| `--ssh-port <SSH_PORT>` | Default: `22`. |
+| `--ssh-key <SSH_KEY>` | The SSH private key that reaches it (default `~/.ssh/id_ed25519` when present) |
+| `--roles <ROLES>` | `edge`, `worker`, `builder`, comma separated (default: all three) |
+| `--team <TEAM>` | The team that owns it. |
+| `--json` |  |
+
+## blokctl cloud hosts ls
+
+List the hosts and their state
+
+```text
+blokctl cloud hosts ls [OPTIONS]
+```
+
+| Argument | Description |
+| --- | --- |
+| `--json` |  |
+
+## blokctl cloud hosts drain
+
+Stop placing instances on the host and move its instances away
+
+```text
+blokctl cloud hosts drain [OPTIONS] <ID>
+```
+
+| Argument | Description |
+| --- | --- |
+| `<ID>` |  |
+| `--json` |  |
+
+## blokctl cloud hosts rm
+
+Remove the host (revokes its agent)
+
+```text
+blokctl cloud hosts rm [OPTIONS] <ID>
+```
+
+| Argument | Description |
+| --- | --- |
+| `<ID>` |  |
+| `--json` |  |
+
+## blokctl cloud scale
+
+Instance bounds of an app on hosts: the control plane adds an instance when the mean requests in flight per instance passes the target by 20 %, removes one below half of it
+
+```text
+blokctl cloud scale [OPTIONS] --min <MIN> --max <MAX> <APP>
+```
+
+| Argument | Description |
+| --- | --- |
+| `<APP>` | The hosts app's name. |
+| `--min <MIN>` | Required. |
+| `--max <MAX>` | Required. |
+| `--target-inflight <TARGET_INFLIGHT>` | Requests in flight per instance to aim at (the control plane's default is 20) |
+| `--json` |  |
+
+## blokctl cloud bootstrap
+
+BLOK Cloud hosting itself (CLOUD-56): runs the control-plane folder locally on `--db`, installs the first host through it, deploys the control plane there from `--image`, waits until it is healthy, then stops the local one (the host resumes its runs)
+
+```text
+blokctl cloud bootstrap [OPTIONS] --host <HOST> --ssh-key <SSH_KEY> --control-plane <CONTROL_PLANE>
+```
+
+| Argument | Description |
+| --- | --- |
+| `--db <DB>` | The control plane's Postgres database (else `DATABASE_URL`) |
+| `--host <HOST>` | The first host, `user@address` (user `root` when left out) Required. |
+| `--ssh-port <SSH_PORT>` | Default: `22`. |
+| `--ssh-key <SSH_KEY>` | The SSH private key that reaches the host. Required. |
+| `--control-plane <CONTROL_PLANE>` | The control-plane folder (well-prado/blok-cloud `control-plane/`) Required. |
+| `--image <IMAGE>` | The control plane's image. Default: `ghcr.io/well-prado/blok-cloud:latest`. |
+| `--token <TOKEN>` | An operator API token (`bkc_...`) valid on that database (else `BLOK_CLOUD_TOKEN`) |
+| `--app <APP>` | The name of the hosts app the control plane becomes. Default: `blok-cloud`. |
 
 ## blokctl cloud verify
 
