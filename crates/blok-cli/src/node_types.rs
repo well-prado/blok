@@ -66,6 +66,7 @@ pub(crate) fn write_polyglot_types(
     if root.exists() {
         std::fs::remove_dir_all(&root).map_err(|e| cli_io("clean .blok/types", &e))?;
     }
+    let rows = crate::commands::query_types::query_rows(project_dir);
     for (id, contract_path) in &loaded.contract_paths {
         let (Some((lang, _)), Some(contract)) = (
             discover_poly_handler(contract_path),
@@ -74,7 +75,11 @@ pub(crate) fn write_polyglot_types(
             continue;
         };
         let dir = root.join(lang.slug()).join(types_dir_name(id));
-        for (name, text) in type_files(lang, &NodeTypes::of(contract), None) {
+        for (name, text) in type_files(
+            lang,
+            &NodeTypes::of(contract).with_rows(contract, &rows),
+            None,
+        ) {
             std::fs::create_dir_all(&dir).map_err(|e| cli_io("mkdir .blok/types", &e))?;
             std::fs::write(dir.join(name), text).map_err(|e| cli_io("write .blok/types", &e))?;
         }

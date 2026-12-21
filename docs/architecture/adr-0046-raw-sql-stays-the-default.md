@@ -87,6 +87,10 @@ What BLOK is matters here:
 - Checked on HybridPay's gateway (357 workflows, Postgres migrations, `--db`): passes, 303 query
   columns typed. Without `--db` its Postgres-only migrations do not apply on SQLite: check notes it
   and leaves rows untyped.
-- Not yet: row types for the compiled languages' handlers (their types are built beside the
-  handler from the contract alone, with no database at build time): BLOK-215.
+- Compiled languages (BLOK-215): `check` also writes `.blok/queries.json`, each query's row as a
+  JSON schema (every column required, a nullable one `[type, "null"]`); committed, it lets a build
+  with no database type rows. A Go, Java, Kotlin, C#, Swift or Dart node whose `effects` name `db`
+  or `db.read` gets a row type per query next to `Input`/`Output` (`OrdersGetRow`, nullable columns
+  optional; Go `DecodeRows[T]`), so reading a column the query does not return fails the build.
+  PHP, Ruby and Elixir doc types do not carry rows yet.
 

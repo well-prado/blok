@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use super::{Def, Model, Prop, Ty, header, idents, pascal, quoted};
 
 /// The names the types file declares: a handler that declares one itself gets no types file.
-const NAMES: [&str; 7] = [
+const NAMES: [&str; 8] = [
     "Input",
     "Output",
     "Connections",
@@ -15,6 +15,7 @@ const NAMES: [&str; 7] = [
     "Fail",
     "DecodeInput",
     "DecodeConnections",
+    "DecodeRows",
 ];
 
 pub(in crate::polyglot) fn types(model: &Model, package: Option<&str>) -> String {
@@ -29,6 +30,9 @@ pub(in crate::polyglot) fn types(model: &Model, package: Option<&str>) -> String
     }
     write_connections(&mut out, model);
     write_errors(&mut out, model);
+    if !model.rows.is_empty() {
+        out.push_str("// DecodeRows reads the rows of blok.Sql as a query's row type (OrdersGetRow for\n// queries/orders/get.sql).\nfunc DecodeRows[T any](rows []map[string]any) ([]T, error) {\n\tvar v []T\n\terr := blokDecode(rows, &v)\n\treturn v, err\n}\n\n");
+    }
     out.push_str(
         "// DecodeInput reads the input of the map signature as Input.\nfunc DecodeInput(raw map[string]any) (Input, error) {\n\tvar v Input\n\terr := blokDecode(raw, &v)\n\treturn v, err\n}\n\n// DecodeConnections reads ctx[\"connections\"] as Connections.\nfunc DecodeConnections(raw any) (Connections, error) {\n\tvar v Connections\n\terr := blokDecode(raw, &v)\n\treturn v, err\n}\n\nfunc blokDecode(raw any, into any) error {\n\tdata, err := json.Marshal(raw)\n\tif err != nil {\n\t\treturn err\n\t}\n\treturn json.Unmarshal(data, into)\n}\n",
     );

@@ -23,6 +23,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   (`QueryRow<"orders/get">`, nullable columns `T | null`) for `ctx.sql<Row>(..)`. A query the
   database cannot describe stays untyped, and migrations the scratch database refuses (Postgres-only
   SQL without `--db`) skip the typing with a note, never an error.
+- **Query rows for compiled handlers** (BLOK-215). `blokctl check` also writes
+  `.blok/queries.json` (each query's row as a JSON schema; commit it, since an image builds
+  without a database), and a Go, Java, Kotlin, C#, Swift or Dart node whose `effects` name `db` or
+  `db.read` gets a row type per query beside its `Input` and `Output` (`queries/orders/get.sql` is
+  `OrdersGetRow`, a nullable column optional; Go also gets `DecodeRows[T](res.Rows)`), so a handler
+  that reads a column the query does not return fails its build.
 - **Guide: your own query builder through `ctx.sql`** (BLOK-213, `docs/guides/query-builders.md`):
   when a builder fits, how it renders text and parameters for `ctx.sql` and never connects, with a
   Kysely node and its test.
