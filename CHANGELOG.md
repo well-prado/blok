@@ -11,6 +11,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.12] — 2026-12-21
+
+BLOK's own edge (`blokctl edge`, `blok.json` `"edge"`: TLS, ACME, routes by host), `ctx.kv`, streams and
+a Queues page on the project database, dashboards in Studio without Grafana, `@blok/auth` as an
+OpenID Connect provider, SQL rows typed from the database, `blokctl` on Windows, KEDA manifests that
+scale on a real cluster, and the BLOK 3 documentation. Read `### Upgrade` before taking it: it adds
+host migrations 14 to 17, which run at boot and only add tables and two columns, and `blokctl check`
+refuses mistakes it used to miss.
+
 ### Fixed
 
 - **The KEDA manifests scale on a real cluster (BLOK-44).** `deploy init --target keda` now writes one
@@ -26,6 +35,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   as a host and a port), tools that ship as `.bat` or `.cmd` are found (`kotlinc`, `mix`,
   `composer`, `az`), and Java and Kotlin nodes get a `;` class path. A Windows job in CI builds
   `blokctl` and takes one app in ten languages through check, test, dev and serve.
+- **`blokctl check` finds more mistakes before they run (BLOK-216).** It refuses a path that reads a
+  field a step's output does not have, a query-string field the trigger's `"query"` schema does not
+  declare and a column the migrated database lacks.
 - **`blokctl check` refuses an http path without a leading `/` (BLOK-42)**, which made `serve`
   panic at boot.
 - **`blokctl` builds on Windows again (BLOK-42).** `blokctl agent`, which runs a Linux host of BLOK
@@ -303,6 +315,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Upgrade
 
+- `blokctl check` is stricter (BLOK-216, BLOK-172): a typo in a step's output, an undeclared query
+  field or a missing SQL column that passed before now fails. Run it before you deploy and fix what
+  it names; those paths read nothing or failed at run time.
 - Deployed with KEDA: `blokctl upgrade` rewrites `deploy/keda/`. Before applying it, delete the
   objects it replaces (`kubectl delete httpscaledobject/<app>-http scaledobject/<app>-queue`), then
   `kubectl apply -f deploy/keda/`. The HTTP Add-on must be 0.14 or later.
@@ -315,6 +330,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Internal
 
+- **Soak test (BLOK-57).** `scripts/soak` puts two replicas and Postgres under load for hours and
+  fails unless memory, connections and latency stay flat and every order ends once.
 - **BLOK against NestJS, Laravel, Temporal and Inngest (BLOK-51).** `docs/benchmarks/comparison.md`: the
   same API and the same durable workflow, with throughput, latency, memory and lines of code
   (`bench/compare`).
@@ -1892,7 +1909,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.11...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.12...HEAD
+[3.0.0-beta.12]: https://github.com/well-prado/blok/compare/v3.0.0-beta.11...v3.0.0-beta.12
 [3.0.0-beta.11]: https://github.com/well-prado/blok/compare/v3.0.0-beta.10...v3.0.0-beta.11
 [3.0.0-beta.10]: https://github.com/well-prado/blok/compare/v3.0.0-beta.9...v3.0.0-beta.10
 [3.0.0-beta.9]: https://github.com/well-prado/blok/compare/v3.0.0-beta.8...v3.0.0-beta.9
