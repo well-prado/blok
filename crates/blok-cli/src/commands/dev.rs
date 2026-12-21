@@ -912,11 +912,11 @@ pub(crate) fn resolve_db_dsn(
     explicit: Option<&str>,
 ) -> Result<(String, String), BlokError> {
     if let Some(raw) = explicit {
-        if raw.starts_with("postgres://")
-            || raw.starts_with("postgresql://")
-            || raw.starts_with("sqlite:")
-        {
+        if raw.starts_with("postgres://") || raw.starts_with("postgresql://") {
             return Ok((raw.to_owned(), "configured database".to_owned()));
+        }
+        if raw.starts_with("sqlite:") {
+            return Ok((sqlite_creating(raw)?, "configured database".to_owned()));
         }
         let path = PathBuf::from(raw);
         if let Some(parent) = path.parent()
@@ -938,6 +938,30 @@ pub(crate) fn resolve_db_dsn(
     ))
 }
 
+/// A `sqlite:` URL that creates its file (and folder) when missing, as a bare path does
+/// (BLOK-202): `mode=rwc` unless the URL sets a mode, or is in memory.
+fn sqlite_creating(raw: &str) -> Result<String, BlokError> {
+    let rest = raw
+        .strip_prefix("sqlite://")
+        .or_else(|| raw.strip_prefix("sqlite:"))
+        .unwrap_or(raw);
+    let (file, query) = rest.split_once('?').unwrap_or((rest, ""));
+    if file.is_empty() || file.contains(":memory:") || query.contains("mode=") {
+        return Ok(raw.to_owned());
+    }
+    if let Some(parent) = Path::new(file).parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| cli_io("mkdir db parent", &e))?;
+    }
+    let query = if query.is_empty() {
+        "mode=rwc".to_owned()
+    } else {
+        format!("{query}&mode=rwc")
+    };
+    Ok(format!("sqlite://{file}?{query}"))
+}
+
 /// Assembles the first server generation and starts warming its polyglot workers.
 async fn first_generation(
     parts: &ServerParts,
@@ -953,7 +977,11 @@ async fn first_generation(
 /// Assembles the production server and starts every polyglot worker before it may bind: `serve`
 /// probes no compilers (a deploy image has none), so a worker that cannot run fails the boot here.
 async fn serving_generation(parts: &ServerParts) -> Result<BuiltServerBundle, BlokError> {
-    let bundle = assemble_server(parts, &SharedWorkers::default()).await?;
+    let workers = SharedWorkers {
+        mode: Some("serve"),
+        ..SharedWorkers::default()
+    };
+    let bundle = assemble_server(parts, &workers).await?;
     if let Some(polyglot) = &bundle.polyglot {
         require_polyglot_workers(polyglot).await?;
     }
@@ -1155,7 +1183,30 @@ fn resolve_studio_dist_dir(project_dir: &Path, explicit: Option<&Path>) -> Optio
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{Workflow, idle_workers_line, realtime_requires_auth};
+    use super::{Workflow, idle_workers_line, realtime_requires_auth, sqlite_creating};
+
+    #[test]
+    fn a_sqlite_url_creates_its_file_and_folder() {
+        let dir = std::env::temp_dir().join(format!("blok-202-{}", std::process::id()));
+        let file = dir.join("deep/prod.sqlite");
+        let url = sqlite_creating(&format!("sqlite://{}", file.display())).unwrap();
+        assert_eq!(url, format!("sqlite://{}?mode=rwc", file.display()));
+        assert!(dir.join("deep").is_dir());
+        let url = sqlite_creating(&format!("sqlite:{}?cache=shared", file.display())).unwrap();
+        assert_eq!(
+            url,
+            format!("sqlite://{}?cache=shared&mode=rwc", file.display())
+        );
+        assert_eq!(
+            sqlite_creating("sqlite::memory:").unwrap(),
+            "sqlite::memory:"
+        );
+        assert_eq!(
+            sqlite_creating("sqlite://x.db?mode=ro").unwrap(),
+            "sqlite://x.db?mode=ro"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn production_realtime_needs_a_token_unless_turned_off() {

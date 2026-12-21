@@ -183,7 +183,7 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_and_openapi()
     .await
     .unwrap();
     let check_out = run_args(&dir, &["check"], &probe).await.unwrap();
-    assert!(check_out.contains("Check OK: 6 workflow(s)"));
+    assert!(check_out.contains("Check OK: 7 workflow(s)"));
 
     // 6. Layer 1 Marketplace: install `@blok/stripe` WASI 0.2 component with provenance + execute LIVE!
     let install_out = run_args(
@@ -375,7 +375,7 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_and_openapi()
     )
     .unwrap();
     assert_eq!(st_health_json["engine"], "rust");
-    assert_eq!(st_health_json["workflows"], 7);
+    assert_eq!(st_health_json["workflows"], 8);
 
     let openapi_res = dev_app
         .oneshot(Request::get("/openapi.json").body(Body::empty()).unwrap())
@@ -1295,6 +1295,19 @@ async fn verify_auth_and_data_blocks(dir: &Path, probe: &FakeBinaryProbe) {
     assert_eq!(notif["delivered"], true);
 }
 
+/// An AWS Signature V4 PUT URL S3 accepts (BLOK-197), path-style on the region's endpoint.
+fn assert_sigv4_put(url: &str) {
+    assert!(
+        url.starts_with("https://s3.sa-east-1.amazonaws.com/files/docs/a.pdf?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKTEST%2F"),
+        "{url}"
+    );
+    assert!(url.contains("%2Fsa-east-1%2Fs3%2Faws4_request&"), "{url}");
+    assert!(
+        url.contains("&X-Amz-SignedHeaders=host&X-Amz-Signature="),
+        "{url}"
+    );
+}
+
 async fn verify_io_blocks(
     dir: &Path,
     probe: &FakeBinaryProbe,
@@ -1322,7 +1335,13 @@ async fn verify_io_blocks(
             "--name",
             "storage",
             "--field",
-            "secret=test-storage-signing-key",
+            "accessKeyId=AKTEST",
+            "--field",
+            "secretAccessKey=pw",
+            "--field",
+            "bucket=files",
+            "--field",
+            "region=sa-east-1",
         ][..],
         &[
             "webhooks",
@@ -1349,7 +1368,7 @@ async fn verify_io_blocks(
         probe,
     )
     .await;
-    assert!(presign["uploadUrl"].as_str().unwrap().contains("sig="));
+    assert_sigv4_put(presign["uploadUrl"].as_str().unwrap());
     assert!(
         run_args(
             dir,

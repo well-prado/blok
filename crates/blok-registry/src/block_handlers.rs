@@ -492,35 +492,6 @@ export default async function execute(input, ctx) {
 }
 "#;
 
-pub(crate) const STORAGE_PRESIGN_HANDLER: &str = r#"// Official @blok/storage presigned upload URL generator (adapter: {{ADAPTER}}).
-// Prevents path traversal and signs short-lived URLs with HMAC-SHA256 using the `storage` connection.
-import { createHmac } from "node:crypto";
-
-export default async function execute(input, ctx) {
-  const rawKey = String(input.key || "").trim();
-  if (!rawKey || rawKey.startsWith("/") || rawKey.includes("..") || rawKey.includes("\0")) {
-    const err = new Error("Invalid object storage key.");
-    err.code = "invalid_input";
-    throw err;
-  }
-  const expiresInSec = 900;
-  const expiresAt = Math.floor(Date.now() / 1000) + expiresInSec;
-  const contentType = String(input.contentType || "application/octet-stream");
-  const endpoint = (ctx?.connections?.storage?.endpoint || "https://storage.local/{{ADAPTER}}").replace(/\/+$/, "");
-  const secret = ctx?.connections?.storage?.secret;
-  if (!secret) {
-    throw new Error("The storage connection has no `secret` field. Run: blokctl connection add {{ADAPTER}} --name storage --field secret=<signing key>");
-  }
-  const canonical = `PUT\n${rawKey}\n${contentType}\n${expiresAt}`;
-  const sig = createHmac("sha256", secret).update(canonical).digest("hex");
-  const encodedKey = rawKey.split("/").map(encodeURIComponent).join("/");
-  return {
-    uploadUrl: `${endpoint}/${encodedKey}?expires=${expiresAt}&contentType=${encodeURIComponent(contentType)}&sig=${sig}`,
-    expiresInSec,
-  };
-}
-"#;
-
 pub(crate) const QUEUE_ENQUEUE_HANDLER: &str = r#"// Official @blok/queue durable job producer (adapter: {{ADAPTER}}).
 // Inserts jobs directly into Blok 3's canonical `blok_dispatch` table so `blokctl serve --workers`
 // claims and executes them durably with retries and concurrency leases.
@@ -587,8 +558,10 @@ export default async function execute(input, ctx) {
 "#;
 
 pub(crate) const MAIL_SEND_HANDLER: &str = r#"// Official @blok/mail transactional sender (adapter: {{ADAPTER}}).
-// Sends via Resend API when `ctx.connections.mail.apiKey` is bound; otherwise writes durable `.eml`
-// outbox files under `.blok/mail-outbox/` for local dev inspection.
+// Sends via Resend API when `ctx.connections.mail.apiKey` is bound; otherwise, in dev, writes
+// `.eml` outbox files under `.blok/mail-outbox/` for inspection. Under `blokctl serve` (BLOK_MODE
+// "serve") a missing apiKey fails with `mail_not_configured`, so production mail never vanishes
+// into a file; under `blokctl test` (BLOK_MODE "test") nothing is written to the project.
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -637,7 +610,14 @@ export default async function execute(input, ctx) {
     return { messageId: body.id || `msg_${randomUUID().slice(0, 12)}` };
   }
 
+  const mode = process.env.BLOK_MODE;
+  if (mode === "serve") {
+    const err = new Error("@blok/mail has no apiKey in its `mail` connection: set it (blokctl connection add) so mail is sent.");
+    err.code = "mail_not_configured";
+    throw err;
+  }
   const messageId = `msg_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+  if (mode === "test") return { messageId };
   const outboxDir = resolve(PROJECT_ROOT, ".blok/mail-outbox");
   mkdirSync(outboxDir, { recursive: true });
   const eml = `Message-ID: <${messageId}@blok.local>\r\nFrom: ${from}\r\nTo: ${to}\r\nSubject: ${subject}\r\nContent-Type: text/html; charset=utf-8\r\n\r\n${html}\r\n`;

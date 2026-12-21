@@ -21,6 +21,7 @@ pub mod property_gen;
 pub mod response;
 pub mod runtime;
 pub mod schema;
+pub mod schema_format;
 pub mod schemas;
 pub mod shape;
 pub mod verify;
