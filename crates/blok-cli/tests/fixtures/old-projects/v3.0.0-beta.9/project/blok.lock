@@ -1,0 +1,11 @@
+{
+  "version": "1",
+  "packages": {},
+  "blueprints": {
+    "api": {
+      "version": "1.0.0",
+      "source": "blokctl (built in: api)",
+      "integrity": "sha256:b04ab86ac6150a364f6773ddb96fbc8131b4130bef2808cc1c469262229c1563"
+    }
+  }
+}

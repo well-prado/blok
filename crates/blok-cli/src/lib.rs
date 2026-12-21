@@ -130,7 +130,12 @@ pub enum Command {
         json: bool,
     },
     /// Statically check all workflows and emit `.blok/project-workflow.schema.json`.
-    Check,
+    Check {
+        /// Describe `queries/*.sql` on a fresh database of this Postgres server (migrated, then
+        /// dropped) instead of a scratch SQLite file, to type `db/query@1` rows (ADR 0046).
+        #[arg(long, value_name = "POSTGRES_URL")]
+        db: Option<String>,
+    },
     /// Generate `OpenAPI` 3.1 JSON for all HTTP workflows.
     Openapi {
         #[arg(long)]
@@ -961,7 +966,7 @@ pub async fn execute_cli(
         Command::New { .. } | Command::Blueprints { .. } => scaffold(dir, cli.command, probe).await,
         Command::Runtime { action } => dispatch_runtime(dir, action, probe),
         Command::Doctor { reuse, json } => dispatch_doctor(dir, reuse, json, probe),
-        Command::Check
+        Command::Check { .. }
         | Command::Openapi { .. }
         | Command::Reference { .. }
         | Command::Monitor { .. } => dispatch_tools(dir, cli.command).await,
@@ -1027,6 +1032,7 @@ async fn dispatch_tools(dir: &Path, command: Command) -> Result<String, BlokErro
             })
             .await
         }
+        Command::Check { db } => commands::workflow::cmd_check_with(dir, db.as_deref()).await,
         _ => cmd_check(dir).await,
     }
 }

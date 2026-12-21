@@ -271,6 +271,10 @@ Statically check all workflows and emit `.blok/project-workflow.schema.json`
 blokctl check [OPTIONS]
 ```
 
+| Argument | Description |
+| --- | --- |
+| `--db <POSTGRES_URL>` | Describe `queries/*.sql` on a fresh database of this Postgres server (migrated, then dropped) instead of a scratch SQLite file, to type `db/query@1` rows (ADR 0046) |
+
 ## blokctl openapi
 
 Generate `OpenAPI` 3.1 JSON for all HTTP workflows

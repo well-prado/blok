@@ -545,6 +545,8 @@ dependencies = [
  "serde_json",
  "sqlx",
  "sqlx-core",
+ "sqlx-postgres",
+ "sqlx-sqlite",
  "tokio",
 ]
 

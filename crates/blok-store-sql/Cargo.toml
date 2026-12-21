@@ -18,7 +18,11 @@ async-trait.workspace = true
 futures.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
-sqlx-core.workspace = true
+sqlx-core = { workspace = true, features = ["offline"] }
+# `offline` turns on `Executor::describe`, which gives each column's nullability: `blokctl check`
+# describes `queries/*.sql` to type `db/query@1` rows (ADR 0046, BLOK-211).
+sqlx-postgres = { version = "0.9", default-features = false, features = ["offline"] }
+sqlx-sqlite = { version = "0.9", default-features = false, features = ["offline"] }
 tokio.workspace = true
 
 [dev-dependencies]

@@ -1,0 +1,20 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "Hello",
+  "description": "Starter HTTP workflow.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/hello",
+      "status": 200
+    }
+  },
+  "steps": [
+    {
+      "name": "say",
+      "node": "demo/greet@1",
+      "inputs": { "name": "${request.body.name}" }
+    }
+  ]
+}
