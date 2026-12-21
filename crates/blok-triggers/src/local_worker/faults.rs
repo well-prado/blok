@@ -159,9 +159,15 @@ fn scripted(kind: LocalWorkerKind, holds: &'static [&'static str]) -> Lang {
     }
 }
 
-/// A compiled worker, or `None` (skipped) unless `BLOK_POLYGLOT_E2E=1`.
+/// A compiled worker, or `None` (skipped) unless `BLOK_POLYGLOT_E2E=1`; a language that
+/// `BLOK_POLYGLOT_REQUIRE` names fails instead of skipping.
 async fn compiled(lang: PolyLang, holds: &'static [&'static str]) -> Option<Lang> {
     if std::env::var("BLOK_POLYGLOT_E2E").as_deref() != Ok("1") {
+        assert!(
+            !crate::polyglot::polyglot_required(lang.slug()),
+            "{} is required by BLOK_POLYGLOT_REQUIRE but BLOK_POLYGLOT_E2E=1 is not set",
+            lang.slug()
+        );
         eprintln!("skip {}: set BLOK_POLYGLOT_E2E=1", lang.slug());
         return None;
     }
@@ -319,6 +325,9 @@ async fn breaks(lang: &Lang, fault: Fault) {
         start(&mut calls, &engine, HOLD, mode, t0);
     }
     if fault == Fault::Kill {
+        // A Rust worker takes the blocking `sleep` only beside requests already waiting on the
+        // host (ADR 0025): sent first, it would hold the worker's one free thread from them.
+        sent(&workers, calls.len(), lang.name).await;
         start(&mut calls, &engine, HOLD, "sleep", t0);
     }
     // A request still queued when the worker breaks would rightly go to the fresh one.

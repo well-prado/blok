@@ -293,7 +293,10 @@ pub fn write_run(out: &mut String, run: &TraceRun, incoming: Option<TraceContext
         span_id: seg.span_id,
         parent: incoming.map(|c| c.span_id),
         name: &run.workflow_id,
-        kind: if incoming.is_some() { 2 } else { 1 },
+        // SERVER: an execution is the app handling one request, cron tick or job, which is what
+        // trace backends list as requests (Application Insights' `requests` table); with
+        // INTERNAL, a run that arrived without a `traceparent` showed only as dependencies.
+        kind: 2,
         start_ns,
         end_ns: start_ns.saturating_add(ms_to_ns(run.duration_ms)),
         attributes: &attributes[..if code.is_some() { 3 } else { 2 }],
@@ -571,6 +574,8 @@ mod tests {
         assert_eq!(charge["traceId"], root["traceId"]);
         assert_eq!(charge["parentSpanId"], root["spanId"]);
         assert_eq!(charge["name"], "charge");
+        assert_eq!(root["kind"], 2, "an execution is a SERVER span (a request)");
+        assert_eq!(charge["kind"], 1);
         assert_eq!(charge["startTimeUnixNano"], "997000000");
         let seg = TraceContext::for_segment(incoming, "run_a", 991);
         assert_eq!(root["spanId"], format!("{:016x}", seg.span_id));
@@ -650,6 +655,11 @@ mod tests {
             ..run
         };
         assert_eq!(run_json(&odd)["name"], odd.workflow_id, "escaped as JSON");
+        assert_eq!(
+            run_json(&odd)["kind"],
+            2,
+            "SERVER without an incoming trace too"
+        );
     }
 
     fn run_json(run: &TraceRun) -> Value {
