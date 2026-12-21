@@ -30,6 +30,7 @@ blokctl add recipe <name>                                # Whole features: crud-
 blokctl new node <domain/name@1> --runtime <lang>        # Scaffold closed contract + starter handler + <name>.test.json (13 languages, all on persistent local workers)
 blokctl test [<node id or path>...] [--json]             # Run each node's own <name>.test.json in its worker: fresh SQLite + migrations, only the test's connections
 blokctl test --properties [--seed N] [--cases N]       # Check contract "properties" on generated inputs; a breaking input is shrunk (ADR 0040)
+blokctl test --db postgres://user@host/db                # Benches on Postgres (also `prove --db`, or BLOK_TEST_DATABASE_URL): a fresh database per file, migrated, dropped after; for Postgres-only migrations
 blokctl prove [<node>...] [--update]                    # Check a node's Lean proof (contract "proof", spec in its proofs/): no hole, no axiom of its own, properties hold; receipt in blok.lock (ADR 0042)
 blokctl test --builtin [<id>...]                         # Run the cases the standard library nodes carry (no project needed)
 blokctl new workflow <name|group/name> --node <domain/name@1>  # Scaffold versioned workflow (workflows/v1/...) wired to .blok/project-workflow.schema.json

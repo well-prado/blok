@@ -134,6 +134,7 @@ blokctl runtime add <lang> --endpoint http://127.0.0.1:<port>  # Optional: conne
 blokctl new node <domain/name@1> --runtime <nodejs|bun|python3|go|rust|java|kotlin|csharp|php|ruby|elixir|swift|dart>
 blokctl test [<node id or path>...] [--json]             # Run every node's own <name>.test.json
 blokctl test --properties [--seed N] [--cases N]       # Check contract "properties" on generated inputs; a breaking input is shrunk (ADR 0040)
+blokctl test --db postgres://user@host/db                # Benches on Postgres (also `prove --db`, or BLOK_TEST_DATABASE_URL): a fresh database per file, migrated, dropped after; for Postgres-only migrations
 blokctl prove [<node>...] [--update]                    # Check a node's Lean proof (contract "proof", spec in its proofs/): no hole, no axiom of its own, properties hold; receipt in blok.lock (ADR 0042)
 blokctl new workflow <name|group/name> --method POST --path /<route> --node <domain/name@1>
 blokctl connection add <provider> --name <alias> --field key=val

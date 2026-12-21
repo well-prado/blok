@@ -86,7 +86,9 @@ jobs:
       - name: Live PostgreSQL 16 Conformance & Crash-Replay
         env:
           BLOK_TEST_POSTGRES_URL: postgres://blok:blok_ci_password@127.0.0.1:5432/blok_test
-        run: cargo test -p blok-store-sql --test sql_conformance -- --nocapture
+        run: |
+          cargo test -p blok-store-sql --test sql_conformance -- --nocapture
+          cargo test -p blok-cli --test node_test_postgres_e2e -- --nocapture
 
       - name: Proved nodes with Lean 4 (ADR 0042)
         env:
