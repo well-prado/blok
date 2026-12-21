@@ -1,0 +1,517 @@
+{
+  "node": "audit/verify@1",
+  "setup": [
+    {
+      "sql": "INSERT INTO blok_audit_events (id, stream, seq, actor, action, entity_type, entity_id, before_json, after_json, meta_json, at, prev_hash, hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+      "params": [
+        "orders-1",
+        "orders",
+        1,
+        "usr_1",
+        "order.updated",
+        "order",
+        "ord_1",
+        "{\"status\":\"new\"}",
+        "{\"status\":\"paid\"}",
+        null,
+        "2026-12-01T00:00:01.000Z",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "a193c82a0b6cd0d7858e735580d1af11e25c8d99a97a7aa9d6971235389686a5"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_audit_events (id, stream, seq, actor, action, entity_type, entity_id, before_json, after_json, meta_json, at, prev_hash, hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+      "params": [
+        "orders-2",
+        "orders",
+        2,
+        "usr_1",
+        "order.updated",
+        "order",
+        "ord_1",
+        null,
+        "{\"status\":\"shipped\"}",
+        null,
+        "2026-12-01T00:00:02.000Z",
+        "a193c82a0b6cd0d7858e735580d1af11e25c8d99a97a7aa9d6971235389686a5",
+        "2e1f0c174132cd49ed39a9a333b8c78f4dc3d6b38eed07f8ca53e00044ebca22"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_audit_events (id, stream, seq, actor, action, entity_type, entity_id, before_json, after_json, meta_json, at, prev_hash, hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+      "params": [
+        "orders-3",
+        "orders",
+        3,
+        "usr_1",
+        "order.updated",
+        "order",
+        "ord_1",
+        null,
+        "{\"n\":3}",
+        null,
+        "2026-12-01T00:00:03.000Z",
+        "2e1f0c174132cd49ed39a9a333b8c78f4dc3d6b38eed07f8ca53e00044ebca22",
+        "98c41ef6557b39fac116bd5946e5d78517d4b296d5064adb3f5d57db7a2d2cc6"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_audit_events (id, stream, seq, actor, action, entity_type, entity_id, before_json, after_json, meta_json, at, prev_hash, hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+      "params": [
+        "edited-1",
+        "edited",
+        1,
+        "usr_1",
+        "order.updated",
+        "order",
+        "ord_1",
+        null,
+        "{\"n\":1}",
+        null,
+        "2026-12-01T00:00:01.000Z",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "bf7e224dac8e87a6aa21349447ac8eb4bf8f9c13703df9e017ec8ed625834794"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_audit_events (id, stream, seq, actor, action, entity_type, entity_id, before_json, after_json, meta_json, at, prev_hash, hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+      "params": [
+        "edited-2",
+        "edited",
+        2,
+        "usr_1",
+        "order.updated",
+        "order",
+        "ord_1",
+        null,
+        "{\"amount\":100}",
+        null,
+        "2026-12-01T00:00:02.000Z",
+        "bf7e224dac8e87a6aa21349447ac8eb4bf8f9c13703df9e017ec8ed625834794",
+        "3ea5a0bb725ac02124802115643bb55d955858c503bf2ce7423ed804c7816b73"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_audit_events (id, stream, seq, actor, action, entity_type, entity_id, before_json, after_json, meta_json, at, prev_hash, hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+      "params": [
+        "edited-3",
+        "edited",
+        3,
+        "usr_1",
+        "order.updated",
+        "order",
+        "ord_1",
+        null,
+        "{\"n\":3}",
+        null,
+        "2026-12-01T00:00:03.000Z",
+        "3ea5a0bb725ac02124802115643bb55d955858c503bf2ce7423ed804c7816b73",
+        "513ebbde1906f39c8abf4d755ea7d4e71e7c0d286503878731502a0cce430f24"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_audit_events (id, stream, seq, actor, action, entity_type, entity_id, before_json, after_json, meta_json, at, prev_hash, hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+      "params": [
+        "rehashed-1",
+        "rehashed",
+        1,
+        "usr_1",
+        "order.updated",
+        "order",
+        "ord_1",
+        null,
+        "{\"n\":1}",
+        null,
+        "2026-12-01T00:00:01.000Z",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "e6abfb2aa7392ea21784a8831ab7148c72b3cf52588bffe1a45adca79554630b"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_audit_events (id, stream, seq, actor, action, entity_type, entity_id, before_json, after_json, meta_json, at, prev_hash, hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+      "params": [
+        "rehashed-2",
+        "rehashed",
+        2,
+        "usr_1",
+        "order.updated",
+        "order",
+        "ord_1",
+        null,
+        "{\"amount\":100}",
+        null,
+        "2026-12-01T00:00:02.000Z",
+        "e6abfb2aa7392ea21784a8831ab7148c72b3cf52588bffe1a45adca79554630b",
+        "3d61b68d44e4d0962aed0e31b4788357ed943db9ddffbb7caa1951c914d9142e"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_audit_events (id, stream, seq, actor, action, entity_type, entity_id, before_json, after_json, meta_json, at, prev_hash, hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+      "params": [
+        "rehashed-3",
+        "rehashed",
+        3,
+        "usr_1",
+        "order.updated",
+        "order",
+        "ord_1",
+        null,
+        "{\"n\":3}",
+        null,
+        "2026-12-01T00:00:03.000Z",
+        "3d61b68d44e4d0962aed0e31b4788357ed943db9ddffbb7caa1951c914d9142e",
+        "9d97eb477c4a4d627d838e09382815dd4f0da22a242d6345f9c2624d8ef20ecf"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_audit_events (id, stream, seq, actor, action, entity_type, entity_id, before_json, after_json, meta_json, at, prev_hash, hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+      "params": [
+        "gap-1",
+        "gap",
+        1,
+        "usr_1",
+        "order.updated",
+        "order",
+        "ord_1",
+        null,
+        "{\"n\":1}",
+        null,
+        "2026-12-01T00:00:01.000Z",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "a730f8085271f19f4be615771f7039681cf947dfc08e25de021520f44a0c9d42"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_audit_events (id, stream, seq, actor, action, entity_type, entity_id, before_json, after_json, meta_json, at, prev_hash, hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+      "params": [
+        "gap-2",
+        "gap",
+        2,
+        "usr_1",
+        "order.updated",
+        "order",
+        "ord_1",
+        null,
+        "{\"n\":2}",
+        null,
+        "2026-12-01T00:00:02.000Z",
+        "a730f8085271f19f4be615771f7039681cf947dfc08e25de021520f44a0c9d42",
+        "7064988ef341a9a81f955f3ff83f8323965f089079f4e94d20adf78a6345f313"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_audit_events (id, stream, seq, actor, action, entity_type, entity_id, before_json, after_json, meta_json, at, prev_hash, hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+      "params": [
+        "gap-3",
+        "gap",
+        3,
+        "usr_1",
+        "order.updated",
+        "order",
+        "ord_1",
+        null,
+        "{\"n\":3}",
+        null,
+        "2026-12-01T00:00:03.000Z",
+        "7064988ef341a9a81f955f3ff83f8323965f089079f4e94d20adf78a6345f313",
+        "d864c45c3491201018eb3b132ebb2f9e1b869df6cd8eaf3c18f968533761ddec"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_audit_events (id, stream, seq, actor, action, entity_type, entity_id, before_json, after_json, meta_json, at, prev_hash, hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+      "params": [
+        "cut-1",
+        "cut",
+        1,
+        "usr_1",
+        "order.updated",
+        "order",
+        "ord_1",
+        null,
+        "{\"n\":1}",
+        null,
+        "2026-12-01T00:00:01.000Z",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "ab7d6f074debe6d90ceedf9f1f7b2f2908876cafa3e29c23eeef2afb8da7bd46"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_audit_events (id, stream, seq, actor, action, entity_type, entity_id, before_json, after_json, meta_json, at, prev_hash, hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+      "params": [
+        "cut-2",
+        "cut",
+        2,
+        "usr_1",
+        "order.updated",
+        "order",
+        "ord_1",
+        null,
+        "{\"n\":2}",
+        null,
+        "2026-12-01T00:00:02.000Z",
+        "ab7d6f074debe6d90ceedf9f1f7b2f2908876cafa3e29c23eeef2afb8da7bd46",
+        "e54bbe3091296a57c6cf2bc1038281e4d64f0c3fab7aa4a180435c2206a4d152"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_audit_events (id, stream, seq, actor, action, entity_type, entity_id, before_json, after_json, meta_json, at, prev_hash, hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+      "params": [
+        "cut-3",
+        "cut",
+        3,
+        "usr_1",
+        "order.updated",
+        "order",
+        "ord_1",
+        null,
+        "{\"n\":3}",
+        null,
+        "2026-12-01T00:00:03.000Z",
+        "e54bbe3091296a57c6cf2bc1038281e4d64f0c3fab7aa4a180435c2206a4d152",
+        "c8a6395802016faf5394230d4b2b3e8195740ca8f723191086acad404979feed"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_audit_seals (stream, seq, hash, sealed_at) VALUES ($1, $2, $3, $4)",
+      "params": [
+        "orders",
+        2,
+        "2e1f0c174132cd49ed39a9a333b8c78f4dc3d6b38eed07f8ca53e00044ebca22",
+        "2026-12-01T01:00:00.000Z"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_audit_seals (stream, seq, hash, sealed_at) VALUES ($1, $2, $3, $4)",
+      "params": [
+        "cut",
+        3,
+        "c8a6395802016faf5394230d4b2b3e8195740ca8f723191086acad404979feed",
+        "2026-12-01T01:00:00.000Z"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "name": "an intact stream checked against its seal is ok",
+      "input": {
+        "stream": "orders"
+      },
+      "expect": {
+        "output": {
+          "ok": true,
+          "streams": 1,
+          "checked": 3,
+          "breaks": 0,
+          "broken": null,
+          "heads": [
+            {
+              "stream": "orders",
+              "seq": 3,
+              "hash": "98c41ef6557b39fac116bd5946e5d78517d4b296d5064adb3f5d57db7a2d2cc6"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "an anchor kept outside the database that still matches is ok",
+      "input": {
+        "stream": "orders",
+        "anchors": [
+          {
+            "stream": "orders",
+            "seq": 3,
+            "hash": "98c41ef6557b39fac116bd5946e5d78517d4b296d5064adb3f5d57db7a2d2cc6"
+          }
+        ]
+      },
+      "expect": {
+        "output": {
+          "ok": true
+        }
+      }
+    },
+    {
+      "name": "an anchor naming another hash reports seal_mismatch at its seq",
+      "input": {
+        "stream": "orders",
+        "anchors": [
+          {
+            "stream": "orders",
+            "seq": 1,
+            "hash": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+          }
+        ]
+      },
+      "expect": {
+        "output": {
+          "ok": false,
+          "breaks": 1,
+          "broken": {
+            "stream": "orders",
+            "seq": 1,
+            "reason": "seal_mismatch"
+          }
+        }
+      }
+    },
+    {
+      "name": "an anchor past the last event reports the chain truncated",
+      "input": {
+        "stream": "orders",
+        "anchors": [
+          {
+            "stream": "orders",
+            "seq": 9,
+            "hash": "98c41ef6557b39fac116bd5946e5d78517d4b296d5064adb3f5d57db7a2d2cc6"
+          }
+        ]
+      },
+      "expect": {
+        "output": {
+          "ok": false,
+          "broken": {
+            "seq": 9,
+            "reason": "truncated"
+          }
+        }
+      }
+    },
+    {
+      "name": "tamper: a row whose content was edited reports hash_mismatch at its seq",
+      "setup": [
+        {
+          "sql": "UPDATE blok_audit_events SET after_json = $1 WHERE stream = 'edited' AND seq = 2",
+          "params": [
+            "{\"amount\":1}"
+          ]
+        }
+      ],
+      "input": {
+        "stream": "edited"
+      },
+      "expect": {
+        "output": {
+          "ok": false,
+          "checked": 3,
+          "breaks": 1,
+          "broken": {
+            "stream": "edited",
+            "seq": 2,
+            "eventId": "edited-2",
+            "reason": "hash_mismatch"
+          }
+        }
+      }
+    },
+    {
+      "name": "tamper: a row rewritten with a recomputed hash breaks the next link (prev_mismatch)",
+      "setup": [
+        {
+          "sql": "UPDATE blok_audit_events SET after_json = $1, hash = $2 WHERE stream = 'rehashed' AND seq = 2",
+          "params": [
+            "{\"amount\":1}",
+            "c806382d0fce281416a963d5a135269db711f0dcc3ea13c6ce252d07e662457a"
+          ]
+        }
+      ],
+      "input": {
+        "stream": "rehashed"
+      },
+      "expect": {
+        "output": {
+          "ok": false,
+          "breaks": 1,
+          "broken": {
+            "seq": 3,
+            "reason": "prev_mismatch"
+          }
+        }
+      }
+    },
+    {
+      "name": "tamper: a deleted row reports its seq missing",
+      "setup": [
+        {
+          "sql": "DELETE FROM blok_audit_events WHERE stream = 'gap' AND seq = 2",
+          "params": []
+        }
+      ],
+      "input": {
+        "stream": "gap"
+      },
+      "expect": {
+        "output": {
+          "ok": false,
+          "checked": 2,
+          "broken": {
+            "seq": 2,
+            "reason": "missing"
+          }
+        }
+      }
+    },
+    {
+      "name": "tamper: the sealed end of a stream deleted reports it truncated",
+      "setup": [
+        {
+          "sql": "DELETE FROM blok_audit_events WHERE stream = 'cut' AND seq = 3",
+          "params": []
+        }
+      ],
+      "input": {
+        "stream": "cut"
+      },
+      "expect": {
+        "output": {
+          "ok": false,
+          "breaks": 1,
+          "broken": {
+            "seq": 3,
+            "reason": "truncated"
+          }
+        }
+      }
+    },
+    {
+      "name": "without a stream every stream is checked and the first break named",
+      "input": {},
+      "expect": {
+        "output": {
+          "ok": false,
+          "streams": 5,
+          "checked": 13,
+          "breaks": 4,
+          "broken": {
+            "stream": "cut",
+            "seq": 3,
+            "reason": "truncated"
+          }
+        }
+      }
+    },
+    {
+      "name": "a seal whose hash was rewritten reports seal_mismatch",
+      "setup": [
+        {
+          "sql": "UPDATE blok_audit_seals SET hash = $1 WHERE stream = 'orders'",
+          "params": [
+            "0000000000000000000000000000000000000000000000000000000000000000"
+          ]
+        }
+      ],
+      "input": {
+        "stream": "orders"
+      },
+      "expect": {
+        "output": {
+          "ok": false,
+          "broken": {
+            "seq": 2,
+            "reason": "seal_mismatch"
+          }
+        }
+      }
+    }
+  ]
+}

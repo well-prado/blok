@@ -1,0 +1,62 @@
+{
+  "id": "privacy/export@1",
+  "description": "Gathers every row of a subject from the tables the app's privacy map (blok_privacy_map) names into one JSON document, for a data-access or portability request (LGPD art. 18 II and V, GDPR art. 15 and 20) (@blok/privacy). Table and column names come only from the map, never from the input; it only reads.",
+  "input": {
+    "type": "object",
+    "required": ["subject"],
+    "properties": {
+      "subject": { "type": "string", "minLength": 1, "maxLength": 200, "description": "The subject's id (${auth.subject}); map rows whose subject_key is 'subject' match it." },
+      "identifiers": {
+        "type": ["object", "null"],
+        "additionalProperties": { "type": "string", "maxLength": 320 },
+        "description": "The subject's other identifiers, by the map's subject_key: { \"email\": \"ana@example.com\" }."
+      },
+      "maxRowsPerTable": { "type": ["integer", "null"], "minimum": 1, "maximum": 10000, "description": "At most this many rows of each table (default 1000); a table with more is marked truncated." }
+    },
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "required": ["subject", "subjectHash", "generatedAt", "tables", "total"],
+    "properties": {
+      "subject": { "type": "string" },
+      "subjectHash": { "type": "string", "description": "SHA-256 (hex) of the subject, as privacy/erase@1 and the audit trail name it." },
+      "generatedAt": { "type": "string" },
+      "tables": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["table", "column", "action", "count", "truncated", "rows"],
+          "properties": {
+            "table": { "type": "string" },
+            "column": { "type": "string" },
+            "action": { "type": "string", "enum": ["delete", "anonymize", "keep"], "description": "What an erasure does to these rows." },
+            "count": { "type": "integer", "minimum": 0 },
+            "truncated": { "type": "boolean" },
+            "rows": { "type": "array", "items": { "type": "object" } }
+          },
+          "additionalProperties": false
+        }
+      },
+      "total": { "type": "integer", "minimum": 0 }
+    },
+    "additionalProperties": false
+  },
+  "errors": ["invalid_input", "map_invalid", "missing_identifier"],
+  "errorMeanings": {
+    "invalid_input": "subject is blank.",
+    "map_invalid": "A row of blok_privacy_map is not valid (an identifier outside [a-z_][a-z0-9_]*, an unknown action, a protected or missing table or column); fix it with a migration. Nothing was read.",
+    "missing_identifier": "A map row matches the subject by an identifier (subject_key) the step did not pass in identifiers."
+  },
+  "effects": ["db.read"],
+  "uses": { "modules": ["privacy/map@1"] },
+  "properties": [
+    { "name": "exports the subject it was asked for", "holds": "output.subject == input.subject && len(output.subjectHash) == 64" },
+    { "name": "the total counts every exported row", "holds": "output.total == sum(output.tables[*].count)" },
+    { "name": "a table holds at most the rows asked for", "when": "input.maxRowsPerTable != null", "holds": "all(output.tables, it.count <= input.maxRowsPerTable)" }
+  ],
+  "reuse": {
+    "checked": ["db/query@1", "data/merge@1", "node search: privacy export"],
+    "why": "The tables to read are the app's privacy map, a table the app fills with migrations; db/query@1 runs one fixed query file and cannot take a table name from data, and building that SQL from the map needs each identifier checked against a strict pattern and quoted."
+  }
+}

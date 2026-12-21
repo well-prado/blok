@@ -1,0 +1,21 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "FlagsEvaluate",
+  "description": "Answers a feature flag for the signed-in caller ({{ADAPTER}}). Pass the caller's teams and attributes from your own steps (never from the request) to match rules on them.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/flags/:key",
+      "auth": { "mode": "required" },
+      "errors": { "not_found": 404, "invalid_rules": 400 }
+    }
+  },
+  "steps": [
+    {
+      "name": "flag",
+      "node": "flags/evaluate@1",
+      "inputs": { "key": "${request.params.key}", "subject": "${auth.subject}" }
+    }
+  ]
+}

@@ -1,0 +1,38 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "AuthMagicLinkVerify",
+  "description": "Magic link, step two: the page the link opens posts its token here (a POST, so a mail scanner that prefetches the link does not spend it). Spends the token (401 invalid_link for a wrong, expired or spent one) and opens the session with auth/issue-session@1, making a passwordless user for a new e-mail (set createIfMissing to false to let only existing users in). A user with two-factor sign-in on also sends totpCode. Answers {userId, token, expiresIn, refreshToken}.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/auth/magic-link/verify",
+      "status": 200,
+      "rateLimit": { "limit": 10, "per": "1m", "by": "ip" },
+      "body": {
+        "type": "object",
+        "properties": {
+          "token": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "totpCode": { "type": "string", "maxLength": 10 }
+        },
+        "required": ["token"],
+        "additionalProperties": false
+      },
+      "errors": { "invalid_link": 401, "totp_required": 401, "invalid_totp": 401, "invalid_input": 400, "unknown_user": 401 }
+    }
+  },
+  "steps": [
+    {
+      "name": "verified",
+      "node": "auth/magic-link-verify@1",
+      "inputs": { "token": "${request.body.token}" }
+    },
+    {
+      "name": "session",
+      "node": "auth/issue-session@1",
+      "inputs": { "email": "${verified.email}", "createIfMissing": true, "totpCode": "${request.body.totpCode}" },
+      "connect": { "jwt": "jwt" }
+    }
+  ],
+  "result": "${session}"
+}
