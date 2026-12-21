@@ -513,8 +513,12 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "ring",
+ "rustls",
+ "rustls-webpki",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite",
  "tracing",
 ]
