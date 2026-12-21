@@ -3,11 +3,11 @@
     "http": "127.0.0.1:${HTTP_PORT}",
     "https": "127.0.0.1:${HTTPS_PORT}"
   },
-  "tls": ${EDGE_TLS},
-  "sites": [
-    { "host": "${HOST_APP}", "upstreams": ["${UP_APP}"], "compress": ["br", "gzip"] },
-    { "host": "${HOST_WS}", "upstreams": ["${UP_WS}"] },
-    { "host": "${HOST_SSE}", "upstreams": ["${UP_SSE}"] },
-    { "host": "${HOST_STATIC}", "static": { "root": "${STATIC_DIR}" }, "compress": ["br", "gzip"] }
+  ${EDGE_TLS},
+  "routes": [
+    { "hosts": ["${HOST_APP}"], "upstreams": ["${UP_APP}"] },
+    { "hosts": ["${HOST_WS}"], "upstreams": ["${UP_WS}"] },
+    { "hosts": ["${HOST_SSE}"], "upstreams": ["${UP_SSE}"] },
+    { "hosts": ["${HOST_STATIC}"], "static": { "dir": "${STATIC_DIR}" } }
   ]
 }

@@ -20,8 +20,10 @@ The project's manifest at its root: its name, the BLOK release it is on, its run
 | `defaults.response.headers` | map of string |  | Header name to a ${} template. |
 | `edge` | object |  | BLOK's edge in front of this app (plan P1-7): blokctl serve listens on :443 and :80 for these domains, terminates TLS and proxies to the app's own listener on loopback; :80 redirects to https except /.well-known/acme-challenge/. Studio shows it at /__blok/api/edge. |
 | `edge.acme` | object |  | Certificates issued and renewed by an ACME CA for the hosts no file certificate covers (HTTP-01 on the http listener). |
+| `edge.acme.caRoots` | string |  | A PEM file of extra roots trusted for the CA's own HTTPS (a test CA such as Pebble). |
 | `edge.acme.directory` | string |  | The CA's directory URL: Let's Encrypt's production one when absent. |
 | `edge.acme.email` | string | yes | The account's contact email. |
+| `edge.acme.storage` | string |  | Where the account key and issued certificates are kept (written and fsynced before use, keys 0600): .blok/edge/acme when absent, relative to the working directory. |
 | `edge.certs` | array of object |  | Certificates from files; the edge reloads them when they change. |
 | `edge.certs[].cert` | string | yes | The PEM chain, leaf first (fullchain.pem), relative to the file that names it. |
 | `edge.certs[].hosts` | array of string |  | The hostnames it is served for: the certificate's own DNS names when absent. |

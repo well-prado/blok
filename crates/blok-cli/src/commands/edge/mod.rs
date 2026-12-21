@@ -108,10 +108,10 @@ fn describe(plan: &EdgePlan, source: &Path) -> String {
     if let Some(acme) = &plan.acme {
         let _ = writeln!(
             out,
-            "  ACME:    {} at {} ({})",
+            "  ACME:    {} at {} for {}",
             acme.email,
             acme::directory(acme),
-            acme::ACME_UNAVAILABLE
+            plan.uncovered_hosts().join(", ")
         );
     }
     out

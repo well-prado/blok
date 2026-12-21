@@ -131,14 +131,24 @@ async fn handshake(
     stop: Stop,
 ) {
     match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
-        // A TLS-ALPN-01 validator only checks the certificate, then closes (RFC 8737).
-        Ok(Ok(tls)) if tls.get_ref().1.alpn_protocol() == Some(ACME_TLS_ALPN) => {
-            tracing::debug!(%peer, "answered a TLS-ALPN-01 challenge");
-        }
-        Ok(Ok(tls)) => serve_http(tls, peer, proxy, Scheme::Tls, stop).await,
+        Ok(Ok(tls)) => serve_accepted(tls, peer, proxy, stop).await,
         Ok(Err(err)) => tracing::debug!(%peer, error = %err, "TLS handshake failed"),
         Err(_) => tracing::debug!(%peer, "TLS handshake timed out"),
     }
+}
+
+async fn serve_accepted(
+    tls: tokio_rustls::server::TlsStream<TcpStream>,
+    peer: SocketAddr,
+    proxy: Proxy,
+    stop: Stop,
+) {
+    // A TLS-ALPN-01 validator only checks the certificate, then closes (RFC 8737).
+    if tls.get_ref().1.alpn_protocol() == Some(ACME_TLS_ALPN) {
+        tracing::debug!(%peer, "answered a TLS-ALPN-01 challenge");
+        return;
+    }
+    serve_http(tls, peer, proxy, Scheme::Tls, stop).await;
 }
 
 /// Serves the plain port next to [`serve_tls`]: every request is sent to the same host and path

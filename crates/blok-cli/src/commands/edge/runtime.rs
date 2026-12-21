@@ -30,8 +30,7 @@ pub(crate) struct EdgeState {
     pub last_error: Option<(DateTime<Utc>, String)>,
     pub acme: Result<(), String>,
     /// Keeps the ACME manager running while the plan that started it serves.
-    #[allow(dead_code)]
-    acme_handle: Option<AcmeHandle>,
+    pub(crate) acme_handle: Option<AcmeHandle>,
 }
 
 /// One edge: cheap to share, every listener and the status page read the same tables.
@@ -59,7 +58,7 @@ impl Edge {
             },
         );
         let certs = TlsCerts::new(plan.cert_table()?);
-        let (acme, handle) = acme_for(&plan, &certs);
+        let (acme, handle) = acme_for(&plan, &certs, &proxy);
         let state = EdgeState {
             plan,
             loaded_at: Utc::now(),
@@ -92,13 +91,18 @@ impl Edge {
         {
             eprintln!("[edge] listen and trustedProxies changes take effect on the next start");
         }
-        self.proxy.replace_routes(routes);
-        self.certs.replace(certs);
-        if plan.acme != state.plan.acme {
-            let (acme, handle) = acme_for(&plan, &self.certs);
+        if plan.acme != state.plan.acme || plan.uncovered_hosts() != state.plan.uncovered_hosts() {
+            state.acme_handle = None;
+            self.certs.replace(certs);
+            let (acme, handle) = acme_for(&plan, &self.certs, &self.proxy);
             state.acme = acme;
             state.acme_handle = handle;
+        } else if let Some(handle) = &state.acme_handle {
+            handle.set_file_certs(plan.file_entries())?;
+        } else {
+            self.certs.replace(certs);
         }
+        self.proxy.replace_routes(routes);
         state.plan = plan;
         state.loaded_at = Utc::now();
         state.last_error = None;
@@ -158,12 +162,16 @@ impl Edge {
 }
 
 /// Starts ACME when `plan` asks for it; the result is what the status page shows.
-fn acme_for(plan: &EdgePlan, certs: &TlsCerts) -> (Result<(), String>, Option<AcmeHandle>) {
+fn acme_for(
+    plan: &EdgePlan,
+    certs: &TlsCerts,
+    proxy: &Proxy,
+) -> (Result<(), String>, Option<AcmeHandle>) {
     let Some(spec) = &plan.acme else {
         return (Ok(()), None);
     };
     let hosts = plan.uncovered_hosts();
-    match start_acme(spec, &hosts, certs) {
+    match start_acme(spec, &hosts, certs, proxy, plan.file_entries()) {
         Ok(handle) => (Ok(()), Some(handle)),
         Err(why) => {
             eprintln!("[edge] {why}");

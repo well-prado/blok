@@ -37,6 +37,11 @@ impl Edge {
                 "directory": directory(spec),
                 "running": state.acme.is_ok(),
                 "message": state.acme.as_ref().err(),
+                "certificates": state
+                    .acme_handle
+                    .as_ref()
+                    .map(super::acme::AcmeHandle::status)
+                    .unwrap_or_default(),
             })
         });
         let doc = json!({

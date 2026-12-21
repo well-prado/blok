@@ -87,6 +87,10 @@ pub struct AcmeSpec {
     pub email: String,
     #[serde(default)]
     pub directory: Option<String>,
+    #[serde(default)]
+    pub storage: Option<String>,
+    #[serde(default)]
+    pub ca_roots: Option<String>,
 }
 
 /// The `"edge"` section of `blok.json`: the app's own domains in front of `blokctl serve`.
@@ -160,8 +164,12 @@ impl EdgePlan {
 
     /// The SNI table the TLS listener serves.
     pub fn cert_table(&self) -> Result<CertTable, String> {
-        let entries: Vec<CertEntry> = self.certs.iter().map(|c| c.entry.clone()).collect();
-        CertTable::from_entries(&entries).map_err(|e| format!("certificates: {e}"))
+        CertTable::from_entries(&self.file_entries()).map_err(|e| format!("certificates: {e}"))
+    }
+
+    /// The file certificates, as the SNI table (or the ACME manager) takes them.
+    pub fn file_entries(&self) -> Vec<CertEntry> {
+        self.certs.iter().map(|c| c.entry.clone()).collect()
     }
 
     /// Routed hosts no certificate covers (ACME, when it is wired in, would issue them).

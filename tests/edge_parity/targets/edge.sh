@@ -16,9 +16,9 @@ case "${1:-}" in
       exit 3
     fi
     if [[ "$TLS_MODE" == "acme" ]]; then
-      EDGE_TLS="{ \"acme\": { \"directory\": \"${ACME_DIRECTORY}\", \"caRoots\": [\"${ACME_CA_ROOT}\"], \"email\": \"${ACME_EMAIL}\", \"storage\": \"${WORK}/edge-certs\", \"renewCheckInterval\": \"${RENEW_CHECK_INTERVAL}\" } }"
+      EDGE_TLS="\"acme\": { \"directory\": \"${ACME_DIRECTORY}\", \"caRoots\": \"${ACME_CA_ROOT}\", \"email\": \"${ACME_EMAIL}\", \"storage\": \"${WORK}/edge-certs\" }"
     else
-      EDGE_TLS="{ \"certs\": [ { \"hosts\": [\"${HOST_APP}\", \"${HOST_WS}\", \"${HOST_SSE}\", \"${HOST_STATIC}\"], \"cert\": \"${TLS_CERT}\", \"key\": \"${TLS_KEY}\" } ] }"
+      EDGE_TLS="\"certs\": [ { \"hosts\": [\"${HOST_APP}\", \"${HOST_WS}\", \"${HOST_SSE}\", \"${HOST_STATIC}\"], \"cert\": \"${TLS_CERT}\", \"key\": \"${TLS_KEY}\" } ]"
     fi
     export EDGE_TLS
     python3 -I "$HERE/../lib/render.py" "$HERE/edge.json.tmpl" "$WORK/edge.json"

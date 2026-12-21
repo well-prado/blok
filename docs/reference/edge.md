@@ -14,8 +14,10 @@ What blokctl edge serves: its listeners, the apps it routes to by host, their ce
 | --- | --- | --- | --- |
 | `$schema` | string |  | The schema this file follows, for editors: the published URL of this schema or a path to a copy (a workflow uses .blok/project-workflow.schema.json, which blokctl writes). BLOK ignores the value. |
 | `acme` | object |  | Certificates issued and renewed by an ACME CA for the hosts no file certificate covers (HTTP-01 on the http listener). |
+| `acme.caRoots` | string |  | A PEM file of extra roots trusted for the CA's own HTTPS (a test CA such as Pebble). |
 | `acme.directory` | string |  | The CA's directory URL: Let's Encrypt's production one when absent. |
 | `acme.email` | string | yes | The account's contact email. |
+| `acme.storage` | string |  | Where the account key and issued certificates are kept (written and fsynced before use, keys 0600): .blok/edge/acme when absent, relative to the working directory. |
 | `certs` | array of object |  | Certificates from files; the edge reloads them when they change. |
 | `certs[].cert` | string | yes | The PEM chain, leaf first (fullchain.pem), relative to the file that names it. |
 | `certs[].hosts` | array of string |  | The hostnames it is served for: the certificate's own DNS names when absent. |

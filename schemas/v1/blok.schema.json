@@ -51,12 +51,20 @@
           "additionalProperties": false,
           "description": "Certificates issued and renewed by an ACME CA for the hosts no file certificate covers (HTTP-01 on the http listener).",
           "properties": {
+            "caRoots": {
+              "description": "A PEM file of extra roots trusted for the CA's own HTTPS (a test CA such as Pebble).",
+              "type": "string"
+            },
             "directory": {
               "description": "The CA's directory URL: Let's Encrypt's production one when absent.",
               "type": "string"
             },
             "email": {
               "description": "The account's contact email.",
+              "type": "string"
+            },
+            "storage": {
+              "description": "Where the account key and issued certificates are kept (written and fsynced before use, keys 0600): .blok/edge/acme when absent, relative to the working directory.",
               "type": "string"
             }
           },

@@ -83,7 +83,9 @@ pub(crate) fn acme() -> Value {
         "Certificates issued and renewed by an ACME CA for the hosts no file certificate covers (HTTP-01 on the http listener).",
         json!({
             "email": string("The account's contact email."),
-            "directory": string("The CA's directory URL: Let's Encrypt's production one when absent.")
+            "directory": string("The CA's directory URL: Let's Encrypt's production one when absent."),
+            "storage": string("Where the account key and issued certificates are kept (written and fsynced before use, keys 0600): .blok/edge/acme when absent, relative to the working directory."),
+            "caRoots": string("A PEM file of extra roots trusted for the CA's own HTTPS (a test CA such as Pebble).")
         }),
         &["email"],
     )

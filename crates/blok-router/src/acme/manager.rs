@@ -321,29 +321,39 @@ async fn run(shared: &Shared) {
 /// One order for slot `index`: installed on success, backed off on failure.
 async fn attempt(shared: &Shared, index: usize, account: &mut Option<Account>) {
     let names = lock(&shared.state).slots[index].names.clone();
-    tracing::info!(?names, "ordering a certificate");
+    log_order(&names);
     let issued = order(shared, &names, account).await;
     let result = issued.and_then(|cert| install(shared, index, cert));
     let mut state = lock(&shared.state);
     let slot = &mut state.slots[index];
     match result {
-        Ok(()) => {
-            tracing::info!(?names, "certificate installed");
-            slot.failures = 0;
-            slot.not_before_ms = 0;
-            slot.forced = false;
-            slot.last_error = None;
-            slot.issued += 1;
-        }
+        Ok(()) => installed(slot),
         Err(err) => {
-            tracing::warn!(?names, error = %err, "certificate order failed");
             // A CA that failed may have moved or restarted: fetch its directory again next time.
             *account = None;
-            slot.failures += 1;
-            slot.last_error = Some(err.to_string());
-            slot.not_before_ms = now_ms().saturating_add(backoff_ms(&shared.config, slot.failures));
+            failed(shared, slot, &err);
         }
     }
+}
+
+fn log_order(names: &[String]) {
+    tracing::info!(?names, "ordering a certificate");
+}
+
+fn installed(slot: &mut Slot) {
+    tracing::info!(names = ?slot.names, "certificate installed");
+    slot.failures = 0;
+    slot.not_before_ms = 0;
+    slot.forced = false;
+    slot.last_error = None;
+    slot.issued += 1;
+}
+
+fn failed(shared: &Shared, slot: &mut Slot, err: &AcmeError) {
+    tracing::warn!(names = ?slot.names, error = %err, "certificate order failed");
+    slot.failures += 1;
+    slot.last_error = Some(err.to_string());
+    slot.not_before_ms = now_ms().saturating_add(backoff_ms(&shared.config, slot.failures));
 }
 
 async fn order(

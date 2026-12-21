@@ -1,39 +1,75 @@
-//! ACME (plan P1-4) integration point. The `acme` section is parsed and checked
-//! ([`super::config::AcmeSpec`]); issuing and renewing certificates is `blok-router`'s ACME
-//! manager, which this build does not have yet.
+//! ACME (plan P1-4): certificates for the routed hosts no file certificate covers, issued and
+//! renewed by `blok-router`'s [`AcmeManager`] into the edge's SNI table without a restart.
 //!
-//! To wire it in, replace the body of [`start_acme`]: build the router's ACME config from `spec`
-//! (email, directory, the hosts of `hosts`), start its manager with the `certs` handle so every
-//! issued or renewed certificate goes into the SNI table through `TlsCerts::replace` (merged with
-//! the file certificates of the current plan), and answer HTTP-01 challenges on the plain
-//! listener, which already passes `/.well-known/acme-challenge/` through instead of redirecting.
-//! Return the manager's handle as [`AcmeHandle`] so the edge can stop it and show its state.
+//! The manager owns the TLS table once it runs: every install replaces the table with its own
+//! certificates plus the file certificates given to [`AcmeHandle::set_file_certs`], so the edge
+//! hands it the `certs` of each new plan instead of replacing the table itself.
 
-use blok_router::TlsCerts;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use blok_router::acme::{AcmeConfig, AcmeManager, CertStatus};
+use blok_router::{CertEntry, Proxy, TlsCerts};
+use tokio::task::JoinHandle;
 
 use super::config::{AcmeSpec, LETS_ENCRYPT};
 
-/// The running ACME manager, once there is one.
+/// Where the account key and certificates live when `acme.storage` is absent.
+pub const DEFAULT_STORAGE: &str = ".blok/edge/acme";
+
+/// The running ACME manager; dropping it stops issuing and renewing.
 #[derive(Debug)]
 pub struct AcmeHandle {
-    _private: (),
+    manager: AcmeManager,
+    task: JoinHandle<()>,
 }
 
-/// Why ACME is not running.
-pub const ACME_UNAVAILABLE: &str = "acme is not available in this build: the edge serves only \
-     the certificates in \"certs\" (ACME issuance arrives with blok-router's ACME manager, P1-4)";
+impl AcmeHandle {
+    /// Serves `entries` (the plan's file certificates) beside the ACME ones.
+    pub fn set_file_certs(&self, entries: Vec<CertEntry>) -> Result<(), String> {
+        self.manager
+            .set_static_certs(entries)
+            .map_err(|e| format!("certificates: {e}"))
+    }
 
-/// Starts issuing and renewing certificates for `hosts` from `spec`'s CA into `certs`.
-///
-/// **Integration point (P1-4):** this build has no ACME manager, so it returns
-/// [`ACME_UNAVAILABLE`] and the caller logs it and keeps serving the file certificates.
+    /// Each ACME certificate's names, expiry and last error, for the status page.
+    pub fn status(&self) -> Vec<CertStatus> {
+        self.manager.status()
+    }
+}
+
+impl Drop for AcmeHandle {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Starts issuing and renewing certificates for `hosts` (one certificate per host) from
+/// `spec`'s CA into `certs`, answering HTTP-01 challenges through `proxy`.
 pub fn start_acme(
     spec: &AcmeSpec,
     hosts: &[String],
     certs: &TlsCerts,
+    proxy: &Proxy,
+    file_certs: Vec<CertEntry>,
 ) -> Result<AcmeHandle, String> {
-    let _ = (directory(spec), hosts, certs);
-    Err(ACME_UNAVAILABLE.to_owned())
+    let storage = PathBuf::from(spec.storage.as_deref().unwrap_or(DEFAULT_STORAGE));
+    let domains = hosts.iter().map(|h| vec![h.clone()]).collect();
+    let mut config = AcmeConfig::new(directory(spec), storage, domains);
+    config.contact_email = Some(spec.email.clone());
+    if let Some(path) = &spec.ca_roots {
+        let pem = std::fs::read(path).map_err(|e| format!("acme.caRoots {path}: {e}"))?;
+        config.ca_roots_pem = Some(pem);
+        // A test CA issues short-lived certificates: retry sooner than against a public CA.
+        config.retry_initial = Duration::from_secs(2);
+    }
+    let manager =
+        AcmeManager::new(config, certs.clone(), proxy).map_err(|e| format!("acme: {e}"))?;
+    manager
+        .set_static_certs(file_certs)
+        .map_err(|e| format!("certificates: {e}"))?;
+    let task = manager.spawn();
+    Ok(AcmeHandle { manager, task })
 }
 
 /// The CA directory `spec` names, Let's Encrypt's production one when absent.

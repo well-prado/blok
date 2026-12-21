@@ -31,7 +31,7 @@ Both are built on the `blok-router` crate; nothing of it enters the engine.
 | --- | --- |
 | `domains` | The hostnames the app answers (exact names). Required. |
 | `certs` | Certificates from files, paths relative to `blok.json`. Each is served for its own DNS names (subjectAltName) unless it lists `hosts`. |
-| `acme` | `{ "email", "directory"? }`: certificates from an ACME CA (see [ACME](#acme)). |
+| `acme` | `{ "email", "directory"?, "storage"?, "caRoots"? }`: certificates from an ACME CA (see [ACME](#acme)). |
 | `static` | `{ "dir" }`: files a `GET`/`HEAD` gets from the edge before the app is asked. |
 | `listen`, `httpsPort`, `httpPort` | Where the edge listens: `0.0.0.0`, `443` and `80` by default. Use high ports to try it without root. |
 | `maxRequestBody` | Largest request body in bytes (413 past it). |
@@ -140,7 +140,11 @@ which the kernel would reset them.
 ## ACME
 
 The `acme` section (`{ "email": "ops@example.com", "directory": "https://..." }`, Let's
-Encrypt's production directory when absent) is parsed and checked, and the plain listener already
-passes `/.well-known/acme-challenge/` through instead of redirecting it. Issuing certificates
-arrives with `blok-router`'s ACME manager (plan P1-4): until then the edge logs that ACME is not
-available in this build and serves the `certs` files, and the status shows ACME as not running.
+Encrypt's production directory when absent) issues one certificate per routed host that no `certs`
+file covers, through `blok-router`'s ACME manager: HTTP-01 answered on the plain listener (which
+passes `/.well-known/acme-challenge/` through instead of redirecting it), renewal at two thirds of
+the lifetime with backoff on errors, and the new certificate swapped into the SNI table without a
+restart. The account key and certificates are written to `storage` (`.blok/edge/acme` by default,
+keys `0600`) and fsynced before they are used, so a restart (even after `kill -9`) serves from disk.
+`caRoots` names a PEM file of extra roots for the CA's own HTTPS, for a test CA such as Pebble.
+The status lists each ACME certificate with its expiry, next renewal and last error.
