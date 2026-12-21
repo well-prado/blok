@@ -28,6 +28,7 @@ The project's manifest at its root: its name, the BLOK release it is on, its run
 | `edge.certs[].cert` | string | yes | The PEM chain, leaf first (fullchain.pem), relative to the file that names it. |
 | `edge.certs[].hosts` | array of string |  | The hostnames it is served for: the certificate's own DNS names when absent. |
 | `edge.certs[].key` | string | yes | The PEM private key; readable by its owner only (0600). |
+| `edge.compress` | boolean |  | gzip or brotli by Accept-Encoding for text-like responses of 512 bytes or more, from the folder and from the upstreams (true when absent). Never one already encoded, text/event-stream, a 206 or Cache-Control: no-transform. |
 | `edge.domains` | array of string | yes | The hostnames the app answers. |
 | `edge.drainTimeout` | string |  | How long a stopping edge lets requests in flight finish: 30s when absent. Pattern: `^\s*[0-9]+\s*(ms\|s\|m\|h\|d)\s*$`. |
 | `edge.httpPort` | integer |  | The plain port that redirects to https (80 when absent). |

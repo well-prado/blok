@@ -8,7 +8,7 @@ use arc_swap::ArcSwap;
 use bytes::Bytes;
 use http::header::{CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderValue};
 use http::uri::PathAndQuery;
-use http::{Method, Request, Response, StatusCode, Uri, Version};
+use http::{Request, Response, StatusCode, Uri, Version};
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Empty, Full, Limited};
 use hyper::body::Incoming;
@@ -18,11 +18,12 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 
 use crate::acme::{ACME_CHALLENGE_PATH, ChallengeStore};
+use crate::compress::{Accepts, compress};
 use crate::headers::{
     Forwarded, restore_upgrade, set_forwarded, strip_hop_by_hop, upgrade_request,
 };
 use crate::health::Health;
-use crate::table::{RouteOptions, RouteTable, Upstream};
+use crate::table::{Route, RouteOptions, RouteTable, Upstream};
 
 /// Any error a proxied body can end with.
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -164,7 +165,7 @@ impl Proxy {
     /// Answers one request from `peer` that arrived on `scheme`'s listener.
     pub(crate) async fn handle_as(
         &self,
-        mut req: Request<Incoming>,
+        req: Request<Incoming>,
         peer: SocketAddr,
         scheme: Scheme,
     ) -> Response<ProxyBody> {
@@ -190,12 +191,29 @@ impl Proxy {
         }) {
             return plain(StatusCode::PAYLOAD_TOO_LARGE, "request body too large");
         }
-        if let Some(dir) = &route.options().static_dir
-            && let Some(file) = crate::static_files::lookup(dir, &req).await
-        {
-            return crate::static_files::respond(&file, req.method() == Method::HEAD).await;
+        let accepts = route.options().compress.then(|| Accepts::of(&req));
+        let response = self.answer(req, peer, scheme, &host, &route).await;
+        match accepts {
+            Some(accepts) => compress(response, accepts).await,
+            None => response,
         }
-        let Some(upstream) = self.inner.health.pick(&route) else {
+    }
+
+    /// The route's own answer: a file of its folder, else an upstream's response.
+    async fn answer(
+        &self,
+        mut req: Request<Incoming>,
+        peer: SocketAddr,
+        scheme: Scheme,
+        host: &str,
+        route: &Route,
+    ) -> Response<ProxyBody> {
+        if let Some(dir) = &route.options().static_dir
+            && let Some(file) = crate::static_files::answer(dir, &req).await
+        {
+            return file;
+        }
+        let Some(upstream) = self.inner.health.pick(route) else {
             if route.upstreams().is_empty() {
                 return plain(StatusCode::NOT_FOUND, "not found");
             }
@@ -210,7 +228,7 @@ impl Proxy {
                 Scheme::Plain => &self.inner.config.scheme,
                 Scheme::Tls => "https",
             },
-            host: &host,
+            host,
         };
         let upgrade_value = upgrade.as_ref().map(|(value, _)| value.clone());
         let Ok(outbound) = outbound(req, &upstream, route.options(), &fwd, upgrade_value) else {
