@@ -11,8 +11,17 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **`blokctl cloud bootstrap` starts from an empty database (CLOUD-210).** `--email` makes the owner's account
+  (`BLOK_CLOUD_OWNER_PASSWORD`, or a random password shown once), a one-day API token, and the install's
+  `root-key` and `jwt` when the control-plane folder has none. Run again after a failure or Ctrl+C, it goes on
+  from the host and the app it made.
+
 ### Fixed
 
+- **`blokctl cloud hosts add`, `cloud scale` and `cloud bootstrap` read the panel's real answers (CLOUD-210).**
+  They looked for a host's id, an instance's health and an app by name where the panel does not put them.
 - **`blokctl agent` on real servers (CLOUD-198), tested on Ubuntu 24.04 and Debian 13.** A host keeps its
   `WireGuard` key and gets a route when another joins the mesh; Caddy's admin API is on a Unix socket no app
   reaches; an image built on one host is copied to the others from the mesh; an app or an image build no

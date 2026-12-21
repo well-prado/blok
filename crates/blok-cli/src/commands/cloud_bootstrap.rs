@@ -10,7 +10,7 @@
 //! 4. Deploys the control plane itself there as a hosts app (`POST /v1/host-apps`, then
 //!    `POST /v1/host-apps/:app/deploys { image }`) and waits until `GET /v1/host-apps/:app`
 //!    shows a healthy instance.
-//! 5. Sends `SIGTERM` to the local serve (always, on failure too) and prints the URL.
+//! 5. Sends `SIGTERM` to the local serve (always, on failure too).
 //!
 //! The deployed instance shares the database, so it resumes every durable run the local one left
 //! (the host's SSH bootstrap included): the hand-over needs nothing more than the drain.
@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 
 use self::secrets::Secrets;
 use super::cloud_api::{Api, cloud_error};
-use super::cloud_hosts::{HostAdd, add_host, segment};
+use super::cloud_hosts::{HostAdd, add_host, host_list, segment};
 use crate::project::cli_io;
 
 mod secrets;
@@ -42,6 +42,7 @@ const DRAIN: Duration = Duration::from_secs(30);
 
 /// Who runs the bootstrap: an API token, or the owner's account (made on a new install).
 #[derive(Clone)]
+#[allow(missing_debug_implementations)] // it holds a token or a password
 pub enum Operator {
     Token(String),
     Owner {
@@ -289,27 +290,40 @@ pub fn host_ready(host: &Value) -> Result<Option<String>, BlokError> {
     }
 }
 
-/// An app is done once one instance is `healthy`; the answer is its URL.
-pub fn app_healthy(app: &Value) -> Result<Option<String>, BlokError> {
-    let app = app.get("app").unwrap_or(app);
-    let healthy = app["instances"]
+/// An app is done once one of its instances answers its health path.
+pub fn app_healthy(answer: &Value) -> Result<Option<()>, BlokError> {
+    let healthy = answer["blueprint"]["instances"]
         .as_array()
-        .is_some_and(|list| list.iter().any(|i| i["state"].as_str() == Some("healthy")));
-    if !healthy {
-        return Ok(None);
+        .is_some_and(|list| list.iter().any(|i| i["health"] == "healthy"));
+    Ok(healthy.then_some(()))
+}
+
+/// The first host: added, or the one of that name when an earlier bootstrap got that far.
+async fn ensure_host(api: &mut Api, opts: &Bootstrap) -> Result<Value, BlokError> {
+    let first = first_host(opts)?;
+    match add_host(api, &first).await {
+        Err(e) if e.code == "conflict" => {
+            let answer = api.get("/v1/hosts", "list the hosts").await?;
+            let mut hosts = host_list(&answer).into_iter();
+            hosts
+                .find(|h| {
+                    h["name"] == first.name.as_str() && h["address"] == first.address.as_str()
+                })
+                .ok_or(e)
+        }
+        other => other,
     }
-    let url = app["url"].as_str().unwrap_or("(no URL yet: add a domain)");
-    Ok(Some(url.to_owned()))
 }
 
 /// Steps 3 and 4 against a signed-in control plane: the first host, then the control plane on it.
+/// Run again after a failure, it takes up the host and the app the last run made.
 pub async fn hand_over(
     api: &mut Api,
     opts: &Bootstrap,
     secrets: &Secrets,
     timing: [(Duration, Duration); 2],
-) -> Result<String, BlokError> {
-    let host = add_host(api, &first_host(opts)?).await?;
+) -> Result<(), BlokError> {
+    let host = ensure_host(api, opts).await?;
     let id = host["id"]
         .as_str()
         .ok_or_else(|| cloud_error("the control plane's host has no id"))?
@@ -318,12 +332,15 @@ pub async fn hand_over(
     let host_path = format!("/v1/hosts/{}", segment(&id)?);
     poll(api, &host_path, "install the host", timing[0], host_ready).await?;
     let app = segment(&opts.app)?;
-    api.post(
-        "/v1/host-apps",
-        &self_app_body(app, &opts.db, secrets, |name| std::env::var(name).ok()),
-        "create the control plane's app",
-    )
-    .await?;
+    let mut body = self_app_body(app, &opts.db, secrets, |name| std::env::var(name).ok());
+    body["team_id"] = host["team_id"].clone();
+    match api
+        .post("/v1/host-apps", &body, "create the control plane's app")
+        .await
+    {
+        Err(e) if e.code != "name_taken" => return Err(e),
+        _ => {}
+    }
     api.post(
         &format!("/v1/host-apps/{app}/deploys"),
         &json!({ "image": opts.image }),
@@ -342,6 +359,22 @@ pub async fn hand_over(
     .await
 }
 
+/// Ctrl+C or `SIGTERM`.
+async fn interrupted() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}
+
 /// `blokctl cloud bootstrap`.
 pub async fn cmd_cloud_bootstrap(opts: &Bootstrap) -> Result<String, BlokError> {
     if !opts.control_plane.join("blok.json").is_file() {
@@ -358,7 +391,7 @@ pub async fn cmd_cloud_bootstrap(opts: &Bootstrap) -> Result<String, BlokError> 
     let child = cmd.spawn().map_err(|e| cli_io("start blokctl serve", &e))?;
     let url = format!("http://127.0.0.1:{port}");
     eprintln!("Local control plane on {url} (log: {})", log.display());
-    let result = async {
+    let work = async {
         wait_ready(&url, READY_TIMEOUT).await?;
         let first_run = Api::is_first_run(&url).await?;
         secrets.keep(&opts.control_plane, first_run)?;
@@ -371,17 +404,26 @@ pub async fn cmd_cloud_bootstrap(opts: &Bootstrap) -> Result<String, BlokError> 
             [(HOST_TIMEOUT, POLL), (HEALTHY_TIMEOUT, POLL)],
         )
         .await
-    }
-    .await;
+    };
+    // The child has a process group of its own, so Ctrl+C reaches only this process: without this
+    // the local control plane would go on working on the production database.
+    let result = tokio::select! {
+        done = work => done,
+        () = interrupted() => Err(cloud_error("interrupted")
+            .with_remediation("run the same command again: it goes on from the host and app made so far")),
+    };
     eprintln!("Stopping the local control plane (SIGTERM)...");
     terminate(child, DRAIN).await;
     if result.is_err() {
         eprintln!("The local control plane's log: {}", log.display());
     }
-    let app_url = result?;
+    result?;
+    let address = parse_target(&opts.host)?.1;
     Ok(format!(
-        "BLOK Cloud runs on its own host now: {app_url}\n\
-         Sign in there (`blokctl cloud login --url {app_url}`); it resumes every run the local one left.\n"
+        "BLOK Cloud runs on its own host now, {address}, and resumes every run the local one left.\n\
+         Give it a domain that points there: POST /v1/host-apps/{}/domains/<domain> on its API, then \
+         `blokctl cloud login --url https://<domain>`.\n",
+        opts.app
     ))
 }
 

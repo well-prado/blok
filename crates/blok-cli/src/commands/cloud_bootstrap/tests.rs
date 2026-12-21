@@ -100,12 +100,16 @@ fn reads_host_and_app_states() -> Result<(), BlokError> {
     );
     assert!(host_ready(&json!({ "state": "failed", "error": "host key changed" })).is_err());
     assert_eq!(
-        app_healthy(&json!({ "instances": [{ "state": "starting" }] }))?,
+        app_healthy(
+            &json!({ "blueprint": { "instances": [{ "state": "running", "health": "starting" }] } })
+        )?,
         None
     );
     assert_eq!(
-        app_healthy(&json!({ "url": "https://c.example", "instances": [{ "state": "healthy" }] }))?,
-        Some("https://c.example".into())
+        app_healthy(
+            &json!({ "blueprint": { "instances": [{ "state": "running", "health": "healthy" }] } })
+        )?,
+        Some(())
     );
     Ok(())
 }
@@ -150,8 +154,7 @@ async fn hands_the_control_plane_over_to_its_host() -> Result<(), Box<dyn std::e
     std::fs::write(&key, KEY)?;
     let mut api = Api::with_token(&url, "bkc_op").await?;
     let fast = (Duration::from_secs(5), Duration::from_millis(10));
-    let out = hand_over(&mut api, &opts(key), &secrets()?, [fast, fast]).await?;
-    assert_eq!(out, "https://cloud.example.com");
+    hand_over(&mut api, &opts(key), &secrets()?, [fast, fast]).await?;
     let seen = mock.requests();
     let routes: Vec<String> = seen.iter().map(|(m, p, _, _)| format!("{m} {p}")).collect();
     assert_eq!(
@@ -170,6 +173,7 @@ async fn hands_the_control_plane_over_to_its_host() -> Result<(), Box<dyn std::e
     );
     assert_eq!(seen[2].2["ssh_user"], "admin");
     assert_eq!(seen[2].2["ssh_key"], KEY);
+    assert_eq!(seen[5].2["team_id"], "team_me");
     assert_eq!(
         seen[5].2["env"]["DATABASE_URL"],
         "postgres://cp:secret@db.example/cloud"
