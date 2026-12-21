@@ -25,6 +25,7 @@ mod stdlib_text;
 mod stdlib_tokens;
 pub mod streams;
 mod streams_admin;
+pub mod streams_tier;
 pub mod templates;
 pub mod testkit;
 pub mod trace_context;

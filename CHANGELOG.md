@@ -54,6 +54,19 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   | --to-time T` (replay or skip). Host migration 14 adds `blok_streams`, `blok_stream_heads`,
   `blok_stream_records` and `blok_stream_offsets`, and on Postgres a `NOTIFY blok_wake 'streams'`
   at each append. `.blok/runtime-profile.json` lists the streams.
+- **File-segment tier for streams (CLOUD-9, preview).** With `BLOK_STREAM_SEGMENTS_DIR` set,
+  `serve --workers` moves each partition's records past `BLOK_STREAM_TIER_KEEP_RECORDS` (10000) or
+  older than `BLOK_STREAM_TIER_KEEP_AGE` from the database into append-only segment files
+  (`<dir>/<stream>/<partition>/<base offset>.log` + a sparse `.index`; `BLOK_STREAM_SEGMENT_BYTES`,
+  64 MiB, per file; a CRC-32 per record; `BLOK_STREAM_FSYNC=always|never|<interval>`). Consumers
+  read by offset across segments and database; a crash between the move's append and delete
+  leaves no duplicate, and opening a segment cuts it after its last record whose CRC holds.
+  Retention deletes whole segments (age, then bytes over both tiers). One process writes a
+  directory (lock file). `blokctl stream ls` shows the segments and `stream reset --to-time`
+  finds offsets in them. `docs/benchmarks/streams.md` and `scripts/bench/streams_vs_kafka.sh`:
+  the tier writes 1.2M records/s with an fsync per batch and reads 3.5M/s in-process, against
+  Kafka 3.9's 0.28 to 0.33M/s produce and 0.58 to 0.85M/s consume over loopback on the same
+  machine; a producer through `stream/append@1` stays near 1,000 records/s on Postgres.
 - **Rows typed from the database** (BLOK-211/212, ADR 0046 as built). `blokctl check` applies the
   project's migrations to a scratch SQLite file (or, with `--db <postgres server>`, to a fresh
   database it drops after) and describes every `queries/<name>.sql` there. A `db/query@1` or
