@@ -31,7 +31,7 @@ function client(base: string, cookie = "") {
 
 async function seed(kind: string, base: string, file: string) {
   const call = client(base);
-  const user = { email: "ada@acme.dev", password: "Bench-Pass-2026-x9!" };
+  const user = { email: "ada@acme.dev", password: `Aa9!${crypto.randomUUID()}` };
   let last;
   if (kind === "official") {
     const csrf = (await call("GET", "/auth/get-csrf-token/")).json.csrf_token;
