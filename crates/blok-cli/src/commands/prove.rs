@@ -1,4 +1,4 @@
-//! `blokctl prove` (ADR 0042): runs the prover a node's contract names on its spec, in a fresh
+//! `blokctl prove` (ADR 0043): runs the prover a node's contract names on its spec, in a fresh
 //! folder, accepts only theorems proved from the prover's standard axioms (or ones the contract
 //! lists), checks the node's properties on the real handler, and writes the receipt to `blok.lock`.
 
@@ -50,6 +50,7 @@ pub async fn cmd_prove(
     project_dir: &Path,
     filters: &[String],
     update: bool,
+    database: Option<&str>,
 ) -> Result<String, BlokError> {
     let loaded = load_project_units(project_dir)?;
     let lock_path = project_dir.join("blok.lock");
@@ -64,7 +65,15 @@ pub async fn cmd_prove(
     let mut out = String::new();
     let mut failed = 0;
     for target in &targets {
-        match prove_node(project_dir, target, lock.proofs.get(target.id), update).await {
+        match prove_node(
+            project_dir,
+            target,
+            lock.proofs.get(target.id),
+            update,
+            database,
+        )
+        .await
+        {
             Ok(receipt) => {
                 let _ = writeln!(
                     out,
@@ -115,6 +124,7 @@ async fn prove_node(
     target: &Target<'_>,
     prior: Option<&LockedProof>,
     update: bool,
+    database: Option<&str>,
 ) -> Result<LockedProof, String> {
     let proof = target.proof;
     let spec_path = target.folder.join(&proof.spec);
@@ -153,9 +163,15 @@ async fn prove_node(
         }
     }
     let run = PropertyRun::default();
-    cmd_test(project_dir, &[target.id.to_owned()], false, Some(run))
-        .await
-        .map_err(|e| format!("its properties do not hold on the handler: {}", e.message))?;
+    cmd_test(
+        project_dir,
+        &[target.id.to_owned()],
+        false,
+        Some(run),
+        database,
+    )
+    .await
+    .map_err(|e| format!("its properties do not hold on the handler: {}", e.message))?;
     Ok(LockedProof {
         prover: proof.prover.clone(),
         version,

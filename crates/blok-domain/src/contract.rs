@@ -69,13 +69,13 @@ pub struct NodeContract {
     /// generated inputs: `{ "name", "holds": "sum(output.parts[*]) == input.total" }`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub properties: Vec<NodeProperty>,
-    /// A machine-checked proof of a model of the node (ADR 0042), checked by `blokctl prove`:
+    /// A machine-checked proof of a model of the node (ADR 0043), checked by `blokctl prove`:
     /// `{ "prover": "lean", "spec": "proofs/Split.lean", "theorems": ["Split.postings_add_up"] }`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proof: Option<NodeProof>,
 }
 
-/// A node's proof (ADR 0042): the prover, the spec file in the node's folder, the theorems it
+/// A node's proof (ADR 0043): the prover, the spec file in the node's folder, the theorems it
 /// must prove, and the axioms beyond the prover's standard ones it may rest on (none by default).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

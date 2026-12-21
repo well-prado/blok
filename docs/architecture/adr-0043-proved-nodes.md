@@ -1,4 +1,4 @@
-# ADR 0042: Proved nodes (`proof` in the contract, `blokctl prove`)
+# ADR 0043: Proved nodes (`proof` in the contract, `blokctl prove`)
 
 - Status: Accepted
 - Date: 2026-12-21
