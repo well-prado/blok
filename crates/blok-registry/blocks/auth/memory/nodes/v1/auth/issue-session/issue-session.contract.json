@@ -86,9 +86,10 @@
       "holds": "output.expiresIn == 900 && contains(output.refreshToken, \"rt_\")"
     },
     {
-      "name": "it opens the session of the user it was given",
-      "when": "input.userId != null",
-      "holds": "output.userId == input.userId"
+      "name": "createIfMissing with an e-mail always opens a session",
+      "when": "input.userId == null && input.email != null && input.createIfMissing == true",
+      "holds": "contains(output.userId, \"usr_\") && output.expiresIn == 900",
+      "errors": "forbidden"
     }
   ]
 }

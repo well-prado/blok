@@ -39,13 +39,13 @@ function statement(e, value, rows, alias) {
   };
 }
 
-function receipt(input, map, found) {
+function receipt(input, map, found, ctx) {
   const tables = map.map((e, i) => ({ table: e.table, column: e.column, action: e.action, rows: found[i] }));
   const total = (action) => tables.filter((t) => t.action === action).reduce((n, t) => n + t.rows, 0);
   return {
     requestId: randomUUID(),
     subjectHash: subjectHash(input.subject),
-    at: new Date().toISOString(),
+    at: new Date(ctx.now ?? Date.now()).toISOString(),
     tables,
     deleted: total("delete"),
     anonymized: total("anonymize"),
@@ -57,7 +57,7 @@ function receipt(input, map, found) {
 // moved between the two (the transaction rolled back).
 async function attempt(input, ctx, map, values) {
   const found = await counts(ctx, map, values);
-  const out = receipt(input, map, found);
+  const out = receipt(input, map, found, ctx);
   const alias = pseudonym();
   const list = [{
     sql: `INSERT INTO blok_privacy_requests (id, kind, subject_hash, requested_by, reason, summary_json, at, step_key)

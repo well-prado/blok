@@ -152,3 +152,78 @@ async fn new_node_ships_a_test_and_blokctl_test_runs_it_with_db_and_connections(
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+const CLOCK_CONTRACT: &str = r#"{
+  "id": "time/stamp@1",
+  "description": "Answers the instant its call started (ctx.now).",
+  "input": { "type": "object", "properties": { "label": { "type": "string" } } },
+  "output": {
+    "type": "object",
+    "properties": { "now": { "type": "integer" } },
+    "required": ["now"],
+    "additionalProperties": false
+  },
+  "properties": [{ "name": "it sees the file's clock", "holds": "output.now == 1767225600000" }]
+}"#;
+
+const CLOCK_TEST: &str = r#"{
+  "node": "time/stamp@1",
+  "clock": "2026-01-01T00:00:00Z",
+  "cases": [
+    { "name": "the file's clock", "input": {}, "expect": { "output": { "now": 1767225600000 } } },
+    {
+      "name": "a case's own clock",
+      "clock": "2026-01-01T00:01:00.500-03:00",
+      "input": {},
+      "expect": { "output": { "now": 1767236460500 } }
+    },
+    { "name": "back to the file's clock", "input": {}, "expect": { "output": { "now": 1767225600000 } } }
+  ]
+}"#;
+
+/// A test file's `clock` (and a case's own) fixes `ctx.now` in JavaScript and Python handlers,
+/// and in the property calls of `--properties`; a clock that is not RFC 3339 is refused.
+#[tokio::test]
+async fn a_test_file_clock_fixes_ctx_now_in_every_case_and_property() {
+    let root = fresh_dir("clock");
+    cli(&root, &["init", "clock", "--runtimes", "runtime.nodejs"])
+        .await
+        .unwrap();
+    let dir = root.join("clock");
+    let handlers = [
+        (
+            "stamp",
+            "stamp.mjs",
+            "export default async function execute(input, ctx) {\n  return { now: ctx.now };\n}\n",
+        ),
+        (
+            "stamp-py",
+            "stamp-py.py",
+            "def execute(input, ctx):\n    return {\"now\": ctx[\"now\"]}\n",
+        ),
+    ];
+    for (name, file, body) in handlers {
+        let id = format!("time/{name}@1");
+        let folder = dir.join("nodes/v1").join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        let contract = CLOCK_CONTRACT.replace("time/stamp@1", &id);
+        std::fs::write(folder.join(format!("{name}.contract.json")), contract).unwrap();
+        std::fs::write(folder.join(file), body).unwrap();
+        let test = CLOCK_TEST.replace("time/stamp@1", &id);
+        std::fs::write(folder.join(format!("{name}.test.json")), test).unwrap();
+    }
+    let out = cli(&dir, &["test", "time/", "--properties", "--json"])
+        .await
+        .unwrap();
+    let report: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(report["failed"], 0, "{out}");
+    // Three cases and one property, for each language.
+    assert_eq!(report["passed"], 8, "{out}");
+
+    let bad = CLOCK_TEST.replace("2026-01-01T00:00:00Z", "new year");
+    std::fs::write(dir.join("nodes/v1/stamp/stamp.test.json"), bad).unwrap();
+    let err = cli(&dir, &["test", "time/stamp@1"]).await.unwrap_err();
+    assert_eq!(err.code, "invalid_node_test", "{err}");
+    assert!(err.message.contains("clock"), "{}", err.message);
+    let _ = std::fs::remove_dir_all(&root);
+}

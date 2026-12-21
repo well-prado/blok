@@ -3,6 +3,12 @@
   "cases": [
     { "name": "now in UTC", "input": {}, "expect": { "output": {} } },
     { "name": "now in São Paulo", "input": { "timezone": "America/Sao_Paulo" }, "expect": { "output": {} } },
+    {
+      "name": "the test's clock fixes the time",
+      "clock": "2026-01-01T02:30:00Z",
+      "input": { "timezone": "America/Sao_Paulo" },
+      "expect": { "output": { "iso": "2025-12-31T23:30:00.000-03:00", "unixMs": 1767234600000, "unix": 1767234600, "date": "2025-12-31" } }
+    },
     { "name": "a zone that does not exist", "input": { "timezone": "Mars/Olympus" }, "expect": { "error": "unknown_timezone" } }
   ]
 }

@@ -10,7 +10,7 @@ const REUSE_GRACE_SECONDS = 10;
 export default async function execute(input, ctx) {
   const presented = String(input.refreshToken || "");
   if (!presented.startsWith("rt_")) fail("invalid_refresh_token", "Sign in again.");
-  const now = nowSeconds();
+  const now = nowSeconds(ctx);
   const hash = sha256(presented);
   // Spends the token: of two refreshes racing on any replicas, exactly one wins.
   const { rowsAffected } = await ctx.sql(

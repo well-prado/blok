@@ -125,7 +125,7 @@ export default async function execute(input, ctx) {
     const id = `usr_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
     db.prepare(
       "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES (?, ?, ?, ?, ?)",
-    ).run(id, email, hashPassword(password), "{{ADAPTER}}", new Date().toISOString());
+    ).run(id, email, hashPassword(password), "{{ADAPTER}}", new Date(ctx.now ?? Date.now()).toISOString());
     row = { id, email };
   } else if (!row) {
     verifyPassword(password, UNKNOWN_USER_HASH);
@@ -134,7 +134,7 @@ export default async function execute(input, ctx) {
     fail("invalid_credentials", "Invalid email or password.");
   }
 
-  const now = Math.floor(Date.now() / 1000);
+  const now = Math.floor((ctx.now ?? Date.now()) / 1000);
   return issueSession(ctx, db, row, randomUUID(), now + SESSION_TTL_SECONDS, now);
 }
 "#;
@@ -229,7 +229,7 @@ export default async function execute(input, ctx) {
   const presented = String(input.refreshToken || "");
   if (!presented.startsWith("rt_")) fail("invalid_refresh_token", "Sign in again.");
   const db = await openDb(ctx);
-  const now = Math.floor(Date.now() / 1000);
+  const now = Math.floor((ctx.now ?? Date.now()) / 1000);
   const hash = sha256(presented);
   // Spends the token: of two refreshes racing on this file, exactly one wins.
   const { changes } = db.prepare(
@@ -359,7 +359,7 @@ export default async function execute(input, ctx) {
   const db = await openDb(ctx);
   db.prepare(
     "INSERT INTO blok_invoices (id, amount_cents, currency, status, adapter, created_at) VALUES (?, ?, ?, 'recorded', ?, ?)",
-  ).run(invoiceId, amount, currency, "{{ADAPTER}}", new Date().toISOString());
+  ).run(invoiceId, amount, currency, "{{ADAPTER}}", new Date(ctx.now ?? Date.now()).toISOString());
   return { invoiceId };
 }
 "#;
@@ -455,7 +455,7 @@ export default async function execute(input, ctx) {
     const res = await fetch(recipient, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ recipient, message, sentAt: new Date().toISOString() }),
+      body: JSON.stringify({ recipient, message, sentAt: new Date(ctx.now ?? Date.now()).toISOString() }),
       signal: AbortSignal.timeout(5000),
       redirect: "manual",
     });
@@ -465,7 +465,7 @@ export default async function execute(input, ctx) {
   const db = await openDb(ctx);
   db.prepare(
     "INSERT INTO blok_notifications (id, recipient, message, channel, delivered, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-  ).run(randomUUID(), recipient, message, isWebhook ? "webhook" : "{{ADAPTER}}", delivered ? 1 : 0, new Date().toISOString());
+  ).run(randomUUID(), recipient, message, isWebhook ? "webhook" : "{{ADAPTER}}", delivered ? 1 : 0, new Date(ctx.now ?? Date.now()).toISOString());
   return { delivered };
 }
 "#;
@@ -482,7 +482,7 @@ export default async function execute(input, ctx) {
     throw err;
   }
   const expiresInSec = 900;
-  const expiresAt = Math.floor(Date.now() / 1000) + expiresInSec;
+  const expiresAt = Math.floor((ctx.now ?? Date.now()) / 1000) + expiresInSec;
   const contentType = String(input.contentType || "application/octet-stream");
   const endpoint = (ctx?.connections?.storage?.endpoint || "https://storage.local/{{ADAPTER}}").replace(/\/+$/, "");
   const secret = ctx?.connections?.storage?.secret;
@@ -559,7 +559,7 @@ export default async function execute(input, ctx) {
   const db = await openDispatchDb(ctx);
   db.prepare(
     "INSERT INTO blok_dispatch (id, queue, payload_json, status, claimed_by, lease_until_ms, attempts, created_at_ms) VALUES (?, ?, ?, 'pending', NULL, NULL, 0, ?)",
-  ).run(jobId, queue, payloadJson, Date.now());
+  ).run(jobId, queue, payloadJson, (ctx.now ?? Date.now()));
   return { jobId };
 }
 "#;
@@ -715,7 +715,7 @@ export default async function execute(input, ctx) {
   const deliveryId = `whd_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
   const event = String(input.event || "event");
   const rawBody = JSON.stringify({ id: deliveryId, event, data: input.payload ?? {} });
-  const ts = Math.floor(Date.now() / 1000);
+  const ts = Math.floor((ctx.now ?? Date.now()) / 1000);
   const secret = ctx?.connections?.webhooks?.secret;
   if (!secret) {
     throw new Error("The webhooks connection has no `secret` field. Run: blokctl connection add webhooks --name webhooks --field secret=<signing secret>");
@@ -738,7 +738,7 @@ export default async function execute(input, ctx) {
   const db = await openDb(ctx);
   db.prepare(
     "INSERT INTO blok_webhook_deliveries (id, url, event, status, created_at) VALUES (?, ?, ?, ?, ?)",
-  ).run(deliveryId, url, event, res.status, new Date().toISOString());
+  ).run(deliveryId, url, event, res.status, new Date(ctx.now ?? Date.now()).toISOString());
   return { deliveryId, status: res.status };
 }
 "#;
@@ -802,7 +802,7 @@ export default async function execute(input, ctx) {
   const baseSlug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "team";
   const teamId = `team_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
   const slug = `${baseSlug}-${teamId.slice(-6)}`;
-  const now = new Date().toISOString();
+  const now = new Date(ctx.now ?? Date.now()).toISOString();
   const db = await openDb(ctx);
   db.prepare(
     "INSERT INTO blok_teams (id, slug, name, owner_id, created_at) VALUES (?, ?, ?, ?, ?)",

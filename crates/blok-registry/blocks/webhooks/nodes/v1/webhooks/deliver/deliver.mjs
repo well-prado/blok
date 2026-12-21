@@ -52,7 +52,7 @@ export default async function execute(input, ctx) {
   const deliveryId = `whd_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
   const event = String(input.event || "event");
   const rawBody = JSON.stringify({ id: deliveryId, event, data: input.payload ?? {} });
-  const ts = Math.floor(Date.now() / 1000);
+  const ts = Math.floor((ctx.now ?? Date.now()) / 1000);
   const secret = ctx?.connections?.webhooks?.secret;
   if (!secret) {
     throw new Error("The webhooks connection has no `secret` field. Run: blokctl connection add webhooks --name webhooks --field secret=<signing secret>");
@@ -74,7 +74,7 @@ export default async function execute(input, ctx) {
 
   await ctx.sql(
     "INSERT INTO blok_webhook_deliveries (id, url, event, status, created_at) VALUES ($1, $2, $3, $4, $5)",
-    [deliveryId, url, event, res.status, new Date().toISOString()],
+    [deliveryId, url, event, res.status, new Date(ctx.now ?? Date.now()).toISOString()],
   );
   return { deliveryId, status: res.status };
 }

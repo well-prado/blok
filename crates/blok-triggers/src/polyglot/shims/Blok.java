@@ -21,7 +21,9 @@ public final class Blok {
 
     /**
      * The request's ctx. {@code stepKey} ({@code <runId>:<step path>}, null outside a run) is the
-     * idempotency key of an effect; {@code stepStarts} counts this step's starts in its run.
+     * idempotency key of an effect; {@code stepStarts} counts this step's starts in its run;
+     * {@code now} is when this call started, in milliseconds since 1970: read the time here, not
+     * from {@code System.currentTimeMillis()}, so a test file's {@code "clock"} can fix it.
      */
     public record Ctx(
             String nodeId,
@@ -30,7 +32,8 @@ public final class Blok {
             int attempt,
             int stepStarts,
             Map<String, Map<String, Object>> connections,
-            String traceparent) {}
+            String traceparent,
+            long now) {}
 
     @SuppressWarnings("unchecked")
     public static Ctx ctx(Map<String, ?> ctx) {
@@ -47,7 +50,8 @@ public final class Blok {
                 number(ctx.get("attempt")),
                 number(ctx.get("stepStarts")),
                 connections,
-                text(ctx.get("traceparent")));
+                text(ctx.get("traceparent")),
+                ctx.get("now") instanceof Number n ? n.longValue() : 0L);
     }
 
     /** Runs one statement ({@code $1, $2, ...} placeholders). */

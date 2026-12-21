@@ -26,7 +26,7 @@ export default async function execute(input, ctx) {
   return {
     subject,
     subjectHash: subjectHash(subject),
-    generatedAt: new Date().toISOString(),
+    generatedAt: new Date(ctx.now ?? Date.now()).toISOString(),
     tables,
     total: tables.reduce((n, t) => n + t.count, 0),
   };

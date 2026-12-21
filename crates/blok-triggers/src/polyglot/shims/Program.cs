@@ -193,7 +193,9 @@ public sealed class BlokSqlException : BlokError
 }
 
 /// The request's ctx, typed: `BlokCtx.Of(ctx)`. `StepKey` (`<runId>:<step path>`, null outside a run) is
-/// the idempotency key of an effect; `StepStarts` counts this step's starts in its run.
+/// the idempotency key of an effect; `StepStarts` counts this step's starts in its run; `Now` is when this
+/// call started, in milliseconds since 1970: read the time here, not from `DateTime.UtcNow`, so a test
+/// file's `"clock"` can fix it (`DateTimeOffset.FromUnixTimeMilliseconds(c.Now)`).
 public sealed record BlokCtx(
     string NodeId,
     string? RunId,
@@ -201,7 +203,8 @@ public sealed record BlokCtx(
     int Attempt,
     int StepStarts,
     JsonObject Connections,
-    string? Traceparent)
+    string? Traceparent,
+    long Now)
 {
     public static BlokCtx Of(JsonObject ctx) => new(
         Text(ctx["nodeId"]) ?? "",
@@ -210,7 +213,8 @@ public sealed record BlokCtx(
         Number(ctx["attempt"]),
         Number(ctx["stepStarts"]),
         ctx["connections"] as JsonObject ?? new JsonObject(),
-        Text(ctx["traceparent"]));
+        Text(ctx["traceparent"]),
+        ctx["now"] is JsonValue now && now.TryGetValue<long>(out var ms) ? ms : 0);
 
     private static string? Text(JsonNode? node) => node is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
 

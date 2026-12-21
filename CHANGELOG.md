@@ -29,6 +29,16 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **`ctx.now` and a test's `"clock"` (BLOK-162, ADR 0040 addendum).** Every handler, in all 13
+  languages, receives the instant its call started as `ctx.now` (milliseconds since 1970; typed as
+  `Now`/`now()`/`now` in the Go, Java, Kotlin, C#, Swift, Dart and Rust wrappers), read from the
+  engine's clock. A `<name>.test.json` may set `"clock": "2026-01-01T00:00:00Z"` for the file or a
+  case: `blokctl test` and `blokctl test --properties` then run the node (and `time/now@1`) at that
+  instant, so nodes whose answer depends on the time (TOTP codes, expiries) carry cases and
+  properties. `@blok/auth` reads the time from `ctx.now`; `auth/totp-challenge@1` gets its property
+  back ("a right code leaves two-factor sign-in on for that user"), and the memory adapter's
+  `auth/issue-session@1` checks a property its generated inputs reach.
+
 - **Test benches on Postgres (BLOK-155).** `blokctl test --db postgres://..` and `blokctl prove --db` (or `BLOK_TEST_DATABASE_URL`): each test file and property check gets a fresh Postgres database on that server, with the migrations applied, dropped afterwards even when a case fails, so a node of an app whose migrations are written for Postgres only (a ledger) can carry tests, properties and a proof. The login needs CREATEDB.
 
 - **Proved nodes (ADR 0043, BLOK-100).** A contract may declare `"proof": { "prover": "lean",

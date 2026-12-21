@@ -14,7 +14,7 @@ export default async function execute(input, ctx) {
   const baseSlug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "team";
   const teamId = `team_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
   const slug = `${baseSlug}-${teamId.slice(-6)}`;
-  const now = new Date().toISOString();
+  const now = new Date(ctx.now ?? Date.now()).toISOString();
   await ctx.sql([
     {
       sql: "INSERT INTO blok_teams (id, slug, name, owner_id, created_at) VALUES ($1, $2, $3, $4, $5)",

@@ -1,5 +1,27 @@
 {
   "node": "auth/issue-session@1",
+  "generate": {
+    "description": "Property inputs: a few e-mails in any case, an id no user has, and createIfMissing both ways. The memory adapter keeps users in its own SQLite file with random ids, which a test cannot seed, so no generated userId names a user.",
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "userId": {
+        "enum": [
+          "usr_gone"
+        ]
+      },
+      "email": {
+        "enum": [
+          "sessions@example.com",
+          "Sessions@Example.com",
+          "new@example.com"
+        ]
+      },
+      "createIfMissing": {
+        "type": "boolean"
+      }
+    }
+  },
   "cases": [
     {
       "name": "createIfMissing makes a passwordless user",

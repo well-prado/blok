@@ -768,7 +768,11 @@ const AUTH_VERIFY_CONTRACT: &str = r#"{
   "connections": {
     "jwt": { "provider": "jwt", "optional": true },
     "db": { "provider": "sqlite", "optional": true }
-  }
+  },
+  "properties": [
+    { "name": "a session starts with a 15-minute access token", "holds": "output.expiresIn == 900" },
+    { "name": "it answers a refresh token, never the password", "holds": "contains(output.refreshToken, \"rt_\") && output.refreshToken != input.password" }
+  ]
 }
 "#;
 

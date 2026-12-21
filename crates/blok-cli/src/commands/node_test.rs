@@ -30,7 +30,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use blok_domain::{BlokError, ErrorCategory, NodeContract};
-use blok_engine::{CallOptions, EngineBuilder, MemorySecretStore, SqlGateway, SqlStatement};
+use blok_engine::{
+    CallOptions, Clock, EngineBuilder, MemorySecretStore, SqlGateway, SqlStatement, SystemClock,
+};
 use blok_store_sql::{ScratchDatabase, SqlStore};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -65,6 +67,10 @@ pub struct NodeTestFile {
     /// `input` (realistic amounts, a few payees), so most calls reach an output (ADR 0040).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generate: Option<blok_domain::JsonSchema>,
+    /// The instant every case (and every property call) sees as `ctx.now`, RFC 3339
+    /// (`"2026-01-01T00:00:00Z"`); none, the real time (ADR 0040 addendum).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock: Option<String>,
 }
 
 /// One case: the input, and what the node must answer.
@@ -80,6 +86,9 @@ pub struct NodeTestCase {
     /// Statements run just before this case, after the cases above it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub setup: Vec<SqlStatement>,
+    /// Replaces the file's `clock` for this case.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock: Option<String>,
     #[serde(default)]
     pub expect: Expectation,
 }
@@ -309,14 +318,59 @@ pub fn read_test_file(path: &Path) -> Result<NodeTestFile, BlokError> {
 
 /// Parses test file text; `origin` names it in errors.
 pub fn parse_test_file(raw: &str, origin: &str) -> Result<NodeTestFile, BlokError> {
-    serde_json::from_str(raw).map_err(|e| {
+    let invalid = |why: String| {
         BlokError::new(
             "invalid_node_test",
-            format!("Invalid node test {origin}: {e}"),
+            format!("Invalid node test {origin}: {why}"),
             SCOPE,
             ErrorCategory::Validation,
         )
-    })
+    };
+    let file: NodeTestFile = serde_json::from_str(raw).map_err(|e| invalid(e.to_string()))?;
+    let clocks = std::iter::once(&file.clock).chain(file.cases.iter().map(|case| &case.clock));
+    for clock in clocks.flatten() {
+        clock_ms(clock).map_err(|why| invalid(format!("clock: {why}")))?;
+    }
+    Ok(file)
+}
+
+/// A test file's `clock` in milliseconds since 1970.
+fn clock_ms(clock: &str) -> Result<u64, String> {
+    blok_domain::parse_rfc3339_ms(clock)
+}
+
+/// The clock of a bench's engine: the real time, or the instant the running case fixes.
+#[derive(Debug)]
+pub(crate) struct BenchClock {
+    /// Milliseconds since 1970, or `REAL_TIME`.
+    fixed: AtomicU64,
+}
+
+const REAL_TIME: u64 = u64::MAX;
+
+impl BenchClock {
+    fn new(clock: Option<&str>) -> Self {
+        let bench = Self {
+            fixed: AtomicU64::new(REAL_TIME),
+        };
+        bench.set(clock);
+        bench
+    }
+
+    /// Fixes the clock at `clock` (RFC 3339, checked when the file was read), or lets it run.
+    fn set(&self, clock: Option<&str>) {
+        let ms = clock.and_then(|c| clock_ms(c).ok()).unwrap_or(REAL_TIME);
+        self.fixed.store(ms, Ordering::SeqCst);
+    }
+}
+
+impl Clock for BenchClock {
+    fn now_ms(&self) -> u64 {
+        match self.fixed.load(Ordering::SeqCst) {
+            REAL_TIME => SystemClock.now_ms(),
+            ms => ms,
+        }
+    }
 }
 
 impl TestReport {
@@ -469,6 +523,8 @@ pub(crate) struct TestBench {
     engine: blok_engine::Engine,
     database: Arc<SqlStore>,
     db: BenchDb,
+    /// What the node sees as `ctx.now`: the file's `clock`, a case's own, or the real time.
+    clock: Arc<BenchClock>,
 }
 
 static NEXT_DB: AtomicU64 = AtomicU64::new(0);
@@ -487,12 +543,14 @@ impl TestBench {
                 return Err(err);
             }
         };
-        let bench = Self::assemble(site, file, migrate, &database).await;
+        let clock = Arc::new(BenchClock::new(file.clock.as_deref()));
+        let bench = Self::assemble(site, file, migrate, &database, &clock).await;
         match bench {
             Ok(engine) => Ok(Self {
                 engine,
                 database,
                 db,
+                clock,
             }),
             Err(err) => {
                 drop(database);
@@ -524,12 +582,15 @@ impl TestBench {
         file: &NodeTestFile,
         migrate: bool,
         database: &Arc<SqlStore>,
+        clock: &Arc<BenchClock>,
     ) -> Result<blok_engine::Engine, BlokError> {
         if migrate {
             crate::commands::migrate::apply(database, site.dir).await?;
         }
         run_setup(database.as_ref(), &file.setup).await?;
-        let builder = EngineBuilder::new().sql(Arc::clone(database) as Arc<dyn SqlGateway>);
+        let builder = EngineBuilder::new()
+            .sql(Arc::clone(database) as Arc<dyn SqlGateway>)
+            .clock(Arc::clone(clock) as Arc<dyn Clock>);
         let assembled = assemble_engine(
             site.dir,
             site.project,
@@ -575,6 +636,8 @@ impl TestBench {
             connect: case_bindings(file, index, case),
             ..CallOptions::default()
         };
+        self.clock
+            .set(case.clock.as_deref().or(file.clock.as_deref()));
         let answer = self
             .engine
             .call_with_options(node, case.input.clone(), options)

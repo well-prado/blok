@@ -540,6 +540,7 @@ impl Engine {
                 log: Arc::clone(&self.log),
                 connections: BTreeMap::new(),
                 sql: None,
+                clock: Arc::clone(&self.clock),
             };
             return Next::new(&self.layers)
                 .run(req)

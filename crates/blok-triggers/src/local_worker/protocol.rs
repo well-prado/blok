@@ -44,6 +44,10 @@ pub(super) struct WorkerCtx<'a> {
     /// The run's W3C `traceparent` (`NodeContext::traceparent`): a handler that calls another
     /// service sends it, so that service joins the run's trace (ADR 0031).
     pub traceparent: Option<&'a str>,
+    /// The instant the call started, in milliseconds since 1970 (`NodeContext::now_ms`): the
+    /// engine's clock, fixed by a test file's `clock` under `blokctl test`. A handler reads the
+    /// time here rather than from its language's clock, so its tests can fix it.
+    pub now: u64,
 }
 
 impl<'a> WorkerCtx<'a> {
@@ -60,6 +64,7 @@ impl<'a> WorkerCtx<'a> {
             attempt: ctx.attempt,
             step_starts: ctx.step_starts,
             traceparent: ctx.traceparent.as_deref(),
+            now: ctx.now_ms,
         }
     }
 }

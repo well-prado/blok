@@ -10,7 +10,10 @@ export const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
 export const NO_PASSWORD = "!";
 
 export const sha256 = (text) => createHash("sha256").update(text).digest("hex");
-export const nowSeconds = () => Math.floor(Date.now() / 1000);
+// The host gives every call its start time as `ctx.now` (ms since 1970; a test file's "clock" fixes
+// it); an older host gives none, and the real time is used.
+export const nowMs = (ctx) => (Number.isFinite(ctx?.now) ? ctx.now : Date.now());
+export const nowSeconds = (ctx) => Math.floor(nowMs(ctx) / 1000);
 export const newId = (prefix) => `${prefix}${randomUUID().replace(/-/g, "").slice(0, 16)}`;
 export const newSecret = (prefix) => `${prefix}${randomBytes(32).toString("base64url")}`;
 
@@ -88,7 +91,7 @@ export async function userByEmail(ctx, email) {
 export async function createUser(ctx, email, passwordHash, adapter) {
   const { rowsAffected } = await ctx.sql(
     "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (email) DO NOTHING",
-    [newId("usr_"), email, passwordHash, adapter, new Date().toISOString()],
+    [newId("usr_"), email, passwordHash, adapter, new Date(nowMs(ctx)).toISOString()],
   );
   return { user: await userByEmail(ctx, email), created: rowsAffected === 1 };
 }

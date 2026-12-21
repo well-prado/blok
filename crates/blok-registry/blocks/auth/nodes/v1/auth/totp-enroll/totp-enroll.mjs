@@ -11,7 +11,7 @@ export default async function execute(input, ctx) {
   const secret = newTotpSecret();
   const { rowsAffected } = await ctx.sql(
     "INSERT INTO blok_auth_totp (user_id, secret, created_at) VALUES ($1, $2, $3) ON CONFLICT (user_id) DO UPDATE SET secret = excluded.secret, created_at = excluded.created_at, last_step = NULL WHERE blok_auth_totp.confirmed_at IS NULL",
-    [user.id, secret, nowSeconds()],
+    [user.id, secret, nowSeconds(ctx)],
   );
   if (rowsAffected !== 1) fail("totp_already_enabled", "Two-factor sign-in is already on for this user.");
   return { secret, uri: totpUri(secret, user.email, issuer) };

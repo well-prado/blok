@@ -25,7 +25,7 @@ export default async function execute(input, ctx) {
       sql: `UPDATE blok_notification_deliveries
                SET status = $2, provider_id = COALESCE($3, provider_id), error = $4, attempts = attempts + 1, updated_at = $5
              WHERE id = $1 AND status IN ('pending', 'failed')`,
-      params: [id, input.status, input.providerId ?? null, input.status === "failed" ? (input.error ?? null) : null, new Date().toISOString()],
+      params: [id, input.status, input.providerId ?? null, input.status === "failed" ? (input.error ?? null) : null, new Date(ctx.now ?? Date.now()).toISOString()],
     },
     { sql: "SELECT id, notification_id, channel, status, attempts FROM blok_notification_deliveries WHERE id = $1", params: [id] },
   ]);

@@ -56,8 +56,8 @@ async function replay(ctx) {
 
 // After the latest decision, even within its millisecond, so the order of the history is the
 // order the decisions were recorded in.
-function after(prev) {
-  const now = Date.now();
+function after(prev, ctx) {
+  const now = ctx.now ?? Date.now();
   const last = prev ? Date.parse(prev.at) : Number.NaN;
   return new Date(Number.isNaN(last) ? now : Math.max(now, last + 1)).toISOString();
 }
@@ -71,7 +71,7 @@ export default async function execute(input, ctx) {
   const { rows } = await ctx.sql(LATEST, [subject, purpose]);
   const row = {
     id: randomUUID(), subject, purpose, terms_version: termsVersion,
-    granted: input.granted === true ? 1 : 0, at: after(rows[0]),
+    granted: input.granted === true ? 1 : 0, at: after(rows[0], ctx),
   };
   await ctx.sql([{
     sql: `INSERT INTO blok_privacy_consents (id, subject, purpose, terms_version, granted, source, at, step_key)

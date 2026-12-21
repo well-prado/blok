@@ -8,7 +8,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  ACCESS_TTL_SECONDS, NO_PASSWORD, SESSION_TTL_SECONDS, accessToken, fail, newId, newSecret, normalizeEmail, nowSeconds, sha256,
+  ACCESS_TTL_SECONDS, NO_PASSWORD, SESSION_TTL_SECONDS, accessToken, fail, newId, newSecret, normalizeEmail, nowMs, nowSeconds, sha256,
 } from "../lib/lib.mjs";
 
 function findProjectRoot(url) {
@@ -55,7 +55,7 @@ async function openDb(ctx) {
   return db;
 }
 
-function findOrCreate(db, input) {
+function findOrCreate(db, input, ctx) {
   const userId = input.userId == null ? null : String(input.userId);
   const email = input.email == null ? null : normalizeEmail(input.email);
   if (input.email != null && !email) fail("invalid_input", "email is not an e-mail address.");
@@ -67,7 +67,7 @@ function findOrCreate(db, input) {
   if (!user && userId === null && input.createIfMissing === true) {
     db.prepare(
       "INSERT OR IGNORE INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES (?, ?, ?, ?, ?)",
-    ).run(newId("usr_"), email, NO_PASSWORD, "{{ADAPTER}}", new Date().toISOString());
+    ).run(newId("usr_"), email, NO_PASSWORD, "{{ADAPTER}}", new Date(nowMs(ctx)).toISOString());
     user = byEmail.get(email);
   }
   if (!user) fail("unknown_user", "No such user.");
@@ -76,8 +76,8 @@ function findOrCreate(db, input) {
 
 export default async function execute(input, ctx) {
   const db = await openDb(ctx);
-  const user = findOrCreate(db, input);
-  const now = nowSeconds();
+  const user = findOrCreate(db, input, ctx);
+  const now = nowSeconds(ctx);
   const refreshToken = newSecret("rt_");
   db.prepare(
     "INSERT INTO blok_auth_refresh_tokens (token_hash, family_id, user_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?)",

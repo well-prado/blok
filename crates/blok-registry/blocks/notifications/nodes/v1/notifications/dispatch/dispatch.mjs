@@ -51,7 +51,7 @@ export default async function execute(input, ctx) {
     const res = await fetch(recipient, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ recipient, message, sentAt: new Date().toISOString() }),
+      body: JSON.stringify({ recipient, message, sentAt: new Date(ctx.now ?? Date.now()).toISOString() }),
       signal: AbortSignal.timeout(5000),
       redirect: "manual",
     });
@@ -60,7 +60,7 @@ export default async function execute(input, ctx) {
 
   await ctx.sql(
     "INSERT INTO blok_notifications (id, recipient, message, channel, delivered, created_at) VALUES ($1, $2, $3, $4, $5, $6)",
-    [randomUUID(), recipient, message, isWebhook ? "webhook" : "{{ADAPTER}}", delivered ? 1 : 0, new Date().toISOString()],
+    [randomUUID(), recipient, message, isWebhook ? "webhook" : "{{ADAPTER}}", delivered ? 1 : 0, new Date(ctx.now ?? Date.now()).toISOString()],
   );
   return { delivered };
 }

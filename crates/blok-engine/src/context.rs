@@ -6,7 +6,7 @@ use std::sync::Arc;
 use blok_domain::{BlokError, JsonSchema, NodeContract, Principal};
 
 use crate::plan::RunPlan;
-use crate::ports::{Fence, Logger, SqlGateway};
+use crate::ports::{Clock, Fence, Logger, SqlGateway, SystemClock};
 use crate::tx::TxBlock;
 
 /// Resolved credentials map scoped strictly to one step execution (`handle -> { field -> secret }`).
@@ -35,6 +35,11 @@ pub struct NodeContext {
     /// The W3C `traceparent` of the run's execution (ADR 0031): a call to another service sends
     /// it, so that service's run joins this trace as a child. None outside a run.
     pub traceparent: Option<String>,
+    /// The instant this call started, in milliseconds since 1970 (`ctx.now` in every language),
+    /// read from the engine's clock: the real time in production, the test file's `clock` under
+    /// `blokctl test` (ADR 0040 addendum), so a handler whose answer depends on the time (a TOTP
+    /// code, an expiry) is testable.
+    pub now_ms: u64,
 }
 
 impl std::fmt::Debug for NodeContext {
@@ -62,6 +67,7 @@ impl NodeContext {
             step_starts: 1,
             sql: None,
             traceparent: None,
+            now_ms: SystemClock.now_ms(),
         }
     }
 

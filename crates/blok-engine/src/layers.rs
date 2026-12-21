@@ -28,6 +28,8 @@ pub struct StepCall {
     pub connections: ResolvedConnections,
     /// Set by `SqlCapabilityLayer` for nodes that declare `effects: ["db"]`.
     pub sql: Option<Arc<dyn SqlGateway>>,
+    /// The engine's clock: the handler sees its time when it starts as `NodeContext::now_ms`.
+    pub clock: Arc<dyn Clock>,
 }
 
 impl std::fmt::Debug for StepCall {
@@ -90,6 +92,7 @@ impl<'a> Next<'a> {
             ctx.step_starts = call.options.step_starts.max(1);
             ctx.sql = call.sql;
             ctx.traceparent = crate::trace_context::current_segment().map(|seg| seg.header());
+            ctx.now_ms = call.clock.now_ms();
             match call.handler.run(call.input, &ctx).await {
                 Ok(mut output) => {
                     normalize_json_in_place(&mut output);
@@ -565,6 +568,7 @@ impl StepLayer for RetryTimeoutLayer {
                 log: Arc::clone(&req.log),
                 connections: req.connections.clone(),
                 sql: req.sql.clone(),
+                clock: Arc::clone(&req.clock),
             };
             let run_future = Next::new(next.layers).run(attempt_call);
 
