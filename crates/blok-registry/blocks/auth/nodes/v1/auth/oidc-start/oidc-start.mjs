@@ -1,7 +1,9 @@
 // Official @blok/auth OpenID Connect sign-in, step 1 (adapter: {{ADAPTER}}).
 // Builds the provider's authorization URL (authorization code flow with PKCE S256, a state and a
 // nonce), and keeps the state's hash, the code verifier and the nonce for ten minutes, for
-// auth/oidc-exchange@1 to spend once. Send the browser to `url`.
+// auth/oidc-exchange@1 to spend once, with the provider it went to (`provider`, default the plain
+// fields of the oidc connection), so the callback trades the code with the same one. Send the
+// browser to `url`.
 import { randomBytes } from "node:crypto";
 import { base64url, discover, fail, nowSeconds, oidcConfig, pkceChallenge, sha256 } from "../lib/lib.mjs";
 
@@ -18,7 +20,7 @@ function localPath(value) {
 }
 
 export default async function execute(input, ctx) {
-  const cfg = oidcConfig(ctx);
+  const cfg = oidcConfig(ctx, input.provider);
   const returnTo = localPath(input.returnTo);
   const meta = await discover(cfg, ctx?.now);
   const state = base64url(randomBytes(32));
@@ -26,8 +28,8 @@ export default async function execute(input, ctx) {
   const verifier = base64url(randomBytes(48));
   const now = nowSeconds(ctx);
   await ctx.sql(
-    "INSERT INTO blok_auth_oidc_states (state_hash, issuer, code_verifier, nonce, return_to, expires_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)",
-    [sha256(state), cfg.issuer, verifier, nonce, returnTo, now + STATE_TTL_SECONDS, now],
+    "INSERT INTO blok_auth_oidc_states (state_hash, issuer, provider, code_verifier, nonce, return_to, expires_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+    [sha256(state), cfg.issuer, cfg.provider, verifier, nonce, returnTo, now + STATE_TTL_SECONDS, now],
   );
   const url = new URL(meta.authorization_endpoint);
   const params = {

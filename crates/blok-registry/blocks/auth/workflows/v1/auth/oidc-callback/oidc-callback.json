@@ -1,7 +1,7 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
   "name": "AuthOidcCallback",
-  "description": "The provider's redirect back (the oidc connection's redirectUri): trades the code, checks the id_token with jwt/verify@1 against the provider's keys (issuer, audience = clientId), maps it to a user (linked identity, verified e-mail, or a new passwordless user) and opens a session like every other sign-in. A user with two-factor on gives totpCode. Answers the session and returnTo.",
+  "description": "The provider's redirect back (the oidc connection's redirectUri): trades the code, checks the id_token with jwt/verify@1 against the provider's keys (issuer, audience = clientId), maps it to a user (linked identity, verified e-mail, or a new passwordless user) and opens a session like every other sign-in, with the provider the sign-in started with. A user with two-factor on gets no session here: the answer is totpRequired true and a pendingToken (five minutes, five tries, single use) that POST /auth/mfa/verify trades, with the authenticator or a recovery code, for the session. Answers the session (or the hold), provider and returnTo.",
   "version": "1.0.0",
   "trigger": {
     "http": {
@@ -15,13 +15,13 @@
         "properties": {
           "code": { "type": "string", "maxLength": 4096 },
           "state": { "type": "string", "maxLength": 256 },
-          "error": { "type": "string", "maxLength": 256 },
-          "totpCode": { "type": "string", "maxLength": 11 }
+          "error": { "type": "string", "maxLength": 256 }
         }
       },
       "errors": {
-        "invalid_state": 400, "oidc_refused": 401, "oidc_unreachable": 502, "oidc_not_configured": 500,
-        "invalid_id_token": 401, "key_invalid": 502, "key_missing": 502, "invalid_input": 400, "email_unverified": 401, "unknown_user": 401, "totp_required": 401, "invalid_totp": 401
+        "invalid_state": 400, "unknown_provider": 400, "oidc_refused": 401, "oidc_unreachable": 502, "oidc_not_configured": 500,
+        "invalid_id_token": 401, "key_invalid": 502, "key_missing": 502, "invalid_input": 400, "email_unverified": 401, "unknown_user": 401,
+        "totp_required": 401, "invalid_totp": 401
       }
     }
   },
@@ -53,9 +53,15 @@
       "inputs": { "issuer": "${exchange.issuer}", "claims": "${token.claims}", "nonce": "${exchange.nonce}" }
     },
     {
+      "name": "mfa",
+      "node": "auth/mfa-pending@1",
+      "inputs": { "userId": "${user.userId}" }
+    },
+    {
       "name": "session",
       "node": "auth/issue-session@1",
-      "inputs": { "userId": "${user.userId}", "totpCode": "${request.query.totpCode}" },
+      "if": "${mfa.required} == false",
+      "inputs": { "userId": "${user.userId}" },
       "connect": { "jwt": "jwt", "totp-key": "totp-key" }
     }
   ],
@@ -64,6 +70,9 @@
     "token": "${session.token}",
     "expiresIn": "${session.expiresIn}",
     "refreshToken": "${session.refreshToken}",
+    "totpRequired": "${mfa.required}",
+    "pendingToken": "${mfa.pendingToken}",
+    "provider": "${exchange.provider}",
     "returnTo": "${exchange.returnTo}",
     "created": "${user.created}"
   }
