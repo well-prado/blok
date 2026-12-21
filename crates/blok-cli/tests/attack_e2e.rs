@@ -997,6 +997,11 @@ async fn cross_site_writes(s: &Serve, bad: &mut Findings) {
     }
 }
 
+/// A typed route refuses a body it cannot read (400) or its schema refuses (422).
+fn refused(status: u16) -> bool {
+    matches!(status, 400 | 422)
+}
+
 /// Oversized, malformed or deep bodies are refused or read as data, and the server keeps
 /// answering.
 async fn body_abuse(s: &Serve, bad: &mut Findings) {
@@ -1016,7 +1021,7 @@ async fn body_abuse(s: &Serve, bad: &mut Findings) {
         bad.push(format!("body: 100k nested arrays answered {status}"));
     }
     let (status, _, _) = s.call("POST", "/typed", &[], Some((json, deep))).await;
-    if status != 400 {
+    if !refused(status) {
         bad.push(format!(
             "body: 100k nested arrays on a typed route answered {status}"
         ));
@@ -1025,7 +1030,7 @@ async fn body_abuse(s: &Serve, bad: &mut Findings) {
     let (status, _, _) = s
         .call("POST", "/typed", &[], Some((json, nested_obj)))
         .await;
-    if status != 400 {
+    if !refused(status) {
         bad.push(format!(
             "body: 50k nested objects on a typed route answered {status}"
         ));
@@ -1034,7 +1039,7 @@ async fn body_abuse(s: &Serve, bad: &mut Findings) {
         .to_string()
         .into_bytes();
     let (status, _, _) = s.call("POST", "/typed", &[], Some((json, huge))).await;
-    if status != 400 {
+    if !refused(status) {
         bad.push(format!(
             "body: a million-item array outside the schema answered {status}"
         ));
@@ -1064,7 +1069,7 @@ async fn body_abuse(s: &Serve, bad: &mut Findings) {
                 Some((kind, body.as_bytes().to_vec())),
             )
             .await;
-        if status != 400 {
+        if !refused(status) {
             bad.push(format!(
                 "body: {name} on a typed route answered {status} {text}"
             ));
@@ -1072,7 +1077,7 @@ async fn body_abuse(s: &Serve, bad: &mut Findings) {
     }
     let raw_bytes = vec![0xff, 0xfe, b'{', 0x00];
     let (status, _, _) = s.call("POST", "/typed", &[], Some((json, raw_bytes))).await;
-    if status != 400 {
+    if !refused(status) {
         bad.push(format!(
             "body: invalid UTF-8 on a typed route answered {status}"
         ));
