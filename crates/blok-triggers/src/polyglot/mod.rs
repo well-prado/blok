@@ -162,6 +162,16 @@ impl PolyLang {
         }
     }
 
+    /// Whether a built worker may lack `rel`, one of its [`Self::runtime_files`], because its
+    /// handlers declare no packages (ADR 0042).
+    pub fn may_lack(self, rel: &str) -> bool {
+        match self {
+            Self::Ruby | Self::Php => true,
+            Self::Java | Self::Kotlin => rel == deps::jvm::DEPS_DIR,
+            _ => false,
+        }
+    }
+
     /// Whether a built worker always has its [`Self::runtime_files`]. Elixir builds only when its
     /// handlers declare packages; without them its build dir holds no fingerprint and nothing is
     /// exported.
