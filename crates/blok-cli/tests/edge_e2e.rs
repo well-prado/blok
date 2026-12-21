@@ -1,0 +1,381 @@
+//! BLOK's edge (P1-7, CLOUD-46): `edge.json` parsing and checks, a watched file swapped without
+//! a restart (an invalid one refused, the old table kept), `blok.json` `"edge"` in front of an
+//! app over TLS with :80 redirecting, and `blokctl check` catching a bad `edge` section.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+#[path = "../../blok-router/tests/support/certs.rs"]
+#[allow(dead_code)]
+mod certs;
+
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use blok_cli::commands::edge::{
+    Edge, EdgeMode, check_report, load_edge_file, plan_project_edge, spawn_watch, start_for_serve,
+};
+use bytes::Bytes;
+use certs::{Key, Spec, self_signed};
+use http_body_util::{BodyExt, Empty, Full};
+use hyper::body::Incoming;
+use hyper::service::service_fn;
+use hyper::{Request, Response};
+use hyper_util::rt::TokioIo;
+use rustls::pki_types::{CertificateDer, ServerName};
+use rustls::{ClientConfig, RootCertStore};
+use serde_json::{Value, json};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
+use tokio_rustls::TlsConnector;
+
+type BoxResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+/// A fake app answering `<name> proto=<X-Forwarded-Proto> path=<path>`.
+async fn spawn_app(name: &'static str) -> std::io::Result<SocketAddr> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let service = service_fn(move |req: Request<Incoming>| async move {
+                    let proto = req
+                        .headers()
+                        .get("x-forwarded-proto")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("-")
+                        .to_owned();
+                    let body = format!("{name} proto={proto} path={}", req.uri().path());
+                    Ok::<_, Infallible>(Response::new(Full::new(Bytes::from(body))))
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    });
+    Ok(addr)
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .map(|a| a.port())
+        .unwrap()
+}
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("blok-edge-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Writes `cert.pem` and `key.pem` (mode 0600) for `dns` into `dir`; returns the cert's DER.
+fn write_cert(dir: &Path, dns: &[&str]) -> Vec<u8> {
+    let key = Key::generate().unwrap();
+    let cert = self_signed(&Spec::leaf(dns[0], dns), &key);
+    std::fs::write(dir.join("cert.pem"), cert.pem()).unwrap();
+    std::fs::write(dir.join("key.pem"), key.pem()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.join("key.pem"), std::fs::Permissions::from_mode(0o600))
+            .unwrap();
+    }
+    cert.der
+}
+
+fn write_json(path: &Path, value: &Value) {
+    // A new size or a new mtime: either one is a change for the watch.
+    std::fs::write(path, serde_json::to_string_pretty(value).unwrap()).unwrap();
+}
+
+/// A plain GET with `Host: host`; status, a header and the body.
+async fn get(addr: SocketAddr, host: &str, path: &str) -> BoxResult<(u16, String, String)> {
+    let stream = TcpStream::connect(addr).await?;
+    let (mut send, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
+    tokio::spawn(conn);
+    let req = Request::get(path)
+        .header("host", host)
+        .body(Empty::<Bytes>::new())?;
+    let res = send.send_request(req).await?;
+    let status = res.status().as_u16();
+    let location = res
+        .headers()
+        .get("location")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    let body = String::from_utf8_lossy(&res.into_body().collect().await?.to_bytes()).into_owned();
+    Ok((status, location, body))
+}
+
+#[allow(deprecated)] // ring: the provider the workspace builds rustls with.
+async fn get_tls(addr: SocketAddr, host: &str, root: &[u8], path: &str) -> BoxResult<String> {
+    let mut store = RootCertStore::empty();
+    store.add(CertificateDer::from(root.to_vec()))?;
+    let config =
+        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(store)
+            .with_no_client_auth();
+    let tcp = TcpStream::connect(addr).await?;
+    let tls = TlsConnector::from(Arc::new(config))
+        .connect(ServerName::try_from(host.to_owned())?, tcp)
+        .await?;
+    let (mut send, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls)).await?;
+    tokio::spawn(conn);
+    let req = Request::get(path)
+        .header("host", host)
+        .body(Empty::<Bytes>::new())?;
+    let res = send.send_request(req).await?;
+    Ok(String::from_utf8_lossy(&res.into_body().collect().await?.to_bytes()).into_owned())
+}
+
+#[test]
+fn a_good_edge_file_parses_and_bad_ones_say_why() {
+    let dir = temp_dir("parse");
+    write_cert(&dir, &["a.test", "*.b.test"]);
+    std::fs::create_dir_all(dir.join("www")).unwrap();
+    let good = json!({
+        "listen": { "https": "127.0.0.1:8443", "http": "127.0.0.1:8080", "admin": "127.0.0.1:9180" },
+        "routes": [
+            { "hosts": ["a.test"], "upstreams": ["127.0.0.1:3001", "127.0.0.1:3002"], "maxRequestBody": 1024 },
+            { "hosts": ["x.b.test"], "static": { "dir": "www" } }
+        ],
+        "certs": [{ "cert": "cert.pem", "key": "key.pem" }],
+        "acme": { "email": "ops@example.com" },
+        "drainTimeout": "5s"
+    });
+    let path = dir.join("edge.json");
+    write_json(&path, &good);
+    let plan = load_edge_file(&path).unwrap();
+    assert_eq!(plan.routes.len(), 2);
+    assert_eq!(plan.drain, Duration::from_secs(5));
+    // The certificate's own DNS names, read from its subjectAltName, are its hosts.
+    assert_eq!(plan.certs[0].entry.hosts, vec!["a.test", "*.b.test"]);
+    assert!(plan.certs[0].not_after.is_some());
+    assert!(plan.uncovered_hosts().is_empty());
+
+    let refused = |patch: Value, want: &str| {
+        let mut file = good.clone();
+        let (Some(file_obj), Some(patch_obj)) = (file.as_object_mut(), patch.as_object()) else {
+            panic!("objects");
+        };
+        for (k, v) in patch_obj {
+            file_obj.insert(k.clone(), v.clone());
+        }
+        write_json(&path, &file);
+        let err = load_edge_file(&path).unwrap_err();
+        assert!(err.contains(want), "{err:?} should mention {want:?}");
+    };
+    refused(
+        json!({ "routes": [{ "hosts": ["bad host"], "upstreams": ["127.0.0.1:1"] }]}),
+        "not a hostname",
+    );
+    refused(
+        json!({ "routes": [{ "hosts": ["a.test"], "upstreams": ["no-port"] }]}),
+        "invalid upstream",
+    );
+    refused(
+        json!({ "routes": [{ "hosts": ["a.test"] }]}),
+        "an upstream or a static folder",
+    );
+    refused(json!({ "routes": [] }), "at least one route");
+    refused(
+        json!({ "certs": [{ "cert": "missing.pem", "key": "key.pem" }]}),
+        "cannot read",
+    );
+    refused(
+        json!({ "certs": [{ "cert": "cert.pem", "key": "key.pem", "hosts": ["other.test"] }]}),
+        "does not cover",
+    );
+    refused(json!({ "acme": { "email": "not-an-email" }}), "acme.email");
+    refused(
+        json!({ "acme": { "email": "a@b.co", "directory": "http://ca.example/dir" }}),
+        "acme.directory",
+    );
+    refused(json!({ "listen": { "https": "nope" }}), "listen.https");
+    refused(json!({ "drainTimeout": "soon" }), "drainTimeout");
+    refused(json!({ "rutes": [] }), "unknown field");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn the_watched_file_reroutes_without_a_restart_and_a_bad_edit_keeps_the_old_table()
+-> BoxResult<()> {
+    let dir = temp_dir("watch");
+    let (app_a, app_b) = (spawn_app("app-a").await?, spawn_app("app-b").await?);
+    let port = free_port();
+    let file = |upstream: SocketAddr| {
+        json!({
+            "listen": { "http": format!("127.0.0.1:{port}") },
+            "routes": [{ "hosts": ["site.test"], "upstreams": [upstream.to_string()] }],
+            "drainTimeout": "1s"
+        })
+    };
+    let path = dir.join("edge.json");
+    write_json(&path, &file(app_a));
+    let edge = Edge::new(
+        load_edge_file(&path)?,
+        EdgeMode::Standalone,
+        Some(path.clone()),
+    )?;
+    let (stop_tx, stop) = watch::channel(false);
+    let tasks = edge.listen(&stop)?;
+    let watcher = spawn_watch(edge.clone(), path.clone(), Duration::from_millis(50), stop);
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse()?;
+    assert!(get(addr, "site.test", "/").await?.2.starts_with("app-a"));
+
+    write_json(&path, &file(app_b));
+    let rerouted = async {
+        while !get(addr, "site.test", "/")
+            .await
+            .is_ok_and(|r| r.2.starts_with("app-b"))
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), rerouted).await?;
+    assert!(edge.status().await["lastError"].is_null());
+
+    // An invalid edit is refused with its reason; app-b keeps serving.
+    write_json(
+        &path,
+        &json!({ "listen": { "http": format!("127.0.0.1:{port}") }, "routes": [{ "hosts": ["site.test"], "upstreams": ["nope"] }] }),
+    );
+    let refused = async {
+        while edge.status().await["lastError"].is_null() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), refused).await?;
+    let status = edge.status().await;
+    assert!(
+        status["lastError"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("invalid upstream")
+    );
+    assert_eq!(
+        status["routes"][0]["upstreams"][0]["address"],
+        app_b.to_string()
+    );
+    assert_eq!(status["routes"][0]["upstreams"][0]["reachable"], true);
+    assert!(get(addr, "site.test", "/").await?.2.starts_with("app-b"));
+
+    let _ = stop_tx.send(true);
+    for task in tasks {
+        task.await?;
+    }
+    watcher.await?;
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn serve_with_an_edge_answers_https_and_redirects_http() -> BoxResult<()> {
+    let dir = temp_dir("serve");
+    let der = write_cert(&dir, &["app.test"]);
+    let app = spawn_app("the-app").await?;
+    let (https, http) = (free_port(), free_port());
+    let section = json!({
+        "domains": ["app.test"],
+        "listen": "127.0.0.1",
+        "httpsPort": https,
+        "httpPort": http,
+        "certs": [{ "cert": "cert.pem", "key": "key.pem" }]
+    });
+    let serve = start_for_serve(&dir, Some(&section), "0.0.0.0", app.port())?
+        .ok_or("the edge should start")?;
+    let tls_addr: SocketAddr = format!("127.0.0.1:{https}").parse()?;
+    let plain_addr: SocketAddr = format!("127.0.0.1:{http}").parse()?;
+
+    let body = get_tls(tls_addr, "app.test", &der, "/orders").await?;
+    assert_eq!(body, "the-app proto=https path=/orders");
+    let (status, location, _) = get(plain_addr, "app.test", "/orders?x=1").await?;
+    assert_eq!(
+        (status, location.as_str()),
+        (308, format!("https://app.test:{https}/orders?x=1").as_str())
+    );
+    // ACME challenges are never redirected.
+    let (status, _, body) = get(plain_addr, "app.test", "/.well-known/acme-challenge/t").await?;
+    assert_eq!(status, 200);
+    assert!(body.starts_with("the-app"));
+
+    let status = serve.edge.status().await;
+    assert_eq!(status["mode"], "serve");
+    assert_eq!(status["certificates"][0]["hosts"], json!(["app.test"]));
+    assert!(status["certificates"][0]["daysLeft"].as_i64().unwrap_or(0) > 365);
+    serve.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn check_catches_a_bad_edge_section() {
+    let dir = temp_dir("check");
+    write_cert(&dir, &["shop.example.com"]);
+    let check = |edge: Value| {
+        let manifest = json!({ "name": "shop", "version": "0.1.0", "edge": edge });
+        write_json(&dir.join("blok.json"), &manifest);
+        let mut problems = Vec::new();
+        let note = check_report(&dir, &mut problems);
+        (problems, note)
+    };
+    let (problems, note) = check(json!({
+        "domains": ["shop.example.com"],
+        "certs": [{ "cert": "cert.pem", "key": "key.pem" }]
+    }));
+    assert!(
+        problems.is_empty() && note.is_empty(),
+        "{problems:?} {note}"
+    );
+    let (problems, note) = check(
+        json!({ "domains": ["shop.example.com", "www.shop.example.com"], "certs": [{ "cert": "cert.pem", "key": "key.pem" }] }),
+    );
+    assert!(problems.is_empty());
+    assert!(note.contains("www.shop.example.com"), "{note}");
+    for (bad, want) in [
+        (json!({ "domains": [] }), "edge.domains"),
+        (
+            json!({ "domains": ["https://shop.example.com"] }),
+            "not a hostname",
+        ),
+        (
+            json!({ "domains": ["shop.example.com"], "acme": { "email": "nope" } }),
+            "acme.email",
+        ),
+        (
+            json!({ "domains": ["shop.example.com"], "certs": [{ "cert": "gone.pem", "key": "key.pem" }] }),
+            "cannot read",
+        ),
+        (
+            json!({ "domains": ["shop.example.com"], "httpsPort": "x" }),
+            "blok.json edge",
+        ),
+    ] {
+        let (problems, _) = check(bad);
+        assert!(
+            problems.len() == 1 && problems[0].contains(want),
+            "{problems:?} should mention {want:?}"
+        );
+    }
+    // A cert file that is not a certificate.
+    std::fs::write(
+        dir.join("junk.pem"),
+        "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+    )
+    .unwrap();
+    let (problems, _) = check(
+        json!({ "domains": ["shop.example.com"], "certs": [{ "cert": "junk.pem", "key": "key.pem" }] }),
+    );
+    assert!(
+        problems.len() == 1 && problems[0].contains("does not parse"),
+        "{problems:?}"
+    );
+    assert!(plan_project_edge(&json!({ "domains": ["a.test"] }), &dir, "127.0.0.1:1").is_ok());
+    let _ = std::fs::remove_dir_all(&dir);
+}

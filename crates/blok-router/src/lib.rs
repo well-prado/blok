@@ -59,13 +59,19 @@ pub mod acme;
 mod error;
 mod headers;
 mod health;
+mod listener;
 mod proxy;
 mod server;
+mod static_files;
 mod table;
 mod tls;
 
 pub use error::{CertError, RouterError};
+pub use listener::bind_reuseport;
 pub use proxy::{BoxError, Proxy, ProxyBody, ProxyConfig};
-pub use server::{serve, serve_redirect, serve_tls, serve_tls_until, serve_until};
+pub use server::{
+    IDLE_GRACE, serve, serve_draining, serve_redirect, serve_redirect_draining, serve_tls,
+    serve_tls_draining, serve_tls_until, serve_until,
+};
 pub use table::{Route, RouteOptions, RouteTable, Upstream, normalize_host};
 pub use tls::{ALPN_PROTOCOLS, CertEntry, CertTable, TlsCerts};

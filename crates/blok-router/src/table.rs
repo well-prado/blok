@@ -1,6 +1,7 @@
 //! The route table: hostname to upstreams and options.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -37,6 +38,10 @@ pub struct RouteOptions {
     /// Largest request body accepted, in bytes: a larger `Content-Length` gets 413, and a
     /// streamed body that goes past it is cut. `None` accepts any size.
     pub max_request_body: Option<u64>,
+    /// A folder whose files a `GET` or `HEAD` gets before the upstreams are asked (a request
+    /// for a path that names no file in it goes upstream). A route with a folder may have no
+    /// upstream: then a path that names no file gets 404.
+    pub static_dir: Option<PathBuf>,
 }
 
 /// The upstreams of one app and how to reach them.
@@ -48,9 +53,10 @@ pub struct Route {
 }
 
 impl Route {
-    /// A route over `upstreams` (at least one), used in round robin.
+    /// A route over `upstreams` (at least one, unless `options` has a `static_dir`), used in
+    /// round robin.
     pub fn new(upstreams: Vec<Upstream>, options: RouteOptions) -> Result<Self, RouterError> {
-        if upstreams.is_empty() {
+        if upstreams.is_empty() && options.static_dir.is_none() {
             return Err(RouterError::NoUpstreams);
         }
         Ok(Self {
@@ -72,7 +78,7 @@ impl Route {
 
     /// Every upstream once, starting at the next one in round robin.
     pub(crate) fn rotation(&self) -> impl Iterator<Item = &Upstream> {
-        let len = self.upstreams.len();
+        let len = self.upstreams.len().max(1);
         let start = self.next.fetch_add(1, Ordering::Relaxed) % len;
         self.upstreams.iter().cycle().skip(start).take(len)
     }

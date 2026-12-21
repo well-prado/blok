@@ -1,6 +1,7 @@
 //! Modular Studio API compatible with `apps/studio` (`/__blok/*`) and `/__blok/api/*`.
 
 pub mod catalog;
+pub mod edge;
 pub mod metadata;
 pub mod runs;
 pub mod runtimes;
@@ -43,6 +44,8 @@ pub struct StudioState {
     pub cached_runtimes: Arc<OnceLock<Value>>,
     pub authenticator: Option<Arc<dyn Authenticator>>,
     pub require_auth: bool,
+    /// The edge in front of the app (`blok.json` `"edge"`), for Studio's edge panel.
+    pub edge: Option<Arc<dyn edge::EdgeStatus>>,
 }
 
 impl std::fmt::Debug for StudioState {
@@ -53,6 +56,7 @@ impl std::fmt::Debug for StudioState {
             .field("has_trace_store", &self.trace_store.is_some())
             .field("has_metadata_store", &self.metadata_store.is_some())
             .field("has_journal", &self.journal.is_some())
+            .field("has_edge", &self.edge.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -66,6 +70,7 @@ pub fn studio_router(state: StudioState) -> Router {
         .merge(runs::router())
         .merge(metadata::router())
         .merge(runtimes::router())
+        .merge(edge::router())
         .merge(static_ui::router())
         .with_state(state);
     if require_auth {

@@ -8,7 +8,7 @@ use arc_swap::ArcSwap;
 use bytes::Bytes;
 use http::header::{CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderValue};
 use http::uri::PathAndQuery;
-use http::{Request, Response, StatusCode, Uri, Version};
+use http::{Method, Request, Response, StatusCode, Uri, Version};
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Empty, Full, Limited};
 use hyper::body::Incoming;
@@ -151,6 +151,11 @@ impl Proxy {
         Some(response)
     }
 
+    /// Whether `upstream` refused a connection lately and is skipped (passive health).
+    pub fn upstream_resting(&self, upstream: &Upstream) -> bool {
+        self.inner.health.is_resting(upstream)
+    }
+
     /// Answers one request from `peer` on a plain listener.
     pub async fn handle(&self, req: Request<Incoming>, peer: SocketAddr) -> Response<ProxyBody> {
         self.handle_as(req, peer, Scheme::Plain).await
@@ -185,7 +190,15 @@ impl Proxy {
         }) {
             return plain(StatusCode::PAYLOAD_TOO_LARGE, "request body too large");
         }
+        if let Some(dir) = &route.options().static_dir
+            && let Some(file) = crate::static_files::lookup(dir, &req).await
+        {
+            return crate::static_files::respond(&file, req.method() == Method::HEAD).await;
+        }
         let Some(upstream) = self.inner.health.pick(&route) else {
+            if route.upstreams().is_empty() {
+                return plain(StatusCode::NOT_FOUND, "not found");
+            }
             return plain(StatusCode::BAD_GATEWAY, "no upstream");
         };
         let upgrade =

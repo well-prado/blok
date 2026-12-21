@@ -110,6 +110,7 @@ blokctl dev --port 3000    # Local dev: HTTP + OpenAPI + MCP + Studio (/__blok) 
 blokctl dev --vm           # Same, with every language's workers in a microVM built like the production image (macOS on Apple Silicon or Linux; fetches libkrun once)
 blokctl dev --workers      # Same, and runs queued jobs, crons and durable retries (as serve --workers)
 blokctl serve --port 8080  # Production/Serverless: JWT with exp (BLOK_JWT_SECRET or BLOK_JWT_JWKS_URL), DATABASE_URL, SIGTERM drain, /ready
+blokctl edge --config edge.json  # BLOK's edge for several apps (TLS by SNI, routes by host, :80 -> https, watched file swapped atomically, SO_REUSEPORT + SIGTERM drain); blok.json "edge": { "domains", "certs" } puts it in front of `serve` (:443/:80), Studio shows it, `check` validates it
 blokctl migrate new <name> # Write migrations/NNNN_<name>.sql; `blokctl migrate up|status` applies or lists them
 blokctl build              # Compile polyglot workers into .blok/build/<lang>/ without serving
 blokctl deploy init --target keda|cloudrun|fly|aws-lambda|azure  # Multi-stage Dockerfile (workers prebuilt per language) + scale-to-zero manifests

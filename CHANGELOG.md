@@ -57,6 +57,35 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `instant-acme` (Apache-2.0) and `rcgen` (MIT OR Apache-2.0) with their dependencies `pem`,
   `yasna`, `time`, `async-trait` and `httpdate` (MIT, or MIT OR Apache-2.0), all on the `ring` provider;
   `hyper-rustls` and `webpki-roots` were already in the lock file.
+- **BLOK's edge in front of apps: `blok.json` `"edge"` and `blokctl edge` (CLOUD-46, plan P1-7).**
+  An `"edge": { "domains", "certs", "acme"?, "static"?, "httpsPort"?, "httpPort"?, "listen"?,
+  "maxRequestBody"?, "drainTimeout"? }` section makes `blokctl serve` listen on :443 (TLS by SNI)
+  and :80 (308 to https, except `/.well-known/acme-challenge/`) in front of its own listener,
+  proxied on loopback with `X-Forwarded-Proto: https`. `blokctl edge --config edge.json [--check]`
+  serves several apps from one process (`listen` `{ https, http, admin }`, `routes` `[{ hosts,
+  upstreams, static?, maxRequestBody? }]`, `certs`, `acme`, `drainTimeout`, `trustedProxies`;
+  schema `schemas/v1/edge.schema.json`); it polls the file and its certificate files and swaps
+  routes and certificates together, refusing an invalid edit with the reason logged and the old
+  table kept. A certificate's hosts default to its own DNS names. `listen.admin` serves `GET
+  /status` on loopback (`BLOK_EDGE_ADMIN_TOKEN` guards it with a bearer token elsewhere). Studio
+  gets an Edge page (`/__blok/api/edge`: routes, upstream health, certificates and their expiry,
+  the last refused file; "the edge is off" without one), and `blokctl check` refuses a bad `edge`
+  section (a domain that is not a hostname, an ACME email that is not one, a certificate file
+  that is missing or does not parse) and notes a domain no certificate covers. The `acme` section
+  is parsed and checked; issuance waits for `blok-router`'s ACME manager (P1-4), and until then
+  the edge logs that it is unavailable and serves the files. Guide: `docs/guides/edge.md`.
+- **Edge upgrades without downtime (CLOUD-49, lifecycle).** `blok_router::bind_reuseport` binds
+  with `SO_REUSEPORT`, so a new edge starts on the ports the old one holds; the new
+  `serve_draining`, `serve_tls_draining` and `serve_redirect_draining` stop accepting on
+  shutdown, take the connections already queued, close the listener, let every request in flight
+  finish (`Connection: close` / `GOAWAY`; an idle connection gets `IDLE_GRACE` for a request on
+  its way) and cut what is left after the drain timeout. A test keeps 16 clients sending through
+  the edge while a second one starts and the first drains, with zero failed requests.
+- **`blok-router` serves a route's static folder** (`RouteOptions::static_dir`): a `GET` or `HEAD`
+  for a file in it is answered by the edge before the upstreams (no hidden files, no `..`, no
+  link out of the folder); a route with only a folder answers 404 for anything else.
+  `Proxy::upstream_resting` tells whether passive health is skipping an upstream.
+
 - **`blok-router` terminates TLS, choosing the certificate by SNI (CLOUD-42, plan P1-3).**
   `serve_tls` serves the proxy over `rustls` (TLS 1.3 and 1.2, ring provider) with ALPN `h2` then
   `http/1.1`, and requests go upstream with `X-Forwarded-Proto: https`. Many hostnames share one

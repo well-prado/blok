@@ -190,6 +190,8 @@ pub(crate) struct ServerParts {
     surface: Surface,
     obs: Observability,
     realtime_hub: Arc<RealtimeHub>,
+    /// The edge `serve` runs in front of the app (`blok.json` `"edge"`), for Studio's panel.
+    edge: Option<Arc<super::edge::Edge>>,
 }
 
 impl ServerParts {
@@ -225,6 +227,7 @@ impl ServerParts {
             surface,
             obs,
             realtime_hub,
+            edge: None,
         }
     }
 
@@ -242,6 +245,9 @@ impl ServerParts {
         }
         if let Some(auth) = &self.surface.authenticator {
             builder = builder.authenticator(Arc::clone(auth));
+        }
+        if let Some(edge) = &self.edge {
+            builder = builder.edge_status(Arc::clone(edge) as _);
         }
         if self.surface.enable_studio
             && let Some(dir) =
@@ -433,14 +439,7 @@ pub async fn cmd_serve(
     let stores = open_stores(project_dir, db.as_deref(), opts.memory).await?;
     let store_label = serve_store_label(&stores, opts.memory);
     let surface = Surface::production(jwt_secret, opts.enable_studio, opts.memory)?;
-    let parts = ServerParts::new(
-        project_dir,
-        &project,
-        opts.studio_dir.as_deref(),
-        Arc::new(SystemBinaryProbe::new()),
-        stores,
-        surface,
-    );
+    let (parts, edge) = serve_parts(project_dir, &project, opts, stores, surface)?;
     let trace = Arc::clone(&parts.stores.trace);
     let bundle = serving_generation(&parts).await?;
     let mut app = ServeApp::from(bundle);
@@ -470,6 +469,7 @@ pub async fn cmd_serve(
     if let Some(Some(task)) = retention {
         task.abort();
     }
+    finish_edge(edge, out.is_ok()).await;
     if let Some(ssr) = ssr {
         ssr.stop().await;
     }
@@ -480,6 +480,48 @@ pub async fn cmd_serve(
         reporter.report_idle(&store).await;
     }
     out
+}
+
+/// The server parts of `serve`, and the edge in front of it when `blok.json` has `"edge"`
+/// (started here, so a port it cannot bind fails the start).
+fn serve_parts(
+    project_dir: &Path,
+    project: &BlokProjectConfig,
+    opts: &ServeOptions,
+    stores: ServerStores,
+    surface: Surface,
+) -> Result<(ServerParts, Option<tokio::task::JoinHandle<()>>), BlokError> {
+    let edge =
+        super::edge::start_for_serve(project_dir, project.edge.as_ref(), &opts.host, opts.port)?;
+    let mut parts = ServerParts::new(
+        project_dir,
+        project,
+        opts.studio_dir.as_deref(),
+        Arc::new(SystemBinaryProbe::new()),
+        stores,
+        surface,
+    );
+    parts.edge = edge.as_ref().map(|e| Arc::clone(&e.edge));
+    Ok((parts, edge.map(stop_edge_on_signal)))
+}
+
+/// The edge in front of `serve` stops accepting on the same signal as the app, then drains.
+fn stop_edge_on_signal(edge: super::edge::ServeEdge) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        edge.stop().await;
+    })
+}
+
+/// Waits for the edge's drain after a clean stop; stops it at once when the app failed.
+async fn finish_edge(edge: Option<tokio::task::JoinHandle<()>>, clean: bool) {
+    match edge {
+        Some(task) if clean => {
+            let _ = task.await;
+        }
+        Some(task) => task.abort(),
+        None => {}
+    }
 }
 
 /// `/ready` answers 503 from the first SIGTERM while in-flight requests finish; the receiver
@@ -841,7 +883,7 @@ async fn run_http_server(
     Ok(format!("Blok 3 server ({mode}) stopped gracefully.\n"))
 }
 
-async fn shutdown_signal() {
+pub(crate) async fn shutdown_signal() {
     let ctrl_c = async {
         let _ = tokio::signal::ctrl_c().await;
     };

@@ -18,6 +18,22 @@ The project's manifest at its root: its name, the BLOK release it is on, its run
 | `defaults.httpErrors` | map of integer |  | An error code to the http status it answers with, unless the workflow's trigger.http.errors maps it. |
 | `defaults.response` | object |  | What every http route answers with. |
 | `defaults.response.headers` | map of string |  | Header name to a ${} template. |
+| `edge` | object |  | BLOK's edge in front of this app (plan P1-7): blokctl serve listens on :443 and :80 for these domains, terminates TLS and proxies to the app's own listener on loopback; :80 redirects to https except /.well-known/acme-challenge/. Studio shows it at /__blok/api/edge. |
+| `edge.acme` | object |  | Certificates issued and renewed by an ACME CA for the hosts no file certificate covers (HTTP-01 on the http listener). |
+| `edge.acme.directory` | string |  | The CA's directory URL: Let's Encrypt's production one when absent. |
+| `edge.acme.email` | string | yes | The account's contact email. |
+| `edge.certs` | array of object |  | Certificates from files; the edge reloads them when they change. |
+| `edge.certs[].cert` | string | yes | The PEM chain, leaf first (fullchain.pem), relative to the file that names it. |
+| `edge.certs[].hosts` | array of string |  | The hostnames it is served for: the certificate's own DNS names when absent. |
+| `edge.certs[].key` | string | yes | The PEM private key; readable by its owner only (0600). |
+| `edge.domains` | array of string | yes | The hostnames the app answers. |
+| `edge.drainTimeout` | string |  | How long a stopping edge lets requests in flight finish: 30s when absent. Pattern: `^\s*[0-9]+\s*(ms\|s\|m\|h\|d)\s*$`. |
+| `edge.httpPort` | integer |  | The plain port that redirects to https (80 when absent). |
+| `edge.httpsPort` | integer |  | The TLS port (443 when absent). |
+| `edge.listen` | string |  | The address the edge listens on (0.0.0.0 when absent). |
+| `edge.maxRequestBody` | integer |  | Largest request body in bytes: a larger one gets 413. |
+| `edge.static` | object |  | A folder whose files a GET or HEAD gets before the upstreams (a path naming no file goes upstream; with no upstream, 404). Hidden files are never served. |
+| `edge.static.dir` | string | yes | The folder, relative to the file that names it. |
 | `env` | array of string |  | Process environment variables workflows may read as ${env.NAME}, besides every BLOK_PUBLIC_* variable. Secrets belong in node connections, never here. |
 | `inertia` | object |  | The page app's settings (blokctl add spa). |
 | `inertia.encryptHistory` | boolean |  | Every page is encrypted in the browser's history (a route's encryptHistory wins). |

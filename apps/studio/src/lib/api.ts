@@ -812,3 +812,44 @@ export function fetchConcurrencyHealth(): Promise<ConcurrencyHealth> {
 export function fetchConcurrencyState(): Promise<ConcurrencyState> {
 	return fetchJson("/concurrency/state");
 }
+
+/** One upstream of an edge route: answering a connection now, or resting after a refusal. */
+export interface EdgeUpstream {
+	address: string;
+	reachable: boolean;
+	resting: boolean;
+}
+
+export interface EdgeRoute {
+	hosts: string[];
+	upstreams: EdgeUpstream[];
+	static: string | null;
+	maxRequestBody: number | null;
+}
+
+export interface EdgeCertificate {
+	file: string;
+	hosts: string[];
+	notAfter: string | null;
+	daysLeft: number | null;
+	expiresSoon: boolean;
+}
+
+/** `/__blok/api/edge`: the edge `blokctl serve` runs in front of the app (`blok.json` "edge"). */
+export interface EdgeStatus {
+	enabled: boolean;
+	message?: string;
+	mode?: "serve" | "edge";
+	config?: string | null;
+	loadedAt?: string;
+	lastError?: { at: string; message: string } | null;
+	listen?: { https: string | null; http: string | null; admin: string | null };
+	routes?: EdgeRoute[];
+	certificates?: EdgeCertificate[];
+	uncoveredHosts?: string[];
+	acme?: { email: string; directory: string; running: boolean; message: string | null } | null;
+}
+
+export function fetchEdge(): Promise<EdgeStatus> {
+	return fetchJson<EdgeStatus>("/api/edge");
+}
