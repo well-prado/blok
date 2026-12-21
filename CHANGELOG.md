@@ -19,6 +19,27 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   HMAC-SHA256(key, `webhook-endpoint:<endpoint id>`) and answers it as `secret` (`whsec_<base64>`)
   to give that receiver. A step without either signs with the connection's key as before.
 
+- **An attack suite runs against a real `blokctl serve` in CI** (`crates/blok-cli/tests/attack_e2e.rs`,
+  BLOK-37): forged, expired, unsigned, `crit`, `kid`-confused and HS/ES-confused JWTs; SQL
+  injection through `db/query@1`, `db/write@1` and `ctx.sql`; path traversal on `public/`, the
+  Studio assets and `@blok/storage` presign keys; SSRF through `http/request@1` (literals,
+  decimal/hex/octal IPv4, mapped IPv6, NAT64, DNS names and redirects); open redirects and
+  header splitting; cross-site cookie writes; oversized, deep and malformed bodies; oversized
+  headers, duplicate `Content-Length` and `Transfer-Encoding` smuggling; MCP batch limits. It
+  boots one server and takes about 2 seconds.
+
+- **`${request.rawBody}` on http routes (BLOK-142).** A webhook route reads the body's exact bytes
+  as text, so a step can check the sender's signature over them (`webhook/verify@1`, the catalog's
+  `*/verify-webhook@1`); `${request.body}` still holds the parsed JSON or form fields (Twilio's
+  `application/x-www-form-urlencoded` included). It enters the run only when the workflow reads it,
+  like `${request.ip}`; a body that is not UTF-8 gets 400 `invalid_request` on such a route; `rawBody`
+  is a default redacted key, so Studio, the logs and an ended run's stored input hide it.
+  `blokctl check` refuses it where a number is needed or a field is read into it.
+- **A step's `"retries"` (BLOK-149).** `"retries": n` on a workflow step lets a durable run retry
+  that step's retryable error at most `n` times; `"retries": 0` fails the run at once, so an http
+  route answers the error now (an OIDC callback that sets cookies) instead of
+  `202 {"status": "retrying"}`. Typed in `.blok/project-workflow.schema.json` (ADR 0028 addendum).
+
 
 - **`blokctl dev --vm` runs the Python worker in the VM too** (BLOK-94), like Node.js and Bun: the
   VM's image already had the production image's `python3`, from the same steps, and
@@ -26,6 +47,20 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `.blok/vm/python/site-packages`, put on the guest's `PYTHONPATH` (installed again only when the
   file changes). Python no longer has to be on the host for `dev --vm`. Ruby, PHP, Elixir and the
   compiled languages still run on the host's toolchains (ADR 0026 addendum).
+
+### Security
+
+- **A cross-site write that carries `Basic` credentials next to the cookie is refused.** The
+  cookie guard left alone any request with `Authorization`, but a browser sends the `Basic`
+  credentials it keeps for a site (a staging app behind a password) with another site's form
+  post, so the write went through signed in by the cookie. Only a `Bearer` token lifts the
+  guard now, and a bearer token that fails no longer falls back to the cookie next to it (401).
+- **`http/request@1` refuses internal IPv4 addresses behind the NAT64 prefix** (`64:ff9b::/96`,
+  `64:ff9b:1::/48`): on an IPv6-only host with DNS64, `64:ff9b::a00:5` reaches `10.0.0.5`.
+- **`@blok/webhooks` and `@blok/notifications` 2.3.1 refuse IPv4-mapped IPv6 URLs.** URL parsing
+  writes `http://[::ffff:169.254.169.254]/` as `[::ffff:a9fe:a9fe]`, which their guard read as a
+  public IPv6 address, so the metadata service, loopback and private ranges were reachable from
+  a host with IPv6. Mapped, compatible and NAT64 addresses are now read by the IPv4 inside.
 
 ### Fixed
 
@@ -46,7 +81,20 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   "calls an HTTP endpoint itself" for words in its comments ("safe across concurrent requests.")
   or inside other names (`prefetch(`, `forgot(`): `image/transform@1` was flagged for its comment.
 
+- **A retried durable run reads the real cookies (BLOK-148).** The run header stored cookies and
+  credential headers already redacted, so a retry or resume of a workflow reading
+  `${request.cookies.*}` or `${request.headers.*}` saw `"[REDACTED]"`. The journal now keeps the
+  ones the workflow reads while the run is open and redacts them when it ends, as ADR 0030's
+  addendum says for the rest of the input; the Studio shows an open run's ones redacted.
+
 - OTLP traces: each run execution is now a SERVER span, so trace backends list it as a request (Application Insights `requests`), also when no `traceparent` came in; before, such runs showed only as dependencies.
+
+### Upgrade
+
+- Apps with `@blok/webhooks` or `@blok/notifications`: `blokctl upgrade` takes them to 2.3.1.
+
+- A Swift app with a Dockerfile from an older `deploy init`: run `blokctl upgrade` (or
+  `blokctl deploy init` again) to get the trixie Swift stage.
 
 ### Changed
 
@@ -68,11 +116,6 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **The Swift build stage of `deploy init` is `swift:6.4-trixie`** (was `swift:6.2-bookworm`), the
   Debian release of the final image (`debian:trixie-slim`), so the Swift run-time libraries the image
   copies were built against the same system. Override with `--build-arg SWIFT_IMAGE=...`.
-
-### Upgrade
-
-- A Swift app with a Dockerfile from an older `deploy init`: run `blokctl upgrade` (or
-  `blokctl deploy init` again) to get the trixie Swift stage.
 
 ### Internal
 

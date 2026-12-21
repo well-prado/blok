@@ -29,6 +29,8 @@ export interface Request<Body> {
   body: Body; params: Record<string, string>; query: Record<string, string>; headers: Record<string, string>;
   /** The caller's address on an http route: the peer, or the entry a private-network proxy added to X-Forwarded-For. */
   ip: string;
+  /** The body's exact bytes as text on an http route, for a step that checks a webhook signature. */
+  rawBody: string;
 }
 export interface Auth { subject: string; roles: string[]; scopes: string[] }
 export interface Signal<T> { payload: T; at: number }
