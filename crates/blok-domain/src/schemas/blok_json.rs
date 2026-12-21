@@ -76,6 +76,8 @@ fn manifest_checks() -> Value {
     json!({
         "isolation": mode("an import that leaves its node's folder without being declared in uses"),
         "verify": mode("the workflow verifier's findings (ADR 0041)"),
+        "standard": mode("a node with a service connection whose errors stray from the common codes (ADR 0045)"),
+        "providers": map_of(json!({ "type": "string" }), "Which node runs each family interface a step names (ADR 0045): { \"email/send@1\": \"resend/send-email@1\" }."),
         "verifyAllow": map_of(
             json!({ "type": "array", "items": { "enum": ["no-undo", "money-guard", "wait-forever", "unreachable"] } }),
             "Verifier rules a workflow accepts on purpose, by workflow id: { \"workflows/notify@1\": [\"no-undo\"] }.",
