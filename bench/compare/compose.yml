@@ -1,0 +1,67 @@
+# One contender at a time (its profile); the application and its own engine share the same two CPUs, the
+# database, the payment provider and the load generator get the others.
+name: compare
+x-app: &app
+  cpuset: "0,1"
+  ports: ["8080:8080"]
+  depends_on: { db: { condition: service_healthy }, psp: { condition: service_started } }
+x-url: &url postgres://app:app@db:5432/app
+services:
+  db:
+    image: postgres:17-alpine
+    cpuset: "2"
+    command: postgres -c max_connections=300 -c shared_buffers=256MB
+    environment: { POSTGRES_USER: app, POSTGRES_PASSWORD: app, POSTGRES_DB: app }
+    volumes: ["./schema.sql:/docker-entrypoint-initdb.d/1.sql:ro", "./seed.sql:/docker-entrypoint-initdb.d/2.sql:ro"]
+    healthcheck: { test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "app"], interval: 1s, retries: 60 }
+  psp:
+    image: node:24-bookworm-slim
+    cpuset: "3"
+    command: node /psp/server.mjs
+    volumes: ["./psp:/psp:ro"]
+  blok:
+    <<: *app
+    profiles: [blok]
+    build: ./blok
+    environment: { DATABASE_URL: *url, BLOK_JWT_SECRET: compare-compare-compare-compare-32, BLOK_HTTP_ALLOW_PRIVATE: "1" }
+  nest:
+    <<: *app
+    profiles: [nest]
+    build: { context: ./nest, dockerfile: ../node.Dockerfile }
+    environment: { DATABASE_URL: *url }
+  laravel:
+    <<: *app
+    profiles: [laravel]
+    build: ./laravel
+    environment: { DB_URL: *url }
+  temporal:
+    profiles: [temporal]
+    image: temporalio/auto-setup:1.29.7
+    cpuset: "0,1"
+    environment: { DB: postgres12, DB_PORT: "5432", POSTGRES_USER: app, POSTGRES_PWD: app, POSTGRES_SEEDS: db }
+    depends_on: { db: { condition: service_healthy } }
+    healthcheck:
+      test: ["CMD-SHELL", "temporal operator namespace describe -n default --address $$(hostname -i):7233"]
+      interval: 2s
+      retries: 90
+  temporal-app:
+    <<: *app
+    profiles: [temporal]
+    build: { context: ./temporal, dockerfile: ../node.Dockerfile }
+    environment: { DATABASE_URL: *url }
+    depends_on: { temporal: { condition: service_healthy }, psp: { condition: service_started } }
+  redis:
+    profiles: [inngest]
+    image: redis:7-alpine
+    cpuset: "0,1"
+  inngest:
+    profiles: [inngest]
+    image: inngest/inngest:v1.59.0
+    cpuset: "0,1"
+    command: inngest start --event-key abcdef --signing-key abcdef --postgres-uri postgres://app:app@db:5432/app --redis-uri redis://redis:6379 --sdk-url http://inngest-app:8080/api/inngest --poll-interval 5
+    depends_on: { db: { condition: service_healthy }, redis: { condition: service_started } }
+  inngest-app:
+    <<: *app
+    profiles: [inngest]
+    build: { context: ./inngest, dockerfile: ../node.Dockerfile }
+    environment: { DATABASE_URL: *url, INNGEST_DEV: "0", INNGEST_BASE_URL: "http://inngest:8288", INNGEST_EVENT_KEY: abcdef, INNGEST_SIGNING_KEY: abcdef }

@@ -294,6 +294,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Internal
 
+- **BLOK against NestJS, Laravel, Temporal and Inngest (BLOK-51).** `docs/benchmarks/comparison.md`: the
+  same API and the same durable workflow, with throughput, latency, memory and lines of code
+  (`bench/compare`).
+
 - **Plane on BLOK against the official Plane, in memory (BLOK-52).** `docs/benchmarks/plane-ram.md`: the
   same web app and work in 184 MiB and 2 containers against 1278 MiB and 12 (`bench/plane-ram`).
 - **Releases check the supply chain and ship an SBOM (BLOK-8).** The `Rust Core Release` workflow
