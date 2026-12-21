@@ -33,7 +33,7 @@ use crate::commands::engine_loader::{
 use crate::commands::obs::wire::Observability;
 use crate::commands::realtime_backplane;
 use crate::commands::workflow::{SharedWorkers, build_project_engine};
-use crate::commands::{migrate, retention};
+use crate::commands::{migrate, retention, wake_listen};
 use crate::project::{BlokProjectConfig, cli_io};
 
 /// Fail-closed local dev authenticator, never used in `serve`: `Authorization: Bearer dev:<subject>`,
@@ -448,6 +448,7 @@ pub async fn cmd_serve(
     app.router = Observability::mount(app.router, readiness.clone());
     let draining = drain_on_signal(readiness);
     let wake = spawn_wake_hints(&parts.stores.sql, opts.memory, draining)?;
+    let _listen = wake_listen::start(parts.stores.postgres_dsn.as_deref(), opts.enable_workers);
     let retention = (opts.enable_workers && !opts.memory).then(|| {
         eprintln!("blok: {}", retention::describe(retention_age));
         retention_age.map(|age| parts.stores.sql.spawn_retention(age))
@@ -632,6 +633,8 @@ fn spawn_queue(
     mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
     let worker = Arc::new(worker);
+    // Subscribed before the first claim, so a job queued from then on is never slept through.
+    let mut wake = blok_engine::wakeups().queues();
     tokio::spawn(async move {
         let mut running = tokio::task::JoinSet::new();
         loop {
@@ -655,6 +658,7 @@ fn spawn_queue(
             tokio::select! {
                 () = tokio::time::sleep(period) => {},
                 Some(_) = running.join_next(), if !running.is_empty() => {},
+                Ok(()) = wake.changed() => {},
                 _ = shutdown.changed() => break,
             }
         }
@@ -670,6 +674,7 @@ fn spawn_run_claimer(
     period: Duration,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
+    let mut wake = blok_engine::wakeups().runs();
     tokio::spawn(async move {
         let mut running = tokio::task::JoinSet::new();
         loop {
@@ -689,6 +694,7 @@ fn spawn_run_claimer(
             tokio::select! {
                 () = tokio::time::sleep(period) => {},
                 Some(_) = running.join_next(), if !running.is_empty() => {},
+                Ok(()) = wake.changed() => {},
                 _ = shutdown.changed() => break,
             }
         }

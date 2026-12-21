@@ -96,7 +96,8 @@ async fn sqlite_records_each_host_migration_once() {
         { "scope": "host", "version": 5, "name": "run_signals" },
         { "scope": "host", "version": 6, "name": "app_migrations_and_retention" },
         { "scope": "host", "version": 7, "name": "delayed_jobs" },
-        { "scope": "host", "version": 8, "name": "concurrency_nodes" }
+        { "scope": "host", "version": 8, "name": "concurrency_nodes" },
+        { "scope": "host", "version": 9, "name": "wake_notify" }
     ]);
     assert_eq!(host_migrations(&store).await, expected);
     store.migrate().await.unwrap();

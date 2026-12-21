@@ -720,6 +720,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   file changes). Python no longer has to be on the host for `dev --vm`. Ruby, PHP, Elixir and the
   compiled languages still run on the host's toolchains (ADR 0026 addendum).
 
+- **Durable runs and queued jobs wake their workers at once** (CLOUD-36, ADR 0022 as built). The
+  run claimer and the queue workers of `serve --workers` / `dev --workers` still poll every
+  `--poll-ms`, but now also wake when a signal arrives or a job is queued: in process through
+  `Engine::signal`, `queue/enqueue@1` and the dispatch store, and across replicas on Postgres
+  through host migration 9, whose triggers `NOTIFY blok_wake` when a run with no holder falls due
+  or a row enters `blok_dispatch` (so jobs inserted in plain SQL count too); `serve --workers`
+  listens on it. Signal to resume over two replicas: p50 118 ms to 8 ms, p99 920 ms to 14 ms
+  (docs/benchmarks/engine-durable.md). `BLOK_PUSH_WAKE=0` goes back to polling only.
+
 ### Upgrade
 
 - **A cross-site write that carries `Basic` credentials next to the cookie is refused.** The
