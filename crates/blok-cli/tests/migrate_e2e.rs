@@ -438,10 +438,17 @@ async fn serve_replicas_migrate_once_retain_from_one_and_refuse_a_changed_file()
         a.log(),
         b.log()
     );
-    let deleted = [a.log(), b.log()]
-        .iter()
-        .filter(|log| log.contains("[blok-retention] deleted 1 runs"))
-        .count();
+    // The row goes before the line that says so is written: wait for that line, then count.
+    let passes = || {
+        let logs = [a.log(), b.log()];
+        let said = |log: &&String| log.contains("[blok-retention] deleted 1 runs");
+        logs.iter().filter(said).count()
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while passes() == 0 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let deleted = passes();
     assert_eq!(
         deleted,
         1,
