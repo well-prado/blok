@@ -6,6 +6,10 @@ proto.sync = true
 STDOUT.reopen(STDERR)
 $stdout = STDERR
 
+# The gems the handlers declare (ADR 0042): Bundler's standalone setup puts the locked gems,
+# and only those, on the load path, so no Bundler is needed at run time.
+require ARGV[0] if ARGV[0] && !ARGV[0].empty?
+
 # Business errors: raise BlokError.new("declared_code", "message").
 class BlokError < StandardError
   attr_reader :code

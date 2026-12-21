@@ -18,6 +18,11 @@ ob_start(static function (string $buffer): string {
     return '';
 }, 1);
 
+// The Composer packages the handlers declare (ADR 0042), installed from locks/php/composer.lock.
+if (isset($argv[1]) && $argv[1] !== '') {
+    require_once $argv[1];
+}
+
 function blok_frame($proto, array $payload): void
 {
     $flags = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PRESERVE_ZERO_FRACTION;

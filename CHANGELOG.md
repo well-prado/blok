@@ -25,6 +25,170 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   public IPv6 address, so the metadata service, loopback and private ranges were reachable from
   a host with IPv6. Mapped, compatible and NAT64 addresses are now read by the IPv4 inside.
 
+### Added
+
+- **An attack suite runs against a real `blokctl serve` in CI** (`crates/blok-cli/tests/attack_e2e.rs`,
+  BLOK-37): forged, expired, unsigned, `crit`, `kid`-confused and HS/ES-confused JWTs; SQL
+  injection through `db/query@1`, `db/write@1` and `ctx.sql`; path traversal on `public/`, the
+  Studio assets and `@blok/storage` presign keys; SSRF through `http/request@1` (literals,
+  decimal/hex/octal IPv4, mapped IPv6, NAT64, DNS names and redirects); open redirects and
+  header splitting; cross-site cookie writes; oversized, deep and malformed bodies; oversized
+  headers, duplicate `Content-Length` and `Transfer-Encoding` smuggling; MCP batch limits. It
+  boots one server and takes about 2 seconds.
+
+- **`${request.rawBody}` on http routes (BLOK-142).** A webhook route reads the body's exact bytes
+  as text, so a step can check the sender's signature over them (`webhook/verify@1`, the catalog's
+  `*/verify-webhook@1`); `${request.body}` still holds the parsed JSON or form fields (Twilio's
+  `application/x-www-form-urlencoded` included). It enters the run only when the workflow reads it,
+  like `${request.ip}`; a body that is not UTF-8 gets 400 `invalid_request` on such a route; `rawBody`
+  is a default redacted key, so Studio, the logs and an ended run's stored input hide it.
+  `blokctl check` refuses it where a number is needed or a field is read into it.
+- **A step's `"retries"` (BLOK-149).** `"retries": n` on a workflow step lets a durable run retry
+  that step's retryable error at most `n` times; `"retries": 0` fails the run at once, so an http
+  route answers the error now (an OIDC callback that sets cookies) instead of
+  `202 {"status": "retrying"}`. Typed in `.blok/project-workflow.schema.json` (ADR 0028 addendum).
+
+
+- **`blokctl cloud deploy` uploads a context ACR can extract from a Mac (CLOUD-105).** The
+  upload archive was packed with the system `tar`, so on macOS it could still carry
+  `AppleDouble` `._*` files, `.DS_Store` and `LIBARCHIVE.xattr.*` pax records for
+  `com.apple.*` attributes, and the ACR build failed to download the context. blokctl now
+  writes the `.tar.gz` itself on every host: plain ustar headers (a pax `path` record only for
+  a path too long for ustar), no extended attributes, and never a `._*` or `.DS_Store` file.
+
+- **`blokctl cloud deploy --direct` reads older and hand-written install profiles (CLOUD-79,
+  CLOUD-80).** A profile written before blokctl read the install from it (only `postgres` and
+  `apps`) now fails with "the profile has no azure object" and says how to write it: in a
+  well-prado/blok-cloud checkout, `bun scripts/configure.ts azure <profile>`, which keeps the
+  stored logins. `azure.environments` takes `alwaysOn` as well as `always_on` (the form Terraform
+  writes, as the panel names plans), and the other keys of `azure` their `snake_case` spelling too.
+- **`ctx.stepStarts` is 1 for one execution only, on Postgres too (BLOK-101).** A worker that lost
+  its lease could append its `started` event after the new holder counted the step's starts (the
+  fenced insert read a snapshot under READ COMMITTED and locked nothing), so both sent the step's
+  effect with `ctx.stepStarts` 1. The fenced `started` and step writes now take a share lock on the
+  run's row: a claim waits for them, or they find the generation moved on and answer `lease_lost`.
+  Found by the new TLA+ model of durable runs (`verify/tla`, `scripts/verify-tla.sh`).
+
+- OTLP traces: each run execution is now a SERVER span, so trace backends list it as a request (Application Insights `requests`), also when no `traceparent` came in; before, such runs showed only as dependencies.
+- **`blokctl dev` and Safari.** Dev on plain `http://localhost` drops `Secure` from the cookies it
+  sets (Safari refuses a Secure cookie there, so a page app could not sign in); a
+  `SameSite=None` cookie keeps it, and `serve` is unchanged.
+- **`serve` after `dev` shows the built client.** `blokctl dev` set aside the client build's
+  `.blok-vite.json` and SSR URL when its Vite took over `public/`; stopping it now puts them back.
+
+
+- **`serve` reports its next wake (BLOK-136).** When a scale-to-zero platform sets `BLOK_WAKE_URL`
+  and `BLOK_WAKE_TOKEN` (BLOK Cloud does for Hibernate apps), `blokctl serve` sends `POST
+  $BLOK_WAKE_URL` with `Authorization: Bearer $BLOK_WAKE_TOKEN` and `{"next_at": "<RFC 3339>"}`
+  (or `null` when nothing is scheduled): the soonest durable run retry, resume or `wait` timeout
+  and queued job (a delayed job's `run_after_ms`, a pending one at once, a claimed one when its
+  lease runs out). It checks every 5 s and sends only when that time changes (always at boot), and
+  once more after the `SIGTERM` drain, so the platform wakes the app before the work falls due.
+  Crons are left to the platform, which knows the schedule. A hint has a 5 s timeout; a failed one
+  is logged as a warning and retried, never stopping a run or `serve`. Without both variables (or
+  with `--memory`) nothing changes.
+
+- **Test benches on Postgres (BLOK-155).** `blokctl test --db postgres://..` and `blokctl prove --db` (or `BLOK_TEST_DATABASE_URL`): each test file and property check gets a fresh Postgres database on that server, with the migrations applied, dropped afterwards even when a case fails, so a node of an app whose migrations are written for Postgres only (a ledger) can carry tests, properties and a proof. The login needs CREATEDB.
+
+- **Proved nodes (ADR 0043, BLOK-100).** A contract may declare `"proof": { "prover": "lean",
+  "spec": "proofs/Split.lean", "theorems": [..] }`. `blokctl prove` checks the Lean 4 spec in a
+  fresh folder, accepts each theorem only when it rests on Lean's own axioms (a `sorry` or an axiom
+  of the spec's own is refused, and so are `#eval`, `#print` and other commands that could fake the
+  verdict), runs the node's properties on its handler, and writes the receipt to `blok.lock`
+  `"proofs"`; a spec or theorem list that changed since the receipt needs `--update`. `blokctl
+  check` warns when a proved node has no receipt or changed after it.
+
+- **Ruby gems and PHP Composer packages in handlers (ADR 0042, BLOK-157).** A Ruby or PHP node
+  lists what it imports in `uses.packages` (`"mustermann": "~> 3.0"`, `"nesbot/carbon": "^3.8"`,
+  ranges in the ecosystem's own syntax); `blokctl deps lock` writes `locks/ruby/Gemfile.lock` or
+  `locks/php/composer.lock`, and every build installs from it into `.blok/build/<lang>/`
+  (`bundle install --standalone` frozen, `composer install --no-dev`), once per lock. The worker
+  loads Bundler's standalone setup or `vendor/autoload.php`, so the image needs neither Bundler nor
+  Composer at run time. `deploy init` installs them in a `debian:trixie-slim` stage with the final
+  image's Ruby (`ruby-dev`, `build-essential` for native extensions) or PHP (Composer from
+  `composer:2`); a lock requiring an `ext-*` the PHP lacks fails naming the extension and package.
+
+- **Third-party packages in Go and Rust handlers (ADR 0042, BLOK-156).** A node lists what it
+  imports in its contract's `uses.packages` with the ecosystem's own name and version
+  (`"github.com/google/uuid": "1.6.0"`, an exact version for Go; `"uuid": "1.11 features=v4"`, a
+  Cargo requirement for Rust). `blokctl deps add <node id> <package>[@version]` writes the entry
+  (the newest version when none is given) and locks it; `blokctl deps lock [--lang ..]` merges every
+  node's packages into the generated worker's manifest, resolves them once with the language's own
+  tool (`go mod tidy`, `cargo generate-lockfile`) and writes `locks/<lang>/` (`go.mod` + `go.sum`,
+  `Cargo.toml` + `Cargo.lock`, and `packages.json`); `blokctl deps ls` lists them. Every build
+  (`dev`, `build`, `test`, `serve`) installs from the lock alone (`go mod download`, `cargo fetch
+  --locked`) into `~/.cache/blok/deps/<lang>/` (`BLOK_DEPS_CACHE`), and the lock's bytes enter the
+  worker's fingerprint. `blokctl check` fails while a contract and its lock differ ("run `blokctl
+  deps lock`"), `serve` refuses to build from a stale lock, and `blokctl dev` relocks by itself; a
+  Go handler that imports a module no contract declares fails `deps lock`. The `deploy init`
+  Dockerfile downloads the locked packages in each build stage before copying the project, so a
+  code change reuses that layer. Other languages follow in their own slices.
+
+- **Formal checks of the core (BLOK-101).** `scripts/verify-tla.sh` model-checks durable runs
+  (leases, `started` events, `ctx.stepStarts`, first-write-wins steps) with mutations that must
+  fail; `scripts/verify-kani.sh` runs exhaustive cron checks and Kani proofs of property
+  arithmetic. Each has a project skill (`.claude/skills/verify-durable-runs`,
+  `verify-domain-bounds`).
+- **`blokctl dev --vm` runs the Python worker in the VM too** (BLOK-94), like Node.js and Bun: the
+  VM's image already had the production image's `python3`, from the same steps, and
+  `requirements.txt` now installs there with the image's own pip command into
+  `.blok/vm/python/site-packages`, put on the guest's `PYTHONPATH` (installed again only when the
+  file changes). Python no longer has to be on the host for `dev --vm`. Ruby, PHP, Elixir and the
+  compiled languages still run on the host's toolchains (ADR 0026 addendum).
+
+
+- **`webhook/sign@1` signs with a secret per endpoint (BLOK-152).** Standard Webhooks gives every
+  endpoint its own secret: input `secret` signs with the one the app stored for the endpoint (the
+  `key` connection may then be unbound), and `derive: "<endpoint id>"` signs with
+  HMAC-SHA256(key, `webhook-endpoint:<endpoint id>`) and answers it as `secret` (`whsec_<base64>`)
+  to give that receiver. A step without either signs with the connection's key as before.
+
+- **An attack suite runs against a real `blokctl serve` in CI** (`crates/blok-cli/tests/attack_e2e.rs`,
+  BLOK-37): forged, expired, unsigned, `crit`, `kid`-confused and HS/ES-confused JWTs; SQL
+  injection through `db/query@1`, `db/write@1` and `ctx.sql`; path traversal on `public/`, the
+  Studio assets and `@blok/storage` presign keys; SSRF through `http/request@1` (literals,
+  decimal/hex/octal IPv4, mapped IPv6, NAT64, DNS names and redirects); open redirects and
+  header splitting; cross-site cookie writes; oversized, deep and malformed bodies; oversized
+  headers, duplicate `Content-Length` and `Transfer-Encoding` smuggling; MCP batch limits. It
+  boots one server and takes about 2 seconds.
+
+- **`${request.rawBody}` on http routes (BLOK-142).** A webhook route reads the body's exact bytes
+  as text, so a step can check the sender's signature over them (`webhook/verify@1`, the catalog's
+  `*/verify-webhook@1`); `${request.body}` still holds the parsed JSON or form fields (Twilio's
+  `application/x-www-form-urlencoded` included). It enters the run only when the workflow reads it,
+  like `${request.ip}`; a body that is not UTF-8 gets 400 `invalid_request` on such a route; `rawBody`
+  is a default redacted key, so Studio, the logs and an ended run's stored input hide it.
+  `blokctl check` refuses it where a number is needed or a field is read into it.
+- **A step's `"retries"` (BLOK-149).** `"retries": n` on a workflow step lets a durable run retry
+  that step's retryable error at most `n` times; `"retries": 0` fails the run at once, so an http
+  route answers the error now (an OIDC callback that sets cookies) instead of
+  `202 {"status": "retrying"}`. Typed in `.blok/project-workflow.schema.json` (ADR 0028 addendum).
+
+
+
+- **Test benches on Postgres (BLOK-155).** `blokctl test --db postgres://..` and `blokctl prove --db` (or `BLOK_TEST_DATABASE_URL`): each test file and property check gets a fresh Postgres database on that server, with the migrations applied, dropped afterwards even when a case fails, so a node of an app whose migrations are written for Postgres only (a ledger) can carry tests, properties and a proof. The login needs CREATEDB.
+
+- **Proved nodes (ADR 0043, BLOK-100).** A contract may declare `"proof": { "prover": "lean",
+  "spec": "proofs/Split.lean", "theorems": [..] }`. `blokctl prove` checks the Lean 4 spec in a
+  fresh folder, accepts each theorem only when it rests on Lean's own axioms (a `sorry` or an axiom
+  of the spec's own is refused, and so are `#eval`, `#print` and other commands that could fake the
+  verdict), runs the node's properties on its handler, and writes the receipt to `blok.lock`
+  `"proofs"`; a spec or theorem list that changed since the receipt needs `--update`. `blokctl
+  check` warns when a proved node has no receipt or changed after it.
+
+- **Formal checks of the core (BLOK-101).** `scripts/verify-tla.sh` model-checks durable runs
+  (leases, `started` events, `ctx.stepStarts`, first-write-wins steps) with mutations that must
+  fail; `scripts/verify-kani.sh` runs exhaustive cron checks and Kani proofs of property
+  arithmetic. Each has a project skill (`.claude/skills/verify-durable-runs`,
+  `verify-domain-bounds`).
+- **`blokctl dev --vm` runs the Python worker in the VM too** (BLOK-94), like Node.js and Bun: the
+  VM's image already had the production image's `python3`, from the same steps, and
+  `requirements.txt` now installs there with the image's own pip command into
+  `.blok/vm/python/site-packages`, put on the guest's `PYTHONPATH` (installed again only when the
+  file changes). Python no longer has to be on the host for `dev --vm`. Ruby, PHP, Elixir and the
+  compiled languages still run on the host's toolchains (ADR 0026 addendum).
+
+### Upgrade
 
 - **A cross-site write that carries `Basic` credentials next to the cookie is refused.** The
   cookie guard left alone any request with `Authorization`, but a browser sends the `Basic`
@@ -104,58 +268,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   workflow of your own that calls `auth/verify-credentials@1` maps its new errors
   `totp_required` and `invalid_totp` (401) on its trigger, or `blokctl check` refuses it.
 
-### Added
 
-- **`webhook/sign@1` signs with a secret per endpoint (BLOK-152).** Standard Webhooks gives every
-  endpoint its own secret: input `secret` signs with the one the app stored for the endpoint (the
-  `key` connection may then be unbound), and `derive: "<endpoint id>"` signs with
-  HMAC-SHA256(key, `webhook-endpoint:<endpoint id>`) and answers it as `secret` (`whsec_<base64>`)
-  to give that receiver. A step without either signs with the connection's key as before.
+- Apps with `@blok/webhooks` or `@blok/notifications`: `blokctl upgrade` takes them to 2.3.1.
 
-- **An attack suite runs against a real `blokctl serve` in CI** (`crates/blok-cli/tests/attack_e2e.rs`,
-  BLOK-37): forged, expired, unsigned, `crit`, `kid`-confused and HS/ES-confused JWTs; SQL
-  injection through `db/query@1`, `db/write@1` and `ctx.sql`; path traversal on `public/`, the
-  Studio assets and `@blok/storage` presign keys; SSRF through `http/request@1` (literals,
-  decimal/hex/octal IPv4, mapped IPv6, NAT64, DNS names and redirects); open redirects and
-  header splitting; cross-site cookie writes; oversized, deep and malformed bodies; oversized
-  headers, duplicate `Content-Length` and `Transfer-Encoding` smuggling; MCP batch limits. It
-  boots one server and takes about 2 seconds.
-
-- **`${request.rawBody}` on http routes (BLOK-142).** A webhook route reads the body's exact bytes
-  as text, so a step can check the sender's signature over them (`webhook/verify@1`, the catalog's
-  `*/verify-webhook@1`); `${request.body}` still holds the parsed JSON or form fields (Twilio's
-  `application/x-www-form-urlencoded` included). It enters the run only when the workflow reads it,
-  like `${request.ip}`; a body that is not UTF-8 gets 400 `invalid_request` on such a route; `rawBody`
-  is a default redacted key, so Studio, the logs and an ended run's stored input hide it.
-  `blokctl check` refuses it where a number is needed or a field is read into it.
-- **A step's `"retries"` (BLOK-149).** `"retries": n` on a workflow step lets a durable run retry
-  that step's retryable error at most `n` times; `"retries": 0` fails the run at once, so an http
-  route answers the error now (an OIDC callback that sets cookies) instead of
-  `202 {"status": "retrying"}`. Typed in `.blok/project-workflow.schema.json` (ADR 0028 addendum).
-
-
-
-- **Test benches on Postgres (BLOK-155).** `blokctl test --db postgres://..` and `blokctl prove --db` (or `BLOK_TEST_DATABASE_URL`): each test file and property check gets a fresh Postgres database on that server, with the migrations applied, dropped afterwards even when a case fails, so a node of an app whose migrations are written for Postgres only (a ledger) can carry tests, properties and a proof. The login needs CREATEDB.
-
-- **Proved nodes (ADR 0043, BLOK-100).** A contract may declare `"proof": { "prover": "lean",
-  "spec": "proofs/Split.lean", "theorems": [..] }`. `blokctl prove` checks the Lean 4 spec in a
-  fresh folder, accepts each theorem only when it rests on Lean's own axioms (a `sorry` or an axiom
-  of the spec's own is refused, and so are `#eval`, `#print` and other commands that could fake the
-  verdict), runs the node's properties on its handler, and writes the receipt to `blok.lock`
-  `"proofs"`; a spec or theorem list that changed since the receipt needs `--update`. `blokctl
-  check` warns when a proved node has no receipt or changed after it.
-
-- **Formal checks of the core (BLOK-101).** `scripts/verify-tla.sh` model-checks durable runs
-  (leases, `started` events, `ctx.stepStarts`, first-write-wins steps) with mutations that must
-  fail; `scripts/verify-kani.sh` runs exhaustive cron checks and Kani proofs of property
-  arithmetic. Each has a project skill (`.claude/skills/verify-durable-runs`,
-  `verify-domain-bounds`).
-- **`blokctl dev --vm` runs the Python worker in the VM too** (BLOK-94), like Node.js and Bun: the
-  VM's image already had the production image's `python3`, from the same steps, and
-  `requirements.txt` now installs there with the image's own pip command into
-  `.blok/vm/python/site-packages`, put on the guest's `PYTHONPATH` (installed again only when the
-  file changes). Python no longer has to be on the host for `dev --vm`. Ruby, PHP, Elixir and the
-  compiled languages still run on the host's toolchains (ADR 0026 addendum).
+- A Swift app with a Dockerfile from an older `deploy init`: run `blokctl upgrade` (or
+  `blokctl deploy init` again) to get the trixie Swift stage.
 
 ### Fixed
 
@@ -239,13 +356,6 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   page: the page stays, the prop is named in `rescuedProps` (Inertia v3) and the error is logged.
 - **The error page renders a 404**, for a path no route or file serves, and gets the shared props
   (`inertia.share`, rendered with the request, `auth` and `env`) like any page.
-
-### Upgrade
-
-- Apps with `@blok/webhooks` or `@blok/notifications`: `blokctl upgrade` takes them to 2.3.1.
-
-- A Swift app with a Dockerfile from an older `deploy init`: run `blokctl upgrade` (or
-  `blokctl deploy init` again) to get the trixie Swift stage.
 
 ### Changed
 

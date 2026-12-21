@@ -14,6 +14,9 @@
 # BLOKCTL_IMAGE  base image holding /usr/local/bin/blokctl; default: one made from $BLOKCTL.
 # LANGS          languages to include, space separated (default: all 13).
 # KEEP=1         keep the app folder, the image and the containers for a look afterwards.
+# A handler may import a third-party package (ADR 0042): handlers/<lang>.packages.json goes into
+# its contract's uses.packages, `blokctl deps lock` locks it, and its route must answer the same
+# "package" value as handlers/<lang>.expect (when there is one).
 # CA_BUNDLE      PEM bundle every build stage trusts, for a network behind a TLS-intercepting
 #                proxy (changes only the test app's Dockerfile, never what deploy init writes).
 set -euo pipefail
@@ -48,18 +51,20 @@ ext_of() {
   esac
 }
 
-# Contract: { lang } in, { lang, db } out, reads the database.
+# Contract: { lang } in, { lang, db, package? } out, reads the database; packages from $2 if any.
 write_contract() {
-  python3 - "$1" <<'PY'
-import json, sys
-path = sys.argv[1]
+  python3 - "$1" "${2:-}" <<'PY'
+import json, os, sys
+path, packages = sys.argv[1], sys.argv[2]
 c = json.load(open(path))
+if packages and os.path.isfile(packages):
+    c.setdefault("uses", {})["packages"] = json.load(open(packages))
 c["effects"] = ["db.read"]
 c["input"] = {"type": "object", "properties": {"lang": {"type": "string"}}, "required": ["lang"]}
 c["output"] = {
     "type": "object",
     "additionalProperties": False,
-    "properties": {"lang": {"type": "string"}, "db": {"type": "string"}},
+    "properties": {"lang": {"type": "string"}, "db": {"type": "string"}, "package": {"type": "string"}},
     "required": ["lang", "db"],
 }
 c["reuse"] = {"checked": ["db/query@1"], "why": "deploy image e2e: ctx.sql from each language"}
@@ -81,7 +86,7 @@ make_app() {
     cls="$(tr '[:lower:]' '[:upper:]' <<<"${lang:0:1}")${lang:1}"
     find "$dir" -type f ! -name '*.contract.json' -delete
     sed "s/__CLASS__/$cls/" "$HERE/handlers/$lang.$ext" >"$dir/$lang.$ext"
-    write_contract "$dir/$lang.contract.json"
+    write_contract "$dir/$lang.contract.json" "$HERE/handlers/$lang.packages.json"
     "$BLOKCTL" new workflow "$lang" --method POST --path "/$lang" --node "e2e/$lang@1" >/dev/null
     python3 - "workflows/v1/$lang/$lang.json" "$lang" <<'PY'
 import json, sys
@@ -91,6 +96,7 @@ w["steps"][0]["inputs"] = {"lang": lang}
 json.dump(w, open(path, "w"), indent=2)
 PY
   done
+  "$BLOKCTL" deps lock
   "$BLOKCTL" check
   "$BLOKCTL" deploy init --target fly >/dev/null
   if [ -n "${CA_BUNDLE:-}" ]; then trust_ca; fi
@@ -152,10 +158,13 @@ call_routes() {
     body="$WORK/$lang.out"
     code="$(curl -sS -o "$body" -w '%{http_code}' -X POST -H 'content-type: application/json' \
       -d '{}' "http://127.0.0.1:$PORT/$lang" || echo 000)"
-    if [ "$code" = 200 ] && python3 - "$body" "$lang" <<'PY'; then
-import json, sys
+    if [ "$code" = 200 ] && python3 - "$body" "$lang" "$HERE/handlers" <<'PY'; then
+import json, os, sys
 out = json.load(open(sys.argv[1]))
-sys.exit(0 if out.get("lang") == sys.argv[2] and "PostgreSQL" in out.get("db", "") else 1)
+expect = os.path.join(sys.argv[3], sys.argv[2] + ".expect")
+package = open(expect).read().strip() if os.path.isfile(expect) else None
+ok = out.get("lang") == sys.argv[2] and "PostgreSQL" in out.get("db", "")
+sys.exit(0 if ok and (package is None or out.get("package") == package) else 1)
 PY
       printf '  ok    %-8s %s\n' "$lang" "$(cut -c1-80 "$body")"
     else
