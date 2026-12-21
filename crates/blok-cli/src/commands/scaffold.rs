@@ -58,6 +58,7 @@ pub fn cmd_new_node(project_dir: &Path, node_id: &str, runtime: &str) -> Result<
 
     let loaded = load_project_units(project_dir)?;
     let _ = write_dynamic_workflow_schema(project_dir, &loaded.contracts);
+    let _ = crate::node_types::write_polyglot_types(project_dir, &loaded);
 
     let mut out = format!(
         "Created node \"{node_id}\" ({}):\n  - {}\n  - {}\n  - {} (run it: blokctl test {node_id})\n",

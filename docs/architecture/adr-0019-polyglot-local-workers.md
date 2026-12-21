@@ -78,6 +78,36 @@ to install): `Sql` on the project database (ADR 0020), the shared `BlokError`, a
 typed (`stepKey`, `attempt`, `stepStarts`, `connections`, `traceparent`): Go `blok.CtxOf(ctx)`,
 Java/Kotlin `Blok.ctx(ctx)`, C# `BlokCtx.Of(ctx)`, Swift and Dart `Ctx(ctx)`, Rust `ctx: Ctx`.
 
+### Types from the contract (BLOK-91)
+
+Every handler can be typed by its contract, from the same schema walk as
+`.blok/node.d.ts` (`blok_domain::Shape`), with one small emitter per language
+(`crates/blok-triggers/src/polyglot/types/`). A compiled worker's build writes
+them beside each handler, in its package, so a handler that reads a field its
+contract does not have fails the build (`blokctl build`, `dev` and the
+`deploy init` image stages alike) with the compiler's message on the user's
+file. `blokctl check` and `new node` also write them to
+`.blok/types/<lang>/<domain>/<name>_v<major>/` for the editor.
+
+| Language | Generated | Handler |
+|---|---|---|
+| Go | a struct per object (`json` tags), `ErrorCode` constants, `Fail(code, msg)`, `DecodeInput`, `DecodeConnections` | `func Execute(input Input, ctx map[string]any) (Output, error)`, or the map signature |
+| Java | a record per object with `from(map)`/`toMap()`, `Connections.from(ctx.get("connections"))`, `ErrorCode.X.fail(msg)` | `static Output execute(Input input, Map<String, Object> ctx)`, or the map signature |
+| Kotlin | a data class per object with `from(map)`/`toMap()` | map signature; `Input.from(input)`, `Output(..).toMap()` |
+| C# | a record per object (System.Text.Json names), `From(node)`, `ErrorCode` constants, `NodeFailure` | `JsonObject` signature; `Input.From(input)`, return a record |
+| Swift | a `Codable` struct per object with `from(_:)`/`toMap()` | map signature; `try Input.from(input)` |
+| Dart | a class per object with `fromJson`/`toJson`, in `.blok/types/dart/<node>/types.dart` | imports that file by its relative path; `Input.fromJson(input)` |
+| PHP / Ruby / Elixir | PHPStan array shapes, RBS, typespecs with a field list | for the checker only; the worker does not read them |
+
+Go and Java pick the signature at build time: Go's entry is one generic
+adapter over `func(I, C) (O, error)` (a map input passes through, anything
+else is decoded from JSON); Java's is two overloads over the handler's
+`execute` method reference, so exactly one applies. Kotlin, C#, Swift and Dart
+keep the map signature in this slice and decode with the generated helper.
+A handler whose own source declares one of the generated names (an older
+handler with its own `Input`) builds without them. Rust handlers use their own
+serde types (ADR 0024).
+
 ### Interpreted versus compiled
 
 - Ruby, PHP and Elixir: the bootstrap is embedded in `blokctl` and passed on

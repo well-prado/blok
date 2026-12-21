@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use blok_domain::{
-    BlokError, EnabledRuntimeConfig, ErrorCategory, NodeContract, ProjectRuntimeConfig,
+    BlokError, EnabledRuntimeConfig, ErrorCategory, NodeContract, NodeTypes, ProjectRuntimeConfig,
     RUNTIME_BUN, RUNTIME_NODEJS, RUNTIME_PYTHON3, RuntimeTransport, WasiComponentManifestV1,
     Workflow, WorkflowShape,
 };
@@ -232,12 +232,14 @@ fn register_local_nodes(
             )));
         } else if let Some((lang, path)) = contract_path.and_then(|p| discover_poly_handler(p)) {
             let node_id = id;
+            let types = Some(Arc::new(NodeTypes::of(&contract)));
             polyglot.push((
                 contract,
                 PolyHandler {
                     lang,
                     node_id,
                     path,
+                    types,
                 },
             ));
         } else {
@@ -365,6 +367,10 @@ pub(crate) fn discover_polyglot_handlers(
                 lang,
                 node_id: node_id.clone(),
                 path,
+                types: loaded
+                    .contracts
+                    .get(node_id)
+                    .map(|c| Arc::new(NodeTypes::of(c))),
             })
         })
         .collect())

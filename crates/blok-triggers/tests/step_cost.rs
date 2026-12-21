@@ -176,6 +176,7 @@ async fn step_cost_by_where_the_node_runs() {
         lang: PolyLang::Rust,
         node_id: NODE.to_owned(),
         path: rust_file.clone(),
+        types: None,
     }];
     match prepare_poly_workers(&dir, &handlers)
         .await
