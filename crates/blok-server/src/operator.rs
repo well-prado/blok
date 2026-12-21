@@ -125,18 +125,21 @@ pub const EDGE_CLIENT_HEADER: &str = "cf-connecting-ip";
 /// Middleware (`BLOK_ORIGIN_SECRET`): a request passes only with the edge's secret header, from
 /// the same machine, or to `/health`, `/ready` and `/metrics` (probes and the in-network scraper,
 /// which `/metrics` guards itself). The header is removed before the app sees it, so no workflow
-/// can read or log it. Anything else gets 403.
+/// can read or log it. Anything else gets 403. While the secret is rotated the next one
+/// (`BLOK_ORIGIN_SECRET_NEXT`) passes too.
 ///
 /// A request that carried the secret came through the edge, so its `CF-Connecting-IP` is the
 /// caller: it replaces `X-Forwarded-For`, whose last entry would otherwise be the edge's own
 /// address, shared by every caller that edge serves (`rateLimit`, `${request.ip}`).
 pub async fn require_origin(
-    State(secret): State<Arc<Secret>>,
+    State(secrets): State<Arc<Vec<Secret>>>,
     mut req: Request,
     next: Next,
 ) -> Response {
     let carried = req.headers_mut().remove(ORIGIN_HEADER).is_some_and(|v| {
-        !secret.0.is_empty() && bool::from(v.as_bytes().ct_eq(secret.0.as_bytes()))
+        secrets
+            .iter()
+            .any(|secret| bool::from(v.as_bytes().ct_eq(secret.0.as_bytes())))
     });
     if carried {
         trust_edge_client(req.headers_mut());
