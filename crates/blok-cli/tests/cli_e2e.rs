@@ -183,7 +183,7 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_and_openapi()
     .await
     .unwrap();
     let check_out = run_args(&dir, &["check"], &probe).await.unwrap();
-    assert!(check_out.contains("Check OK: 6 workflow(s)"));
+    assert!(check_out.contains("Check OK: 7 workflow(s)"));
 
     // 6. Layer 1 Marketplace: install `@blok/stripe` WASI 0.2 component with provenance + execute LIVE!
     let install_out = run_args(
@@ -375,7 +375,7 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_and_openapi()
     )
     .unwrap();
     assert_eq!(st_health_json["engine"], "rust");
-    assert_eq!(st_health_json["workflows"], 7);
+    assert_eq!(st_health_json["workflows"], 8);
 
     let openapi_res = dev_app
         .oneshot(Request::get("/openapi.json").body(Body::empty()).unwrap())
@@ -513,8 +513,8 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_and_openapi()
         assert_eq!(studio.status(), expected);
     }
 
-    // 14. `blokctl deploy init` generates runtime-aware Dockerfile + KEDA, Cloud Run, Fly.io, and AWS Lambda manifests!
-    for target in ["keda", "cloudrun", "fly", "aws-lambda"] {
+    // 14. `blokctl deploy init` generates runtime-aware Dockerfile + KEDA, Cloud Run, Fly.io, AWS Lambda and Azure manifests!
+    for target in ["keda", "cloudrun", "fly", "aws-lambda", "azure"] {
         let out = run_args(&dir, &["deploy", "init", "--target", target], &probe)
             .await
             .unwrap();
@@ -540,6 +540,20 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_and_openapi()
     assert!(sam.contains("NoEcho: true"));
     assert!(sam.contains("!Ref BlokJwtSecret"));
     assert!(!sam.contains("change-me-in-secrets-manager"));
+    let azure: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("deploy/azure/containerapp.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        azure["properties"]["configuration"]["ingress"]["targetPort"],
+        8080
+    );
+    assert_eq!(
+        azure["properties"]["template"]["containers"][0]["probes"][0]["httpGet"]["path"],
+        "/ready"
+    );
+    let azure_readme = std::fs::read_to_string(dir.join("deploy/azure/README.md")).unwrap();
+    assert!(azure_readme.contains("az rest --method put"));
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -665,6 +679,7 @@ async fn production_s10_env_secrets_and_background_queue_workers_work_end_to_end
             condition: None,
             each: None,
             concurrency: None,
+            retries: None,
             on_error: None,
             undo: None,
             output: None,
@@ -1280,6 +1295,19 @@ async fn verify_auth_and_data_blocks(dir: &Path, probe: &FakeBinaryProbe) {
     assert_eq!(notif["delivered"], true);
 }
 
+/// An AWS Signature V4 PUT URL S3 accepts (BLOK-197), path-style on the region's endpoint.
+fn assert_sigv4_put(url: &str) {
+    assert!(
+        url.starts_with("https://s3.sa-east-1.amazonaws.com/files/docs/a.pdf?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKTEST%2F"),
+        "{url}"
+    );
+    assert!(url.contains("%2Fsa-east-1%2Fs3%2Faws4_request&"), "{url}");
+    assert!(
+        url.contains("&X-Amz-SignedHeaders=host&X-Amz-Signature="),
+        "{url}"
+    );
+}
+
 async fn verify_io_blocks(
     dir: &Path,
     probe: &FakeBinaryProbe,
@@ -1307,7 +1335,13 @@ async fn verify_io_blocks(
             "--name",
             "storage",
             "--field",
-            "secret=test-storage-signing-key",
+            "accessKeyId=AKTEST",
+            "--field",
+            "secretAccessKey=pw",
+            "--field",
+            "bucket=files",
+            "--field",
+            "region=sa-east-1",
         ][..],
         &[
             "webhooks",
@@ -1334,7 +1368,7 @@ async fn verify_io_blocks(
         probe,
     )
     .await;
-    assert!(presign["uploadUrl"].as_str().unwrap().contains("sig="));
+    assert_sigv4_put(presign["uploadUrl"].as_str().unwrap());
     assert!(
         run_args(
             dir,
@@ -2008,7 +2042,7 @@ async fn upgrade_block_moves_a_pre_adr_0020_sql_block_to_the_project_database() 
         .await
         .unwrap();
     assert!(
-        out.contains("(1.0.0 -> 3.1.0)") && out.contains(" 0 conflict(s)"),
+        out.contains("(1.0.0 -> 3.1.1)") && out.contains(" 0 conflict(s)"),
         "{out}"
     );
     assert!(out.contains("are not copied"), "{out}");
@@ -2029,6 +2063,97 @@ async fn upgrade_block_moves_a_pre_adr_0020_sql_block_to_the_project_database() 
     .await;
     assert_eq!(users[0]["id"], login["userId"]);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The starter handlers in `nodes/v1/greet/` (every file but the contract and its test).
+fn greet_handlers(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir.join("nodes/v1/greet"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| Path::new(n).extension().is_none_or(|e| e != "json"))
+        .collect();
+    names.sort();
+    names
+}
+
+fn enabled_runtimes(dir: &Path) -> Vec<String> {
+    let blok: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("blok.json")).unwrap()).unwrap();
+    blok["runtimes"]["enabled"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect()
+}
+
+#[tokio::test]
+async fn init_force_in_another_language_leaves_one_starter_handler() {
+    let dir = fresh_dir("init-force-lang");
+    let probe = every_toolchain_probe();
+    run_args(&dir, &["init", ".", "--runtimes", "runtime.nodejs"], &probe)
+        .await
+        .unwrap();
+    assert_eq!(greet_handlers(&dir), ["greet.mjs"]);
+    for (runtime, handler) in [
+        ("runtime.python3", "greet.py"),
+        ("runtime.go", "greet.go"),
+        ("runtime.bun", "greet.ts"),
+    ] {
+        let out = run_args(
+            &dir,
+            &["init", ".", "--runtimes", runtime, "--force"],
+            &probe,
+        )
+        .await
+        .unwrap();
+        assert_eq!(greet_handlers(&dir), [handler], "{out}");
+        assert_eq!(enabled_runtimes(&dir), [runtime]);
+        run_args(&dir, &["check"], &probe).await.unwrap();
+    }
+
+    // A starter the developer edited is never deleted: it stays, and init says so.
+    let edited = dir.join("nodes/v1/greet/greet.ts");
+    std::fs::write(
+        &edited,
+        "// mine\nexport default async () => ({ greeting: \"hi\" });\n",
+    )
+    .unwrap();
+    let out = run_args(
+        &dir,
+        &["init", ".", "--runtimes", "runtime.python3", "--force"],
+        &probe,
+    )
+    .await
+    .unwrap();
+    assert_eq!(greet_handlers(&dir), ["greet.py", "greet.ts"]);
+    assert!(
+        std::fs::read_to_string(&edited)
+            .unwrap()
+            .contains("// mine")
+    );
+    assert!(out.contains("nodes/v1/greet/greet.ts"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn init_with_a_compiled_runtime_writes_only_its_starter() {
+    let probe = every_toolchain_probe();
+    for (runtime, handler) in [
+        ("runtime.go", "greet.go"),
+        ("runtime.rust", "greet.rs"),
+        ("runtime.java", "greet.java"),
+    ] {
+        let dir = fresh_dir(&format!("init-only-{handler}"));
+        let out = run_args(&dir, &["init", ".", "--runtimes", runtime], &probe)
+            .await
+            .unwrap();
+        assert_eq!(greet_handlers(&dir), [handler], "{out}");
+        assert_eq!(enabled_runtimes(&dir), [runtime], "{out}");
+        assert!(!out.contains("runtime.nodejs"), "{out}");
+        run_args(&dir, &["check"], &probe).await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[tokio::test]
@@ -2066,5 +2191,63 @@ async fn check_knows_the_engines_own_nodes() {
         err.message.contains("there is no queries/shop/lst.sql"),
         "{}",
         err.message
+    );
+}
+
+/// BLOK-59: `BLOK_CONN_<ALIAS>__<FIELD>` is written in upper case by every deploy tool; it fills
+/// connection `admin`, field `email`, and joins the fields the connections file already holds.
+#[test]
+fn upper_case_blok_conn_env_fills_the_lower_case_connection() {
+    use blok_cli::commands::workflow::{merge_connections_from_env, stray_connection_env};
+    use blok_engine::{MemorySecretStore, SecretStore};
+
+    let mut store = MemorySecretStore::new();
+    store.insert(
+        "my-db",
+        BTreeMap::from([("url".to_owned(), "postgres://file".to_owned())]),
+    );
+    let vars = vec![
+        ("BLOK_CONN_ADMIN__EMAIL".to_owned(), "a@b.c".to_owned()),
+        ("BLOK_CONN_ADMIN__API_KEY".to_owned(), "k".to_owned()),
+        ("BLOK_CONN_MY_DB__TOKEN".to_owned(), "t".to_owned()),
+        ("BLOK_CONN_resend__apiKey".to_owned(), "re".to_owned()),
+    ];
+    merge_connections_from_env(&mut store, vars);
+    let admin = store.resolve_connection("admin").unwrap();
+    assert_eq!(admin.get("email").map(String::as_str), Some("a@b.c"));
+    assert_eq!(admin.get("apiKey").map(String::as_str), Some("k"));
+    let db = store.resolve_connection("my-db").unwrap();
+    assert_eq!(db.get("url").map(String::as_str), Some("postgres://file"));
+    assert_eq!(db.get("token").map(String::as_str), Some("t"));
+    let resend = store.resolve_connection("resend").unwrap();
+    assert_eq!(resend.get("apiKey").map(String::as_str), Some("re"));
+
+    // `doctor` names a BLOK_CONN_* variable no workflow binds and no connection file holds.
+    let dir = fresh_dir("blok59");
+    std::fs::create_dir_all(dir.join("workflows/v1/hello")).unwrap();
+    std::fs::write(
+        dir.join("workflows/v1/hello/hello.json"),
+        json!({
+            "name": "hello", "version": "1",
+            "trigger": { "http": { "method": "POST", "path": "/hello" } },
+            "steps": [{ "name": "say", "node": "http/request@1", "connect": { "auth": "admin" },
+                        "inputs": { "url": "https://example.com" } }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let warnings = stray_connection_env(
+        &dir,
+        vec![
+            ("BLOK_CONN_ADMIN__EMAIL".to_owned(), "x".to_owned()),
+            ("BLOK_CONN_ADMNI__EMAIL".to_owned(), "x".to_owned()),
+            ("BLOK_CONN_JWT__SECRET".to_owned(), "x".to_owned()),
+            ("PATH".to_owned(), "/bin".to_owned()),
+        ],
+    );
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].contains("BLOK_CONN_ADMNI__EMAIL"),
+        "{warnings:?}"
     );
 }

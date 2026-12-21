@@ -226,7 +226,7 @@ impl BlokKernel {
     }
 }
 
-/// Computes the next RFC 3339 UTC run timestamp for a 5-field cron schedule and IANA timezone.
+/// Computes the next RFC 3339 UTC run timestamp for a cron schedule (five fields, or six with seconds) and IANA timezone.
 #[napi]
 pub fn next_schedule_run(
     schedule_expr: String,

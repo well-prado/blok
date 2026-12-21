@@ -31,13 +31,15 @@ export interface Request<Body> {
   body: Body; params: Record<string, string>; query: Record<string, string>; headers: Record<string, string>;
   /** The caller's address on an http route: the peer, or the entry a private-network proxy added to X-Forwarded-For. */
   ip: string;
+  /** The body's exact bytes as text on an http route, for a step that checks a webhook signature. */
+  rawBody: string;
 }
 export interface Auth { subject: string; roles: string[]; scopes: string[] }
 export interface Signal<T> { payload: T; at: number }
 export interface Flow<Body> {
   request: Request<Body>;
   auth: Auth;
-  step<I, O>(node: Node<I, O>, input: I, options?: { undo?: (output: O) => unknown }): Promise<O>;
+  step<I, O>(node: Node<I, O>, input: I, options?: { undo?: (output: O) => unknown; retries?: number }): Promise<O>;
   waitFor<T = any>(event: string, options?: { timeout?: string }): Promise<Signal<T>>;
   sleep(duration: string): Promise<void>;
   fail(code: string): never;

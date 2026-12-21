@@ -27,7 +27,9 @@ use serde_json::Value;
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
-pub use pool::{CODE_WORKER_LOST, PersistentLocalWorker};
+pub use pool::{
+    CODE_INPUT_TOO_LARGE, CODE_OUTPUT_TOO_LARGE, CODE_WORKER_LOST, PersistentLocalWorker,
+};
 use scripts::{JS_WORKER_SCRIPT, PYTHON_WORKER_SCRIPT};
 
 use crate::syntax_check::check_handler_syntax;
@@ -82,6 +84,8 @@ pub struct WorkerLaunch {
     pub cwd: Option<PathBuf>,
     /// At most this many processes, for a launch that costs more than a process (a VM, ADR 0026).
     pub max_processes: Option<usize>,
+    /// Variables set in the worker's environment, such as `BLOK_MODE` (`serve` or `test`).
+    pub env: Vec<(String, String)>,
 }
 
 impl WorkerLaunch {
@@ -96,7 +100,15 @@ impl WorkerLaunch {
             args: args.into_iter().map(Into::into).collect(),
             cwd: None,
             max_processes: None,
+            env: Vec::new(),
         }
+    }
+
+    /// The same launch with `name=value` in the worker's environment.
+    #[must_use]
+    pub fn with_env(mut self, name: &str, value: &str) -> Self {
+        self.env.push((name.to_owned(), value.to_owned()));
+        self
     }
 
     pub fn with_cwd(mut self, cwd: impl Into<PathBuf>) -> Self {
@@ -115,6 +127,9 @@ impl WorkerLaunch {
         // handler (or a package it imports) that reads the environment finds none of them.
         for name in SERVER_SECRETS {
             cmd.env_remove(name);
+        }
+        for (name, value) in &self.env {
+            cmd.env(name, value);
         }
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -285,5 +300,7 @@ pub fn discover_local_handler(
 
 #[cfg(test)]
 mod faults;
+#[cfg(test)]
+mod oversized;
 #[cfg(test)]
 mod tests;

@@ -1,7 +1,7 @@
 // privacy/export@1 (@blok/privacy, BLOK-85): every row of a subject, from every table the app's
 // privacy map names, in one document. Identifiers come from the checked map (lib/privacy/map.mjs),
 // values are bound parameters, and it only reads (effects db.read).
-import { column, fail, loadMap, onTable, quote, subjectHash, valueFor } from "../../../../lib/privacy/map.mjs";
+import { column, fail, loadMap, onTable, quote, subjectHash, valueFor, withAuthEmail } from "../../../../lib/privacy/map.mjs";
 
 const DEFAULT_ROWS = 1000;
 
@@ -20,7 +20,8 @@ export default async function execute(input, ctx) {
   if (subject.trim() === "") throw fail("invalid_input", "subject must not be blank");
   const max = input.maxRowsPerTable ?? DEFAULT_ROWS;
   const map = await loadMap(ctx);
-  const values = map.map((e) => valueFor(e, subject, input.identifiers));
+  const identifiers = await withAuthEmail(ctx, subject, input.identifiers, map);
+  const values = map.map((e) => valueFor(e, subject, identifiers));
   const tables = [];
   for (const [i, e] of map.entries()) tables.push(await rowsOf(ctx, e, values[i], max));
   return {

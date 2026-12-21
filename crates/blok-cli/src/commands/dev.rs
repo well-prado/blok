@@ -28,9 +28,10 @@ use blok_triggers::{
 use crate::commands::dev_reload::{self, DevReloader};
 use crate::commands::dev_vm;
 use crate::commands::engine_loader::{
-    require_polyglot_workers, runtimes_probed_at_boot, warm_polyglot_workers,
+    is_local_polyglot, require_polyglot_workers, runtimes_probed_at_boot, warm_polyglot_workers,
 };
 use crate::commands::obs::wire::Observability;
+use crate::commands::realtime_backplane;
 use crate::commands::workflow::{SharedWorkers, build_project_engine};
 use crate::commands::{migrate, retention};
 use crate::project::{BlokProjectConfig, cli_io};
@@ -104,6 +105,8 @@ struct ServerStores {
     /// The project database lent to nodes that declare `effects: ["db"]` (`ctx.sql`, ADR 0020),
     /// with the app migrations applied (ADR 0029).
     sql: Arc<SqlStore>,
+    /// The project database's URL when it is Postgres (the realtime backplane listens on it).
+    postgres_dsn: Option<String>,
     label: String,
 }
 
@@ -207,6 +210,13 @@ impl ServerParts {
             trace: obs.trace_store(stores.trace),
             ..stores
         };
+        let realtime_hub = Arc::new(RealtimeHub::new());
+        realtime_backplane::connect(
+            &realtime_hub,
+            project,
+            &stores.sql,
+            stores.postgres_dsn.as_deref(),
+        );
         Self {
             project_dir: project_dir.to_path_buf(),
             studio_dir: studio_dir.map(Path::to_path_buf),
@@ -214,7 +224,7 @@ impl ServerParts {
             stores,
             surface,
             obs,
-            realtime_hub: Arc::new(RealtimeHub::new()),
+            realtime_hub,
         }
     }
 
@@ -337,10 +347,11 @@ pub async fn cmd_dev(
     blok_triggers::polyglot::deps::set_auto_lock(true);
     let mut probed = project.runtimes.clone();
     let vm = if opts.vm {
-        // Node.js, Bun and Python come with the VM's image, not from the host.
-        probed
-            .enabled
-            .retain(|id, _| ![RUNTIME_NODEJS, RUNTIME_BUN, RUNTIME_PYTHON3].contains(&id.as_str()));
+        // Every local runtime and compiler comes with the VM's images, not from the host.
+        probed.enabled.retain(|id, cfg| {
+            ![RUNTIME_NODEJS, RUNTIME_BUN, RUNTIME_PYTHON3].contains(&id.as_str())
+                && !is_local_polyglot(id, cfg)
+        });
         Some(Arc::new(
             dev_vm::prepare(project_dir, &project.runtimes).await?,
         ))
@@ -420,7 +431,7 @@ pub async fn cmd_serve(
         .clone()
         .or_else(|| std::env::var("BLOK_JWT_SECRET").ok());
     let stores = open_stores(project_dir, db.as_deref(), opts.memory).await?;
-    let store_label = stores.label.clone();
+    let store_label = serve_store_label(&stores, opts.memory);
     let surface = Surface::production(jwt_secret, opts.enable_studio, opts.memory)?;
     let parts = ServerParts::new(
         project_dir,
@@ -835,6 +846,19 @@ async fn shutdown_signal() {
     }
 }
 
+/// What `serve` prints as its store; on SQLite, also when to move to Postgres (BLOK-54).
+fn serve_store_label(stores: &ServerStores, memory: bool) -> String {
+    if memory || stores.sql.pool_stats().is_some() {
+        return stores.label.clone();
+    }
+    format!(
+        "{} (SQLite: one connection, about 850 durable runs/s and 2,500 reads/s, and a step that writes \
+         holds it until it ends; use Postgres for more than one replica or slow steps that write: \
+         https://github.com/well-prado/blok/blob/main/docs/performance/hardening-2026-12.md)",
+        stores.label
+    )
+}
+
 /// `--memory`: nothing outlives the process. Blocks still get a database, an in-memory SQLite,
 /// with the app migrations applied.
 async fn memory_stores(project_dir: &Path) -> Result<ServerStores, BlokError> {
@@ -848,12 +872,14 @@ async fn memory_stores(project_dir: &Path) -> Result<ServerStores, BlokError> {
         dispatch: Arc::clone(&mem) as Arc<dyn DispatchStore>,
         leases: mem as Arc<dyn ConcurrencyLeaseStore>,
         sql,
+        postgres_dsn: None,
         label: "memory (ephemeral)".to_owned(),
     })
 }
 
-/// Connections per Postgres pool (`BLOK_DB_POOL_MAX`, default 10). A replica keeps two pools, read-write
-/// and read-only, so it opens up to twice this; small servers (Azure B1ms: 35) need it lower.
+/// Connections per Postgres pool of the nodes (`BLOK_DB_POOL_MAX`, default 10), read-write and
+/// read-only, plus a quarter of it (at least one) for BLOK's own journal, leases and queues: a
+/// replica opens up to 2.25 times this; small servers (Azure B1ms: 35) need it lower.
 fn db_pool_max() -> Result<u32, BlokError> {
     let Ok(raw) = std::env::var("BLOK_DB_POOL_MAX") else {
         return Ok(10);
@@ -887,6 +913,7 @@ async fn open_stores(
         metadata: Arc::clone(&sql) as Arc<dyn StudioMetadataStore>,
         dispatch: Arc::clone(&sql) as Arc<dyn DispatchStore>,
         leases: Arc::clone(&sql) as Arc<dyn ConcurrencyLeaseStore>,
+        postgres_dsn: sql.is_postgres().then_some(dsn),
         sql,
         label,
     })
@@ -897,11 +924,11 @@ pub(crate) fn resolve_db_dsn(
     explicit: Option<&str>,
 ) -> Result<(String, String), BlokError> {
     if let Some(raw) = explicit {
-        if raw.starts_with("postgres://")
-            || raw.starts_with("postgresql://")
-            || raw.starts_with("sqlite:")
-        {
+        if raw.starts_with("postgres://") || raw.starts_with("postgresql://") {
             return Ok((raw.to_owned(), "configured database".to_owned()));
+        }
+        if raw.starts_with("sqlite:") {
+            return Ok((sqlite_creating(raw)?, "configured database".to_owned()));
         }
         let path = PathBuf::from(raw);
         if let Some(parent) = path.parent()
@@ -923,6 +950,30 @@ pub(crate) fn resolve_db_dsn(
     ))
 }
 
+/// A `sqlite:` URL that creates its file (and folder) when missing, as a bare path does
+/// (BLOK-202): `mode=rwc` unless the URL sets a mode, or is in memory.
+fn sqlite_creating(raw: &str) -> Result<String, BlokError> {
+    let rest = raw
+        .strip_prefix("sqlite://")
+        .or_else(|| raw.strip_prefix("sqlite:"))
+        .unwrap_or(raw);
+    let (file, query) = rest.split_once('?').unwrap_or((rest, ""));
+    if file.is_empty() || file.contains(":memory:") || query.contains("mode=") {
+        return Ok(raw.to_owned());
+    }
+    if let Some(parent) = Path::new(file).parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| cli_io("mkdir db parent", &e))?;
+    }
+    let query = if query.is_empty() {
+        "mode=rwc".to_owned()
+    } else {
+        format!("{query}&mode=rwc")
+    };
+    Ok(format!("sqlite://{file}?{query}"))
+}
+
 /// Assembles the first server generation and starts warming its polyglot workers.
 async fn first_generation(
     parts: &ServerParts,
@@ -938,7 +989,11 @@ async fn first_generation(
 /// Assembles the production server and starts every polyglot worker before it may bind: `serve`
 /// probes no compilers (a deploy image has none), so a worker that cannot run fails the boot here.
 async fn serving_generation(parts: &ServerParts) -> Result<BuiltServerBundle, BlokError> {
-    let bundle = assemble_server(parts, &SharedWorkers::default()).await?;
+    let workers = SharedWorkers {
+        mode: Some("serve"),
+        ..SharedWorkers::default()
+    };
+    let bundle = assemble_server(parts, &workers).await?;
     if let Some(polyglot) = &bundle.polyglot {
         require_polyglot_workers(polyglot).await?;
     }
@@ -1140,7 +1195,30 @@ fn resolve_studio_dist_dir(project_dir: &Path, explicit: Option<&Path>) -> Optio
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{Workflow, idle_workers_line, realtime_requires_auth};
+    use super::{Workflow, idle_workers_line, realtime_requires_auth, sqlite_creating};
+
+    #[test]
+    fn a_sqlite_url_creates_its_file_and_folder() {
+        let dir = std::env::temp_dir().join(format!("blok-202-{}", std::process::id()));
+        let file = dir.join("deep/prod.sqlite");
+        let url = sqlite_creating(&format!("sqlite://{}", file.display())).unwrap();
+        assert_eq!(url, format!("sqlite://{}?mode=rwc", file.display()));
+        assert!(dir.join("deep").is_dir());
+        let url = sqlite_creating(&format!("sqlite:{}?cache=shared", file.display())).unwrap();
+        assert_eq!(
+            url,
+            format!("sqlite://{}?cache=shared&mode=rwc", file.display())
+        );
+        assert_eq!(
+            sqlite_creating("sqlite::memory:").unwrap(),
+            "sqlite::memory:"
+        );
+        assert_eq!(
+            sqlite_creating("sqlite://x.db?mode=ro").unwrap(),
+            "sqlite://x.db?mode=ro"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn production_realtime_needs_a_token_unless_turned_off() {

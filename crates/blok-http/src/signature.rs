@@ -1,6 +1,7 @@
 //! Constant-time HMAC-SHA256 webhook signature verification (`PATTERN.md`).
 //!
-//! Supports `standard` (Standard Webhooks), `stripe`, `github`, and custom `hmac` schemes.
+//! Supports `standard` (Standard Webhooks), `stripe`, `github`, `blok` (`@blok/webhooks`) and
+//! custom `hmac` schemes.
 
 use std::collections::BTreeMap;
 
@@ -25,7 +26,12 @@ pub fn verify_signature(
 ) -> bool {
     match config.scheme {
         SignatureScheme::Standard => verify_standard(config, raw, headers, now_ms),
-        SignatureScheme::Stripe => verify_stripe(config, raw, headers, now_ms),
+        SignatureScheme::Stripe => {
+            verify_timestamped("stripe-signature", config, raw, headers, now_ms)
+        }
+        SignatureScheme::Blok => {
+            verify_timestamped("x-blok-signature", config, raw, headers, now_ms)
+        }
         SignatureScheme::Github => verify_simple(
             "x-hub-signature-256",
             "sha256=",
@@ -78,13 +84,15 @@ fn verify_standard(
     })
 }
 
-fn verify_stripe(
+/// `t=<ts>,v1=<hex>` in `header`, an HMAC-SHA256 of `<ts>.<body>` (Stripe and `@blok/webhooks`).
+fn verify_timestamped(
+    header: &str,
     config: &SignatureConfig,
     raw: &[u8],
     headers: &BTreeMap<String, HeaderValue>,
     now_ms: u64,
 ) -> bool {
-    let Some(raw_header) = header_first(headers, "stripe-signature") else {
+    let Some(raw_header) = header_first(headers, header) else {
         return false;
     };
     let parts: Vec<(&str, &str)> = raw_header
@@ -219,5 +227,60 @@ fn hex_nibble(byte: u8) -> Option<u8> {
         b'a'..=b'f' => Some(byte - b'a' + 10),
         b'A'..=b'F' => Some(byte - b'A' + 10),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn blok_config(secret: &str) -> SignatureConfig {
+        SignatureConfig {
+            scheme: SignatureScheme::Blok,
+            secret: secret.to_owned(),
+            header: None,
+            encoding: None,
+            prefix: None,
+        }
+    }
+
+    /// What `@blok/webhooks` sends (BLOK-201): `t=<ts>,v1=<hex HMAC(<ts>.<body>)>`.
+    fn blok_headers(secret: &str, ts: u64, body: &[u8]) -> BTreeMap<String, HeaderValue> {
+        let signed = [format!("{ts}.").as_bytes(), body].concat();
+        let hex = sign_hmac_hex(secret.as_bytes(), &signed);
+        BTreeMap::from([(
+            "X-Blok-Signature".to_owned(),
+            HeaderValue::Single(format!("t={ts},v1={hex}")),
+        )])
+    }
+
+    #[test]
+    fn a_blok_app_verifies_another_blok_apps_delivery() {
+        let body = br#"{"id":"whd_1","event":"order.paid","data":{}}"#;
+        let now_ms = 1_800_000_000_000;
+        let headers = blok_headers("pw", 1_800_000_000, body);
+        assert!(verify_signature(&blok_config("pw"), body, &headers, now_ms));
+        assert!(!verify_signature(
+            &blok_config("other"),
+            body,
+            &headers,
+            now_ms
+        ));
+        assert!(!verify_signature(
+            &blok_config("pw"),
+            b"{}",
+            &headers,
+            now_ms
+        ));
+        let late = now_ms + 10 * 60 * 1000;
+        assert!(!verify_signature(&blok_config("pw"), body, &headers, late));
+        let stripe = SignatureConfig {
+            scheme: SignatureScheme::Stripe,
+            ..blok_config("pw")
+        };
+        assert!(
+            !verify_signature(&stripe, body, &headers, now_ms),
+            "header differs"
+        );
     }
 }

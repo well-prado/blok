@@ -636,3 +636,23 @@ async fn auth_signs_in_with_an_openid_provider() {
     assert_eq!(status, 400, "the state is spent: {again}");
     assert_eq!(provider.lock().unwrap().tokens, 2, "no second trade");
 }
+
+/// BLOK-199/203: `blokctl test` leaves the project's mail outbox alone (dev still writes it), and
+/// `blokctl run` hands a workflow its input as the request body.
+#[tokio::test]
+async fn mail_tests_write_nothing_and_run_takes_the_body() {
+    let dir = app_with("mail", &["@blok/mail", "--db", "resend"]).await;
+    let out = cli(&dir, &["test", "mail/send-template@1"]).await.unwrap();
+    assert!(out.contains("passed"), "{out}");
+    assert!(
+        !dir.join(".blok/mail-outbox").exists(),
+        "a test case wrote to the project"
+    );
+    let input = r#"{"to":"ana@example.com","template":"welcome","subject":"Oi"}"#;
+    let out = cli(&dir, &["run", "workflows/mail/send@1", "--input", input])
+        .await
+        .unwrap();
+    let sent: Value = serde_json::from_str(&out).unwrap();
+    let id = sent["messageId"].as_str().expect(&out);
+    assert!(dir.join(format!(".blok/mail-outbox/{id}.eml")).is_file());
+}

@@ -41,6 +41,15 @@ use crate::project::{BlokProjectConfig, cli_io, load_project_units};
 
 const SCOPE: &str = "cli.test";
 
+/// Workers that know they run tests (`BLOK_MODE=test`): a block's dev fallback, such as the mail
+/// outbox, writes nothing to the project (BLOK-199).
+fn test_workers() -> SharedWorkers {
+    SharedWorkers {
+        mode: Some("test"),
+        ..SharedWorkers::default()
+    }
+}
+
 /// The connections a test lends its node: handle -> fields.
 type Connections = BTreeMap<String, BTreeMap<String, String>>;
 
@@ -229,7 +238,7 @@ pub async fn cmd_test_with(
             targets.push((id.clone(), test_path, shown));
         }
     }
-    let workers = SharedWorkers::default();
+    let workers = test_workers();
     let site = BenchSite {
         dir: project_dir,
         project: &project,
@@ -350,7 +359,7 @@ pub async fn cmd_test_builtin(filters: &[String], as_json: bool) -> Result<Strin
 
 async fn run_builtin_files(scratch: &Path, filters: &[String]) -> Result<TestReport, BlokError> {
     let project = BlokProjectConfig::load(scratch)?;
-    let workers = SharedWorkers::default();
+    let workers = test_workers();
     let site = BenchSite {
         dir: scratch,
         project: &project,

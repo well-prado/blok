@@ -20,11 +20,13 @@ A node's language-neutral contract: its id, input and output schemas, the errors
 | `connections.<key>.provider` | string | yes | The connection's provider (stripe, slack, sql, ...), as blokctl connection add names it. |
 | `description` | string |  | What the node does, shown in Studio, the catalog and generated types. |
 | `effects` | array of string |  | What the node changes outside its output: db (the project database), db.read (reads it only), http, http.read, network, network.read, email, payment, money, ... A node with no effect may run again when a crashed run is replayed; a step whose node has an effect other than db.read makes its run durable. |
+| `errorInputs` | map of array of string |  | A declared error the node raises only when a step gives it one of these inputs ({ "unknown_timezone": ["timezone"] }): blokctl check asks a route to map it only for a step that sets one of them. |
 | `errorMeanings` | map of string |  | An error code to what it means; a code here counts as declared. |
 | `errors` | array of string |  | The business error codes the handler may throw (snake_case). Any other code fails the call as an undeclared error. |
 | `id` | string | yes | The node's id, domain/name@&lt;major&gt; (orders/create@1): steps call it by this. |
 | `idempotent` | boolean |  | Calling the node again with the same input changes nothing more. |
 | `implemented` | boolean |  | false marks a contract whose handler is not written yet (true when absent). |
+| `implements` | string |  | The family interface this node provides (email/send@1; ADR 0045): blokctl check checks the node fits it, and blok.json providers can point a step naming the interface at this node. Pattern: `^[a-z0-9-]+/[a-z0-9-]+@[0-9]+$`. |
 | `input` | object | yes | What the node takes; a call with an input it refuses fails with invalid_input before the handler runs. A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder. |
 | `kind` | `"node"` \| `"workflow"` |  | node (the default) or workflow. |
 | `output` | object | yes | What the node returns; keep it closed (additionalProperties: false). An output it refuses fails the call with invalid_output. A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder. |

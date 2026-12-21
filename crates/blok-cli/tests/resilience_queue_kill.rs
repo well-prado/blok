@@ -40,12 +40,12 @@ async fn queue_jobs_are_delivered_exactly_once_while_replicas_are_killed() {
     let enqueued = enqueue(&bases, &prefix, jobs).await;
     assert_eq!(enqueued, jobs, "not every job was accepted");
 
-    let kills = chaos(
+    let (kills, steady) = chaos(
         &db,
         &dir,
         &pg.url,
         &mut replicas,
-        env_usize("BLOK_RES_KILLS", 6),
+        (&prefix, started, env_usize("BLOK_RES_KILLS", 6)),
     )
     .await;
     let open = "SELECT COUNT(*) AS n FROM blok_dispatch WHERE payload_json LIKE $1 \
@@ -57,7 +57,7 @@ async fn queue_jobs_are_delivered_exactly_once_while_replicas_are_killed() {
     }
     let drained_s = started.elapsed().as_secs_f64();
     let audit = resilience_common::settle(&db, "deliver", &prefix, 120).await;
-    report(&db, &prefix, &audit, (jobs, &kills, drained_s)).await;
+    report(&db, &prefix, &audit, (jobs, &kills, drained_s, steady)).await;
 
     check(&db, &prefix, &audit, jobs).await;
 }
@@ -143,17 +143,31 @@ async fn enqueue(bases: &[String], prefix: &str, jobs: usize) -> usize {
 }
 
 /// Kills one replica (in turn) with SIGKILL every 8 s, `kills` times, and starts it again on its
-/// port; for each kill, the jobs the killed process held at that moment.
+/// port; for each kill, the jobs the killed process held at that moment, and the jobs per second
+/// the replicas completed before the first kill.
 async fn chaos(
     db: &Db,
     dir: &std::path::Path,
     dsn: &str,
     replicas: &mut [Replica],
-    kills: usize,
-) -> Vec<i64> {
+    (prefix, started, kills): (&str, Instant, usize),
+) -> (Vec<i64>, f64) {
     let mut held_at_kill = Vec::new();
+    let mut steady = 0.0;
     for k in 0..kills {
         tokio::time::sleep(Duration::from_secs(8)).await;
+        if k == 0 {
+            let done = db
+                .count(
+                    "SELECT COUNT(*) AS n FROM blok_dispatch WHERE payload_json LIKE $1 \
+                     AND status = 'completed'",
+                    vec![json!(format!("%{prefix}%"))],
+                )
+                .await;
+            #[allow(clippy::cast_precision_loss)]
+            let rate = done as f64 / started.elapsed().as_secs_f64();
+            steady = rate;
+        }
         let i = k % replicas.len();
         let pid = replicas[i].pid();
         let held = db
@@ -167,14 +181,14 @@ async fn chaos(
         held_at_kill.push(held);
         replicas[i] = Replica::start(dir, dsn, PORTS[i]).await;
     }
-    held_at_kill
+    (held_at_kill, steady)
 }
 
 async fn report(
     db: &Db,
     prefix: &str,
     audit: &Audit,
-    (jobs, kills, drained_s): (usize, &[i64], f64),
+    (jobs, kills, drained_s, steady): (usize, &[i64], f64, f64),
 ) {
     let attempts = db
         .rows(
@@ -200,7 +214,7 @@ async fn report(
     let rate = jobs as f64 / drained_s;
     println!(
         "RESULT queue-kill: jobs={jobs} kills={} held_at_kill={kills:?} drained_in={drained_s:.1}s \
-         ({rate:.1} jobs/s) runs={:?} generations={:?} dispatch_attempts={attempts:?} \
+         ({rate:.1} jobs/s; {steady:.1} jobs/s before the first kill) runs={:?} generations={:?} dispatch_attempts={attempts:?} \
          doubled={} doubled_runs={} lost_effects={} unfinished={} duplicates={gaps:?} errors={:?}",
         kills.len(),
         audit.status_counts(),

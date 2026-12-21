@@ -13,8 +13,8 @@ use blok_domain::{RUNTIME_BUN, RUNTIME_NODEJS};
 
 use crate::block_handlers::{
     AUTH_PROFILE_HANDLER, AUTH_REFRESH_HANDLER, AUTH_VERIFY_HANDLER, BILLING_INVOICE_HANDLER,
-    MAIL_SEND_HANDLER, NOTIF_DISPATCH_HANDLER, QUEUE_ENQUEUE_HANDLER, STORAGE_PRESIGN_HANDLER,
-    TEAMS_CREATE_HANDLER, WEBHOOK_DELIVER_HANDLER,
+    MAIL_SEND_HANDLER, NOTIF_DISPATCH_HANDLER, QUEUE_ENQUEUE_HANDLER, TEAMS_CREATE_HANDLER,
+    WEBHOOK_DELIVER_HANDLER,
 };
 use crate::block_sql as sql;
 use crate::layer2::{BlockFile, BlockTemplate};
@@ -22,18 +22,18 @@ use crate::layer2::{BlockFile, BlockTemplate};
 /// Built-in modular block catalog (12 official blocks).
 pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
     vec![
-        auth_block_template("3.1.0"),
+        auth_block_template("3.1.1"),
         billing_block_template("3.0.0"),
         notifications_block_template("4.0.0"),
-        storage_block_template("1.1.0"),
+        storage_block_template("1.2.0"),
         queue_block_template("2.2.0"),
-        mail_block_template("1.1.0"),
-        webhooks_block_template("3.0.0"),
+        mail_block_template("1.2.0"),
+        webhooks_block_template("3.1.0"),
         teams_block_template("3.0.0"),
         ledger_block_template("1.1.0"),
         audit_block_template("1.1.0"),
         flags_block_template("1.0.0"),
-        privacy_block_template("1.0.0"),
+        privacy_block_template("1.1.0"),
     ]
 }
 
@@ -64,7 +64,6 @@ mod tests_of {
     pub const MEM_ENQUEUE: &str = include_str!("block_tests/memory/enqueue.test.json");
     pub const MEM_DELIVER: &str = include_str!("block_tests/memory/deliver.test.json");
     pub const MEM_TEAMS: &str = include_str!("block_tests/memory/create.test.json");
-    pub const PRESIGN: &str = include_str!("block_tests/any/presign.test.json");
     pub const MAIL: &str = include_str!("block_tests/any/send.test.json");
 }
 
@@ -112,6 +111,13 @@ fn data_block(
         .adapter_files
         .insert("memory".to_owned(), to_files(memory));
     template
+}
+
+/// The `@blok/storage` sources as an app gets them (`blocks/storage/`): `(path, content)`.
+macro_rules! storage_files {
+    ($($path:literal),* $(,)?) => {
+        &[$(($path, include_str!(concat!("../blocks/storage/", $path)))),*]
+    };
 }
 
 /// The `@blok/auth` sources as an app gets them (`blocks/auth/`, ADR 0044): `(path, content)`.
@@ -428,26 +434,20 @@ fn storage_block_template(version: &str) -> BlockTemplate {
         "@blok/storage",
         "storage",
         version,
-        "Object storage modular block: presigned upload & delete (S3/R2/local).",
+        "Object storage modular block: presigned upload & delete (S3/R2 with AWS Signature V4, local for tests).",
         &["s3", "r2", "local"],
-        &[
-            (
-                "nodes/v1/storage/presign/presign.contract.json",
-                STORAGE_PRESIGN_CONTRACT,
-            ),
-            (
-                "nodes/v1/storage/presign/presign.mjs",
-                STORAGE_PRESIGN_HANDLER,
-            ),
-            (
-                "nodes/v1/storage/presign/presign.test.json",
-                tests_of::PRESIGN,
-            ),
-            (
-                "workflows/v1/storage/upload/upload.json",
-                STORAGE_UPLOAD_WORKFLOW,
-            ),
-        ],
+        storage_files!(
+            "nodes/v1/storage/lib/module.json",
+            "nodes/v1/storage/lib/sigv4.mjs",
+            "nodes/v1/storage/presign/presign.contract.json",
+            "nodes/v1/storage/presign/presign.mjs",
+            "nodes/v1/storage/presign/presign.test.json",
+            "nodes/v1/storage/delete/delete.contract.json",
+            "nodes/v1/storage/delete/delete.mjs",
+            "nodes/v1/storage/delete/delete.test.json",
+            "workflows/v1/storage/upload/upload.json",
+            "workflows/v1/storage/delete/delete.json",
+        ),
     )
 }
 
@@ -760,6 +760,8 @@ fn privacy_block_template(version: &str) -> BlockTemplate {
         "workflows/v1/privacy/export/export.json",
         "workflows/v1/privacy/export-subject/export-subject.json",
         "workflows/v1/privacy/erase/erase.json",
+        "workflows/v1/privacy/consents/consents.json",
+        "queries/privacy/current-consents.sql",
     ];
     block(
         "@blok/privacy",
@@ -994,51 +996,6 @@ const NOTIF_SEND_WORKFLOW: &str = r#"{
 }
 "#;
 
-const STORAGE_PRESIGN_CONTRACT: &str = r#"{
-  "id": "storage/presign-upload@1",
-  "description": "Generates a short-lived presigned upload URL ({{ADAPTER}}), signed with the storage connection secret.",
-  "input": {
-    "type": "object",
-    "properties": { "key": { "type": "string" }, "contentType": { "type": "string" } },
-    "required": ["key"]
-  },
-  "output": {
-    "type": "object",
-    "properties": { "uploadUrl": { "type": "string" }, "expiresInSec": { "type": "integer" } },
-    "required": ["uploadUrl", "expiresInSec"],
-    "additionalProperties": false
-  },
-  "errors": ["invalid_input"],
-  "effects": ["network"],
-  "connections": { "storage": { "provider": "{{ADAPTER}}" } }
-}
-"#;
-
-const STORAGE_UPLOAD_WORKFLOW: &str = r#"{
-  "$schema": "../../../../.blok/project-workflow.schema.json",
-  "name": "StoragePresignUpload",
-  "description": "Issues a presigned object upload URL ({{ADAPTER}}).",
-  "version": "1.0.0",
-  "trigger": {
-    "http": {
-      "method": "POST",
-      "path": "/storage/presign",
-      "status": 200,
-      "auth": { "mode": "required" },
-      "errors": { "invalid_input": 400 }
-    }
-  },
-  "steps": [
-    {
-      "name": "presign",
-      "node": "storage/presign-upload@1",
-      "inputs": { "key": "${request.body.key}", "contentType": "${request.body.contentType}" },
-      "connect": { "storage": "storage" }
-    }
-  ]
-}
-"#;
-
 const QUEUE_ENQUEUE_CONTRACT: &str = r#"{
   "id": "queue/enqueue-job@1",
   "description": "Enqueues a durable background job on the {{ADAPTER}} broker.",
@@ -1099,7 +1056,8 @@ const MAIL_SEND_CONTRACT: &str = r#"{
     "required": ["messageId"],
     "additionalProperties": false
   },
-  "errors": ["invalid_input"],
+  "errors": ["invalid_input", "mail_not_configured"],
+  "errorMeanings": { "mail_not_configured": "Under serve the mail connection has no apiKey: nothing was sent." },
   "effects": ["network"],
   "connections": { "mail": { "provider": "{{ADAPTER}}", "optional": true } }
 }
@@ -1116,7 +1074,7 @@ const MAIL_SEND_WORKFLOW: &str = r#"{
       "path": "/mail/send",
       "status": 202,
       "auth": { "mode": "required", "roles": ["admin"] },
-      "errors": { "invalid_input": 400 }
+      "errors": { "invalid_input": 400, "mail_not_configured": 503 }
     }
   },
   "steps": [
@@ -1139,7 +1097,12 @@ const WEBHOOK_DELIVER_CONTRACT: &str = r#"{
   "description": "Signs and delivers an outbound webhook event ({{ADAPTER}}).",
   "input": {
     "type": "object",
-    "properties": { "url": { "type": "string" }, "event": { "type": "string" }, "payload": {} },
+    "properties": {
+      "url": { "type": "string" },
+      "event": { "type": "string" },
+      "payload": {},
+      "secret": { "type": ["string", "null"], "description": "This endpoint's own signing secret, which its receiver verifies with (scheme \"blok\"); the webhooks connection's secret signs when it is null or absent." }
+    },
     "required": ["url", "event", "payload"]
   },
   "output": {
@@ -1906,7 +1869,7 @@ mod tests {
         assert!(!report.added.iter().any(|p| p.contains("request-code")));
         assert_eq!(
             (report.from_version.as_str(), report.to_version.as_str()),
-            ("1.0.0", "3.1.0")
+            ("1.0.0", "3.1.1")
         );
         assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
         let merged = std::fs::read_to_string(&login).unwrap();
@@ -1987,7 +1950,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("migrations")).unwrap();
         std::fs::write(dir.join("migrations/0001_users.sql"), "SELECT 1;").unwrap();
         let privacy = find_builtin_block("@blok/privacy").unwrap();
-        assert_eq!(privacy.version, "1.0.0");
+        assert_eq!(privacy.version, "1.1.0");
         let report = add_block(&dir, &privacy, "sql", false).unwrap();
         let path = "migrations/0002_blok_privacy.sql";
         assert!(

@@ -4,6 +4,7 @@ use super::*;
 use crate::commands::deploy::cmd_deploy_init;
 use crate::commands::managed::test_dir;
 use crate::commands::marketplace::cmd_add_block;
+use blok_registry::compute_digest;
 
 fn project(tag: &str) -> PathBuf {
     let dir = test_dir(tag);

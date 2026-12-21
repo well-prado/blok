@@ -134,6 +134,8 @@ pub struct CallOptions {
     /// Set by the engine on a sub-workflow call: where its finished steps' undos go, for the
     /// calling step to take on (ADR 0035).
     pub sub_undos: Option<crate::engine::SubUndos>,
+    /// How many sub-workflow calls this call runs inside (0 at the run's top level).
+    pub depth: u32,
     /// A fixed instant (unix ms) the handler reads as `ctx.now` instead of the host clock: set by
     /// `blokctl test` from the test file's `"now"`, so a time-dependent node can be tested.
     pub now_ms: Option<u64>,

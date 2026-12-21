@@ -249,6 +249,8 @@ pub enum Command {
     /// Execute a node or workflow locally after verifying host runtime readiness.
     Run {
         id: String,
+        /// The node's input; for a workflow, its request body (`${request.body.*}`), or the whole
+        /// request when every key is one of `body`, `query`, `params`, `headers`, `cookies`.
         #[arg(long, default_value = "{}")]
         input: String,
         #[arg(long)]
@@ -269,8 +271,9 @@ pub enum Command {
         /// Optional path to built `apps/studio/dist` static SPA directory.
         #[arg(long)]
         studio_dir: Option<PathBuf>,
-        /// Run the Node.js, Bun and Python workers in a microVM built like the production image (ADR 0026;
-        /// macOS on Apple Silicon and Linux; libkrun is downloaded once).
+        /// Run every language's workers in a microVM built like the production image, compiled ones
+        /// built on their production build image (ADR 0026; macOS on Apple Silicon and Linux;
+        /// libkrun is downloaded once).
         #[arg(long)]
         vm: bool,
         /// Run queued jobs, crons and durable retries, as `serve --workers` does. They run the
@@ -336,7 +339,7 @@ pub enum Command {
         #[command(subcommand)]
         action: DepsAction,
     },
-    /// Generate serverless scale-to-zero deployment files (`keda`, `cloudrun`, `fly`, `aws-lambda`).
+    /// Generate serverless scale-to-zero deployment files (`keda`, `cloudrun`, `fly`, `aws-lambda`, `azure`).
     Deploy {
         #[command(subcommand)]
         action: DeployAction,
@@ -501,7 +504,7 @@ pub enum ObsAction {
 pub enum DeployAction {
     /// Generate a minimal runtime-aware `Dockerfile` and scale-to-zero serverless manifests.
     Init {
-        /// Deployment target: `keda`, `cloudrun`, `fly`, or `aws-lambda`.
+        /// Deployment target: `keda`, `cloudrun`, `fly`, `aws-lambda`, or `azure` (Azure Container Apps ARM body for `az rest`).
         #[arg(long, default_value = "keda")]
         target: String,
         /// Container image reference (e.g. `ghcr.io/org/app:latest`).
@@ -998,7 +1001,9 @@ async fn dispatch_cloud(dir: &Path, action: CloudAction) -> Result<String, BlokE
         CloudAction::Logout => crate::commands::cloud_api::cmd_cloud_logout().await,
         CloudAction::Whoami => crate::commands::cloud_api::cmd_cloud_whoami().await,
         CloudAction::Logs { follow, name } => cmd_cloud_logs(dir, name.as_deref(), follow),
-        CloudAction::Verify { json } => crate::commands::cloud_verify::cmd_cloud_verify(dir, json),
+        CloudAction::Verify { json } => {
+            crate::commands::cloud_verify::cmd_cloud_verify(dir, json).await
+        }
         CloudAction::Run { name, argv } => {
             let app = crate::commands::cloud::app_name(dir, name.as_deref())?;
             crate::commands::cloud_api::cmd_cloud_run(&app, &argv).await

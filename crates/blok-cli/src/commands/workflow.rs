@@ -12,7 +12,7 @@ use serde_json::Value;
 
 pub(crate) use crate::commands::engine_loader::{SharedWorkers, build_project_engine};
 pub use crate::commands::engine_loader::{
-    cmd_run, merge_connections_from_env, merge_connections_from_json,
+    cmd_run, merge_connections_from_env, merge_connections_from_json, stray_connection_env,
 };
 pub use crate::commands::marketplace::{
     cmd_add_block, cmd_add_block_with, cmd_blocks_list, cmd_install, cmd_publish, cmd_remove_block,
@@ -45,6 +45,11 @@ pub async fn cmd_check(project_dir: &Path) -> Result<String, BlokError> {
     let mut isolation = isolation_report(project_dir, &loaded, &mut problems)?;
     isolation.push_str(&verify_report(project_dir, &loaded, &mut problems));
     isolation.push_str(&prove_report(project_dir, &loaded));
+    isolation.push_str(&crate::commands::family::family_report(
+        project_dir,
+        &loaded,
+        &mut problems,
+    ));
     isolation.push_str(&migration_report(project_dir, &mut problems).await);
     isolation.push_str(&profile_report(project_dir, &loaded)?);
     if !problems.is_empty() {
@@ -55,7 +60,8 @@ pub async fn cmd_check(project_dir: &Path) -> Result<String, BlokError> {
             ErrorCategory::Validation,
         ));
     }
-    let note = stale_runs_note(project_dir, &loaded.workflows).await;
+    let note = stale_runs_note(project_dir, &loaded.workflows).await
+        + &crate::project::unchecked_keywords_note(&loaded);
     Ok(format!(
         "Check OK: {} workflow(s) validated against {} contract(s). Schema written to {}.\n{note}{isolation}",
         shapes.len(),

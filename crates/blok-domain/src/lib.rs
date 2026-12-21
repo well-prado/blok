@@ -10,6 +10,8 @@ pub mod contract;
 pub mod cron;
 pub mod error;
 pub mod expr;
+pub mod family;
+mod guard;
 pub mod http_guard;
 pub mod ids;
 pub mod ir;
@@ -19,6 +21,7 @@ pub mod property_gen;
 pub mod response;
 pub mod runtime;
 pub mod schema;
+pub mod schema_format;
 pub mod schemas;
 pub mod shape;
 pub mod verify;
@@ -41,6 +44,10 @@ pub use expr::{
     Condition, ConditionExpr, ConditionOp, ConditionRhs, Lookup, Scope, TemplatePart,
     eval_condition, parse_condition, parse_path, parse_template, read_path, render_json,
     render_string,
+};
+pub use family::{
+    COMMON_ERRORS, Interface, builtin_interfaces, implements_problems, resolve_providers,
+    standard_findings,
 };
 pub use http_guard::{HttpIdempotency, HttpRateLimit, IDEMPOTENCY_TTL_MS, RateLimitBy};
 pub use ids::{ErrorCode, Sha256Digest, StepName, UnitId};
@@ -68,7 +75,7 @@ pub use runtime::{
 pub use schema::{
     JsonSchema, coerce_form_fields, coerce_request, coerce_text_fields, dig_json,
     format_json_value, normalize_json_in_place, normalize_json_value, required_paths,
-    validate_and_apply_defaults, validate_fields,
+    unchecked_keywords, validate_and_apply_defaults, validate_fields,
 };
 pub use schemas::http_trigger_schema;
 pub use shape::{ConnectionShape, FieldShape, NodeTypes, ObjectShape, Shape};

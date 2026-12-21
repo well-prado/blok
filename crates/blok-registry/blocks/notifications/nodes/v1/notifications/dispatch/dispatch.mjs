@@ -26,9 +26,8 @@ async function assertPublicUrl(raw, allowPrivate = false) {
 }
 
 function addressKind(address) {
-  let a = address.toLowerCase();
-  const mapped = a.match(/^::(?:ffff:)?(\d+\.\d+\.\d+\.\d+)$/);
-  if (mapped) a = mapped[1];
+  let a = address.toLowerCase().replace(/%.*$/, "");
+  a = embeddedIpv4(a) ?? a;
   if (isIP(a) === 4) {
     const [p, q, r] = a.split(".").map(Number);
     if (p === 0 || p === 169 && q === 254 || p === 100 && q >= 64 && q < 128 || a === "168.63.129.16" || p >= 224) return "metadata";
@@ -38,6 +37,29 @@ function addressKind(address) {
   if (a === "::" || /^fe[89ab]/.test(a) || /^ff/.test(a)) return "metadata";
   if (a === "::1" || /^f[cd]/.test(a) || /^fec/.test(a)) return "private";
   return "public";
+}
+
+// The IPv4 address an IPv6 one carries, which a dual-stack socket or a NAT64 gateway reaches:
+// mapped (::ffff:a.b.c.d, which URL parsing writes ::ffff:7f00:1), compatible (::a.b.c.d) and
+// NAT64 (64:ff9b::/96, 64:ff9b:1::/48).
+function embeddedIpv4(a) {
+  if (isIP(a) !== 6) return null;
+  const dotted = a.match(/^(.*:)(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (dotted) {
+    const [p, q, r, t] = dotted.slice(2).map(Number);
+    a = `${dotted[1]}${((p << 8) | q).toString(16)}:${((r << 8) | t).toString(16)}`;
+  }
+  const [left, right] = a.includes("::") ? a.split("::") : [a, null];
+  const head = left ? left.split(":") : [];
+  const tail = right ? right.split(":") : [];
+  const fill = right === null ? [] : Array(8 - head.length - tail.length).fill("0");
+  const h = [...head, ...fill, ...tail].map((x) => parseInt(x, 16));
+  const zeros = (from, to) => h.slice(from, to).every((x) => x === 0);
+  const mapped = zeros(0, 5) && h[5] === 0xffff;
+  const compatible = zeros(0, 6) && (h[6] !== 0 || h[7] > 1);
+  const nat64 = h[0] === 0x64 && h[1] === 0xff9b && (zeros(2, 6) || h[2] === 1);
+  if (!mapped && !compatible && !nat64) return null;
+  return [h[6] >> 8, h[6] & 255, h[7] >> 8, h[7] & 255].join(".");
 }
 
 export default async function execute(input, ctx) {

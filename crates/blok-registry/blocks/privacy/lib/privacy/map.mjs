@@ -103,6 +103,22 @@ export async function loadMap(ctx) {
   return rows.map(entry);
 }
 
+// `identifiers` with the subject's e-mail filled in from @blok/auth's users (BLOK-166) when a map
+// row matches by e-mail and the step passed none: the signed-in user's own export and erase
+// routes only know ${auth.subject}. An app without @blok/auth keeps the missing_identifier error.
+export async function withAuthEmail(ctx, subject, identifiers, map) {
+  const given = identifiers ?? {};
+  const wanted = map.some((e) => e.key === "email");
+  if (!wanted || (typeof given.email === "string" && given.email.trim() !== "")) return identifiers;
+  try {
+    const { rows } = await ctx.sql("SELECT email FROM blok_auth_users WHERE id = $1", [String(subject)]);
+    const email = rows[0]?.email;
+    return typeof email === "string" && email !== "" ? { ...given, email } : identifiers;
+  } catch {
+    return identifiers;
+  }
+}
+
 // The identifier value a map entry matches: the subject itself, or one of `identifiers`.
 export function valueFor(e, subject, identifiers) {
   if (e.key === "subject") return subject;

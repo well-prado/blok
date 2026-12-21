@@ -34,7 +34,7 @@ use crate::ports::{
     TraceStore, run_backoff_ms,
 };
 use crate::queries::NamedQuery;
-use crate::redact::{RedactingLogger, Redactor, input_lost_secrets, redact_run_input};
+use crate::redact::{RedactingLogger, Redactor, input_lost_secrets, open_run_input};
 use crate::run_trace::{
     RunTraceSink, collect_spans, inside_traced_run, next_run_id, next_worker_id, persist_run,
 };
@@ -822,6 +822,12 @@ impl Engine {
         given: Value,
         mut options: CallOptions,
     ) -> Result<Value, BlokError> {
+        if options.parent.is_some() {
+            options.depth = options.depth.saturating_add(1);
+            if options.depth > MAX_WORKFLOW_DEPTH {
+                return Err(too_deep(&wf.id));
+            }
+        }
         let start = std::time::Instant::now();
         let (parent, key) = (options.parent.clone(), options.key.clone());
         // A sub-workflow step's path is the prefix its steps' keys carry (ADR 0035).
@@ -859,7 +865,7 @@ impl Engine {
         self.record_run_start(wf, given, &mut options).await?;
         let body = self.execute_workflow_body(wf, scope, &options);
         let outcome = self.keep_lease(&options, body).await;
-        self.forget_secrets(given, &options).await;
+        self.forget_secrets(wf, given, &options).await;
         outcome
     }
 
@@ -867,12 +873,12 @@ impl Engine {
     /// `token`, `cardNumber`, blok.json `"redact"`; ADR 0030 addendum). The store changes only an
     /// ended run, which nothing resumes; an open one keeps what its retry or resume replays.
     /// A failed write is logged, never the run's error.
-    async fn forget_secrets(&self, given: &Value, options: &CallOptions) {
+    async fn forget_secrets(&self, wf: &LoadedWorkflow, given: &Value, options: &CallOptions) {
         let (Some(journal), Some(fence), None) = (&self.journal, &options.fence, &options.parent)
         else {
             return;
         };
-        let Some(input) = self.redactor.finished_input(&redact_run_input(given)) else {
+        let Some(input) = self.redactor.finished_input(&stored_input(wf, given)) else {
             return;
         };
         if let Err(err) = journal.redact_finished_input(&fence.run_id, &input).await {
@@ -1175,7 +1181,7 @@ impl Engine {
                 workflow_id: wf.id.clone(),
                 plan_hash,
                 status: RunStatus::Running,
-                input: redact_run_input(given),
+                input: stored_input(wf, given),
                 auth: options.auth.clone(),
                 output: None,
                 error: None,
@@ -1558,6 +1564,7 @@ impl Engine {
         let output = match exec_res {
             Ok(out) => out,
             Err(err) => {
+                let err = out_of_step_retries(step, options, err);
                 self.run_on_error(wf_id, step, &err, scope, undos, options)
                     .await?;
                 return Err(err);
@@ -1719,6 +1726,7 @@ impl Engine {
             output: step.output.clone(),
             within: parent_options.within.clone(),
             sub_undos: is_subworkflow.then(|| sink.clone()),
+            depth: parent_options.depth,
             now_ms: parent_options.now_ms,
         };
         let output = self
@@ -2018,6 +2026,24 @@ fn resolve_wait_target(
 }
 
 /// The journal key of a step's undo record: the step's path in its run (ADR 0035).
+/// Most sub-workflow calls nested in one another. Each level keeps its caller's futures on the
+/// thread's stack: about 40 levels overflowed a 2 MiB tokio worker and aborted the whole process
+/// (BLOK-53), so a deeper call fails its run instead.
+pub const MAX_WORKFLOW_DEPTH: u32 = 16;
+
+fn too_deep(id: &str) -> BlokError {
+    BlokError::new(
+        "workflow_too_deep",
+        format!(
+            "{id} would run {} sub-workflow calls deep; at most {MAX_WORKFLOW_DEPTH} nest.",
+            MAX_WORKFLOW_DEPTH + 1
+        ),
+        id,
+        ErrorCategory::Configuration,
+    )
+    .with_remediation("Flatten the chain: call the deepest workflows from a shallower one.")
+}
+
 fn undo_key(options: &CallOptions, step_name: &str) -> String {
     match &options.step_key_prefix {
         Some(prefix) => format!("{prefix}:{step_name}"),
@@ -2069,6 +2095,26 @@ fn load_workflows(
             (id, loaded)
         })
         .collect()
+}
+
+/// A step's own `"retries": n` (BLOK-149): once the run has made `n` + 1 attempts, the step's
+/// error is no longer retryable, so the run fails now and its caller hears that error. It counts
+/// the run's attempts, as a contract's `retries` does.
+fn out_of_step_retries(step: &Step, options: &CallOptions, err: BlokError) -> BlokError {
+    match step.retries {
+        Some(n) if err.retryable && !err.stops_run() && options.attempt > n => {
+            err.with_retryable(false)
+        }
+        _ => err,
+    }
+}
+
+/// The input an open run stores: credential headers and cookies only when its workflow reads them,
+/// so a retry sees them (BLOK-148) and a run that never needs them never stores them.
+fn stored_input(wf: &LoadedWorkflow, given: &Value) -> Value {
+    let text = serde_json::to_string(&wf.workflow).unwrap_or_default();
+    let reads = |what: &str| text.contains(what);
+    open_run_input(given, reads("request.headers"), reads("request.cookies"))
 }
 
 /// The execution an untraced top-level call runs as: the run's own when it has an id (a durable

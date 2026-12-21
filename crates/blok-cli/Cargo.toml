@@ -33,6 +33,7 @@ async-trait.workspace = true
 axum.workspace = true
 clap.workspace = true
 flate2.workspace = true
+notify.workspace = true
 reqwest.workspace = true
 ring.workspace = true
 base64.workspace = true
@@ -47,4 +48,5 @@ tower.workspace = true
 [dev-dependencies]
 blok-proto.workspace = true
 tokio-stream.workspace = true
+ring.workspace = true
 tonic.workspace = true

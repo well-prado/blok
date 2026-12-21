@@ -86,6 +86,7 @@ fn step() -> Value {
             "if": string("Runs the step only when this condition holds (${a.b} == 1, &&, ||, !); otherwise it is skipped."),
             "each": string("Runs the step once for every item of this list (${request.body.items}), each reading ${item}; the output is the list of outputs."),
             "concurrency": { "type": "integer", "minimum": 0, "description": "With each: how many items run at once." },
+            "retries": { "type": "integer", "minimum": 0, "description": "How many times a durable run retries this step's retryable error, at most (its node's contract allows retries + 1 attempts, else 5). 0 fails the run on the first error: an http route answers it at once instead of 202 retrying." },
             "onError": { "$ref": "#/$defs/entries", "description": "Entries that run when the step fails, instead of failing the run." },
             "undo": { "$ref": "#/$defs/entries", "description": "Entries that undo the step's effect when a later step fails the run for good, last done first undone." },
             "output": user_schema("What the node returns at this step, narrower than its contract (a query's rows): later steps are checked against it, and the output is validated against it.")
@@ -158,7 +159,7 @@ fn trigger() -> Value {
             "cron": closed(
                 "Runs on a schedule.",
                 json!({
-                    "schedule": string("A five-field cron expression (minute hour day-of-month month day-of-week)."),
+                    "schedule": string("A cron expression: five fields (minute hour day-of-month month day-of-week), or six with the second first (\"*/15 * * * * *\" runs every 15 seconds); @hourly, @daily, @weekly, @monthly and @yearly too."),
                     "timezone": string("An IANA time zone (America/Sao_Paulo) the schedule reads in; UTC when absent."),
                     "body": { "description": "The request.body every scheduled run gets." }
                 }),

@@ -1,0 +1,2198 @@
+[
+ {
+  "id": "analytics/track@1",
+  "description": "Records a product event.",
+  "input": {
+   "type": "object",
+   "properties": {
+    "event": {
+     "type": "string"
+    },
+    "distinctId": {
+     "type": "string"
+    },
+    "properties": {
+     "type": "object"
+    },
+    "timestamp": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "event",
+    "distinctId"
+   ],
+   "additionalProperties": false
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "accepted": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "accepted"
+   ],
+   "additionalProperties": false
+  },
+  "errors": [
+   "invalid_input",
+   "unauthorized",
+   "forbidden",
+   "rate_limited",
+   "upstream_unavailable",
+   "timeout"
+  ]
+ },
+ {
+  "id": "audio/transcribe@1",
+  "description": "Turns speech into text. The audio comes as contentBase64 (5 MB at most) or a public url.",
+  "input": {
+   "type": "object",
+   "properties": {
+    "contentBase64": {
+     "type": "string"
+    },
+    "contentType": {
+     "type": "string"
+    },
+    "url": {
+     "type": "string"
+    },
+    "language": {
+     "type": "string"
+    }
+   },
+   "required": [],
+   "additionalProperties": false
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "text": {
+     "type": "string"
+    },
+    "segments": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "start": {
+        "type": "number"
+       },
+       "end": {
+        "type": "number"
+       },
+       "text": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "start",
+       "end",
+       "text"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   "required": [
+    "text"
+   ],
+   "additionalProperties": false
+  },
+  "errors": [
+   "invalid_input",
+   "unauthorized",
+   "forbidden",
+   "rate_limited",
+   "upstream_unavailable",
+   "timeout",
+   "quota_exceeded"
+  ]
+ },
+ {
+  "id": "captcha/verify@1",
+  "description": "Checks a captcha token from a form.",
+  "input": {
+   "type": "object",
+   "properties": {
+    "token": {
+     "type": "string"
+    },
+    "remoteIp": {
+     "type": "string"
+    },
+    "action": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "token"
+   ],
+   "additionalProperties": false
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "ok": {
+     "type": "boolean"
+    },
+    "score": {
+     "type": "number"
+    },
+    "action": {
+     "type": "string"
+    },
+    "provider": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "ok",
+    "provider"
+   ],
+   "additionalProperties": false
+  },
+  "errors": [
+   "unauthorized",
+   "upstream_unavailable",
+   "timeout",
+   "invalid_input"
+  ]
+ },
+ {
+  "id": "chat/post@1",
+  "description": "Posts a message to a chat channel or conversation.",
+  "input": {
+   "type": "object",
+   "properties": {
+    "channel": {
+     "type": "string"
+    },
+    "text": {
+     "type": "string"
+    },
+    "blocks": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     }
+    },
+    "threadId": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "text"
+   ],
+   "additionalProperties": false
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "provider": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "provider"
+   ],
+   "additionalProperties": false
+  },
+  "errors": [
+   "invalid_input",
+   "unauthorized",
+   "forbidden",
+   "rate_limited",
+   "upstream_unavailable",
+   "timeout",
+   "not_found"
+  ]
+ },
+ {
+  "id": "conversion/send@1",
+  "description": "Reports a conversion (a sale, a lead) to an ad platform from the server; eventId lets the platform drop a duplicate of the browser pixel's event.",
+  "input": {
+   "type": "object",
+   "properties": {
+    "event": {
+     "type": "string"
+    },
+    "eventId": {
+     "type": "string"
+    },
+    "valueCents": {
+     "type": "integer"
+    },
+    "currency": {
+     "type": "string"
+    },
+    "eventTime": {
+     "type": "integer"
+    },
+    "user": {
+     "type": "object"
+    },
+    "click": {
+     "type": "object"
+    }
+   },
+   "required": [
+    "event",
+    "eventId"
+   ],
+   "additionalProperties": false
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "accepted": {
+     "type": "boolean"
+    },
+    "provider": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "accepted",
+    "provider"
+   ],
+   "additionalProperties": false
+  },
+  "errors": [
+   "invalid_input",
+   "unauthorized",
+   "forbidden",
+   "rate_limited",
+   "upstream_unavailable",
+   "timeout"
+  ]
+ },
+ {
+  "id": "email/send@1",
+  "description": "Sends one transactional e-mail.",
+  "input": {
+   "type": "object",
+   "properties": {
+    "to": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "from": {
+     "type": "string"
+    },
+    "subject": {
+     "type": "string"
+    },
+    "html": {
+     "type": "string"
+    },
+    "text": {
+     "type": "string"
+    },
+    "replyTo": {
+     "type": "string"
+    },
+    "cc": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "bcc": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "attachments": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "filename": {
+        "type": "string"
+       },
+       "contentBase64": {
+        "type": "string"
+       },
+       "storageKey": {
+        "type": "string"
+       },
+       "contentType": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "filename"
+      ],
+      "additionalProperties": false
+     }
+    },
+    "tags": {
+     "type": "object"
+    }
+   },
+   "required": [
+    "to",
+    "from",
+    "subject"
+   ],
+   "additionalProperties": false
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "provider": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "provider"
+   ],
+   "additionalProperties": false
+  },
+  "errors": [
+   "invalid_input",
+   "unauthorized",
+   "forbidden",
+   "rate_limited",
+   "upstream_unavailable",
+   "timeout",
+   "provider_rejected",
+   "quota_exceeded"
+  ]
+ },
+ {
+  "id": "error/capture@1",
+  "description": "Reports an error to an error tracker.",
+  "input": {
+   "type": "object",
+   "properties": {
+    "error": {
+     "type": "object",
+     "properties": {
+      "type": {
+       "type": "string"
+      },
+      "message": {
+       "type": "string"
+      },
+      "stack": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "message"
+     ]
+    },
+    "level": {
+     "type": "string"
+    },
+    "tags": {
+     "type": "object"
+    },
+    "extra": {
+     "type": "object"
+    },
+    "user": {
+     "type": "object"
+    }
+   },
+   "required": [
+    "error"
+   ],
+   "additionalProperties": false
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "accepted": {
+     "type": "boolean"
+    },
+    "id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "accepted"
+   ],
+   "additionalProperties": false
+  },
+  "errors": [
+   "invalid_input",
+   "unauthorized",
+   "forbidden",
+   "rate_limited",
+   "upstream_unavailable",
+   "timeout"
+  ]
+ },
+ {
+  "id": "esign/send@1",
+  "description": "Sends one document for electronic signature to a list of signers.",
+  "input": {
+   "type": "object",
+   "properties": {
+    "document": {
+     "type": "object",
+     "properties": {
+      "filename": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 255,
+       "description": "The file's name with its extension, e.g. contrato.pdf."
+      },
+      "contentBase64": {
+       "type": "string",
+       "minLength": 4,
+       "maxLength": 7000000,
+       "description": "The file's bytes in base64 (at most about 5 MB)."
+      }
+     },
+     "required": [
+      "filename",
+      "contentBase64"
+     ],
+     "additionalProperties": false,
+     "description": "The document to sign. Only contentBase64 for now: a storageKey has no reader in the core yet."
+    },
+    "signers": {
+     "type": "array",
+     "minItems": 1,
+     "maxItems": 50,
+     "items": {
+      "type": "object",
+      "properties": {
+       "name": {
+        "type": "string",
+        "minLength": 1
+       },
+       "email": {
+        "type": "string",
+        "minLength": 3
+       },
+       "phone": {
+        "type": "string",
+        "description": "E.164, e.g. +5511999998888."
+       }
+      },
+      "required": [
+       "name",
+       "email"
+      ],
+      "additionalProperties": false
+     }
+    },
+    "name": {
+     "type": "string"
+    },
+    "message": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "document",
+    "signers"
+   ]
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "envelopeId": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string"
+    },
+    "providerStatus": {
+     "type": "string"
+    },
+    "signUrl": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "status"
+   ]
+  },
+  "errors": [
+   "invalid_input",
+   "unauthorized",
+   "forbidden",
+   "not_found",
+   "rate_limited",
+   "upstream_unavailable",
+   "timeout"
+  ]
+ },
+ {
+  "id": "esign/status@1",
+  "description": "Reads where a signature envelope stands: draft, sent, signed, declined, canceled or expired.",
+  "input": {
+   "type": "object",
+   "properties": {
+    "envelopeId": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "envelopeId"
+   ]
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "envelopeId": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string",
+     "enum": [
+      "draft",
+      "sent",
+      "signed",
+      "declined",
+      "canceled",
+      "expired"
+     ]
+    },
+    "providerStatus": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "envelopeId",
+    "status",
+    "providerStatus"
+   ]
+  },
+  "errors": [
+   "unauthorized",
+   "forbidden",
+   "not_found",
+   "rate_limited",
+   "upstream_unavailable",
+   "timeout"
+  ]
+ },
+ {
+  "id": "fiscal/cancel@1",
+  "description": "Cancels an issued invoice.",
+  "input": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "reason": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "id"
+   ],
+   "additionalProperties": false
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "status"
+   ],
+   "additionalProperties": false
+  },
+  "errors": [
+   "invalid_input",
+   "unauthorized",
+   "forbidden",
+   "rate_limited",
+   "upstream_unavailable",
+   "timeout",
+   "not_found",
+   "conflict"
+  ]
+ },
+ {
+  "id": "fiscal/get@1",
+  "description": "Reads an invoice's status, number and PDF/XML links.",
+  "input": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "kind": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "id"
+   ],
+   "additionalProperties": false
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "kind": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string"
+    },
+    "number": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "pdfUrl": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "xmlUrl": {
+     "type": [
+      "string",
+      "null"
+     ]
+    }
+   },
+   "required": [
+    "id",
+    "status"
+   ],
+   "additionalProperties": false
+  },
+  "errors": [
+   "invalid_input",
+   "unauthorized",
+   "forbidden",
+   "rate_limited",
+   "upstream_unavailable",
+   "timeout",
+   "not_found"
+  ]
+ },
+ {
+  "id": "fiscal/issue@1",
+  "description": "Issues an invoice (NFS-e for a service, NF-e for products). Issuing is asynchronous: status says where it is; fiscal/get@1 reads it again.",
+  "input": {
+   "type": "object",
+   "properties": {
+    "amountCents": {
+     "type": "integer"
+    },
+    "service": {
+     "type": "object"
+    },
+    "items": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     }
+    },
+    "customer": {
+     "type": "object"
+    },
+    "municipalCode": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "amountCents",
+    "customer"
+   ],
+   "additionalProperties": false
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "kind": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string"
+    },
+    "number": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "pdfUrl": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "xmlUrl": {
+     "type": [
+      "string",
+      "null"
+     ]
+    }
+   },
+   "required": [
+    "id",
+    "status"
+   ],
+   "additionalProperties": false
+  },
+  "errors": [
+   "invalid_input",
+   "unauthorized",
+   "forbidden",
+   "rate_limited",
+   "upstream_unavailable",
+   "timeout"
+  ]
+ },
+ {
+  "id": "geo/geocode@1",
+  "description": "Turns an address into coordinates (forward), or coordinates into an address (reverse: lat and lng).",
+  "input": {
+   "type": "object",
+   "properties": {
+    "address": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 1024,
+     "description": "The address to find. Leave out with lat and lng."
+    },
+    "lat": {
+     "type": "number",
+     "minimum": -90,
+     "maximum": 90,
+     "description": "Latitude, for a reverse lookup (with lng)."
+    },
+    "lng": {
+     "type": "number",
+     "minimum": -180,
+     "maximum": 180,
+     "description": "Longitude, for a reverse lookup (with lat)."
+    },
+    "language": {
+     "type": "string",
+     "minLength": 2,
+     "maxLength": 10,
+     "description": "The language of the answer, e.g. pt-BR."
+    }
+   }
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "lat": {
+     "type": "number"
+    },
+    "lng": {
+     "type": "number"
+    },
+    "formatted": {
+     "type": "string"
+    },
+    "components": {
+     "type": "object",
+     "properties": {
+      "streetNumber": {
+       "type": "string"
+      },
+      "route": {
+       "type": "string"
+      },
+      "neighborhood": {
+       "type": "string"
+      },
+      "city": {
+       "type": "string"
+      },
+      "state": {
+       "type": "string"
+      },
+      "stateCode": {
+       "type": "string"
+      },
+      "postalCode": {
+       "type": "string"
+      },
+      "country": {
+       "type": "string"
+      },
+      "countryCode": {
+       "type": "string"
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   "required": [
+    "lat",
+    "lng",
+    "formatted",
+    "components"
+   ]
+  },
+  "errors": [
+   "invalid_input",
+   "unauthorized",
+   "not_found",
+   "rate_limited",
+   "upstream_unavailable",
+   "timeout"
+  ]
+ },
+ {
+  "id": "identity/authorize-url@1",
+  "description": "Makes the URL that sends a user to sign in.",
+  "input": {
+   "type": "object",
+   "properties": {
+    "redirectUri": {
+     "type": "string"
+    },
+    "state": {
+     "type": "string"
+    },
+    "codeVerifier": {
+     "type": "string"
+    },
+    "scopes": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "redirectUri",
+    "state"
+   ],
+   "additionalProperties": false
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "url": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "url"
+   ],
+   "additionalProperties": false
+  },
+  "errors": [
+   "invalid_input",
+   "upstream_unavailable"
+  ]
+ },
+ {
+  "id": "identity/exchange-code@1",
+  "description": "Trades the code from the sign-in redirect for the user's profile.",
+  "input": {
+   "type": "object",
+   "properties": {
+    "code": {
+     "type": "string"
+    },
+    "codeVerifier": {
+     "type": "string"
+    },
+    "redirectUri": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "code",
+    "redirectUri"
+   ],
+   "additionalProperties": false
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "subject": {
+     "type": "string"
+    },
+    "email": {
+     "type": "string"
+    },
+    "emailVerified": {
+     "type": "boolean"
+    },
+    "name": {
+     "type": "string"
+    },
+    "picture": {
+     "type": "string"
+    },
+    "tokens": {
+     "type": "object",
+     "properties": {
+      "accessToken": {
+       "type": "string"
+      },
+      "refreshToken": {
+       "type": "string"
+      },
+      "idToken": {
+       "type": "string"
+      },
+      "expiresIn": {
+       "type": "integer"
+      }
+     },
+     "required": [
+      "accessToken"
+     ],
+     "additionalProperties": false
+    }
+   },
+   "required": [
+    "subject",
+    "emailVerified",
+    "tokens"
+   ],
+   "additionalProperties": false
+  },
+  "errors": [
+   "invalid_input",
+   "unauthorized",
+   "forbidden",
+   "rate_limited",
+   "upstream_unavailable",
+   "timeout",
+   "provider_rejected"
+  ]
+ },
+ {
+  "id": "kv/get@1",
+  "description": "Reads a value by key.",
+  "input": {
+   "type": "object",
+   "properties": {
+    "key": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "key"
+   ],
+   "additionalProperties": false
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "found": {
+     "type": "boolean"
+    },
+    "value": {}
+   },
+   "required": [
+    "found"
+   ],
+   "additionalProperties": false
+  },
+  "errors": [
+   "upstream_unavailable",
+   "unauthorized"
+  ]
+ },
+ {
+  "id": "kv/incr@1",
+  "description": "Adds to a counter.",
+  "input": {
+   "type": "object",
+   "properties": {
+    "key": {
+     "type": "string"
+    },
+    "by": {
+     "type": "integer"
+    },
+    "ttlSeconds": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "key"
+   ],
+   "additionalProperties": false
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "value": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "value"
+   ],
+   "additionalProperties": false
+  },
+  "errors": [
+   "upstream_unavailable",
+   "unauthorized"
+  ]
+ },
+ {
+  "id": "kv/set@1",
+  "description": "Writes a value by key, with an optional time to live.",
+  "input": {
+   "type": "object",
+   "properties": {
+    "key": {
+     "type": "string"
+    },
+    "value": {},
+    "ttlSeconds": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "key",
+    "value"
+   ],
+   "additionalProperties": false
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "ok": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "ok"
+   ],
+   "additionalProperties": false
+  },
+  "errors": [
+   "upstream_unavailable",
+   "unauthorized"
+  ]
+ },
+ {
+  "id": "llm/chat@1",
+  "description": "Asks a language model for the next message.",
+  "input": {
+   "type": "object",
+   "properties": {
+    "model": {
+     "type": "string"
+    },
+    "system": {
+     "type": "string"
+    },
+    "messages": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     }
+    },
+    "maxTokens": {
+     "type": "integer"
+    },
+    "temperature": {
+     "type": "number"
+    },
+    "schema": {
+     "type": "object"
+    },
+    "tools": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     }
+    }
+   },
+   "required": [
+    "model",
+    "messages"
+   ],
+   "additionalProperties": false
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "text": {
+     "type": "string"
+    },
+    "json": {},
+    "toolCalls": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "name": {
+        "type": "string"
+       },
+       "input": {}
+      },
+      "required": [
+       "id",
+       "name",
+       "input"
+      ],
+      "additionalProperties": false
+     }
+    },
+    "stopReason": {
+     "type": "string"
+    },
+    "usage": {
+     "type": "object",
+     "properties": {
+      "input": {
+       "type": "integer"
+      },
+      "output": {
+       "type": "integer"
+      }
+     },
+     "required": [
+      "input",
+      "output"
+     ],
+     "additionalProperties": false
+    }
+   },
+   "required": [
+    "text",
+    "stopReason",
+    "usage"
+   ],
+   "additionalProperties": false
+  },
+  "errors": [
+   "invalid_input",
+   "unauthorized",
+   "forbidden",
+   "rate_limited",
+   "upstream_unavailable",
+   "timeout",
+   "quota_exceeded",
+   "provider_rejected"
+  ]
+ },
+ {
+  "id": "llm/embed@1",
+  "description": "Turns texts into embedding vectors.",
+  "input": {
+   "type": "object",
+   "properties": {
+    "model": {
+     "type": "string"
+    },
+    "inputs": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "dimensions": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "model",
+    "inputs"
+   ],
+   "additionalProperties": false
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "vectors": {
+     "type": "array",
+     "items": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      }
+     }
+    },
+    "usage": {
+     "type": "object",
+     "properties": {
+      "input": {
+       "type": "integer"
+      }
+     },
+     "required": [
+      "input"
+     ],
+     "additionalProperties": false
+    }
+   },
+   "required": [
+    "vectors",
+    "usage"
+   ],
+   "additionalProperties": false
+  },
+  "errors": [
+   "invalid_input",
+   "unauthorized",
+   "forbidden",
+   "rate_limited",
+   "upstream_unavailable",
+   "timeout",
+   "quota_exceeded"
+  ]
+ },
+ {
+  "id": "payment/charge@1",
+  "description": "Creates a charge (Pix, boleto or card).",
+  "input": {
+   "type": "object",
+   "properties": {
+    "amountCents": {
+     "type": "integer"
+    },
+    "currency": {
+     "type": "string"
+    },
+    "method": {
+     "type": "string",
+     "enum": [
+      "pix",
+      "boleto",
+      "card"
+     ]
+    },
+    "customer": {
+     "type": "object"
+    },
+    "cardToken": {
+     "type": "string"
+    },
+    "dueDate": {
+     "type": "string"
+    },
+    "description": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "amountCents",
+    "method"
+   ],
+   "additionalProperties": false
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string"
+    },
+    "provider": {
+     "type": "string"
+    },
+    "pix": {
+     "type": "object",
+     "properties": {
+      "copyPaste": {
+       "type": "string"
+      },
+      "qrCode": {
+       "type": "string"
+      },
+      "expiresAt": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "copyPaste"
+     ],
+     "additionalProperties": false
+    },
+    "boleto": {
+     "type": "object",
+     "properties": {
+      "line": {
+       "type": "string"
+      },
+      "url": {
+       "type": "string"
+      }
+     },
+     "required": [],
+     "additionalProperties": false
+    },
+    "checkoutUrl": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "status",
+    "provider"
+   ],
+   "additionalProperties": false
+  },
+  "errors": [
+   "invalid_input",
+   "unauthorized",
+   "forbidden",
+   "rate_limited",
+   "upstream_unavailable",
+   "timeout",
+   "provider_rejected",
+   "conflict"
+  ]
+ },
+ {
+  "id": "payment/get@1",
+  "description": "Reads a charge's status.",
+  "input": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "id"
+   ],
+   "additionalProperties": false
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string"
+    },
+    "provider": {
+     "type": "string"
+    },
+    "pix": {
+     "type": "object",
+     "properties": {
+      "copyPaste": {
+       "type": "string"
+      },
+      "qrCode": {
+       "type": "string"
+      },
+      "expiresAt": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "copyPaste"
+     ],
+     "additionalProperties": false
+    },
+    "boleto": {
+     "type": "object",
+     "properties": {
+      "line": {
+       "type": "string"
+      },
+      "url": {
+       "type": "string"
+      }
+     },
+     "required": [],
+     "additionalProperties": false
+    },
+    "checkoutUrl": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "status",
+    "provider"
+   ],
+   "additionalProperties": false
+  },
+  "errors": [
+   "invalid_input",
+   "unauthorized",
+   "forbidden",
+   "rate_limited",
+   "upstream_unavailable",
+   "timeout",
+   "not_found"
+  ]
+ },
+ {
+  "id": "payment/refund@1",
+  "description": "Refunds all or part of a charge.",
+  "input": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "amountCents": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "id"
+   ],
+   "additionalProperties": false
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string"
+    },
+    "provider": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "status",
+    "provider"
+   ],
+   "additionalProperties": false
+  },
+  "errors": [
+   "invalid_input",
+   "unauthorized",
+   "forbidden",
+   "rate_limited",
+   "upstream_unavailable",
+   "timeout",
+   "not_found",
+   "provider_rejected",
+   "conflict"
+  ]
+ },
+ {
+  "id": "payment/verify-webhook@1",
+  "description": "Checks a payment webhook's signature and returns its event.",
+  "input": {
+   "type": "object",
+   "properties": {
+    "headers": {
+     "type": "object"
+    },
+    "rawBody": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "headers",
+    "rawBody"
+   ],
+   "additionalProperties": false
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "valid": {
+     "type": "boolean"
+    },
+    "event": {}
+   },
+   "required": [
+    "valid"
+   ],
+   "additionalProperties": false
+  },
+  "errors": [
+   "invalid_signature"
+  ]
+ },
+ {
+  "id": "push/send@1",
+  "description": "Sends a push notification to device tokens.",
+  "input": {
+   "type": "object",
+   "properties": {
+    "tokens": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "title": {
+     "type": "string"
+    },
+    "body": {
+     "type": "string"
+    },
+    "data": {
+     "type": "object"
+    },
+    "badge": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "tokens",
+    "title",
+    "body"
+   ],
+   "additionalProperties": false
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "sent": {
+     "type": "integer"
+    },
+    "failed": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "token": {
+        "type": "string"
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "token",
+       "reason"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   "required": [
+    "sent",
+    "failed"
+   ],
+   "additionalProperties": false
+  },
+  "errors": [
+   "invalid_input",
+   "unauthorized",
+   "forbidden",
+   "rate_limited",
+   "upstream_unavailable",
+   "timeout"
+  ]
+ },
+ {
+  "id": "search/delete@1",
+  "description": "Removes documents from a search index by id.",
+  "input": {
+   "type": "object",
+   "properties": {
+    "index": {
+     "type": "string"
+    },
+    "ids": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "index",
+    "ids"
+   ],
+   "additionalProperties": false
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "status": {
+     "type": "string"
+    },
+    "count": {
+     "type": "integer"
+    },
+    "taskId": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "status",
+    "count"
+   ],
+   "additionalProperties": false
+  },
+  "errors": [
+   "invalid_input",
+   "unauthorized",
+   "forbidden",
+   "rate_limited",
+   "upstream_unavailable",
+   "timeout",
+   "not_found"
+  ]
+ },
+ {
+  "id": "search/index@1",
+  "description": "Adds or replaces documents in a search index (by their primary key).",
+  "input": {
+   "type": "object",
+   "properties": {
+    "index": {
+     "type": "string"
+    },
+    "documents": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     }
+    }
+   },
+   "required": [
+    "index",
+    "documents"
+   ],
+   "additionalProperties": false
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "status": {
+     "type": "string"
+    },
+    "count": {
+     "type": "integer"
+    },
+    "taskId": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "status",
+    "count"
+   ],
+   "additionalProperties": false
+  },
+  "errors": [
+   "invalid_input",
+   "unauthorized",
+   "forbidden",
+   "rate_limited",
+   "upstream_unavailable",
+   "timeout",
+   "not_found"
+  ]
+ },
+ {
+  "id": "search/query@1",
+  "description": "Full-text search in an index, with an engine-specific filter string and an opaque cursor.",
+  "input": {
+   "type": "object",
+   "properties": {
+    "index": {
+     "type": "string"
+    },
+    "q": {
+     "type": "string"
+    },
+    "filter": {
+     "type": "string"
+    },
+    "limit": {
+     "type": "integer"
+    },
+    "cursor": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "index"
+   ],
+   "additionalProperties": false
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "hits": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     }
+    },
+    "total": {
+     "type": "integer"
+    },
+    "cursor": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "hits",
+    "total"
+   ],
+   "additionalProperties": false
+  },
+  "errors": [
+   "invalid_input",
+   "unauthorized",
+   "forbidden",
+   "rate_limited",
+   "upstream_unavailable",
+   "timeout",
+   "not_found"
+  ]
+ },
+ {
+  "id": "sms/send@1",
+  "description": "Sends one SMS.",
+  "input": {
+   "type": "object",
+   "properties": {
+    "to": {
+     "type": "string"
+    },
+    "text": {
+     "type": "string"
+    },
+    "sender": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "to",
+    "text"
+   ],
+   "additionalProperties": false
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "provider": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "provider"
+   ],
+   "additionalProperties": false
+  },
+  "errors": [
+   "invalid_input",
+   "unauthorized",
+   "forbidden",
+   "rate_limited",
+   "upstream_unavailable",
+   "timeout",
+   "provider_rejected"
+  ]
+ },
+ {
+  "id": "speech/synthesize@1",
+  "description": "Turns text into speech, answered as contentBase64 (5 MB at most).",
+  "input": {
+   "type": "object",
+   "properties": {
+    "text": {
+     "type": "string"
+    },
+    "voice": {
+     "type": "string"
+    },
+    "model": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "text",
+    "voice"
+   ],
+   "additionalProperties": false
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "contentBase64": {
+     "type": "string"
+    },
+    "contentType": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "contentBase64",
+    "contentType"
+   ],
+   "additionalProperties": false
+  },
+  "errors": [
+   "invalid_input",
+   "unauthorized",
+   "forbidden",
+   "rate_limited",
+   "upstream_unavailable",
+   "timeout",
+   "not_found",
+   "quota_exceeded"
+  ]
+ },
+ {
+  "id": "storage/delete@1",
+  "description": "Deletes an object by key.",
+  "input": {
+   "type": "object",
+   "properties": {
+    "key": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "key"
+   ],
+   "additionalProperties": false
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "key": {
+     "type": "string"
+    },
+    "deleted": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "key",
+    "deleted"
+   ],
+   "additionalProperties": false
+  },
+  "errors": [
+   "invalid_input",
+   "unauthorized",
+   "forbidden",
+   "rate_limited",
+   "upstream_unavailable",
+   "timeout"
+  ]
+ },
+ {
+  "id": "storage/get@1",
+  "description": "Reads an object by key.",
+  "input": {
+   "type": "object",
+   "properties": {
+    "key": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "key"
+   ],
+   "additionalProperties": false
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "key": {
+     "type": "string"
+    },
+    "contentBase64": {
+     "type": "string"
+    },
+    "contentType": {
+     "type": "string"
+    },
+    "size": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "key",
+    "contentBase64",
+    "size"
+   ],
+   "additionalProperties": false
+  },
+  "errors": [
+   "invalid_input",
+   "unauthorized",
+   "forbidden",
+   "rate_limited",
+   "upstream_unavailable",
+   "timeout",
+   "not_found"
+  ]
+ },
+ {
+  "id": "storage/presign@1",
+  "description": "Makes a time-limited URL to read or write an object.",
+  "input": {
+   "type": "object",
+   "properties": {
+    "key": {
+     "type": "string"
+    },
+    "method": {
+     "type": "string",
+     "enum": [
+      "GET",
+      "PUT"
+     ]
+    },
+    "expiresIn": {
+     "type": "integer"
+    },
+    "contentType": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "key"
+   ],
+   "additionalProperties": false
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "url": {
+     "type": "string"
+    },
+    "expiresAt": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "url",
+    "expiresAt"
+   ],
+   "additionalProperties": false
+  },
+  "errors": [
+   "invalid_input"
+  ]
+ },
+ {
+  "id": "storage/put@1",
+  "description": "Stores an object under a key.",
+  "input": {
+   "type": "object",
+   "properties": {
+    "key": {
+     "type": "string"
+    },
+    "contentBase64": {
+     "type": "string"
+    },
+    "body": {
+     "type": "string"
+    },
+    "contentType": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "key"
+   ],
+   "additionalProperties": false
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "key": {
+     "type": "string"
+    },
+    "size": {
+     "type": "integer"
+    },
+    "etag": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "key",
+    "size"
+   ],
+   "additionalProperties": false
+  },
+  "errors": [
+   "invalid_input",
+   "unauthorized",
+   "forbidden",
+   "rate_limited",
+   "upstream_unavailable",
+   "timeout",
+   "not_found"
+  ]
+ },
+ {
+  "id": "vector/query@1",
+  "description": "Finds the nearest vectors, with an optional metadata filter.",
+  "input": {
+   "type": "object",
+   "properties": {
+    "collection": {
+     "type": "string"
+    },
+    "vector": {
+     "type": "array",
+     "items": {
+      "type": "number"
+     }
+    },
+    "topK": {
+     "type": "integer"
+    },
+    "filter": {
+     "type": "object"
+    }
+   },
+   "required": [
+    "collection",
+    "vector",
+    "topK"
+   ],
+   "additionalProperties": false
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "matches": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "score": {
+        "type": "number"
+       },
+       "metadata": {
+        "type": "object"
+       }
+      },
+      "required": [
+       "id",
+       "score"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   "required": [
+    "matches"
+   ],
+   "additionalProperties": false
+  },
+  "errors": [
+   "invalid_input",
+   "unauthorized",
+   "forbidden",
+   "rate_limited",
+   "upstream_unavailable",
+   "timeout",
+   "not_found"
+  ]
+ },
+ {
+  "id": "vector/upsert@1",
+  "description": "Writes vectors with their metadata, by id (writing the same id again replaces it).",
+  "input": {
+   "type": "object",
+   "properties": {
+    "collection": {
+     "type": "string"
+    },
+    "items": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "vector": {
+        "type": "array",
+        "items": {
+         "type": "number"
+        }
+       },
+       "metadata": {
+        "type": "object"
+       }
+      },
+      "required": [
+       "id",
+       "vector"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   "required": [
+    "collection",
+    "items"
+   ],
+   "additionalProperties": false
+  },
+  "output": {
+   "type": "object",
+   "properties": {
+    "upserted": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "upserted"
+   ],
+   "additionalProperties": false
+  },
+  "errors": [
+   "invalid_input",
+   "unauthorized",
+   "forbidden",
+   "rate_limited",
+   "upstream_unavailable",
+   "timeout",
+   "not_found"
+  ]
+ }
+]

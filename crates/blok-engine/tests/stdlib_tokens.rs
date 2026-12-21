@@ -497,6 +497,67 @@ async fn standard_webhooks_match_an_independent_hmac() {
     );
 }
 
+/// BLOK-152: each endpoint gets its own secret, as Standard Webhooks wants: one the app stored
+/// (`secret`), or one derived from the connection's key for an endpoint id (`derive`), answered as
+/// the `whsec_` secret to give that receiver.
+#[tokio::test]
+async fn webhooks_sign_with_a_secret_per_endpoint() {
+    let master = "whsec_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcY";
+    let keys = engine(&[("secret", master)]);
+    let payload = "{\"a\":1}";
+    let at = 1_614_265_330;
+
+    let own: Vec<u8> = (30..=53).collect();
+    let own_secret = format!("whsec_{}", STANDARD.encode(&own));
+    let input = json!({ "payload": payload, "id": "msg_1", "timestamp": at, "secret": own_secret });
+    let signed = call(&keys, "webhook/sign@1", input.clone()).await;
+    assert_eq!(
+        signed["signature"],
+        standard_signature(&own, "msg_1", at, payload)
+    );
+    assert!(signed.get("secret").is_none(), "{signed}");
+    // No `key` connection at all: the endpoint's own secret is enough.
+    let unbound = EngineBuilder::new().build().unwrap().0;
+    let out = unbound
+        .call_with_options("webhook/sign@1", input, CallOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(out["signature"], signed["signature"]);
+
+    let derive = |endpoint: &str| {
+        let master: Vec<u8> = (1..=24).collect();
+        let key = hmac::Key::new(hmac::HMAC_SHA256, &master);
+        hmac::sign(&key, format!("webhook-endpoint:{endpoint}").as_bytes())
+            .as_ref()
+            .to_vec()
+    };
+    let input = json!({ "payload": payload, "id": "msg_1", "timestamp": at, "derive": "ep_1" });
+    let signed = call(&keys, "webhook/sign@1", input).await;
+    let ep1 = derive("ep_1");
+    assert_eq!(
+        signed["signature"],
+        standard_signature(&ep1, "msg_1", at, payload)
+    );
+    assert_eq!(signed["secret"], format!("whsec_{}", STANDARD.encode(&ep1)));
+    let other = json!({ "payload": payload, "id": "msg_1", "timestamp": at, "derive": "ep_2" });
+    let other = call(&keys, "webhook/sign@1", other).await;
+    assert_ne!(other["signature"], signed["signature"]);
+    // The receiver verifies with the secret it was given, and only that one.
+    let receiver = engine(&[("secret", signed["secret"].as_str().unwrap())]);
+    let input = json!({ "payload": payload, "headers": signed["headers"], "now": at });
+    assert_eq!(
+        call(&receiver, "webhook/verify@1", input.clone()).await["valid"],
+        true
+    );
+    assert_eq!(call(&keys, "webhook/verify@1", input).await["valid"], false);
+
+    let both = json!({ "payload": payload, "secret": "s", "derive": "ep_1" });
+    assert_eq!(fails(&keys, "webhook/sign@1", both).await, "invalid_input");
+    let no_key = engine(&[]);
+    let input = json!({ "payload": payload, "derive": "ep_1" });
+    assert_eq!(fails(&no_key, "webhook/sign@1", input).await, "key_missing");
+}
+
 #[tokio::test]
 async fn a_psp_hmac_verifies_with_its_prefix() {
     let key = hmac::Key::new(hmac::HMAC_SHA256, b"k1");

@@ -1,0 +1,12 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "Hold",
+  "version": "1.0.0",
+  "description": "A slow handler using ctx.sql before and after its wait, twice: durable (journal) and traced.",
+  "trigger": { "http": { "method": "POST", "path": "/hold" } },
+  "steps": [
+    { "name": "a", "node": "perf/hold@1", "inputs": { "id": "${request.body.id}-a", "ms": "${request.body.ms}" } },
+    { "name": "b", "node": "perf/hold@1", "inputs": { "id": "${request.body.id}-b", "ms": "${request.body.ms}" } }
+  ],
+  "result": { "a": "${a.found}", "b": "${b.found}" }
+}

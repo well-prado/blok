@@ -3,7 +3,12 @@
   "description": "Signs and delivers an outbound webhook event, audited in the project database ({{ADAPTER}} adapter).",
   "input": {
     "type": "object",
-    "properties": { "url": { "type": "string" }, "event": { "type": "string" }, "payload": {} },
+    "properties": {
+      "url": { "type": "string" },
+      "event": { "type": "string" },
+      "payload": {},
+      "secret": { "type": ["string", "null"], "description": "This endpoint's own signing secret, which its receiver verifies with (scheme \"blok\"); the webhooks connection's secret signs when it is null or absent." }
+    },
     "required": ["url", "event", "payload"]
   },
   "output": {

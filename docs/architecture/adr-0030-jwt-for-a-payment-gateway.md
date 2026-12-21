@@ -160,3 +160,24 @@ when its stored input lost values (a value outside `headers` and `cookies` reads
 sends the request again. Step outputs (`blok_run_steps`) and the run's output are unchanged: a
 resumed run reads them, and they are hidden from people by the `Redactor` as before. Encrypting
 the journal at rest remains the follow-up for secrets of open runs and step outputs.
+
+## Addendum (2026-12, BLOK-148, BLOK-142): cookies, credential headers and the raw body follow the same rule
+
+The rule above did not reach `headers` and `cookies`: the run header stored them already redacted
+(`redact_run_input`), since the `Principal` is stored on its own. A workflow that reads
+`${request.cookies.state}` (an OIDC callback comparing its `state` cookie) or
+`${request.headers.x-api-key}` (an agent tool resolving its own key) then read `"[REDACTED]"` on
+every retry and resume, and failed a check the first attempt had passed.
+
+Decision: while the run is open, its stored input keeps credential headers and cookies only when
+its workflow reads them (`request.cookies`, `request.headers` named anywhere in it); a workflow
+that never reads them never stores them. When the run ends, `Redactor::finished_input` redacts them
+with everything else it hides. The Studio run API shows an open run's input with them redacted,
+as before. `input_lost_secrets` still ignores `headers` and `cookies`, so a failed run is replayed
+by hand as before.
+
+`${request.rawBody}` (BLOK-142), the body's exact bytes as text for a webhook signature check,
+enters the run only when the workflow reads it, like `${request.ip}`, and `rawBody` is one of the
+default hidden keys: it carries every field of the body as text (a `password` included), so
+observers see `"[REDACTED]"` and an ended run's stored input drops it. A failed run that read it
+cannot be replayed by hand (`run_input_redacted`): its signature could not be checked again.
