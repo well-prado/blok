@@ -1,0 +1,28 @@
+name: VPS guide
+
+# docs/guides/vps.md on a fresh Ubuntu: Postgres, systemd, a backup and its restore (BLOK-43).
+on:
+  pull_request:
+    paths:
+      - "docs/guides/vps.md"
+      - "crates/blok-cli/tests/guides_e2e.rs"
+      - ".github/workflows/vps.yml"
+  schedule:
+    - cron: "40 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  guide:
+    name: One server, end to end
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked -p blok-cli --test guides_e2e -- --ignored --nocapture guide_vps
