@@ -55,6 +55,6 @@ jobs:
         working-directory: examples/${{ matrix.app }}
       - name: blokctl image of this commit
         run: |
-          printf 'FROM scratch\nCOPY blokctl /usr/local/bin/blokctl\n' > /tmp/blokctl/Dockerfile
+          printf 'FROM scratch\nCOPY --chmod=755 blokctl /usr/local/bin/blokctl\n' > /tmp/blokctl/Dockerfile
           docker build -q -t blokctl:commit /tmp/blokctl
       - run: BLOKCTL_IMAGE=blokctl:commit ./examples/smoke.sh ${{ matrix.app }}
