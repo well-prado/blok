@@ -101,7 +101,7 @@ Scaffold with `blokctl new workflow <name|group/name> --method POST --path /<rou
 ## 4. Verification Loop (Always Run After Changes)
 
 ```bash
-blokctl check              # Static contract, path, auth, and transaction check + schema regen
+blokctl check              # Static contract, path, auth, and transaction check + schema regen; types db/query@1 rows from queries/*.sql on the migrated database, .blok/queries.d.ts (ADR 0046)
 blokctl doctor             # Verify host runtimes, blok.lock SRI digests, and workflows
 blokctl upgrade            # Newest BLOK release: blokctl, blocks, connectors, these guides, deploy files (your edits kept); --check to preview
 blokctl doctor --reuse     # Reuse lint: fails while a custom node duplicates a built-in, block or catalog node, or has no "reuse"."why"

@@ -142,3 +142,44 @@ async fn check_names_schema_keywords_the_host_does_not_check() {
         err.message
     );
 }
+
+/// ADR 0046 (BLOK-211/212): `check` describes `queries/*.sql` on the migrated database, so a
+/// `db/query@1` step's rows carry their columns: a typo is a check error, a never-null column
+/// fills a typed input, and `.blok/queries.d.ts` gives each query's row to TypeScript.
+#[tokio::test]
+async fn query_rows_are_typed_from_the_migrated_database() {
+    let dir = project("query-types").await;
+    std::fs::create_dir_all(dir.join("migrations")).unwrap();
+    std::fs::write(
+        dir.join("migrations/0001_orders.sql"),
+        "CREATE TABLE orders (id TEXT PRIMARY KEY NOT NULL, total INTEGER NOT NULL, note TEXT);",
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("queries/orders")).unwrap();
+    std::fs::write(
+        dir.join("queries/orders/get.sql"),
+        "SELECT id, total, note FROM orders WHERE id = :id",
+    )
+    .unwrap();
+    let wf = "workflows/v1/order/order.json";
+    let order = |field: &str| {
+        json!({
+            "name": "Order",
+            "version": "1.0.0",
+            "trigger": { "http": { "method": "GET", "path": "/orders/:id" } },
+            "steps": [{ "name": "order", "node": "db/query@1",
+                "inputs": { "query": "orders/get", "params": { "id": "${request.params.id}" } } }],
+            "result": { "total": format!("${{order.rows.0.{field}}}") }
+        })
+    };
+    write(&dir, wf, &order("total"));
+    run(&dir, &["check"]).await.unwrap();
+    let ts = std::fs::read_to_string(dir.join(".blok/queries.d.ts")).unwrap();
+    assert!(ts.contains("\"orders/get\""), "{ts}");
+    assert!(ts.contains("\"total\": number;"), "{ts}");
+    assert!(ts.contains("\"note\": string | null;"), "{ts}");
+
+    write(&dir, wf, &order("totl"));
+    let err = run(&dir, &["check"]).await.unwrap_err();
+    assert!(err.message.contains("totl"), "{}", err.message);
+}

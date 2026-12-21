@@ -593,6 +593,19 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   code goes to the provider the sign-in started with, as its client) and cases for a code traded
   and the state spent, the same state twice, a second provider and a token endpoint that refuses
   (BLOK-209), so `blokctl test --properties` no longer lists it as changing state with no property.
+- **Rows typed from the database** (BLOK-211/212, ADR 0046 as built). `blokctl check` applies the
+  project's migrations to a scratch SQLite file (or, with `--db <postgres server>`, to a fresh
+  database it drops after) and describes every `queries/<name>.sql` there. A `db/query@1` or
+  `db/write@1` step that runs a query by name, on the project's database and with no `output` of
+  its own, gets its rows as a closed object of the query's columns, so `${order.rows.0.totl}` is a
+  check error; a column the database proves never null is typed (`integer`, `string`, ...), the
+  others are any value. `.blok/queries.d.ts` gives TypeScript handlers each query's row
+  (`QueryRow<"orders/get">`, nullable columns `T | null`) for `ctx.sql<Row>(..)`. A query the
+  database cannot describe stays untyped, and migrations the scratch database refuses (Postgres-only
+  SQL without `--db`) skip the typing with a note, never an error.
+- **Guide: your own query builder through `ctx.sql`** (BLOK-213, `docs/guides/query-builders.md`):
+  when a builder fits, how it renders text and parameters for `ctx.sql` and never connects, with a
+  Kysely node and its test.
 
 ### Upgrade
 
