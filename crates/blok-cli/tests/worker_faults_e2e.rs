@@ -151,7 +151,7 @@ async fn durable_run_finishes(base: &str) {
     let run_id = reply.body["runId"].as_str().unwrap().to_owned();
     let url = format!("{base}/__blok/api/runs/{run_id}");
     let bearer = format!("Bearer {}", token());
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + Duration::from_mins(1);
     loop {
         let run = send(
             &client(),
