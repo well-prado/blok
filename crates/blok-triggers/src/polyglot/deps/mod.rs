@@ -8,6 +8,8 @@
 //! build's fingerprint, so an unchanged lock never rebuilds and `serve` never resolves.
 
 pub mod go;
+pub mod php;
+pub mod ruby;
 pub mod rust;
 
 use std::collections::BTreeMap;
@@ -58,6 +60,8 @@ pub fn backend(lang: PolyLang) -> Option<&'static dyn DepsBackend> {
     match lang {
         PolyLang::Go => Some(&go::GO),
         PolyLang::Rust => Some(&rust::RUST),
+        PolyLang::Ruby => Some(&ruby::RUBY),
+        PolyLang::Php => Some(&php::PHP),
         _ => None,
     }
 }
@@ -601,3 +605,6 @@ mod tests {
         assert!(root.ends_with("jvm"), "{}", root.display());
     }
 }
+
+#[cfg(test)]
+mod ruby_php_tests;

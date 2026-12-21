@@ -13,6 +13,19 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **`blokctl cloud deploy` uploads a context ACR can extract from a Mac (CLOUD-105).** The
+  upload archive was packed with the system `tar`, so on macOS it could still carry
+  `AppleDouble` `._*` files, `.DS_Store` and `LIBARCHIVE.xattr.*` pax records for
+  `com.apple.*` attributes, and the ACR build failed to download the context. blokctl now
+  writes the `.tar.gz` itself on every host: plain ustar headers (a pax `path` record only for
+  a path too long for ustar), no extended attributes, and never a `._*` or `.DS_Store` file.
+
+- **`blokctl cloud deploy --direct` reads older and hand-written install profiles (CLOUD-79,
+  CLOUD-80).** A profile written before blokctl read the install from it (only `postgres` and
+  `apps`) now fails with "the profile has no azure object" and says how to write it: in a
+  well-prado/blok-cloud checkout, `bun scripts/configure.ts azure <profile>`, which keeps the
+  stored logins. `azure.environments` takes `alwaysOn` as well as `always_on` (the form Terraform
+  writes, as the panel names plans), and the other keys of `azure` their `snake_case` spelling too.
 - **`ctx.stepStarts` is 1 for one execution only, on Postgres too (BLOK-101).** A worker that lost
   its lease could append its `started` event after the new holder counted the step's starts (the
   fenced insert read a snapshot under READ COMMITTED and locked nothing), so both sent the step's
@@ -29,6 +42,17 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **`serve` reports its next wake (BLOK-136).** When a scale-to-zero platform sets `BLOK_WAKE_URL`
+  and `BLOK_WAKE_TOKEN` (BLOK Cloud does for Hibernate apps), `blokctl serve` sends `POST
+  $BLOK_WAKE_URL` with `Authorization: Bearer $BLOK_WAKE_TOKEN` and `{"next_at": "<RFC 3339>"}`
+  (or `null` when nothing is scheduled): the soonest durable run retry, resume or `wait` timeout
+  and queued job (a delayed job's `run_after_ms`, a pending one at once, a claimed one when its
+  lease runs out). It checks every 5 s and sends only when that time changes (always at boot), and
+  once more after the `SIGTERM` drain, so the platform wakes the app before the work falls due.
+  Crons are left to the platform, which knows the schedule. A hint has a 5 s timeout; a failed one
+  is logged as a warning and retried, never stopping a run or `serve`. Without both variables (or
+  with `--memory`) nothing changes.
+
 - **Test benches on Postgres (BLOK-155).** `blokctl test --db postgres://..` and `blokctl prove --db` (or `BLOK_TEST_DATABASE_URL`): each test file and property check gets a fresh Postgres database on that server, with the migrations applied, dropped afterwards even when a case fails, so a node of an app whose migrations are written for Postgres only (a ledger) can carry tests, properties and a proof. The login needs CREATEDB.
 
 - **Proved nodes (ADR 0043, BLOK-100).** A contract may declare `"proof": { "prover": "lean",
@@ -38,6 +62,16 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   verdict), runs the node's properties on its handler, and writes the receipt to `blok.lock`
   `"proofs"`; a spec or theorem list that changed since the receipt needs `--update`. `blokctl
   check` warns when a proved node has no receipt or changed after it.
+
+- **Ruby gems and PHP Composer packages in handlers (ADR 0042, BLOK-157).** A Ruby or PHP node
+  lists what it imports in `uses.packages` (`"mustermann": "~> 3.0"`, `"nesbot/carbon": "^3.8"`,
+  ranges in the ecosystem's own syntax); `blokctl deps lock` writes `locks/ruby/Gemfile.lock` or
+  `locks/php/composer.lock`, and every build installs from it into `.blok/build/<lang>/`
+  (`bundle install --standalone` frozen, `composer install --no-dev`), once per lock. The worker
+  loads Bundler's standalone setup or `vendor/autoload.php`, so the image needs neither Bundler nor
+  Composer at run time. `deploy init` installs them in a `debian:trixie-slim` stage with the final
+  image's Ruby (`ruby-dev`, `build-essential` for native extensions) or PHP (Composer from
+  `composer:2`); a lock requiring an `ext-*` the PHP lacks fails naming the extension and package.
 
 - **Third-party packages in Go and Rust handlers (ADR 0042, BLOK-156).** A node lists what it
   imports in its contract's `uses.packages` with the ecosystem's own name and version
