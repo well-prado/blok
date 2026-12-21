@@ -1063,7 +1063,7 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Changed
 
-- `blokctl dev` hot reload wakes on the operating system's file events (inotify, FSEvents, kqueue, ReadDirectoryChangesW through the `notify` crate, CC0-1.0, now allowed in `deny.toml`) instead of polling four times a second: an idle `dev` scans once every 5 s, and the first edit of a file nobody touched before is seen at once even in a project of thousands of files. Where events cannot be had (some network and container mounts) the old poller runs; `BLOK_DEV_WATCH=poll` asks for it (BLOK-195).
+- `blokctl dev` hot reload wakes on the operating system's file events (inotify, FSEvents, kqueue, ReadDirectoryChangesW through the `notify` crate, CC0-1.0, and its `xxhash-rust`, BSL-1.0, both now allowed in `deny.toml`) instead of polling four times a second: an idle `dev` scans once every 5 s, and the first edit of a file nobody touched before is seen at once even in a project of thousands of files. Where events cannot be had (some network and container mounts) the old poller runs; `BLOK_DEV_WATCH=poll` asks for it (BLOK-195).
 
 
 ### Fixed
