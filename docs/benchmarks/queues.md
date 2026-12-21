@@ -99,7 +99,7 @@ of `serve` and two of RabbitMQ per rate, one system at a time:
   settings, over the 50% bar. It was under 30% before.
 - **p99 at a fixed rate: passes at 500 msg/s, not reliably at 1,000, fails at 2,000.** At most 1.5×
   RabbitMQ's at 500 msg/s. At 1,000 the three runs gave 1.2× to 3.4× (four earlier runs of the same build gave
-  3.0, 4.9, 7.5 and 21.7 ms). At 2,000 it is 3× to 8×, though `serve` now keeps up with the rate.
+  3.0, 4.9, 7.5 and 21.7 ms). At 2,000 it is 3× to 9×, though `serve` now keeps up with the rate.
 
 What changed (CLOUD-5):
 
