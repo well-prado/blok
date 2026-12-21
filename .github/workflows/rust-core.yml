@@ -86,7 +86,7 @@ jobs:
       - name: Live PostgreSQL 16 Conformance & Crash-Replay
         env:
           BLOK_TEST_POSTGRES_URL: postgres://blok:blok_ci_password@127.0.0.1:5432/blok_test
-        run: cargo test -p blok-store-sql --test sql_conformance -- --nocapture
+        run: cargo test -p blok-store-sql --test sql_conformance --test pool_split -- --nocapture
 
   polyglot-e2e:
     # Builds and runs a handler in each of the 13 languages on its persistent worker. With
