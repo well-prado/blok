@@ -327,6 +327,7 @@ When deploying to production or serverless platforms:
    blokctl deploy init --target cloudrun     # Google Cloud Run (minScale: 0)
    blokctl deploy init --target fly          # Fly.io (auto_stop_machines = "stop", min_machines_running = 0)
    blokctl deploy init --target aws-lambda   # AWS Lambda + Lambda Web Adapter + SAM template
+   blokctl deploy init --target azure        # Azure Container Apps: ARM JSON body for `az rest --method put`
    ```
    The image is multi-stage: each compiled polyglot language enabled in `blok.json` (`go`, `rust`, `swift`, `java`, `kotlin`, `csharp`, `dart`) gets a build stage with its toolchain that runs `blokctl build --lang <lang>`; the final `debian:trixie-slim` stage copies only the built workers and installs only their run-time (JRE for Java/Kotlin, the .NET runtime, Ruby, PHP CLI, Elixir, the Swift libraries; nothing for Go/Rust/Dart). Toolchain images are `ARG`s (`GO_IMAGE`, `JDK_IMAGE`, `DOTNET_VERSION`, ...) overridable with `docker build --build-arg`. A runtime reached over gRPC (`endpoint`/`port` in `blok.json`) gets nothing in the image.
 2. Run in production using `blokctl serve` (never `blokctl dev`):

@@ -42,6 +42,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **`blokctl deploy init --target azure` (CLOUD-71).** For a deploy to Azure Container Apps by
+  hand, without BLOK Cloud: the Dockerfile as for the other targets, plus
+  `deploy/azure/containerapp.json`, the ARM body of `Microsoft.App/containerApps` (api-version
+  2026-07-01) that `blokctl cloud deploy` sends (external ingress on 8080, readiness on `/ready`,
+  liveness on `/health`, min/max replicas with an http rule, min 1 when the app has a cron), with
+  placeholders for the location, environment, registry and every secret, never a real value; and
+  `deploy/azure/README.md` with the `az rest --method put --body @...` command. It is JSON because
+  `az containerapp create --yaml` fails with the current API versions.
+
 - **`blokctl cloud` drives the panel's API (CLOUD-75).** Signed in (`blokctl cloud login`, or
   `BLOK_CLOUD_TOKEN` + `BLOK_CLOUD_URL`), the CLI now does from the terminal what the panel does:
   `cloud ls` (projects), `cloud deploys [app] [--env <name>]`, `cloud rollback <app> <n>`,

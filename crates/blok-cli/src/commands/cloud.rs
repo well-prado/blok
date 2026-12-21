@@ -27,7 +27,8 @@ use crate::commands::deploy::{
 use crate::project::{BlokProjectConfig, cli_io, sanitize_slug, write_project_file};
 
 const ARM: &str = "https://management.azure.com";
-const API_VERSION: &str = "2026-07-01";
+/// The `Microsoft.App/containerApps` API version `cloud deploy` and `deploy init --target azure` use.
+pub(crate) const API_VERSION: &str = "2026-07-01";
 /// Under `$HOME/.blokcloud/`: `<profile>.secret.json` holds the install, the Postgres admin login
 /// and each app's database password and JWT secret.
 const DEFAULT_PROFILE: &str = "azure-centralus";
@@ -445,6 +446,34 @@ pub(crate) fn container_app_body(spec: &AppSpec<'_>) -> Value {
             },
         },
     })
+}
+
+/// The body [`container_app_body`] sends, for a deploy by hand (`deploy init --target azure`):
+/// placeholders where an install has its location, environment, registry and secrets, never a
+/// real value. `always_on` keeps a replica up (an app with a cron needs one).
+pub(crate) fn manual_container_app_body(name: &str, image: &str, always_on: bool) -> Value {
+    let environment_id = "/subscriptions/<subscription-id>/resourceGroups/<resource-group>/providers/Microsoft.App/managedEnvironments/<environment>";
+    let spec = AppSpec {
+        name,
+        tier: if always_on {
+            Tier::AlwaysOn
+        } else {
+            Tier::Hibernate
+        },
+        location: "<location>",
+        registry_server: "<registry>.azurecr.io",
+        environment_id,
+        image,
+        registry_username: "<registry-username>",
+        registry_password: "<registry-password>",
+        database_url: "<postgres://user:password@host:5432/database?sslmode=require>",
+        jwt_secret: "<random-secret-of-32-or-more-characters>",
+        connections_json: Some("{}"),
+        env: &[],
+    };
+    let mut body = container_app_body(&spec);
+    body["tags"] = json!({ "blok-app": name });
+    body
 }
 
 /// The app's ACA secrets: the pull token, its database URL, its JWT secret and, when given, its connections.
