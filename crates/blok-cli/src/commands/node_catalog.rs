@@ -352,18 +352,7 @@ pub fn cmd_node_upgrade(
     let offer = find(&all, &catalog, &node.id(), version)?;
     let template = node_template(&catalog, offer, &node)?;
     let report = upgrade_block(project_dir, &node.slug(), &template)?;
-    let mut out = format!(
-        "Upgraded {id} ({} -> {}): {} clean, {} merged, {} conflict(s), {} added.\n",
-        report.from_version,
-        report.to_version,
-        report.updated_clean.len(),
-        report.merged_auto.len(),
-        report.conflicts.len(),
-        report.added.len()
-    );
-    for file in &report.conflicts {
-        let _ = writeln!(out, "  conflict: {file} (resolve the <<<<<<< markers)");
-    }
+    let mut out = report.summary(id);
     finish(project_dir, &template, &catalog, offer, &mut out)?;
     Ok(out)
 }

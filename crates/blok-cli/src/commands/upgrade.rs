@@ -19,7 +19,7 @@ use crate::agent_docs::PROJECT_AGENT_DOCS;
 use crate::commands::catalog::upgrade_connectors;
 use crate::commands::deploy::{DeploySettings, render_deploy_files};
 use crate::commands::managed::{Refresh, refresh};
-use crate::commands::marketplace::cmd_upgrade_block;
+use crate::commands::marketplace::{upgrade_conflicts, upgrade_one_block};
 use crate::commands::release_notes::{CHANGELOG, CURRENT, Version, notes_between, render_notes};
 use crate::commands::self_update::{self, Release};
 use crate::commands::workflow::cmd_check;
@@ -201,13 +201,14 @@ pub(crate) async fn upgrade_project(
         ));
     }
     let mut out = header(&project, from.as_ref(), &to, opts);
-    section(&mut out, "Blocks", &upgrade_blocks(project_dir, apply)?);
+    let (blocks, block_conflicts) = upgrade_blocks(project_dir, apply)?;
+    section(&mut out, "Blocks", &blocks);
     if !opts.skip_connectors {
         let connectors = upgrade_connectors(project_dir, opts.catalog.as_deref(), apply)
             .unwrap_or_else(|e| format!("  could not upgrade the connectors: {}\n", e.message));
         section(&mut out, "Connectors", &connectors);
     }
-    let (files, pending) = refresh_files(project_dir, &project, apply)?;
+    let (files, pending, file_conflicts) = refresh_files(project_dir, &project, apply)?;
     section(&mut out, "Generated files", &files);
     section(&mut out, "Packages", &bump_packages(project_dir, apply)?);
     if !apply {
@@ -219,7 +220,11 @@ pub(crate) async fn upgrade_project(
     project.blok = Some(CURRENT.to_owned());
     project.save(project_dir)?;
     let _ = writeln!(out, "blok.json now says \"blok\": \"{CURRENT}\".");
-    finish(project_dir, pending, &mut out).await;
+    finish(project_dir, pending + block_conflicts, &mut out).await;
+    let conflicts = block_conflicts + file_conflicts;
+    if conflicts > 0 {
+        return Err(upgrade_conflicts(&out, conflicts));
+    }
     Ok(out)
 }
 
@@ -276,17 +281,18 @@ async fn finish(project_dir: &Path, pending: usize, out: &mut String) {
 }
 
 /// Every ejected `@blok/*` block whose files differ from this release's (catalog connectors
-/// are tracked in `blocks/` too, but upgraded from the catalog).
-fn upgrade_blocks(project_dir: &Path, apply: bool) -> Result<String, BlokError> {
+/// are tracked in `blocks/` too, but upgraded from the catalog), and how many files are left
+/// with a conflict. A conflict in one block never stops the others.
+fn upgrade_blocks(project_dir: &Path, apply: bool) -> Result<(String, usize), BlokError> {
     let Ok(entries) = std::fs::read_dir(project_dir.join("blocks")) else {
-        return Ok(String::new());
+        return Ok((String::new(), 0));
     };
     let mut manifests: Vec<PathBuf> = entries
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.to_string_lossy().ends_with(".block.json"))
         .collect();
     manifests.sort();
-    let mut out = String::new();
+    let (mut out, mut conflicts) = (String::new(), 0);
     for path in manifests {
         let manifest = BlockInstallManifest::load(&path)?;
         let Some(template) = find_builtin_block(&manifest.name) else {
@@ -295,7 +301,9 @@ fn upgrade_blocks(project_dir: &Path, apply: bool) -> Result<String, BlokError> 
         if block_is_current(&manifest, &template) {
             let _ = writeln!(out, "  {} {}: up to date", manifest.name, manifest.version);
         } else if apply {
-            for line in cmd_upgrade_block(project_dir, &manifest.name)?.lines() {
+            let (report, needs_you) = upgrade_one_block(project_dir, &manifest.name)?;
+            conflicts += needs_you;
+            for line in report.lines() {
                 let _ = writeln!(out, "  {line}");
             }
         } else {
@@ -306,7 +314,7 @@ fn upgrade_blocks(project_dir: &Path, apply: bool) -> Result<String, BlokError> 
             );
         }
     }
-    Ok(out)
+    Ok((out, conflicts))
 }
 
 /// The block's files as this release ejects them are the ones the project last took in.
@@ -317,13 +325,13 @@ fn block_is_current(manifest: &BlockInstallManifest, template: &BlockTemplate) -
     })
 }
 
-/// The agent guides and deploy files, merged with the app's edits. Returns the report and how
-/// many files are left for the developer.
+/// The agent guides and deploy files, merged with the app's edits. Returns the report, how
+/// many files are left for the developer and how many of them hold conflict markers.
 fn refresh_files(
     project_dir: &Path,
     project: &BlokProjectConfig,
     apply: bool,
-) -> Result<(String, usize), BlokError> {
+) -> Result<(String, usize, usize), BlokError> {
     let mut files: Vec<(String, String)> = PROJECT_AGENT_DOCS
         .iter()
         .map(|(rel, content)| ((*rel).to_owned(), (*content).to_owned()))
@@ -332,16 +340,17 @@ fn refresh_files(
     if let Some(settings) = settings {
         files.extend(render_deploy_files(project_dir, project, &settings)?);
     }
-    let (mut out, mut pending) = (String::new(), 0);
+    let (mut out, mut pending, mut conflicts) = (String::new(), 0, 0);
     for (rel, content) in files {
         let outcome = refresh(project_dir, &rel, &content, apply)?;
         if outcome == Refresh::Missing {
             continue;
         }
         pending += usize::from(matches!(outcome, Refresh::Conflict | Refresh::Proposed));
+        conflicts += usize::from(outcome == Refresh::Conflict);
         let _ = writeln!(out, "  {rel}: {}", outcome.describe());
     }
-    Ok((out, pending))
+    Ok((out, pending, conflicts))
 }
 
 /// The `@blokjs/*` packages this release's templates pin (`blokctl add spa`), raised in the
