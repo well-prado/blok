@@ -1,3 +1,4 @@
+#![allow(unknown_lints, clippy::assert_is_empty)]
 //! Property-style round-trip of the Gorilla chunk encoding over random data.
 
 #![allow(

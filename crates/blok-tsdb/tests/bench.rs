@@ -1,3 +1,4 @@
+#![allow(unknown_lints, clippy::assert_is_empty)]
 //! Ingest rate and bytes per sample on disk, on two synthetic workloads
 //! (`cargo test -p blok-tsdb --release --test bench -- --ignored --nocapture`).
 //!

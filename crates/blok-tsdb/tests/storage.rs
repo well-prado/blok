@@ -1,3 +1,4 @@
+#![allow(unknown_lints, clippy::assert_is_empty)]
 //! The store end to end: WAL recovery, block cut and reopen, compaction, retention,
 //! downsampling, tenancy and the series cap.
 

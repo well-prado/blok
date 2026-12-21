@@ -1,3 +1,4 @@
+#![allow(unknown_lints, clippy::assert_is_empty)]
 //! The exposition parser on a BLOK `/metrics` body (names from blok-server's metrics.rs).
 
 #![allow(
