@@ -1,0 +1,17 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "AuthDeliverCode",
+  "description": "Delivers a sign-in code (called by workflows/auth/code-request@1 with {email, secret, expiresIn}). As ejected it only renders templates/auth/login-code.txt, so in dev the code shows in the Studio trace of this step: add the step that sends `${message.text}` to `${request.body.email}`, e.g. the @blok/mail block, a mail connector (`blokctl catalog search mail`) or http/request@1. Without it, no code reaches the user.",
+  "version": "1.0.0",
+  "steps": [
+    {
+      "name": "message",
+      "node": "render/template@1",
+      "inputs": {
+        "template": "auth/login-code.txt",
+        "data": { "email": "${request.body.email}", "code": "${request.body.secret}", "minutes": "${request.body.expiresIn}" }
+      }
+    }
+  ],
+  "result": { "rendered": true }
+}

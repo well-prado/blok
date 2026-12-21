@@ -10,8 +10,7 @@ use blok_domain::error::{
     CODE_INVALID_INPUT, CODE_INVALID_SIGNATURE, CODE_NOT_IMPLEMENTED, CODE_WORKER_LOST,
 };
 use blok_domain::{
-    AuthMode, AuthPolicy, BlokError, ErrorCategory, HttpMethod, JsonSchema, PageProps, Principal,
-    SignatureConfig, Workflow,
+    AuthMode, AuthPolicy, HttpMethod, JsonSchema, PageProps, Principal, SignatureConfig, Workflow,
 };
 use blok_engine::{CallOptions, Clock, Engine, Logger, NoopLogger, RunJournal, SystemClock};
 use serde::{Deserialize, Serialize};
@@ -20,7 +19,7 @@ use serde_json::{Map, Value, json};
 use crate::idempotency::{IdempotencyKeys, IdempotencyPolicy, answer_once};
 use crate::inertia::{self, Inertia};
 use crate::rate_limit::{RateLimiter, limit};
-use crate::signature::verify_signature;
+use crate::signature::{header_first, verify_signature};
 
 /// HTTP header value supporting either single string or repeated header array.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,7 +93,7 @@ pub struct HttpBinding {
     pub rate_limit: Option<Arc<RateLimiter>>,
     /// The query string's schema (`"query"` on the trigger).
     pub query: Option<JsonSchema>,
-    /// The JSON body's schema (`"body"` on the trigger).
+    /// The request body's schema (`"body"` on the trigger).
     pub body: Option<JsonSchema>,
     /// The Inertia page this route renders and how its props load, for `request.wants`.
     pub page: Option<(String, PageProps)>,
@@ -312,9 +311,15 @@ async fn answer_verified(
     if let Some(limited) = limit(binding, principal.as_ref(), options) {
         return limited;
     }
-    let checked = match check_request(binding, request) {
+    if header_first(&request.headers, "precognition") == Some("true") {
+        return precognition(binding, request);
+    }
+    let checked = match check_query(binding, request).and_then(|q| {
+        let body = check_body(binding, q.as_ref().unwrap_or(request))?;
+        Ok(body.or(q))
+    }) {
         Ok(checked) => checked,
-        Err(ans) => return refused_input(ans, binding, request, options).await,
+        Err(refused) => return invalid_form(refused, request, options),
     };
     let request = checked.as_ref().unwrap_or(request);
     if let Some(policy) = binding.idempotency
@@ -331,6 +336,7 @@ async fn answer_verified(
         return ans;
     }
 
+    let auth = principal.as_ref().map_or(Value::Null, Principal::to_json);
     let call_opts = CallOptions {
         auth: principal,
         ..CallOptions::default()
@@ -344,23 +350,37 @@ async fn answer_verified(
         .await
     {
         Ok(out) => respond(binding.success, out, request, options),
-        Err(err) => {
-            let ans = error_to_answer(binding, &err, options);
-            match &options.inertia {
-                Some(setup) => {
-                    let page_route = binding.page.is_some();
-                    let at = (setup.as_ref(), options.url.as_deref().unwrap_or("/"));
-                    let log = options.log.as_ref();
-                    inertia::failed(ans, &err, page_route, request, at, log)
-                }
-                None => ans,
-            }
-        }
+        Err(err) => failed(binding, &err, request, options, &auth),
     };
     match &options.inertia {
         Some(setup) => inertia::server_render(ans, setup, options.log.as_ref()).await,
         None => ans,
     }
+}
+
+/// A failed run's answer; on a page app, a form goes back with its errors and a page renders
+/// the error page.
+fn failed(
+    binding: &HttpBinding,
+    err: &blok_domain::BlokError,
+    request: &HttpRequest,
+    options: &AnswerOptions,
+    auth: &Value,
+) -> HttpAnswer {
+    let ans = error_to_answer(binding, err, options);
+    let Some(setup) = &options.inertia else {
+        return ans;
+    };
+    let url = options.url.as_deref().unwrap_or("/");
+    let log = options.log.as_ref();
+    inertia::failed(
+        ans,
+        err,
+        binding.page.as_ref(),
+        request,
+        (setup, url, auth),
+        log,
+    )
 }
 
 /// A request refused before its run: on a page app, a page route or Inertia visit goes to the
@@ -374,43 +394,13 @@ async fn refused(
     let Some(setup) = &options.inertia else {
         return ans;
     };
-    let at = (setup.as_ref(), options.url.as_deref().unwrap_or("/"));
+    let at = (
+        setup.as_ref(),
+        options.url.as_deref().unwrap_or("/"),
+        &Value::Null,
+    );
     let log = options.log.as_ref();
     let ans = inertia::refused(ans, binding.page.is_some(), request, at, log);
-    inertia::server_render(ans, setup, log).await
-}
-
-/// A query or body its route's schema refused: on a page app, an Inertia form goes back with the
-/// message under `errors.<field>` (the field the schema names), as a failed run's does.
-async fn refused_input(
-    ans: HttpAnswer,
-    binding: &HttpBinding,
-    request: &HttpRequest,
-    options: &AnswerOptions,
-) -> HttpAnswer {
-    let Some(setup) = &options.inertia else {
-        return ans;
-    };
-    let message = ans.body["message"].as_str().unwrap_or_default();
-    let why = message
-        .strip_prefix("The body ")
-        .or_else(|| message.strip_prefix("The query string "))
-        .unwrap_or(message);
-    let field = why
-        .split_once(':')
-        .map(|(path, _)| path.trim())
-        .filter(|path| !path.is_empty() && !path.contains(' '))
-        .unwrap_or(CODE_INVALID_REQUEST);
-    let err = BlokError::new(
-        CODE_INVALID_REQUEST,
-        message,
-        &binding.workflow_id,
-        ErrorCategory::Validation,
-    )
-    .with_details(json!({ "field": field }));
-    let at = (setup.as_ref(), options.url.as_deref().unwrap_or("/"));
-    let log = options.log.as_ref();
-    let ans = inertia::failed(ans, &err, binding.page.is_some(), request, at, log);
     inertia::server_render(ans, setup, log).await
 }
 
@@ -445,9 +435,19 @@ pub(crate) fn respond(
         .unwrap_or_default();
     let share = take_http_object(&mut out, "share");
     let flash = take_http_object(&mut out, "flash");
+    let encrypt = take_http_bool(&mut out, "encryptHistory");
+    let clear = take_http_bool(&mut out, "clearHistory") == Some(true);
     let mut ans = unwrap_http_response(success, out);
-    if let (Some(flash), Some(setup)) = (flash, &options.inertia)
-        && let Some(line) = setup.flash_cookie(&json!({ "flash": flash }))
+    let leaves = redirect.is_some() || location.is_some();
+    let mut saved = Map::new();
+    if let Some(flash) = flash {
+        saved.insert("flash".to_owned(), Value::Object(flash));
+    }
+    if clear && leaves {
+        saved.insert("clearHistory".to_owned(), Value::Bool(true));
+    }
+    if let (false, Some(setup)) = (saved.is_empty(), &options.inertia)
+        && let Some(line) = setup.flash_cookie(&Value::Object(saved))
     {
         ans.headers.push(("Set-Cookie".to_owned(), line));
     }
@@ -474,7 +474,9 @@ pub(crate) fn respond(
     }
     let setup = options.inertia.clone().unwrap_or_default();
     let url = options.url.as_deref().unwrap_or("/");
-    let at = inertia::Visit::of(request, &component).with_shared(shared_keys);
+    let at = inertia::Visit::of(request, &component)
+        .with_shared(shared_keys)
+        .with_history(encrypt, clear);
     inertia::page(ans, &at, &rules, url, &setup, options.log.as_ref())
 }
 
@@ -488,6 +490,13 @@ fn take_http_object(out: &mut Value, key: &str) -> Option<Map<String, Value>> {
 /// The request's cookies by name.
 pub(crate) fn request_cookies(request: &HttpRequest) -> Map<String, Value> {
     parse_cookies_map(&request.headers)
+}
+
+fn take_http_bool(out: &mut Value, key: &str) -> Option<bool> {
+    out.get_mut("$http")?
+        .as_object_mut()?
+        .remove(key)?
+        .as_bool()
 }
 
 fn take_http_field(out: &mut Value, key: &str) -> Option<String> {
@@ -701,20 +710,8 @@ fn check_query(
     }
 }
 
-/// The request with its query string and body as the route's schemas accepted them, `None` when
-/// the route declares neither; the first refusal answers 400 `invalid_request`.
-fn check_request(
-    binding: &HttpBinding,
-    request: &HttpRequest,
-) -> Result<Option<HttpRequest>, HttpAnswer> {
-    let queried = check_query(binding, request)?;
-    let current = queried.as_ref().unwrap_or(request);
-    Ok(check_body(binding, current)?.or(queried))
-}
-
-/// The request with the body its route's schema accepted (defaults filled), `None` when the route
-/// has no schema; a body it refuses answers 400 `invalid_request` naming what is wrong. A request
-/// with no body is checked as `{}`, so a schema's `required` fields are reported.
+/// The request with its body checked against the route's `body` schema (form text typed, its
+/// defaults filled in); a body it refuses answers 422 with each field's problem in `fields`.
 fn check_body(
     binding: &HttpBinding,
     request: &HttpRequest,
@@ -722,19 +719,115 @@ fn check_body(
     let Some(schema) = &binding.body else {
         return Ok(None);
     };
-    let body = match &request.body {
+    // A request with no body is checked as `{}`, so the schema's `required` fields are reported.
+    let mut body = match &request.body {
         Value::Null => Value::Object(Map::new()),
         other => other.clone(),
     };
-    match blok_domain::validate_and_apply_defaults(schema, body) {
+    blok_domain::coerce_form_fields(&mut body, schema);
+    match blok_domain::validate_fields(schema, body) {
         Ok(body) => Ok(Some(HttpRequest {
             body,
             ..request.clone()
         })),
-        Err(why) => Err(HttpAnswer::json(
-            400,
-            json!({ "error": CODE_INVALID_REQUEST, "message": format!("The body {why}") }),
-        )),
+        Err(problems) => {
+            let fields: Map<String, Value> = problems
+                .iter()
+                .map(|(path, msg)| (path.clone(), json!(field_message(path, msg))))
+                .collect();
+            let all: Vec<String> = problems
+                .iter()
+                .map(|(path, msg)| field_message(path, msg))
+                .collect();
+            Err(HttpAnswer::json(
+                422,
+                json!({ "error": CODE_INVALID_REQUEST, "message": all.join(" "), "fields": fields }),
+            ))
+        }
+    }
+}
+
+/// A Precognition request (`Precognition: true`, Inertia's live form validation): the body is
+/// checked against the route's `body` schema and the workflow never runs. 204 with
+/// `Precognition-Success` when it passes, else 422 with `errors`, each field's problem, narrowed
+/// to `Precognition-Validate-Only` when the client names the fields it has touched.
+fn precognition(binding: &HttpBinding, request: &HttpRequest) -> HttpAnswer {
+    let only: Vec<&str> = header_first(&request.headers, "precognition-validate-only")
+        .map(|list| {
+            list.split(',')
+                .map(str::trim)
+                .filter(|f| !f.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut errors = match check_body(binding, request) {
+        Err(refused) => match refused.body.get("fields") {
+            Some(Value::Object(fields)) => fields.clone(),
+            _ => Map::new(),
+        },
+        Ok(_) => Map::new(),
+    };
+    if !only.is_empty() {
+        errors.retain(|field, _| only.iter().any(|o| *o == field));
+    }
+    let mut headers = vec![
+        ("Precognition".to_owned(), "true".to_owned()),
+        ("Vary".to_owned(), "Precognition".to_owned()),
+    ];
+    if errors.is_empty() {
+        headers.push(("Precognition-Success".to_owned(), "true".to_owned()));
+        return HttpAnswer {
+            status: 204,
+            headers,
+            body: Value::Null,
+            raw_body: Some(Vec::new()),
+        };
+    }
+    let message = errors
+        .values()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join(" ");
+    HttpAnswer {
+        status: 422,
+        headers,
+        body: json!({ "message": message, "errors": errors }),
+        raw_body: None,
+    }
+}
+
+/// `The email field is required.`, from a schema problem at `email`.
+fn field_message(path: &str, msg: &str) -> String {
+    let msg = form_wording(msg);
+    if path.is_empty() {
+        format!("The body {msg}.")
+    } else {
+        format!("The {path} field {msg}.")
+    }
+}
+
+/// A length rule as a form says it: an empty required field "is required".
+fn form_wording(msg: &str) -> String {
+    let count = |rest: &str| rest.parse::<usize>().ok();
+    if let Some(min) = msg.strip_prefix("must have length >= ").and_then(count) {
+        return if min <= 1 {
+            "is required".to_owned()
+        } else {
+            format!("must be at least {min} characters")
+        };
+    }
+    if let Some(max) = msg.strip_prefix("must have length <= ").and_then(count) {
+        return format!("must be at most {max} characters");
+    }
+    msg.to_owned()
+}
+
+/// A request refused before its run: an Inertia form goes back with each field's problem as
+/// `errors.<field>`, anything else gets the refusal.
+fn invalid_form(ans: HttpAnswer, request: &HttpRequest, options: &AnswerOptions) -> HttpAnswer {
+    match &options.inertia {
+        Some(setup) => inertia::refused_form(ans, request, setup),
+        None => ans,
     }
 }
 
@@ -919,7 +1012,7 @@ mod tests {
     }
 
     #[test]
-    fn a_body_its_schema_refuses_answers_400_naming_the_field() {
+    fn a_body_its_schema_refuses_answers_422_with_each_field() {
         let request = |body: Value| HttpRequest {
             method: "POST".to_owned(),
             body,
@@ -954,15 +1047,16 @@ mod tests {
             };
             assert_eq!(
                 (refused.status, &refused.body["error"]),
-                (400, &json!("invalid_request")),
+                (422, &json!("invalid_request")),
                 "{bad}"
             );
         }
         let Err(missing) = check_body(&route, &request(json!({}))) else {
             panic!("an empty body passed");
         };
-        assert!(
-            missing.body["message"].as_str().unwrap().contains("name"),
+        assert_eq!(
+            missing.body["fields"]["name"],
+            json!("The name field is required."),
             "{}",
             missing.body
         );

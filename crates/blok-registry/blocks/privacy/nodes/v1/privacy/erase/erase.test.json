@@ -1,0 +1,173 @@
+{
+  "node": "privacy/erase@1",
+  "generate": {
+    "type": "object",
+    "required": ["subject"],
+    "properties": {
+      "subject": { "type": "string", "enum": ["usr_1", "usr_2", "usr_9"] },
+      "reason": { "type": ["string", "null"], "maxLength": 500 },
+      "requestedBy": { "type": ["string", "null"], "maxLength": 200 }
+    },
+    "additionalProperties": false
+  },
+  "setup": [
+    { "sql": "DELETE FROM blok_privacy_map WHERE table_name <> 'blok_privacy_consents'", "params": [] },
+    { "sql": "INSERT INTO blok_privacy_map (table_name, subject_column, action) VALUES ('blok_privacy_consents', 'subject', 'delete') ON CONFLICT (table_name, subject_column) DO NOTHING", "params": [] },
+    { "sql": "UPDATE blok_privacy_map SET subject_key = 'subject', action = 'delete', anonymize_json = NULL, export_columns_json = NULL, position = 1000", "params": [] },
+    { "sql": "CREATE TABLE test_addresses (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, line TEXT NOT NULL)", "params": [] },
+    { "sql": "CREATE TABLE test_orders (id TEXT PRIMARY KEY, user_id TEXT, total INTEGER NOT NULL, ship_to TEXT)", "params": [] },
+    { "sql": "INSERT INTO blok_privacy_map (table_name, subject_column, action, position) VALUES ('test_addresses', 'user_id', 'delete', 10)", "params": [] },
+    { "sql": "INSERT INTO blok_privacy_map (table_name, subject_column, action, anonymize_json, position) VALUES ('test_orders', 'user_id', 'anonymize', '{\"user_id\":\"$pseudonym\",\"ship_to\":null}', 20)", "params": [] },
+    { "sql": "INSERT INTO test_addresses (id, user_id, line) VALUES ('a1', 'usr_1', 'Rua A, 1'), ('a2', 'usr_1', 'Rua B, 2'), ('a3', 'usr_2', 'Rua C, 3')", "params": [] },
+    { "sql": "INSERT INTO test_orders (id, user_id, total, ship_to) VALUES ('o1', 'usr_1', 1000, 'Rua A, 1'), ('o2', 'usr_1', 500, 'Rua B, 2'), ('o3', 'usr_2', 700, 'Rua C, 3')", "params": [] },
+    { "sql": "INSERT INTO blok_privacy_consents (id, subject, purpose, terms_version, granted, at) VALUES ('c1', 'usr_1', 'marketing', 'v1', 1, '2026-01-01T00:00:00.000Z'), ('c2', 'usr_2', 'marketing', 'v1', 1, '2026-01-01T00:00:00.000Z')", "params": [] }
+  ],
+  "cases": [
+    {
+      "name": "deletes and anonymizes the subject's rows as the map says and writes a receipt",
+      "input": { "subject": "usr_1", "reason": "request #1", "requestedBy": "dpo" },
+      "expect": {
+        "output": {
+          "subjectHash": "ac9852aff2e92a734c6c3f72ac9270f1d0661639b6080ee5e964182d0181a7a1",
+          "tables": [
+            { "table": "test_addresses", "column": "user_id", "action": "delete", "rows": 2 },
+            { "table": "test_orders", "column": "user_id", "action": "anonymize", "rows": 2 },
+            { "table": "blok_privacy_consents", "column": "subject", "action": "delete", "rows": 1 }
+          ],
+          "deleted": 3,
+          "anonymized": 2,
+          "retained": 0
+        },
+        "sql": [
+          { "sql": "SELECT id FROM test_addresses ORDER BY id", "rows": [ { "id": "a3" } ] },
+          { "sql": "SELECT COUNT(*) AS n, COUNT(DISTINCT user_id) AS aliases, SUM(total) AS total FROM test_orders WHERE user_id LIKE 'erased_%' AND ship_to IS NULL", "rows": [ { "n": 2, "aliases": 1, "total": 1500 } ] },
+          { "sql": "SELECT id, ship_to FROM test_orders WHERE user_id = 'usr_2'", "rows": [ { "id": "o3", "ship_to": "Rua C, 3" } ] },
+          { "sql": "SELECT subject FROM blok_privacy_consents", "rows": [ { "subject": "usr_2" } ] },
+          {
+            "sql": "SELECT kind, subject_hash, requested_by, reason FROM blok_privacy_requests",
+            "rows": [ { "kind": "erase", "subject_hash": "ac9852aff2e92a734c6c3f72ac9270f1d0661639b6080ee5e964182d0181a7a1", "requested_by": "dpo", "reason": "request #1" } ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "erasing again changes nothing and still writes a receipt",
+      "input": { "subject": "usr_1" },
+      "expect": {
+        "output": { "deleted": 0, "anonymized": 0, "retained": 0 },
+        "sql": [
+          { "sql": "SELECT COUNT(*) AS n FROM test_orders WHERE user_id LIKE 'erased_%'", "rows": [ { "n": 2 } ] },
+          { "sql": "SELECT COUNT(*) AS n FROM blok_privacy_requests", "rows": [ { "n": 2 } ] }
+        ]
+      }
+    },
+    {
+      "name": "a table the map keeps (legal hold) is counted and left as it is",
+      "setup": [ { "sql": "UPDATE blok_privacy_map SET action = 'keep' WHERE table_name = 'test_addresses'", "params": [] } ],
+      "input": { "subject": "usr_2" },
+      "expect": {
+        "output": {
+          "tables": [
+            { "table": "test_addresses", "action": "keep", "rows": 1 },
+            { "table": "test_orders", "action": "anonymize", "rows": 1 },
+            { "table": "blok_privacy_consents", "action": "delete", "rows": 1 }
+          ],
+          "deleted": 1,
+          "anonymized": 1,
+          "retained": 1
+        },
+        "sql": [ { "sql": "SELECT id FROM test_addresses WHERE user_id = 'usr_2'", "rows": [ { "id": "a3" } ] } ]
+      }
+    },
+    {
+      "name": "a table keyed by another identifier matches the one the step passes",
+      "setup": [
+        { "sql": "CREATE TABLE test_newsletter (email TEXT PRIMARY KEY, since TEXT)", "params": [] },
+        { "sql": "INSERT INTO test_newsletter (email, since) VALUES ('ana@example.com', '2026-01-01'), ('bia@example.com', '2026-02-01')", "params": [] },
+        { "sql": "INSERT INTO blok_privacy_map (table_name, subject_column, subject_key, action, position) VALUES ('test_newsletter', 'email', 'email', 'delete', 30)", "params": [] }
+      ],
+      "input": { "subject": "usr_3", "identifiers": { "email": "ana@example.com" } },
+      "expect": {
+        "output": { "deleted": 1 },
+        "sql": [ { "sql": "SELECT email FROM test_newsletter", "rows": [ { "email": "bia@example.com" } ] } ]
+      }
+    },
+    {
+      "name": "without that identifier it is missing_identifier and changes nothing",
+      "input": { "subject": "usr_3" },
+      "expect": {
+        "error": "missing_identifier",
+        "sql": [ { "sql": "SELECT COUNT(*) AS n FROM blok_privacy_requests", "rows": [ { "n": 4 } ] } ]
+      }
+    },
+    {
+      "name": "an anonymize that leaves the subject column is map_invalid",
+      "setup": [
+        { "sql": "DELETE FROM blok_privacy_map WHERE table_name = 'test_newsletter'", "params": [] },
+        { "sql": "UPDATE blok_privacy_map SET anonymize_json = '{\"ship_to\":null}' WHERE table_name = 'test_orders'", "params": [] },
+        { "sql": "INSERT INTO test_orders (id, user_id, total, ship_to) VALUES ('o4', 'usr_4', 10, 'Rua D, 4')", "params": [] }
+      ],
+      "input": { "subject": "usr_4" },
+      "expect": {
+        "error": "map_invalid",
+        "sql": [
+          { "sql": "SELECT ship_to FROM test_orders WHERE id = 'o4'", "rows": [ { "ship_to": "Rua D, 4" } ] },
+          { "sql": "SELECT COUNT(*) AS n FROM blok_privacy_requests", "rows": [ { "n": 4 } ] }
+        ]
+      }
+    },
+    {
+      "name": "a table name that is not a plain identifier is map_invalid and never reaches SQL",
+      "setup": [
+        { "sql": "UPDATE blok_privacy_map SET anonymize_json = '{\"user_id\":null,\"ship_to\":null}' WHERE table_name = 'test_orders'", "params": [] },
+        { "sql": "INSERT INTO blok_privacy_map (table_name, subject_column, action) VALUES ('test_orders\"; DROP TABLE test_orders; --', 'user_id', 'delete')", "params": [] }
+      ],
+      "input": { "subject": "usr_4" },
+      "expect": {
+        "error": "map_invalid",
+        "sql": [ { "sql": "SELECT COUNT(*) AS n FROM test_orders", "rows": [ { "n": 4 } ] } ]
+      }
+    },
+    {
+      "name": "a table the database does not have is map_invalid",
+      "setup": [
+        { "sql": "DELETE FROM blok_privacy_map WHERE table_name LIKE 'test_orders\"%'", "params": [] },
+        { "sql": "INSERT INTO blok_privacy_map (table_name, subject_column, action) VALUES ('test_ghosts', 'user_id', 'delete')", "params": [] }
+      ],
+      "input": { "subject": "usr_4" },
+      "expect": {
+        "error": "map_invalid",
+        "sql": [ { "sql": "SELECT user_id FROM test_orders WHERE id = 'o4'", "rows": [ { "user_id": "usr_4" } ] } ]
+      }
+    },
+    {
+      "name": "the audit trail is never erased by the map",
+      "setup": [
+        { "sql": "DELETE FROM blok_privacy_map WHERE table_name = 'test_ghosts'", "params": [] },
+        { "sql": "INSERT INTO blok_privacy_map (table_name, subject_column, action) VALUES ('blok_audit_events', 'actor', 'delete')", "params": [] }
+      ],
+      "input": { "subject": "usr_4" },
+      "expect": { "error": "map_invalid" }
+    },
+    {
+      "name": "rows that keep changing during the erasure roll it back as erase_conflict",
+      "setup": [
+        { "sql": "DELETE FROM blok_privacy_map WHERE table_name = 'blok_audit_events'", "params": [] },
+        { "sql": "CREATE TRIGGER test_test_race BEFORE INSERT ON blok_privacy_requests WHEN NEW.reason = 'race' BEGIN INSERT INTO test_orders (id, user_id, total) VALUES (lower(hex(randomblob(8))), 'usr_4', 1); END", "params": [] }
+      ],
+      "input": { "subject": "usr_4", "reason": "race" },
+      "expect": {
+        "error": "erase_conflict",
+        "sql": [
+          { "sql": "SELECT id, user_id, ship_to FROM test_orders WHERE user_id = 'usr_4'", "rows": [ { "id": "o4", "user_id": "usr_4", "ship_to": "Rua D, 4" } ] },
+          { "sql": "SELECT COUNT(*) AS n FROM blok_privacy_requests", "rows": [ { "n": 4 } ] }
+        ]
+      }
+    },
+    {
+      "name": "a blank subject is invalid_input",
+      "input": { "subject": "   " },
+      "expect": { "error": "invalid_input" }
+    }
+  ]
+}

@@ -183,22 +183,69 @@ without relocking fails `blokctl check`.
 3. Should `blokctl check` refuse packages whose license is not on an allow-list (as `cargo-deny`
    does for BLOK itself), or only report them in `doctor`?
 
+## Implementation notes: shared core (BLOK-156)
+
+- `crates/blok-triggers/src/polyglot/deps/mod.rs` holds the `DepsBackend` trait each language
+  implements and `backend(lang)`, its registry. `uses_of` reads `uses.packages` from the contract
+  beside each handler (so a build sees a contract edit), `wanted` merges them per language and
+  refuses one package at two versions, naming both nodes.
+- `locks/<slug>/` holds the tool's own lock files plus `packages.json`, the packages that lock was
+  resolved for. A lock is fresh when `packages.json` equals the contracts' packages and every lock
+  file is there (Java and Kotlin share `locks/jvm/`, so for them a superset is fresh).
+  `blokctl check` reports any other state, and a leftover `locks/<slug>/` with no packages.
+- `blokctl deps lock` resolves in `.blok/deps/<slug>/`, never in the build directory a running
+  worker uses. `Job::ensure` (compiled languages) asks `deps::Plan::for_build` first: no packages,
+  no change; otherwise the stale-lock check (relock under `blokctl dev`, `deps_not_locked`
+  elsewhere), the lock digest mixed into the build fingerprint, then after writing the tree:
+  `write_manifest`, the lock files copied over it (the lock wins), `install_frozen`, and every
+  build step run with the backend's `cache_env`. A language with no build step calls
+  `Plan::for_build`/`apply` itself.
+- Dev hot reload: a language's generation also keeps the contracts' `uses.packages`, so a contract
+  edit that changes them rebuilds (and relocks) that language only.
+- `deploy init`: each compiled language's build stage runs `ENV BLOK_DEPS_CACHE=/root/.cache/blok/deps`,
+  `COPY blok.json locks* /app/locks/` (always valid; `blok.json` is removed again) and, when
+  `locks/<slug>/` exists, the backend's `docker_install`, all before `COPY . .`.
+- `blokctl deps add` without a version asks the backend's `latest` (a default trait method that
+  answers "give the version" until a language implements it).
+- `scripts/deploy-image-e2e`: `handlers/<lang>.packages.json` goes into that node's
+  `uses.packages`, the script runs `blokctl deps lock`, and `handlers/<lang>.expect` is the
+  `package` value the route must answer.
+
+## Implementation notes: Go
+
+- Names are module paths (a dot in the first element), versions exact (`1.6.0` or `v1.6.0`).
+- The generated `go.mod` requires each module at its version; `deps lock` writes the whole Go
+  worker tree, runs `go mod tidy` and refuses a module the handlers import that no contract
+  declares. The lock is the tidied `go.mod` and `go.sum`; builds run `go mod download` and then
+  `go build` (read-only module mode), with `GOMODCACHE=~/.cache/blok/deps/go`.
+
+## Implementation notes: Rust
+
+- Names are crate names; the version is a Cargo requirement, optionally followed by
+  `features=a,b`. `serde` and `serde_json` are always there for the shim; declaring them adds
+  features or changes the requirement.
+- The lock is the generated `Cargo.toml` and `Cargo.lock` (`cargo generate-lockfile`); builds run
+  `cargo fetch --locked`, with `CARGO_HOME=~/.cache/blok/deps/rust` (a registry configured in
+  `~/.cargo/config.toml` is not read there; set it in the cache's own `config.toml`).
+
 ## Implementation notes: Elixir (BLOK-160)
 
-- `crates/blok-triggers/src/polyglot/deps/elixir.rs`: Hex names (`jason`, `phoenix_html`), Mix
-  requirements (`~> 1.4`, `1.4.5`, `>= 1.0.0 and < 2.0.0`, `or`), lock file `mix.lock`.
-- `.blok/build/elixir/` holds `deps.json` (the merged packages, sorted), `mix.lock`, `archives/`
-  (`MIX_ARCHIVES`: Hex itself, which `Mix.install` needs to load a locked Hex dependency even
-  offline) and `mix/` (`MIX_INSTALL_DIR`). `MIX_HOME` and `HEX_HOME` point at
-  `~/.cache/blok/deps/elixir/{mix,hex}`. The fingerprint covers `deps.json`, `mix.lock` and the
-  worker shim; handler edits never reinstall.
-- One shim does every Mix step (`--blok-resolve`, `--blok-install`, `--blok-deps <dir>` before
-  the handler paths), so the build and the worker compute the same `Mix.install` id and the worker
-  finds the build's install. The pool's workers only read it.
-- The lock comes from `locks/elixir/mix.lock`, else from a previous build in the build dir (an
-  image's prebuilt worker), else a fresh resolution that is also written to `locks/elixir/`.
-- `Mix.install` keys an install by Elixir and ERTS version, so the image's `build-elixir` stage
-  runs on the final image's own base (`debian:trixie-slim` + Debian's `elixir`). Packages with C
+- Names are Hex names (`jason`, `phoenix_html`), versions Mix requirements (`~> 1.4`, `1.4.5`,
+  `>= 1.0.0 and < 2.0.0`, `or`). The lock is `mix.lock`.
+- `deps lock` writes `deps.json` (the merged packages, sorted) in `.blok/deps/elixir/` and runs the
+  worker shim with `--blok-resolve`, which calls `Mix.install` there and copies the `mix.lock` it
+  wrote. `MIX_HOME` and `HEX_HOME` point at `~/.cache/blok/deps/elixir/{mix,hex}`.
+- Elixir has no build step, so the worker launch calls `Plan::for_build`/`apply` itself:
+  `.blok/build/elixir/` gets `deps.json`, the locked `mix.lock`, `archives/` (`MIX_ARCHIVES`: Hex
+  itself, which `Mix.install` needs to load a locked Hex dependency even offline) and `mix/`
+  (`MIX_INSTALL_DIR`), installed by the shim's `--blok-install`. The fingerprint covers the lock
+  digest and the shim; handler edits never reinstall. `Mix.install` keys an install by the package
+  list, not the lock, so a new lock wipes `mix/` first.
+- One shim does every Mix step, so the build and the worker (`--blok-deps <dir>` before the
+  handler paths) compute the same `Mix.install` id and the worker finds the build's install.
+- `Mix.install` also keys an install by Elixir and ERTS version, so the image's `build-elixir`
+  stage runs on the final image's own base (`debian:trixie-slim` + Debian's `elixir`); its
+  `docker_install` is empty (`true`) and the stage's `blokctl build` installs. Packages with C
   NIFs would also need `build-essential` in that stage; not added yet.
 - With no package declared nothing is written under `.blok/build/elixir/` and the worker's
   command line is unchanged; `blokctl build --out` exports Elixir only when it has a build

@@ -1,11 +1,14 @@
-//! ADR 0042, Elixir: a handler that declares a Hex package (`jason`) in its contract runs on the
-//! persistent worker, which loads the package with `Mix.install` from the lock; the lock is
-//! written to `locks/elixir/mix.lock`, a second prepare reuses the install, and a copy of the
-//! build dir (what `blokctl build --out` ships) starts with no network.
+//! ADR 0042, Elixir: a handler that declares a Hex package (`jason`) in its contract is refused
+//! until `deps::lock` writes `locks/elixir/mix.lock`, then runs on the persistent worker, which
+//! loads the package with `Mix.install` from that lock; a second prepare reuses the install, the
+//! installed build starts with no network, and a contract edited without relocking is refused.
 //!
 //! Runs with `BLOK_POLYGLOT_E2E=1` (it downloads from hex.pm) and Elixir installed; a skip prints
 //! `skip elixir`, and `BLOK_POLYGLOT_REQUIRE=elixir` (or `all`) turns it into a failure.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+#[path = "support/deps.rs"]
+mod support;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -13,6 +16,7 @@ use std::time::Instant;
 
 use blok_domain::{JsonSchema, NodeContract};
 use blok_engine::{NodeContext, NoopLogger};
+use blok_triggers::polyglot::deps;
 use blok_triggers::{
     PersistentLocalWorker, PolyHandler, PolyLang, WorkerLaunch, discover_poly_handler,
     polyglot_required, prepare_poly_workers,
@@ -25,6 +29,11 @@ const HANDLER: &str = r#"defmodule Demo.Encode do
   def execute(input, _ctx) do
     %{"json" => Jason.encode!(%{"name" => input["name"]}), "jason" => to_string(Application.spec(:jason, :vsn))}
   end
+end
+"#;
+
+const GREET: &str = r#"defmodule Demo.Greet do
+  def execute(input, _ctx), do: %{"id" => Jason.encode!(%{"name" => input["name"]})}
 end
 "#;
 
@@ -92,12 +101,41 @@ async fn call(launch: Arc<WorkerLaunch>, handler: &PolyHandler) -> serde_json::V
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_elixir_handler_uses_jason_from_its_contract() {
+async fn an_elixir_handler_uses_a_locked_hex_package() {
+    support::prove(support::Case {
+        lang: PolyLang::Elixir,
+        file: "greet.ex",
+        source: GREET,
+        probe: ("elixir", "--version"),
+        package: ("jason", "~> 1.4", "~> 1.3"),
+        lock_files: &["mix.lock"],
+        input: "blok.dev",
+        expected: r#"{"name":"blok.dev"}"#,
+    })
+    .await;
+}
+
+/// `blokctl deps lock`, as the CLI runs it.
+async fn lock(dir: &Path, handler: &PolyHandler) {
+    let handlers = std::slice::from_ref(handler);
+    let uses = deps::uses_of(handlers).unwrap();
+    let wanted = deps::wanted(handlers, &uses)
+        .unwrap()
+        .remove(&PolyLang::Elixir)
+        .unwrap();
+    deps::lock(dir, PolyLang::Elixir, &[handler], &wanted)
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_installed_elixir_build_is_reused_and_starts_offline() {
     if !ready() {
         return;
     }
     let contract = r#"{ "uses": { "packages": { "jason": "~> 1.4" } } }"#;
     let (dir, handler) = project("jason", contract, HANDLER);
+    lock(&dir, &handler).await;
     let first = launch(&dir, &handler).await;
     assert!(
         first.args.iter().any(|a| a == "--blok-deps"),

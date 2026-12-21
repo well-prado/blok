@@ -61,6 +61,11 @@ BLOK_POLYGLOT_E2E=1 cargo test $OFFLINE_FLAG -p blok-triggers --test polyglot_e2
 BLOK_POLYGLOT_E2E=1 cargo test $OFFLINE_FLAG -p blok-triggers --test polyglot_types -- --nocapture --test-threads=2 2>&1 \
   | { grep -E "^(test |skip |test result|thread .* panicked)" || true; }
 
+# Third-party packages (ADR 0042): each language's polyglot_deps_<lang> test.
+CARGO_NET_OFFLINE="$([[ -n "$OFFLINE_FLAG" ]] && echo true || echo false)" \
+BLOK_POLYGLOT_E2E=1 cargo test $OFFLINE_FLAG -p blok-triggers --test 'polyglot_deps_*' -- --nocapture --test-threads=2 2>&1 \
+  | { grep -E "^(test |skip |test result|thread .* panicked)" || true; }
+
 echo "==> [7/8] Running live PostgreSQL conformance, crash-replay & serve replicas (if Postgres installed)"
 if command -v initdb >/dev/null 2>&1 && command -v pg_ctl >/dev/null 2>&1; then
   PGDATA="$(mktemp -d /tmp/blok-ci-pg.XXXXXX)"

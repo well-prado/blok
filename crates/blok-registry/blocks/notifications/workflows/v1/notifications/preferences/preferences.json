@@ -1,0 +1,27 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "NotificationsPreferences",
+  "description": "The signed-in caller's notification preferences ({{ADAPTER}}): the choices they made and, for every type (\"*\" and each type they chose), what each channel resolves to and why (user, default, builtin). PUT /notifications/preferences with `types` answers other types too.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/notifications/preferences",
+      "auth": {
+        "mode": "required"
+      },
+      "errors": {
+        "invalid_input": 400
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "preferences",
+      "node": "notifications/preferences@1",
+      "inputs": {
+        "userId": "${auth.subject}"
+      }
+    }
+  ]
+}

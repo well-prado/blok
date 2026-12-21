@@ -1016,12 +1016,13 @@ async fn a_form_its_body_schema_refuses_goes_back_with_the_error_under_the_field
     let ans = call(&page_route(), &next, Some(setup)).await;
     let errors = &ans.body["props"]["errors"];
     assert!(errors["title"].as_str().is_some(), "{errors}");
-    // Without Inertia, the JSON 400 naming the field.
+    // Without Inertia, the JSON 422 with the field's error.
     let ans = call(&form, &req, None).await;
     assert_eq!(
         (ans.status, &ans.body["error"]),
-        (400, &json!("invalid_request"))
+        (422, &json!("invalid_request"))
     );
+    assert!(ans.body["fields"]["title"].is_string(), "{}", ans.body);
 }
 
 #[test]
@@ -1043,4 +1044,233 @@ fn a_null_guard_on_a_form_field_does_not_type_it_as_null() {
         .workflow("workflows/signup@1", wf)
         .build();
     assert!(built.is_ok(), "{:?}", built.err());
+}
+
+#[tokio::test]
+async fn the_error_page_gets_the_shared_props_too() {
+    let share = BTreeMap::from([
+        ("app".to_owned(), "${env.BLOK_PUBLIC_APP}".to_owned()),
+        ("path".to_owned(), "${request.headers.x-path}".to_owned()),
+        ("user".to_owned(), "${auth.subject}".to_owned()),
+    ]);
+    let env = serde_json::Map::from_iter([("BLOK_PUBLIC_APP".to_owned(), json!("Loja"))]);
+    let setup = Inertia::default()
+        .with_error_page(Some("Errors/Show".to_owned()))
+        .unwrap()
+        .with_share(share, env);
+    let page = failing("GET", &json!({ "page": "Orders/Show" }));
+    let sent = [("x-inertia", "true"), ("x-path", "/orders/7")];
+    let ans = call(&page, &request("GET", &sent, "gone"), Some(setup.clone())).await;
+    assert_eq!(ans.status, 404);
+    let props = &ans.body["props"];
+    assert_eq!(
+        (&props["app"], &props["path"]),
+        (&json!("Loja"), &json!("/orders/7"))
+    );
+    assert!(props.get("user").is_none(), "no one is signed in: {props}");
+    assert_eq!(ans.body["sharedProps"], json!(["app", "path"]));
+    // A path no route serves renders the same page with 404.
+    let req = request("GET", &[("x-inertia", "true")], "");
+    let ans = blok_http::inertia::not_found(&setup, &req, "/nope", &blok_engine::NoopLogger)
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            ans.status,
+            &ans.body["component"],
+            &ans.body["props"]["app"]
+        ),
+        (404, &json!("Errors/Show"), &json!("Loja"))
+    );
+    assert!(
+        blok_http::inertia::not_found(&Inertia::default(), &req, "/", &blok_engine::NoopLogger)
+            .await
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn a_deferred_prop_that_fails_is_rescued_and_the_page_stays() {
+    let page = route_of(json!({
+        "name": "orders-show", "version": "1.0.0",
+        "trigger": { "http": { "method": "GET", "path": "/orders/:id",
+            "errors": { "stats_down": 503 } } },
+        "steps": [
+            { "fail": "stats_down", "if": "${request.wants.stats} == true" },
+            { "name": "props", "node": "data/map@1", "inputs": { "ok": true } }
+        ],
+        "result": "${props}",
+        "response": { "page": "Orders/Show", "props": { "deferred": { "default": ["stats"] } } }
+    }));
+    let setup = || Some(Inertia::default());
+    let full = call(
+        &page,
+        &request("GET", &[("x-inertia", "true")], ""),
+        setup(),
+    )
+    .await;
+    assert_eq!(full.status, 200, "{}", full.body);
+    let reload = [
+        ("x-inertia", "true"),
+        ("x-inertia-partial-component", "Orders/Show"),
+        ("x-inertia-partial-data", "stats"),
+    ];
+    let ans = call(&page, &request("GET", &reload, ""), setup()).await;
+    assert_eq!(ans.status, 200, "{}", ans.body);
+    assert_eq!(ans.body["rescuedProps"], json!(["stats"]));
+    assert_eq!(ans.body["props"], json!({ "errors": {} }));
+    // A reload that also asks for a prop the page always has still fails.
+    let mixed = [
+        ("x-inertia", "true"),
+        ("x-inertia-partial-component", "Orders/Show"),
+        ("x-inertia-partial-data", "stats,ok"),
+    ];
+    let ans = call(&page, &request("GET", &mixed, ""), setup()).await;
+    assert_eq!(ans.status, 503, "{}", ans.body);
+}
+
+#[tokio::test]
+async fn history_is_encrypted_by_the_app_and_cleared_after_a_logout() {
+    let encrypted = || {
+        Inertia::default()
+            .with_secret(b"s3cret")
+            .with_encrypt_history(true)
+    };
+    let inertia = request("GET", &[("x-inertia", "true")], "");
+    let ans = call(&page_route(), &inertia, Some(encrypted())).await;
+    assert_eq!(ans.body["encryptHistory"], true);
+    assert!(ans.body.get("clearHistory").is_none(), "{}", ans.body);
+    let public = route(
+        "GET",
+        &json!({ "page": "Orders/Show", "encryptHistory": false }),
+    );
+    let ans = call(&public, &inertia, Some(encrypted())).await;
+    assert!(
+        ans.body.get("encryptHistory").is_none(),
+        "the route wins: {}",
+        ans.body
+    );
+    // A logout clears the history on the page it sends the browser to.
+    let logout = route("POST", &json!({ "redirect": "/", "clearHistory": true }));
+    let ans = call(&logout, &request("POST", &[], ""), Some(encrypted())).await;
+    let next = request(
+        "GET",
+        &[("x-inertia", "true"), ("cookie", &set_cookie(&ans))],
+        "",
+    );
+    let ans = call(&page_route(), &next, Some(encrypted())).await;
+    assert_eq!(ans.body["clearHistory"], true);
+    let here = route(
+        "GET",
+        &json!({ "page": "Orders/Show", "clearHistory": true }),
+    );
+    let ans = call(&here, &inertia, None).await;
+    assert_eq!(ans.body["clearHistory"], true);
+}
+
+fn signup_form() -> Route {
+    route_of(json!({
+        "name": "orders-show", "version": "1.0.0",
+        "trigger": { "http": { "method": "POST", "path": "/orders/:id", "body": {
+            "type": "object",
+            "required": ["email", "name"],
+            "properties": {
+                "email": { "type": "string", "pattern": "^[^@ ]+@[^@ ]+$" },
+                "name": { "type": "string", "minLength": 1 },
+                "age": { "type": "integer", "minimum": 18 }
+            }
+        } } },
+        "steps": [{ "name": "props", "node": "data/map@1",
+            "inputs": { "age": "${request.body.age}" } }],
+        "result": "${props}",
+        "response": { "redirect": "/orders/7" }
+    }))
+}
+
+#[tokio::test]
+async fn a_body_schema_refuses_a_form_with_an_error_under_each_field() {
+    let mut req = request("POST", &[], "");
+    req.body = json!({ "email": "nope", "name": "", "age": "16" });
+    let ans = call(&signup_form(), &req, None).await;
+    assert_eq!(
+        (ans.status, &ans.body["error"]),
+        (422, &json!("invalid_request"))
+    );
+    assert_eq!(
+        ans.body["fields"],
+        json!({
+            "age": "The age field must be >= 18.",
+            "email": "The email field must match pattern ^[^@ ]+@[^@ ]+$.",
+            "name": "The name field is required."
+        })
+    );
+    // An Inertia form goes back with them.
+    let setup = Inertia::default().with_secret(b"s3cret");
+    let mut req = request("POST", &[("x-inertia", "true"), ("referer", "/signup")], "");
+    req.body = json!({ "email": "a@b.co" });
+    let ans = call(&signup_form(), &req, Some(setup.clone())).await;
+    assert_eq!(
+        (ans.status, header(&ans, "location")),
+        (302, Some("/signup"))
+    );
+    let next = request(
+        "GET",
+        &[("x-inertia", "true"), ("cookie", &set_cookie(&ans))],
+        "",
+    );
+    let ans = call(&page_route(), &next, Some(setup)).await;
+    assert_eq!(
+        ans.body["props"]["errors"],
+        json!({ "name": "The name field is required." })
+    );
+    // Form text is typed, and an empty input for a number is left out.
+    let mut req = request("POST", &[], "");
+    req.body = json!({ "email": "a@b.co", "name": "Ana", "age": "" });
+    let ans = call(&signup_form(), &req, None).await;
+    assert_eq!(ans.status, 302, "{}", ans.body);
+    let mut req = request("POST", &[], "");
+    req.body = json!({ "email": "a@b.co", "name": "Ana", "age": "20" });
+    let ans = call(&signup_form(), &req, None).await;
+    assert_eq!(ans.status, 302, "{}", ans.body);
+}
+
+#[tokio::test]
+async fn precognition_checks_the_body_without_running_the_workflow() {
+    let pre = |only: &str| {
+        let mut headers = vec![("precognition", "true")];
+        if !only.is_empty() {
+            headers.push(("precognition-validate-only", only));
+        }
+        let mut req = request("POST", &headers, "");
+        req.body = json!({ "email": "nope" });
+        req
+    };
+    let ans = call(&signup_form(), &pre(""), None).await;
+    assert_eq!(ans.status, 422);
+    assert_eq!(header(&ans, "precognition"), Some("true"));
+    assert_eq!(header(&ans, "vary"), Some("Precognition"));
+    assert_eq!(
+        ans.body["errors"],
+        json!({
+            "email": "The email field must match pattern ^[^@ ]+@[^@ ]+$.",
+            "name": "The name field is required."
+        })
+    );
+    let ans = call(&signup_form(), &pre("name"), None).await;
+    assert_eq!(
+        ans.body["errors"],
+        json!({ "name": "The name field is required." })
+    );
+    let mut ok = pre("");
+    ok.body = json!({ "email": "a@b.co", "name": "Ana" });
+    let ans = call(&signup_form(), &ok, None).await;
+    assert_eq!(
+        (
+            ans.status,
+            header(&ans, "precognition-success"),
+            header(&ans, "location")
+        ),
+        (204, Some("true"), None),
+        "the workflow (a redirect) never ran"
+    );
 }

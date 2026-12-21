@@ -1,7 +1,7 @@
 defmodule E2e.Probe do
   def execute(input, ctx) do
     [row] = ctx["sql"].("SELECT CAST($1 AS TEXT) AS lang, version() AS db", [input["lang"]])["rows"]
-    # Jason is a Hex package the contract declares (ADR 0042): the round trip proves it loads.
-    row |> Jason.encode!() |> Jason.decode!() |> Map.take(["lang", "db"])
+    # Jason is a Hex package from locks/elixir (ADR 0042).
+    %{"lang" => row["lang"], "db" => row["db"], "package" => Jason.encode!(%{"blok" => 3})}
   end
 end

@@ -1,0 +1,22 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "BillingCheckout",
+  "description": "Records an invoice using the {{ADAPTER}} billing block.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/billing/checkout",
+      "status": 201,
+      "auth": { "mode": "required" },
+      "errors": { "invalid_input": 400 }
+    }
+  },
+  "steps": [
+    {
+      "name": "invoice",
+      "node": "billing/record-invoice@1",
+      "inputs": { "amount": "${request.body.amount}", "currency": "USD" }
+    }
+  ]
+}

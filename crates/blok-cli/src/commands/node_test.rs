@@ -31,7 +31,7 @@ use std::time::Instant;
 
 use blok_domain::{BlokError, ErrorCategory, NodeContract};
 use blok_engine::{CallOptions, EngineBuilder, MemorySecretStore, SqlGateway, SqlStatement};
-use blok_store_sql::SqlStore;
+use blok_store_sql::{ScratchDatabase, SqlStore};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -163,6 +163,7 @@ pub async fn cmd_test(
     filters: &[String],
     as_json: bool,
     properties: Option<PropertyRun>,
+    database: Option<&str>,
 ) -> Result<String, BlokError> {
     let project = BlokProjectConfig::load(project_dir)?;
     let loaded = load_project_units(project_dir)?;
@@ -195,6 +196,12 @@ pub async fn cmd_test(
         }
     }
     let workers = SharedWorkers::default();
+    let site = BenchSite {
+        dir: project_dir,
+        project: &project,
+        workers: &workers,
+        database,
+    };
     for (id, test_path, shown) in targets {
         let file = match &test_path {
             Some(path) => read_test_file(path)?,
@@ -204,7 +211,7 @@ pub async fn cmd_test(
             let migrate = loaded.contracts.get(&id).is_none_or(touches_database)
                 || !file.setup.is_empty()
                 || file.cases.iter().any(|case| !case.setup.is_empty());
-            run_test_file(project_dir, &project, &workers, &id, &file, shown, migrate).await
+            run_test_file(&site, &id, &file, shown, migrate).await
         } else {
             FileReport {
                 path: shown,
@@ -215,7 +222,7 @@ pub async fn cmd_test(
         if let (Some(run), Some(contract)) = (properties, loaded.contracts.get(&id))
             && !contract.properties.is_empty()
         {
-            let checked = run_properties(project_dir, &project, &workers, contract, &file, run);
+            let checked = run_properties(&site, contract, &file, run);
             file_report.cases.extend(checked.await);
         }
         report.add(file_report);
@@ -235,26 +242,16 @@ fn touches_database(contract: &NodeContract) -> bool {
 }
 
 async fn run_properties(
-    project_dir: &Path,
-    project: &BlokProjectConfig,
-    workers: &SharedWorkers,
+    site: &BenchSite<'_>,
     contract: &NodeContract,
     file: &NodeTestFile,
     run: PropertyRun,
 ) -> Vec<CaseReport> {
     let started = Instant::now();
-    match TestBench::start(
-        project_dir,
-        project,
-        workers,
-        file,
-        touches_database(contract),
-    )
-    .await
-    {
+    match TestBench::start(site, file, touches_database(contract)).await {
         Ok(bench) => {
             let reports = check_properties(&bench, contract, file, run).await;
-            bench.close();
+            bench.close().await;
             reports
         }
         Err(err) => vec![failed_start(
@@ -283,6 +280,12 @@ pub async fn cmd_test_builtin(filters: &[String], as_json: bool) -> Result<Strin
 async fn run_builtin_files(scratch: &Path, filters: &[String]) -> Result<TestReport, BlokError> {
     let project = BlokProjectConfig::load(scratch)?;
     let workers = SharedWorkers::default();
+    let site = BenchSite {
+        dir: scratch,
+        project: &project,
+        workers: &workers,
+        database: None,
+    };
     let mut report = TestReport::default();
     for (name, raw) in blok_engine::system_node_tests() {
         let shown = format!("builtin:{name}");
@@ -291,8 +294,7 @@ async fn run_builtin_files(scratch: &Path, filters: &[String]) -> Result<TestRep
             continue;
         };
         if filters.is_empty() || filters.iter().any(|f| node.contains(f) || name.contains(f)) {
-            let file_report =
-                run_test_file(scratch, &project, &workers, &node, &file, shown, true).await;
+            let file_report = run_test_file(&site, &node, &file, shown, true).await;
             report.add(file_report);
         }
     }
@@ -404,9 +406,7 @@ fn display_path(project_dir: &Path, path: &Path) -> String {
 
 /// Runs one file on a fresh engine and database; a file that cannot start fails as one case.
 pub(crate) async fn run_test_file(
-    project_dir: &Path,
-    project: &BlokProjectConfig,
-    workers: &SharedWorkers,
+    site: &BenchSite<'_>,
     contract_id: &str,
     file: &NodeTestFile,
     path: String,
@@ -414,17 +414,17 @@ pub(crate) async fn run_test_file(
 ) -> FileReport {
     let node = file.node.clone().unwrap_or_else(|| contract_id.to_owned());
     let started = Instant::now();
-    let cases = match TestBench::start(project_dir, project, workers, file, migrate).await {
+    let cases = match TestBench::start(site, file, migrate).await {
         Ok(bench) if node == contract_id => {
             let mut cases = Vec::new();
             for (index, case) in file.cases.iter().enumerate() {
                 cases.push(bench.run_case(&node, file, index, case).await);
             }
-            bench.close();
+            bench.close().await;
             cases
         }
         Ok(bench) => {
-            bench.close();
+            bench.close().await;
             vec![failed_start(
                 started,
                 format!("the file names {node}, but the contract beside it is {contract_id}"),
@@ -449,51 +449,97 @@ fn failed_start(started: Instant, message: String) -> CaseReport {
     }
 }
 
+/// Where test benches run: the project, its shared workers and, with `--db`, the Postgres
+/// server each bench gets a fresh database on (else each gets a fresh SQLite file).
+pub(crate) struct BenchSite<'a> {
+    pub(crate) dir: &'a Path,
+    pub(crate) project: &'a BlokProjectConfig,
+    pub(crate) workers: &'a SharedWorkers,
+    pub(crate) database: Option<&'a str>,
+}
+
+/// A bench's own database: a SQLite file, or a scratch Postgres database.
+enum BenchDb {
+    Sqlite(PathBuf),
+    Postgres(ScratchDatabase),
+}
+
 /// One file's engine and its throwaway database.
 pub(crate) struct TestBench {
     engine: blok_engine::Engine,
     database: Arc<SqlStore>,
-    db_path: PathBuf,
+    db: BenchDb,
 }
 
 static NEXT_DB: AtomicU64 = AtomicU64::new(0);
 
 impl TestBench {
     pub(crate) async fn start(
-        project_dir: &Path,
-        project: &BlokProjectConfig,
-        workers: &SharedWorkers,
+        site: &BenchSite<'_>,
         file: &NodeTestFile,
         migrate: bool,
     ) -> Result<Self, BlokError> {
-        let db_path = std::env::temp_dir().join(format!(
-            "blok-test-{}-{}.sqlite",
+        let (db, dsn) = Self::fresh_database(site.database).await?;
+        let database = match SqlStore::connect(&dsn).await {
+            Ok(store) => Arc::new(store),
+            Err(err) => {
+                discard(db).await;
+                return Err(err);
+            }
+        };
+        let bench = Self::assemble(site, file, migrate, &database).await;
+        match bench {
+            Ok(engine) => Ok(Self {
+                engine,
+                database,
+                db,
+            }),
+            Err(err) => {
+                drop(database);
+                discard(db).await;
+                Err(err)
+            }
+        }
+    }
+
+    async fn fresh_database(server: Option<&str>) -> Result<(BenchDb, String), BlokError> {
+        let name = format!(
+            "blok_test_{}_{}",
             std::process::id(),
             NEXT_DB.fetch_add(1, Ordering::Relaxed)
-        ));
+        );
+        if let Some(server) = server {
+            let scratch = ScratchDatabase::create(server, &name).await?;
+            let url = scratch.url().to_owned();
+            return Ok((BenchDb::Postgres(scratch), url));
+        }
+        let db_path = std::env::temp_dir().join(format!("{name}.sqlite"));
         let _ = std::fs::remove_file(&db_path);
         let dsn = format!("sqlite://{}?mode=rwc", db_path.display());
-        let database = Arc::new(SqlStore::connect(&dsn).await?);
+        Ok((BenchDb::Sqlite(db_path), dsn))
+    }
+
+    async fn assemble(
+        site: &BenchSite<'_>,
+        file: &NodeTestFile,
+        migrate: bool,
+        database: &Arc<SqlStore>,
+    ) -> Result<blok_engine::Engine, BlokError> {
         if migrate {
-            crate::commands::migrate::apply(&database, project_dir).await?;
+            crate::commands::migrate::apply(database, site.dir).await?;
         }
         run_setup(database.as_ref(), &file.setup).await?;
-        let builder = EngineBuilder::new().sql(Arc::clone(&database) as Arc<dyn SqlGateway>);
-        let secrets = test_secrets(file);
+        let builder = EngineBuilder::new().sql(Arc::clone(database) as Arc<dyn SqlGateway>);
         let assembled = assemble_engine(
-            project_dir,
-            project,
+            site.dir,
+            site.project,
             builder,
-            secrets,
-            workers,
+            test_secrets(file),
+            site.workers,
             crate::commands::engine_loader::Outbound::Open,
         )
         .await?;
-        Ok(Self {
-            engine: assembled.engine,
-            database,
-            db_path,
-        })
+        Ok(assembled.engine)
     }
 
     async fn run_case(
@@ -581,12 +627,24 @@ impl TestBench {
         self.engine.call_with_options(node, input, options).await
     }
 
-    pub(crate) fn close(self) {
+    pub(crate) async fn close(self) {
         drop(self.engine);
-        let path = self.db_path;
         drop(self.database);
-        for suffix in ["", "-wal", "-shm"] {
-            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        discard(self.db).await;
+    }
+}
+
+/// Deletes a bench's database: the SQLite file and its journals, or the scratch Postgres
+/// database (a database left behind by a crash keeps its `blok_test_` name).
+async fn discard(db: BenchDb) {
+    match db {
+        BenchDb::Sqlite(path) => {
+            for suffix in ["", "-wal", "-shm"] {
+                let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+            }
+        }
+        BenchDb::Postgres(scratch) => {
+            let _ = scratch.drop_database().await;
         }
     }
 }
