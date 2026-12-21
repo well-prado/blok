@@ -1,3 +1,4 @@
+#![allow(unknown_lints, clippy::assert_is_empty)]
 //! Ingest rate and query latency of `blok-logs` (ADR 0048 §The bar). Ignored by default:
 //! `cargo test --release -p blok-logs --test bench -- --ignored --nocapture`
 //! (`BLOK_LOGS_BENCH_LINES` sets the line count, 200000 by default).

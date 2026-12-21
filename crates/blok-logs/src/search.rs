@@ -219,6 +219,7 @@ fn overlaps(meta: &crate::index::DayMeta, query: &Query) -> bool {
     query.start_ns.is_none_or(|s| meta.max_ns >= s) && query.end_ns.is_none_or(|e| meta.min_ns < e)
 }
 
+#[allow(unknown_lints, clippy::assert_is_empty)]
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,3 +1,4 @@
+#![allow(unknown_lints, clippy::assert_is_empty)]
 //! CLOUD-14: ingest, index, search, crash recovery and limits of `blok-logs`.
 
 #![allow(
