@@ -1,0 +1,258 @@
+//! Golden tests: each renderer's whole output for the `docs/hosts.md` example.
+
+use super::*;
+use crate::types::{CertRef, InstanceTarget, WireguardPeer};
+
+fn wg() -> WireguardConfig {
+    WireguardConfig {
+        address: "10.90.0.1/32".into(),
+        listen_port: 51820,
+        peers: vec![WireguardPeer {
+            host_id: "hst_7a2".into(),
+            public_key: "aGVsbG8+/=".into(),
+            endpoint: "203.0.113.11:51820".into(),
+            allowed_ips: vec!["10.90.0.2/32".into(), "fd00::2/128".into()],
+        }],
+    }
+}
+
+#[test]
+fn wireguard_golden() -> Result<(), RenderError> {
+    let text = wireguard_conf(&wg(), "/var/lib/blok-agent/wg.key")?;
+    assert_eq!(
+        text,
+        "# Written by blokctl agent from the control plane's HostConfig. Do not edit.\n\
+         [Interface]\nAddress = 10.90.0.1/32\nListenPort = 51820\n\
+         PostUp = wg set %i private-key /var/lib/blok-agent/wg.key\n\
+         \n[Peer]\n# hst_7a2\nPublicKey = aGVsbG8+/=\nEndpoint = 203.0.113.11:51820\n\
+         AllowedIPs = 10.90.0.2/32, fd00::2/128\nPersistentKeepalive = 25\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn wireguard_refuses_a_value_that_adds_a_line() {
+    let mut bad = wg();
+    bad.peers[0].endpoint = "1.2.3.4:1\nPostUp = reboot".into();
+    assert_eq!(
+        wireguard_conf(&bad, "/k").map_err(|e| e.what),
+        Err("peer endpoint")
+    );
+    assert!(wireguard_conf(&wg(), "/k; reboot").is_err());
+}
+
+#[test]
+fn nftables_golden() -> Result<(), RenderError> {
+    let fw = FirewallConfig {
+        public_tcp: vec![22, 80, 443],
+        public_udp: vec![51820],
+        mesh_cidr: "10.90.0.0/16".into(),
+    };
+    assert_eq!(
+        nftables(&fw)?,
+        "# Written by blokctl agent from the control plane's HostConfig. Do not edit.\n\
+         table inet blok\ndelete table inet blok\ntable inet blok {\n  chain input {\n\
+         \x20   type filter hook input priority 0; policy drop;\n\
+         \x20   iif \"lo\" accept\n\
+         \x20   ct state established,related accept\n\
+         \x20   ct state invalid drop\n\
+         \x20   meta l4proto { icmp, ipv6-icmp } accept\n\
+         \x20   tcp dport { 22, 80, 443 } accept\n\
+         \x20   udp dport { 51820 } accept\n\
+         \x20   ip saddr 10.90.0.0/16 accept\n  }\n}\n"
+    );
+    let v6 = FirewallConfig {
+        public_tcp: vec![],
+        public_udp: vec![],
+        mesh_cidr: "fd00::/64".into(),
+    };
+    let text = nftables(&v6)?;
+    assert!(text.contains("    ip6 saddr fd00::/64 accept\n"));
+    assert!(!text.contains("dport"));
+    let bad = FirewallConfig {
+        mesh_cidr: "0.0.0.0/0 accept; flush".into(),
+        ..v6
+    };
+    assert!(nftables(&bad).is_err());
+    Ok(())
+}
+
+fn instance() -> InstanceSpec {
+    InstanceSpec {
+        id: "ins_9f2".into(),
+        app: "app_shop".into(),
+        release: "rel_12".into(),
+        image: "registry.example/apps/shop@sha256:4f".into(),
+        port: 20001,
+        cpu: 0.5,
+        mem_mb: 512,
+        health_path: "/ready".into(),
+        state: InstanceTarget::Running,
+        env_version: 3,
+    }
+}
+
+#[test]
+fn quadlet_golden() -> Result<(), RenderError> {
+    assert_eq!(
+        quadlet(&instance(), "/run/blok-agent/env/ins_9f2.env")?,
+        "# Written by blokctl agent from the control plane's HostConfig. Do not edit.\n\
+         [Unit]\nDescription=BLOK app app_shop instance ins_9f2 (rel_12)\n\n\
+         [Container]\nContainerName=blok-ins_9f2\nImage=registry.example/apps/shop@sha256:4f\n\
+         Network=host\nEnvironment=PORT=20001\nEnvironmentFile=/run/blok-agent/env/ins_9f2.env\n\
+         Label=blok.instance=ins_9f2\nLabel=blok.app=app_shop\nLabel=blok.release=rel_12\n\
+         PodmanArgs=--cpus=0.5 --memory=512m\n\
+         ReadOnly=true\nTmpfs=/tmp\nDropCapability=ALL\nNoNewPrivileges=true\n\n\
+         [Service]\nRestart=always\nTimeoutStopSec=40\n\n\
+         [Install]\nWantedBy=multi-user.target\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn quadlet_refuses_bad_values() {
+    let mut bad = instance();
+    bad.image = "x\nExec=reboot".into();
+    assert!(quadlet(&bad, "/e").is_err());
+    let mut bad = instance();
+    bad.cpu = f64::NAN;
+    assert!(quadlet(&bad, "/e").is_err());
+    let mut bad = instance();
+    bad.mem_mb = 0;
+    assert!(quadlet(&bad, "/e").is_err());
+    let mut bad = instance();
+    bad.id = "../x".into();
+    assert!(quadlet(&bad, "/e").is_err());
+    assert!(quadlet(&instance(), "/e/%h").is_err());
+}
+
+fn edge() -> EdgeConfig {
+    EdgeConfig {
+        routes: vec![
+            Route {
+                host: "shop.example.com".into(),
+                app: "app_shop".into(),
+                upstreams: vec!["10.90.0.1:20001".into(), "10.90.0.2:20001".into()],
+                cert_id: Some("crt_1".into()),
+                redirect_http: true,
+            },
+            Route {
+                host: "api.example.com".into(),
+                app: "app_api".into(),
+                upstreams: vec!["10.90.0.2:20002".into()],
+                cert_id: Some("crt_missing".into()),
+                redirect_http: true,
+            },
+        ],
+        challenges: vec![Challenge {
+            token: "abc".into(),
+            key_authorization: "abc.thumb".into(),
+        }],
+        certs: vec![CertRef {
+            id: "crt_1".into(),
+            hostnames: vec!["shop.example.com".into()],
+            version: 1,
+        }],
+    }
+}
+
+fn proxy(host: &str, dials: &[&str]) -> Value {
+    let upstreams: Vec<Value> = dials.iter().map(|d| json!({ "dial": d })).collect();
+    json!({
+        "match": [{ "host": [host] }],
+        "handle": [{
+            "handler": "reverse_proxy",
+            "upstreams": upstreams,
+            "load_balancing": {
+                "selection_policy": { "policy": "round_robin" },
+                "try_duration": "5s",
+                "try_interval": "250ms"
+            },
+            "health_checks": { "passive": { "fail_duration": "30s", "max_fails": 1 } }
+        }],
+        "terminal": true
+    })
+}
+
+#[test]
+fn caddy_golden() -> Result<(), RenderError> {
+    let files = BTreeMap::from([(
+        "crt_1".to_owned(),
+        (
+            "/run/blok-agent/certs/crt_1.pem".to_owned(),
+            "/run/blok-agent/certs/crt_1.key".to_owned(),
+        ),
+    )]);
+    let shop = proxy("shop.example.com", &["10.90.0.1:20001", "10.90.0.2:20001"]);
+    let api = proxy("api.example.com", &["10.90.0.2:20002"]);
+    let expected = json!({
+        "admin": { "listen": "127.0.0.1:2019" },
+        "apps": {
+            "http": { "servers": {
+                "blok_https": {
+                    "listen": [":443"],
+                    "routes": [shop, api],
+                    "tls_connection_policies": [{}],
+                    "automatic_https": { "disable": true }
+                },
+                "blok_http": {
+                    "listen": [":80"],
+                    "routes": [
+                        {
+                            "match": [{ "path": ["/.well-known/acme-challenge/abc"] }],
+                            "handle": [{
+                                "handler": "static_response",
+                                "status_code": 200,
+                                "headers": { "Content-Type": ["text/plain"] },
+                                "body": "abc.thumb"
+                            }],
+                            "terminal": true
+                        },
+                        {
+                            "match": [{ "host": ["shop.example.com"] }],
+                            "handle": [{
+                                "handler": "static_response",
+                                "status_code": 308,
+                                "headers": { "Location": ["https://{http.request.host}{http.request.uri}"] }
+                            }],
+                            "terminal": true
+                        },
+                        api
+                    ],
+                    "automatic_https": { "disable": true }
+                }
+            }},
+            "tls": { "certificates": { "load_files": [{
+                "certificate": "/run/blok-agent/certs/crt_1.pem",
+                "key": "/run/blok-agent/certs/crt_1.key",
+                "tags": ["crt_1"]
+            }]}}
+        }
+    });
+    assert_eq!(caddy_json(&edge(), &files)?, expected);
+    Ok(())
+}
+
+#[test]
+fn caddy_refuses_placeholders_and_bad_hosts() {
+    let mut bad = edge();
+    bad.challenges[0].key_authorization = "{env.SECRET}".into();
+    assert!(caddy_json(&bad, &BTreeMap::new()).is_err());
+    let mut bad = edge();
+    bad.routes[0].upstreams[0] = "{http.request.host}:80".into();
+    assert!(caddy_json(&bad, &BTreeMap::new()).is_err());
+    let mut bad = edge();
+    bad.routes[0].host = "a b".into();
+    assert!(caddy_json(&bad, &BTreeMap::new()).is_err());
+}
+
+#[test]
+fn an_empty_edge_still_answers_on_both_ports() -> Result<(), RenderError> {
+    let v = caddy_json(&EdgeConfig::default(), &BTreeMap::new())?;
+    assert_eq!(
+        v["apps"]["http"]["servers"]["blok_http"]["routes"],
+        json!([])
+    );
+    assert_eq!(v["apps"]["tls"]["certificates"]["load_files"], json!([]));
+    Ok(())
+}

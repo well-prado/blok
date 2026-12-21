@@ -1,0 +1,278 @@
+//! Renders the parts of a [`HostConfig`](crate::HostConfig) into the files the host's own tools read:
+//! a `wg-quick` config, an nftables ruleset, a Podman Quadlet unit per instance and the JSON Caddy's
+//! admin API loads. Pure: the agent writes the text where it belongs and reloads the tool.
+//!
+//! Every value from the config is checked against the characters its place allows, so a value can
+//! never add a line, a rule or a placeholder: a value that does not fit is a [`RenderError`].
+
+use std::collections::BTreeMap;
+
+use serde_json::{Value, json};
+
+use crate::types::{Challenge, EdgeConfig, FirewallConfig, InstanceSpec, Route, WireguardConfig};
+
+/// The `WireGuard` interface the agent brings up (`wg-quick up blok0`).
+pub const WG_INTERFACE: &str = "blok0";
+/// The nftables table the agent owns; [`nftables`] replaces it whole.
+pub const NFT_TABLE: &str = "blok";
+/// Caddy's admin API, bound to loopback only.
+pub const CADDY_ADMIN: &str = "127.0.0.1:2019";
+/// Grace an instance's container gets between `SIGTERM` and `SIGKILL`.
+pub const STOP_TIMEOUT_SECS: u32 = 40;
+
+/// A config value that cannot be placed where it goes.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("invalid {what}: {value:?}")]
+pub struct RenderError {
+    pub what: &'static str,
+    pub value: String,
+}
+
+fn check<'a>(
+    what: &'static str,
+    value: &'a str,
+    allowed: impl Fn(char) -> bool,
+) -> Result<&'a str, RenderError> {
+    if !value.is_empty() && value.chars().all(allowed) {
+        return Ok(value);
+    }
+    Err(RenderError {
+        what,
+        value: value.to_owned(),
+    })
+}
+
+fn ident(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "_.-".contains(c)
+}
+
+fn address(c: char) -> bool {
+    c.is_ascii_hexdigit() || ".:/[]".contains(c)
+}
+
+fn hostname(c: char) -> bool {
+    c.is_ascii_alphanumeric() || ".-*".contains(c)
+}
+
+fn upstream(c: char) -> bool {
+    c.is_ascii_alphanumeric() || ".-:[]".contains(c)
+}
+
+/// Any printable non-space character but the ones systemd, Caddy and shells give a meaning to.
+fn path_or_ref(c: char) -> bool {
+    c.is_ascii_graphic() && !"%${}\"'\\`;".contains(c)
+}
+
+/// The `wg-quick` config of the mesh interface. The private key stays in its file
+/// (`private_key_path`, `0600`): `PostUp` loads it, so it is never in this text.
+pub fn wireguard_conf(wg: &WireguardConfig, private_key_path: &str) -> Result<String, RenderError> {
+    let mut out = format!(
+        "# Written by blokctl agent from the control plane's HostConfig. Do not edit.\n\
+         [Interface]\nAddress = {}\nListenPort = {}\nPostUp = wg set %i private-key {}\n",
+        check("wireguard address", &wg.address, address)?,
+        wg.listen_port,
+        check("private key path", private_key_path, path_or_ref)?,
+    );
+    for peer in &wg.peers {
+        out.push_str(&peer_section(peer)?);
+    }
+    Ok(out)
+}
+
+fn peer_section(peer: &crate::types::WireguardPeer) -> Result<String, RenderError> {
+    let allowed = peer
+        .allowed_ips
+        .iter()
+        .map(|ip| check("peer allowedIps", ip, address))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(format!(
+        "\n[Peer]\n# {}\nPublicKey = {}\nEndpoint = {}\nAllowedIPs = {}\nPersistentKeepalive = 25\n",
+        check("peer hostId", &peer.host_id, ident)?,
+        check("peer publicKey", &peer.public_key, |c| {
+            c.is_ascii_alphanumeric() || "+/=".contains(c)
+        })?,
+        check("peer endpoint", &peer.endpoint, upstream)?,
+        allowed.join(", "),
+    ))
+}
+
+/// The host's nftables ruleset, for `nft -f`: it replaces table `inet blok` in one transaction.
+/// Loopback, established flows and ICMP (IPv6 needs it for neighbour discovery) pass; the public
+/// ports of the config pass from anywhere; everything else only from the mesh CIDR.
+pub fn nftables(fw: &FirewallConfig) -> Result<String, RenderError> {
+    let mesh = check("firewall meshCidr", &fw.mesh_cidr, address)?;
+    let family = if mesh.contains(':') { "ip6" } else { "ip" };
+    let ports = |list: &[u16]| {
+        list.iter()
+            .map(u16::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let rules = [("tcp", &fw.public_tcp), ("udp", &fw.public_udp)]
+        .into_iter()
+        .filter(|(_, list)| !list.is_empty())
+        .map(|(proto, list)| format!("    {proto} dport {{ {} }} accept\n", ports(list)))
+        .collect::<Vec<_>>()
+        .concat();
+    Ok(format!(
+        "# Written by blokctl agent from the control plane's HostConfig. Do not edit.\n\
+         table inet {NFT_TABLE}\ndelete table inet {NFT_TABLE}\n\
+         table inet {NFT_TABLE} {{\n  chain input {{\n    type filter hook input priority 0; policy drop;\n\
+         \x20   iif \"lo\" accept\n    ct state established,related accept\n    ct state invalid drop\n\
+         \x20   meta l4proto {{ icmp, ipv6-icmp }} accept\n{rules}\
+         \x20   {family} saddr {mesh} accept\n  }}\n}}\n"
+    ))
+}
+
+/// The Podman Quadlet unit (`/etc/containers/systemd/blok-<id>.container`) of one instance.
+///
+/// Networking is `Network=host` with `PORT=<port>` (which `blokctl serve` reads): the instance
+/// listens on the host's own port, the firewall lets only the mesh reach it, and an edge on any host
+/// dials `<mesh address>:<port>` as the route's upstreams say. No NAT and no port mapping to keep in
+/// step with the mesh address. The root filesystem is read-only with a tmpfs `/tmp`, every
+/// capability dropped and no privilege gain; CPU and memory are capped by the config.
+pub fn quadlet(spec: &InstanceSpec, env_file_path: &str) -> Result<String, RenderError> {
+    let id = check("instance id", &spec.id, ident)?;
+    if !(spec.cpu.is_finite() && spec.cpu > 0.0) || spec.mem_mb == 0 {
+        return Err(RenderError {
+            what: "instance limits",
+            value: format!("cpu {} memMb {}", spec.cpu, spec.mem_mb),
+        });
+    }
+    Ok(format!(
+        "# Written by blokctl agent from the control plane's HostConfig. Do not edit.\n\
+         [Unit]\nDescription=BLOK app {app} instance {id} ({release})\n\n\
+         [Container]\nContainerName=blok-{id}\nImage={image}\nNetwork=host\n\
+         Environment=PORT={port}\nEnvironmentFile={env}\n\
+         Label=blok.instance={id}\nLabel=blok.app={app}\nLabel=blok.release={release}\n\
+         PodmanArgs=--cpus={cpu} --memory={mem}m\n\
+         ReadOnly=true\nTmpfs=/tmp\nDropCapability=ALL\nNoNewPrivileges=true\n\n\
+         [Service]\nRestart=always\nTimeoutStopSec={STOP_TIMEOUT_SECS}\n\n\
+         [Install]\nWantedBy=multi-user.target\n",
+        app = check("instance app", &spec.app, ident)?,
+        release = check("instance release", &spec.release, ident)?,
+        image = check("instance image", &spec.image, path_or_ref)?,
+        port = spec.port,
+        env = check("env file path", env_file_path, path_or_ref)?,
+        cpu = spec.cpu,
+        mem = spec.mem_mb,
+    ))
+}
+
+/// The JSON for Caddy's `POST /load`, from the edge config and the files of the certificates the
+/// agent fetched (`cert id -> (chain path, key path)`).
+///
+/// Two servers: `:443` proxies every route by `Host` (TLS from the loaded files; automatic HTTPS
+/// off, since certificates come from the control plane), and `:80` answers the ACME HTTP-01
+/// challenges first, then redirects to HTTPS a route with `redirectHttp` whose certificate is
+/// loaded, and proxies the others. A route's upstreams are tried round robin for up to 5 s, and an
+/// upstream that failed is skipped for 30 s.
+pub fn caddy_json(
+    edge: &EdgeConfig,
+    cert_files: &BTreeMap<String, (String, String)>,
+) -> Result<Value, RenderError> {
+    let mut https = Vec::new();
+    let mut http = edge
+        .challenges
+        .iter()
+        .map(challenge_route)
+        .collect::<Result<Vec<_>, _>>()?;
+    for route in &edge.routes {
+        let proxy = proxy_route(route)?;
+        let has_cert = route
+            .cert_id
+            .as_ref()
+            .is_some_and(|id| cert_files.contains_key(id));
+        if route.redirect_http && has_cert {
+            http.push(redirect_route(&route.host));
+        } else {
+            http.push(proxy.clone());
+        }
+        https.push(proxy);
+    }
+    let load_files = cert_files
+        .iter()
+        .map(|(id, (chain, key))| {
+            Ok(json!({
+                "certificate": check("certificate path", chain, path_or_ref)?,
+                "key": check("key path", key, path_or_ref)?,
+                "tags": [check("cert id", id, ident)?],
+            }))
+        })
+        .collect::<Result<Vec<_>, RenderError>>()?;
+    Ok(json!({
+        "admin": { "listen": CADDY_ADMIN },
+        "apps": {
+            "http": { "servers": {
+                "blok_https": {
+                    "listen": [":443"],
+                    "routes": https,
+                    "tls_connection_policies": [{}],
+                    "automatic_https": { "disable": true }
+                },
+                "blok_http": {
+                    "listen": [":80"],
+                    "routes": http,
+                    "automatic_https": { "disable": true }
+                }
+            }},
+            "tls": { "certificates": { "load_files": load_files } }
+        }
+    }))
+}
+
+fn challenge_route(c: &Challenge) -> Result<Value, RenderError> {
+    let token_char = |ch: char| ch.is_ascii_alphanumeric() || "_-".contains(ch);
+    let token = check("challenge token", &c.token, token_char)?;
+    let key_auth = check("challenge keyAuthorization", &c.key_authorization, |ch| {
+        token_char(ch) || ch == '.'
+    })?;
+    Ok(json!({
+        "match": [{ "path": [format!("/.well-known/acme-challenge/{token}")] }],
+        "handle": [{
+            "handler": "static_response",
+            "status_code": 200,
+            "headers": { "Content-Type": ["text/plain"] },
+            "body": key_auth
+        }],
+        "terminal": true
+    }))
+}
+
+fn redirect_route(host: &str) -> Value {
+    json!({
+        "match": [{ "host": [host] }],
+        "handle": [{
+            "handler": "static_response",
+            "status_code": 308,
+            "headers": { "Location": ["https://{http.request.host}{http.request.uri}"] }
+        }],
+        "terminal": true
+    })
+}
+
+fn proxy_route(route: &Route) -> Result<Value, RenderError> {
+    let host = check("route host", &route.host, hostname)?;
+    let upstreams = route
+        .upstreams
+        .iter()
+        .map(|u| Ok(json!({ "dial": check("route upstream", u, upstream)? })))
+        .collect::<Result<Vec<_>, RenderError>>()?;
+    Ok(json!({
+        "match": [{ "host": [host] }],
+        "handle": [{
+            "handler": "reverse_proxy",
+            "upstreams": upstreams,
+            "load_balancing": {
+                "selection_policy": { "policy": "round_robin" },
+                "try_duration": "5s",
+                "try_interval": "250ms"
+            },
+            "health_checks": { "passive": { "fail_duration": "30s", "max_fails": 1 } }
+        }],
+        "terminal": true
+    }))
+}
+
+#[cfg(test)]
+mod tests;

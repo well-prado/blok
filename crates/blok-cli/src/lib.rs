@@ -476,6 +476,20 @@ pub enum CloudAction {
         #[arg(long, global = true)]
         name: Option<String>,
     },
+    /// Machines you own that run BLOK apps (the `hosts` provider): `add` has the control plane
+    /// install Podman, `WireGuard`, nftables, Caddy and `blokctl agent` over SSH; `ls`, `drain`, `rm`.
+    /// Needs `blokctl cloud login` (or `BLOK_CLOUD_TOKEN`).
+    Hosts {
+        #[command(subcommand)]
+        action: HostsAction,
+    },
+    /// Instance bounds of an app on hosts: the control plane adds an instance when the mean
+    /// requests in flight per instance passes the target by 20 %, removes one below half of it.
+    Scale(ScaleArgs),
+    /// BLOK Cloud hosting itself (CLOUD-56): runs the control-plane folder locally on `--db`,
+    /// installs the first host through it, deploys the control plane there from `--image`, waits
+    /// until it is healthy, then stops the local one (the host resumes its runs).
+    Bootstrap(BootstrapArgs),
     /// Check that this folder is a BLOK app, the only kind BLOK Cloud deploys: blok.json names its
     /// BLOK 3 release (`"blok": "3.x.y"`), the app and a runtime; it serves a workflow; and its own
     /// Dockerfile, if any, builds on the BLOK base image and starts `blokctl serve` (ADR 0039).
@@ -492,6 +506,94 @@ pub enum CloudAction {
         /// Container app name (defaults to the slug of `blok.json` `name`).
         #[arg(long)]
         name: Option<String>,
+    },
+}
+
+/// `blokctl cloud scale`.
+#[derive(Debug, Clone, clap::Args)]
+pub struct ScaleArgs {
+    /// The hosts app's name.
+    pub app: String,
+    #[arg(long)]
+    pub min: u32,
+    #[arg(long)]
+    pub max: u32,
+    /// Requests in flight per instance to aim at (the control plane's default is 20).
+    #[arg(long)]
+    pub target_inflight: Option<f64>,
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `blokctl cloud bootstrap`.
+#[derive(Debug, Clone, clap::Args)]
+pub struct BootstrapArgs {
+    /// The control plane's Postgres database (else `DATABASE_URL`).
+    #[arg(long)]
+    pub db: Option<String>,
+    /// The first host, `user@address` (user `root` when left out).
+    #[arg(long)]
+    pub host: String,
+    #[arg(long, default_value_t = 22)]
+    pub ssh_port: u16,
+    /// The SSH private key that reaches the host.
+    #[arg(long)]
+    pub ssh_key: PathBuf,
+    /// The control-plane folder (well-prado/blok-cloud `control-plane/`).
+    #[arg(long)]
+    pub control_plane: PathBuf,
+    /// The control plane's image.
+    #[arg(long, default_value = crate::commands::cloud_bootstrap::DEFAULT_IMAGE)]
+    pub image: String,
+    /// An operator API token (`bkc_...`) valid on that database (else `BLOK_CLOUD_TOKEN`).
+    #[arg(long)]
+    pub token: Option<String>,
+    /// The name of the hosts app the control plane becomes.
+    #[arg(long, default_value = crate::commands::cloud_bootstrap::DEFAULT_APP)]
+    pub app: String,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum HostsAction {
+    /// Add a host: the control plane pins its SSH host key and installs it.
+    Add {
+        name: String,
+        /// Its public IP address (or DNS name).
+        #[arg(long)]
+        address: String,
+        #[arg(long, default_value = "root")]
+        ssh_user: String,
+        #[arg(long, default_value_t = 22)]
+        ssh_port: u16,
+        /// The SSH private key that reaches it (default `~/.ssh/id_ed25519` when present).
+        #[arg(long)]
+        ssh_key: Option<PathBuf>,
+        /// `edge`, `worker`, `builder`, comma separated (default: all three).
+        #[arg(long, value_delimiter = ',')]
+        roles: Vec<String>,
+        /// The team that owns it.
+        #[arg(long)]
+        team: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List the hosts and their state.
+    Ls {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stop placing instances on the host and move its instances away.
+    Drain {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove the host (revokes its agent).
+    #[command(alias = "remove")]
+    Rm {
+        id: String,
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -831,6 +933,16 @@ async fn dispatch_cloud(dir: &Path, action: CloudAction) -> Result<String, BlokE
             let app = crate::commands::cloud::app_name(dir, name.as_deref())?;
             crate::commands::cloud_api::cmd_cloud_run(&app, &argv).await
         }
+        CloudAction::Hosts { action } => dispatch_hosts(action).await,
+        CloudAction::Scale(args) => {
+            let scale = crate::commands::cloud_hosts::Scale {
+                min: args.min,
+                max: args.max,
+                target_inflight: args.target_inflight,
+            };
+            crate::commands::cloud_hosts::cmd_scale(&args.app, &scale, args.json).await
+        }
+        CloudAction::Bootstrap(args) => dispatch_bootstrap(args).await,
         CloudAction::Domains { action, name } => {
             use crate::commands::cloud_domains as domains;
             let app = crate::commands::cloud::app_name(dir, name.as_deref())?;
@@ -843,6 +955,51 @@ async fn dispatch_cloud(dir: &Path, action: CloudAction) -> Result<String, BlokE
                 DomainsAction::Rm { host } => domains::cmd_domains_remove(&app, &host).await,
             }
         }
+    }
+}
+
+async fn dispatch_bootstrap(args: BootstrapArgs) -> Result<String, BlokError> {
+    use crate::commands::cloud_bootstrap as boot;
+    let opts = boot::Bootstrap {
+        db: boot::database(args.db)?,
+        host: args.host,
+        ssh_port: args.ssh_port,
+        ssh_key: args.ssh_key,
+        control_plane: args.control_plane,
+        image: args.image,
+        token: boot::token(args.token)?,
+        app: args.app,
+    };
+    boot::cmd_cloud_bootstrap(&opts).await
+}
+
+async fn dispatch_hosts(action: HostsAction) -> Result<String, BlokError> {
+    use crate::commands::cloud_hosts as hosts;
+    match action {
+        HostsAction::Add {
+            name,
+            address,
+            ssh_user,
+            ssh_port,
+            ssh_key,
+            roles,
+            team,
+            json,
+        } => {
+            let opts = hosts::HostAdd {
+                name,
+                address,
+                ssh_user,
+                ssh_port,
+                ssh_key,
+                roles,
+                team,
+            };
+            hosts::cmd_hosts_add(&opts, json).await
+        }
+        HostsAction::Ls { json } => hosts::cmd_hosts_list(json).await,
+        HostsAction::Drain { id, json } => hosts::cmd_hosts_drain(&id, json).await,
+        HostsAction::Rm { id, json } => hosts::cmd_hosts_remove(&id, json).await,
     }
 }
 
