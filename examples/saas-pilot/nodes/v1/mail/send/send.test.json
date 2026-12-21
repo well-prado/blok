@@ -1,0 +1,9 @@
+{
+  "node": "mail/send-template@1",
+  "cases": [
+    { "name": "without an apiKey under blokctl test nothing is written to the project", "input": { "to": "ana@example.com", "template": "welcome", "subject": "Oi" },
+      "expect": { "output": {} } },
+    { "name": "a recipient that is not an address is refused", "input": { "to": "ana", "template": "welcome", "subject": "Oi" },
+      "expect": { "error": "invalid_input" } }
+  ]
+}

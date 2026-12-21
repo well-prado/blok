@@ -1,0 +1,36 @@
+name: KEDA E2E
+
+# The manifests `blokctl deploy init --target keda` writes, on a real Kubernetes with KEDA (BLOK-44).
+on:
+  pull_request:
+    paths:
+      - "crates/blok-cli/src/commands/deploy.rs"
+      - "crates/blok-store-sql/src/dispatch*.rs"
+      - "crates/blok-store-sql/src/schema.rs"
+      - "scripts/keda-e2e/**"
+      - ".github/workflows/keda.yml"
+  schedule:
+    - cron: "20 5 * * 1" # weekly: KEDA and Kubernetes change under us
+  workflow_dispatch:
+
+concurrency:
+  group: keda-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  scale:
+    name: Zero to N to zero on kind
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked -p blok-cli
+      - run: BLOKCTL=target/debug/blokctl scripts/keda-e2e/run.sh

@@ -1,0 +1,17 @@
+# The whole app: docker compose up --build --wait, then http://localhost:8080
+services:
+  app:
+    build: { context: ., args: [BLOKCTL_IMAGE] }
+    ports: ["${PORT:-8080}:8080"]
+    environment:
+      DATABASE_URL: postgres://app:app@db:5432/app
+      # For this example only: a real deployment gets its own secret, from outside the repository.
+      BLOK_JWT_SECRET: example-only-0123456789-0123456789-abcdef
+    depends_on: { db: { condition: service_healthy } }
+  db:
+    image: postgres:17-alpine
+    environment: { POSTGRES_USER: app, POSTGRES_PASSWORD: app, POSTGRES_DB: app }
+    volumes: ["db:/var/lib/postgresql/data"]
+    healthcheck: { test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "app"], interval: 1s, retries: 60 }
+volumes:
+  db:

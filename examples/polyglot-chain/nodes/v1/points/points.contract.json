@@ -1,0 +1,36 @@
+{
+  "id": "order/points@1",
+  "description": "Gives one loyalty point per 10.00 spent.",
+  "input": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "totalCents"
+    ],
+    "properties": {
+      "totalCents": {
+        "type": "integer"
+      }
+    }
+  },
+  "output": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "points"
+    ],
+    "properties": {
+      "points": {
+        "type": "integer"
+      }
+    }
+  },
+  "reuse": {
+    "checked": [
+      "data/map@1",
+      "money/format@1",
+      "text/template@1"
+    ],
+    "why": "This example shows a step written in Dart; the standard library would do much of the arithmetic and text."
+  }
+}

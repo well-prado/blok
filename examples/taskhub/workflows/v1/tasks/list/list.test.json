@@ -1,0 +1,44 @@
+{
+  "setup": [
+    {
+      "sql": "INSERT INTO projects (id, owner, name) VALUES ('p1', 'ana', 'Launch'), ('p2', 'bob', 'Other')"
+    },
+    {
+      "sql": "INSERT INTO tasks (id, owner, project_id, title) VALUES ('t1', 'ana', 'p1', 'Announce'), ('t2', 'bob', 'p2', 'Hire')"
+    }
+  ],
+  "cases": [
+    {
+      "name": "only my tasks",
+      "request": {
+        "auth": "ana"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "items": [
+            {
+              "title": "Announce"
+            }
+          ],
+          "hasMore": false
+        }
+      }
+    },
+    {
+      "name": "of one project",
+      "request": {
+        "auth": "ana",
+        "query": {
+          "project_id": "p2"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "items": []
+        }
+      }
+    }
+  ]
+}
