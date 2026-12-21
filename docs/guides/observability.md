@@ -1,0 +1,136 @@
+# Observability: metrics, logs, traces and alerts
+
+In development, Studio (`http://127.0.0.1:3000/__blok`) shows every run, step by
+step. In production you need the same answers from standard tools: how many
+runs fail and why (metrics), what one failed request did (logs and traces), and
+a page to the on-call person when something breaks (alerts). `blokctl obs` turns
+each of these on in `blok.json` and writes the configuration files for
+Prometheus, Grafana and an OpenTelemetry collector. None of it sits on the
+request path: a slow collector never slows a request.
+
+## Modules
+
+```bash
+blokctl obs list
+blokctl obs add metrics                      # GET /metrics (Prometheus)
+blokctl obs add logging                      # NDJSON logs on stderr, with trace_id
+blokctl obs add tracing --otlp-endpoint http://collector:4318   # one OTLP trace per run
+blokctl obs add alerting                     # Prometheus alert rules (needs metrics)
+blokctl obs add dashboards                   # Grafana dashboard + datasources (needs metrics)
+blokctl obs add stack --tier lite            # docker compose: Prometheus + Grafana (full: + Loki + Tempo)
+blokctl monitor --host http://127.0.0.1:3000 [--once]   # a live view in the terminal
+```
+
+| Path | Written by |
+|---|---|
+| `blok.json` `"observability": { "modules": [..], "otlpEndpoint": ".." }` | every `obs add` |
+| `observability/alerts/blok-alerts.yml` | `alerting` |
+| `observability/grafana/provisioning/...`, `observability/grafana/dashboards/blok-overview.json` | `dashboards` |
+| `observability/docker-compose.yml`, `observability/prometheus.yml` | `stack` |
+
+## Example: turn it on and read it
+
+```bash guide-test
+blokctl init shop --runtimes runtime.nodejs
+cd shop
+blokctl obs add metrics
+blokctl obs add logging
+blokctl obs add tracing --otlp-endpoint http://127.0.0.1:4318
+blokctl obs add alerting
+blokctl obs add dashboards
+grep -A 8 '"observability"' blok.json
+ls observability/alerts observability/grafana/dashboards
+```
+
+Make the starter node fail on one input, so there is an error to look at:
+
+```js file=nodes/v1/greet/greet.mjs
+export default async function execute(input) {
+  if (input.name === "boom") throw new Error("kaboom");
+  return { greeting: `Hello, ${input.name}!` };
+}
+```
+
+Run the production server, send one good and one failing request, and read the
+metrics. Under `blokctl serve`, `/metrics` answers only the bearer token in
+`BLOK_METRICS_TOKEN` (what your Prometheus scraper sends) or an operator token
+with the `blok:studio` scope, since it maps every route of the app:
+
+```bash guide-test
+BLOK_METRICS_TOKEN=scrape-secret blokctl serve --port 3000 > serve.log 2>&1 &
+curl -s --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:3000/health
+
+curl -s -X POST http://127.0.0.1:3000/hello -H 'content-type: application/json' -d '{"name": "Ana"}'
+curl -s -X POST http://127.0.0.1:3000/hello -H 'content-type: application/json' \
+  -H 'traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01' \
+  -d '{"name": "boom"}'
+
+curl -s http://127.0.0.1:3000/metrics -H 'authorization: Bearer scrape-secret' \
+  | grep 'blok_workflow_runs_total{service="shop",workflow="workflows/hello@1",status="ok"} 1'
+test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/metrics)" = 401
+```
+
+The failed run wrote one JSON line to stderr, carrying the caller's trace id, so
+you can find the logs of one request in Loki or CloudWatch:
+
+```bash guide-test
+grep '"level":"error"' serve.log | grep '"trace_id":"4bf92f3577b34da6a3ce929d0e0e4736"'
+kill %1
+wait %1 || true
+```
+
+In development every endpoint is open, and `blokctl monitor` gives a live view
+of health, recent runs and metrics in the terminal (against `serve`, start it
+with `--studio` and pass a `blok:studio` token with `--token`):
+
+```bash guide-test
+blokctl dev --port 3000 > dev.log 2>&1 &
+curl -s --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:3000/health
+curl -s -X POST http://127.0.0.1:3000/hello -H 'content-type: application/json' -d '{"name": "Ana"}'
+blokctl monitor --host http://127.0.0.1:3000 --once | grep 'Prometheus /metrics: ACTIVE'
+kill %1
+```
+
+## What each signal tells you
+
+- **Metrics** (`/metrics`): runs by workflow and outcome
+  (`blok_workflow_runs_total`), run and step latency histograms, retries, open
+  durable runs, journal lag, `ctx.sql` and pool use. The `alerting` rules page on
+  error rate, p99 latency, retry storms, stuck runs and lost telemetry; the
+  Grafana dashboard plots the same.
+- **Logs** (`logging`): one NDJSON line per event on stderr, with `level`,
+  `service`, `msg` and the request's `trace_id`. Ship stderr with your platform's
+  log agent.
+- **Traces** (`tracing`): each run is one trace and each step a span, exported
+  over OTLP/HTTP to `otlpEndpoint` (or `OTEL_EXPORTER_OTLP_ENDPOINT`). An incoming
+  W3C `traceparent` joins the caller's trace, and `http/request@1` passes it on,
+  so a call across services is one trace ([ADR 0038](../architecture/adr-0038-services-and-distributed-traces.md)).
+- **Studio** (`/__blok`, in `dev`; `serve --studio` to opt in): every run with its
+  steps, inputs and outputs.
+
+To try the whole stack on your machine (Docker needed):
+
+```bash
+blokctl obs add stack --tier full
+docker compose -f observability/docker-compose.yml up -d   # Grafana on :3001, Prometheus on :9090
+```
+
+## Pitfalls
+
+- **Set `BLOK_METRICS_TOKEN` for your scraper.** Without it, `/metrics` under
+  `serve` answers only `blok:studio` tokens; never open it to the internet.
+- **Secrets are redacted by key name** (`password`, `token`, `apiKey`, `cardNumber`, ...)
+  in logs and Studio; add your own with `blok.json` `"redact": ["iban", "taxId"]`.
+- **Do not log from handlers with `console.log` for data you need later.** Return
+  it, or let the run's trace hold it; stdout of a worker is not your log stream.
+- **`stack` is for local use.** In production, point Prometheus and your OTLP
+  collector at the app instead of running the compose file next to it.
+
+## Reference
+
+- [ADR 0031: observability off the request path](../architecture/adr-0031-observability-off-the-request-path.md),
+  [ADR 0038: services and distributed traces](../architecture/adr-0038-services-and-distributed-traces.md),
+  [ADR 0030 and addendum: redaction](../architecture/adr-0030-jwt-for-a-payment-gateway.md),
+  [observability architecture](../architecture/observability.md)
+- [CLI reference](../reference/cli.md), [blok.json reference](../reference/blok-json.md),
+  [versioning](../versioning.md)

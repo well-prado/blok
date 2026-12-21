@@ -1,33 +1,43 @@
 [
   {
-    "name": "blok.json",
+    "name": "blok.schema.json",
     "schema": {
-      "$id": "https://blok.dev/schemas/v1/blok.json",
+      "$id": "https://raw.githubusercontent.com/well-prado/blok/main/schemas/v1/blok.schema.json",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "The project's manifest at its root: its name, the BLOK release it is on, its runtimes and project-wide settings.",
       "properties": {
         "$schema": {
+          "description": "The schema this file follows, for editors: the published URL of this schema or a path to a copy (a workflow uses .blok/project-workflow.schema.json, which blokctl writes). BLOK ignores the value.",
           "type": "string"
         },
         "blok": {
-          "description": "The BLOK release the project was created or last upgraded with; blokctl upgrade reads and writes it.",
+          "description": "The BLOK release the project was created or last upgraded with (3.x.y); blokctl upgrade reads it to show the notes of every release since, and writes it.",
+          "pattern": "^3\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.]+)?$",
           "type": "string"
         },
         "defaults": {
+          "additionalProperties": false,
+          "description": "Project-wide defaults for every http workflow.",
           "properties": {
             "httpErrors": {
               "additionalProperties": {
+                "maximum": 599,
+                "minimum": 100,
                 "type": "integer"
               },
-              "description": "Error code to the HTTP status every route answers it with.",
+              "description": "An error code to the http status it answers with, unless the workflow's trigger.http.errors maps it.",
               "type": "object"
             },
             "response": {
               "additionalProperties": false,
+              "description": "What every http route answers with.",
               "properties": {
                 "headers": {
                   "additionalProperties": {
                     "type": "string"
                   },
+                  "description": "Header name to a ${} template.",
                   "type": "object"
                 }
               },
@@ -37,7 +47,7 @@
           "type": "object"
         },
         "env": {
-          "description": "Process variables workflows may read as ${env.NAME}, besides BLOK_PUBLIC_*. Never secrets.",
+          "description": "Process environment variables workflows may read as ${env.NAME}, besides every BLOK_PUBLIC_* variable. Secrets belong in node connections, never here.",
           "items": {
             "type": "string"
           },
@@ -45,27 +55,32 @@
         },
         "inertia": {
           "additionalProperties": false,
+          "description": "The page app's settings (blokctl add spa).",
           "properties": {
             "encryptHistory": {
+              "description": "Every page is encrypted in the browser's history (a route's encryptHistory wins).",
               "type": "boolean"
             },
             "errorPage": {
+              "description": "The component that renders a failed page or a 404, with { status, error, message } as props.",
               "type": "string"
             },
             "login": {
+              "description": "Where a page route sends a visitor who is not signed in (/login), instead of a 401.",
               "type": "string"
             },
             "share": {
               "additionalProperties": {
                 "type": "string"
               },
+              "description": "Props every page shares (${} templates); a page's own result wins.",
               "type": "object"
             }
           },
           "type": "object"
         },
         "isolation": {
-          "default": "warn",
+          "description": "What blokctl check does with an import that leaves its node's folder without being declared in uses: warn (the default), strict (fails the check) or off.",
           "enum": [
             "warn",
             "strict",
@@ -77,18 +92,22 @@
           "type": "string"
         },
         "observability": {
-          "description": "Modules blokctl obs add turned on.",
+          "additionalProperties": false,
+          "description": "Opt-in observability modules (blokctl obs add).",
           "properties": {
             "modules": {
+              "description": "The modules added: metrics, logging, tracing, alerting, dashboards.",
               "items": {
                 "type": "string"
               },
               "type": "array"
             },
             "otlpEndpoint": {
+              "description": "Where traces go (OTEL_EXPORTER_OTLP_ENDPOINT wins).",
               "type": "string"
             },
             "stackTier": {
+              "description": "The tier of the stack module.",
               "enum": [
                 "lite",
                 "full"
@@ -98,48 +117,116 @@
           "type": "object"
         },
         "redact": {
-          "description": "Key names hidden from logs and the Studio run API, besides the defaults.",
+          "description": "Key names the logs and the Studio run API hide, besides password, token, cardNumber and the other defaults (ADR 0030); matched at any depth, ignoring case, _ and -.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "retention": {
-          "description": "How long serve --workers keeps finished runs (ADR 0029).",
+          "additionalProperties": false,
+          "description": "How long serve --workers keeps finished runs, their traces and unused plans (ADR 0029); BLOK_RETENTION_AGE wins.",
           "properties": {
             "age": {
-              "pattern": "^([0-9]+[dh]|off)$",
+              "description": "<n>d or <n>h, at least 1h (30d when absent), or off to keep everything.",
+              "pattern": "^\\s*([0-9]+[dh]|off)\\s*$",
               "type": "string"
             }
           },
+          "required": [
+            "age"
+          ],
           "type": "object"
         },
         "runtimes": {
-          "description": "The runtimes the project's handlers use.",
+          "additionalProperties": false,
+          "description": "The runtimes the project's nodes run on.",
           "properties": {
             "customPlugins": {
+              "description": "Runtimes beyond the built-in catalog.",
               "items": {
+                "description": "A runtime plugin: its id, how BLOK reaches it, and the host binaries it needs.",
+                "properties": {
+                  "aliases": {
+                    "description": "Other names for the runtime.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "defaultEnabled": {
+                    "description": "Enabled in new projects.",
+                    "type": "boolean"
+                  },
+                  "description": {
+                    "description": "What it runs.",
+                    "type": "string"
+                  },
+                  "displayName": {
+                    "description": "Its name for people.",
+                    "type": "string"
+                  },
+                  "hostRequirements": {
+                    "description": "Host binaries it needs: { binary, versionArgs, minVersion?, installHints: { macos, linux, windows, url } }.",
+                    "items": {
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "id": {
+                    "description": "The runtime id (runtime.<name>).",
+                    "type": "string"
+                  },
+                  "transport": {
+                    "description": "{ \"kind\": \"inProcess\" | \"wasiComponent\" } or { \"kind\": \"grpcSidecar\", \"defaultPort\", \"command\" }.",
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "inProcess",
+                          "wasiComponent",
+                          "grpcSidecar"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "kind"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "id",
+                  "displayName",
+                  "description",
+                  "transport"
+                ],
                 "type": "object"
               },
               "type": "array"
             },
             "enabled": {
               "additionalProperties": {
+                "additionalProperties": false,
+                "description": "One enabled runtime.",
                 "properties": {
                   "endpoint": {
-                    "description": "A remote gRPC sidecar; unset runs local workers.",
+                    "description": "A remote gRPC sidecar's address (blokctl runtime add <lang> --endpoint); local handlers need none.",
                     "type": "string"
                   },
                   "options": {
+                    "description": "Runtime-specific options.",
                     "type": "object"
                   },
                   "port": {
+                    "description": "The sidecar's port.",
+                    "maximum": 65535,
+                    "minimum": 0,
                     "type": "integer"
                   }
                 },
                 "type": "object"
               },
-              "description": "Runtime id (runtime.nodejs, runtime.python3, ...) to its settings.",
+              "description": "Runtime id (runtime.nodejs, runtime.python3, runtime.go, ...) to its settings; blokctl doctor checks each one's toolchain.",
               "type": "object"
             }
           },
@@ -148,29 +235,34 @@
         "services": {
           "additionalProperties": {
             "additionalProperties": false,
+            "description": "One service of the project.",
             "properties": {
               "path": {
+                "description": "The service's folder, relative to this blok.json, holding its own blok.json.",
                 "type": "string"
               },
               "port": {
+                "description": "The port blokctl dev runs it on (the next free one after the root's when absent).",
                 "maximum": 65535,
-                "minimum": 1,
+                "minimum": 0,
                 "type": "integer"
               },
               "public": {
+                "description": "The service gets a public URL on BLOK Cloud; the others are reachable only by the project's own services.",
                 "type": "boolean"
               },
               "url": {
+                "description": "Where the service answers when no BLOK_SERVICE_<NAME>_URL says otherwise.",
                 "type": "string"
               }
             },
             "type": "object"
           },
-          "description": "The project's services (ADR 0038).",
+          "description": "The project's services (ADR 0038): at a project's root, each one a BLOK app in its own folder that blokctl check, dev and cloud deploy take in turn; in any app, the services its http/request@1 steps call by name.",
           "type": "object"
         },
         "verify": {
-          "default": "warn",
+          "description": "What blokctl check does with the workflow verifier's findings (ADR 0041): warn (the default), strict (fails the check) or off.",
           "enum": [
             "warn",
             "strict",
@@ -180,10 +272,16 @@
         "verifyAllow": {
           "additionalProperties": {
             "items": {
-              "type": "string"
+              "enum": [
+                "no-undo",
+                "money-guard",
+                "wait-forever",
+                "unreachable"
+              ]
             },
             "type": "array"
           },
+          "description": "Verifier rules a workflow accepts on purpose, by workflow id: { \"workflows/notify@1\": [\"no-undo\"] }.",
           "type": "object"
         },
         "version": {
@@ -195,32 +293,41 @@
         "name",
         "version"
       ],
-      "title": "BLOK project manifest, blok.json (schema v1)",
+      "title": "BLOK project manifest (blok.json), schema v1",
       "type": "object"
     }
   },
   {
-    "name": "contract.json",
+    "name": "contract.schema.json",
     "schema": {
-      "$id": "https://blok.dev/schemas/v1/contract.json",
+      "$id": "https://raw.githubusercontent.com/well-prado/blok/main/schemas/v1/contract.schema.json",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
+      "description": "A node's language-neutral contract: its id, input and output schemas, the errors it may answer and the effects it has. The handler beside it is held to it.",
       "properties": {
         "$schema": {
-          "description": "This schema: .blok/contract.schema.json (relative path) or the published URL.",
+          "description": "The schema this file follows, for editors: the published URL of this schema or a path to a copy (a workflow uses .blok/project-workflow.schema.json, which blokctl writes). BLOK ignores the value.",
           "type": "string"
         },
         "capabilityManifest": {
+          "description": "Operational risk metadata of a WASI package node: version, classification, effects, capabilities, secrets (names only), determinism, idempotency, maturity, resources, runtimes, triggers.",
           "type": "object"
         },
         "connections": {
           "additionalProperties": {
             "additionalProperties": false,
+            "description": "A managed connection the node needs.",
             "properties": {
+              "fields": {
+                "description": "The fields the connection holds, as the catalog lists them (blokctl node publish).",
+                "type": "object"
+              },
               "optional": {
+                "description": "The node runs without it (false when absent).",
                 "type": "boolean"
               },
               "provider": {
+                "description": "The connection's provider (stripe, slack, sql, ...), as blokctl connection add names it.",
                 "type": "string"
               }
             },
@@ -229,14 +336,15 @@
             ],
             "type": "object"
           },
-          "description": "Connection handles (ctx.connections.<handle>) the node reads its secrets from.",
+          "description": "The outside credentials the handler reads from ctx.connections, by handle (never process.env or os.environ).",
           "type": "object"
         },
         "description": {
+          "description": "What the node does, shown in Studio, the catalog and generated types.",
           "type": "string"
         },
         "effects": {
-          "description": "What the node changes outside its output: db, db.read, http, mail, ...; none for a pure node.",
+          "description": "What the node changes outside its output: db (the project database), db.read (reads it only), http, http.read, network, network.read, email, payment, money, ... A node with no effect may run again when a crashed run is replayed; a step whose node has an effect other than db.read makes its run durable.",
           "items": {
             "type": "string"
           },
@@ -246,64 +354,67 @@
           "additionalProperties": {
             "type": "string"
           },
-          "description": "What each error code means, for the docs and the agent.",
+          "description": "An error code to what it means; a code here counts as declared.",
           "type": "object"
         },
         "errors": {
-          "description": "Every business error code the handler may throw.",
+          "description": "The business error codes the handler may throw (snake_case). Any other code fails the call as an undeclared error.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "id": {
-          "description": "<family>/<name>@<major>, unique in the project.",
-          "pattern": "^[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)+@[0-9]+$",
+          "description": "The node's id, domain/name@<major> (orders/create@1): steps call it by this.",
           "type": "string"
         },
         "idempotent": {
-          "default": false,
+          "description": "Calling the node again with the same input changes nothing more.",
           "type": "boolean"
         },
         "implemented": {
-          "default": true,
+          "description": "false marks a contract whose handler is not written yet (true when absent).",
           "type": "boolean"
         },
         "input": {
-          "description": "JSON Schema of the input.",
+          "description": "What the node takes; a call with an input it refuses fails with invalid_input before the handler runs. A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder.",
           "type": "object"
         },
         "kind": {
-          "default": "node",
+          "description": "node (the default) or workflow.",
           "enum": [
             "node",
             "workflow"
           ]
         },
         "output": {
-          "description": "JSON Schema of the output; closed (\"additionalProperties\": false).",
+          "description": "What the node returns; keep it closed (additionalProperties: false). An output it refuses fails the call with invalid_output. A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder.",
           "type": "object"
         },
         "proof": {
           "additionalProperties": false,
-          "description": "A machine-checked proof (ADR 0043), checked by blokctl prove.",
+          "description": "A machine-checked proof of a model of the node (ADR 0043), checked by blokctl prove.",
           "properties": {
             "axioms": {
+              "description": "Axioms beyond the prover's standard ones it may rest on (none by default).",
               "items": {
                 "type": "string"
               },
               "type": "array"
             },
             "prover": {
+              "description": "The prover.",
               "enum": [
                 "lean"
               ]
             },
             "spec": {
+              "description": "The spec file, under the node's proofs/ folder.",
               "pattern": "^proofs/",
               "type": "string"
             },
             "theorems": {
+              "description": "The theorems it must prove (Split.postings_add_up).",
               "items": {
                 "type": "string"
               },
@@ -318,23 +429,28 @@
           "type": "object"
         },
         "properties": {
-          "description": "Claims checked by blokctl test --properties (ADR 0040).",
+          "description": "Claims about every call (ADR 0040), checked by blokctl test --properties on generated inputs.",
           "items": {
             "additionalProperties": false,
+            "description": "One property: a claim over input and output that every call must keep.",
             "properties": {
               "errors": {
+                "description": "Whether a declared error counts as a valid answer (allowed, the default) or breaks the property.",
                 "enum": [
                   "allowed",
                   "forbidden"
                 ]
               },
               "holds": {
+                "description": "The claim, over input and output: paths with [*], integer arithmetic, == != < <= > >=, ! && || =>, sum len min max abs contains, all/any/count(list, predicate).",
                 "type": "string"
               },
               "name": {
+                "description": "The property's name, shown when it breaks.",
                 "type": "string"
               },
               "when": {
+                "description": "Only inputs for which this holds (over input alone) are checked.",
                 "type": "string"
               }
             },
@@ -347,41 +463,46 @@
           "type": "array"
         },
         "retries": {
-          "description": "Attempts after the first on a retryable error; a durable run makes 5 attempts in all when unset.",
+          "description": "A durable run tries a step that fails with a retryable error up to retries + 1 times (5 when 0).",
           "minimum": 0,
           "type": "integer"
         },
         "retryable": {
-          "description": "Declared errors that mean nothing was done (an outage, a rate limit): a durable run retries them.",
+          "description": "Declared errors that mean nothing was done (an outage, a rate limit): a durable run retries the step on them with backoff; every other declared error fails it at once.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "reuse": {
-          "description": "Why this node exists although a built-in, block or catalog node is close (blokctl doctor --reuse).",
+          "additionalProperties": false,
+          "description": "The answer to \"does this already exist?\" (blokctl doctor --reuse fails while a custom node that looks like something ready-made has no why).",
           "properties": {
             "checked": {
+              "description": "The built-in nodes, blocks and catalog nodes looked at before writing this one.",
               "items": {
                 "type": "string"
               },
               "type": "array"
             },
             "why": {
+              "description": "Why none of them does the job.",
               "type": "string"
             }
           },
           "type": "object"
         },
         "timeoutMs": {
-          "minimum": 1,
+          "description": "How long a call may take, in milliseconds, before it fails with timeout.",
+          "minimum": 0,
           "type": "integer"
         },
         "uses": {
           "additionalProperties": false,
-          "description": "What the code imports outside its folder.",
+          "description": "What the node's code may import from outside its own folder; blokctl check flags any other import that leaves it.",
           "properties": {
             "modules": {
+              "description": "Shared modules by id (orders/lib@1): a folder holding a module.json with that id.",
               "items": {
                 "type": "string"
               },
@@ -391,6 +512,7 @@
               "additionalProperties": {
                 "type": "string"
               },
+              "description": "Third-party packages by name, with the version they need (npm, PyPI, RubyGems ranges; Go and Rust versions, locked by blokctl deps lock).",
               "type": "object"
             }
           },
@@ -402,30 +524,320 @@
         "input",
         "output"
       ],
-      "title": "BLOK node contract (schema v1)",
+      "title": "BLOK node contract, schema v1",
       "type": "object"
     }
   },
   {
-    "name": "workflow.json",
+    "name": "node-test.schema.json",
     "schema": {
-      "$id": "https://blok.dev/schemas/v1/workflow.json",
+      "$id": "https://raw.githubusercontent.com/well-prado/blok/main/schemas/v1/node-test.schema.json",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "A node's own tests, beside its contract: blokctl test calls the node in its language's worker, on a fresh SQLite with the project's migrations applied, with only the connections this file lends it.",
       "properties": {
         "$schema": {
-          "description": "This schema: the project's .blok/project-workflow.schema.json (relative path) or the published URL.",
+          "description": "The schema this file follows, for editors: the published URL of this schema or a path to a copy (a workflow uses .blok/project-workflow.schema.json, which blokctl writes). BLOK ignores the value.",
           "type": "string"
         },
-        "description": {
+        "cases": {
+          "description": "The cases, run in order on the same database.",
+          "items": {
+            "additionalProperties": false,
+            "description": "One case: the input, and what the node must answer.",
+            "properties": {
+              "connections": {
+                "additionalProperties": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "description": "Field name to a fake value.",
+                  "type": "object"
+                },
+                "description": "Replaces the file's connection of the same handle for this case.",
+                "type": "object"
+              },
+              "expect": {
+                "additionalProperties": false,
+                "description": "What the case expects: an output or a declared error, and the rows queries read afterwards.",
+                "properties": {
+                  "error": {
+                    "description": "A code the contract declares: the call must fail with it.",
+                    "type": "string"
+                  },
+                  "output": {
+                    "description": "The output, matched as a subset: objects may hold more keys; arrays and scalars must be equal."
+                  },
+                  "sql": {
+                    "description": "Queries run after the case.",
+                    "items": {
+                      "additionalProperties": false,
+                      "description": "A query run after the case, and the rows it must return.",
+                      "properties": {
+                        "params": {
+                          "description": "Its parameters, in order.",
+                          "type": "array"
+                        },
+                        "rows": {
+                          "description": "The rows, in order, each matched as a subset (a row may hold more columns).",
+                          "type": "array"
+                        },
+                        "sql": {
+                          "description": "The query.",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "sql",
+                        "rows"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              },
+              "input": {
+                "description": "The node's input."
+              },
+              "name": {
+                "description": "The case's name, shown when it fails.",
+                "type": "string"
+              },
+              "setup": {
+                "description": "Statements run just before this case, after the cases above it.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One parameterized statement ($1, $2, ... placeholders).",
+                  "properties": {
+                    "expect": {
+                      "additionalProperties": false,
+                      "description": "The rows the statement must touch, or the setup fails.",
+                      "properties": {
+                        "rows": {
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "rows"
+                      ],
+                      "type": "object"
+                    },
+                    "params": {
+                      "description": "Its parameters, in order.",
+                      "type": "array"
+                    },
+                    "sql": {
+                      "description": "The statement.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "sql"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "connections": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Field name to a fake value.",
+            "type": "object"
+          },
+          "description": "Fake connections, by the handle the contract's connections names: handle to its fields.",
+          "type": "object"
+        },
+        "generate": {
+          "description": "The schema blokctl test --properties generates inputs from, narrower than the contract's input (realistic amounts, a few payees), so most calls reach an output (ADR 0040). A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder.",
+          "type": "object"
+        },
+        "node": {
+          "description": "The node under test (domain/name@1); the contract beside the file when absent.",
           "type": "string"
         },
-        "name": {
-          "description": "The workflow's name.",
-          "type": "string"
+        "setup": {
+          "description": "Statements run once on the file's fresh database, after the migrations.",
+          "items": {
+            "additionalProperties": false,
+            "description": "One parameterized statement ($1, $2, ... placeholders).",
+            "properties": {
+              "expect": {
+                "additionalProperties": false,
+                "description": "The rows the statement must touch, or the setup fails.",
+                "properties": {
+                  "rows": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "rows"
+                ],
+                "type": "object"
+              },
+              "params": {
+                "description": "Its parameters, in order.",
+                "type": "array"
+              },
+              "sql": {
+                "description": "The statement.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "sql"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "title": "BLOK node test (<name>.test.json), schema v1",
+      "type": "object"
+    }
+  },
+  {
+    "name": "workflow.schema.json",
+    "schema": {
+      "$defs": {
+        "branch": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "description": "A branch that runs when its condition holds.",
+              "properties": {
+                "if": {
+                  "description": "The condition.",
+                  "type": "string"
+                },
+                "steps": {
+                  "$ref": "#/$defs/entries"
+                }
+              },
+              "required": [
+                "if",
+                "steps"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "The branch that runs when no condition holds; its value is its entries.",
+              "properties": {
+                "else": {
+                  "$ref": "#/$defs/entries"
+                }
+              },
+              "required": [
+                "else"
+              ],
+              "type": "object"
+            }
+          ],
+          "description": "One branch of conditions."
+        },
+        "conditions": {
+          "additionalProperties": false,
+          "description": "Branches tried in order: the first whose if holds runs, else the else branch, if any.",
+          "properties": {
+            "conditions": {
+              "items": {
+                "$ref": "#/$defs/branch"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "conditions"
+          ],
+          "type": "object"
+        },
+        "entries": {
+          "description": "Entries that run in order.",
+          "items": {
+            "$ref": "#/$defs/entry"
+          },
+          "type": "array"
+        },
+        "entry": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/step"
+            },
+            {
+              "$ref": "#/$defs/conditions"
+            },
+            {
+              "$ref": "#/$defs/parallel"
+            },
+            {
+              "$ref": "#/$defs/fail"
+            },
+            {
+              "$ref": "#/$defs/wait"
+            },
+            {
+              "$ref": "#/$defs/transaction"
+            }
+          ],
+          "description": "One entry of a list of steps: a step, conditions, a parallel group, a fail, a wait or a transaction."
+        },
+        "fail": {
+          "additionalProperties": false,
+          "description": "Ends the run with an error.",
+          "properties": {
+            "fail": {
+              "description": "The error code (snake_case); trigger.http.errors maps it to a status.",
+              "pattern": "^[a-z][a-z0-9_]*$",
+              "type": "string"
+            },
+            "field": {
+              "description": "The form field the error belongs to: a page app's failed form shows the message under it (errors.<field>).",
+              "type": "string"
+            },
+            "if": {
+              "description": "Fails only when this condition holds.",
+              "type": "string"
+            },
+            "message": {
+              "description": "The error's message, a ${} template.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "fail"
+          ],
+          "type": "object"
+        },
+        "parallel": {
+          "additionalProperties": false,
+          "description": "Entries that run at the same time; the run goes on when all of them end.",
+          "properties": {
+            "parallel": {
+              "$ref": "#/$defs/entries"
+            }
+          },
+          "required": [
+            "parallel"
+          ],
+          "type": "object"
         },
         "response": {
           "additionalProperties": false,
-          "description": "Headers and cookies the http route answers with besides \"result\"; values are ${} templates.",
+          "description": "What an http route answers besides result: headers and cookies, an Inertia page, or where to send the browser. Values are ${} templates.",
           "properties": {
             "clearHistory": {
               "description": "The client drops its encrypted history (a logout): on this page, or with redirect or location, on the next one.",
@@ -434,23 +846,28 @@
             "cookies": {
               "additionalProperties": {
                 "additionalProperties": false,
+                "description": "One Set-Cookie, safe by default: HttpOnly, Secure, SameSite=Lax, Path=/.",
                 "properties": {
                   "domain": {
+                    "description": "The cookie's domain.",
                     "type": "string"
                   },
                   "httpOnly": {
                     "default": true,
+                    "description": "Scripts cannot read it.",
                     "type": "boolean"
                   },
                   "maxAge": {
-                    "description": "Seconds; 0 deletes the cookie.",
+                    "description": "Seconds; 0 deletes the cookie, none makes it last the browser session.",
                     "type": "integer"
                   },
                   "path": {
+                    "description": "The cookie's path (/ when absent).",
                     "type": "string"
                   },
                   "sameSite": {
                     "default": "Lax",
+                    "description": "When a cross-site request carries it.",
                     "enum": [
                       "Strict",
                       "Lax",
@@ -459,9 +876,11 @@
                   },
                   "secure": {
                     "default": true,
+                    "description": "Sent over https only.",
                     "type": "boolean"
                   },
                   "value": {
+                    "description": "A ${} template; one that renders to nothing sets no cookie.",
                     "type": "string"
                   }
                 },
@@ -470,6 +889,7 @@
                 ],
                 "type": "object"
               },
+              "description": "Cookie name to the cookie to set.",
               "type": "object"
             },
             "encryptHistory": {
@@ -487,7 +907,7 @@
               "additionalProperties": {
                 "type": "string"
               },
-              "description": "Header name to a ${} template. blok.json defaults.response.headers adds the names a route does not set (in any case).",
+              "description": "Header name to a ${} template; one that renders to nothing sends no header. blok.json defaults.response.headers adds the names a route does not set.",
               "type": "object"
             },
             "location": {
@@ -495,13 +915,13 @@
               "type": "string"
             },
             "page": {
-              "description": "The Inertia page component this route renders (\"Orders/Show\"); \"result\" is its props.",
+              "description": "The Inertia page component this route renders (Orders/Show); result is its props.",
               "pattern": "^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$",
               "type": "string"
             },
             "props": {
               "additionalProperties": false,
-              "description": "deferred and optional props skip the first visit (a step reads ${request.wants.<prop>}); once props ship until the client holds them; merge, prepend, deepMerge and matchOn merge on a partial reload; a scroll prop is { data, previousPage, nextPage, currentPage }.",
+              "description": "How the page's props load: deferred and optional props skip the first visit (a step reads ${request.wants.<prop>}); once props ship until the client holds them; merge, prepend, deepMerge and matchOn merge on a partial reload; a scroll prop is { data, previousPage, nextPage, currentPage }.",
               "properties": {
                 "deepMerge": {
                   "items": {
@@ -516,7 +936,7 @@
                     },
                     "type": "array"
                   },
-                  "description": "Group (\"default\") to the props the client loads after the first visit.",
+                  "description": "Group (default) to the props the client loads after the first visit.",
                   "type": "object"
                 },
                 "matchOn": {
@@ -559,7 +979,7 @@
               "type": "object"
             },
             "redirect": {
-              "description": "A path on this site to send the browser to instead (\"/orders/${order.id}\"): 302, or 303 after PUT, PATCH or DELETE.",
+              "description": "A path on this site to send the browser to instead (/orders/${order.id}): 302, or 303 after PUT, PATCH or DELETE.",
               "type": "string"
             },
             "share": {
@@ -572,133 +992,97 @@
           },
           "type": "object"
         },
-        "result": {
-          "description": "What the run answers; ${} templates over the request and the steps."
-        },
-        "steps": {
-          "description": "Steps run in order; an entry is a step, or a block (transaction, parallel, if, wait, ...).",
-          "items": {
-            "description": "A step (name + node), or one of the blocks: conditions, parallel, transaction (+ steps), wait, fail.",
-            "properties": {
-              "concurrency": {
-                "description": "With each: items run at once.",
-                "minimum": 1,
-                "type": "integer"
-              },
-              "conditions": {
-                "description": "Branches: [{ \"if\": \"..\", \"steps\": [..] }, { \"else\": [..] }].",
-                "items": {
-                  "type": "object"
-                },
-                "type": "array"
-              },
-              "connect": {
-                "description": "Connection handle of the node to a connection name of the project.",
-                "type": "object"
-              },
-              "each": {
-                "description": "Runs the step once per item of this list (${item}).",
-                "type": "string"
-              },
-              "fail": {
-                "description": "Ends the run with this error code (with if: only when it holds).",
-                "type": "string"
-              },
-              "field": {
-                "description": "With fail: the form field the error belongs to.",
-                "type": "string"
-              },
-              "if": {
-                "description": "Runs the step (or the fail) only when this ${} expression is true.",
-                "type": "string"
-              },
-              "inputs": {
-                "description": "The node's input; values are ${} templates.",
-                "type": "object"
-              },
-              "message": {
-                "type": "string"
-              },
-              "name": {
-                "description": "The step's name; later steps read its output as ${<name>.field}.",
-                "type": "string"
-              },
-              "node": {
-                "description": "A node, or a workflow of this project (workflows/<name>@1): its steps run in this run, keyed under this step, and its `result` is the step's output.",
-                "pattern": "^[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)+@[0-9]+$",
-                "type": "string"
-              },
-              "onError": {
-                "items": {
-                  "type": "object"
-                },
-                "type": "array"
-              },
-              "output": {
-                "description": "What the node returns at this step, narrower than its contract (a query's rows): later steps are checked against it, and the output is validated against it.",
-                "type": "object"
-              },
-              "parallel": {
-                "description": "Entries run at the same time.",
-                "items": {
-                  "type": "object"
-                },
-                "type": "array"
-              },
-              "steps": {
-                "description": "With transaction: the entries of the block.",
-                "items": {
-                  "type": "object"
-                },
-                "type": "array"
-              },
-              "transaction": {
-                "description": "The block's name; its steps run as one database transaction (db and db.read nodes only, no wait).",
-                "type": "string"
-              },
-              "undo": {
-                "description": "Entries that undo the step when the run fails for good after it.",
-                "items": {
-                  "type": "object"
-                },
-                "type": "array"
-              },
-              "wait": {
-                "description": "Parks the run: for a time (\"for\": \"1h\", \"until\") or a signal (\"event\", \"timeout\"), read as ${<name>.payload}.",
-                "properties": {
-                  "event": {
-                    "type": "string"
-                  },
-                  "for": {
-                    "type": "string"
-                  },
-                  "timeout": {
-                    "type": "string"
-                  },
-                  "until": {
-                    "type": "string"
-                  }
-                },
-                "type": "object"
-              }
+        "step": {
+          "additionalProperties": false,
+          "description": "A step: one call of a node, or of a workflow of the project.",
+          "properties": {
+            "concurrency": {
+              "description": "With each: how many items run at once.",
+              "minimum": 0,
+              "type": "integer"
             },
-            "type": "object"
+            "connect": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "The node's connection handle to the name of a managed connection (blokctl connection add), when the two differ.",
+              "type": "object"
+            },
+            "each": {
+              "description": "Runs the step once for every item of this list (${request.body.items}), each reading ${item}; the output is the list of outputs.",
+              "type": "string"
+            },
+            "if": {
+              "description": "Runs the step only when this condition holds (${a.b} == 1, &&, ||, !); otherwise it is skipped.",
+              "type": "string"
+            },
+            "inputs": {
+              "description": "The node's input, field by field; values are JSON whose strings are ${} templates.",
+              "type": "object"
+            },
+            "name": {
+              "description": "The step's name, unique in the workflow: later steps read its output as ${<name>.<field>}.",
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            },
+            "node": {
+              "description": "The node to call (domain/name@1), or a workflow of this project (workflows/<name>@1): its steps run in this run, keyed under this step, and its result is the step's output.",
+              "type": "string"
+            },
+            "onError": {
+              "$ref": "#/$defs/entries",
+              "description": "Entries that run when the step fails, instead of failing the run."
+            },
+            "output": {
+              "description": "What the node returns at this step, narrower than its contract (a query's rows): later steps are checked against it, and the output is validated against it. A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder.",
+              "type": "object"
+            },
+            "undo": {
+              "$ref": "#/$defs/entries",
+              "description": "Entries that undo the step's effect when a later step fails the run for good, last done first undone."
+            }
           },
-          "type": "array"
+          "required": [
+            "name",
+            "node"
+          ],
+          "type": "object"
+        },
+        "transaction": {
+          "additionalProperties": false,
+          "description": "Steps that run in one database transaction: only nodes whose effects are db or db.read, and no wait (a rollback cannot undo anything else).",
+          "properties": {
+            "steps": {
+              "$ref": "#/$defs/entries"
+            },
+            "transaction": {
+              "description": "The transaction's name, the key of its steps in the run.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "transaction",
+            "steps"
+          ],
+          "type": "object"
         },
         "trigger": {
-          "description": "What starts a run: one of http, cron, queue, mcp (none: the workflow is only called as a step or by blokctl run).",
+          "additionalProperties": false,
+          "description": "What starts the workflow. A workflow without one runs only as a step of another or with blokctl run.",
           "properties": {
             "cron": {
+              "additionalProperties": false,
+              "description": "Runs on a schedule.",
               "properties": {
                 "body": {
-                  "description": "The run's request.body."
+                  "description": "The request.body every scheduled run gets."
                 },
                 "schedule": {
-                  "description": "A cron expression (\"0 3 * * *\").",
+                  "description": "A five-field cron expression (minute hour day-of-month month day-of-week).",
                   "type": "string"
                 },
                 "timezone": {
+                  "description": "An IANA time zone (America/Sao_Paulo) the schedule reads in; UTC when absent.",
                   "type": "string"
                 }
               },
@@ -709,14 +1093,18 @@
             },
             "http": {
               "additionalProperties": false,
+              "description": "Serves the workflow as an http route.",
               "properties": {
                 "accept": {
+                  "description": "Reserved: the content type the route expects. BLOK parses it and does not act on it yet.",
                   "type": "string"
                 },
                 "auth": {
                   "additionalProperties": false,
+                  "description": "Who may call: public (anyone, the default), optional (anyone; ${auth} is null for an anonymous caller) or required (a signed-in caller, else 401). Never read ${auth.*} unless mode is required or optional.",
                   "properties": {
                     "mode": {
+                      "description": "public when absent.",
                       "enum": [
                         "required",
                         "optional",
@@ -724,12 +1112,14 @@
                       ]
                     },
                     "roles": {
+                      "description": "The caller needs one of these roles, else 403.",
                       "items": {
                         "type": "string"
                       },
                       "type": "array"
                     },
                     "scopes": {
+                      "description": "The caller needs all of these scopes, else 403.",
                       "items": {
                         "type": "string"
                       },
@@ -739,7 +1129,7 @@
                   "type": "object"
                 },
                 "body": {
-                  "description": "The request body's JSON schema, or { \"$ref\": \"../../../schemas/<name>.json\" }: a form's text becomes the integer, number or boolean its property declares (an empty input for a field that is not text counts as left out), and a body it refuses answers 422 invalid_request with an error per field (a page app's form goes back with them as errors.<field>).",
+                  "description": "The request body's schema, or { \"$ref\": \"../../../schemas/<name>.json\" }: a form's text becomes the integer, number or boolean its property declares (an empty input for a field that is not text counts as left out), its defaults fill what the body left out, and a body it refuses answers 422 invalid_request with an error per field (a page app's form goes back with them as errors.<field>). A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder.",
                   "type": "object"
                 },
                 "errors": {
@@ -748,15 +1138,19 @@
                     "minimum": 100,
                     "type": "integer"
                   },
+                  "description": "An error code (a node's declared error or a fail entry's) to the http status it answers with, over blok.json defaults.httpErrors.",
                   "type": "object"
                 },
                 "idempotency": {
                   "additionalProperties": false,
+                  "description": "Replays the first answer to a retry with the same Idempotency-Key header (ADR 0028). A route that moves money sets required.",
                   "properties": {
                     "required": {
+                      "description": "A request without the Idempotency-Key header is refused with 400.",
                       "type": "boolean"
                     },
                     "ttl": {
+                      "description": "How long the answer is kept after the request ends (24h when absent).",
                       "pattern": "^\\s*[0-9]+\\s*(ms|s|m|h|d)\\s*$",
                       "type": "string"
                     }
@@ -764,6 +1158,7 @@
                   "type": "object"
                 },
                 "method": {
+                  "description": "The http method.",
                   "enum": [
                     "GET",
                     "POST",
@@ -773,27 +1168,32 @@
                   ]
                 },
                 "path": {
+                  "description": "The route's path; :name segments read as ${request.params.name}.",
                   "pattern": "^/",
                   "type": "string"
                 },
                 "query": {
-                  "description": "The query string's JSON schema, or { \"$ref\": \"../../../schemas/<name>.json\" }: each value becomes the integer, number or boolean its property declares, and a query it refuses answers 400 invalid_request.",
+                  "description": "The query string's schema, or { \"$ref\": \"../../../schemas/<name>.json\" }: each value becomes the integer, number or boolean its property declares, its defaults fill what the request left out, and a query it refuses answers 400 invalid_request. A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder.",
                   "type": "object"
                 },
                 "rateLimit": {
                   "additionalProperties": false,
+                  "description": "At most limit calls per caller in each per window, on each replica (a burst of limit, refilled evenly); the next call gets 429 (ADR 0028).",
                   "properties": {
                     "by": {
+                      "description": "Whose calls count: the signed-in subject, or the caller's IP when anonymous (subject, the default), or always the IP.",
                       "enum": [
                         "subject",
                         "ip"
                       ]
                     },
                     "limit": {
+                      "description": "Calls per window.",
                       "minimum": 1,
                       "type": "integer"
                     },
                     "per": {
+                      "description": "The window (1m, 1h).",
                       "pattern": "^\\s*[0-9]+\\s*(ms|s|m|h|d)\\s*$",
                       "type": "string"
                     }
@@ -806,20 +1206,25 @@
                 },
                 "signature": {
                   "additionalProperties": false,
+                  "description": "Checks a webhook's signature before the run; a request that fails it answers 401.",
                   "properties": {
                     "encoding": {
+                      "description": "With the hmac scheme: how the signature is encoded (hex when absent).",
                       "enum": [
                         "hex",
                         "base64"
                       ]
                     },
                     "header": {
+                      "description": "With the hmac scheme: the header carrying the signature.",
                       "type": "string"
                     },
                     "prefix": {
+                      "description": "With the hmac scheme: a prefix before the signature in its header (sha256=).",
                       "type": "string"
                     },
                     "scheme": {
+                      "description": "How the sender signs: Standard Webhooks, Stripe, GitHub, or a plain HMAC of the body.",
                       "enum": [
                         "standard",
                         "stripe",
@@ -828,6 +1233,7 @@
                       ]
                     },
                     "secret": {
+                      "description": "The name of the environment variable holding the signing secret (never the secret itself).",
                       "type": "string"
                     }
                   },
@@ -838,6 +1244,7 @@
                   "type": "object"
                 },
                 "status": {
+                  "description": "The status of a successful answer (200 when absent).",
                   "maximum": 599,
                   "minimum": 100,
                   "type": "integer"
@@ -850,37 +1257,92 @@
               "type": "object"
             },
             "mcp": {
-              "description": "An agent tool served on POST /mcp.",
+              "additionalProperties": false,
+              "description": "Serves the workflow as a tool for agents on POST /mcp; the tool's arguments are ${request.body.*}.",
               "properties": {
                 "auth": {
+                  "additionalProperties": false,
+                  "description": "Who may call: public (anyone, the default), optional (anyone; ${auth} is null for an anonymous caller) or required (a signed-in caller, else 401). Never read ${auth.*} unless mode is required or optional.",
+                  "properties": {
+                    "mode": {
+                      "description": "public when absent.",
+                      "enum": [
+                        "required",
+                        "optional",
+                        "public"
+                      ]
+                    },
+                    "roles": {
+                      "description": "The caller needs one of these roles, else 403.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "scopes": {
+                      "description": "The caller needs all of these scopes, else 403.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  },
                   "type": "object"
                 },
                 "description": {
+                  "description": "What the tool does, for the agent (the workflow's description when absent).",
                   "type": "string"
                 },
                 "idempotent": {
-                  "description": "The same caller with the same arguments gets the same run.",
+                  "description": "The same caller with the same arguments gets the same run (its answer, never a second charge). A tool that moves money sets it.",
                   "type": "boolean"
                 },
                 "rateLimit": {
+                  "additionalProperties": false,
+                  "description": "At most limit calls per caller in each per window, on each replica (a burst of limit, refilled evenly); the next call gets 429 (ADR 0028).",
+                  "properties": {
+                    "by": {
+                      "description": "Whose calls count: the signed-in subject, or the caller's IP when anonymous (subject, the default), or always the IP.",
+                      "enum": [
+                        "subject",
+                        "ip"
+                      ]
+                    },
+                    "limit": {
+                      "description": "Calls per window.",
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "per": {
+                      "description": "The window (1m, 1h).",
+                      "pattern": "^\\s*[0-9]+\\s*(ms|s|m|h|d)\\s*$",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "limit",
+                    "per"
+                  ],
                   "type": "object"
                 },
                 "tool": {
-                  "description": "The tool's name (the workflow's name when unset).",
+                  "description": "The tool's name (the workflow file's name with _ for - when absent).",
                   "type": "string"
                 }
               },
               "type": "object"
             },
             "queue": {
+              "additionalProperties": false,
+              "description": "Runs once for every job queued on this queue (queue/enqueue@1 or @blok/queue).",
               "properties": {
                 "concurrency": {
-                  "description": "Jobs run at once under serve --workers (1 when unset).",
-                  "minimum": 1,
+                  "description": "Jobs run at once per replica (1 when unset).",
+                  "minimum": 0,
                   "type": "integer"
                 },
                 "name": {
-                  "description": "The queue queue/enqueue@1 puts jobs on.",
+                  "description": "The queue's name.",
                   "type": "string"
                 }
               },
@@ -892,16 +1354,86 @@
           },
           "type": "object"
         },
+        "wait": {
+          "additionalProperties": false,
+          "description": "Pauses a durable run.",
+          "properties": {
+            "name": {
+              "description": "The wait's key in the run's journal (unnamed waits use their position); an event wait's payload reads as ${<name>.payload}.",
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            },
+            "wait": {
+              "additionalProperties": false,
+              "description": "What the run waits for: a duration (for), a time (until) or a signal (event).",
+              "properties": {
+                "event": {
+                  "description": "A signal's name: the run waits until run/signal@1 or POST /__blok/api/runs/:id/signals/:name sends it, and reads it as ${<wait name>.payload}.",
+                  "type": "string"
+                },
+                "for": {
+                  "description": "How long to wait (500ms, 30s, 5m, 2h, 1d).",
+                  "pattern": "^\\s*[0-9]+\\s*(ms|s|m|h|d)\\s*$",
+                  "type": "string"
+                },
+                "timeout": {
+                  "description": "How long an event wait waits before it fails with wait_timeout.",
+                  "pattern": "^\\s*[0-9]+\\s*(ms|s|m|h|d)\\s*$",
+                  "type": "string"
+                },
+                "until": {
+                  "description": "An RFC 3339 time (a ${} template) to wait until.",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            }
+          },
+          "required": [
+            "wait"
+          ],
+          "type": "object"
+        }
+      },
+      "$id": "https://raw.githubusercontent.com/well-prado/blok/main/schemas/v1/workflow.schema.json",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "A workflow: a trigger that starts it, the steps that run, and what it answers. Every string value may hold ${} templates over the request, auth, env and earlier steps.",
+      "properties": {
+        "$schema": {
+          "description": "The schema this file follows, for editors: the published URL of this schema or a path to a copy (a workflow uses .blok/project-workflow.schema.json, which blokctl writes). BLOK ignores the value.",
+          "type": "string"
+        },
+        "description": {
+          "description": "What the workflow does: the OpenAPI description of an http route and the description of an MCP tool without its own.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The workflow's name, shown in Studio, OpenAPI and run lists.",
+          "type": "string"
+        },
+        "response": {
+          "$ref": "#/$defs/response"
+        },
+        "result": {
+          "description": "What the run answers (the http body, the MCP result, a sub-workflow step's output): any JSON, its strings ${} templates. Without it the run answers the last step's output."
+        },
+        "steps": {
+          "$ref": "#/$defs/entries",
+          "description": "What runs, in order: steps, conditions, parallel groups, fails, waits and transactions."
+        },
+        "trigger": {
+          "$ref": "#/$defs/trigger"
+        },
         "version": {
-          "description": "Semver; its major is the @N of the workflow id (workflows/<name>@N).",
+          "description": "Its version (\"1.0.0\"); the major is the @<major> of its id (workflows/<file>@1) and defaults to 1.",
           "type": "string"
         }
       },
       "required": [
-        "name",
-        "steps"
+        "name"
       ],
-      "title": "BLOK workflow (schema v1)",
+      "title": "BLOK workflow, schema v1",
       "type": "object"
     }
   }

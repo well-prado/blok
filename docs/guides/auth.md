@@ -1,0 +1,170 @@
+# Auth: sign-up, login and protected routes
+
+`@blok/auth` gives an app users, password login, short-lived access tokens, refresh
+tokens and a `GET /auth/me` route. You eject it into your project as ordinary
+files (nodes, workflows and migrations) that you own and can read and change.
+Any workflow can then require a signed-in caller with one line.
+
+## What you get
+
+```bash
+blokctl add block @blok/auth --db sql
+```
+
+This writes:
+
+| Path | What it is |
+|---|---|
+| `nodes/v1/auth/verify-credentials/` | Checks an e-mail and password (scrypt), opens a session. |
+| `nodes/v1/auth/issue-session/` | Opens a session for a user verified some other way (a code, a link, a provider). |
+| `nodes/v1/auth/profile/`, `nodes/v1/auth/refresh/` | The current user; trade a refresh token for a new session. |
+| `nodes/v1/auth/lib/` | A module the auth nodes share (`module.json`). |
+| `workflows/v1/auth/{login,me,refresh}/` | `POST /auth/login`, `GET /auth/me`, `POST /auth/refresh`. |
+| `migrations/0001_blok_auth.sql`, `0002_blok_auth_3.sql` | The users and refresh-token tables. |
+| `blocks/auth.block.json` | What was ejected, so `blokctl upgrade` can merge a newer version. |
+
+Every node comes with its `<name>.test.json`. `--with code,magic-link,api-keys,totp`
+adds sign-in by e-mailed code, magic link, API keys or an authenticator app
+(`blokctl blocks list` describes each).
+
+## Example: sign up, log in, call a protected route
+
+Start a project and add the block:
+
+```bash guide-test
+blokctl init shop --runtimes runtime.nodejs
+cd shop
+blokctl add block @blok/auth --db sql
+```
+
+The block ships login but no sign-up route, because apps differ on who may sign
+up. Add one: the same `auth/verify-credentials@1` node with `allowSignup: true`
+creates the account the first time it sees an e-mail.
+
+```json file=workflows/v1/auth/signup/signup.json
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "AuthSignup",
+  "description": "Creates an account with e-mail and password and signs it in.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/auth/signup",
+      "status": 201,
+      "rateLimit": { "limit": 10, "per": "1m", "by": "ip" },
+      "errors": { "invalid_credentials": 400, "totp_required": 401, "invalid_totp": 401 }
+    }
+  },
+  "steps": [
+    {
+      "name": "session",
+      "node": "auth/verify-credentials@1",
+      "inputs": {
+        "email": "${request.body.email}",
+        "password": "${request.body.password}",
+        "allowSignup": true
+      },
+      "connect": { "jwt": "jwt" }
+    }
+  ]
+}
+```
+
+`errors` maps each error the node can raise to an HTTP status. If you leave one
+out, `blokctl check` refuses the workflow, since a caller would get a 500.
+
+Check the project and run the tests the block brought:
+
+```bash guide-test
+blokctl check
+blokctl test
+blokctl doctor
+```
+
+Now run it. `blokctl dev` serves every workflow, applies the migrations to
+`.blok/dev.sqlite` and reloads when you edit a file:
+
+```bash guide-test
+blokctl dev --port 3000 > dev.log 2>&1 &
+curl -s --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:3000/health
+
+curl -s -X POST http://127.0.0.1:3000/auth/signup \
+  -H 'content-type: application/json' \
+  -d '{"email": "ana@example.com", "password": "correct-horse"}'
+
+TOKEN=$(curl -s -X POST http://127.0.0.1:3000/auth/login \
+  -H 'content-type: application/json' \
+  -d '{"email": "ana@example.com", "password": "correct-horse"}' | jq -r .token)
+
+curl -s http://127.0.0.1:3000/auth/me -H "authorization: Bearer $TOKEN" | grep '"subject"'
+```
+
+Without a token, or with a wrong password, the routes answer 401:
+
+```bash guide-test
+test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/auth/me)" = 401
+test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3000/auth/login \
+  -H 'content-type: application/json' \
+  -d '{"email": "ana@example.com", "password": "wrong-horse"}')" = 401
+kill %1
+```
+
+## Protecting your own routes
+
+Any http trigger takes an `auth` policy. With `"mode": "required"` the route
+answers 401 to a caller without a valid token, and the workflow can read the
+caller as `${auth.subject}` (and `${auth.roles}`):
+
+```json
+"trigger": {
+  "http": { "method": "GET", "path": "/orders", "auth": { "mode": "required" } }
+}
+```
+
+`"roles": ["admin"]` also requires a role. `"mode": "optional"` lets anonymous
+callers in, with `${auth}` null. `blokctl check` refuses a workflow that reads
+`${auth.*}` on a route without `"mode": "required"` or `"optional"`.
+
+## Tokens in development and production
+
+- **`blokctl dev`** accepts `Bearer dev:<user id>` for any user, with the roles
+  `user` and `admin`, so you can call protected routes without logging in. When
+  the `jwt` connection is missing, login answers such a `dev:` token too.
+- **`blokctl serve`** (production) accepts only signed JWTs. Give the server the
+  secret, and give the same secret to the `jwt` connection the login step binds,
+  so the tokens it issues are ones the server accepts:
+
+  ```bash guide-test
+  blokctl connection add jwt --name jwt --field secret=a-long-random-secret-for-tests
+  ```
+
+  ```bash
+  BLOK_JWT_SECRET=a-long-random-secret-for-tests blokctl serve --port 8080 --db postgres://...
+  ```
+
+  `BLOK_JWT_PREVIOUS_SECRETS` keeps old secrets valid while you rotate, and
+  `BLOK_JWT_JWKS_URL` verifies tokens from an outside identity provider instead
+  ([ADR 0030](../architecture/adr-0030-jwt-for-a-payment-gateway.md)).
+
+Connections live in `.blok/connections.secret.json`, which `blokctl init` puts in
+`.gitignore`. Node tests never read it: each test file declares fake connections.
+
+## Pitfalls
+
+- **Never read `${auth.*}` on a public route.** `blokctl check` stops it; set the
+  route's `auth` mode.
+- **Map every error.** A step that can fail with a code the trigger's `errors`
+  table lacks is refused by `blokctl check`.
+- **Do not edit the block's migrations** once they ran. Put a schema change in a
+  new file (`blokctl migrate new <name>`); see the [database guide](database.md).
+- **Keep `rateLimit` on login and sign-up**, or a script can guess passwords.
+- **`dev:` tokens work only under `blokctl dev`.** In production they are refused.
+
+## Reference
+
+- [ADR 0030: JWT for a payment gateway](../architecture/adr-0030-jwt-for-a-payment-gateway.md),
+  [ADR 0044: blocks v2](../architecture/adr-0044-blocks-v2.md),
+  [ADR 0028: idempotency and rate limits](../architecture/adr-0028-http-idempotency-and-rate-limits.md)
+- [CLI reference](../reference/cli.md), [workflow reference](../reference/workflow.md),
+  [node test files](../reference/node-test.md), [versioning](../versioning.md)

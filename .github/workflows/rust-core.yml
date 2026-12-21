@@ -9,6 +9,7 @@ on:
       - "deny.toml"
       - "crates/**"
       - "proto/**"
+      - "docs/guides/**"
       - ".github/workflows/rust-core.yml"
   pull_request:
     paths:
@@ -17,6 +18,7 @@ on:
       - "deny.toml"
       - "crates/**"
       - "proto/**"
+      - "docs/guides/**"
       - ".github/workflows/rust-core.yml"
 
 env:
@@ -106,7 +108,7 @@ jobs:
     # Kotlin 2.4 and Swift 6.4 come preinstalled on the ubuntu-24.04 image.
     name: Polyglot Workers E2E (13 handler languages)
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 35
     env:
       BLOK_POLYGLOT_E2E: "1"
       BLOK_POLYGLOT_REQUIRE: all
@@ -170,6 +172,9 @@ jobs:
 
       - name: Worker faults (kill, hang, crash) on Node.js, Bun, Python, Go and Rust
         run: cargo test -p blok-triggers --lib worker_faults -- --nocapture
+
+      - name: Languages guide (docs/guides/languages.md, every language step for real)
+        run: cargo test -p blok-cli --test guides_e2e guide_languages -- --nocapture
 
   cargo-deny:
     name: Dependency Ring & License Guard (cargo-deny)
