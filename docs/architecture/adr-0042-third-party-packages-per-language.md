@@ -227,3 +227,52 @@ without relocking fails `blokctl check`.
 - The lock is the generated `Cargo.toml` and `Cargo.lock` (`cargo generate-lockfile`); builds run
   `cargo fetch --locked`, with `CARGO_HOME=~/.cache/blok/deps/rust` (a registry configured in
   `~/.cargo/config.toml` is not read there; set it in the cache's own `config.toml`).
+
+## Implementation notes: Ruby and PHP (BLOK-157)
+
+- Ruby names are gem names, versions RubyGems requirements (`"~> 3.0"`, `">= 1.2, < 2"`, each
+  comma part its own `gem` argument). PHP names are `vendor/package`, versions any Composer
+  constraint.
+- Lock: `bundle lock` on the generated `Gemfile`; `composer update --no-install --no-scripts
+  --no-plugins` on the generated `composer.json`.
+- Install (`Plan::apply`, run only when the lock digest differs from `.blok-hash` in the build
+  dir, so `serve` in an image installs nothing): Ruby writes `.bundle/config` (`BUNDLE_PATH:
+  vendor/bundle`, `BUNDLE_FROZEN`) and runs `bundle install --standalone`; PHP checks every `ext-*`
+  the lock requires against `php -m` (naming the package that needs it), then `composer install
+  --no-dev --no-scripts --no-plugins --optimize-autoloader`.
+- Load: the Ruby worker requires the standalone `vendor/bundle/bundler/setup.rb` instead of
+  `bundler/setup` (exactly the locked gems on the load path, no Bundler at run time); the PHP
+  worker requires `vendor/autoload.php`. Each gets the path as its first argument, and runs as
+  before when its nodes declare no packages.
+- Cache: `BUNDLE_USER_CACHE` with the global gem cache, `COMPOSER_CACHE_DIR`, both under
+  `cache_root`.
+- Image: `build-ruby` / `build-php` stages from `debian:trixie-slim` (the final image's own Ruby
+  and PHP) with `ruby ruby-dev ruby-bundler build-essential`, or `php-cli unzip git` and Composer
+  copied from `composer:2`. `docker_install` downloads the locked packages from `locks/<lang>/`
+  alone (a manifest made from `packages.json`); `blokctl build --out` then installs offline and
+  the final stage copies only `.blok/build/<lang>/` (`.blok-hash`, manifest, lock, `vendor`). With
+  no packages the stage copies nothing.
+## Implementation notes: Java and Kotlin (BLOK-159)
+
+- One backend (`polyglot/deps/jvm.rs`) serves both languages and one lock, `locks/jvm/`.
+  `deps::wanted` checks versions per lock folder, so a Java and a Kotlin node asking for different
+  versions of one artifact fail; `blokctl deps lock` resolves both languages' packages together.
+  A relock from one language's build under `blokctl dev` keeps the other language's locked packages
+  (it cannot see that language's contracts); `blokctl deps lock` drops the ones no contract declares.
+- Locking runs `maven-dependency-plugin:3.8.1:list` (pinned) on the generated `pom.xml` with
+  `MAVEN_OPTS=-Dmaven.repo.local=~/.cache/blok/deps/jvm`, keeps the compile and runtime jars, and
+  writes `jars.lock`, one `group:artifact:version[:classifier] <sha256>` line per jar, beside the
+  core's `packages.json`.
+- Installing reads only the lock: each jar comes from the cache (Maven layout) or from
+  `<BLOK_MAVEN_REPOSITORY or https://repo.maven.apache.org/maven2>/<group path>/<artifact>/<version>/`
+  with `curl`, is checked against its SHA-256 (a mismatch fails the build),
+  and is copied into the build generation's `deps/` as `<group>_<artifact>-<version>.jar`
+  (`install_frozen`, run by `Job::ensure`). `generation_dir` does not see the lock digest, so the
+  JVM build puts `jars.lock` in its tree: a relock gives a new generation and an unchanged one is
+  offline.
+- `javac` and `kotlinc` get `-cp deps/...`; the worker's classpath is its classes (and the Kotlin
+  `handlers.jar`) then the jars. `deps/` is one of the run-time files, so `blokctl build --out` and
+  the image copy it.
+- `docker_install()` is empty and `deploy init` then writes no packages layer: the build stage's
+  `blokctl build` fetches the locked jars itself.
+- `latest` reads `<release>` from the artifact's `maven-metadata.xml` in the same repository.

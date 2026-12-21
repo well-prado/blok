@@ -47,6 +47,15 @@ jobs:
         with:
           go-version: stable
           cache: false
+      # ... and its Ruby gems (Bundler) and PHP packages (Composer).
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          coverage: none
+          tools: composer
       - name: Build blokctl
         run: cargo build --release --locked -p blok-cli --bin blokctl
       - name: Build the deploy image and call one route per language
