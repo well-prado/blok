@@ -37,6 +37,8 @@ pub async fn cmd_check(project_dir: &Path) -> Result<String, BlokError> {
         &loaded.templates,
     ));
     let schema_path = write_dynamic_workflow_schema(project_dir, &loaded.contracts)?;
+    let all_contracts = with_system_contracts(&loaded.contracts);
+    crate::workflow_types::write_workflow_types_with(project_dir, &all_contracts, &shapes)?;
     crate::workflow_types::write_page_types(project_dir, &loaded.workflows, &shapes)?;
     crate::node_types::write_polyglot_types(project_dir, &loaded)?;
     problems.extend(crate::commands::deps::check_problems(project_dir));

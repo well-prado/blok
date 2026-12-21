@@ -63,14 +63,18 @@ A step calls a workflow of the project by its id in `node`:
   `run > pay (workflows/billing/charge@1) > reserve`. Studio's run view has a Spans tab that
   draws the same tree: a span's parent is the span whose `path` is its `within`, so two calls of
   one child are two subtrees that open and close; spans without them (older runs) stay at the top.
+- **TypeScript and Rust workflows** (ADR 0023) name a workflow as a step by its path, as a
+  node: `step(workflows.billing.charge, { cents })` in TypeScript, `step(workflows::billing::charge,
+  ..)` in a `.rs` file under `workflows/`. `.blok/workflow.d.ts` carries a handle per workflow,
+  typed by its request body and its result. blokctl loads JSON workflows first, then lowers the
+  others in rounds, so one may name another whatever their file order. (The `blok` crate's
+  compiled `#[workflow]`, which needs a `Node` type per step, does not take a workflow yet.)
 - **Check.** `blokctl check` types the step's inputs against the child's request, references to
   the step against its `result` (or the step's `output`), and refuses workflows that call each
   other in a circle. The editor schema lists the project's workflow ids next to the node ids.
 
 ## Not now
 
-- **TypeScript and Rust workflows** (ADR 0023) cannot name a workflow as a step yet: their
-  generated types list nodes only.
 - **A child with its own run** (own id, own retries, a parent that waits for it as for a
   signal) is a different feature: a queue job plus a `wait` for its signal does it today.
 - **Auth across the call**: a child whose trigger requires auth is not refused when its caller's

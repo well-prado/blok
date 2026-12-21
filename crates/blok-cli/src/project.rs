@@ -421,7 +421,7 @@ fn load_workflows(project_dir: &Path, loaded: &mut LoadedProject) -> Result<(), 
         .unwrap_or_default();
     // A node's Rust path (`shop::create_order`) and TypeScript path (`shop.createOrder`) never
     // collide. shortcut: two ids with the same path (`a/b-c@1`, `a/b_c@1`): the later one wins.
-    let node_paths: BTreeMap<String, String> = loaded
+    let mut node_paths: BTreeMap<String, String> = loaded
         .contracts
         .keys()
         .cloned()
@@ -432,50 +432,83 @@ fn load_workflows(project_dir: &Path, loaded: &mut LoadedProject) -> Result<(), 
         })
         .collect();
     let wf_root = project_dir.join("workflows");
-    let mut wf_files = Vec::new();
+    // JSON first: a TypeScript or Rust workflow can name any loaded workflow as a step
+    // (`workflows.billing.charge`, `workflows::billing::charge`; ADR 0035).
+    let mut pending = Vec::new();
     for suffix in [".json", ".rs", ".ts"] {
-        collect_files_with_suffix(&wf_root, suffix, &mut wf_files)?;
+        collect_files_with_suffix(&wf_root, suffix, &mut pending)?;
     }
-    for path in wf_files {
-        // `<name>.test.json` beside a workflow is its HTTP test file (`blokctl test`).
-        if path.to_string_lossy().ends_with(".test.json") {
-            continue;
-        }
-        let raw = std::fs::read_to_string(&path).map_err(|e| cli_io("read workflow", &e))?;
-        let Some((given_id, mut wf)) = read_workflow(&path, &raw, &node_paths, project_dir)? else {
-            continue;
-        };
-        if let Some(http) = wf.trigger.as_mut().and_then(|t| t.http.as_mut()) {
-            for (code, status) in &defaults.http_errors {
-                http.errors.entry(code.clone()).or_insert(*status);
+    // `<name>.test.json` beside a workflow is its HTTP test file (`blokctl test`).
+    pending.retain(|path| !path.to_string_lossy().ends_with(".test.json"));
+    // A workflow file that names one not loaded yet waits for the next round; a round that
+    // loads nothing leaves only real errors (an unknown path, or workflows that name each other).
+    loop {
+        let mut waiting = Vec::new();
+        let mut errors: Vec<BlokError> = Vec::new();
+        let before = loaded.workflows.len();
+        for path in pending {
+            let raw = std::fs::read_to_string(&path).map_err(|e| cli_io("read workflow", &e))?;
+            let (given_id, mut wf) = match read_workflow(&path, &raw, &node_paths, project_dir) {
+                Ok(Some(found)) => found,
+                Ok(None) => continue,
+                Err(err) if path.extension().is_none_or(|e| e != "json") => {
+                    errors.push(err);
+                    waiting.push(path);
+                    continue;
+                }
+                Err(err) => return Err(err),
+            };
+            apply_defaults(&mut wf, &defaults, &shared);
+            let id = given_id
+                .unwrap_or_else(|| workflow_id(&workflow_key_from_path(&wf_root, &path), &wf));
+            if loaded.workflows.iter().any(|(taken, _)| *taken == id) {
+                let message = format!("{}: another workflow file is {id}", path.display());
+                return Err(BlokError::invalid_input(message, "cli.project"));
             }
-            if !defaults.response.is_empty() {
-                let own = &mut wf.response.get_or_insert_default().headers;
-                for (name, value) in &defaults.response.headers {
-                    if !own.keys().any(|k| k.eq_ignore_ascii_case(name)) {
-                        own.insert(name.clone(), value.clone());
-                    }
+            for handle in [blok_lower::rust_path(&id), blok_lower::ts_path(&id)] {
+                node_paths.entry(handle).or_insert_with(|| id.clone());
+            }
+            loaded.workflow_paths.insert(id.clone(), path);
+            loaded.workflows.push((id, wf));
+        }
+        if errors.is_empty() {
+            return Ok(());
+        }
+        if loaded.workflows.len() == before {
+            let message = errors.iter().map(|e| e.message.as_str()).collect::<Vec<_>>();
+            return Err(BlokError::invalid_input(message.join("\n"), "cli.project"));
+        }
+        pending = waiting;
+    }
+}
+
+/// blok.json `defaults` (http errors, response headers) and the Inertia shared props.
+fn apply_defaults(
+    wf: &mut Workflow,
+    defaults: &ProjectDefaultsConfig,
+    shared: &BTreeMap<String, String>,
+) {
+    if let Some(http) = wf.trigger.as_mut().and_then(|t| t.http.as_mut()) {
+        for (code, status) in &defaults.http_errors {
+            http.errors.entry(code.clone()).or_insert(*status);
+        }
+        if !defaults.response.is_empty() {
+            let own = &mut wf.response.get_or_insert_default().headers;
+            for (name, value) in &defaults.response.headers {
+                if !own.keys().any(|k| k.eq_ignore_ascii_case(name)) {
+                    own.insert(name.clone(), value.clone());
                 }
             }
         }
-        if let Some(response) = wf.response.as_mut().filter(|r| r.page.is_some()) {
-            for (name, template) in &shared {
-                response
-                    .share
-                    .entry(name.clone())
-                    .or_insert_with(|| template.clone());
-            }
-        }
-        let id =
-            given_id.unwrap_or_else(|| workflow_id(&workflow_key_from_path(&wf_root, &path), &wf));
-        if loaded.workflows.iter().any(|(taken, _)| *taken == id) {
-            let message = format!("{}: another workflow file is {id}", path.display());
-            return Err(BlokError::invalid_input(message, "cli.project"));
-        }
-        loaded.workflow_paths.insert(id.clone(), path);
-        loaded.workflows.push((id, wf));
     }
-    Ok(())
+    if let Some(response) = wf.response.as_mut().filter(|r| r.page.is_some()) {
+        for (name, template) in shared {
+            response
+                .share
+                .entry(name.clone())
+                .or_insert_with(|| template.clone());
+        }
+    }
 }
 
 /// Resolves the `$ref`s in every step's `output` schema, as in a contract; nowhere else, since
