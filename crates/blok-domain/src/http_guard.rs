@@ -87,7 +87,7 @@ pub fn http_trigger_schema() -> Value {
             },
             "body": {
                 "type": "object",
-                "description": "The JSON body's schema, or { \"$ref\": \"../../../schemas/<name>.json\" }: a body it refuses (a required field missing, a wrong type, a field it does not list under \"additionalProperties\": false) answers 400 invalid_request naming the field, before any step runs; its defaults fill what the request left out."
+                "description": "The request body's JSON schema, or { \"$ref\": \"../../../schemas/<name>.json\" }: a form's text becomes the integer, number or boolean its property declares (an empty input for a field that is not text counts as left out), and a body it refuses answers 422 invalid_request with an error per field (a page app's form goes back with them as errors.<field>)."
             },
             "accept": { "type": "string" },
             "status": { "type": "integer", "minimum": 100, "maximum": 599 },

@@ -1,0 +1,19 @@
+{
+  "node": "flags/list@1",
+  "setup": [
+    { "sql": "INSERT INTO blok_flags (key, description, enabled, value_json, default_json, rules_json, rollout_bp, created_at, updated_at, updated_by) VALUES ('b-flag', 'Second', 1, '\"dark\"', '\"light\"', '[{\"subjects\":[\"usr_1\"],\"value\":\"dark\"}]', 2550, '2026-12-01T00:00:00Z', '2026-12-02T00:00:00Z', 'usr_admin')" },
+    { "sql": "INSERT INTO blok_flags (key, enabled, created_at, updated_at) VALUES ('a-flag', 0, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')" },
+    { "sql": "INSERT INTO blok_flags (key, enabled, created_at, updated_at) VALUES ('c-flag', 1, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')" }
+  ],
+  "cases": [
+    { "name": "lists every flag by key, decoded", "input": {},
+      "expect": { "output": { "next": null, "flags": [
+        { "key": "a-flag", "description": "", "enabled": false, "value": true, "default": false, "rules": [], "rollout": 0, "updatedBy": null },
+        { "key": "b-flag", "description": "Second", "enabled": true, "value": "dark", "default": "light", "rules": [{ "subjects": ["usr_1"], "value": "dark" }], "rollout": 25.5, "updatedBy": "usr_admin" },
+        { "key": "c-flag", "enabled": true } ] } } },
+    { "name": "a page ends with the key to continue after", "input": { "limit": 2 },
+      "expect": { "output": { "next": "b-flag", "flags": [{ "key": "a-flag" }, { "key": "b-flag" }] } } },
+    { "name": "the next page starts after that key", "input": { "after": "b-flag", "limit": 2 },
+      "expect": { "output": { "next": null, "flags": [{ "key": "c-flag" }] } } }
+  ]
+}

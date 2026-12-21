@@ -1,0 +1,17 @@
+{
+  "node": "auth/profile@1",
+  "generate": {
+    "description": "Property inputs: the seeded user and one that is gone.",
+    "type": "object", "additionalProperties": false, "required": ["subject"],
+    "properties": { "subject": { "enum": ["usr_1", "usr_gone"] } }
+  },
+  "setup": [
+    { "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_1', 'ana@example.com', 'scrypt$x$y', '{{ADAPTER}}', '2026-01-01T00:00:00Z')" }
+  ],
+  "cases": [
+    { "name": "loads the signed-in user", "input": { "subject": "usr_1" },
+      "expect": { "output": { "subject": "usr_1", "adapter": "{{ADAPTER}}" } } },
+    { "name": "a token whose user is gone answers unknown_user", "input": { "subject": "usr_gone" },
+      "expect": { "error": "unknown_user" } }
+  ]
+}

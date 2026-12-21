@@ -1,0 +1,63 @@
+{
+  "id": "privacy/consent-record@1",
+  "description": "Records one consent decision of a subject (granted or revoked) for a purpose under a terms version (@blok/privacy). Rows are never updated: the latest one per subject and purpose is the current state, the earlier ones its history. The same step (ctx.stepKey) records once.",
+  "input": {
+    "type": "object",
+    "required": ["subject", "purpose", "termsVersion", "granted"],
+    "properties": {
+      "subject": { "type": "string", "minLength": 1, "maxLength": 200, "description": "Whose consent: ${auth.subject}." },
+      "purpose": { "type": "string", "minLength": 1, "maxLength": 100, "description": "What it is for: \"marketing.email\", \"analytics\"." },
+      "termsVersion": { "type": "string", "minLength": 1, "maxLength": 50, "description": "The version of the terms or notice the subject saw." },
+      "granted": { "type": "boolean", "description": "true grants, false revokes." },
+      "source": { "type": ["string", "null"], "maxLength": 200, "description": "Where it was given: \"signup-form\", \"settings\", an IP." }
+    },
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "required": ["id", "subject", "purpose", "termsVersion", "granted", "at", "changed", "previous"],
+    "properties": {
+      "id": { "type": "string" },
+      "subject": { "type": "string" },
+      "purpose": { "type": "string" },
+      "termsVersion": { "type": "string" },
+      "granted": { "type": "boolean" },
+      "at": { "type": "string" },
+      "changed": { "type": "boolean", "description": "false when the decision repeats the current one (same answer, same terms)." },
+      "previous": {
+        "type": ["object", "null"],
+        "required": ["granted", "termsVersion", "at"],
+        "properties": {
+          "granted": { "type": "boolean" },
+          "termsVersion": { "type": "string" },
+          "at": { "type": "string" }
+        },
+        "additionalProperties": false
+      }
+    },
+    "additionalProperties": false
+  },
+  "errors": ["invalid_input"],
+  "errorMeanings": {
+    "invalid_input": "subject, purpose or termsVersion is blank or has leading or trailing spaces; nothing was written."
+  },
+  "effects": ["db"],
+  "properties": [
+    {
+      "name": "records the decision it was given",
+      "holds": "output.subject == input.subject && output.purpose == input.purpose && output.termsVersion == input.termsVersion && output.granted == input.granted"
+    },
+    {
+      "name": "a first decision is a change",
+      "holds": "output.previous == null => output.changed"
+    },
+    {
+      "name": "a change differs from the previous decision",
+      "holds": "output.previous != null => (output.changed == (output.previous.granted != output.granted || output.previous.termsVersion != output.termsVersion))"
+    }
+  ],
+  "reuse": {
+    "checked": ["db/write@1", "once/claim@1", "flags/set@1"],
+    "why": "Inserts the decision and reads the one before it in one transaction, so the answer says whether the consent changed; the same step key records once. db/write@1 cannot return the previous decision of the same insert, and a consent is history, not a flag to overwrite."
+  }
+}

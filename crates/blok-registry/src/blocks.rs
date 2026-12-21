@@ -1,4 +1,4 @@
-//! Official modular block catalog (8 ejectable source blocks).
+//! Official modular block catalog (12 ejectable source blocks).
 //!
 //! Each block ejects clean, 100% editable JSON workflows + node contracts passing `blokctl check`
 //! and `OpenAPI` 3.1 generation out of the box.
@@ -19,17 +19,21 @@ use crate::block_handlers::{
 use crate::block_sql as sql;
 use crate::layer2::{BlockFile, BlockTemplate};
 
-/// Built-in modular block catalog (8 official blocks).
+/// Built-in modular block catalog (12 official blocks).
 pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
     vec![
-        auth_block_template("2.4.0"),
-        billing_block_template("2.2.0"),
-        notifications_block_template("2.3.1"),
+        auth_block_template("3.0.0"),
+        billing_block_template("3.0.0"),
+        notifications_block_template("4.0.0"),
         storage_block_template("1.1.0"),
         queue_block_template("2.2.0"),
         mail_block_template("1.1.0"),
-        webhooks_block_template("2.3.1"),
-        teams_block_template("2.2.0"),
+        webhooks_block_template("3.0.0"),
+        teams_block_template("3.0.0"),
+        ledger_block_template("1.0.0"),
+        audit_block_template("1.0.0"),
+        flags_block_template("1.0.0"),
+        privacy_block_template("1.0.0"),
     ]
 }
 
@@ -44,14 +48,14 @@ pub fn find_builtin_block(query: &str) -> Option<BlockTemplate> {
 /// The tests each ejected node carries beside its contract (`<name>.test.json`, run by
 /// `blokctl test`): the project-database ones also check the rows a node writes.
 mod tests_of {
-    pub const SQL_VERIFY: &str = include_str!("block_tests/sql/verify-credentials.test.json");
-    pub const SQL_REFRESH: &str = include_str!("block_tests/sql/refresh.test.json");
-    pub const SQL_PROFILE: &str = include_str!("block_tests/sql/profile.test.json");
-    pub const SQL_INVOICE: &str = include_str!("block_tests/sql/record-invoice.test.json");
-    pub const SQL_DISPATCH: &str = include_str!("block_tests/sql/dispatch.test.json");
-    pub const SQL_ENQUEUE: &str = include_str!("block_tests/sql/enqueue.test.json");
-    pub const SQL_DELIVER: &str = include_str!("block_tests/sql/deliver.test.json");
-    pub const SQL_TEAMS: &str = include_str!("block_tests/sql/create.test.json");
+    pub const SQL_INVOICE: &str =
+        include_str!("../blocks/billing/nodes/v1/billing/record-invoice/record-invoice.test.json");
+    pub const SQL_ENQUEUE: &str =
+        include_str!("../blocks/queue/nodes/v1/queue/enqueue/enqueue.test.json");
+    pub const SQL_DELIVER: &str =
+        include_str!("../blocks/webhooks/nodes/v1/webhooks/deliver/deliver.test.json");
+    pub const SQL_TEAMS: &str =
+        include_str!("../blocks/teams/nodes/v1/teams/create/create.test.json");
     pub const MEM_VERIFY: &str = include_str!("block_tests/memory/verify-credentials.test.json");
     pub const MEM_REFRESH: &str = include_str!("block_tests/memory/refresh.test.json");
     pub const MEM_PROFILE: &str = include_str!("block_tests/memory/profile.test.json");
@@ -110,90 +114,148 @@ fn data_block(
     template
 }
 
-/// The tests of the three `@blok/auth` nodes: (path, project-database test, `memory` test).
-fn auth_tests(nodes: &str) -> [(String, &'static str, &'static str); 3] {
-    [
-        (
-            "verify-credentials",
-            tests_of::SQL_VERIFY,
-            tests_of::MEM_VERIFY,
-        ),
-        ("refresh", tests_of::SQL_REFRESH, tests_of::MEM_REFRESH),
-        ("profile", tests_of::SQL_PROFILE, tests_of::MEM_PROFILE),
-    ]
-    .map(|(n, sql, mem)| (format!("{nodes}/{n}/{n}.test.json"), sql, mem))
+/// The `@blok/auth` sources as an app gets them (`blocks/auth/`, ADR 0044): `(path, content)`.
+macro_rules! auth_files {
+    ($($path:literal),* $(,)?) => {
+        &[$(($path, include_str!(concat!("../blocks/auth/", $path)))),*]
+    };
 }
 
-/// Splits (path, project-database file, `memory` file) rows into the two file lists.
-type Variants<'a> = (Vec<(&'a str, &'a str)>, Vec<(&'a str, &'a str)>);
-fn split_variants<'a>(rows: impl Iterator<Item = &'a (String, &'a str, &'a str)>) -> Variants<'a> {
-    rows.map(|(p, sql, mem)| ((p.as_str(), *sql), (p.as_str(), *mem)))
-        .unzip()
-}
+/// What `@blok/auth` ejects with the `sql` and `drizzle` adapters: rows in the project database
+/// (`ctx.sql`), tables from its migrations. The optional modes' files are listed in
+/// `block_features` (`--with code,magic-link,api-keys,totp`).
+const AUTH_FILES: &[(&str, &str)] = auth_files![
+    "migrations/blok_auth.sql",
+    "migrations/blok_auth_3.sql",
+    "nodes/v1/auth/lib/module.json",
+    "nodes/v1/auth/lib/lib.mjs",
+    "nodes/v1/auth/verify-credentials/verify-credentials.contract.json",
+    "nodes/v1/auth/verify-credentials/verify-credentials.mjs",
+    "nodes/v1/auth/verify-credentials/verify-credentials.test.json",
+    "nodes/v1/auth/refresh/refresh.contract.json",
+    "nodes/v1/auth/refresh/refresh.mjs",
+    "nodes/v1/auth/refresh/refresh.test.json",
+    "nodes/v1/auth/profile/profile.contract.json",
+    "nodes/v1/auth/profile/profile.mjs",
+    "nodes/v1/auth/profile/profile.test.json",
+    "nodes/v1/auth/issue-session/issue-session.contract.json",
+    "nodes/v1/auth/issue-session/issue-session.mjs",
+    "nodes/v1/auth/issue-session/issue-session.test.json",
+    "workflows/v1/auth/login/login.json",
+    "workflows/v1/auth/refresh/refresh.json",
+    "workflows/v1/auth/me/me.json",
+    // --with code
+    "nodes/v1/auth/request-code/request-code.contract.json",
+    "nodes/v1/auth/request-code/request-code.mjs",
+    "nodes/v1/auth/request-code/request-code.test.json",
+    "nodes/v1/auth/verify-code/verify-code.contract.json",
+    "nodes/v1/auth/verify-code/verify-code.mjs",
+    "nodes/v1/auth/verify-code/verify-code.test.json",
+    "workflows/v1/auth/code-request/code-request.json",
+    "workflows/v1/auth/code-verify/code-verify.json",
+    "workflows/v1/auth/deliver-code/deliver-code.json",
+    "templates/auth/login-code.txt",
+    // --with magic-link
+    "nodes/v1/auth/magic-link/magic-link.contract.json",
+    "nodes/v1/auth/magic-link/magic-link.mjs",
+    "nodes/v1/auth/magic-link/magic-link.test.json",
+    "nodes/v1/auth/magic-link-verify/magic-link-verify.contract.json",
+    "nodes/v1/auth/magic-link-verify/magic-link-verify.mjs",
+    "nodes/v1/auth/magic-link-verify/magic-link-verify.test.json",
+    "workflows/v1/auth/magic-link/magic-link.json",
+    "workflows/v1/auth/magic-link-verify/magic-link-verify.json",
+    "workflows/v1/auth/deliver-link/deliver-link.json",
+    "templates/auth/magic-link.txt",
+    // --with api-keys
+    "nodes/v1/auth/api-key-create/api-key-create.contract.json",
+    "nodes/v1/auth/api-key-create/api-key-create.mjs",
+    "nodes/v1/auth/api-key-create/api-key-create.test.json",
+    "nodes/v1/auth/api-key-verify/api-key-verify.contract.json",
+    "nodes/v1/auth/api-key-verify/api-key-verify.mjs",
+    "nodes/v1/auth/api-key-verify/api-key-verify.test.json",
+    "nodes/v1/auth/api-key-revoke/api-key-revoke.contract.json",
+    "nodes/v1/auth/api-key-revoke/api-key-revoke.mjs",
+    "nodes/v1/auth/api-key-revoke/api-key-revoke.test.json",
+    "workflows/v1/auth/api-key-create/api-key-create.json",
+    "workflows/v1/auth/api-key-revoke/api-key-revoke.json",
+    // --with totp
+    "nodes/v1/auth/totp-enroll/totp-enroll.contract.json",
+    "nodes/v1/auth/totp-enroll/totp-enroll.mjs",
+    "nodes/v1/auth/totp-enroll/totp-enroll.test.json",
+    "nodes/v1/auth/totp-challenge/totp-challenge.contract.json",
+    "nodes/v1/auth/totp-challenge/totp-challenge.mjs",
+    "nodes/v1/auth/totp-challenge/totp-challenge.test.json",
+    "workflows/v1/auth/totp-enroll/totp-enroll.json",
+    "workflows/v1/auth/totp-confirm/totp-confirm.json",
+];
 
-fn auth_block_template(version: &str) -> BlockTemplate {
-    const NODES: &str = "nodes/v1/auth";
-    const FLOWS: &str = "workflows/v1/auth";
-    // (path, project-database file, `memory` file): the same paths with both.
-    let files = [
+/// The `memory` adapter's files: handlers that open their own SQLite file (`.blok/blocks.sqlite`).
+fn auth_memory_files() -> Vec<(&'static str, &'static str)> {
+    let mut files: Vec<(&str, &str)> = vec![
         (
-            format!("{NODES}/verify-credentials/verify-credentials.contract.json"),
-            sql::AUTH_VERIFY_CONTRACT,
+            "nodes/v1/auth/verify-credentials/verify-credentials.contract.json",
             AUTH_VERIFY_CONTRACT,
         ),
         (
-            format!("{NODES}/verify-credentials/verify-credentials.mjs"),
-            sql::AUTH_VERIFY_HANDLER,
+            "nodes/v1/auth/verify-credentials/verify-credentials.mjs",
             AUTH_VERIFY_HANDLER,
         ),
         (
-            format!("{NODES}/refresh/refresh.contract.json"),
-            sql::AUTH_REFRESH_CONTRACT,
+            "nodes/v1/auth/verify-credentials/verify-credentials.test.json",
+            tests_of::MEM_VERIFY,
+        ),
+        (
+            "nodes/v1/auth/refresh/refresh.contract.json",
             AUTH_REFRESH_CONTRACT,
         ),
+        ("nodes/v1/auth/refresh/refresh.mjs", AUTH_REFRESH_HANDLER),
         (
-            format!("{NODES}/refresh/refresh.mjs"),
-            sql::AUTH_REFRESH_HANDLER,
-            AUTH_REFRESH_HANDLER,
+            "nodes/v1/auth/refresh/refresh.test.json",
+            tests_of::MEM_REFRESH,
         ),
         (
-            format!("{NODES}/profile/profile.contract.json"),
-            sql::AUTH_PROFILE_CONTRACT,
+            "nodes/v1/auth/profile/profile.contract.json",
             AUTH_PROFILE_CONTRACT,
         ),
+        ("nodes/v1/auth/profile/profile.mjs", AUTH_PROFILE_HANDLER),
         (
-            format!("{NODES}/profile/profile.mjs"),
-            sql::AUTH_PROFILE_HANDLER,
-            AUTH_PROFILE_HANDLER,
+            "nodes/v1/auth/profile/profile.test.json",
+            tests_of::MEM_PROFILE,
         ),
+        ("workflows/v1/auth/login/login.json", AUTH_LOGIN_WORKFLOW),
         (
-            format!("{FLOWS}/login/login.json"),
-            sql::AUTH_LOGIN_WORKFLOW,
-            AUTH_LOGIN_WORKFLOW,
-        ),
-        (
-            format!("{FLOWS}/refresh/refresh.json"),
-            sql::AUTH_REFRESH_WORKFLOW,
+            "workflows/v1/auth/refresh/refresh.json",
             AUTH_REFRESH_WORKFLOW,
         ),
-        (
-            format!("{FLOWS}/me/me.json"),
-            sql::AUTH_ME_WORKFLOW,
-            AUTH_ME_WORKFLOW,
-        ),
+        ("workflows/v1/auth/me/me.json", AUTH_ME_WORKFLOW),
+        // `memory` keeps its own SQLite file: no migration.
+        ("migrations/blok_auth.sql", ""),
+        ("migrations/blok_auth_3.sql", ""),
     ];
-    let tests = auth_tests(NODES);
-    let (shared, memory) = split_variants(files.iter().chain(&tests));
+    let memory: &[(&str, &str)] = auth_files![
+        "memory/nodes/v1/auth/issue-session/issue-session.contract.json",
+        "memory/nodes/v1/auth/issue-session/issue-session.mjs",
+        "memory/nodes/v1/auth/issue-session/issue-session.test.json",
+    ];
+    files.extend(
+        memory
+            .iter()
+            .map(|(p, c)| (p.trim_start_matches("memory/"), *c)),
+    );
+    files
+}
+
+fn auth_block_template(version: &str) -> BlockTemplate {
     data_block(
         (
             "@blok/auth",
             "auth",
             version,
-            "Authentication modular block: login, refresh & /auth/me with declarative AuthPolicy.",
+            "Authentication modular block: login, refresh, /auth/me and auth/issue-session@1; --with code,magic-link,api-keys,totp adds those sign-in modes.",
         ),
         &["memory", "sql", "drizzle"],
-        &shared,
-        &memory,
+        AUTH_FILES,
+        &auth_memory_files(),
     )
 }
 
@@ -223,6 +285,7 @@ fn billing_block_template(version: &str) -> BlockTemplate {
                 "workflows/v1/billing/checkout/checkout.json",
                 sql::BILLING_CHECKOUT_WORKFLOW,
             ),
+            ("migrations/blok_billing.sql", sql::BILLING_MIGRATION),
         ],
         &[
             (
@@ -241,8 +304,86 @@ fn billing_block_template(version: &str) -> BlockTemplate {
                 "workflows/v1/billing/checkout/checkout.json",
                 BILLING_CHECKOUT_WORKFLOW,
             ),
+            // `memory` keeps its own SQLite file: no migration.
+            ("migrations/blok_billing.sql", ""),
         ],
     )
+}
+
+/// The `@blok/notifications` sources as an app gets them (`blocks/notifications/`): `(path, content)`.
+macro_rules! notif_files {
+    ($($path:literal),* $(,)?) => {
+        &[$(($path, include_str!(concat!("../blocks/notifications/", $path)))),*]
+    };
+}
+
+/// What `@blok/notifications` 4 ejects with `sql`: the 3.x dispatcher and route (kept for apps
+/// that call them), sending by preferences, the inbox and the per-channel delivery workflows.
+const NOTIF_FILES: &[(&str, &str)] = notif_files![
+    "migrations/blok_notifications.sql",
+    "migrations/blok_notifications_2.sql",
+    "nodes/v1/notifications/dispatch/dispatch.contract.json",
+    "nodes/v1/notifications/dispatch/dispatch.mjs",
+    "nodes/v1/notifications/dispatch/dispatch.test.json",
+    "nodes/v1/notifications/lib/module.json",
+    "nodes/v1/notifications/lib/lib.mjs",
+    "nodes/v1/notifications/send/send.contract.json",
+    "nodes/v1/notifications/send/send.mjs",
+    "nodes/v1/notifications/send/send.test.json",
+    "nodes/v1/notifications/preferences/preferences.contract.json",
+    "nodes/v1/notifications/preferences/preferences.mjs",
+    "nodes/v1/notifications/preferences/preferences.test.json",
+    "nodes/v1/notifications/inbox/inbox.contract.json",
+    "nodes/v1/notifications/inbox/inbox.mjs",
+    "nodes/v1/notifications/inbox/inbox.test.json",
+    "nodes/v1/notifications/record-delivery/record-delivery.contract.json",
+    "nodes/v1/notifications/record-delivery/record-delivery.mjs",
+    "nodes/v1/notifications/record-delivery/record-delivery.test.json",
+    "workflows/v1/notifications/send/send.json",
+    "workflows/v1/notifications/notify/notify.json",
+    "workflows/v1/notifications/deliver-email/deliver-email.json",
+    "workflows/v1/notifications/deliver-sms/deliver-sms.json",
+    "workflows/v1/notifications/deliver-push/deliver-push.json",
+    "workflows/v1/notifications/deliver-chat/deliver-chat.json",
+    "workflows/v1/notifications/inbox/inbox.json",
+    "workflows/v1/notifications/read/read.json",
+    "workflows/v1/notifications/preferences/preferences.json",
+    "workflows/v1/notifications/preferences-set/preferences-set.json",
+    "workflows/v1/notifications/defaults-set/defaults-set.json",
+    "templates/notifications/email.txt",
+    "templates/notifications/sms.txt",
+    "templates/notifications/push.txt",
+    "templates/notifications/chat.txt",
+];
+
+/// The `memory` adapter keeps the 3.x files (a SQLite file of its own, the dispatcher and its
+/// route): every file only the project database can serve is left out.
+fn notifications_memory_files() -> Vec<(&'static str, &'static str)> {
+    let memory: [(&str, &str); 4] = [
+        (
+            "nodes/v1/notifications/dispatch/dispatch.contract.json",
+            NOTIF_DISPATCH_CONTRACT,
+        ),
+        (
+            "nodes/v1/notifications/dispatch/dispatch.mjs",
+            NOTIF_DISPATCH_HANDLER,
+        ),
+        (
+            "nodes/v1/notifications/dispatch/dispatch.test.json",
+            tests_of::MEM_DISPATCH,
+        ),
+        (
+            "workflows/v1/notifications/send/send.json",
+            NOTIF_SEND_WORKFLOW,
+        ),
+    ];
+    NOTIF_FILES
+        .iter()
+        .map(|(path, _)| {
+            let kept = memory.iter().find(|(p, _)| p == path);
+            (*path, kept.map_or("", |(_, content)| *content))
+        })
+        .collect()
 }
 
 fn notifications_block_template(version: &str) -> BlockTemplate {
@@ -251,45 +392,11 @@ fn notifications_block_template(version: &str) -> BlockTemplate {
             "@blok/notifications",
             "notifications",
             version,
-            "Multi-channel notification modular block: email, webhook, and in-app delivery.",
+            "Notifications by user preference: notifications/send@1 picks the channels each user accepted per type (in-app, e-mail, SMS, push, chat), the in-app inbox, preferences and app defaults; the app wires each channel's provider in workflows/notifications/deliver-<channel>@1.",
         ),
         &["memory", "sql"],
-        &[
-            (
-                "nodes/v1/notifications/dispatch/dispatch.contract.json",
-                sql::NOTIF_DISPATCH_CONTRACT,
-            ),
-            (
-                "nodes/v1/notifications/dispatch/dispatch.mjs",
-                sql::NOTIF_DISPATCH_HANDLER,
-            ),
-            (
-                "nodes/v1/notifications/dispatch/dispatch.test.json",
-                tests_of::SQL_DISPATCH,
-            ),
-            (
-                "workflows/v1/notifications/send/send.json",
-                sql::NOTIF_SEND_WORKFLOW,
-            ),
-        ],
-        &[
-            (
-                "nodes/v1/notifications/dispatch/dispatch.contract.json",
-                NOTIF_DISPATCH_CONTRACT,
-            ),
-            (
-                "nodes/v1/notifications/dispatch/dispatch.mjs",
-                NOTIF_DISPATCH_HANDLER,
-            ),
-            (
-                "nodes/v1/notifications/dispatch/dispatch.test.json",
-                tests_of::MEM_DISPATCH,
-            ),
-            (
-                "workflows/v1/notifications/send/send.json",
-                NOTIF_SEND_WORKFLOW,
-            ),
-        ],
+        NOTIF_FILES,
+        &notifications_memory_files(),
     )
 }
 
@@ -408,6 +515,7 @@ fn webhooks_block_template(version: &str) -> BlockTemplate {
                 "workflows/v1/webhooks/deliver/deliver.json",
                 sql::WEBHOOK_DELIVER_WORKFLOW,
             ),
+            ("migrations/blok_webhooks.sql", sql::WEBHOOK_MIGRATION),
         ],
         &[
             (
@@ -426,6 +534,8 @@ fn webhooks_block_template(version: &str) -> BlockTemplate {
                 "workflows/v1/webhooks/deliver/deliver.json",
                 WEBHOOK_DELIVER_WORKFLOW,
             ),
+            // `memory` keeps its own SQLite file: no migration.
+            ("migrations/blok_webhooks.sql", ""),
         ],
     )
 }
@@ -456,6 +566,7 @@ fn teams_block_template(version: &str) -> BlockTemplate {
                 "workflows/v1/teams/create/create.json",
                 sql::TEAMS_CREATE_WORKFLOW,
             ),
+            ("migrations/blok_teams.sql", sql::TEAMS_MIGRATION),
         ],
         &[
             (
@@ -471,7 +582,161 @@ fn teams_block_template(version: &str) -> BlockTemplate {
                 "workflows/v1/teams/create/create.json",
                 TEAMS_CREATE_WORKFLOW,
             ),
+            // `memory` keeps its own SQLite file: no migration.
+            ("migrations/blok_teams.sql", ""),
         ],
+    )
+}
+
+/// `@blok/ledger` (ADR 0044 §3): its ejected tree lives as real files under `blocks/ledger/`.
+macro_rules! ledger_files {
+    ($($path:literal),* $(,)?) => {
+        &[$(($path, include_str!(concat!("../blocks/ledger/", $path)))),*]
+    };
+}
+
+/// A double-entry ledger in the project database: balanced postings, derived balances, holds.
+fn ledger_block_template(version: &str) -> BlockTemplate {
+    const FILES: &[(&str, &str)] = ledger_files![
+        "migrations/blok_ledger.sql",
+        "nodes/v1/ledger/post/post.contract.json",
+        "nodes/v1/ledger/post/post.mjs",
+        "nodes/v1/ledger/post/post.test.json",
+        "nodes/v1/ledger/balance/balance.contract.json",
+        "nodes/v1/ledger/balance/balance.mjs",
+        "nodes/v1/ledger/balance/balance.test.json",
+        "nodes/v1/ledger/hold/hold.contract.json",
+        "nodes/v1/ledger/hold/hold.mjs",
+        "nodes/v1/ledger/hold/hold.test.json",
+        "nodes/v1/ledger/release/release.contract.json",
+        "nodes/v1/ledger/release/release.mjs",
+        "nodes/v1/ledger/release/release.test.json",
+        "nodes/v1/ledger/entries/entries.contract.json",
+        "nodes/v1/ledger/entries/entries.mjs",
+        "nodes/v1/ledger/entries/entries.test.json",
+        "workflows/v1/ledger/post-transaction/post-transaction.json",
+        "workflows/v1/ledger/balance/balance.json",
+        "workflows/v1/ledger/my-balance/my-balance.json",
+        "workflows/v1/ledger/entries/entries.json",
+        "workflows/v1/ledger/hold/hold.json",
+        "workflows/v1/ledger/release/release.json",
+        "workflows/v1/ledger/capture/capture.json",
+    ];
+    block(
+        "@blok/ledger",
+        "ledger",
+        version,
+        "Double-entry ledger modular block: balanced idempotent postings, derived balances, holds (wallets, credits, marketplaces).",
+        &["sql", "drizzle"],
+        FILES,
+    )
+}
+
+/// `@blok/audit` (ADR 0044): an append-only, hash-chained audit trail. Its sources are the files
+/// under `blocks/audit/`, the tree the app gets; its table is a migration, never DDL in a handler.
+fn audit_block_template(version: &str) -> BlockTemplate {
+    macro_rules! audit_files {
+        ($($path:literal),* $(,)?) => {
+            [$(($path, include_str!(concat!("../blocks/audit/", $path)))),*]
+        };
+    }
+    let files = audit_files![
+        "migrations/blok_audit.sql",
+        "lib/audit/module.json",
+        "lib/audit/chain.mjs",
+        "nodes/v1/audit/append/append.contract.json",
+        "nodes/v1/audit/append/append.mjs",
+        "nodes/v1/audit/append/append.test.json",
+        "nodes/v1/audit/seal/seal.contract.json",
+        "nodes/v1/audit/seal/seal.mjs",
+        "nodes/v1/audit/seal/seal.test.json",
+        "nodes/v1/audit/verify/verify.contract.json",
+        "nodes/v1/audit/verify/verify.mjs",
+        "nodes/v1/audit/verify/verify.test.json",
+        "nodes/v1/audit/query/query.contract.json",
+        "nodes/v1/audit/query/query.mjs",
+        "nodes/v1/audit/query/query.test.json",
+        "workflows/v1/audit/events/events.json",
+        "workflows/v1/audit/verify/verify.json",
+        "workflows/v1/audit/seal/seal.json",
+    ];
+    block(
+        "@blok/audit",
+        "audit",
+        version,
+        "Append-only, hash-chained audit trail: who changed what, sealed by cron, verified on demand.",
+        &["sql", "drizzle"],
+        &files,
+    )
+}
+
+/// `@blok/flags` (ADR 0044): feature flags in the project database, per subject, team, attribute
+/// and stable percentage. Its sources are the files under `blocks/flags/`, the tree the app gets.
+fn flags_block_template(version: &str) -> BlockTemplate {
+    macro_rules! flags_file {
+        ($path:literal) => {
+            ($path, include_str!(concat!("../blocks/flags/", $path)))
+        };
+    }
+    block(
+        "@blok/flags",
+        "flags",
+        version,
+        "Feature flags in the project database: rules per user, team or attribute and a stable percentage rollout.",
+        &["sql", "drizzle"],
+        &[
+            flags_file!("migrations/blok_flags.sql"),
+            flags_file!("nodes/v1/flags/evaluate/evaluate.contract.json"),
+            flags_file!("nodes/v1/flags/evaluate/evaluate.mjs"),
+            flags_file!("nodes/v1/flags/evaluate/evaluate.test.json"),
+            flags_file!("nodes/v1/flags/set/set.contract.json"),
+            flags_file!("nodes/v1/flags/set/set.mjs"),
+            flags_file!("nodes/v1/flags/set/set.test.json"),
+            flags_file!("nodes/v1/flags/list/list.contract.json"),
+            flags_file!("nodes/v1/flags/list/list.mjs"),
+            flags_file!("nodes/v1/flags/list/list.test.json"),
+            flags_file!("workflows/v1/flags/evaluate/evaluate.json"),
+            flags_file!("workflows/v1/flags/set/set.json"),
+            flags_file!("workflows/v1/flags/list/list.json"),
+        ],
+    )
+}
+
+/// `@blok/privacy` (BLOK-85): LGPD/GDPR data-subject rights. Consents are insert-only history;
+/// export and erasure follow the app's privacy map, the table `blok_privacy_map` its own
+/// migrations fill (identifiers only from there, checked and quoted; values bound). Its erase and
+/// export workflows append to `@blok/audit`.
+fn privacy_block_template(version: &str) -> BlockTemplate {
+    macro_rules! privacy_files {
+        ($($path:literal),* $(,)?) => {
+            [$(($path, include_str!(concat!("../blocks/privacy/", $path)))),*]
+        };
+    }
+    let files = privacy_files![
+        "migrations/blok_privacy.sql",
+        "lib/privacy/module.json",
+        "lib/privacy/map.mjs",
+        "nodes/v1/privacy/consent-record/consent-record.contract.json",
+        "nodes/v1/privacy/consent-record/consent-record.mjs",
+        "nodes/v1/privacy/consent-record/consent-record.test.json",
+        "nodes/v1/privacy/export/export.contract.json",
+        "nodes/v1/privacy/export/export.mjs",
+        "nodes/v1/privacy/export/export.test.json",
+        "nodes/v1/privacy/erase/erase.contract.json",
+        "nodes/v1/privacy/erase/erase.mjs",
+        "nodes/v1/privacy/erase/erase.test.json",
+        "workflows/v1/privacy/consent/consent.json",
+        "workflows/v1/privacy/export/export.json",
+        "workflows/v1/privacy/export-subject/export-subject.json",
+        "workflows/v1/privacy/erase/erase.json",
+    ];
+    block(
+        "@blok/privacy",
+        "privacy",
+        version,
+        "LGPD/GDPR data-subject rights: consent history, export and erasure (delete, anonymize or keep) from the app's privacy map, each erasure receipted and audited (needs @blok/audit).",
+        &["sql", "drizzle"],
+        &files,
     )
 }
 
@@ -953,13 +1218,21 @@ mod tests {
             .collect()
     }
 
-    /// Every block with every adapter it supports.
+    /// Every block with every adapter it supports, with every optional feature that adapter takes.
     fn variants() -> Vec<(BlockTemplate, String)> {
         builtin_block_catalog()
             .into_iter()
             .flat_map(|b| {
                 let adapters = b.supported_adapters.clone();
-                adapters.into_iter().map(move |a| (b.clone(), a))
+                adapters.into_iter().map(move |a| {
+                    let all: Vec<String> = crate::block_features::block_features(&b.slug)
+                        .iter()
+                        .filter(|_| a != "memory")
+                        .map(|f| f.name.to_owned())
+                        .collect();
+                    let selected = crate::block_features::with_features(&b, &a, &all).unwrap();
+                    (selected, a)
+                })
             })
             .collect()
     }
@@ -1047,12 +1320,15 @@ mod tests {
                     &contract_path.replace(".contract.json", ".mjs"),
                 );
                 let effects = contract["effects"].as_array().cloned().unwrap_or_default();
-                if handler.contains("ctx.sql(") {
+                // A handler reaches `ctx.sql` itself or through the auth module (`openSession`, ...).
+                let via_module = adapter != "memory" && handler.contains("../lib/lib.mjs");
+                if handler.contains("ctx.sql(") || via_module {
                     host_sql_variants += 1;
                     assert_ne!(adapter, "memory", "{contract_path}");
                     assert!(
-                        effects.contains(&Value::from("db")),
-                        "{contract_path} ({adapter}) uses ctx.sql without effects: [\"db\"]"
+                        effects.contains(&Value::from("db"))
+                            || effects.contains(&Value::from("db.read")),
+                        "{contract_path} ({adapter}) uses ctx.sql without effects: [\"db\"] or [\"db.read\"]"
                     );
                     assert!(!declared_connections(&contract).contains_key("db"));
                 }
@@ -1067,9 +1343,10 @@ mod tests {
                 }
             }
         }
-        // sql + drizzle: auth 3 nodes x2; sql: billing, notifications, webhooks; sql + nats: queue x2;
-        // sql + drizzle: teams x2.
-        assert_eq!(host_sql_variants, 6 + 3 + 2 + 2);
+        // sql + drizzle: auth 13 nodes x2; sql: billing, webhooks; notifications 5 nodes;
+        // sql + nats: queue x2; sql + drizzle: teams x2; ledger 5 nodes x2; audit 4 nodes x2;
+        // flags 3 nodes x2; privacy 3 nodes x2.
+        assert_eq!(host_sql_variants, 26 + 2 + 5 + 2 + 2 + 10 + 8 + 6 + 6);
     }
 
     #[test]
@@ -1105,6 +1382,7 @@ mod tests {
             {
                 if file.relative_path.ends_with(".contract.json")
                     || file.relative_path.ends_with(".test.json")
+                    || file.relative_path.ends_with("/module.json")
                 {
                     continue;
                 }
@@ -1139,7 +1417,13 @@ mod tests {
             assert_eq!(login_step["inputs"]["allowSignup"], Value::Bool(false));
             let handler = file(&auth, adapter, "verify-credentials.mjs");
             assert!(handler.contains("if (!row && input.allowSignup === true)"));
-            assert_eq!(handler.matches("INSERT INTO blok_auth_users").count(), 1);
+            let lib = file(&auth, adapter, "lib/lib.mjs");
+            let inserts = |code: &str| code.matches("INSERT INTO blok_auth_users").count();
+            // `memory` inserts itself; the project-database adapters through the module's createUser.
+            assert_eq!(
+                inserts(&handler) + inserts(&lib) * usize::from(adapter != "memory"),
+                1
+            );
         }
     }
 
@@ -1199,6 +1483,328 @@ mod tests {
         }
     }
 
+    /// The blocks whose `sql` handlers take their tables from an ejected migration (ADR 0044).
+    /// `@blok/auth` joins once its handlers stop creating their own.
+    const MIGRATED: [(&str, &str); 4] = [
+        ("billing", "blok_invoices"),
+        ("notifications", "blok_notifications"),
+        ("webhooks", "blok_webhook_deliveries"),
+        ("teams", "blok_teams"),
+    ];
+
+    /// Table names after `keyword` (`INSERT INTO`, `CREATE TABLE IF NOT EXISTS`) in `text`.
+    fn tables_after(text: &str, keyword: &str) -> BTreeSet<String> {
+        text.split(keyword)
+            .skip(1)
+            .filter_map(|rest| {
+                let name: String = rest
+                    .trim_start()
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                (!name.is_empty()).then_some(name)
+            })
+            .collect()
+    }
+
+    /// The migrations a block ejects with `adapter`, in order (`blok_<slug>.sql`, then later ones).
+    fn block_migrations(block: &BlockTemplate, adapter: &str) -> Vec<(String, String)> {
+        block
+            .files_for(adapter)
+            .into_iter()
+            .filter(|f| f.relative_path.starts_with("migrations/blok_"))
+            .map(|f| (f.relative_path, f.content))
+            .collect()
+    }
+
+    /// BLOK-58: no `sql` handler of a migrated block runs DDL; every table it writes comes from
+    /// the migration it ejects, which only creates (`IF NOT EXISTS`, so 2.x tables keep their
+    /// rows). `memory` ejects no migration: it keeps its own SQLite file.
+    #[test]
+    fn migrated_blocks_eject_their_tables_and_handlers_run_no_ddl() {
+        for (slug, table) in MIGRATED {
+            let block = find_builtin_block(slug).unwrap();
+            let major: u32 = block.version.split('.').next().unwrap().parse().unwrap();
+            assert!(major >= 3, "{slug} {}", block.version);
+            let migration_path = format!("migrations/blok_{slug}.sql");
+            for adapter in &block.supported_adapters {
+                let migrations = block_migrations(&block, adapter);
+                if adapter == "memory" {
+                    assert!(migrations.is_empty(), "{slug} memory ejects {migrations:?}");
+                    continue;
+                }
+                assert_eq!(migrations[0].0, migration_path, "{slug}");
+                let mut created = BTreeSet::new();
+                for (path, migration) in &migrations {
+                    created.extend(tables_after(migration, "CREATE TABLE IF NOT EXISTS"));
+                    assert_eq!(
+                        migration.matches("CREATE ").count(),
+                        migration.matches(" IF NOT EXISTS ").count(),
+                        "{path}: every CREATE is IF NOT EXISTS"
+                    );
+                    for verb in ["DROP ", "ALTER ", "DELETE ", "UPDATE ", "INSERT "] {
+                        assert!(!migration.contains(verb), "{path} runs {verb}");
+                    }
+                }
+                assert!(created.contains(table), "{slug}: {created:?}");
+                for (path, handler) in rendered(&block, adapter, ".mjs") {
+                    for ddl in ["CREATE ", "ALTER ", "DROP ", "ensureSchema"] {
+                        assert!(!handler.contains(ddl), "{path} ({adapter}) runs {ddl}");
+                    }
+                    let written = tables_after(&handler, "INSERT INTO");
+                    assert!(
+                        written.is_subset(&created),
+                        "{path}: {written:?} {created:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// An app on a 2.x block (no migration) upgrades: every migration of the block is added, in
+    /// order, with the next free numbers after the app's own, every other file is unchanged, and
+    /// a second upgrade keeps the (maybe applied) migrations as they are.
+    #[test]
+    fn upgrading_a_2x_block_adds_its_migration_after_the_apps_own() {
+        for (slug, _) in MIGRATED {
+            let dir = std::env::temp_dir()
+                .join(format!("blok-upgrade-mig-{slug}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("migrations")).unwrap();
+            std::fs::write(dir.join("migrations/0001_app.sql"), "SELECT 1;\n").unwrap();
+            let current = find_builtin_block(slug).unwrap();
+            let shipped = block_migrations(&current, "sql");
+            let mut legacy = current.clone();
+            legacy.version = "2.2.0".to_owned();
+            legacy
+                .files
+                .retain(|f| !f.relative_path.starts_with("migrations/blok_"));
+            for files in legacy.adapter_files.values_mut() {
+                files.retain(|f| !f.relative_path.starts_with("migrations/blok_"));
+            }
+            add_block(&dir, &legacy, "sql", false).unwrap();
+            assert!(
+                !dir.join(format!("migrations/0002_blok_{slug}.sql"))
+                    .exists()
+            );
+
+            let report = upgrade_block(&dir, slug, &current).unwrap();
+            assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
+            let mut placed = Vec::new();
+            for (n, (path, content)) in shipped.iter().enumerate() {
+                let name = path.trim_start_matches("migrations/");
+                let at = format!("migrations/{:04}_{name}", n + 2);
+                assert!(report.added.contains(&at), "{at} {:?}", report.added);
+                let ejected = std::fs::read_to_string(dir.join(&at)).unwrap();
+                assert_eq!(&ejected, content, "{at}");
+                std::fs::write(dir.join(&at), "-- applied\n").unwrap();
+                placed.push(at);
+            }
+            upgrade_block(&dir, slug, &current).unwrap();
+            for at in &placed {
+                let kept = std::fs::read_to_string(dir.join(at)).unwrap();
+                assert_eq!(
+                    kept, "-- applied\n",
+                    "{at}: an ejected migration is never rewritten"
+                );
+            }
+            let migrations = std::fs::read_dir(dir.join("migrations")).unwrap().count();
+            assert_eq!(migrations, 1 + shipped.len(), "{slug}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// `@blok/notifications` 3.0.0 to 4: the 3.x dispatcher, its route and its migration stay as
+    /// they were (an app calling `POST /notifications/send` keeps working), the new tables come in
+    /// a second migration numbered after the first, and `memory` keeps only the 3.x files.
+    #[test]
+    fn notifications_4_upgrades_3_without_touching_its_files() {
+        const V3: [&str; 5] = [
+            "migrations/blok_notifications.sql",
+            "nodes/v1/notifications/dispatch/dispatch.contract.json",
+            "nodes/v1/notifications/dispatch/dispatch.mjs",
+            "nodes/v1/notifications/dispatch/dispatch.test.json",
+            "workflows/v1/notifications/send/send.json",
+        ];
+        let dir = std::env::temp_dir().join(format!("blok-notif-3to4-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("migrations")).unwrap();
+        std::fs::write(dir.join("migrations/0001_app.sql"), "SELECT 1;\n").unwrap();
+        let current = find_builtin_block("@blok/notifications").unwrap();
+        assert_eq!(current.version, "4.0.0");
+        let mut v3 = current.clone();
+        v3.version = "3.0.0".to_owned();
+        v3.files.retain(|f| V3.contains(&f.relative_path.as_str()));
+        for files in v3.adapter_files.values_mut() {
+            files.retain(|f| V3.contains(&f.relative_path.as_str()));
+        }
+        add_block(&dir, &v3, "sql", false).unwrap();
+        let before: Vec<String> = ["migrations/0002_blok_notifications.sql", V3[2], V3[4]]
+            .iter()
+            .map(|p| std::fs::read_to_string(dir.join(p)).unwrap())
+            .collect();
+
+        let report = upgrade_block(&dir, "notifications", &current).unwrap();
+        assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
+        assert!(
+            report
+                .added
+                .contains(&"migrations/0003_blok_notifications_2.sql".to_owned()),
+            "{:?}",
+            report.added
+        );
+        for path in [
+            "nodes/v1/notifications/send/send.mjs",
+            "nodes/v1/notifications/inbox/inbox.contract.json",
+            "workflows/v1/notifications/notify/notify.json",
+            "templates/notifications/email.txt",
+        ] {
+            assert!(
+                report.added.contains(&path.to_owned()),
+                "{path} {:?}",
+                report.added
+            );
+        }
+        let after: Vec<String> = ["migrations/0002_blok_notifications.sql", V3[2], V3[4]]
+            .iter()
+            .map(|p| std::fs::read_to_string(dir.join(p)).unwrap())
+            .collect();
+        assert_eq!(before, after, "a 3.x file changed on upgrade");
+
+        let memory: Vec<String> = current
+            .files_for("memory")
+            .into_iter()
+            .map(|f| f.relative_path)
+            .collect();
+        assert_eq!(memory, V3[1..].to_vec(), "memory ejects the 3.x files only");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `@blok/ledger` ejects its tables as a numbered migration, every node with its test file and
+    /// properties, and no handler runs DDL (ADR 0044 §1, §3).
+    #[test]
+    fn ledger_ejects_its_migration_nodes_tests_and_properties() {
+        let dir = std::env::temp_dir().join(format!("blok-ledger-eject-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("migrations")).unwrap();
+        std::fs::write(dir.join("migrations/0003_orders.sql"), "SELECT 1;").unwrap();
+        let ledger = find_builtin_block("@blok/ledger").unwrap();
+        assert_eq!(ledger.version, "1.0.0");
+        let report = add_block(&dir, &ledger, "sql", false).unwrap();
+        assert!(
+            report
+                .written_files
+                .contains(&"migrations/0004_blok_ledger.sql".to_owned()),
+            "{:?}",
+            report.written_files
+        );
+        let migration =
+            std::fs::read_to_string(dir.join("migrations/0004_blok_ledger.sql")).unwrap();
+        for table in ["transactions", "entries", "accounts", "holds"] {
+            assert!(migration.contains(&format!("CREATE TABLE IF NOT EXISTS blok_ledger_{table}")));
+        }
+        let contracts = rendered(&ledger, "sql", ".contract.json");
+        assert_eq!(contracts.len(), 5);
+        for (path, raw) in contracts {
+            let contract: Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(
+                contract["output"]["additionalProperties"],
+                Value::Bool(false),
+                "{path}"
+            );
+            assert!(
+                !contract["properties"].as_array().unwrap().is_empty(),
+                "{path}"
+            );
+            let test_path = path.replace(".contract.json", ".test.json");
+            let tests: Value = serde_json::from_str(&file(&ledger, "sql", &test_path)).unwrap();
+            assert_eq!(tests["node"], contract["id"], "{test_path}");
+            let handler = file(&ledger, "sql", &path.replace(".contract.json", ".mjs"));
+            for ddl in ["CREATE TABLE", "CREATE INDEX", "ALTER TABLE", "DROP "] {
+                assert!(!handler.contains(ddl), "{path} runs {ddl}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Every ledger route that moves money is admin-only, idempotent and rate limited (ADR 0028).
+    #[test]
+    fn ledger_money_routes_require_an_idempotency_key_and_a_rate_limit() {
+        let ledger = find_builtin_block("@blok/ledger").unwrap();
+        let mut writes = 0;
+        for (path, raw) in rendered(&ledger, "sql", ".json") {
+            if !path.starts_with("workflows/") {
+                continue;
+            }
+            let wf: Value = serde_json::from_str(&raw).unwrap();
+            let http = &wf["trigger"]["http"];
+            assert_eq!(http["auth"]["mode"], "required", "{path}");
+            if http["method"] == "GET" {
+                continue;
+            }
+            writes += 1;
+            assert_eq!(
+                http["auth"]["roles"],
+                serde_json::json!(["admin"]),
+                "{path}"
+            );
+            assert_eq!(http["idempotency"]["required"], Value::Bool(true), "{path}");
+            assert!(http["rateLimit"]["limit"].is_u64(), "{path}");
+        }
+        assert_eq!(writes, 4);
+    }
+
+    /// `@blok/flags` ejects its table as a numbered migration after the app's own, and no handler
+    /// runs DDL (ADR 0044); every node carries its test file and its workflow guards its routes.
+    #[test]
+    fn flags_block_ejects_with_its_migration_and_no_ddl_in_handlers() {
+        let dir = std::env::temp_dir().join(format!("blok-flags-eject-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("migrations")).unwrap();
+        std::fs::write(
+            dir.join("migrations/0001_app.sql"),
+            "CREATE TABLE a (id TEXT);",
+        )
+        .unwrap();
+        let flags = find_builtin_block("@blok/flags").unwrap();
+        assert_eq!(flags.version, "1.0.0");
+        for adapter in &flags.supported_adapters {
+            for (path, content) in rendered(&flags, adapter, ".mjs") {
+                let upper = content.to_uppercase();
+                for ddl in ["CREATE TABLE", "ALTER TABLE", "DROP TABLE", "CREATE INDEX"] {
+                    assert!(!upper.contains(ddl), "{path} ({adapter}) runs {ddl}");
+                }
+                let test = path.replace(".mjs", ".test.json");
+                let raw = file(&flags, adapter, &test);
+                let parsed: Value = serde_json::from_str(&raw).unwrap();
+                assert!(
+                    parsed["cases"].as_array().is_some_and(|c| !c.is_empty()),
+                    "{test}"
+                );
+            }
+        }
+        let report = add_block(&dir, &flags, "sql", false).unwrap();
+        let migration = "migrations/0002_blok_flags.sql";
+        assert!(
+            report.written_files.contains(&migration.to_owned()),
+            "{:?}",
+            report.written_files
+        );
+        let sql = std::fs::read_to_string(dir.join(migration)).unwrap();
+        assert!(sql.contains("CREATE TABLE IF NOT EXISTS blok_flags"));
+        let set = std::fs::read_to_string(dir.join("workflows/v1/flags/set/set.json")).unwrap();
+        let set: Value = serde_json::from_str(&set).unwrap();
+        assert_eq!(
+            set["trigger"]["http"]["auth"]["roles"],
+            serde_json::json!(["admin"])
+        );
+        let contract =
+            std::fs::read_to_string(dir.join("nodes/v1/flags/evaluate/evaluate.contract.json"))
+                .unwrap();
+        assert!(contract.contains("(sql adapter)") && !contract.contains("{{ADAPTER}}"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A project that ejected a data block with `--db sql` before ADR 0020 got the handlers that
     /// open a SQLite file (today's `memory` files). `upgrade_block` moves it to `ctx.sql` and keeps
     /// the project's own edit.
@@ -1209,7 +1815,22 @@ mod tests {
         let current = find_builtin_block("@blok/auth").unwrap();
         let mut legacy = current.clone();
         legacy.version = "1.0.0".to_owned();
-        legacy.files = current.files_for("memory");
+        // The files 1.x had: three nodes and three workflows, no migrations.
+        legacy.files = current
+            .files_for("memory")
+            .into_iter()
+            .filter(|f| {
+                [
+                    "verify-credentials/",
+                    "/refresh/",
+                    "profile/",
+                    "login/",
+                    "/me/",
+                ]
+                .iter()
+                .any(|n| f.relative_path.contains(n))
+            })
+            .collect();
         legacy.adapter_files.clear();
         add_block(&dir, &legacy, "sql", false).unwrap();
 
@@ -1222,10 +1843,18 @@ mod tests {
         )
         .unwrap();
 
+        // As `blokctl upgrade block` does: the features the project has (none), never new ones.
+        let current = crate::block_features::with_features(&current, "sql", &[]).unwrap();
         let report = upgrade_block(&dir, "auth", &current).unwrap();
+        assert!(
+            report.added.iter().any(|p| p.ends_with("_blok_auth.sql")),
+            "{:?}",
+            report.added
+        );
+        assert!(!report.added.iter().any(|p| p.contains("request-code")));
         assert_eq!(
             (report.from_version.as_str(), report.to_version.as_str()),
-            ("1.0.0", "2.4.0")
+            ("1.0.0", "3.0.0")
         );
         assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
         let merged = std::fs::read_to_string(&login).unwrap();
@@ -1235,7 +1864,120 @@ mod tests {
             dir.join("nodes/v1/auth/verify-credentials/verify-credentials.mjs"),
         )
         .unwrap();
-        assert!(handler.contains("ctx.sql(") && !handler.contains("sqlite"));
+        assert!(handler.contains("../lib/lib.mjs") && !handler.contains("sqlite"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `@blok/audit` ejects its table as a numbered migration after the app's own, its shared chain
+    /// module, a test beside every contract, and handlers that never run DDL (ADR 0044).
+    #[test]
+    fn audit_ejects_its_migration_module_and_tests() {
+        let dir = std::env::temp_dir().join(format!("blok-audit-eject-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("migrations")).unwrap();
+        std::fs::write(
+            dir.join("migrations/0001_orders.sql"),
+            "CREATE TABLE o (id TEXT);",
+        )
+        .unwrap();
+        let audit = find_builtin_block("@blok/audit").unwrap();
+        assert_eq!(audit.version, "1.0.0");
+        let report = add_block(&dir, &audit, "sql", false).unwrap();
+        let written = &report.written_files;
+        assert!(
+            written.contains(&"migrations/0002_blok_audit.sql".to_owned()),
+            "{written:?}"
+        );
+        let migration =
+            std::fs::read_to_string(dir.join("migrations/0002_blok_audit.sql")).unwrap();
+        for table in ["blok_audit_events", "blok_audit_seals"] {
+            assert!(migration.contains(&format!("CREATE TABLE IF NOT EXISTS {table}")));
+        }
+        assert!(migration.contains("ON blok_audit_events (stream, seq)"));
+        assert!(dir.join("lib/audit/chain.mjs").is_file());
+        for node in ["append", "seal", "verify", "query"] {
+            let folder = dir.join(format!("nodes/v1/audit/{node}"));
+            assert!(folder.join(format!("{node}.test.json")).is_file(), "{node}");
+            let handler = std::fs::read_to_string(folder.join(format!("{node}.mjs"))).unwrap();
+            assert!(
+                !handler.to_uppercase().contains("CREATE TABLE"),
+                "{node} runs DDL"
+            );
+            let contract: Value = serde_json::from_str(
+                &std::fs::read_to_string(folder.join(format!("{node}.contract.json"))).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                contract["output"]["additionalProperties"],
+                Value::Bool(false)
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `@blok/privacy` ejects its tables as a numbered migration (with the map row of its own
+    /// consent table), the map module, a test and properties beside every contract, handlers that
+    /// never run DDL, and erase/export workflows that append to `@blok/audit` (BLOK-85).
+    #[test]
+    fn privacy_ejects_its_migration_map_module_and_audited_workflows() {
+        let dir = std::env::temp_dir().join(format!("blok-privacy-eject-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("migrations")).unwrap();
+        std::fs::write(dir.join("migrations/0001_users.sql"), "SELECT 1;").unwrap();
+        let privacy = find_builtin_block("@blok/privacy").unwrap();
+        assert_eq!(privacy.version, "1.0.0");
+        let report = add_block(&dir, &privacy, "sql", false).unwrap();
+        let path = "migrations/0002_blok_privacy.sql";
+        assert!(
+            report.written_files.contains(&path.to_owned()),
+            "{:?}",
+            report.written_files
+        );
+        let migration = std::fs::read_to_string(dir.join(path)).unwrap();
+        let created = tables_after(&migration, "CREATE TABLE IF NOT EXISTS");
+        for table in [
+            "blok_privacy_consents",
+            "blok_privacy_map",
+            "blok_privacy_requests",
+        ] {
+            assert!(created.contains(table), "{created:?}");
+        }
+        assert!(migration.contains("ON CONFLICT (table_name, subject_column) DO NOTHING"));
+        assert!(dir.join("lib/privacy/map.mjs").is_file());
+        for node in ["consent-record", "export", "erase"] {
+            let folder = dir.join(format!("nodes/v1/privacy/{node}"));
+            assert!(folder.join(format!("{node}.test.json")).is_file(), "{node}");
+            let handler = std::fs::read_to_string(folder.join(format!("{node}.mjs"))).unwrap();
+            for ddl in ["CREATE ", "ALTER ", "DROP "] {
+                assert!(!handler.contains(ddl), "{node} runs {ddl}");
+            }
+            let contract: Value = serde_json::from_str(
+                &std::fs::read_to_string(folder.join(format!("{node}.contract.json"))).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                contract["output"]["additionalProperties"],
+                Value::Bool(false)
+            );
+            assert_ne!(
+                contract["properties"].as_array().map_or(0, Vec::len),
+                0,
+                "{node}"
+            );
+        }
+        for wf in ["erase", "export", "export-subject"] {
+            let raw =
+                std::fs::read_to_string(dir.join(format!("workflows/v1/privacy/{wf}/{wf}.json")))
+                    .unwrap();
+            let wf_json: Value = serde_json::from_str(&raw).unwrap();
+            let nodes: Vec<&Value> = wf_json["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| &s["node"])
+                .collect();
+            assert!(nodes.contains(&&Value::from("audit/append@1")), "{wf}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,0 +1,98 @@
+{
+  "id": "ledger/post@1",
+  "description": "Posts one double-entry transaction to the project database in one transaction. The lines' signed integer amounts (minor units, cents) must add up to zero per currency (else unbalanced). Idempotent by idempotencyKey (the step's ctx.stepKey when omitted): the same key with the same lines and metadata answers the first transaction (replayed: true), with anything else idempotency_conflict. A line's floor (e.g. 0) keeps its account's available balance (entries minus open holds) at or above it after a posting that takes from the account, checked in the same transaction after every earlier posting on that account committed, so concurrent postings cannot overdraw (insufficient_funds, nothing posted). Balances are never stored: they are the sum of the entries (ledger/balance@1).",
+  "input": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["entries"],
+    "properties": {
+      "idempotencyKey": { "type": ["string", "null"], "minLength": 1, "maxLength": 255 },
+      "entries": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 500,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["account", "currency", "amount"],
+          "properties": {
+            "account": { "type": "string", "minLength": 1, "maxLength": 200 },
+            "currency": { "type": "string", "minLength": 1, "maxLength": 32 },
+            "amount": { "type": "integer", "minimum": -1000000000000000, "maximum": 1000000000000000 },
+            "floor": { "type": ["integer", "null"], "minimum": -1000000000000000, "maximum": 1000000000000000 }
+          }
+        }
+      },
+      "metadata": { "type": ["object", "null"] }
+    }
+  },
+  "output": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["transactionId", "idempotencyKey", "createdAt", "replayed", "entries", "totals", "floors"],
+    "properties": {
+      "transactionId": { "type": "string" },
+      "idempotencyKey": { "type": "string" },
+      "createdAt": { "type": "string" },
+      "replayed": { "type": "boolean" },
+      "entries": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["account", "currency", "amount"],
+          "properties": {
+            "account": { "type": "string" },
+            "currency": { "type": "string" },
+            "amount": { "type": "integer" }
+          }
+        }
+      },
+      "totals": {
+        "description": "What the database holds for this transaction: the sum of its entries per currency.",
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["currency", "total"],
+          "properties": { "currency": { "type": "string" }, "total": { "type": "integer" } }
+        }
+      },
+      "floors": {
+        "description": "Each floored account this posting took from, with its available balance read back after the posting.",
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["account", "currency", "floor", "available"],
+          "properties": {
+            "account": { "type": "string" },
+            "currency": { "type": "string" },
+            "floor": { "type": "integer" },
+            "available": { "type": "integer" }
+          }
+        }
+      }
+    }
+  },
+  "errors": ["invalid_input", "unbalanced", "idempotency_conflict", "insufficient_funds"],
+  "errorMeanings": {
+    "unbalanced": "The lines of a currency do not add up to zero; nothing was posted.",
+    "idempotency_conflict": "The idempotency key already posted a different transaction; nothing was posted.",
+    "insufficient_funds": "A floored account would end below its floor; nothing was posted."
+  },
+  "effects": ["db"],
+  "properties": [
+    { "name": "every currency of a posting adds up to zero in the database", "holds": "len(output.totals) >= 1 && all(output.totals, it.total == 0)" },
+    { "name": "the posted lines add up to zero", "holds": "sum(output.entries[*].amount) == 0" },
+    { "name": "a new posting records every line it was given", "holds": "output.replayed || len(output.entries) == len(input.entries)" },
+    { "name": "no floored account ends below its floor", "holds": "all(output.floors, it.available >= it.floor)" },
+    { "name": "no line posts zero", "holds": "all(output.entries, it.amount != 0)" },
+    { "name": "only a request whose lines add up to zero posts", "holds": "sum(input.entries[*].amount) == 0" },
+    { "name": "a request with a zero line never posts", "holds": "all(input.entries, it.amount != 0)" }
+  ],
+  "reuse": {
+    "checked": ["db/write@1", "money/sum@1", "money/allocate@1", "once/claim@1"],
+    "why": "@blok/ledger's own node: one posting is a guarded multi-statement transaction (idempotency row, per-account turn, entries, floor guards) whose rollback reason decides between a replay, idempotency_conflict and insufficient_funds; db/write@1 runs one statement and cannot tell them apart."
+  }
+}

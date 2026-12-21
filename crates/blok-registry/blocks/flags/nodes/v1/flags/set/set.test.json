@@ -1,0 +1,28 @@
+{
+  "node": "flags/set@1",
+  "setup": [
+    { "sql": "INSERT INTO blok_flags (key, enabled, value_json, default_json, rules_json, rollout_bp, created_at, updated_at, updated_by) VALUES ('existing', 0, 'true', 'false', '[]', 0, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', 'usr_old')" }
+  ],
+  "cases": [
+    { "name": "creates a flag with rules kept in order and the rollout in basis points",
+      "input": { "key": "new-checkout", "enabled": true, "rollout": 25.5, "by": "usr_admin",
+        "rules": [{ "subjects": ["usr_5"], "value": "vip" }, { "attributes": { "plan": ["pro", "team"] }, "value": "pro" }] },
+      "expect": { "output": { "created": true, "flag": { "key": "new-checkout", "enabled": true, "value": true, "default": false, "rollout": 25.5, "updatedBy": "usr_admin",
+          "rules": [{ "subjects": ["usr_5"], "value": "vip" }, { "attributes": { "plan": ["pro", "team"] }, "value": "pro" }] } },
+        "sql": [{ "sql": "SELECT key, enabled, rollout_bp, rules_json, updated_by FROM blok_flags WHERE key = 'new-checkout'",
+          "rows": [{ "key": "new-checkout", "enabled": 1, "rollout_bp": 2550, "rules_json": "[{\"subjects\":[\"usr_5\"],\"value\":\"vip\"},{\"attributes\":{\"plan\":[\"pro\",\"team\"]},\"value\":\"pro\"}]", "updated_by": "usr_admin" }] }] } },
+    { "name": "replaces an existing flag and keeps when it was created",
+      "input": { "key": "existing", "enabled": true, "value": "dark", "default": "light", "by": "usr_admin" },
+      "expect": { "output": { "created": false, "flag": { "key": "existing", "enabled": true, "value": "dark", "default": "light", "rollout": 0, "rules": [], "createdAt": "2026-12-01T00:00:00Z" } },
+        "sql": [{ "sql": "SELECT enabled, value_json, default_json, updated_by FROM blok_flags WHERE key = 'existing'",
+          "rows": [{ "enabled": 1, "value_json": "\"dark\"", "default_json": "\"light\"", "updated_by": "usr_admin" }] }] } },
+    { "name": "a blank key is refused", "input": { "key": "  ", "enabled": true },
+      "expect": { "error": "invalid_flag", "sql": [{ "sql": "SELECT key FROM blok_flags WHERE trim(key) = ''", "rows": [] }] } },
+    { "name": "a rule with no condition is refused and nothing is written", "input": { "key": "broken", "enabled": true, "rules": [{ "value": true }] },
+      "expect": { "error": "invalid_rules", "sql": [{ "sql": "SELECT key FROM blok_flags WHERE key = 'broken'", "rows": [] }] } },
+    { "name": "an empty subject list is refused", "input": { "key": "broken", "enabled": true, "rules": [{ "subjects": [], "value": true }] },
+      "expect": { "error": "invalid_rules" } },
+    { "name": "an attribute mapped to an object is refused", "input": { "key": "broken", "enabled": true, "rules": [{ "attributes": { "plan": { "x": 1 } }, "value": true }] },
+      "expect": { "error": "invalid_rules" } }
+  ]
+}
