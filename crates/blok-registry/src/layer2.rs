@@ -357,6 +357,31 @@ pub fn remove_block(
     })
 }
 
+/// Whether an ejected block already holds `template`'s files: each one `upgrade_block` would
+/// write (migrations at their project number; one already in the project is never rewritten)
+/// is the one the project last took in.
+pub fn block_is_current(
+    project_dir: &Path,
+    manifest: &BlockInstallManifest,
+    template: &BlockTemplate,
+) -> Result<bool, BlokError> {
+    for file in place_migrations(project_dir, template.files_for(&manifest.adapter))? {
+        let rel = &file.relative_path;
+        if is_migration(rel)
+            && project_dir
+                .join(safe_rel_path(rel, "registry.layer2")?)
+                .exists()
+        {
+            continue;
+        }
+        let rendered = file.content.replace("{{ADAPTER}}", &manifest.adapter);
+        if manifest.files.get(rel) != Some(&compute_digest(rendered.as_bytes())) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Whether a block file is one of the project's migrations (`migrations/NNNN_name.sql`).
 fn is_migration(relative_path: &str) -> bool {
     relative_path.starts_with("migrations/")
