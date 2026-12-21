@@ -1,0 +1,472 @@
+//! The reconciler drives the host toward the ledger's `HostConfig`, every few seconds and on change:
+//! mesh and firewall, then instances (env fetched at start), health, the edge, drains, removals.
+//!
+//! The order is what keeps requests from failing during a rolling update: a local upstream reaches
+//! the edge only once its instance answered `healthPath`, and a draining instance (already out of the
+//! config's upstreams) is stopped only after the edge without it was applied and the drain elapsed.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use blok_cloud_core::types::{
+    EdgeConfig, FirewallConfig, HostConfig, InstanceSpec, InstanceState, InstanceStatus,
+    InstanceTarget, WireguardConfig,
+};
+use tokio::sync::{Mutex, watch};
+
+use crate::control::Control;
+use crate::edge::Edge;
+use crate::mesh::Mesh;
+use crate::render::EdgeCert;
+use crate::runtime::{Runtime, render_env_file};
+use crate::{Result, note};
+
+/// How the reconciler runs.
+#[derive(Debug, Clone)]
+pub struct ReconcilerOptions {
+    /// The address instances listen on and are probed at (the host's mesh address).
+    pub bind: String,
+    /// How long a draining instance keeps running before `SIGTERM` (30 s).
+    pub drain: Duration,
+    /// Where instance env files go (`0600`, on tmpfs on a host).
+    pub env_dir: PathBuf,
+    /// How long a started instance may fail its health probe before it counts as unhealthy.
+    pub start_grace: Duration,
+}
+
+impl ReconcilerOptions {
+    pub fn new(bind: &str, env_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            bind: bind.to_owned(),
+            drain: Duration::from_secs(30),
+            env_dir: env_dir.into(),
+            start_grace: Duration::from_mins(2),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Tracked {
+    spec: InstanceSpec,
+    state: InstanceState,
+    restarts: u32,
+    running: bool,
+    started_at: Instant,
+    drain_since: Option<Instant>,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    tracked: BTreeMap<String, Tracked>,
+    certs: HashMap<String, (u64, EdgeCert)>,
+    edge_applied: Option<(EdgeConfig, Vec<(String, u64)>)>,
+    mesh_applied: Option<(Option<WireguardConfig>, Option<FirewallConfig>)>,
+    generation: u64,
+    errors: Vec<String>,
+}
+
+/// Drives one host toward its config.
+pub struct Reconciler {
+    runtime: Arc<dyn Runtime>,
+    edge: Arc<dyn Edge>,
+    mesh: Arc<dyn Mesh>,
+    control: Arc<dyn Control>,
+    opts: ReconcilerOptions,
+    http: reqwest::Client,
+    state: Mutex<State>,
+}
+
+impl std::fmt::Debug for Reconciler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Reconciler")
+            .field("opts", &self.opts)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Identity of a running instance: a change in any of these restarts it.
+fn same_run(a: &InstanceSpec, b: &InstanceSpec) -> bool {
+    a.image == b.image
+        && a.release == b.release
+        && a.env_version == b.env_version
+        && a.port == b.port
+        && a.mem_mb == b.mem_mb
+        && a.cpu.to_bits() == b.cpu.to_bits()
+}
+
+impl Reconciler {
+    pub fn new(
+        runtime: Arc<dyn Runtime>,
+        edge: Arc<dyn Edge>,
+        mesh: Arc<dyn Mesh>,
+        control: Arc<dyn Control>,
+        opts: ReconcilerOptions,
+    ) -> Result<Self> {
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .map_err(|e| crate::AgentError::Runtime(e.to_string()))?;
+        Ok(Self {
+            runtime,
+            edge,
+            mesh,
+            control,
+            opts,
+            http,
+            state: Mutex::new(State::default()),
+        })
+    }
+
+    /// The runtime (log requests read it).
+    pub fn runtime(&self) -> &Arc<dyn Runtime> {
+        &self.runtime
+    }
+
+    /// One pass toward `cfg`. Failures of one part are kept for the inventory and retried on the
+    /// next pass; the other parts still go on.
+    pub async fn reconcile(&self, cfg: &HostConfig) {
+        let mut st = self.state.lock().await;
+        let mut errors = Vec::new();
+        self.apply_mesh(&mut st, cfg, &mut errors).await;
+        self.ensure_running(&mut st, cfg, &mut errors).await;
+        self.probe(&mut st).await;
+        self.apply_edge(&mut st, cfg, &mut errors).await;
+        self.drain(&mut st, cfg, &mut errors).await;
+        self.remove_absent(&mut st, cfg, &mut errors).await;
+        if st.generation != cfg.generation {
+            note(&format!("applied generation {}", cfg.generation));
+        }
+        for e in errors.iter().filter(|e| !st.errors.contains(e)) {
+            note(e);
+        }
+        st.generation = cfg.generation;
+        st.errors = errors;
+    }
+
+    /// Runs [`Self::reconcile`] every `every` and whenever the config changes, until the sender
+    /// side of `config` is dropped.
+    pub async fn run(
+        self: Arc<Self>,
+        mut config: watch::Receiver<Option<HostConfig>>,
+        every: Duration,
+    ) {
+        let mut tick = tokio::time::interval(every);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = tick.tick() => {}
+                changed = config.changed() => if changed.is_err() { return },
+            }
+            let cfg = config.borrow_and_update().clone();
+            if let Some(cfg) = cfg {
+                self.reconcile(&cfg).await;
+            }
+        }
+    }
+
+    /// The generation of the last pass.
+    pub async fn applied_generation(&self) -> u64 {
+        self.state.lock().await.generation
+    }
+
+    /// The errors of the last pass, joined (or `None`).
+    pub async fn last_error(&self) -> Option<String> {
+        let st = self.state.lock().await;
+        (!st.errors.is_empty()).then(|| st.errors.join("; "))
+    }
+
+    async fn apply_mesh(&self, st: &mut State, cfg: &HostConfig, errors: &mut Vec<String>) {
+        let want = (cfg.wireguard.clone(), cfg.firewall.clone());
+        if st.mesh_applied.as_ref() == Some(&want) {
+            return;
+        }
+        match self.mesh.apply(want.0.as_ref(), want.1.as_ref()).await {
+            Ok(()) => st.mesh_applied = Some(want),
+            Err(e) => errors.push(format!("mesh: {e}")),
+        }
+    }
+
+    async fn ensure_running(&self, st: &mut State, cfg: &HostConfig, errors: &mut Vec<String>) {
+        for spec in cfg
+            .instances
+            .iter()
+            .filter(|s| s.state == InstanceTarget::Running)
+        {
+            // Back from draining (a cancelled rollout): serve it again.
+            if let Some(t) = st.tracked.get_mut(&spec.id)
+                && t.drain_since.is_some()
+            {
+                t.drain_since = None;
+                t.state = InstanceState::Starting;
+            }
+            let (restart, restarts) = match st.tracked.get(&spec.id) {
+                Some(t) if t.running && same_run(&t.spec, spec) => {
+                    match self.runtime.is_running(&spec.id).await {
+                        Ok(true) => continue,
+                        Ok(false) => (true, t.restarts + 1),
+                        Err(e) => {
+                            errors.push(format!("{}: {e}", spec.id));
+                            continue;
+                        }
+                    }
+                }
+                Some(t) => (t.running, t.restarts),
+                None => (false, 0),
+            };
+            if restart {
+                note(&format!("restarting {} ({})", spec.id, spec.release));
+            }
+            let running = match self.start_instance(spec).await {
+                Ok(()) => true,
+                Err(e) => {
+                    errors.push(format!("start {}: {e}", spec.id));
+                    false
+                }
+            };
+            let tracked = Tracked {
+                spec: spec.clone(),
+                state: InstanceState::Starting,
+                restarts,
+                running,
+                started_at: Instant::now(),
+                drain_since: None,
+            };
+            st.tracked.insert(spec.id.clone(), tracked);
+        }
+    }
+
+    async fn start_instance(&self, spec: &InstanceSpec) -> Result<()> {
+        crate::check_id("instance", &spec.id)?;
+        let env = self.control.instance_env(&spec.id).await?;
+        let file = self.opts.env_dir.join(format!("{}.env", spec.id));
+        crate::fsutil::private_dir(&self.opts.env_dir)?;
+        crate::fsutil::write_secret(&file, render_env_file(&env)?.as_bytes())?;
+        self.runtime.start(spec, &self.opts.bind, Some(&file)).await
+    }
+
+    async fn probe(&self, st: &mut State) {
+        let checks = st
+            .tracked
+            .values()
+            .filter(|t| t.running && t.drain_since.is_none())
+            .map(|t| {
+                let url = format!(
+                    "http://{}:{}{}",
+                    self.opts.bind, t.spec.port, t.spec.health_path
+                );
+                let id = t.spec.id.clone();
+                let http = self.http.clone();
+                async move {
+                    let ok = http
+                        .get(url)
+                        .send()
+                        .await
+                        .is_ok_and(|r| r.status().is_success());
+                    (id, ok)
+                }
+            });
+        let results = futures::future::join_all(checks).await;
+        for (id, ok) in results {
+            if let Some(t) = st.tracked.get_mut(&id) {
+                t.state = match (ok, t.state) {
+                    (true, _) => InstanceState::Healthy,
+                    (false, InstanceState::Starting)
+                        if t.started_at.elapsed() < self.opts.start_grace =>
+                    {
+                        InstanceState::Starting
+                    }
+                    (false, _) => InstanceState::Unhealthy,
+                };
+            }
+        }
+    }
+
+    /// The config's edge, less the local upstreams whose instance is not healthy yet (unless that
+    /// would leave a route with none).
+    fn effective_edge(&self, st: &State, cfg: &HostConfig) -> EdgeConfig {
+        let not_ready: BTreeSet<String> = st
+            .tracked
+            .values()
+            .filter(|t| t.state != InstanceState::Healthy)
+            .map(|t| format!("{}:{}", self.opts.bind, t.spec.port))
+            .collect();
+        let mut edge = cfg.edge.clone();
+        for route in &mut edge.routes {
+            let ready: Vec<String> = route
+                .upstreams
+                .iter()
+                .filter(|u| !not_ready.contains(*u))
+                .cloned()
+                .collect();
+            if !ready.is_empty() {
+                route.upstreams = ready;
+            }
+        }
+        edge
+    }
+
+    async fn refresh_certs(&self, st: &mut State, cfg: &HostConfig, errors: &mut Vec<String>) {
+        st.certs
+            .retain(|id, _| cfg.edge.certs.iter().any(|c| &c.id == id));
+        for cert in &cfg.edge.certs {
+            if st
+                .certs
+                .get(&cert.id)
+                .is_some_and(|(v, _)| *v == cert.version)
+            {
+                continue;
+            }
+            match self.control.cert(&cert.id).await {
+                Ok(b) => {
+                    let ec = EdgeCert {
+                        id: cert.id.clone(),
+                        hostnames: cert.hostnames.clone(),
+                        chain_pem: b.chain_pem,
+                        key_pem: b.key_pem,
+                    };
+                    st.certs.insert(cert.id.clone(), (cert.version, ec));
+                }
+                Err(e) => errors.push(format!("cert {}: {e}", cert.id)),
+            }
+        }
+    }
+
+    async fn apply_edge(&self, st: &mut State, cfg: &HostConfig, errors: &mut Vec<String>) {
+        self.refresh_certs(st, cfg, errors).await;
+        let edge = self.effective_edge(st, cfg);
+        let mut versions: Vec<(String, u64)> = st
+            .certs
+            .iter()
+            .map(|(id, (v, _))| (id.clone(), *v))
+            .collect();
+        versions.sort();
+        let want = (edge, versions);
+        if st.edge_applied.as_ref() == Some(&want) {
+            return;
+        }
+        let certs: Vec<EdgeCert> = st.certs.values().map(|(_, c)| c.clone()).collect();
+        match self.edge.apply(&want.0, &certs).await {
+            Ok(()) => st.edge_applied = Some(want),
+            Err(e) => errors.push(format!("edge: {e}")),
+        }
+    }
+
+    async fn drain(&self, st: &mut State, cfg: &HostConfig, errors: &mut Vec<String>) {
+        // Draining starts only once the edge without the instance is applied.
+        if st.edge_applied.is_none() {
+            return;
+        }
+        for spec in cfg
+            .instances
+            .iter()
+            .filter(|s| s.state == InstanceTarget::Draining)
+        {
+            let t = match st.tracked.get(&spec.id) {
+                Some(t) => t.clone(),
+                None => self.adopt_draining(spec).await,
+            };
+            let since = t.drain_since.unwrap_or_else(Instant::now);
+            let mut t = Tracked {
+                drain_since: Some(since),
+                ..t
+            };
+            if !t.running {
+                t.state = InstanceState::Stopped;
+            } else if since.elapsed() >= self.opts.drain {
+                match self.stop_instance(&spec.id).await {
+                    Ok(()) => {
+                        t.running = false;
+                        t.state = InstanceState::Stopped;
+                    }
+                    Err(e) => errors.push(format!("stop {}: {e}", spec.id)),
+                }
+            } else {
+                t.state = InstanceState::Draining;
+            }
+            st.tracked.insert(spec.id.clone(), t);
+        }
+    }
+
+    /// A draining instance the agent does not track (it restarted mid-drain).
+    async fn adopt_draining(&self, spec: &InstanceSpec) -> Tracked {
+        let running = self.runtime.is_running(&spec.id).await.unwrap_or(false);
+        Tracked {
+            spec: spec.clone(),
+            state: InstanceState::Draining,
+            restarts: 0,
+            running,
+            started_at: Instant::now(),
+            drain_since: None,
+        }
+    }
+
+    async fn stop_instance(&self, id: &str) -> Result<()> {
+        note(&format!("stopping {id}"));
+        self.runtime.stop(id).await?;
+        let file = self.opts.env_dir.join(format!("{id}.env"));
+        match std::fs::remove_file(file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+
+    async fn remove_absent(&self, st: &mut State, cfg: &HostConfig, errors: &mut Vec<String>) {
+        let wanted: BTreeSet<&str> = cfg.instances.iter().map(|s| s.id.as_str()).collect();
+        let mut held: BTreeSet<String> = st
+            .tracked
+            .values()
+            .filter(|t| t.running)
+            .map(|t| t.spec.id.clone())
+            .collect();
+        match self.runtime.list().await {
+            Ok(list) => held.extend(list),
+            Err(e) => errors.push(format!("list instances: {e}")),
+        }
+        for id in held.iter().filter(|id| !wanted.contains(id.as_str())) {
+            if let Err(e) = self.stop_instance(id).await {
+                errors.push(format!("stop {id}: {e}"));
+            }
+        }
+        st.tracked.retain(|id, _| wanted.contains(id.as_str()));
+    }
+
+    /// The inventory's instances, with CPU and memory from the runtime and load from the edge.
+    pub async fn statuses(&self) -> Vec<InstanceStatus> {
+        let stats = self.runtime.stats().await;
+        let load = self.edge.upstream_load().await;
+        let st = self.state.lock().await;
+        st.tracked
+            .values()
+            .map(|t| {
+                let s = stats.get(&t.spec.id).copied().unwrap_or_default();
+                let l = load
+                    .get(&format!("{}:{}", self.opts.bind, t.spec.port))
+                    .copied()
+                    .unwrap_or_default();
+                InstanceStatus {
+                    id: t.spec.id.clone(),
+                    app: t.spec.app.clone(),
+                    release: t.spec.release.clone(),
+                    state: t.state,
+                    restarts: t.restarts,
+                    cpu_pct: s.cpu_pct,
+                    mem_mb: s.mem_mb,
+                    inflight: l.inflight,
+                    rps: l.rps,
+                }
+            })
+            .collect()
+    }
+
+    /// CPU and memory reserved by the instances running now (the planner's `used*`).
+    pub async fn reserved(&self) -> (f64, u64) {
+        let st = self.state.lock().await;
+        st.tracked
+            .values()
+            .filter(|t| t.running)
+            .fold((0.0, 0), |(c, m), t| (c + t.spec.cpu, m + t.spec.mem_mb))
+    }
+}
