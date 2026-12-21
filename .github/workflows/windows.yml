@@ -1,0 +1,34 @@
+name: Windows E2E
+
+on:
+  push:
+    branches: [claude/blok-42]
+
+jobs:
+  smoke:
+    name: Polyglot app on Windows (released blokctl)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - name: Released blokctl
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v3.0.0-beta.11 -R well-prado/blok -p 'blokctl-x86_64-pc-windows-msvc.exe' -O /c/blokctl.exe
+          where python python3 node go cargo ruby php java dotnet kotlinc elixir dart swift || true
+      - name: Start Postgres
+        shell: pwsh
+        run: |
+          Get-Service postgresql* | Set-Service -StartupType Manual -PassThru | Start-Service
+          Get-Service postgresql*
+      - name: Smoke
+        shell: bash
+        env:
+          PGPASSWORD: root
+        run: |
+          "$PGBIN/psql" -U postgres -h 127.0.0.1 -c 'create database smoke'
+          BLOKCTL=/c/blokctl.exe LANGS="nodejs bun python3 go rust ruby php java kotlin csharp" \
+            PG_URL=postgres://postgres:root@127.0.0.1:5432/smoke scripts/windows-smoke.sh
