@@ -32,6 +32,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **`blokctl check` writes `.blok/runtime-profile.json` (BLOK-138).** Version 1: the triggers the
+  app uses, its shortest cron interval, queues, durable waits, realtime, runtimes, pages and SSR,
+  for a platform (BLOK Cloud) to pick on-demand, always-on or split. It also warns about a
+  synchronous http route (no `wait`) that calls `http/request@1` or an AI node.
+
 - **Workflow tests over HTTP and JUnit reports (BLOK-12, BLOK-14).** A `<wf>.test.json` beside a
   workflow file holds requests (`auth` subject, `body`, `query`, `headers`, `path`) and what the
   app answers (`status`, `headers`, a `body` subset, `sql` rows). `blokctl test` sends each one

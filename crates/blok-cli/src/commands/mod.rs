@@ -37,6 +37,7 @@ pub(crate) mod release_notes;
 pub(crate) mod retention;
 pub mod reuse;
 pub mod runtime;
+pub mod runtime_profile;
 pub mod scaffold;
 pub mod scaffold_templates;
 pub(crate) mod self_update;

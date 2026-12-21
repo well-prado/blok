@@ -35,7 +35,7 @@ blokctl prove [<node>...] [--update]                    # Check a node's Lean pr
 blokctl test --builtin [<id>...]                         # Run the cases the standard library nodes carry (no project needed)
 blokctl test --junit out/junit.xml                       # Also workflows: <wf>.test.json beside a workflow sends each case's request (auth subject, body, query, headers) through the app's router on a fresh DB; expect status, headers, body subset, sql rows; JUnit XML for CI
 blokctl new workflow <name|group/name> --node <domain/name@1>  # Scaffold versioned workflow (workflows/v1/...) wired to .blok/project-workflow.schema.json
-blokctl check && blokctl doctor                          # Static type/auth/effect check + SRI & host runtime check
+blokctl check && blokctl doctor                          # Static type/auth/effect check + SRI & host runtime check; check writes .blok/runtime-profile.json (triggers, min cron interval, queues, realtime, SSR) and warns on a sync route calling http/request@1 or AI
 blokctl upgrade [--check] [--to <version>]               # Newest BLOK 3: blokctl itself (SHA-256 checked), then blocks, connectors, AGENTS.md/CLAUDE.md, deploy files, @blokjs/* (3-way merged) + the CHANGELOG `### Upgrade` notes since blok.json "blok" (ADR 0033)
 blokctl doctor --reuse [--json]                          # Reuse lint: custom nodes a built-in, block or catalog node already covers; % of steps on ready-made nodes
 blokctl dev --port 3000                                  # Dev: HTTP + OpenAPI + MCP + Studio (/__blok) + SQLite (.blok/dev.sqlite); hot-reloads nodes/ + workflows/

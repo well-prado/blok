@@ -44,6 +44,7 @@ pub async fn cmd_check(project_dir: &Path) -> Result<String, BlokError> {
     isolation.push_str(&verify_report(project_dir, &loaded, &mut problems));
     isolation.push_str(&prove_report(project_dir, &loaded));
     isolation.push_str(&migration_report(project_dir, &mut problems).await);
+    isolation.push_str(&profile_report(project_dir, &loaded)?);
     if !problems.is_empty() {
         return Err(BlokError::new(
             "workflow_check_failed",
@@ -133,6 +134,25 @@ fn verify_report(
         let _ = writeln!(out, "  warning: {line}");
     }
     out
+}
+
+/// Writes `.blok/runtime-profile.json` and warns about synchronous routes that call out.
+fn profile_report(
+    project_dir: &Path,
+    loaded: &crate::project::LoadedProject,
+) -> Result<String, BlokError> {
+    let found = crate::commands::runtime_profile::write(project_dir, loaded)?;
+    if found.is_empty() {
+        return Ok(String::new());
+    }
+    let mut out = format!(
+        "\nRuntime profile: {} warning(s) (.blok/runtime-profile.json).\n",
+        found.len()
+    );
+    for line in found {
+        let _ = writeln!(out, "  warning: {line}");
+    }
+    Ok(out)
 }
 
 /// Destructive migrations not applied yet: warnings, or errors under blok.json `"verify": "strict"`.
