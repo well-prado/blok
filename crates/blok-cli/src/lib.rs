@@ -544,6 +544,10 @@ pub enum CloudAction {
         #[arg(long)]
         json: bool,
     },
+    /// The panel's API: `ls`, `deploys`, `rollback`, `promote`, `env`, `vars`, `backups`, `open`
+    /// (each with `--json`). Needs `blokctl cloud login` (or `BLOK_CLOUD_TOKEN`).
+    #[command(flatten)]
+    Manage(crate::commands::cloud_manage::ManageAction),
     /// Print the app's console logs.
     Logs {
         /// Keep streaming new lines.
@@ -913,6 +917,7 @@ async fn dispatch_cloud(dir: &Path, action: CloudAction) -> Result<String, BlokE
             let app = crate::commands::cloud::app_name(dir, name.as_deref())?;
             crate::commands::cloud_api::cmd_cloud_run(&app, &argv).await
         }
+        CloudAction::Manage(action) => crate::commands::cloud_manage::dispatch(dir, action).await,
         CloudAction::Domains { action, name } => {
             use crate::commands::cloud_domains as domains;
             let app = crate::commands::cloud::app_name(dir, name.as_deref())?;
