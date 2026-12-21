@@ -1089,7 +1089,7 @@ export default workflow({ trigger: http.get("/quote") }, async ({ request, step 
         .unwrap();
         let path = write_dynamic_workflow_schema(&dir, &BTreeMap::new()).unwrap();
         let schema: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-        let ids = &schema["properties"]["steps"]["items"]["properties"]["node"]["enum"];
+        let ids = &schema["$defs"]["step"]["properties"]["node"]["enum"];
         let ids: Vec<&str> = ids
             .as_array()
             .unwrap()
