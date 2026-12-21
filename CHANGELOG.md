@@ -38,6 +38,50 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `time/add`, `time/diff` and `time/format` do, so a step that sets no `timezone` no longer needs a
   status for `unknown_timezone` (`db/query` and `db/write` declare their `expect` the same way).
   `blokctl check` refuses an `errorInputs` naming an error or input the contract lacks.
+- OTLP traces: each run execution is now a SERVER span, so trace backends list it as a request (Application Insights `requests`), also when no `traceparent` came in; before, such runs showed only as dependencies.
+
+### Added
+
+- **`blokctl dev --vm` runs the Python worker in the VM too** (BLOK-94), like Node.js and Bun: the
+  VM's image already had the production image's `python3`, from the same steps, and
+  `requirements.txt` now installs there with the image's own pip command into
+  `.blok/vm/python/site-packages`, put on the guest's `PYTHONPATH` (installed again only when the
+  file changes). Python no longer has to be on the host for `dev --vm`. Ruby, PHP, Elixir and the
+  compiled languages still run on the host's toolchains (ADR 0026 addendum).
+
+### Changed
+
+- **GitHub CI runs a handler in all 13 languages.** A new `Polyglot Workers E2E` job of Rust Core
+  CI installs every toolchain (Node.js, Bun, Python 3, Ruby, PHP, Elixir, Go, Rust, Swift, Java,
+  Kotlin, C#, Dart) and runs the persistent-worker tests on each. Before, a missing toolchain
+  printed `skip <lang>` and passed, so a regression in nine of them reached `main` green.
+  `BLOK_POLYGLOT_REQUIRE=all` (or a comma list such as `go,java,ruby`) turns that skip into a
+  failure naming the language, in `polyglot_e2e`, the worker fault tests and
+  `dev_hot_reload_e2e`.
+- **`blokctl test --properties` counts outputs apart from declared errors, and a test file can narrow
+  the inputs.** A property held only on declared errors (every generated input refused by the node)
+  used to pass; it now fails as "never checked on an output", and the report reads "held on 79 outputs
+  (121 declared errors, 0 discarded)". A test file's `"generate"` JSON schema replaces the contract's
+  `input` schema for the generated inputs, and a test file may hold only `generate` (no `cases`).
+  A node whose effects never touch the project database gets no migrations on its test bench, so it
+  runs in apps whose migrations are written for Postgres only (ADR 0040, PAG-185).
+
+- **The Swift build stage of `deploy init` is `swift:6.4-trixie`** (was `swift:6.2-bookworm`), the
+  Debian release of the final image (`debian:trixie-slim`), so the Swift run-time libraries the image
+  copies were built against the same system. Override with `--build-arg SWIFT_IMAGE=...`.
+
+### Upgrade
+
+- A Swift app with a Dockerfile from an older `deploy init`: run `blokctl upgrade` (or
+  `blokctl deploy init` again) to get the trixie Swift stage.
+
+### Internal
+
+- **The `deploy init` image is tested per language** (BLOK-89). `scripts/deploy-image-e2e/run.sh`
+  generates an app with one node per language (all 13), each reading Postgres through `ctx.sql`,
+  builds the image `deploy init` writes, serves it against a Postgres container and calls every
+  route. The `Deploy Image E2E` workflow runs it weekly and on pull requests that touch
+  `deploy.rs`, the worker shims or the script.
 
 ## [3.0.0-beta.10] — 2026-12-20
 

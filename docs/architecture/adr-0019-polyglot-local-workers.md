@@ -197,6 +197,9 @@ notification crate is vendored) and acts once a burst of saves settles.
 - The polyglot e2e suite (`BLOK_POLYGLOT_E2E=1 cargo test -p blok-triggers
   --test polyglot_e2e`, stage 6 of `scripts/ci-rust-local.sh`) builds and runs
   all ten languages wherever the toolchain exists, and reports the others as
-  skipped. On macOS every toolchain comes from homebrew/core without sudo
+  skipped. `BLOK_POLYGLOT_REQUIRE=all` (or a comma list of slugs such as
+  `go,java`) fails each named language that would be skipped instead; the
+  `Polyglot Workers E2E` job of `.github/workflows/rust-core.yml` installs every
+  toolchain and runs with it, so no language can regress green. On macOS every toolchain comes from homebrew/core without sudo
   (`brew install ruby php elixir go openjdk@21 kotlin dotnet dart-sdk`; Swift
   ships with the Xcode command line tools).
