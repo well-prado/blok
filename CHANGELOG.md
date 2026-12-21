@@ -930,6 +930,15 @@ before taking it: it adds host migrations 9 and 10, which run at boot.
   `node-test.md`) are written by `cargo run -p blok-cli --bin blokctl -- reference`; a test fails
   when a committed page or schema is stale, and checks that the schemas accept every file the
   blocks, the standard library and a blueprint app ship.
+- **Guides per topic, tested in CI** (Plane BLOK-24). `docs/guides/` holds one guide each for
+  auth, the project database (migrations, `ctx.sql`, transactions), queues and crons, mail,
+  storage, webhooks, teams, billing, deploy (`keda`, `cloudrun`, `fly`, `aws-lambda`),
+  observability, the 13 handler languages and MCP, each with an example that runs. A block
+  marked `guide-test` is a shell step and one with `file=<path>` writes that file;
+  `crates/blok-cli/tests/guides_e2e.rs` runs every guide's steps in order with the `blokctl`
+  just built (starting `dev`/`serve` on a free port and calling the routes), so a guide that
+  no longer works fails `cargo test`. The polyglot CI job runs the languages guide with every
+  toolchain; elsewhere a language step without its toolchain is skipped.
 
 - **`@blok/notifications` 4.0.0 (ADR 0044, BLOK-86).** Notifications that reach each user on the
   channels they accepted per type: `notifications/send@1` resolves in-app, e-mail, SMS, push and
@@ -973,6 +982,15 @@ before taking it: it adds host migrations 9 and 10, which run at boot.
   link tokens and keys are stored only as SHA-256. Delivery of a code or link is the ejected
   `workflows/auth/deliver-code@1` / `deliver-link@1`, which renders the message: add the step
   that sends it.
+- **A documentation site that is a BLOK app (BLOK-25):** `docs/site/` serves the docs index,
+  getting started, concepts, every guide, the generated reference and the release policies as an
+  Inertia page app built from built-in nodes only, plus the v1 schemas at
+  `/schemas/v1/<name>.schema.json`. `blokctl reference` also writes its content
+  (`docs/site/templates/content/`), and `docs_site_e2e` runs it under a real `blokctl dev`.
+- **Versioning and support policy, and an upgrade guide template (BLOK-20)** in `docs/releases/`
+  (accepted 2026-12-21).
+- **Getting started and concepts pages** (`docs/getting-started.md`, `docs/concepts.md`) and a
+  docs index (`docs/README.md`).
 
 - A client that checked for 400 when a route's `"body"` schema refused the request checks for 422
   (and can show `fields.<name>`).
@@ -1061,6 +1079,10 @@ before taking it: it adds host migrations 9 and 10, which run at boot.
 - **`@blok/auth`'s tables are migrations** (`migrations/NNNN_blok_auth.sql`,
   `NNNN_blok_auth_3.sql`); its handlers run no DDL any more, so a refused first sign-in inside a
   Postgres transaction no longer leaves the worker without tables (BLOK-58).
+- **TypeScript-era architecture documents moved to `docs/history/architecture/` (BLOK-22):** ADRs
+  0016 to 0018, the runtime sidecar ADRs, the agent harness program and the observability,
+  security, trigger and runtime adapter documents of Blok 1/2. `docs/architecture/` now holds only
+  BLOK 3 decisions, indexed in its README.
 
 - `blokctl dev` hot reload wakes on the operating system's file events (inotify, FSEvents, kqueue, ReadDirectoryChangesW through the `notify` crate, CC0-1.0, and its `xxhash-rust`, BSL-1.0, both now allowed in `deny.toml`) instead of polling four times a second: an idle `dev` scans once every 5 s, and the first edit of a file nobody touched before is seen at once even in a project of thousands of files. Where events cannot be had (some network and container mounts) the old poller runs; `BLOK_DEV_WATCH=poll` asks for it (BLOK-195).
 
