@@ -513,8 +513,8 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_and_openapi()
         assert_eq!(studio.status(), expected);
     }
 
-    // 14. `blokctl deploy init` generates runtime-aware Dockerfile + KEDA, Cloud Run, Fly.io, and AWS Lambda manifests!
-    for target in ["keda", "cloudrun", "fly", "aws-lambda"] {
+    // 14. `blokctl deploy init` generates runtime-aware Dockerfile + KEDA, Cloud Run, Fly.io, AWS Lambda and Azure manifests!
+    for target in ["keda", "cloudrun", "fly", "aws-lambda", "azure"] {
         let out = run_args(&dir, &["deploy", "init", "--target", target], &probe)
             .await
             .unwrap();
@@ -540,6 +540,20 @@ async fn full_developer_journey_init_runtimes_marketplace_wasi_run_and_openapi()
     assert!(sam.contains("NoEcho: true"));
     assert!(sam.contains("!Ref BlokJwtSecret"));
     assert!(!sam.contains("change-me-in-secrets-manager"));
+    let azure: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("deploy/azure/containerapp.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        azure["properties"]["configuration"]["ingress"]["targetPort"],
+        8080
+    );
+    assert_eq!(
+        azure["properties"]["template"]["containers"][0]["probes"][0]["httpGet"]["path"],
+        "/ready"
+    );
+    let azure_readme = std::fs::read_to_string(dir.join("deploy/azure/README.md")).unwrap();
+    assert!(azure_readme.contains("az rest --method put"));
 
     let _ = std::fs::remove_dir_all(&dir);
 }

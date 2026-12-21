@@ -327,7 +327,7 @@ pub enum Command {
         #[command(subcommand)]
         action: DepsAction,
     },
-    /// Generate serverless scale-to-zero deployment files (`keda`, `cloudrun`, `fly`, `aws-lambda`).
+    /// Generate serverless scale-to-zero deployment files (`keda`, `cloudrun`, `fly`, `aws-lambda`, `azure`).
     Deploy {
         #[command(subcommand)]
         action: DeployAction,
@@ -478,7 +478,7 @@ pub enum ObsAction {
 pub enum DeployAction {
     /// Generate a minimal runtime-aware `Dockerfile` and scale-to-zero serverless manifests.
     Init {
-        /// Deployment target: `keda`, `cloudrun`, `fly`, or `aws-lambda`.
+        /// Deployment target: `keda`, `cloudrun`, `fly`, `aws-lambda`, or `azure` (Azure Container Apps ARM body for `az rest`).
         #[arg(long, default_value = "keda")]
         target: String,
         /// Container image reference (e.g. `ghcr.io/org/app:latest`).

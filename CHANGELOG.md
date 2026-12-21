@@ -454,6 +454,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `.blok-vite.json` and SSR URL when its Vite took over `public/`; stopping it now puts them back.
 
 
+- **`blokctl deploy init --target azure` (CLOUD-71).** For a deploy to Azure Container Apps by
+  hand, without BLOK Cloud: the Dockerfile as for the other targets, plus
+  `deploy/azure/containerapp.json`, the ARM body of `Microsoft.App/containerApps` (api-version
+  2026-07-01) that `blokctl cloud deploy` sends (external ingress on 8080, readiness on `/ready`,
+  liveness on `/health`, min/max replicas with an http rule, min 1 when the app has a cron), with
+  placeholders for the location, environment, registry and every secret, never a real value; and
+  `deploy/azure/README.md` with the `az rest --method put --body @...` command. It is JSON because
+  `az containerapp create --yaml` fails with the current API versions.
+
 - **A fixed clock for node tests and properties (BLOK-162, ADR 0040).** A test file's (or a
   case's) `"now": "2026-01-01T00:00:00Z"` fixes the time every handler reads as `ctx.now`
   (milliseconds; the host clock otherwise) and built-in time nodes use, in `blokctl test` and
