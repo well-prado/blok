@@ -9,6 +9,7 @@
 mod build;
 mod coerce;
 mod compiled;
+pub mod deps;
 mod jvm;
 mod scripted;
 mod types;
@@ -235,6 +236,18 @@ async fn prepare_lang(
         PolyLang::CSharp => compiled::csharp(build_dir, handlers).await,
         PolyLang::Java => jvm::java(build_dir, handlers).await,
         PolyLang::Kotlin => jvm::kotlin(build_dir, handlers).await,
+    }
+}
+
+/// The generated sources a language's resolver reads, written before `blokctl deps lock` resolves
+/// (Go's `go mod tidy` keeps only the modules the handlers import). `None` for the others.
+fn resolve_sources(
+    lang: PolyLang,
+    handlers: &[&PolyHandler],
+) -> Result<Option<build::Tree>, BlokError> {
+    match lang {
+        PolyLang::Go => compiled::go_tree(handlers).map(Some),
+        _ => Ok(None),
     }
 }
 

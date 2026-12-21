@@ -333,6 +333,8 @@ pub async fn cmd_dev(
     probe: &dyn HostBinaryProbe,
 ) -> Result<String, BlokError> {
     let project = BlokProjectConfig::load(project_dir)?;
+    // The edit loop: a contract whose packages changed relocks its language (ADR 0042).
+    blok_triggers::polyglot::deps::set_auto_lock(true);
     let mut probed = project.runtimes.clone();
     let vm = if opts.vm {
         // Node.js, Bun and Python come with the VM's image, not from the host.
