@@ -23,6 +23,7 @@ members = [
     "crates/blok-tsdb",
     "crates/blok-promql",
     "crates/blok-logs",
+    "crates/blok-alerting",
     "crates/blok",
 ]
 # Third-party crates patched in place (see crates/vendor/README.md); not ours to lint.
@@ -54,6 +55,7 @@ blok-lower = { path = "crates/blok-lower", version = "3.0.0-beta.11" }
 blok-tsdb = { path = "crates/blok-tsdb", version = "3.0.0-beta.11" }
 blok-promql = { path = "crates/blok-promql", version = "3.0.0-beta.11" }
 blok-logs = { path = "crates/blok-logs", version = "3.0.0-beta.11" }
+blok-alerting = { path = "crates/blok-alerting", version = "3.0.0-beta.11" }
 blok = { path = "crates/blok", version = "3.0.0-beta.11" }
 clap = { version = "4", features = ["derive"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }

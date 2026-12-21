@@ -325,12 +325,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "blok-alerting"
+version = "3.0.0-beta.11"
+dependencies = [
+ "async-trait",
+ "blok-domain",
+ "regex",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "blok-cli"
 version = "3.0.0-beta.11"
 dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
+ "blok-alerting",
  "blok-domain",
  "blok-engine",
  "blok-http",
@@ -630,6 +643,7 @@ name = "blok-store-sql"
 version = "3.0.0-beta.11"
 dependencies = [
  "async-trait",
+ "blok-alerting",
  "blok-domain",
  "blok-engine",
  "blok-http",

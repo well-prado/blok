@@ -189,6 +189,37 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
         ],
         postgres: &[],
     },
+    Migration {
+        version: 14,
+        name: "alerting",
+        // CLOUD-16 (ADR 0047): the alerts `blok-alerting` evaluates and the silences over them.
+        statements: ALERTING,
+        postgres: &[],
+    },
+];
+
+/// Version 14 (CLOUD-16): alert state and silences, metadata of the metrics store (ADR 0047). An
+/// alert is its rule (`<group>/<alert>`) and label fingerprint, kept as JSON; a silence's window
+/// is in columns so expired ones are deleted by index.
+const ALERTING: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS blok_tsdb_alerts (
+        rule TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        state TEXT NOT NULL,
+        alert_json TEXT NOT NULL,
+        updated_at_ms BIGINT NOT NULL,
+        PRIMARY KEY (rule, fingerprint)
+    )",
+    "CREATE TABLE IF NOT EXISTS blok_tsdb_silences (
+        id TEXT PRIMARY KEY,
+        matchers_json TEXT NOT NULL,
+        starts_at_ms BIGINT NOT NULL,
+        ends_at_ms BIGINT NOT NULL,
+        created_by TEXT NOT NULL,
+        comment TEXT NOT NULL,
+        updated_at_ms BIGINT NOT NULL
+    )",
+    "CREATE INDEX IF NOT EXISTS blok_tsdb_silences_ends ON blok_tsdb_silences (ends_at_ms)",
 ];
 
 /// Version 9 (CLOUD-36): on Postgres, `NOTIFY blok_wake` when a run falls due within a second

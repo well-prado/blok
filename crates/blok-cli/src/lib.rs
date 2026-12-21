@@ -49,7 +49,9 @@ use crate::commands::node_catalog::{
 use crate::commands::node_properties::PropertyRun;
 use crate::commands::node_publish::{PublishOptions, cmd_node_publish};
 use crate::commands::node_test::cmd_test_builtin;
-use crate::commands::obs::{cmd_obs_add, cmd_obs_list, cmd_obs_remove, cmd_obs_status};
+use crate::commands::obs::{
+    AlertsOptions, cmd_obs_add_with, cmd_obs_list, cmd_obs_remove, cmd_obs_status,
+};
 use crate::commands::runtime::{
     cmd_doctor, cmd_init, cmd_runtime_add, cmd_runtime_list, cmd_runtime_remove,
 };
@@ -546,6 +548,15 @@ pub enum ObsAction {
         /// App port scraped by Prometheus (for `stack`).
         #[arg(long, default_value_t = 3000)]
         port: u16,
+        /// Where `alerting` rules run: `prometheus` (observability/alerts/*.yml for a Prometheus
+        /// server) or `blok` (alerts/rules.json, evaluated by `blokctl serve` and delivered by
+        /// workflows/alerts/notify@1 through the mail, notifications and webhooks blocks).
+        #[arg(long, default_value = "prometheus")]
+        backend: String,
+        /// With `--backend blok`: where alerts go, `mail:<address>`, `notifications:<user id>`
+        /// or `webhooks:<https url>` (repeatable); the blocks they need are ejected.
+        #[arg(long)]
+        notify: Vec<String>,
     },
     /// Take a module out of `blok.json` and remove its generated files.
     Remove {
@@ -1131,7 +1142,19 @@ fn dispatch_obs(dir: &Path, action: ObsAction) -> Result<String, BlokError> {
             tier,
             otlp_endpoint,
             port,
-        } => cmd_obs_add(dir, &module, &tier, otlp_endpoint.as_deref(), port),
+            backend,
+            notify,
+        } => cmd_obs_add_with(
+            dir,
+            &module,
+            &tier,
+            otlp_endpoint.as_deref(),
+            port,
+            &AlertsOptions {
+                backend: &backend,
+                notify: &notify,
+            },
+        ),
         ObsAction::Remove { module } => cmd_obs_remove(dir, &module),
         ObsAction::Status => cmd_obs_status(dir),
     }
