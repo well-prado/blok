@@ -13,8 +13,8 @@ use blok_domain::{
 };
 use blok_engine::{
     CallOptions, Engine, EngineBuilder, HostBinaryProbe, Logger, MemorySecretStore, NodeContext,
-    NodeHandler, RunJournal, RuntimeManager, RuntimePlugin, SecretStore, SpanSink, SqlGateway,
-    TraceStore,
+    NodeHandler, RUN_LEASE_MS, RunJournal, RuntimeManager, RuntimePlugin, SecretStore, SpanSink,
+    SqlGateway, TraceStore,
 };
 use blok_registry::{BlokLockfile, PackageKind, safe_rel_path, verify_sri};
 use blok_runtime_grpc::GrpcSidecarPlugin;
@@ -81,7 +81,9 @@ pub(crate) async fn build_project_engine(
     outbound: Outbound,
 ) -> Result<AssembledProjectEngine, BlokError> {
     let secret_store = load_secret_store(project_dir, jwt_secret)?;
-    let mut builder = EngineBuilder::new();
+    let mut builder = EngineBuilder::new().run_lease_ms(run_lease_ms(
+        std::env::var("BLOK_RUN_LEASE_MS").ok().as_deref(),
+    )?);
     if let Some(j) = journal {
         builder = builder.journal(j);
     }
@@ -106,6 +108,27 @@ pub(crate) async fn build_project_engine(
         outbound,
     )
     .await
+}
+
+/// The lease a replica keeps on the durable runs it holds (`BLOK_RUN_LEASE_MS`, default 30 s,
+/// renewed every third): once a replica dies, another resumes its runs after at most this long
+/// (BLOK-177). Below 3 s a busy replica could miss a renewal and lose runs it still holds.
+pub(crate) fn run_lease_ms(raw: Option<&str>) -> Result<u64, BlokError> {
+    const RANGE: std::ops::RangeInclusive<u64> = 3_000..=3_600_000;
+    let Some(raw) = raw.map(str::trim).filter(|raw| !raw.is_empty()) else {
+        return Ok(RUN_LEASE_MS);
+    };
+    raw.parse::<u64>()
+        .ok()
+        .filter(|ms| RANGE.contains(ms))
+        .ok_or_else(|| {
+            BlokError::invalid_input(
+                format!(
+                    "BLOK_RUN_LEASE_MS must be milliseconds from 3000 to 3600000, not \"{raw}\""
+                ),
+                "cli.serve",
+            )
+        })
 }
 
 /// Where `http/request@1` may send: anywhere (`dev`, `run`, `test`), or, under `serve`, nowhere
@@ -614,6 +637,17 @@ fn register_locked_wasi_nodes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_run_lease_comes_from_blok_run_lease_ms_within_its_range() {
+        assert_eq!(run_lease_ms(None).unwrap(), RUN_LEASE_MS);
+        assert_eq!(run_lease_ms(Some(" ")).unwrap(), RUN_LEASE_MS);
+        assert_eq!(run_lease_ms(Some("5000")).unwrap(), 5_000);
+        for bad in ["2999", "3600001", "-1", "5s"] {
+            let err = run_lease_ms(Some(bad)).unwrap_err();
+            assert!(err.message.contains("BLOK_RUN_LEASE_MS"), "{bad}: {err:?}");
+        }
+    }
 
     #[test]
     fn serve_guards_outbound_requests_unless_told_otherwise() {

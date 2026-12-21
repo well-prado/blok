@@ -1133,8 +1133,7 @@ impl Engine {
             None => self
                 .nodes
                 .get(&err.node)
-                .map(|node| node.contract().retries)
-                .filter(|retries| *retries > 0)
+                .and_then(|node| node.contract().retries)
                 .map_or(RUN_MAX_ATTEMPTS, |retries| u64::from(retries) + 1),
         };
         let run = journal.get_run(&fence.run_id).await?;

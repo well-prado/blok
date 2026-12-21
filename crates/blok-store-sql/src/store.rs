@@ -368,6 +368,42 @@ pub(crate) fn map_sql_err(op: &str, err: &sqlx::Error) -> BlokError {
         "store.sql",
         ErrorCategory::Dependency,
     )
+    .with_retryable(is_passing(err))
+}
+
+/// Whether `err` may pass on another try: the database was unreachable, busy, out of resources,
+/// or chose this transaction as a deadlock or serialization victim. A statement the database
+/// refuses (bad syntax, an unknown column or type, a value it cannot read) fails the same way on
+/// every try, so a durable run must not repeat it (BLOK-173).
+pub(crate) fn is_passing(err: &sqlx::Error) -> bool {
+    use sqlx::Error as E;
+    match err {
+        E::Database(db) => db.code().is_none_or(|code| passing_code(&code)),
+        _ => matches!(
+            err,
+            E::Io(_)
+                | E::Tls(_)
+                | E::Protocol(_)
+                | E::PoolTimedOut
+                | E::PoolClosed
+                | E::WorkerCrashed
+                | E::BeginFailed
+        ),
+    }
+}
+
+/// A Postgres SQLSTATE in a passing class (08 connection, 40 transaction rollback, 53 resources,
+/// 57 operator intervention, 58 system), or a SQLite primary result code that is (BUSY, LOCKED,
+/// IOERR, FULL, CANTOPEN, PROTOCOL). A SQLSTATE has five characters; a SQLite code at most four.
+fn passing_code(code: &str) -> bool {
+    if code.len() != 5 {
+        return code
+            .parse::<u32>()
+            .is_ok_and(|sqlite| matches!(sqlite & 0xff, 5 | 6 | 10 | 13 | 14 | 15));
+    }
+    ["08", "40", "53", "57", "58"]
+        .iter()
+        .any(|class| code.starts_with(class))
 }
 
 pub(crate) fn map_json_err(op: &str, err: &serde_json::Error) -> BlokError {
@@ -381,7 +417,29 @@ pub(crate) fn map_json_err(op: &str, err: &serde_json::Error) -> BlokError {
 
 #[cfg(test)]
 mod tests {
-    use super::SqlStore;
+    use super::{SqlStore, is_passing, passing_code};
+
+    /// BLOK-173: a statement the database refuses fails every try alike, so it is not retried;
+    /// an outage, a busy database or a deadlock victim is.
+    #[tokio::test]
+    async fn only_passing_sql_failures_are_retryable() {
+        let store = SqlStore::connect("sqlite::memory:").await.unwrap();
+        let refused = sqlx::query("SELEC 1")
+            .execute(&mut *store.conn().await.unwrap())
+            .await
+            .unwrap_err();
+        assert!(!is_passing(&refused), "{refused}");
+        assert!(!super::map_sql_err("x", &refused).retryable);
+        assert!(is_passing(&sqlx::Error::PoolTimedOut));
+        assert!(super::map_sql_err("acquire", &sqlx::Error::PoolTimedOut).retryable);
+        assert!(!is_passing(&sqlx::Error::RowNotFound));
+        for code in ["08006", "40001", "40P01", "53300", "57P01", "5", "517", "6"] {
+            assert!(passing_code(code), "{code}");
+        }
+        for code in ["42601", "42P01", "42703", "22P02", "23505", "1", "19"] {
+            assert!(!passing_code(code), "{code}");
+        }
+    }
 
     async fn pragma(store: &SqlStore, name: &str) -> String {
         sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(

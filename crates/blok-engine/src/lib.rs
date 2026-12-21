@@ -37,7 +37,7 @@ pub use nodes::contracts as system_contracts;
 pub use nodes::system_node_tests;
 pub use plan::RunPlan;
 pub use ports::{
-    BlockJournal, CODE_RUN_KEY_BUSY, CODE_RUN_NOT_FOUND, CODE_RUN_RETRYING,
+    BlockJournal, CODE_RUN_KEY_BUSY, CODE_RUN_NOT_FOUND, CODE_RUN_RETRYING, CODE_SQL_BUSY,
     CODE_SQL_CONSTRAINT_FAILED, CODE_SQL_EXPECT_FAILED, CODE_SQL_INVALID_VALUE, CODE_WAIT_TIMEOUT,
     Clock, ConcurrencyLeaseStore, DispatchItem, DispatchStatus, DispatchStore, ExternalSql, Fence,
     FixedClock, HttpCall, HttpClient, HttpFault, HttpReply, IdempotencyStore, Logger,

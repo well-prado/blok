@@ -46,8 +46,11 @@ pub struct NodeContract {
     pub effects: Vec<String>,
     #[serde(default)]
     pub idempotent: bool,
-    #[serde(default)]
-    pub retries: u32,
+    /// How many times a durable run retries the step on a passing error: `0` never retries it,
+    /// unset retries it up to `RUN_MAX_ATTEMPTS` attempts in all (BLOK-179). An idempotent node
+    /// also retries in place this many times on `unexpected`, `timeout` and `worker_lost`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retries: Option<u32>,
     /// Declared errors that are passing (an outage, a rate limit): a durable run retries the step
     /// on them, with backoff, like `timeout`; every other declared error fails it at once.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -165,7 +168,7 @@ impl NodeContract {
             error_meanings: BTreeMap::new(),
             effects: Vec::new(),
             idempotent: false,
-            retries: 0,
+            retries: None,
             retryable: Vec::new(),
             timeout_ms: None,
             implemented: true,

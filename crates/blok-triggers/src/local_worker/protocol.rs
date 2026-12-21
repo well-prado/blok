@@ -1,8 +1,9 @@
 //! The lines the host writes to a worker and the frames it reads back (ADR 0019, ADR 0025).
 
-use blok_domain::{BlokError, DB_READ};
+use blok_domain::{BlokError, DB_READ, ErrorCategory};
 use blok_engine::{
-    CODE_SQL_EXPECT_FAILED, NodeContext, ResolvedConnections, SqlResult, SqlStatement,
+    CODE_SQL_BUSY, CODE_SQL_EXPECT_FAILED, NodeContext, ResolvedConnections, SqlResult,
+    SqlStatement,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -215,6 +216,11 @@ pub(super) fn outcome(frame: WorkerResponse, ctx: &NodeContext) -> Result<Value,
     let message = frame
         .message
         .unwrap_or_else(|| "local node handler failed".to_owned());
+    if code == CODE_SQL_BUSY {
+        // The host's own passing error, let through: retryable whatever the contract declares.
+        let id = &ctx.contract.id;
+        return Err(BlokError::new(code, message, id, ErrorCategory::Dependency));
+    }
     Err(ctx.fail(&code, message))
 }
 
@@ -253,6 +259,9 @@ pub(super) async fn answer_call(frame: &WorkerResponse, ctx: &NodeContext, id: u
         Err(err) if err.code == CODE_SQL_EXPECT_FAILED => {
             CallReply::refused(id, CODE_SQL_EXPECT_FAILED, err.message)
         }
+        // A passing failure (no connection in time, a deadlock victim) is `sql_busy`, which a
+        // durable run retries; any other is the statement's own, `sql_error`.
+        Err(err) if err.retryable => CallReply::refused(id, CODE_SQL_BUSY, err.message),
         Err(err) => CallReply::refused(id, "sql_error", err.message),
     }
 }

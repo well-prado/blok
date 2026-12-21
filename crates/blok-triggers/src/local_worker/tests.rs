@@ -229,3 +229,42 @@ fn a_worker_never_inherits_the_servers_secrets() {
         assert!(removed.contains(name), "{name} reaches the worker");
     }
 }
+
+/// A database that cannot take a call now (BLOK-170): no connection came free in time.
+struct Busy;
+
+#[async_trait]
+impl SqlGateway for Busy {
+    async fn run(&self, _: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
+        let err = BlokError::new(
+            "store_sql_error",
+            "SQL store operation \"acquire\" failed: pool timed out while waiting for an open connection",
+            "store.sql",
+            blok_domain::ErrorCategory::Dependency,
+        );
+        Err(err)
+    }
+
+    async fn read(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
+        self.run(statements).await
+    }
+}
+
+/// A `ctx.sql` call the database could not take now fails the handler with `sql_busy`, which the
+/// host lets through as a retryable error although the contract does not declare it, so a durable
+/// run retries the step instead of failing it for good. A refused statement stays `sql_error`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_busy_database_fails_the_step_retryably_with_sql_busy() {
+    let path = script(
+        "busy",
+        "busy.mjs",
+        "export default async function (input, ctx) {\n  await ctx.sql('SELECT 1');\n  return {};\n}\n",
+    );
+    let pool = PersistentLocalWorker::with_pool_size(Arc::new(LocalWorkerKind::NodeJs.launch()), 1);
+    let busy = call(&pool, &path, json!({}), &ctx_with(Some(Arc::new(Busy))))
+        .await
+        .unwrap_err();
+    assert_eq!(busy.code, "sql_busy");
+    assert!(busy.retryable, "{busy:?}");
+    assert!(busy.message.contains("pool timed out"), "{busy:?}");
+}

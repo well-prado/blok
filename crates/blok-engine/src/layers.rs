@@ -543,7 +543,7 @@ impl StepLayer for RetryTimeoutLayer {
     async fn call(&self, req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure> {
         let contract = req.handler.contract().clone();
         let max_retries = if contract.idempotent {
-            contract.retries
+            contract.retries.unwrap_or(0)
         } else {
             0
         };

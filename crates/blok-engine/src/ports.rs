@@ -621,6 +621,10 @@ pub trait StudioMetadataStore: Send + Sync {
 /// The code of a `ctx.sql` list whose statement touched other than its `expect`ed rows: the whole
 /// list rolled back, and retrying it changes nothing (ADR 0027).
 pub const CODE_SQL_EXPECT_FAILED: &str = "sql_expect_failed";
+/// A `ctx.sql` call the database could not take now (no connection free in time, the connection
+/// lost, a deadlock or serialization victim): passing, so a durable run retries the step when the
+/// handler lets it through, declared or not (BLOK-170).
+pub const CODE_SQL_BUSY: &str = "sql_busy";
 /// A statement broke a constraint (NOT NULL, UNIQUE, a foreign key, CHECK): the same statement
 /// fails the same way every time, so it is an answer (a route maps it, `400` or `409`), never a
 /// retry.

@@ -813,6 +813,7 @@ where
     assert_two_engines_never_claim_the_same_run(&open_store).await;
     assert_claimed_runs_execute_concurrently(&open_store).await;
     assert_retryable_errors_retry_with_backoff(&open_store).await;
+    assert_retries_zero_never_retries(&open_store).await;
     assert_waits_resume_at_their_own_time(&open_store).await;
     assert_signals_reach_waiting_runs(&open_store).await;
     assert_a_suspension_sees_a_signal_that_came_first(&open_store).await;
@@ -2076,6 +2077,42 @@ impl NodeHandler for FlakyNode {
         }
         Ok(json!({ "ok": true, "call": call }))
     }
+}
+
+/// BLOK-179: a contract's `"retries": 0` says "never retry": its first retryable error fails the
+/// run at once instead of the five attempts an unset `retries` gets.
+async fn assert_retries_zero_never_retries<F, Fut, S>(open_store: &F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+    S: RunJournal + 'static,
+{
+    let calls = Arc::new(AtomicU32::new(0));
+    let store = Arc::new(open_store().await);
+    let mut contract = effect_contract("retry/never@1", vec![]);
+    contract.retries = Some(0);
+    let flaky = FlakyNode {
+        contract,
+        calls: Arc::clone(&calls),
+        fails: 1,
+    };
+    let engine = EngineBuilder::new()
+        .node(Arc::new(flaky))
+        .workflow(
+            "workflows/never@1",
+            workflow_of(&json!([{ "name": "flaky", "node": "retry/never@1" }])),
+        )
+        .clock(Arc::new(FixedClock::new(80_000)) as Arc<dyn Clock>)
+        .journal(Arc::clone(&store) as Arc<dyn RunJournal>)
+        .build()
+        .unwrap()
+        .0;
+    let started = engine.call_with_options("workflows/never@1", json!({}), run_opts("run_never"));
+    let err = started.await.unwrap_err();
+    assert_eq!(err.code, "timeout", "{err:?}");
+    let run = store.get_run("run_never").await.unwrap().unwrap();
+    assert_eq!(run.status, RunStatus::Failed);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
 /// P0-7 (ADR 0022): a retryable step error releases the run instead of failing it; the claim

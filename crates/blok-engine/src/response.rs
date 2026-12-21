@@ -6,6 +6,9 @@ use blok_domain::response::{header_value_ok, is_local_path, is_location};
 use blok_domain::{BlokError, HttpResponse, Lookup, Scope, render_string};
 use serde_json::{Map, Value};
 
+/// A `redirect` that rendered a URL off this site: answered 400, the request's fault.
+pub const CODE_INVALID_REDIRECT: &str = "invalid_redirect";
+
 /// The answer's headers. A header or cookie whose template renders to nothing is left out;
 /// errors name the header or cookie, never its value (a session token).
 fn headers(
@@ -68,8 +71,10 @@ pub(crate) fn answer(
     };
     if let Some(to) = to {
         if !is_local_path(&to) {
+            // Most often a `next` the request carried (`?next=https://evil.example`): the
+            // caller's mistake, refused with 400, never an open redirect (BLOK-176).
             let msg = "\"redirect\" rendered a URL off this site; it must be a path from the root (`/orders/7`).";
-            return Err(BlokError::invalid_output(msg, wf_id));
+            return Err(BlokError::validation(CODE_INVALID_REDIRECT, msg, wf_id));
         }
         http.insert("redirect".to_owned(), Value::String(to));
     }
@@ -189,6 +194,28 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_redirect_off_this_site_is_refused_as_the_requests_fault() {
+        let response: HttpResponse =
+            serde_json::from_value(json!({ "redirect": "${request.query.next}" })).unwrap();
+        let mut scope = Scope::new();
+        for (next, ok) in [
+            ("/orders/7", true),
+            ("https://evil.example/", false),
+            ("//evil.example", false),
+        ] {
+            scope.set("request", json!({ "query": { "next": next } }));
+            let answer = answer(&response, &scope, "workflows/login@1");
+            if ok {
+                assert_eq!(answer.unwrap()["redirect"], next);
+                continue;
+            }
+            let err = answer.unwrap_err();
+            assert_eq!(err.code, CODE_INVALID_REDIRECT, "{next}");
+            assert_eq!(err.category.default_http_status(), 400, "{next}");
+        }
+    }
 
     #[test]
     fn a_result_that_is_already_an_answer_keeps_what_it_sets_and_gains_the_rest() {

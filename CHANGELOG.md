@@ -27,6 +27,26 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **`serve` after `dev` shows the built client.** `blokctl dev` set aside the client build's
   `.blok-vite.json` and SSR URL when its Vite took over `public/`; stopping it now puts them back.
 
+- **A refused SQL statement is not retried (BLOK-173).** A syntax error, an unknown column or
+  type (SQLSTATE 42), a value the database cannot read and other statement errors fail a durable
+  run at once; only a passing failure (connection lost or refused, pool timeout, deadlock or
+  serialization victim, SQLite busy or locked, SQLSTATE 08/40/53/57/58) is still retried.
+- **A busy database retries the step (BLOK-170).** A `ctx.sql` call that waited out the pool, lost
+  its connection or was a deadlock victim fails with `sql_busy`, which the host lets through as a
+  retryable error though no contract declares it, so a durable run retries the step instead of
+  failing it with an undeclared `sql_error`.
+- **`"retries": 0` means never retry (BLOK-179).** A node's contract `retries` of 0 fails the run
+  on its first retryable error; leaving `retries` out keeps the default of 5 attempts.
+- **`BLOK_RUN_LEASE_MS` (BLOK-177).** `serve`, `dev` and `run` take the lease a replica keeps on
+  its durable runs from it (3000 to 3600000 ms, default 30000), so another replica can resume the
+  runs of one killed with SIGKILL sooner.
+- **The outbound guard works behind a proxy (BLOK-175).** With `HTTP(S)_PROXY` or `ALL_PROXY` set,
+  the proxy resolves each name, so `serve` now resolves the host of every `http/request@1` call
+  itself first, refuses one that answers with an internal address, and follows redirects hop by
+  hop, checking each (credentials dropped when a hop changes host).
+- **A `redirect` off the site answers 400 `invalid_redirect` (BLOK-176)**, not 500
+  `invalid_output`: it is most often a `next` the request carried.
+
 ### Added
 
 - **Test benches on Postgres (BLOK-155).** `blokctl test --db postgres://..` and `blokctl prove --db` (or `BLOK_TEST_DATABASE_URL`): each test file and property check gets a fresh Postgres database on that server, with the migrations applied, dropped afterwards even when a case fails, so a node of an app whose migrations are written for Postgres only (a ledger) can carry tests, properties and a proof. The login needs CREATEDB.
@@ -146,6 +166,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `blokctl deploy init` again) to get the trixie Swift stage.
 - A client that checked for 400 when a route's `"body"` schema refused the request checks for 422
   (and can show `fields.<name>`).
+- A node contract with `"retries": 0` used to get 5 attempts; it now gets one. Remove the key to
+  keep the old behaviour. A handler that matched `sql_error` to catch a busy database matches
+  `sql_busy` too.
 
 ### Internal
 

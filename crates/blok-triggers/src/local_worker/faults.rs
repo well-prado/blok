@@ -585,7 +585,7 @@ async fn an_in_process_retry_sees_the_next_attempt() {
     let lang = scripted(LocalWorkerKind::NodeJs, &[]);
     let open = || JsonSchema::object(BTreeMap::new(), vec![]);
     let mut contract = NodeContract::new("test/retry@1", open(), open());
-    (contract.idempotent, contract.retries) = (true, 1);
+    (contract.idempotent, contract.retries) = (true, Some(1));
     contract.timeout_ms = Some(STEP_TIMEOUT_MS);
     let pool = Arc::new(LocalWorkerPool::new());
     let retry = LocalScriptNodeHandler::new(contract, lang.launch, lang.path, pool);
