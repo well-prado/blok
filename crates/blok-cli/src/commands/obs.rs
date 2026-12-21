@@ -4,6 +4,7 @@
 //! only the observability layers their app needs via `blokctl obs add <module>`.
 
 pub mod alerting;
+pub mod backend;
 pub mod grafana_import;
 pub mod wire;
 
@@ -145,7 +146,9 @@ pub fn cmd_obs_add_with(
     )
 }
 
-/// `obs add` with `--backend`: for `dashboards`, `grafana` (the default: Grafana JSON under
+/// `obs add` with `--backend`: for `metrics`, `prometheus` (the default) or `blok` (the app keeps
+/// its own series); for `logging`, `stderr` (the default) or `blok` (the app keeps its own
+/// lines); for `dashboards`, `grafana` (the default: Grafana JSON under
 /// `observability/grafana/`) or `blok` (`dashboards/blok-overview.json`, drawn by Studio).
 pub fn cmd_obs_add_with_backend(
     project_dir: &Path,
@@ -177,7 +180,7 @@ fn obs_add(
     otlp_endpoint: Option<&str>,
     scrape_port: u16,
     alerts: &AlertsOptions<'_>,
-    dashboards_backend: Option<&str>,
+    backend: Option<&str>,
 ) -> Result<String, BlokError> {
     let spec = find_module(module_id)?;
     let full_tier = parse_tier(tier)?;
@@ -188,8 +191,12 @@ fn obs_add(
     if blok_alerts.is_some() && vias_exclusive(project_dir) {
         allow_notify_no_undo(&mut project);
     }
-    if let Some(raw) = dashboards_backend {
-        project.observability.dashboards_backend = parse_dashboards_backend(spec.id, raw)?;
+    if let Some(raw) = backend {
+        set_backend(&mut project, spec.id, raw)?;
+    }
+    if blok_alerts.is_some() {
+        // The rules are evaluated over the series the app keeps.
+        project.observability.metrics_backend = Some("blok".to_owned());
     }
 
     let mut to_enable: Vec<&str> = spec.deps.to_vec();
@@ -227,24 +234,35 @@ fn obs_add(
         let _ = writeln!(&mut out, "  - {rel}");
     }
     out.push_str(&notes);
-    if blok_alerts.is_some() {
+    out.push_str(&next_steps(&project, spec.id, blok_alerts.is_some()));
+    Ok(out)
+}
+
+/// What `obs add` says after the files it wrote.
+fn next_steps(project: &BlokProjectConfig, module: &str, blok_alerts: bool) -> String {
+    let mut out = String::new();
+    if blok_alerts {
         out.push_str(
-            "\nBLOK evaluates alerts/rules.json under `blokctl serve` and starts workflows/alerts/notify@1 for each notification.\n",
+            "\nBLOK evaluates alerts/rules.json under `blokctl serve --workers` over the metrics the app keeps, and starts workflows/alerts/notify@1 for each notification.\n",
         );
     }
-    if spec.id == "dashboards"
-        && project.observability.dashboards_backend.as_deref() == Some("blok")
+    if module == "dashboards" && project.observability.dashboards_backend.as_deref() == Some("blok")
     {
         out.push_str(
             "\nOpen Studio (blokctl dev, /__blok/dashboards) to see dashboards/blok-overview.json. Its panels query the app's metrics backend: blokctl obs add metrics --backend blok.\n",
         );
     }
-    if spec.id == "stack" {
+    if kept_by_blok(project, module) {
+        out.push_str(
+            "\nWhat the app keeps is in .blok/observability/. In production put that folder on a volume, or point BLOK_OBSERVABILITY_DIR at one: without it a redeploy starts empty.\n",
+        );
+    }
+    if module == "stack" {
         out.push_str(
             "\nStart the stack with:\n  docker compose -f observability/docker-compose.yml up -d\n  Grafana:    http://localhost:3001\n  Prometheus: http://localhost:9090\n",
         );
     }
-    Ok(out)
+    out
 }
 
 /// `blokctl obs remove <module>` — disables a module in `blok.json` and removes its generated files.
@@ -263,6 +281,10 @@ pub fn cmd_obs_remove(project_dir: &Path, module_id: &str) -> Result<String, Blo
         let _ = std::fs::remove_dir_all(project_dir.join("observability/grafana"));
         remove_if_exists(&project_dir.join("dashboards/blok-overview.json"));
         project.observability.dashboards_backend = None;
+    } else if spec.id == "metrics" {
+        project.observability.metrics_backend = None;
+    } else if spec.id == "logging" {
+        project.observability.logging_backend = None;
     } else if spec.id == "tracing" {
         project.observability.otlp_endpoint = None;
     }
@@ -295,6 +317,14 @@ pub fn cmd_obs_status(project_dir: &Path) -> Result<String, BlokError> {
     }
     if project.observability.has("metrics") {
         out.push_str("  Endpoint: GET /metrics (Prometheus text 0.0.4)\n");
+    }
+    if project.observability.keeps_metrics() {
+        out.push_str(
+            "  Metrics:  kept by the app, read in Studio (GET /__blok/api/metrics/query)\n",
+        );
+    }
+    if project.observability.keeps_logs() {
+        out.push_str("  Logs:     kept by the app, read in Studio (GET /__blok/api/logs/search)\n");
     }
     out.push_str("  Probes:   GET /health (alive), GET /ready (database and workers usable)\n");
     if let Some(ep) = &project.observability.otlp_endpoint {
@@ -514,20 +544,41 @@ fn find_module(raw: &str) -> Result<&'static ObsModuleSpec, BlokError> {
     })
 }
 
-fn parse_dashboards_backend(module: &str, raw: &str) -> Result<Option<String>, BlokError> {
-    if module != "dashboards" {
-        return Err(BlokError::invalid_input(
-            format!("--backend applies to the `dashboards` module, not `{module}`."),
-            "cli.obs",
-        ));
-    }
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "grafana" => Ok(None),
-        "blok" => Ok(Some("blok".to_owned())),
-        other => Err(BlokError::invalid_input(
-            format!("Invalid --backend \"{other}\": expected `grafana` or `blok`."),
-            "cli.obs",
-        )),
+/// Writes `--backend` into `blok.json`: `blok`, or the module's default (stored as absent).
+fn set_backend(project: &mut BlokProjectConfig, module: &str, raw: &str) -> Result<(), BlokError> {
+    let obs = &mut project.observability;
+    let (slot, default) = match module {
+        "dashboards" => (&mut obs.dashboards_backend, "grafana"),
+        "metrics" => (&mut obs.metrics_backend, "prometheus"),
+        "logging" => (&mut obs.logging_backend, "stderr"),
+        _ => {
+            return Err(BlokError::invalid_input(
+                format!(
+                    "--backend applies to `metrics`, `logging`, `dashboards` and `alerting`, not `{module}`."
+                ),
+                "cli.obs",
+            ));
+        }
+    };
+    *slot = match raw.trim().to_ascii_lowercase().as_str() {
+        "blok" => Some("blok".to_owned()),
+        other if other == default => None,
+        other => {
+            return Err(BlokError::invalid_input(
+                format!("Invalid --backend \"{other}\": expected `{default}` or `blok`."),
+                "cli.obs",
+            ));
+        }
+    };
+    Ok(())
+}
+
+/// Whether the module just added has the app keep files of its own.
+fn kept_by_blok(project: &BlokProjectConfig, module: &str) -> bool {
+    match module {
+        "metrics" | "alerting" => project.observability.keeps_metrics(),
+        "logging" => project.observability.keeps_logs(),
+        _ => false,
     }
 }
 

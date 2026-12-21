@@ -22,6 +22,14 @@ pub struct ProjectObservabilityConfig {
     /// Where the `dashboards` module's dashboards go: `grafana` (absent) or `blok` (Studio).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dashboards_backend: Option<String>,
+    /// Who keeps the `metrics` module's series: `prometheus` (absent: something scrapes
+    /// `/metrics`) or `blok` (the app keeps them itself).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metrics_backend: Option<String>,
+    /// Where the `logging` module's lines go: `stderr` (absent) or `blok` (also kept and
+    /// indexed by the app).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logging_backend: Option<String>,
 }
 
 impl ProjectObservabilityConfig {
@@ -30,10 +38,22 @@ impl ProjectObservabilityConfig {
             && self.stack_tier.is_none()
             && self.otlp_endpoint.is_none()
             && self.dashboards_backend.is_none()
+            && self.metrics_backend.is_none()
+            && self.logging_backend.is_none()
     }
 
     pub fn has(&self, module_id: &str) -> bool {
         self.modules.contains(module_id)
+    }
+
+    /// Whether the app keeps its own series (`obs add metrics --backend blok`).
+    pub fn keeps_metrics(&self) -> bool {
+        self.has("metrics") && self.metrics_backend.as_deref() == Some("blok")
+    }
+
+    /// Whether the app keeps its own log lines (`obs add logging --backend blok`).
+    pub fn keeps_logs(&self) -> bool {
+        self.has("logging") && self.logging_backend.as_deref() == Some("blok")
     }
 }
 

@@ -19,6 +19,7 @@ the others can be read in any order.
 | [Deploy](deploy.md) | `blokctl deploy init` for KEDA, Cloud Run, Fly.io and AWS Lambda; `blokctl serve` in production. |
 | [One server](vps.md) | A Linux machine with `systemd`, Postgres, HTTPS and a nightly backup you have restored. |
 | [Observability](observability.md) | `blokctl obs`: Prometheus metrics, JSON logs, OTLP traces, alerts, Grafana, `blokctl monitor`. |
+| [Metrics, logs and alerts kept by the app](own-observability.md) | `obs add metrics\|logging\|alerting --backend blok`: no Prometheus, Loki or Alertmanager. |
 | [13 languages](languages.md) | Node handlers in Node.js, Bun, Python, Ruby, PHP, Elixir, Go, Rust, Swift, Java, Kotlin, C# and Dart. |
 | [MCP and agents](mcp.md) | The `mcp` trigger: workflows as tools for AI agents on `POST /mcp`. |
 | [Edge](edge.md) | HTTPS in front of your apps: `blok.json` `"edge"`, `blokctl edge`, certificates, ACME, upgrades without downtime. |

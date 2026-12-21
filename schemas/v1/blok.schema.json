@@ -216,6 +216,20 @@
             "blok"
           ]
         },
+        "loggingBackend": {
+          "description": "Where the logging module's lines go: stderr (the default) or blok (also kept and indexed in .blok/observability/logs, searched in Studio).",
+          "enum": [
+            "stderr",
+            "blok"
+          ]
+        },
+        "metricsBackend": {
+          "description": "Who keeps the metrics module's series: prometheus (a scraper of /metrics, the default) or blok (the app scrapes itself into .blok/observability/metrics, for Studio's dashboards and BLOK's alert rules).",
+          "enum": [
+            "prometheus",
+            "blok"
+          ]
+        },
         "modules": {
           "description": "The modules added: metrics, logging, tracing, alerting, dashboards.",
           "items": {

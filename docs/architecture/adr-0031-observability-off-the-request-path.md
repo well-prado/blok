@@ -223,3 +223,24 @@ those microseconds go is not located yet; a profile of the `on` server is the ne
 exporting only the traces the caller marks sampled (the `traceparent` flag) or a sampling ratio
 would cut the cost in proportion. p99 moved by under 0.3 ms in every window with the hand-written
 exporter.
+
+## Addendum (2026-12-21): the app as its own backend (CLOUD-200)
+
+"Points outside" stays the default. `blokctl obs add metrics|logging|alerting --backend blok`
+(`observability.metricsBackend`, `loggingBackend` in `blok.json`) makes the process that serves the
+app also keep its telemetry, with the stores BLOK Cloud ADRs 0047 and 0048 designed.
+
+- **Same source, off the request path.** The metrics store reads the text `/metrics` answers, every
+  15 s, on the blocking pool. A log line is put in a queue of 10,000 after it went to stderr and one
+  thread writes it; a full queue drops the line from the store and counts it, never waits.
+- **Files, one owner.** `.blok/observability/{metrics,logs}`, each under a file lock. The stores open
+  after boot, so replaying a log delays no `/ready`, and a second process on the folder answers 503
+  to queries until the first ends.
+- **Not in the project database.** Series and lines would be most of its writes, and an app must
+  serve when its telemetry cannot be written. Alert state and silences are there: they are few, and
+  another replica must carry on from them.
+- **One evaluator.** The alert loop holds the lease `alerting/evaluator` for 30 s and renews it each
+  pass. It evaluates on its own replica's metrics, so with several replicas a rule sees the traffic
+  of one. A shared store for all of an app's replicas is the platform's, not the process'.
+- **Delivery is a run.** A notification is a durable run of the notify workflow with the
+  notification's id, so its retries, its trace and its failure are the ones every run has.

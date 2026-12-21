@@ -84,9 +84,13 @@ impl Parser {
             Tok::Gt => BinOp::Gt,
             Tok::Ge => BinOp::Ge,
             Tok::Pow => return Err(unsupported("the `^` operator")),
-            Tok::Ident(w) if matches!(w.as_str(), "and" | "or" | "unless" | "atan2") => {
-                return Err(unsupported(format!("the `{w}` operator")));
-            }
+            Tok::Ident(w) => match w.to_ascii_lowercase().as_str() {
+                "and" => BinOp::And,
+                "or" => BinOp::Or,
+                "unless" => BinOp::Unless,
+                "atan2" => return Err(unsupported("the `atan2` operator")),
+                _ => return Ok(None),
+            },
             _ => return Ok(None),
         }))
     }
@@ -462,6 +466,11 @@ fn binary(
         ));
     }
     let vector_pair = lt == ValueType::Vector && rt == ValueType::Vector;
+    if op.is_set() && !vector_pair {
+        return Err(Error::Parse(
+            "set operators (and, or, unless) are only allowed between instant vectors".into(),
+        ));
+    }
     if matching.is_some() && !vector_pair {
         return Err(Error::Parse(
             "vector matching only allowed between instant vectors".into(),

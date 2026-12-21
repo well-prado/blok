@@ -41,5 +41,5 @@ pub use realtime::{
     ChannelSummary, PresenceGuard, PresenceMember, RealtimeBackplane, RealtimeEvent, RealtimeHub,
     RealtimeRouterConfig, realtime_router,
 };
-pub use telemetry::{JsonLogger, OtlpSpanSink, build_otlp_payload, observe_request};
+pub use telemetry::{JsonLogger, LineSink, OtlpSpanSink, build_otlp_payload, observe_request};
 pub use trace_context::TraceContext;

@@ -1,20 +1,25 @@
 //! The runtime side of `blokctl obs` (ADR 0031): turns `blok.json`'s observability modules into
 //! the sinks, decorators, scrape-time collectors and routes `blokctl serve` and `dev` mount.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::Router;
+use blok_alerting::AlertStore;
 use blok_engine::{Logger, SpanSink, SqlGateway, TraceStore};
 use blok_server::metrics::{Collector, Family};
 use blok_server::otlp::OtlpStats;
+use blok_server::studio_api::observability::{Backends, LogsBackend, MetricsBackend};
 use blok_server::{
     JsonLogger, MeteredSqlGateway, OtlpTraceStore, PrometheusMetricsRegistry, Readiness,
     ReadyCheck, observe_request, with_ready,
 };
 use blok_store_sql::SqlStore;
 use blok_triggers::polyglot::PolyglotWorkers;
+use blok_triggers::set_worker_output_sink;
 
+use super::backend::{LogBackend, MetricStore, data_dir};
 use crate::project::BlokProjectConfig;
 
 /// What a server mounts for the project's observability modules.
@@ -28,6 +33,28 @@ pub struct Observability {
     pub logger: Arc<dyn Logger>,
     otlp_endpoint: Option<String>,
     readiness: Readiness,
+    /// The series the app keeps (`obs add metrics --backend blok`).
+    metric_store: Option<Arc<MetricStore>>,
+    /// The log lines the app keeps (`obs add logging --backend blok`).
+    log_store: Option<Arc<LogBackend>>,
+}
+
+/// The stores the app keeps, shared with Studio's API and the alert loop.
+#[derive(Debug, Clone, Default)]
+pub struct Stores {
+    pub metrics: Option<Arc<MetricStore>>,
+    pub logs: Option<Arc<LogBackend>>,
+}
+
+impl Stores {
+    /// What Studio's API reads; `alerts` when BLOK evaluates the project's rules.
+    pub fn backends(&self, alerts: Option<Arc<dyn AlertStore>>) -> Backends {
+        Backends {
+            metrics: self.metrics.clone().map(|m| m as Arc<dyn MetricsBackend>),
+            logs: self.logs.clone().map(|l| l as Arc<dyn LogsBackend>),
+            alerts,
+        }
+    }
 }
 
 impl std::fmt::Debug for Observability {
@@ -41,8 +68,8 @@ impl std::fmt::Debug for Observability {
 }
 
 impl Observability {
-    pub fn from_project(project: &BlokProjectConfig) -> Self {
-        Self::from_env(project, |name| std::env::var(name).ok())
+    pub fn from_project(project: &BlokProjectConfig, project_dir: &Path) -> Self {
+        Self::from_env(project, project_dir, |name| std::env::var(name).ok())
     }
 
     /// `from_project` with the process environment given: `BLOK_OBSERVABILITY` (`metrics,tracing`)
@@ -50,6 +77,7 @@ impl Observability {
     /// runs; `OTEL_SERVICE_NAME` names the service in traces and logs (default: the project).
     pub(crate) fn from_env(
         project: &BlokProjectConfig,
+        project_dir: &Path,
         env: impl Fn(&str) -> Option<String>,
     ) -> Self {
         let set = |name: &str| env(name).filter(|v| !v.trim().is_empty());
@@ -66,13 +94,64 @@ impl Observability {
                     .or_else(|| project.observability.otlp_endpoint.clone())
             })
             .flatten();
+        let data = data_dir(project_dir, set("BLOK_OBSERVABILITY_DIR"));
+        let config = &project.observability;
+        let metric_store = config
+            .keeps_metrics()
+            .then(|| Arc::new(MetricStore::new(data.clone(), &service)));
+        let log_store = config
+            .keeps_logs()
+            .then(|| Arc::new(LogBackend::new(data, &service)));
+        let mut logger = JsonLogger::new(&service);
+        if let Some(store) = log_store.clone() {
+            logger = logger.tee(Arc::new(move |line| store.push(line, None)));
+        }
         Self {
             span_sink: metrics.clone().map(|m| m as Arc<dyn SpanSink>),
             metrics,
-            logger: Arc::new(JsonLogger::new(&service)),
+            logger: Arc::new(logger),
             service,
             otlp_endpoint,
             readiness: Readiness::default(),
+            metric_store,
+            log_store,
+        }
+    }
+
+    /// Opens the stores the app keeps and starts filling them; a no-op with neither.
+    pub fn start_stores(&self) {
+        if let (Some(store), Some(registry)) = (&self.metric_store, &self.metrics) {
+            store.start(Arc::clone(registry));
+        }
+        if let Some(store) = &self.log_store {
+            store.start();
+            let sink = Arc::clone(store);
+            set_worker_output_sink(Some(Arc::new(move |runtime, line| {
+                sink.push(line.to_owned(), Some(runtime));
+            })));
+        }
+    }
+
+    /// Writes what the stores still hold in memory and gives their folder up.
+    pub async fn close_stores(stores: Stores) {
+        let closed = tokio::task::spawn_blocking(move || {
+            if let Some(metrics) = stores.metrics {
+                metrics.close();
+            }
+            if let Some(logs) = stores.logs {
+                set_worker_output_sink(None);
+                logs.close();
+            }
+        });
+        if let Err(err) = closed.await {
+            eprintln!("[blok] closing the observability stores failed: {err}");
+        }
+    }
+
+    pub fn stores(&self) -> Stores {
+        Stores {
+            metrics: self.metric_store.clone(),
+            logs: self.log_store.clone(),
         }
     }
 
@@ -391,18 +470,18 @@ mod tests {
             "OTEL_SERVICE_NAME" => Some("shop-payments".to_owned()),
             _ => None,
         };
-        let obs = Observability::from_env(&project(&[]), env);
+        let obs = Observability::from_env(&project(&[]), Path::new("."), env);
         assert!(obs.metrics.is_some());
         assert_eq!(obs.otlp_endpoint.as_deref(), Some("http://otel"));
         assert_eq!(obs.service, "shop-payments");
-        let off = Observability::from_env(&project(&[]), |_| None);
+        let off = Observability::from_env(&project(&[]), Path::new("."), |_| None);
         assert!(off.metrics.is_none() && off.otlp_endpoint.is_none());
         assert_eq!(off.service, "gw");
     }
 
     #[tokio::test]
     async fn metrics_read_the_database_at_scrape_and_ready_pings_it() {
-        let obs = Observability::from_project(&project(&["metrics"]));
+        let obs = Observability::from_project(&project(&["metrics"]), Path::new("."));
         let db = Arc::new(SqlStore::in_memory_sqlite().await.unwrap());
         let run: blok_engine::RunRecord = serde_json::from_value(serde_json::json!({
             "runId": "r1", "workflowId": "pay", "status": "waiting", "input": {},
@@ -505,7 +584,7 @@ mod tests {
     /// every module on: the journal is the store, the database is `obs.sql_gateway` over it.
     async fn metered_engine(workflow: Value) -> (Observability, Arc<SqlStore>, Engine) {
         let all = ["metrics", "logging", "tracing", "alerting", "dashboards"];
-        let obs = Observability::from_project(&project(&all));
+        let obs = Observability::from_project(&project(&all), Path::new("."));
         let store = Arc::new(SqlStore::in_memory_sqlite().await.unwrap());
         let setup = [
             statement("CREATE TABLE acct (id TEXT PRIMARY KEY, balance BIGINT NOT NULL)"),
@@ -587,7 +666,7 @@ mod tests {
 
     #[test]
     fn no_module_no_metrics_and_untouched_decorators() {
-        let obs = Observability::from_project(&project(&[]));
+        let obs = Observability::from_project(&project(&[]), Path::new("."));
         assert!(obs.metrics.is_none() && obs.span_sink.is_none());
         assert!(obs.otlp_endpoint.is_none());
     }

@@ -81,6 +81,15 @@ QUERIES = [
     'rate(blok_step_duration_ms_count{step="charge"}[5m]) - on(service, workflow) '
     'rate(blok_workflow_runs_total{status="ok",workflow="pay"}[5m])',
     'rate(blok_step_duration_ms_sum[5m]) / ignoring(le) rate(blok_step_duration_ms_count[5m])',
+    'sum by (workflow) (rate(blok_workflow_runs_total{status="error"}[5m])) / '
+    'sum by (workflow) (rate(blok_workflow_runs_total{status=~"ok|error"}[5m])) > 0.02 '
+    'and sum by (workflow) (increase(blok_workflow_runs_total{status="error"}[5m])) >= 3',
+    "blok_workflow_runs_total and on(service) blok_http_requests_in_flight > 5",
+    "blok_http_requests_in_flight or blok_node_calls_total",
+    "blok_workflow_runs_total or on(service) blok_node_calls_total",
+    'blok_workflow_runs_total unless on(workflow) blok_workflow_runs_total{status="error"}',
+    "blok_workflow_runs_total unless ignoring(code, status) blok_http_requests_in_flight",
+    "blok_http_requests_in_flight > 5 or blok_http_requests_in_flight < 3 and blok_http_requests_in_flight",
 ]
 
 
