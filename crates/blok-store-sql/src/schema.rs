@@ -191,6 +191,12 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
     },
     Migration {
         version: 14,
+        name: "streams",
+        statements: STREAMS,
+        postgres: STREAMS_WAKE,
+    },
+    Migration {
+        version: 15,
         name: "kv",
         // CLOUD-17: `ctx.kv` (ADR 0050). A value is its JSON text; `version` grows on each write.
         statements: &[
@@ -206,6 +212,62 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
         ],
         postgres: &[],
     },
+];
+
+/// Version 14 (CLOUD-8): append-only streams in partitions, and each consumer group's offset per
+/// partition. A partition's head hands out offsets, so appends to one partition commit in offset
+/// order; a group's `next_offset` is the first record it has not finished, held by one `owner`
+/// at a time (a lease, like a queue claim).
+const STREAMS: &[&str] = &[
+    "CREATE TABLE blok_streams (
+        name TEXT PRIMARY KEY,
+        partitions BIGINT NOT NULL,
+        created_at_ms BIGINT NOT NULL
+    )",
+    "CREATE TABLE blok_stream_heads (
+        stream TEXT NOT NULL,
+        part BIGINT NOT NULL,
+        next_offset BIGINT NOT NULL,
+        PRIMARY KEY (stream, part)
+    )",
+    "CREATE TABLE blok_stream_records (
+        stream TEXT NOT NULL,
+        part BIGINT NOT NULL,
+        record_offset BIGINT NOT NULL,
+        record_id TEXT NOT NULL,
+        record_key TEXT,
+        value_json TEXT NOT NULL,
+        size_bytes BIGINT NOT NULL,
+        appended_at_ms BIGINT NOT NULL,
+        PRIMARY KEY (stream, part, record_offset)
+    )",
+    // An append's id (its step, by default) is appended once, so a replayed step adds nothing.
+    "CREATE UNIQUE INDEX blok_stream_records_id ON blok_stream_records (stream, record_id)",
+    "CREATE INDEX blok_stream_records_age ON blok_stream_records (stream, appended_at_ms)",
+    "CREATE INDEX blok_stream_records_key
+        ON blok_stream_records (stream, part, record_key, record_offset)
+        WHERE record_key IS NOT NULL",
+    "CREATE TABLE blok_stream_offsets (
+        stream TEXT NOT NULL,
+        grp TEXT NOT NULL,
+        part BIGINT NOT NULL,
+        next_offset BIGINT NOT NULL,
+        owner TEXT,
+        lease_until_ms BIGINT,
+        attempts BIGINT NOT NULL DEFAULT 0,
+        last_error_json TEXT,
+        updated_at_ms BIGINT NOT NULL,
+        PRIMARY KEY (stream, grp, part)
+    )",
+];
+
+/// Version 14 on Postgres: an append wakes every replica's stream consumers at commit.
+const STREAMS_WAKE: &[&str] = &[
+    "CREATE OR REPLACE FUNCTION blok_wake_streams() RETURNS trigger LANGUAGE plpgsql AS $$
+     BEGIN PERFORM pg_notify('blok_wake', 'streams'); RETURN NULL; END $$",
+    "DROP TRIGGER IF EXISTS blok_stream_records_wake ON blok_stream_records",
+    "CREATE TRIGGER blok_stream_records_wake AFTER INSERT ON blok_stream_records
+     FOR EACH STATEMENT EXECUTE FUNCTION blok_wake_streams()",
 ];
 
 /// Version 9 (CLOUD-36): on Postgres, `NOTIFY blok_wake` when a run falls due within a second
