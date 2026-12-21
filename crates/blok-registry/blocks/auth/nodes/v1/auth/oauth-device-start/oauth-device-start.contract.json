@@ -1,0 +1,117 @@
+{
+  "id": "auth/oauth-device-start@1",
+  "description": "The provider's device authorization endpoint (POST /oauth/device_authorization, RFC 8628 \u00a73.1): a client allowed the device grant gets device_code (only its SHA-256 kept), user_code (XXXX-XXXX), verification_uri (the oauth connection's devicePage), expires_in 600 and interval 2; the requester's address is kept for the other-network check.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "scope": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 512
+      },
+      "ip": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 64,
+        "description": "${request.ip}"
+      },
+      "clientId": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 128,
+        "description": "client_id from the form (a public client, or client_secret_post)."
+      },
+      "clientSecret": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 256,
+        "description": "client_secret from the form (client_secret_post)."
+      },
+      "authorization": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 1024,
+        "description": "The Authorization header (client_secret_basic)."
+      }
+    },
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "device_code": {
+        "type": "string"
+      },
+      "user_code": {
+        "type": "string"
+      },
+      "verification_uri": {
+        "type": "string"
+      },
+      "verification_uri_complete": {
+        "type": "string"
+      },
+      "expires_in": {
+        "type": "integer"
+      },
+      "interval": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "device_code",
+      "user_code",
+      "verification_uri",
+      "verification_uri_complete",
+      "expires_in",
+      "interval"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_client",
+    "unauthorized_client",
+    "temporarily_unavailable",
+    "oauth_not_configured"
+  ],
+  "errorMeanings": {
+    "oauth_not_configured": "The oauth connection lacks issuer or a 32-byte secret, or a key was sealed with another secret; nothing was done."
+  },
+  "effects": [
+    "db"
+  ],
+  "connections": {
+    "oauth": {
+      "provider": "oauth"
+    }
+  },
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "crypto/random@1",
+      "db/write@1",
+      "otp/code@1"
+    ],
+    "why": "Device and user codes must be drawn, made unique among live rows and stored hashed in one go; composing crypto/random@1 and db/write@1 would leave the collision retry to the workflow."
+  },
+  "properties": [
+    {
+      "name": "the device polls every two seconds for ten minutes",
+      "holds": "output.interval == 2 && output.expires_in == 600"
+    }
+  ]
+}

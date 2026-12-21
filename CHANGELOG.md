@@ -38,6 +38,16 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **`@blok/auth` as an OpenID Connect provider: one sign-in for all your apps (CLOUD-20, ADR 0054).**
+  `blokctl add block @blok/auth --db sql --with provider` serves discovery, JWKS, `/oauth/authorize`
+  (code flow, PKCE `S256` required), `/oauth/token` (code, rotating single-use refresh tokens, device
+  code), the device grant, userinfo, RP-initiated logout and revocation, with ES256 keys a daily
+  cron rotates without signing anyone out. Other BLOK apps sign in through it with `--with oidc`,
+  each keeping its own `BLOK_JWT_SECRET`; the provider never makes an account. Clients are added
+  with `blokctl run workflows/auth/oauth-client-add@1`; the `oauth` connection holds the issuer and
+  the key that seals the private keys. Guide: `docs/guides/oidc-provider.md`; end to end:
+  `scripts/oidc-sso/run.sh`.
+
 - **Rows typed from the database** (BLOK-211/212, ADR 0046 as built). `blokctl check` applies the
   project's migrations to a scratch SQLite file (or, with `--db <postgres server>`, to a fresh
   database it drops after) and describes every `queries/<name>.sql` there. A `db/query@1` or
@@ -70,6 +80,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   the end 416, an `If-Range` of another version the whole file).
 
 ### Upgrade
+
+- Apps with `@blok/auth` get migration `blok_auth_3_4.sql` (the provider's tables) on
+  `blokctl upgrade`; it only adds tables. `--with provider` is opt-in.
 
 - A node contract with `"retries": 0` used to get 5 attempts; it now gets one. Remove the key to
   keep the old behaviour. A handler that matched `sql_error` to catch a busy database matches

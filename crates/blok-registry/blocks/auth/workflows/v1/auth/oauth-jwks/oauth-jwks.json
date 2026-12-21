@@ -1,0 +1,31 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "AuthOauthJwks",
+  "description": "The provider's public signing keys (ES256): next, current and recently retired, so a key rotates without signing anyone out.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/oauth/jwks.json",
+      "errors": {
+        "oauth_not_configured": 500
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "jwks",
+      "node": "auth/oauth-jwks@1",
+      "inputs": {},
+      "connect": {
+        "oauth": "oauth"
+      }
+    }
+  ],
+  "result": "${jwks}",
+  "response": {
+    "headers": {
+      "Cache-Control": "public, max-age=300"
+    }
+  }
+}

@@ -820,7 +820,7 @@ pub enum BlockAddTarget {
         /// the block has it, `drizzle`.
         #[arg(long = "db", default_value = "memory")]
         adapter: String,
-        /// Optional parts of the block, e.g. `--with code,magic-link,api-keys,totp,oidc,passkeys` for @blok/auth.
+        /// Optional parts of the block, e.g. `--with code,magic-link,api-keys,totp,oidc,passkeys,provider` for @blok/auth.
         #[arg(long = "with", value_delimiter = ',')]
         with: Vec<String>,
         /// Overwrite files that already exist.
