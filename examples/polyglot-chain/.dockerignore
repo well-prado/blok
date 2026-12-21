@@ -1,0 +1,9 @@
+.git
+target
+**/node_modules
+.blok/*.secret.json
+.blok/build
+.blok/vm
+.blok/*.sqlite*
+deploy
+Dockerfile*

@@ -1,0 +1,11 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "Work",
+  "description": "Runs a queued job.",
+  "version": "1.0.0",
+  "trigger": { "queue": { "name": "work", "concurrency": 2 } },
+  "steps": [
+    { "name": "work", "node": "e2e/work@1", "inputs": { "job": "${request.body.job}", "ms": "${request.body.ms}" } }
+  ],
+  "result": "${work}"
+}

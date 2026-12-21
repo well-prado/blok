@@ -1,0 +1,28 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "ProjectsPageNew",
+  "description": "The page that creates one of the signed-in user's projects (blueprint saas).",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "auth": {
+        "mode": "required"
+      },
+      "method": "GET",
+      "path": "/app/projects/new"
+    }
+  },
+  "steps": [
+    {
+      "inputs": {
+        "title": "New Projects"
+      },
+      "name": "props",
+      "node": "data/map@1"
+    }
+  ],
+  "result": "${props}",
+  "response": {
+    "page": "Projects/Create"
+  }
+}

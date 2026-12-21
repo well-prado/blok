@@ -1,0 +1,17 @@
+{
+  "node": "shop/receipt-text@1",
+  "cases": [
+    {
+      "name": "writes it",
+      "input": {
+        "id": "o1",
+        "amount": 1990
+      },
+      "expect": {
+        "output": {
+          "text": "Order o1: 19.90"
+        }
+      }
+    }
+  ]
+}

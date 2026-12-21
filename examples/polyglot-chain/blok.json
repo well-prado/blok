@@ -1,0 +1,20 @@
+{
+  "$schema": "https://raw.githubusercontent.com/well-prado/blok/main/schemas/v1/blok.schema.json",
+  "name": "polyglot-chain",
+  "version": "0.1.0",
+  "blok": "3.0.0-beta.11",
+  "runtimes": {
+    "enabled": {
+      "runtime.dart": {},
+      "runtime.elixir": {},
+      "runtime.go": {},
+      "runtime.java": {},
+      "runtime.kotlin": {},
+      "runtime.nodejs": {},
+      "runtime.php": {},
+      "runtime.python3": {},
+      "runtime.ruby": {},
+      "runtime.rust": {}
+    }
+  }
+}

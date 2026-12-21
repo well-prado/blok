@@ -1,0 +1,13 @@
+{
+  "name": "@blok/webhooks",
+  "slug": "webhooks",
+  "version": "3.1.0",
+  "adapter": "sql",
+  "files": {
+    "migrations/0011_blok_webhooks.sql": "sha256:7c9acd3dfeb4647a22a09531863efa904d8e181faf47733002941d6e6f42396d",
+    "nodes/v1/webhooks/deliver/deliver.contract.json": "sha256:640b67446842ea775dfdd4f1b5b431e5353e507f44c0a15ca24b2a46ce51d830",
+    "nodes/v1/webhooks/deliver/deliver.mjs": "sha256:88fae28c14dde12fd595d5f94f95f94245e33294f56b98b65aa9b7c2522a46ba",
+    "nodes/v1/webhooks/deliver/deliver.test.json": "sha256:28bb19a65cb0184c3b2a4ebed74a27e30be596f1fc5004afebdcab7cbc03d402",
+    "workflows/v1/webhooks/deliver/deliver.json": "sha256:9599bb3bb150f73f95462ee2ce6c15b357ab9f1962ee5f491aaaad3c3c8223ea"
+  }
+}

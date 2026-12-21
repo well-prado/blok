@@ -10,7 +10,7 @@
   <a href="https://discord.gg/uFs9bYwfM9"><img src="https://img.shields.io/discord/1317176082268426240?label=discord" alt="Discord"></a>
 </div>
 
-> **Beta.** BLOK 3 is in beta (`3.0.0-beta.11`). Until 1.0, contracts, workflows and commands may still change.
+> **Beta.** BLOK 3 is in beta (`3.0.0-beta.12`). Until 1.0, contracts, workflows and commands may still change.
 
 ## About BLOK
 
@@ -35,7 +35,7 @@ On macOS and Linux (x64 and arm64), the install script picks the right binary an
 curl -fsSL https://raw.githubusercontent.com/well-prado/blok/main/install.sh | sh
 ```
 
-It installs `blokctl` in `~/.local/bin`. Set `BLOK_INSTALL_DIR` to pick another folder, or `BLOK_VERSION=v3.0.0-beta.11` to pin a release. You can also use Homebrew:
+It installs `blokctl` in `~/.local/bin`. Set `BLOK_INSTALL_DIR` to pick another folder, or `BLOK_VERSION=v3.0.0-beta.12` to pin a release. You can also use Homebrew:
 
 ```bash
 brew install well-prado/tap/blokctl
@@ -297,6 +297,10 @@ The Dockerfile builds each compiled language in its own stage and ships only the
   - [ADR 0024](docs/architecture/adr-0024-one-tree-per-crossing.md): typed Rust nodes and the cost of a step.
   - [ADR 0025](docs/architecture/adr-0025-one-worker-many-requests.md): one worker, many requests.
 - Security: [ADR 0028](docs/architecture/adr-0028-http-idempotency-and-rate-limits.md) and [ADR 0030](docs/architecture/adr-0030-jwt-for-a-payment-gateway.md); observability: [ADR 0031](docs/architecture/adr-0031-observability-off-the-request-path.md). The Blok 1/2 security and observability documents are in [docs/history](docs/history/README.md).
+
+## Examples
+
+[`examples/`](examples) holds three complete apps that start with one command: a JSON API with login and Postgres, a SaaS with a page app, and one workflow in ten languages.
 
 ## Contributing
 
