@@ -1070,6 +1070,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 - `blokctl check`: a later `conditions` branch, `else` included, knows every earlier condition failed, so `else` after `if: ${x} == null` reads `${x}` as present; `!(a || b)` proves what `!a` and `!b` prove. A field read through an object that may be null (`${c.customer.id}` with `customer` nullable) may be null too, until a condition proves the object is there (BLOK-180).
 
+
+### Added
+
+- Realtime rooms across replicas (BLOK-137): blok.json `"realtime": { "backplane": "postgres" }` sends every event a replica's rooms emit (`/__blok/realtime/publish`, chat and `presence.*`) through the project database's `NOTIFY` and delivers every replica's through `LISTEN`, so a message published on one replica reaches the WebSocket and SSE subscribers of all of them, once. `local` (the default) keeps rooms on their replica; without a Postgres database `postgres` warns and stays local; an event of 8000 bytes or more stays on its replica. The presence roster stays each replica's own. `blok_server::RealtimeBackplane` is the trait another backplane implements (`RealtimeHub::set_backplane` / `receive`). Checked by `resilience_realtime_replicas` (two `serve` replicas on one Postgres) in the CI resilience step.
+
 ## [3.0.0-beta.10] — 2026-12-20
 
 Security hardening for apps on the open internet (SSRF, CSRF on cookie writes, guarded block routes, realtime channel authorization, deployment protection, replayed webhooks refused), the caller's address kept out of runs that never read it, `onError` that waits for a durable step's last attempt, page apps that work end to end, `"body"` schemas on http triggers, 55 more standard library nodes with `blokctl test --builtin`, and `blokctl cloud domains` / `cloud verify` for BLOK Cloud.

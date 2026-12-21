@@ -31,6 +31,7 @@ use crate::commands::engine_loader::{
     is_local_polyglot, require_polyglot_workers, runtimes_probed_at_boot, warm_polyglot_workers,
 };
 use crate::commands::obs::wire::Observability;
+use crate::commands::realtime_backplane;
 use crate::commands::workflow::{SharedWorkers, build_project_engine};
 use crate::commands::{migrate, retention};
 use crate::project::{BlokProjectConfig, cli_io};
@@ -104,6 +105,8 @@ struct ServerStores {
     /// The project database lent to nodes that declare `effects: ["db"]` (`ctx.sql`, ADR 0020),
     /// with the app migrations applied (ADR 0029).
     sql: Arc<SqlStore>,
+    /// The project database's URL when it is Postgres (the realtime backplane listens on it).
+    postgres_dsn: Option<String>,
     label: String,
 }
 
@@ -207,6 +210,13 @@ impl ServerParts {
             trace: obs.trace_store(stores.trace),
             ..stores
         };
+        let realtime_hub = Arc::new(RealtimeHub::new());
+        realtime_backplane::connect(
+            &realtime_hub,
+            project,
+            &stores.sql,
+            stores.postgres_dsn.as_deref(),
+        );
         Self {
             project_dir: project_dir.to_path_buf(),
             studio_dir: studio_dir.map(Path::to_path_buf),
@@ -214,7 +224,7 @@ impl ServerParts {
             stores,
             surface,
             obs,
-            realtime_hub: Arc::new(RealtimeHub::new()),
+            realtime_hub,
         }
     }
 
@@ -862,6 +872,7 @@ async fn memory_stores(project_dir: &Path) -> Result<ServerStores, BlokError> {
         dispatch: Arc::clone(&mem) as Arc<dyn DispatchStore>,
         leases: mem as Arc<dyn ConcurrencyLeaseStore>,
         sql,
+        postgres_dsn: None,
         label: "memory (ephemeral)".to_owned(),
     })
 }
@@ -902,6 +913,7 @@ async fn open_stores(
         metadata: Arc::clone(&sql) as Arc<dyn StudioMetadataStore>,
         dispatch: Arc::clone(&sql) as Arc<dyn DispatchStore>,
         leases: Arc::clone(&sql) as Arc<dyn ConcurrencyLeaseStore>,
+        postgres_dsn: sql.is_postgres().then_some(dsn),
         sql,
         label,
     })

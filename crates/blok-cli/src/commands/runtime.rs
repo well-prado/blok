@@ -156,6 +156,7 @@ fn init_project(
         providers: BTreeMap::new(),
         standard: None,
         services: BTreeMap::new(),
+        realtime: crate::project::ProjectRealtimeConfig::default(),
     }
     .save(project_dir)?;
     write_starter_files(project_dir, starter, &mut warnings)?;
