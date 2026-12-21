@@ -18,6 +18,7 @@ macro_rules! eprintln {
 mod admin;
 mod app_migrations;
 mod dispatch;
+mod dispatch_ranked;
 mod external;
 mod gateway;
 mod idempotency;

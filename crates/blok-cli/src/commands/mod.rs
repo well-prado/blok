@@ -36,6 +36,7 @@ pub mod node_test;
 pub mod obs;
 pub mod obs_templates;
 pub mod prove;
+pub mod queue;
 pub(crate) mod realtime_backplane;
 pub mod reference;
 pub mod reference_schema;

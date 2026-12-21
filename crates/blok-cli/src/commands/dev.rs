@@ -714,7 +714,12 @@ fn build_queue_workers(
                 q.name.clone(),
                 wf_id.clone(),
                 worker_id.to_owned(),
-            );
+            )
+            .with_dead_letter(q.dead_letter);
+            let worker = match q.max_attempts {
+                Some(max) => worker.with_max_attempts(max),
+                None => worker,
+            };
             Some((worker, q.concurrency.unwrap_or(1).max(1)))
         })
         .collect()

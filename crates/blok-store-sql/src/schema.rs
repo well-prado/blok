@@ -124,6 +124,38 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
         name: "concurrency_nodes",
         statements: CONCURRENCY,
     },
+    Migration {
+        version: 9,
+        name: "queue_model_2",
+        statements: QUEUE_MODEL_2,
+    },
+];
+
+/// Version 9 (ADR 0051): priority, per-message TTL and attempts, the last error, and the dead
+/// letters, all additive, so every `INSERT` written before keeps working. Only a queue whose
+/// trigger sets `deadLetter` reads them.
+const QUEUE_MODEL_2: &[&str] = &[
+    "ALTER TABLE blok_dispatch ADD COLUMN priority BIGINT NOT NULL DEFAULT 0",
+    "ALTER TABLE blok_dispatch ADD COLUMN expires_at_ms BIGINT",
+    "ALTER TABLE blok_dispatch ADD COLUMN max_attempts BIGINT",
+    "ALTER TABLE blok_dispatch ADD COLUMN last_error_json TEXT",
+    // The live work a ranked claim reads, highest priority first.
+    "CREATE INDEX blok_dispatch_ranked
+        ON blok_dispatch (queue, priority DESC, created_at_ms, id)
+        WHERE status <> 'completed'",
+    "CREATE TABLE blok_dispatch_dead (
+        id TEXT PRIMARY KEY,
+        queue TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        attempts BIGINT NOT NULL,
+        created_at_ms BIGINT NOT NULL,
+        priority BIGINT NOT NULL DEFAULT 0,
+        max_attempts BIGINT,
+        last_error_json TEXT,
+        reason TEXT NOT NULL,
+        dead_at_ms BIGINT NOT NULL
+    )",
+    "CREATE INDEX blok_dispatch_dead_queue ON blok_dispatch_dead (queue, dead_at_ms)",
 ];
 
 /// Version 8: the rows of `lock/acquire@1`, `limit/check@1`, `once/claim@1` and `counter/incr@1`
