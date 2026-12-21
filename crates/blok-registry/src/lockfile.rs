@@ -51,6 +51,22 @@ pub struct LockedConnector {
     pub integrity: Sha256Digest,
 }
 
+/// The receipt `blokctl prove` writes for a proved node (ADR 0043): which prover accepted which
+/// theorems, on which spec and which node files, resting on which axioms.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LockedProof {
+    pub prover: String,
+    /// The prover's own version line (`Lean (version 4.37.1, ...)`).
+    pub version: String,
+    /// Digest of the spec file.
+    pub spec: Sha256Digest,
+    /// Digest of the node's files outside `proofs/` (contract, handler, test).
+    pub node: Sha256Digest,
+    /// Each theorem and the axioms it rests on.
+    pub theorems: BTreeMap<String, Vec<String>>,
+}
+
 /// Project-wide deterministic lockfile stored at `blok.lock`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -69,6 +85,9 @@ pub struct BlokLockfile {
     /// The blueprint the app was created from (`blokctl new <app> --blueprint`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub blueprints: BTreeMap<String, LockedConnector>,
+    /// Proved nodes (`blokctl prove`, ADR 0043), by node id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub proofs: BTreeMap<String, LockedProof>,
 }
 
 impl Default for BlokLockfile {
@@ -80,6 +99,7 @@ impl Default for BlokLockfile {
             recipes: BTreeMap::new(),
             nodes: BTreeMap::new(),
             blueprints: BTreeMap::new(),
+            proofs: BTreeMap::new(),
         }
     }
 }

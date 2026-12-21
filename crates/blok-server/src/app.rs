@@ -55,6 +55,9 @@ pub struct ServerConfig {
     pub security_headers: bool,
     /// Behind an edge (`BLOK_ORIGIN_SECRET`): only requests with the edge's secret header pass.
     pub origin_secret: Option<Secret>,
+    /// `blokctl dev`: cookies drop `Secure`, which a browser that does not count
+    /// `http://localhost` as secure (Safari) would refuse, losing the session and flash.
+    pub plain_http_cookies: bool,
     /// Deployment protection (`BLOK_PROTECTED_HOSTS` + `BLOK_PROTECTION_SECRET`, see `protection.rs`).
     pub protection: Option<crate::protection::Protection>,
 }
@@ -75,6 +78,7 @@ impl Default for ServerConfig {
             metrics_token: None,
             security_headers: false,
             origin_secret: None,
+            plain_http_cookies: false,
             protection: None,
         }
     }
@@ -342,7 +346,7 @@ impl BlokServerBuilder {
         }
 
         let public_dir = self.public_dir.clone();
-        let spa = self.inertia.is_none();
+        let pages = self.inertia.clone();
         let cors_origins = self.cors_origins.clone();
         let realtime_hub = Arc::clone(&self.realtime_hub);
 
@@ -362,7 +366,7 @@ impl BlokServerBuilder {
             router = router.merge(studio_router(self.into_studio_state()));
         }
 
-        router = attach_public_and_cors(router, public_dir, spa, cors_origins);
+        router = attach_public_and_cors(router, public_dir, pages, cors_origins);
 
         Ok(BlokServer {
             router: with_edge(router, edge),
@@ -379,6 +383,7 @@ impl BlokServerBuilder {
             origin_secret: self.config.origin_secret.clone(),
             security_headers: self.config.security_headers,
             protection: self.config.protection.clone(),
+            plain_http_cookies: self.config.plain_http_cookies,
         }
     }
 
@@ -558,6 +563,8 @@ struct Edge {
     origin_secret: Option<Secret>,
     security_headers: bool,
     protection: Option<crate::protection::Protection>,
+    /// `blokctl dev`: drop `Secure` from the cookies set (see `operator::plain_http_cookies`).
+    plain_http_cookies: bool,
 }
 
 /// The deployment protection (inside), the origin lock, and the security headers (outside, so a
@@ -570,10 +577,15 @@ fn with_edge(router: Router, edge: Edge) -> Router {
         )),
         None => router,
     };
-    with_security_headers(
+    let router = with_security_headers(
         with_origin_lock(protected, edge.origin_secret),
         edge.security_headers,
-    )
+    );
+    if edge.plain_http_cookies {
+        router.layer(middleware::from_fn(operator::plain_http_cookies))
+    } else {
+        router
+    }
 }
 
 /// Behind an edge: [`operator::require_origin`] on every route the server built.
@@ -599,12 +611,12 @@ fn with_security_headers(router: Router, on: bool) -> Router {
 fn attach_public_and_cors(
     mut router: Router,
     public_dir: Option<PathBuf>,
-    spa: bool,
+    pages: Option<Arc<blok_http::Inertia>>,
     cors_origins: Vec<String>,
 ) -> Router {
     if let Some(dir) = public_dir {
         router = router.fallback(move |method: Method, headers: HeaderMap, uri: Uri| {
-            serve_public_spa(dir.clone(), spa, method, headers, uri)
+            serve_public_spa(dir.clone(), pages.clone(), method, headers, uri)
         });
     }
     if !cors_origins.is_empty() {

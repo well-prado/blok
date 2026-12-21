@@ -1,0 +1,46 @@
+{
+  "node": "notifications/inbox@1",
+  "generate": {
+    "type": "object",
+    "properties": {
+      "userId": { "type": "string", "enum": ["usr_1", "usr_2", "usr_9"] },
+      "after": { "type": ["string", "null"], "enum": [null, "n1", "n2", "n3", "n5"] },
+      "limit": { "type": ["integer", "null"], "minimum": 1, "maximum": 4 },
+      "unreadOnly": { "type": ["boolean", "null"] },
+      "read": { "type": ["array", "null"], "items": { "type": "string", "enum": ["n1", "n2", "n3", "n4", "n5"] }, "maxItems": 3 },
+      "readAll": { "type": ["boolean", "null"] }
+    },
+    "required": ["userId"],
+    "additionalProperties": false
+  },
+  "setup": [
+    { "sql": "INSERT INTO blok_notification_messages (id, user_id, type, title, body, data_json, in_app, read_at, created_at) VALUES ('n1', 'usr_1', 'welcome', 'Bem-vindo', 'Oi', '{\"url\":\"/start\"}', 1, NULL, '2026-12-01T10:00:00Z'), ('n2', 'usr_1', 'billing', 'Fatura', '', '{}', 1, '2026-12-02T09:00:00Z', '2026-12-02T08:00:00Z'), ('n3', 'usr_1', 'billing', 'Pago', '', '{}', 1, NULL, '2026-12-03T08:00:00Z'), ('n4', 'usr_1', 'digest', 'Só e-mail', '', '{}', 0, NULL, '2026-12-04T08:00:00Z'), ('n5', 'usr_2', 'welcome', 'Outro usuário', '', '{}', 1, NULL, '2026-12-05T08:00:00Z')" }
+  ],
+  "cases": [
+    { "name": "lists the user's in-app notifications newest first, with the unread count",
+      "input": { "userId": "usr_1" },
+      "expect": { "output": { "next": null, "unread": 2, "marked": 0, "notifications": [
+        { "id": "n3", "type": "billing", "title": "Pago", "readAt": null },
+        { "id": "n2", "readAt": "2026-12-02T09:00:00Z" },
+        { "id": "n1", "title": "Bem-vindo", "body": "Oi", "data": { "url": "/start" }, "readAt": null, "createdAt": "2026-12-01T10:00:00Z" } ] } } },
+    { "name": "a page ends with the id to continue after",
+      "input": { "userId": "usr_1", "limit": 2 },
+      "expect": { "output": { "next": "n2", "notifications": [{ "id": "n3" }, { "id": "n2" }] } } },
+    { "name": "the next page starts after that id",
+      "input": { "userId": "usr_1", "limit": 2, "after": "n2" },
+      "expect": { "output": { "next": null, "notifications": [{ "id": "n1" }] } } },
+    { "name": "unread only skips what was read",
+      "input": { "userId": "usr_1", "unreadOnly": true },
+      "expect": { "output": { "notifications": [{ "id": "n3" }, { "id": "n1" }] } } },
+    { "name": "marks read only the user's own notifications",
+      "input": { "userId": "usr_1", "read": ["n1", "n5"], "unreadOnly": true },
+      "expect": { "output": { "marked": 1, "unread": 1, "notifications": [{ "id": "n3" }] },
+        "sql": [{ "sql": "SELECT id FROM blok_notification_messages WHERE read_at IS NULL ORDER BY id", "rows": [{ "id": "n3" }, { "id": "n4" }, { "id": "n5" }] }] } },
+    { "name": "read all marks every unread one",
+      "input": { "userId": "usr_1", "readAll": true },
+      "expect": { "output": { "marked": 1, "unread": 0 } } },
+    { "name": "another user's id is no cursor",
+      "input": { "userId": "usr_1", "after": "n5" },
+      "expect": { "error": "invalid_input" } }
+  ]
+}

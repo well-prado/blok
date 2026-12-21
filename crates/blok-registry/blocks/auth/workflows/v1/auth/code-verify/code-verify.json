@@ -1,0 +1,65 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "AuthCodeVerify",
+  "description": "Login by code, step two: caps tries (10 per e-mail and 30 per IP in 15 minutes; 429 after; each code also allows only 5), checks the code (401 invalid_code for a wrong, expired, spent or missing one) and opens the session with auth/issue-session@1, making a passwordless user for a new e-mail (set createIfMissing to false to let only existing users in). A user with two-factor sign-in on also sends totpCode. Answers {userId, token, expiresIn, refreshToken}, the shape POST /auth/login answers.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/auth/code/verify",
+      "status": 200,
+      "rateLimit": { "limit": 10, "per": "1m", "by": "ip" },
+      "body": {
+        "type": "object",
+        "properties": {
+          "email": { "type": "string", "minLength": 3, "maxLength": 254 },
+          "code": { "type": "string", "minLength": 4, "maxLength": 10 },
+          "totpCode": { "type": "string", "maxLength": 10 }
+        },
+        "required": ["email", "code"],
+        "additionalProperties": false
+      },
+      "errors": { "invalid_code": 401, "too_many_attempts": 429, "totp_required": 401, "invalid_totp": 401, "invalid_input": 400, "unknown_user": 401 }
+    }
+  },
+  "steps": [
+    {
+      "name": "email",
+      "node": "validate/email@1",
+      "inputs": { "email": "${request.body.email}" }
+    },
+    {
+      "fail": "invalid_input",
+      "message": "This is not a valid e-mail address.",
+      "field": "email",
+      "if": "${email.valid} == false"
+    },
+    {
+      "name": "perEmail",
+      "node": "limit/check@1",
+      "inputs": { "key": "auth-code:verify:${email.email}", "limit": 10, "windowMs": 900000 }
+    },
+    {
+      "name": "perIp",
+      "node": "limit/check@1",
+      "inputs": { "key": "auth-code:verify-ip:${request.ip}", "limit": 30, "windowMs": 900000 }
+    },
+    {
+      "fail": "too_many_attempts",
+      "message": "Too many tries; wait a few minutes.",
+      "if": "${perEmail.allowed} == false || ${perIp.allowed} == false"
+    },
+    {
+      "name": "verified",
+      "node": "auth/verify-code@1",
+      "inputs": { "email": "${email.email}", "code": "${request.body.code}" }
+    },
+    {
+      "name": "session",
+      "node": "auth/issue-session@1",
+      "inputs": { "email": "${verified.email}", "createIfMissing": true, "totpCode": "${request.body.totpCode}" },
+      "connect": { "jwt": "jwt" }
+    }
+  ],
+  "result": "${session}"
+}

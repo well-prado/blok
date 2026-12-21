@@ -999,6 +999,8 @@ fn server_config(project: &BlokProjectConfig, surface: &Surface) -> ServerConfig
             .ok()
             .filter(|t| !t.is_empty())
             .map(blok_server::operator::Secret),
+        // `blokctl dev` (no production Studio auth) runs on plain http.
+        plain_http_cookies: !surface.studio_require_auth,
         protection: blok_server::protection::Protection::from_values(
             std::env::var("BLOK_PROTECTED_HOSTS").ok(),
             std::env::var("BLOK_PROTECTION_SECRET").ok(),
@@ -1039,14 +1041,21 @@ fn with_inertia(
     }
     let shell = std::fs::read_to_string(project_dir.join("templates/app.html")).ok();
     let public = project_dir.join("public");
-    let config = BlokProjectConfig::load(project_dir)
-        .ok()
-        .map(|p| p.inertia)
-        .unwrap_or_default();
+    let project = BlokProjectConfig::load(project_dir).ok();
+    let env: serde_json::Map<String, serde_json::Value> = project
+        .as_ref()
+        .map(|p| p.workflow_env(std::env::vars()))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(k, v)| (k, serde_json::Value::String(v)))
+        .collect();
+    let config = project.map(|p| p.inertia).unwrap_or_default();
     let mut setup = blok_http::Inertia::new(shell, Some(public.clone()))
         .and_then(|s| s.with_error_page(config.error_page))
         .and_then(|s| s.with_login(config.login))
-        .map_err(|msg| BlokError::invalid_input(msg, "cli.inertia"))?;
+        .map_err(|msg| BlokError::invalid_input(msg, "cli.inertia"))?
+        .with_share(config.share, env)
+        .with_encrypt_history(config.encrypt_history);
     if let Some(secret) = secret {
         setup = setup.with_secret(secret.as_bytes());
     }

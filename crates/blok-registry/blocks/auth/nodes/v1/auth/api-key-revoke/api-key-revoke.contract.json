@@ -1,0 +1,33 @@
+{
+  "id": "auth/api-key-revoke@1",
+  "description": "Revokes one of a user's API keys (auth/api-key-create@1): auth/api-key-verify@1 refuses it from then on. Revoking a revoked key answers the same; another user's key, or an unknown id, answers not_found.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "userId": { "type": "string", "description": "The owner, usually ${auth.subject}." },
+      "keyId": { "type": "string" }
+    },
+    "required": ["userId", "keyId"],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "keyId": { "type": "string" },
+      "revoked": { "type": "boolean" },
+      "revokedAt": { "type": "integer", "description": "Unix seconds." }
+    },
+    "required": ["keyId", "revoked", "revokedAt"],
+    "additionalProperties": false
+  },
+  "errors": ["not_found"],
+  "effects": ["db"],
+  "uses": { "modules": ["auth/lib@1"] },
+  "reuse": {
+    "checked": ["db/write@1"],
+    "why": "Owns blok_auth_api_keys with api-key-create and api-key-verify: revokes idempotently and scoped to the owner in one place."
+  },
+  "properties": [
+    { "name": "it revokes the key it was given", "holds": "output.revoked == true && output.keyId == input.keyId" }
+  ]
+}

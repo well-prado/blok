@@ -1976,7 +1976,22 @@ async fn upgrade_block_moves_a_pre_adr_0020_sql_block_to_the_project_database() 
     let current = blok_registry::find_builtin_block("@blok/auth").unwrap();
     let mut legacy = current.clone();
     legacy.version = "1.0.0".to_owned();
-    legacy.files = current.files_for("memory");
+    // The files 1.x had: three nodes and three workflows, no migrations.
+    legacy.files = current
+        .files_for("memory")
+        .into_iter()
+        .filter(|f| {
+            [
+                "verify-credentials/",
+                "/refresh/",
+                "profile/",
+                "login/",
+                "/me/",
+            ]
+            .iter()
+            .any(|n| f.relative_path.contains(n))
+        })
+        .collect();
     legacy.adapter_files.clear();
     blok_registry::add_block(&dir, &legacy, "sql", false).unwrap();
     let login_wf = dir.join("workflows/v1/auth/login/login.json");
@@ -1994,12 +2009,12 @@ async fn upgrade_block_moves_a_pre_adr_0020_sql_block_to_the_project_database() 
         .await
         .unwrap();
     assert!(
-        out.contains("(1.0.0 -> 2.4.0)") && out.contains(" 0 conflict(s)"),
+        out.contains("(1.0.0 -> 3.0.0)") && out.contains(" 0 conflict(s)"),
         "{out}"
     );
     assert!(out.contains("are not copied"), "{out}");
     run_args(&dir, &["check"], &probe).await.unwrap();
-    // Upgrading again (2.x -> 2.x) moves no rows, so it says nothing about them.
+    // Upgrading again (3.x -> 3.x) moves no rows, so it says nothing about them.
     let again = run_args(&dir, &["upgrade", "block", "@blok/auth"], &probe)
         .await
         .unwrap();

@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"os"
 	"sync"
+
+	"blokworker/blok"
 //{{IMPORTS}}
 )
 
@@ -18,73 +20,108 @@ var handlers = map[string]handlerFunc{
 //{{REGISTRY}}
 }
 
-type request struct {
-	Module string         `json:"module"`
+// line is what the reader needs to route a line: a request has a module; a reply has only an id.
+type line struct {
+	ID     *uint64        `json:"id"`
+	Module *string        `json:"module"`
 	Input  map[string]any `json:"input"`
 	Ctx    map[string]any `json:"ctx"`
 }
 
+// Each request runs on its own goroutine and writes its id in every frame (ADR 0025); the main
+// goroutine reads stdin and hands each reply to the request that made the call.
 var (
-	proto   = os.Stdout
-	reader  = bufio.NewReaderSize(os.Stdin, 1<<20)
-	sqlLock sync.Mutex
+	proto     = os.Stdout
+	writeLock sync.Mutex
+	waitLock  sync.Mutex
+	waiting   = map[uint64]chan []byte{}
+	closed    bool
 )
 
-type codedError struct{ code, message string }
-
-func (e codedError) Error() string { return e.message }
-func (e codedError) Code() string  { return e.code }
-
-func writeFrame(payload map[string]any) error {
+// writeFrame writes one whole frame, whichever goroutine writes it.
+func writeFrame(id *uint64, payload map[string]any) error {
+	if id != nil {
+		payload["id"] = *id
+	}
 	data, err := json.Marshal(payload)
 	if err != nil {
-		data, _ = json.Marshal(failure("node_runtime_error", "handler output is not JSON-encodable: "+err.Error()))
+		fallback := failure("node_runtime_error", "handler output is not JSON-encodable: "+err.Error())
+		if id != nil {
+			fallback["id"] = *id
+		}
+		data, _ = json.Marshal(fallback)
 	}
+	writeLock.Lock()
+	defer writeLock.Unlock()
 	_, err = proto.Write(append(append([]byte{0x1e}, data...), '\n'))
 	return err
 }
 
-// sql is ctx["sql"] (ADR 0020): a call frame out, one reply line in, while this request holds the
-// worker. sql("SELECT ... $1", v) returns {"rows", "rowsAffected"}; sql([]map[string]any{{"sql": ...,
-// "params": []any{...}}, ...}) runs the statements in one transaction and returns one result each.
-func sql(query any, params ...any) (any, error) {
-	sqlLock.Lock()
-	defer sqlLock.Unlock()
-	statements, batch := query.([]map[string]any)
-	if !batch {
-		if params == nil {
-			params = []any{}
+func sqlError(message string) error { return blok.NewError("sql_error", message) }
+
+// sqlFor is ctx["sql"] for one request (ADR 0020): a call frame with the request's id out, the
+// host's reply with that id in. sql("SELECT ... $1", v) returns {"rows", "rowsAffected"};
+// sql([]map[string]any{{"sql": ..., "params": []any{...}}, ...}) runs the statements in one
+// transaction and returns one result each. blok.Sql and blok.SqlBatch call it.
+func sqlFor(id *uint64) func(any, ...any) (any, error) {
+	var lock sync.Mutex
+	return func(query any, params ...any) (any, error) {
+		// One call at a time per request: its replies carry only the request's id.
+		lock.Lock()
+		defer lock.Unlock()
+		statements, batch := query.([]map[string]any)
+		if !batch {
+			if params == nil {
+				params = []any{}
+			}
+			statements = []map[string]any{{"sql": query, "params": params}}
 		}
-		statements = []map[string]any{{"sql": query, "params": params}}
-	}
-	// Encoded here, not by writeFrame: a fallback failure frame would read as this request's answer.
-	data, err := json.Marshal(map[string]any{"call": "sql", "statements": statements})
-	if err != nil {
-		return nil, codedError{"sql_error", "ctx[\"sql\"] params are not JSON-encodable: " + err.Error()}
-	}
-	if _, err := proto.Write(append(append([]byte{0x1e}, data...), '\n')); err != nil {
-		return nil, codedError{"sql_error", err.Error()}
-	}
-	line, err := reader.ReadBytes('\n')
-	if err != nil {
-		return nil, codedError{"sql_error", "the Blok host closed the worker during ctx[\"sql\"]"}
-	}
-	var reply struct {
-		Ok      bool   `json:"ok"`
-		Code    string `json:"code"`
-		Message string `json:"message"`
-		Results []any  `json:"results"`
-	}
-	if err := json.Unmarshal(line, &reply); err != nil || !reply.Ok {
-		if reply.Code == "" {
-			reply.Code = "sql_error"
+		call := map[string]any{"call": "sql", "statements": statements}
+		var key uint64
+		if id != nil {
+			key = *id
+			call["id"] = key
 		}
-		return nil, codedError{reply.Code, reply.Message}
+		// Encoded here, not by writeFrame: a fallback failure frame would read as this request's answer.
+		data, err := json.Marshal(call)
+		if err != nil {
+			return nil, sqlError("ctx[\"sql\"] params are not JSON-encodable: " + err.Error())
+		}
+		reply := make(chan []byte, 1)
+		waitLock.Lock()
+		if closed {
+			waitLock.Unlock()
+			return nil, sqlError("the Blok host closed the worker during ctx[\"sql\"]")
+		}
+		waiting[key] = reply
+		waitLock.Unlock()
+		writeLock.Lock()
+		_, err = proto.Write(append(append([]byte{0x1e}, data...), '\n'))
+		writeLock.Unlock()
+		if err != nil {
+			return nil, sqlError(err.Error())
+		}
+		raw, ok := <-reply
+		if !ok {
+			return nil, sqlError("the Blok host closed the worker during ctx[\"sql\"]")
+		}
+		var answer struct {
+			Ok      bool   `json:"ok"`
+			Code    string `json:"code"`
+			Message string `json:"message"`
+			Results []any  `json:"results"`
+		}
+		if err := json.Unmarshal(raw, &answer); err != nil || !answer.Ok || len(answer.Results) == 0 {
+			if answer.Code == "" {
+				answer.Code = "sql_error"
+			}
+			return nil, blok.NewError(answer.Code, answer.Message)
+		}
+		if batch {
+			return answer.Results, nil
+		}
+		return answer.Results[0], nil
 	}
-	if batch {
-		return reply.Results, nil
-	}
-	return reply.Results[0], nil
 }
 
 func failure(code, message string) map[string]any {
@@ -100,7 +137,7 @@ func codeOf(err error) string {
 	return "node_runtime_error"
 }
 
-func call(fn handlerFunc, req request) (out any, err error) {
+func call(fn handlerFunc, req line) (out any, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("panic: %v", r)
@@ -109,14 +146,18 @@ func call(fn handlerFunc, req request) (out any, err error) {
 	return fn(req.Input, req.Ctx)
 }
 
-func handle(line []byte) map[string]any {
-	var req request
-	if err := json.Unmarshal(line, &req); err != nil {
-		return failure("node_runtime_error", "invalid request: "+err.Error())
+func handle(req line) map[string]any {
+	module := ""
+	if req.Module != nil {
+		module = *req.Module
 	}
-	fn, ok := handlers[req.Module]
+	if module == "" && req.ID != nil && *req.ID == 0 {
+		// The host's probe: each request runs on its own goroutine, so this worker takes many at once.
+		return failure("invalid_handler", "probe")
+	}
+	fn, ok := handlers[module]
 	if !ok {
-		return failure("invalid_handler", "no Go handler registered for "+req.Module)
+		return failure("invalid_handler", "no Go handler registered for "+module)
 	}
 	if req.Input == nil {
 		req.Input = map[string]any{}
@@ -124,7 +165,7 @@ func handle(line []byte) map[string]any {
 	if req.Ctx == nil {
 		req.Ctx = map[string]any{}
 	}
-	req.Ctx["sql"] = sql
+	req.Ctx["sql"] = sqlFor(req.ID)
 	out, err := call(fn, req)
 	if err != nil {
 		return failure(codeOf(err), err.Error())
@@ -135,17 +176,57 @@ func handle(line []byte) map[string]any {
 	return map[string]any{"ok": true, "output": out}
 }
 
+// route hands a reply to the request waiting for it.
+func route(id uint64, raw []byte) {
+	waitLock.Lock()
+	reply, ok := waiting[id]
+	delete(waiting, id)
+	waitLock.Unlock()
+	if ok {
+		reply <- raw
+	}
+}
+
+func closeAll() {
+	waitLock.Lock()
+	defer waitLock.Unlock()
+	closed = true
+	for id, reply := range waiting {
+		close(reply)
+		delete(waiting, id)
+	}
+}
+
 func main() {
 	// fmt.Println in handlers goes to stderr; the protocol keeps the original stdout.
 	os.Stdout = os.Stderr
+	reader := bufio.NewReaderSize(os.Stdin, 1<<20)
+	var running sync.WaitGroup
 	for {
-		line, readErr := reader.ReadBytes('\n')
-		if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {
-			if err := writeFrame(handle(trimmed)); err != nil {
-				return
+		raw, readErr := reader.ReadBytes('\n')
+		if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 {
+			var req line
+			if err := json.Unmarshal(trimmed, &req); err != nil {
+				_ = writeFrame(nil, failure("node_runtime_error", "invalid request: "+err.Error()))
+			} else if req.Module == nil {
+				var id uint64
+				if req.ID != nil {
+					id = *req.ID
+				}
+				route(id, trimmed)
+			} else {
+				running.Add(1)
+				go func(req line) {
+					defer running.Done()
+					if writeFrame(req.ID, handle(req)) != nil {
+						os.Exit(0)
+					}
+				}(req)
 			}
 		}
 		if readErr != nil {
+			closeAll()
+			running.Wait()
 			return
 		}
 	}
