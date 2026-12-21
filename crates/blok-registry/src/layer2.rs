@@ -243,7 +243,11 @@ pub fn upgrade_block(
         let upstream = file.content.replace("{{ADAPTER}}", &manifest.adapter);
         let rel = &file.relative_path;
         // An ejected migration may already be applied: it is never edited (ADR 0029, 0044).
-        if is_migration(rel) && project_dir.join(safe_rel_path(rel, "registry.layer2")?).exists() {
+        if is_migration(rel)
+            && project_dir
+                .join(safe_rel_path(rel, "registry.layer2")?)
+                .exists()
+        {
             continue;
         }
         let outcome = upgrade_file(project_dir, &base_root, &manifest, rel, &upstream)?;

@@ -1135,7 +1135,10 @@ mod tests {
                 "properties.list.items: \"contains\"",
             ]
         );
-        assert!(unchecked_keywords(&json!({ "type": "string", "const": "x" })).is_empty());
+        assert_eq!(
+            unchecked_keywords(&json!({ "type": "string", "const": "x" })),
+            Vec::<String>::new()
+        );
     }
 
     // BLOK-150: `"default": null` was read as no default.
