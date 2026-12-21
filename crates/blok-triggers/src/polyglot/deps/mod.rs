@@ -7,6 +7,7 @@
 //! Every build then installs from that lock alone ([`Plan`]), and the lock's bytes enter the
 //! build's fingerprint, so an unchanged lock never rebuilds and `serve` never resolves.
 
+pub mod elixir;
 pub mod go;
 pub mod jvm;
 pub mod php;
@@ -59,6 +60,7 @@ pub trait DepsBackend: Sync {
 /// The backend of `lang`, or `None` while its slice is not built.
 pub fn backend(lang: PolyLang) -> Option<&'static dyn DepsBackend> {
     match lang {
+        PolyLang::Elixir => Some(&elixir::ELIXIR),
         PolyLang::Go => Some(&go::GO),
         PolyLang::Java | PolyLang::Kotlin => Some(&jvm::JVM),
         PolyLang::Rust => Some(&rust::RUST),

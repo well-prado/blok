@@ -82,7 +82,7 @@ pub async fn cmd_build(
 /// Whether `lang` built something: a compiled worker, or Ruby/PHP packages (ADR 0042).
 fn builds(project_dir: &Path, lang: PolyLang) -> bool {
     match lang {
-        PolyLang::Ruby | PolyLang::Php => lang
+        PolyLang::Ruby | PolyLang::Php | PolyLang::Elixir => lang
             .runtime_files()
             .first()
             .is_some_and(|stamp| poly_build_dir(project_dir, lang).join(stamp).is_file()),
@@ -126,6 +126,9 @@ fn export_prebuilt(project_dir: &Path, langs: &[PolyLang], out: &Path) -> Result
     for lang in langs {
         let from = poly_build_dir(project_dir, *lang);
         let to = poly_build_dir(out, *lang);
+        if !has_build(project_dir, *lang) {
+            continue;
+        }
         for (src, dst) in worker_roots(*lang, &from, &to)? {
             // Ruby and PHP have run-time files only when their handlers declare packages.
             for rel in lang.runtime_files() {
@@ -136,6 +139,14 @@ fn export_prebuilt(project_dir: &Path, langs: &[PolyLang], out: &Path) -> Result
         }
     }
     Ok(())
+}
+
+/// Whether `lang` built something to export: Elixir builds only with Hex packages (ADR 0042).
+fn has_build(project_dir: &Path, lang: PolyLang) -> bool {
+    lang.builds_without_packages()
+        || poly_build_dir(project_dir, lang)
+            .join(".blok-hash")
+            .is_file()
 }
 
 /// The directories holding a built worker: the language's build dir itself, or each finished
