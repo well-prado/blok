@@ -77,7 +77,7 @@ function findOrCreate(db, input) {
 export default async function execute(input, ctx) {
   const db = await openDb(ctx);
   const user = findOrCreate(db, input);
-  const now = nowSeconds();
+  const now = nowSeconds(ctx);
   const refreshToken = newSecret("rt_");
   db.prepare(
     "INSERT INTO blok_auth_refresh_tokens (token_hash, family_id, user_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?)",

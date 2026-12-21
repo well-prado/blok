@@ -1,0 +1,81 @@
+{
+  "id": "auth/oidc-start@1",
+  "description": "Starts an OpenID Connect sign-in (Google, Microsoft, Auth0, Keycloak, any provider with discovery): answers the provider's authorization URL for the authorization code flow with PKCE (S256), a state and a nonce, and keeps them ten minutes for auth/oidc-exchange@1. The oidc connection names the provider: issuer, clientId, clientSecret (optional), redirectUri (this app's callback route), scopes (openid email profile), and authorizationEndpoint, tokenEndpoint, jwksUri for a provider without discovery. Send the browser to url.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "returnTo": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 512,
+        "description": "A path of this site to land on after sign-in (/app); never another origin."
+      }
+    },
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "url": {
+        "type": "string"
+      },
+      "state": {
+        "type": "string"
+      },
+      "expiresIn": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "url",
+      "state",
+      "expiresIn"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_input",
+    "oidc_not_configured",
+    "oidc_unreachable",
+    "oidc_refused"
+  ],
+  "retryable": [
+    "oidc_unreachable"
+  ],
+  "errorMeanings": {
+    "oidc_not_configured": "The oidc connection lacks issuer, clientId or redirectUri; nothing was kept.",
+    "oidc_unreachable": "The provider's discovery document did not come; nothing was kept.",
+    "oidc_refused": "The provider's discovery document names another issuer or lacks its endpoints."
+  },
+  "effects": [
+    "db",
+    "http.read"
+  ],
+  "connections": {
+    "oidc": {
+      "provider": "oidc"
+    }
+  },
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "http/request@1",
+      "url/build@1",
+      "crypto/random@1",
+      "db/write@1"
+    ],
+    "why": "Keeps the state, nonce and PKCE verifier the callback must spend once, with discovery cached per worker; composing http/request@1, crypto/random@1 and db/write@1 per login would spread one protocol over several steps."
+  },
+  "properties": [
+    {
+      "name": "the browser goes to the provider with PKCE and the state answered",
+      "holds": "contains(output.url, \"code_challenge_method=S256\") && contains(output.url, output.state) && output.expiresIn == 600"
+    }
+  ]
+}

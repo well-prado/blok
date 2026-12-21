@@ -129,6 +129,10 @@ pub fn cmd_add_block_with(
         )
     })?;
     let all = template.clone();
+    let manifest = project_dir.join(format!("blocks/{}.block.json", all.slug));
+    if !force && !with.is_empty() && manifest.is_file() {
+        return add_features(project_dir, &all, adapter, with, &manifest);
+    }
     let template = with_features(&all, adapter, with)?;
     let report = add_block(project_dir, &template, adapter, force)?;
     let loaded = load_project_units(project_dir)?;
@@ -160,6 +164,71 @@ pub fn cmd_add_block_with(
             "Enabled {runtime} in blok.json: the block's handlers need it (`blokctl doctor` now checks its toolchain)."
         );
     }
+    Ok(out)
+}
+
+/// `blokctl add block <@blok/name> --with <feature>` on a block the project already has: adds
+/// the feature's files beside the ones there (a 3-way merge like `upgrade block`, so edits stay),
+/// keeping the adapter and the features it has. No `--force` needed, nothing is overwritten.
+fn add_features(
+    project_dir: &Path,
+    all: &blok_registry::BlockTemplate,
+    adapter: &str,
+    with: &[String],
+    manifest: &Path,
+) -> Result<String, BlokError> {
+    let installed = BlockInstallManifest::load(manifest)?;
+    // `--db` defaults to memory: only another adapter named on purpose is refused.
+    if adapter != installed.adapter && adapter != "memory" {
+        return Err(BlokError::invalid_input(
+            format!(
+                "{} is already ejected with --db {}; add features with that adapter (or remove the block first).",
+                all.name, installed.adapter
+            ),
+            "cli.block",
+        ));
+    }
+    let mut features = installed_features(&all.slug, installed.files.keys());
+    let new: Vec<String> = with
+        .iter()
+        .filter(|w| !features.contains(w))
+        .cloned()
+        .collect();
+    if new.is_empty() {
+        return Ok(format!(
+            "{} already has --with {}: nothing to add.\n",
+            all.name,
+            with.join(",")
+        ));
+    }
+    features.extend(new.iter().cloned());
+    let template = with_features(all, &installed.adapter, &features)?;
+    let report = upgrade_block(project_dir, &all.slug, &template)?;
+    let loaded = load_project_units(project_dir)?;
+    let _ = write_dynamic_workflow_schema(project_dir, &loaded.contracts);
+    let mut out = format!(
+        "Added --with {} to {}@{}: {} file(s) written.\n",
+        new.join(","),
+        all.name,
+        report.to_version,
+        report.added.len()
+    );
+    if report.from_version != report.to_version {
+        let _ = writeln!(
+            out,
+            "Upgraded {} -> {} on the way: {} auto-merged, {} conflict(s).",
+            report.from_version,
+            report.to_version,
+            report.merged_auto.len(),
+            report.conflicts.len()
+        );
+    }
+    out.push_str(&migrations_note(&report.added));
+    out.push_str(&needed_blocks_note(
+        &template,
+        &installed.adapter,
+        &loaded.contracts,
+    ));
     Ok(out)
 }
 

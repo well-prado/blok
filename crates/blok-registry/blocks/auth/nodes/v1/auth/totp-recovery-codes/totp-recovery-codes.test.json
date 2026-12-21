@@ -1,0 +1,24 @@
+{
+  "node": "auth/totp-recovery-codes@1",
+  "now": "2026-01-01T00:00:00Z",
+  "generate": {
+    "description": "Property inputs: a user with TOTP on (codes of the step before, now and after, wrong ones), a pending one and one without TOTP.",
+    "type": "object", "additionalProperties": false, "required": ["userId", "code"],
+    "properties": {
+      "userId": { "enum": ["usr_ana", "usr_pending", "usr_bob"] },
+      "code": { "enum": ["849280", "260025", "307890", "aaaaa-bbbbb", "000000"] }
+    }
+  },
+  "setup": [
+    { "sql": "INSERT INTO blok_auth_totp (user_id, secret, confirmed_at, created_at) VALUES ('usr_ana', 'JBSWY3DPEHPK3PXP', 1, 1)" },
+    { "sql": "INSERT INTO blok_auth_totp (user_id, secret, created_at) VALUES ('usr_pending', 'JBSWY3DPEHPK3PXP', 1)" }
+  ],
+  "cases": [
+    { "name": "a pending enrollment answers totp_not_enrolled", "input": { "userId": "usr_pending", "code": "260025" }, "expect": { "error": "totp_not_enrolled" } },
+    { "name": "a wrong code answers invalid_totp", "input": { "userId": "usr_ana", "code": "000000" }, "expect": { "error": "invalid_totp" } },
+    { "name": "the code of now answers ten codes, hashed in the table", "input": { "userId": "usr_ana", "code": "260025" },
+      "expect": { "output": { "userId": "usr_ana" },
+        "sql": [{ "sql": "SELECT COUNT(*) AS n FROM blok_auth_recovery_codes WHERE user_id = 'usr_ana' AND used_at IS NULL AND length(code_hash) = 64", "rows": [{ "n": 10 }] }] } },
+    { "name": "the same code again answers invalid_totp", "input": { "userId": "usr_ana", "code": "260025" }, "expect": { "error": "invalid_totp" } }
+  ]
+}
