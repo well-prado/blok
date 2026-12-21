@@ -13,6 +13,7 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **`blokctl dev` reloads an edited workflow without rebuilding the engine** (BLOK-181). At 3000 workflows a workflow edit rebuilt everything (about 600 ms here); now only the edited files are read again, and only those workflows and the ones that call them (ADR 0035) are checked and get a new plan, so the reload takes about 60 ms at 3000 workflows and 6 ms at 300. Route, queue and tool conflicts are still checked across every workflow, a deleted or renamed file loses its route, and a run already going keeps the plan it started with (ADR 0022). Contract, handler, `schemas/`, `queries/`, `templates/`, `blok.json`, `blok.lock` and connection changes still rebuild the whole engine. `/openapi.json` is written on its first request instead of on every server build. Numbers in [docs/architecture/dev-hot-reload-at-scale.md](docs/architecture/dev-hot-reload-at-scale.md).
 - **An off-site `redirect` answers 400 `invalid_input`, not 500 (BLOK-176).** The target usually
   comes from the request (`?next=//evil.example`), so it is the caller's fault; it is still refused.
 
@@ -524,6 +525,26 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `totpRequired: true` and a `pendingToken` for `POST /auth/mfa/verify`, as after an OpenID
   Connect sign-in (ADR 0044 says why).
 
+- **Durable runs and queued jobs wake their workers at once** (CLOUD-36, ADR 0022 as built). The
+  run claimer and the queue workers of `serve --workers` / `dev --workers` still poll every
+  `--poll-ms`, but now also wake when a signal arrives or a job is queued: in process through
+  `Engine::signal`, `queue/enqueue@1` and the dispatch store, and across replicas on Postgres
+  through host migration 9, whose triggers `NOTIFY blok_wake` when a run with no holder falls due
+  or a row enters `blok_dispatch` (so jobs inserted in plain SQL count too); `serve --workers`
+  listens on it. Signal to resume over two replicas: p50 118 ms to 8 ms, p99 920 ms to 14 ms
+  (docs/benchmarks/engine-durable.md). `BLOK_PUSH_WAKE=0` goes back to polling only.
+
+- **`blokctl test` serves a fake HTTP service for a test file (`"http"`).** A test file lists
+  answers, `"http": [{ "method": "POST", "path": "/token", "status": 200, "body": {..} }]`, the
+  bench serves them on a loopback port of its own for the file's cases and `--properties`, and
+  every `{{http}}` in the file (connections, setup, inputs, the answers) becomes its base URL. A
+  node that calls an outside service now reaches an output in its own tests, so its properties
+  can be checked on outputs (ADR 0040). `auth/oidc-exchange@1` uses it: three properties (only a
+  live sign-in's state gives an output; the answer carries that state's nonce and returnTo; the
+  code goes to the provider the sign-in started with, as its client) and cases for a code traded
+  and the state spent, the same state twice, a second provider and a token endpoint that refuses
+  (BLOK-209), so `blokctl test --properties` no longer lists it as changing state with no property.
+
 ### Upgrade
 
 - **`@blok/webhooks` and `@blok/notifications` 2.3.1 refuse IPv4-mapped IPv6 URLs.** URL parsing
@@ -624,6 +645,14 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `BLOK_PUBLIC_WEBAUTHN_ORIGINS` (comma separated, e.g. `https://app.example.com`; optionally
   `BLOK_PUBLIC_WEBAUTHN_RP_NAME`). Without them the passkey routes answer 500 `not_configured`.
 
+- `@blok/auth` 3.4.0 changes `workflows/v1/auth/code-verify` and `magic-link-verify` (an `mfa`
+  step before the session, and an object `result`) and `auth/mfa-pending@1`; `blokctl upgrade`
+  merges them and adds `auth/mfa-pending@1`, `auth/mfa-verify@1` and `POST /auth/mfa/verify` to an
+  app with the `code` or `magic-link` feature. A login page that posts the code or the link's
+  token now shows the TOTP prompt when the answer has `totpRequired: true` and posts
+  `pendingToken` with the authenticator code to `POST /auth/mfa/verify`, as after an OpenID
+  Connect sign-in; it no longer needs to ask for the authenticator code before the sign-in code.
+
 ### Changed
 
 - **An Elixir pool runs one BEAM instead of one per CPU** (BLOK-41). A BEAM already runs each request in its own Erlang process on every CPU, so the extra processes cost about 58 MiB each and served nothing more. In the 13-language deploy image the Elixir pool used 118 → 60 MiB at 2 CPUs and 235 → 62 MiB at 4, with the same or higher throughput, p99 14 → 9 ms and 12 → 8 ms, and Node.js loaded beside it served 20-27% more requests. A crash or a stuck handler that gets the BEAM killed now fails every in-flight Elixir request with the retryable `worker_lost`. The busy-wait flags Elixir workers already pass (`+sbwt none`, …) hold in that image too: BEAM CPU per request −30%, p99 21 → 13 ms, no CPU at idle. Method, tables and `bench/elixir-image/` in [docs/performance/elixir-full-image.md](docs/performance/elixir-full-image.md).
@@ -667,6 +696,18 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   Postgres transaction no longer leaves the worker without tables (BLOK-58).
 
 - `blokctl dev` hot reload wakes on the operating system's file events (inotify, FSEvents, kqueue, ReadDirectoryChangesW through the `notify` crate, CC0-1.0, and its `xxhash-rust`, BSL-1.0, both now allowed in `deny.toml`) instead of polling four times a second: an idle `dev` scans once every 5 s, and the first edit of a file nobody touched before is seen at once even in a project of thousands of files. Where events cannot be had (some network and container mounts) the old poller runs; `BLOK_DEV_WATCH=poll` asks for it (BLOK-195).
+
+- **`@blok/auth` 3.4.0: a sign-in code or magic link of a TOTP user is held, not refused
+  (BLOK-210).** `POST /auth/code/verify` and `POST /auth/magic-link/verify` used to spend the code
+  or link and then fail with `totp_required` when the user had TOTP on, so the user started over.
+  They now end like the OpenID Connect and passkey sign-ins: `auth/mfa-pending@1` holds a TOTP user
+  and the answer is `{ totpRequired: true, pendingToken }` for `POST /auth/mfa/verify`; any other
+  user gets the session at once, with the fields it always had plus `totpRequired: false` and
+  `pendingToken: null`. A client that already sends `totpCode` with the code still gets the session
+  in one request. `auth/mfa-pending@1` takes an `email` as well as a `userId` (an e-mail no user
+  has yet needs no second factor: the session step makes the user), and the `code` and
+  `magic-link` features now ship `auth/mfa-pending@1`, `auth/mfa-verify@1` and `POST
+  /auth/mfa/verify` too. `auth/issue-session@1`'s contract is unchanged.
 
 ### Internal
 

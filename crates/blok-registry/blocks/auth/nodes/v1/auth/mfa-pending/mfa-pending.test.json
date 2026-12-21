@@ -2,24 +2,37 @@
   "node": "auth/mfa-pending@1",
   "now": "2026-01-01T00:00:00Z",
   "generate": {
-    "description": "Property inputs: a user with TOTP on, one still enrolling, one without TOTP, and an empty id.",
+    "description": "Property inputs: a user with TOTP on, one still enrolling, one without TOTP and an empty id; or, with no id, the e-mail of the user with TOTP on (any case), of one without, one no user has yet, and no e-mail.",
     "type": "object",
     "additionalProperties": false,
-    "required": [
-      "userId"
-    ],
     "properties": {
       "userId": {
         "enum": [
           "usr_dani",
           "usr_eva",
           "usr_ana",
-          ""
+          "",
+          null
+        ]
+      },
+      "email": {
+        "enum": [
+          "Dani@Example.com",
+          "ana@example.com",
+          "new@example.com",
+          "not-an-email",
+          null
         ]
       }
     }
   },
   "setup": [
+    {
+      "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_dani', 'dani@example.com', '!', '{{ADAPTER}}', '2026-01-01T00:00:00Z')"
+    },
+    {
+      "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_ana', 'ana@example.com', '!', '{{ADAPTER}}', '2026-01-01T00:00:00Z')"
+    },
     {
       "sql": "INSERT INTO blok_auth_totp (user_id, secret, confirmed_at, created_at) VALUES ('usr_dani', 'JBSWY3DPEHPK3PXP', 1, 1)"
     },
@@ -91,6 +104,61 @@
       "name": "an empty userId answers invalid_input",
       "input": {
         "userId": ""
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    },
+    {
+      "name": "by e-mail, a user with TOTP on is held (the e-mail in any case)",
+      "input": {
+        "email": "Dani@Example.com"
+      },
+      "expect": {
+        "output": {
+          "required": true,
+          "expiresIn": 300
+        },
+        "sql": [
+          {
+            "sql": "SELECT DISTINCT user_id FROM blok_auth_mfa_pending",
+            "rows": [
+              {
+                "user_id": "usr_dani"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "an e-mail no user has yet needs nothing more (the session step makes the user)",
+      "input": {
+        "userId": null,
+        "email": "new@example.com"
+      },
+      "expect": {
+        "output": {
+          "required": false,
+          "pendingToken": null,
+          "expiresIn": 0
+        },
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_auth_users WHERE email = 'new@example.com'",
+            "rows": [
+              {
+                "n": 0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "neither a userId nor a valid e-mail answers invalid_input",
+      "input": {
+        "email": "not-an-email"
       },
       "expect": {
         "error": "invalid_input"

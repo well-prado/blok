@@ -1031,3 +1031,133 @@ async fn auth_registers_a_passkey_and_signs_in_with_it() {
     let (status, _) = call(&app, "DELETE", &anas, "usr_ana", Value::Null).await;
     assert_eq!(status, 200);
 }
+
+/// BLOK-210: a sign-in code or magic link of a user with TOTP on is spent and held, like an
+/// `OpenID` Connect or passkey sign-in: the answer is `totpRequired` and a pending token that
+/// `POST /auth/mfa/verify` trades for the session, so the user never starts over. A user without
+/// TOTP gets the session at once, and a client that sends `totpCode` with the code still does.
+/// `--with code,magic-link` alone (no oidc, no passkeys) ships `/auth/mfa/verify`.
+#[tokio::test]
+async fn auth_code_and_magic_link_hold_a_totp_user_for_the_second_factor() {
+    let dir = app_with(
+        "code-mfa",
+        &[
+            "@blok/auth",
+            "--db",
+            "sql",
+            "--with",
+            "code,magic-link,totp",
+        ],
+    )
+    .await;
+    assert!(
+        dir.join("workflows/v1/auth/mfa-verify/mfa-verify.json")
+            .is_file()
+    );
+    // The dev server keeps its database in memory: the rows come as a migration of the app.
+    std::fs::write(
+        dir.join("migrations/0099_seed.sql"),
+        "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_ana', 'ana@example.com', '!', 'sql', 'x');
+         INSERT INTO blok_auth_totp (user_id, secret, confirmed_at, created_at) VALUES ('usr_ana', 'JBSWY3DPEHPK3PXP', 1, 1);
+         INSERT INTO blok_auth_recovery_codes (user_id, code_hash, created_at) VALUES ('usr_ana', '6733b1d03695b936a6864b034057971f933e00a2d3973fe9455f3a6e6bc64b0f', 1), ('usr_ana', 'a011cae4150c8b70b20c7e8e46e53a6d4ea4ec5a38fe4203a53d046ff9dc08cf', 1), ('usr_ana', '9092f81a3177a8ddde96b72a65243b25cf6adef23c8bcf8104028fb4ac482659', 1);
+         INSERT INTO blok_auth_codes (id, email, code_hash, attempts, max_attempts, expires_at, created_at) VALUES ('lc_ana', 'ana@example.com', 'dfc65ec6219f045528813efd7599c976e3ad7d60623ac11cc15a0241fcdeabab', 0, 5, 4102444800, 1);
+         INSERT INTO blok_auth_codes (id, email, code_hash, attempts, max_attempts, expires_at, created_at) VALUES ('lc_ana2', 'ana@example.com', 'e04c7a5426d3833d7fcef487a32d8ae6df5ff61af1840da5f3a8613c6e0c3cd7', 0, 5, 4102444800, 0);
+         INSERT INTO blok_auth_codes (id, email, code_hash, attempts, max_attempts, expires_at, created_at) VALUES ('lc_bob', 'bob@example.com', 'c75dd1aa62f13022a8b5637bffed28a93e53353cdbde76c1f3e716350db81899', 0, 5, 4102444800, 1);
+         INSERT INTO blok_auth_magic_links (token_hash, email, expires_at, created_at) VALUES ('ab8e5f37e2d2f12e97bff7d4e52dadcada0a72114c046874a94a5b9a648fe695', 'ana@example.com', 4102444800, 1);",
+    )
+    .unwrap();
+    cli(&dir, &["check"]).await.unwrap();
+    let probe =
+        std::sync::Arc::new(FakeBinaryProbe::new(HostOs::Linux).with_binary("node", "22.12.0"))
+            as std::sync::Arc<dyn blok_engine::HostBinaryProbe>;
+    let app = blok_cli::commands::dev::build_project_dev_server(&dir, None, probe)
+        .await
+        .unwrap()
+        .into_router();
+    let finish = |held: &Value, code: &str| serde_json::json!({ "pendingToken": held["pendingToken"], "totpCode": code });
+    let assert_held = |held: &Value| {
+        assert_eq!(held["totpRequired"], true, "{held}");
+        assert!(
+            held.get("token").is_none_or(Value::is_null)
+                && held.get("refreshToken").is_none_or(Value::is_null),
+            "{held}"
+        );
+        assert!(
+            held["pendingToken"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("mfa_")),
+            "{held}"
+        );
+    };
+
+    // A sign-in code: spent, held, finished with a recovery code.
+    let body = serde_json::json!({ "email": "ana@example.com", "code": "123456" });
+    let (status, held) = call(&app, "POST", "/auth/code/verify", "x", body.clone()).await;
+    assert_eq!(status, 200, "{held}");
+    assert_held(&held);
+    let (status, spent) = call(&app, "POST", "/auth/code/verify", "x", body).await;
+    assert_eq!(status, 401, "the code is spent: {spent}");
+    let (status, wrong) = call(
+        &app,
+        "POST",
+        "/auth/mfa/verify",
+        "x",
+        finish(&held, "000000"),
+    )
+    .await;
+    assert_eq!(status, 401, "{wrong}");
+    let (status, session) = call(
+        &app,
+        "POST",
+        "/auth/mfa/verify",
+        "x",
+        finish(&held, "abcde-fghij"),
+    )
+    .await;
+    assert_eq!(status, 200, "{session}");
+    assert_eq!(session["userId"], "usr_ana");
+    assert_eq!(session["token"], "dev:usr_ana");
+
+    // A magic link: the same hold.
+    let link = serde_json::json!({ "token": "ml_ana_link" });
+    let (status, held) = call(&app, "POST", "/auth/magic-link/verify", "x", link).await;
+    assert_eq!(status, 200, "{held}");
+    assert_held(&held);
+    let (status, session) = call(
+        &app,
+        "POST",
+        "/auth/mfa/verify",
+        "x",
+        finish(&held, "klmno-pqrst"),
+    )
+    .await;
+    assert_eq!(status, 200, "{session}");
+    assert_eq!(session["userId"], "usr_ana");
+
+    // A user without TOTP gets the session at once, in the shape it always had.
+    let body = serde_json::json!({ "email": "bob@example.com", "code": "111111" });
+    let (status, session) = call(&app, "POST", "/auth/code/verify", "x", body).await;
+    assert_eq!(status, 200, "{session}");
+    assert_eq!(session["totpRequired"], false, "{session}");
+    assert!(
+        session["token"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("dev:")),
+        "{session}"
+    );
+    assert!(
+        session["refreshToken"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("rt_")),
+        "{session}"
+    );
+    assert_eq!(session["expiresIn"], 900);
+
+    // A client that sends the authenticator (or a recovery) code with the sign-in code still
+    // gets the session in one request.
+    let body = serde_json::json!({ "email": "ana@example.com", "code": "654321", "totpCode": "uvwxy-zabcd" });
+    let (status, session) = call(&app, "POST", "/auth/code/verify", "x", body).await;
+    assert_eq!(status, 200, "{session}");
+    assert_eq!(session["token"], "dev:usr_ana", "{session}");
+    assert!(session["pendingToken"].is_null(), "{session}");
+}

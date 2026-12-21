@@ -48,25 +48,45 @@ impl SqlStore {
 /// the receiver, reconnecting (after a second) whenever the connection drops, until the
 /// receiver is dropped. Fails only when the first connection cannot be made.
 pub async fn realtime_listen(database_url: &str) -> Result<mpsc::Receiver<String>, BlokError> {
-    let listener = listen(database_url).await?;
+    listen_on(database_url, REALTIME_CHANNEL).await
+}
+
+/// Listens on `blok_wake` (CLOUD-36): the host's triggers send `runs` when a run falls due and
+/// `queue` when jobs are queued. Same reconnecting behaviour as [`realtime_listen`].
+pub async fn wake_listen(database_url: &str) -> Result<mpsc::Receiver<String>, BlokError> {
+    listen_on(database_url, blok_engine::WAKE_CHANNEL).await
+}
+
+async fn listen_on(
+    database_url: &str,
+    channel: &'static str,
+) -> Result<mpsc::Receiver<String>, BlokError> {
+    let listener = listen(database_url, channel).await?;
     let (tx, rx) = mpsc::channel(1024);
     let url = database_url.to_owned();
-    tokio::spawn(forward(listener, url, tx));
+    tokio::spawn(forward(listener, (url, channel), tx));
     Ok(rx)
 }
 
-async fn listen(database_url: &str) -> Result<sqlx::postgres::PgListener, BlokError> {
+async fn listen(
+    database_url: &str,
+    channel: &str,
+) -> Result<sqlx::postgres::PgListener, BlokError> {
     let mut listener = sqlx::postgres::PgListener::connect(database_url)
         .await
-        .map_err(|e| map_sql_err("realtime_listen", &e))?;
+        .map_err(|e| map_sql_err("listen", &e))?;
     listener
-        .listen(REALTIME_CHANNEL)
+        .listen(channel)
         .await
-        .map_err(|e| map_sql_err("realtime_listen", &e))?;
+        .map_err(|e| map_sql_err("listen", &e))?;
     Ok(listener)
 }
 
-async fn forward(mut listener: sqlx::postgres::PgListener, url: String, tx: mpsc::Sender<String>) {
+async fn forward(
+    mut listener: sqlx::postgres::PgListener,
+    (url, channel): (String, &'static str),
+    tx: mpsc::Sender<String>,
+) {
     loop {
         match listener.recv().await {
             Ok(note) => {
@@ -76,14 +96,19 @@ async fn forward(mut listener: sqlx::postgres::PgListener, url: String, tx: mpsc
             }
             Err(err) => {
                 eprintln!(
-                    "blok: realtime backplane lost its Postgres connection ({err}); reconnecting"
+                    "blok: LISTEN {channel} lost its Postgres connection ({err}); reconnecting"
                 );
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 if tx.is_closed() {
                     return;
                 }
-                if let Ok(fresh) = listen(&url).await {
+                if let Ok(fresh) = listen(&url, channel).await {
                     listener = fresh;
+                    // Wake-ups sent while it was away are lost: one empty one wakes everything.
+                    if channel == blok_engine::WAKE_CHANNEL && tx.send(String::new()).await.is_err()
+                    {
+                        return;
+                    }
                 }
             }
         }

@@ -159,6 +159,37 @@
       "description": "The schema blokctl test --properties generates inputs from, narrower than the contract's input (realistic amounts, a few payees), so most calls reach an output (ADR 0040). A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder.",
       "type": "object"
     },
+    "http": {
+      "description": "Answers of a fake HTTP service blokctl test serves on a loopback port for this file's cases and properties; every {{http}} in the file (connections, setup, inputs, the answers) is its base URL, so a node that calls an outside service reaches an output. A request no entry matches gets 404.",
+      "items": {
+        "additionalProperties": false,
+        "description": "One answer: a request with this method and path gets this status and JSON body.",
+        "properties": {
+          "body": {
+            "description": "The JSON body."
+          },
+          "method": {
+            "description": "GET, POST, ...; any method when absent.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The path, without the query string (/token).",
+            "type": "string"
+          },
+          "status": {
+            "description": "200 when absent.",
+            "maximum": 599,
+            "minimum": 100,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
     "node": {
       "description": "The node under test (domain/name@1); the contract beside the file when absent.",
       "type": "string"

@@ -130,6 +130,18 @@ A `WakeSource` port in `blok-engine` delivers wake-ups:
 
 The worker waits on the wake source or the poll period, whichever comes first.
 
+*As built (CLOUD-36, 2026-12-21):* instead of a port, one process-wide `blok_engine::wakeups()`
+(a `watch` per kind: `runs`, `queue`) that the run claimer and each queue worker select on next
+to the poll period. In process, `Engine::signal`, `queue/enqueue@1` and `DispatchStore::enqueue`
+wake it. Across replicas, host migration 9 adds Postgres-only triggers: `blok_runs` with no holder
+whose `next_at_ms` is within a second (a signal, a suspension already due, a created run) and any
+insert into `blok_dispatch` send `NOTIFY blok_wake`, so every path is covered, including a block
+or the BLOK Cloud control plane inserting jobs in SQL; `serve --workers` on Postgres listens and
+wakes everything once after a reconnect. Child ends are covered by the `blok_runs` trigger once
+child runs exist (CLOUD-33). `BLOK_PUSH_WAKE=0` turns it off. Signal to resume, 40 runs over two
+replicas: p50 118 ms / p99 920 ms polling only, p50 8 ms / p99 14 ms with wake-ups
+([docs/benchmarks/engine-durable.md](../benchmarks/engine-durable.md)).
+
 ### Schema changes are migrations
 
 - `blok_schema_migrations (scope, version, name, applied_at_ms)` records ordered migrations.

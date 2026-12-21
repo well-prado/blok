@@ -36,6 +36,11 @@ A node's own tests, beside its contract: blokctl test calls the node in its lang
 | `cases[].setup[].sql` | string | yes | The statement. |
 | `connections` | map of map of string |  | Fake connections, by the handle the contract's connections names: handle to its fields. |
 | `generate` | object |  | The schema blokctl test --properties generates inputs from, narrower than the contract's input (realistic amounts, a few payees), so most calls reach an output (ADR 0040). A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder. |
+| `http` | array of object |  | Answers of a fake HTTP service blokctl test serves on a loopback port for this file's cases and properties; every {{http}} in the file (connections, setup, inputs, the answers) is its base URL, so a node that calls an outside service reaches an output. A request no entry matches gets 404. |
+| `http[].body` | any |  | The JSON body. |
+| `http[].method` | string |  | GET, POST, ...; any method when absent. |
+| `http[].path` | string | yes | The path, without the query string (/token). |
+| `http[].status` | integer |  | 200 when absent. |
 | `node` | string |  | The node under test (domain/name@1); the contract beside the file when absent. |
 | `now` | string |  | The instant every call takes as now (ctx.now, the standard library's clock), an RFC 3339 time: a node that reads the time gets the same answer every run. |
 | `setup` | array of object |  | Statements run once on the file's fresh database, after the migrations. |
