@@ -14,8 +14,7 @@ use blok_triggers::{PolyLang, PolyglotWorkers, poly_build_dir};
 use crate::commands::engine_loader::{discover_polyglot_handlers, polyglot_failure};
 use crate::project::{BlokProjectConfig, cli_io};
 
-const REMEDIATION: &str =
-    "Fix the handler or install the toolchain named above, then re-run `blokctl build`.";
+const REMEDIATION: &str = "Fix the handler, install the toolchain or run `blokctl deps lock`, as named above, then re-run `blokctl build`.";
 
 /// Builds the worker of every polyglot language with handlers (or only `langs`) and, with `out`,
 /// copies what each worker needs at run time to `<out>/.blok/build/<lang>/`. Fails, naming the

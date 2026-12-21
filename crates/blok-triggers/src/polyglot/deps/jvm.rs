@@ -9,7 +9,7 @@ use std::process::Command;
 
 use sha2::{Digest, Sha256};
 
-use super::{DepsBackend, Wanted, cache_root};
+use super::{DepsBackend, Wanted, cache_root, run_tool};
 use crate::polyglot::{PolyLang, tool};
 
 /// The Java and Kotlin backend: both languages share one lock, `locks/jvm/`.
@@ -23,14 +23,13 @@ pub const JARS_LOCK: &str = "jars.lock";
 /// Where the locked jars are installed, relative to a worker's build directory.
 pub const DEPS_DIR: &str = "deps";
 const POM: &str = "pom.xml";
-const REQUESTED: &str = "requested.txt";
 const RESOLVED: &str = "resolved.txt";
 const DEPENDENCY_PLUGIN: &str = "org.apache.maven.plugins:maven-dependency-plugin:3.8.1";
 /// Overrides the Maven repository jars are fetched from (a mirror or a private repository).
 pub const REPOSITORY_ENV: &str = "BLOK_MAVEN_REPOSITORY";
 const CENTRAL: &str = "https://repo.maven.apache.org/maven2";
 const LOCK_HEADER: &str = "# BLOK jars.lock (ADR 0042), written by `blokctl deps lock`: do not edit.\n\
-     # `requested` lines are the contracts' packages; the others are every jar installed, with its SHA-256.\n";
+     # Every jar installed, with its SHA-256; packages.json beside it lists the contracts' packages.\n";
 
 /// One locked jar: Maven coordinates and the SHA-256 of its bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,7 +80,7 @@ pub fn parse_lock(text: &str) -> Result<Vec<Jar>, String> {
     let mut jars = Vec::new();
     for (n, line) in text.lines().enumerate() {
         let line = line.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with("requested ") {
+        if line.is_empty() || line.starts_with('#') {
             continue;
         }
         let bad = || format!("{JARS_LOCK} line {}: `{line}`", n + 1);
@@ -153,7 +152,6 @@ impl DepsBackend for JvmDeps {
         let mut sorted: Vec<&Wanted> = wanted.iter().collect();
         sorted.sort_by(|a, b| a.name.cmp(&b.name));
         let mut deps = String::new();
-        let mut requested = String::new();
         for w in sorted {
             let (group, artifact) = w
                 .name
@@ -164,7 +162,6 @@ impl DepsBackend for JvmDeps {
                 "    <dependency><groupId>{group}</groupId><artifactId>{artifact}</artifactId><version>{}</version></dependency>",
                 w.version
             );
-            let _ = writeln!(requested, "{}:{}", w.name, w.version);
         }
         let pom = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
@@ -175,35 +172,27 @@ impl DepsBackend for JvmDeps {
         );
         std::fs::create_dir_all(build_dir)
             .map_err(|e| format!("create {}: {e}", build_dir.display()))?;
-        write(&build_dir.join(POM), &pom)?;
-        write(&build_dir.join(REQUESTED), &requested)
+        write(&build_dir.join(POM), &pom)
     }
 
     fn resolve(&self, build_dir: &Path) -> Result<Vec<PathBuf>, String> {
-        let repo = cache_root(PolyLang::Java);
         let resolved = build_dir.join(RESOLVED);
         let _ = std::fs::remove_file(&resolved);
-        let output = Command::new(tool("mvn"))
-            .args(["-B", "-q", &format!("{DEPENDENCY_PLUGIN}:list")])
-            .arg(format!("-DoutputFile={RESOLVED}"))
-            .args(["-DoutputAbsoluteArtifactFilename=true", "-DincludeScope=runtime"])
-            .arg(format!("-Dmaven.repo.local={}", repo.display()))
-            .current_dir(build_dir)
-            .output()
-            .map_err(|e| format!("cannot run `mvn` to lock Java/Kotlin packages: {e}. Install Maven (https://maven.apache.org)"))?;
-        if !output.status.success() {
-            return Err(format!(
-                "`mvn dependency:list` failed:\n{}{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            ));
-        }
+        let goal = format!("{DEPENDENCY_PLUGIN}:list");
+        let output = format!("-DoutputFile={RESOLVED}");
+        let args = [
+            "-B",
+            "-q",
+            goal.as_str(),
+            output.as_str(),
+            "-DoutputAbsoluteArtifactFilename=true",
+            "-DincludeScope=runtime",
+        ];
+        run_tool(PolyLang::Java, build_dir, "mvn", &args)?;
         let listed = std::fs::read_to_string(&resolved)
             .map_err(|e| format!("read {}: {e}", resolved.display()))?;
-        let requested = std::fs::read_to_string(build_dir.join(REQUESTED)).unwrap_or_default();
-        let lock = render_lock(&requested, &resolved_jars(&listed)?);
         let path = build_dir.join(JARS_LOCK);
-        write(&path, &lock)?;
+        write(&path, &render_lock(&resolved_jars(&listed)?))?;
         Ok(vec![path])
     }
 
@@ -225,13 +214,36 @@ impl DepsBackend for JvmDeps {
             format!("-Dmaven.repo.local={}", cache_root.display()),
         )]
     }
+
+    fn latest(&self, name: &str) -> Result<String, String> {
+        let (group, artifact) = name
+            .split_once(':')
+            .ok_or_else(|| format!("`{name}` is not `group:artifact`"))?;
+        let url = format!(
+            "{}/{}/{artifact}/maven-metadata.xml",
+            repository(),
+            group.replace('.', "/")
+        );
+        let output = Command::new(tool("curl"))
+            .args(["-fsSL", "--retry", "3", &url])
+            .output()
+            .map_err(|e| format!("cannot run `curl` to read {url}: {e}"))?;
+        if !output.status.success() {
+            return Err(format!("{name} is not in {}", repository()));
+        }
+        let xml = String::from_utf8_lossy(&output.stdout);
+        let release = xml
+            .split_once("<release>")
+            .and_then(|(_, rest)| rest.split_once("</release>"))
+            .map(|(version, _)| version.trim().to_owned());
+        release
+            .filter(|v| self.check_version(name, v).is_ok())
+            .ok_or_else(|| format!("{url} names no release of {name}: give the version"))
+    }
 }
 
-fn render_lock(requested: &str, jars: &[Jar]) -> String {
+fn render_lock(jars: &[Jar]) -> String {
     let mut out = LOCK_HEADER.to_owned();
-    for line in requested.lines().filter(|l| !l.trim().is_empty()) {
-        let _ = writeln!(out, "requested {}", line.trim());
-    }
     for jar in jars {
         let _ = writeln!(out, "{} {}", jar.coords(), jar.sha256);
     }
@@ -307,8 +319,7 @@ fn fetch(jar: &Jar) -> Result<PathBuf, String> {
     }
     let parent = cached.parent().unwrap_or(&cached);
     std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
-    let repo = std::env::var(REPOSITORY_ENV).unwrap_or_else(|_| CENTRAL.to_owned());
-    let url = format!("{}/{}", repo.trim_end_matches('/'), jar.repo_path());
+    let url = format!("{}/{}", repository(), jar.repo_path());
     let tmp = cached.with_extension(format!("{}.part", std::process::id()));
     let output = Command::new(tool("curl"))
         .args(["-fsSL", "--retry", "3", "-o"])
@@ -334,6 +345,15 @@ fn fetch(jar: &Jar) -> Result<PathBuf, String> {
     }
     std::fs::rename(&tmp, &cached).map_err(|e| format!("cache {}: {e}", cached.display()))?;
     Ok(cached)
+}
+
+/// The Maven repository jars come from: [`REPOSITORY_ENV`], else Maven Central.
+fn repository() -> String {
+    let repo = std::env::var(REPOSITORY_ENV)
+        .ok()
+        .filter(|r| !r.is_empty())
+        .unwrap_or_else(|| CENTRAL.to_owned());
+    repo.trim_end_matches('/').to_owned()
 }
 
 fn sha256_file(path: &Path) -> Result<String, String> {
@@ -379,11 +399,7 @@ mod tests {
             classifier: None,
             sha256: "a".repeat(64),
         };
-        let text = render_lock(
-            "org.apache.commons:commons-lang3:3.17.0\n",
-            std::slice::from_ref(&jar),
-        );
-        assert!(text.contains("requested org.apache.commons:commons-lang3:3.17.0\n"));
+        let text = render_lock(std::slice::from_ref(&jar));
         assert_eq!(parse_lock(&text).unwrap(), vec![jar.clone()]);
         assert_eq!(
             jar.repo_path(),

@@ -1,0 +1,35 @@
+{
+  "id": "auth/magic-link@1",
+  "description": "Magic link, step one: makes a random single-use token for an e-mail (stored only as its SHA-256, 15 minutes by default) and answers it in `token` for the workflow to put in a link and deliver; never return it to the caller. Says nothing about whether the e-mail has an account. Rate limit the route (limit/check@1 per e-mail and per IP).",
+  "input": {
+    "type": "object",
+    "properties": {
+      "email": { "type": "string", "format": "email" },
+      "ttlSeconds": { "type": "integer", "minimum": 60, "maximum": 86400, "default": 900 }
+    },
+    "required": ["email"],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "email": { "type": "string", "description": "The e-mail, lower-cased: where to deliver the link." },
+      "token": { "type": "string", "description": "The link's token (ml_...). Never store it or answer it to the caller." },
+      "expiresAt": { "type": "integer", "description": "Unix seconds." },
+      "expiresIn": { "type": "integer" }
+    },
+    "required": ["email", "token", "expiresAt", "expiresIn"],
+    "additionalProperties": false
+  },
+  "errors": ["invalid_input"],
+  "effects": ["db"],
+  "uses": { "modules": ["auth/lib@1"] },
+  "reuse": {
+    "checked": ["url/sign@1", "crypto/random@1", "crypto/hash@1", "db/write@1"],
+    "why": "Owns blok_auth_magic_links: a stored nonce makes the link single use, which a url/sign@1 signature alone cannot, and needs no extra key connection."
+  },
+  "properties": [
+    { "name": "the link works for the time asked", "when": "input.ttlSeconds != null", "holds": "output.expiresIn == input.ttlSeconds" },
+    { "name": "fifteen minutes by default", "when": "input.ttlSeconds == null", "holds": "output.expiresIn == 900 && contains(output.token, \"ml_\")" }
+  ]
+}

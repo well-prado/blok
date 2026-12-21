@@ -183,22 +183,72 @@ without relocking fails `blokctl check`.
 3. Should `blokctl check` refuse packages whose license is not on an allow-list (as `cargo-deny`
    does for BLOK itself), or only report them in `doctor`?
 
+## Implementation notes: shared core (BLOK-156)
+
+- `crates/blok-triggers/src/polyglot/deps/mod.rs` holds the `DepsBackend` trait each language
+  implements and `backend(lang)`, its registry. `uses_of` reads `uses.packages` from the contract
+  beside each handler (so a build sees a contract edit), `wanted` merges them per language and
+  refuses one package at two versions, naming both nodes.
+- `locks/<slug>/` holds the tool's own lock files plus `packages.json`, the packages that lock was
+  resolved for. A lock is fresh when `packages.json` equals the contracts' packages and every lock
+  file is there (Java and Kotlin share `locks/jvm/`, so for them a superset is fresh).
+  `blokctl check` reports any other state, and a leftover `locks/<slug>/` with no packages.
+- `blokctl deps lock` resolves in `.blok/deps/<slug>/`, never in the build directory a running
+  worker uses. `Job::ensure` (compiled languages) asks `deps::Plan::for_build` first: no packages,
+  no change; otherwise the stale-lock check (relock under `blokctl dev`, `deps_not_locked`
+  elsewhere), the lock digest mixed into the build fingerprint, then after writing the tree:
+  `write_manifest`, the lock files copied over it (the lock wins), `install_frozen`, and every
+  build step run with the backend's `cache_env`. A language with no build step calls
+  `Plan::for_build`/`apply` itself.
+- Dev hot reload: a language's generation also keeps the contracts' `uses.packages`, so a contract
+  edit that changes them rebuilds (and relocks) that language only.
+- `deploy init`: each compiled language's build stage runs `ENV BLOK_DEPS_CACHE=/root/.cache/blok/deps`,
+  `COPY blok.json locks* /app/locks/` (always valid; `blok.json` is removed again) and, when
+  `locks/<slug>/` exists, the backend's `docker_install`, all before `COPY . .`.
+- `blokctl deps add` without a version asks the backend's `latest` (a default trait method that
+  answers "give the version" until a language implements it).
+- `scripts/deploy-image-e2e`: `handlers/<lang>.packages.json` goes into that node's
+  `uses.packages`, the script runs `blokctl deps lock`, and `handlers/<lang>.expect` is the
+  `package` value the route must answer.
+
+## Implementation notes: Go
+
+- Names are module paths (a dot in the first element), versions exact (`1.6.0` or `v1.6.0`).
+- The generated `go.mod` requires each module at its version; `deps lock` writes the whole Go
+  worker tree, runs `go mod tidy` and refuses a module the handlers import that no contract
+  declares. The lock is the tidied `go.mod` and `go.sum`; builds run `go mod download` and then
+  `go build` (read-only module mode), with `GOMODCACHE=~/.cache/blok/deps/go`.
+
+## Implementation notes: Rust
+
+- Names are crate names; the version is a Cargo requirement, optionally followed by
+  `features=a,b`. `serde` and `serde_json` are always there for the shim; declaring them adds
+  features or changes the requirement.
+- The lock is the generated `Cargo.toml` and `Cargo.lock` (`cargo generate-lockfile`); builds run
+  `cargo fetch --locked`, with `CARGO_HOME=~/.cache/blok/deps/rust` (a registry configured in
+  `~/.cargo/config.toml` is not read there; set it in the cache's own `config.toml`).
+
 ## Implementation notes: Java and Kotlin (BLOK-159)
 
-- One backend (`polyglot/deps/jvm.rs`) serves both languages; their packages merge into one
-  `locks/jvm/jars.lock`, so two nodes asking for different versions of one artifact fail whatever
-  their language.
+- One backend (`polyglot/deps/jvm.rs`) serves both languages and one lock, `locks/jvm/`.
+  `deps::wanted` checks versions per lock folder, so a Java and a Kotlin node asking for different
+  versions of one artifact fail; `blokctl deps lock` resolves both languages' packages together.
+  A relock from one language's build under `blokctl dev` keeps the other language's locked packages
+  (it cannot see that language's contracts); `blokctl deps lock` drops the ones no contract declares.
 - Locking runs `maven-dependency-plugin:3.8.1:list` (pinned) on the generated `pom.xml` with
-  `-Dmaven.repo.local=~/.cache/blok/deps/jvm`, keeps the compile and runtime jars, and writes one
-  `group:artifact:version[:classifier] <sha256>` line per jar after `requested <name>:<version>`
-  lines (the contracts' entries, for the check that contracts and lock agree).
+  `MAVEN_OPTS=-Dmaven.repo.local=~/.cache/blok/deps/jvm`, keeps the compile and runtime jars, and
+  writes `jars.lock`, one `group:artifact:version[:classifier] <sha256>` line per jar, beside the
+  core's `packages.json`.
 - Installing reads only the lock: each jar comes from the cache (Maven layout) or from
   `<BLOK_MAVEN_REPOSITORY or https://repo.maven.apache.org/maven2>/<group path>/<artifact>/<version>/`
   with `curl`, is checked against its SHA-256 (a mismatch fails the build),
-  and is copied into the build generation's `deps/` as `<group>_<artifact>-<version>.jar`. The lock
-  is part of the generation's fingerprint, so a relock gives a new generation and an unchanged one
-  is offline.
+  and is copied into the build generation's `deps/` as `<group>_<artifact>-<version>.jar`
+  (`install_frozen`, run by `Job::ensure`). `generation_dir` does not see the lock digest, so the
+  JVM build puts `jars.lock` in its tree: a relock gives a new generation and an unchanged one is
+  offline.
 - `javac` and `kotlinc` get `-cp deps/...`; the worker's classpath is its classes (and the Kotlin
   `handlers.jar`) then the jars. `deps/` is one of the run-time files, so `blokctl build --out` and
   the image copy it.
-- `docker_install()` is empty: the build stage's `blokctl build` fetches the locked jars itself.
+- `docker_install()` is empty and `deploy init` then writes no packages layer: the build stage's
+  `blokctl build` fetches the locked jars itself.
+- `latest` reads `<release>` from the artifact's `maven-metadata.xml` in the same repository.

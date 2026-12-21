@@ -38,6 +38,7 @@ use crate::commands::catalog::{
 use crate::commands::client::cmd_add_spa;
 use crate::commands::cloud::{CloudDeployOptions, Tier, cmd_cloud_deploy, cmd_cloud_logs};
 use crate::commands::deploy::cmd_deploy_init;
+use crate::commands::deps::{cmd_deps_add, cmd_deps_lock, cmd_deps_ls};
 use crate::commands::dev::{DevOptions, ServeOptions, cmd_dev, cmd_serve};
 use crate::commands::migrate::{cmd_migrate_new, cmd_migrate_status, cmd_migrate_up};
 use crate::commands::monitor::{MonitorOptions, cmd_monitor};
@@ -54,7 +55,7 @@ use crate::commands::runtime::{
 use crate::commands::scaffold::{cmd_new_node, cmd_new_workflow};
 use crate::commands::upgrade::{UpgradeOptions, cmd_upgrade};
 use crate::commands::workflow::{
-    cmd_add_block, cmd_blocks_list, cmd_check, cmd_connection_add, cmd_connection_list,
+    cmd_add_block_with, cmd_blocks_list, cmd_check, cmd_connection_add, cmd_connection_list,
     cmd_connection_remove, cmd_install, cmd_openapi, cmd_publish, cmd_remove_block, cmd_run,
     cmd_upgrade_block,
 };
@@ -220,6 +221,27 @@ pub enum Command {
         /// How many inputs each node's properties are checked on (`--properties`).
         #[arg(long, default_value_t = 200)]
         cases: u32,
+        /// A Postgres server (`postgres://user@host/db`) to run the benches on: each test file and
+        /// property check gets a fresh database there, migrated, and dropped afterwards (the login
+        /// needs CREATEDB). Defaults to `BLOK_TEST_DATABASE_URL`, else a fresh SQLite file each.
+        #[arg(long)]
+        db: Option<String>,
+    },
+    /// Check every proved node (contract "proof", ADR 0043): run its prover on its spec in a fresh
+    /// folder, accept only theorems resting on the prover's own axioms, check its properties on
+    /// the handler, and write the receipt to blok.lock.
+    Prove {
+        /// Only nodes whose id contains one of these (all proved nodes when none).
+        filters: Vec<String>,
+        /// Accept a spec or a theorem list that changed since the receipt (review the change first:
+        /// a weaker claim proves less).
+        #[arg(long)]
+        update: bool,
+        /// A Postgres server (`postgres://user@host/db`) to run the benches on: each test file and
+        /// property check gets a fresh database there, migrated, and dropped afterwards (the login
+        /// needs CREATEDB). Defaults to `BLOK_TEST_DATABASE_URL`, else a fresh SQLite file each.
+        #[arg(long)]
+        db: Option<String>,
     },
     /// Execute a node or workflow locally after verifying host runtime readiness.
     Run {
@@ -299,6 +321,12 @@ pub enum Command {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Third-party packages of Go and Rust handlers (more languages as they land; ADR 0042): a
+    /// node lists them in its contract's `uses.packages`, the locks live in `locks/<lang>/`.
+    Deps {
+        #[command(subcommand)]
+        action: DepsAction,
+    },
     /// Generate serverless scale-to-zero deployment files (`keda`, `cloudrun`, `fly`, `aws-lambda`).
     Deploy {
         #[command(subcommand)]
@@ -367,6 +395,27 @@ impl From<UpgradeArgs> for UpgradeOptions {
             catalog: a.catalog,
         }
     }
+}
+
+/// `blokctl deps` actions.
+#[derive(Debug, Subcommand)]
+pub enum DepsAction {
+    /// Add `<package>[@version]` to a node's `uses.packages` (newest version when none is given)
+    /// and lock its language.
+    Add {
+        /// The node's id (`orders/charge@1`).
+        node: String,
+        /// The package with the ecosystem's own name: `github.com/google/uuid@1.6.0`, `uuid@1.11`.
+        package: String,
+    },
+    /// Resolve every language's packages with its own tool and write `locks/<lang>/`.
+    Lock {
+        /// Only these languages (`go`, `rust`, ...; comma-separated).
+        #[arg(long = "lang", value_delimiter = ',')]
+        langs: Vec<String>,
+    },
+    /// List the packages per language, the nodes that use them and whether the lock is current.
+    Ls,
 }
 
 #[derive(Debug, Subcommand)]
@@ -657,6 +706,9 @@ pub enum BlockAddTarget {
         name: String,
         #[arg(long = "db", default_value = "memory")]
         adapter: String,
+        /// Optional parts of the block, e.g. `--with code,magic-link,api-keys,totp` for @blok/auth.
+        #[arg(long = "with", value_delimiter = ',')]
+        with: Vec<String>,
         #[arg(long)]
         force: bool,
     },
@@ -740,6 +792,23 @@ fn dispatch_doctor(
     }
 }
 
+/// `build` and `deps`: the polyglot workers and their packages (ADR 0042).
+async fn dispatch_build(dir: &Path, command: Command) -> Result<String, BlokError> {
+    match command {
+        Command::Build { langs, out } => cmd_build(dir, &langs, out.as_deref()).await,
+        Command::Deps {
+            action: DepsAction::Add { node, package },
+        } => cmd_deps_add(dir, &node, &package).await,
+        Command::Deps {
+            action: DepsAction::Lock { langs },
+        } => cmd_deps_lock(dir, &langs).await,
+        Command::Deps {
+            action: DepsAction::Ls,
+        } => cmd_deps_ls(dir),
+        _ => Err(BlokError::unexpected("not a build command", "cli")),
+    }
+}
+
 /// Executes a parsed `Cli` command against `project_dir` and an injected `HostBinaryProbe`.
 pub async fn execute_cli(
     cli: Cli,
@@ -769,12 +838,14 @@ pub async fn execute_cli(
             dispatch_ejectable(dir, cli.command).await
         }
         Command::Connection { action } => dispatch_connection(dir, action),
-        Command::Test { .. } | Command::Run { .. } => dispatch_run(dir, cli.command, probe).await,
+        Command::Test { .. } | Command::Run { .. } | Command::Prove { .. } => {
+            dispatch_run(dir, cli.command, probe).await
+        }
         Command::Dev { .. } | Command::Serve { .. } => {
             dispatch_server(dir, cli.command, probe).await
         }
         Command::Migrate { action } => dispatch_migrate(dir, action).await,
-        Command::Build { langs, out } => cmd_build(dir, &langs, out.as_deref()).await,
+        Command::Build { .. } | Command::Deps { .. } => dispatch_build(dir, cli.command).await,
         Command::Deploy {
             action:
                 DeployAction::Init {
@@ -939,9 +1010,10 @@ fn dispatch_block_cmd(dir: &Path, command: Command) -> Result<String, BlokError>
                 BlockAddTarget::Block {
                     name,
                     adapter,
+                    with,
                     force,
                 },
-        } => cmd_add_block(dir, &name, &adapter, force),
+        } => cmd_add_block_with(dir, &name, &adapter, &with, force),
         Command::Add {
             target: BlockAddTarget::Connector { spec, from, force },
         } => cmd_add_connector(dir, &spec, from.as_deref(), force),
@@ -1084,6 +1156,12 @@ async fn dispatch_registry(dir: &Path, command: Command) -> Result<String, BlokE
 }
 
 /// `blokctl test` and `blokctl run`: call the project's nodes and workflows locally.
+/// `--db`, else `BLOK_TEST_DATABASE_URL`: the Postgres server test benches run on.
+fn test_database(flag: Option<String>) -> Option<String> {
+    flag.or_else(|| std::env::var("BLOK_TEST_DATABASE_URL").ok())
+        .filter(|url| !url.trim().is_empty())
+}
+
 async fn dispatch_run(
     dir: &Path,
     command: Command,
@@ -1103,11 +1181,17 @@ async fn dispatch_run(
             properties,
             seed,
             cases,
+            db,
         } => {
             let run = properties.then_some(PropertyRun { seed, cases });
-            cmd_test(dir, &filters, json, run).await
+            cmd_test(dir, &filters, json, run, test_database(db).as_deref()).await
         }
         Command::Run { id, input, run_id } => cmd_run(dir, &id, &input, run_id, probe).await,
+        Command::Prove {
+            filters,
+            update,
+            db,
+        } => commands::prove::cmd_prove(dir, &filters, update, test_database(db).as_deref()).await,
         _ => Err(BlokError::unexpected("not a run command", "cli")),
     }
 }

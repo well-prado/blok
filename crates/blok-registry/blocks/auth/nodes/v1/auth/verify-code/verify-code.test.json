@@ -1,0 +1,133 @@
+{
+  "node": "auth/verify-code@1",
+  "generate": {
+    "description": "Property inputs: the seeded live codes (any e-mail case; each works once), the expired one, another e-mail and something that is not a code. No wrong six-digit code, which would spend the live code's attempts before the right one comes.",
+    "type": "object", "additionalProperties": false, "required": ["email", "code"],
+    "properties": {
+      "email": { "enum": ["ana@example.com", "Ana@Example.com", "prop1@example.com", "prop2@example.com", "prop3@example.com", "prop4@example.com", "prop5@example.com", "prop6@example.com", "bob@example.com", "cara@example.com"] },
+      "code": { "enum": ["123456", "12ab"] }
+    }
+  },
+  "setup": [
+    { "sql": "INSERT INTO blok_auth_codes (id, email, code_hash, attempts, max_attempts, expires_at, created_at) VALUES ('lc_prop1', 'prop1@example.com', '541ada862e8cd5a519317c8bbc3ea5f349ab03b3cb605465d37ac58263863dfe', 0, 3, 4102444800, 1), ('lc_prop2', 'prop2@example.com', '71612201f7e60c572ce2a80abada643b755c5edc798ded4810d2f45dd43737f5', 0, 3, 4102444800, 1), ('lc_prop3', 'prop3@example.com', 'c825874e4096daf08272c20dc781eee7d0159ea1ad05bff55dbdde972a836ccf', 0, 3, 4102444800, 1), ('lc_prop4', 'prop4@example.com', 'b487ddf2ac12ba2e7ee336a1e7cc9a9dfcd3b705eb5896e9179b00bc0ca556fa', 0, 3, 4102444800, 1), ('lc_prop5', 'prop5@example.com', 'c5cb222ac29d0fc6a8fc071c9bdc6c0238017cf59cdc696be1fe2eac071c751c', 0, 3, 4102444800, 1), ('lc_prop6', 'prop6@example.com', 'a4ec313d90688eec61ca15bdd9af88ab8fe0e25574f0c0ba408e4fa1b9d632b4', 0, 3, 4102444800, 1)" },
+    {
+      "sql": "INSERT INTO blok_auth_codes (id, email, code_hash, attempts, max_attempts, expires_at, created_at) VALUES ('lc_1', 'ana@example.com', 'dcb1fd17d23d5df3dc155a03ffc5ee971014ad8ad16c829755db4f15a62d2a5d', 0, 3, 4102444800, 1)"
+    },
+    {
+      "sql": "INSERT INTO blok_auth_codes (id, email, code_hash, attempts, max_attempts, expires_at, created_at) VALUES ('lc_old', 'bob@example.com', 'x', 0, 3, 1, 1)"
+    }
+  ],
+  "cases": [
+    {
+      "name": "a wrong code answers invalid_code and spends an attempt",
+      "input": {
+        "email": "ana@example.com",
+        "code": "654321"
+      },
+      "expect": {
+        "error": "invalid_code",
+        "sql": [
+          {
+            "sql": "SELECT attempts, used_at FROM blok_auth_codes WHERE id = 'lc_1'",
+            "rows": [
+              {
+                "attempts": 1,
+                "used_at": null
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a code of another e-mail answers invalid_code",
+      "input": {
+        "email": "cara@example.com",
+        "code": "123456"
+      },
+      "expect": {
+        "error": "invalid_code"
+      }
+    },
+    {
+      "name": "an expired code answers invalid_code",
+      "input": {
+        "email": "bob@example.com",
+        "code": "123456"
+      },
+      "expect": {
+        "error": "invalid_code"
+      }
+    },
+    {
+      "name": "something that is not a code answers invalid_code without spending an attempt",
+      "input": {
+        "email": "ana@example.com",
+        "code": "12ab"
+      },
+      "expect": {
+        "error": "invalid_code",
+        "sql": [
+          {
+            "sql": "SELECT attempts, used_at FROM blok_auth_codes WHERE id = 'lc_1'",
+            "rows": [
+              {
+                "attempts": 1,
+                "used_at": null
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "the right code verifies the e-mail and is spent",
+      "input": {
+        "email": "Ana@Example.com",
+        "code": "123456"
+      },
+      "expect": {
+        "output": {
+          "email": "ana@example.com",
+          "challengeId": "lc_1"
+        },
+        "sql": [
+          {
+            "sql": "SELECT attempts, used_at IS NOT NULL AS spent FROM blok_auth_codes WHERE id = 'lc_1'",
+            "rows": [
+              {
+                "attempts": 2,
+                "spent": 1
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "the same code again answers invalid_code",
+      "input": {
+        "email": "ana@example.com",
+        "code": "123456"
+      },
+      "expect": {
+        "error": "invalid_code"
+      }
+    },
+    {
+      "name": "after maxAttempts even the right code is refused",
+      "input": {
+        "email": "dani@example.com",
+        "code": "123456"
+      },
+      "setup": [
+        {
+          "sql": "INSERT INTO blok_auth_codes (id, email, code_hash, attempts, max_attempts, expires_at, created_at) VALUES ('lc_2', 'dani@example.com', '7e79310018cbb68ebd4d734c574519f06a5317210d171aa154e8c8884f993e72', 3, 3, 4102444800, 1)"
+        }
+      ],
+      "expect": {
+        "error": "invalid_code"
+      }
+    }
+  ]
+}

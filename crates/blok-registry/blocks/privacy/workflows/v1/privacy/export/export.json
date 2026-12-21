@@ -1,0 +1,35 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "PrivacyExport",
+  "description": "Exports every row the app's privacy map ties to the signed-in user as one JSON document (data access and portability), and records the export in the audit trail by the user's SHA-256 (@blok/privacy; needs @blok/audit). Apps whose map matches by e-mail pass identifiers.email from their user table.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/privacy/export",
+      "auth": { "mode": "required" },
+      "rateLimit": { "limit": 5, "per": "1h" },
+      "errors": { "invalid_input": 400, "map_invalid": 500, "missing_identifier": 500, "append_conflict": 409 }
+    }
+  },
+  "steps": [
+    {
+      "name": "exported",
+      "node": "privacy/export@1",
+      "inputs": { "subject": "${auth.subject}" }
+    },
+    {
+      "name": "audited",
+      "node": "audit/append@1",
+      "inputs": {
+        "stream": "privacy",
+        "actor": "${exported.subjectHash}",
+        "action": "privacy.exported",
+        "entityType": "privacy.subject",
+        "entityId": "${exported.subjectHash}",
+        "meta": { "rows": "${exported.total}", "by": "self" }
+      }
+    }
+  ],
+  "result": "${exported}"
+}

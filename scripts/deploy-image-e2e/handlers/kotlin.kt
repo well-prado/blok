@@ -7,6 +7,6 @@ fun execute(input: Map<String, Any?>, ctx: Map<String, Any?>): Any? {
     val res = sql.apply("SELECT CAST(\$1 AS TEXT) AS lang, version() AS db", listOf(input["lang"])) as Map<String, Any?>
     @Suppress("UNCHECKED_CAST")
     val row = (res["rows"] as List<Map<String, Any?>>)[0]
-    // commons-lang3 comes from locks/jvm/jars.lock (ADR 0042).
-    return mapOf("lang" to StringUtils.lowerCase(row["lang"] as String), "db" to row["db"])
+    // A third-party package from locks/jvm (ADR 0042).
+    return mapOf("lang" to row["lang"], "db" to row["db"], "package" to StringUtils.capitalize("blok"))
 }

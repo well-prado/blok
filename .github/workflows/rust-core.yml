@@ -86,7 +86,19 @@ jobs:
       - name: Live PostgreSQL 16 Conformance & Crash-Replay
         env:
           BLOK_TEST_POSTGRES_URL: postgres://blok:blok_ci_password@127.0.0.1:5432/blok_test
-        run: cargo test -p blok-store-sql --test sql_conformance -- --nocapture
+        run: |
+          cargo test -p blok-store-sql --test sql_conformance -- --nocapture
+          cargo test -p blok-cli --test node_test_postgres_e2e -- --nocapture
+
+      - name: Proved nodes with Lean 4 (ADR 0043)
+        env:
+          BLOK_PROVE_REQUIRE: "1"
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain leanprover/lean4:v4.37.1
+          export PATH="$HOME/.elan/bin:$PATH"
+          lean --version
+          cargo test -p blok-cli --test node_prove_e2e -- --nocapture
 
   polyglot-e2e:
     # Builds and runs a handler in each of the 13 languages on its persistent worker. With
@@ -144,7 +156,7 @@ jobs:
           node --version; bun --version; python3 --version
           ruby --version; php --version; elixir --version
           go version; cargo --version; swift --version
-          java -version; javac -version; kotlinc -version; mvn -version
+          java -version; javac -version; kotlinc -version
           dotnet --version; dart --version
 
       - name: Node.js, Bun and Python 3 workers
@@ -153,8 +165,8 @@ jobs:
       - name: Ruby, PHP, Elixir, Go, Rust, Swift, Java, Kotlin, C# and Dart workers
         run: cargo test -p blok-triggers --test polyglot_e2e -- --nocapture --test-threads=2
 
-      - name: Java and Kotlin packages from locks/jvm/jars.lock (ADR 0042; Maven is preinstalled)
-        run: cargo test -p blok-triggers --test polyglot_deps_jvm -- --nocapture
+      - name: Third-party packages per language (ADR 0042, every polyglot_deps_<lang> test)
+        run: cargo test -p blok-triggers --test 'polyglot_deps_*' -- --nocapture --test-threads=2
 
       - name: Worker faults (kill, hang, crash) on Node.js, Bun, Python, Go and Rust
         run: cargo test -p blok-triggers --lib worker_faults -- --nocapture

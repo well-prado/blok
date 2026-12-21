@@ -1,0 +1,148 @@
+{
+  "node": "audit/append@1",
+  "cases": [
+    {
+      "name": "the first event of a stream is seq 1 and links to the genesis hash",
+      "input": {
+        "actor": "usr_1",
+        "action": "order.created",
+        "entityType": "order",
+        "entityId": "ord_1",
+        "after": {
+          "status": "new",
+          "total": 1000
+        }
+      },
+      "expect": {
+        "output": {
+          "stream": "default",
+          "seq": 1,
+          "prevHash": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "sql": [
+          {
+            "sql": "SELECT stream, seq, actor, action, entity_id, before_json, after_json, prev_hash FROM blok_audit_events",
+            "rows": [
+              {
+                "stream": "default",
+                "seq": 1,
+                "actor": "usr_1",
+                "action": "order.created",
+                "entity_id": "ord_1",
+                "before_json": null,
+                "after_json": "{\"status\":\"new\",\"total\":1000}",
+                "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "the next event takes the next seq and links to the head",
+      "input": {
+        "actor": "usr_2",
+        "action": "order.paid",
+        "entityType": "order",
+        "entityId": "ord_1",
+        "before": {
+          "total": 1000,
+          "status": "new"
+        },
+        "after": {
+          "status": "paid",
+          "total": 1000
+        },
+        "meta": {
+          "ip": "203.0.113.7"
+        }
+      },
+      "expect": {
+        "output": {
+          "stream": "default",
+          "seq": 2
+        },
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_audit_events e JOIN blok_audit_events p ON p.stream = e.stream AND p.seq = e.seq - 1 WHERE e.seq = 2 AND e.prev_hash = p.hash",
+            "rows": [
+              {
+                "n": 1
+              }
+            ]
+          },
+          {
+            "sql": "SELECT before_json FROM blok_audit_events WHERE seq = 2",
+            "rows": [
+              {
+                "before_json": "{\"status\":\"new\",\"total\":1000}"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "another stream has its own sequence",
+      "input": {
+        "stream": "tenant_7",
+        "actor": "system",
+        "action": "plan.changed"
+      },
+      "expect": {
+        "output": {
+          "stream": "tenant_7",
+          "seq": 1,
+          "prevHash": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      }
+    },
+    {
+      "name": "a blank actor is invalid_input and writes nothing",
+      "input": {
+        "actor": "   ",
+        "action": "order.paid"
+      },
+      "expect": {
+        "error": "invalid_input",
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_audit_events",
+            "rows": [
+              {
+                "n": 3
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "an append that loses its seq to another is append_conflict and writes nothing",
+      "setup": [
+        {
+          "sql": "CREATE TRIGGER blok_audit_test_race BEFORE INSERT ON blok_audit_events WHEN NEW.stream = 'race' AND NEW.actor <> 'racer' BEGIN INSERT INTO blok_audit_events (id, stream, seq, actor, action, at, prev_hash, hash) VALUES ('racer-' || NEW.seq, NEW.stream, NEW.seq, 'racer', 'x', NEW.at, NEW.prev_hash, 'h'); END",
+          "params": []
+        }
+      ],
+      "input": {
+        "stream": "race",
+        "actor": "usr_1",
+        "action": "order.paid"
+      },
+      "expect": {
+        "error": "append_conflict",
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_audit_events WHERE stream = 'race'",
+            "rows": [
+              {
+                "n": 0
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

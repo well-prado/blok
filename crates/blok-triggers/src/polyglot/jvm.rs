@@ -9,8 +9,9 @@ use std::path::Path;
 use blok_domain::BlokError;
 
 use super::build::{self, Job, Step, Tree, path_str, read_handler};
-use super::deps::jvm::{self as jvm_deps, DEPS_DIR, JARS_LOCK, Jar};
-use super::{PolyHandler, PolyLang, deps, set_package, tool, types};
+use super::deps::Plan;
+use super::deps::jvm::{self as jvm_deps, JARS_LOCK, Jar};
+use super::{PolyHandler, PolyLang, set_package, tool, types};
 use crate::local_worker::WorkerLaunch;
 
 const JVM_WORKER: &str = include_str!("shims/BlokWorker.java");
@@ -32,7 +33,7 @@ pub(super) async fn java(
     let lang = PolyLang::Java;
     let mut tree = Tree::default();
     let mut registry = String::new();
-    let jars = locked_jars(lang, build_dir, &mut tree)?;
+    let jars = locked_jars(lang, build_dir, handlers, &mut tree).await?;
     let mut javac_args = compile_classpath(&jars);
     javac_args.extend(
         [
@@ -63,7 +64,6 @@ pub(super) async fn java(
         clean: &["src", "classes"],
         artifact: gen_dir.join("classes/BlokWorker.class"),
     };
-    install_jars(lang, &gen_dir, &jars).await?;
     let steps = [Step::new(tool("javac"), javac_args)];
     job.ensure(&tree, handlers, &steps).await?;
     build::prune_generations(build_dir, &gen_dir);
@@ -121,7 +121,7 @@ pub(super) async fn kotlin(
     let lang = PolyLang::Kotlin;
     let mut tree = Tree::default();
     let mut registry = String::new();
-    let jars = locked_jars(lang, build_dir, &mut tree)?;
+    let jars = locked_jars(lang, build_dir, handlers, &mut tree).await?;
     for (i, handler) in handlers.iter().enumerate() {
         let source = read_handler(handler)?;
         if let Some(types) = types::for_build(handler, &source) {
@@ -145,7 +145,6 @@ pub(super) async fn kotlin(
         clean: &["src", "classes"],
         artifact: gen_dir.join("classes/BlokWorker.class"),
     };
-    install_jars(lang, &gen_dir, &jars).await?;
     // The `blok` sources are read for the handlers' references; javac compiles them.
     let mut kotlinc_args = compile_classpath(&jars);
     kotlinc_args.extend(
@@ -182,16 +181,26 @@ pub(super) async fn kotlin(
     jvm_launch(&job, &own, &jars)
 }
 
-/// The jars of the project's `locks/jvm/jars.lock` (ADR 0042), empty when it locks none. The
-/// lock enters the build tree, so its bytes are part of the build fingerprint.
-fn locked_jars(lang: PolyLang, build_dir: &Path, tree: &mut Tree) -> Result<Vec<Jar>, BlokError> {
-    // `build_dir` is `<project>/.blok/build/<slug>`.
-    let Some(project) = build_dir.ancestors().nth(3) else {
+/// The jars of the project's `locks/jvm/jars.lock` (ADR 0042), empty when the handlers declare no
+/// packages. The lock enters the tree, so a relock gives a new generation; `Job::ensure` installs
+/// the jars into its `deps/` (`deps::Plan::apply`).
+async fn locked_jars(
+    lang: PolyLang,
+    build_dir: &Path,
+    handlers: &[&PolyHandler],
+    tree: &mut Tree,
+) -> Result<Vec<Jar>, BlokError> {
+    let Some(plan) = Plan::for_build(lang, build_dir, handlers).await? else {
         return Ok(Vec::new());
     };
-    let Ok(text) = std::fs::read_to_string(deps::locks_dir(project, lang).join(JARS_LOCK)) else {
-        return Ok(Vec::new());
-    };
+    let path = plan.locks().join(JARS_LOCK);
+    let text = std::fs::read_to_string(&path).map_err(|e| {
+        build::error(
+            lang,
+            "deps_not_locked",
+            format!("read {}: {e}", path.display()),
+        )
+    })?;
     let jars = jvm_deps::parse_lock(&text)
         .map_err(|e| build::error(lang, "node_build_failed", format!("locks/jvm/{e}")))?;
     tree.file(JARS_LOCK, text);
@@ -204,35 +213,6 @@ fn compile_classpath(jars: &[Jar]) -> Vec<String> {
         return Vec::new();
     }
     vec!["-cp".to_owned(), jvm_deps::classpath(jars).join(":")]
-}
-
-/// Puts the locked jars in `<gen_dir>/deps/`, fetching only when one is missing (a generation is
-/// keyed by the lock, and each jar is checked against its SHA-256 before it lands there).
-async fn install_jars(lang: PolyLang, gen_dir: &Path, jars: &[Jar]) -> Result<(), BlokError> {
-    let deps_dir = gen_dir.join(DEPS_DIR);
-    if jars
-        .iter()
-        .all(|jar| deps_dir.join(jar.file_name()).is_file())
-    {
-        return std::fs::create_dir_all(&deps_dir).map_err(|e| {
-            build::error(
-                lang,
-                "node_build_failed",
-                format!("create {}: {e}", deps_dir.display()),
-            )
-        });
-    }
-    let (dir, list) = (gen_dir.to_path_buf(), jars.to_vec());
-    tokio::task::spawn_blocking(move || jvm_deps::install_jars(&dir, &list))
-        .await
-        .map_err(|e| build::error(lang, "node_build_failed", e.to_string()))?
-        .map_err(|e| {
-            build::error(
-                lang,
-                "node_build_failed",
-                format!("Installing the jars of locks/jvm/{JARS_LOCK} failed: {e}"),
-            )
-        })
 }
 
 /// The bootstrap, the `blok` package and the registry, the same for Java and Kotlin.

@@ -73,6 +73,12 @@ pub(crate) fn answer(
         }
         http.insert("redirect".to_owned(), Value::String(to));
     }
+    if let Some(encrypt) = response.encrypt_history {
+        http.insert("encryptHistory".to_owned(), Value::Bool(encrypt));
+    }
+    if response.clear_history {
+        http.insert("clearHistory".to_owned(), Value::Bool(true));
+    }
     let location = match &response.location {
         Some(template) => rendered(template, scope, wf_id, "location")?,
         None => None,

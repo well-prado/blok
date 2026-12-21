@@ -4,12 +4,15 @@
 //! refused. Needs `BLOK_POLYGLOT_E2E=1`, a JDK, `kotlinc`, Maven, curl and Maven Central.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "support/deps.rs"]
+mod support;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use blok_domain::{JsonSchema, NodeContract};
 use blok_engine::EngineBuilder;
-use blok_triggers::deps::{self, jvm::JARS_LOCK};
+use blok_triggers::polyglot::deps::{self, Wanted, jvm::JARS_LOCK};
 use blok_triggers::{
     PolyHandler, PolyLang, PolyglotNodeHandler, PolyglotWorkers, discover_poly_handler,
     polyglot_required,
@@ -18,6 +21,8 @@ use serde_json::json;
 
 const LANG3: &str = "org.apache.commons:commons-lang3";
 const VERSION: &str = "3.17.0";
+/// Two Maven runs filling one empty local repository at once can trip over each other.
+static MAVEN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 const JAVA: &str = r#"import java.util.Map;
 import org.apache.commons.lang3.StringUtils;
@@ -80,7 +85,8 @@ fn handler(dir: &std::path::Path, name: &str, file: &str, source: &str) -> PolyH
     let node_dir = dir.join("nodes/v1").join(name);
     std::fs::create_dir_all(&node_dir).unwrap();
     let contract = node_dir.join(format!("{name}.contract.json"));
-    std::fs::write(&contract, "{}").unwrap();
+    let uses = json!({ "uses": { "packages": { LANG3: VERSION } } });
+    std::fs::write(&contract, uses.to_string()).unwrap();
     std::fs::write(node_dir.join(file), source).unwrap();
     let (lang, path) = discover_poly_handler(&contract).unwrap();
     PolyHandler {
@@ -122,7 +128,10 @@ fn java_and_kotlin_share_one_lock_and_conflicts_name_both_nodes() {
         &uses(&[("demo/caps@1", VERSION), ("demo/kcaps@1", VERSION)]),
     )
     .unwrap();
-    assert_eq!(wanted.keys().copied().collect::<Vec<_>>(), [PolyLang::Java]);
+    assert_eq!(
+        wanted.keys().copied().collect::<Vec<_>>(),
+        [PolyLang::Java, PolyLang::Kotlin]
+    );
     assert_eq!(wanted[&PolyLang::Java].len(), 1);
     assert_eq!(
         deps::locks_dir(&dir, PolyLang::Kotlin),
@@ -138,36 +147,28 @@ fn java_and_kotlin_share_one_lock_and_conflicts_name_both_nodes() {
         err.contains("demo/caps@1") && err.contains("demo/kcaps@1"),
         "{err}"
     );
-    let err = deps::wanted(&handlers, &uses(&[("demo/caps@1", "[3.0,4.0)")])).unwrap_err();
-    assert!(err.contains("exact"), "{err}");
+    let ranged = deps::wanted(&handlers, &uses(&[("demo/caps@1", "[3.0,4.0)")])).unwrap();
+    let found = deps::problems(
+        deps::backend(PolyLang::Java).unwrap(),
+        &ranged[&PolyLang::Java],
+    );
+    assert!(found[0].contains("exact"), "{found:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// `deps lock` for the JVM: the generated pom.xml resolved by Maven, `jars.lock` copied to
-/// `locks/jvm/`.
-fn lock(dir: &std::path::Path, handlers: &[PolyHandler]) -> String {
-    // Two Maven runs filling one empty local repository at once can trip over each other.
-    static MAVEN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _one = MAVEN
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let wanted = deps::wanted(
-        handlers,
-        &uses(&[("demo/caps@1", VERSION), ("demo/kcaps@1", VERSION)]),
-    )
-    .unwrap();
-    let backend = deps::backend(PolyLang::Kotlin).unwrap();
-    let scratch = dir.join(".blok/deps/jvm");
-    backend
-        .write_manifest(&scratch, &wanted[&PolyLang::Java])
-        .unwrap();
-    let written = backend.resolve(&scratch).unwrap();
-    let locks = deps::locks_dir(dir, PolyLang::Java);
-    std::fs::create_dir_all(&locks).unwrap();
-    for file in written {
-        std::fs::copy(&file, locks.join(file.file_name().unwrap())).unwrap();
-    }
-    std::fs::read_to_string(locks.join(JARS_LOCK)).unwrap()
+/// `blokctl deps lock` for the JVM: both languages' packages in one `locks/jvm/jars.lock`.
+async fn lock(dir: &std::path::Path, handlers: &[PolyHandler]) -> String {
+    let pairs: Vec<(&str, &str)> = handlers
+        .iter()
+        .map(|h| (h.node_id.as_str(), VERSION))
+        .collect();
+    let by_lang = deps::wanted(handlers, &uses(&pairs)).unwrap();
+    let mut all: Vec<Wanted> = by_lang.into_values().flatten().collect();
+    all.sort_by(|a, b| a.name.cmp(&b.name));
+    all.dedup_by(|a, b| a.name == b.name);
+    let refs: Vec<&PolyHandler> = handlers.iter().collect();
+    deps::lock(dir, PolyLang::Java, &refs, &all).await.unwrap();
+    std::fs::read_to_string(deps::locks_dir(dir, PolyLang::Kotlin).join(JARS_LOCK)).unwrap()
 }
 
 #[tokio::test]
@@ -175,16 +176,13 @@ async fn java_and_kotlin_handlers_run_with_locked_jars() {
     if !ready() {
         return;
     }
+    let _one = MAVEN.lock().await;
     let dir = project("run");
     let handlers = vec![
         handler(&dir, "caps", "caps.java", JAVA),
         handler(&dir, "kcaps", "kcaps.kt", KOTLIN),
     ];
-    let text = lock(&dir, &handlers);
-    assert!(
-        text.contains(&format!("requested {LANG3}:{VERSION}\n")),
-        "{text}"
-    );
+    let text = lock(&dir, &handlers).await;
     assert!(text.contains(&format!("\n{LANG3}:{VERSION} ")), "{text}");
 
     let workers = Arc::new(PolyglotWorkers::new(&dir, handlers.clone()));
@@ -212,14 +210,15 @@ async fn java_and_kotlin_handlers_run_with_locked_jars() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[test]
-fn a_jar_whose_hash_differs_from_the_lock_is_refused() {
+#[tokio::test]
+async fn a_jar_whose_hash_differs_from_the_lock_is_refused() {
     if !ready() {
         return;
     }
+    let _one = MAVEN.lock().await;
     let dir = project("tamper");
     let handlers = [handler(&dir, "caps", "caps.java", JAVA)];
-    let text = lock(&dir, &handlers);
+    let text = lock(&dir, &handlers).await;
     let backend = deps::backend(PolyLang::Java).unwrap();
     let good = dir.join("good");
     std::fs::create_dir_all(&good).unwrap();
@@ -260,4 +259,53 @@ fn a_jar_whose_hash_differs_from_the_lock_is_refused() {
             .exists()
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+const JAVA_ID: &str = r#"import java.util.Map;
+import org.apache.commons.lang3.StringUtils;
+
+public final class Greet {
+    public static Object execute(Map<String, Object> input, Map<String, Object> ctx) {
+        return Map.of("id", StringUtils.capitalize((String) input.get("name")));
+    }
+}
+"#;
+
+const KOTLIN_ID: &str = r#"import org.apache.commons.lang3.StringUtils
+
+fun execute(input: Map<String, Any?>, ctx: Map<String, Any?>): Any? =
+    mapOf("id" to StringUtils.capitalize(input["name"] as String))
+"#;
+
+/// The shared steps of every language (refused before the lock, built after it, refused again on
+/// a contract edit), for Java then Kotlin: one at a time, since both fill one Maven cache.
+#[tokio::test]
+async fn each_jvm_language_is_refused_until_locked() {
+    let _one = MAVEN.lock().await;
+    for (lang, file, source, probe) in [
+        (
+            PolyLang::Java,
+            "greet.java",
+            JAVA_ID,
+            ("javac", "--version"),
+        ),
+        (
+            PolyLang::Kotlin,
+            "greet.kt",
+            KOTLIN_ID,
+            ("kotlinc", "-version"),
+        ),
+    ] {
+        support::prove(support::Case {
+            lang,
+            file,
+            source,
+            probe,
+            package: (LANG3, VERSION, "3.16.0"),
+            lock_files: &[JARS_LOCK],
+            input: "blok",
+            expected: "Blok",
+        })
+        .await;
+    }
 }

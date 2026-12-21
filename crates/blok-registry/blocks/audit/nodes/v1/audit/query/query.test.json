@@ -1,0 +1,187 @@
+{
+  "node": "audit/query@1",
+  "setup": [
+    {
+      "sql": "INSERT INTO blok_audit_events (id, stream, seq, actor, action, entity_type, entity_id, before_json, after_json, meta_json, at, prev_hash, hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+      "params": [
+        "e1",
+        "default",
+        1,
+        "usr_1",
+        "order.created",
+        "order",
+        "ord_1",
+        null,
+        "{\"status\":\"new\"}",
+        null,
+        "2026-12-01T10:00:00.000Z",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "2f13eec5aa9a6aee1963a0c546f0385cc5d0683d1bb866fb707a92542ec53862"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_audit_events (id, stream, seq, actor, action, entity_type, entity_id, before_json, after_json, meta_json, at, prev_hash, hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+      "params": [
+        "e2",
+        "default",
+        2,
+        "usr_2",
+        "order.paid",
+        "order",
+        "ord_1",
+        "{\"status\":\"new\"}",
+        "{\"status\":\"paid\"}",
+        "{\"ip\":\"203.0.113.7\"}",
+        "2026-12-02T10:00:00.000Z",
+        "2f13eec5aa9a6aee1963a0c546f0385cc5d0683d1bb866fb707a92542ec53862",
+        "27bf67d69febbacda19565ccf813cf1f9cf085c6c731446879f0be684a31186d"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_audit_events (id, stream, seq, actor, action, entity_type, entity_id, before_json, after_json, meta_json, at, prev_hash, hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+      "params": [
+        "e3",
+        "default",
+        3,
+        "usr_1",
+        "invoice.sent",
+        "invoice",
+        "inv_9",
+        null,
+        "{\"n\":3}",
+        null,
+        "2026-12-03T10:00:00.000Z",
+        "27bf67d69febbacda19565ccf813cf1f9cf085c6c731446879f0be684a31186d",
+        "ab36aa698ccab07c039d4f661e58841949fcfce4c8b6755734d2cb7f0cd1bc9c"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "name": "lists newest first",
+      "input": {},
+      "expect": {
+        "output": {
+          "items": [
+            {
+              "id": "e3"
+            },
+            {
+              "id": "e2"
+            },
+            {
+              "id": "e1"
+            }
+          ],
+          "hasMore": false,
+          "nextCursor": null
+        }
+      }
+    },
+    {
+      "name": "filters by entity and gives before/after back as JSON",
+      "input": {
+        "entityType": "order",
+        "entityId": "ord_1",
+        "actor": "usr_2"
+      },
+      "expect": {
+        "output": {
+          "items": [
+            {
+              "id": "e2",
+              "seq": 2,
+              "before": {
+                "status": "new"
+              },
+              "after": {
+                "status": "paid"
+              },
+              "meta": {
+                "ip": "203.0.113.7"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "filters by period (since inclusive, until exclusive)",
+      "input": {
+        "since": "2026-12-02T10:00:00Z",
+        "until": "2026-12-03T10:00:00Z"
+      },
+      "expect": {
+        "output": {
+          "items": [
+            {
+              "id": "e2"
+            }
+          ],
+          "hasMore": false
+        }
+      }
+    },
+    {
+      "name": "null filters are ignored, as a route passes absent query values",
+      "input": {
+        "stream": null,
+        "actor": null,
+        "cursor": null,
+        "limit": null
+      },
+      "expect": {
+        "output": {
+          "hasMore": false
+        }
+      }
+    },
+    {
+      "name": "pages with a cursor",
+      "input": {
+        "limit": 2
+      },
+      "expect": {
+        "output": {
+          "items": [
+            {
+              "id": "e3"
+            },
+            {
+              "id": "e2"
+            }
+          ],
+          "hasMore": true,
+          "nextCursor": "WyIyMDI2LTEyLTAyVDEwOjAwOjAwLjAwMFoiLCJlMiJd"
+        }
+      }
+    },
+    {
+      "name": "the next page starts after the cursor",
+      "input": {
+        "limit": 2,
+        "cursor": "WyIyMDI2LTEyLTAyVDEwOjAwOjAwLjAwMFoiLCJlMiJd"
+      },
+      "expect": {
+        "output": {
+          "items": [
+            {
+              "id": "e1"
+            }
+          ],
+          "hasMore": false,
+          "nextCursor": null
+        }
+      }
+    },
+    {
+      "name": "a cursor this node did not give is invalid_input",
+      "input": {
+        "cursor": "bm9wZQ"
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    }
+  ]
+}

@@ -1,0 +1,60 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "AuthCodeRequest",
+  "description": "Login by code, step one: caps requests (3 per e-mail and 20 per IP in 10 minutes; 429 after), makes a 6-digit code that works 10 minutes for 5 tries (an older code of that e-mail stops working) and hands it to workflows/auth/deliver-code@1, which the app edits to send it. Any valid e-mail gets 202: the answer never says whether an account exists, and never carries the code.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/auth/code",
+      "status": 202,
+      "rateLimit": { "limit": 10, "per": "1m", "by": "ip" },
+      "body": {
+        "type": "object",
+        "properties": { "email": { "type": "string", "minLength": 3, "maxLength": 254 } },
+        "required": ["email"],
+        "additionalProperties": false
+      },
+      "errors": { "invalid_input": 400, "too_many_requests": 429 }
+    }
+  },
+  "steps": [
+    {
+      "name": "email",
+      "node": "validate/email@1",
+      "inputs": { "email": "${request.body.email}" }
+    },
+    {
+      "fail": "invalid_input",
+      "message": "This is not a valid e-mail address.",
+      "field": "email",
+      "if": "${email.valid} == false"
+    },
+    {
+      "name": "perEmail",
+      "node": "limit/check@1",
+      "inputs": { "key": "auth-code:send:${email.email}", "limit": 3, "windowMs": 600000 }
+    },
+    {
+      "name": "perIp",
+      "node": "limit/check@1",
+      "inputs": { "key": "auth-code:send-ip:${request.ip}", "limit": 20, "windowMs": 600000 }
+    },
+    {
+      "fail": "too_many_requests",
+      "message": "Too many codes asked for; wait a few minutes.",
+      "if": "${perEmail.allowed} == false || ${perIp.allowed} == false"
+    },
+    {
+      "name": "issued",
+      "node": "auth/request-code@1",
+      "inputs": { "email": "${email.email}", "ttlSeconds": 600, "maxAttempts": 5 }
+    },
+    {
+      "name": "deliver",
+      "node": "workflows/auth/deliver-code@1",
+      "inputs": { "email": "${issued.email}", "secret": "${issued.secret}", "expiresIn": "${issued.expiresIn}" }
+    }
+  ],
+  "result": { "status": "sent", "expiresAt": "${issued.expiresAt}" }
+}

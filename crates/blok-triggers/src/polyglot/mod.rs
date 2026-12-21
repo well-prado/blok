@@ -250,6 +250,18 @@ async fn prepare_lang(
     }
 }
 
+/// The generated sources a language's resolver reads, written before `blokctl deps lock` resolves
+/// (Go's `go mod tidy` keeps only the modules the handlers import). `None` for the others.
+fn resolve_sources(
+    lang: PolyLang,
+    handlers: &[&PolyHandler],
+) -> Result<Option<build::Tree>, BlokError> {
+    match lang {
+        PolyLang::Go => compiled::go_tree(handlers).map(Some),
+        _ => Ok(None),
+    }
+}
+
 /// Names the languages whose polyglot tests must run: `all`, or a comma list of slugs
 /// (`go,java,ruby`). A test that would skip a named language (toolchain missing, compiled workers
 /// not enabled) fails instead, so a CI job cannot pass without running it.

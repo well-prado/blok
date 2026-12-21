@@ -9,7 +9,7 @@ public final class __CLASS__ {
         BiFunction<Object, Object, Object> sql = (BiFunction<Object, Object, Object>) ctx.get("sql");
         Map<String, Object> res = (Map<String, Object>) sql.apply("SELECT CAST($1 AS TEXT) AS lang, version() AS db", List.of(input.get("lang")));
         Map<String, Object> row = ((List<Map<String, Object>>) res.get("rows")).get(0);
-        // commons-lang3 comes from locks/jvm/jars.lock (ADR 0042).
-        return Map.of("lang", StringUtils.lowerCase((String) row.get("lang")), "db", row.get("db"));
+        // A third-party package from locks/jvm (ADR 0042).
+        return Map.of("lang", row.get("lang"), "db", row.get("db"), "package", StringUtils.capitalize("blok"));
     }
 }

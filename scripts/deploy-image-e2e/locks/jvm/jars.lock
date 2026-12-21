@@ -1,4 +1,0 @@
-# BLOK jars.lock (ADR 0042), written by `blokctl deps lock`: do not edit.
-# `requested` lines are the contracts' packages; the others are every jar installed, with its SHA-256.
-requested org.apache.commons:commons-lang3:3.17.0
-org.apache.commons:commons-lang3:3.17.0 6ee731df5c8e5a2976a1ca023b6bb320ea8d3539fbe64c8a1d5cb765127c33b4
