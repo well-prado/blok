@@ -108,9 +108,14 @@ once real apps used them:
   one), `audit/query@1`. Generalised from HybridPay's ledger chain without payment rules. Shared code
   is the module `audit/chain@1` under `lib/audit/`. An append takes the next `seq` with a guarded
   insert and retries on the new head (then `append_conflict`, retryable); the same `ctx.stepKey`
-  writes once. Seals stay in the database for now: someone who can rewrite both tables can rewrite the
-  chain, so shipping seals out (object store, `http/request@1`) is a follow-up, as is `REVOKE UPDATE,
-  DELETE` on Postgres.
+  writes once. Someone who can rewrite both tables can rewrite the chain, so audit 1.1.0 (BLOK-163)
+  sends seals out: `--with ship` ejects `audit/ship@1` and a cron workflow that POST each seal to an
+  HTTP store (`Idempotency-Key: blok-audit:<stream>:<seq>`) or PUT it to an S3 bucket (Signature V4,
+  Object Lock COMPLIANCE for `retainDays`) from the `seal-store` connection, recording `sent_at` and
+  sending a refused one again; `audit/verify@1` takes the copies back as anchors. On Postgres the
+  migration `blok_audit_append_only.postgres.sql` revokes `UPDATE, DELETE, TRUNCATE` on
+  `blok_audit_events` from `PUBLIC` and the app's own role (a superuser bypasses it: run the app as a
+  role of its own).
 - `@blok/flags`: flags in the project database; `flags/evaluate@1` answers per subject with rules and a
   stable percentage (`sha256(flag + ":" + subject)` mod 10000, rollout kept in hundredths of a percent),
   `flags/set@1`, `flags/list@1`. An unknown flag fails `not_found` unless the step passes `fallback`.

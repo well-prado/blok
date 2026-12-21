@@ -65,10 +65,17 @@ const AUTH_FEATURES: &[BlockFeature] = &[
     },
 ];
 
+const AUDIT_FEATURES: &[BlockFeature] = &[BlockFeature {
+    name: "ship",
+    description: "sends each seal out of the database every 5 minutes, to an HTTP endpoint or an S3 bucket (connection seal-store)",
+    paths: &["nodes/v1/audit/ship/", "workflows/v1/audit/ship/"],
+}];
+
 /// The optional parts of the block `slug` (none for most blocks).
 pub fn block_features(slug: &str) -> &'static [BlockFeature] {
     match slug {
         "auth" => AUTH_FEATURES,
+        "audit" => AUDIT_FEATURES,
         _ => &[],
     }
 }

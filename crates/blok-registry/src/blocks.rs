@@ -31,7 +31,7 @@ pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
         webhooks_block_template("3.0.0"),
         teams_block_template("3.0.0"),
         ledger_block_template("1.1.0"),
-        audit_block_template("1.0.0"),
+        audit_block_template("1.1.0"),
         flags_block_template("1.0.0"),
         privacy_block_template("1.0.0"),
     ]
@@ -644,6 +644,8 @@ fn audit_block_template(version: &str) -> BlockTemplate {
     }
     let files = audit_files![
         "migrations/blok_audit.sql",
+        "migrations/blok_audit_2.sql",
+        "migrations/blok_audit_append_only.postgres.sql",
         "lib/audit/module.json",
         "lib/audit/chain.mjs",
         "nodes/v1/audit/append/append.contract.json",
@@ -661,12 +663,16 @@ fn audit_block_template(version: &str) -> BlockTemplate {
         "workflows/v1/audit/events/events.json",
         "workflows/v1/audit/verify/verify.json",
         "workflows/v1/audit/seal/seal.json",
+        "nodes/v1/audit/ship/ship.contract.json",
+        "nodes/v1/audit/ship/ship.mjs",
+        "nodes/v1/audit/ship/ship.test.json",
+        "workflows/v1/audit/ship/ship.json",
     ];
     block(
         "@blok/audit",
         "audit",
         version,
-        "Append-only, hash-chained audit trail: who changed what, sealed by cron, verified on demand.",
+        "Append-only, hash-chained audit trail: who changed what, sealed by cron, verified on demand; --with ship sends the seals out of the database.",
         &["sql", "drizzle"],
         &files,
     )
@@ -1346,9 +1352,9 @@ mod tests {
             }
         }
         // sql + drizzle: auth 13 nodes x2; sql: billing, webhooks; notifications 5 nodes;
-        // sql + nats: queue x2; sql + drizzle: teams x2; ledger 5 nodes x2; audit 4 nodes x2;
+        // sql + nats: queue x2; sql + drizzle: teams x2; ledger 5 nodes x2; audit 5 nodes x2;
         // flags 3 nodes x2; privacy 3 nodes x2.
-        assert_eq!(host_sql_variants, 26 + 2 + 5 + 2 + 2 + 10 + 8 + 6 + 6);
+        assert_eq!(host_sql_variants, 26 + 2 + 5 + 2 + 2 + 10 + 10 + 6 + 6);
     }
 
     #[test]
@@ -1904,13 +1910,23 @@ mod tests {
         )
         .unwrap();
         let audit = find_builtin_block("@blok/audit").unwrap();
-        assert_eq!(audit.version, "1.0.0");
+        assert_eq!(audit.version, "1.1.0");
+        let audit = crate::with_features(&audit, "sql", &["ship".to_owned()]).unwrap();
         let report = add_block(&dir, &audit, "sql", false).unwrap();
         let written = &report.written_files;
-        assert!(
-            written.contains(&"migrations/0002_blok_audit.sql".to_owned()),
-            "{written:?}"
-        );
+        for (n, name) in [
+            (2, "blok_audit.sql"),
+            (3, "blok_audit_2.sql"),
+            (4, "blok_audit_append_only.postgres.sql"),
+        ] {
+            let path = format!("migrations/{n:04}_{name}");
+            assert!(written.contains(&path), "{path}: {written:?}");
+        }
+        let revoke = std::fs::read_to_string(
+            dir.join("migrations/0004_blok_audit_append_only.postgres.sql"),
+        )
+        .unwrap();
+        assert!(revoke.contains("REVOKE UPDATE, DELETE, TRUNCATE ON blok_audit_events"));
         let migration =
             std::fs::read_to_string(dir.join("migrations/0002_blok_audit.sql")).unwrap();
         for table in ["blok_audit_events", "blok_audit_seals"] {
@@ -1918,7 +1934,7 @@ mod tests {
         }
         assert!(migration.contains("ON blok_audit_events (stream, seq)"));
         assert!(dir.join("lib/audit/chain.mjs").is_file());
-        for node in ["append", "seal", "verify", "query"] {
+        for node in ["append", "seal", "verify", "query", "ship"] {
             let folder = dir.join(format!("nodes/v1/audit/{node}"));
             assert!(folder.join(format!("{node}.test.json")).is_file(), "{node}");
             let handler = std::fs::read_to_string(folder.join(format!("{node}.mjs"))).unwrap();

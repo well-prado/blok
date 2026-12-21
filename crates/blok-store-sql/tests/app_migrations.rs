@@ -167,6 +167,41 @@ fn temp_sqlite(tag: &str) -> (std::path::PathBuf, String) {
     )
 }
 
+/// `NNNN_name.postgres.sql` runs on Postgres only and `NNNN_name.sqlite.sql` on SQLite only; on
+/// the other database each is recorded with nothing run (its SQL would not parse there).
+async fn a_dialect_file_runs_on_its_database_only(url: &str, postgres: bool) {
+    let store = SqlStore::connect(url).await.unwrap();
+    let mut files = vec![file(
+        1,
+        "notes",
+        "CREATE TABLE notes (id BIGINT PRIMARY KEY);",
+    )];
+    let mut pg = file(
+        2,
+        "lock",
+        "DO $$ BEGIN EXECUTE 'CREATE TABLE ran_on (db TEXT)'; EXECUTE 'INSERT INTO ran_on VALUES (''postgres'')'; END $$;",
+    );
+    pg.name = "0002_lock.postgres.sql".to_owned();
+    let mut lite = file(
+        3,
+        "lock",
+        "CREATE TABLE ran_on_lite (db TEXT); INSERT INTO ran_on_lite VALUES ('sqlite');",
+    );
+    lite.name = "0003_lock.sqlite.sql".to_owned();
+    files.extend([pg, lite]);
+    let ran = store.apply_app_migrations(&files).await.unwrap();
+    assert_eq!(ran.len(), 3, "{ran:?}");
+    assert_eq!(recorded(&store).await, [1, 2, 3]);
+    let table = if postgres { "ran_on" } else { "ran_on_lite" };
+    let db = if postgres { "postgres" } else { "sqlite" };
+    assert_eq!(
+        rows(&store, &format!("SELECT db FROM {table}")).await,
+        json!([{ "db": db }])
+    );
+    assert!(store.apply_app_migrations(&files).await.unwrap().is_empty());
+    store.close().await;
+}
+
 #[tokio::test]
 async fn sqlite_app_migrations() {
     for (tag, case) in [
@@ -174,13 +209,15 @@ async fn sqlite_app_migrations() {
         ("rollback", 1),
         ("changed", 2),
         ("replicas", 3),
+        ("dialect", 4),
     ] {
         let (path, url) = temp_sqlite(tag);
         match case {
             0 => applies_in_order_once(&url).await,
             1 => a_failed_file_is_rolled_back_and_stops_the_rest(&url).await,
             2 => a_changed_applied_file_stops_before_applying_anything(&url).await,
-            _ => replicas_booting_together_apply_each_file_once(&url).await,
+            3 => replicas_booting_together_apply_each_file_once(&url).await,
+            _ => a_dialect_file_runs_on_its_database_only(&url, false).await,
         }
         let _ = std::fs::remove_file(path);
     }
@@ -193,7 +230,7 @@ async fn postgres_app_migrations_when_dsn_configured() {
         return;
     };
     let admin = SqlStore::connect(&dsn).await.unwrap();
-    for case in 0..4 {
+    for case in 0..5 {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -206,7 +243,8 @@ async fn postgres_app_migrations_when_dsn_configured() {
             0 => applies_in_order_once(&url).await,
             1 => a_failed_file_is_rolled_back_and_stops_the_rest(&url).await,
             2 => a_changed_applied_file_stops_before_applying_anything(&url).await,
-            _ => replicas_booting_together_apply_each_file_once(&url).await,
+            3 => replicas_booting_together_apply_each_file_once(&url).await,
+            _ => a_dialect_file_runs_on_its_database_only(&url, true).await,
         }
         rows(&admin, &format!("DROP SCHEMA {schema} CASCADE")).await;
     }
