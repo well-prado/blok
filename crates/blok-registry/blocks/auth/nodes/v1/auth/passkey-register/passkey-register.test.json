@@ -1,5 +1,6 @@
 {
   "node": "auth/passkey-register@1",
+  "now": "2026-01-01T00:00:00Z",
   "generate": {
     "description": "Property inputs: the real WebAuthn vector (simplewebauthn's attestation none), two generated ones (EdDSA, ES256) and a weak RSA key, each under its own seeded challenge.",
     "type": "object",

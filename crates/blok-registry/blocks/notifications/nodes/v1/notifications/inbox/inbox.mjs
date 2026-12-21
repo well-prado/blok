@@ -15,7 +15,7 @@ async function markRead(ctx, userId, input) {
   const { rowsAffected } = await ctx.sql(
     `UPDATE blok_notification_messages SET read_at = $2
       WHERE user_id = $1 AND in_app = 1 AND read_at IS NULL${only}`,
-    [userId, new Date(ctx.now ?? Date.now()).toISOString(), ...(input.readAll === true ? [] : ids)],
+    [userId, new Date().toISOString(), ...(input.readAll === true ? [] : ids)],
   );
   return Number(rowsAffected ?? 0);
 }

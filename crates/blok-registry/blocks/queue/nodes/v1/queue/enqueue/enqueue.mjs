@@ -13,7 +13,7 @@ export default async function execute(input, ctx) {
   const jobId = `job_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
   await ctx.sql(
     "INSERT INTO blok_dispatch (id, queue, payload_json, status, claimed_by, lease_until_ms, attempts, created_at_ms) VALUES ($1, $2, $3, 'pending', NULL, NULL, 0, $4)",
-    [jobId, queue, JSON.stringify(input.payload ?? {}), (ctx.now ?? Date.now())],
+    [jobId, queue, JSON.stringify(input.payload ?? {}), Date.now()],
   );
   return { jobId };
 }

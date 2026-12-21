@@ -1,0 +1,110 @@
+{
+  "id": "auth/oidc-exchange@1",
+  "description": "Finishes the provider's redirect back to the app (code, state): checks the state auth/oidc-start@1 kept is live, takes the provider that sign-in started with (the oidc connection's fields of that name), trades the code at the token endpoint with the PKCE verifier (client_secret_basic when the connection has clientSecret), spends the state once and answers the id_token, the provider's JWKS (public keys), issuer, clientId, provider and the nonce. Check the token with jwt/verify@1 (jwks, issuer, audience = clientId), then auth/oidc-link@1. Its http is http.read: discovery, the JWKS and the token endpoint, whose one POST only redeems the single-use code, which no undo could give back.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "code": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 4096
+      },
+      "state": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 256
+      },
+      "error": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 256,
+        "description": "The provider's error parameter, when the user said no."
+      }
+    },
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "idToken": {
+        "type": "string"
+      },
+      "jwks": {
+        "type": "object"
+      },
+      "issuer": {
+        "type": "string"
+      },
+      "clientId": {
+        "type": "string"
+      },
+      "nonce": {
+        "type": "string"
+      },
+      "returnTo": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "provider": {
+        "type": "string",
+        "description": "The provider the sign-in went to (oidc for the connection's plain fields)."
+      }
+    },
+    "required": [
+      "idToken",
+      "jwks",
+      "issuer",
+      "clientId",
+      "provider",
+      "nonce",
+      "returnTo"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "oidc_not_configured",
+    "invalid_state",
+    "oidc_refused",
+    "oidc_unreachable",
+    "unknown_provider"
+  ],
+  "retryable": [
+    "oidc_unreachable"
+  ],
+  "errorMeanings": {
+    "invalid_state": "No live sign-in has this state (unknown, expired, already used or of another provider).",
+    "oidc_refused": "The user or the provider said no (an error parameter, a 4xx from the token endpoint, no id_token).",
+    "oidc_unreachable": "The provider did not answer; the state stays live for another try.",
+    "unknown_provider": "The oidc connection no longer has fields for the provider this sign-in started with; the state stays live."
+  },
+  "effects": [
+    "db",
+    "http.read"
+  ],
+  "connections": {
+    "oidc": {
+      "provider": "oidc"
+    }
+  },
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "http/request@1",
+      "jwt/verify@1",
+      "db/write@1"
+    ],
+    "why": "Spends the state only once the provider took the code (a retry after an outage still finds it), with the PKCE verifier it kept; jwt/verify@1 then checks the token it answers."
+  }
+}

@@ -2,9 +2,8 @@
 // (cron-friendly: run it every few minutes). Before sealing, it rechecks the events since the last
 // seal, from that sealed event on, so a seal never blesses a chain that was already edited: such a
 // stream is left unsealed and named in `refused`. Two replicas sealing at once write one seal (the
-// (stream, seq) key; ON CONFLICT DO NOTHING). audit/anchor@1, the next step of the seal workflow,
-// sends each seal out of the database to catch someone who can also rewrite blok_audit_seals;
-// audit/verify@1 takes those copies back as anchors.
+// (stream, seq) key; ON CONFLICT DO NOTHING). Send `sealed` out of the database (an object store, a
+// log) to catch someone who can also rewrite blok_audit_seals; audit/verify@1 takes them as anchors.
 import { GENESIS, walk } from "../../../../lib/audit/chain.mjs";
 
 const MAX_STREAMS = 100;
@@ -35,7 +34,7 @@ async function sealOne(ctx, stream, sealedSeq) {
   if (chain.first) return { refused: { stream, seq: chain.first.seq, reason: chain.first.reason } };
   await ctx.sql(
     "INSERT INTO blok_audit_seals (stream, seq, hash, sealed_at) VALUES ($1, $2, $3, $4) ON CONFLICT (stream, seq) DO NOTHING",
-    [stream, chain.head.seq, chain.head.hash, new Date(ctx?.now ?? Date.now()).toISOString()],
+    [stream, chain.head.seq, chain.head.hash, new Date().toISOString()],
   );
   return { sealed: { stream, seq: chain.head.seq, hash: chain.head.hash } };
 }

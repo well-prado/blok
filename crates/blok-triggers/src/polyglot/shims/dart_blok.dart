@@ -21,9 +21,7 @@ class BlokError implements Exception {
 }
 
 /// The request's ctx, typed. `stepKey` (`<runId>:<step path>`, null outside a run) is the idempotency
-/// key of an effect; `stepStarts` counts this step's starts in its run; `now` is when this call started,
-/// in milliseconds since 1970: read the time here, not from `DateTime.now()`, so a test file's `"clock"`
-/// can fix it (`DateTime.fromMillisecondsSinceEpoch(c.now, isUtc: true)`).
+/// key of an effect; `stepStarts` counts this step's starts in its run.
 class Ctx {
   final String nodeId;
   final String? runId;
@@ -32,7 +30,6 @@ class Ctx {
   final int stepStarts;
   final Map<String, Map<String, dynamic>> connections;
   final String? traceparent;
-  final int now;
 
   Ctx(Map<String, dynamic> ctx)
       : nodeId = ctx['nodeId'] as String? ?? '',
@@ -44,8 +41,7 @@ class Ctx {
           for (final e in (ctx['connections'] as Map? ?? const {}).entries)
             if (e.value is Map) '${e.key}': Map<String, dynamic>.from(e.value as Map),
         },
-        traceparent = ctx['traceparent'] as String?,
-        now = (ctx['now'] as num?)?.toInt() ?? 0;
+        traceparent = ctx['traceparent'] as String?;
 }
 
 /// One statement's answer.

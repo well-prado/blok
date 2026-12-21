@@ -109,6 +109,9 @@ pub enum SignatureScheme {
     Stripe,
     Github,
     Hmac,
+    /// Another BLOK app's `@blok/webhooks` delivery: `x-blok-signature: t=<ts>,v1=<hex>`, an
+    /// HMAC-SHA256 of `<ts>.<body>` (Stripe's format under BLOK's header), keyed by `x-blok-delivery`.
+    Blok,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -241,6 +244,11 @@ pub struct Step {
     pub each: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub concurrency: Option<usize>,
+    /// How many times a durable run retries this step's retryable error, at most: its node's
+    /// contract allows `retries` + 1 attempts (else 5), and this lowers that. `0` fails the run
+    /// on the step's first error, so an http route answers that error at once, not 202.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retries: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on_error: Option<Vec<Entry>>,
     #[serde(skip_serializing_if = "Option::is_none")]

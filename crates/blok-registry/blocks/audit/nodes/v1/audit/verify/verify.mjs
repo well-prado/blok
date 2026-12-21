@@ -1,8 +1,7 @@
 // audit/verify@1 (@blok/audit, ADR 0044): recomputes the hash chain of one stream (or every stream)
 // from its first event and checks it against the seals audit/seal@1 recorded and the anchors given
-// (seals kept outside the database: what audit/anchor@1 sent, given back by the app). Reads only.
-// Answers ok, or the first broken event: its seq and why (missing, hash_mismatch, prev_mismatch,
-// seal_mismatch, truncated), how many breaks, and how many seals no anchor accepted yet.
+// (heads kept outside the database). Reads only. Answers ok, or the first broken event: its seq and
+// why (missing, hash_mismatch, prev_mismatch, seal_mismatch, truncated), and how many breaks.
 import { walk } from "../../../../lib/audit/chain.mjs";
 
 async function streams(ctx, input) {
@@ -24,18 +23,6 @@ async function heads(ctx, stream, anchors) {
   ];
 }
 
-// Seals of the streams checked that no anchor accepted yet: what a rewrite of both tables could
-// still hide from the anchors.
-async function unanchored(ctx, input) {
-  const { rows } = await ctx.sql(
-    `SELECT COUNT(*) AS n FROM blok_audit_seals s
-       LEFT JOIN blok_audit_anchors a ON a.stream = s.stream AND a.seq = s.seq
-      WHERE a.accepted_at IS NULL AND ($1 = '' OR s.stream = $1)`,
-    [input.stream ?? ""],
-  );
-  return Number(rows[0].n);
-}
-
 export default async function execute(input, ctx) {
   const anchors = input.anchors ?? [];
   let checked = 0;
@@ -50,8 +37,5 @@ export default async function execute(input, ctx) {
     broken ??= chain.first;
     reached.push({ stream, seq: chain.head.seq, hash: chain.head.seq ? chain.head.hash : null });
   }
-  return {
-    ok: breaks === 0, streams: names.length, checked, breaks, broken, heads: reached,
-    unanchored: await unanchored(ctx, input),
-  };
+  return { ok: breaks === 0, streams: names.length, checked, breaks, broken, heads: reached };
 }

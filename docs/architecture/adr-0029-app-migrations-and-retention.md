@@ -147,3 +147,10 @@ delete, so a steady app sees one or two steps per pass.
     `AND NOT EXISTS (unfinished parent)`.
   - On an upgraded Postgres with millions of runs, creating the two `blok_runs` indexes at boot blocks
     writes to `blok_runs` while they build.
+
+## Addendum: migrations for one database (BLOK-163)
+
+Some SQL parses on one database only (`REVOKE`, a Postgres trigger function). A file named
+`NNNN_name.postgres.sql` runs on Postgres only and `NNNN_name.sqlite.sql` on SQLite only; on the
+other database it is recorded as applied, with its checksum, and nothing runs, so the numbers stay
+one sequence and an edit to it still stops the boot. `@blok/audit` 1.1.0 ships the first one.

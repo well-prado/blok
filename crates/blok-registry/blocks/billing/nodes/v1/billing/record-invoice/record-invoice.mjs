@@ -14,7 +14,7 @@ export default async function execute(input, ctx) {
   const invoiceId = `inv_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
   await ctx.sql(
     "INSERT INTO blok_invoices (id, amount_cents, currency, status, adapter, created_at) VALUES ($1, $2, $3, 'recorded', $4, $5)",
-    [invoiceId, amount, currency, "{{ADAPTER}}", new Date(ctx.now ?? Date.now()).toISOString()],
+    [invoiceId, amount, currency, "{{ADAPTER}}", new Date().toISOString()],
   );
   return { invoiceId };
 }

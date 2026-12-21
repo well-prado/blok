@@ -1,5 +1,6 @@
 {
   "node": "auth/passkey-register-options@1",
+  "now": "2026-01-01T00:00:00Z",
   "generate": {
     "description": "Property inputs: the seeded user (one passkey already), an unknown one, a configured and an unset site.",
     "type": "object", "additionalProperties": false, "required": ["userId", "rpId"],

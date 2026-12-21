@@ -88,7 +88,7 @@ export default async function execute(input, ctx) {
     channels[channel] = { ...decide(req, rows, channel), deliveryId: `ndl_${randomUUID()}` };
   }
   try {
-    await ctx.sql(statements(req, id, channels, new Date(ctx.now ?? Date.now()).toISOString()));
+    await ctx.sql(statements(req, id, channels, new Date().toISOString()));
   } catch (err) {
     // Another call with this key won the race: answer its notification.
     const earlier = req.key === null ? null : await replay(ctx, req.key);

@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use blok_engine::{
-    CallOptions, EngineBuilder, FixedClock, MemorySecretStore, system_contracts, system_node_tests,
+    CallOptions, EngineBuilder, MemorySecretStore, system_contracts, system_node_tests,
 };
 use serde_json::Value;
 
@@ -69,13 +69,10 @@ async fn run_case(node: &str, file: &Value, case: &Value) -> Result<(), String> 
     for (handle, fields) in &conns {
         secrets.insert(handle.clone(), fields.clone());
     }
-    let mut builder = EngineBuilder::new().secrets(Arc::new(secrets));
-    // The case's `clock`, else the file's, fixes the time the node sees (ADR 0040 addendum).
-    if let Some(clock) = case.get("clock").or_else(|| file.get("clock")) {
-        let ms = blok_domain::parse_rfc3339_ms(clock.as_str().unwrap_or_default())?;
-        builder = builder.clock(Arc::new(FixedClock::new(ms)));
-    }
-    let (engine, _) = builder.build().map_err(|p| format!("{p:?}"))?;
+    let (engine, _) = EngineBuilder::new()
+        .secrets(Arc::new(secrets))
+        .build()
+        .map_err(|p| format!("{p:?}"))?;
     let options = CallOptions {
         connect: conns.keys().map(|h| (h.clone(), h.clone())).collect(),
         ..CallOptions::default()

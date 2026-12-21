@@ -439,6 +439,44 @@ impl Api {
         self.send(reqwest::Method::DELETE, path, None, what).await
     }
 
+    pub async fn patch(
+        &mut self,
+        path: &str,
+        body: &Value,
+        what: &str,
+    ) -> Result<Value, BlokError> {
+        self.send(reqwest::Method::PATCH, path, Some(body), what)
+            .await
+    }
+
+    /// A DELETE that carries a body (`{ confirm_name }`).
+    pub async fn delete_with(
+        &mut self,
+        path: &str,
+        body: &Value,
+        what: &str,
+    ) -> Result<Value, BlokError> {
+        self.send(reqwest::Method::DELETE, path, Some(body), what)
+            .await
+    }
+
+    /// A session on `url` that never needs renewing: the commands' tests, against a mock panel.
+    #[cfg(test)]
+    pub(crate) fn for_tests(url: &str) -> Result<Self, BlokError> {
+        let session = Session {
+            url: url.to_owned(),
+            email: "dev@example.com".to_owned(),
+            token: "t".to_owned(),
+            expires_at: now_secs() + 3600,
+            refresh_token: "r".to_owned(),
+            api_token: None,
+        };
+        Ok(Self {
+            http: http_client()?,
+            session,
+        })
+    }
+
     /// PUTs the packed context to the upload URL (a SAS: never printed).
     async fn upload(&self, upload_url: &str, bytes: Vec<u8>) -> Result<(), BlokError> {
         let response = self
@@ -793,6 +831,9 @@ pub fn skipped(rel: &str) -> bool {
         return true;
     }
     let name = parts.last().copied().unwrap_or_default();
+    if crate::commands::cloud_pack::macos_junk(name) {
+        return true;
+    }
     if name == ".env" || name.starts_with(".env.") || name.ends_with(".secret.json") {
         return true;
     }
@@ -851,44 +892,15 @@ fn walk(root: &Path, dir: &Path) -> Result<Vec<String>, BlokError> {
     Ok(out)
 }
 
-/// The project folder as a `.tar.gz` (system `tar`), and how many files it holds.
+/// The project folder as a `.tar.gz` (written in Rust: no `AppleDouble` files, no xattrs), and
+/// how many files it holds.
 pub fn pack_context(dir: &Path) -> Result<(Vec<u8>, usize), BlokError> {
     let files = context_files(dir)?;
     if !files.iter().any(|f| f == "Dockerfile") {
         return Err(cloud_error("the project has no Dockerfile to build"));
     }
-    let scratch = std::env::temp_dir().join(format!(
-        "blokctl-upload-{}-{}",
-        std::process::id(),
-        now_secs()
-    ));
-    std::fs::create_dir_all(&scratch).map_err(|e| cli_io("create a temp folder", &e))?;
-    let list = scratch.join("files");
-    let archive = scratch.join("context.tar.gz");
-    let result = (|| {
-        std::fs::write(&list, files.join("\0")).map_err(|e| cli_io("write the file list", &e))?;
-        // COPYFILE_DISABLE: macOS tar would add an AppleDouble `._<name>` file for every file
-        // that carries extended attributes (com.apple.provenance), which then reach the build.
-        // --no-xattrs: ACR answers "failed to download context" for a tarball with xattr pax
-        // headers, which macOS tar writes for those attributes (the panel packs the same way).
-        let status = Command::new("tar")
-            .env("COPYFILE_DISABLE", "1")
-            .arg("-czf")
-            .arg(&archive)
-            .arg("--no-xattrs")
-            .arg("--null")
-            .arg("-T")
-            .arg(&list)
-            .current_dir(dir)
-            .status()
-            .map_err(|e| cli_io("run tar", &e))?;
-        if !status.success() {
-            return Err(cloud_error(format!("tar exited with {status}")));
-        }
-        std::fs::read(&archive).map_err(|e| cli_io("read the packed project", &e))
-    })();
-    let _ = std::fs::remove_dir_all(&scratch);
-    Ok((result?, files.len()))
+    let bytes = crate::commands::cloud_pack::tar_gz(dir, &files)?;
+    Ok((bytes, files.len()))
 }
 
 /// What the panel would detect in a repository, from the folder: the Postgres extensions the

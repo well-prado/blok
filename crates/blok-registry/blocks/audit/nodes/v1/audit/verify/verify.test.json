@@ -309,35 +309,7 @@
               "seq": 3,
               "hash": "98c41ef6557b39fac116bd5946e5d78517d4b296d5064adb3f5d57db7a2d2cc6"
             }
-          ],
-          "unanchored": 1
-        }
-      }
-    },
-    {
-      "name": "a seal an anchor accepted is no longer unanchored",
-      "setup": [
-        {
-          "sql": "INSERT INTO blok_audit_anchors (stream, seq, hash, attempts, accepted_at, status, updated_at) VALUES ('orders', 2, '2e1f0c174132cd49ed39a9a333b8c78f4dc3d6b38eed07f8ca53e00044ebca22', 1, '2026-12-01T01:00:01.000Z', 201, '2026-12-01T01:00:01.000Z')",
-          "params": []
-        }
-      ],
-      "input": {
-        "stream": "orders",
-        "anchors": [
-          {
-            "stream": "orders",
-            "seq": 2,
-            "hash": "2e1f0c174132cd49ed39a9a333b8c78f4dc3d6b38eed07f8ca53e00044ebca22",
-            "sealedAt": "2026-12-01T01:00:00.000Z"
-          }
-        ]
-      },
-      "expect": {
-        "output": {
-          "ok": true,
-          "breaks": 0,
-          "unanchored": 0
+          ]
         }
       }
     },
@@ -536,92 +508,6 @@
           "ok": false,
           "broken": {
             "seq": 2,
-            "reason": "seal_mismatch"
-          }
-        }
-      }
-    },
-    {
-      "name": "tamper: a chain rewritten whole, its seal included, agrees with itself",
-      "setup": [
-        {
-          "sql": "INSERT INTO blok_audit_events (id, stream, seq, actor, action, entity_type, entity_id, before_json, after_json, meta_json, at, prev_hash, hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
-          "params": [
-            "rw-1",
-            "rw",
-            1,
-            "usr_1",
-            "refund.approved",
-            "refund",
-            "rf_1",
-            null,
-            "{\"amount\":9900}",
-            null,
-            "2026-12-01T00:00:01.000Z",
-            "0000000000000000000000000000000000000000000000000000000000000000",
-            "47499561719404bfc1654bb5eacf301ea701c4098fd51b3b125f114f95445f68"
-          ]
-        },
-        {
-          "sql": "INSERT INTO blok_audit_events (id, stream, seq, actor, action, entity_type, entity_id, before_json, after_json, meta_json, at, prev_hash, hash) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
-          "params": [
-            "rw-2",
-            "rw",
-            2,
-            "usr_1",
-            "refund.approved",
-            "refund",
-            "rf_1",
-            null,
-            "{\"amount\":9900,\"by\":\"usr_1\"}",
-            null,
-            "2026-12-01T00:00:02.000Z",
-            "47499561719404bfc1654bb5eacf301ea701c4098fd51b3b125f114f95445f68",
-            "9653a690b98def7b7c940535f0b86c21e861da264d6cd101768cb32d6e8c75f2"
-          ]
-        },
-        {
-          "sql": "INSERT INTO blok_audit_seals (stream, seq, hash, sealed_at) VALUES ($1, $2, $3, $4)",
-          "params": [
-            "rw",
-            2,
-            "9653a690b98def7b7c940535f0b86c21e861da264d6cd101768cb32d6e8c75f2",
-            "2026-12-01T01:00:00.000Z"
-          ]
-        }
-      ],
-      "input": {
-        "stream": "rw"
-      },
-      "expect": {
-        "output": {
-          "ok": true,
-          "breaks": 0,
-          "unanchored": 1
-        }
-      }
-    },
-    {
-      "name": "tamper: the same rewritten chain against the seal its anchor kept reports seal_mismatch",
-      "input": {
-        "stream": "rw",
-        "anchors": [
-          {
-            "stream": "rw",
-            "seq": 2,
-            "hash": "ba930b12c44365acfee53a8a0225426851ac2966bbdff24f668e34474ab725fa",
-            "sealedAt": "2026-12-01T01:00:00.000Z"
-          }
-        ]
-      },
-      "expect": {
-        "output": {
-          "ok": false,
-          "breaks": 1,
-          "broken": {
-            "stream": "rw",
-            "seq": 2,
-            "eventId": "rw-2",
             "reason": "seal_mismatch"
           }
         }

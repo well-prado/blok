@@ -473,18 +473,7 @@ fn upgrade_from(
     let entry = catalog.find(name)?;
     let template = catalog.template(entry, version)?;
     let report = upgrade_block(project_dir, name, &template)?;
-    let mut out = format!(
-        "Upgraded {name} ({} -> {}): {} clean, {} merged, {} conflict(s), {} added.\n",
-        report.from_version,
-        report.to_version,
-        report.updated_clean.len(),
-        report.merged_auto.len(),
-        report.conflicts.len(),
-        report.added.len()
-    );
-    for file in &report.conflicts {
-        let _ = writeln!(out, "  conflict: {file} (resolve the <<<<<<< markers)");
-    }
+    let mut out = report.summary(name);
     finish(project_dir, &template, catalog, entry, &mut out)?;
     Ok(out)
 }

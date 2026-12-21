@@ -6,7 +6,7 @@ use std::sync::Arc;
 use blok_domain::{BlokError, JsonSchema, NodeContract, Principal};
 
 use crate::plan::RunPlan;
-use crate::ports::{Clock, Fence, Logger, SqlGateway, SystemClock};
+use crate::ports::{Fence, Logger, SqlGateway};
 use crate::tx::TxBlock;
 
 /// Resolved credentials map scoped strictly to one step execution (`handle -> { field -> secret }`).
@@ -35,11 +35,9 @@ pub struct NodeContext {
     /// The W3C `traceparent` of the run's execution (ADR 0031): a call to another service sends
     /// it, so that service's run joins this trace as a child. None outside a run.
     pub traceparent: Option<String>,
-    /// The instant this call started, in milliseconds since 1970 (`ctx.now` in every language),
-    /// read from the engine's clock: the real time in production, the test file's `clock` under
-    /// `blokctl test` (ADR 0040 addendum), so a handler whose answer depends on the time (a TOTP
-    /// code, an expiry) is testable.
-    pub now_ms: u64,
+    /// The instant the handler takes as now (unix ms), when a test bench fixes the clock
+    /// (`"now"` in a `<name>.test.json`); None reads the host clock. Handlers see it as `ctx.now`.
+    pub now_ms: Option<u64>,
 }
 
 impl std::fmt::Debug for NodeContext {
@@ -67,7 +65,7 @@ impl NodeContext {
             step_starts: 1,
             sql: None,
             traceparent: None,
-            now_ms: SystemClock.now_ms(),
+            now_ms: None,
         }
     }
 
@@ -136,6 +134,11 @@ pub struct CallOptions {
     /// Set by the engine on a sub-workflow call: where its finished steps' undos go, for the
     /// calling step to take on (ADR 0035).
     pub sub_undos: Option<crate::engine::SubUndos>,
+    /// How many sub-workflow calls this call runs inside (0 at the run's top level).
+    pub depth: u32,
+    /// A fixed instant (unix ms) the handler reads as `ctx.now` instead of the host clock: set by
+    /// `blokctl test` from the test file's `"now"`, so a time-dependent node can be tested.
+    pub now_ms: Option<u64>,
 }
 
 #[cfg(test)]

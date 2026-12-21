@@ -42,6 +42,11 @@ pub struct NodeContract {
     pub errors: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub error_meanings: BTreeMap<String, String>,
+    /// Errors the node raises only when a step gives it one of these inputs, by code:
+    /// `{ "unknown_timezone": ["timezone"] }`. `blokctl check` asks a route to map such an error
+    /// only for a step that sets one of them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub error_inputs: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub effects: Vec<String>,
     #[serde(default)]
@@ -52,6 +57,11 @@ pub struct NodeContract {
     /// on them, with backoff, like `timeout`; every other declared error fails it at once.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub retryable: Vec<String>,
+    /// The family interface this node provides (ADR 0045): `"email/send@1"`. `blokctl check`
+    /// checks the node fits it, and blok.json `"providers"` can point a step that names the
+    /// interface at this node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub implements: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
     #[serde(default = "default_true")]
@@ -163,10 +173,12 @@ impl NodeContract {
             output,
             errors: Vec::new(),
             error_meanings: BTreeMap::new(),
+            error_inputs: BTreeMap::new(),
             effects: Vec::new(),
             idempotent: false,
             retries: 0,
             retryable: Vec::new(),
+            implements: None,
             timeout_ms: None,
             implemented: true,
             connections: BTreeMap::new(),

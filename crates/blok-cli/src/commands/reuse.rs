@@ -36,11 +36,18 @@ const SQL_SIGNS: [&str; 5] = [
 ];
 
 /// Text in a handler that means it calls an outside HTTP endpoint itself.
-const HTTP_SIGNS: [&str; 14] = [
+const HTTP_SIGNS: [&str; 21] = [
     "fetch(",
     "axios",
     "got(",
-    "requests.",
+    "import requests",
+    "requests.get(",
+    "requests.post(",
+    "requests.put(",
+    "requests.patch(",
+    "requests.delete(",
+    "requests.request(",
+    "requests.session(",
     "httpx",
     "urllib",
     "net/http",
@@ -53,9 +60,8 @@ const HTTP_SIGNS: [&str; 14] = [
     "req.get(",
 ];
 
-/// Text in a handler that means it queues a job by hand: the queue's own table (`blok_dispatch`,
-/// what `queue/enqueue@1` writes). Not any `blok_` table: an official block's nodes write their
-/// own (`blok_ledger_entries`, `blok_audit_events`), which no built-in replaces.
+/// Text in a handler that means it queues a job by hand: the queue table `queue/enqueue@1` writes.
+/// Other `blok_*` tables are blocks' own (`blok_ledger_holds`), not a queue.
 const QUEUE_SIGNS: [&str; 1] = ["blok_dispatch"];
 
 /// Text in a handler that means it renders a template.
@@ -336,6 +342,8 @@ struct CustomNode {
     contract: NodeContract,
     /// The handler sources, lower case, all joined.
     source: String,
+    /// `source` without its comments: what the lint's signs are looked for in (BLOK-146).
+    code: String,
     has_handler: bool,
     reuse: Option<Value>,
 }
@@ -368,6 +376,7 @@ impl CustomNode {
                 .display()
                 .to_string(),
             contract: contract.clone(),
+            code: without_comments(&source),
             source,
             has_handler: !sources.is_empty(),
             reuse,
@@ -381,7 +390,7 @@ impl CustomNode {
     }
 
     fn has(&self, signs: &[&str]) -> bool {
-        signs.iter().any(|s| self.source.contains(s))
+        signs.iter().any(|s| contains_word(&self.code, s))
     }
 
     /// The catalog words for the outside services the handler imports or connects to.
@@ -390,7 +399,7 @@ impl CustomNode {
         for (module, word) in SERVICES {
             let imported = ["\"", "'", "import ", "from ", "require "]
                 .iter()
-                .any(|lead| self.source.contains(&format!("{lead}{module}")));
+                .any(|lead| self.code.contains(&format!("{lead}{module}")));
             let connected = self.contract.connections.iter().any(|(alias, conn)| {
                 alias.to_lowercase() == word || conn.provider.to_lowercase() == word
             });
@@ -400,6 +409,41 @@ impl CustomNode {
         }
         found
     }
+}
+
+/// `source` without whole-line comments (`//`, `#`, `/*`, `*`) and without what follows ` //` or
+/// ` # ` on a line: "safe across concurrent requests." in a comment is not a call (BLOK-146).
+fn without_comments(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    for line in source.lines() {
+        let trimmed = line.trim_start();
+        if ["//", "#", "/*", "*"]
+            .iter()
+            .any(|c| trimmed.starts_with(c))
+        {
+            continue;
+        }
+        let end = [" //", "\t//", " # ", "\t# "]
+            .iter()
+            .filter_map(|c| line.find(c))
+            .min()
+            .unwrap_or(line.len());
+        out.push_str(&line[..end]);
+        out.push('\n');
+    }
+    out
+}
+
+/// `needle` in `hay` where it starts a word: `got(` is not `forgot(`, `fetch(` not `prefetch(`.
+fn contains_word(hay: &str, needle: &str) -> bool {
+    let starts_word = needle.chars().next().is_some_and(char::is_alphanumeric);
+    hay.match_indices(needle).any(|(at, _)| {
+        !starts_word
+            || hay[..at]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !(c.is_alphanumeric() || c == '_'))
+    })
 }
 
 /// The handler files next to a contract: `<stem>.<ext>` first, else any source in the folder.
@@ -822,21 +866,18 @@ mod tests {
         assert_eq!(codes(&report, "shop/later@1"), vec!["builtin_queue"]);
     }
 
-    /// A block's tables share the `blok_` prefix with the queue's; only `blok_dispatch` is the
-    /// queue (BLOK-164: ledger post/hold/release were tagged `builtin_queue`).
     #[test]
-    fn writing_a_block_table_is_not_queueing_a_job() {
-        let dir = project("blocktables");
-        let ledger = "export default async function execute(i, ctx) { await ctx.sql([{ sql: 'INSERT INTO blok_ledger_entries (account) VALUES ($1)', params: [i.a] }, { sql: 'INSERT INTO blok_ledger_accounts (account) VALUES ($1)', params: [i.a] }]); return { ok: true }; }";
-        node(&dir, "ledger/post@1", r#","effects":["db"]"#, ledger);
-        node(&dir, "wallet/credit@1", r#","effects":["db"]"#, ledger);
-        workflow(&dir, &["ledger/post@1", "wallet/credit@1"]);
+    fn a_block_table_named_blok_is_not_a_queue() {
+        let dir = project("ledger");
+        node(
+            &dir,
+            "ledger/hold@1",
+            r#","effects":["db"]"#,
+            "export default async function execute(i, ctx) { await ctx.sql('INSERT INTO blok_ledger_holds (id) VALUES ($1)', [i.id]); return { ok: true }; }",
+        );
+        workflow(&dir, &["ledger/hold@1"]);
         let report = reuse_report(&dir).unwrap();
-        for id in ["ledger/post@1", "wallet/credit@1"] {
-            let found = codes(&report, id);
-            assert!(!found.contains(&"builtin_queue"), "{id}: {found:?}");
-            assert!(found.contains(&"builtin_sql"), "{id}: {found:?}");
-        }
+        assert!(!codes(&report, "ledger/hold@1").contains(&"builtin_queue"));
     }
 
     #[test]
@@ -865,6 +906,38 @@ mod tests {
             .find(|f| f.code == "connector")
             .unwrap();
         assert!(charge.suggestion.contains("blokctl node search stripe"));
+    }
+
+    #[test]
+    fn words_in_comments_and_inside_other_names_are_not_http_calls() {
+        let dir = project("image");
+        node(
+            &dir,
+            "image/transform@1",
+            "",
+            "// image/transform@1: sharp's pipelines share nothing, so it is safe across concurrent requests.\n\
+             import sharp from \"sharp\";\n\
+             /* fetch( in a block comment */\n\
+             const prefetch = (x) => x; const forgot = (x) => x;\n\
+             export default async function execute(i) { const img = sharp(i.b); prefetch(1); forgot(2); // then got( nothing\n\
+               return { contentBase64: (await img.toBuffer()).toString(\"base64\") }; }",
+        );
+        node(
+            &dir,
+            "py/fetch@1",
+            r#","effects":["http"]"#,
+            "import requests\ndef execute(i, ctx):\n    return {\"ok\": requests.get(i[\"url\"]).ok}\n",
+        );
+        workflow(&dir, &["image/transform@1", "py/fetch@1"]);
+        let report = reuse_report(&dir).unwrap();
+        assert!(
+            !codes(&report, "image/transform@1").contains(&"builtin_http"),
+            "{report:?}"
+        );
+        assert!(
+            codes(&report, "py/fetch@1").contains(&"builtin_http"),
+            "{report:?}"
+        );
     }
 
     #[test]

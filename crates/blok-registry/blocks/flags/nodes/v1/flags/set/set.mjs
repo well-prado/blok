@@ -53,7 +53,7 @@ function definition(input) {
 
 export default async function execute(input, ctx) {
   const flag = definition(input);
-  const now = new Date(ctx.now ?? Date.now()).toISOString();
+  const now = new Date().toISOString();
   const by = input.by ?? null;
   const [before, , after] = await ctx.sql([
     { sql: "SELECT key FROM blok_flags WHERE key = $1", params: [flag.key] },

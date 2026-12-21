@@ -2,8 +2,9 @@
 //!
 //! A feature names the files of a block that are ejected only when asked for: routes a fresh app
 //! should not expose before it wires them (a sign-in code needs a delivery step). The rest of the
-//! block is always ejected. `upgrade block` keeps the features a project already has: a feature
-//! counts as installed when the block's manifest lists any of its files.
+//! block is always ejected; a file two features share comes with either. `upgrade block` keeps
+//! the features a project already has: a feature counts as installed when the block's manifest
+//! lists a file of its own.
 
 use blok_domain::{BlokError, ErrorCategory};
 
@@ -46,19 +47,23 @@ const AUTH_FEATURES: &[BlockFeature] = &[
         name: "api-keys",
         description: "API keys: POST /auth/api-keys, GET /auth/api-keys, DELETE /auth/api-keys/:keyId, auth/api-key-verify@1",
         paths: &[
+            "workflows/v1/auth/api-keys/",
+            "queries/auth/api-keys.sql",
             "nodes/v1/auth/api-key-create/",
             "nodes/v1/auth/api-key-verify/",
             "nodes/v1/auth/api-key-revoke/",
             "workflows/v1/auth/api-key-create/",
             "workflows/v1/auth/api-key-revoke/",
-            "workflows/v1/auth/api-keys/",
-            "queries/auth/api-keys.sql",
         ],
     },
     BlockFeature {
         name: "totp",
-        description: "two-factor sign-in with an authenticator app: POST /auth/totp/enroll, POST /auth/totp/confirm",
+        description: "two-factor sign-in with an authenticator app and recovery codes: POST /auth/totp/enroll, /auth/totp/confirm, /auth/totp/disable, /auth/totp/recovery-codes",
         paths: &[
+            "nodes/v1/auth/totp-disable/",
+            "nodes/v1/auth/totp-recovery-codes/",
+            "workflows/v1/auth/totp-disable/",
+            "workflows/v1/auth/totp-recovery-codes/",
             "nodes/v1/auth/totp-enroll/",
             "nodes/v1/auth/totp-challenge/",
             "workflows/v1/auth/totp-enroll/",
@@ -66,23 +71,30 @@ const AUTH_FEATURES: &[BlockFeature] = &[
         ],
     },
     BlockFeature {
-        name: "oauth",
-        description: "sign-in with an OAuth 2 / OpenID Connect provider (the oidc connection): GET /auth/oauth/start, POST /auth/oauth/callback",
+        name: "oidc",
+        description: "sign-in with OpenID Connect providers (Google, Microsoft, Auth0, Keycloak): GET /auth/oidc/start[?provider=], GET /auth/oidc/callback, POST /auth/mfa/verify for a user with TOTP on (connection oidc)",
         paths: &[
-            "nodes/v1/auth/lib/oauth.mjs",
-            "nodes/v1/auth/oauth-start/",
-            "nodes/v1/auth/oauth-exchange/",
-            "nodes/v1/auth/oauth-link/",
-            "workflows/v1/auth/oauth-start/",
-            "workflows/v1/auth/oauth-callback/",
+            "nodes/v1/auth/oidc-start/",
+            "nodes/v1/auth/oidc-exchange/",
+            "nodes/v1/auth/oidc-link/",
+            "workflows/v1/auth/oidc-start/",
+            "workflows/v1/auth/oidc-callback/",
+            "nodes/v1/auth/mfa-pending/",
+            "nodes/v1/auth/mfa-verify/",
+            "workflows/v1/auth/mfa-verify/",
         ],
     },
     BlockFeature {
         name: "passkeys",
-        description: "passkeys (WebAuthn): POST /auth/passkeys/register/options, POST /auth/passkeys/register, POST /auth/passkeys/login/options, POST /auth/passkeys/login, GET /auth/passkeys, DELETE /auth/passkeys/:credentialId",
+        description: "passkeys (WebAuthn): POST /auth/passkeys/register/options, POST /auth/passkeys/register, POST /auth/passkeys/login/options, POST /auth/passkeys/login (POST /auth/mfa/verify for a user with TOTP on), GET /auth/passkeys, DELETE /auth/passkeys/:credentialId",
         paths: &[
             "nodes/v1/auth/lib/webauthn.mjs",
             "nodes/v1/auth/passkey-",
+            // The second-factor hold, shared with oidc: a user with TOTP on signs in by passkey
+            // through POST /auth/mfa/verify.
+            "nodes/v1/auth/mfa-pending/",
+            "nodes/v1/auth/mfa-verify/",
+            "workflows/v1/auth/mfa-verify/",
             "workflows/v1/auth/passkey-",
             "workflows/v1/auth/passkeys/",
             "queries/auth/passkeys.sql",
@@ -91,19 +103,29 @@ const AUTH_FEATURES: &[BlockFeature] = &[
     },
 ];
 
+const AUDIT_FEATURES: &[BlockFeature] = &[BlockFeature {
+    name: "ship",
+    description: "sends each seal out of the database every 5 minutes, to an HTTP endpoint or an S3 bucket (connection seal-store)",
+    paths: &["nodes/v1/audit/ship/", "workflows/v1/audit/ship/"],
+}];
+
 /// The optional parts of the block `slug` (none for most blocks).
 pub fn block_features(slug: &str) -> &'static [BlockFeature] {
     match slug {
         "auth" => AUTH_FEATURES,
+        "audit" => AUDIT_FEATURES,
         _ => &[],
     }
 }
 
-fn feature_of(features: &[BlockFeature], path: &str) -> Option<&'static str> {
+/// The features whose files include `path`: none for a file of the base, several for a file two
+/// features share (the second-factor hold of oidc and passkeys).
+fn features_of(features: &[BlockFeature], path: &str) -> Vec<&'static str> {
     features
         .iter()
-        .find(|f| f.paths.iter().any(|p| path.starts_with(p)))
+        .filter(|f| f.paths.iter().any(|p| path.starts_with(p)))
         .map(|f| f.name)
+        .collect()
 }
 
 /// `template` with only the optional parts named in `with` (each name checked). The features
@@ -143,7 +165,8 @@ pub fn with_features(
         ));
     }
     let keep = |file: &BlockFile| {
-        feature_of(features, &file.relative_path).is_none_or(|f| with.iter().any(|w| w == f))
+        let owners = features_of(features, &file.relative_path);
+        owners.is_empty() || owners.iter().any(|f| with.iter().any(|w| w == f))
     };
     let mut selected = template.clone();
     selected.files.retain(keep);
@@ -153,7 +176,8 @@ pub fn with_features(
     Ok(selected)
 }
 
-/// The features of `slug` a project has: those with a file among `installed` (manifest paths).
+/// The features of `slug` a project has: those with a file of their own (one no other feature
+/// shares) among `installed` (manifest paths).
 pub fn installed_features<'a>(
     slug: &str,
     installed: impl IntoIterator<Item = &'a String>,
@@ -161,7 +185,7 @@ pub fn installed_features<'a>(
     let features = block_features(slug);
     let mut names: Vec<String> = Vec::new();
     for path in installed {
-        if let Some(name) = feature_of(features, path)
+        if let [name] = features_of(features, path)[..]
             && !names.iter().any(|n| n == name)
         {
             names.push(name.to_owned());
@@ -209,19 +233,16 @@ mod tests {
     }
 
     #[test]
-    fn oauth_and_passkeys_bring_their_module_files_and_routes_only_when_asked() {
-        let base = paths(&["code"]);
-        for absent in ["lib/oauth.mjs", "lib/webauthn.mjs", "oauth-", "passkey"] {
+    fn passkeys_bring_their_module_file_and_routes_only_when_asked() {
+        let base = paths(&["code", "oidc"]);
+        for absent in ["lib/webauthn.mjs", "passkey"] {
             assert!(
                 !base.iter().any(|p| p.contains(absent)),
                 "{absent} is ejected without its feature"
             );
         }
-        assert!(base.iter().any(|p| p == "migrations/blok_auth_4.sql"));
-        let oauth = paths(&["oauth"]);
-        assert!(oauth.iter().any(|p| p == "nodes/v1/auth/lib/oauth.mjs"));
-        assert!(oauth.iter().any(|p| p.contains("oauth-callback/")));
-        assert!(!oauth.iter().any(|p| p.contains("passkey")));
+        assert!(base.iter().any(|p| p == "migrations/blok_auth_3_3.sql"));
+        assert!(base.iter().any(|p| p == "nodes/v1/auth/lib/lib.mjs"));
         let passkeys = paths(&["passkeys"]);
         assert!(
             passkeys
@@ -229,10 +250,14 @@ mod tests {
                 .any(|p| p == "nodes/v1/auth/lib/webauthn.mjs")
         );
         assert!(passkeys.iter().any(|p| p == "queries/auth/passkeys.sql"));
-        assert!(!passkeys.iter().any(|p| p.contains("oauth")));
+        assert!(passkeys.iter().any(|p| p.contains("passkey-login/")));
+        assert!(passkeys.iter().any(|p| p.contains("mfa-verify/")));
+        assert!(!passkeys.iter().any(|p| p.contains("oidc")));
+        assert_eq!(installed_features("auth", &passkeys), vec!["passkeys"]);
+        assert_eq!(installed_features("auth", &paths(&["oidc"])), vec!["oidc"]);
         assert_eq!(
-            installed_features("auth", &paths(&["passkeys", "oauth"])),
-            vec!["oauth", "passkeys"]
+            installed_features("auth", &paths(&["passkeys", "oidc"])),
+            vec!["oidc", "passkeys"]
         );
     }
 
@@ -255,7 +280,7 @@ mod tests {
             .map(|f| f.name.to_owned())
             .collect();
         assert_eq!(
-            paths(&[]).len() + 10 + 10 + 13 + 8 + 12 + 21,
+            paths(&[]).len() + 10 + 10 + 13 + 16 + 18 + 21,
             paths(&all.iter().map(String::as_str).collect::<Vec<_>>()).len()
         );
     }
@@ -263,7 +288,7 @@ mod tests {
     #[test]
     fn unknown_features_and_features_on_memory_are_refused() {
         let auth = find_builtin_block("auth").unwrap();
-        let err = with_features(&auth, "sql", &["sso".to_owned()]).unwrap_err();
+        let err = with_features(&auth, "sql", &["oauth".to_owned()]).unwrap_err();
         assert_eq!(err.code, "unknown_block_feature");
         assert!(with_features(&auth, "memory", &["code".to_owned()]).is_err());
         let billing = find_builtin_block("billing").unwrap();

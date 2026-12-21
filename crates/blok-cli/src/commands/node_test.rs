@@ -30,9 +30,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use blok_domain::{BlokError, ErrorCategory, NodeContract};
-use blok_engine::{
-    CallOptions, Clock, EngineBuilder, MemorySecretStore, SqlGateway, SqlStatement, SystemClock,
-};
+use blok_engine::{CallOptions, EngineBuilder, MemorySecretStore, SqlGateway, SqlStatement};
 use blok_store_sql::{ScratchDatabase, SqlStore};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -42,6 +40,15 @@ use crate::commands::node_properties::{PropertyRun, check_properties};
 use crate::project::{BlokProjectConfig, cli_io, load_project_units};
 
 const SCOPE: &str = "cli.test";
+
+/// Workers that know they run tests (`BLOK_MODE=test`): a block's dev fallback, such as the mail
+/// outbox, writes nothing to the project (BLOK-199).
+fn test_workers() -> SharedWorkers {
+    SharedWorkers {
+        mode: Some("test"),
+        ..SharedWorkers::default()
+    }
+}
 
 /// The connections a test lends its node: handle -> fields.
 type Connections = BTreeMap<String, BTreeMap<String, String>>;
@@ -67,10 +74,15 @@ pub struct NodeTestFile {
     /// `input` (realistic amounts, a few payees), so most calls reach an output (ADR 0040).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generate: Option<blok_domain::JsonSchema>,
-    /// The instant every case (and every property call) sees as `ctx.now`, RFC 3339
-    /// (`"2026-01-01T00:00:00Z"`); none, the real time (ADR 0040 addendum).
+    /// Makes the generated lines of a list add up to zero per group (a posting's entries per
+    /// currency), so a double-entry node's properties are checked on postings (ADR 0040).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub clock: Option<String>,
+    pub balance: Option<blok_domain::Balance>,
+    /// The instant every call takes as now (`ctx.now`, the standard library's clock), an RFC 3339
+    /// time: a node that reads the time (a TOTP code, an expiry) gets the same answer every run,
+    /// and `--properties` checks it at that instant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub now: Option<String>,
 }
 
 /// One case: the input, and what the node must answer.
@@ -86,9 +98,9 @@ pub struct NodeTestCase {
     /// Statements run just before this case, after the cases above it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub setup: Vec<SqlStatement>,
-    /// Replaces the file's `clock` for this case.
+    /// Replaces the file's `now` for this case.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub clock: Option<String>,
+    pub now: Option<String>,
     #[serde(default)]
     pub expect: Expectation,
 }
@@ -204,7 +216,7 @@ pub async fn cmd_test(
             targets.push((id.clone(), test_path, shown));
         }
     }
-    let workers = SharedWorkers::default();
+    let workers = test_workers();
     let site = BenchSite {
         dir: project_dir,
         project: &project,
@@ -288,7 +300,7 @@ pub async fn cmd_test_builtin(filters: &[String], as_json: bool) -> Result<Strin
 
 async fn run_builtin_files(scratch: &Path, filters: &[String]) -> Result<TestReport, BlokError> {
     let project = BlokProjectConfig::load(scratch)?;
-    let workers = SharedWorkers::default();
+    let workers = test_workers();
     let site = BenchSite {
         dir: scratch,
         project: &project,
@@ -327,50 +339,30 @@ pub fn parse_test_file(raw: &str, origin: &str) -> Result<NodeTestFile, BlokErro
         )
     };
     let file: NodeTestFile = serde_json::from_str(raw).map_err(|e| invalid(e.to_string()))?;
-    let clocks = std::iter::once(&file.clock).chain(file.cases.iter().map(|case| &case.clock));
-    for clock in clocks.flatten() {
-        clock_ms(clock).map_err(|why| invalid(format!("clock: {why}")))?;
+    let times = std::iter::once(&file.now).chain(file.cases.iter().map(|c| &c.now));
+    for now in times.flatten() {
+        now_ms(now).map_err(invalid)?;
     }
     Ok(file)
 }
 
-/// A test file's `clock` in milliseconds since 1970.
-fn clock_ms(clock: &str) -> Result<u64, String> {
-    blok_domain::parse_rfc3339_ms(clock)
+/// A test file's `now` (RFC 3339) in unix ms.
+pub(crate) fn now_ms(text: &str) -> Result<u64, String> {
+    chrono::DateTime::parse_from_rfc3339(text)
+        .ok()
+        .and_then(|t| u64::try_from(t.timestamp_millis()).ok())
+        .ok_or_else(|| {
+            format!(
+                "`now` must be an RFC 3339 time after 1970 (2026-01-01T00:00:00Z), not \"{text}\""
+            )
+        })
 }
 
-/// The clock of a bench's engine: the real time, or the instant the running case fixes.
-#[derive(Debug)]
-pub(crate) struct BenchClock {
-    /// Milliseconds since 1970, or `REAL_TIME`.
-    fixed: AtomicU64,
-}
-
-const REAL_TIME: u64 = u64::MAX;
-
-impl BenchClock {
-    fn new(clock: Option<&str>) -> Self {
-        let bench = Self {
-            fixed: AtomicU64::new(REAL_TIME),
-        };
-        bench.set(clock);
-        bench
-    }
-
-    /// Fixes the clock at `clock` (RFC 3339, checked when the file was read), or lets it run.
-    fn set(&self, clock: Option<&str>) {
-        let ms = clock.and_then(|c| clock_ms(c).ok()).unwrap_or(REAL_TIME);
-        self.fixed.store(ms, Ordering::SeqCst);
-    }
-}
-
-impl Clock for BenchClock {
-    fn now_ms(&self) -> u64 {
-        match self.fixed.load(Ordering::SeqCst) {
-            REAL_TIME => SystemClock.now_ms(),
-            ms => ms,
-        }
-    }
+/// The fixed instant of a call: the case's `now`, else the file's (checked when the file parsed).
+pub(crate) fn fixed_now(file: &NodeTestFile, case: Option<&NodeTestCase>) -> Option<u64> {
+    case.and_then(|c| c.now.as_deref())
+        .or(file.now.as_deref())
+        .and_then(|text| now_ms(text).ok())
 }
 
 impl TestReport {
@@ -523,8 +515,6 @@ pub(crate) struct TestBench {
     engine: blok_engine::Engine,
     database: Arc<SqlStore>,
     db: BenchDb,
-    /// What the node sees as `ctx.now`: the file's `clock`, a case's own, or the real time.
-    clock: Arc<BenchClock>,
 }
 
 static NEXT_DB: AtomicU64 = AtomicU64::new(0);
@@ -543,14 +533,12 @@ impl TestBench {
                 return Err(err);
             }
         };
-        let clock = Arc::new(BenchClock::new(file.clock.as_deref()));
-        let bench = Self::assemble(site, file, migrate, &database, &clock).await;
+        let bench = Self::assemble(site, file, migrate, &database).await;
         match bench {
             Ok(engine) => Ok(Self {
                 engine,
                 database,
                 db,
-                clock,
             }),
             Err(err) => {
                 drop(database);
@@ -582,15 +570,12 @@ impl TestBench {
         file: &NodeTestFile,
         migrate: bool,
         database: &Arc<SqlStore>,
-        clock: &Arc<BenchClock>,
     ) -> Result<blok_engine::Engine, BlokError> {
         if migrate {
             crate::commands::migrate::apply(database, site.dir).await?;
         }
         run_setup(database.as_ref(), &file.setup).await?;
-        let builder = EngineBuilder::new()
-            .sql(Arc::clone(database) as Arc<dyn SqlGateway>)
-            .clock(Arc::clone(clock) as Arc<dyn Clock>);
+        let builder = EngineBuilder::new().sql(Arc::clone(database) as Arc<dyn SqlGateway>);
         let assembled = assemble_engine(
             site.dir,
             site.project,
@@ -634,10 +619,9 @@ impl TestBench {
             .map_err(|e| format!("setup failed: [{}] {}", e.code, e.message))?;
         let options = CallOptions {
             connect: case_bindings(file, index, case),
+            now_ms: fixed_now(file, Some(case)),
             ..CallOptions::default()
         };
-        self.clock
-            .set(case.clock.as_deref().or(file.clock.as_deref()));
         let answer = self
             .engine
             .call_with_options(node, case.input.clone(), options)
@@ -815,12 +799,14 @@ fn numbers_equal(want: &Value, got: &Value) -> bool {
 }
 
 /// The starter test `blokctl new node` writes beside the starter handler, which answers
-/// `{ "ok": true, "echo": input }`. Written by hand so `node` comes first.
+/// `{ "ok": true, "echo": input }`. Written by hand so `$schema` and `node` come first.
 #[must_use]
 pub fn starter_test(node_id: &str) -> String {
     let node = Value::String(node_id.to_owned());
+    let schema = Value::String(blok_domain::schemas::schema_id_v1("node-test"));
     format!(
         r#"{{
+  "$schema": {schema},
   "node": {node},
   "cases": [
     {{

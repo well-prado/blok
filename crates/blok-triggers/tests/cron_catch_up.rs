@@ -215,3 +215,65 @@ async fn a_tick_missed_while_down_fires_once_when_a_replica_comes_back() {
         [at(1, 2), at(4, 2), at(5, 2), at(6, 2), at(7, 2)]
     );
 }
+
+/// CLOUD-39: `*/15 * * * * *` fires four times a minute across two replicas sharing a store,
+/// each tick once, whichever replica polls first.
+#[tokio::test]
+async fn a_seconds_schedule_fires_four_times_a_minute_across_two_replicas() {
+    let ticks = Arc::new(Mutex::new(Vec::new()));
+    let engine = engine(&ticks);
+    let store = Arc::new(MemoryStore::new());
+    let start = at(10, 3);
+    let replica = |name: &str| {
+        let job = CronJob::parse(
+            "workflows/settle@1",
+            "*/15 * * * * *",
+            Some("UTC"),
+            None,
+            86_400_000,
+        )
+        .unwrap();
+        CronScheduler::new(
+            Arc::clone(&engine),
+            Arc::clone(&store) as Arc<dyn ConcurrencyLeaseStore>,
+            Arc::new(FixedClock::new(start)) as Arc<dyn Clock>,
+            name,
+            vec![job],
+        )
+        .with_marks(Arc::clone(&store) as Arc<dyn StudioMetadataStore>)
+    };
+    let (a, b) = (replica("a"), replica("b"));
+    let (mut ran, mut skipped) = (Vec::new(), 0);
+    // Both poll every 250 ms for a minute, `b` 100 ms behind `a`.
+    for step in 1..=240_u64 {
+        let now = start + step * 250;
+        for (who, when) in [(&a, now), (&b, now + 100)] {
+            for outcome in who.tick(when).await.unwrap() {
+                match outcome {
+                    CronTickOutcome::Executed {
+                        fire_at_ms, result, ..
+                    } => {
+                        assert!(result.is_ok(), "{result:?}");
+                        ran.push(fire_at_ms);
+                    }
+                    CronTickOutcome::SkippedLeaseHeld { .. } => skipped += 1,
+                }
+            }
+        }
+    }
+    let want: Vec<u64> = (1..=4).map(|n| start + n * 15_000).collect();
+    assert_eq!(ran, want);
+    assert_eq!(*ticks.lock().unwrap(), want);
+    assert_eq!(skipped, 4, "the other replica saw each tick and left it");
+
+    // Down for 300 days, a replica back fires only the latest second, and quickly.
+    let back = replica("c");
+    let later = start + 300 * 86_400_000 + 7_000;
+    let started = std::time::Instant::now();
+    let out = back.tick(later).await.unwrap();
+    assert!(matches!(
+        out.as_slice(),
+        [CronTickOutcome::Executed { fire_at_ms, .. }] if *fire_at_ms == later - 7_000
+    ));
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+}

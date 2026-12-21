@@ -278,7 +278,13 @@ async fn a_cron_that_hangs_holds_no_other_cron() {
         eventually(|| Gate::count(&slow.running) == 1).await,
         "the slow cron never started"
     );
-    clock.advance_ms(60_000); // the next minute
+    // A cron fires a missed minute once, at the latest one: had its task not read the clock
+    // before the next jump, both minutes would be one tick and prove nothing.
+    assert!(
+        eventually(|| Gate::count(&tick.done) == 1).await,
+        "the other cron did not fire its first minute"
+    );
+    clock.advance_ms(60_000); // the next minute, with the slow cron still hanging
     assert!(
         eventually(|| Gate::count(&tick.done) >= 2).await,
         "the other cron stopped firing while one cron hangs (fired {})",

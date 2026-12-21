@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::OnceLock;
 
 use blok_domain::HostOs;
 use blok_engine::HostBinaryProbe;
@@ -59,10 +60,24 @@ impl HostBinaryProbe for SystemBinaryProbe {
     }
 }
 
-/// The toolchain binary to run for `name` (`ruby`, `javac`, `node`, ...): the value of
-/// `BLOK_<NAME>_BIN` when set and not blank, otherwise `name` itself, looked up on `PATH`.
-/// Readiness checks, `blokctl doctor` and the workers all resolve binaries through here.
+static ROUTED_TOOLS: OnceLock<PathBuf> = OnceLock::new();
+
+/// Runs every toolchain program that has a file of its name in `dir` from there, ahead of
+/// `BLOK_<NAME>_BIN` and `PATH`: `blokctl dev --vm` puts there one script per compiler that runs
+/// it in the VM of its build image (ADR 0026). Set once per process; a later call is ignored.
+pub fn route_tools(dir: PathBuf) {
+    let _ = ROUTED_TOOLS.set(dir);
+}
+
+/// The toolchain binary to run for `name` (`ruby`, `javac`, `node`, ...): its script in the
+/// [`route_tools`] folder, else the value of `BLOK_<NAME>_BIN` when set and not blank, otherwise
+/// `name` itself, looked up on `PATH`. Readiness checks, `blokctl doctor` and the workers all
+/// resolve binaries through here.
 pub fn tool_binary(name: &str) -> String {
+    let routed = ROUTED_TOOLS.get().map(|dir| dir.join(name));
+    if let Some(path) = routed.filter(|path| path.is_file()) {
+        return path.display().to_string();
+    }
     tool_binary_with(name, |key| std::env::var(key).ok())
 }
 
@@ -142,7 +157,7 @@ fn remember(key: String, output: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::tool_binary_with;
+    use super::{route_tools, tool_binary, tool_binary_with};
 
     #[test]
     fn tool_binary_honors_override_and_ignores_blank() {
@@ -157,5 +172,19 @@ mod tests {
         );
         assert_eq!(tool_binary_with("php", env), "php");
         assert_eq!(tool_binary_with("python3", env), "python3");
+    }
+
+    #[test]
+    fn a_routed_tool_runs_from_its_folder_and_the_others_as_before() {
+        let dir = std::env::temp_dir().join(format!("blok-routed-tools-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("blok-test-compiler"), "#!/bin/sh\n").unwrap();
+        route_tools(dir.clone());
+        assert_eq!(
+            tool_binary("blok-test-compiler"),
+            dir.join("blok-test-compiler").display().to_string()
+        );
+        assert_eq!(tool_binary("blok-test-other"), "blok-test-other");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

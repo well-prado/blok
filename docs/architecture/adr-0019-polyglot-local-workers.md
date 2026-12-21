@@ -23,7 +23,7 @@ separately deployed services.
 ### Protocol (all languages)
 
 - Request, one line on stdin:
-  `{"ctx": {"attempt", "connections", "nodeId", "now", "runId", "stepKey", "stepStarts", "traceparent"}, "id": n, "input": {...}, "module": "<absolute handler path>"}`.
+  `{"ctx": {"attempt", "connections", "nodeId", "runId", "stepKey", "stepStarts"}, "id": n, "input": {...}, "module": "<absolute handler path>"}`.
   `stepKey` is `<runId>:<step path>`, the same on every retry and replay of that step in its run (null
   outside a run's step); `attempt` is 1 on the first try and higher on each retry, of the step or of
   its run (a queue job delivered again after a crash included). `stepStarts` counts the starts of
@@ -32,9 +32,7 @@ separately deployed services.
   every later one 2 or more. A handler passes `stepKey` to an outside service as the idempotency
   key of an effect, and sends an effect whose receiver takes no such key only when `stepStarts` is
   1. The engine reads the count from the run's `started` events only once the run is past its
-  first generation, so a first run pays no read for it. `now` is the instant the call started, in
-  milliseconds since 1970, from the engine's clock: a handler reads the time there, so a test file's
-  `"clock"` fixes it (ADR 0040 addendum).
+  first generation, so a first run pays no read for it.
   A worker that writes the request's `id` in its frames takes many requests at
   once (Node.js and Bun; Rust while its requests wait on `ctx.sql`); the others
   take one at a time (ADR 0025).
@@ -53,6 +51,28 @@ separately deployed services.
   even if other requests answered meanwhile. The Node/Bun bootstrap exits on an
   uncaught exception or unhandled rejection. A worker gets 60 s to answer its
   boot probe.
+- A line is at most 16 MiB either way (BLOK-184). A request line over it is
+  never sent: the step fails with `input_too_large`. A frame over it is skipped
+  up to its newline and its request fails with `output_too_large` (a call frame
+  is answered with that code too, so its handler ends); the worker keeps serving.
+  Both are Internal errors and not retryable (the same step writes the same
+  line again), with `details: {bytes, limitBytes}` and a remediation: write the
+  data to storage and pass a reference. The host finds the request in the
+  frame's top-level `"id"`, which every bootstrap writes before the output; a
+  frame that names none while two or more requests are in flight retires the
+  worker with `worker_lost`. A user line over 16 MiB with no marker is forwarded
+  to stderr in pieces.
+- A line is at most 16 MiB either way (BLOK-184). A request line over it is
+  never sent: the step fails with `input_too_large`. A frame over it is skipped
+  up to its newline and its request fails with `output_too_large` (a call frame
+  is answered with that code too, so its handler ends); the worker keeps serving.
+  Both are Internal errors and not retryable (the same step writes the same
+  line again), with `details: {bytes, limitBytes}` and a remediation: write the
+  data to storage and pass a reference. The host finds the request in the
+  frame's top-level `"id"`, which every bootstrap writes before the output; a
+  frame that names none while two or more requests are in flight retires the
+  worker with `worker_lost`. A user line over 16 MiB with no marker is forwarded
+  to stderr in pieces.
 - A request for an unknown module answers an `invalid_handler` frame; the pool
   uses this as its readiness probe, with `"id": 0`.
 
@@ -77,7 +97,7 @@ found by extension.
 `blokctl new node <id> --runtime <lang>` writes these starters and records the
 runtime in `blok.json`. Each compiled worker carries its own small API, generated with it (no package
 to install): `Sql` on the project database (ADR 0020), the shared `BlokError`, and the request's ctx
-typed (`stepKey`, `attempt`, `stepStarts`, `connections`, `traceparent`, `now`): Go `blok.CtxOf(ctx)`,
+typed (`stepKey`, `attempt`, `stepStarts`, `connections`, `traceparent`): Go `blok.CtxOf(ctx)`,
 Java/Kotlin `Blok.ctx(ctx)`, C# `BlokCtx.Of(ctx)`, Swift and Dart `Ctx(ctx)`, Rust `ctx: Ctx`.
 
 ### Types from the contract (BLOK-91)

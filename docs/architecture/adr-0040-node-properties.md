@@ -95,59 +95,23 @@ against the real handler on many inputs.
   `additionalProperties` objects without `properties` (generated empty), and stateful sequences of
   calls. These can come later without changing the contract format.
 
-## Addendum (2026-12-21, BLOK-162): a test fixes the clock a handler sees
+## Addendum: a fixed clock (BLOK-162)
 
-**Problem.** A node whose answer depends on the time could not carry a property, and often not
-even a case that reaches its output: `auth/totp-challenge@1` accepts only the code of the current
-30-second step, so no static input in a test file (and no generated one) could carry it, and the
-block dropped its only property. Expiries had the same gap: a case could check `expires_at -
-created_at`, never the instant itself.
+A node whose answer depends on the time (a TOTP code, an expiry) could only declare properties
+that held on refusals, since the generated inputs could not know the code of the moment. The test
+file's `"now"` (an RFC 3339 time, or a case's own) fixes the instant of every call the bench
+makes, the property calls included: the host passes it to the handler as `ctx.now` (unix ms; the
+host clock when unset) and the standard library reads it instead of the engine clock. With it,
+`auth/totp-challenge@1` declares that a right code answers its user and that only a code of the
+current step (or one either side) passes, on generated codes that are right at that instant.
+Node.js, Bun and Python handlers read `ctx.now`; the compiled languages' typed `ctx` gains it
+with their SDKs.
 
-**Decision.**
+## Addendum: balanced lines (BLOK-164)
 
-1. **`ctx.now`.** Every handler, in every language, receives the instant its call started as
-   `ctx.now`: an integer, milliseconds since 1970. It is read from the engine's `Clock` port (the
-   one `time/now@1`, run timestamps and leases already use) when the handler starts, so a retry sees
-   its own time (`NodeContext::now_ms`, set in the step pipeline's terminal; `WorkerCtx.now` on the
-   NDJSON line). In production the engine's clock is the system clock. The six typed wrappers carry
-   it too: Go `blok.CtxOf(ctx).Now` (`int64`), Java/Kotlin `Blok.ctx(ctx).now()` (`long`), C#
-   `BlokCtx.Of(ctx).Now` (`long`), Swift `Ctx(ctx).now` (`Int64`), Dart `Ctx(ctx).now`, Rust
-   `ctx.now` (`u64`); the map-based languages (JavaScript, TypeScript, Python, Ruby, PHP, Elixir)
-   read `ctx.now` / `ctx["now"]` / `$ctx['now']`. Milliseconds rather than an ISO string: one
-   integer means the same in 13 languages, needs no parser, and every standard library turns it
-   into its own date type.
-2. **`"clock"` in a test file.** `<name>.test.json` may say `"clock": "2026-01-01T00:00:00Z"` (RFC
-   3339, any offset) for the whole file, and a case may say its own. The bench's engine then gets a
-   clock fixed at that instant: the case's, else the file's, else the real time. Property calls
-   (`--properties`) see the file's clock, so every generated input runs at that instant. A clock
-   that does not parse refuses the file (`invalid_node_test`). Because it is the engine's clock,
-   the standard library follows it as well (`time/now@1` answers the fixed instant; its test file
-   has a case for it, which `blokctl test --builtin` and the engine's own case runner both honor).
-3. **Handlers read the time from `ctx.now`**, never from `Date.now()`, `time.time()`,
-   `System.currentTimeMillis()` and the like, when the answer depends on it. The official blocks do
-   (`@blok/auth`'s `auth/lib@1` `nowMs(ctx)`/`nowSeconds(ctx)`, every auth handler and the memory
-   adapter's), falling back to the real time when `ctx.now` is absent, so an ejected block still
-   runs on an older host.
-
-With the clock fixed, `auth/totp-challenge@1`'s test file seeds a known secret, lists the codes of
-the steps around the fixed instant in its `"generate"` schema, and the property "a right code leaves
-two-factor sign-in on for that user" holds on the outputs those codes reach (each code works once per
-user, so several users are enrolled); cases check the drift window, a spent code, and a case-level
-clock a minute later.
-
-**The memory adapter's `auth/issue-session@1`.** Its property "it opens the session of the user it
-was given" (`input.userId != null`) never saw an output, and the clock does not change that: the
-memory adapter keeps users in its own SQLite file (`.blok/blocks.sqlite`, or the `db` connection's
-`path`) with random ids, and a test's `setup` runs on the bench database, not that file, so no
-generated `userId` can name a user. Making ids predictable (derived from the e-mail) would change
-what the adapter stores to satisfy a test, so the memory variant states what it can check instead:
-"createIfMissing with an e-mail always opens a session" (`"errors": "forbidden"`, so an
-`unknown_user` breaks it), with a `"generate"` schema of a few e-mails. The `sql` adapter keeps the
-user-id property, which its seeded users reach. The memory adapter's `auth/refresh@1` and
-`auth/profile@1` still declare no property for the same reason (a refresh token or a user id the
-bench cannot seed); its `auth/verify-credentials@1` gains the two properties of the `sql` one.
-
-**Not covered.** Time that passes during a call (a handler reading the clock twice) sees one instant
-under a fixed clock; a property over two calls at two instants is a stateful sequence, still out of
-scope. gRPC sidecars and WASI packages do not receive `ctx.now` (they receive no `ctx` fields of this
-kind today).
+A double-entry node refuses lines that do not add up to zero, so inputs generated field by field
+almost never reached a posting. A test file's `"balance": { "list": "entries", "amount": "amount",
+"by": "currency" }` rewrites four generated inputs in five so each group's lines add up to zero
+(the last line of a group takes minus the sum of the others, never zero); a line alone in its
+group stays as generated, and so does the fifth input, so refusals are still checked. The shrinker
+keeps each group's sum, so a shrunk counterexample is still balanced.

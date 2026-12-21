@@ -1,0 +1,100 @@
+{
+  "node": "auth/mfa-pending@1",
+  "now": "2026-01-01T00:00:00Z",
+  "generate": {
+    "description": "Property inputs: a user with TOTP on, one still enrolling, one without TOTP, and an empty id.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "userId"
+    ],
+    "properties": {
+      "userId": {
+        "enum": [
+          "usr_dani",
+          "usr_eva",
+          "usr_ana",
+          ""
+        ]
+      }
+    }
+  },
+  "setup": [
+    {
+      "sql": "INSERT INTO blok_auth_totp (user_id, secret, confirmed_at, created_at) VALUES ('usr_dani', 'JBSWY3DPEHPK3PXP', 1, 1)"
+    },
+    {
+      "sql": "INSERT INTO blok_auth_totp (user_id, secret, created_at) VALUES ('usr_eva', 'JBSWY3DPEHPK3PXP', 1)"
+    }
+  ],
+  "cases": [
+    {
+      "name": "a user without TOTP needs nothing more, and nothing is kept",
+      "input": {
+        "userId": "usr_ana"
+      },
+      "expect": {
+        "output": {
+          "required": false,
+          "pendingToken": null,
+          "expiresIn": 0
+        },
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_auth_mfa_pending",
+            "rows": [
+              {
+                "n": 0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a TOTP still being enrolled is not asked for",
+      "input": {
+        "userId": "usr_eva"
+      },
+      "expect": {
+        "output": {
+          "required": false
+        }
+      }
+    },
+    {
+      "name": "a user with TOTP on gets a pending token for five minutes, kept bound to them",
+      "input": {
+        "userId": "usr_dani"
+      },
+      "expect": {
+        "output": {
+          "required": true,
+          "expiresIn": 300
+        },
+        "sql": [
+          {
+            "sql": "SELECT user_id, attempts, expires_at, used_at FROM blok_auth_mfa_pending",
+            "rows": [
+              {
+                "user_id": "usr_dani",
+                "attempts": 0,
+                "expires_at": 1767225900,
+                "used_at": null
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "an empty userId answers invalid_input",
+      "input": {
+        "userId": ""
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    }
+  ]
+}

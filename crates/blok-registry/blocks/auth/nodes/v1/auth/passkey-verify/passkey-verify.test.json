@@ -1,5 +1,6 @@
 {
   "node": "auth/passkey-verify@1",
+  "now": "2026-01-01T00:00:00Z",
   "generate": {
     "description": "Property inputs: the real WebAuthn assertion (simplewebauthn, ES256, counter 143 to 144), generated ES256 and RS256 ones, and a replayed one, each under its own seeded challenge.",
     "type": "object",

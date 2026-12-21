@@ -27,13 +27,15 @@ use crate::commands::deploy::{
 use crate::project::{BlokProjectConfig, cli_io, sanitize_slug, write_project_file};
 
 const ARM: &str = "https://management.azure.com";
-const API_VERSION: &str = "2026-07-01";
+/// The `Microsoft.App/containerApps` API version `cloud deploy` and `deploy init --target azure` use.
+pub(crate) const API_VERSION: &str = "2026-07-01";
 /// Under `$HOME/.blokcloud/`: `<profile>.secret.json` holds the install, the Postgres admin login
 /// and each app's database password and JWT secret.
 const DEFAULT_PROFILE: &str = "azure-centralus";
 /// Every resource group BLOK Cloud writes in starts with this.
 const GROUP_PREFIX: &str = "blokcloud-";
-/// Connections per pool and replica (`serve` keeps two pools); the B1ms server takes 35 in all.
+/// Connections per pool and replica (`serve` keeps the nodes' two pools of this, and one of a quarter
+/// of it, at least 1, for its journal); the B1ms server takes 35 in all.
 const DB_POOL_MAX: u32 = 4;
 const MAX_REPLICAS: u32 = 2;
 /// shortcut: an app's pull token lives this long and every deploy renews it; the control plane rotates it in phase C.
@@ -90,33 +92,49 @@ pub struct CloudDeployOptions {
     pub direct: bool,
 }
 
+/// Where the operator profile comes from: BLOK Cloud's repository writes it from Terraform.
+const PROFILE_REMEDIATION: &str = "in a well-prado/blok-cloud checkout, after `terraform apply` in infra/terraform/stacks/azure, run `bun scripts/configure.ts azure <profile>`: it writes the azure object and keeps postgres and apps";
+
 /// One BLOK Cloud install on Azure: the profile's `azure` object (Terraform's `config` output).
+/// Keys are camelCase as Terraform writes them; the `snake_case` spelling is read too.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Install {
     pub region: String,
+    #[serde(alias = "core_group")]
     pub core_group: String,
+    #[serde(alias = "apps_group")]
     pub apps_group: String,
     pub acr: String,
+    #[serde(alias = "acr_server")]
     pub acr_server: String,
     pub environments: Environments,
     /// The `blokctl` image apps build on, when the install keeps its own.
-    #[serde(default)]
+    #[serde(default, alias = "base_image")]
     pub base_image: Option<String>,
 }
 
+/// `azure.environments`, keyed by plan as the panel names plans (`hibernate`, `always_on`);
+/// `alwaysOn` is read too (CLOUD-80).
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct Environments {
     pub hibernate: String,
+    #[serde(alias = "alwaysOn")]
     pub always_on: String,
 }
 
 impl Install {
     fn from_profile(doc: &Value) -> Result<Self, BlokError> {
-        let install: Self = serde_json::from_value(doc["azure"].clone()).map_err(|e| {
-            cloud_error(format!("the profile's azure object: {e}")).with_remediation(
-                "write the profile from the install's Terraform outputs (BLOK Cloud: bun scripts/configure.ts azure)",
+        let Some(azure) = doc.get("azure").filter(|a| !a.is_null()) else {
+            // A profile written before blokctl read the install from it has postgres and apps only.
+            return Err(cloud_error(
+                "the profile has no azure object (it predates blokctl reading the install from the profile)",
             )
+            .with_remediation(PROFILE_REMEDIATION));
+        };
+        let install: Self = serde_json::from_value(azure.clone()).map_err(|e| {
+            cloud_error(format!("the profile's azure object: {e}"))
+                .with_remediation(PROFILE_REMEDIATION)
         })?;
         for group in [&install.core_group, &install.apps_group] {
             if !group.starts_with(GROUP_PREFIX) {
@@ -153,7 +171,7 @@ pub async fn cmd_cloud_deploy(
     opts: &CloudDeployOptions,
 ) -> Result<String, BlokError> {
     // BLOK Cloud deploys only BLOK apps (ADR 0039): refuse before building or uploading anything.
-    let verdict = crate::commands::cloud_verify::verify_app(project_dir);
+    let verdict = crate::commands::cloud_verify::verify_and_check(project_dir).await;
     if !verdict.ok {
         return Err(crate::commands::cloud_verify::not_a_blok_app(&verdict));
     }
@@ -429,6 +447,34 @@ pub(crate) fn container_app_body(spec: &AppSpec<'_>) -> Value {
             },
         },
     })
+}
+
+/// The body [`container_app_body`] sends, for a deploy by hand (`deploy init --target azure`):
+/// placeholders where an install has its location, environment, registry and secrets, never a
+/// real value. `always_on` keeps a replica up (an app with a cron needs one).
+pub(crate) fn manual_container_app_body(name: &str, image: &str, always_on: bool) -> Value {
+    let environment_id = "/subscriptions/<subscription-id>/resourceGroups/<resource-group>/providers/Microsoft.App/managedEnvironments/<environment>";
+    let spec = AppSpec {
+        name,
+        tier: if always_on {
+            Tier::AlwaysOn
+        } else {
+            Tier::Hibernate
+        },
+        location: "<location>",
+        registry_server: "<registry>.azurecr.io",
+        environment_id,
+        image,
+        registry_username: "<registry-username>",
+        registry_password: "<registry-password>",
+        database_url: "<postgres://user:password@host:5432/database?sslmode=require>",
+        jwt_secret: "<random-secret-of-32-or-more-characters>",
+        connections_json: Some("{}"),
+        env: &[],
+    };
+    let mut body = container_app_body(&spec);
+    body["tags"] = json!({ "blok-app": name });
+    body
 }
 
 /// The app's ACA secrets: the pull token, its database URL, its JWT secret and, when given, its connections.
@@ -1247,6 +1293,36 @@ mod tests {
         }});
         assert!(Install::from_profile(&outside).is_err());
         assert!(Install::from_profile(&json!({})).is_err());
+    }
+
+    #[test]
+    fn an_old_profile_without_azure_points_at_configure() {
+        let old = json!({ "postgres": { "host": "h" }, "apps": {} });
+        for doc in [old, json!({ "azure": null })] {
+            let err = Install::from_profile(&doc).unwrap_err();
+            assert!(err.message.contains("no azure object"), "{}", err.message);
+            let hint = err.extra.and_then(|x| x.remediation).unwrap_or_default();
+            assert!(hint.contains("bun scripts/configure.ts azure"), "{hint}");
+        }
+    }
+
+    #[test]
+    fn profile_keys_read_in_either_case() {
+        let camel = json!({ "azure": {
+            "region": "r", "coreGroup": "blokcloud-core-r-rg", "appsGroup": "blokcloud-apps-r-rg",
+            "acr": "a", "acrServer": "a.azurecr.io",
+            "environments": { "hibernate": "x", "alwaysOn": "s" },
+        }});
+        let snake = json!({ "azure": {
+            "region": "r", "core_group": "blokcloud-core-r-rg", "apps_group": "blokcloud-apps-r-rg",
+            "acr": "a", "acr_server": "a.azurecr.io", "base_image": "img",
+            "environments": { "hibernate": "x", "always_on": "s" },
+        }});
+        for doc in [camel, snake] {
+            let install = Install::from_profile(&doc).unwrap();
+            assert_eq!(Tier::AlwaysOn.environment(&install), "s");
+            assert_eq!(install.acr_server, "a.azurecr.io");
+        }
     }
 
     #[test]

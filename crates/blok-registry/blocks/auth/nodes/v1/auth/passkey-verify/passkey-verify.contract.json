@@ -1,6 +1,6 @@
 {
   "id": "auth/passkey-verify@1",
-  "description": "Passkey sign-in, step two: checks what navigator.credentials.get() answered (clientDataJSON type, origin and an unspent sign-in challenge, spent here; a registered credential; rpIdHash and the user-present flag; the signature over authenticatorData || SHA-256(clientDataJSON) with its stored ES256, EdDSA or RS256 key; userHandle, when sent, naming the credential's user) and that the sign count grew (both 0 is a counter-less authenticator). Answers the user: follow it with auth/issue-session@1.",
+  "description": "Passkey sign-in, step two: checks what navigator.credentials.get() answered (clientDataJSON type, origin and an unspent sign-in challenge, spent here; a registered credential; rpIdHash and the user-present flag; the signature over authenticatorData || SHA-256(clientDataJSON) with its stored ES256, EdDSA or RS256 key; userHandle, when sent, naming the credential's user) and that the sign count grew (both 0 is a counter-less authenticator). Answers the user: follow it with auth/mfa-pending@1 and auth/issue-session@1.",
   "input": {
     "type": "object",
     "properties": {

@@ -1,4 +1,4 @@
-//! `blokctl deploy init --target <keda|cloudrun|fly|aws-lambda>` — generates runtime-aware
+//! `blokctl deploy init --target <keda|cloudrun|fly|aws-lambda|azure>` — generates runtime-aware
 //! minimal `Dockerfile` + serverless scale-to-zero deployment manifests for any Blok 3 project.
 //!
 //! The `Dockerfile` is multi-stage: every compiled polyglot language enabled in `blok.json` gets a
@@ -30,6 +30,8 @@ pub enum DeployTarget {
     CloudRun,
     Fly,
     AwsLambda,
+    /// Azure Container Apps: the ARM body BLOK Cloud sends, for `az rest --method put`.
+    Azure,
 }
 
 impl DeployTarget {
@@ -39,9 +41,10 @@ impl DeployTarget {
             "cloudrun" | "cloud-run" | "gcp" => Ok(Self::CloudRun),
             "fly" | "flyio" | "fly-io" => Ok(Self::Fly),
             "aws-lambda" | "lambda" | "sam" => Ok(Self::AwsLambda),
+            "azure" | "aca" | "containerapps" | "container-apps" => Ok(Self::Azure),
             other => Err(BlokError::invalid_input(
                 format!(
-                    "Unknown deploy target \"{other}\". Supported targets: keda, cloudrun, fly, aws-lambda."
+                    "Unknown deploy target \"{other}\". Supported targets: keda, cloudrun, fly, aws-lambda, azure."
                 ),
                 "cli.deploy",
             )),
@@ -54,6 +57,7 @@ impl DeployTarget {
             Self::CloudRun => "cloudrun",
             Self::Fly => "fly",
             Self::AwsLambda => "aws-lambda",
+            Self::Azure => "azure",
         }
     }
 }
@@ -90,6 +94,7 @@ impl DeploySettings {
             ("deploy/cloudrun", "cloudrun"),
             ("fly.toml", "fly"),
             ("Dockerfile.lambda", "aws-lambda"),
+            ("deploy/azure", "azure"),
         ]
         .into_iter()
         .find(|(file, _)| project_dir.join(file).exists())?
@@ -228,6 +233,13 @@ impl Render<'_> {
                 ),
                 file("deploy/aws-lambda/template.yaml", render_sam_template(slug)),
             ],
+            DeployTarget::Azure => vec![
+                file(
+                    "deploy/azure/containerapp.json",
+                    render_azure_body(slug, &self.image, min),
+                ),
+                file("deploy/azure/README.md", render_azure_readme(slug)),
+            ],
         }
     }
 }
@@ -329,11 +341,7 @@ impl ImagePlan {
             node: enabled.contains_key(RUNTIME_NODEJS),
             bun: enabled.contains_key(RUNTIME_BUN),
             python: enabled.contains_key(RUNTIME_PYTHON3),
-            langs: enabled
-                .iter()
-                .filter(|(id, cfg)| is_local_polyglot(id, cfg))
-                .filter_map(|(id, _)| PolyLang::parse(id))
-                .collect(),
+            langs: local_polyglot_langs(runtimes),
         }
     }
 
@@ -345,8 +353,9 @@ impl ImagePlan {
         self.has(PolyLang::Java) || self.has(PolyLang::Kotlin)
     }
 
-    /// Languages whose worker is compiled, each in a build stage of its own (all but Ruby, PHP
-    /// and Elixir, which run their handlers straight from the project).
+    /// Languages whose worker is built, each in a build stage of its own (all but Ruby and PHP,
+    /// which run their handlers straight from the project; Elixir's stage installs its Hex
+    /// packages).
     fn compiled(&self) -> impl Iterator<Item = PolyLang> + '_ {
         self.langs
             .iter()
@@ -355,43 +364,170 @@ impl ImagePlan {
     }
 }
 
+/// The polyglot languages `blok.json` enables that run on local workers: a language with a gRPC
+/// `endpoint`/`port` runs elsewhere.
+pub(crate) fn local_polyglot_langs(runtimes: &ProjectRuntimeConfig) -> BTreeSet<PolyLang> {
+    runtimes
+        .enabled
+        .iter()
+        .filter(|(id, cfg)| is_local_polyglot(id, cfg))
+        .filter_map(|(id, _)| PolyLang::parse(id))
+        .collect()
+}
+
 /// Build-stage toolchain of a compiled language: global `ARG`s (image defaults, overridable with
 /// `docker build --build-arg`), the stage's base image, and setup run before `blokctl build`.
+/// `blokctl dev --vm` builds its workers in a VM made from the same image and setup (ADR 0026).
 struct Toolchain {
     args: &'static [&'static str],
     image: &'static str,
-    setup: &'static str,
+    setup: Option<Setup>,
+    /// Raw Dockerfile lines for a stage with no compiler ([`stage_lines`]).
+    docker: &'static str,
 }
 
-const KOTLINC_SETUP: &str = "ARG KOTLIN_VERSION\n\
-    RUN apt-get update && apt-get install -y --no-install-recommends curl unzip \\\n\
+/// A shell step run on the toolchain image, and the folder it adds in front of `PATH`.
+struct Setup {
+    run: &'static str,
+    path: &'static str,
+}
+
+const KOTLINC_SETUP: Setup = Setup {
+    run: "apt-get update && apt-get install -y --no-install-recommends curl unzip \\\n\
     \t&& rm -rf /var/lib/apt/lists/* \\\n\
     \t&& curl -fsSL -o /tmp/kotlinc.zip https://github.com/JetBrains/kotlin/releases/download/v${KOTLIN_VERSION}/kotlin-compiler-${KOTLIN_VERSION}.zip \\\n\
-    \t&& unzip -q /tmp/kotlinc.zip -d /opt && rm /tmp/kotlinc.zip\n\
-    ENV PATH=/opt/kotlinc/bin:$PATH\n";
+    \t&& unzip -q /tmp/kotlinc.zip -d /opt && rm /tmp/kotlinc.zip",
+    path: "/opt/kotlinc/bin",
+};
+
+/// The Elixir build stage installs the Hex packages its handlers declare (none: it builds nothing).
+const ELIXIR_SETUP: &str = "RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates elixir \\\n\
+    \t&& rm -rf /var/lib/apt/lists/*\n";
 
 const JDK_ARG: &str = "ARG JDK_IMAGE=eclipse-temurin:21-jdk";
 
 const fn toolchain(lang: PolyLang) -> Toolchain {
-    let (args, image, setup): (&'static [&'static str], &'static str, &'static str) = match lang {
-        PolyLang::Go => (&["ARG GO_IMAGE=golang:1-trixie"], "${GO_IMAGE}", ""),
-        PolyLang::Rust => (&["ARG RUST_IMAGE=rust:1-trixie"], "${RUST_IMAGE}", ""),
-        PolyLang::Swift => (&["ARG SWIFT_IMAGE=swift:6.4-trixie"], "${SWIFT_IMAGE}", ""),
-        PolyLang::Java => (&[JDK_ARG], "${JDK_IMAGE}", ""),
+    let (args, image, setup): (&'static [&'static str], &'static str, Option<Setup>) = match lang {
+        PolyLang::Go => (&["ARG GO_IMAGE=golang:1-trixie"], "${GO_IMAGE}", None),
+        PolyLang::Rust => (&["ARG RUST_IMAGE=rust:1-trixie"], "${RUST_IMAGE}", None),
+        PolyLang::Swift => (
+            &["ARG SWIFT_IMAGE=swift:6.4-trixie"],
+            "${SWIFT_IMAGE}",
+            None,
+        ),
+        PolyLang::Java => (&[JDK_ARG], "${JDK_IMAGE}", None),
         PolyLang::Kotlin => (
             &[JDK_ARG, "ARG KOTLIN_VERSION=2.5.0"],
             "${JDK_IMAGE}",
-            KOTLINC_SETUP,
+            Some(KOTLINC_SETUP),
         ),
         PolyLang::CSharp => (
             &[DOTNET_ARG],
             "mcr.microsoft.com/dotnet/sdk:${DOTNET_VERSION}",
-            "",
+            None,
         ),
-        PolyLang::Dart => (&["ARG DART_IMAGE=dart:3"], "${DART_IMAGE}", ""),
-        PolyLang::Ruby | PolyLang::Php | PolyLang::Elixir => (&[], "", ""),
+        PolyLang::Dart => (&["ARG DART_IMAGE=dart:3"], "${DART_IMAGE}", None),
+        // The final image's own base: Elixir's Mix.install keys a build by Elixir and ERTS
+        // versions, and Ruby and PHP install their packages with the final image's interpreter
+        // (ADR 0042); their stage lines are [`stage_lines`].
+        PolyLang::Ruby | PolyLang::Php | PolyLang::Elixir => (&[], BASE_IMAGE, None),
     };
-    Toolchain { args, image, setup }
+    Toolchain {
+        args,
+        image,
+        setup,
+        docker: stage_lines(lang),
+    }
+}
+
+impl Toolchain {
+    /// Each `ARG`'s name and default.
+    fn defaults(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        self.args.iter().filter_map(|arg| {
+            arg.strip_prefix("ARG ")
+                .and_then(|decl| decl.split_once('='))
+        })
+    }
+
+    /// The build stage's lines between `FROM` and `WORKDIR`: the setup, with the `ARG`s it reads.
+    fn render_setup(&self) -> String {
+        let Some(setup) = &self.setup else {
+            return self.docker.to_owned();
+        };
+        let mut out = self.docker.to_owned();
+        for (name, _) in self.defaults() {
+            if setup.run.contains(&format!("${{{name}}}")) {
+                let _ = writeln!(out, "ARG {name}");
+            }
+        }
+        let _ = write!(out, "RUN {}\nENV PATH={}:$PATH\n", setup.run, setup.path);
+        out
+    }
+}
+
+/// The image a compiled language's worker is built on, as its `deploy init` build stage makes it
+/// with the default `ARG`s: what `blokctl dev --vm` builds that worker in (ADR 0026).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct BuildImage {
+    /// The image reference, `ARG`s substituted (`golang:1-trixie`).
+    pub image: String,
+    /// The stage's setup as shell steps, its `ARG`s exported first.
+    pub steps: Vec<String>,
+    /// The folder the setup puts in front of `PATH`.
+    pub path: Option<&'static str>,
+}
+
+/// `None` for a language whose worker is not compiled (Ruby, PHP, Elixir): the VM runs them on
+/// the production base itself.
+pub(crate) fn build_image(lang: PolyLang) -> Option<BuildImage> {
+    if matches!(lang, PolyLang::Ruby | PolyLang::Php | PolyLang::Elixir) {
+        return None;
+    }
+    let tc = toolchain(lang);
+    let image = tc
+        .defaults()
+        .fold(tc.image.to_owned(), |image, (name, value)| {
+            image.replace(&format!("${{{name}}}"), value)
+        });
+    let mut steps = Vec::new();
+    if let Some(setup) = &tc.setup {
+        steps.extend(
+            tc.defaults()
+                .map(|(name, value)| format!("export {name}='{value}'")),
+        );
+        steps.push(setup.run.to_owned());
+    }
+    Some(BuildImage {
+        image,
+        steps,
+        path: tc.setup.as_ref().map(|setup| setup.path),
+    })
+}
+
+/// Setup of the Ruby and PHP package stages: the final image's own interpreter (Debian's), plus
+/// what installs gems with native extensions, or Composer from its official image.
+const fn deps_setup(lang: PolyLang) -> &'static str {
+    match lang {
+        PolyLang::Ruby => {
+            "RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates ruby ruby-dev ruby-bundler build-essential \\\n\
+             \t&& rm -rf /var/lib/apt/lists/*\n"
+        }
+        _ => {
+            "RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates php-cli unzip git \\\n\
+             \t&& rm -rf /var/lib/apt/lists/*\n\
+             COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer\n"
+        }
+    }
+}
+
+/// Raw Dockerfile lines of a build stage with no compiler: Elixir, Ruby and PHP install the
+/// packages their handlers declare (ADR 0042).
+const fn stage_lines(lang: PolyLang) -> &'static str {
+    match lang {
+        PolyLang::Elixir => ELIXIR_SETUP,
+        PolyLang::Ruby | PolyLang::Php => deps_setup(lang),
+        _ => "",
+    }
 }
 
 /// The C# build stage (SDK) and run-time stage (runtime only) share one .NET version, so the
@@ -424,7 +560,7 @@ fn render_build_stages(plan: &ImagePlan) -> String {
              COPY . .\n\
              RUN blokctl build --lang {slug} --out /blok-dist\n\n",
             image = tc.image,
-            setup = tc.setup,
+            setup = tc.render_setup(),
             packages = packages_layer(lang),
         );
     }
@@ -447,9 +583,10 @@ fn render_build_stages(plan: &ImagePlan) -> String {
 /// The packages of a language with locks (ADR 0042), downloaded from `locks/<lang>/` alone
 /// before the project is copied, so a change to the code reuses this layer. `blok.json` is always
 /// there, so the `COPY` never fails on a project without `locks/`; the stage's `blokctl build`
-/// then installs from the same cache.
+/// then installs from the same cache. Nothing for a backend with no `docker_install` (the JVM:
+/// the stage's `blokctl build` fetches the locked jars itself).
 fn packages_layer(lang: PolyLang) -> String {
-    let Some(backend) = deps::backend(lang) else {
+    let Some(backend) = deps::backend(lang).filter(|b| !b.docker_install().is_empty()) else {
         return String::new();
     };
     let slug = deps::locks_slug(lang);
@@ -931,6 +1068,50 @@ fn render_sam_template(slug: &str) -> String {
     )
 }
 
+/// The container app's ARM body, as `blokctl cloud deploy` sends it, with placeholders.
+fn render_azure_body(slug: &str, image: &str, min: u8) -> String {
+    let body = super::cloud::manual_container_app_body(slug, image, min > 0);
+    let text = serde_json::to_string_pretty(&body).unwrap_or_default();
+    format!("{text}\n")
+}
+
+fn render_azure_readme(slug: &str) -> String {
+    let api = super::cloud::API_VERSION;
+    format!(
+        "# Azure Container Apps, by hand\n\n\
+         `containerapp.json` is the ARM body of `Microsoft.App/containerApps` (api-version {api}) that BLOK\n\
+         Cloud sends for this app: external ingress on port 8080, readiness on `/ready`, liveness on\n\
+         `/health`, min/max replicas with an http scale rule (min 1 when the app has a cron, which fires\n\
+         only on a running replica), and its secrets referenced by name. It must stay JSON:\n\
+         `az containerapp create --yaml` fails with the current API versions, `az rest` with the JSON works.\n\n\
+         ## 1. Build and push the image\n\n\
+         ```sh\n\
+         az acr build --registry <registry> --image {slug}:1 .\n\
+         ```\n\n\
+         ## 2. Fill in the placeholders, out of the repository\n\n\
+         The secrets get real values, so fill a copy that is never committed:\n\n\
+         ```sh\n\
+         cp deploy/azure/containerapp.json ~/{slug}.containerapp.json\n\
+         ```\n\n\
+         - `<location>`, and in `environmentId` `<subscription-id>`, `<resource-group>`, `<environment>` (a\n\
+         \x20 Container Apps environment that exists).\n\
+         - `image`, and the registry: `<registry>.azurecr.io`, `<registry-username>` and, in the\n\
+         \x20 `acr-pull` secret, `<registry-password>` (an ACR token; drop `registries` and the `acr-pull`\n\
+         \x20 secret for a public image).\n\
+         - Secrets: `db-url` (`DATABASE_URL`, Postgres), `jwt` (`BLOK_JWT_SECRET`) and `connections`\n\
+         \x20 (`BLOK_CONNECTIONS_JSON`: the compact JSON of the app's connections, `{{}}` for none).\n\
+         - `BLOK_DB_POOL_MAX` is 4 per pool and replica (`serve` keeps two pools); raise it with\n\
+         \x20 `maxReplicas` only if the database takes the connections.\n\n\
+         ## 3. Create or update the app\n\n\
+         ```sh\n\
+         az rest --method put \\\n\
+         \x20 --url \"https://management.azure.com/subscriptions/<subscription-id>/resourceGroups/<resource-group>/providers/Microsoft.App/containerApps/{slug}?api-version={api}\" \\\n\
+         \x20 --body @$HOME/{slug}.containerapp.json\n\
+         ```\n\n\
+         The same PUT updates the app; its URL is `properties.configuration.ingress.fqdn` in the answer.\n"
+    )
+}
+
 fn next_steps_hint(target: DeployTarget) -> &'static str {
     match target {
         DeployTarget::Keda => {
@@ -951,6 +1132,12 @@ fn next_steps_hint(target: DeployTarget) -> &'static str {
         DeployTarget::AwsLambda => {
             "\nNext steps (AWS Lambda + Web Adapter):\n\
              \x20 sam build -t deploy/aws-lambda/template.yaml && sam deploy --guided\n"
+        }
+        DeployTarget::Azure => {
+            "\nNext steps (Azure Container Apps, by hand):\n\
+             \x20 1. Build & push your image: az acr build --registry <registry> --image <app>:1 .\n\
+             \x20 2. Fill a copy of deploy/azure/containerapp.json out of the repository (secrets), then\n\
+             \x20    az rest --method put --url <containerApps URL>?api-version=... --body @<copy> (deploy/azure/README.md)\n"
         }
     }
 }
@@ -1002,9 +1189,59 @@ mod tests {
         assert!(render_keda_queue_scaler("app", 1).contains("FROM blok_dispatch WHERE"));
     }
 
+    #[test]
+    fn azure_is_the_cloud_body_with_placeholders_for_every_secret() {
+        assert_eq!(DeployTarget::parse("azure").unwrap(), DeployTarget::Azure);
+        assert_eq!(DeployTarget::parse("aca").unwrap().as_str(), "azure");
+        let body: serde_json::Value =
+            serde_json::from_str(&render_azure_body("shop", "img:1", 0)).unwrap();
+        let config = &body["properties"]["configuration"];
+        assert_eq!(config["ingress"]["external"], true);
+        assert_eq!(config["ingress"]["targetPort"], 8080);
+        let container = &body["properties"]["template"]["containers"][0];
+        assert_eq!(container["image"], "img:1");
+        let probe = |kind: &str| {
+            container["probes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["type"] == kind)
+                .unwrap()["httpGet"]["path"]
+                .clone()
+        };
+        assert_eq!(probe("Readiness"), "/ready");
+        assert_eq!(probe("Liveness"), "/health");
+        let scale = &body["properties"]["template"]["scale"];
+        assert_eq!(scale["minReplicas"], 0);
+        assert!(scale["maxReplicas"].as_u64().unwrap() >= 1);
+        assert!(scale["rules"][0]["http"].is_object());
+        for secret in config["secrets"].as_array().unwrap() {
+            let value = secret["value"].as_str().unwrap();
+            assert!(value.starts_with('<') || value == "{}", "{secret}");
+        }
+        for var in container["env"].as_array().unwrap() {
+            let secret = var["secretRef"].as_str();
+            assert!(secret.is_some() || !var["name"].as_str().unwrap().contains("SECRET"));
+        }
+        assert!(
+            body["tags"].get("project").is_none(),
+            "not a BLOK Cloud app"
+        );
+
+        let cron: serde_json::Value =
+            serde_json::from_str(&render_azure_body("shop", "img:1", 1)).unwrap();
+        assert_eq!(cron["properties"]["template"]["scale"]["minReplicas"], 1);
+        let readme = render_azure_readme("shop");
+        let api = super::super::cloud::API_VERSION;
+        assert!(readme.contains(&format!("/containerApps/shop?api-version={api}")));
+        assert!(readme.contains("az rest --method put"));
+        assert!(readme.contains("--body @"));
+    }
+
     /// The final stage's package install line.
+    /// The Debian packages of the final stage (a build stage may install its own).
     fn packages(dockerfile: &str) -> &str {
-        let line = dockerfile
+        let line = final_stage(dockerfile)
             .lines()
             .find(|l| l.starts_with("RUN apt-get update") && l.contains("ca-certificates"))
             .unwrap();
@@ -1020,7 +1257,7 @@ mod tests {
     }
 
     fn final_stage(dockerfile: &str) -> &str {
-        &dockerfile[dockerfile.find("FROM debian:trixie-slim").unwrap()..]
+        &dockerfile[dockerfile.find("FROM debian:trixie-slim\n").unwrap()..]
     }
 
     #[test]
@@ -1044,7 +1281,7 @@ mod tests {
     fn a_page_app_client_is_built_in_a_stage_and_copied_into_public() {
         let df = render_dockerfile(&runtimes(&[]), "blokctl:test", true);
         let stage = df.find("FROM oven/bun:1 AS client").unwrap();
-        let base = df.find(&format!("FROM {BASE_IMAGE}")).unwrap();
+        let base = df.find(&format!("FROM {BASE_IMAGE}\n")).unwrap();
         let copy = df
             .find("COPY --from=client /app/public/ /app/public/")
             .unwrap();
@@ -1128,9 +1365,10 @@ mod tests {
                 "{build}"
             );
         }
+        let ruby = stage(&df, "build-ruby");
         assert!(
-            !df.contains("build-ruby"),
-            "Ruby runs its handlers from source"
+            df.contains("FROM debian:trixie-slim AS build-ruby\n") && ruby.contains("ruby-dev"),
+            "Ruby gems build against the final image's Ruby: {df}"
         );
         assert_eq!(
             packages(&df),
@@ -1167,14 +1405,40 @@ mod tests {
     }
 
     #[test]
-    fn scripted_languages_install_their_interpreter_and_build_nothing() {
+    fn scripted_languages_install_their_interpreter_and_only_packages_build() {
         let df = dockerfile(&["runtime.ruby", "runtime.php", "runtime.elixir"]);
         assert_eq!(
             packages(&df),
             "ca-certificates curl unzip ruby php-cli elixir"
         );
-        assert!(!df.contains(" AS build-"), "{df}");
-        assert!(!df.contains("/blok-dist"), "{df}");
+        assert!(
+            stage(&df, "build-php").contains("COPY --from=composer:2 /usr/bin/composer"),
+            "{df}"
+        );
+        for lang in ["ruby", "php", "elixir"] {
+            assert!(df.contains(&format!(
+                "RUN blokctl build --lang {lang} --out /blok-dist\n"
+            )));
+        }
+        let runtime = final_stage(&df);
+        assert!(
+            !runtime.contains("ruby-dev") && !runtime.contains("composer"),
+            "no compiler or package manager in the final image: {runtime}"
+        );
+    }
+
+    #[test]
+    fn elixir_installs_its_packages_on_the_final_images_base() {
+        let df = dockerfile(&["runtime.elixir"]);
+        let build = stage(&df, "build-elixir");
+        assert!(
+            df.contains("FROM debian:trixie-slim AS build-elixir\n"),
+            "{df}"
+        );
+        assert!(build.contains("install -y --no-install-recommends ca-certificates elixir"));
+        assert!(build.contains("RUN blokctl build --lang elixir --out /blok-dist"));
+        assert!(final_stage(&df).contains("COPY --from=build-elixir /blok-dist/ /app/"));
+        assert_eq!(packages(&df), "ca-certificates curl unzip elixir");
     }
 
     #[test]
@@ -1235,6 +1499,54 @@ mod tests {
     }
 
     #[test]
+    fn the_dev_vm_builds_each_compiled_worker_on_its_build_stage_image() {
+        for lang in PolyLang::ALL {
+            let Some(image) = build_image(lang) else {
+                assert!(matches!(
+                    lang,
+                    PolyLang::Ruby | PolyLang::Php | PolyLang::Elixir
+                ));
+                continue;
+            };
+            let df = dockerfile(&[lang.runtime_id()]);
+            // The stage's `FROM`, with the Dockerfile's own `ARG` defaults put in.
+            let from = df
+                .lines()
+                .find_map(|l| l.strip_suffix(&format!(" AS build-{}", lang.slug())))
+                .and_then(|l| l.strip_prefix("FROM "))
+                .unwrap();
+            let resolved = df
+                .lines()
+                .filter_map(|l| l.strip_prefix("ARG ")?.split_once('='))
+                .fold(from.to_owned(), |from, (name, value)| {
+                    from.replace(&format!("${{{name}}}"), value)
+                });
+            assert_eq!(image.image, resolved, "{lang:?}");
+            let stage = stage(&df, &format!("build-{}", lang.slug()));
+            for step in image.steps.iter().filter(|s| !s.starts_with("export ")) {
+                assert!(stage.contains(&format!("RUN {step}\n")), "{step}\n{stage}");
+            }
+            if let Some(path) = image.path {
+                assert!(
+                    stage.contains(&format!("ENV PATH={path}:$PATH\n")),
+                    "{stage}"
+                );
+            }
+        }
+        let kotlin = build_image(PolyLang::Kotlin).unwrap();
+        assert_eq!(kotlin.image, "eclipse-temurin:21-jdk");
+        assert!(
+            kotlin
+                .steps
+                .contains(&"export KOTLIN_VERSION='2.5.0'".to_owned())
+        );
+        assert_eq!(kotlin.path, Some("/opt/kotlinc/bin"));
+        let csharp = build_image(PolyLang::CSharp).unwrap();
+        assert_eq!(csharp.image, "mcr.microsoft.com/dotnet/sdk:10.0");
+        assert_eq!(csharp.steps, Vec::<String>::new());
+    }
+
+    #[test]
     fn a_polyglot_runtime_reached_over_grpc_is_left_to_its_sidecar() {
         let sidecar = EnabledRuntimeConfig {
             endpoint: Some("http://go-sidecar:10001".into()),
@@ -1248,7 +1560,10 @@ mod tests {
             .with_runtime("runtime.go", sidecar)
             .with_runtime("runtime.java", port_only);
         let df = render_dockerfile(&cfg, "blokctl:test", false);
-        assert!(!df.contains(" AS build-"), "{df}");
+        assert!(
+            !df.contains("AS build-go") && !df.contains("AS build-java"),
+            "{df}"
+        );
         assert_eq!(packages(&df), "ca-certificates curl unzip ruby");
     }
 
@@ -1265,8 +1580,8 @@ mod tests {
                 assert!(stage(&df, &name).contains(&expected), "{name}");
             }
         }
-        assert_eq!(df.matches(" AS build-").count(), 7);
-        assert_eq!(df.matches("FROM debian:trixie-slim").count(), 1);
+        assert_eq!(df.matches(" AS build-").count(), 10);
+        assert_eq!(df.matches("FROM debian:trixie-slim\n").count(), 1);
         assert_eq!(
             packages(&df),
             "ca-certificates curl unzip ruby php-cli elixir openjdk-21-jre-headless"

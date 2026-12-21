@@ -38,7 +38,7 @@ export default async function execute(input, ctx) {
   const userId = scopeOf(input);
   const scope = userId ?? ANY;
   const changes = changesOf(input);
-  if (changes.length > 0) await ctx.sql(write(scope, changes, new Date(ctx.now ?? Date.now()).toISOString()));
+  if (changes.length > 0) await ctx.sql(write(scope, changes, new Date().toISOString()));
   const { rows: own } = await ctx.sql(
     "SELECT type, channel, enabled, updated_at FROM blok_notification_preferences WHERE user_id = $1 ORDER BY type, channel",
     [scope],

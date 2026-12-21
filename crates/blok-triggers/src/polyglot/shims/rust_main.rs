@@ -41,9 +41,7 @@ pub mod blok {
 
     /// The request's ctx, typed: a handler may take `ctx: Ctx` instead of `ctx: Value`.
     /// `step_key` (`<runId>:<step path>`, `None` outside a run) is the idempotency key of an effect;
-    /// `step_starts` counts this step's starts in its run; `now` is when this call started, in
-    /// milliseconds since 1970: read the time here, not from `SystemTime::now()`, so a test file's
-    /// `"clock"` can fix it.
+    /// `step_starts` counts this step's starts in its run.
     #[derive(Debug, Clone, Default, Deserialize)]
     #[serde(rename_all = "camelCase", default)]
     pub struct Ctx {
@@ -54,7 +52,6 @@ pub mod blok {
         pub step_starts: u32,
         pub connections: Map<String, Value>,
         pub traceparent: Option<String>,
-        pub now: u64,
     }
 
     impl From<serde_json::Error> for NodeError {

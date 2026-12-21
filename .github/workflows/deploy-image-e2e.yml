@@ -42,12 +42,47 @@ jobs:
           df -h /
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      # `blokctl deps lock` resolves the test app's Go and Rust packages on the runner.
+      # Packages `blokctl deps lock` downloads (ADR 0042), kept between runs: Maven Central
+      # answers bursts from shared runners with HTTP 429.
+      - uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/blok/deps
+          key: blok-deps-image-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: blok-deps-image-${{ runner.os }}-
+      # `blokctl deps lock` resolves the test app's packages on the runner: Go, Rust, Elixir, C# (.NET SDK
+      # installed again after the disk cleanup), Dart and Swift (the runner image's own).
       - uses: actions/setup-go@v5
         with:
           go-version: stable
           cache: false
+      # ... and its Ruby gems (Bundler) and PHP packages (Composer).
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          coverage: none
+          tools: composer
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "28"
+          elixir-version: "1.19"
+      - uses: actions/setup-dotnet@v4
+        # Outside /usr/share/dotnet, which the disk cleanup removed and the runner user cannot recreate.
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          dotnet-version: '10.0.x'
+      - uses: dart-lang/setup-dart@v1
+      - name: Swift on the runner
+        run: swift --version
       - name: Build blokctl
         run: cargo build --release --locked -p blok-cli --bin blokctl
       - name: Build the deploy image and call one route per language
         run: scripts/deploy-image-e2e/run.sh
+      - uses: actions/cache/save@v6
+        if: always()
+        with:
+          path: ~/.cache/blok/deps
+          key: blok-deps-image-${{ runner.os }}-${{ github.run_id }}

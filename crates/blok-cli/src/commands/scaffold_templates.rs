@@ -106,7 +106,7 @@ import Foundation
 
 // Typed from the contract (BLOK-91): `try Input.from(input)` and `try Output(..).toMap()` (see .blok/types/swift/).
 func execute(_ input: [String: Any], _ ctx: [String: Any]) throws -> Any {
-    _ = Ctx(ctx) // stepKey, attempt, stepStarts, connections, traceparent, now
+    _ = Ctx(ctx) // stepKey, attempt, stepStarts, connections, traceparent
     return [\"ok\": true, \"echo\": input]
 }
 ";
@@ -123,7 +123,7 @@ final class {CLS} {
     // Typed from the contract (BLOK-91): `static Output execute(Input input, Map<String, Object> ctx)`,
     // with the Input and Output records and ErrorCode.X.fail(message) (see .blok/types/java/).
     static Object execute(Map<String, Object> input, Map<String, Object> ctx) {
-        Blok.ctx(ctx); // stepKey(), attempt(), stepStarts(), connections(), traceparent(), now()
+        Blok.ctx(ctx); // stepKey(), attempt(), stepStarts(), connections(), traceparent()
         return Map.of(\"ok\", true, \"echo\", input);
     }
 }
@@ -138,7 +138,7 @@ import blok.BlokError
 
 // Typed from the contract (BLOK-91): `Input.from(input)` and `Output(..).toMap()` (see .blok/types/kotlin/).
 fun execute(input: Map<String, Any?>, ctx: Map<String, Any?>): Any? {
-    Blok.ctx(ctx) // stepKey(), attempt(), stepStarts(), connections(), traceparent(), now()
+    Blok.ctx(ctx) // stepKey(), attempt(), stepStarts(), connections(), traceparent()
     return mapOf(\"ok\" to true, \"echo\" to input)
 }
 ";
@@ -170,7 +170,7 @@ import 'package:blok/blok.dart';
 // Typed from the contract (BLOK-91): import '<path to>/.blok/types/dart/<node>/types.dart', then
 // `Input.fromJson(input)` and `Output(..).toJson()`.
 Map<String, Object?> execute(Map<String, dynamic> input, Map<String, dynamic> ctx) {
-  Ctx(ctx); // stepKey, attempt, stepStarts, connections, traceparent, now
+  Ctx(ctx); // stepKey, attempt, stepStarts, connections, traceparent
   return {'ok': true, 'echo': input};
 }
 ";
@@ -310,6 +310,11 @@ Map<String, Object?> execute(Map<String, dynamic> input, Map<String, dynamic> ct
 ",
     ),
 ];
+
+/// Every language's `init` starter: (runtime id, extension, source).
+pub const fn greet_starters() -> &'static [(&'static str, &'static str, &'static str)] {
+    &GREET
+}
 
 /// The `init` starter for the first of `runtimes` (in the user's order) that runs local handlers:
 /// (runtime id, extension, source). `None` when none of them does (e.g. only `runtime.wasi`).

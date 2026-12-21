@@ -1,22 +1,11 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
   "name": "AuditSeal",
-  "description": "Every 5 minutes (under serve --workers / dev --workers): seals the head of each audit stream that grew, then sends every seal no anchor accepted yet out of the database, to the url of the audit-anchor connection (`blokctl connection add http --name audit-anchor --field url=https://.. --field token=..`), and records the ones it accepted. Without that connection the seals stay in the database only (audit/verify@1 counts them as unanchored). An anchor that does not answer fails the run anchor_unreachable (retried; the seal is sent again under the same Idempotency-Key), one that refuses anchor_refused.",
-  "version": "1.1.0",
+  "description": "Every 5 minutes, seals the head of each audit stream that grew (runs under serve --workers / dev --workers). Add an http/request@1 step to send ${seal.sealed} out of the database, where audit/verify@1 can take them back as anchors.",
+  "version": "1.0.0",
   "trigger": { "cron": { "schedule": "*/5 * * * *" } },
   "steps": [
-    { "name": "seal", "node": "audit/seal@1", "inputs": {} },
-    {
-      "name": "anchor",
-      "node": "audit/anchor@1",
-      "connect": { "anchor": "audit-anchor" },
-      "inputs": {}
-    }
+    { "name": "seal", "node": "audit/seal@1", "inputs": {} }
   ],
-  "result": {
-    "sealed": "${seal.sealed}",
-    "refused": "${seal.refused}",
-    "anchored": "${anchor.anchored}",
-    "pending": "${anchor.pending}"
-  }
+  "result": "${seal}"
 }

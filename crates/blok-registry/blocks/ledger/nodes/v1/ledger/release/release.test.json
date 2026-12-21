@@ -78,16 +78,6 @@
       "expect": { "error": "hold_not_found" } },
     { "name": "release takes no destination",
       "input": { "holdId": "h-rel", "action": "release", "destination": "shop" },
-      "expect": { "error": "invalid_input" } },
-    { "name": "a hold the expiry sweep released cannot be captured: hold_expired",
-      "setup": [
-        { "sql": "INSERT INTO blok_ledger_holds (id, idempotency_key, request_hash, account, currency, amount, status, created_at, expires_at, settled_at, release_reason) VALUES ('h-swept', 'hk9', 'x', 'wallet:ana', 'BRL', 40, 'released', '2026-01-02T00:00:00.000Z', '2026-01-03T00:00:00.000Z', '2026-01-03T00:00:00.000Z', 'expired')" }
-      ],
-      "input": { "holdId": "h-swept", "action": "capture", "destination": "shop" },
-      "expect": { "error": "hold_expired",
-        "sql": [{ "sql": "SELECT status FROM blok_ledger_holds WHERE id = 'h-swept'", "rows": [{ "status": "released" }] }] } },
-    { "name": "releasing a hold the expiry sweep released answers that release",
-      "input": { "holdId": "h-swept", "action": "release" },
-      "expect": { "output": { "status": "released", "replayed": true, "transactionId": null } } }
+      "expect": { "error": "invalid_input" } }
   ]
 }

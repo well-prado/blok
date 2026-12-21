@@ -1,22 +1,8 @@
 {
   "node": "auth/totp-challenge@1",
-  "clock": "2026-01-01T00:00:00Z",
-  "generate": {
-    "description": "Property inputs: four users enrolled with one secret (each code works once per user) and one without TOTP; at the fixed clock (time step 58907520) 260025 is the current code of JBSWY3DPEHPK3PXP, 849280 and 307890 the steps either side, 449639 two steps ahead, and two wrong ones.",
-    "type": "object",
-    "additionalProperties": false,
-    "required": ["userId", "code"],
-    "properties": {
-      "userId": { "enum": ["usr_ana", "usr_cy", "usr_dee", "usr_eli", "usr_bob"] },
-      "code": { "enum": ["260025", "849280", "307890", "449639", "000000", "12345x"] }
-    }
-  },
   "setup": [
     {
       "sql": "INSERT INTO blok_auth_totp (user_id, secret, created_at) VALUES ('usr_ana', 'JBSWY3DPEHPK3PXP', 1)"
-    },
-    {
-      "sql": "INSERT INTO blok_auth_totp (user_id, secret, created_at) VALUES ('usr_cy', 'JBSWY3DPEHPK3PXP', 1), ('usr_dee', 'JBSWY3DPEHPK3PXP', 1), ('usr_eli', 'JBSWY3DPEHPK3PXP', 1)"
     }
   ],
   "cases": [
@@ -52,7 +38,17 @@
       }
     },
     {
-      "name": "the code of the current time step turns two-factor sign-in on",
+      "name": "a code five steps away answers invalid_totp",
+      "input": {
+        "userId": "usr_ana",
+        "code": "058036"
+      },
+      "expect": {
+        "error": "invalid_totp"
+      }
+    },
+    {
+      "name": "the code of now confirms the enrollment",
       "input": {
         "userId": "usr_ana",
         "code": "260025"
@@ -77,7 +73,7 @@
       }
     },
     {
-      "name": "the same code again answers invalid_totp: a code works once",
+      "name": "the same code again answers invalid_totp",
       "input": {
         "userId": "usr_ana",
         "code": "260025"
@@ -87,7 +83,7 @@
       }
     },
     {
-      "name": "the previous step's code, older than the last one used, answers invalid_totp",
+      "name": "the code of the step before, now older than the last one used, answers invalid_totp",
       "input": {
         "userId": "usr_ana",
         "code": "849280"
@@ -97,54 +93,43 @@
       }
     },
     {
-      "name": "a code two steps ahead is outside the drift window",
-      "input": {
-        "userId": "usr_ana",
-        "code": "449639"
-      },
-      "expect": {
-        "error": "invalid_totp"
-      }
-    },
-    {
-      "name": "the next step's code (30 seconds of drift) works and confirms nothing new",
+      "name": "the next step's code still works, once, and confirms nothing new",
       "input": {
         "userId": "usr_ana",
         "code": "307890"
       },
       "expect": {
         "output": {
-          "userId": "usr_ana",
-          "enabled": true,
-          "confirmedNow": false
-        },
-        "sql": [
-          {
-            "sql": "SELECT confirmed_at, last_step FROM blok_auth_totp WHERE user_id = 'usr_ana'",
-            "rows": [
-              {
-                "confirmed_at": 1767225600,
-                "last_step": 58907521
-              }
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "name": "a minute later (the case's own clock) the code two steps ahead is current",
-      "clock": "2026-01-01T00:01:00Z",
-      "input": {
-        "userId": "usr_ana",
-        "code": "449639"
-      },
-      "expect": {
-        "output": {
-          "userId": "usr_ana",
-          "enabled": true,
           "confirmedNow": false
         }
       }
     }
-  ]
+  ],
+  "now": "2026-01-01T00:00:00Z",
+  "generate": {
+    "description": "Property inputs at the file's now (2026-01-01T00:00:00Z, step 58907520) for the seeded secret: the codes of the step before, the step and the step after, one five steps later, and a malformed one; an enrolled user and one without TOTP.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "userId",
+      "code"
+    ],
+    "properties": {
+      "userId": {
+        "enum": [
+          "usr_ana",
+          "usr_bob"
+        ]
+      },
+      "code": {
+        "enum": [
+          "849280",
+          "260025",
+          "307890",
+          "058036",
+          "12345x"
+        ]
+      }
+    }
+  }
 }

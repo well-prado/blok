@@ -1,11 +1,16 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
   "name": "LedgerExpireHolds",
-  "description": "Every 5 minutes (under serve --workers / dev --workers): releases up to 500 open holds whose expiry passed (release_reason expired, settled_at = the expiry). Balances never counted them; this keeps blok_ledger_holds honest and the open holds few. A full batch (more: true) leaves the rest to the next run.",
+  "description": "Every 5 minutes, releases the open holds whose ttlSeconds ran out (runs under serve --workers / dev --workers). Balances already ignore an expired hold; the sweep settles its row so open holds are only the live ones.",
   "version": "1.0.0",
   "trigger": { "cron": { "schedule": "*/5 * * * *" } },
   "steps": [
-    { "name": "expire", "node": "ledger/expire-holds@1", "inputs": { "limit": 500 } }
+    { "name": "now", "node": "time/now@1", "inputs": {} },
+    {
+      "name": "expire",
+      "node": "db/write@1",
+      "inputs": { "query": "ledger/expire-holds", "params": { "now": "${now.iso}" } }
+    }
   ],
-  "result": "${expire}"
+  "result": { "released": "${expire.rows}" }
 }

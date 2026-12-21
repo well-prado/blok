@@ -113,14 +113,48 @@ impl PolyLang {
     /// there without the toolchain. Empty for languages with no build step.
     pub const fn runtime_files(self) -> &'static [&'static str] {
         match self {
-            Self::Ruby | Self::Php | Self::Elixir => &[],
+            // Only with Hex packages declared (ADR 0042); see [`Self::builds_without_packages`].
+            Self::Elixir => &[
+                build::HASH_FILE,
+                "deps.json",
+                "mix.lock",
+                "archives",
+                deps::elixir::INSTALL_DIR,
+            ],
+            // Present only when the handlers declare packages (ADR 0042).
+            Self::Ruby => &[
+                build::HASH_FILE,
+                "Gemfile",
+                "Gemfile.lock",
+                ".bundle",
+                "vendor",
+            ],
+            Self::Php => &[build::HASH_FILE, "composer.json", "composer.lock", "vendor"],
             Self::Go | Self::Dart => &[build::HASH_FILE, "worker"],
             Self::Rust => &[build::HASH_FILE, "target/release/worker"],
             Self::Swift => &[build::HASH_FILE, ".build/release/BlokWorker"],
             Self::CSharp => &[build::HASH_FILE, "BlokWorker.csproj", "out"],
-            Self::Java => &[build::HASH_FILE, "registry.tsv", "classes"],
-            Self::Kotlin => &[build::HASH_FILE, "registry.tsv", "classes", "handlers.jar"],
+            Self::Java => &[
+                build::HASH_FILE,
+                "registry.tsv",
+                "classes",
+                deps::jvm::DEPS_DIR,
+            ],
+            Self::Kotlin => &[
+                build::HASH_FILE,
+                "registry.tsv",
+                "classes",
+                "handlers.jar",
+                deps::jvm::DEPS_DIR,
+            ],
         }
+    }
+
+    /// Whether a built worker always has its [`Self::runtime_files`]. Elixir builds only when its
+    /// handlers declare packages; without them its build dir holds no fingerprint and nothing is
+    /// exported.
+    pub const fn builds_without_packages(self) -> bool {
+        !matches!(self, Self::Elixir)
     }
 
     /// Short lowercase name, used for build directories and messages.
@@ -143,6 +177,15 @@ impl PolyLang {
 /// Where the worker of `lang` is built for the project at `project_dir`: `.blok/build/<slug>/`.
 pub fn poly_build_dir(project_dir: &Path, lang: PolyLang) -> PathBuf {
     project_dir.join(".blok").join("build").join(lang.slug())
+}
+
+/// Where a project's polyglot workers are built and how they start, when not natively in
+/// `.blok/build/<slug>/`: `blokctl dev --vm` builds them for Linux and runs them in its VM (ADR 0026).
+pub trait PolyglotHost: std::fmt::Debug + Send + Sync {
+    /// The folder `lang`'s worker is built in, instead of [`poly_build_dir`].
+    fn build_dir(&self, project_dir: &Path, lang: PolyLang) -> PathBuf;
+    /// `launch`, as this host starts it.
+    fn launch(&self, lang: PolyLang, launch: WorkerLaunch) -> WorkerLaunch;
 }
 
 /// One discovered handler file.
@@ -228,7 +271,8 @@ async fn prepare_lang(
     handlers: &[&PolyHandler],
 ) -> Result<WorkerLaunch, BlokError> {
     match lang {
-        PolyLang::Ruby | PolyLang::Php | PolyLang::Elixir => scripted::launch(lang, handlers),
+        PolyLang::Ruby | PolyLang::Php => scripted::with_packages(lang, build_dir, handlers).await,
+        PolyLang::Elixir => scripted::elixir(build_dir, handlers).await,
         PolyLang::Dart => scripted::dart(build_dir, handlers).await,
         PolyLang::Go => compiled::go(build_dir, handlers).await,
         PolyLang::Rust => compiled::rust(build_dir, handlers).await,

@@ -1,0 +1,11 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "Ping",
+  "version": "1.0.0",
+  "description": "A pure built-in step, no handler worker and no journal: the floor of the HTTP path.",
+  "trigger": { "http": { "method": "GET", "path": "/ping" } },
+  "steps": [
+    { "name": "v", "node": "data/map@1", "inputs": { "ok": true } }
+  ],
+  "result": { "ok": "${v.ok}" }
+}

@@ -4,7 +4,8 @@
 // app registered), the authenticator data (rpIdHash of the configured rpId, user present) and the
 // signature over authenticatorData || SHA-256(clientDataJSON) with the stored COSE key. The sign
 // count must grow (unless the authenticator keeps none: both 0); a count that does not is a cloned
-// authenticator and is refused. Answers the user: follow it with auth/issue-session@1.
+// authenticator and is refused. Answers the user: follow it with auth/mfa-pending@1 (a user with
+// TOTP on) and auth/issue-session@1.
 import { fail, nowSeconds, sha256 } from "../lib/lib.mjs";
 import {
   FLAG_UV, b64url, checkAuthenticator, checkClientData, fromB64url, parseAuthenticatorData, parseOrFail, relyingParty,

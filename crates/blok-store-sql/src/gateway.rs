@@ -1,6 +1,6 @@
 //! `SqlGateway` over `SqlStore`: the project database lent to nodes that declare `effects: ["db"]`
-//! (ADR 0020), or read-only to `db.read` nodes. Statements run on the store's own pool, the same
-//! database as the run journal, so a `transaction` block's journal writes commit with its own
+//! (ADR 0020), or read-only to `db.read` nodes. Statements run on the nodes' pool of the store, the
+//! same database as the run journal, so a `transaction` block's journal writes commit with its own
 //! (ADR 0027).
 
 use std::borrow::Cow;
@@ -34,7 +34,7 @@ type Manager = <Any as Database>::TransactionManager;
 #[async_trait]
 impl SqlGateway for SqlStore {
     async fn run(&self, statements: &[SqlStatement]) -> Result<Vec<SqlResult>, BlokError> {
-        let mut conn = self.conn().await?;
+        let mut conn = self.app_conn().await?;
         run_all(
             &mut conn,
             statements,
@@ -73,7 +73,7 @@ impl SqlGateway for SqlStore {
 
     async fn begin(&self) -> Result<Arc<dyn SqlTransaction>, BlokError> {
         Ok(Arc::new(StoreTx {
-            db: self.db.clone(),
+            db: self.app_db().clone(),
             conn: Arc::new(Mutex::new(Slot::Idle)),
             is_postgres: self.is_postgres,
             shapes: self.shapes.clone(),
@@ -158,23 +158,54 @@ enum Slot {
 /// Takes a connection and begins. On SQLite the write lock comes up front: a lock upgrade
 /// mid-block could fail with "busy".
 async fn start(db: &Db) -> Result<Held, BlokError> {
-    let (mut conn, begin) = match db {
-        Db::Pool(pool) => {
-            let conn = pool
-                .acquire()
-                .await
-                .map_err(|e| map_sql_err("acquire", &e))?;
-            (Held::Pooled(conn), None)
-        }
-        Db::Sqlite(conn) => (
-            Held::Sqlite(Arc::clone(conn).lock_owned().await),
-            Some(SqlStr::from_static("BEGIN IMMEDIATE")),
-        ),
+    let conn = match db {
+        Db::Pool(pool) => return start_pooled(pool).await,
+        Db::Sqlite(conn) => Arc::clone(conn).lock_owned().await,
     };
-    Manager::begin(&mut conn, begin)
+    let mut conn = Held::Sqlite(conn);
+    Manager::begin(&mut conn, Some(SqlStr::from_static("BEGIN IMMEDIATE")))
         .await
         .map_err(|e| map_sql_err("transaction.begin", &e))?;
     Ok(conn)
+}
+
+/// Takes a pooled connection and begins. A connection the database closed while it sat in the
+/// pool (a restart, a failover, a proxy's idle timeout) fails at `BEGIN`, before any statement
+/// ran, so it is closed and the next one tried: up to every connection the pool holds plus a
+/// fresh one. Without this, each stale connection of the nodes' own pool (BLOK-56) failed one
+/// step with `sql_error` after a database restart.
+async fn start_pooled(pool: &sqlx::AnyPool) -> Result<Held, BlokError> {
+    let tries = pool.options().get_max_connections().saturating_add(1);
+    let mut lost = None;
+    for _ in 0..tries {
+        let mut conn = pool
+            .acquire()
+            .await
+            .map_err(|e| map_sql_err("acquire", &e))?;
+        match Manager::begin(&mut *conn, None).await {
+            Ok(()) => return Ok(Held::Pooled(conn)),
+            Err(err) if is_lost_connection(&err) => {
+                conn.close_on_drop();
+                lost = Some(err);
+            }
+            Err(err) => return Err(map_sql_err("transaction.begin", &err)),
+        }
+    }
+    let err = lost.unwrap_or(sqlx::Error::PoolTimedOut);
+    Err(map_sql_err("transaction.begin", &err))
+}
+
+/// True when the connection itself is gone, not the statement refused: a socket error, a broken
+/// protocol stream, or Postgres ending the session (`57P01` admin shutdown, `57P02` crash
+/// shutdown, `57P03` cannot connect now).
+fn is_lost_connection(err: &sqlx::Error) -> bool {
+    match err {
+        sqlx::Error::Io(_) | sqlx::Error::Protocol(_) => true,
+        sqlx::Error::Database(db) => db
+            .code()
+            .is_some_and(|code| matches!(code.as_ref(), "57P01" | "57P02" | "57P03")),
+        _ => false,
+    }
 }
 
 /// The transaction's connection, begun at its first use.
@@ -480,8 +511,32 @@ fn statement_err(err: &sqlx::Error) -> BlokError {
             format!("The statement broke a constraint: {}", db.message()),
             "store.sql",
         ),
+        _ if is_decode(err) => decode_err(err),
         _ => map_sql_err("sql.statement", err),
     }
+}
+
+/// sqlx could not read a value the statement returned: the same row fails the same way on every
+/// try, so a durable run must not retry it (BLOK-71), and the statement may already have written.
+fn is_decode(err: &sqlx::Error) -> bool {
+    matches!(
+        err,
+        sqlx::Error::ColumnDecode { .. }
+            | sqlx::Error::Decode(_)
+            | sqlx::Error::AnyDriverError(_)
+            | sqlx::Error::TypeNotFound { .. }
+            | sqlx::Error::ColumnNotFound(_)
+            | sqlx::Error::ColumnIndexOutOfBounds { .. }
+    )
+}
+
+fn decode_err(err: &sqlx::Error) -> BlokError {
+    BlokError::new(
+        "store_sql_error",
+        format!("SQL store operation \"sql.decode\" failed: {err}"),
+        "store.sql",
+        ErrorCategory::Internal,
+    )
 }
 
 /// JSON parameter → SQL value. `null` is a text-typed NULL; objects and arrays bind as JSON text.
@@ -531,15 +586,23 @@ fn row_to_json(row: &AnyRow) -> Result<Map<String, Value>, BlokError> {
 }
 
 fn cell(row: &AnyRow, idx: usize) -> Result<Value, BlokError> {
-    let decode = |e: sqlx::Error| map_sql_err("sql.decode", &e);
+    let decode = |e: sqlx::Error| decode_err(&e);
     let raw = row.try_get_raw(idx).map_err(decode)?;
     if raw.is_null() {
         return Ok(Value::Null);
     }
     let kind = raw.type_info().kind();
+    // SQLite keeps a `BOOLEAN` column's value as the integer 0 or 1: the column says it is one.
+    let declared_bool = row
+        .columns()
+        .get(idx)
+        .is_some_and(|c| c.type_info().kind() == AnyTypeInfoKind::Bool);
     Ok(match kind {
         AnyTypeInfoKind::Null => Value::Null,
         AnyTypeInfoKind::Bool => json!(row.try_get::<bool, _>(idx).map_err(decode)?),
+        k if k.is_integer() && declared_bool => {
+            json!(row.try_get::<i64, _>(idx).map_err(decode)? != 0)
+        }
         k if k.is_integer() => json!(row.try_get::<i64, _>(idx).map_err(decode)?),
         AnyTypeInfoKind::Real | AnyTypeInfoKind::Double => {
             json!(row.try_get::<f64, _>(idx).map_err(decode)?)
@@ -547,4 +610,34 @@ fn cell(row: &AnyRow, idx: usize) -> Result<Value, BlokError> {
         AnyTypeInfoKind::Blob => json!(row.try_get::<Vec<u8>, _>(idx).map_err(decode)?),
         _ => json!(row.try_get::<String, _>(idx).map_err(decode)?),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::statement_err;
+
+    #[test]
+    fn a_value_sqlx_cannot_read_is_not_retried() {
+        let err = sqlx::Error::ColumnDecode {
+            index: "done".into(),
+            source: "Any driver does not support the SQLite type".into(),
+        };
+        let got = statement_err(&err);
+        assert!(!got.retryable, "{got:?}");
+        assert!(!got.is_retryable_by_kernel(), "{got:?}");
+        let outage = statement_err(&sqlx::Error::PoolTimedOut);
+        assert!(outage.retryable, "an outage is still retried: {outage:?}");
+    }
+
+    #[test]
+    fn only_a_closed_connection_is_retried_at_begin() {
+        use super::is_lost_connection;
+        let eof = std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "expected 5 bytes");
+        assert!(is_lost_connection(&sqlx::Error::Io(eof)));
+        assert!(is_lost_connection(&sqlx::Error::Protocol(
+            "stream ended".into()
+        )));
+        assert!(!is_lost_connection(&sqlx::Error::RowNotFound));
+        assert!(!is_lost_connection(&sqlx::Error::PoolTimedOut));
+    }
 }

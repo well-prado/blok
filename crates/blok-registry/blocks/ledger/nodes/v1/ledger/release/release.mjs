@@ -5,8 +5,7 @@
 //   The hold already reserved the money, so no floor is checked; an expired hold cannot be captured.
 // The hold's row changes only `WHERE status = 'open'` (`expect` 1): two settlements racing for one
 // hold cannot both win. Asking again for the settlement a hold already got answers it (replayed:
-// true); asking for another one is hold_settled. A hold ledger/expire-holds@1 released (expired)
-// releases again as a replay and refuses a capture with hold_expired.
+// true); asking for another one is hold_settled.
 import { createHash, randomUUID } from "node:crypto";
 
 function fail(code, message) {
@@ -72,14 +71,8 @@ function answer(hold, replayed) {
   };
 }
 
-/**
- * A hold no longer open: the same settlement again is a replay, anything else hold_settled; a
- * capture of a hold ledger/expire-holds@1 released is hold_expired, as before the sweep.
- */
+/** A hold no longer open: the same settlement again is a replay, anything else hold_settled. */
 function settled(hold, req) {
-  if (req.action === "capture" && hold.status === "released" && hold.release_reason === "expired") {
-    throw fail("hold_expired", `Hold ${hold.id} expired at ${hold.expires_at}.`);
-  }
   const same =
     hold.status === (req.action === "capture" ? "captured" : "released") &&
     (req.action === "release" ||

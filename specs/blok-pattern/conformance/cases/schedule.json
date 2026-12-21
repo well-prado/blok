@@ -145,15 +145,15 @@
 	"unreadable": [
 		{
 			"schedule": "0 2 * *",
-			"problem": "it has 4 parts, and a schedule has five: minute, hour, day of month, month, day of week"
+			"problem": "it has 4 parts, and a schedule has five (minute, hour, day of month, month, day of week) or six, with the second first"
 		},
 		{
-			"schedule": "0 0 2 * * *",
-			"problem": "it has 6 parts, and a schedule has five: minute, hour, day of month, month, day of week"
+			"schedule": "0 0 0 2 * * *",
+			"problem": "it has 7 parts, and a schedule has five (minute, hour, day of month, month, day of week) or six, with the second first"
 		},
 		{
 			"schedule": "@sometimes",
-			"problem": "it has 1 part, and a schedule has five: minute, hour, day of month, month, day of week"
+			"problem": "it has 1 part, and a schedule has five (minute, hour, day of month, month, day of week) or six, with the second first"
 		},
 		{
 			"schedule": "0 25 * * *",
@@ -214,6 +214,10 @@
 		{
 			"schedule": "1.5 * * * *",
 			"problem": "\"1.5\" is not a minute"
+		},
+		{
+			"schedule": "60 * * * * *",
+			"problem": "second 60 is outside 0-59"
 		}
 	],
 	"never": ["0 0 31 2 *", "0 0 30 feb *", "0 0 31 4,6,9,11 *"],

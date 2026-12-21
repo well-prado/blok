@@ -31,6 +31,7 @@ pub fn cmd_new_node(project_dir: &Path, node_id: &str, runtime: &str) -> Result<
     let contract_path = dir.join(format!("{stem}.contract.json"));
     let handler_path = dir.join(format!("{stem}.{}", rendered.ext));
     let contract_val = json!({
+        "$schema": blok_domain::schemas::schema_id_v1("contract"),
         "id": node_id,
         "description": format!("Custom node {node_id}."),
         "input": { "type": "object", "properties": {} },
