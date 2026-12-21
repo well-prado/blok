@@ -1,0 +1,14 @@
+{
+  "name": "@blok/auth",
+  "slug": "auth",
+  "version": "2.2.0",
+  "adapter": "sql",
+  "files": {
+    "nodes/v1/auth/profile/profile.contract.json": "sha256:f0a23dc1ecb82167fad616f55ed32e1a975559e0a697b9b4186b760918024f0f",
+    "nodes/v1/auth/profile/profile.mjs": "sha256:4aeffd0fb5658c3c513bc4fe6ab274729f918de5c98e04bf0799041c1ab51de6",
+    "nodes/v1/auth/verify-credentials/verify-credentials.contract.json": "sha256:c8ad83af5bb2f9b1a677e0dab64ca228644b8f036c1ce0a6ca21b2b57c694a0e",
+    "nodes/v1/auth/verify-credentials/verify-credentials.mjs": "sha256:113a8cb96556094858c5725314db1d3e63132a70f4e50f1a6b3245ff8c1d282f",
+    "workflows/v1/auth/login/login.json": "sha256:8af83a9b4a5649ae44c6a1426b6fa0a0a1950264fc7162e185870bd2688710f9",
+    "workflows/v1/auth/me/me.json": "sha256:2059d52bf088a9374e866db5ae3c42e671eb4d3b7093090b1fc1e414d9aefede"
+  }
+}

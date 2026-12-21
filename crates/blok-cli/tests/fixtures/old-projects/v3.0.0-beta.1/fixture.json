@@ -1,0 +1,8 @@
+{
+  "blokctl": "blokctl 3.0.0-beta.1",
+  "made": ["blokctl init app-v3-0-0-beta-1 --runtimes runtime.nodejs,runtime.python3", "blokctl new node demo/shout@1 --runtime runtime.python3", "blokctl new workflow shout --method POST --path /shout --node demo/shout@1", "blokctl add block @blok/auth --db sql"],
+  "probes": [
+    { "method": "POST", "path": "/hello", "body": { "name": "Ada" }, "status": 200, "contains": "Hello, Ada!" },
+    { "method": "POST", "path": "/shout", "body": {}, "status": 200, "contains": "\"ok\":true" }
+  ]
+}

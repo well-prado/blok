@@ -1,0 +1,72 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "NotesList",
+  "description": "Lists, newest first and a page at a time, the signed-in user's notes (blueprint api).",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "auth": {
+        "mode": "required"
+      },
+      "errors": {
+        "cursor_field_missing": 500,
+        "invalid_cursor": 400
+      },
+      "method": "GET",
+      "path": "/notes",
+      "query": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    }
+  },
+  "steps": [
+    {
+      "inputs": {
+        "cursor": "${request.query.cursor}"
+      },
+      "name": "cursor",
+      "node": "data/cursor@1"
+    },
+    {
+      "inputs": {
+        "params": {
+          "after": "${cursor.after}",
+          "owner": "${auth.subject}"
+        },
+        "query": "notes/list"
+      },
+      "name": "list",
+      "node": "db/query@1",
+      "output": {
+        "properties": {
+          "rows": {
+            "items": {
+              "$ref": "../../../../schemas/notes.json"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "rows"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "inputs": {
+        "cursorField": "id",
+        "limit": 50,
+        "rows": "${list.rows}"
+      },
+      "name": "page",
+      "node": "data/page@1"
+    }
+  ],
+  "result": "${page}"
+}
