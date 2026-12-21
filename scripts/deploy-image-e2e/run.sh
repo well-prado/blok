@@ -48,12 +48,15 @@ ext_of() {
   esac
 }
 
-# Contract: { lang } in, { lang, db } out, reads the database.
+# Contract: { lang } in, { lang, db } out, reads the database; uses.packages from
+# packages/<lang>.json when the handler imports a third-party package (ADR 0042).
 write_contract() {
-  python3 - "$1" <<'PY'
-import json, sys
-path = sys.argv[1]
+  python3 - "$1" "$HERE/packages/$2.json" <<'PY'
+import json, os, sys
+path, packages = sys.argv[1], sys.argv[2]
 c = json.load(open(path))
+if os.path.exists(packages):
+    c["uses"] = {"packages": json.load(open(packages))}
 c["effects"] = ["db.read"]
 c["input"] = {"type": "object", "properties": {"lang": {"type": "string"}}, "required": ["lang"]}
 c["output"] = {
@@ -81,7 +84,7 @@ make_app() {
     cls="$(tr '[:lower:]' '[:upper:]' <<<"${lang:0:1}")${lang:1}"
     find "$dir" -type f ! -name '*.contract.json' -delete
     sed "s/__CLASS__/$cls/" "$HERE/handlers/$lang.$ext" >"$dir/$lang.$ext"
-    write_contract "$dir/$lang.contract.json"
+    write_contract "$dir/$lang.contract.json" "$lang"
     "$BLOKCTL" new workflow "$lang" --method POST --path "/$lang" --node "e2e/$lang@1" >/dev/null
     python3 - "workflows/v1/$lang/$lang.json" "$lang" <<'PY'
 import json, sys
@@ -91,9 +94,28 @@ w["steps"][0]["inputs"] = {"lang": lang}
 json.dump(w, open(path, "w"), indent=2)
 PY
   done
+  lock_packages
   "$BLOKCTL" check
   "$BLOKCTL" deploy init --target fly >/dev/null
   if [ -n "${CA_BUNDLE:-}" ]; then trust_ca; fi
+}
+
+# Resolves the packages of every language that declares some into locks/<lang>/, as a developer
+# does before committing: the image then installs from those locks alone.
+lock_packages() {
+  local langs=() lang
+  for lang in $LANGS; do
+    if [ -f "$HERE/packages/$lang.json" ]; then langs+=("$lang"); fi
+  done
+  [ "${#langs[@]}" -gt 0 ] || return 0
+  "$BLOKCTL" build --lang "$(IFS=,; echo "${langs[*]}")" >/dev/null
+  for lang in "${langs[@]}"; do
+    if [ -z "$(ls -A "locks/$lang" 2>/dev/null)" ]; then
+      echo "no lock written for $lang in locks/$lang" >&2
+      return 1
+    fi
+  done
+  rm -rf .blok/build
 }
 
 # After each FROM: curl, apt, cargo, go and the rest read the bundle instead of the system store.

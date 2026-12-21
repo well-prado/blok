@@ -7,7 +7,7 @@ use std::path::Path;
 use blok_domain::BlokError;
 
 use super::build::{self, Job, Step, Tree};
-use super::{PolyHandler, PolyLang, tool};
+use super::{PolyHandler, PolyLang, deps, tool};
 use crate::local_worker::WorkerLaunch;
 
 const RUBY_WORKER: &str = include_str!("shims/ruby_worker.rb");
@@ -21,7 +21,13 @@ const DART_PACKAGES: &str = r#"{"configVersion":2,"packages":[{"name":"blok","ro
 
 /// Launch for a language whose worker needs no build step. Elixir also receives the handler
 /// paths so every worker compiles them before it answers its first request.
-pub(super) fn launch(lang: PolyLang, handlers: &[&PolyHandler]) -> Result<WorkerLaunch, BlokError> {
+/// `packages` is the file the worker loads before any handler (Ruby's standalone bundler setup,
+/// PHP's Composer autoloader), when the handlers declare packages (ADR 0042).
+pub(super) fn launch(
+    lang: PolyLang,
+    handlers: &[&PolyHandler],
+    packages: Option<String>,
+) -> Result<WorkerLaunch, BlokError> {
     if lang == PolyLang::Elixir {
         // BEAM's default spinning schedulers burn CPU the host and the other workers need (numbers
         // in ADR 0019); a worker runs each request in its own process (ADR 0025).
@@ -38,14 +44,35 @@ pub(super) fn launch(lang: PolyLang, handlers: &[&PolyHandler]) -> Result<Worker
         }
         return Ok(WorkerLaunch::new(lang.runtime_id(), tool("elixir"), args));
     }
-    Ok(match lang {
-        PolyLang::Php => WorkerLaunch::new(
-            lang.runtime_id(),
-            tool("php"),
-            ["-d", "display_errors=stderr", "-r", PHP_WORKER],
-        ),
-        _ => WorkerLaunch::new(lang.runtime_id(), tool("ruby"), ["-e", RUBY_WORKER]),
-    })
+    let mut args: Vec<String> = match lang {
+        PolyLang::Php => ["-d", "display_errors=stderr", "-r", PHP_WORKER, "--"]
+            .map(str::to_owned)
+            .into(),
+        _ => ["-e", RUBY_WORKER].map(str::to_owned).into(),
+    };
+    args.extend(packages);
+    let program = tool(if lang == PolyLang::Php { "php" } else { "ruby" });
+    Ok(WorkerLaunch::new(lang.runtime_id(), program, args))
+}
+
+/// Ruby and PHP: installs the packages the handlers declare (frozen to `locks/<slug>/`) into
+/// `build_dir`, then launches the worker with their loader.
+pub(super) async fn with_packages(
+    lang: PolyLang,
+    build_dir: &Path,
+    handlers: &[&PolyHandler],
+) -> Result<WorkerLaunch, BlokError> {
+    let loader = if lang == PolyLang::Php {
+        deps::php::AUTOLOAD
+    } else {
+        deps::ruby::SETUP
+    };
+    let packages = if deps::prepare(lang, build_dir, handlers).await? {
+        Some(build::path_str(lang, &build_dir.join(loader))?)
+    } else {
+        None
+    };
+    launch(lang, handlers, packages)
 }
 
 /// Dart has no runtime `import` of a file path, so the worker is generated with one prefixed

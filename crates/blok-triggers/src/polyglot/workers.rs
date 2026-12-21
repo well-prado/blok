@@ -10,7 +10,7 @@ use blok_engine::NodeContext;
 use serde_json::Value;
 use tokio::sync::{Mutex, OnceCell};
 
-use super::{PolyHandler, PolyLang, PolyWorkers, build, poly_build_dir, prepare_lang};
+use super::{PolyHandler, PolyLang, PolyWorkers, build, deps, poly_build_dir, prepare_lang};
 use crate::local_worker::{PersistentLocalWorker, Reload, WorkerLaunch};
 use crate::syntax_check::check_handler_syntax;
 
@@ -27,12 +27,21 @@ type LiveCell = OnceCell<Result<Arc<Live>, BlokError>>;
 #[derive(Debug)]
 struct LangState {
     handlers: Vec<PolyHandler>,
+    /// The packages their contracts declare (ADR 0042): a change rebuilds the language.
+    packages: Packages,
     live: LiveCell,
+}
+
+type Packages = BTreeMap<String, BTreeMap<String, String>>;
+
+fn packages_of(handlers: &[PolyHandler]) -> Packages {
+    deps::uses_of(&handlers.iter().collect::<Vec<_>>())
 }
 
 impl LangState {
     fn unbuilt(handlers: Vec<PolyHandler>) -> Arc<Self> {
         Arc::new(Self {
+            packages: packages_of(&handlers),
             handlers,
             live: OnceCell::new(),
         })
@@ -40,6 +49,7 @@ impl LangState {
 
     fn built(handlers: Vec<PolyHandler>, live: Result<Arc<Live>, BlokError>) -> Arc<Self> {
         Arc::new(Self {
+            packages: packages_of(&handlers),
             handlers,
             live: OnceCell::new_with(Some(live)),
         })
@@ -89,7 +99,7 @@ impl PolyglotWorkers {
             .map(|(lang, list)| {
                 let state = current
                     .get(&lang)
-                    .filter(|state| state.handlers == list)
+                    .filter(|state| state.handlers == list && state.packages == packages_of(&list))
                     .map_or_else(|| LangState::unbuilt(list), Arc::clone);
                 (lang, state)
             })

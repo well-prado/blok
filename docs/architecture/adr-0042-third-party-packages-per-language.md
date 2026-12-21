@@ -182,3 +182,29 @@ without relocking fails `blokctl check`.
    stage acceptable?
 3. Should `blokctl check` refuse packages whose license is not on an allow-list (as `cargo-deny`
    does for BLOK itself), or only report them in `doctor`?
+
+## Implementation notes: Ruby and PHP (BLOK-157)
+
+- `crates/blok-triggers/src/polyglot/deps/ruby.rs` and `php.rs` implement `DepsBackend`.
+  Ruby accepts gem names and RubyGems requirements (`"~> 3.0"`, `">= 1.2, < 2"`); PHP accepts
+  `vendor/package` names and any Composer constraint.
+- Ruby: the generated `Gemfile` is resolved with `bundle lock`, which keeps the locked versions
+  the Gemfile still allows and runs offline when the lock covers it. The install is
+  `BUNDLE_FROZEN=true bundle install --standalone` into `.blok/build/ruby/vendor/bundle`. The worker
+  requires the standalone `vendor/bundle/bundler/setup.rb` (passed as its first argument) instead
+  of `bundler/setup`: it puts exactly the locked gems on the load path, so the final image needs no
+  Bundler. Downloads go to `BUNDLE_USER_CACHE` with the global gem cache.
+- PHP: `composer update --no-install` runs only when `composer.lock` is missing or its
+  `content-hash` no longer matches the generated `composer.json` (computed as Composer does), with
+  `--minimal-changes` when a lock exists. The install is `composer install --no-dev --no-scripts
+  --no-plugins` into `.blok/build/php/vendor`, after checking every `ext-*` requirement of the lock
+  against `php -m`; the worker requires `vendor/autoload.php`. Downloads go to
+  `COMPOSER_CACHE_DIR`.
+- A `.blok-deps-hash` (language, merged package list, lock bytes) beside the install makes an
+  unchanged lock skip the resolver and the installer: in the image, `serve` finds it fresh.
+  `blokctl dev` rebuilds the language when a contract's `uses.packages` changes.
+- Image: a `build-ruby` / `build-php` stage from `debian:trixie-slim` (so the final image's Ruby and
+  PHP), with `ruby ruby-dev ruby-bundler build-essential`, or `php-cli unzip git` plus Composer
+  from the official `composer:2` image, runs `blokctl build --lang <lang> --out /blok-dist`; the
+  final stage copies only `.blok/build/<lang>/`. With no packages the stage copies nothing.
+

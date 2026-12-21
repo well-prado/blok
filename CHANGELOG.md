@@ -24,6 +24,17 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **Ruby and PHP handlers use gems and Composer packages (ADR 0042, BLOK-157).** A Ruby or PHP
+  node lists what it imports in its contract's `uses.packages` (`"mustermann": "~> 3.0"`,
+  `"nesbot/carbon": "^3.8"`); BLOK writes a `Gemfile` or `composer.json` into
+  `.blok/build/<lang>/`, resolves it into `locks/ruby/Gemfile.lock` or `locks/php/composer.lock`
+  (commit them), installs from the lock (`bundle install --standalone` frozen, `composer install
+  --no-dev`) and loads it in the worker, in `dev`, `test`, `build` and the `deploy init` image. A
+  lock that still covers the contracts is reused offline. Downloads are cached in
+  `~/.cache/blok/deps/<lang>/`. The image installs them in a `debian:trixie-slim` build stage (Ruby
+  with `ruby-dev`/`build-essential` for native extensions, PHP with Composer) and copies only
+  `.blok/build/<lang>/`; a PHP package needing an `ext-*` the PHP lacks fails naming it.
+
 - **Formal checks of the core (BLOK-101).** `scripts/verify-tla.sh` model-checks durable runs
   (leases, `started` events, `ctx.stepStarts`, first-write-wins steps) with mutations that must
   fail; `scripts/verify-kani.sh` runs exhaustive cron checks and Kani proofs of property
