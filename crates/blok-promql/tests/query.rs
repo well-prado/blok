@@ -1,3 +1,4 @@
+#![allow(unknown_lints, clippy::assert_is_empty)]
 //! Parser, functions, aggregations, arithmetic, staleness and JSON of blok-promql on small series
 //! whose answers are worked out by hand.
 #![allow(clippy::float_cmp, clippy::unwrap_used, clippy::panic)]

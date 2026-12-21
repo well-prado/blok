@@ -1,3 +1,4 @@
+#![allow(unknown_lints, clippy::assert_is_empty)]
 //! Parity with Prometheus (ADR 0047 "The bar"): every value equal to what Prometheus 3.5's
 //! `promtool` computed on the same data, within a relative 1e-9. Fixtures and expectations come from
 //! `scripts/regen-parity.py` (see `tests/README.md`).

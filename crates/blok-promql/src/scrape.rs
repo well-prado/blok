@@ -274,6 +274,7 @@ fn read_quoted(s: &str) -> Result<(String, &str), String> {
     Err("unterminated label value".into())
 }
 
+#[allow(unknown_lints, clippy::assert_is_empty)]
 #[cfg(test)]
 mod tests {
     use super::*;
