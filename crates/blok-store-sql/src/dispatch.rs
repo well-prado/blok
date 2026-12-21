@@ -185,6 +185,17 @@ impl DispatchStore for SqlStore {
         crate::dispatch_ranked::claim(self, queue, worker_id, lease_ms, now_ms).await
     }
 
+    async fn claim_ranked_many(
+        &self,
+        queue: &str,
+        worker_id: &str,
+        lease_ms: u64,
+        now_ms: u64,
+        max: usize,
+    ) -> Result<Vec<DispatchItem>, BlokError> {
+        crate::dispatch_ranked::claim_many(self, queue, worker_id, (lease_ms, now_ms), max).await
+    }
+
     async fn retry_later(
         &self,
         id: &str,

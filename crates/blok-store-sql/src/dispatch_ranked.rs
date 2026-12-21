@@ -42,29 +42,61 @@ pub(crate) async fn claim(
     lease_ms: u64,
     now_ms: u64,
 ) -> Result<Option<DispatchItem>, BlokError> {
+    let items = claim_many(store, queue, worker_id, (lease_ms, now_ms), 1).await?;
+    Ok(items.into_iter().next())
+}
+
+/// Up to `max` messages, first to last. Postgres takes them in one statement, so a queue that
+/// falls behind catches up in one round trip instead of one per message (CLOUD-221).
+pub(crate) async fn claim_many(
+    store: &SqlStore,
+    queue: &str,
+    worker_id: &str,
+    (lease_ms, now_ms): (u64, u64),
+    max: usize,
+) -> Result<Vec<DispatchItem>, BlokError> {
     let lease_until = to_i64(now_ms.saturating_add(lease_ms));
-    if store.is_postgres {
-        // One statement: concurrent consumers each lock a different row instead of all racing for
-        // the oldest one.
-        let sql = format!(
-            "UPDATE blok_dispatch
-             SET status = 'claimed', claimed_by = $3, lease_until_ms = $4, attempts = attempts + 1
-             WHERE id = (SELECT id FROM blok_dispatch WHERE {READY} {ORDER}
-                         FOR UPDATE SKIP LOCKED LIMIT 1)
-             RETURNING {COLUMNS}, {}",
-            store.no_flush()
-        );
-        let row = sqlx::query(AssertSqlSafe(sql))
-            .bind(queue)
-            .bind(to_i64(now_ms))
-            .bind(worker_id)
-            .bind(lease_until)
-            .fetch_optional(&mut *store.conn().await?)
-            .await
-            .map_err(|e| map_sql_err("dispatch.claim_ranked", &e))?;
-        return row.as_ref().map(decode_dispatch_row).transpose();
+    if !store.is_postgres {
+        let mut items = Vec::new();
+        while items.len() < max {
+            match claim_one_writer(store, queue, worker_id, lease_until, now_ms).await {
+                Ok(Some(item)) => items.push(item),
+                Ok(None) => break,
+                // What is claimed already must run; the next claim meets the error again.
+                Err(_) if !items.is_empty() => break,
+                Err(error) => return Err(error),
+            }
+        }
+        return Ok(items);
     }
-    claim_one_writer(store, queue, worker_id, lease_until, now_ms).await
+    // Concurrent consumers each lock different rows instead of all racing for the oldest ones.
+    // `max` is in the text, not a parameter: a cached plan then knows it reads a few rows of the
+    // index and never sorts the backlog.
+    let sql = format!(
+        "UPDATE blok_dispatch
+         SET status = 'claimed', claimed_by = $3, lease_until_ms = $4, attempts = attempts + 1
+         WHERE id = ANY(ARRAY(SELECT id FROM blok_dispatch WHERE {READY} {ORDER}
+                              FOR UPDATE SKIP LOCKED LIMIT {max}))
+         RETURNING {COLUMNS}, {}",
+        store.no_flush()
+    );
+    let rows = sqlx::query(AssertSqlSafe(sql))
+        .bind(queue)
+        .bind(to_i64(now_ms))
+        .bind(worker_id)
+        .bind(lease_until)
+        .fetch_all(&mut *store.conn().await?)
+        .await
+        .map_err(|e| map_sql_err("dispatch.claim_ranked", &e))?;
+    let mut items = rows
+        .iter()
+        .map(decode_dispatch_row)
+        .collect::<Result<Vec<_>, _>>()?;
+    // An UPDATE returns its rows in no given order.
+    items.sort_by(|a, b| {
+        (b.priority, a.created_at_ms, &a.id).cmp(&(a.priority, b.created_at_ms, &b.id))
+    });
+    Ok(items)
 }
 
 /// SQLite has one writer: read the first ready row and take it in the same transaction.
