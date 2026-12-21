@@ -48,6 +48,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **The origin secret rotates without a refused request (CLOUD-115).** While
+  `BLOK_ORIGIN_SECRET_NEXT` is set, `blokctl serve` takes that secret as well as
+  `BLOK_ORIGIN_SECRET`: set it on every app, switch the edge to it, then make it the current one.
+
 - **The edge compresses and serves files like Caddy does (CLOUD-47).** `blokctl edge` and the
   `"edge"` section of `blok.json` send text-like responses of 512 bytes or more as brotli or gzip by
   `Accept-Encoding` (`"compress": false` on a route turns it off), and files of a `static` folder
