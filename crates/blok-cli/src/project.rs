@@ -304,6 +304,33 @@ pub struct LoadedProject {
 }
 
 /// Loads all `nodes/**/*.contract.json`, `.blok/packages/**/contract.json`, and the workflows.
+/// A contract's `"proof"` (ADR 0042) must name a known prover, a theorem and a spec in the node's
+/// `proofs/` folder, and come with `"properties"`, which tie the proof's model to the handler.
+fn check_proof(contract: &NodeContract, path: &Path) -> Result<(), BlokError> {
+    let Some(proof) = &contract.proof else {
+        return Ok(());
+    };
+    let mut problems = proof.problems();
+    if contract.properties.is_empty() {
+        problems.push(
+            "a proved node also declares \"properties\", which tie the proof's model to the \
+             handler (ADR 0042)"
+                .to_owned(),
+        );
+    }
+    if problems.is_empty() {
+        return Ok(());
+    }
+    Err(BlokError::invalid_input(
+        format!(
+            "Invalid contract {}: proof: {}",
+            path.display(),
+            problems.join("; ")
+        ),
+        "cli.project",
+    ))
+}
+
 pub fn load_project_units(project_dir: &Path) -> Result<LoadedProject, BlokError> {
     let mut loaded = LoadedProject::default();
     let mut contract_files = Vec::new();
@@ -348,6 +375,7 @@ pub fn load_project_units(project_dir: &Path) -> Result<LoadedProject, BlokError
                 "cli.project",
             )
         })?;
+        check_proof(&contract, &path)?;
         loaded.contract_paths.insert(contract.id.clone(), path);
         loaded.contracts.insert(contract.id.clone(), contract);
     }
