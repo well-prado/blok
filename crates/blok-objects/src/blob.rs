@@ -1,23 +1,23 @@
-//! What a blob is: 1 MiB blocks, the SHA-256 of each, and a name made from that list.
+//! What a blob is: 1 MiB blocks, the BLAKE3 of each, and a name made from that list.
 //!
-//! The name is the SHA-256 of the format tag, the length and the block digests. A reader that
+//! The name is the BLAKE3 of the format tag, the length and the block digests. A reader that
 //! knows the name checks the list of digests against it, then each block against its digest: a
 //! range read checks only the blocks it touches, and nothing unchecked is ever sent.
 
 use bytes::Bytes;
-use ring::digest::{Context, SHA256, digest};
+use ring::digest::{SHA256, digest};
 
 use crate::StoreError;
 
 /// Bytes per block; only the last block of a blob is shorter.
 pub const BLOCK: usize = 1 << 20;
-const TAG: &[u8; 8] = b"BLOKBLB1";
+const TAG: &[u8; 8] = b"BLOKBLB2";
 /// Length (u64), number of blocks (u32) and the tag, at the very end of a blob's file.
 pub const TAIL: usize = 8 + 4 + 8;
 
 pub type Digest = [u8; 32];
 
-/// SHA-256 of `bytes`.
+/// SHA-256 of `bytes`: what S3 clients sign, not what blobs are made of.
 pub fn sha256(bytes: &[u8]) -> Digest {
     let mut out = [0; 32];
     out.copy_from_slice(digest(&SHA256, bytes).as_ref());
@@ -53,7 +53,7 @@ pub struct Block {
 
 impl Block {
     pub fn new(bytes: Bytes) -> Self {
-        let digest = sha256(&bytes);
+        let digest = blake3::hash(&bytes).into();
         Self { bytes, digest }
     }
 }
@@ -73,13 +73,13 @@ impl Manifest {
 
     /// The blob's name.
     pub fn id(&self) -> String {
-        let mut ctx = Context::new(&SHA256);
+        let mut ctx = blake3::Hasher::new();
         ctx.update(TAG);
         ctx.update(&self.len.to_le_bytes());
         for d in &self.digests {
             ctx.update(d);
         }
-        hex(ctx.finish().as_ref())
+        hex(ctx.finalize().as_bytes())
     }
 
     /// The digests and the tail, as they follow the content in a blob's file.
@@ -131,7 +131,7 @@ impl Manifest {
 
     /// `bytes` when they are block `index`.
     pub fn check(&self, index: usize, bytes: Bytes, id: &str) -> Result<Bytes, StoreError> {
-        if self.digests.get(index) == Some(&sha256(&bytes)) {
+        if self.digests.get(index) == Some(blake3::hash(&bytes).as_bytes()) {
             Ok(bytes)
         } else {
             Err(StoreError::Corrupt(format!(

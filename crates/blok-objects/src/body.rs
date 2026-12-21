@@ -245,43 +245,21 @@ impl Incoming {
 }
 
 /// Hashes over the whole body, besides the digest of each block.
-#[derive(Debug)]
 struct Hashes {
     md5: Md5,
     /// Only when the client sent the hash of its body.
-    sha256: Option<Sha>,
+    sha256: Option<Box<Context>>,
     checksum: Option<Checksum>,
-}
-
-/// The body's SHA-256: that of its only block, which is known, until a second one comes.
-enum Sha {
-    Empty,
-    One(Block),
-    Many(Box<Context>),
-}
-
-impl std::fmt::Debug for Sha {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Sha({self})")
-    }
-}
-
-impl std::fmt::Display for Sha {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let raw = match self {
-            Self::Empty => crate::blob::sha256(b"").to_vec(),
-            Self::One(block) => block.digest.to_vec(),
-            Self::Many(ctx) => ctx.as_ref().clone().finish().as_ref().to_vec(),
-        };
-        f.write_str(&hex(&raw))
-    }
 }
 
 impl Hashes {
     fn new(claims: &mut Claims) -> Self {
         Self {
             md5: Md5::new(),
-            sha256: claims.sha256.is_some().then_some(Sha::Empty),
+            sha256: claims
+                .sha256
+                .is_some()
+                .then(|| Box::new(Context::new(&SHA256))),
             checksum: claims.checksum.take(),
         }
     }
@@ -295,22 +273,9 @@ impl Hashes {
         if let Some(checksum) = &mut self.checksum {
             checksum.update(&block.bytes);
         }
-        let Some(sha) = self.sha256.take() else {
-            return;
-        };
-        self.sha256 = Some(match sha {
-            Sha::Empty => Sha::One(block.clone()),
-            Sha::One(first) => {
-                let mut ctx = Context::new(&SHA256);
-                ctx.update(&first.bytes);
-                ctx.update(&block.bytes);
-                Sha::Many(Box::new(ctx))
-            }
-            Sha::Many(mut ctx) => {
-                ctx.update(&block.bytes);
-                Sha::Many(ctx)
-            }
-        });
+        if let Some(sha) = &mut self.sha256 {
+            sha.update(&block.bytes);
+        }
     }
 
     /// Hashes the next block; the MD5, the slowest, beside the others.
@@ -342,7 +307,7 @@ impl Hashes {
     fn finish(self) -> ([u8; 16], Option<String>, Option<Checksum>) {
         (
             self.md5.finalize().into(),
-            self.sha256.map(|sha| sha.to_string()),
+            self.sha256.map(|sha| hex(sha.finish().as_ref())),
             self.checksum,
         )
     }

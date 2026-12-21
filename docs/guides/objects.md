@@ -2,7 +2,7 @@
 
 `blokctl objects` stores files behind the S3 API (CLOUD-18, ADR 0049 in the BLOK Cloud
 repository). Any S3 client works with it: `@blok/storage`, boto3, the AWS SDKs, Bun's `S3Client`.
-Every byte it answers was checked against its SHA-256 first, and an upload is acknowledged only
+Every byte it answers was checked against its hash (BLAKE3) first, and an upload is acknowledged only
 once it is on disk.
 
 It runs on Linux and macOS. Use it where you own the machine and its disk. On a cloud with an
@@ -66,7 +66,7 @@ never a success that did something else.
 
 ## Where the bytes are
 
-An object's bytes are a blob: blocks of 1 MiB, each with its SHA-256, in a file named after its
+An object's bytes are a blob: blocks of 1 MiB, each with its BLAKE3 hash, in a file named after its
 content. Buckets, keys and object metadata are the index, in `<data>/index.sqlite` or in
 Postgres (`--db postgres://..`, or `BLOK_OBJECTS_DB` for a URL with a password).
 

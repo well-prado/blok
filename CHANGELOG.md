@@ -52,7 +52,7 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   repository).** `objects serve --data <folder>` speaks the S3 subset apps use: put, get with ranges
   and conditions, head, delete, copy, list, multipart uploads, presigned URLs, SigV4 in headers and
   chunked bodies, `x-amz-checksum-*`. What it does not do answers `501 NotImplemented`. Every 1 MiB
-  block carries its SHA-256 and is checked on every read; an upload is synced to disk before it is
+  block carries its BLAKE3 hash and is checked on every read; an upload is synced to disk before it is
   acknowledged. With `--replica zone/name=<folder or http://host:port>` each blob gets 3 copies in
   different zones, acknowledged at 2; reads go on from another copy, and bad or missing copies are
   made again. A weekly scrub reads every copy. Buckets, keys and object metadata live in SQLite or

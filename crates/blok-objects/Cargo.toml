@@ -14,7 +14,7 @@ default = ["server"]
 # The S3 API, the replica API and the store itself. Without it: only the model and the index port,
 # which is all `blok-store-sql` needs.
 server = [
-    "dep:axum", "dep:base64", "dep:crc", "dep:crc32fast", "dep:futures", "dep:md-5", "dep:nix",
+    "dep:axum", "dep:base64", "dep:blake3", "dep:crc", "dep:crc32fast", "dep:futures", "dep:md-5", "dep:nix",
     "dep:percent-encoding", "dep:reqwest", "dep:ring", "dep:sha1", "dep:subtle", "dep:tokio", "dep:tracing",
 ]
 
@@ -25,6 +25,8 @@ serde.workspace = true
 serde_json.workspace = true
 axum = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
+# The hash of each block and of each blob's name: as strong as SHA-256, about four times faster.
+blake3 = { version = "1.8", optional = true }
 # CRC-32C and CRC-64/NVME, the checksums AWS SDKs send in trailers.
 crc = { version = "3.4", optional = true }
 crc32fast = { workspace = true, optional = true }

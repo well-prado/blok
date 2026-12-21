@@ -1,8 +1,8 @@
 //! BLOK's object storage (CLOUD-18, BLOK Cloud ADR 0049): the S3 subset `@blok/storage`, the
 //! catalog's `s3` connector and Plane use, over blobs named by their content.
 //!
-//! - [`blob`]: a blob is cut in 1 MiB blocks, each with its SHA-256; the blob's name is the
-//!   SHA-256 of that list, so every block a reader gets is checked before it is sent.
+//! - [`blob`]: a blob is cut in 1 MiB blocks, each with its BLAKE3; the blob's name is the
+//!   BLAKE3 of that list, so every block a reader gets is checked before it is sent.
 //! - [`local`] and [`remote`]: a replica on a folder of this host, or on another host over HTTP.
 //! - [`cluster`]: writes to several replicas and answers after a quorum has it on disk; reads from
 //!   the next replica when one fails or returns a corrupt block; repairs, scrubs and collects.
