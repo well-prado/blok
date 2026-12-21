@@ -176,9 +176,10 @@ serde types (ADR 0024).
 
 ### Hot reload in `blokctl dev`
 
-`blokctl dev` watches `nodes/` and `workflows/` (an mtime poller; no file
-notification crate is vendored) and acts once a burst of saves settles.
-`BLOK_DEV_WATCH=0` turns it off; `serve` never watches.
+`blokctl dev` watches `nodes/` and `workflows/` (the operating system's file
+events wake an mtime scan, which runs every 5 s anyway; an mtime poller where
+there are no events or with `BLOK_DEV_WATCH=poll`) and acts once a burst of
+saves settles. `BLOK_DEV_WATCH=0` turns it off; `serve` never watches.
 
 - A handler edit reloads only that language. Compiled languages rebuild (the
   fingerprint skips an unchanged tree); Ruby, PHP, Elixir, Node.js, Bun and
