@@ -49,4 +49,14 @@ impl Health {
         map.retain(|_, until| *until > now);
         map.insert(upstream.authority().clone(), now + self.cooldown);
     }
+
+    /// Whether `upstream` is resting after a refused connection.
+    pub(crate) fn is_resting(&self, upstream: &Upstream) -> bool {
+        let map = self
+            .down_until
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        map.get(upstream.authority())
+            .is_some_and(|until| Instant::now() < *until)
+    }
 }

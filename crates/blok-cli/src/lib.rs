@@ -330,6 +330,18 @@ pub enum Command {
         #[arg(long, default_value_t = 32)]
         max_runs: usize,
     },
+    /// BLOK's own edge for several apps on one machine: TLS by SNI, routes by host to each
+    /// app's upstreams (and static folders), :80 redirected to https. The file is watched and
+    /// swapped without a restart (an invalid one is refused and the current one kept); a second
+    /// `blokctl edge` can start on the same ports while this one drains (SIGTERM).
+    Edge {
+        /// The edge's configuration (`schemas/v1/edge.schema.json`).
+        #[arg(long, default_value = "edge.json")]
+        config: PathBuf,
+        /// Only read and check the file, print what it serves, and exit.
+        #[arg(long)]
+        check: bool,
+    },
     /// Apply and inspect the project's SQL migrations (`migrations/NNNN_name.sql`).
     Migrate {
         #[command(subcommand)]
@@ -1156,6 +1168,9 @@ pub async fn execute_cli(
         }
         Command::Dev { .. } | Command::Serve { .. } => {
             dispatch_server(dir, cli.command, probe).await
+        }
+        Command::Edge { config, check } => {
+            commands::edge::cmd_edge(&commands::edge::config_path(dir, &config), check).await
         }
         Command::Migrate { .. }
         | Command::Db { .. }

@@ -38,6 +38,53 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **`blok-router` issues and renews certificates with ACME (CLOUD-43, plan P1-4).**
+  `blok_router::acme::AcmeManager` keeps one certificate per configured hostname set from any
+  RFC 8555 CA (`AcmeConfig`: directory URL, contact, store directory, domains, challenge kind,
+  extra CA roots, backoff). HTTP-01 is answered by the proxy on the plain listener
+  (`/.well-known/acme-challenge/<token>`, before routing; other tokens still reach the app) and
+  TLS-ALPN-01 by the TLS resolver (ALPN `acme-tls/1` gets a self-signed certificate with the
+  `acmeIdentifier` extension and the connection is closed after the handshake), both through a
+  `ChallengeStore` trait (`MemoryChallenges` for one process). Certificates are renewed two thirds
+  into their lifetime (or now, with `force_renewal`), a failed order is retried with exponential
+  backoff and reported in `status()` (names, validity, renewal time, last error), and a new
+  certificate is checked, written to the `CertStore` and fsynced before `TlsCerts::replace` swaps it
+  in without a restart; open connections keep theirs. The store (`account.key.pem`, one
+  `certs/<name>.json` per certificate, `0600` files in `0700` directories) is written with a
+  temporary file, fsync, rename and a directory fsync, so `kill -9` loses nothing and a restart
+  serves from disk at once. Tested against Pebble with `scripts/edge-pebble-test.sh` (Docker, or Go
+  without it; `BLOK_CI_PEBBLE=1` runs it in `scripts/ci-rust-local.sh`). New crates:
+  `instant-acme` (Apache-2.0) and `rcgen` (MIT OR Apache-2.0) with their dependencies `pem`,
+  `yasna`, `time`, `async-trait` and `httpdate` (MIT, or MIT OR Apache-2.0), all on the `ring` provider;
+  `hyper-rustls` and `webpki-roots` were already in the lock file.
+- **BLOK's edge in front of apps: `blok.json` `"edge"` and `blokctl edge` (CLOUD-46, plan P1-7).**
+  An `"edge": { "domains", "certs", "acme"?, "static"?, "httpsPort"?, "httpPort"?, "listen"?,
+  "maxRequestBody"?, "drainTimeout"? }` section makes `blokctl serve` listen on :443 (TLS by SNI)
+  and :80 (308 to https, except `/.well-known/acme-challenge/`) in front of its own listener,
+  proxied on loopback with `X-Forwarded-Proto: https`. `blokctl edge --config edge.json [--check]`
+  serves several apps from one process (`listen` `{ https, http, admin }`, `routes` `[{ hosts,
+  upstreams, static?, maxRequestBody? }]`, `certs`, `acme`, `drainTimeout`, `trustedProxies`;
+  schema `schemas/v1/edge.schema.json`); it polls the file and its certificate files and swaps
+  routes and certificates together, refusing an invalid edit with the reason logged and the old
+  table kept. A certificate's hosts default to its own DNS names. `listen.admin` serves `GET
+  /status` on loopback (`BLOK_EDGE_ADMIN_TOKEN` guards it with a bearer token elsewhere). Studio
+  gets an Edge page (`/__blok/api/edge`: routes, upstream health, certificates and their expiry,
+  the last refused file; "the edge is off" without one), and `blokctl check` refuses a bad `edge`
+  section (a domain that is not a hostname, an ACME email that is not one, a certificate file
+  that is missing or does not parse) and notes a domain no certificate covers. The `acme` section
+  is parsed and checked; issuance waits for `blok-router`'s ACME manager (P1-4), and until then
+  the edge logs that it is unavailable and serves the files. Guide: `docs/guides/edge.md`.
+- **Edge upgrades without downtime (CLOUD-49, lifecycle).** `blok_router::bind_reuseport` binds
+  with `SO_REUSEPORT`, so a new edge starts on the ports the old one holds; the new
+  `serve_draining`, `serve_tls_draining` and `serve_redirect_draining` stop accepting on
+  shutdown, take the connections already queued, close the listener, let every request in flight
+  finish (`Connection: close` / `GOAWAY`; an idle connection gets `IDLE_GRACE` for a request on
+  its way) and cut what is left after the drain timeout. A test keeps 16 clients sending through
+  the edge while a second one starts and the first drains, with zero failed requests.
+- **`blok-router` serves a route's static folder** (`RouteOptions::static_dir`): a `GET` or `HEAD`
+  for a file in it is answered by the edge before the upstreams (no hidden files, no `..`, no
+  link out of the folder); a route with only a folder answers 404 for anything else.
+  `Proxy::upstream_resting` tells whether passive health is skipping an upstream.
 - **`@blok/auth` as an OpenID Connect provider: one sign-in for all your apps (CLOUD-20, ADR 0054).**
   `blokctl add block @blok/auth --db sql --with provider` serves discovery, JWKS, `/oauth/authorize`
   (code flow, PKCE `S256` required), `/oauth/token` (code, rotating single-use refresh tokens, device

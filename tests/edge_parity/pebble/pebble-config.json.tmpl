@@ -1,0 +1,20 @@
+{
+  "pebble": {
+    "listenAddress": "127.0.0.1:${PEBBLE_PORT}",
+    "managementListenAddress": "127.0.0.1:${PEBBLE_MGMT_PORT}",
+    "certificate": "test/certs/localhost/cert.pem",
+    "privateKey": "test/certs/localhost/key.pem",
+    "httpPort": ${HTTP_PORT},
+    "tlsPort": ${HTTPS_PORT},
+    "ocspResponderURL": "",
+    "externalAccountBindingRequired": false,
+    "retryAfter": { "authz": 1, "order": 1 },
+    "keyAlgorithm": "ecdsa",
+    "profiles": {
+      "default": {
+        "description": "Short-lived certificates, so the suite sees a real renewal",
+        "validityPeriod": ${CERT_VALIDITY}
+      }
+    }
+  }
+}

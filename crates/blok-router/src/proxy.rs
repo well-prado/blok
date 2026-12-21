@@ -1,14 +1,14 @@
 //! The proxy itself: route by host, forward, stream back, tunnel upgrades.
 
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use bytes::Bytes;
 use http::header::{CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderValue};
 use http::uri::PathAndQuery;
-use http::{Request, Response, StatusCode, Uri, Version};
+use http::{Method, Request, Response, StatusCode, Uri, Version};
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Empty, Full, Limited};
 use hyper::body::Incoming;
@@ -17,6 +17,7 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 
+use crate::acme::{ACME_CHALLENGE_PATH, ChallengeStore};
 use crate::headers::{
     Forwarded, restore_upgrade, set_forwarded, strip_hop_by_hop, upgrade_request,
 };
@@ -81,6 +82,8 @@ struct Inner {
     client: Client<HttpConnector, ProxyBody>,
     health: Health,
     config: ProxyConfig,
+    /// HTTP-01 answers, served on plain listeners before routing (P1-4).
+    challenges: RwLock<Option<Arc<dyn ChallengeStore>>>,
 }
 
 impl Proxy {
@@ -97,6 +100,7 @@ impl Proxy {
             client,
             health: Health::new(config.unhealthy_for),
             config,
+            challenges: RwLock::new(None),
         };
         Self {
             inner: Arc::new(inner),
@@ -114,6 +118,44 @@ impl Proxy {
         self.inner.routes.load_full()
     }
 
+    /// Answers ACME HTTP-01 challenges from `store` on plain listeners:
+    /// `/.well-known/acme-challenge/<token>` with a pending token gets its key authorization
+    /// before any route is looked at; any other token goes on to the app as before.
+    pub fn set_acme_challenges(&self, store: Arc<dyn ChallengeStore>) {
+        let mut slot = self
+            .inner
+            .challenges
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        *slot = Some(store);
+    }
+
+    fn acme_answer<B>(&self, req: &Request<B>) -> Option<Response<ProxyBody>> {
+        let token = req.uri().path().strip_prefix(ACME_CHALLENGE_PATH)?;
+        let store = self
+            .inner
+            .challenges
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()?;
+        let answer = store.http01(token)?;
+        let mut response = Response::new(
+            Full::new(Bytes::from(answer))
+                .map_err(BoxError::from)
+                .boxed(),
+        );
+        response.headers_mut().insert(
+            CONTENT_TYPE,
+            HeaderValue::from_static("application/octet-stream"),
+        );
+        Some(response)
+    }
+
+    /// Whether `upstream` refused a connection lately and is skipped (passive health).
+    pub fn upstream_resting(&self, upstream: &Upstream) -> bool {
+        self.inner.health.is_resting(upstream)
+    }
+
     /// Answers one request from `peer` on a plain listener.
     pub async fn handle(&self, req: Request<Incoming>, peer: SocketAddr) -> Response<ProxyBody> {
         self.handle_as(req, peer, Scheme::Plain).await
@@ -126,6 +168,11 @@ impl Proxy {
         peer: SocketAddr,
         scheme: Scheme,
     ) -> Response<ProxyBody> {
+        if scheme == Scheme::Plain
+            && let Some(answer) = self.acme_answer(&req)
+        {
+            return answer;
+        }
         let Some(host) = request_host(&req) else {
             return plain(StatusCode::BAD_REQUEST, "missing Host");
         };
@@ -143,7 +190,15 @@ impl Proxy {
         }) {
             return plain(StatusCode::PAYLOAD_TOO_LARGE, "request body too large");
         }
+        if let Some(dir) = &route.options().static_dir
+            && let Some(file) = crate::static_files::lookup(dir, &req).await
+        {
+            return crate::static_files::respond(&file, req.method() == Method::HEAD).await;
+        }
         let Some(upstream) = self.inner.health.pick(&route) else {
+            if route.upstreams().is_empty() {
+                return plain(StatusCode::NOT_FOUND, "not found");
+            }
             return plain(StatusCode::BAD_GATEWAY, "no upstream");
         };
         let upgrade =

@@ -378,6 +378,25 @@ async fn blok_server_enforces_runtime_readiness_and_serves_http_health_and_studi
         .unwrap();
     assert_eq!(put_meta.status(), StatusCode::OK);
 
+    // No edge in front of this server: Studio's edge panel says it is off.
+    let edge_res = app
+        .clone()
+        .oneshot(
+            Request::get("/__blok/api/edge")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(edge_res.status(), StatusCode::OK);
+    let edge_json: Value = serde_json::from_slice(
+        &axum::body::to_bytes(edge_res.into_body(), 1024 * 64)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(edge_json["enabled"], false);
+
     let rt_res = app
         .oneshot(
             Request::get("/__blok/runtimes")

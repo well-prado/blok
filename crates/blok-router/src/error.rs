@@ -18,7 +18,7 @@ pub enum RouterError {
 }
 
 /// A certificate refused before it enters the TLS table; the caller keeps its current table.
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 pub enum CertError {
     /// A file that could not be read.
     #[error("cannot read {0}: {1}")]

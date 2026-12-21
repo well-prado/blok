@@ -43,6 +43,119 @@
       },
       "type": "object"
     },
+    "edge": {
+      "additionalProperties": false,
+      "description": "BLOK's edge in front of this app (plan P1-7): blokctl serve listens on :443 and :80 for these domains, terminates TLS and proxies to the app's own listener on loopback; :80 redirects to https except /.well-known/acme-challenge/. Studio shows it at /__blok/api/edge.",
+      "properties": {
+        "acme": {
+          "additionalProperties": false,
+          "description": "Certificates issued and renewed by an ACME CA for the hosts no file certificate covers (HTTP-01 on the http listener).",
+          "properties": {
+            "caRoots": {
+              "description": "A PEM file of extra roots trusted for the CA's own HTTPS (a test CA such as Pebble).",
+              "type": "string"
+            },
+            "directory": {
+              "description": "The CA's directory URL: Let's Encrypt's production one when absent.",
+              "type": "string"
+            },
+            "email": {
+              "description": "The account's contact email.",
+              "type": "string"
+            },
+            "storage": {
+              "description": "Where the account key and issued certificates are kept (written and fsynced before use, keys 0600): .blok/edge/acme when absent, relative to the working directory.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "email"
+          ],
+          "type": "object"
+        },
+        "certs": {
+          "description": "Certificates from files; the edge reloads them when they change.",
+          "items": {
+            "additionalProperties": false,
+            "description": "A certificate and its key from files, checked before it is served (key matches, names cover the hosts, valid now, for server authentication, chain complete).",
+            "properties": {
+              "cert": {
+                "description": "The PEM chain, leaf first (fullchain.pem), relative to the file that names it.",
+                "type": "string"
+              },
+              "hosts": {
+                "description": "The hostnames it is served for: the certificate's own DNS names when absent.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "key": {
+                "description": "The PEM private key; readable by its owner only (0600).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "cert",
+              "key"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "domains": {
+          "description": "The hostnames the app answers.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "drainTimeout": {
+          "description": "How long a stopping edge lets requests in flight finish: 30s when absent.",
+          "pattern": "^\\s*[0-9]+\\s*(ms|s|m|h|d)\\s*$",
+          "type": "string"
+        },
+        "httpPort": {
+          "description": "The plain port that redirects to https (80 when absent).",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "httpsPort": {
+          "description": "The TLS port (443 when absent).",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "listen": {
+          "description": "The address the edge listens on (0.0.0.0 when absent).",
+          "type": "string"
+        },
+        "maxRequestBody": {
+          "description": "Largest request body in bytes: a larger one gets 413.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "static": {
+          "additionalProperties": false,
+          "description": "A folder whose files a GET or HEAD gets before the upstreams (a path naming no file goes upstream; with no upstream, 404). Hidden files are never served.",
+          "properties": {
+            "dir": {
+              "description": "The folder, relative to the file that names it.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "dir"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "domains"
+      ],
+      "type": "object"
+    },
     "env": {
       "description": "Process environment variables workflows may read as ${env.NAME}, besides every BLOK_PUBLIC_* variable. Secrets belong in node connections, never here.",
       "items": {

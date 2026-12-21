@@ -130,5 +130,34 @@ if command -v java >/dev/null 2>&1; then
 fi
 scripts/verify-kani.sh
 
+# ACME against Pebble (CLOUD-43): opt in with BLOK_CI_PEBBLE=1 (needs Docker or Go, and the
+# ports 5001, 5002, 14000 and 15000 free).
+if [[ "${BLOK_CI_PEBBLE:-0}" == "1" ]]; then
+  BLOK_CI_OFFLINE_FLAG="$OFFLINE_FLAG" scripts/edge-pebble-test.sh
+else
+  echo "    ACME against Pebble skipped (BLOK_CI_PEBBLE=1 runs scripts/edge-pebble-test.sh)."
+fi
+
+# Optional: the edge parity suite (CLOUD-47), BLOK's edge and Caddy through one scenario (ACME
+# through Pebble with a forced renewal, routing by Host, HTTP/2, gzip/brotli, WebSocket, SSE,
+# ranges, 304). Needs Docker, Go and network for the first tools download; off unless asked.
+if [[ "${BLOK_CI_EDGE_PARITY:-0}" == "1" ]]; then
+  echo "==> [optional] Edge parity suite (tests/edge_parity) against: ${BLOK_CI_EDGE_PARITY_TARGETS:-caddy edge}"
+  if ! docker info >/dev/null 2>&1; then
+    echo "ERROR: BLOK_CI_EDGE_PARITY=1 but Docker is not available." >&2
+    exit 1
+  fi
+  if ! command -v caddy >/dev/null 2>&1 && [[ ! -x "${BLOK_EDGE_TOOLS:-$HOME/.cache/blok-edge-tools}/bin/caddy" ]]; then
+    tests/edge_parity/fetch-tools.sh
+  fi
+  EDGE_BLOKCTL="$RELEASE_DIR/blokctl"
+  [[ "$EDGE_BLOKCTL" == /* ]] || EDGE_BLOKCTL="$ROOT/$EDGE_BLOKCTL"
+  for target in ${BLOK_CI_EDGE_PARITY_TARGETS:-caddy edge}; do
+    BLOKCTL="$EDGE_BLOKCTL" tests/edge_parity/run.sh "$target"
+  done
+else
+  echo "    Edge parity suite skipped (set BLOK_CI_EDGE_PARITY=1 to run it)."
+fi
+
 echo ""
 echo "ALL BLOK 3 RUST CORE LOCAL CI GATES PASSED 100%!"

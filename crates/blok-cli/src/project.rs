@@ -150,6 +150,10 @@ pub struct BlokProjectConfig {
     /// `"realtime": { "backplane": "postgres" }`: rooms that reach every replica (BLOK-137).
     #[serde(default, skip_serializing_if = "ProjectRealtimeConfig::is_empty")]
     pub realtime: ProjectRealtimeConfig,
+    /// `"edge"`: `blokctl serve` listens on :443 and :80 in front of the app (P1-7), kept as
+    /// written; `commands::edge::config::ProjectEdge` reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge: Option<serde_json::Value>,
 }
 
 /// One entry of `blok.json` `services`.

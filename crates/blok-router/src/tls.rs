@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use arc_swap::ArcSwap;
 use rustls::crypto::CryptoProvider;
@@ -20,6 +20,7 @@ use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use rustls::{ServerConfig, version};
 
+use crate::acme::{ACME_TLS_ALPN, ChallengeStore};
 use crate::error::CertError;
 use crate::table::normalize_host;
 
@@ -238,7 +239,7 @@ fn check_name(leaf: &webpki::EndEntityCert<'_>, host: &str) -> Result<(), CertEr
 /// The process default provider when one is installed, else `ring`: the provider the workspace
 /// already builds `rustls` with (through `reqwest`); `aws-lc-rs`, with the post-quantum key
 /// exchange `ring` lacks, would add a C build (cmake, nasm) to every target.
-fn provider() -> Arc<CryptoProvider> {
+pub(crate) fn provider() -> Arc<CryptoProvider> {
     #[allow(deprecated)]
     let ring = || Arc::new(rustls::crypto::ring::default_provider());
     CryptoProvider::get_default().cloned().unwrap_or_else(ring)
@@ -249,6 +250,8 @@ fn provider() -> Arc<CryptoProvider> {
 #[derive(Debug, Clone, Default)]
 pub struct TlsCerts {
     table: Arc<ArcSwap<CertTable>>,
+    /// TLS-ALPN-01 certificates, served to a client offering `acme-tls/1` (P1-4).
+    challenges: Arc<RwLock<Option<Arc<dyn ChallengeStore>>>>,
 }
 
 impl TlsCerts {
@@ -256,7 +259,27 @@ impl TlsCerts {
     pub fn new(table: CertTable) -> Self {
         Self {
             table: Arc::new(ArcSwap::from_pointee(table)),
+            challenges: Arc::default(),
         }
+    }
+
+    /// Answers TLS-ALPN-01 from `store`: a client offering ALPN `acme-tls/1` gets the challenge
+    /// certificate pending for its SNI name (or no handshake), never one from the table.
+    pub fn set_acme_challenges(&self, store: Arc<dyn ChallengeStore>) {
+        let mut slot = self
+            .challenges
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        *slot = Some(store);
+    }
+
+    fn alpn_challenge(&self, host: Option<&str>) -> Option<Arc<CertifiedKey>> {
+        let store = self
+            .challenges
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()?;
+        store.tls_alpn01(host?)
     }
 
     /// Swaps in `table` atomically and returns the one it replaced. Handshakes from now on use
@@ -270,7 +293,8 @@ impl TlsCerts {
         self.table.load_full()
     }
 
-    /// A server config (TLS 1.2 and 1.3, ALPN `h2` then `http/1.1`) resolving through `self`.
+    /// A server config (TLS 1.2 and 1.3, ALPN `h2` then `http/1.1`, and `acme-tls/1` for
+    /// TLS-ALPN-01 validators) resolving through `self`.
     pub fn server_config(&self) -> Result<Arc<ServerConfig>, CertError> {
         let mut config = ServerConfig::builder_with_provider(provider())
             .with_protocol_versions(&[&version::TLS13, &version::TLS12])
@@ -278,12 +302,19 @@ impl TlsCerts {
             .with_no_client_auth()
             .with_cert_resolver(Arc::new(self.clone()));
         config.alpn_protocols = ALPN_PROTOCOLS.iter().map(|p| p.to_vec()).collect();
+        config.alpn_protocols.push(ACME_TLS_ALPN.to_vec());
         Ok(Arc::new(config))
     }
 }
 
 impl ResolvesServerCert for TlsCerts {
     fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        let acme = client_hello
+            .alpn()
+            .is_some_and(|mut protocols| protocols.any(|p| p == ACME_TLS_ALPN));
+        if acme {
+            return self.alpn_challenge(client_hello.server_name());
+        }
         self.table.load().lookup(client_hello.server_name())
     }
 }
