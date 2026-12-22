@@ -162,6 +162,10 @@ pub fn app_network(port: u16) -> String {
 /// How many jobs may have a network at once ([`job_subnet`]).
 pub const JOB_SLOTS: u16 = 256;
 
+/// The bytes a job may write to its container's disk: the kernel refuses a larger file
+/// ([`job_args`]) and the agent stops the job once all it wrote is past it.
+pub const JOB_DISK_BYTES: u64 = 1 << 30;
+
 /// The `/30` of a job's network, `slot` below [`JOB_SLOTS`]: past the ones of the instances' ports.
 pub fn job_subnet(slot: u16) -> String {
     app_subnet(14_000 + slot % JOB_SLOTS)
@@ -169,7 +173,9 @@ pub fn job_subnet(slot: u16) -> String {
 
 /// The `podman` arguments that start one job in the background: its own network and users, no
 /// capability, capped CPU and memory. Unlike an instance's ([`quadlet`]) its root is writable, since
-/// `blokctl check` writes schemas into the app's `.blok/`; what it writes goes with the container.
+/// `blokctl check` writes schemas into the app's `.blok/`; what it writes goes with the container
+/// and stays under [`JOB_DISK_BYTES`]. A `VOLUME` of the image lives in memory, inside
+/// the job's own cap, not on the host's disk.
 /// Podman stops it after `timeout_secs`. The container stays after it ends, with its exit code and
 /// output, until the agent removes it.
 pub fn job_args(
@@ -210,6 +216,8 @@ pub fn job_args(
         "--log-driver=k8s-file".into(),
         "--log-opt=max-size=10mb".into(),
         "--userns=auto:size=65536".into(),
+        format!("--ulimit=fsize={JOB_DISK_BYTES}:{JOB_DISK_BYTES}"),
+        "--image-volume=tmpfs".into(),
         "--tmpfs=/tmp".into(),
         "--cap-drop=ALL".into(),
         "--security-opt=no-new-privileges".into(),

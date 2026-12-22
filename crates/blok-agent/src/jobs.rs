@@ -22,6 +22,9 @@ const TAIL: u32 = 300;
 /// The bytes of text they carry at most, the newest kept: every heartbeat sends them again.
 const TAIL_BYTES: usize = 128 * 1024;
 
+/// Why a job was killed by [`Runtime::cap_job_disk`].
+const OVER_DISK: &str = "stopped: it wrote more than 1 GiB, or 200,000 files, to its disk";
+
 /// Runs the jobs of the config and keeps their status for the inventory.
 pub struct Jobs {
     runtime: Arc<dyn Runtime>,
@@ -128,15 +131,28 @@ impl Jobs {
         if self.runtime.job(&spec.id).await?.is_none() {
             self.start(spec).await?;
         }
+        let mut over_disk = false;
         loop {
             // The state first: the lines read after an end are all of them.
             let run = self.runtime.job(&spec.id).await?.unwrap_or(JobRun::Lost);
             let lines = newest(self.runtime.logs(&spec.id, TAIL).await.unwrap_or_default());
-            let wanted = self.set(&spec.id, |s| report(s, run, lines));
+            let wanted = self.set(&spec.id, |s| {
+                report(s, run, lines);
+                if over_disk && run != JobRun::Running {
+                    s.error = Some(OVER_DISK.into());
+                }
+            });
             if run != JobRun::Running || !wanted {
                 return Ok(());
             }
-            tokio::time::sleep(self.every).await;
+            match self.runtime.cap_job_disk(&spec.id, self.every).await {
+                Ok(over) => over_disk |= over,
+                // It may have ended since it was read; if not, the next pass looks again.
+                Err(e) => {
+                    note(&format!("job {}: {e}", spec.id));
+                    tokio::time::sleep(self.every).await;
+                }
+            }
         }
     }
 

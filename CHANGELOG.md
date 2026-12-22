@@ -11,6 +11,14 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A one-off command can no longer fill a server's disk (CLOUD-232).** On your own hosts,
+  `blokctl cloud run` gave a command a writable disk without a limit. The kernel now refuses a file over
+  1 GiB, and `blokctl agent` stops a command once all it wrote is past 1 GiB or 200,000 files, with that
+  reason in its result. It looks about five times a second, so a fast disk can take some more before the
+  stop. A `VOLUME` of the image lives in the command's memory, inside its cap.
+
 ## [3.0.0-beta.14] — 2026-12-22
 
 BLOK Cloud on servers you own: each app on its own network with its own users, one-off commands, builds
