@@ -460,6 +460,31 @@ fn start_host_edge(
     Ok((http, https, tasks))
 }
 
+/// 60 requests to `one` between two readings of the load, none to `two`.
+#[cfg(unix)]
+async fn check_rps(
+    agent: &blok_agent::edge::FileEdge,
+    addr: SocketAddr,
+    one: SocketAddr,
+    two: SocketAddr,
+) -> BoxResult<()> {
+    use blok_agent::edge::Edge as _;
+
+    let before = agent.upstream_load().await;
+    let started = std::time::Instant::now();
+    assert!(before[&one.to_string()].rps < 0.001, "no reading before it");
+    for _ in 0..60 {
+        get(addr, "plain.test", "/").await?;
+    }
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let load = agent.upstream_load().await;
+    let expected = 60.0 / started.elapsed().as_secs_f64();
+    let rps = load[&one.to_string()].rps;
+    assert!((rps / expected - 1.0).abs() < 0.1, "{rps}, not {expected}");
+    assert!(load[&two.to_string()].rps < 0.001, "none since then");
+    Ok(())
+}
+
 /// The host agent's edge (CLOUD-209, CLOUD-226): each config it applies is served when `apply`
 /// returns, one bad certificate leaves the others served, and what it reads back over the admin
 /// socket is each instance's requests in flight and per second.
@@ -526,18 +551,7 @@ async fn the_agent_drives_the_edge_and_reads_requests_per_second() -> BoxResult<
     assert!(get(addr, "plain.test", "/").await?.2.starts_with("one"));
     assert_eq!(get(addr, "secure.test", "/").await?.0, 308);
 
-    let before = agent.upstream_load().await;
-    let started = std::time::Instant::now();
-    assert!(before[&one.to_string()].rps < 0.001, "no reading before it");
-    for _ in 0..60 {
-        get(addr, "plain.test", "/").await?;
-    }
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    let load = agent.upstream_load().await;
-    let expected = 60.0 / started.elapsed().as_secs_f64();
-    let rps = load[&one.to_string()].rps;
-    assert!((rps / expected - 1.0).abs() < 0.1, "{rps}, not {expected}");
-    assert!(load[&two.to_string()].rps < 0.001, "none since then");
+    check_rps(&agent, addr, one, two).await?;
 
     let _ = stop_tx.send(true);
     for task in tasks {
