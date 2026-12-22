@@ -11,6 +11,13 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **A server of your own deletes the app images no release needs any more (CLOUD-243).** The control plane
+  names the images to keep (`keepImages` in the host's config: each app's 10 newest and the one it runs),
+  and the agent deletes the others it built or copied, and nameless build leftovers older than a week.
+  With a control plane that sends no `keepImages`, it deletes none.
+
 ## [3.0.0-beta.15] — 2026-12-22
 
 BLOK Cloud on servers you own: a command or an app's `VOLUME` cannot fill the disk, and apps come back

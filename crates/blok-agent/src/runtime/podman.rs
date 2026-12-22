@@ -2,7 +2,7 @@
 //! started and stopped with `systemctl`. Commands run with an argument vector (no shell); the
 //! line logged for each is shell-quoted.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -20,7 +20,7 @@ use blok_cloud_core::render::{
 
 use crate::peer::PeerImages;
 use crate::render::{render_err, shell_line, unit_name};
-use crate::{AgentError, Result, check_id};
+use crate::{AgentError, Result, check_id, note};
 
 /// Podman through Quadlet and systemd.
 #[derive(Debug, Clone)]
@@ -270,6 +270,30 @@ fn kept_name(image: &str) -> Option<String> {
     Some(format!("{repo}:{hex}"))
 }
 
+/// The names under `localhost/apps/` (what this agent builds or copies) of the images that neither
+/// `keep` nor a container (`used`, their image IDs) names. `images` has a line `<id> <name>` each.
+fn unused_images<'a>(images: &'a str, used: &str, keep: &BTreeSet<String>) -> Vec<&'a str> {
+    let hex = |id: &str| id.trim().trim_start_matches("sha256:").to_owned();
+    let lines: Vec<(String, &str)> = images
+        .lines()
+        .filter_map(|l| l.trim().split_once(' '))
+        .map(|(id, name)| (hex(id), name))
+        .collect();
+    // An image has a name per build of the same content: all of them stay while one is needed.
+    let needed: BTreeSet<String> = (keep.iter().map(|k| hex(k)))
+        .chain(used.lines().map(hex))
+        .chain(lines.iter().filter_map(|(id, name)| {
+            let name = name.trim_start_matches("localhost/");
+            keep.contains(name).then(|| id.clone())
+        }))
+        .collect();
+    lines
+        .into_iter()
+        .filter(|(id, name)| name.starts_with("localhost/apps/") && !needed.contains(id))
+        .map(|(_, name)| name)
+        .collect()
+}
+
 /// `podman load` of a peer's archive.
 async fn load_image(mut stream: ImageStream) -> Result<()> {
     let failed = |e: std::io::Error| AgentError::Runtime(format!("podman load: {e}"));
@@ -485,6 +509,21 @@ impl Runtime for PodmanRuntime {
         Ok(Box::new(out))
     }
 
+    async fn remove_images(&self, keep: &BTreeSet<String>) -> Result<()> {
+        let format = "{{.ID}} {{.Repository}}:{{.Tag}}";
+        let images = run(&["podman", "images", "--no-trunc", "--format", format]).await?;
+        let used = "{{.ImageID}}";
+        let used = run(&["podman", "ps", "--all", "--no-trunc", "--format", used]).await?;
+        for name in unused_images(&images, &used, keep) {
+            note(&format!("deleting the image {name}: no release needs it"));
+            run(&["podman", "rmi", name]).await?;
+        }
+        // What a build leaves without a name. A week keeps the layers the next builds reuse.
+        let old = "until=168h";
+        run(&["podman", "image", "prune", "--force", "--filter", old]).await?;
+        Ok(())
+    }
+
     async fn start_job(&self, job: &JobSpec, env_file: &Path) -> Result<()> {
         check_id("job", &job.id)?;
         let image = self.ensure_image(&job.image).await?;
@@ -603,6 +642,44 @@ mod tests {
         let kept = exists(&format!("sha256:{hex}")).await;
         run(&["podman", "rmi", "--force", &hex]).await.ok();
         assert!(kept, "the prune deleted it");
+        Ok(())
+    }
+
+    #[test]
+    fn only_app_images_nothing_needs_are_deleted() {
+        let images = "sha256:aa localhost/apps/shop:rel_1\nsha256:bb localhost/apps/shop:rel_2\n\
+            sha256:bb localhost/apps/shop:bb\nsha256:cc localhost/apps/shop:rel_3\n\
+            sha256:dd localhost/apps/api:rel_9\nsha256:ee ghcr.io/well-prado/blokctl:1\n\
+            sha256:ff <none>:<none>\n";
+        let keep = ["sha256:cc", "apps/api:rel_9"].map(str::to_owned).into();
+        assert_eq!(
+            unused_images(images, "aa\n", &keep),
+            ["localhost/apps/shop:rel_2", "localhost/apps/shop:bb"]
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "needs root and Podman"]
+    async fn an_image_no_release_needs_is_deleted() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().to_string_lossy();
+        let mut ids = Vec::new();
+        for name in ["old", "kept"] {
+            std::fs::write(tmp.path().join("id"), format!("{dir} {name}"))?;
+            let tar = tmp.path().join("one.tar").to_string_lossy().into_owned();
+            run(&["tar", "-cf", &tar, "-C", &dir, "id"]).await?;
+            let image = format!("localhost/apps/remove-test:{name}");
+            let id = run(&["podman", "import", "--quiet", &tar, &image]).await?;
+            ids.push(format!(
+                "sha256:{}",
+                id.trim().trim_start_matches("sha256:")
+            ));
+        }
+        let keep = BTreeSet::from([ids[1].clone()]);
+        PodmanRuntime::default().remove_images(&keep).await?;
+        let left = (exists(&ids[0]).await, exists(&ids[1]).await);
+        run(&["podman", "rmi", "--force", &ids[1]]).await.ok();
+        assert_eq!(left, (false, true));
         Ok(())
     }
 

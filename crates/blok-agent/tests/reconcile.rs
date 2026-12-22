@@ -8,6 +8,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::sync::Arc;
 use std::time::Duration;
 
+use blok_agent::AgentError;
 use blok_agent::mesh::NoopMesh;
 use blok_agent::reconcile::{Reconciler, ReconcilerOptions};
 use blok_cloud_core::types::{CertRef, InstanceState, InstanceTarget};
@@ -201,4 +202,40 @@ async fn an_edge_that_restarted_gets_its_config_again() {
         .store(true, std::sync::atomic::Ordering::SeqCst);
     r.reconcile(&cfg).await;
     assert_eq!(f.1.applied.lock().unwrap().len(), applied + 1);
+}
+
+#[tokio::test]
+async fn old_images_go_once_per_config_and_never_while_something_fails() {
+    let f = fakes();
+    let dir = tempfile::tempdir().unwrap();
+    let r = reconciler(&f, dir.path(), Duration::ZERO);
+    let port = free_port();
+    let mut cfg = config(
+        1,
+        vec![spec("ins_a", "rel_1", port, InstanceTarget::Running)],
+        &[port],
+    );
+    cfg.instances[0].image = "apps/shop@sha256:run".into();
+    let kept = |f: &Fakes| {
+        let events = f.0.events().into_iter();
+        events.filter(|e| e.starts_with("keep")).collect::<Vec<_>>()
+    };
+    // A control plane that names no images to keep: nothing is deleted.
+    r.reconcile(&cfg).await;
+    assert_eq!(kept(&f), Vec::<String>::new());
+
+    cfg.keep_images = Some(vec!["sha256:back".into()]);
+    r.reconcile(&cfg).await;
+    r.reconcile(&cfg).await;
+    assert_eq!(kept(&f), ["keep sha256:back sha256:run"]);
+
+    // An instance that does not start: no deletion until it does.
+    cfg.keep_images = Some(Vec::new());
+    cfg.instances[0].env_version += 1;
+    *f.2.failing.lock().unwrap() = Some(|| AgentError::Invalid("no".into()));
+    r.reconcile(&cfg).await;
+    assert_eq!(kept(&f).len(), 1);
+    *f.2.failing.lock().unwrap() = None;
+    r.reconcile(&cfg).await;
+    assert_eq!(kept(&f)[1..], ["keep sha256:run"]);
 }

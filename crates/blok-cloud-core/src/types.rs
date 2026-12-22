@@ -1,5 +1,7 @@
 //! The JSON shapes of `docs/hosts.md` (BLOK Cloud), version 1. Field names are camelCase on the wire.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 /// The wire version both sides speak.
@@ -24,6 +26,26 @@ pub struct HostConfig {
     pub builds: Vec<BuildSpec>,
     #[serde(default)]
     pub jobs: Vec<JobSpec>,
+    /// The digests of the app images to keep (the releases a rollback can go to). Beside those that
+    /// `instances`, `jobs` and `builds` name, the host may delete the others. Absent: delete none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_images: Option<Vec<String>>,
+}
+
+impl HostConfig {
+    /// The digests and names of the images this host must not delete; `None` when it may delete none.
+    pub fn images_in_use(&self) -> Option<BTreeSet<String>> {
+        let keep = self.keep_images.as_ref()?.iter().map(String::as_str);
+        let named = (self.instances.iter().map(|i| &i.image))
+            .chain(self.jobs.iter().map(|j| &j.image))
+            .chain(self.builds.iter().map(|b| &b.image))
+            .map(|image| {
+                image
+                    .rsplit_once('@')
+                    .map_or(image.as_str(), |(_, digest)| digest)
+            });
+        Some(keep.chain(named).map(str::to_owned).collect())
+    }
 }
 
 /// One instance of an app this host runs.

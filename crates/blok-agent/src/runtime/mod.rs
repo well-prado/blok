@@ -4,7 +4,7 @@
 mod podman;
 mod process;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::time::Duration;
 
@@ -64,6 +64,11 @@ pub trait Runtime: Send + Sync {
     async fn build(&self, dir: &Path, image: &str) -> Result<String>;
     /// The image of `digest` as a `podman save` archive, for a peer.
     async fn save_image(&self, digest: &str) -> Result<ImageStream>;
+
+    /// Deletes the images of apps that `keep` (digests and names) does not name and no container uses.
+    async fn remove_images(&self, _keep: &BTreeSet<String>) -> Result<()> {
+        Ok(())
+    }
 
     /// Starts a one-off command and answers once it runs; its output is read with [`Self::logs`].
     async fn start_job(&self, _job: &JobSpec, _env_file: &Path) -> Result<()> {
