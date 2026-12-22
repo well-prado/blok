@@ -1,7 +1,7 @@
 # Plane on BLOK against the official Plane: memory (BLOK-52)
 
 The [port of Plane to BLOK 3](https://github.com/well-prado/blok-forge/tree/main/plane) serves
-Plane's own web app from one process. This measures what each needs in memory to do the same work.
+Plane's own web app from one process. This measures what each needs in memory to do the work below.
 
 ## Results, 2026-12-21
 
@@ -34,9 +34,13 @@ Where the memory goes at rest:
 
 ## What this does not say
 
-- **The two do not have the same features.** The port has no real-time collaborative editor (the
-  official `live` service), and only the services it needs run beside it. Leaving `live`, `space`
-  and object storage out of the official total still leaves 953 MiB at rest.
+- **The two do not have the same features.** On 2026-12-22, 79 of the 331 calls the web app makes to
+  the official Community API had no route in the port (among them actions on comments, cycles, views,
+  pages and members), it did not send webhooks or notifications, and it had no real-time
+  collaborative editor (the official `live` service). The numbers hold for the calls measured, no
+  more; the [port's README](https://github.com/well-prado/plane-on-blok#what-is-missing) keeps the
+  list. Only the services the port needs run beside it. Leaving `live`, `space` and object
+  storage out of the official total still leaves 953 MiB at rest.
 - **The speed line is not a race between frameworks.** The official API runs as its self-hosting
   file ships it, with one gunicorn worker; more workers answer more requests and take more memory
   (about 160 MiB is what the one takes, master process included). The load is there so that memory
