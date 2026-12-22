@@ -301,6 +301,17 @@ impl Replica {
 
     /// [`Replica::start`] with more environment variables.
     pub async fn start_with(dir: &Path, dsn: &str, port: u16, env: &[(&str, &str)]) -> Self {
+        Self::start_args(dir, dsn, port, env, &[]).await
+    }
+
+    /// [`Replica::start_with`] with more arguments of `blokctl serve`.
+    pub async fn start_args(
+        dir: &Path,
+        dsn: &str,
+        port: u16,
+        env: &[(&str, &str)],
+        args: &[&str],
+    ) -> Self {
         let log = dir.join(format!("serve-{port}-{}.log", now_ms()));
         let child = Command::new(blokctl_bin())
             .envs(env.iter().copied())
@@ -308,6 +319,7 @@ impl Replica {
             .arg(dir)
             .args(["serve", "--host", "127.0.0.1", "--port", &port.to_string()])
             .args(["--db", dsn, "--workers", "--studio"])
+            .args(args)
             .env("BLOK_JWT_SECRET", SECRET)
             // The payment provider some scenarios call runs on this machine.
             .env("BLOK_HTTP_ALLOW_PRIVATE", "1")
