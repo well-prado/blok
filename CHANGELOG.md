@@ -11,6 +11,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **A response names the deploy that gave it (CLOUD-241).** With `BLOK_DEPLOY_ID` set, which BLOK Cloud does
+  on each release, every response of the app carries `x-blok-deploy`.
+
 ## [3.0.0-beta.14] — 2026-12-22
 
 BLOK Cloud on servers you own: each app on its own network with its own users, one-off commands, builds
