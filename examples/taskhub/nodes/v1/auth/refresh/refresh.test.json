@@ -75,6 +75,30 @@
       "expect": {
         "error": "invalid_refresh_token"
       }
+    },
+    {
+      "name": "a refresh token replayed long after its use ends its whole session",
+      "input": {
+        "refreshToken": "rt_stolen"
+      },
+      "setup": [
+        {
+          "sql": "INSERT INTO blok_auth_refresh_tokens (token_hash, family_id, user_id, expires_at, used_at, created_at) VALUES ('6fd13cc37d34cd673b332f23b37db3adf16503311e373669226dafd98645322d', 'fam_3', 'usr_1', 4102444800, 1, 0), ('a308fd98d12bfb033264c8dc0e175a55b5144611b3adcec2f926fdb01b14f0b7', 'fam_3', 'usr_1', 4102444800, NULL, 0)"
+        }
+      ],
+      "expect": {
+        "error": "invalid_refresh_token",
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS live FROM blok_auth_refresh_tokens WHERE family_id = 'fam_3' AND revoked_at IS NULL",
+            "rows": [
+              {
+                "live": 0
+              }
+            ]
+          }
+        ]
+      }
     }
   ]
 }
