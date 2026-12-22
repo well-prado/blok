@@ -2792,14 +2792,19 @@ where
         ..start("run_cas_later")
     };
     let lease = store.start_run(&later).await.unwrap();
-    store
-        .signal(&key, "go", &json!(1), "s2", 98_581)
-        .await
-        .unwrap();
     let fence = Fence {
         run_id: "run_cas_later".to_owned(),
         generation: lease.generation,
     };
+    // While the later run is open: the earlier run's signal, sent again, is not given to it.
+    let again = store.signal(&key, "go", &json!(1), "s1", 98_581).await;
+    assert_eq!(again.unwrap(), "run_cas_go");
+    let none = store.take_signal(&fence, "go", "wait").await.unwrap();
+    assert_eq!(none, None);
+    store
+        .signal(&key, "go", &json!(1), "s2", 98_581)
+        .await
+        .unwrap();
     store
         .complete_run(&fence, RunStatus::Completed, None, None, 98_590)
         .await

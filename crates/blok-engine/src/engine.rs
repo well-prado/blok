@@ -756,7 +756,8 @@ impl Engine {
 
     /// Resumes a suspended or crashed durable workflow run from its `RunJournal`.
     /// Signals an unfinished run, by id or key, and wakes it if it waits (ADR 0022). A
-    /// `dedupe_key` the run already got is ignored; without one, every call is a new signal.
+    /// `dedupe_key` the run already got (by key, any run of the key) is ignored; without one, every
+    /// call is a new signal.
     pub async fn signal(
         &self,
         target: &SignalTarget,

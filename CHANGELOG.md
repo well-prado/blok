@@ -17,6 +17,14 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   /__blok/api/keys/:key/signals/:name` and `run/signal@1` with `key` answered 404 when the first answer was lost
   and the run had finished meanwhile; by run id this was fixed in beta.14. It adds host migration 18, an index on
   `blok_run_signals`, applied at the next boot.
+- **A signal sent again by run key is never given to a later run of the key (BLOK-227).** When the run that took it
+  had ended and another held the key, the repeated signal was stored again, in the new run. The answer now names
+  the run that took it first.
+
+### Upgrade
+
+- An `Idempotency-Key` sent with `POST /__blok/api/keys/:key/signals/:name` counts over every run of that key, not
+  one run: a sender that repeats a fixed value (`approve`) for each new run must send a new one per event.
 
 ## [3.0.0-beta.14] — 2026-12-22
 
