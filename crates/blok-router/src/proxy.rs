@@ -2,15 +2,14 @@
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, PoisonError, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use bytes::Bytes;
 use http::header::{CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderValue};
-use http::uri::PathAndQuery;
-use http::{Request, Response, StatusCode, Uri, Version};
+use http::{Request, Response, StatusCode};
 use http_body_util::combinators::BoxBody;
-use http_body_util::{BodyExt, Empty, Full, Limited};
+use http_body_util::{BodyExt, Empty, Full};
 use hyper::body::Incoming;
 use hyper::upgrade::OnUpgrade;
 use hyper_util::client::legacy::Client;
@@ -19,17 +18,19 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 
 use crate::acme::{ACME_CHALLENGE_PATH, ChallengeStore};
 use crate::compress::{Accepts, compress};
-use crate::headers::{
-    Forwarded, restore_upgrade, set_forwarded, strip_hop_by_hop, upgrade_request,
-};
+use crate::headers::{Forwarded, restore_upgrade, strip_hop_by_hop, upgrade_request};
 use crate::health::Health;
 use crate::load::{CountedBody, InFlight, Load, UpstreamLoad};
-use crate::table::{Route, RouteOptions, RouteTable, Upstream};
+use crate::outbound::Outbound;
+use crate::table::{Route, RouteTable, Upstream};
 
 /// Any error a proxied body can end with.
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 /// The body of every request and response the proxy hands on: streamed, never collected.
 pub type ProxyBody = BoxBody<Bytes, BoxError>;
+
+/// Wait between two rounds over the upstreams of a route that has a `retry_for`.
+const RETRY_EVERY: Duration = Duration::from_millis(250);
 
 /// How the proxy talks to clients and upstreams.
 #[derive(Debug, Clone)]
@@ -235,17 +236,22 @@ impl Proxy {
         {
             return file;
         }
-        let Some(upstream) = self.inner.health.pick(route) else {
-            if route.upstreams().is_empty() {
-                return plain(StatusCode::NOT_FOUND, "not found");
-            }
-            return plain(StatusCode::BAD_GATEWAY, "no upstream");
-        };
+        if route.upstreams().is_empty() {
+            return match route.options().static_dir {
+                Some(_) => plain(StatusCode::NOT_FOUND, "not found"),
+                None => plain(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "no instance of this app is running",
+                ),
+            };
+        }
         let upgrade =
             upgrade_request(req.headers()).map(|value| (value, hyper::upgrade::on(&mut req)));
+        // An IPv4 client of a dual-stack listener is itself, not `::ffff:…`.
+        let peer = peer.ip().to_canonical();
         let fwd = Forwarded {
-            peer: peer.ip(),
-            trusted: self.inner.config.trusted_proxies.contains(&peer.ip()),
+            peer,
+            trusted: self.inner.config.trusted_proxies.contains(&peer),
             keep: self.inner.config.behind_proxy,
             proto: match scheme {
                 Scheme::Plain => &self.inner.config.scheme,
@@ -254,24 +260,56 @@ impl Proxy {
             host,
         };
         let upgrade_value = upgrade.as_ref().map(|(value, _)| value.clone());
-        let Ok(outbound) = outbound(req, &upstream, route.options(), &fwd, upgrade_value) else {
+        let Ok(outbound) = Outbound::new(req, route.options(), &fwd, upgrade_value) else {
             return plain(StatusCode::BAD_REQUEST, "bad request target");
         };
-        let inflight = self.inner.load.begin(&upstream);
-        let sent = tokio::time::timeout(
-            self.inner.config.response_timeout,
-            self.inner.client.request(outbound),
-        );
-        match sent.await {
-            Ok(Ok(response)) => respond(response, upgrade.map(|(_, on)| on), inflight),
-            Ok(Err(err)) => {
-                if err.is_connect() {
-                    self.inner.health.mark_down(&upstream);
+        match self.send(outbound, route).await {
+            Ok((response, inflight)) => respond(response, upgrade.map(|(_, on)| on), inflight),
+            Err(refused) => refused,
+        }
+    }
+
+    /// The answer of the first upstream that takes the connection. One that refuses it never saw
+    /// the request, so any method is safe to send to the next.
+    async fn send(
+        &self,
+        mut outbound: Outbound,
+        route: &Route,
+    ) -> Result<(Response<Incoming>, InFlight), Response<ProxyBody>> {
+        let started = Instant::now();
+        let mut untried = route.upstreams().len();
+        loop {
+            let Some(upstream) = self.inner.health.pick(route) else {
+                return Err(plain(StatusCode::BAD_GATEWAY, "no upstream"));
+            };
+            untried = untried.saturating_sub(1);
+            let last = untried == 0 && started.elapsed() >= route.options().retry_for;
+            let Ok(request) = outbound.request(&upstream, !last) else {
+                return Err(plain(StatusCode::BAD_REQUEST, "bad request target"));
+            };
+            let inflight = self.inner.load.begin(&upstream);
+            let sent = tokio::time::timeout(
+                self.inner.config.response_timeout,
+                self.inner.client.request(request),
+            );
+            match sent.await {
+                Ok(Ok(response)) => return Ok((response, inflight)),
+                Ok(Err(err)) => {
+                    let refused = err.is_connect();
+                    if refused {
+                        self.inner.health.mark_down(&upstream);
+                    }
+                    if !refused || last {
+                        tracing::warn!(upstream = %upstream.authority(), error = %err, "upstream failed");
+                        return Err(plain(StatusCode::BAD_GATEWAY, "upstream unavailable"));
+                    }
                 }
-                tracing::warn!(upstream = %upstream.authority(), error = %err, "upstream failed");
-                plain(StatusCode::BAD_GATEWAY, "upstream unavailable")
+                Err(_) => return Err(plain(StatusCode::GATEWAY_TIMEOUT, "upstream timed out")),
             }
-            Err(_) => plain(StatusCode::GATEWAY_TIMEOUT, "upstream timed out"),
+            drop(inflight);
+            if untried == 0 {
+                tokio::time::sleep(RETRY_EVERY).await;
+            }
         }
     }
 }
@@ -296,37 +334,6 @@ fn declared_length<B>(req: &Request<B>) -> Option<u64> {
         .ok()?
         .parse()
         .ok()
-}
-
-/// The request as the upstream gets it: origin-form target, HTTP/1.1, no hop-by-hop headers.
-fn outbound(
-    req: Request<Incoming>,
-    upstream: &Upstream,
-    options: &RouteOptions,
-    fwd: &Forwarded<'_>,
-    upgrade: Option<HeaderValue>,
-) -> Result<Request<ProxyBody>, http::Error> {
-    let (mut parts, body) = req.into_parts();
-    let path = parts.uri.path_and_query().map_or("/", PathAndQuery::as_str);
-    parts.uri = Uri::builder()
-        .scheme("http")
-        .authority(upstream.authority().clone())
-        .path_and_query(path)
-        .build()?;
-    parts.version = Version::HTTP_11;
-    strip_hop_by_hop(&mut parts.headers);
-    if let Some(value) = upgrade {
-        restore_upgrade(&mut parts.headers, value);
-    }
-    if !parts.headers.contains_key(HOST) {
-        parts.headers.insert(HOST, HeaderValue::from_str(fwd.host)?);
-    }
-    set_forwarded(&mut parts.headers, fwd);
-    let body = match options.max_request_body {
-        Some(max) => Limited::new(body, usize::try_from(max).unwrap_or(usize::MAX)).boxed(),
-        None => body.map_err(BoxError::from).boxed(),
-    };
-    Ok(Request::from_parts(parts, body))
 }
 
 /// The upstream's response as the client gets it; a `101` starts the tunnel.

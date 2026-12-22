@@ -6,6 +6,7 @@ mod process;
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use blok_cloud_core::types::{InstanceSpec, JobSpec};
@@ -71,6 +72,12 @@ pub trait Runtime: Send + Sync {
     /// Where the job is; `None` when this runtime was never given it (or removed it).
     async fn job(&self, _id: &str) -> Result<Option<JobRun>> {
         no_jobs()
+    }
+    /// Watches the running job's disk for `time` and kills it once it wrote more than a job may;
+    /// whether it did.
+    async fn cap_job_disk(&self, _id: &str, time: Duration) -> Result<bool> {
+        tokio::time::sleep(time).await;
+        Ok(false)
     }
     /// The jobs this runtime holds, ended ones included.
     async fn list_jobs(&self) -> Result<Vec<String>> {

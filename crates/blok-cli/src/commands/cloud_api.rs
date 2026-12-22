@@ -562,6 +562,9 @@ pub struct ApiDeploy<'a> {
     pub app: &'a str,
     /// `hibernate` or `always_on`, as the panel names plans.
     pub plan: &'a str,
+    /// Where a new project goes; `None` leaves it to the panel, and to the project's own region
+    /// once it exists.
+    pub region: Option<&'a str>,
     pub base_image: &'a str,
     /// The connections file, sealed field by field before it leaves.
     pub connections: Option<Redacted>,
@@ -640,7 +643,10 @@ pub async fn deploy_via_api(project_dir: &Path, opts: &ApiDeploy<'_>) -> Result<
 
 /// What links (or adopts) the folder's project in the panel.
 fn link_body(project_dir: &Path, opts: &ApiDeploy<'_>) -> Value {
-    let mut body = json!({ "name": opts.app, "plan": opts.plan, "region": "centralus", "git": git_link(project_dir) });
+    let mut body = json!({ "name": opts.app, "plan": opts.plan, "git": git_link(project_dir) });
+    if let Some(region) = opts.region {
+        body["region"] = json!(region);
+    }
     if let Some(service) = &opts.service {
         body["service"] = service.clone();
     }
@@ -1074,6 +1080,24 @@ mod tests {
         ] {
             assert_eq!(github_repo(url), None, "{url}");
         }
+    }
+
+    #[test]
+    fn a_region_is_sent_only_when_asked_for() {
+        let dir = std::env::temp_dir();
+        let mut opts = ApiDeploy {
+            app: "shop",
+            plan: "hibernate",
+            region: None,
+            base_image: "blokctl",
+            connections: None,
+            env: &[],
+            service: None,
+        };
+        // A project that lives elsewhere refuses any region but its own.
+        assert_eq!(link_body(&dir, &opts).get("region"), None);
+        opts.region = Some("us-east1");
+        assert_eq!(link_body(&dir, &opts)["region"], "us-east1");
     }
 
     #[test]

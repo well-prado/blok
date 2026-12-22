@@ -405,25 +405,25 @@ impl RunJournal for MemoryStore {
         at_ms: u64,
     ) -> Result<String, BlokError> {
         let mut st = self.write()?;
-        let found = st.runs.values_mut().find(|run| {
-            is_open(run)
-                && match target {
-                    SignalTarget::Run(id) => &run.run_id == id,
-                    SignalTarget::Key(key) => run.run_key.as_ref() == Some(key),
-                }
-        });
+        let found = st
+            .runs
+            .values_mut()
+            .find(|run| is_open(run) && target.names(run));
         let Some(run) = found else {
-            // A signal the run took before it ended, sent again: it was taken (BLOK-224).
-            return match target {
-                SignalTarget::Run(id)
-                    if st
-                        .signals
-                        .contains_key(&(id.clone(), dedupe_key.to_owned())) =>
-                {
-                    Ok(id.clone())
-                }
-                _ => Err(target.not_found()),
-            };
+            // A signal the run took before it ended, sent again: it was taken (BLOK-224), by key
+            // by the newest run of the key that holds it (BLOK-225).
+            return st
+                .runs
+                .values()
+                .filter(|run| {
+                    target.names(run)
+                        && st
+                            .signals
+                            .contains_key(&(run.run_id.clone(), dedupe_key.to_owned()))
+                })
+                .max_by_key(|run| (run.created_at_ms, &run.run_id))
+                .map(|run| run.run_id.clone())
+                .ok_or_else(|| target.not_found());
         };
         let run_id = run.run_id.clone();
         let fresh = !st

@@ -382,6 +382,52 @@ fn check_catches_a_bad_edge_section() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `skipBadCerts`: a certificate that fails its checks, or is not there, is left out and its host
+/// is not redirected; without it the same file is refused.
+#[test]
+fn a_bad_certificate_is_left_out_only_when_the_file_says_so() -> BoxResult<()> {
+    let dir = temp_dir("skip-certs");
+    write_cert(&dir, &["a.test", "b.test"]);
+    let mut file = json!({
+        "routes": [
+            { "hosts": ["a.test"], "upstreams": ["127.0.0.1:1"], "retryFor": "5s" },
+            { "hosts": ["c.test"], "upstreams": [] },
+        ],
+        "certs": [
+            { "cert": "cert.pem", "key": "key.pem" },
+            { "cert": "cert.pem", "key": "key.pem", "hosts": ["a.test"] },
+            { "cert": "cert.pem", "key": "key.pem", "hosts": ["c.test"] },
+            { "cert": "gone.pem", "key": "gone.key", "hosts": ["d.test"] },
+        ],
+        "responseTimeout": "1h",
+    });
+    let path = dir.join("edge.json");
+    write_json(&path, &file);
+    assert!(load_edge_file(&path).is_err());
+    file["skipBadCerts"] = json!(true);
+    write_json(&path, &file);
+    let plan = load_edge_file(&path)?;
+    assert_eq!(plan.certs.len(), 1, "one host, one certificate");
+    assert_eq!(plan.certs[0].entry.hosts, ["a.test", "b.test"]);
+    let skipped: Vec<_> = plan
+        .skipped_certs
+        .iter()
+        .map(|c| c.hosts.join(","))
+        .collect();
+    assert_eq!(skipped, ["c.test", "d.test"]);
+    let redirects: Vec<_> = plan
+        .routes
+        .iter()
+        .map(|r| r.options.redirect_http)
+        .collect();
+    assert_eq!(redirects, [true, false]);
+    assert_eq!(plan.routes[0].options.retry_for, Duration::from_secs(5));
+    assert_eq!(plan.response_timeout, Some(Duration::from_hours(1)));
+    plan.route_table()?;
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
 /// What the control plane sends a host: one app with no certificate yet, one with, one stopped.
 #[cfg(unix)]
 fn host_edge(plain: SocketAddr, secure: SocketAddr) -> Value {
@@ -396,50 +442,33 @@ fn host_edge(plain: SocketAddr, secure: SocketAddr) -> Value {
     })
 }
 
-/// The host agent's edge (CLOUD-209): the file it writes is one `blokctl edge` serves, and what it
-/// reads back over the admin socket is each instance's requests in flight and per second.
+/// `blokctl edge` on the agent's file, on free ports of its own instead of 80 and 443: `http`, `https`
+/// and what to wait for once stopped.
 #[cfg(unix)]
-#[tokio::test]
-async fn the_agent_drives_the_edge_and_reads_requests_per_second() -> BoxResult<()> {
-    use blok_agent::edge::{Edge as _, FileEdge};
-    use std::os::unix::fs::PermissionsExt as _;
-
-    let dir = temp_dir("agent");
-    write_cert(&dir, &["secure.test"]);
-    let (one, two) = (spawn_app("one").await?, spawn_app("two").await?);
-    let path = dir.join("edge.json");
-    let agent = FileEdge::new(&path)?;
-    let cert = blok_agent::render::EdgeCert {
-        id: "crt_1".to_owned(),
-        hostnames: vec!["secure.test".to_owned()],
-        chain_file: dir.join("cert.pem"),
-        key_file: dir.join("key.pem"),
-    };
-    // A host with nothing to serve yet is a valid file too.
-    agent
-        .apply(&serde_json::from_value(json!({}))?, &[])
-        .await?;
-    assert!(load_edge_file(&path)?.routes.is_empty());
-
-    let config = serde_json::from_value(host_edge(one, two))?;
-    agent.apply(&config, &[cert]).await?;
-    let mut plan = load_edge_file(&path)?;
-    let addr = SocketAddr::from(([127, 0, 0, 1], free_port()));
-    plan.http = Some(addr);
-    plan.https = Some(SocketAddr::from(([127, 0, 0, 1], free_port())));
+fn start_host_edge(
+    mut plan: blok_cli::commands::edge::EdgePlan,
+    path: PathBuf,
+    stop: watch::Receiver<bool>,
+) -> BoxResult<(SocketAddr, SocketAddr, Vec<tokio::task::JoinHandle<()>>)> {
+    let http = SocketAddr::from(([127, 0, 0, 1], free_port()));
+    let https = SocketAddr::from(([127, 0, 0, 1], free_port()));
+    (plan.http, plan.https) = (Some(http), Some(https));
     let admin = plan.admin.clone().ok_or("an admin socket")?;
     let edge = Edge::new(plan, EdgeMode::Standalone, Some(path))?;
-    let (stop_tx, stop) = watch::channel(false);
     let mut tasks = edge.listen(&stop)?;
-    tasks.push(spawn_admin(edge.clone(), &admin, None, stop)?);
-    let socket = std::fs::metadata(dir.join("edge.sock"))?.permissions();
-    assert_eq!(socket.mode() & 0o777, 0o600, "only its owner opens it");
+    tasks.push(spawn_admin(edge, &admin, None, stop)?);
+    Ok((http, https, tasks))
+}
 
-    let challenge = "/.well-known/acme-challenge/tok";
-    assert_eq!(get(addr, "secure.test", challenge).await?.2, "tok.thumb");
-    // No certificate yet: served on :80 instead of redirected to a handshake that fails.
-    assert!(get(addr, "plain.test", "/").await?.2.starts_with("one"));
-    assert_eq!(get(addr, "secure.test", "/").await?.0, 308);
+/// 60 requests to `one` between two readings of the load, none to `two`.
+#[cfg(unix)]
+async fn check_rps(
+    agent: &blok_agent::edge::FileEdge,
+    addr: SocketAddr,
+    one: SocketAddr,
+    two: SocketAddr,
+) -> BoxResult<()> {
+    use blok_agent::edge::Edge as _;
 
     let before = agent.upstream_load().await;
     let started = std::time::Instant::now();
@@ -452,7 +481,77 @@ async fn the_agent_drives_the_edge_and_reads_requests_per_second() -> BoxResult<
     let expected = 60.0 / started.elapsed().as_secs_f64();
     let rps = load[&one.to_string()].rps;
     assert!((rps / expected - 1.0).abs() < 0.1, "{rps}, not {expected}");
-    assert_eq!(load.get(&two.to_string()), None, "it got no request");
+    assert!(load[&two.to_string()].rps < 0.001, "none since then");
+    Ok(())
+}
+
+/// The host agent's edge (CLOUD-209, CLOUD-226): each config it applies is served when `apply`
+/// returns, one bad certificate leaves the others served, and what it reads back over the admin
+/// socket is each instance's requests in flight and per second.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_agent_drives_the_edge_and_reads_requests_per_second() -> BoxResult<()> {
+    use blok_agent::edge::{Edge as _, FileEdge};
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = temp_dir("agent");
+    let root = write_cert(&dir, &["secure.test"]);
+    let (one, two) = (spawn_app("one").await?, spawn_app("two").await?);
+    let path = dir.join("edge.json");
+    let agent = FileEdge::new(&path)?;
+    let cert = |id: &str, host: &str| blok_agent::render::EdgeCert {
+        id: id.to_owned(),
+        hostnames: vec![host.to_owned()],
+        chain_file: dir.join("cert.pem"),
+        key_file: dir.join("key.pem"),
+    };
+    // No edge yet: the file waits for it, and the agent says so.
+    let nothing = serde_json::from_value(json!({}))?;
+    let why = agent.apply(&nothing, &[]).await.unwrap_err().to_string();
+    assert!(why.contains("does not answer"), "{why}");
+    assert!(!agent.holds_config().await);
+
+    let plan = load_edge_file(&path)?;
+    assert!(plan.routes.is_empty());
+    let (stop_tx, stop) = watch::channel(false);
+    let (addr, https, tasks) = start_host_edge(plan, path, stop)?;
+    let socket = std::fs::metadata(dir.join("edge.sock"))?.permissions();
+    assert_eq!(socket.mode() & 0o777, 0o600, "only its owner opens it");
+    assert!(agent.holds_config().await);
+
+    // The second certificate does not name its host: only that one is left out.
+    let config = serde_json::from_value(host_edge(one, two))?;
+    let certs = [
+        cert("crt_1", "secure.test"),
+        cert("crt_pending", "plain.test"),
+    ];
+    agent.apply(&config, &certs).await?;
+    let problems = agent.problems();
+    assert!(
+        matches!(&problems[..], [p] if p.contains("plain.test")),
+        "{problems:?}"
+    );
+    let answer = get_tls(https, "secure.test", &root, "/x").await?;
+    assert_eq!(answer, "two proto=https path=/x");
+    assert_eq!(get(addr, "stopped.test", "/").await?.0, 503);
+    assert_eq!(get(addr, "unknown.test", "/").await?.0, 308);
+
+    // A renewal is a new pair of files, never a change in one the edge reads.
+    let copies = || std::fs::read_dir(dir.join("edge-certs")).map(|d| d.flatten().count());
+    assert_eq!(copies()?, 4);
+    let renewed = write_cert(&dir, &["secure.test"]);
+    agent.apply(&config, &certs[..1]).await?;
+    assert_eq!((copies()?, agent.problems().len()), (2, 0));
+    get_tls(https, "secure.test", &renewed, "/x").await?;
+    assert!(get_tls(https, "secure.test", &root, "/x").await.is_err());
+
+    let challenge = "/.well-known/acme-challenge/tok";
+    assert_eq!(get(addr, "secure.test", challenge).await?.2, "tok.thumb");
+    // No certificate yet: served on :80 instead of redirected to a handshake that fails.
+    assert!(get(addr, "plain.test", "/").await?.2.starts_with("one"));
+    assert_eq!(get(addr, "secure.test", "/").await?.0, 308);
+
+    check_rps(&agent, addr, one, two).await?;
 
     let _ = stop_tx.send(true);
     for task in tasks {

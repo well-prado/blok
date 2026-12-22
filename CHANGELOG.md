@@ -18,6 +18,72 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   returns `{ read, write }`. It holds for WebSocket, SSE, publish, presence and the list of channels; without a
   rule they stay open as before. New guide: `docs/guides/realtime.md`.
 
+## [3.0.0-beta.15] — 2026-12-22
+
+BLOK Cloud on servers you own: a command or an app's `VOLUME` cannot fill the disk, and apps come back
+after a restart even while the control plane is away; `blokctl edge` can serve them
+instead of Caddy. It adds host migration 18, applied at the next boot.
+
+### Changed
+
+- **BLOK Cloud's own hosts are served by `blokctl edge`, not Caddy (CLOUD-226).** `blokctl agent run --edge file`
+  waits until the edge serves a new config before it stops the instances it replaces, reports a certificate the
+  edge cannot serve, and with `--edge-user` runs with an edge that is not root (`--edge-file` and `--edge-socket`
+  say where its files are). The default stays `--edge caddy`, so a host already installed changes nothing.
+- **A request whose upstream refuses the connection goes to the route's next one**, body included, instead of 502.
+
+### Added
+
+- **A response names the deploy that gave it (CLOUD-241).** With `BLOK_DEPLOY_ID` set, which BLOK Cloud does
+  on each release, every response of the app carries `x-blok-deploy`.
+- **`edge.json` for a machine with many apps (CLOUD-226).** `"skipBadCerts": true` leaves out a certificate that
+  fails its checks and serves the rest, `"retryFor": "5s"` waits for an app that is starting again,
+  `"upstreams": []` answers 503, `"responseTimeout"` sets the wait for an answer (a minute before), and
+  `POST /reload` on the admin endpoint reads the file at once and says whether it was taken.
+- **`blokctl cloud deploy --region <id>` (BLOK-228).** It chooses where a new project runs, among the
+  regions the panel lists.
+
+### Fixed
+
+- **`blokctl deploy init --target aws-lambda` writes a function that starts (BLOK-231).** Its template never passed
+  a database, and `serve` cannot open SQLite on a function's read-only disk, so it stopped at boot. The
+  template now asks for `DatabaseUrl`, keeps two connections per function and answers `/` too. CI runs the image
+  under AWS's emulator.
+- `fly.toml` of `blokctl deploy init` gives a stopping machine 30 s for the requests still running, not Fly's 5.
+- **Two methods of one path may name its parameters differently (BLOK-230).** `GET /p/:project/:id` beside
+  `POST /p/:project/:item` passed `blokctl check` and then `serve` panicked at boot. Each route now reads its own names.
+- **A cold start on Cloud Run takes about 3 s instead of 10 (BLOK-229).** The `service.yaml` of `blokctl
+  deploy init --target cloudrun` left the startup probe at Google's 10 s between tries, so an app that listens
+  after 1.5 s waited for the second one. Measured on Cloud Run: 10.6 s before, 2.9 s now.
+- **A one-off command can no longer fill a server's disk (CLOUD-232).** On your own hosts,
+  `blokctl cloud run` gave a command a writable disk without a limit. The kernel now refuses a file over
+  1 GiB, and `blokctl agent` stops a command once all it wrote is past 1 GiB or 200,000 files, with that
+  reason in its result. It looks about five times a second, so a fast disk can take some more before the
+  stop. A `VOLUME` of the image lives in the command's memory, inside its cap.
+- **On Ubuntu, a restarted server no longer loses its apps' images (CLOUD-242).** Ubuntu runs
+  `podman image prune` at every boot, which deleted an image copied from another server. The agent now
+  names the images it copies, so the app starts from its own disk even with the other server away.
+- **An app whose image declares a `VOLUME` can no longer fill a server's disk (CLOUD-233).** On your own
+  hosts Podman gave each one a folder on the host's disk with no limit. It now lives in the instance's
+  memory, inside its cap. As before, what is written there goes when the instance is replaced.
+- **A server that restarts while the control plane is away brings its apps back (CLOUD-228).**
+  `blokctl agent` keeps each app's environment and the edge's certificates sealed in
+  `/var/lib/blok-agent/saved`, and uses them when the control plane does not answer. `systemd-creds` seals
+  them with a key only root on that host can read, and with its TPM when it has one; without a TPM, a copy
+  of the whole disk can open them. A copy of another version, or a refusal by the control plane, starts
+  nothing.
+- **A signal sent again by run key after its run ended is answered as taken (BLOK-225).** `POST
+  /__blok/api/keys/:key/signals/:name` and `run/signal@1` with `key` answered 404 when the first answer was lost
+  and the run had finished meanwhile; by run id this was fixed in beta.14. It adds host migration 18, an index on
+  `blok_run_signals`, applied at the next boot.
+- **`BLOK_MAVEN_REPOSITORY` also serves `blokctl deps lock` for Java and Kotlin (BLOK-226).** Only the jars'
+  download used it: locking still asked Maven Central, which answers bursts with 429. A file Maven cannot get
+  is given up after 50 s instead of 6 minutes.
+- An IPv4 client of an edge listening on `[::]` reaches the app as `203.0.113.7` in `X-Forwarded-For`, not as
+  `::ffff:203.0.113.7`.
+- `blokctl cloud deploy` no longer asks for `centralus` every time: the panel refused a new deploy of a
+  project in any other region (BLOK-228).
+
 ## [3.0.0-beta.14] — 2026-12-22
 
 BLOK Cloud on servers you own: each app on its own network with its own users, one-off commands, builds
@@ -2099,7 +2165,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.14...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.15...HEAD
+[3.0.0-beta.15]: https://github.com/well-prado/blok/compare/v3.0.0-beta.14...v3.0.0-beta.15
 [3.0.0-beta.14]: https://github.com/well-prado/blok/compare/v3.0.0-beta.13...v3.0.0-beta.14
 [3.0.0-beta.13]: https://github.com/well-prado/blok/compare/v3.0.0-beta.12...v3.0.0-beta.13
 [3.0.0-beta.12]: https://github.com/well-prado/blok/compare/v3.0.0-beta.11...v3.0.0-beta.12

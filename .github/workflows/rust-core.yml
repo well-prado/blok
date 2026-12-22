@@ -146,14 +146,15 @@ jobs:
     env:
       BLOK_POLYGLOT_E2E: "1"
       BLOK_POLYGLOT_REQUIRE: all
+      # Maven Central answers bursts from shared runners with HTTP 429: ask Google's mirror of it.
+      BLOK_MAVEN_REPOSITORY: https://maven-central.storage-download.googleapis.com/maven2
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           key: polyglot-e2e
-      # Packages the deps tests download (ADR 0042): Maven Central answers bursts from shared
-      # runners with HTTP 429, so keep them between runs.
+      # Packages the deps tests download (ADR 0042), kept between runs.
       - uses: actions/cache/restore@v6
         with:
           path: ~/.cache/blok/deps
@@ -217,9 +218,9 @@ jobs:
       - name: Languages guide (docs/guides/languages.md, every language step for real)
         run: cargo test -p blok-cli --test guides_e2e guide_languages -- --nocapture
 
-      # Saved even when a test failed, so a run that got some packages before a 429 keeps them.
+      # Saved only when every test passed: a branch's next run restores its own newest cache before
+      # main's, so an incomplete one would hide the complete one (BLOK-226).
       - uses: actions/cache/save@v6
-        if: always()
         with:
           path: ~/.cache/blok/deps
           key: blok-deps-${{ runner.os }}-${{ github.run_id }}
