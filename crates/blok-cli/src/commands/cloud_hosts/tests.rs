@@ -91,8 +91,11 @@ pub(crate) async fn mock() -> Result<(String, Mock), Box<dyn std::error::Error>>
 }
 
 /// A fresh scratch folder for one test.
+/// An empty folder of its own per call: tests that run at once may ask for the same `name`.
 pub(crate) fn scratch(name: &str) -> Result<PathBuf, std::io::Error> {
-    let dir = std::env::temp_dir().join(format!("blokctl-{name}-{}", std::process::id()));
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("blokctl-{name}-{}-{call}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir)?;
     Ok(dir)

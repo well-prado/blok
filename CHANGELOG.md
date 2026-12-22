@@ -22,6 +22,26 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - An app on the Hibernate tier with a cron, deployed with `blokctl cloud deploy`: run `blokctl upgrade`, then
   deploy it once more.
 
+## [3.0.0-beta.17] — 2026-12-22
+
+Deploying to BLOK Cloud without a sign-in now says to log in first, in place of an Azure error, and `cloud logs` reads
+the panel.
+
+### Changed
+
+- **`blokctl cloud deploy` and `cloud logs` go through the panel unless `--direct` (BLOK-234).** Without a sign-in,
+  `deploy` took the operator's path and asked for `az login`, also in CI with `BLOK_CLOUD_TOKEN`, and `logs` always
+  did. Now both use the session or the token, and without either they say to run `blokctl cloud login`.
+
+### Fixed
+
+- `blokctl doctor --reuse` counts a node that a trigger's `auth.verify` or blok.json `realtime.authorize` names as used
+  (BLOK-235).
+
+### Upgrade
+
+- An install's operator who deploys with `az login`, not the panel, adds `--direct` to `cloud deploy` and `cloud logs`.
+
 ## [3.0.0-beta.16] — 2026-12-22
 
 Who may read and write each realtime channel is now the app's own rule, a repeated signal is never given to a later
@@ -2196,7 +2216,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.16...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.17...HEAD
+[3.0.0-beta.17]: https://github.com/well-prado/blok/compare/v3.0.0-beta.16...v3.0.0-beta.17
 [3.0.0-beta.16]: https://github.com/well-prado/blok/compare/v3.0.0-beta.15...v3.0.0-beta.16
 [3.0.0-beta.15]: https://github.com/well-prado/blok/compare/v3.0.0-beta.14...v3.0.0-beta.15
 [3.0.0-beta.14]: https://github.com/well-prado/blok/compare/v3.0.0-beta.13...v3.0.0-beta.14

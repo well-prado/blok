@@ -13,12 +13,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use blok_domain::{BlokError, Branch, DB_READ, DB_TOUCH, Entry, ErrorCategory, NodeContract};
+use blok_domain::{
+    BlokError, Branch, DB_READ, DB_TOUCH, Entry, ErrorCategory, NodeContract, Workflow,
+};
 use blok_registry::{BlokLockfile, builtin_block_catalog};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::project::load_project_units;
+use crate::project::{BlokProjectConfig, load_project_units};
 
 /// Handler source extensions, one per local runtime (ADR 0019).
 const HANDLER_EXTS: [&str; 15] = [
@@ -198,6 +200,7 @@ pub fn reuse_report(project_dir: &Path) -> Result<ReuseReport, BlokError> {
             *uses.entry(node.to_owned()).or_default() += 1;
         }
     }
+    let outside_steps = nodes_outside_steps(project_dir, &loaded.workflows)?;
     let stats = stats(
         &uses,
         &builtins,
@@ -215,7 +218,8 @@ pub fn reuse_report(project_dir: &Path) -> Result<ReuseReport, BlokError> {
             continue;
         }
         let node = CustomNode::read(contract, path, project_dir)?;
-        findings.extend(lint_node(&node, &builtins, &origin, uses.contains_key(id)));
+        let runs = uses.contains_key(id) || outside_steps.contains(id);
+        findings.extend(lint_node(&node, &builtins, &origin, runs));
         custom.push(node);
     }
     findings.extend(duplicates(&custom));
@@ -227,6 +231,26 @@ pub fn reuse_report(project_dir: &Path) -> Result<ReuseReport, BlokError> {
     };
     report.ok = report.open() == 0;
     Ok(report)
+}
+
+/// Nodes the host calls outside a step: a trigger's `auth.verify` and blok.json `realtime.authorize`.
+fn nodes_outside_steps(
+    project_dir: &Path,
+    workflows: &[(String, Workflow)],
+) -> Result<BTreeSet<String>, BlokError> {
+    let rules = BlokProjectConfig::load(project_dir)?.realtime.authorize;
+    let mut nodes: BTreeSet<String> = rules.into_values().collect();
+    for trigger in workflows.iter().filter_map(|(_, wf)| wf.trigger.as_ref()) {
+        let http = trigger.http.as_ref().and_then(|t| t.auth.as_ref());
+        let mcp = trigger.mcp.as_ref().and_then(|t| t.auth.as_ref());
+        nodes.extend(
+            [http, mcp]
+                .into_iter()
+                .flatten()
+                .filter_map(|a| a.verify.clone()),
+        );
+    }
+    Ok(nodes)
 }
 
 /// Every node id the entries call, nested ones included.
@@ -973,6 +997,29 @@ mod tests {
         assert_eq!(report.stats.ready_made_steps, 1);
         assert_eq!(report.stats.custom_nodes, 0);
         assert_eq!(report.stats.reuse_percent, 100);
+    }
+
+    #[test]
+    fn a_node_that_checks_keys_or_channels_is_used_without_a_step() {
+        let dir = project("outside-steps");
+        for id in ["keys/verify@1", "pages/channel@1", "pages/left@1"] {
+            node(&dir, id, "", "export default async () => ({ ok: true });\n");
+        }
+        std::fs::write(
+            dir.join("blok.json"),
+            r#"{"name":"t","version":"0.1.0","realtime":{"authorize":{"page:":"pages/channel@1"}}}"#,
+        )
+        .unwrap();
+        workflow(&dir, &["data/map@1"]);
+        std::fs::write(
+            dir.join("workflows/v1/wf/wf.json"),
+            r#"{"name":"wf","trigger":{"http":{"method":"GET","path":"/wf","auth":{"mode":"required","verify":"keys/verify@1"}}},"steps":[]}"#,
+        )
+        .unwrap();
+        let report = reuse_report(&dir).unwrap();
+        assert!(!codes(&report, "keys/verify@1").contains(&"unused"));
+        assert!(!codes(&report, "pages/channel@1").contains(&"unused"));
+        assert!(codes(&report, "pages/left@1").contains(&"unused"));
     }
 
     #[test]
