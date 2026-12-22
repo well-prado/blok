@@ -126,6 +126,9 @@ pub struct CallOptions {
     pub run_key: Option<String>,
     /// The `transaction` block the call runs in, set by the engine (ADR 0027).
     pub transaction: Option<TxBlock>,
+    /// A call of a node on its own (`blokctl test`) whose `ctx.sql` writes commit or roll back
+    /// with the call, as a durable step's do (ADR 0027 §4), without a journal.
+    pub as_step: bool,
     /// The run's attempt (ADR 0022) from 1, 0 when unknown; `RetryTimeoutLayer` turns it into the
     /// step's own attempt, which the handler sees as `NodeContext::attempt`.
     pub attempt: u32,

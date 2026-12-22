@@ -733,7 +733,8 @@
                 "no-undo",
                 "money-guard",
                 "wait-forever",
-                "unreachable"
+                "unreachable",
+                "kept-writes"
               ]
             },
             "type": "array"
@@ -851,6 +852,13 @@
         "input": {
           "description": "What the node takes; a call with an input it refuses fails with invalid_input before the handler runs. A JSON Schema: BLOK reads type, properties, required, items, enum, additionalProperties, anyOf, oneOf, allOf, description, default, format, pattern, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems and maxItems, and a $ref to a file under the project's schemas/ folder.",
           "type": "object"
+        },
+        "keepsWrites": {
+          "description": "Declared errors after which what the step wrote with ctx.sql is kept (a counted login try, a session ended because its token was replayed); every other error rolls the step's writes back. Needs effect db, and never holds a retryable error.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "kind": {
           "description": "node (the default) or workflow.",

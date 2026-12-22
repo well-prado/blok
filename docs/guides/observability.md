@@ -100,7 +100,9 @@ kill %1
   Grafana dashboard plots the same.
 - **Logs** (`logging`): one NDJSON line per event on stderr, with `level`,
   `service`, `msg` and the request's `trace_id`. Ship stderr with your platform's
-  log agent.
+  log agent. A workflow route that answers 4xx or 5xx also writes
+  `refused POST /orders/:id status=403 error=forbidden caller=usr_1 workflow=orders/pay@1`:
+  the route as declared, never the real path, the message, the headers or the body.
 - **Traces** (`tracing`): each run is one trace and each step a span, exported
   over OTLP/HTTP to `otlpEndpoint` (or `OTEL_EXPORTER_OTLP_ENDPOINT`). An incoming
   W3C `traceparent` joins the caller's trace, and `http/request@1` passes it on,

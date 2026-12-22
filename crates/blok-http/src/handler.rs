@@ -1,7 +1,7 @@
 //! HTTP request/response handling: signature check, declarative auth policy, status mapping.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 use base64::Engine as _;
@@ -140,6 +140,8 @@ pub struct AnswerOptions {
     pub url: Option<String>,
     /// The app's Inertia shell and client build, for routes with `response.page`.
     pub inertia: Option<Arc<Inertia>>,
+    /// Write one `log` line for each request answered with 4xx or 5xx (the `logging` module).
+    pub log_refusals: bool,
 }
 
 impl std::fmt::Debug for AnswerOptions {
@@ -166,6 +168,7 @@ impl Default for AnswerOptions {
             remote_ip: None,
             url: None,
             inertia: None,
+            log_refusals: false,
         }
     }
 }
@@ -314,6 +317,42 @@ pub async fn answer(
     request: &HttpRequest,
     options: &AnswerOptions,
 ) -> HttpAnswer {
+    let caller = OnceLock::new();
+    let ans = answer_checked(binding, engine, request, options, &caller).await;
+    if options.log_refusals && ans.status >= 400 {
+        log_refusal(binding, &ans, caller.get(), options.log.as_ref());
+    }
+    ans
+}
+
+/// One line for a request that got an error: the route as the workflow declares it (a real path
+/// can carry a secret, like an invitation's token), the status, the error's code and who was
+/// signed in. Never the message, the query, the headers or the body.
+fn log_refusal(binding: &HttpBinding, ans: &HttpAnswer, caller: Option<&String>, log: &dyn Logger) {
+    let code = ans.body["error"].as_str().unwrap_or("-");
+    let line = format!(
+        "refused {} {} status={} error={code} caller={} workflow={}",
+        binding.method.as_str(),
+        binding.path,
+        ans.status,
+        caller.map_or("-", String::as_str),
+        binding.workflow_id,
+    );
+    if ans.status >= 500 {
+        log.error(&line);
+    } else {
+        log.info(&line);
+    }
+}
+
+/// [`answer`] without its log line; `caller` gets the subject once the request signs in.
+async fn answer_checked(
+    binding: &HttpBinding,
+    engine: &Engine,
+    request: &HttpRequest,
+    options: &AnswerOptions,
+    caller: &OnceLock<String>,
+) -> HttpAnswer {
     if (options.inertia.is_some() || signs_in_by_cookie(request))
         && let Some(refused) = inertia::cross_origin(request)
     {
@@ -325,10 +364,10 @@ pub async fn answer(
     match crate::webhook_once::delivery(binding, request, options) {
         Some(delivery) => {
             delivery
-                .once(|| answer_verified(binding, engine, request, options))
+                .once(|| answer_verified(binding, engine, request, options, caller))
                 .await
         }
-        None => answer_verified(binding, engine, request, options).await,
+        None => answer_verified(binding, engine, request, options, caller).await,
     }
 }
 
@@ -338,11 +377,15 @@ async fn answer_verified(
     engine: &Engine,
     request: &HttpRequest,
     options: &AnswerOptions,
+    caller: &OnceLock<String>,
 ) -> HttpAnswer {
     let principal = match check_auth(binding, engine, request, options).await {
         Ok(p) => p,
         Err(auth_err) => return refused(auth_err, binding, request, options).await,
     };
+    if let Some(p) = &principal {
+        let _ = caller.set(p.subject.clone());
+    }
     if let Some(limited) = limit(binding, engine, principal.as_ref(), options).await {
         crate::guard_metrics::count(binding, "rate_limited");
         return limited;

@@ -537,25 +537,12 @@ pub fn load_project_units(project_dir: &Path) -> Result<LoadedProject, BlokError
             }
         }
         let contract: NodeContract = serde_json::from_value(doc).map_err(invalid)?;
-        check_error_inputs(&contract).map_err(|e| {
+        check_error_lists(&contract).map_err(|e| {
             BlokError::invalid_input(
                 format!("Invalid contract {}: {e}", path.display()),
                 "cli.project",
             )
         })?;
-        if let Some(code) = contract
-            .retryable
-            .iter()
-            .find(|c| !contract.declares_error(c))
-        {
-            return Err(BlokError::invalid_input(
-                format!(
-                    "Invalid contract {}: retryable \"{code}\" is not one of its errors",
-                    path.display()
-                ),
-                "cli.project",
-            ));
-        }
         blok_domain::validate_properties(&contract.properties).map_err(|e| {
             BlokError::invalid_input(
                 format!("Invalid contract {}: {e}", path.display()),
@@ -589,6 +576,38 @@ pub(crate) fn load_interfaces(
         all.insert(interface.id.clone(), interface);
     }
     Ok(all)
+}
+
+/// The lists that name a contract's errors name declared ones, and fit each other.
+fn check_error_lists(contract: &NodeContract) -> Result<(), String> {
+    check_error_inputs(contract)?;
+    let unknown = contract
+        .retryable
+        .iter()
+        .find(|c| !contract.declares_error(c));
+    if let Some(code) = unknown {
+        return Err(format!("retryable \"{code}\" is not one of its errors"));
+    }
+    check_keeps_writes(contract)
+}
+
+/// A contract's `keepsWrites` names its own errors that are not `retryable` (a retry would write
+/// again), on a node that writes the database.
+fn check_keeps_writes(contract: &NodeContract) -> Result<(), String> {
+    for code in &contract.keeps_writes {
+        if !contract.declares_error(code) {
+            return Err(format!("keepsWrites \"{code}\" is not one of its errors"));
+        }
+        if contract.retryable.contains(code) {
+            return Err(format!(
+                "keepsWrites \"{code}\" is also retryable, and each retry would write again"
+            ));
+        }
+    }
+    if !contract.keeps_writes.is_empty() && !contract.effects.iter().any(|e| e == "db") {
+        return Err("keepsWrites needs the effect \"db\"".to_owned());
+    }
+    Ok(())
 }
 
 /// A contract's `errorInputs` names its own errors and inputs.
@@ -1173,6 +1192,28 @@ pub(crate) fn cli_io(op: &str, err: &std::io::Error) -> BlokError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeps_writes_names_final_errors_of_a_node_that_writes() {
+        let any = blok_domain::JsonSchema::any;
+        let mut contract = NodeContract::new("auth/check@1", any(), any());
+        contract.errors = vec!["wrong".into(), "down".into()];
+        contract.retryable = vec!["down".into()];
+        contract.effects = vec!["db".into()];
+        for (codes, why) in [
+            (vec!["wrong"], None),
+            (vec!["other"], Some("not one of its errors")),
+            (vec!["down"], Some("also retryable")),
+        ] {
+            contract.keeps_writes = codes.into_iter().map(str::to_owned).collect();
+            let found = super::check_error_lists(&contract).err();
+            assert_eq!(found.is_some(), why.is_some(), "{found:?}");
+            assert!(found.unwrap_or_default().contains(why.unwrap_or_default()));
+        }
+        contract.keeps_writes = vec!["wrong".into()];
+        contract.effects = vec!["db.read".into()];
+        assert!(super::check_error_lists(&contract).is_err());
+    }
 
     #[test]
     fn a_retryable_code_must_be_one_of_the_contract_errors() {

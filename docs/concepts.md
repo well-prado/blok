@@ -39,6 +39,8 @@ workflow against:
 - **Closed output**: `"additionalProperties": false`, so a later step can only read fields that exist.
 - **Errors**: every business error the handler may throw; a route maps each to an HTTP status.
   Errors that mean nothing was done (an outage, a rate limit) go in `"retryable"` too.
+  A step that fails rolls back what it wrote; errors after which the write must stay (a
+  counted login try) go in `"keepsWrites"`.
 - **Connections**: secrets reach a handler as `ctx.connections.<handle>`, bound with
   `blokctl connection add`, never from the environment.
 - **Properties** and **proofs**: claims checked on generated inputs (`blokctl test --properties`,

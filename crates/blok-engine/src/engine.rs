@@ -313,7 +313,8 @@ impl EngineBuilder {
             layers.push(Arc::new(TxStepLayer {
                 journal: journal.cloned(),
                 clock: Arc::clone(&self.clock),
-                lone: self.sql.clone().filter(|_| journal_in_tx),
+                db: self.sql.clone(),
+                journal_in_tx,
             }));
         }
         if let Some(journal) = journal {
@@ -2025,7 +2026,6 @@ impl Engine {
             plan: parent_options.plan.clone(),
             fence: parent_options.fence.clone(),
             caller_retries: parent_options.caller_retries,
-            run_key: None,
             transaction: parent_options.transaction.clone(),
             attempt: parent_options.attempt,
             // Each step counts its own starts, in the journal layer.
@@ -2035,14 +2035,13 @@ impl Engine {
             sub_undos: is_subworkflow.then(|| sink.clone()),
             depth: parent_options.depth,
             now_ms: parent_options.now_ms,
-            parent_run: None,
             unwinding: parent_options.unwinding.clone(),
+            ..CallOptions::default()
         };
         let output = self
             .call_with_options(&step.node, payload, child_opts)
             .await?;
-        // A node's output is checked against the step's `output` in `ValidationLayer`; a
-        // sub-workflow's result is checked here.
+        // `ValidationLayer` checks a node's output against the step's; a sub-workflow's, here.
         match &step.output {
             Some(schema) if is_subworkflow => validate_and_apply_defaults(schema, output)
                 .map_err(|msg| BlokError::invalid_output(msg, &step.node)),

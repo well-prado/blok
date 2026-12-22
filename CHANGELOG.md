@@ -11,8 +11,39 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.18] — 2026-12-22
+
+A wrong sign-in code counts again and a replayed refresh token ends its session: apps with `@blok/auth` should take
+this release. A refused request now leaves a log line, and a CLI deploy sends the app's crons and connections.
+
+### Security
+
+- **`@blok/auth` 3.4.1: a refused try counts again, and a replayed refresh token ends its session (BLOK-236).** A step
+  that fails rolls its writes back (ADR 0027), so on a running app the five tries of a sign-in code or of a
+  `pendingToken` were never spent (only the per-e-mail and per-IP limits held), and a stolen refresh token presented
+  again did not end the session, nor the tokens of the OpenID Connect provider. `blokctl upgrade` brings the fixed
+  contracts; an app that copied these nodes adds the same `keepsWrites` lines.
+
+### Added
+
+- **Contract `"keepsWrites": ["invalid_code"]`:** declared errors after which what the step wrote with `ctx.sql` is
+  kept. Every other error still rolls it back. `blokctl check` warns (`kept-writes`) when such a step sits in a
+  `transaction` block, which would roll it back.
+- **The `logging` module writes a line for each refused request (CLOUD-245).** With `blokctl obs add logging`, a
+  workflow route that answers 4xx or 5xx logs the route as declared, the status, the error's code, the signed-in
+  caller and the workflow, so a sign-in, a body or a limit that was refused before any run leaves a trace. The real
+  path, the message, the headers and the body are never written.
+
+### Changed
+
+- `blokctl test` runs a node's `ctx.sql` as a workflow step does, and journals the runs of a workflow test in its
+  database, as `serve` does: a case that ends in an error sees its writes rolled back, unless the error is in
+  `keepsWrites`. Before, a node that wrote and then failed passed its tests and lost the write in production.
+
 ### Fixed
 
+- A workflow test (`<wf>.test.json`) can call a route that reads `${request.ip}`: the caller is 127.0.0.1, or the last
+  address of the case's `x-forwarded-for` header. It answered 400 before.
 - **A Hibernate app deployed with `blokctl cloud deploy` wakes for its crons (CLOUD-246).** The deploy never told
   BLOK Cloud about them, so no wake was planned and a cron ran only if the app happened to be awake. Deploys from
   GitHub were not affected.
@@ -22,6 +53,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Upgrade
 
+- **Run `blokctl upgrade` if the app uses `@blok/auth`** (security fix above). It needs this version's `blokctl`: an
+  older one ignores `keepsWrites`.
+- A node test that now fails on `expect.sql` after an `expect.error` shows a write the app was already losing: list the
+  error in the contract's `keepsWrites` if the write must stay.
 - An app on the Hibernate tier with a cron, deployed with `blokctl cloud deploy`: run `blokctl upgrade`, then
   deploy it once more.
 
@@ -2219,7 +2254,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.17...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.18...HEAD
+[3.0.0-beta.18]: https://github.com/well-prado/blok/compare/v3.0.0-beta.17...v3.0.0-beta.18
 [3.0.0-beta.17]: https://github.com/well-prado/blok/compare/v3.0.0-beta.16...v3.0.0-beta.17
 [3.0.0-beta.16]: https://github.com/well-prado/blok/compare/v3.0.0-beta.15...v3.0.0-beta.16
 [3.0.0-beta.15]: https://github.com/well-prado/blok/compare/v3.0.0-beta.14...v3.0.0-beta.15

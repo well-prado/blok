@@ -59,6 +59,7 @@
     "totp_required": "No totpCode was given (a try is spent).",
     "invalid_totp": "The totpCode is wrong or was already used (a try is spent); the token stays live for its other tries."
   },
+  "keepsWrites": ["totp_required", "invalid_totp"],
   "effects": [
     "db"
   ],

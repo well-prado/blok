@@ -524,7 +524,8 @@
             "no-undo",
             "money-guard",
             "wait-forever",
-            "unreachable"
+            "unreachable",
+            "kept-writes"
           ]
         },
         "type": "array"

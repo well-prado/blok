@@ -33,6 +33,8 @@ pub struct Observability {
     pub span_sink: Option<Arc<dyn SpanSink>>,
     /// JSON lines on stderr, always on: without it a 500 leaves no trace in the server's output.
     pub logger: Arc<dyn Logger>,
+    /// A line for each request answered with 4xx or 5xx (`logging` module).
+    pub log_refusals: bool,
     otlp_endpoint: Option<String>,
     sampling: TraceSampling,
     readiness: Readiness,
@@ -121,6 +123,7 @@ impl Observability {
             span_sink: metrics.clone().map(|m| m as Arc<dyn SpanSink>),
             metrics,
             logger: Arc::new(logger),
+            log_refusals: on("logging"),
             service,
             otlp_endpoint,
             sampling,

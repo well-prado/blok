@@ -595,6 +595,9 @@ pub(crate) struct TestBench {
     db: BenchDb,
 }
 
+/// What a bench adds to its engine, given the bench's database.
+pub(crate) type Configure<'a> = dyn Fn(EngineBuilder, &Arc<SqlStore>) -> EngineBuilder + Sync + 'a;
+
 static NEXT_DB: AtomicU64 = AtomicU64::new(0);
 
 impl TestBench {
@@ -603,7 +606,7 @@ impl TestBench {
         file: &NodeTestFile,
         migrate: bool,
     ) -> Result<Self, BlokError> {
-        Self::start_with(site, file, migrate, &|builder| builder).await
+        Self::start_with(site, file, migrate, &|builder, _| builder).await
     }
 
     /// [`Self::start`] with more on the engine (a journal, the fault kit's layers).
@@ -611,7 +614,7 @@ impl TestBench {
         site: &BenchSite<'_>,
         file: &NodeTestFile,
         migrate: bool,
-        configure: &(dyn Fn(EngineBuilder) -> EngineBuilder + Sync),
+        configure: &Configure<'_>,
     ) -> Result<Self, BlokError> {
         let (db, dsn) = Self::fresh_database(site.database).await?;
         let database = match SqlStore::connect(&dsn).await {
@@ -660,7 +663,7 @@ impl TestBench {
         file: &NodeTestFile,
         migrate: bool,
         database: &Arc<SqlStore>,
-        configure: &(dyn Fn(EngineBuilder) -> EngineBuilder + Sync),
+        configure: &Configure<'_>,
     ) -> Result<crate::commands::engine_loader::AssembledProjectEngine, BlokError> {
         if migrate {
             crate::commands::migrate::apply(database, site.dir).await?;
@@ -671,6 +674,7 @@ impl TestBench {
             EngineBuilder::new()
                 .sql(Arc::clone(database) as Arc<dyn SqlGateway>)
                 .kv(Arc::new(kv)),
+            database,
         );
         assemble_engine(
             site.dir,
@@ -715,6 +719,7 @@ impl TestBench {
         let options = CallOptions {
             connect: case_bindings(file, index, case),
             now_ms: fixed_now(file, Some(case)),
+            as_step: true,
             ..CallOptions::default()
         };
         let answer = self

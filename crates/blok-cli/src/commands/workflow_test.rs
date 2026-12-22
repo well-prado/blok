@@ -12,9 +12,10 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::Request;
 use blok_domain::BlokError;
-use blok_engine::SqlStatement;
+use blok_engine::{EngineBuilder, RunJournal, SqlStatement};
 use blok_server::{BlokServerBuilder, ServerConfig};
 use blok_store_memory::MemoryStore;
+use blok_store_sql::SqlStore;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tower::ServiceExt as _;
@@ -140,7 +141,12 @@ pub(crate) async fn run_workflow_test(
         setup: file.setup.clone(),
         ..NodeTestFile::default()
     };
-    let cases = match TestBench::start(site, &bench_file, true).await {
+    // Runs are journaled in the app's database, as `serve` keeps them: a step that fails rolls
+    // back its writes (ADR 0027 §4), which a route test must see (BLOK-236).
+    let journaled = |builder: EngineBuilder, database: &Arc<SqlStore>| {
+        builder.journal(Arc::clone(database) as Arc<dyn RunJournal>)
+    };
+    let cases = match TestBench::start_with(site, &bench_file, true, &journaled).await {
         Ok(bench) => {
             let cases = match http_bench(site.dir, &bench, &id) {
                 Ok((router, route)) => run_cases(&bench, &router, &route, file).await,
@@ -304,6 +310,10 @@ fn build_request(route: &(String, String), req: &TestRequest) -> Result<Request<
     for (name, value) in &req.headers {
         builder = builder.header(name.as_str(), value.as_str());
     }
+    // The caller is this machine, as for a client of `blokctl dev`: a route may read
+    // `${request.ip}`, and a case's `x-forwarded-for` names another address.
+    let peer = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
+    builder = builder.extension(axum::extract::ConnectInfo(peer));
     let body = req
         .body
         .as_ref()

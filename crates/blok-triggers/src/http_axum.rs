@@ -31,6 +31,8 @@ pub struct AxumHttpConfig {
     pub runs: Option<Arc<dyn RunJournal>>,
     /// The app's Inertia shell and client build, for routes with `response.page`.
     pub inertia: Option<Arc<Inertia>>,
+    /// Write one `log` line for each request answered with 4xx or 5xx.
+    pub log_refusals: bool,
 }
 
 impl std::fmt::Debug for AxumHttpConfig {
@@ -51,6 +53,7 @@ impl Default for AxumHttpConfig {
             idempotency: None,
             runs: None,
             inertia: None,
+            log_refusals: false,
         }
     }
 }
@@ -173,6 +176,7 @@ async fn handle_request(
         raw: Some(raw_body.to_vec()),
         clock: Arc::clone(&state.config.clock),
         log: Arc::clone(&state.config.log),
+        log_refusals: state.config.log_refusals,
         authenticate: state.config.authenticator.clone(),
         idempotency: state.config.idempotency.clone(),
         runs: state.config.runs.clone(),

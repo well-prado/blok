@@ -60,6 +60,10 @@ pub struct NodeContract {
     /// on them, with backoff, like `timeout`; every other declared error fails it at once.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub retryable: Vec<String>,
+    /// Declared errors after which the step's `ctx.sql` writes are kept (ADR 0027 §6): a counted
+    /// try, a session ended because its token was replayed. Any other error rolls them back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keeps_writes: Vec<String>,
     /// The family interface this node provides (ADR 0045): `"email/send@1"`. `blokctl check`
     /// checks the node fits it, and blok.json `"providers"` can point a step that names the
     /// interface at this node.
@@ -201,6 +205,7 @@ impl NodeContract {
             idempotent: false,
             retries: None,
             retryable: Vec::new(),
+            keeps_writes: Vec::new(),
             implements: None,
             timeout_ms: None,
             implemented: true,
