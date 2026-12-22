@@ -84,6 +84,12 @@ impl App {
             }
             "/sse" => self.sse(),
             "/ws" => websocket(req),
+            // A body cut short comes back short, which is what a test compares.
+            "/echo" => Response::new(BodyExt::boxed(StreamBody::new(
+                req.into_body()
+                    .into_data_stream()
+                    .filter_map(|chunk| async { chunk.ok().map(|b| Ok(Frame::data(b))) }),
+            ))),
             _ => text(self.name.to_owned()),
         }
     }
@@ -316,18 +322,85 @@ async fn refused_upstream_is_skipped_and_round_robin_alternates() -> TestResult 
         seen.push(h.get_text("rr.test", "/").await?.1);
     }
     assert_eq!(seen, ["a", "b", "a", "b"]);
-    // The dead upstream fails at most once, then rests while the live one answers.
-    let first = h.get_text("half.test", "/").await?;
-    assert!(
-        first == (StatusCode::OK, "a".to_owned()) || first.0 == StatusCode::BAD_GATEWAY,
-        "{first:?}"
-    );
+    // The dead upstream is tried first; the live one answers that request too, and the next ones
+    // while the dead one rests.
     for _ in 0..4 {
         assert_eq!(
             h.get_text("half.test", "/").await?,
             (StatusCode::OK, "a".to_owned())
         );
     }
+    Ok(())
+}
+
+/// A connection refused is a request nobody saw: a `POST` goes to the next upstream, body and all.
+#[tokio::test]
+async fn a_refused_post_reaches_the_next_upstream_with_its_body() -> TestResult {
+    let (live, _) = spawn_app("live").await?;
+    let dead = dead_port().await?;
+    let options = RouteOptions::default();
+    let table = RouteTable::new().with_route("a.test", route(&[dead, live], options)?)?;
+    let (addr, proxy) = start_proxy(table).await?;
+    let client = Client::builder(TokioExecutor::new()).build_http();
+    let sent = Bytes::from(vec![b'x'; 300_000]);
+    let req = Request::post(format!("http://{addr}/echo"))
+        .header("host", "a.test")
+        .body(Full::new(sent.clone()))?;
+    let response = tokio::time::timeout(WAIT, client.request(req)).await??;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.into_body().collect().await?.to_bytes(), sent);
+    let refused = Upstream::parse(&dead.to_string())?;
+    assert!(proxy.upstream_resting(&refused), "it was tried first");
+    Ok(())
+}
+
+/// `retry_for`: an app that is starting again answers the request that came meanwhile.
+#[tokio::test]
+async fn a_route_that_retries_waits_for_its_app() -> TestResult {
+    let later = dead_port().await?;
+    let options = |retry_for| RouteOptions {
+        retry_for,
+        ..RouteOptions::default()
+    };
+    let table = RouteTable::new()
+        .with_route("back.test", route(&[later], options(WAIT))?)?
+        .with_route(
+            "gone.test",
+            route(&[dead_port().await?], options(Duration::from_millis(600)))?,
+        )?
+        .with_route("off.test", Route::without_upstreams(options(WAIT)))?;
+    let (proxy_addr, proxy) = start_proxy(table).await?;
+    let client = Client::builder(TokioExecutor::new()).build_http();
+    let h = Harness {
+        proxy_addr,
+        proxy,
+        apps: vec![],
+        client,
+    };
+    let start = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        let listener = TcpListener::bind(later).await?;
+        let (stream, _) = listener.accept().await?;
+        let service = service_fn(|_| async { Ok::<_, Infallible>(text("back".to_owned())) });
+        hyper::server::conn::http1::Builder::new()
+            .serve_connection(TokioIo::new(stream), service)
+            .await
+            .map_err(std::io::Error::other)
+    });
+    let answered = h.get_text("back.test", "/").await?;
+    assert_eq!(answered, (StatusCode::OK, "back".to_owned()));
+    start.abort();
+    let asked = std::time::Instant::now();
+    assert_eq!(
+        h.get_text("gone.test", "/").await?.0,
+        StatusCode::BAD_GATEWAY
+    );
+    assert!(asked.elapsed() >= Duration::from_millis(600));
+    // Nothing to wait for: the app has no instance.
+    let asked = std::time::Instant::now();
+    let off = h.get_text("off.test", "/").await?.0;
+    assert_eq!(off, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(asked.elapsed() < Duration::from_millis(500));
     Ok(())
 }
 

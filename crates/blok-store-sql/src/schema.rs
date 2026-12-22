@@ -225,6 +225,16 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
         statements: ALERTING,
         postgres: &[],
     },
+    Migration {
+        version: 18,
+        name: "signal_dedupe",
+        // BLOK-225: a signal sent again by run key once its run has ended is found by its dedupe
+        // key; a key can have any number of ended runs, a dedupe key has a row or a few.
+        statements: &[
+            "CREATE INDEX IF NOT EXISTS blok_run_signals_dedupe ON blok_run_signals (dedupe_key)",
+        ],
+        postgres: &[],
+    },
 ];
 
 /// Version 17 (CLOUD-16): alert state and silences, metadata of the metrics store (ADR 0047). An

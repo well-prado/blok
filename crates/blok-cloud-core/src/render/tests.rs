@@ -109,7 +109,7 @@ fn quadlet_golden() -> Result<(), RenderError> {
          Network=blok-p20001\nPublishPort=10.90.0.1:20001:20001\n\
          UserNS=auto:size=65536\nEnvironment=PORT=20001\nEnvironmentFile=/run/blok-agent/env/ins_9f2.env\n\
          Label=blok.instance=ins_9f2\nLabel=blok.app=app_shop\nLabel=blok.release=rel_12\n\
-         PodmanArgs=--cpus=0.5 --memory=512m\n\
+         PodmanArgs=--cpus=0.5 --memory=512m --image-volume=tmpfs\n\
          ReadOnly=true\nTmpfs=/tmp\nDropCapability=ALL\nNoNewPrivileges=true\n\n\
          [Service]\nRestart=always\nRestartSec=2\nTimeoutStopSec=40\n\n\
          [Install]\nWantedBy=multi-user.target\n"
@@ -305,7 +305,8 @@ fn job_args_golden() {
         args.join(" "),
         "run --detach --quiet --name=blok-job_1 --network=blok-job_1 --label=blok.job=job_1 \
          --label=blok.app=ca-shop --env-file=/run/blok-agent/jobs/job_1.env --timeout=1800 \
-         --cpus=0.5 --memory=512m --log-driver=k8s-file --log-opt=max-size=10mb --userns=auto:size=65536 --tmpfs=/tmp --cap-drop=ALL \
+         --cpus=0.5 --memory=512m --log-driver=k8s-file --log-opt=max-size=10mb --userns=auto:size=65536 \
+         --ulimit=fsize=1073741824:1073741824 --image-volume=tmpfs --tmpfs=/tmp --cap-drop=ALL \
          --security-opt=no-new-privileges --entrypoint=[\"blokctl\"] sha256:4f run --input {\"a b\": 1}"
     );
     assert!(job_args(&job, "--privileged", env).is_err());

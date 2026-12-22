@@ -17,6 +17,7 @@ use blok_agent::control::{CertBundle, Control, LogLine};
 use blok_agent::edge::{Edge, UpstreamLoad};
 use blok_agent::render::EdgeCert;
 use blok_agent::runtime::{ImageStream, Runtime, Stats};
+use blok_agent::saved::Seal;
 use blok_agent::{AgentError, Result};
 use blok_cloud_core::types::{
     EdgeConfig, HeartbeatReply, HostConfig, InstanceSpec, InstanceTarget, Inventory, Route,
@@ -187,6 +188,34 @@ pub struct FakeControl {
     pub env: Mutex<BTreeMap<String, BTreeMap<String, String>>>,
     pub env_fetches: Mutex<Vec<String>>,
     pub logs: Mutex<Vec<(String, Vec<LogLine>)>>,
+    /// Why env and certificate requests fail now.
+    pub failing: Mutex<Option<fn() -> AgentError>>,
+}
+
+impl FakeControl {
+    fn check(&self) -> Result<()> {
+        self.failing.lock().unwrap().map_or(Ok(()), |e| Err(e()))
+    }
+}
+
+/// Sealed text is the name and the text, reversed: not readable, and bound to its name.
+#[derive(Debug)]
+pub struct FakeSeal;
+
+#[async_trait]
+impl Seal for FakeSeal {
+    async fn seal(&self, name: &str, plain: &[u8]) -> Result<Vec<u8>> {
+        let whole = [name.as_bytes(), b"|", plain].concat();
+        Ok(whole.into_iter().rev().collect())
+    }
+    async fn open(&self, name: &str, sealed: &[u8]) -> Result<Vec<u8>> {
+        let whole: Vec<u8> = sealed.iter().rev().copied().collect();
+        let prefix = format!("{name}|");
+        whole
+            .strip_prefix(prefix.as_bytes())
+            .map(<[u8]>::to_vec)
+            .ok_or_else(|| AgentError::Runtime("sealed under another name".into()))
+    }
 }
 
 #[async_trait]
@@ -196,6 +225,7 @@ impl Control for FakeControl {
     }
     async fn instance_env(&self, id: &str) -> Result<BTreeMap<String, String>> {
         self.env_fetches.lock().unwrap().push(id.to_owned());
+        self.check()?;
         Ok(self
             .env
             .lock()
@@ -205,6 +235,7 @@ impl Control for FakeControl {
             .unwrap_or_default())
     }
     async fn cert(&self, id: &str) -> Result<CertBundle> {
+        self.check()?;
         Ok(CertBundle {
             chain_pem: format!("chain-{id}"),
             key_pem: format!("key-{id}"),

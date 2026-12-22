@@ -17,18 +17,44 @@ pub const AGENT_UNIT: &str = "blok-agent.service";
 /// Where [`Template::InstallBlokctl`] installs the binary.
 pub const BLOKCTL_PATH: &str = "/usr/local/bin/blokctl";
 /// What [`Template::InstallPackages`] installs.
-pub const PACKAGES: [&str; 6] = [
-    "podman",
-    "wireguard-tools",
-    "nftables",
-    "caddy",
-    "curl",
-    "git",
-];
-/// Caddy's boot config: nothing served, the admin API on a socket only root and Caddy reach. The agent
-/// loads the rest.
-pub const CADDYFILE: &str =
-    "{\n\tadmin unix//var/lib/caddy/admin.sock {\n\t\torigins localhost\n\t}\n}\n";
+pub const PACKAGES: [&str; 5] = ["podman", "wireguard-tools", "nftables", "curl", "git"];
+/// The user `blokctl edge` runs as: what parses the internet's requests is not root.
+pub const EDGE_USER: &str = "blok-edge";
+/// The edge's configuration, written by the agent in a folder [`EDGE_USER`] reads and cannot change.
+pub const EDGE_FILE: &str = "/run/blok-edge/edge.json";
+/// The edge's admin socket, in a folder of its own that systemd makes for it: only it and root open it.
+pub const EDGE_SOCKET: &str = "/run/blok-edge-admin/edge.sock";
+/// The systemd unit [`Template::StartEdge`] writes.
+pub const EDGE_UNIT_PATH: &str = "/etc/systemd/system/blok-edge.service";
+/// The edge's unit. After a boot it waits for the agent to write [`EDGE_FILE`].
+/// It holds no capability but the one for ports 80 and 443. Keys and configuration are on tmpfs.
+pub const EDGE_UNIT_TEXT: &str = "\
+[Unit]
+Description=BLOK edge
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/bin/sh -c \"until [ -s /run/blok-edge/edge.json ]; do sleep 1; done; exec /usr/local/bin/blokctl edge --config /run/blok-edge/edge.json\"
+User=blok-edge
+RuntimeDirectory=blok-edge-admin
+RuntimeDirectoryMode=0700
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+LimitNOFILE=1048576
+Restart=always
+RestartSec=1
+TimeoutStopSec=45
+
+[Install]
+WantedBy=multi-user.target
+";
 
 /// The Linux distributions bootstrap supports (Debian 13, Ubuntu 24.04): all apt-based, with a Podman
 /// that has Quadlet (4.4 or newer; Debian 12 has 4.3).
@@ -76,6 +102,9 @@ pub enum Template {
         sha256: String,
         url: String,
     },
+    /// Makes [`EDGE_USER`], writes [`EDGE_UNIT_PATH`] and starts the edge, in the place of the Caddy
+    /// that hosts of BLOK before 3.0.0-beta.15 have on the same ports.
+    StartEdge,
     /// Writes [`AGENT_UNIT_PATH`] (on stdin) running `blokctl agent run --control <url> --data
     /// /var/lib/blok-agent`, then reloads systemd.
     WriteAgentUnit { control_url: String },
@@ -170,6 +199,10 @@ pub fn render(template: &Template) -> Rendered {
             sha256,
             url,
         } => plain(install_blokctl(version, sha256, url)),
+        Template::StartEdge => Rendered {
+            argv_script: start_edge(),
+            stdin: Some(EDGE_UNIT_TEXT.to_owned()),
+        },
         Template::WriteAgentUnit { control_url } => Rendered {
             argv_script: format!(
                 "set -eu\numask 022\ncat > {AGENT_UNIT_PATH}.tmp\nmv {AGENT_UNIT_PATH}.tmp {AGENT_UNIT_PATH}\nsystemctl daemon-reload\n"
@@ -188,17 +221,25 @@ pub fn render(template: &Template) -> Rendered {
 }
 
 fn install_packages(distro: Distro) -> String {
-    // Both distributions ship every package in their own archive (Ubuntu's `universe` for Caddy).
+    // Both distributions ship every package in their own archive (Ubuntu's `universe` for Podman).
     let universe = match distro {
         Distro::Debian => "",
         Distro::Ubuntu => "add-apt-repository -y universe >/dev/null 2>&1 || true\n",
     };
     format!(
         "set -eu\nexport DEBIAN_FRONTEND=noninteractive\n{universe}apt-get update -q\n\
-         apt-get install -y -q --no-install-recommends {}\n\
-         printf '%s' {} > /etc/caddy/Caddyfile\nsystemctl restart caddy.service\n",
-        PACKAGES.join(" "),
-        quote(CADDYFILE)
+         apt-get install -y -q --no-install-recommends {}\n",
+        PACKAGES.join(" ")
+    )
+}
+
+fn start_edge() -> String {
+    format!(
+        "set -eu\numask 022\n\
+         id {EDGE_USER} >/dev/null 2>&1 || useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin {EDGE_USER}\n\
+         cat > {EDGE_UNIT_PATH}.tmp\nmv {EDGE_UNIT_PATH}.tmp {EDGE_UNIT_PATH}\nsystemctl daemon-reload\n\
+         if [ -e /etc/caddy/Caddyfile ]; then systemctl disable --now caddy.service || true; fi\n\
+         systemctl enable --now blok-edge.service\n"
     )
 }
 
@@ -221,7 +262,8 @@ fn install_blokctl(version: &str, sha256: &str, url: &str) -> String {
 pub fn agent_unit(control_url: &str) -> String {
     format!(
         "[Unit]\nDescription=BLOK Cloud agent\nAfter=network-online.target\nWants=network-online.target\n\n\
-         [Service]\nExecStart={BLOKCTL_PATH} agent run --control {} --data {AGENT_DATA_DIR}\n\
+         [Service]\nExecStart={BLOKCTL_PATH} agent run --control {} --data {AGENT_DATA_DIR} \
+         --edge file --edge-file {EDGE_FILE} --edge-socket {EDGE_SOCKET} --edge-user {EDGE_USER}\n\
          Restart=always\nRestartSec=5\nKillSignal=SIGTERM\nTimeoutStopSec=60\n\n\
          [Install]\nWantedBy=multi-user.target\n",
         systemd_quote(control_url)
@@ -346,9 +388,25 @@ mod tests {
         });
         let unit = r.stdin.unwrap_or_default();
         assert!(unit.contains(
-            "ExecStart=/usr/local/bin/blokctl agent run --control \"https://cp.example/%%h$$X\\\"\" --data /var/lib/blok-agent\n"
+            "ExecStart=/usr/local/bin/blokctl agent run --control \"https://cp.example/%%h$$X\\\"\" --data /var/lib/blok-agent --edge file --edge-file /run/blok-edge/edge.json --edge-socket /run/blok-edge-admin/edge.sock --edge-user blok-edge\n"
         ));
         assert!(r.argv_script.contains("systemctl daemon-reload"));
+    }
+
+    /// The unit names its paths itself, so the text and the constants the agent gets must agree.
+    #[test]
+    fn the_edge_unit_runs_what_the_agent_drives_without_root() {
+        let r = render(&Template::StartEdge);
+        let unit = r.stdin.unwrap_or_default();
+        assert!(unit.contains(&format!(
+            "ExecStart=/bin/sh -c \"until [ -s {EDGE_FILE} ]; do sleep 1; done; exec {BLOKCTL_PATH} edge --config {EDGE_FILE}\"\n"
+        )));
+        assert!(unit.contains(&format!("\nUser={EDGE_USER}\n")));
+        let folder = EDGE_SOCKET.trim_start_matches("/run/");
+        let folder = folder.trim_end_matches("/edge.sock");
+        assert!(unit.contains(&format!("\nRuntimeDirectory={folder}\n")));
+        assert!(!EDGE_FILE.starts_with(&format!("/run/{folder}/")));
+        assert!(r.argv_script.contains("disable --now caddy.service"));
     }
 
     #[test]
@@ -356,7 +414,7 @@ mod tests {
         for distro in [Distro::Debian, Distro::Ubuntu] {
             let r = render(&Template::InstallPackages { distro });
             assert!(r.argv_script.contains(
-                "apt-get install -y -q --no-install-recommends podman wireguard-tools nftables caddy curl git"
+                "apt-get install -y -q --no-install-recommends podman wireguard-tools nftables curl git"
             ));
         }
     }

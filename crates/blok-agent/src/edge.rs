@@ -1,6 +1,6 @@
 //! The edge in front of the instances. [`CaddyEdge`] loads a whole config through Caddy's admin API;
-//! [`FileEdge`] writes `edge.json` for `blokctl edge` (CLOUD-46), which swaps it without a restart,
-//! and reads the requests per second it counts (CLOUD-209).
+//! [`FileEdge`] writes `edge.json` for `blokctl edge` (CLOUD-46), waits until the edge serves it, and
+//! reads the requests per second it counts (CLOUD-209).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -11,8 +11,9 @@ use async_trait::async_trait;
 use blok_cloud_core::types::EdgeConfig;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 
-use crate::fsutil::write_atomic;
+use crate::fsutil::{Owner, shared_dir, write_owned};
 use blok_cloud_core::render::{CADDY_ADMIN_ORIGIN, CADDY_CONFIG_ID, caddy_json};
 
 use crate::render::{EdgeCert, render_err};
@@ -36,6 +37,10 @@ pub trait Edge: Send + Sync {
     /// back empty) makes the reconciler apply it again.
     async fn holds_config(&self) -> bool {
         true
+    }
+    /// What the edge took but cannot serve, reported while it lasts.
+    fn problems(&self) -> Vec<String> {
+        Vec::new()
     }
 }
 
@@ -146,22 +151,34 @@ impl Edge for CaddyEdge {
     }
 }
 
-/// `blokctl edge` through the `edge.json` it watches: written atomically, naming the `0600`
-/// certificate files the reconciler wrote. Its admin socket counts the requests of each upstream.
+/// `blokctl edge` through its `edge.json`: written atomically, then read by the edge at once
+/// (`POST /reload` on its admin socket), which also counts the requests of each upstream.
 #[derive(Debug)]
 pub struct FileEdge {
     path: PathBuf,
     /// The admin socket, written in the file and asked for the load.
     socket: PathBuf,
+    /// The user the edge runs as, when it is not this one: the files are its.
+    owner: Option<Owner>,
     http: reqwest::Client,
     rate: Mutex<Rate>,
+    /// The certificates the edge left out of the last config it took.
+    skipped: Mutex<Vec<String>>,
 }
+
+/// How long a config waits for an edge that is starting, before the pass goes on without it.
+const EDGE_START: Duration = Duration::from_secs(3);
 
 impl FileEdge {
     /// An edge that reads `path`, with its admin socket beside it (`edge.json` → `edge.sock`).
     pub fn new(path: impl Into<PathBuf>) -> Result<Self> {
         let path = path.into();
         let socket = path.with_extension("sock");
+        Self::with(path, socket, None)
+    }
+
+    /// An edge that reads `path`, listens on `socket` and runs as `owner`.
+    pub fn with(path: PathBuf, socket: PathBuf, owner: Option<Owner>) -> Result<Self> {
         let http = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(5))
@@ -171,26 +188,125 @@ impl FileEdge {
         Ok(Self {
             path,
             socket,
+            owner,
             http,
             rate: Mutex::default(),
+            skipped: Mutex::default(),
         })
+    }
+
+    fn cert_dir(&self) -> PathBuf {
+        self.path.with_file_name("edge-certs")
+    }
+
+    /// Copies each certificate under a name its content gives it, so a renewal never changes a file
+    /// the edge may be reading: chain and key always match.
+    fn place_certs(&self, certs: &[EdgeCert]) -> Result<Vec<EdgeCert>> {
+        let dir = self.cert_dir();
+        shared_dir(&dir, self.owner)?;
+        let place = |cert: &EdgeCert| {
+            let (chain, key) = (
+                std::fs::read(&cert.chain_file)?,
+                std::fs::read(&cert.key_file)?,
+            );
+            let sum = Sha256::new_with_prefix(&chain)
+                .chain_update(&key)
+                .finalize();
+            let sum = sum.first_chunk::<8>().map_or(0, |b| u64::from_be_bytes(*b));
+            let at = |kind: &str| dir.join(format!("{}-{sum:016x}.{kind}.pem", cert.id));
+            let (chain_file, key_file) = (at("crt"), at("key"));
+            write_owned(&chain_file, &chain, 0o600, self.owner)?;
+            write_owned(&key_file, &key, 0o600, self.owner)?;
+            Ok(EdgeCert {
+                chain_file,
+                key_file,
+                ..cert.clone()
+            })
+        };
+        certs.iter().map(place).collect()
+    }
+
+    /// Removes the copies no certificate of `kept` uses.
+    fn sweep_certs(&self, kept: &[EdgeCert]) -> Result<()> {
+        for entry in std::fs::read_dir(self.cert_dir())? {
+            let file = entry?.path();
+            if !kept
+                .iter()
+                .any(|c| file == c.chain_file || file == c.key_file)
+            {
+                std::fs::remove_file(file)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Has the edge read its file now; the certificates it left out, or why it refused the file.
+    async fn reload(&self) -> Result<Vec<String>> {
+        let started = Instant::now();
+        let resp = loop {
+            match self.http.post("http://localhost/reload").send().await {
+                Ok(resp) => break resp,
+                Err(e) if e.is_connect() && started.elapsed() < EDGE_START => {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+                Err(e) => {
+                    let socket = self.socket.display();
+                    let why = format!("blokctl edge does not answer on {socket}: {e}");
+                    return Err(AgentError::Edge(why));
+                }
+            }
+        };
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            let why = format!("blokctl edge refused the config ({status}): {text}");
+            return Err(AgentError::Edge(why));
+        }
+        let read = resp.json::<EdgeReload>().await;
+        let read = read.map_err(|e| AgentError::Edge(format!("blokctl edge /reload: {e}")))?;
+        Ok(read
+            .skipped_certificates
+            .into_iter()
+            .map(|c| format!("edge: no TLS for {}: {}", c.hosts.join(", "), c.message))
+            .collect())
     }
 }
 
-/// The `edge.json` of `blokctl edge` for what the control plane asked: `:80` proxies a host whose
-/// certificate is not here yet, as Caddy does. A route with no upstream is left out, since the edge
-/// refuses a file that has one.
+/// What `POST /reload` answers.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EdgeReload {
+    skipped_certificates: Vec<SkippedCert>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SkippedCert {
+    hosts: Vec<String>,
+    message: String,
+}
+
+/// Every address of the host, IPv6 included where it has it.
+fn every_address() -> &'static str {
+    match std::net::TcpListener::bind(("::", 0)) {
+        Ok(_) => "[::]",
+        Err(_) => "0.0.0.0",
+    }
+}
+
+/// The `edge.json` of `blokctl edge` for what the control plane asked, with what a host of many apps
+/// needs: one bad certificate leaves the others served, an app that restarts is waited for, an app
+/// with no instance answers 503, and a slow answer is the app's own business.
 fn edge_file(edge: &EdgeConfig, certs: &[EdgeCert], socket: &Path) -> Value {
     let routes: Vec<_> = edge
         .routes
         .iter()
-        .filter(|r| !r.upstreams.is_empty())
         .map(|r| {
+            // No certificate here yet: `:80` proxies the host, as Caddy does.
             let has_cert = r
                 .cert_id
                 .as_ref()
                 .is_some_and(|id| certs.iter().any(|c| c.id == *id));
-            json!({ "hosts": [r.host], "upstreams": r.upstreams,
+            json!({ "hosts": [r.host], "upstreams": r.upstreams, "retryFor": "5s",
                     "redirectHttp": r.redirect_http && has_cert })
         })
         .collect();
@@ -198,11 +314,14 @@ fn edge_file(edge: &EdgeConfig, certs: &[EdgeCert], socket: &Path) -> Value {
         .iter()
         .map(|c| json!({ "cert": c.chain_file, "key": c.key_file, "hosts": c.hostnames }))
         .collect();
+    let any = every_address();
     json!({
-        "listen": { "https": "0.0.0.0:443", "http": "0.0.0.0:80",
+        "listen": { "https": format!("{any}:443"), "http": format!("{any}:80"),
                     "admin": format!("unix:{}", socket.display()) },
         "routes": routes,
         "certs": certs,
+        "skipBadCerts": true,
+        "responseTimeout": "1h",
         "challenges": edge.challenges,
     })
 }
@@ -279,8 +398,29 @@ impl Rate {
 #[async_trait]
 impl Edge for FileEdge {
     async fn apply(&self, edge: &EdgeConfig, certs: &[EdgeCert]) -> Result<()> {
-        let doc = edge_file(edge, certs, &self.socket);
-        write_atomic(&self.path, &serde_json::to_vec_pretty(&doc)?, 0o600)
+        if let Some(dir) = self.path.parent() {
+            shared_dir(dir, self.owner)?;
+        }
+        let certs = self.place_certs(certs)?;
+        let doc = edge_file(edge, &certs, &self.socket);
+        let text = serde_json::to_vec_pretty(&doc)?;
+        write_owned(&self.path, &text, 0o600, self.owner)?;
+        let skipped = self.reload().await?;
+        *self.skipped.lock().unwrap_or_else(PoisonError::into_inner) = skipped;
+        self.sweep_certs(&certs)
+    }
+
+    /// The edge starts from its file, so it holds the config whenever it answers.
+    async fn holds_config(&self) -> bool {
+        let asked = self.http.get("http://localhost/health").send().await;
+        asked.is_ok_and(|r| r.status().is_success())
+    }
+
+    fn problems(&self) -> Vec<String> {
+        self.skipped
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Empty while the edge does not answer; the next reading then covers the whole gap.

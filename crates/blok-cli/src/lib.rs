@@ -708,6 +708,10 @@ pub enum CloudAction {
         /// `hibernate`: scales to zero and wakes on a request in about 3 s. `always-on`: one replica stays up.
         #[arg(long, value_enum, default_value = "hibernate")]
         tier: Tier,
+        /// Where a new project runs, one of the panel's regions (default: the panel's own). A project
+        /// that exists stays in its region.
+        #[arg(long)]
+        region: Option<String>,
         /// Container app name (defaults to the slug of `blok.json` `name`).
         #[arg(long)]
         name: Option<String>,
@@ -1289,6 +1293,7 @@ async fn dispatch_cloud(dir: &Path, action: CloudAction) -> Result<String, BlokE
     match action {
         CloudAction::Deploy {
             tier,
+            region,
             name,
             base_image,
             local_docker,
@@ -1298,6 +1303,7 @@ async fn dispatch_cloud(dir: &Path, action: CloudAction) -> Result<String, BlokE
         } => {
             let opts = CloudDeployOptions {
                 tier,
+                region,
                 name,
                 base_image,
                 local_docker,

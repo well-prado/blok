@@ -262,7 +262,9 @@ without relocking fails `blokctl check`.
 - Locking runs `maven-dependency-plugin:3.8.1:list` (pinned) on the generated `pom.xml` with
   `MAVEN_OPTS=-Dmaven.repo.local=~/.cache/blok/deps/jvm`, keeps the compile and runtime jars, and
   writes `jars.lock`, one `group:artifact:version[:classifier] <sha256>` line per jar, beside the
-  core's `packages.json`.
+  core's `packages.json`. With `BLOK_MAVEN_REPOSITORY` set, the `pom.xml` names it as `central` for
+  packages and plugins, so locking asks Maven Central nothing (credentials: the `central` server of
+  `~/.m2/settings.xml`). A repository that answers 429 is retried for 50 s per file.
 - Installing reads only the lock: each jar comes from the cache (Maven layout) or from
   `<BLOK_MAVEN_REPOSITORY or https://repo.maven.apache.org/maven2>/<group path>/<artifact>/<version>/`
   with `curl`, is checked against its SHA-256 (a mismatch fails the build),
