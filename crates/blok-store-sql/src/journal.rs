@@ -328,9 +328,18 @@ impl RunJournal for SqlStore {
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| map_sql_err("signal.run", &e))?;
-        let Some(held) = held else {
-            return already_signaled(&mut tx, target, dedupe_key).await;
-        };
+        // By key, asked with the open run's row held: the run it follows has ended, so what that
+        // run took is committed (BLOK-227).
+        if held.is_none() || matches!(target, SignalTarget::Key(_)) {
+            let known = signaled_run(&mut tx, target, dedupe_key).await?;
+            if let Some(run_id) = known {
+                tx.commit()
+                    .await
+                    .map_err(|e| map_sql_err("signal.commit", &e))?;
+                return Ok(run_id);
+            }
+        }
+        let held = held.ok_or_else(|| target.not_found())?;
         let text = |col: &str| -> Result<String, BlokError> {
             held.try_get(col).map_err(|e| map_sql_err("signal.run", &e))
         };
@@ -814,14 +823,14 @@ fn decoded<T: serde::de::DeserializeOwned>(text: Option<&str>) -> Result<Option<
         .map_err(|e| map_json_err("decode_run", &e))
 }
 
-/// The answer to a signal for a run that is not open: the run's id when it holds that signal, so a
-/// sender that lost the first answer and sends it again learns it was taken (BLOK-224). By key, the
-/// newest run of the key that holds it (BLOK-225).
-async fn already_signaled(
+/// The run that took this signal before, open or ended, so a sender that lost the first answer and
+/// sends it again learns it was taken (BLOK-224). By key, the newest run of the key that holds it
+/// (BLOK-225).
+async fn signaled_run(
     conn: &mut AnyConnection,
     target: &SignalTarget,
     dedupe_key: &str,
-) -> Result<String, BlokError> {
+) -> Result<Option<String>, BlokError> {
     let (sql, id) = match target {
         SignalTarget::Run(id) => (
             "SELECT run_id FROM blok_run_signals WHERE run_id = $1 AND dedupe_key = $2",
@@ -839,8 +848,7 @@ async fn already_signaled(
         .bind(dedupe_key)
         .fetch_optional(conn)
         .await
-        .map_err(|e| map_sql_err("signal.known", &e))?
-        .ok_or_else(|| target.not_found())
+        .map_err(|e| map_sql_err("signal.known", &e))
 }
 
 /// The columns of a run that hold data, as their seal names them.
