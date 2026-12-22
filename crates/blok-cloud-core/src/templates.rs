@@ -26,7 +26,7 @@ pub const EDGE_FILE: &str = "/run/blok-edge/edge.json";
 pub const EDGE_SOCKET: &str = "/run/blok-edge-admin/edge.sock";
 /// The systemd unit [`Template::StartEdge`] writes.
 pub const EDGE_UNIT_PATH: &str = "/etc/systemd/system/blok-edge.service";
-/// The edge's unit. Until the agent writes [`EDGE_FILE`] it exits and is started again each second.
+/// The edge's unit. After a boot it waits for the agent to write [`EDGE_FILE`].
 /// It holds no capability but the one for ports 80 and 443. Keys and configuration are on tmpfs.
 pub const EDGE_UNIT_TEXT: &str = "\
 [Unit]
@@ -36,7 +36,7 @@ Wants=network-online.target
 StartLimitIntervalSec=0
 
 [Service]
-ExecStart=/usr/local/bin/blokctl edge --config /run/blok-edge/edge.json
+ExecStart=/bin/sh -c \"until [ -s /run/blok-edge/edge.json ]; do sleep 1; done; exec /usr/local/bin/blokctl edge --config /run/blok-edge/edge.json\"
 User=blok-edge
 RuntimeDirectory=blok-edge-admin
 RuntimeDirectoryMode=0700
@@ -398,7 +398,9 @@ mod tests {
     fn the_edge_unit_runs_what_the_agent_drives_without_root() {
         let r = render(&Template::StartEdge);
         let unit = r.stdin.unwrap_or_default();
-        assert!(unit.contains(&format!("{BLOKCTL_PATH} edge --config {EDGE_FILE}\n")));
+        assert!(unit.contains(&format!(
+            "ExecStart=/bin/sh -c \"until [ -s {EDGE_FILE} ]; do sleep 1; done; exec {BLOKCTL_PATH} edge --config {EDGE_FILE}\"\n"
+        )));
         assert!(unit.contains(&format!("\nUser={EDGE_USER}\n")));
         let folder = EDGE_SOCKET.trim_start_matches("/run/");
         let folder = folder.trim_end_matches("/edge.sock");
