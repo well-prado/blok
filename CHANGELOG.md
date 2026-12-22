@@ -18,6 +18,9 @@ after a restart even while the control plane is away. It adds host migration 18,
 
 ### Fixed
 
+- **A cold start on Cloud Run takes about 3 s instead of 10 (BLOK-229).** The `service.yaml` of `blokctl
+  deploy init --target cloudrun` left the startup probe at Google's 10 s between tries, so an app that listens
+  after 1.5 s waited for the second one. Measured on Cloud Run: 10.6 s before, 2.9 s now.
 - **A one-off command can no longer fill a server's disk (CLOUD-232).** On your own hosts,
   `blokctl cloud run` gave a command a writable disk without a limit. The kernel now refuses a file over
   1 GiB, and `blokctl agent` stops a command once all it wrote is past 1 GiB or 200,000 files, with that

@@ -1013,6 +1013,7 @@ fn render_cloudrun_yaml(slug: &str, image: &str, min: u8) -> String {
          \x20       autoscaling.knative.dev/minScale: \"{min}\"\n\
          \x20       # The workers (crons, queues, durable runs) run between requests too\n\
          \x20       run.googleapis.com/cpu-throttling: \"false\"\n\
+         \x20       # More than one replica needs Postgres: set DATABASE_URL, or each keeps its own SQLite and loses it\n\
          \x20       autoscaling.knative.dev/maxScale: \"20\"\n\
          \x20   spec:\n\
          \x20     containerConcurrency: 80\n\
@@ -1022,7 +1023,9 @@ fn render_cloudrun_yaml(slug: &str, image: &str, min: u8) -> String {
          \x20           - containerPort: 8080\n\
          \x20         startupProbe:\n\
          \x20           httpGet:\n\
-         \x20             path: /health\n"
+         \x20             path: /health\n\
+         \x20           periodSeconds: 1 # Cloud Run waits 10 s between tries by default: a slow cold start\n\
+         \x20           failureThreshold: 60\n"
     )
 }
 
