@@ -23,6 +23,7 @@ use blok_http::{
 };
 use blok_triggers::{
     AxumHttpConfig, McpConfig, McpServer, SystemBinaryProbe, build_http_router, mcp_axum_router,
+    path_shape,
 };
 use serde_json::json;
 
@@ -521,7 +522,7 @@ impl BlokServerBuilder {
                     let t = binding.path.trim_end_matches('/');
                     if t.is_empty() { "/" } else { t }
                 };
-                if !seen.insert((format!("{:?}", binding.method), norm_path.to_owned())) {
+                if !seen.insert((format!("{:?}", binding.method), path_shape(norm_path).0)) {
                     return Err(BlokError::new(
                         "duplicate_http_route",
                         format!(

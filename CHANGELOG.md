@@ -36,6 +36,8 @@ instead of Caddy. It adds host migration 18, applied at the next boot.
 
 ### Fixed
 
+- **Two methods of one path may name its parameters differently (BLOK-230).** `GET /p/:project/:id` beside
+  `POST /p/:project/:item` passed `blokctl check` and then `serve` panicked at boot. Each route now reads its own names.
 - **A cold start on Cloud Run takes about 3 s instead of 10 (BLOK-229).** The `service.yaml` of `blokctl
   deploy init --target cloudrun` left the startup probe at Google's 10 s between tries, so an app that listens
   after 1.5 s waited for the second one. Measured on Cloud Run: 10.6 s before, 2.9 s now.
