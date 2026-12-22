@@ -11,6 +11,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Security
+
+- **An app on your own hosts reaches the internet and nothing else (CLOUD-207).** `blokctl agent` gives each
+  instance its own network and its own range of users: no other app, no port of the host, no mesh, no cloud
+  metadata address.
+
 ## [3.0.0-beta.13] — 2026-12-21
 
 Durable writes that cost fewer trips to the database, an app's own metrics, logs and alerts with no
