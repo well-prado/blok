@@ -11,6 +11,13 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A signal sent again by run key after its run ended is answered as taken (BLOK-225).** `POST
+  /__blok/api/keys/:key/signals/:name` and `run/signal@1` with `key` answered 404 when the first answer was lost
+  and the run had finished meanwhile; by run id this was fixed in beta.14. It adds host migration 18, an index on
+  `blok_run_signals`, applied at the next boot.
+
 ## [3.0.0-beta.14] — 2026-12-22
 
 BLOK Cloud on servers you own: each app on its own network with its own users, one-off commands, builds
