@@ -18,6 +18,7 @@ use crate::mesh::{Mesh, NoopMesh, WgMesh};
 use crate::peer::{PEER_PORT, PeerImages, PeerState, server_config};
 use crate::reconcile::{Reconciler, ReconcilerOptions};
 use crate::runtime::{PodmanRuntime, ProcessRuntime, Runtime};
+use crate::saved::{Saved, SystemdCreds};
 use crate::{Result, note};
 
 const DEFAULT_DATA: &str = "/var/lib/blok-agent";
@@ -181,13 +182,15 @@ async fn run(args: RunArgs) -> Result<String> {
         .unwrap_or_else(|| bare_address(&identity.mesh_address));
     let mut opts = ReconcilerOptions::new(&bind, &args.run_dir);
     opts.drain = Duration::from_secs(args.drain_seconds);
-    let reconciler = Arc::new(Reconciler::new(
+    let reconciler = Reconciler::new(
         Arc::clone(&runtime),
         build_edge(&args)?,
         build_mesh(&args, &dir),
         control.clone(),
         opts,
-    )?);
+    )?;
+    let saved = Saved::new(dir.saved(), Arc::new(SystemdCreds));
+    let reconciler = Arc::new(reconciler.with_saved(saved));
     let blokctl = std::env::current_exe()?;
     let builder = Arc::new(Builder::new(
         Arc::clone(&runtime),

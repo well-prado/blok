@@ -57,6 +57,11 @@ impl DataDir {
         self.root.join("ledger")
     }
 
+    /// Sealed copies of environments and certificates ([`crate::saved`]).
+    pub fn saved(&self) -> PathBuf {
+        self.root.join("saved")
+    }
+
     /// The stored identity, when the host is enrolled.
     pub fn load_identity(&self) -> Result<Identity> {
         let bytes = std::fs::read(self.identity()).map_err(|e| {
