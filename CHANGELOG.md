@@ -11,6 +11,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.15] — 2026-12-22
+
+BLOK Cloud on servers you own: a command or an app's `VOLUME` cannot fill the disk, and apps come back
+after a restart even while the control plane is away. It adds host migration 18, applied at the next boot.
+
 ### Fixed
 
 - **A one-off command can no longer fill a server's disk (CLOUD-232).** On your own hosts,
@@ -2116,7 +2121,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.14...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.15...HEAD
+[3.0.0-beta.15]: https://github.com/well-prado/blok/compare/v3.0.0-beta.14...v3.0.0-beta.15
 [3.0.0-beta.14]: https://github.com/well-prado/blok/compare/v3.0.0-beta.13...v3.0.0-beta.14
 [3.0.0-beta.13]: https://github.com/well-prado/blok/compare/v3.0.0-beta.12...v3.0.0-beta.13
 [3.0.0-beta.12]: https://github.com/well-prado/blok/compare/v3.0.0-beta.11...v3.0.0-beta.12
