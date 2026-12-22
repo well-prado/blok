@@ -4,6 +4,7 @@ pub mod catalog;
 pub mod dashboards;
 pub mod edge;
 pub mod metadata;
+pub mod observability;
 pub mod queues;
 pub mod runs;
 pub mod runtimes;
@@ -54,6 +55,8 @@ pub struct StudioState {
     pub require_auth: bool,
     /// The edge in front of the app (`blok.json` `"edge"`), for Studio's edge panel.
     pub edge: Option<Arc<dyn edge::EdgeStatus>>,
+    /// BLOK's own metrics, logs and alerts (`blokctl obs add .. --backend blok`).
+    pub observability: observability::Backends,
 }
 
 impl std::fmt::Debug for StudioState {
@@ -82,6 +85,7 @@ pub fn studio_router(state: StudioState) -> Router {
         .merge(queues::router())
         .merge(runtimes::router())
         .merge(edge::router())
+        .merge(observability::router())
         .merge(static_ui::router())
         .with_state(state);
     if require_auth {

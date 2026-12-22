@@ -1,0 +1,303 @@
+//! Who is calling, before the run: an app's own API key becomes the principal through
+//! `auth.verify` (CORE-48, CORE-49), on http routes and MCP tools, and `rateLimit.shared` counts
+//! a caller over every replica (CORE-10).
+#![allow(clippy::unwrap_used)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use async_trait::async_trait;
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode};
+use blok_domain::{BlokError, NodeContract, Workflow};
+use blok_engine::{
+    EngineBuilder, NodeContext, NodeHandler, RunJournal, SqlGateway, TraceQuery, TraceStore,
+};
+use blok_http::{http_binding, validate_auth_bindings};
+use blok_store_sql::SqlStore;
+use blok_triggers::{AxumHttpConfig, McpConfig, McpServer, build_http_router, mcp_axum_router};
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+const WHO: &str = "workflows/who@1";
+
+/// `keys/verify@1`: `hpk_<name>` is the caller `<name>`; `hpk_down` finds the database gone.
+struct Keys(NodeContract);
+
+#[async_trait]
+impl NodeHandler for Keys {
+    fn contract(&self) -> &NodeContract {
+        &self.0
+    }
+
+    async fn run(&self, input: Value, _ctx: &NodeContext) -> Result<Value, BlokError> {
+        let id = &self.0.id;
+        let key = input["credential"].as_str().unwrap_or_default();
+        match key.strip_prefix("hpk_") {
+            Some("down") => Err(BlokError::unexpected("the database is gone", id)),
+            Some(name) => Ok(json!({ "subject": name, "roles": ["seller"] })),
+            None => Err(BlokError::business("unknown_key", "No such key.", id)),
+        }
+    }
+}
+
+/// `t/echo@1`: answers what it was given and counts its runs.
+struct Echo(NodeContract, AtomicU32);
+
+#[async_trait]
+impl NodeHandler for Echo {
+    fn contract(&self) -> &NodeContract {
+        &self.0
+    }
+
+    async fn run(&self, input: Value, _ctx: &NodeContext) -> Result<Value, BlokError> {
+        self.1.fetch_add(1, Ordering::SeqCst);
+        Ok(json!({ "who": input.get("who").cloned().unwrap_or(Value::Null) }))
+    }
+}
+
+fn contract(raw: Value) -> NodeContract {
+    serde_json::from_value(raw).unwrap()
+}
+
+fn keys() -> Arc<Keys> {
+    Arc::new(Keys(contract(json!({
+        "id": "keys/verify@1",
+        "input": { "type": "object", "additionalProperties": false, "required": ["credential"],
+            "properties": { "credential": { "type": "string" } } },
+        "output": { "type": "object", "additionalProperties": false, "required": ["subject"],
+            "properties": { "subject": { "type": "string" },
+                "roles": { "type": "array", "items": { "type": "string" } } } },
+        "errors": ["unknown_key"],
+        "effects": ["db.read"]
+    }))))
+}
+
+fn echo() -> Arc<Echo> {
+    let raw = json!({
+        "id": "t/echo@1",
+        "input": { "type": "object", "properties": { "who": { "type": ["string", "null"] } } },
+        "output": { "type": "object", "additionalProperties": false, "required": ["who"],
+            "properties": { "who": { "type": ["string", "null"] } } }
+    });
+    Arc::new(Echo(contract(raw), AtomicU32::new(0)))
+}
+
+struct Server {
+    http: Router,
+    mcp: Router,
+    echo: Arc<Echo>,
+}
+
+impl Server {
+    fn runs(&self) -> u32 {
+        self.echo.1.load(Ordering::SeqCst)
+    }
+
+    /// `GET /who` as `bearer`, from `ip`.
+    async fn get(&self, bearer: Option<&str>, ip: &str) -> (StatusCode, Value) {
+        let req = Request::builder().method("GET").uri("/who");
+        send(&self.http, req, bearer, ip, Body::empty()).await
+    }
+
+    /// The `who` tool as `bearer`: its text, or the JSON-RPC error's code.
+    async fn tool(&self, bearer: Option<&str>, ip: &str) -> Result<Value, i64> {
+        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "who", "arguments": {} } });
+        let req = Request::builder()
+            .method("POST")
+            .uri("/mcp")
+            .header("content-type", "application/json");
+        let (_, answer) = send(&self.mcp, req, bearer, ip, Body::from(body.to_string())).await;
+        match answer["error"]["code"].as_i64() {
+            Some(code) => Err(code),
+            None => Ok(serde_json::from_str(
+                answer["result"]["content"][0]["text"].as_str().unwrap(),
+            )
+            .unwrap()),
+        }
+    }
+}
+
+async fn send(
+    app: &Router,
+    mut req: axum::http::request::Builder,
+    bearer: Option<&str>,
+    ip: &str,
+    body: Body,
+) -> (StatusCode, Value) {
+    req = req.header("x-forwarded-for", ip);
+    if let Some(token) = bearer {
+        req = req.header("authorization", format!("Bearer {token}"));
+    }
+    let res = app.clone().oneshot(req.body(body).unwrap()).await.unwrap();
+    let status = res.status();
+    let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+/// One replica over `store`, its route and its tool guarded alike.
+fn server(store: &Arc<SqlStore>, with_db: bool, auth: &Value, limit: Option<&Value>) -> Server {
+    let mut guards = json!({ "auth": auth });
+    if let Some(limit) = limit {
+        guards["rateLimit"] = limit.clone();
+    }
+    let mut http = guards.clone();
+    http["method"] = json!("GET");
+    http["path"] = json!("/who");
+    let wf: Workflow = serde_json::from_value(json!({
+        "name": "who",
+        "description": "Says who is calling.",
+        "trigger": { "http": http, "mcp": guards },
+        "steps": [{ "name": "say", "node": "t/echo@1", "inputs": { "who": "${auth.subject}" } }],
+        "result": "${say}"
+    }))
+    .unwrap();
+    let echo = echo();
+    let mut builder = EngineBuilder::new()
+        .node(keys())
+        .node(Arc::clone(&echo) as Arc<dyn NodeHandler>)
+        .workflow(WHO, wf.clone())
+        .journal(Arc::clone(store) as Arc<dyn RunJournal>)
+        .trace_store(Arc::clone(store) as Arc<dyn TraceStore>);
+    if with_db {
+        builder = builder.sql(Arc::clone(store) as Arc<dyn SqlGateway>);
+    }
+    let (engine, shapes) = builder.build().unwrap();
+    let engine = Arc::new(engine);
+    let binding = http_binding(WHO, &wf, &BTreeMap::new()).unwrap().unwrap();
+    validate_auth_bindings(std::slice::from_ref(&binding), None).unwrap();
+    let http = build_http_router(vec![binding], &engine, &AxumHttpConfig::default());
+    let tools = [(WHO.to_owned(), wf)];
+    let mcp = McpServer::from_workflows(engine, &tools, &shapes, McpConfig::default()).unwrap();
+    Server {
+        http,
+        mcp: mcp_axum_router(Arc::new(mcp)),
+        echo,
+    }
+}
+
+async fn memory() -> Arc<SqlStore> {
+    Arc::new(SqlStore::in_memory_sqlite().await.unwrap())
+}
+
+const IP: &str = "203.0.113.7";
+
+#[tokio::test]
+async fn an_apps_key_is_the_principal_and_a_refused_one_starts_no_run() {
+    let store = memory().await;
+    let auth = json!({ "mode": "optional", "verify": "keys/verify@1" });
+    let app = server(&store, true, &auth, None);
+
+    let (status, body) = app.get(Some("hpk_alice"), IP).await;
+    assert_eq!((status, &body["who"]), (StatusCode::OK, &json!("alice")));
+    assert_eq!(app.tool(Some("hpk_bob"), IP).await.unwrap()["who"], "bob");
+    // No credential: an anonymous caller, as before.
+    let (status, body) = app.get(None, IP).await;
+    assert_eq!((status, &body["who"]), (StatusCode::OK, &Value::Null));
+    assert_eq!(app.runs(), 3);
+
+    let (status, body) = app.get(Some("stolen"), IP).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["error"], "unauthenticated");
+    assert!(
+        !body.to_string().contains("stolen"),
+        "never echoes the key: {body}"
+    );
+    assert_eq!(app.tool(Some("stolen"), IP).await, Err(-32001));
+    // The check itself failed: the caller may retry, and is not told its key is wrong.
+    let (status, body) = app.get(Some("hpk_down"), IP).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["error"], "auth_unavailable");
+    assert_eq!(app.tool(Some("hpk_down"), IP).await, Err(-32004));
+
+    assert_eq!(app.runs(), 3, "a refused credential runs nothing");
+    let traced = store.query_runs(&TraceQuery::default()).await.unwrap();
+    assert_eq!(traced.len(), 3, "nor leaves a run in the trace: {traced:?}");
+}
+
+#[tokio::test]
+async fn a_required_route_takes_a_key_with_no_host_sign_in_and_checks_its_roles() {
+    let store = memory().await;
+    let seller = json!({ "mode": "required", "verify": "keys/verify@1", "roles": ["seller"] });
+    let app = server(&store, true, &seller, None);
+    assert_eq!(app.get(Some("hpk_alice"), IP).await.0, StatusCode::OK);
+    assert_eq!(app.get(None, IP).await.0, StatusCode::UNAUTHORIZED);
+
+    let admin = json!({ "mode": "required", "verify": "keys/verify@1", "roles": ["admin"] });
+    let app = server(&store, true, &admin, None);
+    assert_eq!(
+        app.get(Some("hpk_alice"), IP).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(app.tool(Some("hpk_alice"), IP).await, Err(-32003));
+}
+
+#[tokio::test]
+async fn sellers_behind_one_address_have_their_own_allowance() {
+    let store = memory().await;
+    let auth = json!({ "mode": "optional", "verify": "keys/verify@1" });
+    let app = server(
+        &store,
+        true,
+        &auth,
+        Some(&json!({ "limit": 1, "per": "1h" })),
+    );
+    for name in ["hpk_alice", "hpk_bob"] {
+        assert!(app.tool(Some(name), IP).await.is_ok(), "{name}");
+        assert_eq!(app.tool(Some(name), IP).await, Err(-32029), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_shared_limit_counts_every_replica() {
+    let store = memory().await;
+    let auth = json!({ "mode": "optional", "verify": "keys/verify@1" });
+    let limit = json!({ "limit": 3, "per": "1h", "shared": true });
+    let replicas: Vec<Server> = (0..3)
+        .map(|_| server(&store, true, &auth, Some(&limit)))
+        .collect();
+    let mut passed = 0;
+    for app in replicas.iter().cycle().take(9) {
+        let (status, body) = app.get(Some("hpk_alice"), IP).await;
+        if status == StatusCode::OK {
+            passed += 1;
+        } else {
+            assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+        }
+    }
+    assert_eq!(passed, 3, "three replicas, one allowance");
+    assert_eq!(
+        replicas[1].get(Some("hpk_bob"), IP).await.0,
+        StatusCode::OK,
+        "another caller has its own"
+    );
+
+    // The same limit kept by each replica lets three times as many through.
+    let own = json!({ "limit": 3, "per": "1h" });
+    let mut passed = 0;
+    for app in &[(); 3].map(|()| server(&store, true, &auth, Some(&own))) {
+        for _ in 0..4 {
+            passed += u32::from(app.get(Some("hpk_alice"), IP).await.0 == StatusCode::OK);
+        }
+    }
+    assert_eq!(passed, 9);
+}
+
+#[tokio::test]
+async fn without_a_database_each_replica_still_counts_alone() {
+    let store = memory().await;
+    let auth = json!({ "mode": "optional", "verify": "keys/verify@1" });
+    let limit = json!({ "limit": 1, "per": "1h", "shared": true });
+    let app = server(&store, false, &auth, Some(&limit));
+    assert_eq!(app.get(Some("hpk_alice"), IP).await.0, StatusCode::OK);
+    assert_eq!(
+        app.get(Some("hpk_alice"), IP).await.0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+}

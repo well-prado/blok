@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use super::SystemDeps;
 use crate::context::NodeContext;
-use crate::ports::NodeHandler;
+use crate::ports::{NodeHandler, SqlGateway};
 use crate::stdlib::contract as parse;
 use crate::stdlib_db::{
     INVALID, MAX_MS, bounded, cell, database, db_node, first_row, iso_ms, key, statement,
@@ -113,6 +113,35 @@ async fn check(input: &Value, ctx: &NodeContext, now: i64) -> Result<Value, Blok
     let length = bounded(input, "windowMs", (1, MAX_MS), None, ctx)?;
     let cost = bounded(input, "cost", (1, limit), Some(1), ctx)?;
     let sliding = input.get("mode").and_then(Value::as_str) != Some("fixed");
+    let db = database(ctx, ID)?;
+    let window = (limit, length, sliding);
+    let counted = count(db.as_ref(), &key, window, cost, now).await?;
+    Ok(json!({
+        "allowed": counted.allowed,
+        "remaining": counted.remaining,
+        "resetAt": iso_ms(counted.reset_at),
+        "retryAfterMs": counted.retry_after_ms,
+    }))
+}
+
+/// What one count found.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Counted {
+    pub allowed: bool,
+    pub remaining: i64,
+    pub reset_at: i64,
+    pub retry_after_ms: i64,
+}
+
+/// Counts `cost` calls of `key` in a window of `(limit, length in ms, sliding)`, unless they
+/// would pass the limit: a refused count writes nothing.
+pub(crate) async fn count(
+    db: &dyn SqlGateway,
+    key: &str,
+    (limit, length, sliding): (i64, i64, bool),
+    cost: i64,
+    now: i64,
+) -> Result<Counted, BlokError> {
     let start = now - now.rem_euclid(length);
     let w = Window {
         start,
@@ -133,7 +162,6 @@ async fn check(input: &Value, ctx: &NodeContext, now: i64) -> Result<Value, Blok
         json!(w.cap()),
     ];
     let counts = statement(COUNTS, vec![json!(key), json!(start), json!(previous)]);
-    let db = database(ctx, ID)?;
     let done = db.run(&[statement(HIT, params), counts]).await?;
     let allowed = first_row(&done, 0).is_some();
     let hits_in = |at: i64| {
@@ -144,12 +172,16 @@ async fn check(input: &Value, ctx: &NodeContext, now: i64) -> Result<Value, Blok
             .unwrap_or(0)
     };
     let (hits, before) = (hits_in(start), if sliding { hits_in(previous) } else { 0 });
-    Ok(json!({
-        "allowed": allowed,
-        "remaining": remaining(&w, now, hits, before),
-        "resetAt": iso_ms(start.saturating_add(length)),
-        "retryAfterMs": if allowed { 0 } else { retry_after(&w, now, hits, before) },
-    }))
+    Ok(Counted {
+        allowed,
+        remaining: remaining(&w, now, hits, before),
+        reset_at: start.saturating_add(length),
+        retry_after_ms: if allowed {
+            0
+        } else {
+            retry_after(&w, now, hits, before)
+        },
+    })
 }
 
 /// The most that would pass now.

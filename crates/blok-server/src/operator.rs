@@ -122,8 +122,8 @@ pub const ORIGIN_HEADER: &str = "x-blok-origin";
 /// The caller's address as Cloudflare saw it, sent on every request it forwards.
 pub const EDGE_CLIENT_HEADER: &str = "cf-connecting-ip";
 
-/// Middleware (`BLOK_ORIGIN_SECRET`): a request passes only with the edge's secret header, from
-/// the same machine, or to `/health`, `/ready` and `/metrics` (probes and the in-network scraper,
+/// Middleware (`BLOK_ORIGIN_SECRET`): a request passes only with the edge's secret header, sent by a
+/// process of the same machine (not through a proxy on it, such as BLOK's own edge), or to `/health`, `/ready` and `/metrics` (probes and the in-network scraper,
 /// which `/metrics` guards itself). The header is removed before the app sees it, so no workflow
 /// can read or log it. Anything else gets 403. While the secret is rotated the next one
 /// (`BLOK_ORIGIN_SECRET_NEXT`) passes too.
@@ -175,7 +175,12 @@ fn origin_exempt(path: &str) -> bool {
     matches!(path, "/health" | "/ready" | "/metrics")
 }
 
+/// A caller on this machine. A proxy on it is not one: it speaks for whoever called it, and says so
+/// in `X-Forwarded-For`.
 fn from_loopback(req: &Request) -> bool {
+    if req.headers().contains_key("x-forwarded-for") {
+        return false;
+    }
     req.extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .is_some_and(|ConnectInfo(addr)| addr.ip().is_loopback())

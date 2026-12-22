@@ -1,0 +1,48 @@
+[package]
+name = "blok-objects"
+description = "BLOK object storage: an S3-compatible subset over content-addressed blobs verified on every read, written to several replicas with a quorum, repaired and scrubbed (Ring 3, CLOUD-18, BLOK Cloud ADR 0049)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["server"]
+# The S3 API, the replica API and the store itself. Without it: only the model and the index port,
+# which is all `blok-store-sql` needs.
+server = [
+    "dep:axum", "dep:base64", "dep:blake3", "dep:crc", "dep:crc32fast", "dep:futures", "dep:md-5", "dep:nix",
+    "dep:percent-encoding", "dep:reqwest", "dep:ring", "dep:sha1", "dep:subtle", "dep:tokio", "dep:tracing",
+]
+
+[dependencies]
+blok-domain.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+axum = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
+# The hash of each block and of each blob's name: as strong as SHA-256, about four times faster.
+blake3 = { version = "1.8", optional = true }
+# CRC-32C and CRC-64/NVME, the checksums AWS SDKs send in trailers.
+crc = { version = "3.4", optional = true }
+crc32fast = { workspace = true, optional = true }
+futures = { workspace = true, optional = true }
+# An S3 ETag is the MD5 of the object.
+md-5 = { version = "0.11", optional = true }
+nix = { workspace = true, optional = true }
+percent-encoding = { version = "2.3", optional = true }
+reqwest = { workspace = true, features = ["stream"], optional = true }
+ring = { workspace = true, optional = true }
+sha1 = { version = "0.11", optional = true }
+subtle = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["fs", "net"], optional = true }
+tracing = { workspace = true, optional = true }
+bytes.workspace = true
+chrono.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

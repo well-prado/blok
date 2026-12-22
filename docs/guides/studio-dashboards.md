@@ -36,6 +36,8 @@ Grafana dashboard and datasources under `observability/grafana/`, as before; the
 `blok.json` (`observability.dashboardsBackend`). With `--backend blok` and the `stack` module, the
 Grafana files are written too, since the stack's Grafana needs them.
 
+What the app keeps, for how long and where: [Metrics, logs and alerts kept by the app](own-observability.md).
+
 ## The dashboard file
 
 `dashboards/<name>.json`, where `<name>` is letters, digits, `-` and `_`. Its schema is

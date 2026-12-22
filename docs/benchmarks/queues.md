@@ -124,7 +124,8 @@ What changed (CLOUD-5):
 `serve --workers` had one loop per queue that claimed one message at a time, and claimed again after
 every job even when the queue had just been empty. Now, on a queue with `deadLetter`, a claim takes
 as many messages as there are free slots, a claim that found the queue empty is repeated only at a
-wake-up or a poll, and during a backlog each slot claims its own next job.
+wake-up or a poll, and during a backlog each slot claims its own next job. Measured on 3.0.0-beta.12;
+beta.13 also saves a statement per run (BLOK-218), which these numbers do not include.
 
 **With Postgres across a network** this lifts a queue's ceiling, which was one claim per round trip
 whatever its `concurrency`. `serve` reached Postgres through a proxy that made `SELECT 1` take 2.6 ms; 4,000 messages,

@@ -22,15 +22,19 @@ What blokctl edge serves: its listeners, the apps it routes to by host, their ce
 | `certs[].cert` | string | yes | The PEM chain, leaf first (fullchain.pem), relative to the file that names it. |
 | `certs[].hosts` | array of string |  | The hostnames it is served for: the certificate's own DNS names when absent. |
 | `certs[].key` | string | yes | The PEM private key; readable by its owner only (0600). |
+| `challenges` | array of object |  | HTTP-01 answers for certificates something else is issuing (BLOK Cloud's control plane), given on the http listener before any route. Not together with acme, which answers its own. |
+| `challenges[].keyAuthorization` | string | yes | The answer: the token, a dot and the account key's thumbprint. |
+| `challenges[].token` | string | yes | The token the CA asks for. |
 | `drainTimeout` | string |  | How long a stopping edge (SIGTERM) lets requests in flight finish: 30s when absent. Pattern: `^\s*[0-9]+\s*(ms\|s\|m\|h\|d)\s*$`. |
 | `listen` | object |  | Where the edge listens (host:port each). Absent: https on 0.0.0.0:443 and http on 0.0.0.0:80. Listeners are shared with SO_REUSEPORT, so the next version of the edge starts on the same ports while this one drains. |
-| `listen.admin` | string |  | The operator status endpoint (GET /status): loopback, unless BLOK_EDGE_ADMIN_TOKEN is set (then a bearer token is required). |
-| `listen.http` | string |  | The plain listener: redirects to https (308) when there is an https listener, except /.well-known/acme-challenge/; proxies when there is none. |
+| `listen.admin` | string |  | The operator endpoint (GET /status, GET /load): unix:&lt;socket&gt; (relative to this file, opened by its owner only), or host:port on loopback, unless BLOK_EDGE_ADMIN_TOKEN is set (then a bearer token is required). |
+| `listen.http` | string |  | The plain listener: redirects to https (308) when there is an https listener, except /.well-known/acme-challenge/; proxies when there is none, and a route with redirectHttp false. |
 | `listen.https` | string |  | The TLS listener, certificates chosen by SNI. |
-| `routes` | array of object | yes | The apps the edge serves, each by its hostnames. |
+| `routes` | array of object | yes | The apps the edge serves, each by its hostnames. An empty list answers 421 to every host. |
 | `routes[].compress` | boolean |  | gzip or brotli by Accept-Encoding for text-like responses of 512 bytes or more, from the folder and from the upstreams (true when absent). Never one already encoded, text/event-stream, a 206 or Cache-Control: no-transform. |
 | `routes[].hosts` | array of string | yes | Hostnames routed to this app (exact names). |
 | `routes[].maxRequestBody` | integer |  | Largest request body in bytes: a larger one gets 413. |
+| `routes[].redirectHttp` | boolean |  | Whether the plain listener sends this app to https (true when absent). false proxies it, for a host that has no certificate yet. |
 | `routes[].static` | object |  | A folder whose files a GET or HEAD gets before the upstreams (a path naming no file goes upstream; with no upstream, 404). Hidden files are never served. |
 | `routes[].static.dir` | string | yes | The folder, relative to the file that names it. |
 | `routes[].upstreams` | array of string |  | The app's listeners as host:port, used in round robin; one that refuses connections is skipped for a while. |

@@ -78,6 +78,8 @@ pub struct FakeRuntime {
     pub instances: Mutex<HashMap<String, FakeInstance>>,
     pub events: Mutex<Vec<(Instant, String)>>,
     pub refuse: Mutex<Vec<u16>>,
+    /// The digests `save_image` has.
+    pub images: Mutex<Vec<String>>,
 }
 
 impl FakeRuntime {
@@ -170,7 +172,11 @@ impl Runtime for FakeRuntime {
     async fn build(&self, _dir: &Path, _image: &str) -> Result<String> {
         Ok(format!("sha256:{}", "a".repeat(64)))
     }
-    async fn save_image(&self, _digest: &str) -> Result<ImageStream> {
+    async fn save_image(&self, digest: &str) -> Result<ImageStream> {
+        if self.images.lock().unwrap().iter().any(|i| i == digest) {
+            let archive = format!("archive of {digest}").into_bytes();
+            return Ok(Box::new(std::io::Cursor::new(archive)));
+        }
         Err(AgentError::Runtime("fake".into()))
     }
 }
@@ -218,6 +224,8 @@ impl Control for FakeControl {
 #[derive(Debug, Default)]
 pub struct RecordingEdge {
     pub applied: Mutex<Vec<(Instant, EdgeConfig, Vec<EdgeCert>)>>,
+    /// Set when the edge restarted and lost its config, until the next `apply`.
+    pub restarted: std::sync::atomic::AtomicBool,
 }
 
 impl RecordingEdge {
@@ -233,7 +241,12 @@ impl RecordingEdge {
 
 #[async_trait]
 impl Edge for RecordingEdge {
+    async fn holds_config(&self) -> bool {
+        !self.restarted.load(std::sync::atomic::Ordering::SeqCst)
+    }
     async fn apply(&self, edge: &EdgeConfig, certs: &[EdgeCert]) -> Result<()> {
+        self.restarted
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         self.applied
             .lock()
             .unwrap()

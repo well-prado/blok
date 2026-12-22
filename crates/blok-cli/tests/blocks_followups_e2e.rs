@@ -659,6 +659,154 @@ async fn mail_tests_write_nothing_and_run_takes_the_body() {
     assert!(dir.join(format!(".blok/mail-outbox/{id}.eml")).is_file());
 }
 
+type Mails = std::sync::Arc<std::sync::Mutex<Vec<(Option<String>, Value)>>>;
+
+/// Resend as the block sees it: keeps each mail with its `Idempotency-Key`.
+async fn fake_resend() -> (String, Mails) {
+    let mails = Mails::default();
+    let seen = std::sync::Arc::clone(&mails);
+    let app = axum::Router::new().route(
+        "/emails",
+        axum::routing::post(
+            move |headers: axum::http::HeaderMap, axum::Json(mail): axum::Json<Value>| async move {
+                let key = headers
+                    .get("idempotency-key")
+                    .map(|k| k.to_str().unwrap().to_owned());
+                seen.lock().unwrap().push((key, mail));
+                axum::Json(serde_json::json!({ "id": "re_1" }))
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (url, mails)
+}
+
+/// CORE-31: the caller's own body, a text part, a reply address, and one key per step, so a run
+/// that sends again after a crash mails nobody twice.
+#[tokio::test]
+async fn mail_sends_the_callers_body_once_per_step() {
+    let (url, mails) = fake_resend().await;
+    let dir = app_with("mail-resend", &["@blok/mail", "--db", "resend"]).await;
+    let base = format!("baseUrl={url}/");
+    let connection = ["connection", "add", "resend", "--name", "mail"];
+    let fields = ["--field", "apiKey=re_test", "--field", base.as_str()];
+    cli(&dir, &[&connection[..], &fields[..]].concat())
+        .await
+        .unwrap();
+    cli(&dir, &["check"]).await.unwrap();
+
+    let input = r#"{"to":"ana@example.com","template":"receipt","subject":"Oi","html":"<b>Pago</b>","text":"Pago","replyTo":"loja@example.com"}"#;
+    let out = cli(
+        &dir,
+        &[
+            "run",
+            "workflows/mail/send@1",
+            "--input",
+            input,
+            "--run-id",
+            "run-7",
+        ],
+    )
+    .await
+    .unwrap();
+    assert!(out.contains("re_1"), "{out}");
+    let mails = mails.lock().unwrap().clone();
+    let (key, mail) = &mails[0];
+    assert_eq!(key.as_deref(), Some("run-7:mail"));
+    assert_eq!(mail["html"], "<b>Pago</b>");
+    assert_eq!(mail["text"], "Pago");
+    assert_eq!(mail["reply_to"], "loja@example.com");
+}
+
+type Letters = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
+/// An SMTP server on loopback: keeps every line it is sent, and says yes.
+async fn fake_smtp() -> (u16, Letters) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let letters = Letters::default();
+    let seen = std::sync::Arc::clone(&letters);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            let (read, mut write) = socket.into_split();
+            write.write_all(b"220 fake\r\n").await.unwrap();
+            let mut lines = BufReader::new(read).lines();
+            let mut body = false;
+            while let Ok(Some(line)) = lines.next_line().await {
+                let reply: &[u8] = match line.as_str() {
+                    "." => b"250 taken\r\n",
+                    _ if body => b"",
+                    "DATA" => b"354 go on\r\n",
+                    l if l.starts_with("EHLO") => b"250-fake\r\n250 AUTH PLAIN\r\n",
+                    l if l.starts_with("AUTH") => b"235 ok\r\n",
+                    _ => b"250 ok\r\n",
+                };
+                body = line == "DATA" || (body && line != ".");
+                seen.lock().unwrap().push(line);
+                if write.write_all(reply).await.is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    (port, letters)
+}
+
+/// BLOK-220: the `smtp` adapter sends through the connection's server, under `serve` too, and says
+/// so when the connection names none; the `resend` adapter does not eject the SMTP client.
+#[tokio::test]
+async fn mail_sends_over_smtp() {
+    const CLIENT: &str = "nodes/v1/mail/send/smtp.mjs";
+    let resend = app_with("mail-no-smtp", &["@blok/mail", "--db", "resend"]).await;
+    assert!(!resend.join(CLIENT).exists());
+
+    let (port, letters) = fake_smtp().await;
+    let dir = app_with("mail-smtp", &["@blok/mail", "--db", "smtp"]).await;
+    assert!(dir.join(CLIENT).is_file());
+    let port = format!("port={port}");
+    let connection = ["connection", "add", "smtp", "--name", "mail"];
+    let fields = [
+        "--field",
+        "host=127.0.0.1",
+        "--field",
+        port.as_str(),
+        "--field",
+        "user=ana",
+        "--field",
+        "password=s3cret",
+        "--field",
+        "from=Loja <no-reply@loja.com>",
+    ];
+    cli(&dir, &[&connection[..], &fields[..]].concat())
+        .await
+        .unwrap();
+    let checked = cli(&dir, &["check"]).await.unwrap();
+    assert!(!checked.contains("smtp.mjs"), "{checked}");
+    cli(&dir, &["test", "mail/send-template@1"]).await.unwrap();
+
+    let input =
+        r#"{"to":"ana@example.com","template":"receipt","subject":"Pago","text":"Recebemos."}"#;
+    let out = cli(&dir, &["run", "workflows/mail/send@1", "--input", input])
+        .await
+        .unwrap();
+    assert!(out.contains("@loja.com>"), "{out}");
+    let sent = letters.lock().unwrap().clone();
+    let has = |line: &str| sent.iter().any(|l| l == line);
+    assert!(has("MAIL FROM:<no-reply@loja.com>"), "{sent:?}");
+    assert!(has("RCPT TO:<ana@example.com>"), "{sent:?}");
+    assert!(has("Subject: Pago") && has("UmVjZWJlbW9zLg=="), "{sent:?}");
+    assert!(!dir.join(".blok/mail-outbox").exists());
+
+    let two = r#"{"to":"ana@example.com, bia@example.com","template":"receipt","subject":"Pago"}"#;
+    let refused = cli(&dir, &["run", "workflows/mail/send@1", "--input", two]).await;
+    assert!(format!("{refused:?}").contains("not one email address"));
+}
+
 /// Adds the `oidc` connection with `fields` and serves the app as `blokctl dev` does.
 async fn oidc_dev_app(dir: &Path, fields: &[String]) -> axum::Router {
     let mut args = vec!["connection", "add", "oidc", "--name", "oidc"];

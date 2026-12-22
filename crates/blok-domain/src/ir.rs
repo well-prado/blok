@@ -109,6 +109,9 @@ pub enum SignatureScheme {
     Stripe,
     Github,
     Hmac,
+    /// The sender puts the shared secret itself in `header` (Asaas, and most Brazilian PSPs): it is
+    /// compared in constant time and signs nothing, so the run still reads the event again at its source.
+    Token,
     /// Another BLOK app's `@blok/webhooks` delivery: `x-blok-signature: t=<ts>,v1=<hex>`, an
     /// HMAC-SHA256 of `<ts>.<body>` (Stripe's format under BLOK's header), keyed by `x-blok-delivery`.
     Blok,

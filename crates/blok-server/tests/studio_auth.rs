@@ -416,3 +416,29 @@ async fn otlp_ingest_needs_its_token_or_an_operator_and_takes_json_only() {
     let kept = store.external_spans(trace, 10).await.unwrap();
     assert_eq!(kept.len(), 1, "the same span sent again is kept once");
 }
+
+/// BLOK's edge on the same machine (`blok.json` `"edge"`) forwards from loopback: that is not a
+/// local caller, or the edge would open the lock to everyone.
+#[tokio::test]
+async fn a_proxy_on_the_same_machine_does_not_open_the_origin_lock() {
+    let app = app_behind_an_edge(Some("edge-secret"), None);
+    let local = std::net::SocketAddr::from(([127, 0, 0, 1], 40000));
+    for (forwarded, secret, expected) in [
+        (None, None, StatusCode::OK),
+        (Some("203.0.113.9"), None, StatusCode::FORBIDDEN),
+        (Some("127.0.0.1"), None, StatusCode::FORBIDDEN),
+        (Some("203.0.113.9"), Some("edge-secret"), StatusCode::OK),
+    ] {
+        let mut req = Request::builder()
+            .uri("/openapi.json")
+            .extension(axum::extract::ConnectInfo(local));
+        if let Some(chain) = forwarded {
+            req = req.header("x-forwarded-for", chain);
+        }
+        if let Some(secret) = secret {
+            req = req.header(blok_server::operator::ORIGIN_HEADER, secret);
+        }
+        let res = app.clone().oneshot(req.body(Body::empty()).unwrap()).await;
+        assert_eq!(res.unwrap().status(), expected, "{forwarded:?} {secret:?}");
+    }
+}

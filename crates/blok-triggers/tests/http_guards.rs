@@ -572,6 +572,143 @@ async fn a_key_answered_retrying_gets_the_run_result_once_it_completes() {
     assert_eq!(charge.calls(), 2, "one failed attempt, one charge");
 }
 
+/// CORE-3: `ttl` counts from the run's end. A run open longer than it kept its key, so the retry of
+/// a client that waited is not a second charge.
+#[tokio::test]
+async fn an_open_run_holds_its_key_past_the_ttl() {
+    let store = Arc::new(SqlStore::in_memory_sqlite().await.unwrap());
+    let clock = Arc::new(Shifted::default());
+    let charge = Charge::new(false);
+    let (app, _engine) = served(
+        &store,
+        Arc::clone(&store) as Arc<dyn IdempotencyKeys>,
+        Arc::new(Flaky(Arc::clone(&charge))),
+        &required(),
+        Arc::clone(&clock) as Arc<dyn Clock>,
+    );
+    let alice = key_as("k-long", "Bearer alice");
+    let body = json!({ "amount": 8 });
+    let (status, _, first) = send(&app, &alice, &body).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{first}");
+    clock.0.store(3 * 60 * 60 * 1_000, Ordering::SeqCst);
+    let (status, headers, again) = send(&app, &alice, &body).await;
+    assert_eq!((status, &again), (StatusCode::ACCEPTED, &first));
+    assert_eq!(headers[REPLAYED_HEADER], "true");
+    assert_eq!(charge.calls(), 1, "still the one run");
+}
+
+/// CORE-27: an answer that means "try again" does not hold the key.
+#[tokio::test]
+async fn an_error_in_retry_on_frees_the_key() {
+    let store = Arc::new(SqlStore::in_memory_sqlite().await.unwrap());
+    let charge = Charge::new(false);
+    let guards = json!({ "idempotency": { "required": true, "retryOn": ["card_declined"] } });
+    let app = plain(&store, &charge, &guards);
+    let alice = key_as("k-again", "Bearer alice");
+    let minus = json!({ "amount": -1 });
+    for calls in 1..=2 {
+        let (status, headers, _) = send(&app, &alice, &minus).await;
+        assert_eq!(status, StatusCode::PAYMENT_REQUIRED);
+        assert!(headers.get(REPLAYED_HEADER).is_none());
+        assert_eq!(charge.calls(), calls);
+    }
+    let ok = key_as("k-kept", "Bearer alice");
+    let one = json!({ "amount": 1 });
+    let (_, _, first) = send(&app, &ok, &one).await;
+    let (_, headers, again) = send(&app, &ok, &one).await;
+    assert_eq!(
+        (&again, &headers[REPLAYED_HEADER]),
+        (&first, &"true".parse().unwrap())
+    );
+}
+
+/// CORE-50: a session the app opens itself (`sid`) scopes an anonymous caller's keys.
+#[tokio::test]
+async fn an_anonymous_callers_keys_are_scoped_by_the_session_cookie() {
+    let store = Arc::new(SqlStore::in_memory_sqlite().await.unwrap());
+    let charge = Charge::new(false);
+    let guards = json!({ "idempotency": { "required": true, "cookie": "sid" } });
+    let app = plain(&store, &charge, &guards);
+    let one = json!({ "amount": 1 });
+    let key = ("idempotency-key", "k-c");
+    let ana = [key, ("cookie", "theme=dark; sid=ana")];
+    let (_, _, first) = send(&app, &ana, &one).await;
+    let (_, headers, again) = send(&app, &ana, &one).await;
+    assert_eq!(again, first);
+    assert_eq!(headers[REPLAYED_HEADER], "true");
+    for other in [vec![key, ("cookie", "sid=bia")], vec![key]] {
+        let (status, headers, body) = send(&app, &other, &one).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(headers.get(REPLAYED_HEADER).is_none(), "{body}");
+        assert_ne!(body, first);
+    }
+    // A caller BLOK signed in keeps the scope of its subject, whatever cookie it sends.
+    let signed = [
+        key,
+        ("authorization", "Bearer alice"),
+        ("cookie", "sid=ana"),
+    ];
+    let (_, headers, _) = send(&app, &signed, &one).await;
+    assert!(headers.get(REPLAYED_HEADER).is_none());
+    let moved = [key, ("authorization", "Bearer alice"), ("cookie", "sid=x")];
+    let (_, headers, _) = send(&app, &moved, &one).await;
+    assert_eq!(headers[REPLAYED_HEADER], "true");
+    assert_eq!(charge.calls(), 4);
+}
+
+/// A sender that puts the secret itself in a header, through a
+/// rotation; what the guards refuse is counted by route.
+#[tokio::test]
+async fn a_token_webhook_takes_both_secrets_of_a_rotation() {
+    let store = Arc::new(SqlStore::in_memory_sqlite().await.unwrap());
+    let charge = Charge::new(false);
+    let token =
+        json!({ "scheme": "token", "secret": "ASAAS_TOKEN", "header": "asaas-access-token" });
+    let mut wf = pay_workflow(&json!({ "signature": token }));
+    wf.trigger.as_mut().unwrap().http.as_mut().unwrap().path = "/hooks/asaas".to_owned();
+    let (engine, _) = EngineBuilder::new()
+        .node(Arc::clone(&charge) as Arc<dyn NodeHandler>)
+        .workflow(PAY, wf.clone())
+        .journal(Arc::clone(&store) as Arc<dyn RunJournal>)
+        .build()
+        .unwrap();
+    let engine = Arc::new(engine);
+    let env = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    };
+    let post = |app: Router, given: Option<&'static str>| async move {
+        let mut req = Request::post("/hooks/asaas").header("content-type", "application/json");
+        if let Some(given) = given {
+            req = req.header("asaas-access-token", given);
+        }
+        let req = req.body(Body::from(r#"{"amount":1}"#)).unwrap();
+        app.oneshot(req).await.unwrap().status()
+    };
+    let rotating = env(&[("ASAAS_TOKEN", "new"), ("ASAAS_TOKEN_PREVIOUS", "old")]);
+    let binding = http_binding(PAY, &wf, &rotating).unwrap().unwrap();
+    assert!(!format!("{binding:?}").contains("\"old\""), "{binding:?}");
+    let config = AxumHttpConfig::default;
+    let app = build_http_router(vec![binding], &engine, &config());
+    assert_eq!(post(app.clone(), Some("new")).await, StatusCode::OK);
+    assert_eq!(post(app.clone(), Some("old")).await, StatusCode::OK);
+    assert_eq!(
+        post(app.clone(), Some("bad")).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(post(app, None).await, StatusCode::UNAUTHORIZED);
+    let done = env(&[("ASAAS_TOKEN", "new")]);
+    let binding = http_binding(PAY, &wf, &done).unwrap().unwrap();
+    let app = build_http_router(vec![binding], &engine, &config());
+    assert_eq!(post(app, Some("old")).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(charge.calls(), 2);
+    let counted = blok_http::guard_metrics::guard_counts();
+    let refused = ("POST /hooks/asaas".to_owned(), "invalid_signature", 3);
+    assert!(counted.contains(&refused), "{counted:?}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_replicas_on_postgres_run_a_key_once() {
     let Ok(dsn) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
@@ -722,6 +859,7 @@ async fn bench_cost_per_request() {
         limit: u32::MAX,
         per: "1s".to_owned(),
         by: RateLimitBy::Ip,
+        shared: false,
     })
     .unwrap();
     let callers: Vec<String> = (0..1_000)

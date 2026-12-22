@@ -8,12 +8,14 @@ use std::process::Stdio;
 
 use async_trait::async_trait;
 use blok_cloud_core::types::InstanceSpec;
+use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
 
 use super::{ImageStream, Runtime, Stats};
 use crate::control::LogLine;
 use blok_cloud_core::render::quadlet;
 
+use crate::peer::PeerImages;
 use crate::render::{render_err, shell_line, unit_name};
 use crate::{AgentError, Result, check_id};
 
@@ -21,6 +23,7 @@ use crate::{AgentError, Result, check_id};
 #[derive(Debug, Clone)]
 pub struct PodmanRuntime {
     unit_dir: PathBuf,
+    peers: Option<PeerImages>,
 }
 
 impl Default for PodmanRuntime {
@@ -33,7 +36,40 @@ impl PodmanRuntime {
     pub fn new(unit_dir: impl Into<PathBuf>) -> Self {
         Self {
             unit_dir: unit_dir.into(),
+            peers: None,
         }
+    }
+
+    /// Asks the mesh's other hosts for an image this one lacks, before a registry.
+    #[must_use]
+    pub fn with_peers(mut self, peers: PeerImages) -> Self {
+        self.peers = Some(peers);
+        self
+    }
+
+    /// What Podman calls `image` here once it has it: the reference itself, or the image's ID when
+    /// a builder host made it (`apps/shop@sha256:<id>`: no registry gave it a manifest digest).
+    async fn ensure_image(&self, image: &str) -> Result<String> {
+        if let Some(name) = local_name(image).await {
+            return Ok(name);
+        }
+        if let (Some(peers), Some(id)) = (&self.peers, digest_of(image)) {
+            match peers.fetch(id).await {
+                Ok(Some(stream)) => load_image(stream).await?,
+                Ok(None) => {}
+                Err(e) => crate::note(&format!("{image} from a peer: {e}")),
+            }
+            if exists(id).await {
+                return Ok(id.to_owned());
+            }
+        }
+        if !names_registry(image) {
+            return Err(AgentError::Runtime(format!(
+                "{image} was built on another host and no mesh peer gave it"
+            )));
+        }
+        run(&["podman", "pull", "--quiet", image]).await?;
+        Ok(image.to_owned())
     }
 
     fn unit_file(&self, instance: &str) -> PathBuf {
@@ -70,6 +106,56 @@ pub(crate) async fn run(args: &[&str]) -> Result<String> {
         out.status,
         tail.trim()
     )))
+}
+
+/// Whether the reference starts with a registry's host; an image a builder host made
+/// (`apps/shop@sha256:<id>`) does not, so there is nowhere to pull it from.
+fn names_registry(image: &str) -> bool {
+    image
+        .split_once('/')
+        .is_some_and(|(host, _)| host.contains(['.', ':']) || host == "localhost")
+}
+
+async fn exists(image: &str) -> bool {
+    run(&["podman", "image", "exists", image]).await.is_ok()
+}
+
+/// `repo@sha256:<hex>` → `sha256:<hex>`.
+fn digest_of(image: &str) -> Option<&str> {
+    let (_, digest) = image.rsplit_once('@')?;
+    crate::peer::valid_digest(digest).then_some(digest)
+}
+
+async fn local_name(image: &str) -> Option<String> {
+    if exists(image).await {
+        return Some(image.to_owned());
+    }
+    let id = digest_of(image)?;
+    exists(id).await.then(|| id.to_owned())
+}
+
+/// `podman load` of a peer's archive.
+async fn load_image(mut stream: ImageStream) -> Result<()> {
+    let failed = |e: std::io::Error| AgentError::Runtime(format!("podman load: {e}"));
+    let mut child = Command::new("podman")
+        .args(["load", "--quiet"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(failed)?;
+    if let Some(mut stdin) = child.stdin.take() {
+        tokio::io::copy(&mut stream, &mut stdin)
+            .await
+            .map_err(failed)?;
+        stdin.shutdown().await.map_err(failed)?;
+    }
+    let status = child.wait().await.map_err(failed)?;
+    if status.success() {
+        return Ok(());
+    }
+    Err(AgentError::Runtime(format!("podman load {status}")))
 }
 
 /// `12.5%` → 12.5.
@@ -130,13 +216,11 @@ impl Runtime for PodmanRuntime {
         let env = env_file
             .map(|p| p.to_string_lossy().into_owned())
             .ok_or_else(|| AgentError::Invalid("a Podman instance needs its env file".into()))?;
+        let spec = &InstanceSpec {
+            image: self.ensure_image(&spec.image).await?,
+            ..spec.clone()
+        };
         let unit = quadlet(spec, &env).map_err(render_err)?;
-        if run(&["podman", "image", "exists", &spec.image])
-            .await
-            .is_err()
-        {
-            run(&["podman", "pull", "--quiet", &spec.image]).await?;
-        }
         let path = self.unit_file(&spec.id);
         // The same unit, active: nothing to do (an agent restart must not restart instances).
         if std::fs::read_to_string(&path).is_ok_and(|old| old == unit)
@@ -276,6 +360,22 @@ mod tests {
         assert_eq!(s.mem_mb, 180);
         assert!(parse_stats_line("other|1%|1MB / 2MB").is_none());
         assert_eq!(parse_mem_mb("1.5GB / 4GB"), 1500);
+    }
+
+    #[test]
+    fn reads_the_digest_of_a_reference() {
+        let id = format!("sha256:{}", "a".repeat(64));
+        assert_eq!(digest_of(&format!("apps/shop@{id}")), Some(id.as_str()));
+        assert_eq!(digest_of("apps/shop:rel_1"), None);
+        assert_eq!(digest_of("apps/shop@sha256:short"), None);
+    }
+
+    #[test]
+    fn only_an_image_of_a_registry_is_pulled() {
+        assert!(names_registry("registry.example/apps/shop@sha256:4f"));
+        assert!(names_registry("localhost:5000/shop:1"));
+        assert!(!names_registry("apps/shop@sha256:4f"));
+        assert!(!names_registry("shop:1"));
     }
 
     #[test]

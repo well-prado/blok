@@ -65,6 +65,7 @@ fn parses_the_subset() {
         "irate(c[1m]) + idelta(g[1m]) + delta(g[1m]) + increase(c[1m])",
         "1e3 + 0x10 + Inf - NaN",
         "up # a comment",
+        "a > 1 and on(job) b or c unless d",
     ] {
         parse(q).unwrap_or_else(|e| panic!("{q}: {e}"));
     }
@@ -78,10 +79,8 @@ fn refuses_what_it_cannot_answer_exactly() {
         "stddev(up)",
         "label_replace(up, \"a\", \"b\", \"c\", \"d\")",
         "abs(up)",
-        "up and up",
-        "up or up",
-        "up unless up",
         "up ^ 2",
+        "up atan2 up",
         "rate(c[5m:1m])",
         "max_over_time(rate(c[5m])[1h:])",
         "(up)[1h:5m]",
@@ -108,6 +107,8 @@ fn refuses_invalid_queries() {
         "rate(up)",
         "up[5m] + 1",
         "1 > 2",
+        "up and 1",
+        "up and bool up",
         "up + bool 1",
         "1 + on(a) up",
         r#"{job=""}"#,

@@ -21,7 +21,7 @@ pub use cron::{CronJob, CronScheduler, CronTickOutcome};
 pub use http_axum::{AxumHttpConfig, build_http_router, openapi_router};
 pub use local_worker::{
     LocalScriptNodeHandler, LocalWorkerKind, LocalWorkerPool, PersistentLocalWorker, Reload,
-    WorkerLaunch, discover_local_handler,
+    WorkerLaunch, WorkerOutputSink, discover_local_handler, set_worker_output_sink,
 };
 pub use mcp::{McpConfig, McpServer, McpToolDef, mcp_axum_router};
 pub use polyglot::{

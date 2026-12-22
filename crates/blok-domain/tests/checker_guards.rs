@@ -205,6 +205,38 @@ fn a_field_of_a_nullable_object_may_be_null() {
     assert_eq!(read(Some("${c.customer.id} != null")), Vec::<String>::new());
 }
 
+/// CORE-28: one branch runs, so two of them may name a step alike, and each reads its own.
+#[test]
+fn exclusive_branches_may_use_the_same_step_names() {
+    let same = json!([give(), { "conditions": [
+        { "if": "${g.n} == 1", "steps": [
+            { "name": "s", "node": "t/give@1", "if": "${g.n} == 5", "inputs": {} },
+            { "name": "r", "node": "t/take@1", "if": "${s.n} != null", "inputs": { "id": "x" } }
+        ] },
+        { "if": "${g.n} == 2", "steps": [
+            { "name": "s", "node": "t/nest@1", "inputs": {} },
+            { "name": "r", "node": "t/take@1", "inputs": { "id": "x${s.customer}" } }
+        ] },
+        { "else": [{ "name": "s", "node": "t/give@1", "inputs": {} }] }
+    ] }]);
+    assert_eq!(problems(&same), Vec::<String>::new());
+
+    // Not with a step outside the branches, before or after, nor twice in one branch.
+    let branch = |steps: Value| json!({ "conditions": [{ "if": "${g.n} == 1", "steps": steps }] });
+    let named = |name: &str| json!({ "name": name, "node": "t/give@1", "inputs": {} });
+    for steps in [
+        json!([give(), branch(json!([named("g")]))]),
+        json!([give(), branch(json!([named("s")])), named("s")]),
+        json!([give(), branch(json!([named("s"), named("s")]))]),
+    ] {
+        let found = problems(&steps);
+        assert!(
+            found.iter().any(|p| p.contains("Two steps are named")),
+            "{found:?}"
+        );
+    }
+}
+
 #[test]
 fn an_http_path_starts_with_a_slash() {
     let wf: Workflow = serde_json::from_value(json!({

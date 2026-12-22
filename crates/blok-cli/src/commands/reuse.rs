@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use blok_domain::{BlokError, Branch, Entry, ErrorCategory, NodeContract};
+use blok_domain::{BlokError, Branch, DB_READ, DB_TOUCH, Entry, ErrorCategory, NodeContract};
 use blok_registry::{BlokLockfile, builtin_block_catalog};
 use serde::Serialize;
 use serde_json::Value;
@@ -618,7 +618,7 @@ fn only_db(contract: &NodeContract) -> bool {
         && contract
             .effects
             .iter()
-            .all(|e| e == "db" || e == blok_domain::contract::DB_READ)
+            .all(|e| ["db", DB_READ, DB_TOUCH].contains(&e.as_str()))
 }
 
 /// A short handler with no effects, connections, SQL, HTTP or loops: likely a reshape.

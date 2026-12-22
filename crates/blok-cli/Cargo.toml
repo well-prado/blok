@@ -22,7 +22,9 @@ blok-alerting.workspace = true
 blok-domain.workspace = true
 blok-engine.workspace = true
 blok-http.workspace = true
+blok-logs.workspace = true
 blok-lower = { workspace = true, features = ["ts"] }
+blok-promql.workspace = true
 blok-registry.workspace = true
 blok-router.workspace = true
 blok-runtime-grpc.workspace = true
@@ -31,10 +33,12 @@ blok-server.workspace = true
 blok-store-memory.workspace = true
 blok-store-sql.workspace = true
 blok-triggers.workspace = true
+blok-tsdb.workspace = true
 async-trait.workspace = true
 axum.workspace = true
 clap.workspace = true
 flate2.workspace = true
+futures.workspace = true
 notify.workspace = true
 reqwest.workspace = true
 ring.workspace = true
@@ -48,11 +52,20 @@ chrono.workspace = true
 tokio.workspace = true
 tower.workspace = true
 
-# The host agent runs Podman, WireGuard and nftables: it builds for Unix only.
+# The host agent runs Podman, WireGuard and nftables, and the object storage locks and measures its
+# folders with Unix calls: they build for Unix only.
 [target."cfg(unix)".dependencies]
 blok-agent.workspace = true
+blok-objects = { workspace = true, features = ["server"] }
+# The edge's admin endpoint on a Unix socket, which axum 0.7 does not serve.
+hyper.workspace = true
+hyper-util.workspace = true
 
 [dev-dependencies]
+# The S3 tests (CLOUD-18): ETags, checksum trailers, folders of replicas.
+crc32fast.workspace = true
+md-5 = "0.11"
+tempfile = "3"
 # The edge tests (P1-7) talk TLS and HTTP to it as a client would.
 bytes.workspace = true
 http-body-util = "0.1.5"

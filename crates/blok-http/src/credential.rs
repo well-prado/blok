@@ -1,0 +1,66 @@
+//! `auth.verify` (CORE-48, CORE-49): the app's own credential check. A Bearer token the host's
+//! sign-in does not know goes to a node of the app before the run; what it returns is the
+//! principal, so `rateLimit` and `idempotency` count by it, and a refused one starts no run.
+
+use blok_domain::{AuthPolicy, BlokError, ErrorCategory, Principal};
+use blok_engine::Engine;
+use serde_json::json;
+
+use crate::handler::{HttpRequest, bearer_token};
+
+/// Why a request with a credential has no principal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialError {
+    /// The node refused it with an error it declares: 401, in `optional` mode too.
+    Refused,
+    /// The node could not tell (a crash, a timeout, a database that does not answer): 503.
+    Unavailable,
+}
+
+/// The principal of the request's Bearer token by the policy's `verify` node: `None` without
+/// `verify` or without a token (an anonymous caller).
+pub async fn verify_credential(
+    policy: &AuthPolicy,
+    engine: &Engine,
+    request: &HttpRequest,
+) -> Result<Option<Principal>, CredentialError> {
+    let (Some(node), Some(credential)) = (&policy.verify, bearer_token(request)) else {
+        return Ok(None);
+    };
+    if credential.is_empty() {
+        return Err(CredentialError::Refused);
+    }
+    let output = match engine
+        .call_guard(node, json!({ "credential": credential }))
+        .await
+    {
+        Ok(output) => output,
+        Err(err) if refuses(&err) => return Err(CredentialError::Refused),
+        Err(err) => {
+            let log = engine.logger();
+            log.error(&format!("auth.verify {node} failed: {}", err.code));
+            return Err(CredentialError::Unavailable);
+        }
+    };
+    match serde_json::from_value::<Principal>(output) {
+        Ok(principal) if !principal.subject.is_empty() => Ok(Some(principal)),
+        _ => {
+            let log = engine.logger();
+            log.error(&format!("auth.verify {node} returned no subject"));
+            Err(CredentialError::Unavailable)
+        }
+    }
+}
+
+/// An error about the credential, not about the check itself.
+const fn refuses(err: &BlokError) -> bool {
+    !err.retryable
+        && matches!(
+            err.category,
+            ErrorCategory::Data
+                | ErrorCategory::Validation
+                | ErrorCategory::Permission
+                | ErrorCategory::NotFound
+                | ErrorCategory::Conflict
+        )
+}

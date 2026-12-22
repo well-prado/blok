@@ -20,8 +20,9 @@ use blok_registry::{BlokLockfile, PackageKind, safe_rel_path, verify_sri};
 use blok_runtime_grpc::GrpcSidecarPlugin;
 use blok_runtime_wasm::{WasiNodeHandler, WasmHost, WasmHostConfig};
 use blok_triggers::{
-    LocalScriptNodeHandler, LocalWorkerPool, PolyHandler, PolyLang, PolyglotHost,
-    PolyglotNodeHandler, PolyglotWorkers, discover_local_handler, discover_poly_handler,
+    LocalScriptNodeHandler, LocalWorkerKind, LocalWorkerPool, PolyHandler, PolyLang, PolyglotHost,
+    PolyglotNodeHandler, PolyglotWorkers, WorkerLaunch, discover_local_handler,
+    discover_poly_handler,
 };
 use serde_json::{Value, json};
 
@@ -58,6 +59,27 @@ pub(crate) struct SharedWorkers {
     pub mode: Option<&'static str>,
 }
 
+impl SharedWorkers {
+    /// How `kind`'s workers start here: in the VM under `dev --vm`, with `BLOK_MODE` when set.
+    fn launch(&self, kind: LocalWorkerKind) -> WorkerLaunch {
+        let launch = match &self.vm {
+            Some(vm) => vm.wrap(kind, kind.launch()),
+            None => kind.launch(),
+        };
+        match self.mode {
+            Some(mode) => launch.with_env("BLOK_MODE", mode),
+            None => launch,
+        }
+    }
+}
+
+/// The builder with the local nodes on it, the polyglot workers and the interpreters' launches.
+type LocalNodes = (
+    EngineBuilder,
+    Option<Arc<PolyglotWorkers>>,
+    Vec<Arc<WorkerLaunch>>,
+);
+
 /// Assembled project engine, workflows, contracts, and inferred shapes shared by `run`, `dev`, and `serve`.
 pub(crate) struct AssembledProjectEngine {
     pub engine: Engine,
@@ -69,6 +91,8 @@ pub(crate) struct AssembledProjectEngine {
     pub workflow_reader: WorkflowReader,
     /// Lazily built polyglot workers, if the project has any non-JS/Python handlers.
     pub polyglot: Option<Arc<PolyglotWorkers>>,
+    /// The Node.js, Bun and Python workers its handlers run on, one launch per runtime.
+    pub interpreters: Vec<Arc<WorkerLaunch>>,
 }
 
 /// Shared DRY builder uniting S10 secrets, SRI-verified WASI 0.2 nodes, gRPC sidecars (all 10 Blok 2
@@ -195,6 +219,7 @@ pub(crate) async fn assemble_engine(
         .templates(loaded.templates.clone())
         .http(Arc::new(outbound.client(&services)))
         .services(services)
+        .budgets(project.budgets.clone())
         .external_sql(Arc::new(blok_store_sql::ExternalDatabases::default()));
     let mut registered_ids = register_locked_wasi_nodes(project_dir, &mut builder)?;
     let grpc_contracts =
@@ -206,7 +231,7 @@ pub(crate) async fn assemble_engine(
         }
     }
     let prefer_bun = project.runtimes.enabled.contains_key(RUNTIME_BUN);
-    let (mut builder, polyglot) = register_local_nodes(
+    let (mut builder, polyglot, interpreters) = register_local_nodes(
         project_dir,
         builder,
         loaded.contracts,
@@ -235,6 +260,7 @@ pub(crate) async fn assemble_engine(
         workflow_files: loaded.workflow_files,
         workflow_reader: loaded.workflow_reader,
         polyglot,
+        interpreters,
     })
 }
 
@@ -248,8 +274,9 @@ fn register_local_nodes(
     registered_ids: &BTreeSet<String>,
     prefer_bun: bool,
     workers: &SharedWorkers,
-) -> (EngineBuilder, Option<Arc<PolyglotWorkers>>) {
+) -> LocalNodes {
     let mut polyglot = Vec::new();
+    let mut launches: BTreeMap<String, Arc<WorkerLaunch>> = BTreeMap::new();
     let rows = crate::commands::query_types::query_rows(project_dir);
     for (id, contract) in contracts {
         if registered_ids.contains(&id) {
@@ -259,16 +286,12 @@ fn register_local_nodes(
         if let Some((kind, handler_path)) =
             contract_path.and_then(|p| discover_local_handler(p, prefer_bun))
         {
-            let mut launch = match &workers.vm {
-                Some(vm) => vm.wrap(kind, kind.launch()),
-                None => kind.launch(),
-            };
-            if let Some(mode) = workers.mode {
-                launch = launch.with_env("BLOK_MODE", mode);
-            }
+            let launch = launches
+                .entry(kind.runtime_id().to_owned())
+                .or_insert_with(|| Arc::new(workers.launch(kind)));
             builder = builder.node(Arc::new(LocalScriptNodeHandler::new(
                 contract,
-                Arc::new(launch),
+                Arc::clone(launch),
                 handler_path,
                 Arc::clone(&workers.pool),
             )));
@@ -290,7 +313,8 @@ fn register_local_nodes(
             builder = builder.node(Arc::new(ContractStubNode(contract)));
         }
     }
-    register_polyglot_nodes(project_dir, builder, polyglot, workers)
+    let (builder, polyglot) = register_polyglot_nodes(project_dir, builder, polyglot, workers);
+    (builder, polyglot, launches.into_values().collect())
 }
 
 /// Registers every polyglot handler on its language's lazily built persistent worker. With the
@@ -483,13 +507,21 @@ pub async fn cmd_run(
     target_id: &str,
     input_json: &str,
     run_id: Option<String>,
+    db: Option<&str>,
     probe: &dyn HostBinaryProbe,
 ) -> Result<String, BlokError> {
     let project = BlokProjectConfig::load(project_dir)?;
     RuntimeManager::with_builtin_catalog().assert_project_ready(&project.runtimes, probe)?;
 
-    let (dsn, _) = crate::commands::dev::resolve_db_dsn(project_dir, None)?;
-    let database = Arc::new(blok_store_sql::SqlStore::connect(&dsn).await?);
+    let served = match db {
+        Some(given) => Some(given.to_owned()),
+        None => std::env::var("DATABASE_URL")
+            .ok()
+            .filter(|url| !url.trim().is_empty()),
+    };
+    let (dsn, _) = crate::commands::dev::resolve_db_dsn(project_dir, served.as_deref())?;
+    let store = blok_store_sql::SqlStore::connect(&dsn).await?;
+    let database = Arc::new(crate::journal_key::sealed(store).await?);
     // Like `dev`/`serve`: the app's tables, and the ones its blocks eject, exist before a step runs.
     crate::commands::migrate::apply_at_boot(&database, project_dir).await?;
     let kv = Arc::new(blok_store_sql::SqlKv::new(
@@ -497,11 +529,12 @@ pub async fn cmd_run(
         None,
         blok_store_sql::KV_CACHE_ENTRIES,
     ));
+    let journaled = served.is_some();
     let assembled = build_project_engine(
         project_dir,
         &project,
-        None,
-        None,
+        journaled.then(|| Arc::clone(&database) as Arc<dyn RunJournal>),
+        journaled.then(|| Arc::clone(&database) as Arc<dyn TraceStore>),
         Some(database as Arc<dyn SqlGateway>),
         Some(kv as Arc<dyn blok_engine::KvStore>),
         None,

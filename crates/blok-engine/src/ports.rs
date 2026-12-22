@@ -507,6 +507,25 @@ pub trait RunJournal: Send + Sync {
     async fn append_event(&self, _event: &RunEvent) -> Result<(), BlokError> {
         Ok(())
     }
+    /// The deferred `steps`, then the `started` event of the step that may have used them (on
+    /// Postgres, one statement). With `flush` false the store may leave them to the next write that
+    /// reaches the disk: right for a step whose only effects are writes to this same database, which
+    /// a crash that loses the event also loses.
+    async fn start_step(
+        &self,
+        steps: &[(String, Value)],
+        event: &RunEvent,
+        _flush: bool,
+    ) -> Result<(), BlokError> {
+        if !steps.is_empty() {
+            let fence = Fence {
+                run_id: event.run_id.clone(),
+                generation: event.generation,
+            };
+            self.save_steps(&fence, steps).await?;
+        }
+        self.append_event(event).await
+    }
     /// How many generations of the run started step `step_key`: its `started` events, each
     /// committed apart from the step (ADR 0022). Read from `list_events` unless the store counts.
     async fn count_step_starts(&self, run_id: &str, step_key: &str) -> Result<u32, BlokError> {
