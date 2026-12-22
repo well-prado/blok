@@ -19,6 +19,9 @@
 //!   and `rateLimit`, or by an `mcp` trigger that is not `idempotent` (ADR 0028).
 //! - `wait-forever`: a `wait` for an event without `timeout`: that path may never end.
 //! - `unreachable`: entries after a `fail` with no `if` never run.
+//! - `kept-writes`: a step inside a `transaction` block whose node keeps its writes on an error
+//!   (contract `keepsWrites`): the error rolls the whole block back,
+//!   and the write that had to stay (a counted login try) with it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -30,6 +33,7 @@ pub const RULE_NO_UNDO: &str = "no-undo";
 pub const RULE_MONEY_GUARD: &str = "money-guard";
 pub const RULE_WAIT_FOREVER: &str = "wait-forever";
 pub const RULE_UNREACHABLE: &str = "unreachable";
+pub const RULE_KEPT_WRITES: &str = "kept-writes";
 
 /// Effects a database transaction or a re-read leaves nothing behind for; any `<kind>.read`
 /// (`http.read`, `network.read`) is a read too.
@@ -307,6 +311,7 @@ impl Walker<'_> {
             }
             Entry::Transaction(tx) => {
                 let inner = trail.with(format!("transaction \"{}\"", tx.transaction));
+                self.kept_writes(&tx.steps, &inner);
                 self.walk(&tx.steps, &inner, pending)
             }
             Entry::Parallel { parallel } => self.walk(parallel, trail, pending),
@@ -446,6 +451,37 @@ impl Walker<'_> {
         self.findings
     }
 
+    /// Steps of a transaction block whose refusal would take back a write their node means to
+    /// keep.
+    fn kept_writes(&mut self, entries: &[Entry], trail: &Trail) {
+        for entry in entries {
+            match entry {
+                Entry::Step(step) => {
+                    let contract = self.units.contracts.get(&step.node);
+                    if let Some(code) = contract.and_then(|c| c.keeps_writes.first()) {
+                        self.push(
+                            RULE_KEPT_WRITES,
+                            trail.show(&describe(entry)),
+                            format!(
+                                "\"{code}\" of {} keeps what the step wrote, but it fails the block, which rolls everything back: move the step out of the transaction",
+                                step.node
+                            ),
+                        );
+                    }
+                }
+                Entry::Parallel { parallel } => self.kept_writes(parallel, trail),
+                Entry::Conditions { conditions } => {
+                    for branch in conditions {
+                        let (Branch::If { steps, .. } | Branch::Else { steps }) = branch;
+                        self.kept_writes(steps, trail);
+                    }
+                }
+                // A block inside a block is walked on its own.
+                _ => {}
+            }
+        }
+    }
+
     fn unreachable(&mut self, trail: &Trail, next: &Entry) {
         self.push(
             RULE_UNREACHABLE,
@@ -550,6 +586,25 @@ mod tests {
         c.effects = effects.iter().map(|e| (*e).to_owned()).collect();
         c.errors = errors.iter().map(|e| (*e).to_owned()).collect();
         (id.to_owned(), c)
+    }
+
+    #[test]
+    fn a_kept_write_inside_a_transaction_is_a_finding() {
+        let mut contracts = contracts();
+        let (id, mut check) = contract("auth/check@1", &["db"], &["wrong"]);
+        check.keeps_writes = vec!["wrong".to_owned()];
+        contracts.insert(id, check);
+        let step = json!({ "name": "check", "node": "auth/check@1", "inputs": {} });
+        let inside = json!([{ "transaction": "t", "steps": [step] }]);
+        let verify = |steps: Value| {
+            let doc = json!({ "name": "w", "version": "1.0.0", "steps": steps });
+            let workflow = serde_json::from_value(doc).unwrap_or_else(|_| unreachable_workflow());
+            verify_workflows(&[("workflows/w@1".to_owned(), workflow)], &contracts)
+        };
+        let found = verify(inside);
+        assert_eq!(rules(&found), [RULE_KEPT_WRITES]);
+        assert_eq!(found[0].path, "transaction \"t\" -> step \"check\"");
+        assert!(verify(json!([step])).is_empty());
     }
 
     fn contracts() -> BTreeMap<String, NodeContract> {

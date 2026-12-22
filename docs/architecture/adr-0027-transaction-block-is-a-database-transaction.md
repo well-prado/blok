@@ -182,6 +182,32 @@ The category, `retryable` and node stay the cause's (`ErrorCategory` has no
 (done in `blok-http`, apart from this ADR). A run that ends failed, or that
 suspends at a `wait`, answers as before.
 
+### 6. A refusal that keeps its writes
+
+Rolling back a failed step is wrong for a refusal that is itself something to
+record: a login try that spends one of a code's five attempts, a session ended
+because its spent refresh token came back. `@blok/auth` wrote those and then
+threw, so §4 took them back and the limits did not hold (BLOK-236).
+
+A node's contract lists such errors:
+
+```json
+{ "errors": ["invalid_code"], "effects": ["db"], "keepsWrites": ["invalid_code"] }
+```
+
+A step that ends with one of them commits its writes, with its `failed` event
+and the error under `<step key>#error` in the same transaction, and still
+fails. A replay after a crash reads that error and does not run the node again.
+If the commit fails, the step fails with the database's error instead, so a
+refusal that did not count is never answered as one that did. Any other error
+rolls back as before.
+
+`keepsWrites` names declared errors that are not `retryable` (each retry would
+write again), on a node with the effect `db`. Inside a `transaction` block the
+block still rolls back whole; `blokctl check` warns there (`kept-writes`, ADR
+0041). `blokctl test` calls a node in a transaction of its own with the same
+rule, so a write lost to an error fails the node's test.
+
 ## Consequences
 
 - On SQLite the store has one connection, so a block (or a step that writes)

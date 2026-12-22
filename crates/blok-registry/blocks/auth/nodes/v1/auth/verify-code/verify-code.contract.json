@@ -38,6 +38,7 @@
   "errors": [
     "invalid_code"
   ],
+  "keepsWrites": ["invalid_code"],
   "effects": [
     "db"
   ],

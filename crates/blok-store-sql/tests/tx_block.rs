@@ -35,6 +35,9 @@ enum Act {
     TryThen,
     /// Runs `input.statements`, then never answers while `hang` is set.
     SqlThenHang,
+    /// Runs `input.statements`, then refuses with "refused" (kept), or "boom" (rolled
+    /// back) when `input.then` is given.
+    SqlThenRefuse,
     /// Runs `input.statements`, then takes `input.waitMs`, as a call to a provider would.
     SqlThenWait,
 }
@@ -85,6 +88,11 @@ impl NodeHandler for TestNode {
                 tokio::time::sleep(Duration::from_millis(ms)).await;
                 done
             }
+            Act::SqlThenRefuse => {
+                ctx.sql.as_ref().unwrap().run(&sql("statements")).await?;
+                let kept = input.get("then").is_none();
+                return Err(ctx.fail(if kept { "refused" } else { "boom" }, "no"));
+            }
             Act::SqlThenHang => {
                 let done = touched(ctx.sql.as_ref().unwrap().run(&sql("statements")).await?);
                 if self.hang.load(Ordering::SeqCst) {
@@ -118,6 +126,7 @@ const NODES: &[(&str, Act, &[&str])] = &[
     ("t/boom@1", Act::Boom, &["db"]),
     ("t/hang@1", Act::Hang, &["db"]),
     ("t/try@1", Act::TryThen, &["db"]),
+    ("t/refuse@1", Act::SqlThenRefuse, &["db"]),
     ("t/charge@1", Act::SqlThenHang, &["db"]),
     ("t/hold@1", Act::SqlThenWait, &["db"]),
     ("t/pay-http@1", Act::SqlThenWait, &["db", "http"]),
@@ -174,6 +183,10 @@ impl Nodes {
                 NodeContract::new(*id, inputs(), JsonSchema::object(out, vec![]).closed());
             contract.effects = effects.iter().map(|e| (*e).to_owned()).collect();
             contract.errors = vec!["boom".to_owned(), CODE_SQL_EXPECT_FAILED.to_owned()];
+            if matches!(act, Act::SqlThenRefuse) {
+                contract.errors.push("refused".to_owned());
+                contract.keeps_writes = vec!["refused".to_owned()];
+            }
             builder = builder.node(Arc::new(TestNode {
                 contract,
                 act: *act,
@@ -318,6 +331,8 @@ where
     a_read_node_sees_the_block_and_cannot_write(&open, &format!("{tag}_read")).await;
     effects_a_rollback_cannot_undo_are_refused(&open, &format!("{tag}_fx")).await;
     a_touch_writes_without_a_journaled_run(&open, &format!("{tag}_touch")).await;
+    a_refusal_that_keeps_its_writes_keeps_them_once(&open, &format!("{tag}_keep")).await;
+    a_kept_refusal_is_replayed_not_written_again(&open, &format!("{tag}_kept")).await;
 }
 
 async fn a_failing_third_step_undoes_the_first_two<F, Fut>(open: &F, table: &str)
@@ -481,6 +496,77 @@ where
     assert_eq!(balances(&store, table).await, (90, 10), "never twice");
     assert_eq!(nodes.calls("t/debit@1"), 1, "replayed from the journal");
     assert_eq!(nodes.calls("t/hang@1"), 2);
+}
+
+/// Takes 10 from account `a`.
+fn spend(table: &str) -> Value {
+    let sql = format!("UPDATE {table} SET balance = balance - 10 WHERE id = 'a'");
+    st(&sql, Some(1))
+}
+
+/// A step that fails with an error its contract lists in `keepsWrites` commits what it wrote
+/// (BLOK-236: a counted login try); any other error of the same step rolls it back, a block
+/// around it still rolls back whole, and a replay answers the refusal without writing again.
+async fn a_refusal_that_keeps_its_writes_keeps_them_once<F, Fut>(open: &F, table: &str)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Arc<SqlStore>>,
+{
+    let store = open().await;
+    accounts(&store, table).await;
+    let nodes = Nodes::new();
+    let refuse = step("try", "t/refuse@1", vec![spend(table)]);
+    let mut boom = refuse.clone();
+    boom["inputs"]["then"] = json!([]);
+    let cases = [
+        ("kept", refuse.clone(), "refused", 90),
+        ("rolled", boom, "boom", 90),
+        ("block", tx(vec![refuse.clone()]), "refused", 90),
+    ];
+    for (name, entry, code, left) in cases {
+        let engine = nodes.engine(&store, &workflow(vec![entry]), LEASE_MS);
+        let run = format!("{table}_{name}");
+        let call = engine.call_with_options("workflows/pay@1", json!({}), run_opts(&run));
+        assert_eq!(call.await.unwrap_err().code, code, "{name}");
+        assert_eq!(balances(&store, table).await, (left, 0), "{name}");
+    }
+}
+
+/// `onError` runs after a kept refusal, and the process dies in it: the replay reads the refusal.
+async fn a_kept_refusal_is_replayed_not_written_again<F, Fut>(open: &F, table: &str)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Arc<SqlStore>>,
+{
+    let store = open().await;
+    accounts(&store, table).await;
+    let nodes = Nodes::new();
+    let mut handled = step("try", "t/refuse@1", vec![spend(table)]);
+    handled["onError"] = json!([{ "name": "wait", "node": "t/hang@1" }]);
+    let wf = workflow(vec![handled]);
+    let run = format!("{table}_replay");
+    {
+        nodes.hang.store(true, Ordering::SeqCst);
+        let engine = nodes.engine(&store, &wf, LEASE_MS);
+        let call = engine.call_with_options("workflows/pay@1", json!({}), run_opts(&run));
+        let died = tokio::time::timeout(Duration::from_millis(500), call).await;
+        assert!(!matches!(died, Ok(Ok(_))), "{died:?}");
+    }
+    assert_eq!(balances(&store, table).await, (90, 0));
+    nodes.hang.store(false, Ordering::SeqCst);
+    let engine = nodes.engine(&store, &wf, LEASE_MS);
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(LEASE_MS * 6);
+    let ended = loop {
+        let err = engine.resume_run(&run).await.unwrap_err();
+        if !still_held(&err) || tokio::time::Instant::now() > deadline {
+            break err;
+        }
+        tokio::time::sleep(Duration::from_millis(LEASE_MS / 10)).await;
+    };
+    assert_eq!(ended.code, "refused");
+    assert_eq!(nodes.calls("t/hang@1"), 2, "onError ran again");
+    assert_eq!(balances(&store, table).await, (90, 0), "written once");
+    assert_eq!(nodes.calls("t/refuse@1"), 1);
 }
 
 async fn a_failed_expect_rolls_back_its_list<F, Fut>(open: &F, table: &str)

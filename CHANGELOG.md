@@ -11,6 +11,39 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Security
+
+- **`@blok/auth` 3.4.1: a refused try counts again, and a replayed refresh token ends its session (BLOK-236).** A step
+  that fails rolls its writes back (ADR 0027), so on a running app the five tries of a sign-in code or of a
+  `pendingToken` were never spent (only the per-e-mail and per-IP limits held), and a stolen refresh token presented
+  again did not end the session, nor the tokens of the OpenID Connect provider. `blokctl upgrade` brings the fixed
+  contracts; an app that copied these nodes adds the same `keepsWrites` lines.
+
+### Added
+
+- **Contract `"keepsWrites": ["invalid_code"]`:** declared errors after which what the step wrote with `ctx.sql` is
+  kept. Every other error still rolls it back. `blokctl check` warns (`kept-writes`) when such a step sits in a
+  `transaction` block, which would roll it back.
+
+### Changed
+
+- `blokctl test` runs a node's `ctx.sql` as a workflow step does, and journals the runs of a workflow test in its
+  database, as `serve` does: a case that ends in an error sees its writes rolled
+  back, unless the error is in `keepsWrites`. Before, a node that wrote and then failed passed its tests and lost the
+  write in production.
+
+### Fixed
+
+- A workflow test (`<wf>.test.json`) can call a route that reads `${request.ip}`: the caller is 127.0.0.1, or the last
+  address of the case's `x-forwarded-for` header. It answered 400 before.
+
+### Upgrade
+
+- **Run `blokctl upgrade` if the app uses `@blok/auth`** (security fix above). It needs this version's `blokctl`: an
+  older one ignores `keepsWrites`.
+- A node test that now fails on `expect.sql` after an `expect.error` shows a write the app was already losing: list the
+  error in the contract's `keepsWrites` if the write must stay.
+
 ## [3.0.0-beta.17] — 2026-12-22
 
 Deploying to BLOK Cloud without a sign-in now says to log in first, in place of an Azure error, and `cloud logs` reads

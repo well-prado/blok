@@ -125,6 +125,7 @@
     "unknown_credential": "No passkey with this id is registered (removed, or registered elsewhere).",
     "possible_clone": "The sign count did not grow past the stored one: the authenticator may have been cloned."
   },
+  "keepsWrites": ["invalid_credential", "unknown_credential", "possible_clone"],
   "effects": [
     "db"
   ],

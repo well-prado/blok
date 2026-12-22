@@ -118,6 +118,7 @@ fn file_options(file: &NodeTestFile) -> CallOptions {
             .map(|handle| (handle.clone(), handle.clone()))
             .collect(),
         now_ms: crate::commands::node_test::fixed_now(file, None),
+        as_step: true,
         ..CallOptions::default()
     }
 }

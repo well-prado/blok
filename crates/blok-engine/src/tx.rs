@@ -9,7 +9,9 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
-use blok_domain::{BlokError, CODE_LEASE_LOST, DB_READ, DB_TOUCH, ErrorCategory, UnitKind};
+use blok_domain::{
+    BlokError, CODE_LEASE_LOST, DB_READ, DB_TOUCH, ErrorCategory, NodeContract, UnitKind,
+};
 use serde_json::Value;
 
 use crate::context::CallOptions;
@@ -112,18 +114,22 @@ fn failure(error: BlokError) -> StepFailure {
 pub(crate) struct TxStepLayer {
     pub(crate) journal: Option<Arc<DeferredJournal>>,
     pub(crate) clock: Arc<dyn Clock>,
-    /// The database, when it is also the journal's store: only then can a step's writes and
-    /// its journal row commit together.
-    pub(crate) lone: Option<Arc<dyn SqlGateway>>,
+    pub(crate) db: Option<Arc<dyn SqlGateway>>,
+    /// The database is also the journal's store: only then can a step's writes and its journal
+    /// row commit together.
+    pub(crate) journal_in_tx: bool,
 }
 
 #[async_trait]
 impl StepLayer for TxStepLayer {
     async fn call(&self, mut req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure> {
         let Some(block) = req.options.transaction.clone() else {
-            return match (&self.journal, &self.lone) {
-                (Some(journal), Some(db)) if writes_alone(&req) => {
+            return match (&self.journal, &self.db) {
+                (Some(journal), Some(db)) if self.journal_in_tx && writes_alone(&req) => {
                     self.lone_step(journal, db, req, next).await
+                }
+                (_, Some(db)) if req.options.as_step && writes_db(&req) => {
+                    call_as_step(db, req, next).await
                 }
                 _ => next.run(req).await,
             };
@@ -221,11 +227,41 @@ impl TxStepLayer {
 
 /// A journaled step of a node that writes the database.
 fn writes_alone(req: &StepCall) -> bool {
+    req.options.fence.is_some() && req.options.key.is_some() && writes_db(req)
+}
+
+fn writes_db(req: &StepCall) -> bool {
     let contract = req.handler.contract();
-    req.options.fence.is_some()
-        && req.options.key.is_some()
-        && contract.kind == UnitKind::Node
-        && contract.effects.iter().any(|e| e == "db")
+    contract.kind == UnitKind::Node && contract.effects.iter().any(|e| e == "db")
+}
+
+/// Whether what the step wrote stays although it failed: its contract lists the error in
+/// `keepsWrites` (ADR 0027 §6).
+fn keeps_writes(contract: &NodeContract, error: &BlokError) -> bool {
+    !error.stops_run() && contract.keeps_writes.contains(&error.code)
+}
+
+/// A node called on its own, its writes in one transaction as a durable step's are.
+async fn call_as_step(
+    db: &Arc<dyn SqlGateway>,
+    mut req: StepCall,
+    next: Next<'_>,
+) -> Result<StepOutcome, StepFailure> {
+    let handler = Arc::clone(&req.handler);
+    let tx = db.begin().await.map_err(failure)?;
+    req.options.transaction = Some(TxBlock::open(Arc::clone(&tx)));
+    let ran = next.run(req).await;
+    let keep = match &ran {
+        Ok(_) => true,
+        Err(failed) => keeps_writes(handler.contract(), &failed.error),
+    };
+    if keep {
+        tx.commit(None).await.map_err(failure)?;
+    } else {
+        // A rollback that fails still ends: the connection rolls back when dropped.
+        let _ = tx.rollback().await;
+    }
+    ran
 }
 
 impl TxStepLayer {
@@ -243,11 +279,9 @@ impl TxStepLayer {
         let (Some(fence), Some(key)) = (req.options.fence.take(), step_key(&req.options)) else {
             return next.run(req).await;
         };
-        if let Some(output) = journal.done_step(&fence, &key).await.map_err(failure)? {
-            return Ok(StepOutcome {
-                output,
-                attempts: 0,
-            });
+        let handler = Arc::clone(&req.handler);
+        if let Some(done) = done_before(journal, &fence, &key, handler.contract()).await? {
+            return Ok(done);
         }
         let event = |kind, detail| RunEvent {
             run_id: fence.run_id.clone(),
@@ -258,7 +292,7 @@ impl TxStepLayer {
             detail,
         };
         // Earlier effect-free results land with it: the step never commits before its inputs.
-        let effects = &req.handler.contract().effects;
+        let effects = &handler.contract().effects;
         let only_db = effects.iter().all(|e| e == "db" || e == DB_READ);
         journal
             .start_step(&event(RunEventKind::Started, None), !only_db)
@@ -280,6 +314,11 @@ impl TxStepLayer {
                     })?;
                 Ok(outcome)
             }
+            Err(failed) if keeps_writes(handler.contract(), &failed.error) => {
+                let detail = Some(failed.error.code.clone());
+                let event = event(RunEventKind::Failed, detail);
+                Err(commit_refusal(journal, &tx, &fence, event, failed).await)
+            }
             Err(failed) => {
                 // A rollback that fails still ends: the connection rolls back when dropped.
                 let _ = tx.rollback().await;
@@ -296,6 +335,53 @@ impl TxStepLayer {
                 }
             }
         }
+    }
+}
+
+/// What a lone step committed before a crash: its output, or the error its writes were kept with,
+/// which a replay answers again instead of writing twice.
+async fn done_before(
+    journal: &DeferredJournal,
+    fence: &Fence,
+    key: &str,
+    contract: &NodeContract,
+) -> Result<Option<StepOutcome>, StepFailure> {
+    if let Some(output) = journal.done_step(fence, key).await.map_err(failure)? {
+        return Ok(Some(StepOutcome {
+            output,
+            attempts: 0,
+        }));
+    }
+    if contract.keeps_writes.is_empty() {
+        return Ok(None);
+    }
+    let refused = format!("{key}{FAILED}");
+    let stored = journal.done_step(fence, &refused).await.map_err(failure)?;
+    match stored.and_then(|error| serde_json::from_value(error).ok()) {
+        Some(error) => Err(failure(error)),
+        None => Ok(None),
+    }
+}
+
+/// Commits what a refused step wrote, with its `failed` event and its error. When the commit
+/// fails the step fails with the store's error, so a refusal is never answered as one that
+/// counted when it did not.
+async fn commit_refusal(
+    journal: &DeferredJournal,
+    tx: &Arc<dyn SqlTransaction>,
+    fence: &Fence,
+    event: RunEvent,
+    failed: StepFailure,
+) -> StepFailure {
+    let error = serde_json::to_value(&failed.error).unwrap_or(Value::Null);
+    let held = BlockJournal {
+        marker: (format!("{}{FAILED}", event.step_key), error),
+        events: vec![event],
+        ..BlockJournal::default()
+    };
+    match commit_alone(journal, tx, fence, &held).await {
+        Ok(()) => failed,
+        Err(error) => StepFailure { error, ..failed },
     }
 }
 

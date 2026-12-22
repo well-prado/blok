@@ -126,6 +126,7 @@
   "errorMeanings": {
     "oauth_not_configured": "The oauth connection lacks issuer or a 32-byte secret, or a key was sealed with another secret; nothing was done."
   },
+  "keepsWrites": ["invalid_grant", "authorization_pending", "slow_down"],
   "effects": [
     "db"
   ],

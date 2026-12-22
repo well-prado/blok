@@ -134,3 +134,62 @@ async fn faults_run_a_route_under_every_fault_of_the_kit() {
     assert!(anonymous.contains("clean run failed"), "{anonymous}");
     assert!(anonymous.contains("clean run error:"), "{anonymous}");
 }
+
+/// BLOK-236: through the route, a wrong sign-in code spends a try, so the right one is refused
+/// after the last, and a spent refresh token that comes back ends its session.
+#[tokio::test]
+async fn auth_refusals_keep_what_they_wrote_through_the_routes() {
+    let root = fresh_dir("auth-refusals");
+    cli(&root, &["init", "app"]).await.unwrap();
+    let app = root.join("app");
+    cli(
+        &app,
+        &[
+            "add",
+            "block",
+            "@blok/auth",
+            "--db",
+            "sql",
+            "--with",
+            "code",
+        ],
+    )
+    .await
+    .unwrap();
+    let sha = |text: &str| format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(text));
+    let request =
+        |code: &str| serde_json::json!({ "body": { "email": "ana@example.com", "code": code } });
+    let mut cases = vec![
+        serde_json::json!({ "name": "wrong", "request": request("000000"), "expect": { "status": 401 } });
+        2
+    ];
+    cases.push(serde_json::json!({
+        "name": "the right code after the last try", "request": request("123456"), "expect": { "status": 401 }
+    }));
+    let code = serde_json::json!({
+        "setup": [{
+            "sql": "INSERT INTO blok_auth_codes (id, email, code_hash, attempts, max_attempts, expires_at, created_at) VALUES ('lc_1', 'ana@example.com', ?, 0, 2, 4102444800, 1)",
+            "params": [sha("lc_1:ana@example.com:123456")]
+        }],
+        "cases": cases
+    });
+    let refresh = serde_json::json!({
+        "setup": [
+            { "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_1', 'ana@example.com', '!', 'sql', '2026')" },
+            {
+                "sql": "INSERT INTO blok_auth_refresh_tokens (token_hash, family_id, user_id, expires_at, used_at, created_at) VALUES (?, 'f', 'usr_1', 4102444800, 1, 0), (?, 'f', 'usr_1', 4102444800, NULL, 0)",
+                "params": [sha("rt_spent"), sha("rt_live")]
+            }
+        ],
+        "cases": [
+            { "name": "a spent token comes back", "request": { "body": { "refreshToken": "rt_spent" } }, "expect": { "status": 401 } },
+            { "name": "its session is over", "request": { "body": { "refreshToken": "rt_live" } }, "expect": { "status": 401 } }
+        ]
+    });
+    for (name, doc) in [("code-verify", code), ("refresh", refresh)] {
+        let path = app.join(format!("workflows/v1/auth/{name}/{name}.test.json"));
+        std::fs::write(path, doc.to_string()).unwrap();
+    }
+    let out = cli(&app, &["test", "workflows/v1/auth"]).await.unwrap();
+    assert!(out.contains("5 passed, 0 failed"), "{out}");
+}

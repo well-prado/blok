@@ -54,7 +54,7 @@ pub async fn cmd_test_faults(
             claims: BTreeMap::new(),
         });
     }
-    let configure = |builder: blok_engine::EngineBuilder| {
+    let configure = |builder: blok_engine::EngineBuilder, _: &Arc<blok_store_sql::SqlStore>| {
         builder
             .journal(Arc::clone(&journal))
             .clock(kit.clock())

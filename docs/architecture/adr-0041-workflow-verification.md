@@ -40,6 +40,8 @@ be found exactly, at no cost to a node's author, by walking the IR.
      `"idempotent": true` and `"rateLimit"` (ADR 0028).
    - **`wait-forever`**: a `wait` for an event with no `timeout`: that path may never end.
    - **`unreachable`**: entries after a `fail` with no `if`.
+   - **`kept-writes`**: a step in a `transaction` block whose node keeps its writes on an error
+     (contract `keepsWrites`, ADR 0027 §6): the error rolls the block back, and those writes too.
 
 3. Each finding names its path in the workflow's own words, for example
    `if ${arm.method} == 'card' -> step "charge" (network, payment) -> step "apply": step "apply" can
