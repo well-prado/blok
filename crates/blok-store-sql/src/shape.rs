@@ -12,10 +12,13 @@ use serde_json::{Map, Value};
 use sqlx::any::AnyTypeInfo;
 use sqlx::postgres::{PgConnection, PgTypeInfo, PgTypeKind};
 use sqlx::{
-    AssertSqlSafe, Column, Connection, Executor, Postgres, SqlSafeStr, Statement, Type, TypeInfo,
+    AnyConnection, AssertSqlSafe, Column, Connection, Executor, Postgres, SqlSafeStr, Statement,
+    Type, TypeInfo,
 };
+use sqlx_core::transaction::TransactionManager;
 use tokio::sync::Mutex;
 
+use crate::gateway::Manager;
 use crate::store::map_json_err;
 
 /// Statements a store remembers; past this it starts over.
@@ -23,8 +26,12 @@ const KNOWN_MAX: usize = 4096;
 
 /// A statement whose table the caller's own transaction locked (a `DROP` then `CREATE` in one
 /// list) cannot be described from another connection until that transaction ends, and that
-/// transaction waits for the description: give up instead, and run it as written.
+/// transaction waits for the description: give up soon. The caller's connection then waits for the
+/// table (`wait_for_tables`), which another transaction may be the one holding.
 const DESCRIBE_LOCK_TIMEOUT: &str = "SET lock_timeout = 50";
+
+/// How often a statement outside a transaction waits for its tables and is described again.
+const LOCK_WAITS: usize = 5;
 
 /// Postgres: `lock_not_available`.
 const LOCK_TIMED_OUT: &str = "55P03";
@@ -63,6 +70,8 @@ enum Described {
     Columns(Vec<(String, PgTypeInfo)>),
     /// The database refused it: it runs as written and fails there with its own error.
     Refused,
+    /// A transaction holds a lock on one of its tables.
+    Locked,
     /// No connection to describe on: it runs as written, and is described again next time.
     Lost,
 }
@@ -76,28 +85,48 @@ impl Shapes {
         }
     }
 
-    /// How `sql` runs with parameters bound as `kinds` (`gateway::bound_kind`): wrapped, or as
-    /// written (`None`).
-    pub(crate) async fn wrapped(&self, sql: &str, kinds: &str) -> Option<Arc<Wrapped>> {
+    /// How `sql` runs on `conn` with parameters bound as `kinds` (`gateway::bound_kind`): wrapped,
+    /// or as written (`None`). While another transaction holds its table, `conn` waits for the
+    /// lock as the statement itself would, then it is described (BLOK-237).
+    /// shortcut: inside a transaction, a schema change already queued behind this one's lock still
+    /// blocks the description, so the statement runs as written; describe on `conn` if it matters.
+    pub(crate) async fn wrapped(
+        &self,
+        conn: &mut AnyConnection,
+        sql: &str,
+        kinds: &str,
+    ) -> Result<Option<Arc<Wrapped>>, sqlx::Error> {
         let key = format!("{kinds}:{sql}");
         let known = {
             let known = self.known.read().unwrap_or_else(PoisonError::into_inner);
             known.get(&key).cloned()
         };
         if let Some(found) = known {
-            return found;
+            return Ok(found);
         }
-        let found = match self.describe(sql, kinds).await {
+        // Inside a transaction the locks waited for are kept: a second refusal is its own lock.
+        let in_transaction = Manager::get_transaction_depth(conn) > 0;
+        let mut waits = if in_transaction { 1 } else { LOCK_WAITS };
+        let described = loop {
+            match self.describe(sql, kinds).await {
+                Described::Locked if waits > 0 && waits_for_tables(sql) => {
+                    waits -= 1;
+                    wait_for_tables(conn, sql, kinds).await?;
+                }
+                described => break described,
+            }
+        };
+        let found = match described {
             Described::Columns(columns) => wrap(sql, &columns).map(Arc::new),
             Described::Refused => None,
-            Described::Lost => return None,
+            Described::Locked | Described::Lost => return Ok(None),
         };
         let mut known = self.known.write().unwrap_or_else(PoisonError::into_inner);
         if known.len() >= KNOWN_MAX {
             known.clear();
         }
         known.insert(key, found.clone());
-        found
+        Ok(found)
     }
 
     /// Forgets `sql`, so its next run describes it again: its table may have changed.
@@ -132,7 +161,7 @@ impl Shapes {
                     .collect(),
             ),
             Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some(LOCK_TIMED_OUT) => {
-                Described::Lost
+                Described::Locked
             }
             Err(sqlx::Error::Database(_)) => Described::Refused,
             Err(_) => {
@@ -140,6 +169,58 @@ impl Shapes {
                 Described::Lost
             }
         }
+    }
+}
+
+/// Waits on the caller's own connection for the locks `sql` takes: planning it there meets the
+/// caller's own locks and timeouts, and Postgres sees a deadlock if there is one. An error is the
+/// one the statement itself would have met.
+async fn wait_for_tables(
+    conn: &mut AnyConnection,
+    sql: &str,
+    kinds: &str,
+) -> Result<(), sqlx::Error> {
+    let types: Vec<&str> = kinds.chars().map(bound_name).collect();
+    let types = if types.is_empty() {
+        String::new()
+    } else {
+        format!("({})", types.join(", "))
+    };
+    let wait = format!("PREPARE blok_wait{types} AS {sql}\n; DEALLOCATE blok_wait");
+    sqlx::raw_sql(AssertSqlSafe(wait)).execute(conn).await?;
+    Ok(())
+}
+
+/// True for the statements `PREPARE` takes; any other runs as written while its table is locked.
+fn waits_for_tables(sql: &str) -> bool {
+    let mut rest = sql.trim_start();
+    loop {
+        let comment_end = if rest.starts_with("--") {
+            "\n"
+        } else if rest.starts_with("/*") {
+            "*/"
+        } else {
+            break;
+        };
+        let Some((_, after)) = rest.split_once(comment_end) else {
+            return false;
+        };
+        rest = after.trim_start();
+    }
+    let word: String = rest.chars().take_while(char::is_ascii_alphabetic).collect();
+    [
+        "select", "with", "insert", "update", "delete", "merge", "values",
+    ]
+    .iter()
+    .any(|known| word.eq_ignore_ascii_case(known))
+}
+
+fn bound_name(kind: char) -> &'static str {
+    match kind {
+        'b' => "boolean",
+        'i' => "bigint",
+        'f' => "double precision",
+        _ => "text",
     }
 }
 

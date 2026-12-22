@@ -18,6 +18,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   that takes a card in such a header had it in clear in `blok_runs` until the run ended. A listed header is read by
   the first attempt only: a retry or a resume reads `"[REDACTED]"`.
 
+### Fixed
+
+- **Postgres: a statement first run while another transaction holds its table waits for it (BLOK-237).** It ran
+  without the reading of `timestamptz`, `jsonb` and the like, and failed for good with `does not support the Postgres
+  type`, so a queue job or a cron that met a migration or a `LOCK TABLE` ended failed.
+
 ### Upgrade
 
 - If a request header carries something that must never be stored (a card number, a CVV, a certificate), name it in

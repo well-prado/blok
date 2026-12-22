@@ -1,7 +1,7 @@
 //! ADR 0020: `ctx.sql` reads the Postgres columns sqlx's Any driver refuses. Times arrive as ISO
 //! 8601 text, `numeric`, `uuid` and enums as their exact text, `jsonb` and arrays as JSON values;
 //! in a list, a transaction block and a `db.read` read alike.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use blok_engine::{SqlExpect, SqlGateway, SqlStatement};
 use blok_store_sql::SqlStore;
@@ -121,4 +121,77 @@ async fn postgres_reads_times_json_numeric_uuid_arrays_and_enums_when_dsn_config
         ])
         .await
         .unwrap();
+}
+
+/// BLOK-237: a statement first run while another transaction holds its table waits for it and is
+/// read like any other, alone, in a transaction and in a read; one whose own transaction holds the
+/// table does not wait for itself.
+#[tokio::test]
+async fn a_statement_first_run_on_a_locked_table_waits_and_reads_when_dsn_configured() {
+    let Ok(dsn) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let t = format!("pg_locked_{}", std::process::id());
+    let owner = SqlStore::connect(&dsn).await.unwrap();
+    let make = [
+        st(&format!("DROP TABLE IF EXISTS {t}"), json!([])),
+        st(
+            &format!("CREATE TABLE {t} (id bigint, at timestamptz, doc jsonb)"),
+            json!([]),
+        ),
+        st(
+            &format!("INSERT INTO {t} VALUES (1, '2026-12-17 12:34:56+00', '{{\"a\": 1}}')"),
+            json!([]),
+        ),
+    ];
+    owner.run(&make).await.unwrap();
+    let want = json!({ "id": 1, "at": "2026-12-17T12:34:56+00:00", "doc": { "a": 1 } });
+    let select = st(
+        &format!("-- by id\nSELECT id, at, doc FROM {t} WHERE id = $1 -- one"),
+        json!([1]),
+    );
+
+    for how in ["run", "read", "transaction"] {
+        // A new store has not described the statement yet.
+        let store = SqlStore::connect(&dsn).await.unwrap();
+        let lock = owner.begin().await.unwrap();
+        let hold = st(
+            &format!("LOCK TABLE {t} IN ACCESS EXCLUSIVE MODE"),
+            json!([]),
+        );
+        lock.run(&[hold], false).await.unwrap();
+        let one = std::slice::from_ref(&select);
+        let reads = async {
+            match how {
+                "run" => store.run(one).await,
+                "read" => store.read(one).await,
+                _ => {
+                    let tx = store.begin().await?;
+                    let got = tx.run(one, false).await;
+                    tx.commit(None).await?;
+                    got
+                }
+            }
+        };
+        let release = async {
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+            lock.commit(None).await.unwrap();
+        };
+        let (got, ()) = tokio::join!(reads, release);
+        let got = got.unwrap_or_else(|e| panic!("{how}: {}", e.message));
+        assert_eq!(Value::Object(got[0].rows[0].clone()), want, "{how}");
+    }
+
+    // The lock is the transaction's own: it answers at once, with columns the driver reads.
+    let store = SqlStore::connect(&dsn).await.unwrap();
+    let tx = store.begin().await.unwrap();
+    let alter = st(&format!("ALTER TABLE {t} ADD COLUMN n bigint"), json!([]));
+    tx.run(&[alter], false).await.unwrap();
+    let ids = [st(&format!("SELECT id, n FROM {t}"), json!([]))];
+    let own = tokio::time::timeout(std::time::Duration::from_secs(5), tx.run(&ids, false));
+    let got = own.await.unwrap().unwrap();
+    assert_eq!(got[0].rows[0]["id"], 1);
+    tx.commit(None).await.unwrap();
+    let drop = st(&format!("DROP TABLE {t}"), json!([]));
+    owner.run(&[drop]).await.unwrap();
 }
