@@ -2772,6 +2772,15 @@ where
             (RunStatus::Waiting, woken),
             "{run_id}"
         );
+        // Once the run has ended: a signal it holds, sent again, was taken; a new one is refused.
+        let done = store
+            .complete_run(&fence, RunStatus::Completed, None, None, 98_550)
+            .await;
+        done.unwrap();
+        let again = store.signal(&target, "go", &json!(1), "s1", 98_560).await;
+        assert_eq!(again.unwrap(), run_id);
+        let new = store.signal(&target, "go", &json!(1), "s9", 98_570).await;
+        assert_eq!(new.unwrap_err().code, blok_engine::CODE_RUN_NOT_FOUND);
     }
     let gone = SignalTarget::Key("no-such-key".to_owned());
     let err = store

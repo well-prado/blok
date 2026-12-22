@@ -329,7 +329,7 @@ impl RunJournal for SqlStore {
         .await
         .map_err(|e| map_sql_err("signal.run", &e))?;
         let Some(held) = held else {
-            return Err(target.not_found());
+            return already_signaled(&mut tx, target, dedupe_key).await;
         };
         let text = |col: &str| -> Result<String, BlokError> {
             held.try_get(col).map_err(|e| map_sql_err("signal.run", &e))
@@ -812,6 +812,27 @@ fn decoded<T: serde::de::DeserializeOwned>(text: Option<&str>) -> Result<Option<
     text.map(serde_json::from_str)
         .transpose()
         .map_err(|e| map_json_err("decode_run", &e))
+}
+
+/// The answer to a signal for a run that is not open: the run's id when it holds that signal, so a
+/// sender that lost the first answer and sends it again learns it was taken (BLOK-224).
+async fn already_signaled(
+    conn: &mut AnyConnection,
+    target: &SignalTarget,
+    dedupe_key: &str,
+) -> Result<String, BlokError> {
+    let SignalTarget::Run(run_id) = target else {
+        return Err(target.not_found());
+    };
+    let known = sqlx::query("SELECT 1 FROM blok_run_signals WHERE run_id = $1 AND dedupe_key = $2")
+        .bind(run_id)
+        .bind(dedupe_key)
+        .fetch_optional(conn)
+        .await
+        .map_err(|e| map_sql_err("signal.known", &e))?;
+    known
+        .map(|_| run_id.clone())
+        .ok_or_else(|| target.not_found())
 }
 
 /// The columns of a run that hold data, as their seal names them.

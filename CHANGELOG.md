@@ -32,6 +32,9 @@ several jobs per trip to Postgres. It adds no host migration to the project data
 
 ### Fixed
 
+- **A signal sent again after its run ended is answered as taken (BLOK-224).** A sender that lost the 202 (the
+  replica died right after storing the signal) and repeated it with the same `Idempotency-Key` got 404 once
+  the run had finished; a repeated `run/signal@1` step failed the same way. Holds for signals sent by run id.
 - **`blokctl cloud hosts add`, `cloud scale` and `cloud bootstrap` read the panel's real answers (CLOUD-210).**
   They looked for a host's id, an instance's health and an app by name where the panel does not put them.
 
