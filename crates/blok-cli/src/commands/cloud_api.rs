@@ -72,11 +72,11 @@ pub(crate) fn cloud_error(message: impl Into<String>) -> BlokError {
 fn not_signed_in() -> BlokError {
     BlokError::new(
         "cloud_unauthenticated",
-        "the CLI is not signed in to BLOK Cloud",
+        "you are not signed in to BLOK Cloud: log in first",
         NODE,
         ErrorCategory::Validation,
     )
-    .with_remediation("run `blokctl cloud login --url <your BLOK Cloud panel URL>`")
+    .with_remediation("run `blokctl cloud login --url <your BLOK Cloud panel URL>`, approve the code in the browser, then run your command again")
 }
 
 fn now_secs() -> u64 {
@@ -107,6 +107,14 @@ pub fn load_session() -> Result<Option<Session>, BlokError> {
     serde_json::from_str(&text)
         .map(Some)
         .map_err(|e| cloud_error(format!("{}: {e}", path.display())))
+}
+
+/// Refuses, saying how to sign in, when there is neither a saved session nor `BLOK_CLOUD_TOKEN`.
+pub fn require_sign_in() -> Result<(), BlokError> {
+    if env_api_token().is_some() || load_session()?.is_some() {
+        return Ok(());
+    }
+    Err(not_signed_in())
 }
 
 fn save_session(session: &Session) -> Result<(), BlokError> {
@@ -803,6 +811,47 @@ async fn follow_command(api: &mut Api, id: &str, command: &str) -> Result<String
         }
     }
     Err(cloud_error("the command did not finish within 31 minutes"))
+}
+
+// ---- logs ---------------------------------------------------------------------------------
+
+/// Hands `print` the app's console lines from the panel, then the new ones every 3 s with `follow`.
+pub(crate) async fn print_logs(
+    api: &mut Api,
+    app: &str,
+    follow: bool,
+    mut print: impl FnMut(&str),
+) -> Result<(), BlokError> {
+    let id = project_id(api, app).await?;
+    let mut after = String::new();
+    let mut asked = false;
+    loop {
+        let read = api
+            .get(
+                &format!("/v1/projects/{id}/logs?after={after}"),
+                "read the logs",
+            )
+            .await?;
+        for line in read["lines"].as_array().into_iter().flatten() {
+            print(line["text"].as_str().unwrap_or_default());
+        }
+        after = read["next"].as_str().unwrap_or(&after).to_owned();
+        // On servers of your own the lines come when their agents are asked.
+        let ask = read["request"].as_bool().unwrap_or(false);
+        if ask {
+            api.post(
+                &format!("/v1/projects/{id}/logs/request"),
+                &json!({}),
+                "ask the servers for the logs",
+            )
+            .await?;
+        }
+        if !follow && (!ask || asked) {
+            return Ok(());
+        }
+        asked |= ask;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
 }
 
 // ---- e2 envelopes -------------------------------------------------------------------------
