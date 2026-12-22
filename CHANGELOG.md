@@ -11,6 +11,30 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.14] — 2026-12-22
+
+BLOK Cloud on servers you own: each app on its own network with its own users, one-off commands, builds
+of private repositories and an install that starts from an empty database. Queues with dead letters claim
+several jobs per trip to Postgres. It adds no host migration to the project database.
+
+### Security
+
+- **An app on your own hosts reaches the internet and nothing else (CLOUD-207).** `blokctl agent` gives each
+  instance its own network and its own range of users: no other app, no port of the host, no mesh, no cloud
+  metadata address.
+
+### Changed
+
+- **A queue with `deadLetter` is no longer limited to one claim per round trip to Postgres (CLOUD-221).** A claim
+  takes a message for every free slot, and during a backlog each slot claims its own next one. With Postgres
+  2.6 ms away, a queue of `concurrency: 16` went from about 340 to 630 jobs/s; on one machine it saves a few percent of
+  CPU per job (`docs/benchmarks/queues.md`).
+
+### Fixed
+
+- **`blokctl cloud hosts add`, `cloud scale` and `cloud bootstrap` read the panel's real answers (CLOUD-210).**
+  They looked for a host's id, an instance's health and an app by name where the panel does not put them.
+
 ### Added
 
 - **`blokctl cloud bootstrap` starts from an empty database (CLOUD-210).** `--email` makes the owner's account
@@ -20,17 +44,6 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **`blokctl agent` runs one-off commands and builds private repositories (CLOUD-208).** `blokctl cloud run` of
   a project on your own hosts runs in a container of its own there, with the app's image and environment; a
   build fetches with a short token that only reads the project's repository.
-
-### Security
-
-- **An app on your own hosts reaches the internet and nothing else (CLOUD-207).** `blokctl agent` gives each
-  instance its own network and its own range of users: no other app, no port of the host, no mesh, no cloud
-  metadata address.
-
-### Fixed
-
-- **`blokctl cloud hosts add`, `cloud scale` and `cloud bootstrap` read the panel's real answers (CLOUD-210).**
-  They looked for a host's id, an instance's health and an app by name where the panel does not put them.
 
 ## [3.0.0-beta.13] — 2026-12-21
 
@@ -2076,7 +2089,8 @@ schemas may still change before 3.0.0.
 - Windows is built but not tested.
 - There is no binary for musl Linux (Alpine).
 
-[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.13...HEAD
+[Unreleased]: https://github.com/well-prado/blok/compare/v3.0.0-beta.14...HEAD
+[3.0.0-beta.14]: https://github.com/well-prado/blok/compare/v3.0.0-beta.13...v3.0.0-beta.14
 [3.0.0-beta.13]: https://github.com/well-prado/blok/compare/v3.0.0-beta.12...v3.0.0-beta.13
 [3.0.0-beta.12]: https://github.com/well-prado/blok/compare/v3.0.0-beta.11...v3.0.0-beta.12
 [3.0.0-beta.11]: https://github.com/well-prado/blok/compare/v3.0.0-beta.10...v3.0.0-beta.11
